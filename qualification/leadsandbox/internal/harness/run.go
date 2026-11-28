@@ -1184,6 +1184,7 @@ func (a *attempt) summary() Summary {
 	if s.BindSources.Sources == nil {
 		s.BindSources.Sources = []BindSourceFact{}
 	}
+	applyBindCount(&s.BindSources, a.pl)
 	s.PlantedPaths = a.planted
 	s.Cases = casesFor(a.cfg.Cases, results, map[string][]CaseResult{"G1": g1Results(s.BindSources), CaseS21: s21Results(a.planted)})
 	return s

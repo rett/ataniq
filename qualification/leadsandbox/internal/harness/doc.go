@@ -67,6 +67,15 @@
 // gives the plan. The harness refuses to check a plan whose bound path is not the
 // one the check would open.
 //
+// The list of the facts is not left to vouch for itself: the harness counts the
+// source-bearing mounts again from the text of the bubblewrap arguments
+// (--ro-bind, --bind, --ro-bind-fd and --bind-fd, a descriptor read back to its
+// walk), which is what the sandbox is started with and not the table the facts
+// are made from. argv_bind_count is that count, facts_complete says each mount
+// has exactly one fact from the same source and no fact stands for a mount the
+// arguments do not make, and the result bind-source-facts-complete is failed
+// for a fact that is missing, whichever table dropped it.
+//
 // # Bind sources by descriptor
 //
 // The plan binds every source Ataniq supplies from a descriptor (rule B1 of

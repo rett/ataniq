@@ -326,6 +326,27 @@ type BindSourcesEvidence struct {
 	// source bound by path, a descriptor without its walk or used twice, or
 	// another walk. Absent when the plan was not built or verified.
 	NoAtaniqSourceBoundByPath *bool `json:"no_ataniq_source_bound_by_path,omitempty"`
+
+	// ArgvBindCount is the number of mounts with a source (--ro-bind, --bind,
+	// --ro-bind-fd, --bind-fd) in the bubblewrap arguments, counted from their
+	// text and not from the table the facts of Sources are made from. Absent
+	// when no plan was built, or when ArgvProblem says the arguments could not
+	// be read back.
+	ArgvBindCount *int `json:"argv_bind_count,omitempty"`
+	// FactsComplete says every source-bearing mount of the arguments has
+	// exactly one fact in Sources, from the same source, and no fact stands
+	// for a mount the arguments do not make. Absent when the check that makes
+	// the facts did not run (LinksChecked is false) or the count is absent.
+	FactsComplete *bool `json:"facts_complete,omitempty"`
+	// OmittedFacts are the insides the arguments bind from a source with no
+	// fact in Sources; UnexpectedFacts the insides with a fact the arguments
+	// do not account for; MismatchedFacts the insides whose fact names another
+	// source than the arguments bind.
+	OmittedFacts    []string `json:"omitted_facts,omitempty"`
+	UnexpectedFacts []string `json:"unexpected_facts,omitempty"`
+	MismatchedFacts []string `json:"mismatched_facts,omitempty"`
+	// ArgvProblem is why the arguments could not be read back for the count.
+	ArgvProblem string `json:"argv_problem,omitempty"`
 }
 
 // PlantFact is what case S21 found for one path and one kind of plant: a
