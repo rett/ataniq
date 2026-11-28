@@ -454,6 +454,14 @@ are stopped and decisions stay inhibited, see step 4).
      `Environment=` or `EnvironmentFile=` line drops what came before it.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
+   - A symbolic link on the way to an environment file or a drop-in is
+     followed as systemd follows it, one component at a time inside `--root`:
+     an absolute target starts again at the root, and `..` stops at it. A
+     drop-in linked to `/dev/null` is masked: it sets nothing and hides a
+     drop-in of the release with the same name, and an `EnvironmentFile=`
+     that ends at `/dev/null` is an empty file. A link whose target climbs
+     above the root (only possible with `--root`), or a loop of links, is
+     refused as unreadable, naming the path.
    - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
      as one that is missing is: the program gets nothing either way. A unit
      declares a variable it takes optionally with a comment line of its

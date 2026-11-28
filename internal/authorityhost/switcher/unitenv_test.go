@@ -180,6 +180,18 @@ func TestUnitEnvRollbackWarns(t *testing.T) {
 // below the root, and returns what the check finds.
 func problemsOf(t *testing.T, unit string, host map[string]string, release map[string]string) (problems, notes []string, checked int) {
 	t.Helper()
+	problems, notes, checked, err := problemsWith(t, unit, host, nil, release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return problems, notes, checked
+}
+
+// problemsWith is problemsOf with the symbolic links of the host too (each
+// path below the root and the target it holds, as written), and with the
+// error of the check returned.
+func problemsWith(t *testing.T, unit string, host, links, release map[string]string) (problems, notes []string, checked int, err error) {
+	t.Helper()
 	e := newEnv(t)
 	dir := e.release(rel1, "s")
 	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), unit, 0o644)
@@ -189,6 +201,14 @@ func problemsOf(t *testing.T, unit string, host map[string]string, release map[s
 	e.sums(dir)
 	for p, text := range host {
 		e.write(filepath.Join(e.root, p), text, 0o600)
+	}
+	for p, target := range links {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(e.root, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(e.root, p)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -200,11 +220,7 @@ func problemsOf(t *testing.T, unit string, host map[string]string, release map[s
 	if err != nil {
 		t.Fatal(err)
 	}
-	problems, notes, checked, err = e.switcher().unitEnvProblems(rel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return problems, notes, checked
+	return e.switcher().unitEnvProblems(rel)
 }
 
 func TestUnitEnvSources(t *testing.T) {
@@ -213,7 +229,10 @@ func TestUnitEnvSources(t *testing.T) {
 		name    string
 		unit    string
 		host    map[string]string
+		links   map[string]string // host symbolic links: path below the root -> target
 		release map[string]string
+		// wantErr: a string the refusal of the check holds, with no problems.
+		wantErr string
 		// bad: strings each problem line must hold, one problem per entry.
 		bad     [][]string
 		notes   int
@@ -280,10 +299,61 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "host drop-in resets Environment", unit: head + "Environment=A=1\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/systemd/system/app.service.d/r.conf": "[Service]\nEnvironment=\n"}, checked: 1,
 			bad: [][]string{{"$A"}}},
+		// Links as systemd follows them (hostpath.go): an absolute target
+		// starts again at the root.
+		{name: "absolute link to an environment file", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"srv/real.env": "A=1\n"}, links: map[string]string{"etc/app.env": "/srv/real.env"}, checked: 1},
+		{name: "absolute link in a folder of the path", unit: head + "EnvironmentFile=/etc/app.d/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"srv/app.d/app.env": "A=1\n"}, links: map[string]string{"etc/app.d": "/srv/app.d"}, checked: 1},
+		{name: "relative link and a chain of links", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			host:  map[string]string{"srv/real.env": "A=1\n"},
+			links: map[string]string{"etc/app.env": "step.env", "etc/step.env": "../srv/real.env"}, checked: 1},
+		{name: "link to an environment file that lacks the variable", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"srv/real.env": "B=1\n"}, links: map[string]string{"etc/app.env": "/srv/real.env"}, checked: 1,
+			bad: [][]string{{"$A", "/etc/app.env", "no A line"}}},
+		{name: "absolute link in a glob", unit: head + "EnvironmentFile=/etc/app.d/*.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"srv/real.env": "A=1\n"}, links: map[string]string{"etc/app.d/10.env": "/srv/real.env"}, checked: 1},
+		{name: "environment file linked to /dev/null sets nothing", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			links: map[string]string{"etc/app.env": "/dev/null"}, checked: 1,
+			bad: [][]string{{"$A", "/etc/app.env", "no A line"}}},
+		{name: "link that leaves the root is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			links: map[string]string{"etc/app.env": "../../outside.env"}, wantErr: "leads out of the root"},
+		{name: "link loop is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			links: map[string]string{"etc/app.env": "app.env"}, wantErr: "too many levels"},
+		{name: "masked host drop-in sets nothing", unit: head + "ExecStart=/bin/app $A\n",
+			links: map[string]string{"etc/systemd/system/app.service.d/vendor.conf": "/dev/null"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "masked host drop-in by a relative link", unit: head + "ExecStart=/bin/app $A\n",
+			links: map[string]string{"etc/systemd/system/app.service.d/vendor.conf": "../../../../dev/null"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "masked host drop-in hides the release's of the same name", unit: head + "ExecStart=/bin/app $A\n",
+			release: map[string]string{"etc/systemd/system/app.service.d/a.conf": "[Service]\nEnvironment=A=1\n"},
+			links:   map[string]string{"etc/systemd/system/app.service.d/a.conf": "/dev/null"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "masked drop-in leaves the others", unit: head + "ExecStart=/bin/app $A\n",
+			host:  map[string]string{"etc/systemd/system/app.service.d/b.conf": "[Service]\nEnvironment=A=1\n"},
+			links: map[string]string{"etc/systemd/system/app.service.d/a.conf": "/dev/null"}, checked: 1},
+		{name: "drop-in folder is a link", unit: head + "ExecStart=/bin/app $A\n",
+			host:  map[string]string{"srv/dropins/gate.conf": "[Service]\nEnvironment=A=1\n"},
+			links: map[string]string{"etc/systemd/system/app.service.d": "/srv/dropins"}, checked: 1},
+		{name: "drop-in linked to a file", unit: head + "ExecStart=/bin/app $A\n",
+			host:  map[string]string{"srv/gate.conf": "[Service]\nEnvironment=A=1\n"},
+			links: map[string]string{"etc/systemd/system/app.service.d/gate.conf": "/srv/gate.conf"}, checked: 1},
+		{name: "drop-in link that leaves the root is refused", unit: head + "ExecStart=/bin/app $A\n",
+			links: map[string]string{"etc/systemd/system/app.service.d/gate.conf": "../../../../../outside.conf"}, wantErr: "leads out of the root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			problems, notes, checked := problemsOf(t, tc.unit, tc.host, tc.release)
-			t.Logf("problems %q notes %q", problems, notes)
+			problems, notes, checked, err := problemsWith(t, tc.unit, tc.host, tc.links, tc.release)
+			t.Logf("problems %q notes %q err %v", problems, notes, err)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), CodeUnitEnv) || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("error %v, want %s with %q", err, CodeUnitEnv, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(problems) != len(tc.bad) {
 				t.Fatalf("%d problems, want %d: %q", len(problems), len(tc.bad), problems)
 			}

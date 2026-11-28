@@ -398,11 +398,21 @@ func (u *unitModel) references() ([]string, map[string]string) {
 }
 
 // hostFile reads the regular file abs of the host, below the switch's root,
-// of at most maxEnvSource bytes.
+// of at most maxEnvSource bytes. A link on the way is followed as systemd
+// follows it (see resolveHost); a path that ends at /dev/null reads as an
+// empty file.
 func hostFile(r *os.Root, abs string) ([]byte, error) {
-	rel := strings.TrimPrefix(path.Clean("/"+abs), "/")
-	if rel == "" {
-		rel = "."
+	rel, err := resolveHost(r, abs)
+	if err != nil {
+		return nil, err
+	}
+	if rel == devNull {
+		return nil, nil
+	}
+	if fi, err := r.Lstat(rel); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
 	}
 	f, err := r.Open(rel)
 	if err != nil {
@@ -469,7 +479,7 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 	}
 	if hostRoot != nil {
 		dir := path.Join("etc/systemd/system", name+".d")
-		if f, err := hostRoot.Open(dir); err == nil {
+		if f, err := openHostDir(hostRoot, dir); err == nil {
 			ents, _ := f.ReadDir(-1)
 			f.Close()
 			for _, e := range ents {
@@ -603,6 +613,16 @@ func quoteAll(ss []string) string {
 	return strings.Join(out, ", ")
 }
 
+// openHostDir opens the folder abs of the host (a path with or without its
+// leading slash), following the links on the way as resolveHost does.
+func openHostDir(r *os.Root, abs string) (*os.File, error) {
+	rel, err := resolveHost(r, abs)
+	if err != nil {
+		return nil, err
+	}
+	return r.Open(rel)
+}
+
 // globHost returns the files of the host an EnvironmentFile= path names: the
 // file itself, or the regular files a glob in its last component matches.
 // A missing file or folder is no file.
@@ -612,14 +632,23 @@ func globHost(r *os.Root, p string) ([]string, error) {
 	}
 	dir, base := path.Split(path.Clean(p))
 	if !strings.ContainsAny(base, "*?[") {
-		info, err := r.Stat(strings.TrimPrefix(path.Clean(p), "/"))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil, nil
-		case err != nil:
+		rel, err := resolveHost(r, p)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil
+			}
 			return nil, err
-		case info.IsDir():
-			return nil, errors.New("is a folder")
+		}
+		if rel != devNull {
+			info, err := r.Lstat(rel)
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				return nil, nil
+			case err != nil:
+				return nil, err
+			case info.IsDir():
+				return nil, errors.New("is a folder")
+			}
 		}
 		return []string{path.Clean(p)}, nil
 	}
@@ -627,7 +656,7 @@ func globHost(r *os.Root, p string) ([]string, error) {
 	if rel == "" {
 		rel = "."
 	}
-	f, err := r.Open(rel)
+	f, err := openHostDir(r, rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
