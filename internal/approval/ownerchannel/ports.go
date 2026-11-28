@@ -100,6 +100,15 @@ type Source struct {
 	PID    int64
 	TTY    string
 	Client string
+	// Principal is the enrolled control principal the connection belongs to
+	// ([record.ValidPrincipalID]), as the caller proved it, or empty for the
+	// scratch owner channel. The service inspects no peer and takes it as
+	// given. A connection sees, decides and is told of the cards and the
+	// seat credentials of its own principal only: a card or a credential of
+	// another is answered as one that is not there, and a connection with no
+	// principal meets the legacy cards and credentials that are bound to
+	// none.
+	Principal string
 }
 
 // Merger builds the merge commit of a feature on the host and pins it. The
@@ -319,6 +328,11 @@ type Collected struct {
 	Note record.Text
 	// At is when the daemon collected the request.
 	At time.Time
+	// Principal is the enrolled control principal the request belongs to
+	// ([record.ValidPrincipalID]), or empty for a request of the scratch owner
+	// channel. It is the card's principal for good: it is journaled with the
+	// request's count, and the card is shown to that principal only.
+	Principal string
 }
 
 // Config is what a [Service] is made from.
@@ -393,8 +407,26 @@ type Config struct {
 	WaitMax int
 
 	// Notice, when set, is called with a host-written line for each thing
-	// the operator should see: an alert, a failed reply.
+	// the operator should see: an alert, a failed reply. The operator is not a
+	// principal: it is told of everything.
 	Notice func(line string)
+	// NoticeFor, when set, is called with the same line as Notice for a line
+	// that is about one card, request or seat credential, and with that
+	// card's or credential's principal ("" for a legacy one). It is where a
+	// seat's own notices come from: a line about a card or a credential of
+	// one principal never reaches the notices of another, and a line that is
+	// about the host and no principal is only Notice's.
+	NoticeFor func(principal, line string)
+	// PrincipalOf, when set, says whose a pending record is when the journal
+	// has no count for it: a card the door holds whose count was never
+	// written, because the daemon stopped between the plan and the count.
+	// ok false says the host cannot tell, and the card is then shown to no
+	// one and cannot be decided until it can. Without PrincipalOf a card the
+	// journal has no principal for is a legacy card, bound to none: the
+	// scratch owner channel's, so [Service.Submit] refuses a request that
+	// names a principal ([ErrNoPrincipalOf]) and no managed card can fall back
+	// to that channel.
+	PrincipalOf func(project, requestID string) (principal string, ok bool)
 	// Fault is for tests. When set it is called with the name of a point
 	// between two steps; a non-nil answer stops the service there, as a
 	// crash would, and every later call is refused with [ErrStopped].

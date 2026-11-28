@@ -326,6 +326,27 @@ type BindSourcesEvidence struct {
 	// source bound by path, a descriptor without its walk or used twice, or
 	// another walk. Absent when the plan was not built or verified.
 	NoAtaniqSourceBoundByPath *bool `json:"no_ataniq_source_bound_by_path,omitempty"`
+
+	// ArgvBindCount is the number of mounts with a source (--ro-bind, --bind,
+	// --ro-bind-fd, --bind-fd) in the bubblewrap arguments, counted from their
+	// text and not from the table the facts of Sources are made from. Absent
+	// when no plan was built, or when ArgvProblem says the arguments could not
+	// be read back.
+	ArgvBindCount *int `json:"argv_bind_count,omitempty"`
+	// FactsComplete says every source-bearing mount of the arguments has
+	// exactly one fact in Sources, from the same source, and no fact stands
+	// for a mount the arguments do not make. Absent when the check that makes
+	// the facts did not run (LinksChecked is false) or the count is absent.
+	FactsComplete *bool `json:"facts_complete,omitempty"`
+	// OmittedFacts are the insides the arguments bind from a source with no
+	// fact in Sources; UnexpectedFacts the insides with a fact the arguments
+	// do not account for; MismatchedFacts the insides whose fact names another
+	// source than the arguments bind.
+	OmittedFacts    []string `json:"omitted_facts,omitempty"`
+	UnexpectedFacts []string `json:"unexpected_facts,omitempty"`
+	MismatchedFacts []string `json:"mismatched_facts,omitempty"`
+	// ArgvProblem is why the arguments could not be read back for the count.
+	ArgvProblem string `json:"argv_problem,omitempty"`
 }
 
 // PlantFact is what case S21 found for one path and one kind of plant: a
@@ -399,6 +420,25 @@ type PlantedPathsEvidence struct {
 	OtherRuntime string            `json:"other_runtime,omitempty"`
 	Plants       []PlantFact       `json:"plants"`
 	NotCovered   []PlantNotCovered `json:"not_covered"`
+
+	// ArgvMountPoints is the number of mount points the bubblewrap arguments
+	// make inside a folder bound read-write, computed from their text and not
+	// from mountpoints.List, which is the list the start walk and this case
+	// both use. Absent when the arguments could not be read back (ArgvProblem)
+	// or the case did not get as far as listing the paths.
+	ArgvMountPoints *int `json:"argv_mount_points,omitempty"`
+	// PathsCovered says the configured runtime's plants are at exactly those
+	// mount points and the folders between a read-write root and one of them
+	// (the tree's .git). Absent when ArgvMountPoints is.
+	PathsCovered *bool `json:"paths_covered,omitempty"`
+	// UnplantedPoints are the mount points of the arguments the case did not
+	// list for a plant (a path the start walk does not look at either);
+	// UnexpectedPaths are the listed paths that are no mount point of the
+	// arguments.
+	UnplantedPoints []string `json:"unplanted_points,omitempty"`
+	UnexpectedPaths []string `json:"unexpected_paths,omitempty"`
+	// ArgvProblem is why the arguments could not be read back.
+	ArgvProblem string `json:"argv_problem,omitempty"`
 }
 
 // Summary is summary.json.

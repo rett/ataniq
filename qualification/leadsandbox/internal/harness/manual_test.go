@@ -80,9 +80,27 @@ func TestManualCoversEveryCaseAndEvidenceFile(t *testing.T) {
 			t.Errorf("the manual does not mention %q", s)
 		}
 	}
+	g1Results, s21Results := harness.CaseResultIDsForTest()
+	if len(g1Results) != 3 || len(s21Results) != 4 {
+		t.Fatalf("the manual says case G1 has three results and case S21 four: %v, %v", g1Results, s21Results)
+	}
+	// The results of case G1 are the three the harness writes, and the manual
+	// names the keys of the count it makes again from the bubblewrap arguments.
+	for _, s := range append(g1Results[:3:3], "argv_bind_count", "facts_complete", "omitted_facts", "unexpected_facts", "mismatched_facts", "argv_problem") {
+		if !strings.Contains(m, s) {
+			t.Errorf("the manual does not mention %q", s)
+		}
+	}
 	// Case S21 is not in the evidence tables of the other cases: its row names
 	// its results and the suffix of the entries it sets aside.
 	for _, s := range []string{"planted-paths-refused", "planted-paths-refused-other-runtime", "planted-paths-restored", harness.PlantAsideSuffix, "folders_as_found", "not_covered"} {
+		if !strings.Contains(m, s) {
+			t.Errorf("the manual does not mention %q", s)
+		}
+	}
+	// The fourth result of case S21 and the keys of the oracle that holds the
+	// paths against the bubblewrap arguments.
+	for _, s := range append(s21Results[:4:4], "argv_mount_points", "paths_covered", "unplanted_points", "unexpected_paths", "argv_problem") {
 		if !strings.Contains(m, s) {
 			t.Errorf("the manual does not mention %q", s)
 		}

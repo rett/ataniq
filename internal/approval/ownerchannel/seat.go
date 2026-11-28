@@ -89,12 +89,13 @@ func (g Gate) check() error {
 }
 
 // seatOnly refuses a source that is not a seat: its surface must be
-// [SurfaceSeat], its session well formed, and it never the decider.
+// [SurfaceSeat], its session well formed, and it never the decider; and a
+// principal it names must be of its form ([ErrPrincipal]).
 func seatOnly(src Source) error {
 	if src.Surface != SurfaceSeat || src.Decider || !presence.ValidSession(src.Session) {
 		return ErrNotSeat
 	}
-	return nil
+	return checkPrincipal(src.Principal)
 }
 
 // assertionShaped reports whether an assertion is within the bounds of
@@ -125,16 +126,19 @@ func inputOf(a ownerwire.Assertion) credkind.AssertionInput {
 	}
 }
 
-// seatKey finds the credential with this display id on the list: one that is
-// not on it is [ErrKeyUnknown], one that is revoked [ErrKeyRevoked], and a list
-// that cannot be used [ErrKeysUnavailable].
-func (s *Service) seatKey(id string) (ownerjournal.StoredKey, error) {
+// seatKey finds the credential with this display id on the list, among the
+// credentials of a principal: one that is not on it is [ErrKeyUnknown], one
+// that is revoked [ErrKeyRevoked], and a list that cannot be used
+// [ErrKeysUnavailable]. A credential of another principal, and a legacy one
+// asked for by a principal, are not on it as far as the caller can tell: they
+// are [ErrKeyUnknown], whether they were revoked or not.
+func (s *Service) seatKey(principal, id string) (ownerjournal.StoredKey, error) {
 	_, keys, err := s.usableKeys()
 	if err != nil {
 		return ownerjournal.StoredKey{}, err
 	}
 	for _, k := range keys {
-		if k.ID == id {
+		if k.ID == id && keyOf(k, principal) {
 			if k.Revoked {
 				return ownerjournal.StoredKey{}, ErrKeyRevoked
 			}
@@ -197,7 +201,7 @@ func (s *Service) verified(k ownerjournal.StoredKey, res credkind.Result, sessio
 	}
 	highest := max(stored, s.counters[k.ID])
 	if (res.Counter != 0 || highest != 0) && res.Counter <= highest {
-		s.notice("the passkey " + k.ID + " reported a sign counter that did not grow, through gate session " + session + ": it may have been copied; it was not refused")
+		s.noticeAbout(k.Principal, "the passkey "+k.ID+" reported a sign counter that did not grow, through gate session "+session+": it may have been copied; it was not refused")
 	}
 	if res.Counter > s.counters[k.ID] {
 		if s.counters == nil {
@@ -217,11 +221,11 @@ func (s *Service) verified(k ownerjournal.StoredKey, res credkind.Result, sessio
 				s.roomTold = map[string]bool{}
 			}
 			s.roomTold[k.ID] = true
-			s.notice("the list of deciding keys has no room left for the sign counter of the passkey " + k.ID +
+			s.noticeAbout(k.Principal, "the list of deciding keys has no room left for the sign counter of the passkey "+k.ID+
 				": its highest counter is kept in memory only, until the daemon restarts, so after a restart a copy of it may go untold; a passkey that reports no counter, as a phone's synced passkey does, is not affected")
 		}
 	default:
-		s.notice("the sign counter of the passkey " + k.ID + " could not be kept: " + keysErr(err).Error())
+		s.noticeAbout(k.Principal, "the sign counter of the passkey "+k.ID+" could not be kept: "+keysErr(err).Error())
 	}
 }
 
@@ -252,7 +256,7 @@ func (s *Service) SeatLoginChallenge(ctx context.Context, src Source, g Gate) (o
 	}
 	allow := [][]byte{}
 	for i := len(keys) - 1; i >= 0 && len(allow) < ownerwire.MaxLoginAllow; i-- {
-		if k := keys[i]; !k.Revoked && s.kindAccepted(k.Kind, "") {
+		if k := keys[i]; !k.Revoked && keyOf(k, src.Principal) && s.kindAccepted(k.Kind, "") {
 			allow = append(allow, bytes.Clone(k.CredentialID))
 		}
 	}
@@ -265,7 +269,7 @@ func (s *Service) SeatLoginChallenge(ctx context.Context, src Source, g Gate) (o
 		return ownerwire.SeatLoginChallengeResult{}, err
 	}
 	raw, wall := s.nowBoth()
-	e := &challengeEntry{kind: challengeLogin, session: src.Session, nonce: nonce, challenge: ch,
+	e := &challengeEntry{kind: challengeLogin, session: src.Session, principal: src.Principal, nonce: nonce, challenge: ch,
 		ends: raw.Add(ChallengeLife), endsWall: wall.Add(ChallengeLife)}
 	if err := s.seat.add(e, raw); err != nil {
 		return ownerwire.SeatLoginChallengeResult{}, err
@@ -307,7 +311,10 @@ func (s *Service) SeatLogin(ctx context.Context, src Source, g Gate, p ownerwire
 	if err != nil {
 		return ownerwire.SeatLoginResult{}, err
 	}
-	k, err := s.seatKey(ownerjournal.KeyDisplayID(p.Assertion.CredentialID))
+	if e.principal != src.Principal {
+		return ownerwire.SeatLoginResult{}, ErrChallengeStale
+	}
+	k, err := s.seatKey(src.Principal, ownerjournal.KeyDisplayID(p.Assertion.CredentialID))
 	if err != nil {
 		return ownerwire.SeatLoginResult{}, err
 	}
@@ -363,7 +370,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 		return ownerwire.SeatChallengeResult{}, ErrSeatParams
 	}
 	f := p.Frame
-	shown, pending, err := s.lookup(ctx, f.ID)
+	shown, pending, err := s.lookupAs(ctx, src.Principal, f.ID)
 	switch {
 	case err == nil:
 	case isVoid(err):
@@ -382,7 +389,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 	if r, ok := s.indexed(pending.ID); ok && r.decided && !r.delivered {
 		return ownerwire.SeatChallengeResult{}, refuse(record.CodeDecisionInvalid, "a decision for this card is already on its way to the door")
 	}
-	k, err := s.seatKey(p.Credential)
+	k, err := s.seatKey(src.Principal, p.Credential)
 	if err != nil {
 		return ownerwire.SeatChallengeResult{}, err
 	}
@@ -435,7 +442,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 		return ownerwire.SeatChallengeResult{}, refuse(record.CodeDecisionInvalid, detailOf(err))
 	}
 	raw, wall := s.nowBoth()
-	e := &challengeEntry{kind: challengeDecision, session: src.Session, nonce: nonce, challenge: ch,
+	e := &challengeEntry{kind: challengeDecision, session: src.Session, principal: src.Principal, nonce: nonce, challenge: ch,
 		ends: raw.Add(ChallengeLife), endsWall: wall.Add(ChallengeLife),
 		credential: k.ID, pendingID: pending.ID, project: project}
 	if err := s.seat.add(e, raw); err != nil {
@@ -512,6 +519,9 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	if err != nil {
 		return ownerwire.DecideResult{}, err
 	}
+	if e.principal != src.Principal {
+		return ownerwire.DecideResult{}, ErrChallengeStale
+	}
 	// 3.
 	f := p.Frame
 	if err := ownerwire.CheckDecisionFrame(f); err != nil {
@@ -521,7 +531,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	if ownerjournal.KeyDisplayID(p.Assertion.CredentialID) != e.credential {
 		return ownerwire.DecideResult{}, fmt.Errorf("%w: %w", ErrAssertionInvalid, errOtherCredential)
 	}
-	k, err := s.seatKey(e.credential)
+	k, err := s.seatKey(src.Principal, e.credential)
 	if err != nil {
 		return ownerwire.DecideResult{}, err
 	}
@@ -555,7 +565,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	defer s.dmu.Unlock()
 	now := s.now()
 	r := &refusal{s: s, src: src, id: f.ID, now: now}
-	shown, pending, perr := s.lookup(ctx, f.ID)
+	shown, pending, perr := s.lookupAs(ctx, src.Principal, f.ID)
 	switch {
 	case perr == nil:
 		r.project = pending.Binding.Project
@@ -578,7 +588,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 		},
 		seen: ownerjournal.Seen{Evidence: evidence},
 		recheck: func() error {
-			_, err := s.seatKey(e.credential)
+			_, err := s.seatKey(src.Principal, e.credential)
 			return err
 		},
 	})

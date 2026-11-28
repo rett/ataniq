@@ -269,7 +269,7 @@ func (s *Service) block(ctx context.Context, d ownerjournal.DoorDecision) error 
 	s.mu.Lock()
 	s.idx.alerted[d.ID] = true
 	s.mu.Unlock()
-	s.notice("an approval was decided at the door with no decision in the journal: " + d.ID)
+	s.noticeAboutCard(d.ID, "an approval was decided at the door with no decision in the journal: "+d.ID)
 	return nil
 }
 
@@ -281,7 +281,21 @@ func (s *Service) countOne(ctx context.Context, p record.Pending) error {
 	if counted || p.Binding.Summary == nil {
 		return nil
 	}
-	if err := s.countPending(ctx, p.Binding.Project, p.RequestID, p, true); err != nil {
+	// A card the journal has no count for is counted for the principal the
+	// host says it belongs to. A host that cannot say leaves it uncounted and
+	// shown to no one, and the tick asks again.
+	principal, known := s.principalOfCard(p)
+	if !known {
+		s.mu.Lock()
+		told := s.unnamed[p.ID]
+		s.unnamed[p.ID] = true
+		s.mu.Unlock()
+		if !told {
+			s.notice("a pending record has no principal the host can name, and is shown to no one: " + p.ID)
+		}
+		return nil
+	}
+	if err := s.countPending(ctx, p.Binding.Project, p.RequestID, principal, p, true); err != nil {
 		return err
 	}
 	return s.syncIndex(ctx)

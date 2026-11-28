@@ -1423,3 +1423,16 @@ func TestLeadBytesPrintEscaped(t *testing.T) {
 		t.Error("printing changed the Text")
 	}
 }
+
+func TestValidPrincipalID(t *testing.T) {
+	for _, s := range []string{"a", "desk-one", "0", "a-b-9", strings.Repeat("p", 64)} {
+		if !ValidPrincipalID(s) {
+			t.Errorf("%q is refused", s)
+		}
+	}
+	for _, s := range []string{"", "Desk", "desk one", "a/b", "a_b", "a.b", "dé", "a\n", strings.Repeat("p", 65)} {
+		if ValidPrincipalID(s) {
+			t.Errorf("%q is taken", s)
+		}
+	}
+}

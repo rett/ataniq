@@ -96,8 +96,18 @@ const chatSampleTries = 4
 // as every look makes. WaitPending, which seats and callers of earlier
 // builds use, is unchanged and still recovers.
 func (s *Service) WaitPendingChat(ctx context.Context, since string, chat int64, src ChatCursor) (ownerwire.SeatWaitResult, error) {
+	return s.WaitPendingChatAs(ctx, "", since, chat, src)
+}
+
+// WaitPendingChatAs is [Service.WaitPendingChat] for a connection of a
+// principal, with the pending set of [Service.WaitPendingAs]. The chat cursor
+// is the port's own and is not a principal's.
+func (s *Service) WaitPendingChatAs(ctx context.Context, principal, since string, chat int64, src ChatCursor) (ownerwire.SeatWaitResult, error) {
+	if err := checkPrincipal(principal); err != nil {
+		return ownerwire.SeatWaitResult{}, err
+	}
 	return s.held(ctx, func(ctx context.Context) (ownerwire.SeatWaitResult, error) {
-		return s.waitPendingChat(ctx, since, chat, src)
+		return s.waitPendingChat(ctx, principal, since, chat, src)
 	})
 }
 
@@ -197,12 +207,12 @@ func answerWith(r ownerwire.SeatWaitResult, v int64, ok bool) ownerwire.SeatWait
 	return r
 }
 
-func (s *Service) waitPendingChat(ctx context.Context, since string, chat int64, src ChatCursor) (ownerwire.SeatWaitResult, error) {
+func (s *Service) waitPendingChat(ctx context.Context, principal, since string, chat int64, src ChatCursor) (ownerwire.SeatWaitResult, error) {
 	w := &s.wait
 	clk := w.clock()
 	cs := &chatSource{src: src}
 	due := clk.Now().Add(WaitChatGap)
-	snap, _, err := s.lookFor(ctx, nil, false)
+	snap, _, err := s.lookFor(ctx, principal, nil, false)
 	if err != nil {
 		return ownerwire.SeatWaitResult{}, err
 	}
@@ -248,7 +258,7 @@ func (s *Service) waitPendingChat(ctx context.Context, since string, chat int64,
 			// A poke came after the look began: look again, as the floor
 			// allows. A hold that ends while the floor is waited out
 			// answers what was last seen.
-			next, ended, err := s.lookFor(ctx, end.C(), false)
+			next, ended, err := s.lookFor(ctx, principal, end.C(), false)
 			if err != nil {
 				return ownerwire.SeatWaitResult{}, err
 			}
@@ -335,7 +345,7 @@ func (s *Service) waitPendingChat(ctx context.Context, since string, chat int64,
 			expT = nil
 			s.poke()
 		case <-end.C():
-			last, _, err := s.lookFor(ctx, nil, false)
+			last, _, err := s.lookFor(ctx, principal, nil, false)
 			if err != nil {
 				return ownerwire.SeatWaitResult{}, err
 			}
