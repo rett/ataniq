@@ -5,7 +5,7 @@ doctype: explanation
 ---
 ## 1. Licence
 
-Ataniq is released under the MIT licence. The text is in the `LICENSE` file of the [repository](https://github.com/rett/ataniq). The licence applies to the code and to these pages.
+Ataniq is released under the MIT licence. The text is in the `LICENSE` file of the [repository](https://github.com/rett/ataniq). The licence covers the software and its documentation, including these pages.
 
 ## 2. Status
 
@@ -24,9 +24,12 @@ When these pages and the repository's guides disagree, the code and its guides a
 
 The pages are written by hand and checked before they are published. The checks cover form, not truth:
 
-- each page has front matter with a title, a description of 120 to 155 characters and a document type;
-- each page except the home page ends with a See also list;
+- each page has front matter with a title and a description (the build warns when a description is not 120 to 155 characters, and refuses a document type it does not know);
+- no two pages have the same title;
+- each link to another page or file of the site resolves;
 - no page contains a word from the site's list of forbidden strings, such as private paths, addresses and key markers.
+
+By convention, each page except the home page ends with a See also list. No check enforces it.
 
 The site's build also checks the generated output. No check runs a command shown on a page, and no check establishes that a page is accurate or complete. A careful reader still has to compare a page with the repository. Read the guide in the repository before you rely on a detail.
 
@@ -34,7 +37,7 @@ The pages use placeholders in capitals, such as `DIR`, `PROJECT` and `FILE`, for
 
 ## 5. Which release a page describes
 
-The site's configuration names the release the pages describe. The pages were written from the repository's `develop` branch, which can be ahead of that release. The releases page is generated from `CHANGELOG.md` at that release, and says "unreleased" when the release has no tag yet. If you run another build, compare the page with the [releases](/releases/) page.
+The site's configuration names the release the pages describe. The pages were written from the repository's `develop` branch, which can be ahead of that release. The releases page is generated from `CHANGELOG.md` at that release's tag and lists released versions only. If the release has no tag yet, the build uses `develop` instead, and the footer of each page says "unreleased". If you run a different release of Ataniq, check the [releases](/releases/) page for what changed since the release these pages describe.
 
 ## 6. Report a problem
 
