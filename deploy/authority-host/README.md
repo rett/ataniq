@@ -450,8 +450,12 @@ are stopped and decisions stay inhibited, see step 4).
    - A variable is set when an `Environment=` line, a `PassEnvironment=`
      name or a line of an environment file gives it a value; the files are
      read in the order listed, a later one overriding an earlier one and
-     all of them overriding `Environment=`, as systemd does, and an empty
-     `Environment=` or `EnvironmentFile=` line drops what came before it.
+     all of them overriding `Environment=`, which overrides the
+     `PassEnvironment=` names, as systemd does. An empty `Environment=`,
+     `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
+     in its own list only: an empty `Environment=` keeps the
+     `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
+     `Environment=` gave.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
    - A symbolic link on the way to an environment file or a drop-in is

@@ -33,7 +33,10 @@ import (
 //   - A variable the unit's Environment= lines, PassEnvironment= names or
 //     EnvironmentFile= files give a non-empty value is set. Files are read
 //     in order and a later setting overrides an earlier one; a file's
-//     setting overrides Environment=, as systemd does.
+//     setting overrides Environment=, which overrides PassEnvironment=, as
+//     systemd does. An empty Environment= line drops what the Environment=
+//     lines before it gave and an empty PassEnvironment= line what the
+//     PassEnvironment= lines gave; neither touches the other's list.
 //   - A variable given an empty value (NAME= or NAME="") is defined but
 //     empty. A required variable that is empty is refused, as one that is
 //     missing is: the program would get nothing, as it would without the
@@ -315,14 +318,15 @@ type envFileRef struct {
 // unitModel is what the check reads of one unit.
 type unitModel struct {
 	name     string
-	env      map[string]envSource // Environment= and PassEnvironment=
+	env      map[string]envSource // Environment=
+	pass     map[string]envSource // PassEnvironment=, a list of its own
 	files    []envFileRef
 	byKey    map[string][]string // Exec key -> its command lines
 	optional map[string]bool
 }
 
 func newUnitModel(name string) *unitModel {
-	return &unitModel{name: name, env: map[string]envSource{}, byKey: map[string][]string{}, optional: map[string]bool{}}
+	return &unitModel{name: name, env: map[string]envSource{}, pass: map[string]envSource{}, byKey: map[string][]string{}, optional: map[string]bool{}}
 }
 
 // apply reads the text of the unit file or drop-in from origin into the
@@ -369,9 +373,15 @@ func (u *unitModel) apply(origin, text string) {
 				}
 			}
 		case key == "PassEnvironment":
+			// A list of its own: an empty line resets it alone, and an empty
+			// Environment= does not reset it.
+			if value == "" {
+				u.pass = map[string]envSource{}
+				continue
+			}
 			for _, w := range splitWords(value) {
 				if envName(w) {
-					u.env[w] = envSource{origin: "PassEnvironment= of " + origin}
+					u.pass[w] = envSource{origin: "PassEnvironment= of " + origin}
 				}
 			}
 		case key == "EnvironmentFile":
@@ -554,6 +564,9 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			continue
 		}
 		vars := map[string]envSource{}
+		// The order of systemd's environment: the names PassEnvironment=
+		// takes, then Environment=, then the files.
+		maps.Copy(vars, u.pass)
 		maps.Copy(vars, u.env)
 		var read, missing, optMissing []string
 		unresolved := false
