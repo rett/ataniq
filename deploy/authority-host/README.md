@@ -432,9 +432,9 @@ are stopped and decisions stay inhibited, see step 4).
    Last, in a switch forward, comes the unit environment check: for each
    service unit of the release, the switch reads the variables its
    `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
-   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to,
-   `${NAME}` and `$NAME`, and the `Environment=` lines, `PassEnvironment=`
-   names and `EnvironmentFile=` files the unit and its drop-ins (the
+   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
+   (see the rules below for what systemd expands), and the `Environment=`
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
    release's and the host's own, `/etc/systemd/system/UNIT.d/*.conf`) name,
    read as they are on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
@@ -476,6 +476,12 @@ are stopped and decisions stay inhibited, see step 4).
      the last component is matched on the host. A path with a specifier
      other than `%%` cannot be resolved: the check says so and refuses no
      variable of that unit.
+   - Only what systemd expands is counted. The line is split into words
+     first: `$NAME` counts when it is the whole word (quotes removed), and
+     `${NAME}` anywhere in a word. `--opt=$NAME` is not expanded by systemd,
+     and a command run through a shell (`/bin/sh -c 'exec app $NAME'`) is one
+     word the shell expands itself, so neither is counted. A line whose
+     executable has the prefix `:` is not expanded at all and is skipped.
    - The variables systemd sets for a service itself (`$MAINPID`, `$HOME`,
      `$USER`, `$INVOCATION_ID`, `$RUNTIME_DIRECTORY` and the like) need no
      source, and `$$` is a literal dollar sign.

@@ -113,37 +113,62 @@ func envName(s string) bool {
 }
 
 // envRefs returns the variables an Exec line refers to, as systemd expands
-// them: ${NAME} and $NAME, with $$ a literal dollar sign.
+// them (replace_env_argv in its env-util.c):
+//
+//   - The line is split into words first, quotes removed.
+//   - A word that is exactly $NAME is replaced by the variable; $NAME inside
+//     a longer word (--opt=$NAME) is not expanded, and neither is anything
+//     in a word that begins with $ but not $$ or ${.
+//   - ${NAME} is expanded anywhere in any other word, and $$ is a literal
+//     dollar sign.
+//   - A line whose executable carries the prefix ":" is not expanded at all.
+//
+// A command run through a shell (sh -c 'exec app $A') is one word of the
+// line: the shell expands what is in it, with its own defaults, so it is not
+// counted.
 func envRefs(line string) []string {
+	rest := strings.TrimLeft(line, " \t")
+	for len(rest) > 0 && strings.IndexByte("@-:+!", rest[0]) >= 0 {
+		if rest[0] == ':' {
+			return nil
+		}
+		rest = rest[1:]
+	}
 	var names []string
-	for i := 0; i < len(line); i++ {
-		if line[i] != '$' {
+	for _, w := range splitWords(rest) {
+		names = append(names, wordRefs(w)...)
+	}
+	return names
+}
+
+// wordRefs returns the variables one word of an Exec line refers to.
+func wordRefs(w string) []string {
+	if len(w) > 1 && w[0] == '$' && w[1] != '{' && w[1] != '$' {
+		if envName(w[1:]) {
+			return []string{w[1:]}
+		}
+		return nil
+	}
+	var names []string
+	for i := 0; i < len(w); i++ {
+		if w[i] != '$' {
 			continue
 		}
 		i++
-		if i >= len(line) {
+		if i >= len(w) {
 			break
 		}
-		switch {
-		case line[i] == '$':
-		case line[i] == '{':
-			end := strings.IndexByte(line[i:], '}')
+		switch w[i] {
+		case '$':
+		case '{':
+			end := strings.IndexByte(w[i:], '}')
 			if end < 0 {
 				return names
 			}
-			if n := line[i+1 : i+end]; envName(n) {
+			if n := w[i+1 : i+end]; envName(n) {
 				names = append(names, n)
 			}
 			i += end
-		default:
-			j := i
-			for j < len(line) && (envName(line[j:j+1]) || line[j] >= '0' && line[j] <= '9') {
-				j++
-			}
-			if envName(line[i:j]) {
-				names = append(names, line[i:j])
-			}
-			i = j - 1
 		}
 	}
 	return names

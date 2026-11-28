@@ -247,6 +247,19 @@ func TestUnitEnvSources(t *testing.T) {
 		{name: "Environment line", unit: head + "Environment=A=1 \"B=two words\"\nExecStart=/bin/app $A $B\n", checked: 2},
 		{name: "PassEnvironment", unit: head + "PassEnvironment=A\nExecStart=/bin/app $A\n", checked: 1},
 		{name: "systemd's own", unit: head + "ExecStart=/bin/app $MAINPID $HOME\nExecReload=/bin/kill -HUP $MAINPID\n"},
+		// What systemd expands (envRefs): $NAME only as a whole word, ${NAME}
+		// anywhere, nothing after the ":" prefix, nothing inside a shell's word.
+		{name: "braceless inside a word is not counted", unit: head + "ExecStart=/bin/app --opt=$A\n"},
+		{name: "braces inside a word are counted", unit: head + "ExecStart=/bin/app --opt=${A}\n", checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "a shell's word is not counted", unit: head + "ExecStart=/bin/sh -c 'exec /bin/app $A ${B:-x}'\n"},
+		{name: "colon prefix expands nothing", unit: head + "ExecStart=:/bin/app $A ${B}\n"},
+		{name: "colon among other prefixes expands nothing", unit: head + "ExecStart=-:/bin/app $A\n"},
+		{name: "other prefixes still expand", unit: head + "ExecStart=-@/bin/app app $A\n", checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "a quoted whole word is counted", unit: head + "ExecStart=/bin/app \"$A\"\n", checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "a word that is not only a name is not counted", unit: head + "ExecStart=/bin/app $A,x $B${C}\n"},
 		{name: "literal dollar", unit: head + "ExecStart=/bin/sh -c 'echo $$HOME $${X}'\n"},
 		{name: "required empty is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/app.env": "A=\n"}, checked: 1,
@@ -371,6 +384,37 @@ func TestUnitEnvSources(t *testing.T) {
 				t.Errorf("%d variables checked, want %d", checked, tc.checked)
 			}
 		})
+	}
+}
+
+// TestEnvRefs holds the expansion rules of an Exec line apart from the host.
+func TestEnvRefs(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"/bin/app", nil},
+		{"/bin/app $A ${B}", []string{"A", "B"}},
+		{"/bin/app --x=$A", nil},
+		{"/bin/app --x=${A}", []string{"A"}},
+		{"/bin/app x${A}y${B}z", []string{"A", "B"}},
+		{"/bin/app ${A", nil},
+		{"/bin/app $", nil},
+		{"/bin/app ${A:-d}", nil},
+		{"/bin/app $A${B}", nil},
+		{"/bin/app $$A", nil},
+		{"/bin/app $${A}", nil},
+		{"/bin/app '$A'", []string{"A"}},
+		{"/bin/app $1", nil},
+		{":/bin/app $A", nil},
+		{"+:/bin/app $A", nil},
+		{"!/bin/app $A", []string{"A"}},
+		{"/bin/sh -c 'echo $A'", nil},
+	} {
+		got := envRefs(tc.line)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("envRefs(%q) = %q, want %q", tc.line, got, tc.want)
+		}
 	}
 }
 
