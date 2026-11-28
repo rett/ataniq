@@ -2621,6 +2621,26 @@ at every switch, but Caddy reads it again at every restart, a boot
 included, so a change made after the switch is not checked until the next
 one.
 
+### Upgrading from `SEAT_GATE`
+
+The seat's unit took `$SEAT_GATE` before 0.0.14 and takes `$SEAT_GATE_ARGS`
+since. On a host whose `seat.env` has only the old line, add this one, with the
+address and port of the old `SEAT_GATE` and the pin file the seat already
+uses, before the switch (keep the old line for a rollback to an older unit):
+
+```ini
+SEAT_GATE_ARGS="--gate ADDR:PORT --gate-pin-file /etc/authority-host/seat/gate.pin"
+```
+
+The single `--gate` form keeps the notices a notifier sends (keep the
+`SEAT_NOTIFY_ARGS` line). For named gates, which turn the notices off,
+use `SEAT_GATE_ARGS="--gate-entry NAME,ADDR:PORT,PIN_FILE"` and leave
+`SEAT_NOTIFY_ARGS` empty or absent. Without the line the new seat starts
+with no gate and exits at once; a switch with the unit environment check
+(step 1 of "Steps") refuses before it stops anything, and a switch without
+it stops the services first and then fails its health check. The order and
+the failure row are in [DEPLOY.md](DEPLOY.md#upgrading-a-seat-that-has-seat_gate-releases-built-from-0014-on).
+
 ### Enabling it
 
 There is nothing to enable: a switch to the seat's release
