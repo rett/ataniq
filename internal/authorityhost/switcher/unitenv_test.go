@@ -1,0 +1,333 @@
+package switcher
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// seatUnitFile is the seat's unit as the repository ships it, so that the
+// tests below are those of the 0015-style unit: it takes its gate from
+// $SEAT_GATE_ARGS and its notifier from $SEAT_NOTIFY_ARGS.
+const seatUnitFile = "../../../deploy/authority-host/seat/etc/systemd/system/ataniq-seat.service"
+
+const seatEnvPath = "etc/authority-host/seat/seat.env"
+
+// oldSeatEnv is the seat.env of a host set up before the unit took
+// SEAT_GATE_ARGS (a 0013-style one): the single address of SEAT_GATE.
+const oldSeatEnv = "SEAT_GATE=203.0.113.20:7443\nSEAT_NOTIFY_ARGS=\n"
+
+// newSeatEnv is the same file after the owner's one added line.
+const newSeatEnv = oldSeatEnv + "SEAT_GATE_ARGS=--gate 203.0.113.20:7443 --gate-pin-file /etc/authority-host/seat/gate.pin\n"
+
+// seatRelease writes release id with the shipped seat unit into the root of e.
+func seatRelease(t *testing.T, e *env, id string) string {
+	t.Helper()
+	unit, err := os.ReadFile(seatUnitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := e.release(id, "s")
+	e.write(filepath.Join(dir, "etc/systemd/system/ataniq-seat.service"), string(unit), 0o644)
+	e.sums(dir)
+	return dir
+}
+
+// TestSeatUnitEnvRefusedBeforeAnythingStops is the failure of the day: the
+// host's seat.env holds the old SEAT_GATE only, and the new release's unit
+// takes SEAT_GATE_ARGS. The switch must refuse at step 1, with nothing run,
+// stopped or moved, and pass once the owner adds the line.
+func TestSeatUnitEnvRefusedBeforeAnythingStops(t *testing.T) {
+	e := newEnv(t)
+	e.release(rel1, "s")
+	if code := e.switchTo(rel1); code != ExitOK {
+		t.Fatalf("first switch: exit %d", code)
+	}
+	seatRelease(t, e, rel2)
+	e.write(filepath.Join(e.root, seatEnvPath), oldSeatEnv, 0o600)
+	e.runner.reset()
+
+	if code := e.switchTo(rel2); code != ExitFailed {
+		t.Fatalf("switch with the old seat.env: exit %d, want %d", code, ExitFailed)
+	}
+	for _, want := range []string{
+		"step 1/9 verify: FAILED: " + CodeUnitEnv,
+		"ataniq-seat.service",
+		"$SEAT_GATE_ARGS",
+		"/etc/authority-host/seat/seat.env",
+		"nothing was stopped or changed",
+	} {
+		if !strings.Contains(e.last, want) {
+			t.Errorf("output lacks %q:\n%s", want, e.last)
+		}
+	}
+	if strings.Contains(e.last, "SEAT_NOTIFY_ARGS") {
+		t.Errorf("the optional SEAT_NOTIFY_ARGS, defined but empty, was named:\n%s", e.last)
+	}
+	if strings.Contains(e.last, "203.0.113.20") {
+		t.Errorf("a value of the file was printed:\n%s", e.last)
+	}
+	if len(e.runner.calls) != 0 {
+		t.Errorf("the refusal ran commands, among them a stop: %v", e.runner.calls)
+	}
+	e.unchanged("releases/"+rel1, "verify")
+	if rec := e.record(); rec.Error != CodeUnitEnv {
+		t.Errorf("recorded error %q, want %q", rec.Error, CodeUnitEnv)
+	}
+	if _, err := os.Lstat(filepath.Join(e.root, StateDir, InhibitFile)); err == nil {
+		t.Errorf("the refusal left the decision inhibit")
+	}
+
+	// The owner adds the line; the same release switches.
+	e.write(filepath.Join(e.root, seatEnvPath), newSeatEnv, 0o600)
+	e.runner.reset()
+	if code := e.switchTo(rel2); code != ExitOK {
+		t.Fatalf("switch with SEAT_GATE_ARGS added: exit %d\n%s", code, e.last)
+	}
+	if !strings.Contains(e.last, "unit environment: 1 variable(s)") {
+		t.Errorf("no word of the check in the output:\n%s", e.last)
+	}
+	if got := e.link("current"); got != "releases/"+rel2 {
+		t.Errorf("current -> %q", got)
+	}
+}
+
+// TestSeatUnitEnvAbsentFile: with no seat.env at all the variable is not set
+// either, and the message names the missing file.
+func TestSeatUnitEnvAbsentFile(t *testing.T) {
+	e := newEnv(t)
+	seatRelease(t, e, rel1)
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d, want %d", code, ExitFailed)
+	}
+	for _, want := range []string{CodeUnitEnv, "$SEAT_GATE_ARGS", "does not exist", "/etc/authority-host/seat/seat.env"} {
+		if !strings.Contains(e.last, want) {
+			t.Errorf("output lacks %q:\n%s", want, e.last)
+		}
+	}
+	if e.link("current") != "" {
+		t.Errorf("current moved: %q", e.link("current"))
+	}
+}
+
+// TestUnitEnvDryRunRefuses: a dry run refuses as a real one does, and changes
+// nothing.
+func TestUnitEnvDryRunRefuses(t *testing.T) {
+	e := newEnv(t)
+	seatRelease(t, e, rel1)
+	e.write(filepath.Join(e.root, seatEnvPath), oldSeatEnv, 0o600)
+	before := digest(t, e.root)
+	code := e.switcher(func(c *Config) { c.Dry = true }).Switch(context.Background(), rel1)
+	out := e.out.String()
+	if code != ExitFailed || !strings.Contains(out, CodeUnitEnv) || !strings.Contains(out, "dry run") {
+		t.Fatalf("dry run: exit %d\n%s", code, out)
+	}
+	if digest(t, e.root) != before || len(e.runner.calls) != 0 {
+		t.Errorf("the dry run changed the tree or ran commands")
+	}
+}
+
+// TestUnitEnvRefusedImportIsNotKept: a release refused with --from is not
+// imported, so the same command runs again once the host is fixed.
+func TestUnitEnvRefusedImportIsNotKept(t *testing.T) {
+	e := newEnv(t)
+	unit, err := os.ReadFile(seatUnitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := e.incoming(rel1, "s")
+	e.write(filepath.Join(in, "etc/systemd/system/ataniq-seat.service"), string(unit), 0o644)
+	e.sums(in)
+	e.write(filepath.Join(e.root, seatEnvPath), oldSeatEnv, 0o600)
+	if code := e.switchTo(rel1, from(in)); code != ExitFailed || !strings.Contains(e.last, CodeUnitEnv) {
+		t.Fatalf("exit %d\n%s", code, e.last)
+	}
+	if _, err := os.Lstat(e.relDir(rel1)); err == nil {
+		t.Errorf("the refused release was imported")
+	}
+	e.write(filepath.Join(e.root, seatEnvPath), newSeatEnv, 0o600)
+	if code := e.switchTo(rel1, from(in)); code != ExitOK {
+		t.Fatalf("the same command after the fix: exit %d\n%s", code, e.last)
+	}
+}
+
+// TestUnitEnvRollbackWarns: going back to a release whose unit asks for a
+// variable the host no longer sets prints a warning and goes on; a rollback
+// is never refused for it.
+func TestUnitEnvRollbackWarns(t *testing.T) {
+	e := newEnv(t)
+	seatRelease(t, e, rel1)
+	e.write(filepath.Join(e.root, seatEnvPath), newSeatEnv, 0o600)
+	if code := e.switchTo(rel1); code != ExitOK {
+		t.Fatalf("switch 1: exit %d\n%s", code, e.last)
+	}
+	e.release(rel2, "s")
+	if code := e.switchTo(rel2); code != ExitOK {
+		t.Fatalf("switch 2: exit %d\n%s", code, e.last)
+	}
+	e.write(filepath.Join(e.root, seatEnvPath), oldSeatEnv, 0o600)
+	if code := e.rollBack("previous"); code != ExitOK {
+		t.Fatalf("rollback: exit %d\n%s", code, e.last)
+	}
+	if !strings.Contains(e.last, "unit environment: WARNING") || !strings.Contains(e.last, "$SEAT_GATE_ARGS") {
+		t.Errorf("no warning in the rollback output:\n%s", e.last)
+	}
+}
+
+// problemsOf reads the unit text unit, with the host files given by path
+// below the root, and returns what the check finds.
+func problemsOf(t *testing.T, unit string, host map[string]string, release map[string]string) (problems, notes []string, checked int) {
+	t.Helper()
+	e := newEnv(t)
+	dir := e.release(rel1, "s")
+	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), unit, 0o644)
+	for p, text := range release {
+		e.write(filepath.Join(dir, p), text, 0o644)
+	}
+	e.sums(dir)
+	for p, text := range host {
+		e.write(filepath.Join(e.root, p), text, 0o600)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	id, _ := ParseID(rel1)
+	rel, err := newRelease(id, root, dir, dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, notes, checked, err = e.switcher().unitEnvProblems(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return problems, notes, checked
+}
+
+func TestUnitEnvSources(t *testing.T) {
+	const head = "[Service]\n"
+	for _, tc := range []struct {
+		name    string
+		unit    string
+		host    map[string]string
+		release map[string]string
+		// bad: strings each problem line must hold, one problem per entry.
+		bad     [][]string
+		notes   int
+		checked int
+	}{
+		{name: "no reference", unit: head + "ExecStart=/bin/app --flag\n"},
+		{name: "braces and plain", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app ${A} $B\n",
+			host: map[string]string{"etc/app.env": "A=1\nB=two\n"}, checked: 2},
+		{name: "plain missing", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app ${A} $B\n",
+			host: map[string]string{"etc/app.env": "A=1\n"}, checked: 2,
+			bad: [][]string{{"unit app.service", "$B", "/etc/app.env"}}},
+		{name: "Environment line", unit: head + "Environment=A=1 \"B=two words\"\nExecStart=/bin/app $A $B\n", checked: 2},
+		{name: "PassEnvironment", unit: head + "PassEnvironment=A\nExecStart=/bin/app $A\n", checked: 1},
+		{name: "systemd's own", unit: head + "ExecStart=/bin/app $MAINPID $HOME\nExecReload=/bin/kill -HUP $MAINPID\n"},
+		{name: "literal dollar", unit: head + "ExecStart=/bin/sh -c 'echo $$HOME $${X}'\n"},
+		{name: "required empty is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/app.env": "A=\n"}, checked: 1,
+			bad: [][]string{{"$A", "/etc/app.env", "empty"}}},
+		{name: "required quoted empty is refused", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/app.env": "A=\"\"\n"}, checked: 1,
+			bad: [][]string{{"$A", "empty"}}},
+		{name: "optional empty is accepted", unit: "# " + OptionalEnvComment + " OPT\n" + head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $OPT\n",
+			host: map[string]string{"etc/app.env": "OPT=\n"}},
+		{name: "optional absent is accepted", unit: "# " + OptionalEnvComment + " OPT OTHER\n" + head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $OPT $OTHER\n",
+			host: map[string]string{"etc/app.env": "X=1\n"}},
+		{name: "later file overrides an empty value", unit: head + "EnvironmentFile=/etc/a.env\nEnvironmentFile=/etc/b.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/a.env": "A=\n", "etc/b.env": "A=1\n"}, checked: 1},
+		{name: "later file empties a value", unit: head + "EnvironmentFile=/etc/a.env\nEnvironmentFile=/etc/b.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/a.env": "A=1\n", "etc/b.env": "A=\n"}, checked: 1,
+			bad: [][]string{{"$A", "/etc/b.env", "empty"}}},
+		{name: "comments, quotes and continuations", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A $B\n",
+			host:    map[string]string{"etc/app.env": "# A=1\n; A=2\nA='x y'\nB=\"one \\\ntwo\"\n"},
+			checked: 2},
+		{name: "optional file missing", unit: head + "EnvironmentFile=-/etc/app.env\nExecStart=/bin/app $A\n", checked: 1,
+			bad: [][]string{{"$A", "unit app.service"}}},
+		{name: "optional file missing, variable from Environment", unit: head + "Environment=A=1\nEnvironmentFile=-/etc/app.env\nExecStart=/bin/app $A\n", checked: 1},
+		{name: "required file missing is named", unit: head + "EnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n", checked: 1,
+			bad: [][]string{{"$A", "does not exist", "/etc/app.env"}}},
+		{name: "a file overrides Environment", unit: head + "Environment=A=1\nEnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/app.env": "A=\n"}, checked: 1,
+			bad: [][]string{{"$A", "empty"}}},
+		{name: "empty EnvironmentFile resets", unit: head + "EnvironmentFile=/etc/app.env\nEnvironmentFile=\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/app.env": "A=1\n"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "glob", unit: head + "EnvironmentFile=/etc/app.d/*.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/app.d/10.env": "A=1\n", "etc/app.d/skip.txt": "B=1\n"}, checked: 1},
+		{name: "glob matching nothing", unit: head + "EnvironmentFile=/etc/app.d/*.env\nExecStart=/bin/app $A\n", checked: 1,
+			bad: [][]string{{"$A", "/etc/app.d/*.env"}}},
+		{name: "specifier cannot be resolved", unit: head + "EnvironmentFile=%h/app.env\nExecStart=/bin/app $A\n", checked: 1, notes: 1},
+		{name: "percent percent resolves", unit: head + "EnvironmentFile=/etc/100%%/app.env\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/100%/app.env": "A=1\n"}, checked: 1},
+		{name: "every Exec key", unit: head + "ExecStartPre=/bin/p $P\nExecStart=/bin/app\nExecStartPost=/bin/q $Q\nExecStop=/bin/s $S\nExecReload=/bin/r $R\n", checked: 4,
+			bad: [][]string{{"ExecStartPre", "$P"}, {"ExecStartPost", "$Q"}, {"ExecReload", "$R"}, {"ExecStop", "$S"}}},
+		{name: "only the Service section", unit: "[Unit]\nDescription=$A\n[Service]\nExecStart=/bin/app\n[Install]\nExecStart=$B\n"},
+		{name: "empty Exec line resets", unit: head + "ExecStart=/bin/app $A\nExecStart=\nExecStart=/bin/app\n"},
+		{name: "continued Exec line", unit: head + "Environment=A=1\nExecStart=/bin/app \\\n  $A \\\n  $B\n", checked: 2,
+			bad: [][]string{{"$B"}}},
+		{name: "release drop-in", unit: head + "ExecStart=/bin/app $A\n",
+			release: map[string]string{"etc/systemd/system/app.service.d/a.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		{name: "host drop-in", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/systemd/system/app.service.d/gate.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		{name: "host drop-in with an environment file", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/systemd/system/app.service.d/env.conf": "[Service]\nEnvironmentFile=/etc/x.env\n", "etc/x.env": "A=1\n"}, checked: 1},
+		{name: "host drop-in resets Environment", unit: head + "Environment=A=1\nExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/systemd/system/app.service.d/r.conf": "[Service]\nEnvironment=\n"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems, notes, checked := problemsOf(t, tc.unit, tc.host, tc.release)
+			t.Logf("problems %q notes %q", problems, notes)
+			if len(problems) != len(tc.bad) {
+				t.Fatalf("%d problems, want %d: %q", len(problems), len(tc.bad), problems)
+			}
+			for i, want := range tc.bad {
+				for _, w := range want {
+					if !strings.Contains(problems[i], w) {
+						t.Errorf("problem %d lacks %q: %s", i, w, problems[i])
+					}
+				}
+			}
+			if len(notes) != tc.notes {
+				t.Errorf("%d notes, want %d: %q", len(notes), tc.notes, notes)
+			}
+			if checked != tc.checked {
+				t.Errorf("%d variables checked, want %d", checked, tc.checked)
+			}
+		})
+	}
+}
+
+// TestUnitEnvNeverPrintsAValue: a problem line holds names and paths only.
+func TestUnitEnvNeverPrintsAValue(t *testing.T) {
+	problems, _, _ := problemsOf(t, "[Service]\nEnvironmentFile=/etc/app.env\nExecStart=/bin/app $A\n",
+		map[string]string{"etc/app.env": "SECRET=hunter2\nA=\n"}, nil)
+	if len(problems) != 1 || strings.Contains(problems[0], "hunter2") {
+		t.Errorf("problems: %q", problems)
+	}
+}
+
+// TestUnitEnvManyProblemsAreBounded keeps a refusal short.
+func TestUnitEnvManyProblemsAreBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("[Service]\nExecStart=/bin/app")
+	for _, n := range "ABCDEFGHIJ" {
+		b.WriteString(" $V_" + string(n))
+	}
+	e := newEnv(t)
+	dir := e.release(rel1, "s")
+	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), b.String()+"\n", 0o644)
+	e.sums(dir)
+	if code := e.switchTo(rel1); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(e.last, "and 4 more") || strings.Contains(e.last, "$V_J") {
+		t.Errorf("the refusal is not bounded:\n%s", e.last)
+	}
+}

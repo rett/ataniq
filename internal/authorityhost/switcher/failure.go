@@ -57,6 +57,7 @@ const (
 	CodeHealthFailed       = "health-failed"            // the health check did not pass in time
 	CodeRecordFailed       = "record-failed"            // a state file could not be written
 	CodeIOError            = "io-error"                 // any other error of the system
+	CodeUnitEnv            = "unit-env-missing"         // a unit of the release refers to a variable no Environment= or EnvironmentFile= sets
 	CodeNoEarlierRelease   = "no-earlier-release"
 	CodeStopListMissing    = "stop-list-missing"   // the host's own stop list is missing or holds no command
 	CodeStopListRefused    = "stop-list-refused"   // a program of the host's own stop list is not a bare name or a protected host program
