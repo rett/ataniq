@@ -10,7 +10,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// n4Cases are the subtests that need the native ABI; their files register them.
+var n4Cases []struct {
+	name string
+	fn   func(*testing.T)
+}
+
+func n4Case(name string, fn func(*testing.T)) {
+	n4Cases = append(n4Cases, struct {
+		name string
+		fn   func(*testing.T)
+	}{name, fn})
+}
+
 func TestN4(t *testing.T) {
+	for _, c := range n4Cases {
+		t.Run(c.name, c.fn)
+	}
 	t.Run("OtherArchRefused", func(t *testing.T) {
 		for _, arch := range []string{"386", "arm", "arm64", "loong64", "ppc64le", "riscv64", "s390x", "mips64", ""} {
 			if err := RequireArch(arch); !errors.Is(err, ErrUnsupportedArch) {
@@ -24,6 +40,9 @@ func TestN4(t *testing.T) {
 			// Native refusal: no filter, no digest of a program for another ABI.
 			if err := Install([]unix.SockFilter{{Code: unix.BPF_RET | unix.BPF_K, K: unix.SECCOMP_RET_ALLOW}}); !errors.Is(err, ErrUnsupportedArch) {
 				t.Fatalf("Install on %s: %v", runtime.GOARCH, err)
+			}
+			if _, err := RendererProgram(1); !errors.Is(err, ErrUnsupportedArch) {
+				t.Fatalf("RendererProgram on %s: %v", runtime.GOARCH, err)
 			}
 		}
 	})
