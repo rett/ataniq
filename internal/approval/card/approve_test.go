@@ -311,7 +311,7 @@ func TestReasonsAreHostLines(t *testing.T) {
 	reasons := []string{
 		ReasonNoCard, ReasonEnded, ReasonExpired, ReasonDiffers, ReasonPaths, ReasonPathPages, ReasonRefs, ReasonUnsigned,
 		ReasonSurplus, ReasonNotOpened, ReasonJustOpened, ReasonTooLong, ReasonNotText,
-		NoteLabel, DiffersLabel, AfterLabel, HeldLabel,
+		NoteLabel, ToolInputLabel, DiffersLabel, AfterLabel, HeldLabel,
 	}
 	for k := ListKind(0); int(k) < NumLists; k++ {
 		reasons = append(reasons, reasonList(k), k.Label())
