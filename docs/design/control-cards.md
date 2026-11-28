@@ -1,0 +1,78 @@
+# Control cards
+
+Status: the record, its digest and its challenge are built and tested, and used
+by no command. The window, renewal and unlock cards are here; the start card
+follows in the next change. No daemon raises a control card yet, no seat draws
+one and no desk asks for one; the window, the start and the unlock they stand
+for are specified in the desk-control design and are not built. Nothing here is
+qualified.
+
+A control card is what the owner is shown on the seat when a desk asks the
+daemon for something that only the owner may allow: to open a control window,
+to renew it, to start a lead, or when the owner unlocks a locked desk. It is a
+record of the daemon's own, schema `ataniq.control-card/1`, and not a Qargi
+approval request: the approval records of [approvals](approvals.md) know only
+the ref-move verbs. The owner approves or denies it on the phone with a fresh
+passkey assertion, the way a decision is made on [the seat gate](seat-gate.md).
+
+## The kinds and what a card holds
+
+| Kind | Blocks beyond the common fields | Raised by |
+|---|---|---|
+| `window` | `window`: the leads and their launches, the operations, the two limits, when it closes at the latest, whether another window is open, the last one closed, the held sends | a desk's window request |
+| `renew` | `window` and `renew`: the current window's epoch, opening time, operation count and the queued sends that become held | a renewal request |
+| `unlock` | `unlock`: when and by what the desk was locked, the held sends, and that the brake comes back | the owner, from the seat |
+
+The common fields are the card's id (`cc-` and a name), its short code, the home
+and its gate fingerprint, the desk's account and principal, the time it was
+raised and the number of paired credentials. A card that comes from a desk
+connection also carries that connection: the SHA-256 of the connection id, the
+request's nonce, when the desk session opened and the number of control
+connections. An unlock has no connection. A card with a block of another kind,
+two kinds' blocks, or a block missing is refused. The times keep their order: a
+session opens, a window opens and a lock or a close happens at or before the
+request, and a window closes after it.
+
+Every field is in the card's canonical bytes. The surface draws every field and
+withholds Approve when one does not fit whole. Counts and times that the AI host
+reports are labelled as the AI host's claim where they are drawn.
+
+## Canonical bytes, digest and challenge
+
+The canonical bytes are the form of the approval records (package
+`internal/approval/record`): canonical JSON with the keys sorted and one
+spelling of every value. `controlcard.Decode` reads any spelling and checks the
+content; `controlcard.Encode` writes the one form and refuses a card the decoder
+would. A card is at most 16 KiB. The card's digest is the SHA-256 of its
+canonical bytes.
+
+The challenge the phone signs is
+
+    SHA-256( "ataniq.seat.control/1" || F(instance) || F(card_id)
+             || F(card_sha256) || F(decision) || nonce )
+
+with `F(x)` the length of `x` in four bytes, big-endian, and then `x`. It is
+`ownerwire.ControlChallenge`; `controlcard.Card.Challenge` makes it from a card,
+with the gate's fingerprint the card names as the instance: an instance that is
+not that gate is refused, so a card is never signed for another gate.
+The domain differs from the login's and the Qargi decision's and is a prefix of
+neither, and a control card's id cannot be a pending id, so a login assertion, a
+Qargi decision's assertion and a control decision are never taken for one
+another. The kind, the short code, the connection's hash and every other value
+are under `card_sha256`, so a challenge for one card is none for another, and an
+approve is none for a deny.
+
+## The short code
+
+Every card gets its own code, drawn by a `controlcard.Coder`: 30 random bits as
+two groups of three Crockford base32 characters, such as `K7Q-4MZ`, and never one
+of the last 4096 it gave. The code is not a secret and not an authenticator. It
+ties the card the owner approves to the console the owner is looking at, so a
+competing request shows another code. It is in the digest.
+
+## The permission card's label
+
+A permission card, which is phase 2 and not built, shows a lead's tool input in
+a bounded, escaped block labelled `card.ToolInputLabel`, "lead-supplied, not
+checked", beside the existing `card.NoteLabel`. The label is in the card package
+with the others; no card model uses it yet.

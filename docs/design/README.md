@@ -42,6 +42,11 @@ reads and its assertion verifier are built and used by no command; the
 decision path is design only, and phone decisions stay scratch-only until the
 owner channel, the sandbox and the desk's enrollment channel are qualified.
 
+The [control cards](control-cards.md) are the records the owner decides on the
+seat for a desk's control window, its renewal and an unlock: their
+bytes, digest and passkey challenge are built and tested, and used by no
+command.
+
 Read [runtime](runtime.md), [client protocol](client-protocol.md),
 [security](security.md), [roles and authority](roles-and-authority.md),
 [approvals](approvals.md), and [work model](work-model.md) together. The
