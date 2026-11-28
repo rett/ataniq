@@ -2339,7 +2339,20 @@ came from, and a seat meets its principal's and no one else's:
   credential of another principal gets the answer of one that is not there:
   `approval-void` (or `decision-invalid` at a challenge) with one detail,
   `key-unknown` for a key (revoked or not), and the same entries in the journal.
-  A guess at an id therefore tells nothing, and moves no number.
+  A guess at an id therefore tells nothing in what it is answered, and moves no
+  number.
+
+The limit of that is time. The answers, the entries of the journal and the
+numbers are equal for a card of another principal and for one that is not
+there, but the work is not. An id nobody holds ends when the door fails to show
+it. An id another principal holds goes on: the service reads and decodes the
+pending record (and keeps it in its cache), and may ask the host's
+`Config.PrincipalOf` whose the card is, before it gives the same refusal. A
+caller that can measure the time of its refusals finely enough could tell a held
+card from an absent one by it. Nothing measures the difference, and over the
+gate it may well be below the noise of the network, but it is not claimed to be
+none, and the code does not hide it: the path of a foreign guess is not made as
+short as an absent one's nor made to take as long.
 
 What is not scoped: the owner's "since he last looked" mark is one for the host,
 and the 32 outstanding challenges of the gate are one pool.
