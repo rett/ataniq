@@ -171,6 +171,8 @@ qualification/leadsandbox/internal/harness/g1_test.go claude codex # Migration: 
 qualification/leadsandbox/internal/harness/helpers_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harness/hostcheck_fd_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harness/internal_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
+qualification/leadsandbox/internal/harness/oracles_run_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
+qualification/leadsandbox/internal/harness/oracles_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harness/probe_words_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harness/run_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 qualification/leadsandbox/internal/harness/s21_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
