@@ -1,0 +1,109 @@
+# Build and publish the Ataniq documentation site.
+#
+# This branch (gh-pages) holds the hand-written pages and site.json only. The generator is Qargi's lib/site.py,
+# fetched from the Qargi repository at the tag pinned below, whose commit SHA is checked. Ataniq's own sources
+# (CHANGELOG.md, VERSION, LICENSE, README.md) come from the release tag named in site/site.json, or from develop
+# while that release has no tag (the build then passes --allow-unreleased and the pages say "unreleased").
+# Nothing built is ever committed.
+#
+# Pull requests into gh-pages run check, build and check-output and publish nothing. A push to gh-pages, or a manual
+# run, also uploads the built site and deploys it. The repository setting Pages > Source must be "GitHub Actions"
+# and the github-pages environment must allow the gh-pages branch to deploy.
+#
+# Each action, and the generator, is pinned to a full commit SHA (the tag follows in a comment). Move a pin on purpose:
+# resolve the new release tag to its commit and update the SHA and the comment together.
+name: pages
+
+on:
+  push:
+    branches: [gh-pages]
+  pull_request:
+    branches: [gh-pages]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The Qargi release whose lib/site.py builds this site, and its commit. Empty until a Qargi release carries the
+  # project-neutral generator; the build refuses to run while it is empty.
+  QARGI_SITE_TAG: ''
+  QARGI_SITE_SHA: ''
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the page dates in the sitemap come from this branch's history
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Fetch the generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$QARGI_SITE_TAG" ] && [ -n "$QARGI_SITE_SHA" ] || { echo "the Qargi generator is not pinned yet (QARGI_SITE_TAG, QARGI_SITE_SHA)"; exit 1; }
+          git init -q gen
+          git -C gen fetch -q --no-tags --depth 1 https://github.com/rett/qargi.git "refs/tags/$QARGI_SITE_TAG:refs/tags/$QARGI_SITE_TAG"
+          got=$(git -C gen rev-parse "refs/tags/$QARGI_SITE_TAG^{commit}")
+          [ "$got" = "$QARGI_SITE_SHA" ] || { echo "Qargi tag $QARGI_SITE_TAG is $got, pinned $QARGI_SITE_SHA"; exit 1; }
+          mkdir qargi
+          git -C gen archive "$got" lib | tar -x -C qargi
+      - name: Fetch the sources of the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          rel=$(python3 -I -c 'import json; print(json.load(open("site/site.json"))["release"])')
+          [[ "$rel" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "site.json release is not X.Y.Z: $rel"; exit 1; }
+          flags=""
+          if git fetch --no-tags --depth 1 origin "refs/tags/$rel:refs/tags/$rel"; then
+            ref="refs/tags/$rel"
+          else
+            echo "release $rel has no tag: building from develop, unreleased"
+            git fetch --no-tags --depth 1 origin develop
+            ref=FETCH_HEAD
+            flags="--allow-unreleased"
+          fi
+          mkdir src
+          git archive "$ref" CHANGELOG.md VERSION LICENSE README.md | tar -x -C src
+          { echo "REL=$rel"; echo "FLAGS=$flags"; } >> "$GITHUB_ENV"
+      - name: Check the pages
+        shell: bash
+        run: python3 -I qargi/lib/site.py check --release "$REL" --source src --pages site/pages --config site/site.json $FLAGS
+      - name: Build the site
+        shell: bash
+        run: python3 -I qargi/lib/site.py build --release "$REL" --source src --pages site/pages --config site/site.json --out _site $FLAGS
+      - name: Check the built site
+        shell: bash
+        run: python3 -I qargi/lib/site.py check-output _site --pages site/pages
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+          include-hidden-files: true   # .nojekyll and any other dot file the generator writes
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
