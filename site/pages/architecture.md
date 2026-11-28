@@ -70,7 +70,7 @@ Three commands take part:
 - `ataniq-scratch`, a development launcher that stands in for the daemon.
 - `ataniq-console --attach`, the console's attach client.
 
-In a scratch run, the agent is an ordinary process of your user and is not confined. Everything runs as one OS user, so the tickets and the peer check cannot tell the console from another unsandboxed process of that user. The holder's guide says never to run a real lead this way.
+In the holder's own scratch mode (`ataniq-holder --scratch`, started by `ataniq-scratch`), the agent is an ordinary process of your user and is not confined. This is unrelated to the daemon's scratch leads of section 6, which share only the word. Everything runs as one OS user, so the tickets and the peer check cannot tell the console from another unsandboxed process of that user. The holder's guide says never to run a real lead this way.
 
 Nothing about real agents on the holder has been qualified. The guide names what needs a check first, among them real agents on the emulator, key encodings, a 72-hour run, unit hardening, the cgroup proof on a real unit and the console in real terminals. See [the lead holder guide](https://github.com/rett/ataniq/blob/master/docs/lead-holder.md).
 
@@ -82,7 +82,7 @@ The daemon, the holder, the sandbox proposal, the injection library and the inta
 - The holder launches no sandbox and injects nothing.
 - The intake is run by hand.
 
-There are two exceptions, both in a build with the `ataniq_canary` tag. Under `--canary`, one attended session on a throwaway repository joins them. Under `--scratch`, the daemon starts, stops and messages up to eight scratch leads, each in the sandbox under the holder, on throwaway repositories. Neither is a qualification, neither is the week-long canary lead, and release builds contain neither.
+There are two exceptions, both in a build with the `ataniq_canary` tag. Under `--canary`, one attended session on a throwaway repository joins them. Under `--scratch`, the daemon starts, stops and messages up to eight scratch leads, each in the unqualified sandbox proposal, with one of its assertions waived, under the holder, on throwaway repositories. Neither is a qualification, neither is the week-long canary lead, and release builds contain neither.
 
 Sandbox qualification comes before any Ataniq-managed lead. A Codex lead is an interactive `codex` in its own session. Codex is the first live provider target, subject to version-specific capability and security evidence.
 

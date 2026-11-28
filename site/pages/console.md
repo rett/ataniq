@@ -98,9 +98,9 @@ When the daemon is a scratch daemon of a tagged build, `L` opens a leads view th
 
 ## 8. Attaching to a holder
 
-With `--attach`, the console shows the screen that a holder keeps and sends your keys to it. A holder has at most one writer and one read-only viewer. A third client is refused. There is no takeover.
+With `--attach`, the console shows the screen that a holder keeps and, as the writer, sends your keys to it. A holder has at most one writer and one read-only viewer. A third client is refused. There is no takeover.
 
-- A writer ticket is issued only while there is no writer.
+- A writer ticket is issued only while there is no writer and no other writer ticket is waiting to be used.
 - Start the console with `--viewer` to attach as the read-only viewer.
 - The console reads a single-use ticket from the ticket file. A ticket is valid for 30 seconds.
 - The holder holds some keys back, such as Ctrl+Z, and the console shows a notice when it does. While the session's terminal has signals on, the holder holds back Ctrl+C too.

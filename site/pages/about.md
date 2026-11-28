@@ -16,7 +16,7 @@ Ataniq is a developer foundation, and most of its function is unqualified. The [
 - The pages written by hand are an overview of the design, the safety model, the build and check workflow, the terminal console and federation.
 - The [releases](/releases/) page is generated from `CHANGELOG.md` of the repository.
 - There is no command reference yet. The guides in the repository's `docs/` folder and each command's own help are the detail until there is one.
-- The repository also holds owner-only runbooks and the records of qualification sittings. These pages do not summarize them.
+- The repository also holds owner-only runbooks and the kits and manuals for attended qualification sittings. These pages do not summarize them.
 
 When these pages and the repository's guides disagree, the code and its guides are right. Report the difference.
 

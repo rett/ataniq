@@ -7,7 +7,7 @@ This page describes the safety model Ataniq is built toward and says, for each p
 
 ## 1. The model in one paragraph
 
-A managed lead is meant to run in a sandbox that limits what it sees and reaches. Approvals are meant to come only from the owner, through a desk or a phone that holds a passkey. Keys that act outside the development host are meant to stay on the owner's laptop. Each part has a proposal or a provisional implementation. None has been qualified.
+A managed lead is meant to run in a sandbox that limits what it sees and reaches. Approvals are meant to come only from the owner: today the owner's direct words, at the desk or on a phone with a paired passkey, and later delegation grants signed back to the owner's root key. Keys that act outside the development host are meant to stay on the owner's laptop. Each part has a proposal or a provisional implementation. None has been qualified.
 
 ## 2. The lead sandbox
 
@@ -64,7 +64,7 @@ The guide is [the seat gate guide](https://github.com/rett/ataniq/blob/master/do
 
 The limits the guide names for an operator include:
 
-- A passkey assertion binds the card's digest, not what the phone showed. A taken-over seat host or proxy can show one card and ask for another.
+- A passkey assertion binds the card's digest, not what the phone showed. A taken-over seat host or proxy can show one card and ask for another, and can turn a login into a decision.
 - Strangers who reach the seat can use up its limits and keep the owner from pairing or logging in on the phone for a while. The desk is never affected.
 - The lead's sandbox must not reach the gate's port, and no qualification case shows that yet.
 - Nothing is queued while the phone or the gate is offline.
@@ -92,13 +92,13 @@ Nothing in the repository sets any of this up. These are the owner's steps, writ
 
 ## 7. What is not yet enforced
 
-- No sandbox is qualified, and no managed lead runs in one.
+- No sandbox is qualified, and no managed lead runs in one. The only sandboxed lead is the throwaway one of an attended canary run in a tagged build.
 - The seat gate decides nothing real. It is for scratch state.
 - The owner channel exists only in a tagged build and is unqualified.
 - Delegation grants are specified only. No grant format, signer or verification exists.
 - The same-user limit stands.
 - Outbound network access from a sandbox is not narrowed.
-- Outward key handling is a rule the owner follows by hand. No code enforces it.
+- Outward key handling is a rule the owner follows by hand. Nothing in the repository sets it up. The deploy driver only refuses to run without a forwarded agent that holds a key, and uses no key file.
 - Real controller authority, exclusive receiving routes and native attachment are unqualified.
 - Cryptographic assurance of the cursor codec is unqualified.
 - Live Claude and Codex attachment are unqualified.

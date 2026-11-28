@@ -25,7 +25,7 @@ ataniqd project-home --state-dir DIR --home self PROJECT
 
 A backup of `instance.key` holds a private seed, so protect it as a credential. A copied root is the same instance and must never run beside the original. The daemon refuses to start with a missing, damaged or unsafe identity, or with a journal that belongs to another instance or incarnation.
 
-To restore an instance, stop the daemon, keep the old root and journal offline, restore the original key and run `ataniqd init --restored --state-dir DIR` once. It keeps the authority and draws a new incarnation. The command refuses while a journal is still in place. Afterwards run an ordinary `ataniqd init --state-dir DIR` to bind a new, empty registry, then reconcile the old lead history and enroll each project again before resuming work. See [the federation contract](https://github.com/rett/ataniq/blob/master/docs/federation.md) for the details.
+To restore an instance, stop the daemon, keep the old root and journal offline, restore the original key and run `ataniqd init --restored --state-dir DIR` once. It keeps the authority and draws a new incarnation. The command refuses while a journal is still in place, unless you pass `--leave-old-journal` to say the old journal will stay and fail its binding check. Afterwards run an ordinary `ataniqd init --state-dir DIR` to bind a new, empty registry, then reconcile the old lead history and enroll each project again before resuming work. See [the federation contract](https://github.com/rett/ataniq/blob/master/docs/federation.md) for the details.
 
 ## 2. Project homes
 
@@ -36,7 +36,7 @@ Choose one home instance for each project and its long-lived branches. Its lead 
 - Repeating the same enrollment confirms it. A conflict exits with status 11.
 - Version 1 does not detect two instances that claim the same project. The owner keeps one home per project and compares the printed `home_authority` on every instance.
 - Define, start and coordinator admission are refused when the project has no home, when another instance is home or when no holder is assigned.
-- Moving a home to another instance needs a future re-homing protocol.
+- Correcting a wrong designation is possible with `--replace` while the daemon is stopped and no lead or coordinator is defined. Moving a working home to another instance needs a future re-homing protocol.
 
 ## 3. Peers and directional grants
 
