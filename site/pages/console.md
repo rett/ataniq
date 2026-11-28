@@ -76,7 +76,7 @@ In session focus every key goes to the session terminal, q and Ctrl+C included. 
 
 In the cockpit the console asks the outer terminal for mouse reporting, so a selection is confined to the session terminal. This takes the mouse from the outer terminal. Its middle-click paste, link clicking and wheel scrolling are unavailable unless you hold Shift, in terminals that allow that. Below 100 by 30 they work as usual.
 
-Drag with the left button in the session terminal to select text. When you release the button, the console copies the text to the outer terminal's clipboard with OSC 52. A terminal that does not accept OSC 52 copies nothing, and the console cannot tell. A selection of more than 1 MiB is not copied, and the key bar says so. A wrapped line is copied as two lines.
+Unless the session has the focus and has asked for the mouse, drag with the left button in the session terminal to select text. When you release the button, the console copies the text to the outer terminal's clipboard with OSC 52. A terminal that does not accept OSC 52 copies nothing, and the console cannot tell. A selection of more than 1 MiB is not copied, and the key bar says so. A wrapped line is copied as two lines.
 
 ## 6. Approvals
 
@@ -88,7 +88,7 @@ What a decision means depends on the mode:
 - With a release daemon, no approval is possible. The view says "no owner channel in this build".
 - With a daemon built with the `ataniq_ownerchannel` tag and started with `--owner-channel`, the view shows that daemon's cards. Its door is a stand-in, so an approval moves a ref in a scratch mirror and nothing real.
 
-The same cards can be decided on a phone through the seat gate. See [safety](/safety/).
+With the same tagged daemon, the cards can also be decided on a paired phone through the seat gate. That path is scratch only and unqualified: a decision from the phone reaches the same stand-in door and approves nothing real. See [safety](/safety/).
 
 ## 7. The daemon view and lead control
 
@@ -103,7 +103,7 @@ With `--attach`, the console shows the screen that a holder keeps and sends your
 - A writer ticket is issued only while there is no writer.
 - Start the console with `--viewer` to attach as the read-only viewer.
 - The console reads a single-use ticket from the ticket file. A ticket is valid for 30 seconds.
-- The holder holds some keys back and shows a notice, for example Ctrl+Z.
+- The holder holds some keys back, such as Ctrl+Z, and the console shows a notice when it does. While the session's terminal has signals on, the holder holds back Ctrl+C too.
 - When a session ends, a banner says `SESSION ENDED` and gives three separate facts: whether the terminal stream ended, whether the TUI exited and whether the agent's process tree is gone.
 
 Attach is provisional and unqualified. Its tests run a fake agent in process, and no real agent has been run through it.
@@ -112,7 +112,7 @@ Attach is provisional and unqualified. Its tests run a fake agent in process, an
 
 Nothing in the console is qualified. Use over SSH, restoring the terminal after a start-up error and any live control are not qualified. The automated tests check keys, layout, the replay and input handling. They do not qualify the console in a real terminal.
 
-The guide records two attended checks with fixture recordings only. They are not qualifications. The console has no provider integration, and it has been run through no real lead.
+The guide records two attended checks with fixture recordings only. They are not qualifications. The console integrates no provider, and nothing in it has been qualified on a real lead.
 
 ## See also
 
