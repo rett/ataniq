@@ -17,12 +17,17 @@ import (
 // remembered of a card the gate would not show.
 func TestCF01(t *testing.T) {
 	const (
-		foreign = "ap-20261120-0098" // a card the gate holds for another principal
+		foreign = "ap-20261120-0098" // a card the daemon holds for another principal
 		absent  = "ap-20261120-0099" // a card nobody holds
 	)
 	t.Run("ForeignCard", func(t *testing.T) {
 		probe := func(id string) (errs []error, ops []string, kept bool) {
 			f, d, _ := readGate(t, []string{"read"})
+			// The daemon holds a card under the foreign id, for another
+			// principal, and answers it approval-void; under the absent id it
+			// holds none. So the two probes take different paths in the
+			// daemon, and only the answer is the same.
+			f.holdForAnother(foreign)
 			ctx := context.Background()
 			_, e1 := d.Show(ctx, id)
 			_, e2 := d.Pages(ctx, id, 0)
@@ -31,6 +36,15 @@ func TestCF01(t *testing.T) {
 			ops = append([]string(nil), f.ops...)
 			f.mu.Unlock()
 			_, shown := d.shown.get(id)
+			// The held card was reached by both calls for the foreign id, and
+			// by none for the absent one: the probes are two cases.
+			wantAsked := 0
+			if id == foreign {
+				wantAsked = 2
+			}
+			if asked := f.foreignAsked(); len(asked) != wantAsked {
+				t.Fatalf("the daemon's held card was asked for %d times for %s, want %d", len(asked), id, wantAsked)
+			}
 			return errs, ops, shown || d.reviews.get(id) != ""
 		}
 		fe, fo, fk := probe(foreign)
