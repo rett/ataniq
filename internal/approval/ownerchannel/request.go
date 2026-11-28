@@ -112,6 +112,9 @@ func (s *Service) Submit(ctx context.Context, in Collected) (RequestStatus, erro
 	if in.Project == "" || in.At.IsZero() {
 		return RequestStatus{}, errors.New("ownerchannel: a collected request names its project and the time it was collected")
 	}
+	if err := checkPrincipal(in.Principal); err != nil {
+		return RequestStatus{}, err
+	}
 	r := &flow{s: s, in: in, req: req}
 	r.status = RequestStatus{RequestID: req.RequestID, State: RequestCollected}
 	s.setStatus(r.status)
@@ -265,10 +268,16 @@ func (f *flow) build(ctx context.Context) (RequestStatus, error) {
 	if err != nil {
 		return RequestStatus{}, err
 	}
+	// The card is the request's principal's from this moment, before its
+	// count is journaled: a listing that runs between the two does not show
+	// it to another.
+	s.mu.Lock()
+	s.idx.principals[p.ID] = f.in.Principal
+	s.mu.Unlock()
 	if err := s.fault("planned"); err != nil {
 		return RequestStatus{}, err
 	}
-	if err := s.countPending(ctx, f.in.Project, f.req.RequestID, p, false); err != nil {
+	if err := s.countPending(ctx, f.in.Project, f.req.RequestID, f.in.Principal, p, false); err != nil {
 		return RequestStatus{}, err
 	}
 	f.status = RequestStatus{RequestID: f.req.RequestID, State: RequestPending, PendingID: p.ID}
@@ -351,7 +360,7 @@ func (f *flow) finish(ctx context.Context, c record.Code, detail string) (Reques
 	s.setStatus(f.status)
 	reason := "no card: " + string(c)
 	if err := s.appendCount(ctx, ownerjournal.Count{
-		Project: f.in.Project, At: s.now(), RequestID: f.req.RequestID, Reason: reason,
+		Project: f.in.Project, At: s.now(), RequestID: f.req.RequestID, Reason: reason, Principal: f.in.Principal,
 	}, false); err != nil {
 		return f.status, err
 	}
@@ -397,8 +406,8 @@ func (s *Service) unpin(ctx context.Context, key string) {
 
 // countPending journals, for a request that has a pending record, whether
 // it would have met the terms of the first standing approval.
-func (s *Service) countPending(ctx context.Context, project, requestID string, p record.Pending, locked bool) error {
-	c := ownerjournal.Count{Project: project, At: s.now(), RequestID: requestID, PendingID: p.ID}
+func (s *Service) countPending(ctx context.Context, project, requestID, principal string, p record.Pending, locked bool) error {
+	c := ownerjournal.Count{Project: project, At: s.now(), RequestID: requestID, PendingID: p.ID, Principal: principal}
 	if in, ok := card.BindingCountInput(p.Binding); ok {
 		counted := limits.Count(in)
 		c.Met, c.Reason = counted.Met, counted.Reason

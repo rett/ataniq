@@ -2312,6 +2312,38 @@ a permission: the page that acts on it reads through `seat.chat`, where the
 desk authorizes every read live, and equal cursors only say that nothing seems
 to have changed.
 
+## Principals
+
+Status: built in the owner channel's service (CF01 slice 7, `internal/approval/ownerchannel`)
+and tested there and on the seat link; not wired to a gate yet, so the scratch
+gate still serves the one owner it always did. Code only: no operation, word
+or wire value of this protocol changes.
+
+A card and a seat credential belong to the enrolled control principal they
+came from, and a seat meets its principal's and no one else's:
+
+- A card's principal is the one its request was collected for. It is journaled
+  with the request's count and so survives a restart; a card the journal has no
+  count for is named by the host (`Config.PrincipalOf`) or shown to no one.
+- A credential's principal is the one the owner confirmed its pairing for, at
+  the desk, and never changes. A credential with no principal is a legacy one,
+  which serves the scratch owner channel only; it is moved to a principal by
+  pairing a new passkey for that principal, not by a call.
+- A seat of no principal is the scratch owner channel. It meets the legacy
+  cards and credentials as it always did, and shows no row, count, wait or
+  notice of a managed card.
+- Login lists, challenges, decisions, the card list and its count, the rows
+  left out, `seat.wait` (and so the version, the number waiting and the count a
+  phone notice is made from), the pages of a review, the earlier card and the
+  notices of the service are each scoped to the principal. A card or a
+  credential of another principal gets the answer of one that is not there:
+  `approval-void` (or `decision-invalid` at a challenge) with one detail,
+  `key-unknown` for a key (revoked or not), and the same entries in the journal.
+  A guess at an id therefore tells nothing, and moves no number.
+
+What is not scoped: the owner's "since he last looked" mark is one for the host,
+and the 32 outstanding challenges of the gate are one pool.
+
 ## Notices
 
 Status: built (G14, the rest: N1 the notice core, N2 the push library, N3 the

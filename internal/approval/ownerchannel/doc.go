@@ -197,6 +197,28 @@
 // [Config].WaitMax of them (one more is [ErrWaitFull]). A wait takes no lock
 // while it waits; wait.go says which it takes and when.
 //
+// # Principals
+//
+// A card belongs to the enrolled control principal its request was collected
+// for ([Collected].Principal), and a seat credential to the principal the
+// owner confirmed its pairing for ([ownerjournal.StoredKey].Principal). A
+// connection names its principal in [Source].Principal, or in the principal a
+// read is made as ([Service.ListAs], [Service.ShowAs], [Service.PathsAs],
+// [Service.PatchAs], [Service.WaitPendingAs] and [Service.WaitPendingChatAs]);
+// the methods without "As" are the scratch owner channel's, which has none.
+// principal.go holds the rules: a connection meets the cards and the
+// credentials of its own principal, and the scratch owner channel the legacy
+// ones that are bound to none, so a managed card shows in none of its rows, its
+// counts, its waits or its notices. A card or a credential that is not the
+// connection's is answered as one that is not there, with one refusal and one
+// detail, and a guess writes nothing a guess of an absent id would not write.
+// A card's principal is journaled with its request's count and so survives a
+// restart; [Config].PrincipalOf is the host's word for a card whose count was
+// never written, and a card the service cannot say that of is shown to no one.
+// [Config].NoticeFor carries a notice about one principal's card or credential
+// to that principal alone. A legacy credential is no principal's: it is moved
+// to a principal by pairing the phone again for it, never by a call.
+//
 // # Concurrency
 //
 // A [Service] is safe for use by several goroutines and starts none of its

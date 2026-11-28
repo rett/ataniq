@@ -118,6 +118,9 @@ type Service struct {
 	// blocked holds the pending ids whose decision the door holds and the
 	// journal lacks.
 	blocked map[string]bool
+	// unnamed holds the pending ids whose principal the host could not name
+	// when the tick looked, which the operator was told of once.
+	unnamed map[string]bool
 	// closedOut holds the pending ids whose card ended and was answered
 	// and unpinned by this service.
 	closedOut map[string]bool
@@ -178,6 +181,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 		opened:    make(map[string][]openedCard),
 		ended:     make(map[string]time.Time),
 		blocked:   make(map[string]bool),
+		unnamed:   make(map[string]bool),
 		closedOut: make(map[string]bool),
 		idx:       newIndex(),
 	}

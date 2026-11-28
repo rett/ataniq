@@ -45,6 +45,17 @@ import (
 // Nothing is migrated: such a credential cannot log in or decide, and is paired
 // again.
 //
+// An added credential may also name the enrolled control principal it is
+// bound to (the optional "principal" of the record, [record.ValidPrincipalID]);
+// the owner confirms that at the desk, as part of the pairing, and it never
+// changes. A credential that names none is a legacy credential, bound to none:
+// the owner channel lets it serve the scratch owner channel only, and a legacy
+// credential is moved to a principal by pairing a new passkey for that
+// principal, not by a record that rebinds it. A list written without any
+// principal reads as it always did; a daemon of an earlier build refuses a list
+// with one, as damaged, which is how a downgrade is kept from unbinding a
+// credential.
+//
 // The digests find damage: a changed, missing, reordered or half-written
 // record. They are not a signature: whoever can write the file can write
 // digests that hold. Two things beside them keep the chain honest. While the
@@ -160,6 +171,10 @@ type keyRecord struct {
 	BackupEligible bool   `json:"backup_eligible,omitempty"`
 	BackupState    bool   `json:"backup_state,omitempty"`
 	Counter        int64  `json:"counter,omitempty"`
+	// Principal is the enrolled control principal an added credential is
+	// bound to, and is left out for a legacy credential that is bound to none.
+	// Only an added record has it.
+	Principal string `json:"principal,omitempty"`
 }
 
 // StoredKey is one credential of the list.
@@ -193,6 +208,14 @@ type StoredKey struct {
 	// revoked credential is never made good again.
 	Revoked   bool
 	RevokedAt time.Time
+	// Principal is the enrolled control principal the credential is bound to,
+	// as the owner confirmed its pairing at the desk, or empty for a legacy
+	// credential, which is bound to none and serves the scratch owner channel
+	// only. A credential's principal is fixed when it is added and never
+	// changes: to move a legacy credential to a principal the phone makes a
+	// new passkey, which is paired again for that principal, as nothing of the
+	// list is migrated.
+	Principal string
 }
 
 // NewKey is a credential to put on the list.
@@ -212,6 +235,10 @@ type NewKey struct {
 	PairedAt       time.Time
 	// Words are the credential's fingerprint words, eight, one space between.
 	Words string
+	// Principal is the enrolled control principal the owner confirmed the
+	// pairing for: [record.ValidPrincipalID], or empty for a legacy credential
+	// bound to none.
+	Principal string
 }
 
 // RejectedPairing is the journal's record of a pairing the owner rejected: the
@@ -714,7 +741,8 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		if len(r.CredentialID) < minCredentialIDLen || len(r.CredentialID) > maxCredentialIDLen ||
 			len(r.PublicKey) < 1 || len(r.PublicKey) > maxPublicKeyLen ||
 			!validKind(r.Kind) || !validWords(r.Words) || !aaguidOK ||
-			(r.BackupState && !r.BackupEligible) || r.Counter < 0 || r.Counter > maxCounter {
+			(r.BackupState && !r.BackupEligible) || r.Counter < 0 || r.Counter > maxCounter ||
+			(r.Principal != "" && !record.ValidPrincipalID(r.Principal)) {
 			return keysDamaged("record %d is not a credential", seq)
 		}
 		if KeyDisplayID(r.CredentialID) != r.ID {
@@ -729,10 +757,10 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		l.keys = append(l.keys, StoredKey{
 			ID: r.ID, CredentialID: r.CredentialID, PublicKey: r.PublicKey,
 			Kind: r.Kind, AAGUID: aaguid, BackupEligible: r.BackupEligible, BackupState: r.BackupState,
-			Counter: uint32(r.Counter), PairedAt: at, Words: r.Words,
+			Counter: uint32(r.Counter), PairedAt: at, Words: r.Words, Principal: r.Principal,
 		})
 	case keyRevoked:
-		if r.Kind != "" || len(r.CredentialID) != 0 || len(r.PublicKey) != 0 || r.Words != "" || r.hasClaims() {
+		if r.Kind != "" || len(r.CredentialID) != 0 || len(r.PublicKey) != 0 || r.Words != "" || r.hasClaims() || r.Principal != "" {
 			return keysDamaged("record %d revokes with more than an id", seq)
 		}
 		i := l.find(r.ID)
@@ -741,7 +769,7 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		}
 		l.keys[i].Revoked, l.keys[i].RevokedAt = true, at
 	case keyRejected:
-		if r.Kind != "" || len(r.CredentialID) != 0 || len(r.PublicKey) != 0 || !validWords(r.Words) || r.hasClaims() {
+		if r.Kind != "" || len(r.CredentialID) != 0 || len(r.PublicKey) != 0 || !validWords(r.Words) || r.hasClaims() || r.Principal != "" {
 			return keysDamaged("record %d is not a rejected pairing", seq)
 		}
 		if l.rejects+l.counters >= maxSpare {
@@ -750,7 +778,7 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		l.rejects++
 	case keyCounter:
 		if r.Kind != "" || len(r.CredentialID) != 0 || len(r.PublicKey) != 0 || r.Words != "" ||
-			r.AAGUID != "" || r.BackupEligible || r.BackupState || r.Counter < 1 || r.Counter > maxCounter {
+			r.AAGUID != "" || r.BackupEligible || r.BackupState || r.Counter < 1 || r.Counter > maxCounter || r.Principal != "" {
 			return keysDamaged("record %d is not a counter record", seq)
 		}
 		i := l.find(r.ID)
@@ -1188,7 +1216,7 @@ func (k *KeyFile) AddKey(n NewKey) (StoredKey, error) {
 	if len(n.CredentialID) < minCredentialIDLen || len(n.CredentialID) > maxCredentialIDLen ||
 		len(n.PublicKey) < 1 || len(n.PublicKey) > maxPublicKeyLen ||
 		!validKind(n.Kind) || !validWords(n.Words) || !validTime(n.PairedAt) ||
-		(n.BackupState && !n.BackupEligible) {
+		(n.BackupState && !n.BackupEligible) || (n.Principal != "" && !record.ValidPrincipalID(n.Principal)) {
 		return StoredKey{}, errors.New("ownerjournal: the credential is not one a record can hold")
 	}
 	k.mu.Lock()
@@ -1204,7 +1232,7 @@ func (k *KeyFile) AddKey(n NewKey) (StoredKey, error) {
 		return StoredKey{}, ErrKeysFull
 	}
 	r := k.stamp(keyAdded, n.PairedAt, id, 0)
-	r.Kind, r.Words = n.Kind, n.Words
+	r.Kind, r.Words, r.Principal = n.Kind, n.Words, n.Principal
 	r.AAGUID, r.BackupEligible, r.BackupState, r.Counter = formatAAGUID(n.AAGUID), n.BackupEligible, n.BackupState, int64(n.Counter)
 	r.CredentialID = append([]byte(nil), n.CredentialID...)
 	r.PublicKey = append([]byte(nil), n.PublicKey...)
