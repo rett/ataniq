@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"ataniq/internal/authorityhost/noaicheck"
 )
@@ -33,7 +34,10 @@ import (
 //   - A variable the unit's Environment= lines, PassEnvironment= names or
 //     EnvironmentFile= files give a non-empty value is set. Files are read
 //     in order and a later setting overrides an earlier one; a file's
-//     setting overrides Environment=, as systemd does.
+//     setting overrides Environment=, which overrides PassEnvironment=, as
+//     systemd does. An empty Environment= line drops what the Environment=
+//     lines before it gave and an empty PassEnvironment= line what the
+//     PassEnvironment= lines gave; neither touches the other's list.
 //   - A variable given an empty value (NAME= or NAME="") is defined but
 //     empty. A required variable that is empty is refused, as one that is
 //     missing is: the program would get nothing, as it would without the
@@ -44,18 +48,28 @@ import (
 //
 //     # ah-switch-optional-env: NAME [NAME ...]
 //
+//   - The environment of the manager (DefaultEnvironment= of system.conf
+//     and its drop-ins, systemctl set-environment) is not read: it is state
+//     of the running manager, not a file the check could see before the
+//     switch. A variable only it gives is refused, and the refusal says the
+//     manager's environment was not read.
 //   - The variables systemd itself sets for a service ($MAINPID, $HOME and
 //     the like, see systemdVariables) need no source.
 //   - An EnvironmentFile= whose path begins with "-" is optional: when it is
-//     missing it sets nothing and is not itself refused. A required file that
-//     is missing sets nothing too; the check names it among the reasons.
+//     missing, or cannot be resolved or read for any reason (a folder, a
+//     relative path, a link that leaves the root, a permission), it sets
+//     nothing and is not itself refused, as systemd ignores it. A required
+//     file that is missing sets nothing too; the check names it among the
+//     reasons.
 //   - A file the check cannot resolve (a specifier other than %%) cannot
 //     be read: for that unit the check refuses no missing variable and
 //     says so.
 //
 // The check reads names and whether a value is empty; it never prints or
-// keeps a value. Host paths are resolved below the switch's root, so in the
-// test mode of --root the files are those of the sandbox root.
+// keeps a value. The host drop-ins read are those of every folder systemd
+// reads for the unit (see hostDropinDirs). Host paths are resolved below
+// the switch's root, so in the test mode of --root the files are those of
+// the sandbox root.
 
 // OptionalEnvComment is the key of the comment line with which a unit
 // declares variables it takes optionally.
@@ -113,37 +127,62 @@ func envName(s string) bool {
 }
 
 // envRefs returns the variables an Exec line refers to, as systemd expands
-// them: ${NAME} and $NAME, with $$ a literal dollar sign.
+// them (replace_env_argv in its env-util.c):
+//
+//   - The line is split into words first, quotes removed.
+//   - A word that is exactly $NAME is replaced by the variable; $NAME inside
+//     a longer word (--opt=$NAME) is not expanded, and neither is anything
+//     in a word that begins with $ but not $$ or ${.
+//   - ${NAME} is expanded anywhere in any other word, and $$ is a literal
+//     dollar sign.
+//   - A line whose executable carries the prefix ":" is not expanded at all.
+//
+// A command run through a shell (sh -c 'exec app $A') is one word of the
+// line: the shell expands what is in it, with its own defaults, so it is not
+// counted.
 func envRefs(line string) []string {
+	rest := strings.TrimLeft(line, " \t")
+	for len(rest) > 0 && strings.IndexByte("@-:+!", rest[0]) >= 0 {
+		if rest[0] == ':' {
+			return nil
+		}
+		rest = rest[1:]
+	}
 	var names []string
-	for i := 0; i < len(line); i++ {
-		if line[i] != '$' {
+	for _, w := range splitWords(rest) {
+		names = append(names, wordRefs(w)...)
+	}
+	return names
+}
+
+// wordRefs returns the variables one word of an Exec line refers to.
+func wordRefs(w string) []string {
+	if len(w) > 1 && w[0] == '$' && w[1] != '{' && w[1] != '$' {
+		if envName(w[1:]) {
+			return []string{w[1:]}
+		}
+		return nil
+	}
+	var names []string
+	for i := 0; i < len(w); i++ {
+		if w[i] != '$' {
 			continue
 		}
 		i++
-		if i >= len(line) {
+		if i >= len(w) {
 			break
 		}
-		switch {
-		case line[i] == '$':
-		case line[i] == '{':
-			end := strings.IndexByte(line[i:], '}')
+		switch w[i] {
+		case '$':
+		case '{':
+			end := strings.IndexByte(w[i:], '}')
 			if end < 0 {
 				return names
 			}
-			if n := line[i+1 : i+end]; envName(n) {
+			if n := w[i+1 : i+end]; envName(n) {
 				names = append(names, n)
 			}
 			i += end
-		default:
-			j := i
-			for j < len(line) && (envName(line[j:j+1]) || line[j] >= '0' && line[j] <= '9') {
-				j++
-			}
-			if envName(line[i:j]) {
-				names = append(names, line[i:j])
-			}
-			i = j - 1
 		}
 	}
 	return names
@@ -202,8 +241,9 @@ type envAssign struct {
 
 // parseEnvFileAssigns reads the assignments of an environment file as
 // systemd does: blank lines and lines starting with # or ; are skipped, a
-// line is NAME=VALUE, the value may be quoted (across lines) and a backslash
-// escapes the next byte or joins the next line. A line of another form is
+// line is NAME=VALUE, the value may be quoted (across lines) when the quote
+// stands at its start or right after a closing quote (a quote further in is
+// a plain byte) and a backslash escapes the next byte or joins the next line. A line of another form is
 // ignored.
 func parseEnvFileAssigns(data string) []envAssign {
 	var out []envAssign
@@ -235,17 +275,25 @@ func parseEnvFileAssigns(data string) []envAssign {
 		i = k + 1
 		var v strings.Builder
 		quoted := false
+		// A quote opens only where systemd's parser is before a value
+		// (PRE_VALUE: at the start, and after a closing quote); anywhere else
+		// in the value it is an ordinary byte, so NOTE=owner's host does not
+		// swallow the lines below it.
+		atStart := true
 	value:
 		for i < len(data) {
-			switch c := data[i]; c {
-			case '\n':
+			switch c := data[i]; {
+			case c == '\n':
 				break value
-			case '\\':
+			case atStart && (c == ' ' || c == '\t' || c == '\r'):
+				i++
+			case c == '\\':
+				atStart = false
 				if i+1 < len(data) && data[i+1] != '\n' {
 					v.WriteByte(data[i+1])
 				}
 				i += 2
-			case '"', '\'':
+			case atStart && (c == '"' || c == '\''):
 				quoted = true
 				i++
 				for i < len(data) && data[i] != c {
@@ -256,7 +304,9 @@ func parseEnvFileAssigns(data string) []envAssign {
 					i++
 				}
 				i++
+				atStart = true
 			default:
+				atStart = false
 				v.WriteByte(c)
 				i++
 			}
@@ -290,14 +340,15 @@ type envFileRef struct {
 // unitModel is what the check reads of one unit.
 type unitModel struct {
 	name     string
-	env      map[string]envSource // Environment= and PassEnvironment=
+	env      map[string]envSource // Environment=
+	pass     map[string]envSource // PassEnvironment=, a list of its own
 	files    []envFileRef
 	byKey    map[string][]string // Exec key -> its command lines
 	optional map[string]bool
 }
 
 func newUnitModel(name string) *unitModel {
-	return &unitModel{name: name, env: map[string]envSource{}, byKey: map[string][]string{}, optional: map[string]bool{}}
+	return &unitModel{name: name, env: map[string]envSource{}, pass: map[string]envSource{}, byKey: map[string][]string{}, optional: map[string]bool{}}
 }
 
 // apply reads the text of the unit file or drop-in from origin into the
@@ -344,9 +395,15 @@ func (u *unitModel) apply(origin, text string) {
 				}
 			}
 		case key == "PassEnvironment":
+			// A list of its own: an empty line resets it alone, and an empty
+			// Environment= does not reset it.
+			if value == "" {
+				u.pass = map[string]envSource{}
+				continue
+			}
 			for _, w := range splitWords(value) {
 				if envName(w) {
-					u.env[w] = envSource{origin: "PassEnvironment= of " + origin}
+					u.pass[w] = envSource{origin: "PassEnvironment= of " + origin}
 				}
 			}
 		case key == "EnvironmentFile":
@@ -398,11 +455,21 @@ func (u *unitModel) references() ([]string, map[string]string) {
 }
 
 // hostFile reads the regular file abs of the host, below the switch's root,
-// of at most maxEnvSource bytes.
+// of at most maxEnvSource bytes. A link on the way is followed as systemd
+// follows it (see resolveHost); a path that ends at /dev/null reads as an
+// empty file.
 func hostFile(r *os.Root, abs string) ([]byte, error) {
-	rel := strings.TrimPrefix(path.Clean("/"+abs), "/")
-	if rel == "" {
-		rel = "."
+	rel, err := resolveHost(r, abs)
+	if err != nil {
+		return nil, err
+	}
+	if rel == devNull {
+		return nil, nil
+	}
+	if fi, err := r.Lstat(rel); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
 	}
 	f, err := r.Open(rel)
 	if err != nil {
@@ -447,6 +514,42 @@ func expandPath(p string) (string, bool) {
 	return b.String(), true
 }
 
+// dropinRoots are the folders of the host in which systemd looks for the
+// units and drop-ins of the system manager, in the order of their priority:
+// a drop-in of one hides one of the same name in a later one. (Folders
+// systemd makes at run time, such as system.control and generator, are not
+// read.)
+var dropinRoots = []string{
+	"etc/systemd/system", "run/systemd/system",
+	"usr/local/lib/systemd/system", "usr/lib/systemd/system", "lib/systemd/system",
+}
+
+// hostDropinDirs returns the drop-in folders of the host that apply to
+// the unit name, most specific first: NAME.d, then the prefix folders
+// (ataniq-seat.service reads ataniq-.service.d, a-b-c.service reads
+// a-b-.service.d and then a-.service.d), then the one of the whole type
+// (service.d), each in every root of dropinRoots. systemd reads the
+// files of all of them in the order of their names; a name found in an
+// earlier folder here hides the same name in a later one.
+func hostDropinDirs(name string) []string {
+	suffix := path.Ext(name)
+	base := strings.TrimSuffix(name, suffix)
+	kinds := []string{name + ".d"}
+	for i := len(base) - 1; i >= 0; i-- {
+		if base[i] == '-' {
+			kinds = append(kinds, base[:i+1]+suffix+".d")
+		}
+	}
+	kinds = append(kinds, strings.TrimPrefix(suffix, ".")+".d")
+	var dirs []string
+	for _, k := range kinds {
+		for _, root := range dropinRoots {
+			dirs = append(dirs, path.Join(root, k))
+		}
+	}
+	return dirs
+}
+
 // unitFileTexts returns the texts of unit name in systemd's order: the
 // release's unit files, then its drop-ins and the host's, by file name, a
 // host drop-in replacing a release drop-in of the same name. origin names
@@ -468,12 +571,21 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 		texts = append(texts, unitText{origin: p, text: string(data)})
 	}
 	if hostRoot != nil {
-		dir := path.Join("etc/systemd/system", name+".d")
-		if f, err := hostRoot.Open(dir); err == nil {
+		// A drop-in of the same name in an earlier folder hides the later
+		// ones, and one of the host replaces one of the release.
+		host := map[string]unitText{}
+		for _, dir := range hostDropinDirs(name) {
+			f, err := openHostDir(hostRoot, dir)
+			if err != nil {
+				continue
+			}
 			ents, _ := f.ReadDir(-1)
 			f.Close()
 			for _, e := range ents {
 				if !strings.HasSuffix(e.Name(), ".conf") || e.IsDir() {
+					continue
+				}
+				if _, hidden := host[e.Name()]; hidden {
 					continue
 				}
 				abs := "/" + path.Join(dir, e.Name())
@@ -481,9 +593,10 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 				if err != nil {
 					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), q(abs), q(err.Error()))
 				}
-				dropins[e.Name()] = unitText{origin: abs, text: string(data)}
+				host[e.Name()] = unitText{origin: abs, text: string(data)}
 			}
 		}
+		maps.Copy(dropins, host)
 	}
 	names := make([]string, 0, len(dropins))
 	for n := range dropins {
@@ -519,8 +632,11 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			continue
 		}
 		vars := map[string]envSource{}
+		// The order of systemd's environment: the names PassEnvironment=
+		// takes, then Environment=, then the files.
+		maps.Copy(vars, u.pass)
 		maps.Copy(vars, u.env)
-		var read, missing, optMissing []string
+		var read, missing, optMissing, optUnread []string
 		unresolved := false
 		for _, ref := range u.files {
 			p, ok := expandPath(ref.path)
@@ -531,6 +647,11 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			}
 			files, err := globHost(hostRoot, p)
 			if err != nil {
+				// systemd ignores every error of a "-" file: it sets nothing.
+				if ref.optional {
+					optUnread = append(optUnread, p)
+					continue
+				}
 				return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), q(p), q(err.Error()))
 			}
 			if len(files) == 0 {
@@ -544,6 +665,10 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			for _, f := range files {
 				data, err := hostFile(hostRoot, f)
 				if err != nil {
+					if ref.optional {
+						optUnread = append(optUnread, f)
+						continue
+					}
 					return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), q(f), q(err.Error()))
 				}
 				read = append(read, f)
@@ -564,7 +689,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which %s sets empty; give it a value", q(name), key[n], n, q(src.origin)))
 			case unresolved:
 			default:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, read, missing, optMissing)))
+				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, read, missing, optMissing, optUnread)))
 			}
 		}
 	}
@@ -572,9 +697,10 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 }
 
 // whereLooked says, for a message, why nothing sets the variable n and what
-// to do: no Environment= line gives it, and each environment file the unit
-// names either lacks its line or does not exist.
-func whereLooked(n string, read, missing, optMissing []string) string {
+// to do: no Environment= line gives it, each environment file the unit
+// names either lacks its line or does not exist, and the manager's own
+// environment is not read.
+func whereLooked(n string, read, missing, optMissing, optUnread []string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
 	for _, f := range read {
 		parts = append(parts, fmt.Sprintf("%s has no %s line", q(f), n))
@@ -585,6 +711,12 @@ func whereLooked(n string, read, missing, optMissing []string) string {
 	for _, f := range optMissing {
 		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it exists, does not exist", q(f)))
 	}
+	for _, f := range optUnread {
+		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it can, cannot be read", q(f)))
+	}
+	// systemd's own environment is a source the check does not read: say so,
+	// so that an owner who set the variable there knows where to look.
+	parts = append(parts, "the environment of the manager (DefaultEnvironment=, systemctl set-environment) is not read")
 	hint := ""
 	switch {
 	case len(read) > 0:
@@ -603,50 +735,102 @@ func quoteAll(ss []string) string {
 	return strings.Join(out, ", ")
 }
 
+// openHostDir opens the folder abs of the host (a path with or without its
+// leading slash), following the links on the way as resolveHost does.
+func openHostDir(r *os.Root, abs string) (*os.File, error) {
+	rel, err := resolveHost(r, abs)
+	if err != nil {
+		return nil, err
+	}
+	return r.Open(rel)
+}
+
 // globHost returns the files of the host an EnvironmentFile= path names: the
-// file itself, or the regular files a glob in its last component matches.
-// A missing file or folder is no file.
+// file itself, or the regular files a glob matches. Every component of the
+// path may hold a glob (* ? [), as systemd's does: a wildcard does not match
+// a name that begins with a dot unless the pattern does. A missing file or
+// folder is no file; a literal path that is a folder is an error.
 func globHost(r *os.Root, p string) ([]string, error) {
 	if !path.IsAbs(p) {
 		return nil, errors.New("not an absolute path")
 	}
-	dir, base := path.Split(path.Clean(p))
-	if !strings.ContainsAny(base, "*?[") {
-		info, err := r.Stat(strings.TrimPrefix(path.Clean(p), "/"))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return nil, nil
-		case err != nil:
-			return nil, err
-		case info.IsDir():
-			return nil, errors.New("is a folder")
+	cands := []string{"/"}
+	globbed := false
+	for _, c := range strings.Split(path.Clean(p), "/") {
+		if c == "" {
+			continue
 		}
-		return []string{path.Clean(p)}, nil
-	}
-	rel := strings.TrimPrefix(path.Clean(dir), "/")
-	if rel == "" {
-		rel = "."
-	}
-	f, err := r.Open(rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	ents, err := f.ReadDir(-1)
-	f.Close()
-	if err != nil {
-		return nil, err
+		if !strings.ContainsAny(c, "*?[") {
+			for i := range cands {
+				cands[i] = path.Join(cands[i], c)
+			}
+			continue
+		}
+		globbed = true
+		var next []string
+		for _, dir := range cands {
+			names, err := listHostDir(r, dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range names {
+				if strings.HasPrefix(n, ".") && !strings.HasPrefix(c, ".") {
+					continue
+				}
+				if ok, _ := path.Match(c, n); ok {
+					next = append(next, path.Join(dir, n))
+				}
+			}
+		}
+		cands = next
 	}
 	var out []string
-	for _, e := range ents {
-		if ok, _ := path.Match(base, e.Name()); ok && !e.IsDir() {
-			out = append(out, path.Join("/", rel, e.Name()))
+	for _, f := range cands {
+		rel, err := resolveHost(r, f)
+		if err == nil && rel != devNull {
+			var info fs.FileInfo
+			if info, err = r.Lstat(rel); err == nil && info.IsDir() {
+				if globbed {
+					continue
+				}
+				return nil, errors.New("is a folder")
+			}
 		}
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		out = append(out, f)
 	}
 	slices.Sort(out)
-	return out, nil
+	return slices.Compact(out), nil
+}
+
+// listHostDir returns the names in the folder abs of the host. A folder that
+// does not exist, or is none, has no names.
+func listHostDir(r *os.Root, abs string) ([]string, error) {
+	f, err := openHostDir(r, abs)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	ents, err := f.ReadDir(-1)
+	if err != nil {
+		if errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	names := make([]string, len(ents))
+	for i, e := range ents {
+		names[i] = e.Name()
+	}
+	return names, nil
 }
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it

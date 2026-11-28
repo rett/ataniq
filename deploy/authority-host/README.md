@@ -432,11 +432,11 @@ are stopped and decisions stay inhibited, see step 4).
    Last, in a switch forward, comes the unit environment check: for each
    service unit of the release, the switch reads the variables its
    `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
-   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to,
-   `${NAME}` and `$NAME`, and the `Environment=` lines, `PassEnvironment=`
-   names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, `/etc/systemd/system/UNIT.d/*.conf`) name,
-   read as they are on the host, below `--root`. systemd expands a variable
+   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
+   (see the rules below for what systemd expands), and the `Environment=`
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
+   release's and the host's own, see the rules below) name, read as they
+   are on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
    unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
@@ -450,10 +450,39 @@ are stopped and decisions stay inhibited, see step 4).
    - A variable is set when an `Environment=` line, a `PassEnvironment=`
      name or a line of an environment file gives it a value; the files are
      read in the order listed, a later one overriding an earlier one and
-     all of them overriding `Environment=`, as systemd does, and an empty
-     `Environment=` or `EnvironmentFile=` line drops what came before it.
+     all of them overriding `Environment=`, which overrides the
+     `PassEnvironment=` names, as systemd does. An empty `Environment=`,
+     `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
+     in its own list only: an empty `Environment=` keeps the
+     `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
+     `Environment=` gave.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
+   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+     files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
+     `ataniq-seat.service`) and of the type's `service.d`, each in
+     `/etc/systemd/system`, `/run/systemd/system`,
+     `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
+     `/lib/systemd/system`. A file of the same name in an earlier folder
+     (the unit's own before the prefix and the type, `/etc` before `/run`
+     before `/usr`) hides the later one, and a file of the host replaces a
+     release drop-in of the same name; the files are applied in the order of
+     their names.
+   - The check does not read the environment of the manager itself:
+     `DefaultEnvironment=` of `system.conf` and its drop-ins and what
+     `systemctl set-environment` set are state of the running manager. A
+     variable that only they give is refused, and the refusal says in its
+     "where looked" part that the environment of the manager is not read: give
+     the variable in an environment file or an `Environment=` line of a drop-in
+     instead.
+   - A symbolic link on the way to an environment file or a drop-in is
+     followed as systemd follows it, one component at a time inside `--root`:
+     an absolute target starts again at the root, and `..` stops at it. A
+     drop-in linked to `/dev/null` is masked: it sets nothing and hides a
+     drop-in of the release with the same name, and an `EnvironmentFile=`
+     that ends at `/dev/null` is an empty file. A link whose target climbs
+     above the root (only possible with `--root`), or a loop of links, is
+     refused as unreadable, naming the path.
    - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
      as one that is missing is: the program gets nothing either way. A unit
      declares a variable it takes optionally with a comment line of its
@@ -463,11 +492,26 @@ are stopped and decisions stay inhibited, see step 4).
      so, which is why the owner leaves it empty or absent with named gate
      entries.
    - An `EnvironmentFile=` whose path begins with `-` is optional: when it
-     is missing it sets nothing and is not refused by itself. A required one
-     that is missing sets nothing too, and the message names it. A glob in
-     the last component is matched on the host. A path with a specifier
-     other than `%%` cannot be resolved: the check says so and refuses no
-     variable of that unit.
+     is missing, or cannot be resolved or read for any reason (a folder, a
+     relative path, a link that leaves the root, a permission), it sets
+     nothing and is not refused by itself, as systemd ignores it. A required
+     one that is missing sets nothing too, and the message names it; a
+     required one that cannot be read is refused as unreadable. A glob may
+     stand in any component of the path (`/etc/app*/x.env`) and is matched
+     on the host; a wildcard does not match a name that begins with a dot,
+     nor a folder. A path with a specifier other than `%%` cannot be
+     resolved: the check says so and refuses no variable of that unit.
+   - An environment file is read as systemd reads it: blank lines and lines
+     starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
+     value may be quoted (across lines) with `'` or `"` when the quote
+     stands at its start or right after a closing quote. A quote further in
+     (`NOTE=owner's host`) is an ordinary byte and hides no line below it.
+   - Only what systemd expands is counted. The line is split into words
+     first: `$NAME` counts when it is the whole word (quotes removed), and
+     `${NAME}` anywhere in a word. `--opt=$NAME` is not expanded by systemd,
+     and a command run through a shell (`/bin/sh -c 'exec app $NAME'`) is one
+     word the shell expands itself, so neither is counted. A line whose
+     executable has the prefix `:` is not expanded at all and is skipped.
    - The variables systemd sets for a service itself (`$MAINPID`, `$HOME`,
      `$USER`, `$INVOCATION_ID`, `$RUNTIME_DIRECTORY` and the like) need no
      source, and `$$` is a literal dollar sign.
