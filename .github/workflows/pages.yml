@@ -31,8 +31,8 @@ concurrency:
 env:
   # The Qargi release whose lib/site.py builds this site, and its commit. Empty until a Qargi release carries the
   # project-neutral generator; the build refuses to run while it is empty.
-  QARGI_SITE_TAG: ''
-  QARGI_SITE_SHA: ''
+  QARGI_SITE_TAG: '0.3.11'
+  QARGI_SITE_SHA: 'a775e6ee4c54dc7da7611c84556c8ba4485e5b30'
 
 jobs:
   build:
