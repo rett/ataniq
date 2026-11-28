@@ -54,6 +54,7 @@ func TestWitnessRelease(t *testing.T) {
 					t.Fatal(err)
 				}
 				writeTestFile(t, filepath.Join(root, switcher.PolicyDir, switcher.HostStopList), "systemctl stop ataniq-witness.service\n", 0644)
+				hostEnvFiles(t, root)
 				var log bytes.Buffer
 				s := switcher.New(switcher.Config{Root: root, Dry: true, From: dir, Out: &log})
 				if code := s.Switch(t.Context(), filepath.Base(dir)); code != 0 {

@@ -197,6 +197,9 @@ type release struct {
 	sums  []byte
 	files int
 	units []string // service names from the verified files and their drop-ins
+	// unitFiles maps each unit to the paths of its file and drop-ins in the
+	// release, in path order.
+	unitFiles map[string][]string
 	// digest is the tree's digest (see treeDigest), set by verify.
 	digest string
 	// Set by checkRelease.
@@ -359,6 +362,7 @@ func (r *release) verify(trust entryCheck) error {
 		entries[SignatureFile] = e
 	}
 	r.units = []string{}
+	r.unitFiles = map[string][]string{}
 	for _, p := range paths {
 		if !strings.HasPrefix(p, "etc/systemd/") {
 			continue
@@ -374,6 +378,7 @@ func (r *release) verify(trust entryCheck) error {
 			return failf(CodeBadEntry, "invalid service unit name %s", q(name))
 		}
 		r.units = append(r.units, name)
+		r.unitFiles[name] = append(r.unitFiles[name], p)
 	}
 	slices.Sort(r.units)
 	r.units = slices.Compact(r.units)

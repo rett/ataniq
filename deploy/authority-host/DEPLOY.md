@@ -629,6 +629,41 @@ back to the first, static, release leaves the seat stopped and its unit's
 link dangling. Keep the host's seat stop command in place. The switch accepts
 exit 5 when the seat is unloaded. [Rollback](README.md#rollback)
 
+### Upgrading a seat that has `SEAT_GATE` (releases built from 0.0.14 on)
+
+Before 0.0.14 the seat's unit took its gate from `$SEAT_GATE`; since then it
+takes the whole gate argument list from `$SEAT_GATE_ARGS`. A host set up
+earlier has only the old line in `/etc/authority-host/seat/seat.env`, and
+systemd expands a variable nothing sets to nothing: the seat of the new release
+starts without a gate, exits with a usage error, and the switch fails its health
+check after it stopped the services. Add the new line **before** you switch,
+from your own root session. Keep the old `SEAT_GATE` line (an older release
+that you roll back to still reads it), and put the address and port of your old
+`SEAT_GATE` where `ADDR:PORT` is and the pin file you already have where the
+pin file is:
+
+```ini
+SEAT_GATE_ARGS="--gate ADDR:PORT --gate-pin-file /etc/authority-host/seat/gate.pin"
+```
+
+That is the single-gate form and keeps what the old line did: with it the seat
+sends notices through the notifier when the host has one, so leave an existing
+`SEAT_NOTIFY_ARGS` line as it is. To name the gate and serve more than one (the
+seat's notices are then off, and `SEAT_NOTIFY_ARGS` must be empty or absent),
+use one `--gate-entry` per gate instead:
+
+```ini
+SEAT_GATE_ARGS="--gate-entry first,ADDR:PORT,/etc/authority-host/seat/gate.pin"
+```
+
+Then run the switch dry (`ah-switch --dry ...`) before the real one. A switch
+built from the change that added the unit environment check (README, step 1 of
+"Steps") reads the file for you and, when a variable of the unit's `ExecStart=`
+line is not set, ends at `step 1/9 verify: FAILED: unit-env-missing` with
+nothing stopped (see "When a step fails"). The switch installed on the host
+(`/usr/local/sbin/ah-switch`, step 3) is the one that runs: if it is older than
+that change it does not look, so make the edit first whatever its version.
+
 ## Deploying the notifier
 
 The notifier, `ataniq-seat-notify`, which sends the phone the notice that
@@ -824,6 +859,7 @@ state; read the message, fix the cause, run the step again.
 | Switch | `result: failed-recovery at STEP; current -> ID; health after going back: failed; the decision services are stopped`: going back did not work either (or the old release could not be used, then the `health after going back` part may be missing) | Not rolled back: no release is known healthy. The host's stop list and the releases' ran, the decision services are stopped and decisions stay inhibited (across a reboot). `status` shows the last switch as `failed-recovery`, with `decision services: stopped`, `health after going back: failed` and `decisions: inhibited`. The console is needed: from your own root session read the `back:` and `stop:` lines of the output and `detail` in `status`, look at what `current` points at and at the services by hand, and repair the host. Then acknowledge the owed outcome first (`ack`, as in step 5): a switch to any other release, one with a higher counter included, is refused while it is owed. After that the host is qualified again by a healthy switch (a new release with a higher counter, which removes the inhibit), or by your word, `inhibit-clear --asked WORDS` after you looked at the host. See [the failure cases](README.md#failure-cases), [the decision inhibit](README.md#the-decision-inhibit) and [the journal and recover](README.md#the-journal-and-recover) |
 | Switch | `result: failed at STEP; current -> ID; the decision services are stopped`, with no `health after going back` part: a first switch (no old release to go back to), or a failure after the package step changed the host | As `failed-recovery`: the decision services are stopped and decisions stay inhibited, and on a first switch `current` stays the new release. Repair the host, acknowledge the owed outcome first (`ack`, as in step 5: a switch to another release is refused while it is owed), then a healthy switch of a higher counter, or `inhibit-clear`; `status` shows `failed` and `decision services: stopped` |
 | Switch | `refused: an outcome is owed` | Nothing was done. Read the outcomes it printed and `status`, then run the `ah-switch ack --txn ID[,ID...] --asked WORDS` that `status` prints (the `--txn` copied from it, exactly the ids owed) from your own root session, and run the request again |
+| Switch (release with a unit that reads an environment file) | `step 1/9 verify: FAILED: unit-env-missing: unit UNIT: ExecStart refers to $NAME, which nothing sets: ...` | Nothing was changed, stopped, imported (with `--from`) or recorded as a used counter: the check read the new release's units and the files they name, on the host, before step 3. The message names the unit, the variable and the file. Add the line `NAME=...` to that file (or create the file; the seat's `seat.env` and the notifier's `seat-notify.env` are the owner's, see "Deploying the seat app" and "Deploying the notifier"), then run the same command again; a variable that is set but empty is refused too. For the seat's `SEAT_GATE_ARGS` on a host that still has `SEAT_GATE`, see "Upgrading a seat that has `SEAT_GATE`". The rules are in [the README](README.md#steps), step 1 |
 | Switch (seat release) | `step 4/9 noaicheck: FAILED` and, run by hand, `HIT incomplete env-file /etc/authority-host/seat/seat.env` | Nothing was changed. The seat's environment file is missing: write it (see "Deploying the seat app", step 3) and switch to the imported release again from your root session, without `--from` |
 | Switch (seat release) | `step 4/9 noaicheck: FAILED` and, run by hand, `HIT incomplete caddy-import /etc/authority-host/seat/site.caddy`, or `HIT env` or `HIT proxy ... outbound-target` naming that file | Nothing was changed. The owner's site file is missing (write it, see "Deploying the seat app", step 3), names a variable like a provider key, or proxies to something that is not this host: the file is to hold the site address and `import seat` only. Fix it and switch to the imported release again from your root session, without `--from` |
 | Switch (seat release) | `step 5/9 validate: FAILED: validator-failed: validator 1 of 3, ...` (`caddy validate`) | Nothing was changed. Usually `/etc/authority-host/seat/site.caddy` is wrong (the no-AI check reads it first and says when it is missing); fix it and switch to the imported release again without `--from` |

@@ -949,6 +949,9 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 			if err = s.checkRelease(ctx, rel); err == nil {
 				err = s.checkProvenance(rel)
 			}
+			if err == nil {
+				err = s.checkUnitEnv(a, rel)
+			}
 			if err != nil {
 				rel.Close()
 			}
@@ -984,6 +987,9 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 		if err == nil {
 			err = s.checkRelease(ctx, rel)
 		}
+		if err == nil {
+			err = s.checkUnitEnv(a, rel)
+		}
 		if err != nil {
 			src.Close()
 			return nil, s.fail(a, 1, err), true
@@ -1011,7 +1017,11 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 		return nil, s.fail(a, 1, err), true
 	}
 	rel.path, rel.dir = tmpDir, relDir
-	if err := s.checkRelease(ctx, rel); err != nil {
+	err = s.checkRelease(ctx, rel)
+	if err == nil {
+		err = s.checkUnitEnv(a, rel)
+	}
+	if err != nil {
 		rel.Close()
 		s.dropImport(tmp)
 		return nil, s.fail(a, 1, err), true

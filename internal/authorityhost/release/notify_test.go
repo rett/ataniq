@@ -103,6 +103,7 @@ func TestNotifyReleaseBuildsAndChecks(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, switcher.BaseDir, "releases"), 0o755)
 	writeTestFile(t, filepath.Join(root, switcher.PolicyDir, switcher.HostStopList), "systemctl stop ataniq-seat.service\n", 0o644)
+	hostEnvFiles(t, root)
 	var log bytes.Buffer
 	s := switcher.New(switcher.Config{Root: root, Dry: true, From: dir, Out: &log})
 	if code := s.Switch(t.Context(), "0008-0123456"); code != switcher.ExitOK {

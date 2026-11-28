@@ -429,6 +429,95 @@ are stopped and decisions stay inhibited, see step 4).
    policy (the principal is never discovered from the signature, so another
    identity of a shared signers file cannot authorize a release). Then
    `MANIFEST` must match the id and the command lists must parse.
+   Last, in a switch forward, comes the unit environment check: for each
+   service unit of the release, the switch reads the variables its
+   `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
+   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
+   (see the rules below for what systemd expands), and the `Environment=`
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
+   release's and the host's own, see the rules below) name, read as they
+   are on the host, below `--root`. systemd expands a variable
+   nothing sets to nothing and starts the program all the same, so a host
+   whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
+   unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
+   with a usage error, after the switch has stopped the services. The
+   check refuses that before anything is stopped or moved: `step 1/9 verify:
+   FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
+   $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
+   and the file to fix. With `--from` the refused release is not imported,
+   so the same command runs again once the file is fixed, and a dry run
+   refuses the same way. The rules:
+   - A variable is set when an `Environment=` line, a `PassEnvironment=`
+     name or a line of an environment file gives it a value; the files are
+     read in the order listed, a later one overriding an earlier one and
+     all of them overriding `Environment=`, which overrides the
+     `PassEnvironment=` names, as systemd does. An empty `Environment=`,
+     `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
+     in its own list only: an empty `Environment=` keeps the
+     `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
+     `Environment=` gave.
+     The check reads names and whether a value is empty, never a value, and
+     prints no value.
+   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+     files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
+     `ataniq-seat.service`) and of the type's `service.d`, each in
+     `/etc/systemd/system`, `/run/systemd/system`,
+     `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
+     `/lib/systemd/system`. A file of the same name in an earlier folder
+     (the unit's own before the prefix and the type, `/etc` before `/run`
+     before `/usr`) hides the later one, and a file of the host replaces a
+     release drop-in of the same name; the files are applied in the order of
+     their names.
+   - The check does not read the environment of the manager itself:
+     `DefaultEnvironment=` of `system.conf` and its drop-ins and what
+     `systemctl set-environment` set are state of the running manager. A
+     variable that only they give is refused, and the refusal says in its
+     "where looked" part that the environment of the manager is not read: give
+     the variable in an environment file or an `Environment=` line of a drop-in
+     instead.
+   - A symbolic link on the way to an environment file or a drop-in is
+     followed as systemd follows it, one component at a time inside `--root`:
+     an absolute target starts again at the root, and `..` stops at it. A
+     drop-in linked to `/dev/null` is masked: it sets nothing and hides a
+     drop-in of the release with the same name, and an `EnvironmentFile=`
+     that ends at `/dev/null` is an empty file. A link whose target climbs
+     above the root (only possible with `--root`), or a loop of links, is
+     refused as unreadable, naming the path.
+   - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
+     as one that is missing is: the program gets nothing either way. A unit
+     declares a variable it takes optionally with a comment line of its
+     own, which systemd ignores: `# ah-switch-optional-env: NAME [NAME ...]`.
+     An optional variable may be empty and may be absent, since systemd
+     expands both to nothing. The seat's unit declares `SEAT_NOTIFY_ARGS`
+     so, which is why the owner leaves it empty or absent with named gate
+     entries.
+   - An `EnvironmentFile=` whose path begins with `-` is optional: when it
+     is missing, or cannot be resolved or read for any reason (a folder, a
+     relative path, a link that leaves the root, a permission), it sets
+     nothing and is not refused by itself, as systemd ignores it. A required
+     one that is missing sets nothing too, and the message names it; a
+     required one that cannot be read is refused as unreadable. A glob may
+     stand in any component of the path (`/etc/app*/x.env`) and is matched
+     on the host; a wildcard does not match a name that begins with a dot,
+     nor a folder. A path with a specifier other than `%%` cannot be
+     resolved: the check says so and refuses no variable of that unit.
+   - An environment file is read as systemd reads it: blank lines and lines
+     starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
+     value may be quoted (across lines) with `'` or `"` when the quote
+     stands at its start or right after a closing quote. A quote further in
+     (`NOTE=owner's host`) is an ordinary byte and hides no line below it.
+   - Only what systemd expands is counted. The line is split into words
+     first: `$NAME` counts when it is the whole word (quotes removed), and
+     `${NAME}` anywhere in a word. `--opt=$NAME` is not expanded by systemd,
+     and a command run through a shell (`/bin/sh -c 'exec app $NAME'`) is one
+     word the shell expands itself, so neither is counted. A line whose
+     executable has the prefix `:` is not expanded at all and is skipped.
+   - The variables systemd sets for a service itself (`$MAINPID`, `$HOME`,
+     `$USER`, `$INVOCATION_ID`, `$RUNTIME_DIRECTORY` and the like) need no
+     source, and `$$` is a literal dollar sign.
+   - A rollback is never refused for it: the old release goes back to a host
+     that may have moved on, so what the check finds is printed as
+     `unit environment: WARNING: ...` and the rollback goes on.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
@@ -1270,7 +1359,8 @@ parses; the key is no longer written or used. A dry run writes nothing.
 `package-step-failed`, `package-step-interrupted`, `package-state-unknown`,
 `nft-listing-failed`, `noaicheck-failed`, `validator-failed`, `link-failed`,
 `reload-failed`, `health-failed`, `record-failed`, `stop-list-missing`,
-`stop-list-refused`, `stop-failed`, `provenance-missing`, `provenance-mismatch` or `interrupted`
+`stop-list-refused`, `stop-failed`, `provenance-missing`, `provenance-mismatch`,
+`unit-env-missing` or `interrupted`
 (the full list is in `internal/authorityhost/switcher/failure.go`). `detail`
 adds fixed words and identifiers: a name that holds anything but printable
 ASCII, or a space, is quoted with Go's escapes and every identifier is cut
@@ -2574,6 +2664,26 @@ Keep `site.caddy` to the site address and `import seat`: the check reads it
 at every switch, but Caddy reads it again at every restart, a boot
 included, so a change made after the switch is not checked until the next
 one.
+
+### Upgrading from `SEAT_GATE`
+
+The seat's unit took `$SEAT_GATE` before 0.0.14 and takes `$SEAT_GATE_ARGS`
+since. On a host whose `seat.env` has only the old line, add this one, with the
+address and port of the old `SEAT_GATE` and the pin file the seat already
+uses, before the switch (keep the old line for a rollback to an older unit):
+
+```ini
+SEAT_GATE_ARGS="--gate ADDR:PORT --gate-pin-file /etc/authority-host/seat/gate.pin"
+```
+
+The single `--gate` form keeps the notices a notifier sends (keep the
+`SEAT_NOTIFY_ARGS` line). For named gates, which turn the notices off,
+use `SEAT_GATE_ARGS="--gate-entry NAME,ADDR:PORT,PIN_FILE"` and leave
+`SEAT_NOTIFY_ARGS` empty or absent. Without the line the new seat starts
+with no gate and exits at once; a switch with the unit environment check
+(step 1 of "Steps") refuses before it stops anything, and a switch without
+it stops the services first and then fails its health check. The order and
+the failure row are in [DEPLOY.md](DEPLOY.md#upgrading-a-seat-that-has-seat_gate-releases-built-from-0014-on).
 
 ### Enabling it
 
