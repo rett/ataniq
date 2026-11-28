@@ -1,6 +1,6 @@
 ---
 title: Ataniq documentation
-description: Ataniq is a developer foundation for managing projects, agents and sessions. Read what ships, what is qualified, and where to start.
+description: Ataniq is a developer foundation for projects, agents and sessions. Read what ships, what is checked, what stays unqualified, and where to start.
 doctype: explanation
 ---
 Ataniq is a planned orchestration service for managing projects, agents, tools, and local or remote sessions through extensible feature packs. Today it is a developer foundation, not a finished product.
@@ -35,10 +35,10 @@ A short form of the README's status table:
 
 ## 3. What is provisional and unqualified
 
-- `ataniqd` is a provisional, unqualified, read-only daemon skeleton. It starts, stops and manages no lead, except in a build with the `ataniq_canary` tag, under `--canary`.
-- The terminal console is provisional and has three modes: a demo with sample cards, an attach view of a live scratch session, and a read-only view of the daemon's leads. It has no provider integration. No mode is a qualification.
-- The lead sandbox is a proposal. Nothing uses it yet, except in a tagged build under `--canary`.
-- The holder, the injection library and the intake are built side by side. None calls another, except in a tagged build under `--canary`.
+- `ataniqd` is a provisional, unqualified, read-only daemon skeleton. It starts, stops and manages no lead, except in a build with the `ataniq_canary` tag, under `--canary` or `--scratch`.
+- The terminal console is provisional and has three modes: a demo with sample cards, an attach view of a scratch agent's session from a holder (not managed by the daemon), and a read-only view of the daemon's leads. It has no provider integration. No mode is a qualification.
+- The lead sandbox is a proposal. Nothing uses it yet, except in a tagged build under `--canary` or `--scratch`.
+- The holder, the injection library and the intake are built side by side. None calls another, except in a tagged build under `--canary` or `--scratch`.
 - Live Claude and Codex attachment are unqualified. Current provider-specific coverage is Codex mock tests, alongside Linux/amd64 host and SQLite qualification fixtures.
 - Release builds of the daemon contain no owner channel and no canary mode.
 - Federation is planned. No live peers are enrolled.
