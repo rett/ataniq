@@ -429,6 +429,51 @@ are stopped and decisions stay inhibited, see step 4).
    policy (the principal is never discovered from the signature, so another
    identity of a shared signers file cannot authorize a release). Then
    `MANIFEST` must match the id and the command lists must parse.
+   Last, in a switch forward, comes the unit environment check: for each
+   service unit of the release, the switch reads the variables its
+   `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
+   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to,
+   `${NAME}` and `$NAME`, and the `Environment=` lines, `PassEnvironment=`
+   names and `EnvironmentFile=` files the unit and its drop-ins (the
+   release's and the host's own, `/etc/systemd/system/UNIT.d/*.conf`) name,
+   read as they are on the host, below `--root`. systemd expands a variable
+   nothing sets to nothing and starts the program all the same, so a host
+   whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
+   unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
+   with a usage error, after the switch has stopped the services. The
+   check refuses that before anything is stopped or moved: `step 1/9 verify:
+   FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
+   $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
+   and the file to fix. With `--from` the refused release is not imported,
+   so the same command runs again once the file is fixed, and a dry run
+   refuses the same way. The rules:
+   - A variable is set when an `Environment=` line, a `PassEnvironment=`
+     name or a line of an environment file gives it a value; the files are
+     read in the order listed, a later one overriding an earlier one and
+     all of them overriding `Environment=`, as systemd does, and an empty
+     `Environment=` or `EnvironmentFile=` line drops what came before it.
+     The check reads names and whether a value is empty, never a value, and
+     prints no value.
+   - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
+     as one that is missing is: the program gets nothing either way. A unit
+     declares a variable it takes optionally with a comment line of its
+     own, which systemd ignores: `# ah-switch-optional-env: NAME [NAME ...]`.
+     An optional variable may be empty and may be absent, since systemd
+     expands both to nothing. The seat's unit declares `SEAT_NOTIFY_ARGS`
+     so, which is why the owner leaves it empty or absent with named gate
+     entries.
+   - An `EnvironmentFile=` whose path begins with `-` is optional: when it
+     is missing it sets nothing and is not refused by itself. A required one
+     that is missing sets nothing too, and the message names it. A glob in
+     the last component is matched on the host. A path with a specifier
+     other than `%%` cannot be resolved: the check says so and refuses no
+     variable of that unit.
+   - The variables systemd sets for a service itself (`$MAINPID`, `$HOME`,
+     `$USER`, `$INVOCATION_ID`, `$RUNTIME_DIRECTORY` and the like) need no
+     source, and `$$` is a literal dollar sign.
+   - A rollback is never refused for it: the old release goes back to a host
+     that may have moved on, so what the check finds is printed as
+     `unit environment: WARNING: ...` and the rollback goes on.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
@@ -1270,7 +1315,8 @@ parses; the key is no longer written or used. A dry run writes nothing.
 `package-step-failed`, `package-step-interrupted`, `package-state-unknown`,
 `nft-listing-failed`, `noaicheck-failed`, `validator-failed`, `link-failed`,
 `reload-failed`, `health-failed`, `record-failed`, `stop-list-missing`,
-`stop-list-refused`, `stop-failed`, `provenance-missing`, `provenance-mismatch` or `interrupted`
+`stop-list-refused`, `stop-failed`, `provenance-missing`, `provenance-mismatch`,
+`unit-env-missing` or `interrupted`
 (the full list is in `internal/authorityhost/switcher/failure.go`). `detail`
 adds fixed words and identifiers: a name that holds anything but printable
 ASCII, or a space, is quoted with Go's escapes and every identifier is cut
