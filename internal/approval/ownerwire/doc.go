@@ -90,6 +90,15 @@
 // frame still burns it. [Assertion.Digest] is the digest a passkey decision
 // record keeps of the assertion.
 //
+// The owner's decision on a control card (the desk's window, its renewal, a
+// start of a lead, an unlock) is a third kind of assertion, over
+// [ControlChallenge]: the domain [ControlDomain], the gate's key fingerprint,
+// the card's id ([ValidControlCardID]), the SHA-256 of its canonical bytes, the
+// decision and the daemon's nonce. The card's bytes hold its kind, so an
+// assertion for one kind of card is none for another, and the domain and the
+// card id's prefix keep it from a login and from a Qargi decision. The package
+// that builds the card's bytes is controlcard; this one has only the challenge.
+//
 // # The wait for a change
 //
 // seat.wait (the capability "watch") lets the seat learn that the pending set
