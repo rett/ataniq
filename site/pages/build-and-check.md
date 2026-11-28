@@ -64,13 +64,13 @@ Two smaller targets exist. `make test-dev` runs the targeted development-tooling
 
 ## 5. Build targets
 
-Building starts nothing. Every build target runs doctor first and writes into a folder under `build/`, which git ignores.
+Building starts nothing. Every build target runs doctor first and writes into `build/` or a folder under it, which git ignores.
 
 - `make home-build` builds the Linux `ataniq-home` command into the folder `build/home`. It is part of the checkpoint home identity ceremony.
 - `make qualification-host-build` builds the static Linux/amd64 host probe and the explicit host driver.
 - `make qualification-leadsandbox-build` builds the static probe `build/ataniq-probe` and the opt-in harness `build/qualification-leadsandbox`.
 
-The two qualification targets only build the probe and the harnesses. The harnesses are explicit, opt-in qualification inputs that a coordinator runs on a host the coordinator chose. Ordinary tests never launch them.
+The two qualification targets only build the probes, the host driver and the lead sandbox harness. A coordinator alone runs the host driver and the harness, on a host the coordinator chose. The host software they exercise (systemd, bubblewrap, pasta, BPF) is a coordinator-only qualification input, not a developer prerequisite. Ordinary tests never launch services or namespaces.
 
 These targets are for the owner's attended trials only. No release and no CI job uses them:
 
@@ -84,7 +84,7 @@ The console and the daemon can also be built by hand with the repository's Go wr
 
 ## 6. Scripts that run only by the owner's hand
 
-Some scripts start real units, sandboxes and agents, delete folders or run sudo. An agent or a contributor runs them only in the safe forms below. The owner runs the rest, by hand, with the lead present.
+Some scripts start real units, sandboxes and agents, delete folders or run sudo. An agent or a contributor runs them only in the safe forms below. The owner runs the other forms, by hand. `canary-run.sh` is run only with the lead present, and `ap14-level1.sh --check` only as root.
 
 - `qualification/canary/run/canary-run.sh`: only with `--dry` or `--self-test`. Never without one.
 - `qualification/canary/run/canary-prepare.sh`: only with `--dry` or `--self-test`.
