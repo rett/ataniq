@@ -148,7 +148,11 @@ func TestLargestRequiredSignedRecords(t *testing.T) {
 	capture(a.Seed, fallback, first, nil)
 	open(first)
 	id = fullRef("forward")
-	capture(a.Freeze, binding("new"), second, first[1:])
+	// Decide refuses launch members on a managed candidate, so the forward
+	// candidate is legacy and keeps both members at their maximum.
+	next := binding("new")
+	next.Kind = "legacy"
+	capture(a.Freeze, next, second, first[1:])
 	start(a.Inventory)
 	add("inventory", key.Project, "complete", "")
 	add("handoff", key.Project, "verified", "")
