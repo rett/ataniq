@@ -8,8 +8,10 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -507,14 +509,14 @@ func TestN4(t *testing.T) {
 		view chan *ViewStream
 		done chan context.Context
 	}
-	newDesk := func(t *testing.T, principals ...Principal) *desk {
+	newDeskWith := func(t *testing.T, tune func(*ManagedOptions), principals ...Principal) *desk {
 		t.Helper()
 		d := &desk{h: &n4Handler{}, gate: &fakeGate{}, logs: &closeLog{},
 			view: make(chan *ViewStream, 8), done: make(chan context.Context, 8)}
 		for _, p := range principals {
 			d.h.setOps(p, "a", "conversation.read")
 		}
-		d.m = NewManagedServer(d.h, ManagedOptions{
+		opts := ManagedOptions{
 			ResolvePrincipal: resolveByConn,
 			Gate:             d.gate,
 			OnClose: func(p Principal, id ConnID, kind string, r CloseReason) {
@@ -526,9 +528,14 @@ func TestN4(t *testing.T) {
 				d.done <- ctx
 				<-ctx.Done()
 			},
-		})
+		}
+		if tune != nil {
+			tune(&opts)
+		}
+		d.m = NewManagedServer(d.h, opts)
 		return d
 	}
+	newDesk := func(t *testing.T, principals ...Principal) *desk { return newDeskWith(t, nil, principals...) }
 	open := func(t *testing.T, d *desk, p Principal, line string) (*deskPeer, Response) {
 		t.Helper()
 		peer := serveDeskAs(t, context.Background(), d.m, p)
@@ -751,5 +758,287 @@ func TestN4(t *testing.T) {
 		// With the parent gone the token opens nothing.
 		peer, r := open(t, d, alice, openView("one"))
 		wantRefused(t, peer, r)
+	})
+
+	// pings reads liveness frames from a control stream until it closes or the
+	// wait ends, echoing each one when echo is set, and returns the seq numbers
+	// seen and whether the stream closed.
+	pings := func(t *testing.T, peer *deskPeer, wait time.Duration, echo func(seq uint64) string) (seqs []uint64, closed bool) {
+		t.Helper()
+		deadline := time.Now().Add(wait)
+		for time.Until(deadline) > 0 {
+			line, ok := peer.next(time.Until(deadline))
+			if !ok {
+				return seqs, peer.waitClosed(time.Millisecond)
+			}
+			var f struct {
+				Protocol string     `json:"protocol"`
+				Frame    string     `json:"frame"`
+				Seq      uint64     `json:"seq"`
+				Error    *ErrorBody `json:"error"`
+			}
+			if json.Unmarshal(line, &f) == nil && f.Error != nil {
+				continue // the answer to a garbled echo
+			}
+			if err := json.Unmarshal(line, &f); err != nil || f.Frame != FrameLiveness || f.Protocol != ProtocolV2 || f.Seq == 0 {
+				t.Fatalf("frame = %q, error = %v", line, err)
+			}
+			seqs = append(seqs, f.Seq)
+			if echo != nil {
+				peer.send(echo(f.Seq))
+			}
+		}
+		return seqs, false
+	}
+	echoOf := func(seq uint64) string {
+		return `{"protocol":"ataniq.client/2","frame":"liveness","seq":` + strconv.FormatUint(seq, 10) + `}`
+	}
+	// The timings leave room for a loaded suite run: the echo timeout is
+	// ten times the work of an echo, and no subtest takes a second.
+	fast := func(o *ManagedOptions) {
+		o.LivenessInterval, o.LivenessTimeout = 120*time.Millisecond, 80*time.Millisecond
+	}
+
+	t.Run("LivenessClosesSilentPeer", func(t *testing.T) {
+		newDesk := func(t *testing.T) *desk {
+			return newDeskWith(t, func(o *ManagedOptions) {
+				o.LivenessInterval, o.LivenessTimeout = 150*time.Millisecond, 100*time.Millisecond
+			}, alice)
+		}
+		// An echoing peer is kept: seq counts up from 1.
+		t.Run("echoing peer", func(t *testing.T) {
+			t.Parallel()
+			d := newDesk(t)
+			alive, r := open(t, d, alice, openControl)
+			wantOpened(t, r, KindControl)
+			seqs, closed := pings(t, alive, 500*time.Millisecond, echoOf)
+			if closed || len(seqs) < 3 || seqs[0] != 1 || seqs[1] != 2 {
+				t.Fatalf("echoing peer: seqs %v, closed %v", seqs, closed)
+			}
+			if r := alive.ask(n4Read("conversation.read")); !r.OK {
+				t.Fatalf("read after liveness = %+v", r)
+			}
+			if n := len(d.logs.all()); n != 0 {
+				t.Fatalf("OnClose ran %d times for a live peer", n)
+			}
+		})
+
+		// A silent peer, one that echoes a frame the server never sent, one
+		// that garbles its echo and one that echoes after the timeout are all
+		// ended with the reason liveness. The late echo comes after the
+		// server closed the stream and changes nothing.
+		for _, tc := range []struct {
+			name string
+			echo func(uint64) string
+			late bool
+		}{
+			{"silent", nil, false},
+			{"unsent seq", func(seq uint64) string { return echoOf(seq + 100) }, false},
+			{"garbled echo", func(uint64) string { return `{"protocol":"ataniq.client/2","frame":"liveness","seq":"x"}` }, false},
+			{"late echo", echoOf, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				d := newDesk(t)
+				peer, r := open(t, d, alice, openControl)
+				wantOpened(t, r, KindControl)
+				start := time.Now()
+				var seqs []uint64
+				var closed bool
+				if tc.late {
+					line, ok := peer.next(3 * time.Second)
+					var f struct {
+						Seq uint64 `json:"seq"`
+					}
+					if !ok || json.Unmarshal(line, &f) != nil || f.Seq != 1 {
+						t.Fatalf("first frame = %q, %v", line, ok)
+					}
+					seqs = []uint64{f.Seq}
+					// Past the echo timeout: the stream is closed by now.
+					time.Sleep(250 * time.Millisecond)
+					peer.c.SetWriteDeadline(time.Now().Add(time.Second))
+					peer.c.Write([]byte(echoOf(f.Seq) + "\n"))
+					closed = peer.waitClosed(3 * time.Second)
+				} else {
+					seqs, closed = pings(t, peer, 3*time.Second, tc.echo)
+				}
+				if !closed || len(seqs) == 0 || seqs[0] != 1 {
+					t.Fatalf("seqs %v, closed %v", seqs, closed)
+				}
+				if !tc.late {
+					if took := time.Since(start); took < 200*time.Millisecond {
+						t.Fatalf("closed after %v, before the echo timeout", took)
+					}
+				}
+				if !peer.waitEnded(5 * time.Second) {
+					t.Fatal("ServeConn did not return")
+				}
+				if recs := d.logs.all(); len(recs) != 1 || recs[0].reason != CloseLiveness || recs[0].kind != KindControl {
+					t.Fatalf("OnClose calls = %+v", recs)
+				}
+			})
+		}
+
+		// A view stream is not pinged.
+		t.Run("view stream", func(t *testing.T) {
+			t.Parallel()
+			d := newDesk(t)
+			control, r := open(t, d, alice, openControl)
+			wantOpened(t, r, KindControl)
+			d.gate.grant("tok", ViewGrant{Parent: d.gate.opened()[0].id, Target: "a"})
+			view, r := open(t, d, alice, openView("tok"))
+			wantOpened(t, r, KindViewStream)
+			// The control stream is pinged and echoed, so that only the view
+			// stream's silence is under test.
+			stop := make(chan struct{})
+			defer close(stop)
+			go func() {
+				for {
+					select {
+					case line, ok := <-control.lines:
+						var f struct {
+							Seq uint64 `json:"seq"`
+						}
+						if !ok || json.Unmarshal(line, &f) != nil {
+							return
+						}
+						control.c.Write([]byte(echoOf(f.Seq) + "\n"))
+					case <-stop:
+						return
+					}
+				}
+			}()
+			if line, ok := view.next(400 * time.Millisecond); ok {
+				t.Fatalf("a view stream was sent %q", line)
+			}
+			if recs := d.logs.all(); len(recs) != 0 {
+				t.Fatalf("a stream ended: %+v", recs)
+			}
+		})
+	})
+
+	t.Run("LivenessNotIdleReset", func(t *testing.T) {
+		d := newDeskWith(t, func(o *ManagedOptions) {
+			fast(o)
+			o.IdleTimeout = 500 * time.Millisecond
+		}, alice)
+		peer, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		start := time.Now()
+		seqs, closed := pings(t, peer, 3*time.Second, echoOf)
+		took := time.Since(start)
+		if !closed {
+			t.Fatalf("echoes kept an idle control stream open for %v (%d echoes)", took, len(seqs))
+		}
+		if took < 400*time.Millisecond || len(seqs) < 3 {
+			t.Fatalf("closed after %v with %d liveness frames, want the idle timeout", took, len(seqs))
+		}
+		if !peer.waitEnded(5 * time.Second) {
+			t.Fatal("ServeConn did not return")
+		}
+		if recs := d.logs.all(); len(recs) != 1 || recs[0].reason != CloseIdle {
+			t.Fatalf("OnClose calls = %+v, want one with reason idle", recs)
+		}
+		if snap := d.m.s.counters.Snapshot(); snap.Invalid != 0 || snap.Served[OpHello] != 0 {
+			t.Fatalf("liveness counted as requests: %+v", snap)
+		}
+	})
+
+	t.Run("LivenessInterleavesWithRequests", func(t *testing.T) {
+		d := newDeskWith(t, fast, alice)
+		peer, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		deadline := time.Now().Add(450 * time.Millisecond)
+		var requests, frames int
+		for time.Now().Before(deadline) {
+			peer.send(n4Read("conversation.read"))
+			// The answer may be preceded by liveness frames.
+			for {
+				line, ok := peer.next(5 * time.Second)
+				if !ok {
+					t.Fatal("stream ended during requests")
+				}
+				var f struct {
+					Frame string `json:"frame"`
+				}
+				json.Unmarshal(line, &f)
+				if f.Frame == FrameLiveness {
+					var lf struct {
+						Seq uint64 `json:"seq"`
+					}
+					json.Unmarshal(line, &lf)
+					peer.send(echoOf(lf.Seq))
+					frames++
+					continue
+				}
+				var resp Response
+				if json.Unmarshal(line, &resp) != nil || !resp.OK {
+					t.Fatalf("response = %q", line)
+				}
+				requests++
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if requests < 5 || frames < 2 {
+			t.Fatalf("%d requests, %d frames", requests, frames)
+		}
+	})
+
+	// A handler that runs for many echo timeouts keeps a peer that echoes: it
+	// is the daemon that is slow, not the peer silent.
+	t.Run("LivenessDuringSlowHandler", func(t *testing.T) {
+		d := newDeskWith(t, fast, alice)
+		var calls atomic.Int32
+		d.h.handle = func(ctx context.Context, _, _ string) (any, *ErrorBody) {
+			if calls.Add(1) == 1 {
+				select {
+				case <-time.After(450 * time.Millisecond): // five echo timeouts
+				case <-ctx.Done():
+				}
+			}
+			return "slow", nil
+		}
+		peer, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		// Two requests in a row: the second waits in the queue behind the
+		// first, and its answer follows the first's.
+		peer.send(n4Read("conversation.read"))
+		peer.send(n4Read("conversation.read"))
+		var frames, answers int
+		deadline := time.Now().Add(5 * time.Second)
+		for answers < 2 && time.Now().Before(deadline) {
+			line, ok := peer.next(time.Until(deadline))
+			if !ok {
+				t.Fatalf("stream ended after %d frames and %d answers: %+v", frames, answers, d.logs.all())
+			}
+			var f struct {
+				Frame string `json:"frame"`
+				Seq   uint64 `json:"seq"`
+			}
+			json.Unmarshal(line, &f)
+			if f.Frame == FrameLiveness {
+				frames++
+				peer.send(echoOf(f.Seq))
+				continue
+			}
+			var resp Response
+			if json.Unmarshal(line, &resp) != nil || !resp.OK {
+				t.Fatalf("response = %q", line)
+			}
+			answers++
+		}
+		if answers != 2 {
+			t.Fatalf("%d answers", answers)
+		}
+		if frames < 3 {
+			t.Fatalf("%d liveness frames during a slow handler call", frames)
+		}
+		for _, rec := range d.logs.all() {
+			t.Fatalf("OnClose ran during the requests: %+v", rec)
+		}
+		if got := d.m.s.counters.Snapshot(); got.Invalid != 0 {
+			t.Fatalf("counters = %+v", got)
+		}
 	})
 }

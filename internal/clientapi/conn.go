@@ -108,6 +108,12 @@ const (
 	// carries "token". The answer is an ordinary response whose result is an
 	// [OpenResult], or "forbidden", after which the stream is closed.
 	FrameOpen = "open"
+	// FrameLiveness is sent by the server on a control stream at an interval
+	// (the "seq" member counts from 1), and echoed back by the peer with the
+	// same "seq". It is not a request: it is never answered, never counted as
+	// one and never moves the idle deadline. A peer that does not echo it in
+	// time loses its stream, with [CloseLiveness].
+	FrameLiveness = "liveness"
 )
 
 // The kinds of desk stream that [FrameOpen] declares.
@@ -167,6 +173,7 @@ type frame struct {
 	requestID string // open
 	kind      string // open
 	token     string // open, view-stream
+	seq       uint64 // liveness
 }
 
 // parseFrame reads one line that may be a frame. isFrame is false when the line
@@ -232,6 +239,11 @@ func parseFrame(line []byte) (f frame, isFrame bool, fail *ErrorBody) {
 				return f, true, invalid
 			}
 		default:
+			return f, true, invalid
+		}
+	case FrameLiveness:
+		raw, ok := fields["seq"]
+		if !ok || json.Unmarshal(raw, &f.seq) != nil || f.seq == 0 {
 			return f, true, invalid
 		}
 	default:

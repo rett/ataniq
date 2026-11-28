@@ -28,6 +28,12 @@ type connState struct {
 	bound     bool
 	reason    CloseReason
 
+	// Liveness: the last seq the server sent and the last the peer echoed.
+	live     sync.Mutex
+	sentSeq  uint64
+	echoSeq  uint64
+	echoNote chan struct{} // capacity 1: an echo arrived
+
 	view *ViewStream // set once, before the stream is served, for a view stream
 
 	// Guarded by the server's mutex (ManagedServer.mu).
@@ -300,4 +306,187 @@ func (s *server) serveViewStream(ctx context.Context, conn net.Conn, br *bufio.R
 	// Anything the peer says is a request, and a view stream accepts none.
 	s.counters.forbidden.Add(1)
 	cs.write(encodeError(ProtocolV2, "", &ErrorBody{Code: CodeForbidden, Message: msgForbidden}))
+}
+
+// inbound is one read of a control stream's reader: a request line, a line
+// over the limit, or the error that ended the reading.
+type inbound struct {
+	line     []byte
+	tooLarge bool
+	err      error
+}
+
+// controlQueue is how many request lines a control stream's reader holds for
+// the request loop while a handler runs. A peer that has more in flight waits
+// on the stream, and its echoes wait with them.
+const controlQueue = 16
+
+// serveControl runs a control stream after its open: a reader goroutine takes
+// every line off the stream at once, answers the liveness frames itself and
+// queues the request lines for this loop, which answers them one at a time.
+// A handler that runs longer than the liveness timeout therefore never costs
+// the peer the stream while it keeps echoing. The idle limit counts from the
+// end of the previous response; nothing the reader handles resets it.
+func (s *server) serveControl(ctx context.Context, conn net.Conn, br *bufio.Reader, cs *connState) {
+	conn.SetReadDeadline(time.Time{})
+	in := make(chan inbound, controlQueue)
+	cs.wg.Add(1)
+	go s.readControl(ctx, br, cs, in)
+	idle := time.NewTimer(s.idle)
+	defer idle.Stop()
+	for {
+		var msg inbound
+		select {
+		case <-ctx.Done():
+			return
+		case <-idle.C:
+			s.counters.idleTimeouts.Add(1)
+			cs.setReason(CloseIdle)
+			return
+		case msg = <-in:
+		}
+		if msg.err != nil {
+			return
+		}
+		if msg.tooLarge {
+			s.counters.tooLarge.Add(1)
+			conn.SetWriteDeadline(time.Now().Add(s.write))
+			conn.Write(encodeError(s.protocol, "", &ErrorBody{Code: CodeTooLarge, Message: msgTooLarge}))
+			finish(conn)
+			return
+		}
+		if !idle.Stop() {
+			select {
+			case <-idle.C:
+			default:
+			}
+		}
+		if cs.write(s.respond(ctx, conn, msg.line)) != nil {
+			return
+		}
+		idle.Reset(s.idle)
+	}
+}
+
+// readControl is the reader goroutine of a control stream. It ends when the
+// stream does.
+func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connState, in chan<- inbound) {
+	defer cs.wg.Done()
+	for {
+		line, tooLarge, err := readLine(br, nil, MaxRequestBytes)
+		if err == nil && !tooLarge {
+			if f, isFrame, fail := parseFrame(line); isFrame {
+				if fail == nil && f.name == FrameLiveness {
+					cs.echo(f.seq)
+					continue
+				}
+				if fail == nil {
+					// An open frame on a stream that is already open.
+					fail = &ErrorBody{Code: CodeInvalidRequest, Message: msgInvalidRequest}
+				}
+				s.counters.invalid.Add(1)
+				if cs.write(encodeError(ProtocolV2, f.requestID, fail)) != nil {
+					cs.closeNow(CloseEnded)
+					return
+				}
+				continue
+			}
+		}
+		select {
+		case in <- inbound{line: line, tooLarge: tooLarge, err: err}:
+		case <-ctx.Done():
+			return
+		}
+		if err != nil || tooLarge {
+			return
+		}
+	}
+}
+
+// Liveness defaults of [ManagedOptions].
+const (
+	// DefaultLivenessInterval is how often a control stream gets a liveness
+	// frame.
+	DefaultLivenessInterval = 10 * time.Second
+	// DefaultLivenessTimeout is how long the peer has to echo it.
+	DefaultLivenessTimeout = 5 * time.Second
+)
+
+// echo records the peer's echo of liveness frame seq. An echo of a frame the
+// server did not send, or of an older one than already echoed, counts for
+// nothing.
+func (c *connState) echo(seq uint64) {
+	c.live.Lock()
+	ok := seq <= c.sentSeq && seq > c.echoSeq
+	if ok {
+		c.echoSeq = seq
+	}
+	c.live.Unlock()
+	if ok {
+		select {
+		case c.echoNote <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *connState) echoed(seq uint64) bool {
+	c.live.Lock()
+	defer c.live.Unlock()
+	return c.echoSeq >= seq
+}
+
+// writeWithin is write with its own deadline.
+func (c *connState) writeWithin(line []byte, d time.Duration) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	c.conn.SetWriteDeadline(time.Now().Add(d))
+	_, err := c.conn.Write(line)
+	return err
+}
+
+// runLiveness sends a liveness frame every interval and ends the connection
+// when the peer does not echo one within the timeout, or it cannot be written.
+// It returns when the connection's context ends.
+func (s *server) runLiveness(ctx context.Context, cs *connState) {
+	defer cs.wg.Done()
+	interval, timeout := cs.m.liveInterval, cs.m.liveTimeout
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for seq := uint64(1); ; seq++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		line, err := marshalLine(struct {
+			Protocol string `json:"protocol"`
+			Frame    string `json:"frame"`
+			Seq      uint64 `json:"seq"`
+		}{ProtocolV2, FrameLiveness, seq})
+		if err != nil {
+			cs.closeNow(CloseLiveness)
+			return
+		}
+		cs.live.Lock()
+		cs.sentSeq = seq
+		cs.live.Unlock()
+		if cs.writeWithin(line, timeout) != nil {
+			cs.closeNow(CloseLiveness)
+			return
+		}
+		deadline := time.NewTimer(timeout)
+		for !cs.echoed(seq) {
+			select {
+			case <-cs.echoNote:
+			case <-deadline.C:
+				cs.closeNow(CloseLiveness)
+				return
+			case <-ctx.Done():
+				deadline.Stop()
+				return
+			}
+		}
+		deadline.Stop()
+	}
 }

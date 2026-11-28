@@ -45,6 +45,13 @@ type ManagedOptions struct {
 	// is recovered and ends nothing but the call. Nil leaves a view stream
 	// that carries no frames. It is used only with a Gate.
 	ServeView func(ctx context.Context, v *ViewStream)
+	// LivenessInterval is how often a control stream gets a [FrameLiveness];
+	// zero means [DefaultLivenessInterval]. LivenessTimeout is how long the
+	// peer has to echo it; zero means [DefaultLivenessTimeout], and a value at
+	// or over the interval is replaced by half of it. Both are used only with
+	// a Gate, and only control streams get the frames.
+	LivenessInterval time.Duration
+	LivenessTimeout  time.Duration
 }
 
 // ManagedServer serves version 2 on authenticated desk streams. Share one
@@ -55,6 +62,8 @@ type ManagedServer struct {
 	onClose   func(Principal, ConnID, string, CloseReason)
 	gate      ControlGate
 	serveView func(ctx context.Context, v *ViewStream)
+
+	liveInterval, liveTimeout time.Duration
 
 	mu       sync.Mutex
 	controls map[ConnID]*connState // live control connections
@@ -68,7 +77,17 @@ func NewManagedServer(h ManagedHandler, opts ManagedOptions) *ManagedServer {
 		WriteTimeout: opts.WriteTimeout, Counters: opts.Counters,
 	})
 	s.protocol, s.managed, s.resolvePrincipal = ProtocolV2, h, opts.ResolvePrincipal
-	return &ManagedServer{s: s, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose,
+	interval, timeout := opts.LivenessInterval, opts.LivenessTimeout
+	if interval <= 0 {
+		interval = DefaultLivenessInterval
+	}
+	if timeout <= 0 {
+		timeout = DefaultLivenessTimeout
+	}
+	if timeout >= interval {
+		timeout = interval / 2
+	}
+	return &ManagedServer{s: s, liveInterval: interval, liveTimeout: timeout, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose,
 		gate: opts.Gate, serveView: opts.ServeView, controls: map[ConnID]*connState{}}
 }
 
@@ -95,7 +114,7 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 		conn.Write(encodeError(ProtocolV2, "", &ErrorBody{Code: CodeBusy, Message: msgBusy}))
 		return
 	}
-	cs := &connState{id: newConnID(), m: m, conn: conn, cancel: cancel}
+	cs := &connState{id: newConnID(), m: m, conn: conn, cancel: cancel, echoNote: make(chan struct{}, 1)}
 	ctx = context.WithValue(context.WithValue(ctx, connIDKey{}, cs.id), connStateKey{}, cs)
 	defer m.finish(ctx, cs)
 	m.s.serveConn(ctx, conn)
