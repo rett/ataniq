@@ -3,7 +3,7 @@ title: Federation
 description: How independent Ataniq instances are planned to coordinate with permissions in each direction, and the instance identity and project home that exist today.
 doctype: explanation
 ---
-Federation lets independent Ataniq instances coordinate projects, exchange tasks and communicate in both directions over authenticated MCP connections. Each instance remains an independent authority for its projects, workers, credentials and resources. It needs no central instance and no shared provider.
+Federation is planned to let independent Ataniq instances coordinate projects, exchange tasks and communicate in both directions over authenticated MCP connections. In the plan, each instance remains an independent authority for its projects, workers, credentials and resources, and needs no central instance and no shared provider.
 
 Status: daemon state roots have local instance identities and enforce project lead assignments. Peer federation is planned. No live federation peers are enrolled by the design. The contract is [the federation contract](https://github.com/rett/ataniq/blob/master/docs/federation.md).
 
@@ -25,7 +25,7 @@ ataniqd project-home --state-dir DIR --home self PROJECT
 
 A backup of `instance.key` holds a private seed, so protect it as a credential. A copied root is the same instance and must never run beside the original. The daemon refuses to start with a missing, damaged or unsafe identity, or with a journal that belongs to another instance or incarnation.
 
-To restore an instance, stop the daemon, keep the old root and journal offline, restore the original key and run `ataniqd init --restored --state-dir DIR` once. It keeps the authority and draws a new incarnation.
+To restore an instance, stop the daemon, keep the old root and journal offline, restore the original key and run `ataniqd init --restored --state-dir DIR` once. It keeps the authority and draws a new incarnation. The command refuses while a journal is still in place. Afterwards run an ordinary `ataniqd init --state-dir DIR` to bind a new, empty registry, then reconcile the old lead history and enroll each project again before resuming work. See [the federation contract](https://github.com/rett/ataniq/blob/master/docs/federation.md) for the details.
 
 ## 2. Project homes
 
@@ -53,31 +53,37 @@ A peer relationship binds an instance identity to configured endpoints and trust
 
 ## 4. Task exchange and coordination
 
-Peers exchange versioned proposals and acknowledged events. They do not overwrite local project state. Concurrent edits use expected revisions, and conflicts are reported, never silently resolved by last arrival.
+This section describes the plan.
 
-A task offer carries origin identities, a content digest, requirements, inputs, resource limits, expiry and an idempotency key. Receiving an offer only records a proposal. Acceptance binds a local job and attempt to the exact offer.
+Peers are to exchange versioned proposals and acknowledged events rather than overwrite local project state. Concurrent edits use expected revisions, and conflicts are reported, never silently resolved by last arrival.
 
-Remote success is execution evidence. It is not local qargi verification, review acceptance, merge or release approval.
+In the plan, a task offer carries origin identities, a content digest, requirements, inputs, resource limits, expiry and an idempotency key. Receiving an offer would only record a proposal, and acceptance would bind a local job and attempt to the exact offer.
+
+Remote success would be execution evidence. It would not be local qargi verification, review acceptance, merge or release approval.
 
 ## 5. Load balancing
 
-The first operational target is two hosts, one independent instance on each. Scheduling is planned to be capability- and permission-aware. The receiving instance independently admits the work and reserves capacity. A sender's placement decision is not an execution grant.
+This section describes the plan.
+
+The first operational target is two hosts, one independent instance on each. Scheduling is planned to be capability- and permission-aware. In the plan, the receiving instance independently admits the work and reserves capacity, and a sender's placement decision is not an execution grant.
 
 The first version balances queued tasks. It does not move running sessions between hosts. If fencing or liveness cannot be established, the ambiguity is preserved and unsafe reassignment is blocked.
 
 ## 6. Messages, recovery and revocation
 
+This section describes the plan.
+
 Federation is planned as a versioned feature pack with typed MCP tools for offers, acknowledgements, updates, messages and cancellation requests. Terminal output and remote messages are untrusted content. They cannot grant authority.
 
 The design uses durable outbox and inbox records, deduplication and bounded retries. It does not claim exactly-once execution across crashes and network partitions. Revocation blocks new admissions and further disclosure. A disconnected peer cannot prove that remote work stopped, so a cancellation is reported as pending or unknown until it is confirmed.
 
-Both sides keep correlated audit receipts.
+Both sides are planned to keep correlated audit receipts.
 
 ## 7. Implementation slices
 
-The contract plans six slices: peer identities, grants and schemas; two-instance observation with fake credentials; durable task offers and result receipts; permission-aware placement; partition recovery, cancellation and revocation; and operator controls for peers and audit history. Tests use two independent instances and a fake backend before any remote integration. Single-host success does not complete the milestone.
+The contract plans six slices: peer identities, grants and schemas; two-instance observation with fake credentials; durable task offers and result receipts; permission-aware placement; partition recovery, cancellation and revocation; and operator controls for peers and audit history. The plan is to test with two independent instances and a fake backend before any remote integration, and single-host success does not complete the milestone.
 
-The contract still says that peer federation is planned.
+The contract names none of these slices as built. Peer federation is planned.
 
 ## See also
 
