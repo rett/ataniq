@@ -282,7 +282,12 @@ func TestAConsoleWorksAgainstADaemonThatListsNoOwnerOperation(t *testing.T) {
 	}
 }
 
-func TestTheConsoleApprovesACardOverTheOwnerChannelOnce(t *testing.T) {
+// TestDeskNeverDeciderConsole: the console that --daemon makes decides
+// nothing over the owner channel, even against a daemon that grants it the
+// decider's place. Every key that would open the confirm or the deny field
+// is refused with the reason, the card is named with the seat's status of
+// it, and no owner.decide reaches the daemon.
+func TestDeskNeverDeciderConsole(t *testing.T) {
 	daemon := startOwnerDaemon(t)
 	clk := &clock{t: time.Now()}
 	d := ownerConsole(t, daemon.dir, clk)
@@ -297,48 +302,38 @@ func TestTheConsoleApprovesACardOverTheOwnerChannelOnce(t *testing.T) {
 	d.until("the daemon's card in the list", func(v string) bool {
 		return strings.Contains(v, "Pending (1)") && strings.Contains(v, "small-fix")
 	})
-	// The cockpit says the approvals are the daemon's, not "no owner channel".
+	d.until("the list says where to decide", func(v string) bool {
+		return strings.Contains(v, "decide on the seat: card "+daemon.card.p.ID) && strings.Contains(v, "seat status pending")
+	})
 	press(tea.KeyPressMsg{Code: tea.KeyEnter})
 	d.until("the card", func(v string) bool { return strings.Contains(v, "APPROVAL ") && strings.Contains(v, "name=small-fix") })
 	clk.advance(time.Second)
 	for i := 0; i < 160; i++ {
 		press(ch('j'))
 	}
-	press(ch('a'))
-	view := d.until("the confirm field", func(v string) bool { return strings.Contains(v, "code> ____") })
-	code := regexp.MustCompile(`APPROVAL ([A-Z0-9]{4}) `).FindStringSubmatch(strings.SplitN(view, "\n", 2)[0])
-	if code == nil {
-		t.Fatalf("no code in the title:\n%s", view)
-	}
-	for _, r := range strings.ToLower(code[1]) {
-		press(ch(r))
-	}
-	if n := len(daemon.decideFrames()); n != 0 {
-		t.Fatalf("a decision was sent before Enter: %d", n)
+	for _, k := range []rune{'a', 'A', '7', 'Q', '4', 'K', 'x', 'n', 'o'} {
+		press(ch(k))
 	}
 	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-	d.until("the daemon's outcome line", func(v string) bool { return strings.Contains(v, "approved by the fake daemon") })
-
-	frames := daemon.decideFrames()
-	if len(frames) != 1 {
-		t.Fatalf("%d decisions reached the daemon, want 1", len(frames))
+	press(ch(' '))
+	view := d.until("the reason on the card", func(v string) bool {
+		return strings.Contains(v, "decide on the seat: card "+daemon.card.p.ID) && strings.Contains(v, "seat status pending")
+	})
+	if strings.Contains(view, "code> ") || strings.Contains(view, "reason> ") || regexp.MustCompile(`APPROVAL [A-Z0-9]{4} `).MatchString(view) {
+		t.Fatalf("a decision field or a code is drawn:\n%s", view)
 	}
-	frame, err := ownerwire.DecodeDecisionFrame([]byte(frames[0]))
-	if err != nil {
-		t.Fatal(err)
+	if n := len(daemon.decideFrames()); n != 0 {
+		t.Fatalf("%d decisions reached the daemon, want 0", n)
 	}
-	want := ownerwire.DecisionFrame{ID: daemon.card.p.ID, BindingSHA256: daemon.card.p.BindingSHA256, Decision: record.DecisionApprove, SignedOff: []record.SignOff{}}
-	if frame.ID != want.ID || frame.BindingSHA256 != want.BindingSHA256 || frame.Decision != want.Decision || len(frame.SignedOff) != 0 || frame.Reason != "" {
-		t.Fatalf("frame = %+v", frame)
+	if contains(daemon.sentOps(), ownerwire.OpDecide) {
+		t.Fatalf("owner.decide was sent: %v", daemon.sentOps())
 	}
-	// The confirm code never left the console.
-	if strings.Contains(strings.ToUpper(frames[0]), code[1]) {
-		t.Fatalf("the confirm code is in what was sent: %s", frames[0])
-	}
-	// The console took the presence beat to the daemon, in the daemon's own
-	// terms (no time).
+	// The console still takes the presence beat to the daemon and still reads.
 	if !contains(daemon.sentOps(), ownerwire.OpBeat) {
-		t.Fatalf("no presence beat reached the daemon: %v", daemon.sentOps())
+		t.Fatalf("the console sent no presence beat: %v", daemon.sentOps())
+	}
+	if !contains(daemon.sentOps(), ownerwire.OpList) {
+		t.Fatalf("the console did not read: %v", daemon.sentOps())
 	}
 }
 

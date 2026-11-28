@@ -460,6 +460,8 @@ func (m *Model) readOnlyReason() string {
 	switch {
 	case !m.deciderKnown:
 		return reasonChecking
+	case m.seat:
+		return m.seatCardLine()
 	case !m.decider:
 		return "read-only: " + m.deciderReasonText()
 	}
