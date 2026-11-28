@@ -492,11 +492,15 @@ are stopped and decisions stay inhibited, see step 4).
      so, which is why the owner leaves it empty or absent with named gate
      entries.
    - An `EnvironmentFile=` whose path begins with `-` is optional: when it
-     is missing it sets nothing and is not refused by itself. A required one
-     that is missing sets nothing too, and the message names it. A glob in
-     the last component is matched on the host. A path with a specifier
-     other than `%%` cannot be resolved: the check says so and refuses no
-     variable of that unit.
+     is missing, or cannot be resolved or read for any reason (a folder, a
+     relative path, a link that leaves the root, a permission), it sets
+     nothing and is not refused by itself, as systemd ignores it. A required
+     one that is missing sets nothing too, and the message names it; a
+     required one that cannot be read is refused as unreadable. A glob may
+     stand in any component of the path (`/etc/app*/x.env`) and is matched
+     on the host; a wildcard does not match a name that begins with a dot,
+     nor a folder. A path with a specifier other than `%%` cannot be
+     resolved: the check says so and refuses no variable of that unit.
    - Only what systemd expands is counted. The line is split into words
      first: `$NAME` counts when it is the whole word (quotes removed), and
      `${NAME}` anywhere in a word. `--opt=$NAME` is not expanded by systemd,

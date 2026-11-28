@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"ataniq/internal/authorityhost/noaicheck"
 )
@@ -55,8 +56,11 @@ import (
 //   - The variables systemd itself sets for a service ($MAINPID, $HOME and
 //     the like, see systemdVariables) need no source.
 //   - An EnvironmentFile= whose path begins with "-" is optional: when it is
-//     missing it sets nothing and is not itself refused. A required file that
-//     is missing sets nothing too; the check names it among the reasons.
+//     missing, or cannot be resolved or read for any reason (a folder, a
+//     relative path, a link that leaves the root, a permission), it sets
+//     nothing and is not itself refused, as systemd ignores it. A required
+//     file that is missing sets nothing too; the check names it among the
+//     reasons.
 //   - A file the check cannot resolve (a specifier other than %%) cannot
 //     be read: for that unit the check refuses no missing variable and
 //     says so.
@@ -621,7 +625,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 		// takes, then Environment=, then the files.
 		maps.Copy(vars, u.pass)
 		maps.Copy(vars, u.env)
-		var read, missing, optMissing []string
+		var read, missing, optMissing, optUnread []string
 		unresolved := false
 		for _, ref := range u.files {
 			p, ok := expandPath(ref.path)
@@ -632,6 +636,11 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			}
 			files, err := globHost(hostRoot, p)
 			if err != nil {
+				// systemd ignores every error of a "-" file: it sets nothing.
+				if ref.optional {
+					optUnread = append(optUnread, p)
+					continue
+				}
 				return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), q(p), q(err.Error()))
 			}
 			if len(files) == 0 {
@@ -645,6 +654,10 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 			for _, f := range files {
 				data, err := hostFile(hostRoot, f)
 				if err != nil {
+					if ref.optional {
+						optUnread = append(optUnread, f)
+						continue
+					}
 					return nil, nil, 0, failf(CodeUnitEnv, "unit %s: %s cannot be read: %s", q(name), q(f), q(err.Error()))
 				}
 				read = append(read, f)
@@ -665,7 +678,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which %s sets empty; give it a value", q(name), key[n], n, q(src.origin)))
 			case unresolved:
 			default:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, read, missing, optMissing)))
+				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, read, missing, optMissing, optUnread)))
 			}
 		}
 	}
@@ -676,7 +689,7 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 // to do: no Environment= line gives it, each environment file the unit
 // names either lacks its line or does not exist, and the manager's own
 // environment is not read.
-func whereLooked(n string, read, missing, optMissing []string) string {
+func whereLooked(n string, read, missing, optMissing, optUnread []string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
 	for _, f := range read {
 		parts = append(parts, fmt.Sprintf("%s has no %s line", q(f), n))
@@ -686,6 +699,9 @@ func whereLooked(n string, read, missing, optMissing []string) string {
 	}
 	for _, f := range optMissing {
 		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it exists, does not exist", q(f)))
+	}
+	for _, f := range optUnread {
+		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it can, cannot be read", q(f)))
 	}
 	// systemd's own environment is a source the check does not read: say so,
 	// so that an owner who set the variable there knows where to look.
@@ -719,58 +735,91 @@ func openHostDir(r *os.Root, abs string) (*os.File, error) {
 }
 
 // globHost returns the files of the host an EnvironmentFile= path names: the
-// file itself, or the regular files a glob in its last component matches.
-// A missing file or folder is no file.
+// file itself, or the regular files a glob matches. Every component of the
+// path may hold a glob (* ? [), as systemd's does: a wildcard does not match
+// a name that begins with a dot unless the pattern does. A missing file or
+// folder is no file; a literal path that is a folder is an error.
 func globHost(r *os.Root, p string) ([]string, error) {
 	if !path.IsAbs(p) {
 		return nil, errors.New("not an absolute path")
 	}
-	dir, base := path.Split(path.Clean(p))
-	if !strings.ContainsAny(base, "*?[") {
-		rel, err := resolveHost(r, p)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, nil
-			}
-			return nil, err
+	cands := []string{"/"}
+	globbed := false
+	for _, c := range strings.Split(path.Clean(p), "/") {
+		if c == "" {
+			continue
 		}
-		if rel != devNull {
-			info, err := r.Lstat(rel)
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
-				return nil, nil
-			case err != nil:
+		if !strings.ContainsAny(c, "*?[") {
+			for i := range cands {
+				cands[i] = path.Join(cands[i], c)
+			}
+			continue
+		}
+		globbed = true
+		var next []string
+		for _, dir := range cands {
+			names, err := listHostDir(r, dir)
+			if err != nil {
 				return nil, err
-			case info.IsDir():
+			}
+			for _, n := range names {
+				if strings.HasPrefix(n, ".") && !strings.HasPrefix(c, ".") {
+					continue
+				}
+				if ok, _ := path.Match(c, n); ok {
+					next = append(next, path.Join(dir, n))
+				}
+			}
+		}
+		cands = next
+	}
+	var out []string
+	for _, f := range cands {
+		rel, err := resolveHost(r, f)
+		if err == nil && rel != devNull {
+			var info fs.FileInfo
+			if info, err = r.Lstat(rel); err == nil && info.IsDir() {
+				if globbed {
+					continue
+				}
 				return nil, errors.New("is a folder")
 			}
 		}
-		return []string{path.Clean(p)}, nil
-	}
-	rel := strings.TrimPrefix(path.Clean(dir), "/")
-	if rel == "" {
-		rel = "."
-	}
-	f, err := openHostDir(r, rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	ents, err := f.ReadDir(-1)
-	f.Close()
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, e := range ents {
-		if ok, _ := path.Match(base, e.Name()); ok && !e.IsDir() {
-			out = append(out, path.Join("/", rel, e.Name()))
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			continue
+		case err != nil:
+			return nil, err
 		}
+		out = append(out, f)
 	}
 	slices.Sort(out)
-	return out, nil
+	return slices.Compact(out), nil
+}
+
+// listHostDir returns the names in the folder abs of the host. A folder that
+// does not exist, or is none, has no names.
+func listHostDir(r *os.Root, abs string) ([]string, error) {
+	f, err := openHostDir(r, abs)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	ents, err := f.ReadDir(-1)
+	if err != nil {
+		if errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	names := make([]string, len(ents))
+	for i, e := range ents {
+		names[i] = e.Name()
+	}
+	return names, nil
 }
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it
