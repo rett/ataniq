@@ -180,7 +180,7 @@ func TestUnitEnvRollbackWarns(t *testing.T) {
 // below the root, and returns what the check finds.
 func problemsOf(t *testing.T, unit string, host map[string]string, release map[string]string) (problems, notes []string, checked int) {
 	t.Helper()
-	problems, notes, checked, err := problemsWith(t, unit, host, nil, release)
+	problems, notes, checked, err := problemsWith(t, "app.service", unit, host, nil, release)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,11 +190,11 @@ func problemsOf(t *testing.T, unit string, host map[string]string, release map[s
 // problemsWith is problemsOf with the symbolic links of the host too (each
 // path below the root and the target it holds, as written), and with the
 // error of the check returned.
-func problemsWith(t *testing.T, unit string, host, links, release map[string]string) (problems, notes []string, checked int, err error) {
+func problemsWith(t *testing.T, name, unit string, host, links, release map[string]string) (problems, notes []string, checked int, err error) {
 	t.Helper()
 	e := newEnv(t)
 	dir := e.release(rel1, "s")
-	e.write(filepath.Join(dir, "etc/systemd/system/app.service"), unit, 0o644)
+	e.write(filepath.Join(dir, "etc/systemd/system", name), unit, 0o644)
 	for p, text := range release {
 		e.write(filepath.Join(dir, p), text, 0o644)
 	}
@@ -226,11 +226,13 @@ func problemsWith(t *testing.T, unit string, host, links, release map[string]str
 func TestUnitEnvSources(t *testing.T) {
 	const head = "[Service]\n"
 	for _, tc := range []struct {
-		name    string
-		unit    string
-		host    map[string]string
-		links   map[string]string // host symbolic links: path below the root -> target
-		release map[string]string
+		name string
+		unit string
+		// unitName: the file name of the unit, app.service when empty.
+		unitName string
+		host     map[string]string
+		links    map[string]string // host symbolic links: path below the root -> target
+		release  map[string]string
 		// wantErr: a string the refusal of the check holds, with no problems.
 		wantErr string
 		// bad: strings each problem line must hold, one problem per entry.
@@ -307,6 +309,35 @@ func TestUnitEnvSources(t *testing.T) {
 			release: map[string]string{"etc/systemd/system/app.service.d/a.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
 		{name: "host drop-in", unit: head + "ExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/systemd/system/app.service.d/gate.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		// The drop-in folders systemd reads (hostDropinDirs).
+		{name: "drop-in of /run", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{"run/systemd/system/app.service.d/env.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		{name: "drop-in of /usr/lib", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{"usr/lib/systemd/system/app.service.d/env.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		{name: "type-wide drop-in", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/systemd/system/service.d/env.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		{name: "prefix drop-in", unit: head + "ExecStart=/bin/app $A\n", unitName: "ataniq-seat.service",
+			host: map[string]string{"etc/systemd/system/ataniq-.service.d/env.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1},
+		{name: "longer and shorter prefix drop-ins", unit: head + "ExecStart=/bin/app $A $B\n", unitName: "a-b-c.service",
+			host: map[string]string{
+				"etc/systemd/system/a-b-.service.d/env.conf": "[Service]\nEnvironment=A=1\n",
+				"etc/systemd/system/a-.service.d/env.conf":   "[Service]\nEnvironment=B=1\n"}, checked: 2,
+			bad: [][]string{{"$B"}}}, // the same name in a later folder is hidden
+		{name: "a prefix drop-in of another unit is not read", unit: head + "ExecStart=/bin/app $A\n", unitName: "ataniq-seat.service",
+			host: map[string]string{"etc/systemd/system/other-.service.d/env.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "an earlier folder hides a later one of the same name", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{
+				"etc/systemd/system/app.service.d/env.conf":     "[Service]\nEnvironment=B=1\n",
+				"usr/lib/systemd/system/app.service.d/env.conf": "[Service]\nEnvironment=A=1\n"}, checked: 1,
+			bad: [][]string{{"$A"}}},
+		{name: "drop-ins of two folders under different names", unit: head + "ExecStart=/bin/app $A $B\n",
+			host: map[string]string{
+				"etc/systemd/system/app.service.d/10.conf":     "[Service]\nEnvironment=B=1\n",
+				"usr/lib/systemd/system/app.service.d/20.conf": "[Service]\nEnvironment=A=1\n"}, checked: 2},
+		{name: "the manager's environment is named when it is not read", unit: head + "ExecStart=/bin/app $A\n",
+			host: map[string]string{"etc/systemd/system.conf.d/env.conf": "[Manager]\nDefaultEnvironment=A=1\n"}, checked: 1,
+			bad: [][]string{{"$A", "DefaultEnvironment=", "set-environment", "not read"}}},
 		{name: "host drop-in with an environment file", unit: head + "ExecStart=/bin/app $A\n",
 			host: map[string]string{"etc/systemd/system/app.service.d/env.conf": "[Service]\nEnvironmentFile=/etc/x.env\n", "etc/x.env": "A=1\n"}, checked: 1},
 		{name: "empty Environment keeps the PassEnvironment names", unit: head + "PassEnvironment=A\nExecStart=/bin/app $A $B\n",
@@ -365,7 +396,7 @@ func TestUnitEnvSources(t *testing.T) {
 			links: map[string]string{"etc/systemd/system/app.service.d/gate.conf": "../../../../../outside.conf"}, wantErr: "leads out of the root"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			problems, notes, checked, err := problemsWith(t, tc.unit, tc.host, tc.links, tc.release)
+			problems, notes, checked, err := problemsWith(t, orDefault(tc.unitName, "app.service"), tc.unit, tc.host, tc.links, tc.release)
 			t.Logf("problems %q notes %q err %v", problems, notes, err)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), CodeUnitEnv) || !strings.Contains(err.Error(), tc.wantErr) {
@@ -453,4 +484,11 @@ func TestUnitEnvManyProblemsAreBounded(t *testing.T) {
 	if !strings.Contains(e.last, "and 4 more") || strings.Contains(e.last, "$V_J") {
 		t.Errorf("the refusal is not bounded:\n%s", e.last)
 	}
+}
+
+func orDefault(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

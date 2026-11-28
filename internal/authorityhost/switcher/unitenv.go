@@ -47,6 +47,11 @@ import (
 //
 //     # ah-switch-optional-env: NAME [NAME ...]
 //
+//   - The environment of the manager (DefaultEnvironment= of system.conf
+//     and its drop-ins, systemctl set-environment) is not read: it is state
+//     of the running manager, not a file the check could see before the
+//     switch. A variable only it gives is refused, and the refusal says the
+//     manager's environment was not read.
 //   - The variables systemd itself sets for a service ($MAINPID, $HOME and
 //     the like, see systemdVariables) need no source.
 //   - An EnvironmentFile= whose path begins with "-" is optional: when it is
@@ -57,8 +62,10 @@ import (
 //     says so.
 //
 // The check reads names and whether a value is empty; it never prints or
-// keeps a value. Host paths are resolved below the switch's root, so in the
-// test mode of --root the files are those of the sandbox root.
+// keeps a value. The host drop-ins read are those of every folder systemd
+// reads for the unit (see hostDropinDirs). Host paths are resolved below
+// the switch's root, so in the test mode of --root the files are those of
+// the sandbox root.
 
 // OptionalEnvComment is the key of the comment line with which a unit
 // declares variables it takes optionally.
@@ -492,6 +499,42 @@ func expandPath(p string) (string, bool) {
 	return b.String(), true
 }
 
+// dropinRoots are the folders of the host in which systemd looks for the
+// units and drop-ins of the system manager, in the order of their priority:
+// a drop-in of one hides one of the same name in a later one. (Folders
+// systemd makes at run time, such as system.control and generator, are not
+// read.)
+var dropinRoots = []string{
+	"etc/systemd/system", "run/systemd/system",
+	"usr/local/lib/systemd/system", "usr/lib/systemd/system", "lib/systemd/system",
+}
+
+// hostDropinDirs returns the drop-in folders of the host that apply to
+// the unit name, most specific first: NAME.d, then the prefix folders
+// (ataniq-seat.service reads ataniq-.service.d, a-b-c.service reads
+// a-b-.service.d and then a-.service.d), then the one of the whole type
+// (service.d), each in every root of dropinRoots. systemd reads the
+// files of all of them in the order of their names; a name found in an
+// earlier folder here hides the same name in a later one.
+func hostDropinDirs(name string) []string {
+	suffix := path.Ext(name)
+	base := strings.TrimSuffix(name, suffix)
+	kinds := []string{name + ".d"}
+	for i := len(base) - 1; i >= 0; i-- {
+		if base[i] == '-' {
+			kinds = append(kinds, base[:i+1]+suffix+".d")
+		}
+	}
+	kinds = append(kinds, strings.TrimPrefix(suffix, ".")+".d")
+	var dirs []string
+	for _, k := range kinds {
+		for _, root := range dropinRoots {
+			dirs = append(dirs, path.Join(root, k))
+		}
+	}
+	return dirs
+}
+
 // unitFileTexts returns the texts of unit name in systemd's order: the
 // release's unit files, then its drop-ins and the host's, by file name, a
 // host drop-in replacing a release drop-in of the same name. origin names
@@ -513,12 +556,21 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 		texts = append(texts, unitText{origin: p, text: string(data)})
 	}
 	if hostRoot != nil {
-		dir := path.Join("etc/systemd/system", name+".d")
-		if f, err := openHostDir(hostRoot, dir); err == nil {
+		// A drop-in of the same name in an earlier folder hides the later
+		// ones, and one of the host replaces one of the release.
+		host := map[string]unitText{}
+		for _, dir := range hostDropinDirs(name) {
+			f, err := openHostDir(hostRoot, dir)
+			if err != nil {
+				continue
+			}
 			ents, _ := f.ReadDir(-1)
 			f.Close()
 			for _, e := range ents {
 				if !strings.HasSuffix(e.Name(), ".conf") || e.IsDir() {
+					continue
+				}
+				if _, hidden := host[e.Name()]; hidden {
 					continue
 				}
 				abs := "/" + path.Join(dir, e.Name())
@@ -526,9 +578,10 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 				if err != nil {
 					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), q(abs), q(err.Error()))
 				}
-				dropins[e.Name()] = unitText{origin: abs, text: string(data)}
+				host[e.Name()] = unitText{origin: abs, text: string(data)}
 			}
 		}
+		maps.Copy(dropins, host)
 	}
 	names := make([]string, 0, len(dropins))
 	for n := range dropins {
@@ -620,8 +673,9 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 }
 
 // whereLooked says, for a message, why nothing sets the variable n and what
-// to do: no Environment= line gives it, and each environment file the unit
-// names either lacks its line or does not exist.
+// to do: no Environment= line gives it, each environment file the unit
+// names either lacks its line or does not exist, and the manager's own
+// environment is not read.
 func whereLooked(n string, read, missing, optMissing []string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
 	for _, f := range read {
@@ -633,6 +687,9 @@ func whereLooked(n string, read, missing, optMissing []string) string {
 	for _, f := range optMissing {
 		parts = append(parts, fmt.Sprintf("%s, which the unit reads if it exists, does not exist", q(f)))
 	}
+	// systemd's own environment is a source the check does not read: say so,
+	// so that an owner who set the variable there knows where to look.
+	parts = append(parts, "the environment of the manager (DefaultEnvironment=, systemctl set-environment) is not read")
 	hint := ""
 	switch {
 	case len(read) > 0:

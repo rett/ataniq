@@ -435,8 +435,8 @@ are stopped and decisions stay inhibited, see step 4).
    `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
    (see the rules below for what systemd expands), and the `Environment=`
    lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
-   release's and the host's own, `/etc/systemd/system/UNIT.d/*.conf`) name,
-   read as they are on the host, below `--root`. systemd expands a variable
+   release's and the host's own, see the rules below) name, read as they
+   are on the host, below `--root`. systemd expands a variable
    nothing sets to nothing and starts the program all the same, so a host
    whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
    unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
@@ -458,6 +458,23 @@ are stopped and decisions stay inhibited, see step 4).
      `Environment=` gave.
      The check reads names and whether a value is empty, never a value, and
      prints no value.
+   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+     files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
+     `ataniq-seat.service`) and of the type's `service.d`, each in
+     `/etc/systemd/system`, `/run/systemd/system`,
+     `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
+     `/lib/systemd/system`. A file of the same name in an earlier folder
+     (the unit's own before the prefix and the type, `/etc` before `/run`
+     before `/usr`) hides the later one, and a file of the host replaces a
+     release drop-in of the same name; the files are applied in the order of
+     their names.
+   - The check does not read the environment of the manager itself:
+     `DefaultEnvironment=` of `system.conf` and its drop-ins and what
+     `systemctl set-environment` set are state of the running manager. A
+     variable that only they give is refused, and the refusal says in its
+     "where looked" part that the environment of the manager is not read: give
+     the variable in an environment file or an `Environment=` line of a drop-in
+     instead.
    - A symbolic link on the way to an environment file or a drop-in is
      followed as systemd follows it, one component at a time inside `--root`:
      an absolute target starts again at the root, and `..` stops at it. A
