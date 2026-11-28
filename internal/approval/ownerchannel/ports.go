@@ -423,7 +423,9 @@ type Config struct {
 	// ok false says the host cannot tell, and the card is then shown to no
 	// one and cannot be decided until it can. Without PrincipalOf a card the
 	// journal has no principal for is a legacy card, bound to none: the
-	// scratch owner channel's.
+	// scratch owner channel's, so [Service.Submit] refuses a request that
+	// names a principal ([ErrNoPrincipalOf]) and no managed card can fall back
+	// to that channel.
 	PrincipalOf func(project, requestID string) (principal string, ok bool)
 	// Fault is for tests. When set it is called with the name of a point
 	// between two steps; a non-nil answer stops the service there, as a

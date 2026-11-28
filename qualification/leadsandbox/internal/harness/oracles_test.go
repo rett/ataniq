@@ -86,6 +86,9 @@ func TestArgvMountsRefusesWhatItCannotCountAsABind(t *testing.T) {
 	for name, mutate := range map[string]func(p *plan.Plan){
 		"a bind option it does not read": func(p *plan.Plan) { p.Bwrap = append([]string{"--dev-bind", "/a", "/a"}, p.Bwrap...) },
 		"a try bind":                     func(p *plan.Plan) { p.Bwrap = append([]string{"--ro-bind-try", "/a", "/a"}, p.Bwrap...) },
+		"an overlay source":              func(p *plan.Plan) { p.Bwrap = append([]string{"--overlay-src", "/a"}, p.Bwrap...) },
+		"an overlay":                     func(p *plan.Plan) { p.Bwrap = append([]string{"--overlay", "/a", "/b", "/c"}, p.Bwrap...) },
+		"a read-only overlay":            func(p *plan.Plan) { p.Bwrap = append([]string{"--ro-overlay", "/a", "/b"}, p.Bwrap...) },
 		"a descriptor with no walk": func(p *plan.Plan) {
 			p.Bwrap = append([]string{"--bind-fd", "99", "/a"}, p.Bwrap...)
 		},

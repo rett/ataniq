@@ -70,11 +70,19 @@ var mountOptions = map[string]struct {
 
 // unknownBindWord says an option word is another way to bind a source that
 // the oracle does not read: any other word that ends in "bind", "bind-fd",
-// "bind-try" or "bind-data" (--dev-bind, --ro-bind-try, --bind-data, ...). The
-// plan never emits one; if it does, the count must not silently miss it.
+// "bind-try" or "bind-data" (--dev-bind, --ro-bind-try, --bind-data, ...), and
+// any word that starts with "--overlay" or "--ro-overlay" (--overlay-src,
+// --overlay, --ro-overlay, --tmp-overlay, ...), which expose host paths as
+// layers of a mount and are named by no suffix. The plan never emits one; if
+// it does, the count must not silently miss it.
 func unknownBindWord(w string) bool {
 	if _, known := mountOptions[w]; known || !strings.HasPrefix(w, "--") {
 		return false
+	}
+	for _, prefix := range []string{"--overlay", "--ro-overlay"} {
+		if strings.HasPrefix(w, prefix) {
+			return true
+		}
 	}
 	for _, suffix := range []string{"bind", "bind-fd", "bind-try", "bind-data", "bind-fd-try"} {
 		if strings.HasSuffix(w, suffix) {

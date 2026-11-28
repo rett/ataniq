@@ -39,6 +39,15 @@ import (
 // of a seat, and is answered as a failure and never as a refusal.
 var ErrPrincipal = errors.New("ownerchannel: the principal is not 1 to 64 lower-case letters, digits and dashes")
 
+// ErrNoPrincipalOf says a request names a principal and the service has no
+// [Config].PrincipalOf. A managed card whose count is lost (the daemon stopped
+// between the plan and the count) is named by the host's word alone, and
+// without it the card would fall back to a legacy one, the scratch owner
+// channel's. So a service that takes a request of a principal needs the host's
+// word, and refuses the request without it. It is a mistake of the host's
+// setup, never of a seat.
+var ErrNoPrincipalOf = errors.New("ownerchannel: a request of a principal needs Config.PrincipalOf")
+
 // checkPrincipal holds a principal the caller gave to its form: empty (the
 // scratch owner channel) or one a record can hold.
 func checkPrincipal(principal string) error {
@@ -116,10 +125,17 @@ func (s *Service) noticeAbout(principal, line string) {
 }
 
 // noticeAboutCard is noticeAbout for a card the service knows by its id: the
-// card's principal, "" when the service has none for it.
+// card's principal, which the journal's count names. A card with no count is no
+// one's yet, so its line is the operator's only: it must not reach the notices
+// of the scratch owner channel (principal ""), which is the legacy cards' and
+// not the home of a card that has not been named.
 func (s *Service) noticeAboutCard(id, line string) {
 	s.mu.Lock()
-	principal := s.idx.principals[id]
+	principal, counted := s.idx.principals[id]
 	s.mu.Unlock()
+	if !counted {
+		s.notice(line)
+		return
+	}
 	s.noticeAbout(principal, line)
 }

@@ -61,7 +61,11 @@
 // does not wait. The hold ends with [Store.Close], or with the process.
 //
 // A store written by a newer version of this package is refused with
-// [ErrNewerSchema].
+// [ErrNewerSchema]. The schema number is 3 since a count may name the
+// principal of its request: [Open] takes a store of number 2, checks it whole
+// and writes number 3, so a build that reads up to 2 refuses the store with
+// [ErrNewerSchema] and cannot serve a card of a principal as no one's. The
+// layout is the same, and a store is not taken back to 2.
 //
 // # What Open checks
 //
