@@ -18,13 +18,23 @@ type ManagedOptions struct {
 	// connection and respect cancellation. A missing or incomplete proof
 	// refuses dispatch and delivery.
 	ResolvePrincipal func(context.Context, net.Conn) (Principal, error)
+	// OnClose runs exactly once for each connection that proved a principal,
+	// when the connection ends for any reason: the peer closed it, the idle
+	// timeout, the context of ServeConn, a write failure. It runs in the
+	// connection's goroutine after the connection's last handler call has
+	// returned, and ServeConn returns after it. The daemon uses it to close a
+	// control window and withdraw what the connection had pending. A
+	// connection that never proved a principal has nothing to report and
+	// gets no call. A panic in OnClose is recovered and dropped.
+	OnClose func(Principal, ConnID, CloseReason)
 }
 
 // ManagedServer serves version 2 on authenticated desk streams. Share one
 // instance across streams to enforce the advertised connection limit.
 type ManagedServer struct {
-	s     *server
-	slots chan struct{}
+	s       *server
+	slots   chan struct{}
+	onClose func(Principal, ConnID, CloseReason)
 }
 
 // NewManagedServer takes only the handler for principal-scoped data. The
@@ -35,14 +45,20 @@ func NewManagedServer(h ManagedHandler, opts ManagedOptions) *ManagedServer {
 		WriteTimeout: opts.WriteTimeout, Counters: opts.Counters,
 	})
 	s.protocol, s.managed, s.resolvePrincipal = ProtocolV2, h, opts.ResolvePrincipal
-	return &ManagedServer{s: s, slots: make(chan struct{}, s.maxConns)}
+	return &ManagedServer{s: s, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose}
 }
 
 // ServeConn takes ownership of an already authenticated connection. It closes
 // the stream on return or cancellation. The caller performs desk authentication
 // and ties ctx to the lifetime of the admitted session.
+//
+// Each admitted connection gets a [ConnID], which every handler call sees in
+// its context ([ConnFromContext]); [ManagedOptions].OnClose reports the
+// connection's end.
 func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	m.s.counters.accepted.Add(1)
@@ -55,7 +71,20 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 		conn.Write(encodeError(ProtocolV2, "", &ErrorBody{Code: CodeBusy, Message: msgBusy}))
 		return
 	}
+	cs := &connState{id: newConnID(), conn: conn, cancel: cancel}
+	ctx = context.WithValue(context.WithValue(ctx, connIDKey{}, cs.id), connStateKey{}, cs)
+	defer m.finish(ctx, cs)
 	m.s.serveConn(ctx, conn)
+}
+
+// finish runs when the connection's serving ended, before the stream is
+// closed by the deferred calls of ServeConn.
+func (m *ManagedServer) finish(ctx context.Context, cs *connState) {
+	cs.setReason(cs.finalReason(ctx))
+	if p, ok := cs.boundPrincipal(); ok && m.onClose != nil {
+		defer func() { recover() }()
+		m.onClose(p, cs.id, cs.finalReason(ctx))
+	}
 }
 
 func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request) ([]byte, *ErrorBody) {
@@ -65,6 +94,9 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 	}
 	p, err := s.resolvePrincipal(ctx, conn)
 	if err != nil || p.Issuer == "" || p.ClientID == "" {
+		return nil, forbidden
+	}
+	if cs := connStateFrom(ctx); cs != nil && !cs.bind(p) {
 		return nil, forbidden
 	}
 	handlerCtx := context.WithValue(ctx, principalKey{}, p)
@@ -94,10 +126,20 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 
 	// The handler and even its JSON marshaler may run across a policy
 	// change. Recheck before releasing their bytes or a handler error.
+	receipt, admitted := admittedOf(result)
+	admitted = admitted && fail == nil && req.Op != OpHello
+	if admitted && !receipt.valid() {
+		return nil, s.internal(msgInternal)
+	}
 	out, fail := s.encodeResult(req, result, fail)
 	current, err := s.resolvePrincipal(ctx, conn)
 	if err != nil || current != p || ctx.Err() != nil {
 		return nil, forbidden
+	}
+	if admitted && fail == nil {
+		// The effect is admitted: only the principal and the connection are
+		// rechecked, so that it is reported as a receipt.
+		return out, nil
 	}
 	currentCaps, err := s.managed.Capabilities(handlerCtx)
 	if err != nil {

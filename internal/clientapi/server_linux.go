@@ -445,6 +445,9 @@ func (s *server) serveConn(ctx context.Context, conn net.Conn) {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() && ctx.Err() == nil {
 				s.counters.idleTimeouts.Add(1)
+				if cs := connStateFrom(ctx); cs != nil {
+					cs.setReason(CloseIdle)
+				}
 			}
 			return
 		}

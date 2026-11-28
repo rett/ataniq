@@ -56,6 +56,25 @@
 // permission gives "forbidden". The handler rechecks authorization when
 // committing an effect.
 //
+// # Connection identity and receipts
+//
+// [ManagedServer.ServeConn] draws a [ConnID] of 128 random bits for each
+// stream it admits. Every handler call sees it with [ConnFromContext], next
+// to the principal, so that state can be held per connection. The ID is never
+// written to the peer; the peer is told only [ConnID.Short]. A connection
+// belongs to the principal that its first proof named: a later proof for
+// another principal is "forbidden".
+// [ManagedOptions].OnClose runs exactly once for each connection that proved a
+// principal, with the principal, the ID and a [CloseReason], when the stream
+// ends for any reason; it is how the caller closes what the connection held.
+//
+// The server checks the capabilities again after a handler returns, and turns
+// a change into "forbidden". A handler whose effect is already admitted
+// returns [Admitted] (a receipt naming the command and its admission) instead:
+// the server then checks only the principal and the connection, and releases
+// the receipt, so that an effect that happened is not reported as a refusal.
+// Any other result keeps the full recheck.
+//
 // A handler offering [OpDirectoryList] advertises it on one directory target.
 // Send that target with "directory.list" to read a [DirectoryListResult].
 // Each row carries the assigned lead's target ID, also present in hello.
