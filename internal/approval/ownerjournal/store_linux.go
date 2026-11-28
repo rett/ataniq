@@ -48,8 +48,34 @@ var (
 // of the file.
 const (
 	applicationID = 0x41544f4a
-	schemaVersion = 2
+	// schemaVersion is 3 since a count entry may name the principal of its
+	// request ([Count].Principal). The layout is the one of version 2, so
+	// [Open] upgrades a store of version 2 by writing the new number, once
+	// the store has been checked whole. A build that reads up to 2 reads the
+	// count bodies of its index leniently, and would serve a managed card to
+	// the scratch owner channel, so it refuses the store with
+	// [ErrNewerSchema] instead.
+	schemaVersion = 3
+	// upgradableSchema is the oldest version of the layout that [Open] takes
+	// in and upgrades. Earlier numbers were never a layout of this package.
+	upgradableSchema = 2
 )
+
+// schemaStep says what a build that reads up to the schema number reads does
+// with a store of the given user_version: refuse it as a newer schema, take it
+// as it is, or take it in and upgrade it once it is checked. Any other number
+// is damage. Open uses it with schemaVersion.
+func schemaStep(version, reads int64) (upgrade bool, err error) {
+	switch {
+	case version > reads:
+		return false, fmt.Errorf("%w: schema %d, and this build reads up to %d", ErrNewerSchema, version, reads)
+	case version == reads:
+		return false, nil
+	case version >= upgradableSchema:
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: schema %d is not a schema of this package", ErrDamaged, version)
+}
 
 // newSuffix is added to the store's name while a new store is made. The
 // file gets its real name only once it is whole.
@@ -634,11 +660,9 @@ func (s *Store) verify() (err error) {
 	if app != applicationID {
 		return fmt.Errorf("%w: the file is not an owner journal", ErrDamaged)
 	}
-	if version > schemaVersion {
-		return fmt.Errorf("%w: schema %d, and this build reads up to %d", ErrNewerSchema, version, schemaVersion)
-	}
-	if version != schemaVersion {
-		return fmt.Errorf("%w: schema %d is not a schema of this package", ErrDamaged, version)
+	upgrade, err := schemaStep(version, schemaVersion)
+	if err != nil {
+		return err
 	}
 	if err = verifyLayout(ctx, conn); err != nil {
 		return damaged(err)
@@ -660,7 +684,18 @@ func (s *Store) verify() (err error) {
 	if answer != "ok" {
 		return fmt.Errorf("%w: SQLite finds the file malformed", ErrDamaged)
 	}
-	return damaged(verifyChain(ctx, conn))
+	if err = verifyChain(ctx, conn); err != nil {
+		return damaged(err)
+	}
+	if upgrade {
+		// The layout and every entry of the store are checked, so the number
+		// is the only thing the earlier version lacks. Nothing was written
+		// before this point.
+		if _, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); err != nil {
+			return damaged(fmt.Errorf("ownerjournal: upgrading the store to schema %d: %w", schemaVersion, err))
+		}
+	}
+	return nil
 }
 
 func verifyLayout(ctx context.Context, q querier) (err error) {
