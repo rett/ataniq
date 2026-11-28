@@ -145,7 +145,12 @@
 // folder, which the walk looks at too. mountpoints does not export the list its
 // walk makes, so the harness derives it the way the walk does; an exported list
 // would be better, because a path added to the walk would not be planted until
-// the harness is changed. The checks of a start are the own-clone check, the
+// the harness is changed. That is held against a list of the harness's own,
+// read from the text of the bubblewrap arguments: the mount points they make in
+// a folder bound read-write, and the folders between such a root and a point
+// (planted_paths.argv_mount_points, paths_covered, unplanted_points and
+// unexpected_paths, and the result planted-paths-cover-the-binds), so a path the
+// walk does not look at, and the case does not plant, fails the case. The checks of a start are the own-clone check, the
 // walk of the mount points (through [Options.CheckMountPoints], which decides:
 // the case needs it to refuse with the planted path), the resolution of the bind
 // sources, the plan's own check and the check of every bind source the plan

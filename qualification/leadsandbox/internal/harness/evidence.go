@@ -420,6 +420,25 @@ type PlantedPathsEvidence struct {
 	OtherRuntime string            `json:"other_runtime,omitempty"`
 	Plants       []PlantFact       `json:"plants"`
 	NotCovered   []PlantNotCovered `json:"not_covered"`
+
+	// ArgvMountPoints is the number of mount points the bubblewrap arguments
+	// make inside a folder bound read-write, computed from their text and not
+	// from mountpoints.List, which is the list the start walk and this case
+	// both use. Absent when the arguments could not be read back (ArgvProblem)
+	// or the case did not get as far as listing the paths.
+	ArgvMountPoints *int `json:"argv_mount_points,omitempty"`
+	// PathsCovered says the configured runtime's plants are at exactly those
+	// mount points and the folders between a read-write root and one of them
+	// (the tree's .git). Absent when ArgvMountPoints is.
+	PathsCovered *bool `json:"paths_covered,omitempty"`
+	// UnplantedPoints are the mount points of the arguments the case did not
+	// list for a plant (a path the start walk does not look at either);
+	// UnexpectedPaths are the listed paths that are no mount point of the
+	// arguments.
+	UnplantedPoints []string `json:"unplanted_points,omitempty"`
+	UnexpectedPaths []string `json:"unexpected_paths,omitempty"`
+	// ArgvProblem is why the arguments could not be read back.
+	ArgvProblem string `json:"argv_problem,omitempty"`
 }
 
 // Summary is summary.json.

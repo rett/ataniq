@@ -79,3 +79,37 @@ func TestG1BindCountOfADryRunIsGivenAndNotJudged(t *testing.T) {
 		t.Errorf("G1 count result is %s", st)
 	}
 }
+
+// The plants of case S21 are at the mount points the arguments make in the
+// folders bound read-write, and at nothing else but the tree's .git folder.
+func TestS21PathsAreTheMountPointsOfTheArgumentsOfARealRun(t *testing.T) {
+	for _, rt := range profile.Runtimes() {
+		t.Run(string(rt), func(t *testing.T) {
+			f := s21World(t, rt)
+			r := execute(t, f, nil, nil)
+			mustNoErr(t, r)
+			pe := r.out.Summary.PlantedPaths
+			if pe == nil || !pe.Ran || pe.ArgvProblem != "" || pe.ArgvMountPoints == nil || pe.PathsCovered == nil || !*pe.PathsCovered ||
+				len(pe.UnplantedPoints)+len(pe.UnexpectedPaths) != 0 {
+				t.Fatalf("planted paths: %+v", pe)
+			}
+			// Two plants (a link and a wrong type) for each path of the
+			// configured runtime: the points and the tree's .git folder.
+			if got := len(plantFacts(r.out, false)); got != 2*(*pe.ArgvMountPoints+1) {
+				t.Errorf("%d plants for %d mount points of the arguments", got, *pe.ArgvMountPoints)
+			}
+			if got := s21Result(t, r.out, "planted-paths-cover-the-binds"); got != assert.StatusOK {
+				t.Errorf("planted-paths-cover-the-binds is %s", got)
+			}
+			raw, err := os.ReadFile(r.out.Dir + "/summary.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, k := range []string{`"argv_mount_points"`, `"paths_covered": true`} {
+				if !strings.Contains(string(raw), k) {
+					t.Errorf("summary.json does not hold %s", k)
+				}
+			}
+		})
+	}
+}

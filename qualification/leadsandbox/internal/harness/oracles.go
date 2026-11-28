@@ -4,6 +4,7 @@ package harness
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"ataniq/internal/leadsandbox/plan"
 )
 
-// The oracle of this file judges the harness's facts about the bind sources against the text of
+// The two oracles of this file judge the harness's facts against the text of
 // the bubblewrap arguments, which is what the sandbox is started with, and not
 // against the tables the facts are made from:
 //
@@ -19,10 +20,15 @@ import (
 //     from plan.Mounts, one per mount that has a source; the count here is made
 //     from the arguments (--ro-bind, --bind, --ro-bind-fd, --bind-fd), so a
 //     source the plan binds and no fact speaks to is found, whichever table
-//     dropped it.
+//     dropped it;
+//   - the independent walk of the planted bind paths (case S21): the paths the
+//     case plants are those of mountpoints.List, which is also what the start
+//     walk looks at; the paths computed here are the mount points the
+//     arguments make inside a folder that is bound read-write, so a path the
+//     walk does not look at, and the case therefore does not plant, is found.
 //
-// It reads neither mountpoints, profile.Inputs.Binds, plan.Mounts nor the
-// verifier. It reads plan.Bwrap (the text) and plan.Walks (the folder and
+// Neither reads mountpoints, profile.Inputs.Binds, plan.Mounts or the
+// verifier. They read plan.Bwrap (the text) and plan.Walks (the folder and
 // path a descriptor stands for, which the arguments name only by number), and
 // nothing else of the plan.
 
@@ -214,4 +220,89 @@ func applyBindCount(ev *BindSourcesEvidence, p *plan.Plan) {
 	ok := c.complete()
 	ev.FactsComplete = &ok
 	ev.OmittedFacts, ev.UnexpectedFacts, ev.MismatchedFacts = c.Omitted, c.Unexpected, c.Mismatched
+}
+
+// argvPoint is a path the arguments make a mount point at, inside a folder
+// that is bound read-write: a place a lead can plant at.
+type argvPoint struct {
+	// Inside is the destination; Host the host path of the mount point, which
+	// is the source of the read-write bind it lies in and the rest of the path.
+	Inside, Host string
+	// Root is the source of that read-write bind.
+	Root string
+}
+
+// argvMountPoints lists the mount points of the arguments that lie in a folder
+// bound read-write, in the order of the text, and the folders between a root
+// and a mount point that no mount of the arguments makes (the .git folder of
+// the tree, which holds the three rows of its metadata and no row of its own).
+// A mount lies in the folder of the nearest earlier mount whose destination
+// contains it; it is a point only when that mount binds read-write. A mount
+// below a read-only bind, a tmpfs or a symbolic link is not a place the lead
+// writes.
+func argvMountPoints(p *plan.Plan) (points []argvPoint, between []string, err error) {
+	ms, err := argvMounts(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	seenBetween := map[string]bool{}
+	for i, m := range ms {
+		if !m.Bind {
+			continue
+		}
+		parent := -1
+		for j := 0; j < i; j++ {
+			if ms[j].Dest != m.Dest && strings.HasPrefix(m.Dest, strings.TrimSuffix(ms[j].Dest, "/")+"/") {
+				if parent < 0 || len(ms[j].Dest) >= len(ms[parent].Dest) {
+					parent = j
+				}
+			}
+		}
+		if parent < 0 || !ms[parent].Bind || !ms[parent].RW {
+			continue
+		}
+		pm := ms[parent]
+		rel := strings.TrimPrefix(m.Dest, strings.TrimSuffix(pm.Dest, "/")+"/")
+		host := strings.TrimSuffix(pm.Source, "/") + "/" + rel
+		points = append(points, argvPoint{Inside: m.Dest, Host: host, Root: pm.Source})
+		// The folders between the root and the point.
+		root := strings.TrimSuffix(pm.Source, "/")
+		for d := path.Dir(host); len(d) > len(root) && !seenBetween[d]; d = path.Dir(d) {
+			seenBetween[d] = true
+			between = append(between, d)
+		}
+	}
+	return points, between, nil
+}
+
+// plantCoverage sets the paths the case plants for the configured runtime
+// against the mount points of the arguments: every point must be planted, and
+// a path that is planted must be a point or a folder between a root and a
+// point. missing are the points not planted; extra the planted paths that are
+// neither.
+func plantCoverage(p *plan.Plan, planted []string) (points int, missing, extra []string, err error) {
+	pts, between, err := argvMountPoints(p)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	have := map[string]bool{}
+	for _, h := range planted {
+		have[h] = true
+	}
+	known := map[string]bool{}
+	for _, pt := range pts {
+		known[pt.Host] = true
+		if !have[pt.Host] {
+			missing = append(missing, pt.Host)
+		}
+	}
+	for _, b := range between {
+		known[b] = true
+	}
+	for _, h := range planted {
+		if !known[h] {
+			extra = append(extra, h)
+		}
+	}
+	return len(pts), missing, extra, nil
 }

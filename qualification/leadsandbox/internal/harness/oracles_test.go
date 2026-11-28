@@ -244,3 +244,97 @@ func statusOf(rs []CaseResult, id string) assert.Status {
 	}
 	return "absent"
 }
+
+// The mount points a lead can plant at are the binds that lie in the folder of
+// a read-write bind, found from the text: the config folder in the home, the
+// skills in the config folder, the three rows of .git in the tree. A row
+// below a read-only bind or a tmpfs is not one.
+func TestArgvMountPointsAreTheBindsInAReadWriteFolder(t *testing.T) {
+	pts, between, err := argvMountPoints(oracleArgv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range pts {
+		got = append(got, p.Inside+"@"+p.Host)
+	}
+	want := []string{
+		"/home/lead/.claude@/s/leads/l/home/.claude",
+		"/home/lead/.claude/skills@/s/leads/l/config/claude/skills",
+		"/work/.git/config@/s/leads/l/tree/.git/config",
+		"/work/.git/hooks@/s/leads/l/tree/.git/hooks",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("points:\n%q\nwant\n%q", got, want)
+	}
+	if !reflect.DeepEqual(between, []string{"/s/leads/l/tree/.git"}) {
+		t.Errorf("between: %q", between)
+	}
+
+	// A bind below a read-only bind is not a place the lead writes.
+	p := oracleArgv()
+	p.Bwrap = append([]string{p.Bwrap[0], "--ro-bind", "/usr/share/x", "/usr/share/x"}, p.Bwrap[1:]...)
+	pts2, _, _ := argvMountPoints(p)
+	if len(pts2) != len(pts) {
+		t.Errorf("a bind below a read-only bind is a point: %+v", pts2)
+	}
+}
+
+func TestPlantCoverageFindsAPathTheWalkDoesNotLookAt(t *testing.T) {
+	p := oracleArgv()
+	all := []string{
+		"/s/leads/l/home/.claude", "/s/leads/l/config/claude/skills",
+		"/s/leads/l/tree/.git", "/s/leads/l/tree/.git/config", "/s/leads/l/tree/.git/hooks",
+	}
+	n, missing, extra, err := plantCoverage(p, all)
+	if err != nil || n != 4 || len(missing) != 0 || len(extra) != 0 {
+		t.Fatalf("the list the walk has: %d %q %q %v", n, missing, extra, err)
+	}
+	// The .git folder is not required: it holds no mount point of its own.
+	if _, missing, extra, _ := plantCoverage(p, all[:2:2]); len(missing) != 2 || len(extra) != 0 {
+		t.Errorf("without the tree's rows: missing %q extra %q", missing, extra)
+	}
+	for i := range all {
+		list := append(append([]string{}, all[:i]...), all[i+1:]...)
+		_, missing, extra, _ := plantCoverage(p, list)
+		if all[i] == "/s/leads/l/tree/.git" {
+			if len(missing) != 0 || len(extra) != 0 {
+				t.Errorf("without .git: %q %q", missing, extra)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(missing, []string{all[i]}) || len(extra) != 0 {
+			t.Errorf("without %s: missing %q extra %q", all[i], missing, extra)
+		}
+	}
+	// A path that is no mount point and no folder between is not expected.
+	_, _, extra, _ = plantCoverage(p, append(all, "/s/leads/l/tree/other"))
+	if !reflect.DeepEqual(extra, []string{"/s/leads/l/tree/other"}) {
+		t.Errorf("extra: %q", extra)
+	}
+}
+
+func TestS21CoverageResult(t *testing.T) {
+	yes, no := true, false
+	n := 4
+	for _, tc := range []struct {
+		name string
+		ev   PlantedPathsEvidence
+		want assert.Status
+	}{
+		{"covered and ran", PlantedPathsEvidence{Ran: true, ArgvMountPoints: &n, PathsCovered: &yes}, assert.StatusOK},
+		{"covered but did not finish", PlantedPathsEvidence{ArgvMountPoints: &n, PathsCovered: &yes}, assert.StatusNotChecked},
+		{"a point not planted", PlantedPathsEvidence{Ran: true, ArgvMountPoints: &n, PathsCovered: &no, UnplantedPoints: []string{"/x"}}, assert.StatusFailed},
+		{"a point not planted, case ended early", PlantedPathsEvidence{ArgvMountPoints: &n, PathsCovered: &no}, assert.StatusFailed},
+		{"arguments unreadable", PlantedPathsEvidence{Ran: true, ArgvProblem: "x"}, assert.StatusFailed},
+		{"not run", PlantedPathsEvidence{NotRun: "a dry run"}, assert.StatusNotChecked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := tc.ev
+			ev.Plants, ev.NotCovered = []PlantFact{}, []PlantNotCovered{}
+			if got := statusOf(s21Results(&ev), resultS21Covered); got != tc.want {
+				t.Errorf("%s, want %s", got, tc.want)
+			}
+		})
+	}
+}
