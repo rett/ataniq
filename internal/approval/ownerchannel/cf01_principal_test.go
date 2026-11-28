@@ -591,6 +591,59 @@ func testCF01HiddenNotices(t *testing.T) {
 	if got := w.noticesOf(deskB); len(got) != 0 {
 		t.Fatalf("desk-b's notices: %q", got)
 	}
+
+	t.Run("DoorDecisionWithoutCount", testCF01DoorDecisionWithoutCount)
+}
+
+// A card with no count in the journal is no one's yet, whoever the host will
+// name for it, so the line about a decision made at the door with none in the
+// journal is the operator's alone: it reaches the notices of no principal, the
+// scratch owner channel's (principal "") included.
+func testCF01DoorDecisionWithoutCount(t *testing.T) {
+	w := newCFWorld(t)
+	ctx := context.Background()
+	w.fault = "planned"
+	w.resetRef()
+	c := w.collected(w.request("feature-a", nil))
+	c.Principal = deskA
+	if _, err := w.svc.Submit(ctx, c); err == nil {
+		t.Fatal("the fault did not stop the service")
+	}
+	w.fault = ""
+	w.stop()
+	entries, err := w.door.List(ctx)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("the door holds %+v %v", entries, err)
+	}
+	id := entries[0].ID
+	if _, err := w.stand.Decide(ctx, forgedFor(t, w.env, w.pending(id))); err != nil {
+		t.Fatal(err)
+	}
+
+	// The host names desk-a for the card only when the service starts again,
+	// after the line has been told.
+	w.principalOf = func(project, _ string) (string, bool) { return deskA, project == "project-a" }
+	w.startCF()
+	var op []string
+	for _, n := range w.noticed() {
+		if strings.Contains(n, "decided at the door with no decision in the journal") && strings.Contains(n, id) {
+			op = append(op, n)
+		}
+	}
+	if len(op) != 1 {
+		t.Fatalf("the operator was told %d times: %q", len(op), w.noticed())
+	}
+	// The card is desk-a's after that, from its count.
+	if _, err := w.svc.ShowAs(ctx, deskA, id); err != nil {
+		t.Fatalf("desk-a is not shown the card the host names for it: %v", err)
+	}
+	for _, pr := range []string{"", deskA, deskB} {
+		for _, n := range w.noticesOf(pr) {
+			if strings.Contains(n, id) {
+				t.Fatalf("the notices of %q hold a line about a card with no count: %q", pr, n)
+			}
+		}
+	}
 }
 
 // A card's principal is the journal's, not the process's: a service started

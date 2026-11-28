@@ -116,10 +116,17 @@ func (s *Service) noticeAbout(principal, line string) {
 }
 
 // noticeAboutCard is noticeAbout for a card the service knows by its id: the
-// card's principal, "" when the service has none for it.
+// card's principal, which the journal's count names. A card with no count is no
+// one's yet, so its line is the operator's only: it must not reach the notices
+// of the scratch owner channel (principal ""), which is the legacy cards' and
+// not the home of a card that has not been named.
 func (s *Service) noticeAboutCard(id, line string) {
 	s.mu.Lock()
-	principal := s.idx.principals[id]
+	principal, counted := s.idx.principals[id]
 	s.mu.Unlock()
+	if !counted {
+		s.notice(line)
+		return
+	}
 	s.noticeAbout(principal, line)
 }
