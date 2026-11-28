@@ -53,6 +53,9 @@ func (s *Service) Decide(ctx context.Context, src Source, f ownerwire.DecisionFr
 	if !presence.ValidSurface(src.Surface) || !presence.ValidSession(src.Session) {
 		return ownerwire.DecideResult{}, refuse(record.CodeDecisionInvalid, "the surface or the session of the frame is not well formed")
 	}
+	if err := checkPrincipal(src.Principal); err != nil {
+		return ownerwire.DecideResult{}, err
+	}
 	s.dmu.Lock()
 	defer s.dmu.Unlock()
 	now := s.now()
@@ -65,7 +68,7 @@ func (s *Service) Decide(ctx context.Context, src Source, f ownerwire.DecisionFr
 		return ownerwire.DecideResult{}, r.journal(ctx, record.CodeDecisionInvalid, detailOf(err))
 	}
 
-	shown, pending, perr := s.lookup(ctx, f.ID)
+	shown, pending, perr := s.lookupAs(ctx, src.Principal, f.ID)
 	switch {
 	case perr == nil:
 		r.project = pending.Binding.Project

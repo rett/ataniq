@@ -62,6 +62,9 @@ type challengeEntry struct {
 	// session is the gate session that asked for it: only a call of that
 	// session finds it.
 	session string
+	// principal is the principal of the source that asked for it, "" for the
+	// scratch owner channel: only a call of the same principal uses it.
+	principal string
 	// nonce is the daemon's 32 random bytes, and challenge the digest the
 	// phone signs.
 	nonce     []byte

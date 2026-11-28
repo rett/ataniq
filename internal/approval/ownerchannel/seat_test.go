@@ -204,7 +204,7 @@ func TestASeatApproveRunsToAppliedWithItsEvidence(t *testing.T) {
 	if calls, moves := w.intake.appliesSeen(); calls != 1 || moves != 1 {
 		t.Fatalf("applied %d times, moved %d", calls, moves)
 	}
-	if k, _ := w.svc.seatKey(w.key.ID); k.Counter != 3 {
+	if k, _ := w.svc.seatKey("", w.key.ID); k.Counter != 3 {
 		t.Fatalf("the counter kept is %d", k.Counter)
 	}
 
@@ -776,7 +776,7 @@ func TestARevokeAgainstTheAppendInBothOrders(t *testing.T) {
 		if !decidedFirst {
 			t.Fatal("the revoke took the lock before the decision was appended")
 		}
-		if k, err := w.svc.seatKey(w.key.ID); !errors.Is(err, ErrKeyRevoked) {
+		if k, err := w.svc.seatKey("", w.key.ID); !errors.Is(err, ErrKeyRevoked) {
 			t.Fatalf("the key after the revoke: %+v %v", k, err)
 		}
 	})
@@ -889,7 +889,7 @@ func TestTheSignCounter(t *testing.T) {
 	if _, err := w.decide(gateSrc, w.signed(denyFrame(q, ""))); err != nil {
 		t.Fatal(err)
 	}
-	if k, _ := w.svc.seatKey(w.key.ID); k.Counter != 10 || w.keys.raises != 1 {
+	if k, _ := w.svc.seatKey("", w.key.ID); k.Counter != 10 || w.keys.raises != 1 {
 		t.Fatalf("the counter is %d after %d raises", k.Counter, w.keys.raises)
 	}
 	// The same counter again: a possible clone, not refused, not lowered.
@@ -903,7 +903,7 @@ func TestTheSignCounter(t *testing.T) {
 	if len(notes) != 1 || !strings.Contains(notes[0], "may have been copied") || !strings.Contains(notes[0], w.key.ID) {
 		t.Fatalf("notices %q", notes)
 	}
-	if k, _ := w.svc.seatKey(w.key.ID); k.Counter != 10 || w.keys.raises != 1 {
+	if k, _ := w.svc.seatKey("", w.key.ID); k.Counter != 10 || w.keys.raises != 1 {
 		t.Fatalf("the counter is %d after %d raises", k.Counter, w.keys.raises)
 	}
 	// A list that cannot keep the counter does not refuse the decision.
@@ -938,7 +938,7 @@ func TestVerificationsOfOneSnapshotCompareTheirCountersInTurn(t *testing.T) {
 	if err := w.keys.RaiseCounter(w.key.ID, 5, start); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := w.svc.seatKey(w.key.ID)
+	snapshot, err := w.svc.seatKey("", w.key.ID)
 	if err != nil || snapshot.Counter != 5 {
 		t.Fatalf("%+v %v", snapshot, err)
 	}
@@ -951,7 +951,7 @@ func TestVerificationsOfOneSnapshotCompareTheirCountersInTurn(t *testing.T) {
 	if len(notes) != 1 || !strings.Contains(notes[0], "may have been copied") || !strings.Contains(notes[0], otherSrc.Session) {
 		t.Fatalf("the second: %q", notes)
 	}
-	if k, _ := w.svc.seatKey(w.key.ID); k.Counter != 6 || w.keys.raises != 2 {
+	if k, _ := w.svc.seatKey("", w.key.ID); k.Counter != 6 || w.keys.raises != 2 {
 		t.Fatalf("the counter is %d after %d raises", k.Counter, w.keys.raises)
 	}
 
@@ -969,7 +969,7 @@ func TestVerificationsOfOneSnapshotCompareTheirCountersInTurn(t *testing.T) {
 	if n := len(w.noticed()); n != 1+7 {
 		t.Fatalf("%d notices: %q", n, w.noticed())
 	}
-	if k, _ := w.svc.seatKey(w.key.ID); k.Counter != 9 || w.keys.raises != 3 {
+	if k, _ := w.svc.seatKey("", w.key.ID); k.Counter != 9 || w.keys.raises != 3 {
 		t.Fatalf("the counter is %d after %d raises", k.Counter, w.keys.raises)
 	}
 }
@@ -1005,7 +1005,7 @@ func TestACounterTheListHasNoRoomForIsToldAndKeptInMemory(t *testing.T) {
 	if len(notes) != 2 || !strings.Contains(notes[1], "may have been copied") {
 		t.Fatalf("notices %q", notes)
 	}
-	if k, _ := w.svc.seatKey(w.key.ID); k.Counter != 0 || w.keys.raises != 0 {
+	if k, _ := w.svc.seatKey("", w.key.ID); k.Counter != 0 || w.keys.raises != 0 {
 		t.Fatalf("the counter is %d after %d raises", k.Counter, w.keys.raises)
 	}
 	// Another failure of the list is told each time, as before.

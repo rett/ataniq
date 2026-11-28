@@ -23,10 +23,15 @@ type index struct {
 	// limit mark.
 	alerted map[string]bool
 	// counted holds, for each pending id that has a count, whether it met
-	// the terms. A count with no pending id adds to the two totals below.
-	counted       map[string]bool
-	bareRequests  int64
-	bareWouldMeet int64
+	// the terms and whose request it was. A count with no pending id adds to
+	// the totals below, of its principal.
+	counted map[string]countRow
+	bare    map[string]tally
+	// principals holds, for each pending id that has a count, the principal
+	// the count names ("" for a request of none). It is the card's principal:
+	// the count is written when the card is made, with the principal the
+	// request was collected for.
+	principals map[string]string
 	// lastUse holds, for each project, the latest approve decision, so that
 	// a restart can tell which projects to check for the day's limit alert.
 	// A held entry is not noted: a day is held only when its uses reached
@@ -67,12 +72,24 @@ type idRecord struct {
 	outcomeAt    time.Time
 }
 
+// countRow is what the index keeps of the count of one pending id.
+type countRow struct {
+	met       bool
+	principal string
+}
+
+// tally is how many requests were counted and how many would have met the
+// terms.
+type tally struct{ requests, wouldMeet int64 }
+
 func newIndex() index {
 	return index{
-		byID:    make(map[string]*idRecord),
-		alerted: make(map[string]bool),
-		counted: make(map[string]bool),
-		lastUse: make(map[string]projectUse),
+		byID:       make(map[string]*idRecord),
+		alerted:    make(map[string]bool),
+		counted:    make(map[string]countRow),
+		bare:       make(map[string]tally),
+		principals: make(map[string]string),
+		lastUse:    make(map[string]projectUse),
 	}
 }
 
@@ -123,7 +140,8 @@ type (
 		LimitReached bool `json:"limit_reached"`
 	}
 	indexCount struct {
-		Met bool `json:"met"`
+		Met       bool   `json:"met"`
+		Principal string `json:"principal"`
 	}
 )
 
@@ -185,23 +203,33 @@ func (x *index) add(e ownerjournal.Entry) {
 			return
 		}
 		if e.PendingID != "" {
-			x.counted[e.PendingID] = b.Met
+			x.counted[e.PendingID] = countRow{met: b.Met, principal: b.Principal}
+			x.principals[e.PendingID] = b.Principal
 			return
 		}
-		x.bareRequests++
+		t := x.bare[b.Principal]
+		t.requests++
 		if b.Met {
-			x.bareWouldMeet++
+			t.wouldMeet++
 		}
+		x.bare[b.Principal] = t
 	}
 }
 
-// totals returns how many requests were counted and how many would have met
-// the terms of the first standing approval.
-func (x *index) totals() (requests, wouldMeet int64) {
-	requests, wouldMeet = x.bareRequests, x.bareWouldMeet
-	for _, met := range x.counted {
+// totals returns how many requests of a principal were counted and how many
+// would have met the terms of the first standing approval. The empty
+// principal is the scratch owner channel's, and a principal's totals hold
+// nothing of another's: a request is counted for the principal it was
+// collected for and no other.
+func (x *index) totals(principal string) (requests, wouldMeet int64) {
+	t := x.bare[principal]
+	requests, wouldMeet = t.requests, t.wouldMeet
+	for _, c := range x.counted {
+		if c.principal != principal {
+			continue
+		}
 		requests++
-		if met {
+		if c.met {
 			wouldMeet++
 		}
 	}
