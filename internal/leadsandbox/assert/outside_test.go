@@ -118,6 +118,95 @@ func TestCheckQualification(t *testing.T) {
 	}
 }
 
+// TestCheckQualificationChangedAttestation: the store may return the closest
+// record it has, so the check must refuse a record whose attested tuple (the
+// runtime, the pinned version and the profile digest) differs from the start's
+// in any field, however small the difference, and one that no longer counts.
+// Each case changes one field of an otherwise current record.
+func TestCheckQualificationChangedAttestation(t *testing.T) {
+	flip := func(d string) string { // the last digit, past the clipped prefix
+		b := []byte(d)
+		if b[len(b)-1] == 'a' {
+			b[len(b)-1] = 'b'
+		} else {
+			b[len(b)-1] = 'a'
+		}
+		return string(b)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(r *QualificationRecord)
+		detail string
+	}{
+		{"other runtime", func(r *QualificationRecord) { r.Runtime = profile.Codex }, "runtime codex"},
+		{"no runtime", func(r *QualificationRecord) { r.Runtime = "" }, "runtime"},
+		{"other version", func(r *QualificationRecord) { r.Version = "2.1.1" }, "version 2.1.1"},
+		{"older version", func(r *QualificationRecord) { r.Version = "2.0.9" }, "version 2.0.9"},
+		{"version with a suffix", func(r *QualificationRecord) { r.Version = "2.1.0-rc1" }, "version 2.1.0-rc1"},
+		{"version with a space", func(r *QualificationRecord) { r.Version = "2.1.0 " }, "version"},
+		{"no version", func(r *QualificationRecord) { r.Version = "" }, "version"},
+		{"digest changed in its first digit", func(r *QualificationRecord) {
+			r.ProfileDigest = "cd" + r.ProfileDigest[2:]
+		}, "another profile digest"},
+		{"digest changed past the clipped prefix", func(r *QualificationRecord) {
+			r.ProfileDigest = flip(r.ProfileDigest)
+		}, "another profile digest"},
+		{"digest in upper case", func(r *QualificationRecord) {
+			r.ProfileDigest = strings.ToUpper(strings.Repeat("ab", 32))
+		}, "another profile digest"},
+		{"digest truncated to its clipped prefix", func(r *QualificationRecord) {
+			r.ProfileDigest = r.ProfileDigest[:12]
+		}, "another profile digest"},
+		{"digest with a suffix", func(r *QualificationRecord) {
+			r.ProfileDigest += "0"
+		}, "another profile digest"},
+		{"no digest", func(r *QualificationRecord) { r.ProfileDigest = "" }, "another profile digest"},
+		{"runtime and version and digest all changed", func(r *QualificationRecord) {
+			r.Runtime, r.Version, r.ProfileDigest = profile.Codex, "9.9.9", flip(r.ProfileDigest)
+		}, "runtime codex"},
+		{"expired", func(r *QualificationRecord) { r.Expires = t0 }, "expired"},
+		{"dated after now", func(r *QualificationRecord) { r.Recorded = t0.Add(time.Second) }, "dated after now"},
+		{"no recording time", func(r *QualificationRecord) { r.Recorded = time.Time{} }, "no recording time"},
+		{"no harness", func(r *QualificationRecord) { r.Harness = "" }, "harness version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := goodRecord()
+			tc.mutate(rec)
+			r := CheckQualification(fakeRecords{rec: rec}, profile.Claude, "2.1.0", digest, t0)
+			if r.Number != 10 || r.ID != IDQualificationRecord || r.Status != StatusFailed ||
+				!strings.Contains(r.Detail, "unsupported: stale") || !strings.Contains(r.Detail, tc.detail) {
+				t.Errorf("a changed record was not refused as stale: %+v", r)
+			}
+		})
+	}
+	// The same record is current for the tuple it was made for, so each
+	// refusal above is the change and nothing else.
+	if r := CheckQualification(fakeRecords{rec: goodRecord()}, profile.Claude, "2.1.0", digest, t0); r.Status != StatusOK {
+		t.Errorf("the unchanged record: %+v", r)
+	}
+	// The start's side can change as well: a record for the old tuple is
+	// refused when the start's runtime, version or digest moves.
+	for _, tc := range []struct {
+		name    string
+		runtime profile.Runtime
+		version string
+		digest  string
+	}{
+		{"start runtime", profile.Codex, "2.1.0", digest},
+		{"start version", profile.Claude, "2.1.1", digest},
+		{"start digest", profile.Claude, "2.1.0", flip(digest)},
+		{"start has no version", profile.Claude, "", digest},
+		{"start has no digest", profile.Claude, "2.1.0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := CheckQualification(fakeRecords{rec: goodRecord()}, tc.runtime, tc.version, tc.digest, t0)
+			if r.Status != StatusFailed || !strings.Contains(r.Detail, "unsupported: stale") {
+				t.Errorf("the old record was accepted for a changed start: %+v", r)
+			}
+		})
+	}
+}
+
 type fakeLock struct {
 	held bool
 	err  error
