@@ -435,6 +435,17 @@ func (s *server) lingerClose(conn net.Conn) {
 
 func (s *server) serveConn(ctx context.Context, conn net.Conn) {
 	br := bufio.NewReaderSize(conn, 4096)
+	cs := connStateFrom(ctx)
+	if cs != nil && cs.m.gate != nil {
+		kind, ok := s.admitDesk(ctx, conn, br, cs)
+		if !ok {
+			return
+		}
+		if kind == KindViewStream {
+			s.serveViewStream(ctx, conn, br, cs)
+			return
+		}
+	}
 	var buf []byte
 	for {
 		conn.SetReadDeadline(time.Now().Add(s.idle))
@@ -442,13 +453,7 @@ func (s *server) serveConn(ctx context.Context, conn net.Conn) {
 		var err error
 		buf, tooLarge, err = readLine(br, buf[:0], MaxRequestBytes)
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() && ctx.Err() == nil {
-				s.counters.idleTimeouts.Add(1)
-				if cs := connStateFrom(ctx); cs != nil {
-					cs.setReason(CloseIdle)
-				}
-			}
+			s.noteReadError(ctx, cs, err)
 			return
 		}
 		if tooLarge {

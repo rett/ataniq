@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
@@ -68,6 +69,7 @@ func (h *n4Handler) seen() []ConnID {
 type closeRecord struct {
 	p      Principal
 	id     ConnID
+	kind   string
 	reason CloseReason
 }
 
@@ -76,9 +78,9 @@ type closeLog struct {
 	recs []closeRecord
 }
 
-func (l *closeLog) add(p Principal, id ConnID, r CloseReason) {
+func (l *closeLog) add(p Principal, id ConnID, kind string, r CloseReason) {
 	l.mu.Lock()
-	l.recs = append(l.recs, closeRecord{p, id, r})
+	l.recs = append(l.recs, closeRecord{p, id, kind, r})
 	l.mu.Unlock()
 }
 
@@ -186,6 +188,118 @@ func (d *deskPeer) waitClosed(wait time.Duration) bool {
 	}
 }
 
+// principalConn is a stream that proves a principal chosen by the test.
+type principalConn struct {
+	net.Conn
+	p Principal
+}
+
+func resolveByConn(_ context.Context, c net.Conn) (Principal, error) {
+	if pc, ok := c.(principalConn); ok {
+		return pc.p, nil
+	}
+	return Principal{}, errors.New("no principal")
+}
+
+// serveDeskAs is serveDesk for a stream whose proof names p.
+func serveDeskAs(t *testing.T, ctx context.Context, m *ManagedServer, p Principal) *deskPeer {
+	t.Helper()
+	serverEnd, peerEnd := net.Pipe()
+	d := &deskPeer{t: t, c: peerEnd, lines: make(chan []byte, 64), ended: make(chan struct{})}
+	go func() {
+		defer close(d.ended)
+		m.ServeConn(ctx, principalConn{serverEnd, p})
+	}()
+	go func() {
+		defer close(d.lines)
+		br := bufio.NewReader(peerEnd)
+		for {
+			line, err := br.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			d.lines <- line
+		}
+	}()
+	t.Cleanup(func() { peerEnd.Close(); <-d.ended })
+	return d
+}
+
+const openControl = `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`
+
+func openView(token string) string {
+	return `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"view-stream","token":"` + token + `"}`
+}
+
+// fakeGate is a ControlGate that admits one control stream per principal and
+// issues the view tokens a test puts in it.
+type fakeGate struct {
+	mu       sync.Mutex
+	opens    []gateOpen
+	live     map[Principal]ConnID
+	windows  int // times a second control stream "closed the window"
+	tokens   map[string]ViewGrant
+	resolved []string
+}
+
+type gateOpen struct {
+	p  Principal
+	id ConnID
+}
+
+func (g *fakeGate) OpenControl(ctx context.Context, p Principal, id ConnID) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if got, ok := ConnFromContext(ctx); !ok || got != id {
+		panic("the gate's context lacks the connection ID")
+	}
+	g.opens = append(g.opens, gateOpen{p, id})
+	if _, taken := g.live[p]; taken {
+		g.windows++
+		return errors.New("a control connection is open")
+	}
+	if g.live == nil {
+		g.live = map[Principal]ConnID{}
+	}
+	g.live[p] = id
+	return nil
+}
+
+func (g *fakeGate) ResolveView(_ context.Context, _ Principal, token string) (ViewGrant, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.resolved = append(g.resolved, token)
+	grant, ok := g.tokens[token]
+	if !ok {
+		return ViewGrant{}, errors.New("unknown token")
+	}
+	return grant, nil
+}
+
+// closed is the gate's half of OnClose.
+func (g *fakeGate) closed(p Principal, id ConnID) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live[p] == id {
+		delete(g.live, p)
+	}
+}
+
+func (g *fakeGate) grant(token string, v ViewGrant) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.tokens == nil {
+		g.tokens = map[string]ViewGrant{}
+	}
+	g.tokens[token] = v
+}
+
+func (g *fakeGate) opened() []gateOpen {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.opens)
+}
+
 func n4Read(op string) string {
 	return `{"protocol":"ataniq.client/2","request_id":"r","op":"` + op + `","target":"a"}`
 }
@@ -274,7 +388,7 @@ func TestN4(t *testing.T) {
 					t.Fatal("ServeConn did not return")
 				}
 				recs := logs.all()
-				if len(recs) != 1 || recs[0].p != alice || recs[0].id.IsZero() || recs[0].reason != tc.reason {
+				if len(recs) != 1 || recs[0].p != alice || recs[0].id.IsZero() || recs[0].kind != "" || recs[0].reason != tc.reason {
 					t.Fatalf("OnClose calls = %+v, want one with reason %s", recs, tc.reason)
 				}
 				// A second end of the same connection reports nothing more.
@@ -300,7 +414,7 @@ func TestN4(t *testing.T) {
 			h := &n4Handler{}
 			h.setOps(alice, "a", "conversation.read")
 			m := NewManagedServer(h, ManagedOptions{ResolvePrincipal: resolveAlice,
-				OnClose: func(Principal, ConnID, CloseReason) { panic("private text") }})
+				OnClose: func(Principal, ConnID, string, CloseReason) { panic("private text") }})
 			d := serveDesk(t, context.Background(), m)
 			d.ask(n4Read("conversation.read"))
 			d.c.Close()
@@ -382,5 +496,260 @@ func TestN4(t *testing.T) {
 				t.Fatalf("result %v released after a capability change: %+v", result, r)
 			}
 		}
+	})
+
+	// deskServer is a server with a gate, for the tests of the kinds.
+	type desk struct {
+		h    *n4Handler
+		gate *fakeGate
+		logs *closeLog
+		m    *ManagedServer
+		view chan *ViewStream
+		done chan context.Context
+	}
+	newDesk := func(t *testing.T, principals ...Principal) *desk {
+		t.Helper()
+		d := &desk{h: &n4Handler{}, gate: &fakeGate{}, logs: &closeLog{},
+			view: make(chan *ViewStream, 8), done: make(chan context.Context, 8)}
+		for _, p := range principals {
+			d.h.setOps(p, "a", "conversation.read")
+		}
+		d.m = NewManagedServer(d.h, ManagedOptions{
+			ResolvePrincipal: resolveByConn,
+			Gate:             d.gate,
+			OnClose: func(p Principal, id ConnID, kind string, r CloseReason) {
+				d.gate.closed(p, id)
+				d.logs.add(p, id, kind, r)
+			},
+			ServeView: func(ctx context.Context, v *ViewStream) {
+				d.view <- v
+				d.done <- ctx
+				<-ctx.Done()
+			},
+		})
+		return d
+	}
+	open := func(t *testing.T, d *desk, p Principal, line string) (*deskPeer, Response) {
+		t.Helper()
+		peer := serveDeskAs(t, context.Background(), d.m, p)
+		return peer, peer.ask(line)
+	}
+	wantOpened := func(t *testing.T, r Response, kind string) OpenResult {
+		t.Helper()
+		var got OpenResult
+		if !r.OK || r.RequestID != "o" || json.Unmarshal(r.Result, &got) != nil || got.Kind != kind || len(got.Conn) != 8 {
+			t.Fatalf("open = %+v (result %s), want kind %s", r, r.Result, kind)
+		}
+		return got
+	}
+	wantRefused := func(t *testing.T, peer *deskPeer, r Response) {
+		t.Helper()
+		wantError(t, r, CodeForbidden)
+		if !peer.waitClosed(5 * time.Second) {
+			t.Fatal("a refused stream stayed open")
+		}
+	}
+
+	t.Run("FirstFrameMustOpen", func(t *testing.T) {
+		d := newDesk(t, alice)
+		for _, line := range []string{
+			managedHello,
+			n4Read("conversation.read"),
+			`{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"admin"}`,
+			`{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control","token":"t"}`,
+			`{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"view-stream"}`,
+		} {
+			peer, r := open(t, d, alice, line)
+			if r.OK || r.Error == nil {
+				t.Fatalf("%s opened: %+v", line, r)
+			}
+			if !peer.waitClosed(5 * time.Second) {
+				t.Fatalf("%s: the stream stayed open", line)
+			}
+		}
+		if got := d.gate.opened(); len(got) != 0 {
+			t.Fatalf("the gate was asked for a stream that did not open: %+v", got)
+		}
+		if got := d.logs.all(); len(got) != 0 {
+			t.Fatalf("OnClose ran for refused streams: %+v", got)
+		}
+		// Only the proof of the stream's principal admits it.
+		peer, r := open(t, d, Principal{}, openControl)
+		wantRefused(t, peer, r)
+	})
+
+	t.Run("SecondControlConnAsksGate", func(t *testing.T) {
+		d := newDesk(t, alice)
+		first, r := open(t, d, alice, openControl)
+		opened := wantOpened(t, r, KindControl)
+		if r := first.ask(n4Read("conversation.read")); !r.OK {
+			t.Fatalf("read on the control stream = %+v", r)
+		}
+		if ids := d.h.seen(); len(ids) != 1 || ids[0].Short() != opened.Conn {
+			t.Fatalf("handler ID %v, shown %q", ids, opened.Conn)
+		}
+
+		second, r := open(t, d, alice, openControl)
+		wantRefused(t, second, r)
+		if r.Error.Message != msgForbidden {
+			t.Fatalf("the refusal says %q", r.Error.Message)
+		}
+		got := d.gate.opened()
+		if len(got) != 2 || got[0].p != alice || got[1].p != alice || got[0].id == got[1].id {
+			t.Fatalf("the gate was asked %+v", got)
+		}
+		if d.gate.windows != 1 {
+			t.Fatalf("the gate's consequence ran %d times", d.gate.windows)
+		}
+		if r := first.ask(n4Read("conversation.read")); !r.OK {
+			t.Fatalf("first control stream after the refusal = %+v", r)
+		}
+		if recs := d.logs.all(); len(recs) != 0 {
+			t.Fatalf("OnClose ran for the refused stream: %+v", recs)
+		}
+
+		// When the first one ends the gate admits the next.
+		first.c.Close()
+		first.waitEnded(5 * time.Second)
+		third, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		third.c.Close()
+		third.waitEnded(5 * time.Second)
+		if recs := d.logs.all(); len(recs) != 2 || recs[0].id != got[0].id || recs[1].reason != CloseEnded {
+			t.Fatalf("OnClose calls = %+v", recs)
+		}
+	})
+
+	t.Run("ViewStreamNeedsParent", func(t *testing.T) {
+		bob := Principal{Issuer: "home", ClientID: "bob"}
+		d := newDesk(t, alice, bob)
+
+		// A token the gate does not know.
+		peer, r := open(t, d, alice, openView("nope"))
+		wantRefused(t, peer, r)
+
+		// A token whose parent is no live control stream.
+		d.gate.grant("orphan", ViewGrant{Parent: ConnID{1}, Target: "a"})
+		peer, r = open(t, d, alice, openView("orphan"))
+		wantRefused(t, peer, r)
+
+		control, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		parent := d.gate.opened()[0].id
+		d.gate.grant("tok", ViewGrant{Parent: parent, Target: "a"})
+		d.gate.grant("empty", ViewGrant{Parent: parent})
+
+		// A token without a target, a token of another principal's parent and a
+		// control stream as a parent's parent.
+		peer, r = open(t, d, alice, openView("empty"))
+		wantRefused(t, peer, r)
+		peer, r = open(t, d, bob, openView("tok"))
+		wantRefused(t, peer, r)
+		if recs := d.logs.all(); len(recs) != 0 {
+			t.Fatalf("OnClose ran for refused view streams: %+v", recs)
+		}
+
+		view, r := open(t, d, alice, openView("tok"))
+		wantOpened(t, r, KindViewStream)
+		v := <-d.view
+		if v.Parent() != parent || v.Target() != "a" || v.ID() == parent || v.ID().IsZero() {
+			t.Fatalf("view stream = parent %v target %q id %v", v.Parent(), v.Target(), v.ID())
+		}
+		if err := v.Send([]byte(`{"frame":"screen","text":"x"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if line, ok := view.next(5 * time.Second); !ok || string(line) != `{"frame":"screen","text":"x"}`+"\n" {
+			t.Fatalf("frame = %q, %v", line, ok)
+		}
+		for _, bad := range [][]byte{[]byte("a\nb"), make([]byte, MaxResponseBytes)} {
+			if err := v.Send(bad); !errors.Is(err, ErrBadFrame) {
+				t.Fatalf("Send of a bad frame = %v", err)
+			}
+		}
+		// A view stream is no parent: its ID is not a live control stream.
+		d.gate.grant("grandchild", ViewGrant{Parent: v.ID(), Target: "a"})
+		peer, r = open(t, d, alice, openView("grandchild"))
+		wantRefused(t, peer, r)
+		control.c.Close()
+	})
+
+	t.Run("ViewStreamAcceptsNoRequest", func(t *testing.T) {
+		d := newDesk(t, alice)
+		_, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		d.gate.grant("tok", ViewGrant{Parent: d.gate.opened()[0].id, Target: "a"})
+		view, r := open(t, d, alice, openView("tok"))
+		wantOpened(t, r, KindViewStream)
+		view.send(n4Read("conversation.read"))
+		resp, _ := view.response()
+		wantError(t, resp, CodeForbidden)
+		if !view.waitClosed(5 * time.Second) {
+			t.Fatal("a view stream stayed open after a request")
+		}
+		if ids := d.h.seen(); len(ids) != 0 {
+			t.Fatalf("a request on a view stream reached the handler: %v", ids)
+		}
+	})
+
+	t.Run("ViewStreamClosesWithParent", func(t *testing.T) {
+		d := newDesk(t, alice)
+		control, r := open(t, d, alice, openControl)
+		wantOpened(t, r, KindControl)
+		parent := d.gate.opened()[0].id
+		d.gate.grant("one", ViewGrant{Parent: parent, Target: "a"})
+		d.gate.grant("two", ViewGrant{Parent: parent, Target: "b"})
+		var views []*deskPeer
+		var ctxs []context.Context
+		for _, tok := range []string{"one", "two"} {
+			view, r := open(t, d, alice, openView(tok))
+			wantOpened(t, r, KindViewStream)
+			views = append(views, view)
+			<-d.view
+			ctxs = append(ctxs, <-d.done)
+		}
+		// The view streams do not end while the parent lives.
+		time.Sleep(30 * time.Millisecond)
+		for i, view := range views {
+			if ctxs[i].Err() != nil {
+				t.Fatalf("view stream %d ended early", i)
+			}
+			select {
+			case <-view.ended:
+				t.Fatalf("view stream %d ended early", i)
+			default:
+			}
+		}
+		control.c.Close()
+		for i, view := range views {
+			if !view.waitClosed(5*time.Second) || !view.waitEnded(5*time.Second) {
+				t.Fatalf("view stream %d outlived its parent", i)
+			}
+			if ctxs[i].Err() == nil {
+				t.Fatalf("view stream %d: its callback's context did not end", i)
+			}
+		}
+		// The parent's call comes after its children are closed.
+		if !control.waitEnded(5 * time.Second) {
+			t.Fatal("the parent's ServeConn did not return")
+		}
+		recs := d.logs.all()
+		reasons := map[CloseReason]int{}
+		for _, rec := range recs {
+			reasons[rec.reason]++
+			// The kind tells a view stream's call from its parent's.
+			want := KindViewStream
+			if rec.id == parent {
+				want = KindControl
+			}
+			if rec.kind != want {
+				t.Fatalf("OnClose call %+v has kind %q, want %q", rec, rec.kind, want)
+			}
+		}
+		if len(recs) != 3 || reasons[CloseParent] != 2 || reasons[CloseEnded] != 1 {
+			t.Fatalf("OnClose calls = %+v", recs)
+		}
+		// With the parent gone the token opens nothing.
+		peer, r := open(t, d, alice, openView("one"))
+		wantRefused(t, peer, r)
 	})
 }

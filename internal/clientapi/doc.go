@@ -75,6 +75,29 @@
 // the receipt, so that an effect that happened is not reported as a refusal.
 // Any other result keeps the full recheck.
 //
+// # Desk stream kinds
+//
+// A [ManagedServer] with a [ManagedOptions].Gate serves two kinds of stream.
+// The first line of every stream must be a [FrameOpen] frame, with the
+// "frame", "request_id" and "kind" members and the protocol name of version 2,
+// and the kind is "control" or "view-stream"; anything else is "forbidden" and
+// the stream is closed. The answer to an accepted frame is a response with an
+// [OpenResult]. A control stream asks [ControlGate.OpenControl]: the gate
+// decides whether it may open (a second one of a principal is the gate's to
+// refuse) and what follows from it; the server only closes a refused stream.
+// A control stream then serves the requests of version 2 as before. A view
+// stream carries "token", asks [ControlGate.ResolveView] for the parent
+// control stream and the one target, and opens only when that parent is a
+// live control stream of the same principal. It accepts no request (a line
+// from the peer ends it with "forbidden"), carries only the frames that the
+// [ManagedOptions].ServeView callback sends with [ViewStream.Send], and ends
+// when its parent ends, with [CloseParent]. A stream that the gate refuses
+// gets no OnClose call. A view stream that opened gets its own, with its own
+// ID and [CloseParent] when its parent ended first, and OnClose is told the
+// kind ([KindControl] or [KindViewStream]), so that a caller closes a control
+// window only for a control stream. Without a gate no kind exists, the kind
+// is empty and the stream is the plain one of version 2.
+//
 // A handler offering [OpDirectoryList] advertises it on one directory target.
 // Send that target with "directory.list" to read a [DirectoryListResult].
 // Each row carries the assigned lead's target ID, also present in hello.
