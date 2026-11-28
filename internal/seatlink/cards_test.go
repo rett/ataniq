@@ -74,6 +74,31 @@ type fakeReads struct {
 	// pages were asked for.
 	ops         []string
 	pageReviews []string
+	// held are the ids of cards the daemon holds for another principal than
+	// the seat's, and heldAsked the ids of those that were asked for. The
+	// daemon answers such a card exactly as one it does not hold: the
+	// approval-void of a card that is not there.
+	held      map[string]bool
+	heldAsked []string
+}
+
+// holdForAnother makes the fake hold a card under the id for another
+// principal.
+func (f *fakeReads) holdForAnother(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[string]bool{}
+	}
+	f.held[id] = true
+}
+
+// foreignAsked returns the ids of the held cards of another principal that
+// were asked for.
+func (f *fakeReads) foreignAsked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.heldAsked...)
 }
 
 func (f *fakeReads) handle(_ context.Context, _ seatgate.Peer, op string, params json.RawMessage) (json.RawMessage, error) {
@@ -98,6 +123,10 @@ func (f *fakeReads) handle(_ context.Context, _ seatgate.Peer, op string, params
 		if err != nil {
 			return nil, seatgate.NewCodedError("bad-params")
 		}
+		if f.held[q.ID] {
+			f.heldAsked = append(f.heldAsked, q.ID)
+			return nil, seatgate.NewCodedError("approval-void")
+		}
 		if q.ID != f.pending.ID {
 			return nil, seatgate.NewCodedError("approval-void")
 		}
@@ -114,6 +143,10 @@ func (f *fakeReads) handle(_ context.Context, _ seatgate.Peer, op string, params
 			return nil, seatgate.NewCodedError("bad-params")
 		}
 		f.pageReviews = append(f.pageReviews, q.ReviewDigest)
+		if f.held[q.ID] {
+			f.heldAsked = append(f.heldAsked, q.ID)
+			return nil, seatgate.NewCodedError("approval-void")
+		}
 		if q.ReviewDigest != f.pending.Binding.Summary.ReviewDigest {
 			return nil, seatgate.NewCodedError("review-changed")
 		}

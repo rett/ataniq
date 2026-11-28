@@ -198,6 +198,17 @@ func ValidPendingID(s string) bool {
 	return len(s) > 3 && s[:3] == "ap-" && ValidFeatureName(s[3:])
 }
 
+// ValidPrincipalID reports whether s can name an enrolled control principal
+// that the owner channel binds a card or a seat credential to: 1 to 64 bytes
+// of lower-case ASCII letters, digits and dashes. The empty string is not a
+// principal: it is the absence of one, the legacy unbound card or credential
+// of the scratch owner channel, and every caller that takes a principal says
+// so. Like a feature name, a principal that passes can still be chosen to
+// mislead, so a surface never lets it stand for anything but a name.
+func ValidPrincipalID(s string) bool {
+	return len(s) >= 1 && len(s) <= 64 && all(s, isNameByte)
+}
+
 // ValidObjectID reports whether s is a full git object id: 40 or 64
 // lower-case hexadecimal digits.
 func ValidObjectID(s string) bool {

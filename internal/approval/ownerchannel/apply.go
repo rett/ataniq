@@ -206,7 +206,7 @@ func (s *Service) journalOutcome(ctx context.Context, dl *ownerjournal.Delivery,
 			}
 			// The door answered with a refusal: it holds another state
 			// than the one the mirror shows. Leave it for the owner.
-			s.notice("the door refused to settle an approval: " + line(err.Error()))
+			s.noticeAboutCard(p.ID, "the door refused to settle an approval: "+line(err.Error()))
 			state = door.OutcomeUnknown
 		}
 	}
