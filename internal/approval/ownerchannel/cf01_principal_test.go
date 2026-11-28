@@ -710,13 +710,12 @@ func testCF01Restart(t *testing.T) {
 	}
 }
 
-// A card the journal has no count for is the host's to name: until it can, no
-// one meets the card, and the operator is told once; once it can, the card is
-// counted for that principal.
-func testCF01UnnamedCard(t *testing.T) {
-	w := newCFWorld(t)
+// uncountedCard stops the service between the plan and the count of a request
+// collected for desk-a, starts it again on the PrincipalOf the world has, and
+// returns the id of the card the door holds, which has no count.
+func (w *cfWorld) uncountedCard(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
-	w.principalOf = func(string, string) (string, bool) { return "", false }
 	w.restartCF()
 	w.fault = "planned"
 	w.resetRef()
@@ -734,7 +733,15 @@ func testCF01UnnamedCard(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("the door holds %+v %v", entries, err)
 	}
-	id := entries[0].ID
+	return entries[0].ID
+}
+
+// inNoOnesHands checks that a card no one can name is in no one's listing,
+// is answered to every principal as a card that is not there, and that the
+// operator is told once, by the line of an unnamed card.
+func (w *cfWorld) inNoOnesHands(t *testing.T, id string) {
+	t.Helper()
+	ctx := context.Background()
 	for _, pr := range []string{"", deskA, deskB} {
 		l, err := w.svc.ListAs(ctx, pr)
 		if err != nil || len(l.Pending) != 0 {
@@ -755,6 +762,27 @@ func testCF01UnnamedCard(t *testing.T) {
 	if told != 1 {
 		t.Fatalf("the operator was told %d times: %q", told, w.noticed())
 	}
+	for _, pr := range []string{"", deskA, deskB} {
+		for _, n := range w.noticesOf(pr) {
+			if strings.Contains(n, id) {
+				t.Fatalf("the notices of %q hold a line about a card no one can name: %q", pr, n)
+			}
+		}
+	}
+	if n := len(w.entries(ownerjournal.KindCount)); n != 0 {
+		t.Fatalf("a card no one can name was counted: %d counts", n)
+	}
+}
+
+// A card the journal has no count for is the host's to name: until it can, no
+// one meets the card, and the operator is told once; once it can, the card is
+// counted for that principal.
+func testCF01UnnamedCard(t *testing.T) {
+	w := newCFWorld(t)
+	ctx := context.Background()
+	w.principalOf = func(string, string) (string, bool) { return "", false }
+	id := w.uncountedCard(t)
+	w.inNoOnesHands(t, id)
 
 	// The host can name it now.
 	w.principalOf = func(project, requestID string) (string, bool) { return deskA, project == "project-a" }
@@ -769,12 +797,32 @@ func testCF01UnnamedCard(t *testing.T) {
 	if len(counts) != 1 || !strings.Contains(string(counts[0].Body), `"principal":"`+deskA+`"`) {
 		t.Fatalf("the count of the named card: %+v", counts)
 	}
-	// A name the host gives that is no principal leaves the card unnamed.
+	// Once there is a count the journal outranks the host: a name the host
+	// gives afterwards, even one that is no principal, changes nothing.
 	w.principalOf = func(string, string) (string, bool) { return "Desk A", true }
 	if pr, ok := w.svc.principalOfCard(w.pending(id)); !ok || pr != deskA {
-		// The journal's count outranks the host once there is one.
 		t.Fatalf("principalOfCard: %q %v", pr, ok)
 	}
+
+	// A name the host gives that is no principal leaves a card with no count
+	// unnamed: it is in no one's listing, and the operator is told.
+	t.Run("InvalidName", func(t *testing.T) {
+		for _, c := range []struct{ what, name string }{
+			{"upper case and a space", "Desk A"},
+			{"an underscore", "desk_a"},
+			{"too long", strings.Repeat("a", 65)},
+		} {
+			t.Run(c.what, func(t *testing.T) {
+				w := newCFWorld(t)
+				w.principalOf = func(string, string) (string, bool) { return c.name, true }
+				id := w.uncountedCard(t)
+				if pr, ok := w.svc.principalOfCard(w.pending(id)); ok || pr != "" {
+					t.Fatalf("principalOfCard answers %q %v for a name that is no principal", pr, ok)
+				}
+				w.inNoOnesHands(t, id)
+			})
+		}
+	})
 }
 
 // The owner's confirm at the desk binds a seat's credential to the principal
