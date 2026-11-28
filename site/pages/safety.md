@@ -28,7 +28,7 @@ What exists and what does not:
 - The profile, the plan builder, the host-side folder checks and the start-up assertions are built, and each is unqualified.
 - Only an opt-in qualification harness can launch the generated plan, on a host a coordinator chose. No ordinary test and no ordinary command launches it.
 - Nothing starts a sandbox in ordinary use. In a build with the `ataniq_canary` tag, under `--canary`, the holder runs a copy of the harness's start sequence for one throwaway lead in an attended session. One assertion is waived by name there. Release builds do not contain it.
-- There is no holder that supervises a sandboxed lead, no qualification record store and no shipped seccomp filter.
+- Outside that canary run there is no holder that supervises a sandboxed lead. There is also no qualification record store and no shipped or reviewed seccomp filter.
 
 The guide lists open points that the owner or a qualification run must settle. Among them:
 
@@ -74,7 +74,7 @@ There is no production mode of the daemon for the gate yet.
 
 ## 5. Approvals
 
-Only the owner's direct words, or a delegation-chain grant whose signatures verify back to the owner's root key, approve anything. Terminal output is never approval. Session launch, cancellation, pack installation, project adoption and release are separate permissions. Release and deployment authority stay separate from execution in federation too.
+Only the owner's direct words, or, once it is built, a delegation-chain grant whose signatures verify back to the owner's root key, are meant to approve anything. Grants exist only as a specification: no grant format, signer or verification is implemented, so today approvals are the owner's direct words. Terminal output is never approval. Session launch, cancellation, pack installation, project adoption and release are separate permissions. Release and deployment authority stay separate from execution in federation too.
 
 The terminal console has an approvals view. With `--demo` its cards are samples and a decision changes nothing. A release daemon has no owner channel, so no approval is possible with it. See [console](/console/).
 
@@ -95,6 +95,7 @@ Nothing in the repository sets any of this up. These are the owner's steps, writ
 - No sandbox is qualified, and no managed lead runs in one.
 - The seat gate decides nothing real. It is for scratch state.
 - The owner channel exists only in a tagged build and is unqualified.
+- Delegation grants are specified only. No grant format, signer or verification exists.
 - The same-user limit stands.
 - Outbound network access from a sandbox is not narrowed.
 - Outward key handling is a rule the owner follows by hand. No code enforces it.
