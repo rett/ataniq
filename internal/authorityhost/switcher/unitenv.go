@@ -241,8 +241,9 @@ type envAssign struct {
 
 // parseEnvFileAssigns reads the assignments of an environment file as
 // systemd does: blank lines and lines starting with # or ; are skipped, a
-// line is NAME=VALUE, the value may be quoted (across lines) and a backslash
-// escapes the next byte or joins the next line. A line of another form is
+// line is NAME=VALUE, the value may be quoted (across lines) when the quote
+// stands at its start or right after a closing quote (a quote further in is
+// a plain byte) and a backslash escapes the next byte or joins the next line. A line of another form is
 // ignored.
 func parseEnvFileAssigns(data string) []envAssign {
 	var out []envAssign
@@ -274,17 +275,25 @@ func parseEnvFileAssigns(data string) []envAssign {
 		i = k + 1
 		var v strings.Builder
 		quoted := false
+		// A quote opens only where systemd's parser is before a value
+		// (PRE_VALUE: at the start, and after a closing quote); anywhere else
+		// in the value it is an ordinary byte, so NOTE=owner's host does not
+		// swallow the lines below it.
+		atStart := true
 	value:
 		for i < len(data) {
-			switch c := data[i]; c {
-			case '\n':
+			switch c := data[i]; {
+			case c == '\n':
 				break value
-			case '\\':
+			case atStart && (c == ' ' || c == '\t' || c == '\r'):
+				i++
+			case c == '\\':
+				atStart = false
 				if i+1 < len(data) && data[i+1] != '\n' {
 					v.WriteByte(data[i+1])
 				}
 				i += 2
-			case '"', '\'':
+			case atStart && (c == '"' || c == '\''):
 				quoted = true
 				i++
 				for i < len(data) && data[i] != c {
@@ -295,7 +304,9 @@ func parseEnvFileAssigns(data string) []envAssign {
 					i++
 				}
 				i++
+				atStart = true
 			default:
+				atStart = false
 				v.WriteByte(c)
 				i++
 			}

@@ -501,6 +501,11 @@ are stopped and decisions stay inhibited, see step 4).
      on the host; a wildcard does not match a name that begins with a dot,
      nor a folder. A path with a specifier other than `%%` cannot be
      resolved: the check says so and refuses no variable of that unit.
+   - An environment file is read as systemd reads it: blank lines and lines
+     starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
+     value may be quoted (across lines) with `'` or `"` when the quote
+     stands at its start or right after a closing quote. A quote further in
+     (`NOTE=owner's host`) is an ordinary byte and hides no line below it.
    - Only what systemd expands is counted. The line is split into words
      first: `$NAME` counts when it is the whole word (quotes removed), and
      `${NAME}` anywhere in a word. `--opt=$NAME` is not expanded by systemd,
