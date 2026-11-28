@@ -44,6 +44,9 @@ func TestN4(t *testing.T) {
 			if _, err := RendererProgram(1); !errors.Is(err, ErrUnsupportedArch) {
 				t.Fatalf("RendererProgram on %s: %v", runtime.GOARCH, err)
 			}
+			if _, err := RestrictFiles(1); !errors.Is(err, ErrUnsupportedArch) {
+				t.Fatalf("RestrictFiles on %s: %v", runtime.GOARCH, err)
+			}
 		}
 	})
 	t.Run("EncodingAndDigest", func(t *testing.T) {
