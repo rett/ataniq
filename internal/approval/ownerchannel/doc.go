@@ -215,6 +215,8 @@
 // A card's principal is journaled with its request's count and so survives a
 // restart; [Config].PrincipalOf is the host's word for a card whose count was
 // never written, and a card the service cannot say that of is shown to no one.
+// A service with no PrincipalOf refuses a request that names a principal
+// ([ErrNoPrincipalOf]), so that such a card cannot become a legacy one.
 // [Config].NoticeFor carries a notice about one principal's card or credential
 // to that principal alone. A legacy credential is no principal's: it is moved
 // to a principal by pairing the phone again for it, never by a call.

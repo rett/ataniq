@@ -33,9 +33,15 @@ type cfWorld struct {
 
 	nmu    sync.Mutex
 	scoped map[string][]string
-	// principalOf is the service's PrincipalOf; nil is none.
+	// principalOf is the service's PrincipalOf; nil is none, and a service
+	// with none refuses a request of a principal.
 	principalOf func(project, requestID string) (string, bool)
 }
+
+// hostNamesNone is a PrincipalOf of a host that can name no card: the
+// default of the world, so that requests of a principal are taken and a card
+// with no count is shown to no one.
+func hostNamesNone(string, string) (string, bool) { return "", false }
 
 const (
 	deskA = "desk-a"
@@ -45,7 +51,7 @@ const (
 func newCFWorld(t *testing.T) *cfWorld {
 	t.Helper()
 	sw := newSeatWorld(t)
-	w := &cfWorld{seatWorld: sw, scoped: map[string][]string{}}
+	w := &cfWorld{seatWorld: sw, scoped: map[string][]string{}, principalOf: hostNamesNone}
 	w.phoneA, w.keyA = w.pairFor(deskA)
 	w.phoneB, w.keyB = w.pairFor(deskB)
 	w.stop()
@@ -191,6 +197,38 @@ func TestCF01(t *testing.T) {
 	t.Run("UnnamedCard", testCF01UnnamedCard)
 	t.Run("PairingBindsThePrincipal", testCF01Pairing)
 	t.Run("MalformedPrincipal", testCF01Malformed)
+	t.Run("PrincipalNeedsPrincipalOf", testCF01NeedsPrincipalOf)
+}
+
+// A service with no PrincipalOf refuses a request of a principal: a card of
+// it whose count was lost would be a legacy card, the scratch owner channel's.
+// A request of none is taken as before, and nothing of the refused one is
+// made: no card and no count.
+func testCF01NeedsPrincipalOf(t *testing.T) {
+	w := newCFWorld(t)
+	ctx := context.Background()
+	w.principalOf = nil
+	w.restartCF()
+
+	w.resetRef()
+	c := w.collected(w.request("feature-a", nil))
+	c.Principal = deskA
+	if _, err := w.svc.Submit(ctx, c); !errors.Is(err, ErrNoPrincipalOf) {
+		t.Fatalf("Submit of a request of desk-a with no PrincipalOf: %v, want %v", err, ErrNoPrincipalOf)
+	}
+	if n := len(w.entries(ownerjournal.KindCount)); n != 0 {
+		t.Fatalf("the refused request was counted: %d counts", n)
+	}
+	entries, err := w.door.List(ctx)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("the refused request reached the door: %+v %v", entries, err)
+	}
+
+	// A request of none is a legacy request and is taken.
+	l := w.cardFor("", "feature-l")
+	if _, err := w.svc.ShowAs(ctx, "", l.ID); err != nil {
+		t.Fatalf("the scratch channel is not shown its card: %v", err)
+	}
 }
 
 // The scratch owner channel keeps working with cards and keys that are bound

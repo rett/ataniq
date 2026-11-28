@@ -115,6 +115,9 @@ func (s *Service) Submit(ctx context.Context, in Collected) (RequestStatus, erro
 	if err := checkPrincipal(in.Principal); err != nil {
 		return RequestStatus{}, err
 	}
+	if in.Principal != "" && s.cfg.PrincipalOf == nil {
+		return RequestStatus{}, ErrNoPrincipalOf
+	}
 	r := &flow{s: s, in: in, req: req}
 	r.status = RequestStatus{RequestID: req.RequestID, State: RequestCollected}
 	s.setStatus(r.status)
