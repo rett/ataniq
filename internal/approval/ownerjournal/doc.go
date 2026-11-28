@@ -169,7 +169,12 @@
 //     a day that reached the limit, one for an alert of another kind.
 //   - For every request the caller journals whether it would have met the
 //     terms of the first standing approval ([Store.AppendCount]);
-//     [Store.Counts] and [Store.CountTotals] read it back.
+//     [Store.Counts] and [Store.CountTotals] read it back. The count also
+//     names the enrolled control principal the request belongs to, when it
+//     belongs to one ([Count].Principal): the count of a pending id is how
+//     the owner channel's service knows, after a restart, whose card it is.
+//     A request of the scratch owner channel belongs to none, and its count is
+//     written as it always was.
 //
 // A day is a calendar day in the location of the time the caller hands in.
 // The journal stores moments, not dates.
