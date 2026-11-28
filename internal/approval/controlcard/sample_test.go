@@ -75,6 +75,31 @@ func sampleRenew() Card {
 	return c
 }
 
+func sampleSupersedes() *Supersedes {
+	return &Supersedes{RoleEpoch: "12", Intent: sampleLaunch("12", "a3f09c").Intent, Outcome: "stopped"}
+}
+
+func sampleStart() Card {
+	c := sampleCommon(KindStart, "cc-20261128-0003", "R2D-9XK", true)
+	c.Requested = "2026-11-28T10:44:30Z"
+	c.Start = &Start{
+		WindowOpened:  "2026-11-28T10:43:00Z",
+		WindowEpoch:   3,
+		Key:           Key{Home: sampleHome, Project: "tools", Role: "lead"},
+		Head:          Head{BindingID: "bd-tools-5e21", Generation: "4"},
+		Role:          "lead",
+		Supersedes:    sampleSupersedes(),
+		ProfileDigest: hexRun("d1", 32),
+		Definition:    Definition{Revision: "7", SHA256: hexRun("5d", 32)},
+		Provider: Provider{Name: "example", Build: "pinned build 1", PermissionMode: "default", Class: "ask",
+			RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
+		Sandbox:   Sandbox{Profile: "lead-default", Revision: "4", Egress: "provider-only", EgressRevision: "2"},
+		Workspace: "tools/workspace",
+		Budget:    "provider budget, 40 percent left",
+	}
+	return c
+}
+
 func sampleUnlock() Card {
 	c := sampleCommon(KindUnlock, "cc-20261128-0004", "Z0A-1VW", false)
 	c.Unlock = &Unlock{LockedAt: "2026-11-28T10:30:00Z", LockedBy: LockedBySeat, Held: 2, BrakeRestored: true}
@@ -82,5 +107,5 @@ func sampleUnlock() Card {
 }
 
 func samples() map[string]Card {
-	return map[string]Card{KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindUnlock: sampleUnlock()}
+	return map[string]Card{KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindStart: sampleStart(), KindUnlock: sampleUnlock()}
 }

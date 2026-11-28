@@ -46,8 +46,8 @@ func ValidCode(s string) bool {
 	return true
 }
 
-// Coder draws short codes. Every card gets a fresh one: every kind of card has its
-// own, so that the console's frame shows
+// Coder draws short codes. Every card gets a fresh one: a window, a renewal, a
+// start and an unlock each have their own, so that the console's frame shows
 // the code of the one card it waits for, and a competing request from another
 // process of the desk's UID shows another. A code is not a secret and not an
 // authenticator; it ties the card the owner approves to the console the owner

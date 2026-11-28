@@ -55,19 +55,21 @@ func check(card *Card) error {
 		c.count(conn.Count, 1, "desk.conn.count")
 	}
 
-	var want [3]bool // window, renew, unlock
+	var want [4]bool // window, renew, start, unlock
 	switch card.Kind {
 	case KindWindow:
-		want = [3]bool{true, false, false}
+		want = [4]bool{true, false, false, false}
 	case KindRenew:
-		want = [3]bool{true, true, false}
+		want = [4]bool{true, true, false, false}
+	case KindStart:
+		want = [4]bool{false, false, true, false}
 	case KindUnlock:
-		want = [3]bool{false, false, true}
+		want = [4]bool{false, false, false, true}
 	default:
-		c.need(false, "the kind is not window, renew or unlock")
+		c.need(false, "the kind is not window, renew, start or unlock")
 		return c.result()
 	}
-	have := [3]bool{card.Window != nil, card.Renew != nil, card.Unlock != nil}
+	have := [4]bool{card.Window != nil, card.Renew != nil, card.Start != nil, card.Unlock != nil}
 	c.need(have == want, "the card's blocks are not those of its kind")
 	if c.err != nil {
 		return c.result()
@@ -78,6 +80,8 @@ func check(card *Card) error {
 		if card.Renew != nil {
 			c.renew(card.Renew, requested)
 		}
+	case card.Start != nil:
+		c.start(card.Start, requested)
 	case card.Unlock != nil:
 		c.unlock(card.Unlock, requested)
 	}
@@ -129,6 +133,37 @@ func (c *checker) renew(r *Renew, requested time.Time) {
 		c.need(!seen[q.Lead], "renew.queued names a lead twice")
 		seen[q.Lead] = true
 	}
+}
+
+func (c *checker) start(s *Start, requested time.Time) {
+	opened := c.time(s.WindowOpened, "start.window_opened")
+	c.need(!opened.After(requested), "start.window_opened is after the request")
+	c.count(s.WindowEpoch, 1, "start.window_epoch")
+	c.hex(s.Key.Home, 64, "start.key.home")
+	c.ident(s.Key.Project, "start.key.project")
+	c.ident(s.Key.Role, "start.key.role")
+	c.ident(s.Head.BindingID, "start.head.binding_id")
+	c.counter(s.Head.Generation, "start.head.generation")
+	c.ident(s.Role, "start.role")
+	if s.Supersedes != nil {
+		c.counter(s.Supersedes.RoleEpoch, "start.supersedes.role_epoch")
+		c.hex(s.Supersedes.Intent, 32, "start.supersedes.launch_intent")
+		c.need(wordIn(s.Supersedes.Outcome, 32, 0), "start.supersedes.outcome is not a word")
+	}
+	c.hex(s.ProfileDigest, 64, "start.profile_digest")
+	c.counter(s.Definition.Revision, "start.definition.revision")
+	c.hex(s.Definition.SHA256, 64, "start.definition.sha256")
+	p := s.Provider
+	c.need(wordIn(p.Name, 32, 0) && wordIn(p.PermissionMode, 32, 0) && wordIn(p.Class, 32, 0), "start.provider names are not words")
+	c.label(p.Build, "start.provider.build")
+	c.need(p.RemoteControlOff && p.WorkspaceHooksOff && p.HookSettingsReadOnly,
+		"start.provider does not have remote control off, workspace hooks off and hook settings read-only")
+	c.label(s.Sandbox.Profile, "start.sandbox.profile")
+	c.counter(s.Sandbox.Revision, "start.sandbox.revision")
+	c.label(s.Sandbox.Egress, "start.sandbox.egress")
+	c.counter(s.Sandbox.EgressRevision, "start.sandbox.egress_revision")
+	c.label(s.Workspace, "start.workspace")
+	c.label(s.Budget, "start.budget")
 }
 
 func (c *checker) unlock(u *Unlock, requested time.Time) {

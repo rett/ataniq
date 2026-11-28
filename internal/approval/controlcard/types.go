@@ -10,6 +10,8 @@ const (
 	KindWindow = "window"
 	// KindRenew asks to replace the open window with a new one.
 	KindRenew = "renew"
+	// KindStart asks to start one lead, under an open window.
+	KindStart = "start"
 	// KindUnlock asks to unlock a locked desk and bring its brake back.
 	KindUnlock = "unlock"
 )
@@ -27,6 +29,10 @@ const (
 	LockedByConsole = "console"
 	LockedBySeat    = "seat"
 )
+
+// DecisionKindSeatStart is the kind of the decision member of a launch
+// record that rests on a start card.
+const DecisionKindSeatStart = "seat-start"
 
 // The caps of a card.
 const (
@@ -49,16 +55,16 @@ const (
 // own [Card.Code].
 //
 // The common fields are on every kind. The block of the kind follows: Window
-// for a window and a renewal (a renewal adds Renew) and Unlock for an unlock,
-// and no other block. Desk.Conn is present on the kinds that come from a desk
-// connection and absent on an unlock, which the owner raises with no
-// connection.
+// for a window and a renewal (a renewal adds Renew), Start for a start and
+// Unlock for an unlock, and no other block. Desk.Conn is present on the three
+// kinds that come from a desk connection and absent on an unlock, which the
+// owner raises with no connection.
 //
 // A Card is a value. The zero Card is no card: [Encode] refuses it.
 type Card struct {
 	// Schema is [Schema].
 	Schema string `json:"schema"`
-	// Kind is one of the kinds.
+	// Kind is one of the four kinds.
 	Kind string `json:"kind"`
 	// ID names the card: [ownerwire.ValidControlCardID]. A decision carries
 	// it beside the card's digest.
@@ -79,6 +85,8 @@ type Card struct {
 	Window *Window `json:"window,omitempty"`
 	// Renew is the renewal block, for a renewal.
 	Renew *Renew `json:"renew,omitempty"`
+	// Start is the start block, for a start.
+	Start *Start `json:"start,omitempty"`
 	// Unlock is the unlock block, for an unlock.
 	Unlock *Unlock `json:"unlock,omitempty"`
 }
@@ -193,6 +201,87 @@ type Renew struct {
 	Queued []Queued `json:"queued"`
 }
 
+// Key is the key of a row of the home's registry.
+type Key struct {
+	Home    string `json:"home"`
+	Project string `json:"project"`
+	Role    string `json:"role"`
+}
+
+// Head is the part of a row's head a start card covers.
+type Head struct {
+	BindingID  string `json:"binding_id"`
+	Generation string `json:"generation"`
+}
+
+// Supersedes is the launch a start follows, and how it ended.
+type Supersedes struct {
+	RoleEpoch string `json:"role_epoch"`
+	Intent    string `json:"launch_intent"`
+	// Outcome is a word such as "stopped".
+	Outcome string `json:"outcome"`
+}
+
+// RequestValues are the values of the start card that the bind-launch request
+// carries under the same names: key, head.generation, head.binding_id, role,
+// supersedes and profile_digest. A nil Supersedes is the request's null (the
+// role's first launch, written null by [RequestValues.Bytes]); on the card it
+// is absent.
+type RequestValues struct {
+	Key  Key    `json:"key"`
+	Head Head   `json:"head"`
+	Role string `json:"role"`
+	// The tag leaves a nil one out, as the card does; Bytes writes it null.
+	Supersedes    *Supersedes `json:"supersedes,omitempty"`
+	ProfileDigest string      `json:"profile_digest"`
+}
+
+// Definition is the lead definition the profile digest covers.
+type Definition struct {
+	Revision string `json:"revision"`
+	SHA256   string `json:"sha256"`
+}
+
+// Provider is the provider and the launch policy of the start.
+type Provider struct {
+	Name           string `json:"name"`
+	Build          string `json:"build"`
+	PermissionMode string `json:"permission_mode"`
+	Class          string `json:"class"`
+	// The three launch rules of a managed start. A card whose start would
+	// break one is not raised, so each must be true.
+	RemoteControlOff     bool `json:"remote_control_off"`
+	WorkspaceHooksOff    bool `json:"workspace_hooks_off"`
+	HookSettingsReadOnly bool `json:"hook_settings_read_only"`
+}
+
+// Sandbox is the sandbox profile and the egress policy of the start.
+type Sandbox struct {
+	Profile        string `json:"profile"`
+	Revision       string `json:"revision"`
+	Egress         string `json:"egress"`
+	EgressRevision string `json:"egress_revision"`
+}
+
+// Start is the start block: one lead to start, under the open window.
+type Start struct {
+	// WindowOpened and WindowEpoch name the window the start is under.
+	WindowOpened string `json:"window_opened"`
+	WindowEpoch  int    `json:"window_epoch"`
+	// The request values: see [RequestValues].
+	Key           Key         `json:"key"`
+	Head          Head        `json:"head"`
+	Role          string      `json:"role"`
+	Supersedes    *Supersedes `json:"supersedes,omitempty"`
+	ProfileDigest string      `json:"profile_digest"`
+	// The values the profile digest and the launch-policy verdict cover.
+	Definition Definition `json:"definition"`
+	Provider   Provider   `json:"provider"`
+	Sandbox    Sandbox    `json:"sandbox"`
+	Workspace  string     `json:"workspace"`
+	Budget     string     `json:"budget"`
+}
+
 // Unlock is the unlock block: why the desk is locked.
 type Unlock struct {
 	LockedAt string `json:"locked_at"`
@@ -202,4 +291,14 @@ type Unlock struct {
 	Held int `json:"held"`
 	// BrakeRestored says that approving brings the brake back. It is true.
 	BrakeRestored bool `json:"brake_restored"`
+}
+
+// Decision is the decision member of a launch record that rests on a start
+// card (kind [DecisionKindSeatStart]): the card, the digest of what it
+// showed, and when the owner decided. The home copies it from the request.
+type Decision struct {
+	Kind       string `json:"kind"`
+	CardID     string `json:"card_id"`
+	CardSHA256 string `json:"card_sha256"`
+	DecidedAt  string `json:"decided_at"`
 }

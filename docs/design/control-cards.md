@@ -1,10 +1,9 @@
 # Control cards
 
 Status: the record, its digest and its challenge are built and tested, and used
-by no command. The window, renewal and unlock cards are here; the start card
-follows in the next change. No daemon raises a control card yet, no seat draws
-one and no desk asks for one; the window, the start and the unlock they stand
-for are specified in the desk-control design and are not built. Nothing here is
+by no command. No daemon raises a control card yet, no seat draws one and no
+desk asks for one; the window, the start and the unlock they stand for are
+specified in the desk-control design and are not built. Nothing here is
 qualified.
 
 A control card is what the owner is shown on the seat when a desk asks the
@@ -21,6 +20,7 @@ passkey assertion, the way a decision is made on [the seat gate](seat-gate.md).
 |---|---|---|
 | `window` | `window`: the leads and their launches, the operations, the two limits, when it closes at the latest, whether another window is open, the last one closed, the held sends | a desk's window request |
 | `renew` | `window` and `renew`: the current window's epoch, opening time, operation count and the queued sends that become held | a renewal request |
+| `start` | `start`: the window it is under and the request values and displayed values of one start | a start request under an open window |
 | `unlock` | `unlock`: when and by what the desk was locked, the held sends, and that the brake comes back | the owner, from the seat |
 
 The common fields are the card's id (`cc-` and a name), its short code, the home
@@ -69,6 +69,28 @@ two groups of three Crockford base32 characters, such as `K7Q-4MZ`, and never on
 of the last 4096 it gave. The code is not a secret and not an authenticator. It
 ties the card the owner approves to the console the owner is looking at, so a
 competing request shows another code. It is in the digest.
+
+## The start card and the launch record
+
+A start card carries, under the names of the home's `bind-launch` request, `key`,
+`head.generation`, `head.binding_id`, `role`, `supersedes` (the launch the start
+follows, with its outcome; absent for the role's first launch) and
+`profile_digest`, and beside them the definition, provider, sandbox, egress,
+workspace and budget values that the profile digest and the launch-policy
+verdict cover. A card is not made for a start that would break a launch rule:
+remote control, workspace hooks and writable hook settings must be off.
+
+`Card.StartValues` returns the six request values. The daemon builds the request
+from the approved card's values and, at the start, computes the card again from
+the current values and compares digests: a difference is a void grant, never a
+silent rebind. `RequestValues.Bytes` writes the six as the request's members
+exactly, with `supersedes` present and `null` for a first launch, though the
+card leaves it out. `Card.SeatStartDecision` is the `decision` member of the launch
+record, kind `seat-start`, with the card's id, its digest and the time of the
+decision. The home copies it and does not check the assertion behind it; it is
+covered by the request's digest, so a second card for the same request is a
+request conflict. The seat's own journal keeps the displayed bytes under the same
+digest.
 
 ## The permission card's label
 

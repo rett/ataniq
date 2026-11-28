@@ -1,6 +1,9 @@
 package controlcard
 
 import (
+	"errors"
+	"time"
+
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 )
@@ -83,4 +86,87 @@ func (l Launch) Short() string {
 		return l.RoleEpoch + "·" + l.Intent
 	}
 	return l.RoleEpoch + "·" + l.Intent[:6]
+}
+
+// ErrNotStart is the refusal of a start's values from a card of another kind.
+var ErrNotStart = errors.New("controlcard: the card is not a start card")
+
+// StartValues returns the values of a start card that the bind-launch request
+// carries: key, head.generation, head.binding_id, role, supersedes and
+// profile_digest. The daemon builds the request from the approved card's
+// values and recomputes them at the start; any difference is a void grant,
+// never a silent rebind, and [RequestValues] is the type both sides compare
+// with ==, after [Supersedes] is compared by value.
+func (c Card) StartValues() (RequestValues, error) {
+	if c.Kind != KindStart || c.Start == nil {
+		return RequestValues{}, ErrNotStart
+	}
+	s := c.Start
+	v := RequestValues{Key: s.Key, Head: s.Head, Role: s.Role, ProfileDigest: s.ProfileDigest}
+	if s.Supersedes != nil {
+		sup := *s.Supersedes
+		v.Supersedes = &sup
+	}
+	return v, nil
+}
+
+// Equal reports whether v and o are the same values, comparing Supersedes by
+// value.
+func (v RequestValues) Equal(o RequestValues) bool {
+	if (v.Supersedes == nil) != (o.Supersedes == nil) {
+		return false
+	}
+	if v.Supersedes != nil && *v.Supersedes != *o.Supersedes {
+		return false
+	}
+	v.Supersedes, o.Supersedes = nil, nil
+	return v == o
+}
+
+// Bytes returns the canonical bytes of the values: exactly the members of the
+// bind-launch request, under its names, with the keys sorted. The request
+// requires supersedes (N1 section 2.5), whose value is null for the role's
+// first launch, so a nil Supersedes is written as null and never left out.
+func (v RequestValues) Bytes() ([]byte, error) {
+	sup := v.Supersedes
+	v.Supersedes = nil // the record codec leaves a nil pointer out
+	out, err := record.Marshal(&v, "values")
+	if err != nil {
+		return nil, &record.Error{Code: record.CodeRecordInvalid, Detail: err.Error()}
+	}
+	if sup != nil {
+		tail, err := record.Marshal(sup, "supersedes")
+		if err != nil {
+			return nil, &record.Error{Code: record.CodeRecordInvalid, Detail: err.Error()}
+		}
+		return supersedesMember(out, tail), nil
+	}
+	return supersedesMember(out, []byte("null")), nil
+}
+
+// supersedesMember adds the supersedes member to the object out, which has
+// none. In sorted key order it comes last: head, key, profile_digest, role,
+// supersedes.
+func supersedesMember(out, value []byte) []byte {
+	res := append([]byte{}, out[:len(out)-1]...)
+	res = append(res, `,"supersedes":`...)
+	res = append(res, value...)
+	return append(res, '}')
+}
+
+// SeatStartDecision returns the decision member of the launch record that a
+// start card's approval rests on: kind seat-start, the card's id, the digest of
+// the card as shown and the time of the decision (to the second, UTC). The
+// home copies it from the request and does not check the assertion behind it;
+// the seat's journal keeps the card's displayed bytes under the same digest.
+// It refuses a card that is not a start card.
+func (c Card) SeatStartDecision(decidedAt time.Time) (Decision, error) {
+	if c.Kind != KindStart {
+		return Decision{}, ErrNotStart
+	}
+	digest, err := Digest(c)
+	if err != nil {
+		return Decision{}, err
+	}
+	return Decision{Kind: DecisionKindSeatStart, CardID: c.ID, CardSHA256: digest, DecidedAt: record.FormatTime(decidedAt)}, nil
 }

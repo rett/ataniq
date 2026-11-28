@@ -43,7 +43,7 @@ decision path is design only, and phone decisions stay scratch-only until the
 owner channel, the sandbox and the desk's enrollment channel are qualified.
 
 The [control cards](control-cards.md) are the records the owner decides on the
-seat for a desk's control window, its renewal and an unlock: their
+seat for a desk's control window, its renewal, a start and an unlock: their
 bytes, digest and passkey challenge are built and tested, and used by no
 command.
 

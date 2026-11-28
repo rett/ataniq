@@ -1,15 +1,15 @@
 // Package controlcard is the record of a control card: what the owner is shown
 // on the seat when a desk asks the daemon to open a control window, to renew
-// it, or when the owner unlocks a locked desk. It is the
+// it, to start a lead, or when the owner unlocks a locked desk. It is the
 // design's N4 card family (schema "ataniq.control-card/1"), written by the
 // daemon, and not a Qargi approval request: the existing record package knows
 // only the ref-move verbs.
 //
-// # The kinds
+// # The four kinds
 //
-// A card has a kind, [KindWindow], [KindRenew] or [KindUnlock],
+// A card has a kind, [KindWindow], [KindRenew], [KindStart] or [KindUnlock],
 // and the block of its kind: Window for a window and a renewal (a renewal adds
-// Renew) and Unlock for an unlock. The common fields are on
+// Renew), Start for a start, Unlock for an unlock. The common fields are on
 // every kind: the home and its gate, the desk's account and principal, when the
 // card was raised, the number of paired credentials, the card's id and its
 // short code. A card from a desk connection also carries that connection: the
@@ -27,13 +27,29 @@
 // digest ([Card.Challenge], ownerwire.ControlChallenge), so the owner approves
 // what the card shows, and a change of the code, of the connection or of any
 // other value is another card. The kind is in the bytes too, so an assertion
-// for a window is none for an unlock. A login or a Qargi decision signs a
+// for a window is none for a start. A login or a Qargi decision signs a
 // challenge in another domain and is no control decision.
 //
 // The canonical bytes are the form of the record package: canonical JSON with
 // the keys sorted, which [Decode] reads in any spelling and [Encode] writes in
 // one. They are plain JSON, not a binary frame, so a field has a name and a
 // place; the challenge frames the card's id and digest with their lengths.
+//
+// # The start card and the request
+//
+// A start card carries, under the names the bind-launch request gives them,
+// key, head.generation, head.binding_id, role, supersedes (the full launch the
+// start follows, with its outcome, or absent for the role's first launch) and
+// profile_digest, and beside them the displayed definition, provider, sandbox,
+// egress, workspace and budget values that the profile digest and the
+// launch-policy verdict cover. [Card.StartValues] returns the six request
+// values; the daemon builds the request from them and, at the start, computes
+// the card again from the current values and compares the digests, so a
+// difference is a void grant and never a silent rebind. [Card.SeatStartDecision]
+// is the decision member of the launch record: kind seat-start, the card's id,
+// the digest of the card as shown and the time of the decision. The home copies
+// it into the signed record and into the request's digest, so another card for
+// the same request is a request conflict.
 //
 // # The short code
 //

@@ -8,15 +8,21 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/webauthntest"
 )
+
+// supersedesObject finds the supersedes object of a start card, which holds no
+// other object.
+var supersedesObject = regexp.MustCompile(`"supersedes":\{[^}]*\}`)
 
 func sampleNonce() []byte {
 	n := make([]byte, 32)
@@ -75,6 +81,9 @@ var goldens = map[string]struct{ digest, approve, deny string }{
 	KindRenew: {"6051a5dacccd717f36754071f2cbbae53f053be7930c8026cdb3cd4b400d85ea",
 		"57e1d64b06270c3d1401fba102767b7123b088af83eb0e4ac1919e092bded9d0",
 		"3d6845da54030e49a13339d26dcd4c2c56b6f26cf4e26abfc8c0db4740c755fd"},
+	KindStart: {"5f52c6cebd4d237fb28f33189bcb80c8c7128acdf61cc6f49027184a565fd612",
+		"ed7f0fa91d81737e77a4ff7b5dbe4671a2cdf38a5f6903a3702fbf15c7ed79ae",
+		"896a5212da8ee7e764857d3f065aa052455a839aecaa2e7060f2705ad0d063dd"},
 	KindUnlock: {"24832fcce060b6630e2d41c2393fc5b767254fb54b6013f220c06bcabeb6590c",
 		"4db758f241452ff8917265f33b60600444846f4639f17d68818135940e74aec4",
 		"ff38d6e6cca54d263849431a0f62ffdd1f7e48729be55a89b77753c19773e724"},
@@ -167,7 +176,7 @@ func TestN4(t *testing.T) {
 	// The hash of the connection, and the rest of what the card says of the
 	// connection, are in the digest.
 	t.Run("ChallengeBindsConnHash", func(t *testing.T) {
-		for _, kind := range []string{KindWindow, KindRenew} {
+		for _, kind := range []string{KindWindow, KindRenew, KindStart} {
 			c := samples()[kind]
 			want := mustChallenge(t, c, record.DecisionApprove)
 			changes := map[string]func(*Conn){
@@ -216,15 +225,22 @@ func TestN4(t *testing.T) {
 		}
 		// A card of one kind with the block of another, or with an extra
 		// block, or with a block missing, is no card.
-		unlock := sampleUnlock()
+		start, unlock := sampleStart(), sampleUnlock()
 		for name, c := range map[string]Card{
 			"a window that says renew":      withKind(sampleWindow(), KindRenew),
 			"a renewal that says window":    withKind(sampleRenew(), KindWindow),
+			"a window that says start":      withKind(sampleWindow(), KindStart),
 			"a window that says unlock":     withKind(sampleWindow(), KindUnlock),
+			"a start that says window":      withKind(start, KindWindow),
+			"a start that says unlock":      withKind(start, KindUnlock),
+			"an unlock that says start":     withKind(unlock, KindStart),
 			"an unlock that says window":    withKind(unlock, KindWindow),
+			"a window with a start block":   withBlock(sampleWindow(), func(c *Card) { c.Start = start.Start }),
+			"a start with a window block":   withBlock(sampleStart(), func(c *Card) { c.Window = sampleWindowBlock() }),
 			"an unlock with a window block": withBlock(sampleUnlock(), func(c *Card) { c.Window = sampleWindowBlock() }),
 			"a window with no block":        withBlock(sampleWindow(), func(c *Card) { c.Window = nil }),
 			"a renewal with no renew block": withBlock(sampleRenew(), func(c *Card) { c.Renew = nil }),
+			"a start with no block":         withBlock(sampleStart(), func(c *Card) { c.Start = nil }),
 			"an unlock with no block":       withBlock(sampleUnlock(), func(c *Card) { c.Unlock = nil }),
 			"a card of no kind":             withKind(sampleWindow(), ""),
 			"a card of another kind":        withKind(sampleWindow(), "permission"),
@@ -328,7 +344,13 @@ func TestN4(t *testing.T) {
 				"window.targets[].lead.authority", "window.targets[].lead.generation", "window.targets[].lead.binding_id",
 				"window.targets[].launch.role_epoch", "window.targets[].launch.launch_intent", "window.ops[]", "window.idle_seconds",
 				"window.absolute_seconds", "window.closes_by", "window.other_window_open", "window.last_closed.at", "window.last_closed.reason", "window.held"},
-			KindRenew:  {"renew.epoch", "renew.opened", "renew.operations", "renew.queued[].lead.project", "renew.queued[].count", "window.targets[].launch.launch_intent"},
+			KindRenew: {"renew.epoch", "renew.opened", "renew.operations", "renew.queued[].lead.project", "renew.queued[].count", "window.targets[].launch.launch_intent"},
+			KindStart: {"start.window_opened", "start.window_epoch", "start.key.home", "start.key.project", "start.key.role", "start.head.generation",
+				"start.head.binding_id", "start.role", "start.supersedes.role_epoch", "start.supersedes.launch_intent", "start.supersedes.outcome",
+				"start.profile_digest", "start.definition.revision", "start.definition.sha256", "start.provider.name", "start.provider.build",
+				"start.provider.permission_mode", "start.provider.class", "start.provider.remote_control_off", "start.provider.workspace_hooks_off",
+				"start.provider.hook_settings_read_only", "start.sandbox.profile", "start.sandbox.revision", "start.sandbox.egress",
+				"start.sandbox.egress_revision", "start.workspace", "start.budget", "desk.conn.hash"},
 			KindUnlock: {"desk.principal", "desk.account", "unlock.locked_at", "unlock.locked_by", "unlock.held", "unlock.brake_restored", "code"},
 		}
 		for kind, paths := range want {
@@ -350,13 +372,160 @@ func TestN4(t *testing.T) {
 		}
 	})
 
+	// A start card holds the values the bind-launch request carries.
+	t.Run("StartCardCarriesRequestValues", func(t *testing.T) {
+		c := sampleStart()
+		got, err := c.StartValues()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := c.Start
+		want := RequestValues{
+			Key:           Key{Home: sampleHome, Project: "tools", Role: "lead"},
+			Head:          Head{BindingID: "bd-tools-5e21", Generation: "4"},
+			Role:          "lead",
+			Supersedes:    &Supersedes{RoleEpoch: "12", Intent: "a3f09c" + hexRun("0", 26), Outcome: "stopped"},
+			ProfileDigest: hexRun("d1", 32),
+		}
+		if !got.Equal(want) {
+			t.Errorf("the values are %+v, want %+v", got, want)
+		}
+		// Their bytes are the request's members under its names: key,
+		// head.{binding_id,generation}, role, supersedes, profile_digest.
+		wantBytes := `{"head":{"binding_id":"bd-tools-5e21","generation":"4"},"key":{"home":"` + sampleHome + `","project":"tools","role":"lead"},` +
+			`"profile_digest":"` + hexRun("d1", 32) + `","role":"lead","supersedes":{"launch_intent":"` + "a3f09c" + hexRun("0", 26) + `","outcome":"stopped","role_epoch":"12"}}`
+		if b, err := got.Bytes(); err != nil || string(b) != wantBytes {
+			t.Errorf("the bytes are %s (%v), want %s", b, err, wantBytes)
+		}
+		// Each of the six is under the digest and moves the values.
+		base := mustDigest(t, c)
+		for name, change := range map[string]func(*Start){
+			"the key":        func(s *Start) { s.Key.Project = "web" },
+			"the generation": func(s *Start) { s.Head.Generation = "5" },
+			"the binding id": func(s *Start) { s.Head.BindingID = "bd-tools-5e22" },
+			"the role":       func(s *Start) { s.Role = "coordinator" },
+			"the supersedes": func(s *Start) {
+				s.Supersedes = &Supersedes{RoleEpoch: "13", Intent: s.Supersedes.Intent, Outcome: "stopped"}
+			},
+			"its outcome": func(s *Start) {
+				s.Supersedes = &Supersedes{RoleEpoch: "12", Intent: s.Supersedes.Intent, Outcome: "crashed"}
+			},
+			"the profile":           func(s *Start) { s.ProfileDigest = hexRun("d2", 32) },
+			"a first launch":        func(s *Start) { s.Supersedes = nil },
+			"the workspace":         func(s *Start) { s.Workspace = "tools/other" },
+			"the provider":          func(s *Start) { s.Provider.Build = "pinned build 2" },
+			"the egress":            func(s *Start) { s.Sandbox.EgressRevision = "3" },
+			"the definition":        func(s *Start) { s.Definition.Revision = "8" },
+			"the budget":            func(s *Start) { s.Budget = "none" },
+			"the window it's under": func(s *Start) { s.WindowEpoch = 4 },
+		} {
+			other := mustDecode(t, mustEncode(t, c))
+			change(other.Start)
+			if mustDigest(t, other) == base {
+				t.Errorf("%s: the digest is the same", name)
+			}
+			ov, err := other.StartValues()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSame := strings.HasPrefix(name, "the workspace") || name == "the provider" || name == "the egress" || name == "the definition" || name == "the budget" || name == "the window it's under"
+			if ov.Equal(got) != wantSame {
+				t.Errorf("%s: the request values are equal to the card's: %v", name, ov.Equal(got))
+			}
+		}
+		// The first launch of a role has no supersedes: absent on the card,
+		// the request's null in the values.
+		first := mustDecode(t, mustEncode(t, c))
+		first.Start.Supersedes = nil
+		raw := mustEncode(t, first)
+		if bytes.Contains(raw, []byte("supersedes")) {
+			t.Errorf("a first launch writes a supersedes: %s", raw)
+		}
+		if v, err := first.StartValues(); err != nil || v.Supersedes != nil || v.Equal(got) {
+			t.Errorf("a first launch's values: %+v, %v", v, err)
+		}
+		v0 := func(c Card) RequestValues {
+			v, err := c.StartValues()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		// Its bytes carry the member, null: the request requires it.
+		fb, err := v0(first).Bytes()
+		wantFirst := `{"head":{"binding_id":"bd-tools-5e21","generation":"4"},"key":{"home":"` + sampleHome + `","project":"tools","role":"lead"},` +
+			`"profile_digest":"` + hexRun("d1", 32) + `","role":"lead","supersedes":null}`
+		if err != nil || string(fb) != wantFirst {
+			t.Errorf("a first launch's bytes are %s (%v), want %s", fb, err, wantFirst)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(fb, &members); err != nil || len(members) != 5 || string(members["supersedes"]) != "null" {
+			t.Errorf("a first launch's members: %v, %v", members, err)
+		}
+		// The card never reads a null supersedes: it is absent for a first
+		// launch. A null alone is refused, and so is an unknown key alone.
+		enc := mustEncode(t, c)
+		withNull := supersedesObject.ReplaceAll(enc, []byte(`"supersedes":null`))
+		if bytes.Equal(withNull, enc) {
+			t.Fatal("the test did not find the supersedes")
+		}
+		if _, err := Decode(withNull); err == nil {
+			t.Error("a null supersedes was accepted")
+		}
+		if _, err := Decode(bytes.Replace(enc, []byte(`"supersedes":{`), []byte(`"x":1,"supersedes":{`), 1)); err == nil {
+			t.Error("an unknown key was accepted")
+		}
+		// A copy of the values is not a view of the card.
+		got.Supersedes.Outcome = "x"
+		if s.Supersedes.Outcome != "stopped" {
+			t.Error("the values share the card's supersedes")
+		}
+		// Only a start has them.
+		for _, kind := range []string{KindWindow, KindRenew, KindUnlock} {
+			if _, err := samples()[kind].StartValues(); !errors.Is(err, ErrNotStart) {
+				t.Errorf("%s: %v", kind, err)
+			}
+			if _, err := samples()[kind].SeatStartDecision(time.Unix(0, 0)); !errors.Is(err, ErrNotStart) {
+				t.Errorf("%s: %v", kind, err)
+			}
+		}
+		// The decision member of the launch record.
+		d, err := c.SeatStartDecision(time.Date(2026, 11, 28, 10, 45, 1, 999, time.UTC))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantD := Decision{Kind: "seat-start", CardID: c.ID, CardSHA256: goldens[KindStart].digest, DecidedAt: "2026-11-28T10:45:01Z"}
+		if d != wantD {
+			t.Errorf("the decision is %+v, want %+v", d, wantD)
+		}
+		if b, err := record.Marshal(&d, "decision"); err != nil || string(b) != `{"card_id":"cc-20261128-0003","card_sha256":"`+goldens[KindStart].digest+`","decided_at":"2026-11-28T10:45:01Z","kind":"seat-start"}` {
+			t.Errorf("the decision's bytes are %s (%v)", b, err)
+		}
+		// A launch's short form.
+		if got := sampleStart().Start.Supersedes; got.RoleEpoch+"·"+got.Intent[:6] != (Launch{RoleEpoch: got.RoleEpoch, Intent: got.Intent}).Short() {
+			t.Error("the short launch is not the epoch and the first 6 digits")
+		}
+		// The three launch rules must hold for a card to exist.
+		for name, change := range map[string]func(*Provider){
+			"remote control on": func(p *Provider) { p.RemoteControlOff = false },
+			"workspace hooks":   func(p *Provider) { p.WorkspaceHooksOff = false },
+			"writable hooks":    func(p *Provider) { p.HookSettingsReadOnly = false },
+		} {
+			bad := mustDecode(t, mustEncode(t, c))
+			change(&bad.Start.Provider)
+			if _, err := Encode(bad); err == nil {
+				t.Errorf("a start card with %s was accepted", name)
+			}
+		}
+	})
+
 	t.Run("FreshCodePerCard", func(t *testing.T) {
-		// Three cards from one coder have three codes, and so four digests, even
+		// Four cards from one coder have four codes, and so four digests, even
 		// when everything else is the same.
-		coder := NewCoder(bytes.NewReader(seqBytes(3 * 8)))
+		coder := NewCoder(bytes.NewReader(seqBytes(4 * 8)))
 		seen := map[string]bool{}
 		digests := map[string]bool{}
-		for _, kind := range []string{KindWindow, KindRenew, KindUnlock} {
+		for _, kind := range []string{KindWindow, KindRenew, KindStart, KindUnlock} {
 			code, err := coder.Next()
 			if err != nil {
 				t.Fatal(err)
@@ -369,8 +538,8 @@ func TestN4(t *testing.T) {
 			c.Code = code
 			digests[mustDigest(t, c)] = true
 		}
-		if len(digests) != 3 {
-			t.Errorf("%d digests for 3 cards", len(digests))
+		if len(digests) != 4 {
+			t.Errorf("%d digests for 4 cards", len(digests))
 		}
 		// The form: 30 bits as two groups of Crockford characters. The bytes
 		// 0xFFFFFFFC give 30 one bits, and zero gives zeros.
@@ -415,7 +584,7 @@ func TestN4(t *testing.T) {
 
 	t.Run("UnlockKind", func(t *testing.T) {
 		c := sampleUnlock()
-		if c.Kind != KindUnlock || c.Unlock == nil || c.Window != nil || c.Desk.Conn != nil {
+		if c.Kind != KindUnlock || c.Unlock == nil || c.Window != nil || c.Start != nil || c.Desk.Conn != nil {
 			t.Fatalf("the unlock sample is not an unlock: %+v", c)
 		}
 		// The members the design gives it: principal, account, when and by
@@ -467,6 +636,10 @@ func TestN4(t *testing.T) {
 			if _, err := Encode(bad); err == nil {
 				t.Errorf("an unlock card %s was accepted", name)
 			}
+		}
+		// A start grant is for a start card only.
+		if _, err := c.SeatStartDecision(time.Unix(0, 0)); !errors.Is(err, ErrNotStart) {
+			t.Errorf("a start decision from an unlock card: %v", err)
 		}
 	})
 }
@@ -573,6 +746,25 @@ func TestContentIsChecked(t *testing.T) {
 	c.Renew.Queued = []Queued{}
 	if b := mustEncode(t, c); !bytes.Contains(b, []byte(`"queued":[]`)) {
 		t.Errorf("an empty queue is written %s", b)
+	}
+	start := map[string]func(*Card){
+		"a window opened after the request": func(c *Card) { c.Start.WindowOpened = "2026-11-28T10:44:31Z" },
+		"no window epoch":                   func(c *Card) { c.Start.WindowEpoch = 0 },
+		"a bad home":                        func(c *Card) { c.Start.Key.Home = "x" },
+		"no binding id":                     func(c *Card) { c.Start.Head.BindingID = "" },
+		"a bad profile digest":              func(c *Card) { c.Start.ProfileDigest = "x" },
+		"a bad definition digest":           func(c *Card) { c.Start.Definition.SHA256 = "x" },
+		"a bad outcome":                     func(c *Card) { c.Start.Supersedes.Outcome = "Stopped" },
+		"a workspace with a new line":       func(c *Card) { c.Start.Workspace = "a\nb" },
+		"no budget":                         func(c *Card) { c.Start.Budget = "" },
+		"a bad provider":                    func(c *Card) { c.Start.Provider.Name = "" },
+	}
+	for name, change := range start {
+		c := mustDecode(t, mustEncode(t, sampleStart()))
+		change(&c)
+		if _, err := Encode(c); err == nil {
+			t.Errorf("a start with %s was accepted", name)
+		}
 	}
 	// The card is not larger than its cap in the worst case of its caps.
 	big := sampleRenew()
