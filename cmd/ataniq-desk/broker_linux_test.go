@@ -280,9 +280,8 @@ func init() {
 			t.Fatal(err)
 		}
 		wait(t, "SIGHUP", done)
-		if !strings.Contains(out.String(), "\x1b[?1049l") {
-			t.Errorf("the terminal was not given back: %q", out.String())
-		}
+		// The master's reader runs on its own: the restore may not be read yet.
+		waitFor(t, "the terminal to be given back", func() bool { return strings.Contains(out.String(), "\x1b[?1049l") })
 		// SIGTERM the same.
 		_, _, done = start(t)
 		syscall.Kill(os.Getpid(), syscall.SIGTERM)
