@@ -276,10 +276,11 @@ func TestTheThreeExceptionsAreNamedAndLabelled(t *testing.T) {
 
 	// The labels are the words the surfaces share.
 	for got, want := range map[string]string{
-		NoteLabel:    "lead-stated, not checked",
-		DiffersLabel: "from an earlier card",
-		HeldLabel:    "decided past the limit",
-		AfterLabel:   "after the decision",
+		NoteLabel:      "lead-stated, not checked",
+		ToolInputLabel: "lead-supplied, not checked",
+		DiffersLabel:   "from an earlier card",
+		HeldLabel:      "decided past the limit",
+		AfterLabel:     "after the decision",
 	} {
 		if got != want {
 			t.Errorf("a label is %q, want %q", got, want)
@@ -456,5 +457,17 @@ func TestNothingIsOnTheModelBeyondTheBinding(t *testing.T) {
 	c := mustCard(t, p, Inputs{})
 	if c.After != (After{}) || c.Differs != nil || c.DiffersRefused != "" || c.Verdicts != nil || !c.Note.Equal(NewLeadText(string(p.Note))) {
 		t.Errorf("a card without inputs has %+v, %v, %v", c.After, c.Differs, c.Verdicts)
+	}
+}
+
+// A tool input is lead-supplied, which is not the same claim as a note's
+// lead-stated: the two labels are different words, and the tool input's says
+// that nothing was checked.
+func TestToolInputLabelIsItsOwnWords(t *testing.T) {
+	if ToolInputLabel == NoteLabel {
+		t.Error("the tool input's label is the note's")
+	}
+	if !strings.HasPrefix(ToolInputLabel, "lead-supplied") || !strings.HasSuffix(ToolInputLabel, "not checked") {
+		t.Errorf("the tool input's label is %q", ToolInputLabel)
 	}
 }
