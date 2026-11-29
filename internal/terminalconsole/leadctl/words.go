@@ -471,6 +471,12 @@ func receiptLine(r Receipt, h held) string {
 	return head + "the status is not known to this console"
 }
 
+// RefusalWords returns the words the view uses for the reason code of a
+// control, so that a parent that draws the same refusal elsewhere says it in
+// the same words. A code the view has no words for gets its fixed line that
+// says so.
+func RefusalWords(code string) string { return reasonText(code) }
+
 func reasonText(code string) string {
 	if t, ok := reasonWords[code]; ok {
 		return t
