@@ -26,12 +26,12 @@ func TestStartupReasons(t *testing.T) {
 	requireOK(t, err)
 	v, err := f.w.Administration().Read(ctx, read)
 	requireOK(t, err)
-	claim := Claim{Mutation{fixtureID("claim"), v.Current}, public(f.session)}
+	claim := Claim{Mutation: Mutation{fixtureID("claim"), v.Current}, NewSessionPublicKey: public(f.session)}
 	_, err = f.c.Claim(ctx, claim)
 	requireOK(t, err)
 	_, err = f.w.Administration().Release(ctx, Mutation{fixtureID("stale"), v.Current})
 	reason(err, ErrStale, PredecessorMismatch)
-	_, err = f.c.Claim(ctx, Claim{Mutation{fixtureID("bad"), State{}}, public(f.session)})
+	_, err = f.c.Claim(ctx, Claim{Mutation: Mutation{fixtureID("bad"), State{}}, NewSessionPublicKey: public(f.session)})
 	reason(err, ErrRefused, InvalidRequest)
 	_, err = f.w.Administration().Enroll(ctx, f.e)
 	reason(err, ErrStale, Superseded)

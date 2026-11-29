@@ -197,15 +197,32 @@ func proxied(t *testing.T, e Remote, id, owner seatgate.Identity, p *linktest.Pr
 }
 
 func TestWitnessContract(t *testing.T) {
+	checkpointtest.Run(t, contractFactory(t))
+}
+
+func contractFactory(t *testing.T) checkpointtest.Factory {
 	serverID, ownerID, proxyID := identity(t, "witness"), identity(t, "owner"), identity(t, "proxy")
-	checkpointtest.Run(t, func(t *testing.T, k ed25519.PrivateKey) checkpointtest.Harness {
+	return func(t *testing.T, k ed25519.PrivateKey) checkpointtest.Harness {
 		w, err := cp.NewMemory("witness", 1, k)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return linkHarness(t, public(k), w, serverID, ownerID, proxyID)
-	})
+	}
 }
+
+// Yield, the advance hold and an older home's records, over the link and the
+// owner socket. A link restart does not restart the witness, so the reclaim
+// cases that need one run in the backends' own tests.
+func TestYieldOverLink(t *testing.T)       { checkpointtest.RunYield(t, contractFactory(t)) }
+func TestAdvanceHoldOverLink(t *testing.T) { checkpointtest.RunAdvanceHold(t, contractFactory(t)) }
+func TestOldHomeNewWitnessOverLink(t *testing.T) {
+	checkpointtest.RunOldHomeNewWitness(t, contractFactory(t))
+}
+
+// The owner's controls over the owner socket keep their own chain and leave the
+// slot's state, which a running home proves its place with, alone.
+func TestOwnerControlOverLink(t *testing.T) { checkpointtest.RunOwnerControl(t, contractFactory(t)) }
 
 // Recreate the transport services around the memory witness directory.
 func linkHarness(t *testing.T, pin ed25519.PublicKey, w *cp.Memory, serverID, ownerID, proxyID seatgate.Identity) checkpointtest.Harness {
@@ -256,6 +273,7 @@ func linkHarness(t *testing.T, pin ed25519.PublicKey, w *cp.Memory, serverID, ow
 			return linkHarness(t, pin, w, serverID, ownerID, proxyID)
 		},
 		Admin: a, Grant: w.Grant, Revoke: w.Revoke, Inhibit: w.Inhibit, SetReceiptLimit: w.SetReceiptLimit,
+		SetClock: w.SetClock, SetNoticeReady: w.SetNoticeReady, Slots: a.(cp.SlotAdministration),
 		LoseNextReply: proxy.DropNextReply,
 		TransformNextReply: func(change func(cp.Receipt) cp.Receipt) {
 			w.TransformNextReply(func(r cp.Receipt) cp.Receipt {
@@ -284,6 +302,21 @@ func linkHarness(t *testing.T, pin ed25519.PublicKey, w *cp.Memory, serverID, ow
 type synchronizedClient struct {
 	cp.Client
 	delivery *sync.Mutex
+}
+
+var _ cp.SessionClient = synchronizedClient{}
+
+func (c synchronizedClient) Yield(ctx context.Context, q cp.Yield) (cp.Receipt, error) {
+	return c.Client.(cp.SessionClient).Yield(ctx, q)
+}
+func (c synchronizedClient) Reclaim(ctx context.Context, q cp.Reclaim) (cp.Receipt, error) {
+	return c.Client.(cp.SessionClient).Reclaim(ctx, q)
+}
+func (c synchronizedClient) SessionRead(ctx context.Context, q cp.ReadRequest) (cp.View, error) {
+	v, err := c.Client.(cp.SessionClient).SessionRead(ctx, q)
+	c.delivery.Lock()
+	c.delivery.Unlock()
+	return v, err
 }
 
 func (c synchronizedClient) Read(ctx context.Context, q cp.ReadRequest) (cp.View, error) {

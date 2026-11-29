@@ -33,7 +33,7 @@ func TestWitnessChecksClaimRolesBeforeAcceptingProofs(t *testing.T) {
 	_, err := f.w.Administration().Enroll(t.Context(), f.e)
 	requireOK(t, err)
 	for _, pin := range [][]byte{public(f.home), public(f.witness)} {
-		q := Claim{Mutation{fixtureID("claim"), f.w.slots[f.e.Slot].state}, pin}
+		q := Claim{Mutation: Mutation{fixtureID("claim"), f.w.slots[f.e.Slot].state}, NewSessionPublicKey: pin}
 		body, err := q.Body("")
 		requireOK(t, err)
 		_, err = f.w.accept(t.Context(), f.e.Slot, public(f.home), "claim", body, nil, nil)

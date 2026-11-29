@@ -13,9 +13,10 @@ import (
 )
 
 // Intent is the canonical request saved before sending a mutation. ParseIntent
-// returns Enrollment, Claim, Advance, Mutation (release), or Retirement.
-// The owner operations release and retire bind the independently pinned witness
-// fingerprint. The other operations derive the signer from the home identity.
+// returns Enrollment, Claim, Advance, Yield, Reclaim, Mutation (release),
+// Retirement, PolicySet or ReclaimAck. The owner operations release, retire,
+// policy-set and reclaim-ack bind the independently pinned witness fingerprint.
+// The other operations derive the signer from the home identity.
 type Intent interface {
 	Body(witnessKeyID string) ([]byte, error)
 }
@@ -28,7 +29,7 @@ func (q Enrollment) Body(_ string) ([]byte, error) {
 	return enrollmentBody(q, id)
 }
 func (q Claim) Body(_ string) ([]byte, error) {
-	return mutationBody("claim", q.Expected.HomeKeyID, q.Mutation, q.NewSessionPublicKey, nil, "")
+	return mutationBodyX("claim", q.Expected.HomeKeyID, q.Mutation, q.NewSessionPublicKey, nil, "", extras{boot: q.BootID, launch: q.Launch})
 }
 func (q Advance) Body(_ string) ([]byte, error) { return AdvanceBody(q) }
 func (q Mutation) Body(witnessKeyID string) ([]byte, error) {
@@ -71,6 +72,9 @@ func ParseIntent(op, witnessKeyID string, body []byte) (Intent, error) {
 		}
 		return exactIntent(q, witnessKeyID, body)
 	}
+	if op == "policy-set" || op == "reclaim-ack" {
+		return parseControl(op, witnessKeyID, body)
+	}
 	var r mutationRecord
 	if decode(body, &r) != nil || !digestOK(r.ID) {
 		return nil, &Reason{Kind: InvalidRequest}
@@ -89,7 +93,28 @@ func ParseIntent(op, witnessKeyID string, body []byte) (Intent, error) {
 		if _, err := KeyID(session); err != nil {
 			return nil, err
 		}
-		q = Claim{m, session}
+		c := Claim{Mutation: m, NewSessionPublicKey: session}
+		if r.Launch != nil {
+			h := r.Launch.head()
+			c.BootID, c.Launch = r.BootID, &h
+		}
+		q = c
+	case "reclaim":
+		session, err := base64.RawURLEncoding.Strict().DecodeString(r.SessionPublicKey)
+		if err != nil || r.Reclaim == nil {
+			return nil, &Reason{Kind: InvalidRequest}
+		}
+		if _, err := KeyID(session); err != nil {
+			return nil, err
+		}
+		n := r.Reclaim
+		q = Reclaim{Mutation: m, NewSessionPublicKey: session, Counter: n.Counter, BootID: n.BootID, Class: n.Class,
+			Process: Process(n.Process), Local: Local{n.Local.RootDigest, n.Local.Stage, n.Local.Launch.head()}}
+	case "yield":
+		if r.Launch == nil {
+			return nil, &Reason{Kind: InvalidRequest}
+		}
+		q = Yield{m, r.Launch.head()}
 	case "advance":
 		if r.Next == nil {
 			return nil, &Reason{Kind: InvalidRequest}
@@ -134,6 +159,9 @@ func MatchReceipt(pin ed25519.PublicKey, epoch uint64, op string, body []byte, r
 	if err != nil {
 		return ErrUnknownOutcome
 	}
+	if op == "policy-set" || op == "reclaim-ack" {
+		return matchControl(pin, wid, epoch, op, body, r)
+	}
 	a, err := verifyReceipt(pin, wid, r)
 	if errors.Is(err, ErrLegacyFormat) {
 		// Keep uncertain delivery pending while identifying the format to the owner.
@@ -148,6 +176,7 @@ func MatchReceipt(pin ed25519.PublicKey, epoch uint64, op string, body []byte, r
 	}
 	var s State
 	var m Mutation
+	var lease bool
 	switch q := intent.(type) {
 	case Enrollment:
 		homeID, err := KeyID(q.HomePublicKey)
@@ -167,6 +196,24 @@ func MatchReceipt(pin ed25519.PublicKey, epoch uint64, op string, body []byte, r
 		if err != nil || s.Fence == 0 || m.Expected.SessionKeyID != "" || s.SessionKeyID == m.Expected.HomeKeyID || s.SessionKeyID == wid {
 			return ErrUnknownOutcome
 		}
+		lease = q.newForm()
+	case Reclaim:
+		m = q.Mutation
+		s = m.Expected
+		s.Fence++
+		s.SessionKeyID, err = KeyID(q.NewSessionPublicKey)
+		if err != nil || s.Fence == 0 || m.Expected.SessionKeyID == "" || s.SessionKeyID == m.Expected.HomeKeyID || s.SessionKeyID == wid {
+			return ErrUnknownOutcome
+		}
+		lease = true
+	case Yield:
+		m = q.Mutation
+		s = m.Expected
+		if s.SessionKeyID == "" || s.Fence == math.MaxUint64 {
+			return ErrUnknownOutcome
+		}
+		s.Fence++
+		s.SessionKeyID = ""
 	case Advance:
 		m = q.Mutation
 		s = m.Expected
@@ -206,7 +253,7 @@ func MatchReceipt(pin ed25519.PublicKey, epoch uint64, op string, body []byte, r
 	}
 	s.JournalSequence = a.State.JournalSequence
 	s.LastReceiptDigest = ReceiptDigest(r)
-	if a.ID != m.ID || a.PredecessorDigest != m.Expected.LastReceiptDigest || a.State != s {
+	if a.ID != m.ID || a.PredecessorDigest != m.Expected.LastReceiptDigest || a.State != s || (a.LeaseSeconds != 0) != lease {
 		return ErrUnknownOutcome
 	}
 	return nil

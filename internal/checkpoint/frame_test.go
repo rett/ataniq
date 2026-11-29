@@ -28,7 +28,7 @@ func TestAdvanceFrameBudget(t *testing.T) {
 	requireOK(t, err)
 	a, err := VerifyReceipt(public(f.witness), r)
 	requireOK(t, err)
-	r, err = c.Claim(t.Context(), Claim{Mutation{fixtureID("claim"), a.State}, public(f.session)})
+	r, err = c.Claim(t.Context(), Claim{Mutation: Mutation{fixtureID("claim"), a.State}, NewSessionPublicKey: public(f.session)})
 	requireOK(t, err)
 	a, err = VerifyReceipt(public(f.witness), r)
 	requireOK(t, err)

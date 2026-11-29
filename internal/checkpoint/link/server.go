@@ -338,7 +338,9 @@ func (s *Server) dispatch(ctx context.Context, w Witness, a cp.Administration, e
 			return nil, err
 		}
 		return []frame.Message{frame.New(frame.Granted)}, nil
-	case frame.Claim, frame.Advance:
+	case frame.SessionRead, frame.OwnerSlotStatus:
+		return s.slotView(ctx, w, a, m)
+	case frame.Claim, frame.Advance, frame.Yield, frame.Reclaim:
 		if w == nil {
 			return nil, cp.ErrRefused
 		}
@@ -356,7 +358,7 @@ func (s *Server) dispatch(ctx context.Context, w Witness, a cp.Administration, e
 			return nil, err
 		}
 		receipt, err = w.RawSubmit(ctx, slot, f[1], operation[m.Kind], f[2], f[3], f[4])
-	case frame.Enroll, frame.Release, frame.Retire:
+	case frame.Enroll, frame.Release, frame.Retire, frame.OwnerPolicy, frame.OwnerReclaimAck:
 		if a == nil {
 			return nil, cp.ErrRefused
 		}
@@ -375,6 +377,16 @@ func (s *Server) dispatch(ctx context.Context, w Witness, a cp.Administration, e
 			receipt, err = a.Release(ctx, q)
 		case cp.Retirement:
 			receipt, err = a.Retire(ctx, q)
+		case cp.PolicySet, cp.ReclaimAck:
+			slots, ok := a.(cp.SlotAdministration)
+			if !ok {
+				return nil, cp.ErrRefused
+			}
+			if p, isPolicy := q.(cp.PolicySet); isPolicy {
+				receipt, err = slots.SetPolicy(ctx, p)
+			} else {
+				receipt, err = slots.AckReclaim(ctx, q.(cp.ReclaimAck))
+			}
 		default:
 			return nil, frame.ErrProtocol
 		}
@@ -385,6 +397,60 @@ func (s *Server) dispatch(ctx context.Context, w Witness, a cp.Administration, e
 		return nil, err
 	}
 	return []frame.Message{frame.New(frame.Receipt, receipt.Body, receipt.Signature)}, nil
+}
+
+// slotView serves the two signed views of a slot's reclaim bookkeeping: the
+// home's session-read, which also proves possession of a session key, and the
+// owner's slot-status.
+func (s *Server) slotView(ctx context.Context, w Witness, a cp.Administration, m frame.Message) ([]frame.Message, error) {
+	f := m.Fields
+	op := operation[m.Kind]
+	ownerOp := m.Kind == frame.OwnerSlotStatus
+	if ownerOp != (a != nil) {
+		return nil, cp.ErrRefused
+	}
+	q, session, err := cp.ParseSlotRequest(op, f[0], s.witnessKeyID)
+	if err != nil {
+		return nil, frame.ErrProtocol
+	}
+	if !s.limits.allow(ownerOp, ordinary) {
+		return nil, cp.ErrUnavailable
+	}
+	var v cp.View
+	if ownerOp {
+		slots, ok := a.(cp.SlotAdministration)
+		if !ok {
+			return nil, cp.ErrRefused
+		}
+		v, err = slots.SlotStatus(ctx, q)
+	} else {
+		if q.Slot != s.slot {
+			return nil, cp.ErrRefused
+		}
+		reader, ok := w.(cp.SessionReader)
+		if !ok {
+			return nil, cp.ErrRefused
+		}
+		if err := authenticate(ctx, w, q.Slot, f[1], f[0], f[2]); err != nil {
+			return nil, err
+		}
+		if cp.VerifySignature(cp.SessionNamespace, session, f[0], f[3]) != nil {
+			return nil, &cp.Reason{Kind: cp.Unauthorized}
+		}
+		v, err = reader.SessionReadHome(ctx, q, f[1], session)
+	}
+	// A signed inhibited view carries recoverable evidence; the client derives
+	// ErrUnavailable from its guard field.
+	if err != nil {
+		if _, verr := cp.VerifySlotView(s.witnessPin, op, q, v); !errors.Is(err, cp.ErrUnavailable) || !errors.Is(verr, cp.ErrUnavailable) {
+			return nil, err
+		}
+	}
+	current, err := json.Marshal(v.Current)
+	if err != nil {
+		return nil, err
+	}
+	return []frame.Message{frame.New(frame.View, current), frame.New(frame.Fresh, v.Fresh.Body, v.Fresh.Signature), frame.New(frame.Prior, nil, nil)}, nil
 }
 
 func exactJSON(b []byte, out any) bool {

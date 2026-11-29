@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"ataniq/internal/assignment"
 )
@@ -19,6 +20,12 @@ type grant struct {
 type accepted struct {
 	request []byte
 	receipt Receipt
+	// session is the key that signed a yield: the session is gone once the
+	// yield commits, and an exact retry still has to verify against it.
+	session ed25519.PublicKey
+	// control marks the receipt of an owner control operation. It belongs to the
+	// control chain, not to the slot's State chain.
+	control bool
 }
 type enrollment struct {
 	state         State
@@ -26,6 +33,7 @@ type enrollment struct {
 	home, session ed25519.PublicKey
 	history       map[ID]accepted
 	claimed       map[string]bool
+	ctl           *Control
 }
 
 // Memory is an explicitly configured, deterministic test witness. Its handles
@@ -42,6 +50,9 @@ type Memory struct {
 	inhibited, loseReply       bool
 	transformNextReply         func(Receipt) Receipt
 	receiptCount, receiptLimit uint64
+	now                        func() time.Time
+	started                    time.Time
+	noticeReady                bool
 }
 
 func NewMemory(witness string, epoch uint64, key ed25519.PrivateKey) (*Memory, error) {
@@ -52,7 +63,24 @@ func NewMemory(witness string, epoch uint64, key ed25519.PrivateKey) (*Memory, e
 	if err != nil {
 		return nil, err
 	}
-	return &Memory{witness: witness, epoch: epoch, key: newMemoryKey(key, witnessProfile), keyID: id, grants: make(map[Slot]grant), slots: make(map[Slot]*enrollment), fenced: make(map[Slot]map[ID]bool)}, nil
+	return &Memory{witness: witness, epoch: epoch, key: newMemoryKey(key, witnessProfile), keyID: id, grants: make(map[Slot]grant), slots: make(map[Slot]*enrollment), fenced: make(map[Slot]map[ID]bool),
+		now: time.Now, started: time.Now()}, nil
+}
+
+// SetClock replaces the witness's clock and restarts its leases from it, as a
+// witness restart does. The default is the system clock. Call it before use.
+func (w *Memory) SetClock(now func() time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.now, w.started = now, now()
+}
+
+// SetNoticeReady states whether the pushed notice path is configured and
+// tested. Automatic reclaim cannot be turned on until it is.
+func (w *Memory) SetNoticeReady(ready bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.noticeReady = ready
 }
 
 // Grant installs an independently selected home pin for the exact slot. A
@@ -237,15 +265,17 @@ func (w *Memory) HasReceipt(ctx context.Context, slot Slot, id ID) (bool, error)
 	if e == nil {
 		return false, nil
 	}
-	_, ok := e.history[id]
-	return ok, nil
+	// A read shows receipts of the slot's State chain only, so the owner's
+	// control receipts are not in this index.
+	saved, ok := e.history[id]
+	return ok && !saved.control, nil
 }
 
 // read snapshots both ends of the challenged view under the witness lock.
 func (w *Memory) read(q ReadRequest, e *enrollment, pin ed25519.PublicKey) (View, error) {
 	// Current comes from the live slot even when Prior names an older head.
 	v := View{Current: e.state}
-	if history, ok := e.history[q.ReceiptID]; ok {
+	if history, ok := e.history[q.ReceiptID]; ok && !history.control {
 		r := cloneReceipt(history.receipt)
 		v.Prior = &r
 	}
@@ -279,7 +309,7 @@ func (e *enrollment) retry(id ID, b []byte) (Receipt, bool, error) {
 	if !ok {
 		return Receipt{}, false, nil
 	}
-	if !bytes.Equal(saved.request, b) {
+	if saved.control || !bytes.Equal(saved.request, b) {
 		return Receipt{}, true, &Reason{Kind: MutationConflict}
 	}
 	if ReceiptDigest(saved.receipt) != e.state.LastReceiptDigest {
@@ -288,10 +318,20 @@ func (e *enrollment) retry(id ID, b []byte) (Receipt, bool, error) {
 	return cloneReceipt(saved.receipt), true, nil
 }
 
+// commitOpts are the parts of a commit that differ by operation.
+type commitOpts struct {
+	// after runs once the state is set, whether or not the reply is lost.
+	after func(receiptDigest string)
+	// lease puts L in the receipt: the new claim form and a reclaim.
+	lease bool
+	// retrySession is kept with the request for a later exact retry.
+	retrySession ed25519.PublicKey
+}
+
 // commit runs under mu. All fallible encoding precedes the state change.
 // The signed result links to the previous receipt. The new receipt digest
 // then becomes part of the next mutation's exact CAS predecessor.
-func (w *Memory) commit(e *enrollment, op string, id ID, body []byte, s State, session ed25519.PublicKey) (Receipt, error) {
+func (w *Memory) commit(e *enrollment, op string, id ID, body []byte, s State, session ed25519.PublicKey, o commitOpts) (Receipt, error) {
 	if w.fenced[s.Slot][id] {
 		return Receipt{}, ErrNotApplied
 	}
@@ -304,7 +344,10 @@ func (w *Memory) commit(e *enrollment, op string, id ID, body []byte, s State, s
 		return Receipt{}, &Reason{Kind: CounterExhausted}
 	}
 	s.JournalSequence = w.receiptCount + 2
-	a := ackRecord{recordHeader{1, op, s.Slot.Authority, w.keyID}, idString(id), RequestDigest(body), recordState(s)}
+	a := ackRecord{recordHeader: recordHeader{1, op, s.Slot.Authority, w.keyID}, ID: idString(id), RequestDigest: RequestDigest(body), Result: recordState(s)}
+	if o.lease {
+		a.LeaseSeconds = seconds(SessionLease)
+	}
 	b, err := encode(a)
 	if err != nil {
 		return Receipt{}, err
@@ -316,13 +359,16 @@ func (w *Memory) commit(e *enrollment, op string, id ID, body []byte, s State, s
 	r := Receipt{b, sig}
 	s.LastReceiptDigest = ReceiptDigest(r)
 	w.receiptCount++
-	if op == "claim" {
+	if op == "claim" || op == "reclaim" {
 		e.claimed[s.SessionKeyID] = true
 	}
 	e.state = s
 	e.session = slices.Clone(session)
-	e.history[id] = accepted{slices.Clone(body), r}
+	e.history[id] = accepted{slices.Clone(body), r, slices.Clone(o.retrySession), false}
 	w.slots[s.Slot] = e
+	if o.after != nil {
+		o.after(s.LastReceiptDigest)
+	}
 	if w.loseReply {
 		w.loseReply = false
 		return Receipt{}, ErrUnknownOutcome
@@ -371,8 +417,8 @@ func (a admin) Enroll(ctx context.Context, q Enrollment) (Receipt, error) {
 			return Receipt{}, &Reason{Kind: EnrollmentConflict}
 		}
 	}
-	e := &enrollment{headerBytes: slices.Clone(q.HeaderBytes), home: slices.Clone(g.key), history: make(map[ID]accepted), claimed: make(map[string]bool)}
-	return w.commit(e, "enroll", q.ID, b, s, nil)
+	e := &enrollment{headerBytes: slices.Clone(q.HeaderBytes), home: slices.Clone(g.key), history: make(map[ID]accepted), claimed: make(map[string]bool), ctl: &Control{}}
+	return w.commit(e, "enroll", q.ID, b, s, nil, commitOpts{})
 }
 
 func (c *client) Claim(ctx context.Context, q Claim) (Receipt, error) {
@@ -432,6 +478,11 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 	case Claim:
 		m = q.Mutation
 		claimed = q.NewSessionPublicKey
+	case Reclaim:
+		m = q.Mutation
+		claimed = q.NewSessionPublicKey
+	case Yield:
+		m = q.Mutation
 	case Advance:
 		m = q.Mutation
 		successor = q.Next
@@ -456,7 +507,8 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 	}
 	session := e.session
 	sessionID := e.state.SessionKeyID
-	if op == "claim" {
+	switch op {
+	case "claim", "reclaim":
 		session = claimed
 		if err := checkSessionRole(session, e.home, w.key.public); err != nil {
 			return Receipt{}, err
@@ -465,6 +517,13 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 		if err != nil {
 			return Receipt{}, err
 		}
+	case "yield":
+		// After the yield commits no session remains. An exact retry still
+		// verifies against the key that signed it.
+		if saved, ok := e.history[m.ID]; ok {
+			session = saved.session
+		}
+		sessionID = ""
 	}
 	if len(session) == 0 || !homeProfile.verify(e.home, b, homeSig) || !sessionProfile.verify(session, b, sessionSig) {
 		return Receipt{}, &Reason{Kind: Unauthorized}
@@ -476,7 +535,7 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 			return Receipt{}, err
 		}
 		fence := m.Expected.Fence
-		if op == "claim" {
+		if op != "advance" {
 			fence++
 		}
 		if fence != e.state.Fence || e.state.SessionKeyID != sessionID {
@@ -495,18 +554,59 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 	}
 	s := e.state
 	s.Revision++
-	if op == "claim" {
+	opts := commitOpts{}
+	touch := func() { e.ctl.Touch(w.now()) }
+	switch op {
+	case "claim":
 		if s.Fence == math.MaxUint64 {
 			return Receipt{}, &Reason{Kind: CounterExhausted}
 		}
 		if len(e.session) != 0 || e.claimed[sessionID] {
 			return Receipt{}, &Reason{Kind: SessionConflict}
 		}
+		q := intent.(Claim)
+		if err := e.ctl.CheckClaim(q); err != nil {
+			return Receipt{}, err
+		}
 		s.Fence++
 		s.SessionKeyID = sessionID
-	} else {
+		opts.lease = q.newForm()
+		opts.after = func(d string) { touch(); e.ctl.AfterClaim(q, d) }
+	case "reclaim":
+		if s.Fence == math.MaxUint64 {
+			return Receipt{}, &Reason{Kind: CounterExhausted}
+		}
+		q := intent.(Reclaim)
+		if len(e.session) == 0 {
+			return Receipt{}, &Reason{Kind: SessionConflict} // an ordinary claim applies
+		}
+		remaining := e.ctl.Remaining(w.now(), w.started)
+		if err := e.ctl.CheckReclaim(q, &remaining, e.claimed[sessionID]); err != nil {
+			return Receipt{}, err
+		}
+		s.Fence++
+		s.SessionKeyID = sessionID
+		opts.lease = true
+		opts.after = func(d string) { touch(); e.ctl.AfterReclaim(q, d) }
+	case "yield":
+		if s.Fence == math.MaxUint64 {
+			return Receipt{}, &Reason{Kind: CounterExhausted}
+		}
+		q := intent.(Yield)
+		if err := e.ctl.CheckYield(q); err != nil {
+			return Receipt{}, err
+		}
+		s.Fence++
+		s.SessionKeyID = ""
+		opts.retrySession = e.session
+		opts.after = func(string) { e.ctl.AfterYield(q) }
+		session = nil
+	default:
 		if s.Head.Sequence == math.MaxUint64 {
 			return Receipt{}, &Reason{Kind: CounterExhausted}
+		}
+		if err := e.ctl.CheckAdvance(); err != nil {
+			return Receipt{}, err
 		}
 		expected := s.Head
 		expected.Sequence++
@@ -515,8 +615,9 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 			return Receipt{}, &Reason{Kind: InvalidSuccessor}
 		}
 		s.Head = successor
+		opts.after = func(string) { touch() }
 	}
-	return w.commit(e, op, m.ID, b, s, session)
+	return w.commit(e, op, m.ID, b, s, session, opts)
 }
 func (a admin) Release(ctx context.Context, m Mutation) (Receipt, error) {
 	return a.end(ctx, "release", m, "")
@@ -561,5 +662,5 @@ func (a admin) end(ctx context.Context, op string, m Mutation, disposition strin
 	if op == "retire" {
 		s.Status = Retired
 	}
-	return w.commit(e, op, m.ID, b, s, nil)
+	return w.commit(e, op, m.ID, b, s, nil, commitOpts{})
 }

@@ -39,11 +39,13 @@ func (w *Memory) ReopenForTest() *Memory {
 	defer w.mu.Unlock()
 	next := &Memory{witness: w.witness, epoch: w.epoch, key: w.key, keyID: w.keyID,
 		grants: maps.Clone(w.grants), slots: maps.Clone(w.slots), fenced: maps.Clone(w.fenced),
-		inhibited: w.inhibited, receiptCount: w.receiptCount, receiptLimit: w.receiptLimit}
+		inhibited: w.inhibited, receiptCount: w.receiptCount, receiptLimit: w.receiptLimit,
+		now: w.now, started: w.now(), noticeReady: w.noticeReady}
 	for slot, e := range w.slots {
 		entry := *e
 		entry.history = maps.Clone(e.history)
 		entry.claimed = maps.Clone(e.claimed)
+		entry.ctl = e.ctl.Clone()
 		next.slots[slot] = &entry
 	}
 	for slot, ids := range w.fenced {

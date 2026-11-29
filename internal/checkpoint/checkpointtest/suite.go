@@ -13,6 +13,7 @@ import (
 	"math"
 	"math/rand"
 	"testing"
+	"time"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/wire"
@@ -42,6 +43,19 @@ type Harness struct {
 	// verifier verbatim. Adapters without this capability must provide a hook
 	// returning an error wrapping errors.ErrUnsupported with the reason.
 	RawSubmit func(ctx context.Context, slot cp.Slot, home ed25519.PublicKey, op string, body, homeSig, sessionSig []byte) (cp.Receipt, error)
+
+	// The hooks below serve the yield, reclaim, advance-hold and owner-control
+	// suites. An adapter that runs those suites must offer all three: a missing
+	// hook fails them, so no named case can go unrun by being skipped.
+	//
+	// SetClock gives the witness a clock and starts its leases from it, as a
+	// witness start does. SetNoticeReady states whether the pushed notice path
+	// is ready; it is not persisted. Slots is the owner's policy, acknowledgement
+	// and slot-status capability, and Connect returns clients that are
+	// cp.SessionClient.
+	SetClock       func(func() time.Time)
+	SetNoticeReady func(bool)
+	Slots          cp.SlotAdministration
 }
 
 type Factory func(*testing.T, ed25519.PrivateKey) Harness
