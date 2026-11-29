@@ -223,6 +223,11 @@ func TestNoWordsForACodeNothingSends(t *testing.T) {
 		"inject-not-offered": true, "viewer-ticket-not-offered": true, "writer-ticket-not-offered": true,
 		"messages-off": true, "offline": true, ReasonWriterOff: true,
 	}
+	// The console's managed adapter chooses among the reasons of a directory
+	// row (TestCF02 in cmd/ataniq-console).
+	for c := range directoryReasons {
+		sent[c] = true
+	}
 	for _, c := range daemonCodes(t) {
 		sent[c] = true
 	}
