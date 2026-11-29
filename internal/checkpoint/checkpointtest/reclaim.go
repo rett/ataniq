@@ -288,6 +288,39 @@ func RunReclaim(t *testing.T, factory Factory) {
 			t.Fatal("policy off did not stick")
 		}
 	})
+	t.Run("NoticeLostRefusesReclaim", func(t *testing.T) {
+		// The owner learns of a reclaim from the pushed notice, which describes
+		// the witness's run and not its journal: a policy that is on does not
+		// let a reclaim through while the notice path is not ready.
+		s := startSessions(t, factory)
+		h, st := s.ready(true)
+		o := reclaimOpts{counter: 1, boot: "boot-A", class: cp.ClassRestart, head: launch(5)}
+		s.setNotice(false)
+		s.lapse()
+		second := s.next(h, "second")
+		_, err := s.reclaim(second, st, "no notice", o)
+		wantReason(t, err, cp.ErrRefused, cp.NoticeNotReady)
+		if s.current(h, "unchanged") != st || !s.status(h, "policy kept").AutoReclaim {
+			t.Fatal("a refused reclaim changed the slot or the policy")
+		}
+		// A witness that restarts with the path broken still opens and replays
+		// the policy that was on, and still refuses.
+		s.restart()
+		s.lapse()
+		second = s.next(h, "after restart")
+		if info := s.status(h, "after restart"); !info.AutoReclaim || info.NoticeReady {
+			t.Fatalf("status after restart: %+v", info)
+		}
+		_, err = s.reclaim(second, st, "no notice after restart", o)
+		wantReason(t, err, cp.ErrRefused, cp.NoticeNotReady)
+		// Policy off is reported as the reason when it is the one that applies.
+		s.policy(h, "off", false)
+		_, err = s.reclaim(second, st, "reclaim while off", o)
+		wantReason(t, err, cp.ErrRefused, cp.PolicyOff)
+		s.setNotice(true)
+		s.policy(h, "on again", true)
+		s.reclaimOK(second, st, "notice back", o)
+	})
 	t.Run("IdentifierGrammar", func(t *testing.T) {
 		// The home chooses these identifiers and the owner reads them on a
 		// terminal: printable ASCII without a space, 1 to 128 bytes.

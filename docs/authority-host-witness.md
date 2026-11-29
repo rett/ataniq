@@ -282,14 +282,17 @@ owner decides when to rely on them. Until the owner turns the policy on, the
 witness behaves as it did.
 
 **What the witness checks for a reclaim**, in one transaction: the slot policy
-is on; the state in the statement equals the current state and a session is
-present; the session has been silent for at least L, **7 minutes** on the
-witness's own clock (a restart of the witness, and every claim, reclaim,
-advance and session-signed read, restart the lease); the reclaim counter is
-exactly the slot's recorded count plus one; the stated class (`reboot` or
-`restart`) matches the comparison of the boot identifier with the one recorded
-at the last claim or reclaim (when none is recorded the class is accepted and
-recorded as `unverified`); fewer than 3 reclaims since the owner's last
+is on; the witness's notice path is ready in this run (it is not saved, so a
+witness that restarts with the path broken refuses with `notice-not-ready` even
+though the policy is on, and keeps replaying its journal); the state in the
+statement equals the current state and a session is present; the session has
+been silent for at least L, **7 minutes** on the witness's own clock (a
+restart of the witness, and every claim, reclaim, advance and session-signed
+read, restart the lease); the reclaim counter is exactly the slot's recorded
+count plus one; the stated class (`reboot` or `restart`) matches the
+comparison of the boot identifier with the one recorded at the last claim or
+reclaim (when none is recorded the class is accepted and recorded as
+`unverified`); fewer than 3 reclaims since the owner's last
 acknowledgement; the new session key was never used on the slot; the witness
 is not inhibited; and the launch-log head is not below the highest sequence
 the witness saw for that log. A yield, a reclaim and the new claim form all

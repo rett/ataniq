@@ -580,6 +580,10 @@ func (w *Memory) accept(ctx context.Context, slot Slot, home ed25519.PublicKey, 
 		if len(e.session) == 0 {
 			return Receipt{}, &Reason{Kind: SessionConflict} // an ordinary claim applies
 		}
+		// The owner relies on the pushed notice to learn of a reclaim.
+		if e.ctl.AutoReclaim && !w.noticeReady {
+			return Receipt{}, &Reason{Kind: NoticeNotReady}
+		}
 		remaining := e.ctl.Remaining(w.now(), w.started)
 		if err := e.ctl.CheckReclaim(q, &remaining, e.claimed[sessionID]); err != nil {
 			return Receipt{}, err
