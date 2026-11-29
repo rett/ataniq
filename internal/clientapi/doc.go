@@ -127,6 +127,25 @@
 // reads a "unsupported-protocol" answer from a server without version 2 as
 // that refusal, never retrying with version 1.
 //
+// # Attach tickets
+//
+// A handler wrapped by [Attach.Wrap] serves [OpAttachIssue] and [OpAttachOpen]
+// for a target whose capabilities list them. A desk opens one stream per attach
+// attempt, asks for a ticket with params {"v":1,"launch","mode"} and redeems
+// it on that same stream with {"v":1,"redemption","token","launch","mode"}.
+// The decoders are strict: exactly those members, spelled exactly, once each.
+// Only the "viewer" mode is issued; "writer" is "forbidden" and never reaches
+// the backend. The ticket is the issuer's private [Ticket]: principal,
+// device, session, enrollment and policy revisions, target, the full launch
+// ID, the mode, the [ConnHash] of the issuing stream and the expiry, with
+// only the hash of the token. A ticket redeemed on another stream, by another
+// principal, with a changed channel, or for another launch or mode is
+// "forbidden" and spends nothing. An unredeemed ticket ends after 30 seconds
+// ([DefaultTicketTTL], on the clock of [AttachOptions]) or with its stream
+// ([Attach.ConnClosed]); a redeemed one keeps the launch's single slot until
+// [Attach.Drain]. The first owner device to ask reserves the slot, another
+// asker is "attach-busy", and a principal below the owner is "forbidden".
+//
 // # Wire
 //
 // One JSON object per line, UTF-8, each line ended by a single LF. A request
