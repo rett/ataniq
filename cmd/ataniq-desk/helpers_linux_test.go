@@ -37,13 +37,12 @@ func TestN4(t *testing.T) {
 // childModes are the programs this test binary runs when the broker's tests
 // start it with one argument: the process-wide effects (non-dumpable, a
 // cleared environment, a seccomp filter) must not touch the test process.
-var childModes = map[string]func(){}
+var childModes = map[string]func() int{}
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 {
 		if f, ok := childModes[os.Args[1]]; ok {
-			f()
-			os.Exit(0)
+			os.Exit(f())
 		}
 	}
 	os.Exit(m.Run())

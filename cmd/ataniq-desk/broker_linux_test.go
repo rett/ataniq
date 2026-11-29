@@ -26,7 +26,7 @@ func init() {
 	// The real hardening, then what is left: the dumpable flag and the
 	// environment. run stops at its terminal check, with stdin and stdout
 	// that are not terminals.
-	childModes["harden"] = func() {
+	childModes["harden"] = func() int {
 		d := &deps{
 			stdin: nil, stdout: nil, stderr: os.Stderr,
 			dumpable: setNonDumpable, environ: os.Environ, setEnv: clearEnv,
@@ -38,6 +38,7 @@ func init() {
 		for _, kv := range os.Environ() {
 			os.Stdout.WriteString("env=" + kv + "\n")
 		}
+		return 0
 	}
 
 	n4Case("BrokerNotDumpable", func(t *testing.T) {
@@ -363,5 +364,6 @@ func init() {
 	})
 }
 
-// execAllowed names the files that may start a process: none yet.
-var execAllowed = map[string]bool{}
+// execAllowed names the files that may start a process: the one that starts
+// the renderers, from the broker's own binary.
+var execAllowed = map[string]bool{"views_linux.go": true}

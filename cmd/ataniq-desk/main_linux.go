@@ -9,7 +9,23 @@ import (
 	"ataniq/internal/peercred"
 )
 
+// renderArg is the one argument that makes this binary a renderer.
+const renderArg = "render"
+
+// isRenderer reports whether the process was started as a renderer: its
+// argument list is the program name and render, nothing else. The broker is
+// started by sshd as a login shell, with -c and the client's command or with
+// nothing, so a client cannot make a broker of itself a renderer; and a
+// renderer started by hand refuses at once, because its descriptors are not
+// pipes.
+func isRenderer(args []string) bool {
+	return len(args) == 2 && args[1] == renderArg
+}
+
 func main() {
+	if isRenderer(os.Args) {
+		os.Exit(renderMain())
+	}
 	os.Exit(run(os.Args, &deps{
 		stdin:      os.Stdin,
 		stdout:     os.Stdout,
