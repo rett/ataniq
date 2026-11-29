@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -21,43 +22,57 @@ const PathEnvSyntax = "env-syntax"
 // "HIT incomplete env-source <file>".
 const PathEnvSource = "env-source"
 
-// envFile is a file that sets variables, and the syntax it is read in.
+// PathEnvXDG is the name of the incomplete hit for a profile that sets
+// XDG_CONFIG_HOME to a value the check cannot use (one it cannot resolve,
+// or one given by a file reached only by sourcing, after the sources were
+// resolved): "HIT incomplete env-xdg <file>". It is never waivable: whether
+// the folders below that variable were scanned depends on other files, not
+// on the bytes of this one, so no hash of this file pins it.
+const PathEnvXDG = "env-xdg"
+
+// envFile is a file that sets variables, and the syntax it is read in. For a
+// shell file, fish says the invoking shell is fish: the dialect is the
+// startup entry's, and every file it sources is read in it, whatever the
+// file is called (a fish config that links to a file without the .fish
+// suffix sets variables with set -x, and nothing else does). It is part of
+// the key of a parse (see parseKey).
 type envFile struct {
 	rel    string
 	syntax envSyntax
+	fish   bool
 }
 
 // envFiles are the system files that set variables for every login or
 // service.
 var envFiles = []envFile{
-	{"etc/environment", syntaxEnvFile},
-	{"etc/profile", syntaxShell}, {"etc/bash.bashrc", syntaxShell},
-	{"etc/zsh/zshenv", syntaxShell}, {"etc/zsh/zprofile", syntaxShell},
-	{"etc/zsh/zshrc", syntaxShell}, {"etc/zsh/zlogin", syntaxShell},
-	{"etc/systemd/system.conf", syntaxSystemd}, {"etc/systemd/user.conf", syntaxSystemd},
+	{"etc/environment", syntaxEnvFile, false},
+	{"etc/profile", syntaxShell, false}, {"etc/bash.bashrc", syntaxShell, false},
+	{"etc/zsh/zshenv", syntaxShell, false}, {"etc/zsh/zprofile", syntaxShell, false},
+	{"etc/zsh/zshrc", syntaxShell, false}, {"etc/zsh/zlogin", syntaxShell, false},
+	{"etc/systemd/system.conf", syntaxSystemd, false}, {"etc/systemd/user.conf", syntaxSystemd, false},
 }
 
 // envDirs are folders whose regular files set variables, one level deep.
 var envDirs = []envFile{
-	{"etc/profile.d", syntaxShell},
-	{"etc/environment.d", syntaxEnvFile},
-	{"usr/lib/environment.d", syntaxEnvFile},
-	{"etc/systemd/system.conf.d", syntaxSystemd},
-	{"etc/systemd/user.conf.d", syntaxSystemd},
+	{"etc/profile.d", syntaxShell, false},
+	{"etc/environment.d", syntaxEnvFile, false},
+	{"usr/lib/environment.d", syntaxEnvFile, false},
+	{"etc/systemd/system.conf.d", syntaxSystemd, false},
+	{"etc/systemd/user.conf.d", syntaxSystemd, false},
 }
 
 // homeEnvFiles are a home's shell profiles and environment files, and
 // homeEnvDirs its folders of them.
 var (
 	homeEnvFiles = []envFile{
-		{".profile", syntaxShell}, {".bash_profile", syntaxShell}, {".bash_login", syntaxShell},
-		{".bashrc", syntaxShell}, {".zshenv", syntaxShell}, {".zprofile", syntaxShell},
-		{".zshrc", syntaxShell}, {".zlogin", syntaxShell}, {".pam_environment", syntaxPam},
-		{".config/fish/config.fish", syntaxShell},
+		{".profile", syntaxShell, false}, {".bash_profile", syntaxShell, false}, {".bash_login", syntaxShell, false},
+		{".bashrc", syntaxShell, false}, {".zshenv", syntaxShell, false}, {".zprofile", syntaxShell, false},
+		{".zshrc", syntaxShell, false}, {".zlogin", syntaxShell, false}, {".pam_environment", syntaxPam, false},
+		{".config/fish/config.fish", syntaxShell, true},
 	}
 	homeEnvDirs = []envFile{
-		{".config/environment.d", syntaxEnvFile},
-		{".config/fish/conf.d", syntaxShell},
+		{".config/environment.d", syntaxEnvFile, false},
+		{".config/fish/conf.d", syntaxShell, true},
 	}
 )
 
@@ -100,8 +115,8 @@ const PathEnvFile = "env-file"
 // it) and each file a profile sources (see startup and sourcePaths: a
 // literal absolute path, or one that starts with $HOME, ~ or
 // $XDG_CONFIG_HOME, resolved in each home; a path the check cannot resolve
-// is the hit "incomplete env-source <file>", never passed over, except
-// in a function body, where it is the note "deferred-source <file>"). A
+// is the hit "incomplete env-source <file>", never passed over, one in a
+// function body included). A
 // required EnvironmentFile= that is not there is the hit
 // "incomplete env-file <path>"; an optional one ('-') is passed over.
 //
@@ -126,6 +141,7 @@ func (c *Checker) CheckEnv() {
 		}
 		c.walk(d.rel, 1, func(e *wentry) bool {
 			if e.isRegular() || e.isLink() {
+				c.markWalked(e)
 				s.scan(e.rel, d.syntax)
 			}
 			return false
@@ -171,11 +187,13 @@ func (s *envScan) drain() {
 // manager's context (a manager configuration file); once per file.
 func (s *envScan) scan(rel string, syn envSyntax) {
 	p, r := s.parse(rel, syn)
-	if r == nil || s.done[p] {
+	// A file is queued from once per syntax: the same file read in another
+	// syntax is another parse, with its own EnvironmentFile= lines.
+	if r == nil || s.done[parseKey(syn, false, p)] {
 		return
 	}
-	s.done[p] = true
-	s.envFiles(show(p), r.files, manager{})
+	s.done[parseKey(syn, false, p)] = true
+	s.envFiles(show(clean(rel)), r.files, manager{})
 }
 
 // unit reads the files systemd reads for one unit in the manager m, in
@@ -193,11 +211,11 @@ func (s *envScan) unit(files []string, m manager) {
 	s.done[key] = true
 	var refs []unitRef
 	for _, f := range files {
-		p, r := s.parse(f, syntaxSystemd)
+		_, r := s.parse(f, syntaxSystemd)
 		if r == nil {
 			continue
 		}
-		refs = appendUnitRefs(refs, show(p), r)
+		refs = appendUnitRefs(refs, show(clean(f)), r)
 	}
 	for _, x := range refs {
 		s.envFiles(x.unit, []envRef{x.envRef}, m)
@@ -225,14 +243,33 @@ func appendUnitRefs(refs []unitRef, shown string, r *envParse) []unitRef {
 	return refs
 }
 
+// parseKey is the key of what the file at the resolved path p sets in the
+// syntax syn, in the run's parse cache and the marks of what was scanned. A
+// file is a different parse in each syntax (a profile reached as an
+// EnvironmentFile=, a unit linked as a startup file) and, as a shell file, in
+// each dialect (fish, or the POSIX family, by the shell that reaches it: see
+// envFile): a mark or a cache entry of one never stands for another,
+// whichever scan reads the file first.
+func parseKey(syn envSyntax, fish bool, p string) string {
+	d := "0"
+	if fish && syn == syntaxShell {
+		d = "1" // the dialect only means something to a shell file
+	}
+	return strconv.Itoa(int(syn)) + d + "\x00" + p
+}
+
 // parse resolves the file rel of the root and returns its resolved path
 // and what it sets in the syntax syn, read and parsed once per run: its
-// provider-key names are reported, and its syntax trouble too, on the
-// first read. A file that cannot be read is reported and nil; so is a
-// masked file (a link to /dev/null), which is empty.
+// provider-key names are reported, and its syntax trouble too, for each name
+// the file is reached by (the first read, and a later access by another
+// name served from the cache). The hits name the path the file was reached
+// by; the read log keeps each name and whether a link was on the way, on
+// every access, which is all a waiver asks (see Checker.waived). A file that
+// cannot be read is reported and nil; so is a masked file (a link to
+// /dev/null), which is empty.
 func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	c := s.c
-	p, err := c.t.resolve(rel)
+	p, linked, err := c.t.resolveLinked(rel)
 	if err != nil {
 		c.unreadable(rel, err)
 		return "", nil
@@ -240,36 +277,41 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	if p == "dev/null" {
 		return p, nil
 	}
-	// A systemd file may also be a linked startup file, parsed in another syntax.
-	key := p
-	if syn == syntaxSystemd {
-		key = "systemd\x00" + p
-	}
+	at := show(clean(rel))
+	c.t.reads.reached(c.t.key(clean(rel)), c.t.key(p), linked)
+	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
+	key := parseKey(syn, false, p)
 	if r := c.parsed[key]; r != nil {
+		s.report(at, r)
 		return p, r
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
 	if err != nil {
-		c.unreadable(p, err)
+		c.unreadable(rel, err)
 		return p, nil
 	}
 	r := &envParse{}
 	text := string(data)
 	if syn == syntaxSystemd && !HostUnitTextSafe(text) {
-		c.hit(KindUnit, show(p), UnitSyntax)
+		c.hit(KindUnit, at, UnitSyntax)
 	} else {
-		*r = parseEnv(syn, text, strings.HasSuffix(p, ".fish"))
+		*r = parseEnv(syn, text, false)
 	}
 	if c.t.b.hold(int64(len(key)) + r.cost()) {
 		c.parsed[key] = r
 	}
+	s.report(at, r)
+	return p, r
+}
+
+// report gives the hits of what a file sets (see parse) under the name at.
+func (s *envScan) report(at string, r *envParse) {
 	for _, n := range r.names {
-		c.hit(KindEnv, show(p), n)
+		s.c.hit(KindEnv, at, n)
 	}
 	if r.bad {
-		c.hit(KindIncomplete, PathEnvSyntax, show(p))
+		s.c.hit(KindIncomplete, PathEnvSyntax, at)
 	}
-	return p, r
 }
 
 // envFiles queues the files a unit's EnvironmentFile= lines name, in the
@@ -379,11 +421,22 @@ func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
 	}
 	c.walk(dir, 1, func(e *wentry) bool {
 		if ok, _ := path.Match(base, e.name); ok && !strings.HasPrefix(e.name, ".") {
+			c.markWalked(e)
 			found(e.rel)
 		}
 		return false
 	})
 	return true
+}
+
+// markWalked notes, for a file a walk found (a glob's match, a folder's
+// entry), that a link was on the way to it when the walk's start was reached
+// through one: the entry's path is then the resolved start's, and not the
+// path the walk was asked for (see wentry.linked).
+func (c *Checker) markWalked(e *wentry) {
+	if e.linked {
+		c.t.reads.markLinked(c.t.key(clean(e.rel)))
+	}
 }
 
 // homeOf returns the home folder p is in, or "" when it is in none: a

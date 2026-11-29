@@ -38,6 +38,51 @@ func baselineDir(o BaselineOptions) (string, error) {
 	return r.Dir, err
 }
 
+// The package allowlist is empty by rule, so --packages is optional: left
+// out, the baseline fills the other lists and keeps the source's own
+// share/packages.allow as it is.
+func TestBaselineWithoutPackages(t *testing.T) {
+	o := baselineInputs(t)
+	o.Packages = ""
+	want := readOut(t, o.Src, "share/packages.allow")
+	out, err := baselineDir(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readOut(t, out, "share/packages.allow"); got != want || len(body(got)) != 0 {
+		t.Errorf("packages.allow is %q, want the source's %q with no entry", got, want)
+	}
+	if got := body(readOut(t, out, "share/ports.allow")); !reflect.DeepEqual(got, []string{"22", "80", "443"}) {
+		t.Errorf("ports.allow %v", got)
+	}
+}
+
+// An empty --packages file is not a refusal either: the package allowlist is
+// empty by rule, so the list written holds no entry, and the other lists are
+// filled as always.
+func TestBaselineEmptyPackages(t *testing.T) {
+	for name, content := range map[string]string{"empty file": "", "comments only": "# none\n\n  # none\n"} {
+		t.Run(name, func(t *testing.T) {
+			o := baselineInputs(t)
+			writeTestFile(t, o.Packages, content, 0o644)
+			out, err := baselineDir(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := readOut(t, out, "share/packages.allow")
+			if len(body(got)) != 0 {
+				t.Errorf("packages.allow holds entries: %q", got)
+			}
+			if _, err := noaicheck.ParseList(strings.NewReader(got)); err != nil {
+				t.Errorf("packages.allow does not read back: %v", err)
+			}
+			if got := body(readOut(t, out, "share/ports.allow")); !reflect.DeepEqual(got, []string{"22", "80", "443"}) {
+				t.Errorf("ports.allow %v", got)
+			}
+		})
+	}
+}
+
 func readOut(t *testing.T, dir, rel string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, rel))
@@ -275,7 +320,6 @@ func TestBaselineRefusals(t *testing.T) {
 		{"no src", func(t *testing.T, o *BaselineOptions) { o.Src = "" }, CodeBaselineArgs, "", true},
 		{"no units", func(t *testing.T, o *BaselineOptions) { o.Units = "" }, CodeBaselineArgs, "", true},
 		{"no ports", func(t *testing.T, o *BaselineOptions) { o.Ports = "" }, CodeBaselineArgs, "", true},
-		{"no packages", func(t *testing.T, o *BaselineOptions) { o.Packages = "" }, CodeBaselineArgs, "", true},
 		{"no nft", func(t *testing.T, o *BaselineOptions) { o.NFT = "" }, CodeBaselineArgs, "", true},
 		{"stamp with a newline", func(t *testing.T, o *BaselineOptions) { o.Stamp = "a\nb" }, CodeStamp, "", true},
 		{"stamp with a hash", func(t *testing.T, o *BaselineOptions) { o.Stamp = "a #b" }, CodeStamp, "", true},
@@ -326,7 +370,6 @@ func TestBaselineRefusals(t *testing.T) {
 		{"empty units", setInput(units, ""), CodeInputEmpty, "units", false},
 		{"units of comments", setInput(units, "# none\n\n  # none\n"), CodeInputEmpty, "units", false},
 		{"empty ports", setInput(ports, "\n\n"), CodeInputEmpty, "ports", false},
-		{"empty packages", setInput(packages, "# none\n"), CodeInputEmpty, "packages", false},
 		{"empty nft", setInput(nft, ""), CodeInputEmpty, "nft", false},
 		{"blank nft", setInput(nft, "\n  \n\t\n"), CodeInputEmpty, "nft", false},
 

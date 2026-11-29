@@ -132,6 +132,10 @@ type Switcher struct {
 	// these failures: it is not run twice by one command.
 	hostStopsRan      bool
 	hostStopsFailures []string
+	// boot: this command is ah-switch boot, the one command whose
+	// requalification of current fails only for an AI finding (see Boot and
+	// requalifyCurrent).
+	boot bool
 	// crashAt, when set, is called at each point of crash; an error stops
 	// the switch there as a crash would.
 	crashAt func(point string) error

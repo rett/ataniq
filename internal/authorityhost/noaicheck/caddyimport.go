@@ -25,11 +25,16 @@ const (
 	// would refuse to start, and the check cannot know what the file would
 	// hold once it is there.
 	PathCaddyImport = "caddy-import"
+	// PathCaddyImportDepth is the name of the incomplete hit for a chain
+	// of imports stopped by maxImportDepth: "HIT incomplete
+	// caddy-import-depth <file>", the file at the bound. The files it
+	// imports are never read, so it is never waived.
+	PathCaddyImportDepth = "caddy-import-depth"
 )
 
 // maxImportDepth bounds how deep imports of imports are followed; Caddy's
-// own use nests a few levels at most. A file past it is
-// "incomplete caddy-import <file>".
+// own use nests a few levels at most. A file at the bound that imports
+// more is "incomplete caddy-import-depth <file>".
 const maxImportDepth = 8
 
 // importScan follows the files that the Caddyfiles of a release import,
@@ -85,55 +90,60 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 	}
 }
 
-// file reads the imported file rel of the root, once, and scans it.
+// file reads the imported file rel of the root, once, and scans it. Its
+// hits name the path it was imported by (rel), never the path it resolves
+// to; the read log keeps the name and whether a link was on the way on every
+// access, which is all a waiver asks (see Checker.waived). A file imported
+// again, by the same name or another, is not read, reported or followed
+// again: the log knows it has two names, and nothing waives it.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
-	p, err := c.t.resolve(rel)
+	p, linked, err := c.t.resolveLinked(rel)
 	if err == nil && p == "dev/null" {
 		return // a mask, which is empty
 	}
-	var data []byte
+	at := show(clean(rel))
+	var text string
 	if err == nil {
-		if s.done[p] {
-			return
-		}
-		if !c.t.b.entry() {
+		c.t.reads.reached(c.t.key(clean(rel)), c.t.key(p), linked)
+		if !c.t.b.entry() || s.done[p] {
 			return
 		}
 		s.done[p] = true
+		var data []byte
 		_, data, err = c.t.readFile(p, maxEnvFile)
+		text = string(data)
 	}
 	switch {
 	case err == nil:
 	case errors.Is(err, errBudget):
 		return
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
-		c.hit(KindIncomplete, PathCaddyImport, show(clean(rel)))
+		c.hit(KindIncomplete, PathCaddyImport, at)
 		return
 	default:
 		c.unreadable(rel, err)
 		return
 	}
-	shown := show(p)
-	names, bad := releaseRefs(p, string(data))
+	names, bad := releaseRefs(p, text)
 	for _, n := range names {
-		c.hit(KindEnv, shown, n)
+		c.hit(KindEnv, at, n)
 	}
 	if bad {
-		c.hit(KindIncomplete, PathReleaseSyntax, shown)
+		c.hit(KindIncomplete, PathReleaseSyntax, at)
 	}
-	for _, t := range caddyProxyTargets(string(data)) {
+	for _, t := range caddyProxyTargets(text) {
 		if !localProxyTarget(t) {
-			c.hit(KindProxy, shown, DetailOutbound)
+			c.hit(KindProxy, at, DetailOutbound)
 		}
 	}
 	if depth >= maxImportDepth {
-		if len(caddyImports(string(data))) > 0 {
-			c.hit(KindIncomplete, PathCaddyImport, shown)
+		if len(caddyImports(text)) > 0 {
+			c.hit(KindIncomplete, PathCaddyImportDepth, at)
 		}
 		return
 	}
-	s.followImports(shown, string(data), path.Dir(p), depth)
+	s.followImports(at, text, path.Dir(p), depth)
 }
 
 // caddyWords splits Caddyfile text into its lines of words. A word is

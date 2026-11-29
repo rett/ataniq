@@ -28,8 +28,10 @@ const (
 type BaselineOptions struct {
 	// Src is the deployment source folder; its etc/ and share/ are copied.
 	Src string
-	// Units is a list of unit names, Ports a list of TCP ports, Packages the
-	// output of "pacman -Qq" and NFT the output of "nft list ruleset".
+	// Units is a list of unit names, Ports a list of TCP ports and NFT the
+	// output of "nft list ruleset". Packages, the output of "pacman -Qq",
+	// is optional: the package allowlist is empty by rule, so left empty
+	// here share/packages.allow stays as the source has it.
 	Units, Ports, Packages, NFT string
 	// Out is the folder made; it must not exist. Empty means a new folder
 	// in the system's temporary folder.
@@ -77,14 +79,16 @@ const (
 // Baseline makes a scratch copy of the source folder's etc/ and share/ whose
 // allowlists are filled: units.allow from the unit names of o.Units,
 // ports.allow from the ports of o.Ports, packages.allow from the package
-// names of o.Packages and nft.digest from the listing o.NFT, by the digest
+// names of o.Packages when one is given (otherwise the source's own, empty
+// by rule, is kept) and nft.digest from the listing o.NFT, by the digest
 // function of "ah-noaicheck nft-digest". The folder can be given to build as
 // its source. It returns the folder made.
 //
 // Each input must be a regular file of at most MaxInputBytes; a blank line
 // and a line starting with "#" are left out, a line that is not a valid
 // entry of its list refuses the input, a duplicate is dropped quietly, and
-// an input that leaves no entry is refused. The entries are written sorted,
+// an input that leaves no entry is refused, except the package list, which is
+// empty by rule (a --packages file that holds none writes an empty list). The entries are written sorted,
 // under a header that says what they were taken from (and the stamp), never
 // a host name. Nothing is written into Src, and an output folder that exists
 // already, or lies in Src, is refused; the folder is made beside its place
@@ -95,7 +99,7 @@ const (
 // that a later reader sees that the digest pins a ruleset without that
 // policy; with RequireDefaultDeny such a listing is refused instead.
 func Baseline(o BaselineOptions) (BaselineResult, error) {
-	if o.Src == "" || o.Units == "" || o.Ports == "" || o.Packages == "" || o.NFT == "" {
+	if o.Src == "" || o.Units == "" || o.Ports == "" || o.NFT == "" {
 		return BaselineResult{}, refuse(true, CodeBaselineArgs, "")
 	}
 	if o.Stamp != "" && !stampPattern.MatchString(o.Stamp) {
@@ -244,7 +248,7 @@ func resolve(p string) (string, error) {
 	}
 }
 
-// baselineTexts reads the four inputs and returns the text of each file of
+// baselineTexts reads the inputs and returns the text of each file of
 // share/ that is made from them, by its path in the release, and the hooks
 // the firewall listing does not deny by default.
 func baselineTexts(o BaselineOptions) (map[string]string, []string, error) {
@@ -257,7 +261,7 @@ func baselineTexts(o BaselineOptions) (map[string]string, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	units, err := entries("units", unitData, func(line string) (string, bool) {
+	units, err := entries("units", unitData, false, func(line string) (string, bool) {
 		return line, baselineUnit.MatchString(line)
 	})
 	if err != nil {
@@ -269,7 +273,7 @@ func baselineTexts(o BaselineOptions) (map[string]string, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	portLines, err := entries("ports", portData, func(line string) (string, bool) {
+	portLines, err := entries("ports", portData, false, func(line string) (string, bool) {
 		p, err := strconv.Atoi(line)
 		return line, err == nil && p >= 1 && p <= 65535 && line == strconv.Itoa(p)
 	})
@@ -282,17 +286,20 @@ func baselineTexts(o BaselineOptions) (map[string]string, []string, error) {
 		return a < b
 	})
 
-	pkgData, err := readInput(o.Packages, "packages")
-	if err != nil {
-		return nil, nil, err
+	var packages []string
+	if o.Packages != "" {
+		pkgData, err := readInput(o.Packages, "packages")
+		if err != nil {
+			return nil, nil, err
+		}
+		packages, err = entries("packages", pkgData, true, func(line string) (string, bool) {
+			return line, packageName.MatchString(line)
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		sort.Strings(packages)
 	}
-	packages, err := entries("packages", pkgData, func(line string) (string, bool) {
-		return line, packageName.MatchString(line)
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	sort.Strings(packages)
 
 	nftData, err := readInput(o.NFT, "nft")
 	if err != nil {
@@ -320,22 +327,32 @@ func baselineTexts(o BaselineOptions) (map[string]string, []string, error) {
 			"# Sorted, no duplicate.\n#\n" +
 			"# Filled by \"ah-release baseline\" from the ports of \"ss -H -ltn\" on the host" + stamp + ".\n" +
 			strings.Join(portLines, "\n") + "\n",
-		sharePackages: "# The package allowlist of the authority host, read by ah-noaicheck (see\n" +
-			"# ../README.md). One package name per line, as pacman names it. Sorted, no\n" +
-			"# duplicate.\n#\n" +
-			"# Filled by \"ah-release baseline\" from the output of \"pacman -Qq\" on the host" + stamp + ".\n" +
-			strings.Join(packages, "\n") + "\n",
 		shareNFT: "# The SHA-256 of the normalised firewall listing, read by ah-noaicheck (see\n" +
 			"# ../README.md), the digest \"ah-noaicheck nft-digest FILE\" prints.\n#\n" +
 			"# Filled by \"ah-release baseline\" from the output of \"nft list ruleset\" on the\n" +
 			"# host" + stamp + ".\n" + warnings + digest + "\n",
 	}
 
+	if o.Packages != "" {
+		texts[sharePackages] = "# The package allowlist of the authority host, read by ah-noaicheck (see\n" +
+			"# ../README.md). One package name per line, as pacman names it. Sorted, no\n" +
+			"# duplicate.\n#\n" +
+			"# Filled by \"ah-release baseline\" from the output of \"pacman -Qq\" on the host" + stamp + ".\n" +
+			"# Filling it is the owner's choice: the rule is an empty list.\n" +
+			strings.Join(packages, "\n") + "\n"
+	}
+
 	// What is written is what the no-AI check reads back.
 	for dest, parse := range map[string]func(string) error{
-		shareUnits:    func(s string) error { _, err := noaicheck.ParseList(strings.NewReader(s)); return err },
-		sharePackages: func(s string) error { _, err := noaicheck.ParseList(strings.NewReader(s)); return err },
-		sharePorts:    func(s string) error { _, err := noaicheck.ParsePorts(strings.NewReader(s)); return err },
+		shareUnits: func(s string) error { _, err := noaicheck.ParseList(strings.NewReader(s)); return err },
+		sharePackages: func(s string) error {
+			if o.Packages == "" {
+				return nil
+			}
+			_, err := noaicheck.ParseList(strings.NewReader(s))
+			return err
+		},
+		sharePorts: func(s string) error { _, err := noaicheck.ParsePorts(strings.NewReader(s)); return err },
 		shareNFT: func(s string) error {
 			d, err := noaicheck.ParseDigest(strings.NewReader(s))
 			if err == nil && d != digest {
@@ -383,8 +400,9 @@ func readInput(path, name string) ([]byte, error) {
 // trimmed, must pass valid, and a duplicate is dropped quietly. A line over
 // maxInputLine bytes, one with a control byte (a tab or a carriage return
 // included) or a non-ASCII byte, or one that fails valid, refuses, naming
-// the line number. No entry at all is refused.
-func entries(name string, data []byte, valid func(line string) (string, bool)) ([]string, error) {
+// the line number. No entry at all is refused, unless mayBeEmpty (the package
+// list, which is empty by rule).
+func entries(name string, data []byte, mayBeEmpty bool, valid func(line string) (string, bool)) ([]string, error) {
 	text := strings.TrimSuffix(string(data), "\n")
 	seen := map[string]bool{}
 	var out []string
@@ -417,7 +435,7 @@ func entries(name string, data []byte, valid func(line string) (string, bool)) (
 			}
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && !mayBeEmpty {
 		return nil, refuse(false, CodeInputEmpty, name)
 	}
 	return out, nil

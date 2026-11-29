@@ -51,6 +51,16 @@ type owedOutcome struct {
 	// was decided: a retry of the request is a failure for as long as it
 	// is owed, and decisions stay inhibited.
 	RequalifyFailed bool `json:"requalify_failed,omitempty"`
+	// Incomplete: the release current points at qualified at a boot (its
+	// reload list, health check and no-AI check ran) but its no-AI check
+	// reported only notices (hits that are no finding: an incomplete result
+	// the owner waived, or a note) and found no AI (exit status
+	// noaicheck.ExitNoticeOnly). It is the outcome of the boot itself
+	// (direction boot, result ok: see bootIncomplete) or of a transaction
+	// the boot settled (see requalifyCurrent). Decisions run, unless the
+	// boot's inhibit is still there; the outcome is owed so that the owner
+	// looks at the notices.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // owedFile is the content of owed.json.
@@ -118,11 +128,28 @@ func (o owedOutcome) check() error {
 	return nil
 }
 
-// checkBoot is check of the outcome of a failed ah-switch boot (see
-// bootFailed): no request, no earlier release; current is the release
-// that did not qualify, empty when it could not be read; always a
-// failed requalification.
+// checkBoot is check of the outcome of an ah-switch boot owed: a failed
+// one (see bootFailed): no request, no earlier release; current is the
+// release that did not qualify, empty when it could not be read; always a
+// failed requalification. Or one whose no-AI check reported only notices (see
+// bootIncomplete): result ok, never a failed requalification, a release
+// that qualified.
 func (o owedOutcome) checkBoot() error {
+	if o.Incomplete {
+		switch {
+		case !txnPattern.MatchString(o.Txn):
+			return errors.New("txn")
+		case o.Requested != DirBoot || o.RequestID != requestID(DirBoot, o.ID):
+			return errors.New("requested or request_id")
+		case !validID(o.ID), o.CurrentID != o.ID, o.FromID != "":
+			return errors.New("a release id")
+		case o.Result != ResultOK || o.RequalifyFailed:
+			return errors.New("result")
+		case o.RestoredHealth != "" || o.ServicesStopped:
+			return errors.New("restored_health or services_stopped")
+		}
+		return nil
+	}
 	switch {
 	case !txnPattern.MatchString(o.Txn):
 		return errors.New("txn")
@@ -149,6 +176,11 @@ func validID(s string) bool {
 // all written.
 func (s *Switcher) reportOwed(o owedOutcome, ack string) error {
 	err := s.printResult(o.record())
+	if o.Incomplete {
+		if werr := s.emit("%s", incompleteLine(o.CurrentID, ack, s.decisionsAfterIncomplete())); err == nil {
+			err = werr
+		}
+	}
 	if o.RequalifyFailed {
 		when := "after the interruption"
 		if o.Direction == DirBoot {
@@ -176,6 +208,37 @@ func requalifyFailedLine(cur, ack, when string) string {
 		what = cur + " did not pass its reload, health check and no-AI check again"
 	}
 	return fmt.Sprintf("result: decisions stay inhibited: %s %s; look at the host, acknowledge the outcome with %s, then switch, or run ah-switch inhibit-clear --asked WORDS", what, when, ack)
+}
+
+// decisionsAfterIncomplete says where decisions stand after a boot whose
+// no-AI check reported only notices. They run only when no inhibit is there. The
+// boot's own record (bootReason), which a crash between the outcome and the
+// lift leaves, is taken over by the next boot, which qualifies current again:
+// only then it says "decisions stay inhibited until the next boot qualifies
+// current". Any other inhibit (a failed switch's, a journal held by it, one
+// that cannot be read) is not the boot's to promise for: it is named as it
+// was found, and stays until what put it there is settled.
+func (s *Switcher) decisionsAfterIncomplete() string {
+	in, settling, there, err := s.readInhibit()
+	switch {
+	case err != nil:
+		return fmt.Sprintf("decisions stay inhibited: %s cannot be read (%s) and is left as found", InhibitFile, describe(err))
+	case !there:
+		return "decisions run"
+	case settling != nil:
+		return fmt.Sprintf("decisions stay inhibited: %s holds the journal of transaction %s, as found, until it is settled", InhibitFile, in.Txn)
+	case in.Reason == bootReason:
+		return "decisions stay inhibited until the next boot qualifies current"
+	}
+	return fmt.Sprintf("decisions stay inhibited: %s is there as found (%s) and is not this boot's", InhibitFile, q(in.Reason))
+}
+
+// incompleteLine is the line that says current, cur, qualified after the
+// boot, with its no-AI check reporting only notices and finding no AI;
+// decisions says where decisions stand (see decisionsAfterIncomplete); ack
+// is the command that acknowledges what is owed.
+func incompleteLine(cur, ack, decisions string) string {
+	return fmt.Sprintf("result: %s: after the boot the no-AI check of %s reported only notices and found no AI; run ah-noaicheck --phase post by hand to see them, then acknowledge the outcome with %s (any switch or rollback is refused until then)", decisions, cur, ack)
 }
 
 // ackCommand is the command that acknowledges the outcomes owed: ack names
@@ -267,7 +330,7 @@ func (s *Switcher) writeOwed(owed []owedOutcome) error {
 // owed.json, replacing an outcome of the same transaction (a settling
 // that is done again), and returns the outcomes owed then. An owed.json
 // that cannot be read is an error: the outcomes it holds would be lost.
-func (s *Switcher) addOwed(rec Record, direction string, requalifyFailed bool) ([]owedOutcome, error) {
+func (s *Switcher) addOwed(rec Record, direction string, requalifyFailed, incomplete bool) ([]owedOutcome, error) {
 	return s.addOwedOutcome(owedOutcome{
 		Txn:             rec.Txn,
 		RequestID:       rec.RequestID,
@@ -283,11 +346,34 @@ func (s *Switcher) addOwed(rec Record, direction string, requalifyFailed bool) (
 		Detail:          boundDetail(rec.Detail),
 		Time:            rec.Time,
 		RequalifyFailed: requalifyFailed,
+		Incomplete:      incomplete,
 	})
 }
 
+// coalesces reports whether o, a boot's outcome with only notices (see
+// bootIncomplete), replaces old: an outcome of a boot that was not
+// acknowledged and is of the same kind, for the same release. It compares
+// the release (ID), the request id (derived from the release) and the
+// detail, which names the release and the fixed words about notices; the
+// individual notices are not compared (the outcome does not keep them: the
+// owner reads them with ah-noaicheck --phase post). A boot of another
+// release is another outcome and stays beside it. A host that boots on
+// every power cycle with a waived result would otherwise fill owed.json
+// (maxOwed) and the next healthy boot would fail on it. Only a boot's
+// notices are coalesced: a failure, a switch's or rollback's outcome and a
+// finding each owe their own outcome, a second boot with the same finding
+// included.
+func (o owedOutcome) coalesces(old owedOutcome) bool {
+	notices := func(x owedOutcome) bool {
+		return x.Direction == DirBoot && x.Incomplete && !x.RequalifyFailed && x.Result == ResultOK
+	}
+	return notices(o) && notices(old) && o.ID == old.ID && o.RequestID == old.RequestID && o.Detail == old.Detail
+}
+
 // addOwedOutcome adds the outcome o to owed.json, replacing an outcome of
-// the same transaction, and returns the outcomes owed then (see addOwed).
+// the same transaction and a boot's outcome with notices only for the same
+// release that is still owed (see coalesces), and returns the outcomes owed then (see
+// addOwed).
 func (s *Switcher) addOwedOutcome(o owedOutcome) ([]owedOutcome, error) {
 	owed, err := s.readOwed()
 	if err != nil {
@@ -295,7 +381,7 @@ func (s *Switcher) addOwedOutcome(o owedOutcome) ([]owedOutcome, error) {
 	}
 	kept := owed[:0]
 	for _, old := range owed {
-		if old.Txn != o.Txn {
+		if old.Txn != o.Txn && !o.coalesces(old) {
 			kept = append(kept, old)
 		}
 	}
@@ -536,9 +622,14 @@ func (s *Switcher) owedStatus(pending bool) ([]string, error) {
 		return nil, err
 	}
 	var lines []string
+	decisions := s.decisionsAfterIncomplete()
 	for _, o := range owed {
 		if pending {
 			lines = append(lines, fmt.Sprintf("outcome owed, not final (request %s, transaction %s): the %s %s ended %s at %s, but a transaction is still open and settling it may change this outcome; the next switch, rollback or recover settles it, then status shows the command that acknowledges it", q(o.RequestID), o.Txn, o.kind(), o.ID, o.Result, q(o.Time)))
+			continue
+		}
+		if o.Direction == DirBoot && o.Incomplete {
+			lines = append(lines, fmt.Sprintf("outcome owed (boot requalification of %s, transaction %s): after the boot at %s the no-AI check reported only notices and found no AI, so %s; run ah-noaicheck --phase post by hand to see them; %s acknowledges it, and any switch or rollback is refused until then", o.CurrentID, o.Txn, q(o.Time), decisions, ackCommand(owed)))
 			continue
 		}
 		if o.Direction == DirBoot {
@@ -552,6 +643,9 @@ func (s *Switcher) owedStatus(pending bool) ([]string, error) {
 		line := fmt.Sprintf("outcome owed (request %s, transaction %s): the %s %s ended %s at %s; the same request run again reports it, %s acknowledges it, and any other switch or rollback is refused until then", q(o.RequestID), o.Txn, o.kind(), o.ID, o.Result, q(o.Time), ackCommand(owed))
 		if o.RequalifyFailed {
 			line += "; after an interruption its release did not pass its reload, health check and no-AI check again, so decisions stay inhibited and the same request fails until it is acknowledged"
+		}
+		if o.Incomplete {
+			line += "; the boot qualified its release again after an interruption, and the no-AI check reported only notices and found no AI, so " + decisions + "; run ah-noaicheck --phase post by hand to see them"
 		}
 		lines = append(lines, line)
 	}

@@ -97,6 +97,13 @@ func newBudget(l limits) *budget {
 	return &budget{lim: l, deadline: time.Now().Add(l.time)}
 }
 
+// fork is a budget with b's limits and deadline and nothing spent: the
+// budget of one stage of a run (see Checker.stage), or of a read that must
+// not be charged to the run's (see Checker.waivers). Time stays the run's.
+func (b *budget) fork() *budget {
+	return &budget{lim: b.lim, deadline: b.deadline}
+}
+
 // out reports whether the budget is spent, checking the time.
 func (b *budget) out() bool {
 	if b.spent == "" && !time.Now().Before(b.deadline) {
@@ -157,6 +164,11 @@ func (b *budget) release(n int64) { b.memory -= n }
 type tree struct {
 	r *os.Root
 	b *budget
+	// reads keeps the hash of the bytes of each file read (see readLog);
+	// prefix, when set, is the name of the tree's root in the path a hit
+	// shows (a release folder outside the host's root).
+	reads  *readLog
+	prefix string
 }
 
 func openTree(dir string) (*tree, error) {
@@ -164,7 +176,7 @@ func openTree(dir string) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tree{r: r, b: newBudget(defaultLimits)}, nil
+	return &tree{r: r, b: newBudget(defaultLimits), reads: newReadLog()}, nil
 }
 
 func (t *tree) close() error { return t.r.Close() }
@@ -192,6 +204,14 @@ func clean(p string) string {
 // process whose root folder is the tree's root. The result holds no link
 // (barring a change while it runs) and names an existing entry.
 func (t *tree) resolve(rel string) (string, error) {
+	p, _, err := t.resolveLinks(rel, false)
+	return p, err
+}
+
+// resolveLinked is resolve, and also says whether a link was on the way: a
+// link as the last component or as any folder of rel, which the resolved
+// path no longer shows. A path with no link resolves to itself.
+func (t *tree) resolveLinked(rel string) (p string, linked bool, err error) {
 	return t.resolveLinks(rel, false)
 }
 
@@ -199,10 +219,12 @@ func (t *tree) resolve(rel string) (string, error) {
 // climb above the root is the error errEscape instead of stopping at it:
 // such a link points outside the tree that is checked.
 func (t *tree) resolveStrict(rel string) (string, error) {
-	return t.resolveLinks(rel, true)
+	p, _, err := t.resolveLinks(rel, true)
+	return p, err
 }
 
-func (t *tree) resolveLinks(rel string, strict bool) (string, error) {
+// resolveLinks resolves rel; linked is true when it followed a link.
+func (t *tree) resolveLinks(rel string, strict bool) (string, bool, error) {
 	parts := strings.Split(clean(rel), "/")
 	done := "."
 	links := 0
@@ -214,7 +236,7 @@ func (t *tree) resolveLinks(rel string, strict bool) (string, error) {
 			continue
 		case "..":
 			if strict && done == "." && links > 0 {
-				return "", &fs.PathError{Op: "resolve", Path: show(rel), Err: errEscape}
+				return "", links > 0, &fs.PathError{Op: "resolve", Path: show(rel), Err: errEscape}
 			}
 			done = clean(path.Dir(done))
 			continue
@@ -222,7 +244,7 @@ func (t *tree) resolveLinks(rel string, strict bool) (string, error) {
 		next := path.Join(done, c)
 		fi, err := t.r.Lstat(next)
 		if err != nil {
-			return "", err
+			return "", links > 0, err
 		}
 		if fi.Mode()&fs.ModeSymlink == 0 {
 			done = next
@@ -230,18 +252,18 @@ func (t *tree) resolveLinks(rel string, strict bool) (string, error) {
 		}
 		links++
 		if links > maxLinks {
-			return "", &fs.PathError{Op: "resolve", Path: show(rel), Err: errLoop}
+			return "", true, &fs.PathError{Op: "resolve", Path: show(rel), Err: errLoop}
 		}
 		target, err := t.r.Readlink(next)
 		if err != nil {
-			return "", err
+			return "", links > 0, err
 		}
 		if strings.HasPrefix(target, "/") {
 			done = "."
 		}
 		parts = append(strings.Split(target, "/"), parts...)
 	}
-	return done, nil
+	return done, links > 0, nil
 }
 
 // lstat resolves the folder of rel and stats its last component without
@@ -268,49 +290,77 @@ func (t *tree) lstat(rel string) (string, fs.FileInfo, error) {
 // so a file swapped in between is refused, not read. The bytes count
 // against the run's budget.
 func (t *tree) readFile(rel string, max int64) (string, []byte, error) {
+	p, data, _, err := t.readFileInfo(rel, max)
+	return p, data, err
+}
+
+// readFileInfo is readFile and also returns what the opened descriptor
+// says of the file (its fstat), the checked descriptor that the bytes were
+// read from: its owner and mode are the file's at the moment of the read.
+func (t *tree) readFileInfo(rel string, max int64) (string, []byte, fs.FileInfo, error) {
 	if t.b.out() {
-		return "", nil, errBudget
+		return "", nil, nil, errBudget
 	}
-	p, err := t.resolve(rel)
+	p, linked, err := t.resolveLinked(rel)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
+	}
+	// The name the file was reached by, for the waiver's rule that a file
+	// reached through a link, or by two names, is never waived.
+	t.reads.reached(t.key(clean(rel)), t.key(p), linked)
+	// Every read that gets as far as a file is logged with the hash of the
+	// bytes it returned, or with none when it failed (see readLog).
+	fail := func(fi fs.FileInfo, err error) (string, []byte, fs.FileInfo, error) {
+		if !errors.Is(err, errBudget) && !errors.Is(err, fs.ErrNotExist) {
+			t.reads.add(t.key(p), "", fi, &hitKey{KindUnreadable, describe(err)})
+		}
+		return p, nil, nil, err
 	}
 	lfi, err := t.r.Lstat(p)
 	if err != nil {
-		return p, nil, err
+		return fail(nil, err)
 	}
 	if !lfi.Mode().IsRegular() {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
+		return fail(nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular})
 	}
 	if testHookBeforeOpen != nil {
 		testHookBeforeOpen(p)
 	}
 	f, err := t.r.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return p, nil, err
+		return fail(nil, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return p, nil, err
+		return fail(nil, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
+		return fail(fi, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular})
 	}
 	if !os.SameFile(lfi, fi) {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errChanged}
+		return fail(fi, &fs.PathError{Op: "read", Path: show(p), Err: errChanged})
 	}
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if !t.b.read(int64(len(data))) {
-		return p, nil, errBudget
+		return p, nil, nil, errBudget
 	}
 	if err != nil {
-		return p, nil, err
+		return fail(fi, err)
 	}
 	if int64(len(data)) > max {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errTooLarge}
+		// The file is too large to parse. Its hash is of the whole of it,
+		// read from the same descriptor, so that the owner can waive "HIT
+		// unreadable <file> file too large" at the content he looked at.
+		sum, ok := t.sumLarge(f, data)
+		if !ok {
+			return p, nil, nil, errBudget
+		}
+		t.reads.add(t.key(p), sum, fi, &hitKey{KindUnreadable, describe(errTooLarge)})
+		return p, nil, nil, &fs.PathError{Op: "read", Path: show(p), Err: errTooLarge}
 	}
-	return p, data, nil
+	t.reads.add(t.key(p), sumOf(data), fi, nil)
+	return p, data, fi, nil
 }
 
 // testHookBeforeOpen, set by a test only, runs between the type check and
@@ -329,6 +379,12 @@ type wentry struct {
 	typ   fs.FileMode // its type bits: fs.ModeDir, fs.ModeSymlink, 0 for a regular file, ...
 	depth int         // 1 for an entry of the folder the walk starts at
 	dirfd int         // its folder's descriptor, open while the entry is visited
+	// linked says a link was on the way to the walk's start (the start, or a
+	// folder above it, is a link): every entry is then reached through a link
+	// and shows the resolved path of the start, not the path the walk was asked
+	// for. A link inside the walk is never followed, so none is on the way
+	// below the start.
+	linked bool
 }
 
 func (e *wentry) isDir() bool     { return e.typ == fs.ModeDir }
@@ -504,13 +560,15 @@ func (t *tree) next(d *dirStream) ([]dent, int64, error) {
 // following a link, so a walk never follows a link and always ends. A
 // folder that cannot be read is passed to fail, one that went away is not.
 // The start's own error is returned (with the resolved start when there is
-// one), not passed to fail. Every entry counts against the budget; once it
+// one), not passed to fail. Each entry says whether a link was on the way to
+// the start (wentry.linked): its path is then the resolved start's. Every
+// entry counts against the budget; once it
 // is spent the walk stops and returns errBudget.
 func (t *tree) walk(start string, maxDepth int, visit func(e *wentry) bool, fail func(rel string, err error)) (p string, deep bool, err error) {
 	if t.b.out() {
 		return "", false, errBudget
 	}
-	p, err = t.resolve(start)
+	p, linked, err := t.resolveLinked(start)
 	if err != nil {
 		return "", false, err
 	}
@@ -519,7 +577,7 @@ func (t *tree) walk(start string, maxDepth int, visit func(e *wentry) bool, fail
 		return p, false, err
 	}
 	defer f.Close()
-	w := walker{t: t, maxDepth: maxDepth, visit: visit, fail: fail}
+	w := walker{t: t, maxDepth: maxDepth, visit: visit, fail: fail, linked: linked}
 	if err := w.dir(int(f.Fd()), p, 1); err != nil {
 		return p, w.deep, err
 	}
@@ -532,6 +590,7 @@ type walker struct {
 	visit    func(e *wentry) bool
 	fail     func(rel string, err error)
 	deep     bool
+	linked   bool // a link was on the way to the start (see wentry.linked)
 }
 
 // dir visits the entries of the open folder fd, at path dir and depth.
@@ -568,7 +627,7 @@ func (w *walker) batch(fd int, dir string, depth int, batch []dent) error {
 		if !w.t.b.entry() {
 			return errBudget
 		}
-		e := wentry{rel: path.Join(dir, d.name), name: d.name, typ: d.typ, depth: depth, dirfd: fd}
+		e := wentry{rel: path.Join(dir, d.name), name: d.name, typ: d.typ, depth: depth, dirfd: fd, linked: w.linked}
 		if d.untyped {
 			w.fail(e.rel, &fs.PathError{Op: "stat", Path: show(e.rel), Err: errUntyped})
 		}

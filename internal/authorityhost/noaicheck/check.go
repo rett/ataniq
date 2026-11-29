@@ -42,11 +42,22 @@ const (
 	PathBudget  = "budget"
 )
 
-// findingKinds are the kinds of a hit that is a finding: something the check
-// found. Every other kind (policy, incomplete, unreadable, unit-link, and any
-// later one) says the check could not cover a place, and makes the run
-// incomplete.
-var findingKinds = []string{KindBinary, KindTool, KindCredential, KindEnv, KindProcess, KindUnit, KindPort, KindPackage, KindNFT, KindProxy}
+// kindIsFinding is the one table of what every kind of a hit says: true for
+// something the check found (the direct AI tests, binary, tool, credential,
+// env, process and the forbidden packages, and the findings of the host's
+// allowlists and firewall, unit, port, nft, proxy), false for a kind that
+// says the check could not cover a place (policy, incomplete, unreadable,
+// unit-link), which makes the run incomplete. Both are findings, unless the
+// owner waived the incomplete one (see Hit.Class and Checker.Report); the
+// table says which of the two a hit is, for Report.Complete. A kind in no
+// entry (a later one) is a finding all the same, never a quiet pass, and
+// the run is incomplete.
+var kindIsFinding = map[string]bool{
+	KindBinary: true, KindTool: true, KindCredential: true, KindEnv: true,
+	KindProcess: true, KindUnit: true, KindPort: true, KindPackage: true,
+	KindNFT: true, KindProxy: true,
+	KindPolicy: false, KindIncomplete: false, KindUnreadable: false, KindUnitLink: false,
+}
 
 // DetailEmpty is the detail of a policy hit for an empty allowlist; a
 // release without share/nft.digest has the detail "missing" (DetailMissing).
@@ -71,17 +82,25 @@ type Report struct {
 	Notes    []string `json:"notes"`
 	Complete bool     `json:"complete"`
 	Phase    string   `json:"phase,omitempty"` // the phase RunPhase ran
+
+	// classes says what each hit is, once the owner's waivers were read:
+	// a finding, a notice (waived) or a note (see Class and ClassOf).
+	classes map[Hit]Class
 }
 
-// NotePackagesNotEnforced is the note of an empty package allowlist.
+// NotePackagesNotEnforced is the note of an empty package allowlist. The
+// allowlist stays empty by rule, so the note neither makes the run
+// incomplete nor, with RequirePolicy, becomes a hit.
 const NotePackagesNotEnforced = "packages not enforced"
 
 // Checker runs the checks over one tree with one release's lists.
 type Checker struct {
 	// RequirePolicy turns each policy a release leaves unset into a hit of
 	// kind "policy" instead of a note or a silent default: an empty
-	// units.allow, packages.allow or ports.allow, and no share/nft.digest.
-	// The switch always sets it; a person checking by hand may not.
+	// units.allow or ports.allow, and no share/nft.digest. An empty
+	// packages.allow is not one: it stays empty by rule and is only the
+	// note "packages not enforced". The switch always sets RequirePolicy;
+	// a person checking by hand may not.
 	RequirePolicy bool
 
 	t       *tree
@@ -99,10 +118,18 @@ type Checker struct {
 	su      *startupScan    // the startup files, once read (see startup)
 	funcs   map[string]bool // the shell functions that add their argument to PATH
 
-	witnessRelease bool // candidate carries the outbound-only witness
-	binScanned     bool
-	binHits        []string // paths named like an agent tool
-	toolHits       []string // paths named like an installer or runtime
+	// TrustedUID is the user whose files are the host's own: 0, root. The
+	// waiver file and the folders above it must be this user's (see
+	// waivers). A test sets it to the user that owns its fixture.
+	TrustedUID uint32
+
+	waiver         *waiverSet // the waiver file, once read (see waivers)
+	witnessRelease bool       // candidate carries the outbound-only witness
+	forks          []*budget  // the budgets of the stages RunPhase gave their own (see stage)
+	binScanned     bool       // the direct places of scanBinaries are done
+	binWalked      bool       // so are its open-ended walks
+	binHits        []string   // paths named like an agent tool
+	toolHits       []string   // paths named like an installer or runtime
 }
 
 // Open opens the tree beneath rootDir for the checks; close it with Close.
@@ -123,28 +150,95 @@ func Open(rootDir string, lists *Lists) (*Checker, error) {
 		udirs: map[string]*udir{}, parsed: map[string]*envParse{}}, nil
 }
 
+// LimitEntries sets how many folder entries the run may list and queue
+// before its budget is spent, instead of the default (far above any host).
+// A budget is the run's and each of its stages' (see stage), so the limit
+// holds for each. Call it before the first check; a caller that must show
+// the report of a run whose budget is spent (a test) does.
+func (c *Checker) LimitEntries(n int64) {
+	l := c.t.b.lim
+	l.entries = n
+	c.t.b = newBudget(l)
+}
+
 // Close releases the tree.
 func (c *Checker) Close() error { return c.t.close() }
 
-// Report returns the hits and notes gathered so far. When the run's budget
-// is spent its last hit is "incomplete budget <limit>".
+// Report returns the hits and notes gathered so far. When a budget of the
+// run is spent its last hit is "incomplete budget <limit>", once for each
+// limit spent (see stage).
 func (c *Checker) Report() Report {
 	r := Report{Hits: slices.Clone(c.hits), Notes: slices.Clone(c.notes), Complete: !c.partial}
-	if c.t.b.spent != "" {
-		r.Hits = append(r.Hits, Hit{Kind: KindIncomplete, Path: PathBudget, Detail: c.t.b.spent})
-	}
-	for _, h := range r.Hits {
-		if !slices.Contains(findingKinds, h.Kind) {
-			r.Complete = false
+	for _, b := range append(slices.Clone(c.forks), c.t.b) {
+		if b.spent == "" {
+			continue
+		}
+		if h := (Hit{Kind: KindIncomplete, Path: PathBudget, Detail: b.spent}); !slices.Contains(r.Hits, h) {
+			r.Hits = append(r.Hits, h)
 		}
 	}
+	// A waiver file that cannot be used is a finding of its own, and
+	// nothing is waived by it.
+	if p := c.waivers().problem; p != "" {
+		if h := (Hit{Kind: KindIncomplete, Path: PathWaivers, Detail: p}); !slices.Contains(r.Hits, h) {
+			r.Hits = append(r.Hits, h)
+		}
+	}
+	r.classes = make(map[Hit]Class, len(r.Hits))
+	for _, h := range r.Hits {
+		if !kindIsFinding[h.Kind] {
+			r.Complete = false
+		}
+		cls := h.Class()
+		if cls == ClassFinding {
+			ok, why := c.waived(h)
+			if ok {
+				cls = ClassNotice
+			}
+			if _, file, _ := h.Waivable(); why != "" {
+				if n := NoteWaiverRefused + why + ": " + file; !slices.Contains(r.Notes, n) {
+					r.Notes = append(r.Notes, n)
+				}
+			}
+		}
+		r.classes[h] = cls
+	}
 	return r
+}
+
+// stage runs f on a budget of its own: the limits of the run's budget, its
+// deadline, and counters that start at zero. The direct tests of an AI
+// agent (see RunPhase) each run so, so that the entries, bytes or memory a
+// walk or an oversized folder spends cannot be taken from a test that runs
+// after it. What a stage spends is reported like the run's own budget (see
+// Report), as "incomplete budget <limit>".
+func (c *Checker) stage(f func()) {
+	base := c.t.b
+	b := base.fork()
+	c.forks = append(c.forks, b)
+	c.t.b = b
+	defer func() { c.t.b = base }()
+	f()
 }
 
 // hit records a hit once. Each counts against the run's memory budget; once
 // that is spent no more is kept, and the report ends with the budget hit.
 func (c *Checker) hit(kind, rel, detail string) {
+	c.emit(kind, rel, detail, false)
+}
+
+// emit is hit with fromRead: the hit is the one a logged read of the file
+// gave, which is known by the error that came from that read (errTooLarge,
+// which only readFileInfo returns), never by the hit's text: another error
+// can have the same words (EFBIG is "file too large"). Only an unreadable
+// hit made from a read can be the hit that a read gave.
+func (c *Checker) emit(kind, rel, detail string, fromRead bool) {
 	h := Hit{Kind: kind, Path: rel, Detail: detail}
+	// A hit a waiver can pin is checked against the read log (see
+	// readLog.attest): the read that gave it, or none.
+	if reason, file, ok := h.Waivable(); ok {
+		c.t.reads.attest(file, reason, h.Detail, kind == KindUnreadable, fromRead)
+	}
 	if c.seen[h] {
 		return
 	}
@@ -187,7 +281,7 @@ func (c *Checker) unreadable(rel string, err error) {
 		c.hit(KindIncomplete, show(clean(rel)), DetailType)
 		return
 	}
-	c.hit(KindUnreadable, show(clean(rel)), describe(err))
+	c.emit(KindUnreadable, show(clean(rel)), describe(err), errors.Is(err, errTooLarge))
 }
 
 // walk walks the tree from start (see tree.walk) and reports what keeps it
@@ -220,16 +314,32 @@ func (c *Checker) RunAll(listing []byte) Report {
 	return r
 }
 
-// WriteText writes the report as lines: one "HIT kind path [detail]" per hit,
-// one "NOTE text" per note, "RUN complete" or "RUN incomplete", and a final
-// "ok" or "FAILED n hit(s)". A field
-// that holds anything but printable ASCII (a space, a control byte, any
-// other Unicode), a quote or a backslash is written quoted with Go's ASCII
-// escapes, so that a planted name cannot forge a line or the terminal.
+// WriteText writes the report as lines, each hit marked by its class: "HIT
+// kind path [detail]" for a finding, "NOTICE kind path [detail]" for an
+// incomplete result the owner waived, "NOTE kind path [detail]" for a note
+// (an unlisted package); then one "NOTE text" per note that is not a hit,
+// "RUN complete" or "RUN incomplete", and a final line: "ok" with no hit,
+// "FAILED n hit(s)" with n findings, otherwise "ok with" the notices and
+// notes counted. A field that holds anything but printable ASCII (a space, a
+// control byte, any other Unicode), a quote or a backslash is written quoted
+// with Go's ASCII escapes, so that a planted name cannot forge a line or
+// the terminal.
 func (r Report) WriteText(w io.Writer) error {
 	var b strings.Builder
+	var findings, notices, notes int
 	for _, h := range r.Hits {
-		b.WriteString("HIT " + field(h.Kind) + " " + field(h.Path))
+		switch r.ClassOf(h) {
+		case ClassNotice:
+			b.WriteString("NOTICE ")
+			notices++
+		case ClassNote:
+			b.WriteString("NOTE ")
+			notes++
+		default:
+			b.WriteString("HIT ")
+			findings++
+		}
+		b.WriteString(field(h.Kind) + " " + field(h.Path))
 		if h.Detail != "" {
 			b.WriteString(" " + field(h.Detail))
 		}
@@ -243,35 +353,54 @@ func (r Report) WriteText(w io.Writer) error {
 	} else {
 		b.WriteString("RUN incomplete\n")
 	}
-	if len(r.Hits) == 0 {
+	switch {
+	case len(r.Hits) == 0:
 		b.WriteString("ok\n")
-	} else {
-		fmt.Fprintf(&b, "FAILED %d hit(s)\n", len(r.Hits))
+	case findings > 0:
+		fmt.Fprintf(&b, "FAILED %d hit(s)\n", findings)
+	default:
+		var parts []string
+		if notices > 0 {
+			parts = append(parts, fmt.Sprintf("%d notice(s)", notices))
+		}
+		if notes > 0 {
+			parts = append(parts, fmt.Sprintf("%d note(s)", notes))
+		}
+		b.WriteString("ok with " + strings.Join(parts, " and ") + "\n")
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
-// WriteJSON writes the report as one JSON object with "result" ("ok" or
-// "failed"), "complete", the phase (when one ran), the count, the hits and
-// the notes.
+// WriteJSON writes the report as one JSON object with "result" ("ok" with
+// no hit, "failed" with a finding, "notice" when every hit is a notice or a
+// note), "complete", the phase (when one ran), the count of hits, the hits,
+// each with its "class" ("finding", "notice" for a waived hit or "note"),
+// and the notes.
 func (r Report) WriteJSON(w io.Writer) error {
+	type jsonHit struct {
+		Hit
+		Class Class `json:"class"`
+	}
 	out := struct {
-		Result   string   `json:"result"`
-		Complete bool     `json:"complete"`
-		Phase    string   `json:"phase,omitempty"`
-		Count    int      `json:"count"`
-		Hits     []Hit    `json:"hits"`
-		Notes    []string `json:"notes"`
-	}{"ok", r.Complete, r.Phase, len(r.Hits), r.Hits, r.Notes}
-	if out.Hits == nil {
-		out.Hits = []Hit{}
+		Result   string    `json:"result"`
+		Complete bool      `json:"complete"`
+		Phase    string    `json:"phase,omitempty"`
+		Count    int       `json:"count"`
+		Hits     []jsonHit `json:"hits"`
+		Notes    []string  `json:"notes"`
+	}{"ok", r.Complete, r.Phase, len(r.Hits), []jsonHit{}, r.Notes}
+	for _, h := range r.Hits {
+		out.Hits = append(out.Hits, jsonHit{h, r.ClassOf(h)})
 	}
 	if out.Notes == nil {
 		out.Notes = []string{}
 	}
 	if len(r.Hits) > 0 {
-		out.Result = "failed"
+		out.Result = "notice"
+		if len(r.AIFindings()) > 0 {
+			out.Result = "failed"
+		}
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

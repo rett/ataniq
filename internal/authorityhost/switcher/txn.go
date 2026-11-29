@@ -32,6 +32,11 @@ type txn struct {
 	// checked again before the inhibit is removed (unless the journal
 	// says that failed already: j.RequalifyFailed).
 	requalify bool
+	// incomplete: ah-switch boot qualified current again and its no-AI
+	// check reported only notices and found no AI (see requalifyCurrent).
+	// Kept in memory only: a crash before the outcome is owed qualifies
+	// current again, which finds the same.
+	incomplete bool
 }
 
 func (t *txn) close() {
@@ -565,7 +570,7 @@ func (s *Switcher) settle(ctx context.Context, t *txn) (int, bool) {
 	// settles it; only the owner's acknowledgement takes it back (a retry
 	// of the same request reports it, see answerOwed), never the result
 	// line below.
-	owed, err := s.addOwed(rec, t.j.Direction, t.j.RequalifyFailed)
+	owed, err := s.addOwed(rec, t.j.Direction, t.j.RequalifyFailed, t.incomplete)
 	if err != nil {
 		return unresolved(OwedFile+" not written", err)
 	}
@@ -615,6 +620,9 @@ func (s *Switcher) settle(ctx context.Context, t *txn) (int, bool) {
 		s.emit("%s", requalifyFailedLine(rec.CurrentID, ackCommand(owed), "after the interruption"))
 		return ExitFailed, true
 	}
+	if t.incomplete {
+		s.emit("%s", incompleteLine(rec.CurrentID, ackCommand(owed), s.decisionsAfterIncomplete()))
+	}
 	if rec.Result == ResultOK {
 		return ExitOK, true
 	}
@@ -649,6 +657,22 @@ func (s *Switcher) requalifyCurrent(ctx context.Context, t *txn, cur string, cur
 	if errors.Is(err, errCrashed) {
 		return err
 	}
+	// At boot only an AI finding fails the qualification: a no-AI check
+	// whose hits are all notices (see noaicheck.Hit.Class) leaves the
+	// transaction as decided. Its outcome is owed marked incomplete, so
+	// that status and the output say it; any other command passes it with
+	// the notices printed (see postCheck).
+	if s.boot && checkFailed && incompleteOnly(err) {
+		if cur == t.j.OldCurrent {
+			t.j.OldUnits = units
+		} else {
+			t.j.CandidateUnits = units
+		}
+		t.incomplete = true
+		t.note("after the boot, the no-AI check of %s reported only notices and found no AI (%s)", linkText(cur), noAINotices)
+		s.printf("boot: %s passed its reload list and health check, and its no-AI check reported only notices and found no AI (%s)", linkText(cur), noAINotices)
+		return nil
+	}
 	t.j.RequalifyFailed = true
 	if checkFailed {
 		t.j.Check = CheckFailed
@@ -663,7 +687,7 @@ func (s *Switcher) requalifyCurrent(ctx context.Context, t *txn, cur string, cur
 // check and the post-activation no-AI check (the program check names) of
 // the release current points at (cur), verified again as the switch's
 // trust says, and returns the first failure; checkFailed says it was the
-// no-AI check's. A test's crash (see crash) returns errCrashed. intro begins the line that says it runs. The verdict of an
+// no-AI check's (the release's units are returned with it). A test's crash (see crash) returns errCrashed. intro begins the line that says it runs. The verdict of an
 // earlier post-activation check is never reused: the firewall and the
 // listeners may have changed since.
 func (s *Switcher) qualifyAgain(ctx context.Context, check checkRef, cur string, curOK bool, intro string) (units []string, checkFailed bool, err error) {
@@ -693,7 +717,9 @@ func (s *Switcher) qualifyAgain(ctx context.Context, check checkRef, cur string,
 		return nil, false, err
 	}
 	if err := s.postCheck(ctx, check, rel); err != nil {
-		return nil, true, err
+		// The units are returned with the failure: an incomplete-only
+		// result of the check at boot is not a failure (see Boot).
+		return rel.units, true, err
 	}
 	return rel.units, false, nil
 }

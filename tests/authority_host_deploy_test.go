@@ -7,6 +7,8 @@ package tests
 // never show.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"os"
 	"os/exec"
@@ -15,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"ataniq/internal/authorityhost/noaicheck"
 )
 
 const (
@@ -953,6 +957,123 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 	if !strings.Contains(ahFlat(string(readme)), "until then a retry only reports") {
 		t.Error("README.md does not say that a retry only reports the owed outcome until the ack")
 	}
+	// The no-AI check's package allowlist, exit statuses, the boot rule and the
+	// owner's waiver, as the README says them.
+	rf := ahFlat(string(readme))
+	for _, want := range []string{
+		"share/packages.allow ships empty and stays so: it is not a policy the check needs filled.",
+		"packages.allow: empty on purpose, and never filled from a baseline: the owner's rule is that the authority host has no package allowlist, so an unlisted package is a note, and forbidden-packages.list is the package control. An empty list never makes a check fail, --require-policy included.",
+		"An empty packages.allow is the rule: it is only NOTE packages not enforced, in every phase and also with --require-policy.",
+		"(an empty packages.allow is not one: it stays empty by rule)",
+		"An empty packages.allow is a NOTE in every case and does not make the run incomplete.",
+		"An empty packages.allow is not an unenforced policy.",
+		"--packages is optional: the package allowlist is empty by rule",
+		"**Packages.** Not collected: the list stays empty.",
+		"The allowlist packages.allow stays empty by rule, so the check prints NOTE packages not enforced and any other package is only that note.",
+		"The prevention is that nobody logs in and the egress filter; the package allowlist is empty by rule and is no control.",
+		"What remains for it is forbidden-packages.list (a package that installs it) and the egress filter.",
+		"an access control list or a capability that lets another user write them is not seen",
+	} {
+		if !strings.Contains(rf, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
+	// No statement says that the package allowlist is a control, is filled from
+	// the baseline, or that an empty one is a hit.
+	for _, gone := range []string{
+		"the package allowlist cover", "left to the package allowlist", "with --require-policy any of the three empty is a hit",
+		"an empty packages.allow is a hit", "units.allow, packages.allow or ports.allow", "from the four files", "with the four files replaced",
+		// The location rule is withdrawn: a deferred source and a root-only place
+		// are findings like any other incomplete result.
+		"stops a boot's decisions only when a non-root actor could have caused it",
+		"a place whose every file and folder is owned by root",
+		"which a non-root actor could have caused", "the line NOTE deferred-source <file>, which is not a hit",
+		// A waiver is by the path a file was reached by, and a line is replaced, never appended.
+		"NOTE waiver not applied, the file and the folders above it", ">> /etc/authority-host/noaicheck-waivers", "owed.json then holds one incomplete outcome per boot",
+	} {
+		if strings.Contains(rf, gone) {
+			t.Errorf("README.md still says %q", gone)
+		}
+	}
+	// The no-AI check's exit statuses and the boot rule: only an AI finding
+	// stops decisions at boot, and the other hits are owed.
+	for _, want := range []string{
+		"Exit status: 0 clean; 1 a hit that is a finding; 3 hits, and none of them a finding (notices and notes only",
+		"A switch, a rollback, ah-switch boot and ah-release check fail on 1; a status of 3 is a notice: they pass it, and boot owes it",
+		"#### Boot requalification",
+		"Only a real AI finding stops decisions at boot.",
+		"incomplete: true",
+		"There is no seat notice path in the switch today",
+		"a no-AI check that exits with a finding or with any status but 0 and 3",
+		"Exit status 3 (notices and notes only) passes, and the step line says passed (phase pre) with notices",
+		"the run says RUN incomplete, and exits 1: that hit is a finding unless the owner waived it (then NOTICE, RUN incomplete, and exit 3 when nothing else is a finding)",
+		"Every hit is a finding, and the exit status is 1, unless it is",
+		"Where a file lies makes no incomplete result a lesser one; only a waiver of a root-owned file under /etc or /usr (next section) accepts one.",
+		"The order is part of the check. The direct AI tests run first, each to completion and on a budget of its own, before any open-ended walk",
+		"The test for a binary is a lookup: in each of those folders the check asks for each name by name and never lists the folder",
+		"it adds HIT incomplete budget LIMIT (a finding that no waiver covers) to the hits, and the report still lists what the direct tests found.",
+		"also when its no-AI check reported only notices, which are owed",
+		"a no-AI check at boot that reported only notices included (its result is owed, see \"Boot requalification\")",
+		"also records the outcome as it was decided, owes it with incomplete: true, and lets decisions run",
+		// The owner's waiver of an incomplete result: its file, its line, its modes,
+		// and what can never be waived.
+		"### Waiving an incomplete result",
+		"The owner can waive an incomplete result that is about **one file**, in /etc/authority-host/noaicheck-waivers.",
+		"The file and every folder above it must be owned by root and not writable by group or others, and no link",
+		"REASON PATH SHA256",
+		"REASON is the word of the hit that says why the check is not complete, and no other: unreadable for HIT unreadable /path ..., and for HIT incomplete NAME /path the NAME, one of path, env-syntax, env-source and release-syntax (not the word incomplete: a line names the reason, so a waiver for one reason covers no other reason for the same file; env-file, env-xdg and caddy-import are never waivable, see below);",
+		"A line waives only the hit that logged read gave: the log keeps, with each read, the hit it gave (the reason and the detail), and a hit at the same path from anything else (a walk, a folder's open, the release tree's failure) is never waived and marks the path as conflicting, so that no line waives anything at it. A hit about a required file that is not there (env-file, caddy-import) has no file to hash and is never waivable.",
+		"HIT incomplete caddy-import <path> | a file a Caddyfile of the candidate release imports (pre, post) that is not there (no waiver covers it: no file was read)",
+		"a required file that is not there, an XDG_CONFIG_HOME the check could not use or an input that is not a regular file can never be waived",
+		"HIT incomplete env-xdg <file> | a startup file sets XDG_CONFIG_HOME to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved (no waiver covers it: whether the folders below it were scanned depends on other files, not on the bytes of this one)",
+		"is HIT incomplete env-xdg <file> for the file that gives it, which no waiver covers",
+		"SHA256 is the 64 lower-case hexadecimal digits of the bytes of that file, the first field of sha256sum's output",
+		"What a line pins is the bytes the check **itself read** from the file in the run",
+		"**The rule is narrow.** A line waives a hit only when all of these hold:",
+		"the path of the hit, **exactly as the check reached it**, is under /etc or /usr;",
+		"no part of that path is a symbolic link, and the check passed through no link to reach it: not as the file, not as a folder of its path, and not as a folder link at the start of the walk or glob that found it",
+		"the file was reached by **one name**",
+		"every folder from the root down and the file itself are owned by root and not writable by group or others",
+		"the sha256 of the bytes the check parsed is the line's.",
+		"Nothing is followed, aliased or judged name by name.",
+		"NOTE waiver not applied, REASON: PATH",
+		"a link is on the way to the file, the file is reached by two names or",
+		"A legitimate file that a distribution reaches only through a link cannot be waived",
+		"A file in a home, one reached through a link or by two names, and one in a folder that is not root's are never waived.",
+		"### After a package update, before a reboot",
+		"run the boot check dry after the update and before the reboot",
+		"--phase post --root / --release \"$rel\" --require-policy --nft-listing \"$d/nft-ruleset\"",
+		"0, or 3 (notices and notes only, each waived or harmless): reboot.",
+		"never waivable. Fix what it names",
+		"NOTE waiver not applied",
+		"Waive such a file only when its owner (root) has read it and knows what the source resolves to.",
+		"One bad line makes the whole file malformed, and nothing it names is waived.",
+		"The owner writes a line **after he read the file himself**, as root, from a copy that nobody else can change (the hash and the reading are of the same bytes).",
+		"d=$(mktemp -d /root/waive.XXXXXX)",
+		"cp -p \"$f\" \"$d/copy\"",
+		"less \"$d/copy\"",
+		"sha=$(sha256sum \"$d/copy\" | cut -d' ' -f1)",
+		// The recipe replaces the line for the same reason and path, and never appends one.
+		"The recipe **replaces** the line for the same reason and path and never appends a second one",
+		"w=/etc/authority-host/noaicheck-waivers",
+		"{ test ! -e \"$w\" || grep -v -F -e \"env-source $f \" \"$w\"; } > \"$d/new\"",
+		"printf 'env-source %s %s\\n' \"$f\" \"$sha\" >> \"$d/new\"",
+		"install -m 0644 -o root -g root \"$d/new\" \"$w\"",
+		"Without the ack the next boot does the same; a boot whose check reports only the same notices for the same release replaces the earlier boot's outcome that is still owed, so owed.json holds one outcome for them, not one per boot",
+		"rm -r \"$d\"",
+		"The next check prints NOTICE incomplete env-source /etc/profile.d/x.sh in place of the HIT.",
+		"HIT incomplete waivers untrusted, malformed or unreadable",
+		"Never waivable, because no file pins them: the budget (entries, bytes, time, memory, nesting), a walk's depth, an import chain stopped at its depth bound (caddy-import-depth), a required file that is not there (env-file, caddy-import), an XDG_CONFIG_HOME the check could not use (env-xdg: whether the folders below it were scanned depends on other files, not on the bytes of the one that sets it), an input that is not a regular file, the process list, the package database, the firewall listing, a unit link, a policy of the release and the waiver file itself.",
+		"HIT incomplete caddy-import-depth <file>",
+		"A source in a function body in a startup file that the check cannot resolve is HIT incomplete env-source FILE too, no longer a NOTE deferred-source.",
+		"An incomplete result is a finding wherever it is: only the owner's waiver of a root-owned, link-free file under /etc or /usr, by its sha256, accepts one",
+		"The check is a **tripwire** for the owner's own mistakes and for drift. It does not stop a local account that wants to hide a tool.",
+		"decisions stay inhibited until the next boot qualifies current",
+	} {
+		if !strings.Contains(rf, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.Contains(line, "AUTHORITY_HOST_SSH=") && !strings.Contains(line, "USER@HOST") {
 			t.Errorf("DEPLOY.md sets the host variable to a value: %s", line)
@@ -1460,5 +1581,95 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 	enable := strings.Index(boot, "systemctl enable")
 	if sum < 0 || inst < sum || enable < inst {
 		t.Errorf("README.md does not hash the root-owned copy of the unit before it is installed and enabled (positions %d %d %d)", sum, inst, enable)
+	}
+}
+
+// ahCodeBlock returns the text of the first fenced block of text that holds
+// start, from the line of start to the line of end (inclusive), with the
+// indent of the block taken off.
+func ahCodeBlock(t *testing.T, text, start, end string) string {
+	t.Helper()
+	i := strings.Index(text, start)
+	if i < 0 {
+		t.Fatalf("no %q in the text", start)
+	}
+	i = strings.LastIndex(text[:i], "\n") + 1
+	j := strings.Index(text[i:], end)
+	if j < 0 {
+		t.Fatalf("no %q after %q", end, start)
+	}
+	j += i + len(end)
+	var out []string
+	for _, l := range strings.Split(text[i:j], "\n") {
+		out = append(out, strings.TrimLeft(l, " "))
+	}
+	return strings.Join(out, "\n")
+}
+
+// ahWaiverRecipe returns the recipe of a manual (the lines from f= to rm -r),
+// made to run in dir on a made-up file: the paths of the host are replaced by
+// ones in dir, the reading with less is left out, and the owner and group of the
+// install are the caller's.
+func ahWaiverRecipe(t *testing.T, text, dir, file string) string {
+	t.Helper()
+	r := ahCodeBlock(t, text, "f=/etc/profile.d/x.sh", `rm -r "$d"`)
+	r = strings.ReplaceAll(r, "f=/etc/profile.d/x.sh", "f="+file)
+	r = strings.ReplaceAll(r, "/etc/authority-host/noaicheck-waivers", filepath.Join(dir, "waivers"))
+	r = strings.ReplaceAll(r, "/root/waive.XXXXXX", filepath.Join(dir, "waive.XXXXXX"))
+	r = strings.ReplaceAll(r, "less \"$d/copy\"\n", "")
+	r = strings.ReplaceAll(r, " -o root -g root", "")
+	return r
+}
+
+// TestAuthorityHostDeployWaiverRecipeReplaces runs the README's recipe for a
+// waiver line twice for one reason and path, after the file changed: the old
+// line must be gone (a second line for the reason and path makes the whole file
+// malformed, which the checker's own parser refuses), the lines of other
+// reasons and other paths must stay, and the file must be what the checker reads.
+func TestAuthorityHostDeployWaiverRecipeReplaces(t *testing.T) {
+	for _, name := range []string{"deploy/authority-host/README.md"} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(root(t), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			file := filepath.Join(dir, "x.sh")
+			waivers := filepath.Join(dir, "waivers")
+			other := "unreadable " + file + " " + strings.Repeat("a", 64) + "\n"
+			sibling := "env-source " + file + ".other " + strings.Repeat("b", 64) + "\n"
+			if err := os.WriteFile(waivers, []byte("# kept\n"+other+sibling), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			recipe := ahWaiverRecipe(t, string(data), dir, file)
+			for _, content := range []string{"first\n", "second\n"} {
+				if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("/bin/sh", "-c", "set -e\n"+recipe)
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir}
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("the recipe failed: %v\n%s\n%s", err, out, recipe)
+				}
+			}
+			got, err := os.ReadFile(waivers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256([]byte("second\n"))
+			want := "# kept\n" + other + sibling + "env-source " + file + " " + hex.EncodeToString(sum[:]) + "\n"
+			if string(got) != want {
+				t.Errorf("the waiver file after two runs of the recipe is\n%s\nwant\n%s", got, want)
+			}
+			if _, err := noaicheck.ParseWaivers(got); err != nil {
+				t.Errorf("the checker does not read the file the recipe made: %v", err)
+			}
+			if _, err := noaicheck.ParseWaivers([]byte(string(got) + "env-source " + file + " " + strings.Repeat("c", 64) + "\n")); err == nil {
+				t.Error("the checker accepts a second line for one reason and path: the recipe's point is gone")
+			}
+			if strings.Contains(recipe, ">> "+waivers) {
+				t.Error("the recipe appends to the waiver file itself")
+			}
+		})
 	}
 }

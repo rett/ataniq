@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"ataniq/internal/authorityhost/noaicheck"
 )
 
 // The phases of the no-AI check the switch runs.
@@ -214,7 +217,9 @@ func hashFile(p string) (string, error) {
 }
 
 // preCheck is step 4: the no-AI check c of the release before it is
-// activated, which must exit 0:
+// activated, which must exit 0, or noaicheck.ExitNoticeOnly (hits, none of
+// them a finding: an incomplete result the owner waived, or a note), which
+// passes with the notices named in the step's line:
 //
 //	CHECK --phase pre --root ROOT --release DIR --require-policy
 //
@@ -236,13 +241,26 @@ func (s *Switcher) preCheck(ctx context.Context, a *attempt, c checkRef, rel *re
 	}
 	defer done()
 	argv := []string{check, "--phase", CheckPhasePre, "--root", s.cfg.Root, "--release", rel.dir, "--require-policy"}
-	if _, err := s.cfg.Runner.Run(ctx, Command{Argv: argv, Timeout: NoAICheckTimeout}); err != nil {
+	_, err = s.cfg.Runner.Run(ctx, Command{Argv: argv, Timeout: NoAICheckTimeout})
+	notices := noticesOnly(err)
+	if err != nil && !notices {
 		a.rec.Check = CheckFailed
 		return failf(CodeNoAICheckFailed, "%s (run it by hand to see its hits)", summary(err))
 	}
 	a.rec.Check = CheckPassed
+	if notices {
+		s.step(4, "passed (phase pre%s) with notices: %s", when, noAINotices)
+		return nil
+	}
 	s.step(4, "passed (phase pre%s)", when)
 	return nil
+}
+
+// noticesOnly reports whether err is the no-AI check's exit status
+// noaicheck.ExitNoticeOnly: it has hits and none is a finding.
+func noticesOnly(err error) bool {
+	var re *RunError
+	return errors.As(err, &re) && re.Status == noaicheck.ExitNoticeOnly
 }
 
 // postCheck is step 8: the no-AI check of the activated release, on the
@@ -253,7 +271,11 @@ func (s *Switcher) preCheck(ctx context.Context, a *attempt, c checkRef, rel *re
 //
 // FILE is what "nft list ruleset" printed, written to a private file in a
 // private temporary folder that is removed afterwards. Any exit status but
-// 0 fails, including the check's "HIT incomplete" when it could not finish.
+// 0 fails, including the check's "HIT incomplete" when it could not finish
+// and the owner did not waive it, except noaicheck.ExitNoticeOnly (hits,
+// none of them a finding: an incomplete result the owner waived, or a note),
+// which passes with the notices named in the step's line. Only ah-switch
+// boot fails with it, to owe the notices (see Boot).
 func (s *Switcher) postCheck(ctx context.Context, c checkRef, rel *release) error {
 	// The program is copied (an override) before the firewall listing
 	// runs: what runs is what was checked, whatever happens meanwhile.
@@ -285,7 +307,15 @@ func (s *Switcher) postCheck(ctx context.Context, c checkRef, rel *release) erro
 	}
 	argv := []string{check, "--phase", CheckPhasePost, "--root", s.cfg.Root, "--release", relDir, "--require-policy", "--nft-listing", listing}
 	if _, err := s.cfg.Runner.Run(ctx, Command{Argv: argv, Timeout: NoAICheckTimeout}); err != nil {
-		return failf(CodeNoAICheckFailed, "phase post: %s (run it by hand to see its hits)", summary(err))
+		if noticesOnly(err) && !s.boot {
+			s.step(8, "passed (phase post) with notices: %s", noAINotices)
+			return nil
+		}
+		f := &failure{code: CodeNoAICheckFailed, detail: fmt.Sprintf("phase post: %s (run it by hand to see its hits)", summary(err))}
+		// At boot the exit status that says none of its hits is a finding
+		// is told from a finding (see Boot).
+		f.incompleteOnly = noticesOnly(err)
+		return f
 	}
 	s.step(8, "passed (phase post)")
 	return nil

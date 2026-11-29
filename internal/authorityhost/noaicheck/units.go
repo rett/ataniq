@@ -154,11 +154,14 @@ func isDepDir(name string) bool {
 func isDropinDir(name string) bool { return strings.HasSuffix(name, ".d") }
 
 // uent is an entry of a unit folder: its path (in the folder it was listed
-// in, links in the way resolved) and name, and whether it is a link.
+// in, links in the way resolved) and name, and whether it is a link. linked
+// says a link was on the way to it: the folder was a link (listed where it
+// leads) or a folder above it was.
 type uent struct {
-	rel  string
-	name string
-	link bool
+	rel    string
+	name   string
+	link   bool
+	linked bool
 }
 
 // udir is a unit folder as listed once per run: its unit entries in name
@@ -178,11 +181,11 @@ func (c *Checker) unitDir(rel string) *udir {
 	}
 	d := &udir{units: map[string]*uent{}, subs: map[string][]*uent{}}
 	c.udirs[rel] = d
-	keep := func(e *wentry) *uent {
+	keep := func(e *wentry, viaLink bool) *uent {
 		if !c.t.b.hold(int64(len(e.rel)) + 96) {
 			return nil
 		}
-		return &uent{rel: e.rel, name: e.name, link: e.isLink()}
+		return &uent{rel: e.rel, name: e.name, link: e.isLink(), linked: e.linked || viaLink}
 	}
 	var subs []*wentry
 	c.walk(rel, 1, func(e *wentry) bool {
@@ -192,7 +195,7 @@ func (c *Checker) unitDir(rel string) *udir {
 			cp := *e
 			subs = append(subs, &cp)
 		case e.isRegular() || e.isLink():
-			if u := keep(e); u != nil {
+			if u := keep(e, false); u != nil {
 				d.units[e.name] = u
 				d.order = append(d.order, e.name)
 			}
@@ -201,6 +204,7 @@ func (c *Checker) unitDir(rel string) *udir {
 	})
 	for _, s := range subs {
 		start := s.rel
+		viaLink := s.linked
 		if s.isLink() {
 			p, err := c.t.resolveStrict(s.rel)
 			switch {
@@ -217,11 +221,12 @@ func (c *Checker) unitDir(rel string) *udir {
 				continue
 			}
 			start = p
+			viaLink = true
 		}
 		var list []*uent
 		c.walk(start, 1, func(e *wentry) bool {
 			if e.isRegular() || e.isLink() {
-				if u := keep(e); u != nil {
+				if u := keep(e, viaLink); u != nil {
 					list = append(list, u)
 				}
 			}
@@ -304,6 +309,15 @@ func (c *Checker) emptyFile(rel string) bool {
 // root is a hit of kind "unit-link", and a link to /dev/null or an empty
 // file is a mask.
 func (c *Checker) unitTarget(e *uent) (string, unitLink) {
+	p, k := c.unitTargetOf(e)
+	if k == unitFile && (e.link || e.linked) {
+		// The file is read by the name it leads to, with a link on the way.
+		c.t.reads.markLinked(c.t.key(clean(p)))
+	}
+	return p, k
+}
+
+func (c *Checker) unitTargetOf(e *uent) (string, unitLink) {
 	switch {
 	case !e.link && c.emptyFile(e.rel):
 		return e.rel, unitMasked
