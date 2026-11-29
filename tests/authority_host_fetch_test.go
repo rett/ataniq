@@ -49,6 +49,9 @@ const (
 	// ahfOwnedName is the name of a file the find stub takes for one owned by the
 	// dynamic uid (a test cannot chown).
 	ahfOwnedName = "ah-fetch-owned"
+	// ahfTreeCmd is the command that gives the tree digest of a release folder, as
+	// the helper prints it for a second builder.
+	ahfTreeCmd = `(cd RELEASE-FOLDER && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)`
 	// ahfForeignName is the name of an entry of the fetch folder that the find
 	// stub takes for one that the dynamic uid does not own.
 	ahfForeignName = "ah-fetch-foreign"
@@ -575,6 +578,10 @@ exec '@ID@' "$@"
 	// ah-fetch-foreign* instead.
 	ahfStubFind = `#!/bin/sh
 prev=; pp=; hit=no; neg=no
+if [ -f '@CTL@/find-any-fail' ]; then
+  pat=$(cat '@CTL@/find-any-fail')
+  case "$*" in *"$pat"*) echo "find: simulated failure" >&2; exit 1 ;; esac
+fi
 for a; do
   if [ "$prev" = -uid ]; then
     if [ "$pp" = '!' ]; then neg=yes; elif [ "$a" = '` + ahfFetchUID + `' ]; then hit=yes; fi
@@ -910,6 +917,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out), over IPv4 (127.0.0.1) and over IPv6 (::1); a privileged step before it (ExecStartPre=+) reads systemctl show and stops the unit unless it is in system.slice, its IPAddressDeny is any (0.0.0.0/0 ::/0), its IPAddressAllow is the AI host's address and nothing else, and neither system.slice nor -.slice sets an IPAddressAllow; the privileged step after the probe writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
 			"hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace",
 			"timeout: a fetch took longer than 600 s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)",
+			"tree digest: a second builder runs, in the folder of his own build of the release, " + ahfTreeCmd + "; it must match the tree sha256 shown next to the SHA256SUMS one (executable bits and folders, which SHA256SUMS does not cover); both digests have to match",
 			"limits: 20000 entries, 2 GiB in all, 512 MiB per file, 128 bytes per name, 16 folders deep, 512 bytes per path; a counter jump above 8 needs --counter-jump N",
 			"manifest values: go_version, built_on and package_snapshot match ^[A-Za-z0-9._:+-]{1,128}$",
 			"sign: env -i PATH=... LC_ALL=C ssh-keygen -Y sign -f SIGN-KEY -n authority-host-release STAGE/SHA256SUMS (SIGN-KEY default /root/ataniq-signing/owner_ed25519)",
@@ -1785,7 +1793,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			}
 		}
 		// The digest and the count are said again just above the prompt.
-		if !strings.Contains(out, "SHA256SUMS sha256: "+hex.EncodeToString(digest[:])+"\n1 unexpected changes: read each one, or compare a second builder's digest, before signing\ntype the release ID to sign it") {
+		if !strings.Contains(out, "SHA256SUMS sha256: "+hex.EncodeToString(digest[:])+"\ntree sha256:       ") || !strings.Contains(out, "\n1 unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing\ntype the release ID to sign it") {
 			t.Errorf("no recap above the prompt:\n%s", out)
 		}
 		if n := strings.Count(out, "SHA256SUMS sha256: "+hex.EncodeToString(digest[:])); n != 2 {
@@ -2610,7 +2618,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("the expected keys are not listed:\n%s", out)
 		}
 		// The count and the digest are repeated above the prompt.
-		if !strings.Contains(out, "2 unexpected changes: read each one, or compare a second builder's digest, before signing\ntype the release ID to sign it") {
+		if !strings.Contains(out, "2 unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing\ntype the release ID to sign it") {
 			t.Errorf("no recap above the prompt:\n%s", out)
 		}
 		// go_version, built_on, a key that is added and a key that is removed.
@@ -4039,6 +4047,117 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfRelease(t, dir, 17, func(m map[string]string) { m["share/"+strings.Repeat(fill, 129)] = "x\n" })
 		out, code = f.run(ahfAll, "--local", dir, ahfID)
 		f.refused(out, code, "a name of more than 128 bytes")
+	})
+
+	t.Run("TreeDigestCoversModesAndFolders", func(t *testing.T) {
+		digests := func(out string) (sums, tree string) {
+			t.Helper()
+			ms := regexp.MustCompile(`(?m)^SHA256SUMS sha256: ([0-9a-f]{64})$`).FindAllStringSubmatch(out, -1)
+			mt := regexp.MustCompile(`(?m)^tree sha256:\s+([0-9a-f]{64})`).FindAllStringSubmatch(out, -1)
+			// Both are shown with the release and repeated just above the prompt.
+			if len(ms) < 1 || len(mt) != 2 || mt[0][1] != mt[1][1] {
+				t.Fatalf("the digests are not shown (twice for the tree digest, which the prompt repeats):\n%s", out)
+			}
+			return ms[0][1], mt[0][1]
+		}
+		// The command the helper prints, run in the folder of a build, gives the
+		// digest the helper shows for it.
+		own := func(out, dir string) string {
+			t.Helper()
+			m := regexp.MustCompile(`(?m)^  (\(cd RELEASE-FOLDER .*\))$`).FindStringSubmatch(out)
+			if m == nil || m[1] != ahfTreeCmd {
+				t.Fatalf("the command for a second builder is not printed as pinned (%v):\n%s", m, out)
+			}
+			got, err := exec.Command("/bin/sh", "-c", strings.Replace(m[1], "RELEASE-FOLDER", dir, 1)).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimSpace(string(got))
+		}
+		f := newAhf(t)
+		out, code := f.pull("no\n")
+		if code != 1 || !strings.Contains(out, "not signed") {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		sums0, tree0 := digests(out)
+		if got := own(out, filepath.Join(f.export, ahfID)); got != tree0 {
+			t.Errorf("the second builder's command gives %s, the helper shows %s", got, tree0)
+		}
+		if !strings.Contains(out, "a second builder must match both digests") {
+			t.Errorf("it is not said that both digests are to match:\n%s", out)
+		}
+		// The same release again: the same digests.
+		out, _ = f.pull("no\n")
+		if sums1, tree1 := digests(out); sums1 != sums0 || tree1 != tree0 {
+			t.Errorf("the digests of the same release differ: %s %s / %s %s", sums0, tree0, sums1, tree1)
+		}
+		// An executable bit changes no sum of SHA256SUMS: the tree digest changes.
+		if err := os.Chmod(filepath.Join(f.export, ahfID, "share/health.cmd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, _ = f.pull("no\n")
+		sums2, tree2 := digests(out)
+		if sums2 != sums0 || tree2 == tree0 {
+			t.Errorf("an executable bit: the SHA256SUMS digest %s -> %s, the tree digest %s -> %s", sums0, sums2, tree0, tree2)
+		}
+		if got := own(out, filepath.Join(f.export, ahfID)); got != tree2 {
+			t.Errorf("the second builder's command gives %s, the helper shows %s", got, tree2)
+		}
+		// An added empty folder is in no sum either.
+		g := newAhf(t)
+		if err := os.MkdirAll(filepath.Join(g.export, ahfID, "share/empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, _ = g.pull("no\n")
+		sums3, tree3 := digests(out)
+		if sums3 != sums0 || tree3 == tree0 {
+			t.Errorf("an empty folder: the SHA256SUMS digest %s -> %s, the tree digest %s -> %s", sums0, sums3, tree0, tree3)
+		}
+		if got := own(out, filepath.Join(g.export, ahfID)); got != tree3 {
+			t.Errorf("the second builder's command gives %s, the helper shows %s", got, tree3)
+		}
+		// A changed file is what SHA256SUMS covers: its digest changes, and the tree
+		// digest (kinds, executable bits and paths) does not.
+		h := newAhf(t)
+		h.replaceRelease(func(m map[string]string) { m["share/health.cmd"] = "false\n" })
+		out, _ = h.pull("no\n")
+		if sums4, tree4 := digests(out); sums4 == sums0 || tree4 != tree0 {
+			t.Errorf("a changed file: %s %s -> %s %s", sums0, tree0, sums4, tree4)
+		}
+		// The signature of a stage that is kept after it was signed is no part of the
+		// tree digest, so a resumed stage shows the digest it had.
+		k := newAhf(t)
+		k.ctlSet("dry-fail", "")
+		out, code = k.pull(ahfAll)
+		if code != 1 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		sums5, tree5 := digests(out)
+		k.ctlClear("dry-fail")
+		out, code = k.run("no\n", "--resume", ahfID)
+		if code != 0 && code != 1 {
+			t.Fatalf("resume: exit %d\n%s", code, out)
+		}
+		if sums6, tree6 := func() (string, string) {
+			ms := regexp.MustCompile(`(?m)^SHA256SUMS sha256: ([0-9a-f]{64})$`).FindStringSubmatch(out)
+			mt := regexp.MustCompile(`(?m)^tree sha256:\s+([0-9a-f]{64})`).FindStringSubmatch(out)
+			if ms == nil || mt == nil {
+				t.Fatalf("the resumed stage does not show its digests:\n%s", out)
+			}
+			return ms[1], mt[1]
+		}(); sums6 != sums5 || tree6 != tree5 {
+			t.Errorf("a resumed stage shows %s %s, not %s %s", sums6, tree6, sums5, tree5)
+		}
+		// A listing that fails is no digest: nothing is shown or signed.
+		for _, pat := range []string{"printf d %P", "printf x %P", "printf f %P"} {
+			n := newAhf(t)
+			n.ctlSet("find-any-fail", pat)
+			out, code := n.pull(ahfAll)
+			n.refused(out, code, "cannot list the stage for its tree digest")
+			if strings.Contains(out, "tree sha256:") {
+				t.Errorf("%s: a tree digest is shown:\n%s", pat, out)
+			}
+		}
 	})
 
 	t.Run("ModeOnlyChangeIsUnexpected", func(t *testing.T) {

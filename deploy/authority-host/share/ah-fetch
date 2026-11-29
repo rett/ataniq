@@ -203,7 +203,8 @@
 #      refused when a current release exists, as the switch does. A path from
 #      the AI host is printed cut to 80 bytes.
 #   5. Shows the release: ID, counter step, commit, go_version, built_on,
-#      package_snapshot, the SHA-256 of SHA256SUMS, the live release, and
+#      package_snapshot, the SHA-256 of SHA256SUMS, a tree digest (see below),
+#      the live release, and
 #      every path that differs from it, in two classes: expected (the id,
 #      counter and commit of MANIFEST, and a unit file that differs only by
 #      the release id) and unexpected (everything else, with diff -u for a
@@ -217,8 +218,20 @@
 #      KEY: OLD -> NEW and counted as unexpected, and so is an added or removed
 #      folder. Nothing fetched reaches the terminal raw: control bytes are made
 #      visible, a file with control bytes is not shown, and no pager is used.
-#   6. Repeats the SHA-256 of SHA256SUMS and the count of unexpected changes
-#      just above the prompt, and asks the owner to type the ID; anything else
+#      The tree digest is the SHA-256 of the sorted list of 'type path' lines of
+#      the release folder: d for a folder, x for a file with any execute bit, f
+#      for any other file. SHA256SUMS covers file contents only, so a changed
+#      executable bit or an added empty folder leaves its digest as it was; the
+#      tree digest does not. A second builder rebuilds the release from the same
+#      commit and must match BOTH digests. The exact command, which this helper
+#      also prints (as the line after the tree digest) and --self-test pins, and
+#      which the second builder runs in the folder of the release he built
+#      (RELEASE-FOLDER; the signature, when there is one, is left out):
+#
+#        (cd RELEASE-FOLDER && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)
+#
+#   6. Repeats the SHA-256 of SHA256SUMS, the tree digest and the count of
+#      unexpected changes just above the prompt, and asks the owner to type the ID; anything else
 #      removes the stage and signs nothing. Signs SHA256SUMS with
 #      ssh-keygen -Y sign (the key is
 #      SIGN_KEY of the config; the passphrase is typed at ssh-keygen's own
@@ -618,6 +631,12 @@ net_script() {
   net_step "$_ns -p IPAddressAllow --value -- -.slice >$_nw/net.rallow && $_ng -Eqx \\\"\\\" $_nw/net.rallow && ! $_ng -Eq . $_nw/net.rallow" "-.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)" "$_nw/net.rallow"
 }
 
+# The command that gives the tree digest of a release folder, for a second
+# builder to run in the folder of his own build (see the header). The helper
+# computes the same list in steps that are each checked, and a test runs this
+# text on a release and matches it with the helper's digest.
+TREE_CMD='(cd RELEASE-FOLDER && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)'
+
 # unit_cmd MODE UNIT IN UIDFILE OKFILE ADDR HOST PORT BATCH: the whole line of the fetch, in
 # one place so that --self-test prints the line that a pull runs. MODE is run
 # (it starts the unit) or show (it prints the line). The properties are the
@@ -671,6 +690,7 @@ if [ "$MODE" = selftest ]; then
   say "timeout: a fetch took longer than $FETCH_TIMEOUT s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)"
   say "tools: $TOOLS"
   say "id grammar: $ID_GRAMMAR"
+  say "tree digest: a second builder runs, in the folder of his own build of the release, $TREE_CMD; it must match the tree sha256 shown next to the SHA256SUMS one (executable bits and folders, which SHA256SUMS does not cover); both digests have to match"
   say "fetch folder: $MNT (tmpfs $TMPFS_OPTS)"
   say "fetch key and known_hosts: $FETCH_KEY and $KNOWN, by LoadCredential= only"
   say "limits: $MAX_ENTRIES entries, 2 GiB in all, 512 MiB per file, $MAX_NAME bytes per name, $MAX_DEPTH folders deep, $MAX_PATH bytes per path; a counter jump above $MAX_JUMP needs --counter-jump N"
@@ -723,6 +743,7 @@ OWNED_BAD=
 OWNED_END=0
 JUMP_OK=
 DIGEST=
+TREE_DIGEST=
 TYPED=0
 HI=
 NUM=
@@ -1574,6 +1595,23 @@ printable() {
   ! grep -a -q '[^ -~]' "$1"
 }
 
+# tree_digest DIR sets TREE_DIGEST: the digest of TREE_CMD for DIR, in steps that
+# are each checked (a find that fails or a list that cannot be written is no
+# digest of a partial list).
+tree_digest() {
+  _tdir=$1
+  (
+    cd "$_tdir" &&
+      find . -mindepth 1 -type d -printf "d %P\n" &&
+      find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n" &&
+      find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"
+  ) >"$WORK/tree.raw" 2>/dev/null || stop "cannot list the stage for its tree digest: nothing was signed"
+  sort "$WORK/tree.raw" >"$WORK/tree.list" || stop "cannot sort the list of the stage for its tree digest: nothing was signed"
+  _tsum=$(sha256sum "$WORK/tree.list") || stop "cannot take the tree digest of the stage: nothing was signed"
+  TREE_DIGEST=${_tsum%% *}
+  printf '%s\n' "$TREE_DIGEST" | grep -Eq '^[0-9a-f]{64}$' || stop "the tree digest of the stage is not a digest: nothing was signed"
+}
+
 verify_stage() {
   _d=$STAGE
   shape "$_d"
@@ -1605,6 +1643,7 @@ verify_stage() {
     stop "sha256sum -c failed: the export is wrong or tampered with; do not sign"
   fi
   DIGEST=$(sha256sum "$_d/SHA256SUMS" | cut -d' ' -f1)
+  tree_digest "$_d"
 
   # MANIFEST: the id, the counter and the commit.
   for _k in id counter commit built_on go_version package_snapshot; do
@@ -1925,6 +1964,8 @@ show_release() {
   say "built_on:         $(v "$M_BUILT")"
   say "package_snapshot: $(v "$M_SNAP")"
   say "SHA256SUMS sha256: $DIGEST"
+  say "tree sha256:       $TREE_DIGEST (every file with its executable bit, and every folder: a second builder must match both digests; run this in the folder of his build:)"
+  say "  $TREE_CMD"
   if [ -n "$LIVE_ID" ]; then
     say "live release:     $LIVE_ID (signed: $LIVE_SIGNED)"
   else
@@ -1944,7 +1985,7 @@ unexpected_summary() {
   if [ "$UNEXPECTED" = 0 ]; then
     say "no unexpected change"
   else
-    say "$UNEXPECTED unexpected changes: read each one, or compare a second builder's digest, before signing"
+    say "$UNEXPECTED unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing"
   fi
 }
 
@@ -2061,6 +2102,7 @@ if [ ! -e "$STAGE/SHA256SUMS.sig" ]; then
   # The two numbers that matter, again, where the owner decides.
   say ""
   say "SHA256SUMS sha256: $DIGEST"
+  say "tree sha256:       $TREE_DIGEST"
   unexpected_summary
   ask "type the release ID to sign it (anything else removes the stage and signs nothing): "
   [ "$ANSWER" = "$ID" ] || stop "not signed: the stage was removed"
