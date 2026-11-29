@@ -94,13 +94,38 @@
 #      memory.max 1073741824 and pids.max 32 (MemoryMax and TasksMax, which do
 #      nothing when the controllers are not enabled for the unit; they bound the
 #      tmpfs of /tmp and /var/tmp and the forks), and a TCP connect to an
-#      address outside the allow rule (127.0.0.1) fails with the whole line
+#      address outside the allow rule, over IPv4 (127.0.0.1) and over IPv6 (::1),
+#      fails with the whole line
 #      'ssh: connect to host ADDRESS port 9: Operation not permitted' or
 #      'ssh: connect to host ADDRESS port 9: Connection timed out', and no other
 #      (a host firewall that drops loopback port 9 gives the second line without
 #      the address rule; the probe message says the rule is not in force or that
 #      this ssh words its connect line differently; a refusal, a working connect, or 'timed out during banner exchange',
 #      which a connect that works to a silent listener gives, does not count).
+#      Before it a privileged step (ExecStartPre=+, outside the sandbox, so it
+#      can ask systemd) reads the unit's properties with systemctl show and stops
+#      the unit unless the unit is in system.slice, its IPAddressDeny is any
+#      (0.0.0.0/0 ::/0) and its IPAddressAllow is the AI host's address and
+#      nothing else (the address, or the address with its full prefix, /32 or
+#      /128: an IPv6 address has to be written in fetch.conf as systemctl shows
+#      it, lowercase and compressed, and the message shows what systemctl said),
+#      and neither system.slice nor -.slice sets any IPAddressAllow (the allow
+#      lists of a parent slice are added to the unit's, and so an allow there
+#      would widen the unit while the probe's connect still failed). Not proved,
+#      and said so: that a host firewall does not give the probe the same result
+#      without the unit's own rule (the probe cannot tell a rule of the unit from
+#      a firewall that drops loopback port 9, and the property check reads what
+#      systemd was told, not what the kernel enforces), and that the eBPF program
+#      is attached to the unit's cgroup: that is inferred from the properties
+#      and the failed connects, never read from the kernel. The exact text that
+#      systemctl show prints for these properties is taken from systemd's
+#      documentation and has not been tried on a host: the first pull is the
+#      first run, and a text that differs stops the run with its own line, never
+#      with a pass. A host with no ::1 on its loopback (IPv6 switched off) fails
+#      the IPv6 connect with another line and is refused: say so in
+#      fetch.conf's notes, and enable ::1 on lo. An AI host whose address is ::1
+#      is refused (the IPv6 probe connects to ::1, which the allow rule would
+#      let through); one at 127.0.0.1 gets 127.0.0.2 as the IPv4 probe address.
 #      A privileged step right after it (ExecStartPre=+) writes the marker
 #      probe.ok in the root-only work folder: only a unit that passed the probe
 #      leaves it, and the dynamic user cannot write there. The helper says that
@@ -303,6 +328,8 @@ UID_MIN=61184
 UID_MAX=65519
 # The probe's connect goes to this port of an address outside the allow rule.
 PROBE_PORT=9
+# ... and over IPv6, to the loopback address (an AI host at ::1 is refused).
+PROBE_ADDR6=::1
 PROBE_TIMEOUT=3
 # The final scan: its bound (Ctrl-C does not stop it), the most lines it keeps
 # and the most paths it shows.
@@ -544,7 +571,7 @@ probe_check() {
 # (EPERM) or, when the packet is dropped, '...: Connection timed out' (-x: the
 # 'Connection timed out during banner exchange' of a connect that worked to a
 # silent listener is no match); 'refused' or a connect that works is a rule
-# that does not hold.
+# that does not hold. The same connect is made to ::1 over IPv6.
 probe_script() {
   _pa=127.0.0.1
   [ "$1" != 127.0.0.1 ] || _pa=127.0.0.2
@@ -559,6 +586,36 @@ probe_script() {
   probe_step "$TOOL_DIR/grep -Fxq $MEMORY_MAX_BYTES $_cg/memory.max" "the memory limit of the unit is not in force (memory.max is not $MEMORY_MAX_BYTES: the memory controller is not on for the unit)"
   probe_step "$TOOL_DIR/grep -Fxq $TASKS_MAX $_cg/pids.max" "the task limit of the unit is not in force (pids.max is not $TASKS_MAX: the pids controller is not on for the unit)"
   probe_step "$TOOL_DIR/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=$PROBE_TIMEOUT -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P $PROBE_PORT $_pa 2>&1 </dev/null | $TOOL_DIR/grep -Eqx \\\"ssh: connect to host $_pa port $PROBE_PORT: (Operation not permitted|Connection timed out)\\\"" "a connect to $_pa, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)"
+  probe_step "$TOOL_DIR/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=$PROBE_TIMEOUT -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P $PROBE_PORT \\\"[$PROBE_ADDR6]\\\" 2>&1 </dev/null | $TOOL_DIR/grep -Eqx \\\"ssh: connect to host $PROBE_ADDR6 port $PROBE_PORT: (Operation not permitted|Connection timed out)\\\"" "an IPv6 connect to $PROBE_ADDR6, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no $PROBE_ADDR6 on its loopback, or this ssh words its connect line differently)"
+}
+
+# net_step TEST MESSAGE FILE is probe_step for the privileged check of the unit's
+# network: when TEST fails the unit stops with the line MESSAGE, and FILE, which
+# TEST read (what systemctl show said), is printed after it.
+net_step() {
+  printf '%s || { echo \\"ah-fetch probe: %s\\" >&2; %s/cat %s >&2; exit 1; }; ' "$1" "$2" "$TOOL_DIR" "$3"
+}
+
+# net_script ADDR UNIT WORKDIR is the privileged check of the unit's network (an
+# ExecStartPre=+, so outside the sandbox: it can ask systemd), before the probe
+# connects. It writes what systemctl show says into WORKDIR (the helper's
+# root-only work folder) and stops the unit unless: the unit is in system.slice;
+# its IPAddressDeny is any (0.0.0.0/0 ::/0); its IPAddressAllow is ADDR, with or
+# without its full prefix, and nothing else; and neither system.slice nor -.slice
+# sets an IPAddressAllow (a parent slice's allow list is added to the unit's).
+net_script() {
+  _nw=$3
+  _ns="$TOOL_DIR/systemctl show"
+  _ng="$TOOL_DIR/grep"
+  _nfull=/32
+  case $1 in
+    *:*) _nfull=/128 ;;
+  esac
+  net_step "$_ns -p Slice --value $2.service >$_nw/net.slice && $_ng -Fxq system.slice $_nw/net.slice" "the unit is not in system.slice (its parent slices are not the ones this helper checked)" "$_nw/net.slice"
+  net_step "$_ns -p IPAddressDeny --value $2.service >$_nw/net.deny && { $_ng -Fxq \\\"0.0.0.0/0 ::/0\\\" $_nw/net.deny || $_ng -Fxq \\\"::/0 0.0.0.0/0\\\" $_nw/net.deny; }" "the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)" "$_nw/net.deny"
+  net_step "$_ns -p IPAddressAllow --value $2.service >$_nw/net.allow && { $_ng -Fxq $1 $_nw/net.allow || $_ng -Fxq $1$_nfull $_nw/net.allow; }" "the IPAddressAllow of the unit is not exactly the address of the AI host, $1 (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)" "$_nw/net.allow"
+  net_step "$_ns -p IPAddressAllow --value -- system.slice >$_nw/net.sallow && $_ng -Eqx \\\"\\\" $_nw/net.sallow && ! $_ng -Eq . $_nw/net.sallow" "system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)" "$_nw/net.sallow"
+  net_step "$_ns -p IPAddressAllow --value -- -.slice >$_nw/net.rallow && $_ng -Eqx \\\"\\\" $_nw/net.rallow && ! $_ng -Eq . $_nw/net.rallow" "-.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)" "$_nw/net.rallow"
 }
 
 # unit_cmd MODE UNIT IN UIDFILE OKFILE ADDR HOST PORT BATCH: the whole line of the fetch, in
@@ -577,6 +634,7 @@ unit_cmd() {
   _batch=$9
   _script="exec sftp $(sftp_opts) \"\$@\" </dev/null"
   _probe=$(probe_script "$_addr" "$_unit")
+  _net=$(net_script "$_addr" "$_unit" "${_okf%/*}")
   set -- --wait --pipe --collect --quiet --expand-environment=no "--unit=$_unit" \
     -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes \
     -p "InaccessiblePaths=-$R/dev/shm -$R/dev/mqueue -$R/dev/hugepages" \
@@ -593,6 +651,7 @@ unit_cmd() {
     -p "ExecStartPre=+$TOOL_DIR/chown $_unit $_in" \
     -p "ExecStartPre=+$TOOL_DIR/chmod 0700 $_in" \
     -p "ExecStartPre=+$TOOL_DIR/sh -c \"$TOOL_DIR/id -u $_unit >$_uidf\"" \
+    -p "ExecStartPre=+$TOOL_DIR/sh -c \"$_net\"" \
     -p "ExecStartPre=$TOOL_DIR/sh -c \"$_probe\"" \
     -p "ExecStartPre=+$TOOL_DIR/sh -c \"echo ok >$_okf\"" \
     -- sh -c "$_script" ah-fetch-sh ${_port:+-o "Port=$_port"} "$EXPORT_USER@$_host"
@@ -607,7 +666,7 @@ if [ "$MODE" = selftest ]; then
   say "sftp: sftp $(sftp_opts) [-o Port=PORT] $EXPORT_USER@AI-HOST-ADDR"
   say "fetch: $(unit_cmd show "$UNIT_PREFIX-SUFFIX" FETCH-FOLDER WORK-FOLDER/fetch.uid WORK-FOLDER/probe.ok AI-HOST-ADDR AI-HOST-ADDR '' WORK-FOLDER/batch), batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID"
   say "second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in $UID_MIN-$UID_MAX, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems; a writable FUSE mount is looked at by a find of its own, and one that cannot be looked at is named and stops the run), at most $SCAN_TIMEOUT s in all; a look is clean only when every find recorded a status of 0 and wrote nothing on its standard error (any other status, no status or any standard error stops the run); the count is printed and the list is written to $STATE/owned.list"
-  say "systemd: a pull refuses a systemd older than $MIN_SYSTEMD (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max $MEMORY_MAX_BYTES and pids.max $TASKS_MAX, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)"
+  say "systemd: a pull refuses a systemd older than $MIN_SYSTEMD (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max $MEMORY_MAX_BYTES and pids.max $TASKS_MAX, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out), over IPv4 (127.0.0.1) and over IPv6 ($PROBE_ADDR6); a privileged step before it (ExecStartPre=+) reads systemctl show and stops the unit unless it is in system.slice, its IPAddressDeny is any (0.0.0.0/0 ::/0), its IPAddressAllow is the AI host's address and nothing else, and neither system.slice nor -.slice sets an IPAddressAllow; the privileged step after the probe writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)"
   say "hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace"
   say "timeout: a fetch took longer than $FETCH_TIMEOUT s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)"
   say "tools: $TOOLS"
@@ -1108,6 +1167,10 @@ read_conf() {
             ;;
         esac
         valid_addr "$_a" || die "fetch.conf line $_n: AI_HOST must be an IPv4 address or an IPv6 address (a name is refused: the unit may reach the AI host's address only)"
+        # The IPv6 probe connects to ::1 to see the rule hold: an AI host there would be let through.
+        if printf '%s\n' "$_a" | grep -Eq '^(0{0,4}:)+0{0,3}1$'; then
+          die "fetch.conf line $_n: AI_HOST is ::1, the address the unit's own check connects to over IPv6 to see its address rule hold: the AI host is another machine"
+        fi
         AI_ADDR=$_a
         case $_a in
           *:*) AI_HOST="[$_a]" ;;
@@ -1225,7 +1288,7 @@ if [ "$MODE" = pull ]; then
   if [ -L "$KNOWN" ] || ! root_only "$KNOWN" f; then
     stop "no known_hosts file at ${KNOWN#"$R"}: it must be a regular file, root-owned and not group- or other-writable, naming the AI host by its address"
   fi
-  for _t in chown chmod id sh grep sftp; do
+  for _t in chown chmod id sh grep cat systemctl sftp; do
     [ -x "$TOOL_DIR/$_t" ] || stop "missing tool: $TOOL_DIR/$_t (the unit's first steps run it)"
   done
 fi

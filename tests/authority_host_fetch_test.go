@@ -125,6 +125,7 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port, batch string
 		"ExecStartPre=+" + tool + "/chown " + unit + " " + in,
 		"ExecStartPre=+" + tool + "/chmod 0700 " + in,
 		"ExecStartPre=+" + tool + `/sh -c "` + tool + "/id -u " + unit + " >" + uidFile + `"`,
+		"ExecStartPre=+" + tool + `/sh -c "` + ahfNet(root, addr, unit, okFile[:strings.LastIndex(okFile, "/")]) + `"`,
 		"ExecStartPre=" + tool + `/sh -c "` + ahfProbe(root, addr, unit) + `"`,
 		"ExecStartPre=+" + tool + `/sh -c "echo ok >` + okFile + `"`,
 	} {
@@ -139,16 +140,47 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port, batch string
 
 // The probe's own lines, one for each way the unit can be less than asked.
 const (
-	ahfMsgSeccomp = "the unit has no seccomp filter (Seccomp is not 2)"
-	ahfMsgNoNew   = "the unit can gain privileges (NoNewPrivs is not 1)"
-	ahfMsgCapBnd  = "the unit has a capability bounding set (CapBnd is not zero)"
-	ahfMsgCapEff  = "the unit has an effective capability (CapEff is not zero)"
-	ahfMsgPID1    = "the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)"
-	ahfMsgProcSys = "the unit sees /proc/sys (ProcSubset=pid is not in force)"
-	ahfMsgIDUn    = "the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)"
-	ahfMsgMemory  = "the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)"
-	ahfMsgPids    = "the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)"
+	ahfMsgSeccomp  = "the unit has no seccomp filter (Seccomp is not 2)"
+	ahfMsgNoNew    = "the unit can gain privileges (NoNewPrivs is not 1)"
+	ahfMsgCapBnd   = "the unit has a capability bounding set (CapBnd is not zero)"
+	ahfMsgCapEff   = "the unit has an effective capability (CapEff is not zero)"
+	ahfMsgPID1     = "the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)"
+	ahfMsgProcSys  = "the unit sees /proc/sys (ProcSubset=pid is not in force)"
+	ahfMsgIDUn     = "the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)"
+	ahfMsgMemory   = "the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)"
+	ahfMsgPids     = "the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)"
+	ahfMsgConnect6 = "an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)"
+
+	// The privileged check of the unit's network: its lines.
+	ahfMsgNetSlice = "the unit is not in system.slice (its parent slices are not the ones this helper checked)"
+	ahfMsgNetDeny  = "the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)"
+	ahfMsgNetSAll  = "system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)"
+	ahfMsgNetRAll  = "-.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)"
 )
+
+// ahfMsgNetAllow is the line for an IPAddressAllow that is not the AI host's address.
+func ahfMsgNetAllow(addr string) string {
+	return "the IPAddressAllow of the unit is not exactly the address of the AI host, " + addr + " (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)"
+}
+
+// ahfNet is the privileged check of the unit's network, as the helper writes it:
+// the ExecStartPre=+ before the probe. work is the helper's work folder.
+func ahfNet(root, addr, unit, work string) string {
+	tool := root + "/usr/bin"
+	full := "/32"
+	if strings.Contains(addr, ":") {
+		full = "/128"
+	}
+	show, grep := tool+"/systemctl show", tool+"/grep"
+	step := func(test, msg, file string) string {
+		return test + ` || { echo \"ah-fetch probe: ` + msg + `\" >&2; ` + tool + `/cat ` + file + ` >&2; exit 1; }; `
+	}
+	return step(show+" -p Slice --value "+unit+".service >"+work+"/net.slice && "+grep+" -Fxq system.slice "+work+"/net.slice", ahfMsgNetSlice, work+"/net.slice") +
+		step(show+" -p IPAddressDeny --value "+unit+".service >"+work+"/net.deny && { "+grep+` -Fxq \"0.0.0.0/0 ::/0\" `+work+"/net.deny || "+grep+` -Fxq \"::/0 0.0.0.0/0\" `+work+"/net.deny; }", ahfMsgNetDeny, work+"/net.deny") +
+		step(show+" -p IPAddressAllow --value "+unit+".service >"+work+"/net.allow && { "+grep+" -Fxq "+addr+" "+work+"/net.allow || "+grep+" -Fxq "+addr+full+" "+work+"/net.allow; }", ahfMsgNetAllow(addr), work+"/net.allow") +
+		step(show+" -p IPAddressAllow --value -- system.slice >"+work+"/net.sallow && "+grep+` -Eqx \"\" `+work+"/net.sallow && ! "+grep+" -Eq . "+work+"/net.sallow", ahfMsgNetSAll, work+"/net.sallow") +
+		step(show+" -p IPAddressAllow --value -- -.slice >"+work+"/net.rallow && "+grep+` -Eqx \"\" `+work+"/net.rallow && ! "+grep+" -Eq . "+work+"/net.rallow", ahfMsgNetRAll, work+"/net.rallow")
+}
 
 // ahfMsgConnect is the probe's line for a connect that was not stopped.
 func ahfMsgConnect(probeAddr string) string {
@@ -182,7 +214,9 @@ func ahfProbe(root, addr, unit string) string {
 		step(tool+"/grep -Fxq 1073741824 "+cg+"/memory.max", ahfMsgMemory) +
 		step(tool+"/grep -Fxq 32 "+cg+"/pids.max", ahfMsgPids) +
 		step(tool+"/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 "+probeAddr+
-			` 2>&1 </dev/null | `+tool+`/grep -Eqx \"ssh: connect to host `+probeAddr+` port 9: (Operation not permitted|Connection timed out)\"`, ahfMsgConnect(probeAddr))
+			` 2>&1 </dev/null | `+tool+`/grep -Eqx \"ssh: connect to host `+probeAddr+` port 9: (Operation not permitted|Connection timed out)\"`, ahfMsgConnect(probeAddr)) +
+		step(tool+"/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 "+`\"[::1]\"`+
+			` 2>&1 </dev/null | `+tool+`/grep -Eqx \"ssh: connect to host ::1 port 9: (Operation not permitted|Connection timed out)\"`, ahfMsgConnect6)
 }
 
 // ahfBracket is a line of the call record: each argument in brackets.
@@ -357,7 +391,10 @@ case " $* " in
   *' -P 9 '*)
     printf 'probe-connect [%s]\n' "$*" >>'@CALLS@'
     for h; do :; done
-    case "$(cat "$CTL/probe-connect" 2>/dev/null)" in
+    h=${h#[}; h=${h%]}
+    pc=probe-connect
+    [ "$h" != ::1 ] || pc=probe-connect-v6
+    case "$(cat "$CTL/$pc" 2>/dev/null)" in
       refused) echo "ssh: connect to host $h port 9: Connection refused" >&2; exit 255 ;;
       timeout) echo "ssh: connect to host $h port 9: Connection timed out" >&2; exit 255 ;;
       banner) echo "kex_exchange_identification: Connection timed out during banner exchange" >&2; echo "Connection to $h port 9 timed out" >&2; exit 255 ;;
@@ -412,6 +449,7 @@ exec '@CP@' -a --sparse=always '@EXPORT@'/"$id" "$dest"
 	ahfStubSystemdRun = `#!/bin/sh
 CTL='@CTL@'
 ` + ahfRec + `printf 'systemd-run-stdin bytes=%s tty=%s\n' "$(cat | wc -c)" "$([ -t 0 ] && echo yes || echo no)" >>'@CALLS@'
+rm -f "$CTL/seen-allow" "$CTL/seen-deny"
 unit=; pre=; rt=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -425,6 +463,8 @@ while [ $# -gt 0 ]; do
           cat "$src" >"$CTL/cred/$name" || exit 1
           ;;
         RuntimeMaxSec=*) rt=${1#RuntimeMaxSec=} ;;
+        IPAddressAllow=*) echo "${1#IPAddressAllow=}" >>"$CTL/seen-allow" ;;
+        IPAddressDeny=*) echo "${1#IPAddressDeny=}" >>"$CTL/seen-deny" ;;
         ExecStartPre=+*) pre="$pre${1#ExecStartPre=+}
 " ;;
         ExecStartPre=*) pre="$pre${1#ExecStartPre=}
@@ -468,6 +508,30 @@ CTL='@CTL@'
   --version)
     v=$(cat "$CTL/systemd-version" 2>/dev/null || echo 262)
     printf 'systemd %s (%s.1-1-test)\n+PAM +AUDIT +SELINUX\n' "$v" "$v"
+    exit 0
+    ;;
+  show)
+    # What systemd says of the unit it was started with (the stub of systemd-run
+    # kept the allow and deny it was given), and of its parent slices.
+    for last; do :; done
+    prop=; prev=
+    for a; do [ "$prev" != -p ] || prop=$a; prev=$a; done
+    case "$last" in
+      system.slice) printf '%s\n' "$(cat "$CTL/show-slice-allow" 2>/dev/null)"; exit 0 ;;
+      -.slice) printf '%s\n' "$(cat "$CTL/show-root-allow" 2>/dev/null)"; exit 0 ;;
+    esac
+    case "$prop" in
+      Slice) if [ -f "$CTL/show-slice" ]; then cat "$CTL/show-slice"; else echo system.slice; fi ;;
+      IPAddressDeny)
+        if [ -f "$CTL/show-deny" ]; then cat "$CTL/show-deny"
+        elif grep -qx any "$CTL/seen-deny" 2>/dev/null; then echo '0.0.0.0/0 ::/0'
+        else echo; fi
+        ;;
+      IPAddressAllow)
+        if [ -f "$CTL/show-allow" ]; then cat "$CTL/show-allow"
+        else v=; while IFS= read -r l; do v="$v${v:+ }$l"; done <"$CTL/seen-allow" 2>/dev/null; printf '%s\n' "$v"; fi
+        ;;
+    esac
     exit 0
     ;;
   stop)
@@ -843,7 +907,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"fetch key and known_hosts: /etc/authority-host/fetch/fetch-key and /etc/authority-host/fetch/known_hosts, by LoadCredential= only",
 			"fetch: " + unitLine + ", batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID",
 			"second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in 61184-65519, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems; a writable FUSE mount is looked at by a find of its own, and one that cannot be looked at is named and stops the run), at most 300 s in all; a look is clean only when every find recorded a status of 0 and wrote nothing on its standard error (any other status, no status or any standard error stops the run); the count is printed and the list is written to /var/lib/ah-fetch/owned.list",
-			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
+			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out), over IPv4 (127.0.0.1) and over IPv6 (::1); a privileged step before it (ExecStartPre=+) reads systemctl show and stops the unit unless it is in system.slice, its IPAddressDeny is any (0.0.0.0/0 ::/0), its IPAddressAllow is the AI host's address and nothing else, and neither system.slice nor -.slice sets an IPAddressAllow; the privileged step after the probe writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
 			"hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace",
 			"timeout: a fetch took longer than 600 s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)",
 			"limits: 20000 entries, 2 GiB in all, 512 MiB per file, 128 bytes per name, 16 folders deep, 512 bytes per path; a counter jump above 8 needs --counter-jump N",
@@ -2945,6 +3009,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 			if line == "systemctl [--version]" {
 				continue
 			}
+			if strings.HasPrefix(line, "systemctl [show] ") {
+				// The privileged check of the network asks about the unit and its parent slices.
+				if !strings.HasSuffix(line, "["+unit+".service]") && !strings.HasSuffix(line, "[system.slice]") && !strings.HasSuffix(line, "[-.slice]") {
+					t.Errorf("systemctl show asks about another unit: %s", line)
+				}
+				continue
+			}
 			if !strings.Contains(line, "["+unit+".service]") {
 				t.Errorf("systemctl names another unit: %s", line)
 			}
@@ -3068,7 +3139,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		// Other addresses of the family go through: IPv4 and IPv6, the allow is the bare
 		// address, the client names an IPv6 host in brackets.
-		for _, addr := range []string{"255.255.255.255", "10.0.0.1", "0.0.0.0", "2001:db8::1", "::1", "::", "1::", "1:2:3:4:5:6:7:8", "2001:db8:0:0:0:0:0:1", "fe80::1", "1:2:3:4:5:6:7::"} {
+		for _, addr := range []string{"255.255.255.255", "10.0.0.1", "0.0.0.0", "2001:db8::1", "::", "1::", "1:2:3:4:5:6:7:8", "2001:db8:0:0:0:0:0:1", "fe80::1", "1:2:3:4:5:6:7::"} {
 			forms := []string{addr}
 			if strings.Contains(addr, ":") {
 				forms = append(forms, "["+addr+"]") // a bracket is only for an IPv6 address
@@ -3089,6 +3160,25 @@ func TestAuthorityHostFetch(t *testing.T) {
 				if len(run) != 1 || !strings.Contains(run[0], "[-p] [IPAddressAllow="+addr+"] [") || !strings.HasSuffix(run[0], " [ah-releases@"+host+"]") {
 					t.Errorf("AI_HOST=%s: %v", form, run)
 				}
+			}
+		}
+		// ::1 is the address the unit's own check connects to over IPv6 to see its
+		// rule hold, in any spelling: an AI host there is refused, nothing is started.
+		for _, loop := range []string{"::1", "[::1]", "0:0:0:0:0:0:0:1", "0::1", "::0001", "0000:0:0::1"} {
+			g := newAhf(t)
+			ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST="+loop+"\n", 0o600)
+			out, code := g.pull(ahfAll)
+			if code != 2 || !strings.Contains(out, "AI_HOST is ::1, the address the unit's own check connects to over IPv6") {
+				t.Errorf("AI_HOST=%s: exit %d\n%s", loop, code, out)
+			}
+			g.never("mount ", "systemd-run ", "sftp ", "systemctl ")
+		}
+		// Not ::1: an address that only looks like it.
+		for _, near := range []string{"1::1", "::2", "::1:0", "fe80::1", "2001:db8::1"} {
+			g := newAhf(t)
+			ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST="+near+"\n", 0o600)
+			if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+				t.Errorf("AI_HOST=%s: exit %d\n%s", near, code, out)
 			}
 		}
 		// A name is refused, so are text that is no address and an address that
@@ -3118,6 +3208,128 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST=ai-host.example.invalid\n", 0o600)
 		if out, code := g.pull(ahfAll); code != 2 || !strings.Contains(out, "AI_HOST must be an IPv4 address or an IPv6 address") {
 			t.Errorf("a name: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("NetworkRuleIsReadFromSystemd", func(t *testing.T) {
+		// A privileged step of the unit (outside its sandbox, so it can ask systemd)
+		// reads what systemd says of the unit and of its parent slices before the
+		// probe connects, and stops the unit unless the rule is the AI host's address
+		// and nothing else.
+		f := newAhf(t)
+		if out, code := f.pull(ahfAll); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		run := f.called("systemd-run ")[0]
+		unit := regexp.MustCompile(`\[--unit=(ah-fetch-[A-Za-z0-9]{8})\]`).FindStringSubmatch(run)[1]
+		work := f.state + "/work." + strings.TrimPrefix(unit, "ah-fetch-")
+		net := "[-p] [ExecStartPre=+" + f.root + `/usr/bin/sh -c "` + ahfNet(f.root, ahfHost, unit, work) + `"]`
+		probe := "[-p] [ExecStartPre=" + f.root + `/usr/bin/sh -c "` + ahfProbe(f.root, ahfHost, unit) + `"]`
+		if strings.Count(run, net) != 1 || strings.Index(run, net) > strings.Index(run, probe) || strings.Index(run, net) < strings.Index(run, "[ExecStartPre=+"+f.root+"/usr/bin/sh -c \""+f.root+"/usr/bin/id -u") {
+			t.Errorf("the check of the network is not once, privileged, after the uid step and before the probe:\n%s", run)
+		}
+		// It holds nothing that systemd would read as a quote, a variable or a
+		// specifier (the same bare-text rule as the probe's).
+		if bare := strings.ReplaceAll(ahfNet(f.root, ahfHost, unit, work), `\"`, ""); strings.ContainsAny(bare, "$%\\'`") {
+			t.Errorf("the check of the network holds a $, a %%, a backslash that is no quote or a quote that systemd would read: %s", bare)
+		}
+		// systemd was asked about the unit and about both parent slices, in the unit's
+		// own start, before the client.
+		shows := f.called("systemctl [show] ")
+		if len(shows) != 5 {
+			t.Fatalf("systemctl show: %v", shows)
+		}
+		for i, want := range []string{"[Slice] [--value] [" + unit + ".service]", "[IPAddressDeny] [--value] [" + unit + ".service]", "[IPAddressAllow] [--value] [" + unit + ".service]", "[IPAddressAllow] [--value] [--] [system.slice]", "[IPAddressAllow] [--value] [--] [-.slice]"} {
+			if !strings.HasSuffix(shows[i], want) {
+				t.Errorf("systemctl show #%d is %s, want it to end %s", i, shows[i], want)
+			}
+		}
+		if iShow, iProbe, iSftp := f.index("systemctl [show]", 0), f.index("probe-connect ", 0), f.index("sftp ", 0); !(0 <= iShow && iShow < iProbe && iProbe < iSftp) {
+			t.Errorf("order: show %d, probe connect %d, client %d", iShow, iProbe, iSftp)
+		}
+
+		// Each way the rule can be less than asked stops the unit before the probe and
+		// the client, with the line of the step and what systemctl said under it.
+		for _, c := range []struct {
+			name, file, data, msg string
+		}{
+			{"unit in another slice", "show-slice", "user.slice\n", ahfMsgNetSlice},
+			{"deny is empty", "show-deny", "\n", ahfMsgNetDeny},
+			{"deny is only IPv4", "show-deny", "0.0.0.0/0\n", ahfMsgNetDeny},
+			{"deny is only IPv6", "show-deny", "::/0\n", ahfMsgNetDeny},
+			{"deny is more", "show-deny", "0.0.0.0/0 ::/0 10.0.0.0/8\n", ahfMsgNetDeny},
+			{"allow is empty", "show-allow", "\n", ahfMsgNetAllow(ahfHost)},
+			{"allow is another address", "show-allow", "198.51.100.1\n", ahfMsgNetAllow(ahfHost)},
+			{"allow has another address too", "show-allow", ahfHost + " 198.51.100.1\n", ahfMsgNetAllow(ahfHost)},
+			{"allow is the whole network", "show-allow", ahfHost + "/24\n", ahfMsgNetAllow(ahfHost)},
+			{"allow is the address and any", "show-allow", ahfHost + " 0.0.0.0/0\n", ahfMsgNetAllow(ahfHost)},
+			{"allow of system.slice", "show-slice-allow", "10.0.0.0/8\n", ahfMsgNetSAll},
+			{"allow of system.slice, the AI host's own address", "show-slice-allow", ahfHost + "\n", ahfMsgNetSAll},
+			{"allow of the root slice", "show-root-allow", "0.0.0.0/0\n", ahfMsgNetRAll},
+		} {
+			g := newAhf(t)
+			g.ctlSet(c.file, c.data)
+			out, code := g.pull(ahfAll)
+			g.refused(out, code, "the unit's own check of its sandbox failed")
+			if !strings.Contains(out, "| ah-fetch probe: "+c.msg+"\n") {
+				t.Errorf("%s: the line of the check is not shown after '| ':\n%s", c.name, out)
+			}
+			if strings.TrimSpace(c.data) != "" && !strings.Contains(out, "| "+strings.TrimSpace(c.data)+"\n") {
+				t.Errorf("%s: what systemctl said is not shown:\n%s", c.name, out)
+			}
+			if strings.Contains(out, "imitates") {
+				t.Errorf("%s: a failed check is called an imitation:\n%s", c.name, out)
+			}
+			g.never("sftp ", "batch ", "cp ", "chown [-R]", "probe-connect ")
+			if len(g.called("umount ")) != 1 || len(g.called("find [")) != 1 {
+				t.Errorf("%s: the clean-up or the second line did not run: %v", c.name, g.callLines())
+			}
+		}
+		// The address with its full prefix is the address (systemctl may print either).
+		for _, how := range []string{ahfHost, ahfHost + "/32"} {
+			g := newAhf(t)
+			g.ctlSet("show-allow", how+"\n")
+			if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+				t.Errorf("allow %q: exit %d\n%s", how, code, out)
+			}
+		}
+		// An IPv6 address: with /128 or without, as systemctl prints it; written as
+		// the other spelling it is refused, with what systemctl said under the line.
+		for _, c := range []struct {
+			conf, shows string
+			ok          bool
+		}{
+			{"2001:db8::1", "2001:db8::1", true},
+			{"2001:db8::1", "2001:db8::1/128", true},
+			{"2001:db8:0:0:0:0:0:1", "2001:db8::1", false},
+			{"2001:DB8::1", "2001:db8::1", false},
+			{"2001:db8::1", "2001:db8::1/64", false},
+			{"2001:db8::1", "2001:db8::1 192.0.2.10", false},
+		} {
+			g := newAhf(t)
+			ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST="+c.conf+"\n", 0o600)
+			g.ctlSet("show-allow", c.shows+"\n")
+			out, code := g.pull("no\n")
+			if c.ok && (code != 1 || !strings.Contains(out, "not signed")) {
+				t.Errorf("%s shown as %s: exit %d\n%s", c.conf, c.shows, code, out)
+			}
+			if !c.ok {
+				g.refused(out, code, "the unit's own check of its sandbox failed")
+				if !strings.Contains(out, "| ah-fetch probe: "+ahfMsgNetAllow(c.conf)+"\n") || !strings.Contains(out, "| "+c.shows+"\n") {
+					t.Errorf("%s shown as %s: the line or what systemctl said is not shown:\n%s", c.conf, c.shows, out)
+				}
+			}
+		}
+		// A network rule that the helper did not ask for is no pass: with no deny and
+		// no allow in the unit (the properties left out by hand) the check stops it.
+		h := newAhf(t)
+		h.ctlSet("show-deny", "\n")
+		h.ctlSet("show-allow", "\n")
+		out, code := h.pull(ahfAll)
+		h.refused(out, code, "the unit's own check of its sandbox failed")
+		// The marker is written only after the check and the probe passed.
+		if _, err := os.Stat(filepath.Join(h.state, "probe.ok")); err == nil {
+			t.Error("a marker is left")
 		}
 	})
 
@@ -4064,8 +4276,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("the marker of the probe is not once, privileged, after the probe:\n%s", run)
 		}
 		conn := f.called("probe-connect ")
-		if len(conn) != 1 || !strings.Contains(conn[0], " -P 9 127.0.0.1]") {
-			t.Errorf("the probe's connect: %v", conn)
+		if len(conn) != 2 || !strings.Contains(conn[0], " -P 9 127.0.0.1]") || !strings.Contains(conn[1], " -P 9 [::1]]") {
+			t.Errorf("the probe's connects (IPv4, then IPv6): %v", conn)
 		}
 		if iProbe, iFetch := f.index("probe-connect ", 0), f.index("sftp ", 0); !(0 <= iProbe && iProbe < iFetch) {
 			t.Errorf("the connect of the probe (%d) does not come before the fetch (%d)", iProbe, iFetch)
@@ -4076,16 +4288,18 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if out, code := l.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
 			t.Fatalf("AI_HOST=127.0.0.1: exit %d\n%s", code, out)
 		}
-		if got := l.called("probe-connect "); len(got) != 1 || !strings.Contains(got[0], " -P 9 127.0.0.2]") {
-			t.Errorf("the probe's address when the AI host is 127.0.0.1: %v", got)
+		if got := l.called("probe-connect "); len(got) != 2 || !strings.Contains(got[0], " -P 9 127.0.0.2]") || !strings.Contains(got[1], " -P 9 [::1]]") {
+			t.Errorf("the probe's addresses when the AI host is 127.0.0.1: %v", got)
 		}
 		// A connect that is dropped (EPERM from the rule, or no answer: 'timed out')
 		// is the rule at work.
 		for _, how := range []string{"", "timeout"} {
-			g := newAhf(t)
-			g.ctlSet("probe-connect", how)
-			if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
-				t.Errorf("connect %q: exit %d\n%s", how, code, out)
+			for _, file := range []string{"probe-connect", "probe-connect-v6"} {
+				g := newAhf(t)
+				g.ctlSet(file, how)
+				if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+					t.Errorf("%s %q: exit %d\n%s", file, how, code, out)
+				}
 			}
 		}
 		// Each way the sandbox can be less than asked stops the run before sftp.
@@ -4105,6 +4319,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		connect := func(how string) func(g *ahfFix) {
 			return func(g *ahfFix) { g.ctlSet("probe-connect", how) }
+		}
+		connect6 := func(how string) func(g *ahfFix) {
+			return func(g *ahfFix) { g.ctlSet("probe-connect-v6", how) }
 		}
 		cgroup := func(file, data string) func(g *ahfFix) {
 			return func(g *ahfFix) { g.ctlSet(file, data) }
@@ -4141,6 +4358,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 			{"timed out during the banner exchange", connect("banner"), noConnect, true},
 			{"line with a suffix", connect("suffix"), noConnect, true},
 			{"line with a prefix", connect("prefix"), noConnect, true},
+			// The same over IPv6: a rule that holds for IPv4 only is not the rule.
+			{"IPv6 connect refused", connect6("refused"), ahfMsgConnect6, true},
+			{"IPv6 connect works", connect6("open"), ahfMsgConnect6, true},
+			{"IPv6 connect says nothing", connect6("silent"), ahfMsgConnect6, true},
+			{"IPv6 timed out during the banner exchange", connect6("banner"), ahfMsgConnect6, true},
+			{"IPv6 line with a suffix", connect6("suffix"), ahfMsgConnect6, true},
+			{"IPv6 line with a prefix", connect6("prefix"), ahfMsgConnect6, true},
 		} {
 			g := newAhf(t)
 			b.prep(g)
@@ -4157,8 +4381,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 			g.never("sftp ", "batch ", "cp ", "chown [-R]")
 			if !b.connect {
 				g.never("probe-connect ")
-			} else if len(g.called("probe-connect ")) != 1 {
-				t.Errorf("%s: the probe's connect was not made: %v", b.name, g.callLines())
+			} else if want := map[bool]int{false: 1, true: 2}[strings.HasPrefix(b.name, "IPv6")]; len(g.called("probe-connect ")) != want {
+				t.Errorf("%s: the probe's connects were not made (want %d): %v", b.name, want, g.callLines())
 			}
 			if len(g.called("umount ")) != 1 {
 				t.Errorf("%s: the tmpfs was not unmounted: %v", b.name, g.callLines())
