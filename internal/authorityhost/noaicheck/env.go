@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -179,10 +180,12 @@ func (s *envScan) drain() {
 // manager's context (a manager configuration file); once per file.
 func (s *envScan) scan(rel string, syn envSyntax) {
 	p, r := s.parse(rel, syn)
-	if r == nil || s.done[p] {
+	// A file is queued from once per syntax: the same file read in another
+	// syntax is another parse, with its own EnvironmentFile= lines.
+	if r == nil || s.done[parseKey(syn, p)] {
 		return
 	}
-	s.done[p] = true
+	s.done[parseKey(syn, p)] = true
 	s.envFiles(show(clean(rel)), r.files, manager{})
 }
 
@@ -233,6 +236,16 @@ func appendUnitRefs(refs []unitRef, shown string, r *envParse) []unitRef {
 	return refs
 }
 
+// parseKey is the key of what the file at the resolved path p sets in the
+// syntax syn, in the run's parse cache and the marks of what was scanned.
+// A file is a different parse in each syntax (a profile reached as an
+// EnvironmentFile=, a unit linked as a startup file): a mark or a cache
+// entry of one syntax never stands for another, whichever scan reads the
+// file first.
+func parseKey(syn envSyntax, p string) string {
+	return strconv.Itoa(int(syn)) + "\x00" + p
+}
+
 // parse resolves the file rel of the root and returns its resolved path
 // and what it sets in the syntax syn, read and parsed once per run: its
 // provider-key names are reported, and its syntax trouble too, for each name
@@ -255,11 +268,7 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	}
 	at := show(clean(rel))
 	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
-	// A systemd file may also be a linked startup file, parsed in another syntax.
-	key := p
-	if syn == syntaxSystemd {
-		key = "systemd\x00" + p
-	}
+	key := parseKey(syn, p)
 	if r := c.parsed[key]; r != nil {
 		s.report(at, r)
 		return p, r

@@ -121,7 +121,7 @@ xdg:
 					return !b.out()
 				})
 				if !ok {
-					xdgBad[p] = true
+					xdgBad[parseKey(f.syntax, p)] = true
 				}
 				if b.out() {
 					break xdg
@@ -159,13 +159,17 @@ more:
 	read := func(f envFile, sourced bool) {
 		p, r, err := c.loadStartup(f.rel, f.syntax)
 		at := show(clean(f.rel))
+		// A file is read once per syntax (see parseKey): the same file
+		// reached as another kind of file is another parse.
+		key := ""
 		if p != "" {
-			if named[[2]string{at, p}] {
+			key = parseKey(f.syntax, p)
+			if named[[2]string{at, key}] {
 				return
 			}
-			if o := first[p]; o != nil {
+			if o := first[key]; o != nil {
 				if b.hold(int64(len(f.rel)+len(p)) + 96) {
-					named[[2]string{at, p}] = true
+					named[[2]string{at, key}] = true
 					c.su.files = append(c.su.files, &startupFile{rel: f.rel, at: at, p: p, r: r, err: err,
 						unresolved: o.unresolved, xdgBad: o.xdgBad})
 				}
@@ -175,10 +179,10 @@ more:
 		if !b.hold(int64(len(f.rel)+len(p)) + 96) {
 			return
 		}
-		sf := &startupFile{rel: f.rel, at: at, p: p, r: r, err: err, xdgBad: xdgBad[p]}
+		sf := &startupFile{rel: f.rel, at: at, p: p, r: r, err: err, xdgBad: xdgBad[key]}
 		if p != "" {
-			first[p] = sf
-			named[[2]string{at, p}] = true
+			first[key] = sf
+			named[[2]string{at, key}] = true
 		}
 		c.su.files = append(c.su.files, sf)
 		if r == nil {
@@ -234,7 +238,8 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 	// names; the read is logged at the resolved path. Every access says so,
 	// the ones served from the parse cache as well.
 	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
-	if r := c.parsed[p]; r != nil {
+	key := parseKey(syn, p)
+	if r := c.parsed[key]; r != nil {
 		return p, r, nil
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
@@ -246,8 +251,8 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 	}
 	r := &envParse{}
 	*r = parseEnvFuncs(syn, string(data), strings.HasSuffix(p, ".fish"), c.funcs, c.t.b)
-	if c.t.b.hold(int64(len(p)) + r.cost()) {
-		c.parsed[p] = r
+	if c.t.b.hold(int64(len(key)) + r.cost()) {
+		c.parsed[key] = r
 	}
 	return p, r, nil
 }

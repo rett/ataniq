@@ -13,3 +13,8 @@
   A file that could not be read (too large to parse, say) is reported under
   each name that reaches it as well, so a waiver for one name never covers
   another.
+  A file that one scan reads as a shell profile and another as an
+  environment file (a unit's EnvironmentFile= naming a user's profile, a
+  profile folder's link to a file a unit names) is parsed in each syntax, so
+  a key in it is found whichever scan reads it first and the check no longer
+  passes it.
