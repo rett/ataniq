@@ -12,7 +12,13 @@
   has landed since: `slot-reclaim-ack` acknowledges only with `--seen-count N
   --seen-digest HEX`, the `seen_count` and `seen_digest` that `slot-status`
   prints; without them it commits nothing and prints what it would cover and
-  the command to run. Its receipt records what it covered. The new
+  the command to run. Its receipt records what it covered. The witness
+  refuses, as an invalid request, a boot identifier, launch-log identifier or
+  invocation identifier in a claim, yield or reclaim that is not 1 to 128
+  bytes of printable ASCII without a space, and `slot-status` prints
+  `last_launch` in quotes like `boot_id`, so a home's identifier can neither
+  end the line the owner reads before acknowledging a reclaim nor carry a
+  terminal escape sequence. The new
   message kinds are additive, so a home that does not know them keeps working;
   switch the witness first. Nothing here is used until the owner switches the
   authority host.

@@ -3,7 +3,6 @@ package checkpoint
 import (
 	"crypto/ed25519"
 	"time"
-	"unicode/utf8"
 )
 
 // The yield and reclaim operations let a home hand its witness session back
@@ -37,7 +36,21 @@ const (
 // records inside the frame budget that sixteen reference-sized identifiers set.
 const maxNote = 128
 
-func noteOK(s string) bool { return s != "" && len(s) <= maxNote && utf8.ValidString(s) }
+// noteOK is the grammar of the identifiers a request carries: 1 to maxNote bytes of
+// printable ASCII without a space. The home chooses them, the witness signs
+// them into its views and the owner reads them on a terminal, so nothing that
+// could end a line or start an escape sequence is accepted.
+func noteOK(s string) bool {
+	if s == "" || len(s) > maxNote {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
 
 // LaunchHead is the head of the home's launch log: its identity, the last
 // sequence and the chain hash at that sequence. The witness keeps the highest

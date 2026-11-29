@@ -293,8 +293,12 @@ recorded as `unverified`); fewer than 3 reclaims since the owner's last
 acknowledgement; the new session key was never used on the slot; the witness
 is not inhibited; and the launch-log head is not below the highest sequence
 the witness saw for that log. A yield, a reclaim and the new claim form all
-carry that head. The head of the assignment ledger never changes on a reclaim
-or a yield. An honest home that comes back renews the lease with a
+carry that head. The home chooses the identifiers they carry (the boot
+identifier, the launch log's identifier and the supervisor's invocation
+identifier) and the owner reads them on a terminal, so the witness accepts
+1 to 128 bytes of printable ASCII without a space and refuses anything else
+as an invalid request. The head of the assignment ledger never changes on a
+reclaim or a yield. An honest home that comes back renews the lease with a
 session-read and loses nothing.
 
 **The advance hold.** A reclaim, and an ordinary claim that follows a yield
@@ -314,11 +318,13 @@ obtained.
    `unverified` or `none`), `boot_id` and `previous_boot_id`,
    `last_reclaim_receipt` (the digest of the latest reclaim or claim after a
    yield), `launch_logs` (how many launch logs the witness has seen),
-   `last_launch` (`LOG@SEQUENCE`), `lease_remaining_seconds`, and
-   `control_revision` and `control_receipt` (the owner's control chain, below),
-   and last `seen_count` and `seen_digest`: the same values as
-   `reclaims_since_ack` and `last_reclaim_receipt` (`none` before any), in the
-   spelling of the options of step 3, to copy across as they are.
+   `last_launch` (`"LOG"@SEQUENCE`; `boot_id`, `previous_boot_id` and the log
+   identifier are printed in double quotes, so a name can never end the line),
+   `lease_remaining_seconds`, and `control_revision` and `control_receipt`
+   (the owner's control chain, below), and last `seen_count` and
+   `seen_digest`: the same values as `reclaims_since_ack` and
+   `last_reclaim_receipt` (`none` before any), in the spelling of the options
+   of step 3, to copy across as they are.
 2. Check the pushed notice and the home's own record of what happened. A
    reclaim you cannot explain is a reason to turn the policy off and to look
    for a copy of the home's files.
