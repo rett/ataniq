@@ -104,3 +104,32 @@ func TestEnvFileWaiverJudgesASecondNameFromTheCache(t *testing.T) {
 		t.Errorf("the user's name: class %q, hits %v", got, r.Hits)
 	}
 }
+
+// An environment file too large to parse is read, and fails, under each name
+// a unit reaches it by: the waiver of the trusted name does not cover the
+// link in a folder the user controls, whichever name came first.
+func TestEnvFileWaiverJudgesASecondNameOfAnUnreadableFile(t *testing.T) {
+	big := strings.Repeat("a", maxEnvFile) + "\n"
+	aliasBig := Hit{Kind: KindUnreadable, Path: "/srv/app/env", Detail: "file too large"}
+	targetBig := Hit{Kind: KindUnreadable, Path: "/etc/app/real.env", Detail: "file too large"}
+	for name, lines := range map[string]string{
+		"the trusted name first": "EnvironmentFile=/etc/app/real.env\nEnvironmentFile=/srv/app/env\n",
+		"the link first":         "EnvironmentFile=/srv/app/env\nEnvironmentFile=/etc/app/real.env\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := envLinkFixture(t, "unreadable /etc/app/real.env "+sum(big))
+			f.file("etc/app/real.env", big)
+			f.file("usr/lib/systemd/system/app.service", "[Service]\n"+lines)
+			if err := os.Chmod(f.abs("srv/app"), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			r := newWaiverChecker(f).RunAll(nil)
+			if got := r.ClassOf(targetBig); got != ClassNotice {
+				t.Errorf("the trusted name: class %q, hits %v", got, r.Hits)
+			}
+			if got := r.ClassOf(aliasBig); !slices.Contains(r.Hits, aliasBig) || got != ClassFinding {
+				t.Errorf("the user's name: class %q, hits %v", got, r.Hits)
+			}
+		})
+	}
+}

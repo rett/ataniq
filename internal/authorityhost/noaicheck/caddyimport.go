@@ -43,6 +43,7 @@ type importScan struct {
 	c    *Checker
 	done map[string]bool
 	text map[string]string // the text of each file read, to report it again under another name
+	errs map[string]error  // the error of each file whose read failed, to report it again under another name
 }
 
 // followImports reads the "import" lines of the Caddyfile text data (shown
@@ -101,7 +102,9 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int, follo
 // the read log keeps the name as an alias of the resolved path on every
 // access. A file imported again, by the same name or another, is not read
 // or followed again, but its hits are reported again under that name, so a
-// name that a user controls by a link is judged on its own.
+// name that a user controls by a link is judged on its own. A file whose
+// read failed (too large, say) is reported again with that error under each
+// later name: a waiver for one name does not cover another.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
 	p, err := c.t.resolve(rel)
@@ -118,15 +121,22 @@ func (s *importScan) file(rel string, depth int) {
 		}
 		if s.done[p] {
 			var ok bool
-			if text, ok = s.text[p]; !ok {
-				return
+			if text, ok = s.text[p]; ok {
+				again = true
+			} else if err, ok = s.errs[p]; !ok {
+				return // read, but not kept: the memory budget is spent
 			}
-			again = true
 		} else {
 			s.done[p] = true
 			var data []byte
 			_, data, err = c.t.readFile(p, maxEnvFile)
 			text = string(data)
+			if err != nil && !errors.Is(err, errBudget) && c.t.b.hold(int64(len(p))+96) {
+				if s.errs == nil {
+					s.errs = map[string]error{}
+				}
+				s.errs[p] = err
+			}
 		}
 	}
 	switch {

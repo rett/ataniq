@@ -10,3 +10,6 @@
   first (a user's startup link to a file a trusted path names), and for an
   environment file a unit names through a link, or a file a release's
   Caddyfile imports through a link: each name is judged on its own.
+  A file that could not be read (too large to parse, say) is reported under
+  each name that reaches it as well, so a waiver for one name never covers
+  another.

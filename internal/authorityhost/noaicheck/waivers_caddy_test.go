@@ -107,3 +107,36 @@ func TestImportWaiverJudgesASecondNameOfTheFile(t *testing.T) {
 		})
 	}
 }
+
+var (
+	siteAliasBig  = Hit{Kind: KindUnreadable, Path: "/srv/app/site.caddy", Detail: "file too large"}
+	siteTargetBig = Hit{Kind: KindUnreadable, Path: "/etc/caddy/real.caddy", Detail: "file too large"}
+)
+
+// A file whose first read fails (too large to parse) is reported under each
+// name it is imported by: the waiver of the trusted name does not cover the
+// name in a folder the user controls, whichever name came first.
+func TestImportWaiverJudgesASecondNameOfAnUnreadableFile(t *testing.T) {
+	big := strings.Repeat("a", maxEnvFile) + "\n"
+	for name, caddyfile := range map[string]string{
+		"the trusted name first": "import /etc/caddy/real.caddy\nimport /srv/app/site.caddy\n",
+		"the link first":         "import /srv/app/site.caddy\nimport /etc/caddy/real.caddy\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := importLinkFixture(t, "unreadable /etc/caddy/real.caddy "+sum(big))
+			f.file("etc/caddy/real.caddy", big)
+			f.file(importer, caddyfile)
+			chmodApp(t, f)
+			r := releaseReport(t, f)
+			if got := r.ClassOf(siteTargetBig); got != ClassNotice {
+				t.Errorf("the trusted name: class %q, hits %v", got, r.Hits)
+			}
+			if !slices.Contains(r.Hits, siteAliasBig) {
+				t.Fatalf("the second name has no hit: %v", r.Hits)
+			}
+			if got := r.ClassOf(siteAliasBig); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
+				t.Errorf("the user's name: class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+			}
+		})
+	}
+}

@@ -185,3 +185,23 @@ func TestStartupHasAnEntryForEachNameOfAFile(t *testing.T) {
 		t.Errorf("a file read once has one startup entry for each name it was reached by: %v", names)
 	}
 }
+
+// A startup file too large to parse fails under each name it is reached by:
+// the waiver of the trusted name does not cover the user's link to it.
+func TestStartupWaiverJudgesASecondNameOfAnUnreadableFile(t *testing.T) {
+	big := strings.Repeat("a", maxEnvFile) + "\n"
+	f := linkedFixture(t, "unreadable /usr/share/x/real.sh "+sum(big))
+	f.file("usr/share/x/real.sh", big)
+	f.link("home/user/.profile", "/usr/share/x/real.sh")
+	if err := os.Chmod(f.abs("home/user"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	r := newWaiverChecker(f).RunAll(nil)
+	user := Hit{Kind: KindUnreadable, Path: "/home/user/.profile", Detail: "file too large"}
+	if !slices.Contains(r.Hits, user) {
+		t.Fatalf("no hit for the user's link: %v", r.Hits)
+	}
+	if got := r.ClassOf(user); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
+		t.Errorf("the user's link: class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+	}
+}
