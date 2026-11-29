@@ -244,6 +244,7 @@ var attachServiceCases = []struct {
 	{"TicketTargetAndLaunchChecked", testTicketTargetAndLaunchChecked},
 	{"EpochRevokeInFlight", testEpochRevokeInFlight},
 	{"PrincipalCheckedUnderForgedContext", testPrincipalCheckedUnderForgedContext},
+	{"ReplyReportedAfterSpend", testReplyReportedAfterSpend},
 }
 
 func testTicketBindsDeskConnHash(t *testing.T) {
@@ -795,4 +796,78 @@ func testPrincipalCheckedUnderForgedContext(t *testing.T) {
 	if _, fail := f.attach.Handle(owner, attachTarget, OpAttachOpen, raw); fail != nil {
 		t.Fatalf("the owner's open after the forgery: %+v", fail)
 	}
+}
+
+// A call that changed something reports it: the server's recheck after the
+// handler must not turn an open that started a redemption into "forbidden",
+// and must not leave a token the peer never saw holding the slot.
+func testReplyReportedAfterSpend(t *testing.T) {
+	t.Run("open survives a capability change", func(t *testing.T) {
+		f := newAttachFixture(t)
+		mc := f.dial(attachOwner1)
+		issued := mustIssue(t, f, mc)
+		// The holder side is told, and in the same call the principal loses
+		// attach.open on the target.
+		f.redeem = func(Ticket) error {
+			f.base.setOps(attachOwner1, attachTarget, OpAttachIssue)
+			return nil
+		}
+		got, err := f.open(mc, issued)
+		if err != nil {
+			t.Fatalf("a redemption that started was reported as %v", err)
+		}
+		if got.Redemption != issued.Redemption || got.Launch != attachLaunch || got.Mode != ModeViewer {
+			t.Fatalf("acknowledgement = %+v", got)
+		}
+		if n := len(f.redeemedTickets()); n != 1 {
+			t.Fatalf("redemptions = %d", n)
+		}
+		// The change took effect for the next call.
+		_, err = f.open(mc, issued)
+		wantCode(t, err, CodeForbidden)
+		// And the redemption is held, not released.
+		_, err = f.issue(f.dial(attachOwner2))
+		wantCode(t, err, CodeAttachBusy)
+	})
+	t.Run("issue withheld releases its slot", func(t *testing.T) {
+		f := newAttachFixture(t)
+		mc := f.dial(attachOwner1)
+		f.backend.hook(func() { f.base.setOps(attachOwner1, attachTarget) })
+		_, err := f.issue(mc)
+		wantCode(t, err, CodeForbidden)
+		f.backend.hook(nil)
+		// The token was never delivered, so it holds nothing.
+		mustIssue(t, f, f.dial(attachOwner2))
+	})
+	t.Run("open withheld after a principal change stays held", func(t *testing.T) {
+		f := newAttachFixture(t)
+		mc := f.dial(attachOwner1)
+		issued := mustIssue(t, f, mc)
+		other := f.dial(attachOwner2)
+		f.redeem = func(Ticket) error {
+			f.who.Range(func(k, v any) bool {
+				if v.(Principal) == attachOwner1 {
+					f.who.Store(k, attachReader)
+				}
+				return true
+			})
+			return nil
+		}
+		_, err := f.open(mc, issued)
+		wantCode(t, err, CodeForbidden)
+		// The lost reply: the holder side was told, so the slot is held until
+		// the holder drains it.
+		if n := len(f.redeemedTickets()); n != 1 {
+			t.Fatalf("redemptions = %d", n)
+		}
+		_, err = f.issue(other)
+		wantCode(t, err, CodeAttachBusy)
+		if _, held := f.attach.Revoke(func(tk Ticket) bool { return tk.Redemption == issued.Redemption }); len(held) != 1 {
+			t.Fatalf("revoke did not report the held redemption: %v", held)
+		}
+		if !f.attach.Drain(issued.Redemption) {
+			t.Fatal("the redemption was not held")
+		}
+		mustIssue(t, f, other)
+	})
 }

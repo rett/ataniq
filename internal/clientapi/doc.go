@@ -146,6 +146,24 @@
 // [Attach.Drain]. The first owner device to ask reserves the slot, another
 // asker is "attach-busy", and a principal below the owner is "forbidden".
 //
+// The server's recheck after a handler returns does not turn what happened
+// into a refusal. A redemption that started (the ticket is spent and
+// [AttachOptions].Redeem accepted) is answered with its acknowledgement even
+// if the capability for attach.open changed in the same call, as an
+// [Admitted] result is. A reservation whose token cannot be delivered, because
+// the principal, the capability or the stream changed while the call ran, is
+// released at once: the peer never saw the token, so it holds no slot.
+//
+// The lost reply that remains is a redemption that started on a stream whose
+// principal changed, or that ended, before the acknowledgement was written:
+// the peer is answered "forbidden" or never answered, yet the holder side was
+// told. The ticket stays spent and the slot held, as for any redemption in
+// progress, until [Attach.Drain]. The holder side, not this package,
+// reconciles it: it must drain on the end of the viewer it started, and a
+// holder that is told of a stream's end ([Attach.ConnClosed], which keeps a
+// spent ticket) or of a revocation ([Attach.Revoke], which returns the spent
+// redemptions that match) must fence and drain those redemptions itself.
+//
 // # Wire
 //
 // One JSON object per line, UTF-8, each line ended by a single LF. A request

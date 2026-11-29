@@ -188,7 +188,48 @@ func (a *Attach) issue(ctx context.Context, p Principal, conn ConnHash, target s
 	a.tickets[t.Redemption] = &attachEntry{t: t}
 	a.slots[t.Launch] = t.Redemption
 	a.byConn[conn] = t.Redemption
-	return AttachIssueResult{V: AttachVersion, Redemption: t.Redemption, Token: token, ExpiresAt: t.ExpiresAt.UTC()}, nil
+	return issuedReply{
+		AttachIssueResult: AttachIssueResult{V: AttachVersion, Redemption: t.Redemption, Token: token, ExpiresAt: t.ExpiresAt.UTC()},
+		release:           func() { a.release(t.Redemption) },
+	}, nil
+}
+
+// issuedReply is the result of a reservation. It marshals as the
+// [AttachIssueResult] it embeds. A server that cannot deliver it (the
+// principal or the capability changed, or the stream ended, while the call
+// ran) calls withheld, so that a token its peer never saw does not hold the
+// slot until the expiry.
+type issuedReply struct {
+	AttachIssueResult
+	release func()
+}
+
+func (r issuedReply) withheld() { r.release() }
+
+// openedReply is the result of a redemption that started: the ticket is
+// spent and the holder was told. It marshals as the [AttachOpenResult] it
+// embeds. A server releases it without the capability recheck that turns an
+// ordinary result into "forbidden", as it does for [Admitted]: the effect has
+// happened and is reported.
+type openedReply struct{ AttachOpenResult }
+
+func (openedReply) settled() {}
+
+// replyWithholder is implemented by a result that must be told when the
+// server does not deliver it.
+type replyWithholder interface{ withheld() }
+
+// replySettled is implemented by a result whose effect is already done.
+type replySettled interface{ settled() }
+
+// release drops the unredeemed ticket of redemption, if it is still
+// unredeemed.
+func (a *Attach) release(redemption string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if e := a.tickets[redemption]; e != nil && !e.spent {
+		a.dropLocked(redemption)
+	}
 }
 
 func (a *Attach) open(ctx context.Context, p Principal, conn ConnHash, target string, raw json.RawMessage) (any, *ErrorBody) {
@@ -226,7 +267,7 @@ func (a *Attach) open(ctx context.Context, p Principal, conn ConnHash, target st
 			return nil, attachForbidden()
 		}
 	}
-	return AttachOpenResult{V: AttachVersion, Redemption: t.Redemption, Launch: t.Launch, Mode: t.Mode}, nil
+	return openedReply{AttachOpenResult{V: AttachVersion, Redemption: t.Redemption, Launch: t.Launch, Mode: t.Mode}}, nil
 }
 
 // sweepLocked drops every unredeemed ticket that has expired at now.
