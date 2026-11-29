@@ -38,13 +38,9 @@ func keyBlob(pub ed25519.PublicKey) []byte {
 // For the pinned PROTOCOL.sshsig profile, all fields up to the signature
 // octets have one exact binary representation, including nested lengths.
 func signaturePrefix(pub ed25519.PublicKey) []byte {
-	return signaturePrefixIn(pub, Namespace)
-}
-
-func signaturePrefixIn(pub ed25519.PublicKey, namespace string) []byte {
 	b := binary.BigEndian.AppendUint32([]byte(magic), 1)
 	b = sshString(b, keyBlob(pub))
-	b = sshString(b, []byte(namespace))
+	b = sshString(b, []byte(Namespace))
 	b = sshString(b, nil) // reserved
 	b = sshString(b, []byte(hashName))
 	b = binary.BigEndian.AppendUint32(b, uint32(4+len(keyType)+4+ed25519.SignatureSize))
@@ -56,7 +52,23 @@ func signedData(body []byte) []byte {
 	h := sha512.New()
 	h.Write([]byte(domain))
 	h.Write(body)
-	return signedDataIn(Namespace, h.Sum(nil))
+	b := sshString([]byte(magic), []byte(Namespace))
+	b = sshString(b, nil)
+	b = sshString(b, []byte(hashName))
+	return sshString(b, h.Sum(nil))
+}
+
+// signaturePrefixIn is signaturePrefix for another namespace. It is kept apart
+// from signaturePrefix, which internal/checkpoint pins by its source.
+func signaturePrefixIn(pub ed25519.PublicKey, namespace string) []byte {
+	b := binary.BigEndian.AppendUint32([]byte(magic), 1)
+	b = sshString(b, keyBlob(pub))
+	b = sshString(b, []byte(namespace))
+	b = sshString(b, nil) // reserved
+	b = sshString(b, []byte(hashName))
+	b = binary.BigEndian.AppendUint32(b, uint32(4+len(keyType)+4+ed25519.SignatureSize))
+	b = sshString(b, []byte(keyType))
+	return binary.BigEndian.AppendUint32(b, ed25519.SignatureSize)
 }
 
 // signedDataIn is the data PROTOCOL.sshsig has the key sign: the magic, the
