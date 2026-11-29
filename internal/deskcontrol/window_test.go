@@ -86,6 +86,55 @@ func init() {
 		}
 	})
 
+	n4("ExpiredIdle", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		if next, ok := r.d.NextWake(); !ok || !next.Equal(w.IdleDeadline) {
+			t.Fatalf("NextWake = %v %v, want %v", next, ok, w.IdleDeadline)
+		}
+		r.clk.advance(30*time.Minute - time.Second)
+		r.d.Sweep()
+		if r.d.State(deskP).Window == nil {
+			t.Fatal("closed a second early")
+		}
+		r.clk.advance(time.Second)
+		r.d.Sweep()
+		st := r.d.State(deskP)
+		if st.Window != nil || st.LastClosed == nil || st.LastClosed.Reason != CloseIdle {
+			t.Fatalf("state after the idle deadline: %+v", st)
+		}
+		if got := r.holdList(); len(got) != 1 || got[0] != (hold{deskP, w.Epoch, "", HoldWindowClosed}) {
+			t.Fatalf("holds: %+v", got)
+		}
+		if _, ok := r.d.NextWake(); ok {
+			t.Fatal("a wake with nothing to wake for")
+		}
+	})
+
+	n4("ExpiredAbsolute", func(t *testing.T) {
+		// The idle deadline is set far off, so that only the absolute one
+		// can end the window.
+		r := newRig(t, func(c *Config) { c.Limits.IdleTimeout = 24 * time.Hour })
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		if want := w.OpenedAt.Add(8 * time.Hour); !w.AbsoluteDeadline.Equal(want) {
+			t.Fatalf("absolute deadline %v, want %v", w.AbsoluteDeadline, want)
+		}
+		r.clk.advance(8*time.Hour - time.Second)
+		r.d.Sweep()
+		if r.d.State(deskP).Window == nil {
+			t.Fatal("closed a second early")
+		}
+		r.clk.advance(time.Second)
+		if st := r.d.State(deskP); st.Window != nil {
+			t.Fatalf("the window outlived its absolute deadline: %+v", st.Window)
+		}
+		if got := r.closedReason(); got != CloseAbsolute {
+			t.Fatalf("closed for %q", got)
+		}
+	})
+
 	n4("ConnCloseEnds", func(t *testing.T) {
 		r := newRig(t)
 		conn := r.connect(deskP)
@@ -278,7 +327,7 @@ func init() {
 		conn := r.connect(deskP)
 		q := WindowRequest{Targets: []TargetRef{ref("a", "L1")}, Ops: []Op{OpStop}, Nonce: nonce}
 		req, _ := r.d.Request(deskP, conn, q)
-		if req.ConnHash != HashConn(conn) || len(req.ConnHash) != 64 {
+		if want := req.Requested.Add(5 * time.Minute); !req.ExpiresAt.Equal(want) || req.ConnHash != HashConn(conn) || len(req.ConnHash) != 64 {
 			t.Fatalf("request info: %+v", req)
 		}
 		out, err := r.d.Decide(req.ID, false)
@@ -287,5 +336,16 @@ func init() {
 		}
 		_, err = r.d.Decide(req.ID, true)
 		wantErr(t, err, ErrVoid)
+
+		req, _ = r.d.Request(deskP, conn, q)
+		r.clk.advance(5 * time.Minute)
+		_, err = r.d.Decide(req.ID, true)
+		var v *VoidError
+		if !errors.As(err, &v) || v.Reason != VoidExpired {
+			t.Fatalf("Decide after the request expired: %v", err)
+		}
+		if st := r.d.State(deskP); st.Window != nil || st.Pending != nil {
+			t.Fatalf("state: %+v", st)
+		}
 	})
 }

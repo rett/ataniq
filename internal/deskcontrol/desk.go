@@ -23,8 +23,10 @@ type Window struct {
 	// order the request named them.
 	Targets []TargetRef
 	// Ops are the operations the window allows.
-	Ops      []Op
-	OpenedAt time.Time
+	Ops              []Op
+	OpenedAt         time.Time
+	IdleDeadline     time.Time
+	AbsoluteDeadline time.Time
 }
 
 // RequestInfo is a request that waits for a decision, with what a card is
@@ -45,6 +47,7 @@ type RequestInfo struct {
 	Targets   []TargetRef
 	Ops       []Op
 	Requested time.Time
+	ExpiresAt time.Time
 }
 
 // Closed says when the last window of a principal closed, and why.
@@ -108,11 +111,13 @@ type controlConn struct {
 }
 
 type window struct {
-	conn    ConnID
-	epoch   uint64
-	targets []TargetRef
-	ops     []Op
-	opened  time.Time
+	conn     ConnID
+	epoch    uint64
+	targets  []TargetRef
+	ops      []Op
+	opened   time.Time
+	idle     time.Time
+	absolute time.Time
 }
 
 type request struct {
@@ -124,6 +129,7 @@ type request struct {
 	targets   []TargetRef
 	ops       []Op
 	requested time.Time
+	expires   time.Time
 }
 
 // New makes a Desk. It fails when a required field of cfg is missing or a
@@ -209,6 +215,24 @@ func (d *Desk) random(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// expire closes what has passed its deadline. It runs at the start of every
+// call that reads or changes a principal, so a deadline is kept even when no
+// timer ran.
+func (d *Desk) expire(ps *principal) {
+	now := d.now()
+	if ps.pending != nil && !now.Before(ps.pending.expires) {
+		d.withdraw(ps, "expired")
+	}
+	if w := ps.window; w != nil {
+		switch {
+		case !now.Before(w.absolute):
+			d.closeWindow(ps, CloseAbsolute)
+		case !now.Before(w.idle):
+			d.closeWindow(ps, CloseIdle)
+		}
+	}
+}
+
 // closeWindow closes the window of ps, if one is open. The epoch advances
 // first. The queued sends of the epoch become
 // held, for connection-ended with that reason and for window-closed
@@ -248,7 +272,7 @@ func (d *Desk) snapshot(ps *principal) *Window {
 	}
 	return &Window{
 		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
-		OpenedAt: w.opened,
+		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute,
 	}
 }
 
@@ -261,7 +285,7 @@ func (d *Desk) info(ps *principal, r *request) *RequestInfo {
 	return &RequestInfo{
 		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
 		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
-		Requested: r.requested,
+		Requested: r.requested, ExpiresAt: r.expires,
 	}
 }
 
@@ -274,6 +298,7 @@ func (d *Desk) State(p Principal) State {
 	if ps == nil {
 		return State{}
 	}
+	d.expire(ps)
 	st := State{Window: d.snapshot(ps)}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
@@ -286,6 +311,40 @@ func (d *Desk) State(p Principal) State {
 		st.LastClosed = &c
 	}
 	return st
+}
+
+// Sweep closes every window and withdraws every request that is past its
+// deadline. The daemon calls it when [Desk.NextWake] comes.
+func (d *Desk) Sweep() {
+	d.lock()
+	defer d.unlock()
+	for _, ps := range d.pr {
+		d.expire(ps)
+	}
+}
+
+// NextWake returns the earliest deadline of any window or request, and false
+// when there is none. It is when the daemon next calls [Desk.Sweep].
+func (d *Desk) NextWake() (time.Time, bool) {
+	d.lock()
+	defer d.unlock()
+	var next time.Time
+	found := false
+	note := func(t time.Time) {
+		if !found || t.Before(next) {
+			next, found = t, true
+		}
+	}
+	for _, ps := range d.pr {
+		if w := ps.window; w != nil {
+			note(w.idle)
+			note(w.absolute)
+		}
+		if ps.pending != nil {
+			note(ps.pending.expires)
+		}
+	}
+	return next, found
 }
 
 var _ clientapi.ControlGate = (*Desk)(nil)

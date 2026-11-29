@@ -23,6 +23,7 @@ func (d *Desk) openControl(p Principal, id ConnID) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.state(p)
+	d.expire(ps)
 	if ps.conn != nil {
 		reason := "refused"
 		switch {

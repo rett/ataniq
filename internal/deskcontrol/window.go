@@ -111,7 +111,7 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 	return &request{
 		id: RequestID(id), kind: kind, conn: conn, nonce: nonce, code: code,
 		targets: slices.Clone(refs), ops: slices.Clone(ops),
-		requested: now,
+		requested: now, expires: now.Add(d.lim.RequestTTL),
 	}, nil
 }
 
@@ -130,7 +130,7 @@ func (d *Desk) raise(ps *principal, r *request) {
 // row at the launch named. It draws a fresh short
 // code and replaces the connection's earlier pending request, which is
 // withdrawn: one request is outstanding per principal. The returned
-// [RequestInfo] holds the request ID and the code.
+// [RequestInfo] holds the request ID, the code and when it expires.
 func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo, error) {
 	ops, ok := d.normOps(req.Ops)
 	if !ok || !validNonce(req.Nonce) || !d.validTargets(req.Targets) {
@@ -142,6 +142,7 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return RequestInfo{}, ErrNoConnection
 	}
+	d.expire(ps)
 	switch {
 	case ps.window != nil:
 		return RequestInfo{}, ErrWindowOpen
@@ -177,9 +178,10 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // the seat's assertion and credential; this is the daemon's recheck at
 // commit. A decision is void, with no effect at all, when this process does
 // not know the request (it never did, it was withdrawn or replaced, or the
-// process restarted since), its connection is not the live control
-// connection, or a target is gone or at another launch. Otherwise a denial
-// drops the request, and an approval opens the window.
+// process restarted since), the request expired, its connection is not the
+// live control connection, or a target is
+// gone or at another launch. Otherwise a denial drops the request, and an
+// approval opens the window.
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	d.lock()
 	defer d.unlock()
@@ -194,6 +196,14 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		return Outcome{}, d.void(nil, id, nil, VoidUnknown)
 	}
 	r := ps.pending
+	if !d.now().Before(r.expires) {
+		d.withdraw(ps, string(VoidExpired))
+		return Outcome{}, d.void(ps, id, r, VoidExpired)
+	}
+	d.expire(ps)
+	if ps.pending != r {
+		return Outcome{}, d.void(ps, id, r, VoidWindow)
+	}
 	if !approve {
 		ps.pending = nil
 		d.emit(Event{Kind: EventDenied, Principal: ps.p, Conn: r.conn, Request: r.id})
@@ -212,6 +222,7 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	now := d.now()
 	w := &window{
 		conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
+		idle: now.Add(d.lim.IdleTimeout), absolute: now.Add(d.lim.AbsoluteTimeout),
 	}
 	if ps.window != nil {
 		return fail(VoidWindow)
@@ -247,6 +258,7 @@ func (d *Desk) CloseFromConsole(p Principal, conn ConnID) error {
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return ErrNoConnection
 	}
+	d.expire(ps)
 	d.closeWindow(ps, CloseConsole)
 	d.withdraw(ps, string(CloseConsole))
 	return nil
@@ -261,6 +273,7 @@ func (d *Desk) CloseFromSeat(p Principal) {
 	if ps == nil {
 		return
 	}
+	d.expire(ps)
 	d.closeWindow(ps, CloseSeat)
 	d.withdraw(ps, string(CloseSeat))
 }

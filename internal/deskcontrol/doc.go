@@ -34,9 +34,12 @@
 // # Windows
 //
 // A request ([Desk.Request]) draws a fresh short code and waits for
-// [Desk.Decide]. Approval opens a window with a window epoch. The epoch only
+// [Desk.Decide]. Approval opens a window with a window epoch, an idle
+// deadline of 30 minutes and an absolute deadline of 8 hours. The epoch only
 // rises: it advances when a window opens or closes, so that nothing is
-// authorized under an epoch that has passed. A window closes when its
-// connection ends, from the console or the seat, or when a second control
-// connection tries to open.
+// authorized under an epoch that has passed. A window closes at a deadline,
+// when its connection ends, from the console or the seat, or when a second
+// control connection tries to open. Every call checks the deadlines first,
+// and [Desk.Sweep] and [Desk.NextWake] let the daemon close a window on time
+// when no call comes.
 package deskcontrol

@@ -82,6 +82,8 @@ type CloseReason string
 
 // The reasons a window closes.
 const (
+	CloseIdle       CloseReason = "idle"
+	CloseAbsolute   CloseReason = "absolute"
 	CloseConsole    CloseReason = "console"
 	CloseSeat       CloseReason = "seat"
 	CloseConnection CloseReason = "connection-ended"
@@ -105,6 +107,8 @@ const (
 	// VoidUnknown: this process does not know the request. It never did
 	// (a restart forgot it) or it is already decided or withdrawn.
 	VoidUnknown VoidReason = "unknown"
+	// VoidExpired: the request outlived its time to live.
+	VoidExpired VoidReason = "expired"
 	// VoidConnection: the request's connection is not the live control
 	// connection of the principal.
 	VoidConnection VoidReason = "connection"
@@ -196,6 +200,13 @@ type Event struct {
 
 // Limits are the numbers of the lifecycle. A zero field takes its default.
 type Limits struct {
+	// IdleTimeout is how long a window stays open. Default 30 minutes.
+	IdleTimeout time.Duration
+	// AbsoluteTimeout is the longest life of a window. Default 8 hours.
+	AbsoluteTimeout time.Duration
+	// RequestTTL is how long a request waits for a decision. The note names
+	// no length; default 5 minutes.
+	RequestTTL time.Duration
 	// RequestsPerHour caps the window requests of a principal. Default 6.
 	RequestsPerHour int
 	// MaxViewTokens caps the view tokens a control connection has not yet
@@ -205,13 +216,26 @@ type Limits struct {
 
 // The defaults of [Limits].
 const (
+	DefaultIdleTimeout     = 30 * time.Minute
+	DefaultAbsoluteTimeout = 8 * time.Hour
+	DefaultRequestTTL      = 5 * time.Minute
 	DefaultRequestsPerHour = 6
 	DefaultMaxViewTokens   = 16
 )
 
 func (l Limits) withDefaults() (Limits, error) {
-	if l.RequestsPerHour < 0 || l.MaxViewTokens < 0 {
+	if l.IdleTimeout < 0 || l.AbsoluteTimeout < 0 || l.RequestTTL < 0 || l.RequestsPerHour < 0 ||
+		l.MaxViewTokens < 0 {
 		return l, errNegativeLimits
+	}
+	if l.IdleTimeout == 0 {
+		l.IdleTimeout = DefaultIdleTimeout
+	}
+	if l.AbsoluteTimeout == 0 {
+		l.AbsoluteTimeout = DefaultAbsoluteTimeout
+	}
+	if l.RequestTTL == 0 {
+		l.RequestTTL = DefaultRequestTTL
 	}
 	if l.RequestsPerHour == 0 {
 		l.RequestsPerHour = DefaultRequestsPerHour
