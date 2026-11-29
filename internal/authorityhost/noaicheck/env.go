@@ -268,6 +268,7 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	}
 	at := show(clean(rel))
 	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
+	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
 	key := parseKey(syn, p)
 	if r := c.parsed[key]; r != nil {
 		s.report(at, r)

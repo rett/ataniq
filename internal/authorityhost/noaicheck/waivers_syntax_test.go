@@ -164,3 +164,37 @@ func TestStartupFileReadInTwoSyntaxes(t *testing.T) {
 		})
 	}
 }
+
+// The same name read in two syntaxes, the shell read second: an environment
+// file that a profile sources holds one variable as an environment file (the
+// line is A=1 and the rest is a word the environment file keeps whole) and
+// the key as shell words. The scan of the profile is a parse of its own, so
+// its mark and its cache entry are not the environment file's.
+func TestStartupFileReadAsEnvironmentThenAsShell(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("home/user/.profile", ". ~/.config/environment.d/k.conf\n")
+	f.file("home/user/.config/environment.d/k.conf", "A=1 SEAT_API_KEY=2\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	want := Hit{Kind: KindEnv, Path: "/home/user/.config/environment.d/k.conf", Detail: "SEAT_API_KEY"}
+	if !slices.Contains(r.Hits, want) {
+		t.Errorf("no hit %+v in %v", want, r.Hits)
+	}
+	if r.ExitStatus() != 1 {
+		t.Errorf("exit %d, want 1", r.ExitStatus())
+	}
+}
+
+// parseKey is the key of both scans' parses: two syntaxes for one path are
+// two keys, and one syntax for one path is one.
+func TestParseKeyIsPerSyntax(t *testing.T) {
+	const p = "etc/app/k"
+	if parseKey(syntaxEnvFile, p) != parseKey(syntaxEnvFile, p) {
+		t.Error("one syntax and one path gave two keys")
+	}
+	if parseKey(syntaxEnvFile, p) == parseKey(syntaxShell, p) {
+		t.Error("two syntaxes for one path gave one key")
+	}
+	if parseKey(syntaxEnvFile, p) == parseKey(syntaxEnvFile, p+"x") {
+		t.Error("two paths in one syntax gave one key")
+	}
+}

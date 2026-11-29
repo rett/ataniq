@@ -238,6 +238,7 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 	// names; the read is logged at the resolved path. Every access says so,
 	// the ones served from the parse cache as well.
 	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
+	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
 	key := parseKey(syn, p)
 	if r := c.parsed[key]; r != nil {
 		return p, r, nil
