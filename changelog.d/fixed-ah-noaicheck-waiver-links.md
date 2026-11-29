@@ -8,5 +8,5 @@
   finding and the report adds the note that the waiver was not applied.
   The same holds for a file that two names reach, whichever the check reads
   first (a user's startup link to a file a trusted path names), and for an
-  environment file a unit names through a link: each name is judged on its
-  own.
+  environment file a unit names through a link, or a file a release's
+  Caddyfile imports through a link: each name is judged on its own.

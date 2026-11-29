@@ -79,8 +79,8 @@
 // the way leaves the hit a finding, with the same note. A file that two
 // names reach (a user's link to a file a trusted path names, an
 // EnvironmentFile= by a link) is judged under each name, whichever the run
-// reads first, and an environment file or unit reached through a link is
-// named by its access path like a startup file. A profile of a home
+// reads first, and an environment file, a unit, or a file a Caddyfile imports,
+// reached through a link, is named by its access path like a startup file. A profile of a home
 // that is not root's is not waived; the fix is to not keep it there. The owner writes a line after he reads the file himself,
 // from a copy he made in a place only root can write, hashing that copy:
 // sha256sum COPY gives the hash in its first field. The waiver file and every
