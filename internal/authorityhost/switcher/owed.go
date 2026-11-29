@@ -350,8 +350,30 @@ func (s *Switcher) addOwed(rec Record, direction string, requalifyFailed, incomp
 	})
 }
 
+// coalesces reports whether o, a boot's outcome with only notices (see
+// bootIncomplete), replaces old: an outcome of a boot that was not
+// acknowledged and is of the same kind, for the same release. It compares
+// the release (ID), the request id (derived from the release) and the
+// detail, which names the release and the fixed words about notices; the
+// individual notices are not compared (the outcome does not keep them: the
+// owner reads them with ah-noaicheck --phase post). A boot of another
+// release is another outcome and stays beside it. A host that boots on
+// every power cycle with a waived result would otherwise fill owed.json
+// (maxOwed) and the next healthy boot would fail on it. Only a boot's
+// notices are coalesced: a failure, a switch's or rollback's outcome and a
+// finding each owe their own outcome, a second boot with the same finding
+// included.
+func (o owedOutcome) coalesces(old owedOutcome) bool {
+	notices := func(x owedOutcome) bool {
+		return x.Direction == DirBoot && x.Incomplete && !x.RequalifyFailed && x.Result == ResultOK
+	}
+	return notices(o) && notices(old) && o.ID == old.ID && o.RequestID == old.RequestID && o.Detail == old.Detail
+}
+
 // addOwedOutcome adds the outcome o to owed.json, replacing an outcome of
-// the same transaction, and returns the outcomes owed then (see addOwed).
+// the same transaction and a boot's outcome with notices only for the same
+// release that is still owed (see coalesces), and returns the outcomes owed then (see
+// addOwed).
 func (s *Switcher) addOwedOutcome(o owedOutcome) ([]owedOutcome, error) {
 	owed, err := s.readOwed()
 	if err != nil {
@@ -359,7 +381,7 @@ func (s *Switcher) addOwedOutcome(o owedOutcome) ([]owedOutcome, error) {
 	}
 	kept := owed[:0]
 	for _, old := range owed {
-		if old.Txn != o.Txn {
+		if old.Txn != o.Txn && !o.coalesces(old) {
 			kept = append(kept, old)
 		}
 	}

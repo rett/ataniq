@@ -769,8 +769,9 @@ func TestIncompleteNamesAnotherInhibitAsFound(t *testing.T) {
 	}
 }
 
-// Without the ack the next boot takes the same record over too, and owes one
-// incomplete outcome per boot.
+// Without the ack the next boot takes the same record over too, and its
+// outcome replaces the one the crashed boot owed: the same notices of the
+// same release are owed once (see owedOutcome.coalesces).
 func TestBootIncompleteCrashNoAck(t *testing.T) {
 	e, g := rebooted(t)
 	e.realNoAI(bootLists)
@@ -783,7 +784,7 @@ func TestBootIncompleteCrashNoAck(t *testing.T) {
 		t.Errorf("after the next boot: inhibited %v, a decision is %s", ok, g.decide())
 	}
 	owed := e.owed()
-	if len(owed) != 2 || !owed[0].Incomplete || !owed[1].Incomplete || owed[0].Txn == owed[1].Txn {
+	if len(owed) != 1 || !owed[0].Incomplete {
 		t.Errorf("owed: %+v", owed)
 	}
 	if code := e.ack("saw them"); code != ExitOK || len(e.owed()) != 0 {
@@ -940,4 +941,98 @@ func TestBootSettleIncomplete(t *testing.T) {
 			t.Errorf("owed: %+v", owed)
 		}
 	})
+}
+
+// A host that boots with the same waived notices again and again, never
+// acknowledging them, owes them once: each boot's outcome replaces the one
+// before, so that no number of healthy boots fills owed.json (maxOwed) and
+// fails the next. A finding still owes its own outcome beside them.
+func TestBootNoticesAreOwedOnce(t *testing.T) {
+	e, g := rebooted(t)
+	e.realNoAI(bootLists)
+	e.source(true)
+	txns := map[string]bool{}
+	for i := 1; i <= 20; i++ {
+		if code := e.boot(); code != ExitOK {
+			t.Fatalf("boot %d: exit %d\n%s", i, code, e.last)
+		}
+		owed := e.owed()
+		if len(owed) != 1 || !owed[0].Incomplete || owed[0].Direction != DirBoot || txns[owed[0].Txn] {
+			t.Fatalf("boot %d: owed %+v", i, owed)
+		}
+		txns[owed[0].Txn] = true
+		if _, ok := e.inhibited(); ok || g.decide() != "accepted" {
+			t.Fatalf("boot %d: inhibited %v, a decision is %s", i, ok, g.decide())
+		}
+	}
+	if len(e.owed()) != 1 {
+		t.Fatalf("owed: %+v", e.owed())
+	}
+	// A finding on the next boot is its own outcome, beside the notices.
+	e.write(filepath.Join(e.root, "usr/bin/agentx"), "x", 0o755)
+	if code := e.boot(); code != ExitFailed {
+		t.Fatalf("boot with a finding: exit %d\n%s", code, e.last)
+	}
+	owed := e.owed()
+	if len(owed) != 2 || !owed[0].Incomplete || owed[1].Incomplete || !owed[1].RequalifyFailed {
+		t.Errorf("owed after a finding: %+v", owed)
+	}
+}
+
+// What coalesces is the outcome of a boot with only notices for the same
+// release: the notices of another release, of a switch and of a failure stay
+// beside it, and the same release's again replaces it.
+func TestNoticeOutcomesCoalesceForTheSameReleaseOnly(t *testing.T) {
+	e := newEnv(t)
+	s := e.switcher()
+	if err := os.MkdirAll(filepath.Join(e.root, StateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.OpenRoot(filepath.Join(e.root, StateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { state.Close() })
+	s.stateRoot = state
+	boot := func(txn, id string) owedOutcome {
+		return owedOutcome{
+			Txn: txn, RequestID: requestID(DirBoot, id), Direction: DirBoot, Requested: DirBoot,
+			ID: id, CurrentID: id, Result: ResultOK, Incomplete: true,
+			Detail: boundDetail("after the boot, the no-AI check of " + id + " reported only notices and found no AI (" + noAINotices + ")"),
+			Time:   "2026-11-21T12:00:00Z",
+		}
+	}
+	add := func(o owedOutcome) []owedOutcome {
+		t.Helper()
+		owed, err := s.addOwedOutcome(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return owed
+	}
+	txn := func(n int) string { return fmt.Sprintf("%032x", n) }
+	add(boot(txn(1), rel2))
+	if owed := add(boot(txn(2), rel3)); len(owed) != 2 {
+		t.Fatalf("the notices of another release replaced those of the first: %+v", owed)
+	}
+	owed := add(boot(txn(3), rel2))
+	if len(owed) != 2 || owed[0].ID != rel3 || owed[1].ID != rel2 || owed[1].Txn != txn(3) {
+		t.Fatalf("the notices of the same release did not replace the first: %+v", owed)
+	}
+	// A boot that owes a failure, and a switch's outcome, are never replaced:
+	// two boots with the same finding each owe their own outcome.
+	failed := boot(txn(4), rel2)
+	failed.Incomplete, failed.RequalifyFailed, failed.Result = false, true, ResultFailed
+	failed2 := failed
+	failed2.Txn = txn(7)
+	add(failed)
+	if owed := add(failed2); len(owed) != 4 || owed[2].Txn != txn(4) || owed[3].Txn != txn(7) {
+		t.Fatalf("the second boot's finding replaced the first's: %+v", owed)
+	}
+	switched := boot(txn(5), rel2)
+	switched.Direction, switched.Requested, switched.RequestID = DirForward, rel2, requestID(DirForward, rel2)
+	add(switched)
+	if owed := add(boot(txn(6), rel2)); len(owed) != 5 {
+		t.Fatalf("a failure or a switch was replaced by notices: %+v", owed)
+	}
 }

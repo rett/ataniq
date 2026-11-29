@@ -51,7 +51,7 @@
 // about (the path of "HIT unreadable /path ..." and the last word of "HIT
 // incomplete env-source /path") and the sha256 of that file's content:
 //
-//	env-source /home/user/.bashrc 0123...cdef
+//	env-source /etc/profile.d/x.sh 0123...cdef
 //
 // The hash is checked against the bytes the check itself read from that
 // file (the readLog of the run), once or several times alike, and never
@@ -70,8 +70,18 @@
 // so must every folder above it, from the root down (as the waiver file's own
 // folders must be), else the hit stays a finding and a note says so: whoever
 // can write the file or one of its folders can change the file after the
-// check. A profile of a home that is not root's is not waived; the fix is to
-// not keep it there. The owner writes a line after he reads the file himself,
+// check. A startup file reached through a link is named by the path it was
+// reached by, never by its target's: a line for the target does not waive
+// it, and a line for that path waives it only when every folder, every link
+// (and every link it leads to) and the file on its way are owned by root and
+// not writable by group or others (a link's mode is not asked), and the path
+// still leads to the file the run read; a link a user controls anywhere on
+// the way leaves the hit a finding, with the same note. A file that two
+// names reach (a user's link to a file a trusted path names, an
+// EnvironmentFile= by a link) is judged under each name, whichever the run
+// reads first, and an environment file, a unit, or a file a Caddyfile imports,
+// reached through a link, is named by its access path like a startup file. A profile of a home
+// that is not root's is not waived; the fix is to not keep it there. The owner writes a line after he reads the file himself,
 // from a copy he made in a place only root can write, hashing that copy:
 // sha256sum COPY gives the hash in its first field. The waiver file and every
 // folder above it must be owned by root and not writable by group or others,

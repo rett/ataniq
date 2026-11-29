@@ -283,7 +283,7 @@ func (c *Checker) pathDirs() []string {
 		}
 		if f.r == nil {
 			if f.err != nil {
-				c.unreadable(orElse(f.p, f.rel), f.err)
+				c.unreadable(f.rel, f.err)
 			}
 			continue
 		}
@@ -294,7 +294,7 @@ func (c *Checker) pathDirs() []string {
 				return !b.out()
 			})
 			if !ok {
-				c.hit(KindIncomplete, PathPATH, show(f.p))
+				c.hit(KindIncomplete, PathPATH, f.at)
 			}
 			if b.out() {
 				break
