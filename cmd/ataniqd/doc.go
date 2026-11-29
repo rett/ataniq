@@ -15,6 +15,11 @@
 // Every start-up step that fails stops the daemon with its own exit code and
 // one line on standard error; the codes are listed in package leaddaemon.
 //
+// identity export prints the public identity of the state root (authority,
+// store incarnation, the store name "ataniqd" and the public key) as one JSON
+// line, for a home to pin this daemon. It prints no private byte, takes no
+// lock and refuses to run as root (identity_export_linux.go).
+//
 // status asks a running daemon for its status and prints one line per role
 // and one for the daemon, or the status result as JSON with --json. The
 // socket defaults to the runtime folder's, by the same rule. It exits 0 when
