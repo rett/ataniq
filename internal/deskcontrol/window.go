@@ -1,0 +1,266 @@
+package deskcontrol
+
+import (
+	"slices"
+	"time"
+
+	"ataniq/internal/approval/controlcard"
+)
+
+// opOrder is the one order in which a window lists its operations.
+var opOrder = []Op{OpStop, OpStart, OpSend, OpInterrupt}
+
+// WindowRequest is what the console asks for with "window.request".
+type WindowRequest struct {
+	// Targets are the leads, each at the launch ID the console read from the
+	// directory: 1 to [controlcard.MaxTargets], none twice.
+	Targets []TargetRef
+	// Ops are the operations to allow, within the built phase.
+	Ops []Op
+	// Nonce is the request's nonce: 16 to 64 lower-case hexadecimal digits.
+	Nonce string
+}
+
+// Outcome is the result of a decision that took effect.
+type Outcome struct {
+	Kind RequestKind
+	// Approved is false for a denial.
+	Approved bool
+	// Window is the window that opened or replaced the old one, when Approved.
+	Window *Window
+}
+
+func validNonce(s string) bool {
+	if len(s) < 16 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *Desk) validTargets(refs []TargetRef) bool {
+	if len(refs) == 0 || len(refs) > controlcard.MaxTargets {
+		return false
+	}
+	for i, r := range refs {
+		if !validID(string(r.Target), false) || !validID(string(r.Launch), true) {
+			return false
+		}
+		for _, o := range refs[:i] {
+			if o.Target == r.Target {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// normOps checks ops against the built phase and returns them in the one
+// order, or false.
+func (d *Desk) normOps(ops []Op) ([]Op, bool) {
+	if len(ops) == 0 {
+		return nil, false
+	}
+	var out []Op
+	for _, o := range opOrder {
+		n := 0
+		for _, got := range ops {
+			if got == o {
+				n++
+			}
+		}
+		switch {
+		case n > 1:
+			return nil, false
+		case n == 1:
+			if !slices.Contains(d.ops, o) {
+				return nil, false
+			}
+			out = append(out, o)
+		}
+	}
+	return out, len(out) == len(ops)
+}
+
+// current reports whether every target is a current row of the principal's
+// directory at the launch the reference names.
+func (d *Desk) current(p Principal, refs []TargetRef) bool {
+	for _, r := range refs {
+		if got, ok := d.dir.Launch(p, r.Target); !ok || got != r.Launch {
+			return false
+		}
+	}
+	return true
+}
+
+func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce string, refs []TargetRef, ops []Op) (*request, error) {
+	code, err := d.coder.Next()
+	if err != nil {
+		return nil, err
+	}
+	id, err := d.random(16)
+	if err != nil {
+		return nil, err
+	}
+	now := d.now()
+	return &request{
+		id: RequestID(id), kind: kind, conn: conn, nonce: nonce, code: code,
+		targets: slices.Clone(refs), ops: slices.Clone(ops),
+		requested: now,
+	}, nil
+}
+
+// raise replaces the pending request of ps with r and tells the sink.
+func (d *Desk) raise(ps *principal, r *request) {
+	d.withdraw(ps, "replaced")
+	ps.pending = r
+	d.emit(Event{Kind: EventRequested, Principal: ps.p, Conn: r.conn, Request: r.id, Reason: string(r.kind)})
+}
+
+// Request takes "window.request" from the live control connection conn of p.
+// It refuses, changing nothing, when the connection is not the live one, a
+// window is open, the principal already made [Limits].RequestsPerHour
+// requests in the last hour, the request is malformed or asks for an
+// operation outside the built phase, or a target is not a current directory
+// row at the launch named. It draws a fresh short
+// code and replaces the connection's earlier pending request, which is
+// withdrawn: one request is outstanding per principal. The returned
+// [RequestInfo] holds the request ID and the code.
+func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo, error) {
+	ops, ok := d.normOps(req.Ops)
+	if !ok || !validNonce(req.Nonce) || !d.validTargets(req.Targets) {
+		return RequestInfo{}, ErrBadRequest
+	}
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil || ps.conn == nil || ps.conn.id != conn {
+		return RequestInfo{}, ErrNoConnection
+	}
+	switch {
+	case ps.window != nil:
+		return RequestInfo{}, ErrWindowOpen
+	}
+	now := d.now()
+	ps.requests = pruneBefore(ps.requests, now.Add(-time.Hour))
+	if len(ps.requests) >= d.lim.RequestsPerHour {
+		return RequestInfo{}, ErrRate
+	}
+	if !d.current(p, req.Targets) {
+		return RequestInfo{}, ErrNoTarget
+	}
+	r, err := d.newRequest(KindWindow, ps, conn, req.Nonce, req.Targets, ops)
+	if err != nil {
+		return RequestInfo{}, err
+	}
+	ps.requests = append(ps.requests, now)
+	d.raise(ps, r)
+	return *d.info(ps, r), nil
+}
+
+// pruneBefore drops the leading times that are at or before cut: an event an
+// hour old no longer counts against an hourly cap.
+func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
+	i := 0
+	for i < len(ts) && !ts[i].After(cut) {
+		i++
+	}
+	return ts[i:]
+}
+
+// Decide commits the owner's decision on a request. The caller has verified
+// the seat's assertion and credential; this is the daemon's recheck at
+// commit. A decision is void, with no effect at all, when this process does
+// not know the request (it never did, it was withdrawn or replaced, or the
+// process restarted since), its connection is not the live control
+// connection, or a target is gone or at another launch. Otherwise a denial
+// drops the request, and an approval opens the window.
+func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
+	d.lock()
+	defer d.unlock()
+	var ps *principal
+	for _, cand := range d.pr {
+		if cand.pending != nil && cand.pending.id == id {
+			ps = cand
+			break
+		}
+	}
+	if ps == nil {
+		return Outcome{}, d.void(nil, id, nil, VoidUnknown)
+	}
+	r := ps.pending
+	if !approve {
+		ps.pending = nil
+		d.emit(Event{Kind: EventDenied, Principal: ps.p, Conn: r.conn, Request: r.id})
+		return Outcome{Kind: r.kind}, nil
+	}
+	fail := func(why VoidReason) (Outcome, error) {
+		d.withdraw(ps, string(why))
+		return Outcome{}, d.void(ps, id, r, why)
+	}
+	switch {
+	case ps.conn == nil || ps.conn.id != r.conn:
+		return fail(VoidConnection)
+	case !d.current(ps.p, r.targets):
+		return fail(VoidTarget)
+	}
+	now := d.now()
+	w := &window{
+		conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
+	}
+	if ps.window != nil {
+		return fail(VoidWindow)
+	}
+	ps.pending = nil
+	ps.epoch++
+	w.epoch = ps.epoch
+	ps.window = w
+	d.emit(Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch})
+	return Outcome{Kind: r.kind, Approved: true, Window: d.snapshot(ps)}, nil
+}
+
+// void reports a decision with no effect and returns its error.
+func (d *Desk) void(ps *principal, id RequestID, r *request, why VoidReason) error {
+	ev := Event{Kind: EventVoid, Request: id, Reason: string(why)}
+	if ps != nil {
+		ev.Principal = ps.p
+	}
+	if r != nil {
+		ev.Conn = r.conn
+	}
+	d.emit(ev)
+	return &VoidError{Reason: why}
+}
+
+// CloseFromConsole is "window.close" from the live control connection conn: it
+// closes the window and withdraws the pending request, if any. It is not an
+// error that there was neither.
+func (d *Desk) CloseFromConsole(p Principal, conn ConnID) error {
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil || ps.conn == nil || ps.conn.id != conn {
+		return ErrNoConnection
+	}
+	d.closeWindow(ps, CloseConsole)
+	d.withdraw(ps, string(CloseConsole))
+	return nil
+}
+
+// CloseFromSeat is "close window" from the seat: as [Desk.CloseFromConsole],
+// without a connection.
+func (d *Desk) CloseFromSeat(p Principal) {
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil {
+		return
+	}
+	d.closeWindow(ps, CloseSeat)
+	d.withdraw(ps, string(CloseSeat))
+}

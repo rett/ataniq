@@ -3,11 +3,55 @@ package deskcontrol
 import (
 	"encoding/hex"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
+	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
 )
+
+// Window is a control window as the package holds it. The slices of a
+// Window returned by a method are copies.
+type Window struct {
+	Principal Principal
+	// Conn is the control connection the window belongs to.
+	Conn ConnID
+	// Epoch is the window epoch.
+	Epoch uint64
+	// Targets are the targets of the window, each at its launch ID, in the
+	// order the request named them.
+	Targets []TargetRef
+	// Ops are the operations the window allows.
+	Ops      []Op
+	OpenedAt time.Time
+}
+
+// RequestInfo is a request that waits for a decision, with what a card is
+// built from.
+type RequestInfo struct {
+	ID        RequestID
+	Kind      RequestKind
+	Principal Principal
+	Conn      ConnID
+	// ConnHash is [HashConn] of Conn.
+	ConnHash string
+	// ConnOpened is when the control connection opened.
+	ConnOpened time.Time
+	Nonce      string
+	// Code is the short code of the card. It is for the card and the
+	// console's frame only; it is in no [Event].
+	Code      string
+	Targets   []TargetRef
+	Ops       []Op
+	Requested time.Time
+}
+
+// Closed says when the last window of a principal closed, and why.
+type Closed struct {
+	At     time.Time
+	Reason CloseReason
+}
 
 // State is what the package holds of one principal, for a card or a banner.
 type State struct {
@@ -16,18 +60,24 @@ type State struct {
 	HasConn    bool
 	ConnOpened time.Time
 	// Views is the number of view streams that opened under the connection.
-	Views int
+	Views      int
+	Window     *Window
+	Pending    *RequestInfo
+	LastClosed *Closed
 }
 
 // Desk is the control state of the managed desk's principals. The zero Desk
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now  func() time.Time
-	rand io.Reader
-	dir  Directory
-	sink func(Event)
-	lim  Limits
+	now   func() time.Time
+	rand  io.Reader
+	dir   Directory
+	sends Sends
+	sink  func(Event)
+	ops   []Op
+	lim   Limits
+	coder *controlcard.Coder
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
@@ -36,8 +86,16 @@ type Desk struct {
 }
 
 type principal struct {
-	p    Principal
+	p Principal
+
 	conn *controlConn
+	// epoch is the last window epoch drawn for the principal. It only rises.
+	epoch   uint64
+	window  *window
+	pending *request
+	last    *Closed
+
+	requests []time.Time // window requests, for the hourly cap
 }
 
 type controlConn struct {
@@ -47,6 +105,25 @@ type controlConn struct {
 	views map[ConnID]struct{}
 	// tokens are the view tokens issued and not yet used.
 	tokens map[string]Target
+}
+
+type window struct {
+	conn    ConnID
+	epoch   uint64
+	targets []TargetRef
+	ops     []Op
+	opened  time.Time
+}
+
+type request struct {
+	id        RequestID
+	kind      RequestKind
+	conn      ConnID
+	nonce     string
+	code      string
+	targets   []TargetRef
+	ops       []Op
+	requested time.Time
 }
 
 // New makes a Desk. It fails when a required field of cfg is missing or a
@@ -64,8 +141,13 @@ func New(cfg Config) (*Desk, error) {
 	if err != nil {
 		return nil, err
 	}
+	ops := slices.Clone(cfg.Ops)
+	if len(ops) == 0 {
+		ops = []Op{OpStop, OpStart}
+	}
 	return &Desk{
-		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sink: cfg.Sink, lim: lim,
+		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
+		ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{},
 	}, nil
 }
@@ -73,8 +155,8 @@ func New(cfg Config) (*Desk, error) {
 // lock takes the mutex.
 func (d *Desk) lock() { d.mu.Lock() }
 
-// unlock releases the mutex and then runs what the call queued, in the order
-// it was queued.
+// unlock releases the mutex and then runs what the call queued: the events,
+// the holds and the connection ends, in the order they were queued.
 func (d *Desk) unlock() {
 	posted := d.after
 	d.after = nil
@@ -87,9 +169,7 @@ func (d *Desk) unlock() {
 // post queues f to run after the lock is released.
 func (d *Desk) post(f func()) { d.after = append(d.after, f) }
 
-// emit queues an event. Its number is taken now, under the lock, so it
-// records the order in which things happened whatever order the sink hears
-// them in.
+// emit queues an event.
 func (d *Desk) emit(ev Event) {
 	d.seq++
 	ev.Seq = d.seq
@@ -99,6 +179,15 @@ func (d *Desk) emit(ev Event) {
 	ev.At = d.now()
 	sink := d.sink
 	d.post(func() { sink(ev) })
+}
+
+// hold queues a hold of the sends of one epoch.
+func (d *Desk) hold(p Principal, epoch uint64, t Target, why HoldReason) {
+	if d.sends == nil {
+		return
+	}
+	s := d.sends
+	d.post(func() { s.Hold(p, epoch, t, why) })
 }
 
 // state returns the record of p, made when absent.
@@ -120,6 +209,62 @@ func (d *Desk) random(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// closeWindow closes the window of ps, if one is open. The epoch advances
+// first. The queued sends of the epoch become
+// held, for connection-ended with that reason and for window-closed
+// otherwise.
+func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
+	w := ps.window
+	if w == nil {
+		return false
+	}
+	ps.window = nil
+	ps.epoch++
+	ps.last = &Closed{At: d.now(), Reason: why}
+	held := HoldWindowClosed
+	if why == CloseConnection {
+		held = HoldConnectionEnded
+	}
+	d.hold(ps.p, w.epoch, "", held)
+	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
+	return true
+}
+
+// withdraw drops the pending request of ps, if any.
+func (d *Desk) withdraw(ps *principal, why string) {
+	r := ps.pending
+	if r == nil {
+		return
+	}
+	ps.pending = nil
+	d.emit(Event{Kind: EventWithdrawn, Principal: ps.p, Conn: r.conn, Request: r.id, Reason: why})
+}
+
+// snapshot copies the window of ps.
+func (d *Desk) snapshot(ps *principal) *Window {
+	w := ps.window
+	if w == nil {
+		return nil
+	}
+	return &Window{
+		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		OpenedAt: w.opened,
+	}
+}
+
+// info copies a pending request of ps.
+func (d *Desk) info(ps *principal, r *request) *RequestInfo {
+	var opened time.Time
+	if ps.conn != nil {
+		opened = ps.conn.opened
+	}
+	return &RequestInfo{
+		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
+		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
+		Requested: r.requested,
+	}
+}
+
 // State returns what the package holds of p. A principal it never heard of
 // has the zero State.
 func (d *Desk) State(p Principal) State {
@@ -129,9 +274,16 @@ func (d *Desk) State(p Principal) State {
 	if ps == nil {
 		return State{}
 	}
-	var st State
+	st := State{Window: d.snapshot(ps)}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
+	}
+	if ps.pending != nil {
+		st.Pending = d.info(ps, ps.pending)
+	}
+	if ps.last != nil {
+		c := *ps.last
+		st.LastClosed = &c
 	}
 	return st
 }

@@ -102,6 +102,7 @@ func init() {
 			"rand":      func(c *Config) { c.Rand = nil },
 			"directory": func(c *Config) { c.Directory = nil },
 			"limit":     func(c *Config) { c.Limits.MaxViewTokens = -1 },
+			"rate":      func(c *Config) { c.Limits.RequestsPerHour = -1 },
 		} {
 			cfg := good
 			mod(&cfg)

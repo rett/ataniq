@@ -81,22 +81,36 @@ func (r *rows) del(p Principal, t Target) {
 	delete(r.m[p], t)
 }
 
+type hold struct {
+	P      Principal
+	Epoch  uint64
+	Target Target
+	Reason HoldReason
+}
+
 // rig is a Desk with fakes around it.
 type rig struct {
-	t    *testing.T
-	d    *Desk
-	clk  *clock
-	rows *rows
-	mu   sync.Mutex
-	evs  []Event
-	next byte
+	t     *testing.T
+	d     *Desk
+	clk   *clock
+	rows  *rows
+	mu    sync.Mutex
+	evs   []Event
+	holds []hold
+	next  byte
+}
+
+func (r *rig) Hold(p Principal, epoch uint64, t Target, why HoldReason) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holds = append(r.holds, hold{p, epoch, t, why})
 }
 
 func newRig(t *testing.T, mod ...func(*Config)) *rig {
 	t.Helper()
 	r := &rig{t: t, clk: &clock{t: time.Unix(1_800_000_000, 0)}, rows: &rows{}}
 	cfg := Config{
-		Now: r.clk.now, Rand: rand.NewChaCha8([32]byte{1, 2, 3}), Directory: r.rows,
+		Now: r.clk.now, Rand: rand.NewChaCha8([32]byte{1, 2, 3}), Directory: r.rows, Sends: r,
 		Sink: func(e Event) {
 			r.mu.Lock()
 			r.evs = append(r.evs, e)
@@ -137,4 +151,24 @@ func (r *rig) kinds() []EventKind {
 		out = append(out, e.Kind)
 	}
 	return out
+}
+
+func (r *rig) holdList() []hold {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.holds)
+}
+
+// mark returns how many events and holds there are now; noneSince fails the
+// test when more came after.
+func (r *rig) mark() (events, holds int) { return len(r.events()), len(r.holdList()) }
+
+func (r *rig) noneSince(ev, h int) {
+	r.t.Helper()
+	if got := r.events()[ev:]; len(got) != 0 {
+		r.t.Fatalf("events since the mark: %v", got)
+	}
+	if got := r.holdList()[h:]; len(got) != 0 {
+		r.t.Fatalf("holds since the mark: %v", got)
+	}
 }
