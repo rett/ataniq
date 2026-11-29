@@ -525,10 +525,22 @@ if [ "$neg" = yes ]; then
   done
 elif [ "$hit" = yes ]; then
 ` + ahfRec + `  [ ! -f '@CTL@/find-hang' ] || exec sleep 60
+  if [ -f '@CTL@/find-fail' ]; then
+    pat=$(cat '@CTL@/find-fail')
+    case "$*" in *"$pat"*) echo "find: '$pat': Permission denied" >&2; exit 1 ;; esac
+  fi
   i=$#
   while [ "$i" -gt 0 ]; do
     if [ "$1" = -uid ] && [ "$2" = '` + ahfFetchUID + `' ]; then set -- "$@" -name '@OWNED@*'; shift 2; i=$((i - 2)); else set -- "$@" "$1"; shift; i=$((i - 1)); fi
   done
+  if [ -f '@CTL@/find-rcdir' ]; then
+    for d in '@STATE@'/work.*; do rm -f "$d/owned.rc"; mkdir "$d/owned.rc"; done
+  fi
+  '@FIND@' "$@"
+  rc=$?
+  if [ -f '@CTL@/find-stderr' ]; then cat '@CTL@/find-stderr' >&2; fi
+  if [ -f '@CTL@/find-rc' ]; then exit "$(cat '@CTL@/find-rc')"; fi
+  exit $rc
 fi
 exec '@FIND@' "$@"
 `
@@ -830,7 +842,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"fetch folder: /run/ah-fetch-in (tmpfs " + ahfMountOpts + ")",
 			"fetch key and known_hosts: /etc/authority-host/fetch/fetch-key and /etc/authority-host/fetch/known_hosts, by LoadCredential= only",
 			"fetch: " + unitLine + ", batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID",
-			"second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in 61184-65519, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems), at most 300 s; the count is printed and the list is written to /var/lib/ah-fetch/owned.list",
+			"second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in 61184-65519, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems; a writable FUSE mount is looked at by a find of its own, and one that cannot be looked at is named and stops the run), at most 300 s in all; a look is clean only when every find recorded a status of 0 and wrote nothing on its standard error (any other status, no status or any standard error stops the run); the count is printed and the list is written to /var/lib/ah-fetch/owned.list",
 			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
 			"hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace",
 			"timeout: a fetch took longer than 600 s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)",
@@ -3334,15 +3346,19 @@ func TestAuthorityHostFetch(t *testing.T) {
 				}
 			}
 		}
-		// Only the writable local filesystem is a start, once.
+		// Only the writable local filesystem is a start of the first find, once; the
+		// writable FUSE mount is looked at by a find of its own (the read-only root
+		// and the network filesystem are not looked at).
 		f := newAhf(t)
 		set(f, mounts)
 		if out, code := f.pull(ahfAll); code != 0 {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		finds := f.called("find ")
-		if want := "find [" + f.root + "/srv] [-xdev] [(] [-path] [" + f.mnt + "/in."; len(finds) != 1 || !strings.HasPrefix(finds[0], want) {
-			t.Errorf("find: %v\nwant it to start with %s", finds, want)
+		want := "find [" + f.root + "/srv] [-xdev] [(] [-path] [" + f.mnt + "/in."
+		wantFuse := "find [" + f.root + "/mnt/net] [-xdev] [(] [-path] [" + f.mnt + "/in."
+		if len(finds) != 2 || !strings.HasPrefix(finds[0], want) || !strings.HasPrefix(finds[1], wantFuse) {
+			t.Errorf("find: %v\nwant two, starting with %s and %s", finds, want, wantFuse)
 		}
 		// A file of the account on it is found, and a file on the read-only root is not looked for.
 		g := newAhf(t)
@@ -3469,6 +3485,157 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if strings.Contains(buf.String(), "outside the fetch folder") || len(h.called("find ")) != 1 {
 			t.Errorf("a clean signal run: %v\n%s", h.called("find "), buf.String())
 		}
+	})
+
+	t.Run("CleanScanNeedsRecordedZeroStatus", func(t *testing.T) {
+		const refusal = "could not look for files of the fetch's dynamic user outside the fetch folder"
+		// A find that ended with any status but 0 is a look that is not clean, whether
+		// or not it printed anything: the run stops before the copy and says what the
+		// status was.
+		for _, rc := range []string{"1", "2", "3", "141", "255"} {
+			f := newAhf(t)
+			f.ctlSet("find-rc", rc+"\n")
+			out, code := f.pull(ahfAll)
+			f.refused(out, code, refusal)
+			if !strings.Contains(out, "the scan of the local filesystems: find ended with status "+rc) {
+				t.Errorf("status %s: the status is not said:\n%s", rc, out)
+			}
+			f.never("cp ", "chown [-R]")
+			if len(f.called("umount ")) != 1 {
+				t.Errorf("status %s: the tmpfs was not unmounted: %v", rc, f.callLines())
+			}
+		}
+		// Anything on find's standard error is an incomplete look, status 0 or not.
+		g := newAhf(t)
+		g.ctlSet("find-stderr", "find: '/srv/x': Permission denied\n")
+		out, code := g.pull(ahfAll)
+		g.refused(out, code, refusal)
+		if !strings.Contains(out, "find wrote on its standard error (find: '/srv/x': Permission denied)") {
+			t.Errorf("the standard error is not said:\n%s", out)
+		}
+		g.never("cp ")
+		// A status that was not recorded (the file cannot be written) is no clean look.
+		h := newAhf(t)
+		h.ctlSet("find-rcdir", "")
+		out, code = h.pull(ahfAll)
+		h.refused(out, code, refusal)
+		if !strings.Contains(out, "no status of find was recorded") {
+			t.Errorf("the missing status is not said:\n%s", out)
+		}
+		h.never("cp ")
+		// What was found is kept: the file is named, and the incomplete look is said too.
+		k := newAhf(t)
+		ahfWrite(t, filepath.Join(k.root, "etc/"+ahfOwnedName+"-1"), "x\n", 0o644)
+		k.ctlSet("find-rc", "1\n")
+		out, code = k.pull(ahfAll)
+		k.refused(out, code, "a file of the fetch's dynamic user exists outside the fetch folder")
+		if !strings.Contains(out, "/etc/"+ahfOwnedName+"-1") || !strings.Contains(out, "the look was incomplete too (the scan of the local filesystems: find ended with status 1)") {
+			t.Errorf("the file is not named, or the incomplete look is not said:\n%s", out)
+		}
+		if list := string(ahfRead(t, filepath.Join(k.state, "owned.list"))); !strings.Contains(list, "/etc/"+ahfOwnedName+"-1") {
+			t.Errorf("owned.list lacks the file:\n%s", list)
+		}
+		k.never("cp ")
+		// A clean look is a recorded 0 and no standard error.
+		m := newAhf(t)
+		m.ctlSet("find-rc", "0\n")
+		if out, code := m.pull(ahfAll); code != 0 {
+			t.Errorf("a clean look: exit %d\n%s", code, out)
+		}
+		// The way out is no different: a signal during the fetch, then a look that is
+		// incomplete says so (and the stray file is named when it is found too).
+		n := newAhf(t)
+		n.ctlSet("find-rc", "1\n")
+		n.ctlSet("sftp-wait", "")
+		cmd := n.command("")
+		cmd.Args = append(cmd.Args, ahfID)
+		var buf bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &buf, &buf
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		ahfWaitFile(t, filepath.Join(n.ctl, "sftp-started"))
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("the helper did not end\n%s", buf.String())
+		}
+		n.ctlClear("sftp-wait")
+		if !strings.Contains(buf.String(), refusal) || !strings.Contains(buf.String(), "find ended with status 1") {
+			t.Errorf("a signal and a look that is not clean:\n%s", buf.String())
+		}
+	})
+
+	t.Run("WritableFuseMountsAreScanned", func(t *testing.T) {
+		const mounts = "/dev/a / ext4 rw,relatime 0 0\n" +
+			"remote /mnt/net fuse.sshfs rw,nosuid 0 0\n" +
+			"gvfs /srv fuse rw 0 0\n" +
+			"remote /boot fuse.sshfs ro 0 0\n" +
+			"fusectl /sys/fs/fuse/connections fusectl rw 0 0\n"
+		set := func(f *ahfFix, data string) {
+			ahfWrite(f.t, filepath.Join(f.root, "proc/self/mounts"), data, 0o644)
+			if err := os.MkdirAll(filepath.Join(f.root, "srv"), 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+		// Each writable FUSE mount (fuse and fuse.*) is a find of its own, after the
+		// find of the local filesystems; a read-only one and fusectl are not looked at.
+		f := newAhf(t)
+		set(f, mounts)
+		if out, code := f.pull(ahfAll); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		finds := f.called("find ")
+		if len(finds) != 3 || !strings.HasPrefix(finds[0], "find ["+f.root+"/] [-xdev]") || !strings.HasPrefix(finds[1], "find ["+f.root+"/mnt/net] [-xdev]") || !strings.HasPrefix(finds[2], "find ["+f.root+"/srv] [-xdev]") {
+			t.Errorf("finds: %v", finds)
+		}
+		// A file on one of them is found and named.
+		for _, rel := range []string{"mnt/net/" + ahfOwnedName + "-1", "srv/" + ahfOwnedName + "-2"} {
+			g := newAhf(t)
+			set(g, mounts)
+			ahfWrite(t, filepath.Join(g.root, rel), "x\n", 0o644)
+			out, code := g.pull(ahfAll)
+			g.refused(out, code, "a file of the fetch's dynamic user exists outside the fetch folder")
+			if !strings.Contains(out, "/"+rel) {
+				t.Errorf("%s: the file is not named:\n%s", rel, out)
+			}
+			g.never("cp ")
+		}
+		// A FUSE mount that cannot be looked at is named, and stops the run.
+		h := newAhf(t)
+		set(h, mounts)
+		h.ctlSet("find-fail", "/mnt/net")
+		out, code := h.pull(ahfAll)
+		h.refused(out, code, "could not look for files of the fetch's dynamic user outside the fetch folder")
+		for _, want := range []string{"the fuse.sshfs mount /mnt/net: find ended with status 1", "find wrote on its standard error (find: '/mnt/net': Permission denied)"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the mount is not named (%q):\n%s", want, out)
+			}
+		}
+		h.never("cp ")
+		// So is one whose mount point root cannot reach, and one with an odd name.
+		for _, c := range []struct{ name, data, msg string }{
+			{"not there", "/dev/a / ext4 rw 0 0\nremote /mnt/ghost fuse.sshfs rw 0 0\n", "the writable fuse.sshfs mount /mnt/ghost cannot be looked at"},
+			{"odd name", "/dev/a / ext4 rw 0 0\nremote /mnt/a\\040b fuse.sshfs rw 0 0\n", "cannot be listed safely"},
+		} {
+			k := newAhf(t)
+			set(k, c.data)
+			out, code := k.pull(ahfAll)
+			k.refused(out, code, "could not look for files of the fetch's dynamic user")
+			if !strings.Contains(out, c.msg) {
+				t.Errorf("%s: the mount is not named:\n%s", c.name, out)
+			}
+			k.never("cp ")
+		}
+		// A mount that cannot be looked at and nothing else to look at is still a stop.
+		m := newAhf(t)
+		set(m, "remote /mnt/ghost fuse.sshfs rw 0 0\n")
+		out, code = m.pull(ahfAll)
+		m.refused(out, code, "the writable fuse.sshfs mount /mnt/ghost cannot be looked at")
 	})
 
 	t.Run("FinalScanIsBounded", func(t *testing.T) {

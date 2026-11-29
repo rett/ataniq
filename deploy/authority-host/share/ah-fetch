@@ -144,9 +144,14 @@
 #      unit's dynamic uid exists outside the fetch folder: find -xdev -uid from the
 #      mount point of every local filesystem of /proc/self/mounts that is not
 #      read-only (not proc, sysfs, devtmpfs and the other kernel or network
-#      filesystems), at most 300 s (Ctrl-C does not stop that last scan); it
-#      prints how many there are and writes the whole list to a root-only file
-#      in the state folder. It runs after every fetch that started, also when
+#      filesystems; a writable FUSE mount is looked at too, by a find of its own,
+#      and one that cannot be looked at stops the run with a message naming it),
+#      at most 300 s in all (Ctrl-C does not stop that last scan); it prints how
+#      many there are and writes the whole list to a root-only file in the state
+#      folder. A look is clean only when every find recorded a status of 0 and
+#      wrote nothing on its standard error: any other status, a status that was
+#      not recorded, or any line on standard error is an incomplete look, which
+#      stops the run (keeping and naming any file it did find). It runs after every fetch that started, also when
 #      the fetch is refused for its log, fails to end, or the helper gets a
 #      signal, so that a stray file is always named. Each file is one line of
 #      find however its name is made (a name with a newline is one file); only a
@@ -601,7 +606,7 @@ if [ "$MODE" = selftest ]; then
   say "ah-fetch --self-test: nothing was run, read or written"
   say "sftp: sftp $(sftp_opts) [-o Port=PORT] $EXPORT_USER@AI-HOST-ADDR"
   say "fetch: $(unit_cmd show "$UNIT_PREFIX-SUFFIX" FETCH-FOLDER WORK-FOLDER/fetch.uid WORK-FOLDER/probe.ok AI-HOST-ADDR AI-HOST-ADDR '' WORK-FOLDER/batch), batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID"
-  say "second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in $UID_MIN-$UID_MAX, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems), at most $SCAN_TIMEOUT s; the count is printed and the list is written to $STATE/owned.list"
+  say "second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in $UID_MIN-$UID_MAX, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems; a writable FUSE mount is looked at by a find of its own, and one that cannot be looked at is named and stops the run), at most $SCAN_TIMEOUT s in all; a look is clean only when every find recorded a status of 0 and wrote nothing on its standard error (any other status, no status or any standard error stops the run); the count is printed and the list is written to $STATE/owned.list"
   say "systemd: a pull refuses a systemd older than $MIN_SYSTEMD (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max $MEMORY_MAX_BYTES and pids.max $TASKS_MAX, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)"
   say "hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace"
   say "timeout: a fetch took longer than $FETCH_TIMEOUT s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)"
@@ -655,6 +660,8 @@ FETCH_UID=
 IN_SAVED=
 OWNED_DONE=0
 OWNED_WHY=
+OWNED_BAD=
+OWNED_END=0
 JUMP_OK=
 DIGEST=
 TYPED=0
@@ -746,20 +753,70 @@ learn_uid() {
   FETCH_UID=$_u
 }
 
+# owned_find LABEL START...: one find from the start points, bounded by what is
+# left of the scan's time; it appends the paths it printed to $WORK/owned.raw.
+# A clean look needs a recorded status of 0 and nothing on find's standard
+# error: any other status, a status that was not recorded (a missing or empty
+# file) or any line on standard error makes the look incomplete, and says so in
+# OWNED_BAD with LABEL (what was looked at), whatever was found (what was found
+# is kept).
+owned_find() {
+  _lbl=$1
+  shift
+  _left=$((OWNED_END - $(date +%s)))
+  if [ "$_left" -le 0 ]; then
+    OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl was not looked at: the $SCAN_TIMEOUT s of the scan were used up"
+    return 0
+  fi
+  rm -f "$WORK/owned.rc" "$WORK/owned.err" "$WORK/owned.part"
+  # The fetch folder is the unit's, and is pruned (its entries are checked by
+  # owner instead).
+  {
+    timeout -k 5 "$_left" find "$@" -xdev \( -path "$IN_SAVED" -o -path "$IN_SAVED/*" \) -prune -o -uid "$FETCH_UID" \( -path '*[!A-Za-z0-9._/@+-]*' -printf '?%D:%i\n' -o -print \) 2>"$WORK/owned.err"
+    echo "$?" >"$WORK/owned.rc"
+  } 2>/dev/null | head -n "$OWNED_CAP" >"$WORK/owned.part" 2>/dev/null
+  if [ -f "$WORK/owned.part" ]; then
+    cat "$WORK/owned.part" >>"$WORK/owned.raw" 2>/dev/null || OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl: its result could not be written in the work folder"
+  else
+    OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl: its result could not be written in the work folder"
+  fi
+  _frc=$(cat "$WORK/owned.rc" 2>/dev/null)
+  case $_frc in
+    0) ;;
+    124 | 137) OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }the scan did not end within $SCAN_TIMEOUT s ($_lbl)" ;;
+    141)
+      # find was cut off by the cap on what is kept: more files than the cap.
+      [ "$(wc -l <"$WORK/owned.part" 2>/dev/null)" -ge "$OWNED_CAP" ] 2>/dev/null ||
+        OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl: find ended with status 141"
+      ;;
+    '' | *[!0-9]*) OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl: no status of find was recorded" ;;
+    *) OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl: find ended with status $_frc" ;;
+  esac
+  if [ ! -f "$WORK/owned.err" ] || [ -s "$WORK/owned.err" ]; then
+    OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }$_lbl: find wrote on its standard error ($(vp "$(head -n 1 "$WORK/owned.err" 2>/dev/null)"))"
+  fi
+}
+
 # owned_scan looks for files owned by the unit's dynamic uid outside the fetch
 # folder, the second line against a hijacked fetch client. The unit's file system
 # is read-only but for the fetch folder and its own private /tmp, so a hit is a
 # write that the sandbox did not stop. It looks from the mount point of every
-# local filesystem of /proc/self/mounts that is not read-only (find -xdev from
-# each of them): not the kernel's (proc, sysfs, devtmpfs, ...) and not network
-# ones. It takes at most SCAN_TIMEOUT seconds and keeps at most OWNED_CAP
-# paths; it prints how many it found and a few of them cut to MAX_SHOW bytes,
-# and it writes all of them to the root-only file $STATE/owned.list. A file is
-# counted by one line of find, however its name is made; only a name of letters,
-# digits and ._@+- is printed (the others are counted and said). It returns 0 when there is none, 1 when it printed
-# some, 2 when it could not look (OWNED_WHY says why). It never stops the run
-# itself, so that the exit path can use it too.
+# writable filesystem of /proc/self/mounts (find -xdev from each of them): not
+# the kernel's (proc, sysfs, devtmpfs, ...) and not network ones. A writable FUSE
+# mount (fuse, fuse.*) is looked at too, each by a find of its own, so that one
+# that cannot be looked at (root has no access to it, it is not there, its name
+# cannot be listed) is named and stops the run. It takes at most SCAN_TIMEOUT
+# seconds in all and keeps at most OWNED_CAP paths for each find; it prints how
+# many it found and a few of them cut to MAX_SHOW bytes, and it writes all of them
+# to the root-only file $STATE/owned.list. A file is counted by one line of find,
+# however its name is made; only a name of letters, digits and ._@+- is printed
+# (the others are counted and said). The look is clean only when every find has a
+# recorded status of 0 and wrote nothing on its standard error. It returns 0
+# when it is clean and none was found, 1 when it printed some (OWNED_BAD says what
+# else was incomplete), 2 when it could not look, or not all (OWNED_WHY says
+# why). It never stops the run itself, so that the exit path can use it too.
 owned_scan() {
+  OWNED_BAD=
   case $FETCH_UID in
     '' | *[!0-9]*)
       OWNED_WHY="the unit's dynamic uid is not known"
@@ -770,18 +827,20 @@ owned_scan() {
     OWNED_WHY="cannot read $MOUNTS"
     return 2
   }
-  : >"$WORK/starts" 2>/dev/null || {
+  if ! { : >"$WORK/starts" && : >"$WORK/fuse.starts" && : >"$WORK/owned.raw"; } 2>/dev/null; then
     OWNED_WHY="cannot write in the work folder"
     return 2
-  }
+  fi
   _odd=
   while IFS=' ' read -r _dev _mp _fs _opt _rest; do
     case $_opt in
       rw | rw,*) ;;
       *) continue ;;
     esac
+    _fuse=0
     case $_fs in
-      proc | sysfs | devtmpfs | devpts | cgroup | cgroup2 | mqueue | securityfs | debugfs | tracefs | configfs | fusectl | pstore | bpf | binfmt_misc | autofs | efivarfs | hugetlbfs | selinuxfs | rpc_pipefs | nsfs | fuse | fuse.* | nfs | nfs4 | cifs | smb3 | smbfs | afs | ceph | glusterfs | lustre | 9p | ncpfs | coda) continue ;;
+      fuse | fuse.*) _fuse=1 ;;
+      proc | sysfs | devtmpfs | devpts | cgroup | cgroup2 | mqueue | securityfs | debugfs | tracefs | configfs | fusectl | pstore | bpf | binfmt_misc | autofs | efivarfs | hugetlbfs | selinuxfs | rpc_pipefs | nsfs | nfs | nfs4 | cifs | smb3 | smbfs | afs | ceph | glusterfs | lustre | 9p | ncpfs | coda) continue ;;
     esac
     case $_mp in
       /*) ;;
@@ -793,6 +852,16 @@ owned_scan() {
         continue
         ;;
     esac
+    if [ "$_fuse" = 1 ]; then
+      # A FUSE mount that root cannot even look at is a mount that cannot be
+      # looked at for the files: it stops the run, named.
+      if [ -d "$R$_mp" ]; then
+        printf '%s %s\n' "$R$_mp" "$_fs" >>"$WORK/fuse.starts"
+      else
+        OWNED_BAD="$OWNED_BAD${OWNED_BAD:+; }the writable $_fs mount $(vp "$_mp") cannot be looked at (root has no access to its mount point)"
+      fi
+      continue
+    fi
     [ -d "$R$_mp" ] || continue
     printf '%s\n' "$R$_mp" >>"$WORK/starts"
   done <"$MOUNTS"
@@ -800,36 +869,40 @@ owned_scan() {
     OWNED_WHY="a writable mount point has a name that cannot be listed safely: $(vp "$_odd")"
     return 2
   fi
-  sort -u "$WORK/starts" >"$WORK/starts.u"
+  sort -u "$WORK/starts" >"$WORK/starts.u" || {
+    OWNED_WHY="cannot sort the mount points"
+    return 2
+  }
+  sort -u "$WORK/fuse.starts" >"$WORK/fuse.u" || {
+    OWNED_WHY="cannot sort the mount points"
+    return 2
+  }
   set --
   while IFS= read -r _s; do
     [ -z "$_s" ] || set -- "$@" "$_s"
   done <"$WORK/starts.u"
-  [ $# -gt 0 ] || {
+  if [ $# -eq 0 ] && [ ! -s "$WORK/fuse.u" ] && [ -z "$OWNED_BAD" ]; then
     OWNED_WHY="no writable local filesystem in $MOUNTS"
     return 2
-  }
-  # The fetch folder is the unit's, and is pruned. A find that is cut short (a
-  # file that vanished) does not change what it found; one that is cut off at
-  # the bound is a scan that did not end.
-  rm -f "$WORK/owned.rc"
-  {
-    timeout -k 5 "$SCAN_TIMEOUT" find "$@" -xdev \( -path "$IN_SAVED" -o -path "$IN_SAVED/*" \) -prune -o -uid "$FETCH_UID" \( -path '*[!A-Za-z0-9._/@+-]*' -printf '?%D:%i\n' -o -print \) 2>/dev/null
-    echo "$?" >"$WORK/owned.rc"
-  } 2>/dev/null | head -n "$OWNED_CAP" >"$WORK/owned.raw" 2>/dev/null
-  _frc=$(cat "$WORK/owned.rc" 2>/dev/null)
-  case $_frc in
-    124 | 137)
-      OWNED_WHY="the scan did not end within $SCAN_TIMEOUT s"
-      return 2
-      ;;
-  esac
-  [ -s "$WORK/owned.raw" ] || return 0
+  fi
+  OWNED_END=$(($(date +%s) + SCAN_TIMEOUT))
+  if [ $# -gt 0 ]; then
+    owned_find "the scan of the local filesystems" "$@"
+  fi
+  while IFS=' ' read -r _fmp _ffs; do
+    [ -n "$_fmp" ] || continue
+    owned_find "the $_ffs mount ${_fmp#"$R"}" "$_fmp"
+  done <"$WORK/fuse.u"
   # One line of find for each file: its path when every byte of it is in
   # A-Za-z0-9._/@+-, and ? with its device and inode when not, so that a name
   # with a newline in it is one file and one line, never several, and is never
   # printed (the same file seen from two start points is one). The paths are
   # host paths (in the test mode the prefix of --root is left off).
+  if [ ! -s "$WORK/owned.raw" ]; then
+    [ -z "$OWNED_BAD" ] && return 0
+    OWNED_WHY=$OWNED_BAD
+    return 2
+  fi
   grep -v '^?' "$WORK/owned.raw" | sort -u | if [ -n "$R" ]; then sed "s|^$R||"; else cat; fi >"$WORK/owned.safe" 2>/dev/null || :
   _nodd=$(grep '^?' "$WORK/owned.raw" | sort -u | wc -l)
   _nodd=$((_nodd + 0))
@@ -844,7 +917,9 @@ owned_scan() {
   chmod 0600 "$STATE/owned.list" 2>/dev/null || :
   _more=
   [ "$_cnt" -lt "$OWNED_CAP" ] || _more="at least "
-  say "files owned by uid $FETCH_UID outside the fetch folder: $_more$_cnt$_note; the list (names of letters, digits and ._@+-/ only) is in $STATE/owned.list; the first ones:"
+  _incomplete=
+  [ -z "$OWNED_BAD" ] || _incomplete="; the look was incomplete too ($OWNED_BAD), so there can be more"
+  say "files owned by uid $FETCH_UID outside the fetch folder: $_more$_cnt$_note$_incomplete; the list (names of letters, digits and ._@+-/ only) is in $STATE/owned.list; the first ones:"
   head -n "$OWNED_SHOW" "$WORK/owned.safe" | cutlines | sed 's/^/  /'
   return 1
 }
