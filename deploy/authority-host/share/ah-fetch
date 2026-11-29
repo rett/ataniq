@@ -111,10 +111,16 @@
 #      user's lookup (id -un above), the mounts over the read-only /run and the
 #      cgroup path are first run by the owner's own pull, and any of them that
 #      fails stops the run before sftp. --self-test prints the exact
-#      systemd-run line, and a test pins it. The fetch folder is made writable
-#      to the dynamic user only through the unit: it is 0700 for root, and a
-#      privileged ExecStartPre= of the unit opens it just before sftp starts
-#      and writes the dynamic uid into a file of the helper's own work folder.
+#      systemd-run line, and a test pins it. The fetch folder is never open to
+#      anyone but the unit's dynamic user: it is root's and 0700, a privileged
+#      ExecStartPre= of the unit gives it to the unit's user (chown to the unit's
+#      user, mode 0700) just before sftp starts, and another writes the dynamic
+#      uid into a file of the helper's own work folder. As soon as the unit is
+#      gone and before anything reads the folder, the helper gives it back
+#      (chown root:root, chmod 0700), and after the scan for stray files it
+#      refuses any entry of it that the dynamic uid does not own ('another
+#      account wrote there': a local account that got into the folder while the
+#      unit ran has no way to leave an entry that is the unit's).
 #      The unit's output goes to a root-only log, at most 1 MiB of it, and is
 #      shown only when the fetch fails, each line after '| ' and through cat -v.
 #      That the fetch took longer than its time is told by the measured time
@@ -546,7 +552,8 @@ unit_cmd() {
     -p "MemoryMax=$MEMORY_MAX" -p "TasksMax=$TASKS_MAX" -p "LimitFSIZE=$MAX_FSIZE" -p "RuntimeMaxSec=$FETCH_TIMEOUT" -p "TimeoutStopSec=$STOP_TIMEOUT" \
     -p IPAddressDeny=any -p "IPAddressAllow=$_addr" -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
     -p "LoadCredential=fetch-key:$FETCH_KEY" -p "LoadCredential=known_hosts:$KNOWN" \
-    -p "ExecStartPre=+$TOOL_DIR/chmod 0777 $_in" \
+    -p "ExecStartPre=+$TOOL_DIR/chown $_unit $_in" \
+    -p "ExecStartPre=+$TOOL_DIR/chmod 0700 $_in" \
     -p "ExecStartPre=+$TOOL_DIR/sh -c \"$TOOL_DIR/id -u $_unit >$_uidf\"" \
     -p "ExecStartPre=$TOOL_DIR/sh -c \"$_probe\"" \
     -p "ExecStartPre=+$TOOL_DIR/sh -c \"echo ok >$_okf\"" \
@@ -1110,7 +1117,7 @@ if [ "$MODE" = pull ]; then
   if [ -L "$KNOWN" ] || ! root_only "$KNOWN" f; then
     stop "no known_hosts file at ${KNOWN#"$R"}: it must be a regular file, root-owned and not group- or other-writable, naming the AI host by its address"
   fi
-  for _t in chmod id sh grep sftp; do
+  for _t in chown chmod id sh grep sftp; do
     [ -x "$TOOL_DIR/$_t" ] || stop "missing tool: $TOOL_DIR/$_t (the unit's first steps run it)"
   done
 fi
@@ -1279,6 +1286,9 @@ do_fetch() {
     STUCK=1
     stop "a unit of the fetch is still active: do not go on; look at it (systemctl status $UNIT.service) and treat the AI host as hostile" fetch-failed
   }
+  # The folder was the unit's; it is root's again before anything reads it.
+  chown root:root "$IN" || stop "cannot give the fetch folder back to root: do not go on" fetch-failed
+  chmod 0700 "$IN" || stop "cannot close the fetch folder (chmod 0700): do not go on" fetch-failed
   _flood=0
   [ "$(wc -c <"$STATE/fetch.out")" -lt "$MAX_LOG" ] || _flood=1
   # What the fetch wrote is shown only when it failed.
@@ -1328,6 +1338,14 @@ do_fetch() {
         ;;
     esac
     stop "the fetch failed (systemd-run exit $_rc): nothing was staged" fetch-failed
+  fi
+  # Only the unit's uid wrote in the folder: an entry of any other owner was
+  # put there by another account while the unit ran.
+  find "$IN" -mindepth 1 ! -uid "$FETCH_UID" -print >"$WORK/foreign.out" 2>/dev/null ||
+    stop "could not look at who owns what the fetch left in the fetch folder: do not go on" fetch-failed
+  if [ -s "$WORK/foreign.out" ]; then
+    _f=$(head -n 1 "$WORK/foreign.out")
+    stop "an entry of the fetch folder is not the fetch's ($(shown "$IN" "$_f")): another account wrote there; treat the accounts of this host as hostile and do not go on" fetch-failed
   fi
   _only=$(find "$IN" -mindepth 1 -maxdepth 1 -print)
   [ "$_only" = "$IN/$ID" ] && [ -d "$IN/$ID" ] && [ ! -L "$IN/$ID" ] || stop "the fetch did not make exactly releases/$ID" fetch-failed

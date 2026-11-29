@@ -49,6 +49,9 @@ const (
 	// ahfOwnedName is the name of a file the find stub takes for one owned by the
 	// dynamic uid (a test cannot chown).
 	ahfOwnedName = "ah-fetch-owned"
+	// ahfForeignName is the name of an entry of the fetch folder that the find
+	// stub takes for one that the dynamic uid does not own.
+	ahfForeignName = "ah-fetch-foreign"
 )
 
 // ahfStatus is the /proc/self/status the unit's probe reads in the test mode:
@@ -118,7 +121,8 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []str
 		"IPAddressDeny=any", "IPAddressAllow=" + addr, "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
 		"LoadCredential=fetch-key:" + root + "/etc/authority-host/fetch/fetch-key",
 		"LoadCredential=known_hosts:" + root + "/etc/authority-host/fetch/known_hosts",
-		"ExecStartPre=+" + tool + "/chmod 0777 " + in,
+		"ExecStartPre=+" + tool + "/chown " + unit + " " + in,
+		"ExecStartPre=+" + tool + "/chmod 0700 " + in,
 		"ExecStartPre=+" + tool + `/sh -c "` + tool + "/id -u " + unit + " >" + uidFile + `"`,
 		"ExecStartPre=" + tool + `/sh -c "` + ahfProbe(root, addr, unit) + `"`,
 		"ExecStartPre=+" + tool + `/sh -c "echo ok >` + okFile + `"`,
@@ -375,6 +379,8 @@ t0=no; t1=no; t2=no; ct=no
 printf 'sftp-tty stdin=%s stdout=%s stderr=%s ctty=%s\n' "$t0" "$t1" "$t2" "$ct" >>'@CALLS@'
 printf 'sftp-cred dir=%s key=%s known=%s\n' "$CREDENTIALS_DIRECTORY" "$(cat "$CREDENTIALS_DIRECTORY/fetch-key" 2>&1)" "$(cat "$CREDENTIALS_DIRECTORY/known_hosts" 2>&1)" >>'@CALLS@'
 printf 'sftp-folder mode=%s\n' "$('@STAT@' -c %a "${dest%/*}")" >>'@CALLS@'
+if [ -f "$CTL/sftp-open" ]; then chmod 0777 "${dest%/*}"; fi
+if [ -f "$CTL/sftp-foreign" ]; then : >"${dest%/*}/@FOREIGN@-x"; fi
 if [ -f "$CTL/sftp-noise" ]; then cat "$CTL/sftp-noise"; cat "$CTL/sftp-noise" >&2; fi
 if [ -f "$CTL/sftp-hold" ]; then sleep 30 & echo $! >"$CTL/holder.pid"; date +%s%N >"$CTL/sftp-done"; fi
 if [ -f "$CTL/sftp-wait" ]; then
@@ -491,10 +497,24 @@ exec '@ID@' "$@"
 	// The find stub stands in for files of the dynamic user: a test that cannot
 	// chown plants files named ah-fetch-owned*, and a find that is asked for the
 	// user's number looks for those names instead. Every such find is recorded.
+	// A find that asks for the entries the uid does not own (! -uid) is the check
+	// of the fetch folder: it is recorded as find-foreign and looks for names
+	// ah-fetch-foreign* instead.
 	ahfStubFind = `#!/bin/sh
-prev=; hit=no
-for a; do if [ "$prev" = -uid ] && [ "$a" = '` + ahfFetchUID + `' ]; then hit=yes; fi; prev=$a; done
-if [ "$hit" = yes ]; then
+prev=; pp=; hit=no; neg=no
+for a; do
+  if [ "$prev" = -uid ]; then
+    if [ "$pp" = '!' ]; then neg=yes; elif [ "$a" = '` + ahfFetchUID + `' ]; then hit=yes; fi
+  fi
+  pp=$prev; prev=$a
+done
+if [ "$neg" = yes ]; then
+  { printf 'find-foreign'; for a; do printf ' [%s]' "$a"; done; printf '\n'; } >>'@CALLS@'
+  i=$#
+  while [ "$i" -gt 0 ]; do
+    if [ "$1" = '!' ] && [ "$2" = -uid ]; then set -- "$@" -name '@FOREIGN@*'; shift 3; i=$((i - 3)); else set -- "$@" "$1"; shift; i=$((i - 1)); fi
+  done
+elif [ "$hit" = yes ]; then
 ` + ahfRec + `  [ ! -f '@CTL@/find-hang' ] || exec sleep 60
   i=$#
   while [ "$i" -gt 0 ]; do
@@ -506,11 +526,19 @@ exec '@FIND@' "$@"
 	ahfStubSetsid = `#!/bin/sh
 ` + ahfRec + `exec '@SETSID@' "$@"
 `
+	// The cp stub records the mode of the folder the stage is copied from: a
+	// fetch folder that is not 0700 then is one that was left open.
 	ahfStubCp = `#!/bin/sh
-` + ahfRec + `exec '@CP@' "$@"
+` + ahfRec + `if [ "$1" = -R ]; then
+  for a; do pre=$last; last=$a; done
+  s=${pre%/.}
+  printf 'cp-folder mode=%s\n' "$('@STAT@' -c %a "${s%/*}")" >>'@CALLS@'
+fi
+exec '@CP@' "$@"
 `
 	ahfStubQuiet = `#!/bin/sh
 ` + ahfRec + `[ ! -f '@CTL@/@NAME@-fail' ] || exit 1
+[ "$1" != root:root ] || [ ! -f '@CTL@/chown-back-fail' ] || exit 1
 exit 0
 `
 	// The mount stub fails for every target with mount-fail.
@@ -604,7 +632,7 @@ func newAhf(t *testing.T) *ahfFix {
 			t.Fatal(err)
 		}
 	}
-	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@EXPORT@", f.export, "@CP@", ahfTool(t, "cp"), "@SETSID@", ahfTool(t, "setsid"), "@FIND@", ahfTool(t, "find"), "@ID@", ahfTool(t, "id"), "@ROOT@", f.root, "@STAT@", ahfTool(t, "stat"), "@WC@", ahfTool(t, "wc"), "@STATE@", f.state, "@OWNED@", ahfOwnedName)
+	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@EXPORT@", f.export, "@CP@", ahfTool(t, "cp"), "@SETSID@", ahfTool(t, "setsid"), "@FIND@", ahfTool(t, "find"), "@ID@", ahfTool(t, "id"), "@ROOT@", f.root, "@STAT@", ahfTool(t, "stat"), "@WC@", ahfTool(t, "wc"), "@STATE@", f.state, "@OWNED@", ahfOwnedName, "@FOREIGN@", ahfForeignName)
 	stub := func(path, name, body string) {
 		ahfWrite(t, path, fill.Replace(strings.NewReplacer("@NAME@", name).Replace(body)), 0o755)
 	}
@@ -1030,25 +1058,52 @@ func TestAuthorityHostFetch(t *testing.T) {
 				t.Errorf("the fetch folder is in a home: %s", dest)
 			}
 		}
-		// The folder is root's and no one else's (0700) until the unit starts: the
-		// unit's own privileged step opens it, so it is writable to the dynamic user
-		// through the unit and no standing account owns it. It is the only place
-		// the unit may write.
-		if got := f.called("chown ["); len(got) != 1 || strings.Contains(got[0], f.mnt) {
-			t.Errorf("chown: %v", got)
-		}
-		if got := f.called("sftp-folder "); len(got) != 1 || got[0] != "sftp-folder mode=777" {
+		// The folder is root's and 0700 until the unit starts: the unit's own
+		// privileged step gives it to the unit's user and no one else (it is never
+		// open to others), and it is the only place the unit may write.
+		folder := filepath.Dir(dest)
+		if got := f.called("sftp-folder "); len(got) != 1 || got[0] != "sftp-folder mode=700" {
 			t.Errorf("the folder when the client starts: %v", got)
 		}
 		run := f.called("systemd-run ")
 		if len(run) != 1 {
 			t.Fatalf("systemd-run: %v", run)
 		}
+		unit := regexp.MustCompile(`\[--unit=(ah-fetch-[A-Za-z0-9]{8})\]`).FindStringSubmatch(run[0])[1]
 		if n := strings.Count(run[0], "[ReadWritePaths="); n != 1 || !strings.Contains(run[0], "[ReadWritePaths="+f.mnt+"] ") {
 			t.Errorf("the unit may write elsewhere than the fetch tmpfs: %s", run[0])
 		}
-		if !strings.Contains(run[0], "[ExecStartPre=+"+f.root+"/usr/bin/chmod 0777 "+filepath.Dir(dest)+"]") {
-			t.Errorf("the unit's own step does not open the folder: %s", run[0])
+		for _, want := range []string{"[ExecStartPre=+" + f.root + "/usr/bin/chown " + unit + " " + folder + "]", "[ExecStartPre=+" + f.root + "/usr/bin/chmod 0700 " + folder + "]"} {
+			if strings.Count(run[0], want) != 1 {
+				t.Errorf("the unit's own step does not give the folder to the unit's user and 0700 (%s): %s", want, run[0])
+			}
+		}
+		// Nothing makes it open to others: no 0777, no go+w, no a+w, no sticky bit.
+		for _, m := range regexp.MustCompile(`chmod ([^ \]]+)`).FindAllStringSubmatch(run[0], -1) {
+			if m[1] != "0700" {
+				t.Errorf("the unit's steps give the folder the mode %s, not 0700: %s", m[1], run[0])
+			}
+		}
+		// It goes to the unit's user, and back to root as soon as the unit is gone
+		// and before anything reads it (the scan, the copy).
+		chowns := f.called("chown [")
+		if len(chowns) != 3 || chowns[0] != "chown ["+unit+"] ["+folder+"]" || chowns[1] != "chown [root:root] ["+folder+"]" || !strings.HasPrefix(chowns[2], "chown [-R] [root:root] ["+f.state+"/"+ahfID+".") {
+			t.Errorf("chown: %v", chowns)
+		}
+		iUnitChown, iBack, iActive, iFind, iCpAt := f.index("chown ["+unit+"]", 0), f.index("chown [root:root] ["+folder+"]", 0), f.index("systemctl [is-active]", 0), f.index("find ", 0), f.index("cp ", 0)
+		if !(0 <= iUnitChown && iUnitChown < f.index("sftp ", 0) && f.index("sftp ", 0) < iActive && iActive < iBack && iBack < iFind && iFind < iCpAt) {
+			t.Errorf("order: chown to the unit %d, sftp %d, is-active %d, chown back %d, scan %d, cp %d\n%v", iUnitChown, f.index("sftp ", 0), iActive, iBack, iFind, iCpAt, f.callLines())
+		}
+		if got := f.called("cp-folder "); len(got) != 1 || got[0] != "cp-folder mode=700" {
+			t.Errorf("the folder when the copy starts: %v", got)
+		}
+		// The fetch's entries are checked against the unit's uid, once, after the scan
+		// for stray files and before the copy.
+		if got := f.called("find-foreign "); len(got) != 1 || !strings.Contains(got[0], "[!] [-uid] ["+ahfFetchUID+"]") || !strings.HasPrefix(got[0], "find-foreign ["+folder+"]") {
+			t.Errorf("the check of who owns the fetch's entries: %v", got)
+		}
+		if iForeign := f.index("find-foreign ", 0); !(iFind < iForeign && iForeign < iCpAt) {
+			t.Errorf("order: scan %d, owner check %d, cp %d", iFind, iForeign, iCpAt)
 		}
 		iMount, iSftp, iCp, iUmount := f.index("mount ", 0), f.index("sftp ", 0), f.index("cp ", 0), f.index("umount ", 0)
 		if !(iMount >= 0 && iMount < iSftp && iSftp < iCp && iCp < iUmount) {
@@ -1063,6 +1118,71 @@ func TestAuthorityHostFetch(t *testing.T) {
 		out, code := f2.pull("")
 		f2.refused(out, code, "is already mounted")
 		f2.never("mount ", "sftp ", "umount ")
+	})
+
+	t.Run("FetchFolderIsNeverOpenToOthers", func(t *testing.T) {
+		// A client that opens the folder to everyone while it runs (it owns it then)
+		// finds it closed again, to root only, before anything reads it.
+		f := newAhf(t)
+		f.ctlSet("sftp-open", "")
+		if out, code := f.pull(ahfAll); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		if got := f.called("cp-folder "); len(got) != 1 || got[0] != "cp-folder mode=700" {
+			t.Errorf("the folder was not closed before the copy: %v", got)
+		}
+		if got := f.called("chown [root:root] ["); len(got) != 1 {
+			t.Errorf("the folder was not given back to root: %v", f.called("chown ["))
+		}
+
+		// An entry that the unit's uid does not own was put there by another account:
+		// refused, nothing copied, and the fetch folder is gone.
+		g := newAhf(t)
+		g.ctlSet("sftp-foreign", "")
+		out, code := g.pull(ahfAll)
+		g.refused(out, code, "another account wrote there")
+		if !strings.Contains(out, "("+ahfForeignName+"-x)") || !strings.Contains(out, "treat the accounts of this host as hostile") {
+			t.Errorf("the entry is not named, or the host is not called hostile:\n%s", out)
+		}
+		g.never("cp ", "chown [-R]")
+		if len(g.called("umount ")) != 1 {
+			t.Errorf("the tmpfs was not unmounted: %v", g.callLines())
+		}
+		if entries, _ := os.ReadDir(g.mnt); len(entries) != 0 {
+			t.Errorf("the fetch folder is left: %v", entries)
+		}
+		// A foreign entry anywhere in the tree counts, not only at the top.
+		h := newAhf(t)
+		h.replaceRelease(func(m map[string]string) { m["share/"+ahfForeignName+"-deep"] = "x\n" })
+		out, code = h.pull(ahfAll)
+		h.refused(out, code, "another account wrote there")
+
+		// A name with a control byte is not printed raw.
+		k := newAhf(t)
+		k.replaceRelease(func(m map[string]string) { m["share/"+ahfForeignName+"-\x1b[2J"] = "x\n" })
+		out, code = k.pull(ahfAll)
+		k.refused(out, code, "another account wrote there")
+		if strings.Contains(out, "\x1b") {
+			t.Errorf("a raw escape byte in the output: %q", out)
+		}
+
+		// The folder that cannot be given back to root is no go.
+		n := newAhf(t)
+		n.ctlSet("chown-back-fail", "")
+		out, code = n.pull(ahfAll)
+		n.refused(out, code, "cannot give the fetch folder back to root")
+		n.never("cp ", "find-foreign ")
+		if len(n.called("umount ")) != 1 {
+			t.Errorf("the tmpfs was not unmounted: %v", n.callLines())
+		}
+
+		// A failed fetch does not look at the folder's entries (nothing is staged).
+		m := newAhf(t)
+		m.ctlSet("sftp-rc", "1")
+		m.ctlSet("sftp-msg", "boom\n")
+		out, code = m.pull("")
+		m.refused(out, code, "the fetch failed (systemd-run exit 1)")
+		m.never("find-foreign ")
 	})
 
 	t.Run("RefusesTooManyEntriesBeforeCopy", func(t *testing.T) {
