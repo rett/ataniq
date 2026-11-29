@@ -978,3 +978,61 @@ func TestBootNoticesAreOwedOnce(t *testing.T) {
 		t.Errorf("owed after a finding: %+v", owed)
 	}
 }
+
+// What coalesces is the outcome of a boot with only notices for the same
+// release: the notices of another release, of a switch and of a failure stay
+// beside it, and the same release's again replaces it.
+func TestNoticeOutcomesCoalesceForTheSameReleaseOnly(t *testing.T) {
+	e := newEnv(t)
+	s := e.switcher()
+	if err := os.MkdirAll(filepath.Join(e.root, StateDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state, err := os.OpenRoot(filepath.Join(e.root, StateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { state.Close() })
+	s.stateRoot = state
+	boot := func(txn, id string) owedOutcome {
+		return owedOutcome{
+			Txn: txn, RequestID: requestID(DirBoot, id), Direction: DirBoot, Requested: DirBoot,
+			ID: id, CurrentID: id, Result: ResultOK, Incomplete: true,
+			Detail: boundDetail("after the boot, the no-AI check of " + id + " reported only notices and found no AI (" + noAINotices + ")"),
+			Time:   "2026-11-21T12:00:00Z",
+		}
+	}
+	add := func(o owedOutcome) []owedOutcome {
+		t.Helper()
+		owed, err := s.addOwedOutcome(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return owed
+	}
+	txn := func(n int) string { return fmt.Sprintf("%032x", n) }
+	add(boot(txn(1), rel2))
+	if owed := add(boot(txn(2), rel3)); len(owed) != 2 {
+		t.Fatalf("the notices of another release replaced those of the first: %+v", owed)
+	}
+	owed := add(boot(txn(3), rel2))
+	if len(owed) != 2 || owed[0].ID != rel3 || owed[1].ID != rel2 || owed[1].Txn != txn(3) {
+		t.Fatalf("the notices of the same release did not replace the first: %+v", owed)
+	}
+	// A boot that owes a failure, and a switch's outcome, are never replaced:
+	// two boots with the same finding each owe their own outcome.
+	failed := boot(txn(4), rel2)
+	failed.Incomplete, failed.RequalifyFailed, failed.Result = false, true, ResultFailed
+	failed2 := failed
+	failed2.Txn = txn(7)
+	add(failed)
+	if owed := add(failed2); len(owed) != 4 || owed[2].Txn != txn(4) || owed[3].Txn != txn(7) {
+		t.Fatalf("the second boot's finding replaced the first's: %+v", owed)
+	}
+	switched := boot(txn(5), rel2)
+	switched.Direction, switched.Requested, switched.RequestID = DirForward, rel2, requestID(DirForward, rel2)
+	add(switched)
+	if owed := add(boot(txn(6), rel2)); len(owed) != 5 {
+		t.Fatalf("a failure or a switch was replaced by notices: %+v", owed)
+	}
+}
