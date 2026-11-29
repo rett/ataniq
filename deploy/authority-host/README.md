@@ -1219,7 +1219,7 @@ those cases `boot` ran nothing, so it started no decision-capable
 service: those start only through the release's reload list, which `boot`
 runs after the inhibit is written (below); whatever inhibit was there
 before stays. No
-script installs or enables it (`host-bootstrap.sh` and `deploy.sh` do
+script installs or enables it (`host-bootstrap.sh` does
 not touch it), and it changes nothing on a host until the owner does,
 after a first switch ended healthy (on a host where nothing was ever
 deployed it fails with exit 4; enabled after an import and before the
