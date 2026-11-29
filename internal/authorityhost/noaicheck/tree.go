@@ -98,8 +98,8 @@ func newBudget(l limits) *budget {
 }
 
 // fork is a budget with b's limits and deadline and nothing spent: the
-// budget of a read that must not be charged to the run's (see
-// Checker.waivers). Time stays the run's.
+// budget of one stage of a run (see Checker.stage), or of a read that must
+// not be charged to the run's (see Checker.waivers). Time stays the run's.
 func (b *budget) fork() *budget {
 	return &budget{lim: b.lim, deadline: b.deadline}
 }

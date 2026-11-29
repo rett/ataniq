@@ -94,6 +94,14 @@
 // database, the firewall listing, a unit link, a policy of the release and
 // the waiver file itself are never waivable.
 //
+// The order of a run is part of that: the direct AI tests run first, each to
+// completion on a budget of its own, before any open-ended walk (see
+// [Checker.RunPhase]), so a tree nested or wide enough to spend the budget
+// cannot hide a running agent, a forbidden package or a planted binary. The
+// direct test for a binary is a lookup, not a walk: in each PATH folder and
+// each home's bin folders the check asks for each agent and installer name
+// by name and never lists the folder.
+//
 // A run has a phase (see [Checker.RunPhase]): "pre", before a switch, also
 // reads the candidate release's own units and configuration and leaves out
 // the listening ports and the firewall digest; "post", after it, runs every

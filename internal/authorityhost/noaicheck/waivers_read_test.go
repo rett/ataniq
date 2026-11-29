@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -333,5 +334,75 @@ func TestWaiverNeedsTrustedFolders(t *testing.T) {
 				t.Errorf("note %v; notes %v", got, r.Notes)
 			}
 		})
+	}
+}
+
+// A line waives the hit that the logged read of its file gave and no other
+// hit at the same path: a too-large file waived at its hash, then replaced
+// by a folder the open walks cannot enter (swapped in between the direct
+// tests and the walks), leaves the walk's "unreadable" hit a finding.
+func TestWaiverUnreadableIsNotReusable(t *testing.T) {
+	const bashrc = "home/user/.bashrc"
+	big := strings.Repeat("a", maxEnvFile) + "\n"
+	f := cleanFixture(t)
+	f.file(bashrc, big)
+	f.file(WaiverFolder+"/"+WaiverName, "unreadable /"+bashrc+" "+sum(big)+"\n")
+	c := newWaiverChecker(f)
+	testHookOpenWalks = func(c *Checker) {
+		os.Remove(f.abs(bashrc))
+		f.exe(bashrc + "/bin/agentx")
+		os.Chmod(f.abs(bashrc), 0)
+	}
+	defer func() {
+		testHookOpenWalks = nil
+		os.Chmod(f.abs(bashrc), 0o755)
+	}()
+	var r Report
+	within(t, func() { r = c.RunAll(nil) })
+	if r.ExitStatus() != ExitAIFinding {
+		t.Fatalf("exit %d, want a finding; hits %v", r.ExitStatus(), r.Hits)
+	}
+	var seen bool
+	for _, h := range r.Hits {
+		if h.Kind == KindUnreadable && h.Path == "/"+bashrc {
+			seen = true
+			if r.ClassOf(h) != ClassFinding {
+				t.Errorf("%+v is %q", h, r.ClassOf(h))
+			}
+		}
+	}
+	if !seen {
+		t.Errorf("no unreadable hit at the path: %v", r.Hits)
+	}
+}
+
+// The hit of a too-large read is told from another hit by its error, not by
+// its words: EFBIG is "file too large" too, and a folder that a user swapped
+// in (a FUSE folder can return any errno from its open) gives it from a walk.
+// The planted file under it is never seen, so the waiver must not turn the
+// hit into a notice.
+func TestWaiverEFBIGWalkIsNotTheRead(t *testing.T) {
+	const bashrc = "home/user/.bashrc"
+	if describe(&fs.PathError{Err: syscall.EFBIG}) != describe(errTooLarge) {
+		t.Fatal("the two errors no longer have the same words: the test pins nothing")
+	}
+	big := strings.Repeat("a", maxEnvFile) + "\n"
+	f := cleanFixture(t)
+	f.file(bashrc, big)
+	f.file(WaiverFolder+"/"+WaiverName, "unreadable /"+bashrc+" "+sum(big)+"\n")
+	c := newWaiverChecker(f)
+	testHookOpenWalks = func(c *Checker) {
+		os.Remove(f.abs(bashrc))
+		c.unreadable(bashrc, &fs.PathError{Op: "open", Path: "/" + bashrc, Err: syscall.EFBIG})
+	}
+	defer func() { testHookOpenWalks = nil }()
+	var r Report
+	within(t, func() { r = c.RunAll(nil) })
+	if r.ExitStatus() != ExitAIFinding {
+		t.Errorf("exit %d, want a finding; hits %v", r.ExitStatus(), r.Hits)
+	}
+	h := Hit{Kind: KindUnreadable, Path: "/" + bashrc, Detail: "file too large"}
+	if got := r.ClassOf(h); got != ClassFinding {
+		t.Errorf("%+v is %q", h, got)
 	}
 }

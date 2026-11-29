@@ -125,9 +125,11 @@ type Checker struct {
 
 	waiver         *waiverSet // the waiver file, once read (see waivers)
 	witnessRelease bool       // candidate carries the outbound-only witness
-	binScanned     bool
-	binHits        []string // paths named like an agent tool
-	toolHits       []string // paths named like an installer or runtime
+	forks          []*budget  // the budgets of the stages RunPhase gave their own (see stage)
+	binScanned     bool       // the direct places of scanBinaries are done
+	binWalked      bool       // so are its open-ended walks
+	binHits        []string   // paths named like an agent tool
+	toolHits       []string   // paths named like an installer or runtime
 }
 
 // Open opens the tree beneath rootDir for the checks; close it with Close.
@@ -148,15 +150,32 @@ func Open(rootDir string, lists *Lists) (*Checker, error) {
 		udirs: map[string]*udir{}, parsed: map[string]*envParse{}}, nil
 }
 
+// LimitEntries sets how many folder entries the run may list and queue
+// before its budget is spent, instead of the default (far above any host).
+// A budget is the run's and each of its stages' (see stage), so the limit
+// holds for each. Call it before the first check; a caller that must show
+// the report of a run whose budget is spent (a test) does.
+func (c *Checker) LimitEntries(n int64) {
+	l := c.t.b.lim
+	l.entries = n
+	c.t.b = newBudget(l)
+}
+
 // Close releases the tree.
 func (c *Checker) Close() error { return c.t.close() }
 
-// Report returns the hits and notes gathered so far. When the run's budget
-// is spent its last hit is "incomplete budget <limit>".
+// Report returns the hits and notes gathered so far. When a budget of the
+// run is spent its last hit is "incomplete budget <limit>", once for each
+// limit spent (see stage).
 func (c *Checker) Report() Report {
 	r := Report{Hits: slices.Clone(c.hits), Notes: slices.Clone(c.notes), Complete: !c.partial}
-	if c.t.b.spent != "" {
-		r.Hits = append(r.Hits, Hit{Kind: KindIncomplete, Path: PathBudget, Detail: c.t.b.spent})
+	for _, b := range append(slices.Clone(c.forks), c.t.b) {
+		if b.spent == "" {
+			continue
+		}
+		if h := (Hit{Kind: KindIncomplete, Path: PathBudget, Detail: b.spent}); !slices.Contains(r.Hits, h) {
+			r.Hits = append(r.Hits, h)
+		}
 	}
 	// A waiver file that cannot be used is a finding of its own, and
 	// nothing is waived by it.
@@ -185,6 +204,21 @@ func (c *Checker) Report() Report {
 		r.classes[h] = cls
 	}
 	return r
+}
+
+// stage runs f on a budget of its own: the limits of the run's budget, its
+// deadline, and counters that start at zero. The direct tests of an AI
+// agent (see RunPhase) each run so, so that the entries, bytes or memory a
+// walk or an oversized folder spends cannot be taken from a test that runs
+// after it. What a stage spends is reported like the run's own budget (see
+// Report), as "incomplete budget <limit>".
+func (c *Checker) stage(f func()) {
+	base := c.t.b
+	b := base.fork()
+	c.forks = append(c.forks, b)
+	c.t.b = b
+	defer func() { c.t.b = base }()
+	f()
 }
 
 // hit records a hit once. Each counts against the run's memory budget; once

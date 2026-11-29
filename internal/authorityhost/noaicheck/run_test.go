@@ -3,13 +3,17 @@ package noaicheck
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunAllClean(t *testing.T) {
@@ -225,6 +229,156 @@ func TestImportGuard(t *testing.T) {
 			case strings.HasPrefix(p, "ataniq/"):
 				t.Errorf("%s imports %s; the check stands alone", name, p)
 			}
+		}
+	}
+}
+
+// The direct AI tests run first and to completion, each on a budget of its
+// own: a nested or oversized tree that spends the run's budget cannot take
+// from them. Here /opt holds far more entries than the run may list, and so
+// does the candidate release the first stage reads; a running agent, a
+// forbidden package, a planted binary and a credential path are all still
+// reported, besides the budget hit.
+func TestDirectTestsSurviveBudgetExhaustion(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("proc/77/comm", "claude\n")
+	f.file("var/lib/pacman/local/nodejs-1-1/desc", "%NAME%\nnodejs\n")
+	f.exe("usr/bin/codex")
+	f.file("home/user/.claude/credentials", "x")
+	f.file("home/user/.profile", "export OPENAI_API_KEY=x\n")
+	f.file("etc/systemd/system/svc.service", "[Service]\nEnvironment=GEMINI_API_KEY=x\n")
+	rel := t.TempDir()
+	for i := 0; i < 400; i++ {
+		f.file(fmt.Sprintf("opt/wide/entry-%03d/file", i), "")
+		// A release with more units than the run may list spends the budget
+		// of the first stage, not that of the stages after it.
+		if err := os.MkdirAll(filepath.Join(rel, "etc/systemd/system"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rel, "etc/systemd/system", fmt.Sprintf("pad-%03d.service", i)), []byte("[Service]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deep := "opt/deep"
+	for i := 0; i < 30; i++ {
+		deep += fmt.Sprintf("/d%02d", i)
+	}
+	f.file(deep+"/file", "")
+	c := f.checker(testLists())
+	c.LimitEntries(300)
+	var r Report
+	within(t, func() {
+		var err error
+		if r, err = c.RunPhase(PhasePre, rel, nil); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, want := range []Hit{
+		{Kind: KindProcess, Path: "/proc/77", Detail: "claude"},
+		{Kind: KindPackage, Path: "nodejs", Detail: DetailForbidden},
+		{Kind: KindBinary, Path: "/usr/bin/codex"},
+		{Kind: KindCredential, Path: "/home/user/.claude"},
+		{Kind: KindEnv, Path: "/home/user/.profile", Detail: "OPENAI_API_KEY"},
+		{Kind: KindEnv, Path: "/etc/systemd/system/svc.service", Detail: "GEMINI_API_KEY"},
+		{Kind: KindIncomplete, Path: PathBudget, Detail: budgetEntries},
+	} {
+		if !slices.Contains(r.Hits, want) {
+			t.Errorf("%v is not in the hits %v", want, r.Hits)
+		}
+	}
+	if r.ExitStatus() != ExitAIFinding {
+		t.Errorf("exit status %d", r.ExitStatus())
+	}
+}
+
+// The order of a run is part of the guarantee: the time a run may take is
+// the run's and every stage's alike, so a walk that spends it must come
+// after the direct tests, never before. Here the open-ended walks spend the
+// deadline the moment they begin (the hook stands for a walk that took the
+// time), and the running agent, the forbidden package, the planted binary,
+// the credential path and the keys are still reported. With the walks first
+// every direct stage would find the deadline spent and report nothing.
+func TestDirectTestsRunBeforeTheOpenWalks(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("proc/77/comm", "claude\n")
+	f.file("var/lib/pacman/local/nodejs-1-1/desc", "%NAME%\nnodejs\n")
+	f.exe("usr/bin/codex")
+	f.file("home/user/.claude/credentials", "x")
+	f.file("home/user/.profile", "export OPENAI_API_KEY=x\n")
+	f.file("etc/systemd/system/svc.service", "[Service]\nEnvironment=GEMINI_API_KEY=x\n")
+	f.file("opt/wide/entry/file", "")
+	c := f.checker(testLists())
+	walked := false
+	testHookOpenWalks = func(c *Checker) {
+		walked = true
+		c.t.b.deadline = time.Now().Add(-time.Second)
+	}
+	defer func() { testHookOpenWalks = nil }()
+	var r Report
+	within(t, func() {
+		var err error
+		if r, err = c.RunPhase(PhaseFull, "", nil); err != nil {
+			t.Error(err)
+		}
+	})
+	if !walked {
+		t.Fatal("the open-ended walks did not run")
+	}
+	for _, want := range []Hit{
+		{Kind: KindProcess, Path: "/proc/77", Detail: "claude"},
+		{Kind: KindPackage, Path: "nodejs", Detail: DetailForbidden},
+		{Kind: KindBinary, Path: "/usr/bin/codex"},
+		{Kind: KindCredential, Path: "/home/user/.claude"},
+		{Kind: KindEnv, Path: "/home/user/.profile", Detail: "OPENAI_API_KEY"},
+		{Kind: KindEnv, Path: "/etc/systemd/system/svc.service", Detail: "GEMINI_API_KEY"},
+		{Kind: KindIncomplete, Path: PathBudget, Detail: budgetTime},
+	} {
+		if !slices.Contains(r.Hits, want) {
+			t.Errorf("%v is not in the hits %v", want, r.Hits)
+		}
+	}
+	if r.ExitStatus() != ExitAIFinding {
+		t.Errorf("exit status %d", r.ExitStatus())
+	}
+}
+
+// The direct binaries stage asks each PATH folder, each system bin folder
+// and each home's bin folders for each known name, and never lists one: a
+// folder that holds millions of entries costs a few lookups. Only the
+// open-ended stage lists (and may spend the budget); the planted tool is
+// reported by the stage before it.
+func TestDirectBinariesNeverList(t *testing.T) {
+	f := cleanFixture(t)
+	f.exe("usr/bin/codex")
+	f.exe("usr/local/bin/npm")
+	f.exe("home/user/.local/bin/claude")
+	f.exe("opt/tools/bin/claude")
+	f.file("home/user/.profile", "export PATH=/opt/tools/bin:$PATH\n")
+	for i := 0; i < 400; i++ {
+		f.file(fmt.Sprintf("usr/bin/pad-%03d", i), "")
+		f.file(fmt.Sprintf("opt/tools/bin/pad-%03d", i), "")
+	}
+	c := f.checker(testLists())
+	// The direct stage alone, on a budget that a listing of one of the
+	// folders would spend: no hit says the budget is spent.
+	c.LimitEntries(200)
+	within(t, func() {
+		c.stage(func() { c.scanDirectBinaries(); c.reportBinaries() })
+	})
+	r := c.Report()
+	for _, want := range []Hit{
+		{Kind: KindBinary, Path: "/usr/bin/codex"},
+		{Kind: KindTool, Path: "/usr/local/bin/npm"},
+		{Kind: KindBinary, Path: "/home/user/.local/bin/claude"},
+		{Kind: KindBinary, Path: "/opt/tools/bin/claude"},
+	} {
+		if !slices.Contains(r.Hits, want) {
+			t.Errorf("%v is not in the hits %v", want, r.Hits)
+		}
+	}
+	for _, h := range r.Hits {
+		if h.Kind == KindIncomplete || h.Kind == KindUnreadable {
+			t.Errorf("the lookup gave %v", h)
 		}
 	}
 }
