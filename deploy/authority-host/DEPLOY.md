@@ -197,9 +197,19 @@ line restricts the key to its namespace:
 release-signer namespaces="authority-host-release" ssh-ed25519 AAAA...NEW-PUBLIC-KEY release-signer
 ```
 
-The principal is the policy's `principal`. Run `ssh-keygen -lf
-/etc/authority-host/allowed_signers` and compare the fingerprint with
-`ssh-keygen -lf /root/ataniq-signing/owner_ed25519.pub`. Then test the pair:
+The principal is the policy's `principal`. `ssh-keygen -lf` cannot read this
+file directly (a line that carries a principal and `namespaces=` is not a public
+key file to it: `is not a public key file`, exit 255), so give it only the key
+fields of the line, the type and the key, and compare the fingerprint with
+`ssh-keygen -lf /root/ataniq-signing/owner_ed25519.pub`:
+
+```
+awk '$1 == "release-signer" {print $3, $4}' /etc/authority-host/allowed_signers | ssh-keygen -lf -
+ssh-keygen -lf /root/ataniq-signing/owner_ed25519.pub
+```
+
+The two fingerprints (the `SHA256:...` field) must be equal; the first prints `no
+comment`, the second the key's comment. Then test the pair:
 sign a scratch file of a few known bytes and verify it with the switch's own
 command, then delete the file and its `.sig` (a scratch signature is a valid
 signature in the release namespace):
@@ -265,7 +275,8 @@ two releases carry the new key.
 
 **A host that trusts an older signing key.** A host set up under an older
 version of this page may trust a signing key kept off the host. List what is
-trusted: `ssh-keygen -lf /etc/authority-host/allowed_signers`. That key's line
+trusted: `awk '$1 == "release-signer" {print $3, $4}' /etc/authority-host/allowed_signers | ssh-keygen -lf -`
+(one fingerprint for each line of that principal). That key's line
 leaves only when `previous` does not need it: when
 `/opt/authority-host/previous/SHA256SUMS.sig` does not exist (an unsigned
 `previous` cannot be gone back to anyway), or when a second release signed by
@@ -322,59 +333,108 @@ either.
 
 3. Define, once in the root shell, how a command runs in the fetch's own
    sandbox: the same `systemd-run` line that `sh ah-fetch --self-test` prints
-   as `fetch:` (the unit's name is `ah-fetch-hand` here, and its fetch folder
-   `/run/ah-fetch-in/in`). `ahunit` runs the command it is given in that
-   sandbox, `ahsftp` runs `sftp` in it with the helper's own option line (the
-   `sftp:` line of `--self-test`), and `ahin` makes the small tmpfs the unit
-   may write in. Put `AI-HOST-ADDR` in the `IPAddressAllow=` of `ahunit`: an
-   address, never a name, and an IPv6 address without brackets there (the
-   brackets belong only to the destination `ah-releases@[ADDRESS]` of `sftp`).
-   `ahafter` is the second line the helper runs after every unit that started:
-   it stops the unit (silently: the unit is already gone after a normal run),
-   requires `is-active` to say `inactive`, closes the fetch folder again to root
-   (`0700`), says whether the unit's own check of its sandbox passed (`probe:`,
-   from the marker the unit leaves, see below), and lists every file of the
-   unit's dynamic user outside that folder. They are shell functions, one line each, so that
-   they work in any shell. Define them again in every new root shell that needs
-   them, and read each against `ah-fetch --self-test` as you paste it (the unit
-   there is `ah-fetch-hand`, its fetch folder `/run/ah-fetch-in/in`, its uid file
-   `/var/lib/ah-fetch/hand.uid` and its marker `/var/lib/ah-fetch/hand.probe.ok`):
+   as `fetch:` (the unit's name is `ah-fetch-hand` here, its fetch folder
+   `/run/ah-fetch-in/in`, and the files the unit's privileged steps and the
+   batch use are `/var/lib/ah-fetch/hand.uid`, `hand.probe.ok`, `hand.batch` and
+   `hand.net.slice`, `hand.net.deny`, `hand.net.allow`, `hand.net.sallow` and
+   `hand.net.rallow`). `ahunit` runs the command it is given in that sandbox
+   with its input from `/dev/null` (the line ends `</dev/null`: no terminal,
+   pipe or other descriptor of your root shell reaches the unit, whatever it
+   runs, the key scan included), `ahsftp` runs `sftp` in it with the helper's own
+   option line (the `sftp:` line of `--self-test`; `sftp`'s batch is a
+   credential of the unit, `LoadCredential=batch:`, read with `-b`, never its
+   input: you write the batch into `/var/lib/ah-fetch/hand.batch` before each
+   run), and `ahin` makes the small tmpfs the unit may write in and an empty
+   batch file. Put `AI-HOST-ADDR` in each of the four places of `ahunit` that
+   name it (the `IPAddressAllow=`, the two `grep -Fxq` checks of the allow list
+   and the message after them; an address, never a name; an IPv6 address
+   without brackets, lowercase and compressed as `systemctl show` prints it,
+   with `/128` in place of `/32`; the brackets belong only to the destination
+   `ah-releases@[ADDRESS]` of `sftp`). `ahafter` is the second line the helper
+   runs after every unit that started: it stops the unit (silently: the unit is
+   already gone after a normal run), requires `is-active` to say `inactive`,
+   takes the fetch folder back to root (`chown root:root`, `chmod 0700`) before
+   anything reads it, says whether the unit's own check of its sandbox passed
+   (`probe:`, from the marker the unit leaves, see below), lists every file of
+   the unit's dynamic user outside that folder, and prints a line that says to
+   stop when an entry of the fetch folder is not the unit's uid's. They are
+   shell functions, one line each, so that they work in any shell; `ahsee` prints
+   at most three lines of what it is given, each cut to 80 bytes and with the
+   control bytes made visible, and every name of a fetched folder goes through it
+   (the helper cuts a path of the AI host to 80 bytes too). Define them
+   again in every new root shell that needs them, and read each against `ah-fetch
+   --self-test` as you paste it (the unit there is `ah-fetch-hand`, its fetch
+   folder `/run/ah-fetch-in/in`, its uid file `/var/lib/ah-fetch/hand.uid` and
+   its marker `/var/lib/ah-fetch/hand.probe.ok`):
 
    ```
-   ahunit() { setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-hand -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes -p 'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages' -p ProtectSystem=strict -p ProtectHome=yes -p ReadWritePaths=/run/ah-fetch-in -p 'TemporaryFileSystem=/run:ro /var:ro' -p BindReadOnlyPaths=/run/systemd/userdb/io.systemd.DynamicUser -p BindPaths=/run/ah-fetch-in -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes -p SystemCallFilter=@system-service -p 'SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register' -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid -p MemoryMax=1G -p TasksMax=32 -p LimitFSIZE=536870912 -p RuntimeMaxSec=600 -p TimeoutStopSec=10 -p IPAddressDeny=any -p IPAddressAllow=AI-HOST-ADDR -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' -p LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key -p LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts -p 'ExecStartPre=+/usr/bin/chmod 0777 /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/sh -c "/usr/bin/id -u ah-fetch-hand >/var/lib/ah-fetch/hand.uid"' -p 'ExecStartPre=/usr/bin/sh -c "/usr/bin/grep -Eqx \"Seccomp:[[:space:]]+2\" /proc/self/status || { echo \"ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"NoNewPrivs:[[:space:]]+1\" /proc/self/status || { echo \"ah-fetch probe: the unit can gain privileges (NoNewPrivs is not 1)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"CapBnd:[[:space:]]+0+\" /proc/self/status || { echo \"ah-fetch probe: the unit has a capability bounding set (CapBnd is not zero)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"CapEff:[[:space:]]+0+\" /proc/self/status || { echo \"ah-fetch probe: the unit has an effective capability (CapEff is not zero)\" >&2; exit 1; }; [ ! -e /proc/1 ] || { echo \"ah-fetch probe: the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)\" >&2; exit 1; }; [ ! -e /proc/sys ] || { echo \"ah-fetch probe: the unit sees /proc/sys (ProcSubset=pid is not in force)\" >&2; exit 1; }; /usr/bin/id -un >/dev/null 2>&1 || { echo \"ah-fetch probe: the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)\" >&2; exit 1; }; /usr/bin/grep -Fxq 1073741824 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/memory.max || { echo \"ah-fetch probe: the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)\" >&2; exit 1; }; /usr/bin/grep -Fxq 32 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/pids.max || { echo \"ah-fetch probe: the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)\" >&2; exit 1; }; /usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 127.0.0.1 2>&1 </dev/null | /usr/bin/grep -Eqx \"ssh: connect to host 127.0.0.1 port 9: (Operation not permitted|Connection timed out)\" || { echo \"ah-fetch probe: a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)\" >&2; exit 1; }; "' -p 'ExecStartPre=+/usr/bin/sh -c "echo ok >/var/lib/ah-fetch/hand.probe.ok"' -- "$@"; }
-   ahsftp() { ahunit sh -c 'exec sftp -F /dev/null -b - -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no "$@"' ah-fetch-sh "$@"; }
-   ahin() { install -d -m 0755 -o root -g root /run/ah-fetch-in && mount -t tmpfs -o size=512m,nr_inodes=20100,nosuid,nodev,noexec,mode=0711 tmpfs /run/ah-fetch-in && install -d -m 0700 -o root -g root /run/ah-fetch-in/in /var/lib/ah-fetch; }
-   ahafter() { systemctl stop ah-fetch-hand.service >/dev/null 2>&1; systemctl is-active ah-fetch-hand.service; chmod 0700 /run/ah-fetch-in/in; U=$(cat /var/lib/ah-fetch/hand.uid); if [ -f /var/lib/ah-fetch/hand.probe.ok ]; then echo "probe: passed"; else echo "probe: not passed"; fi; rm -f /var/lib/ah-fetch/hand.uid /var/lib/ah-fetch/hand.probe.ok; echo "uid: $U"; findmnt -rn -o TARGET -O rw -t noproc,sysfs,devtmpfs,devpts,cgroup,cgroup2,mqueue,securityfs,debugfs,tracefs,configfs,fusectl,pstore,bpf,binfmt_misc,autofs,efivarfs,hugetlbfs,selinuxfs,rpc_pipefs,nsfs,fuse,nfs,nfs4,cifs,smb3,smbfs,afs,ceph,glusterfs,lustre,9p,ncpfs,coda | while read -r m; do find "$m" -xdev \( -path /run/ah-fetch-in/in -o -path "/run/ah-fetch-in/in/*" \) -prune -o -uid "$U" -print; done; }
+   ahunit() { setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-hand -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes -p 'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages' -p ProtectSystem=strict -p ProtectHome=yes -p ReadWritePaths=/run/ah-fetch-in -p 'TemporaryFileSystem=/run:ro /var:ro' -p BindReadOnlyPaths=/run/systemd/userdb/io.systemd.DynamicUser -p BindPaths=/run/ah-fetch-in -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes -p SystemCallFilter=@system-service -p 'SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register' -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid -p MemoryMax=1G -p TasksMax=32 -p LimitFSIZE=536870912 -p RuntimeMaxSec=600 -p TimeoutStopSec=10 -p IPAddressDeny=any -p IPAddressAllow=AI-HOST-ADDR -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' -p LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key -p LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts -p LoadCredential=batch:/var/lib/ah-fetch/hand.batch -p 'ExecStartPre=+/usr/bin/chown ah-fetch-hand /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/chmod 0700 /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/sh -c "/usr/bin/id -u ah-fetch-hand >/var/lib/ah-fetch/hand.uid"' -p 'ExecStartPre=+/usr/bin/sh -c "/usr/bin/systemctl show -p Slice --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.slice && /usr/bin/grep -Fxq system.slice /var/lib/ah-fetch/hand.net.slice || { echo \"ah-fetch probe: the unit is not in system.slice (its parent slices are not the ones this helper checked)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.slice >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressDeny --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.deny && { /usr/bin/grep -Fxq \"0.0.0.0/0 ::/0\" /var/lib/ah-fetch/hand.net.deny || /usr/bin/grep -Fxq \"::/0 0.0.0.0/0\" /var/lib/ah-fetch/hand.net.deny; } || { echo \"ah-fetch probe: the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.deny >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressAllow --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.allow && { /usr/bin/grep -Fxq AI-HOST-ADDR /var/lib/ah-fetch/hand.net.allow || /usr/bin/grep -Fxq AI-HOST-ADDR/32 /var/lib/ah-fetch/hand.net.allow; } || { echo \"ah-fetch probe: the IPAddressAllow of the unit is not exactly the address of the AI host, AI-HOST-ADDR (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.allow >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressAllow --value -- system.slice >/var/lib/ah-fetch/hand.net.sallow && /usr/bin/grep -Eqx \"\" /var/lib/ah-fetch/hand.net.sallow && ! /usr/bin/grep -Eq . /var/lib/ah-fetch/hand.net.sallow || { echo \"ah-fetch probe: system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.sallow >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressAllow --value -- -.slice >/var/lib/ah-fetch/hand.net.rallow && /usr/bin/grep -Eqx \"\" /var/lib/ah-fetch/hand.net.rallow && ! /usr/bin/grep -Eq . /var/lib/ah-fetch/hand.net.rallow || { echo \"ah-fetch probe: -.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.rallow >&2; exit 1; }; "' -p 'ExecStartPre=/usr/bin/sh -c "/usr/bin/grep -Eqx \"Seccomp:[[:space:]]+2\" /proc/self/status || { echo \"ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"NoNewPrivs:[[:space:]]+1\" /proc/self/status || { echo \"ah-fetch probe: the unit can gain privileges (NoNewPrivs is not 1)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"CapBnd:[[:space:]]+0+\" /proc/self/status || { echo \"ah-fetch probe: the unit has a capability bounding set (CapBnd is not zero)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"CapEff:[[:space:]]+0+\" /proc/self/status || { echo \"ah-fetch probe: the unit has an effective capability (CapEff is not zero)\" >&2; exit 1; }; [ ! -e /proc/1 ] || { echo \"ah-fetch probe: the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)\" >&2; exit 1; }; [ ! -e /proc/sys ] || { echo \"ah-fetch probe: the unit sees /proc/sys (ProcSubset=pid is not in force)\" >&2; exit 1; }; /usr/bin/id -un >/dev/null 2>&1 || { echo \"ah-fetch probe: the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)\" >&2; exit 1; }; /usr/bin/grep -Fxq 1073741824 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/memory.max || { echo \"ah-fetch probe: the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)\" >&2; exit 1; }; /usr/bin/grep -Fxq 32 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/pids.max || { echo \"ah-fetch probe: the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)\" >&2; exit 1; }; /usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 127.0.0.1 2>&1 </dev/null | /usr/bin/grep -Eqx \"ssh: connect to host 127.0.0.1 port 9: (Operation not permitted|Connection timed out)\" || { echo \"ah-fetch probe: a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)\" >&2; exit 1; }; /usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 \"[::1]\" 2>&1 </dev/null | /usr/bin/grep -Eqx \"ssh: connect to host ::1 port 9: (Operation not permitted|Connection timed out)\" || { echo \"ah-fetch probe: an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)\" >&2; exit 1; }; "' -p 'ExecStartPre=+/usr/bin/sh -c "echo ok >/var/lib/ah-fetch/hand.probe.ok"' -- "$@" </dev/null; }
+   ahsftp() { ahunit sh -c 'exec sftp -F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no "$@" </dev/null' ah-fetch-sh "$@"; }
+   ahin() { install -d -m 0755 -o root -g root /run/ah-fetch-in && mount -t tmpfs -o size=512m,nr_inodes=20100,nosuid,nodev,noexec,mode=0711 tmpfs /run/ah-fetch-in && install -d -m 0700 -o root -g root /run/ah-fetch-in/in /var/lib/ah-fetch && install -m 0600 -o root -g root /dev/null /var/lib/ah-fetch/hand.batch; }
+   ahafter() { systemctl stop ah-fetch-hand.service >/dev/null 2>&1; systemctl is-active ah-fetch-hand.service; chown root:root /run/ah-fetch-in/in && chmod 0700 /run/ah-fetch-in/in || echo "the fetch folder is not closed to root: do not go on"; U=$(cat /var/lib/ah-fetch/hand.uid); if [ -f /var/lib/ah-fetch/hand.probe.ok ]; then echo "probe: passed"; else echo "probe: not passed"; fi; rm -f /var/lib/ah-fetch/hand.uid /var/lib/ah-fetch/hand.probe.ok /var/lib/ah-fetch/hand.net.slice /var/lib/ah-fetch/hand.net.deny /var/lib/ah-fetch/hand.net.allow /var/lib/ah-fetch/hand.net.sallow /var/lib/ah-fetch/hand.net.rallow; echo "uid: $U"; findmnt -rn -o TARGET -O rw -t noproc,sysfs,devtmpfs,devpts,cgroup,cgroup2,mqueue,securityfs,debugfs,tracefs,configfs,fusectl,pstore,bpf,binfmt_misc,autofs,efivarfs,hugetlbfs,selinuxfs,rpc_pipefs,nsfs,nfs,nfs4,cifs,smb3,smbfs,afs,ceph,glusterfs,lustre,9p,ncpfs,coda | while read -r m; do find "$m" -xdev \( -path /run/ah-fetch-in/in -o -path "/run/ah-fetch-in/in/*" \) -prune -o -uid "$U" -print 2>&1 || echo "incomplete look at $m"; done | cat -v; [ -z "$(find /run/ah-fetch-in/in -mindepth 1 ! -uid "$U" -print -quit 2>&1)" ] || echo "an entry of the fetch folder is not the fetch's, or it could not be looked at: another account wrote there: do not go on"; }
+   ahsee() { head -n 3 | cut -b1-80 | cat -v; }
    ```
 
-   Nothing here runs the unit yet. The unit has no terminal, runs the command
-   with a `/tmp` of its own in memory, sees a `/run` that is empty but for the
-   fetch folder, the credentials and the one socket
-   `/run/systemd/userdb/io.systemd.DynamicUser`, and can write only into
-   `/run/ah-fetch-in`. Its last `ExecStartPre=` without a `+` is the unit's own
-   check of its sandbox: it stops the unit before the command starts, with a line
-   that begins `ah-fetch probe:`, unless the unit has a seccomp filter, no new
-   privileges and no capability, `/proc/1` and `/proc/sys` are not there, the name
-   service knows the unit's user (`id -un`), the unit's cgroup holds the memory
-   and task limits, and a connect to `127.0.0.1` (an address outside the allow
-   rule) fails with `Operation not permitted` or `Connection timed out`. A
-   privileged step right after it writes the marker `hand.probe.ok`, which only a
-   unit that passed the check leaves, and which the unit's user cannot write.
+   Nothing here runs the unit yet. The unit has no terminal and its input is
+   `/dev/null`, runs the command with a `/tmp` of its own in memory, sees a
+   `/run` that is empty but for the fetch folder, the credentials and the one
+   socket `/run/systemd/userdb/io.systemd.DynamicUser`, and can write only into
+   `/run/ah-fetch-in`. **The fetch folder is the unit's user's alone, never
+   open to anyone else**: it is root's and `0700`, a privileged `ExecStartPre=`
+   gives it to the unit's dynamic user (`chown ah-fetch-hand`, then `chmod 0700`)
+   just before the command starts, and `ahafter` takes it back (`chown
+   root:root`, `chmod 0700`) before anything reads it, and prints `an entry of the
+   fetch folder is not the fetch's, or it could not be looked at: another account
+   wrote there: do not go on` when any entry of it belongs to another uid than
+   the unit's (a local account that got into the folder while the unit ran
+   cannot leave an entry that is the unit's). A privileged step before the unit's
+   own check reads `systemctl show` and stops the unit, with a line that begins
+   `ah-fetch probe:`, unless the unit is in `system.slice`, its `IPAddressDeny` is
+   `any`, its `IPAddressAllow` is exactly `AI-HOST-ADDR`, and neither
+   `system.slice` nor `-.slice` sets any `IPAddressAllow`: the allow lists of a
+   parent slice are added to the unit's, so an allow there would widen the unit
+   while the probe's connect still failed. Its last `ExecStartPre=` without a `+`
+   is the unit's own check of its sandbox: it stops the unit before the command
+   starts, with a line that begins `ah-fetch probe:`, unless the unit has a
+   seccomp filter, no new privileges and no capability, `/proc/1` and `/proc/sys`
+   are not there, the name service knows the unit's user (`id -un`), the unit's
+   cgroup holds the memory and task limits, and a connect to `127.0.0.1` and a
+   connect to `::1` (addresses outside the allow rule) each fail with `Operation
+   not permitted` or `Connection timed out`. A privileged step right after it
+   writes the marker `hand.probe.ok`, which only a unit that passed the check
+   leaves, and which the unit's user cannot write. **What the network checks do
+   not prove**, and say so: that a host firewall does not give the probe the same
+   result without the unit's own rule (a firewall that drops loopback port 9
+   gives `Connection timed out` whether or not the unit's rule is in force, and
+   the property check reads what systemd was told, not what the kernel enforces),
+   and that the eBPF filter is attached to the unit's cgroup (it is inferred from
+   the properties and the two failed connects, never read from the kernel). The
+   parent slices the helper checks are `system.slice` and `-.slice`, and the
+   unit must be in `system.slice`. The text that `systemctl show` prints for
+   these properties is taken from systemd's documentation and has not been tried
+   on a host: a text that differs stops the run with its own line, never with a
+   pass. A host with no `::1` on its loopback (IPv6 switched off) fails the IPv6
+   connect with another line and is refused: enable `::1` on `lo`. An AI host at
+   `::1` is refused (the IPv6 connect goes there), and one at `127.0.0.1` needs
+   `127.0.0.2` in place of `127.0.0.1` in the probe's IPv4 connect.
    After every `ahunit` or `ahsftp` below, run `ahafter`: `is-active` must say
    `inactive`, `probe:` must say `passed`, `uid:` must name a number from 61184
-   to 65519, and the `find` must print nothing (a file of the unit's dynamic user
-   outside the fetch folder means a fetch client wrote where it should not: do
-   not go on, and treat the AI host as hostile). A line `ah-fetch probe:` in the
-   output of the command with `probe: passed` is not the unit's: the AI host's
-   client printed it, so treat the AI host as hostile; with `probe: not passed`
-   it is the unit's own, and the command never ran. `ahafter` removes the uid
-   file and the marker, so that the next run never reads an old one. Its `find`
-   starts from every writable mount whose type is not in the helper's list of
-   kernel and network file systems (the `noproc,sysfs,...` list of the
-   definition: `findmnt -t` takes the leading `no` for the whole list). The
-   helper also skips every type that begins `fuse.`, which `findmnt` cannot match
-   by a pattern: if the host mounts one, add its exact type (`fuse.NAME`) to that
-   list.
+   to 65519, and nothing else may print: not a path (a file of the unit's dynamic
+   user outside the fetch folder means a fetch client wrote where it should not),
+   not `incomplete look at`, not a message of `find` (the look is clean only when
+   every `find` ended without an error: a mount root cannot read, a FUSE mount
+   included, makes it incomplete), and not the line about an entry of the fetch
+   folder; any of them means do not go on, and treat the AI host as hostile. A
+   line `ah-fetch probe:` in the output of the command with `probe: passed` is
+   not the unit's: the AI host's client printed it, so treat the AI host as
+   hostile; with `probe: not passed` it is the unit's own, and the command never
+   ran. `ahafter` removes the uid file, the marker and the `hand.net.*` files, so
+   that the next run never reads an old one. Its `find` starts from every
+   writable mount whose type is not in the helper's list of kernel and network
+   file systems (the `noproc,sysfs,...` list of the definition: `findmnt -t`
+   takes the leading `no` for the whole list), a FUSE mount included, and prints
+   what it finds through `cat -v`, so that a name made of control bytes shows as
+   text.
 
 4. Read the AI host's host key with the authority host's own `ssh-keyscan`,
    run in the sandbox, never by pasting it, and compare its fingerprint with
@@ -383,7 +443,7 @@ either.
 
    ```
    ahin
-   ahunit ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > /root/ai-host.key 2> /var/lib/ah-fetch/keyscan.err
+   ahunit ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR </dev/null > /root/ai-host.key 2> /var/lib/ah-fetch/keyscan.err
    ahafter
    cat -v /var/lib/ah-fetch/keyscan.err
    rm -f /var/lib/ah-fetch/keyscan.err
@@ -392,6 +452,8 @@ either.
    ssh-keygen -lf /root/ai-host.key
    ```
 
+   The `</dev/null` is on the line although `ahunit` supplies it too: the first
+   command of the host that reaches a network gets no descriptor of your terminal.
    `ahafter` prints `inactive`, `probe: passed` and a `uid:` line, and nothing
    more (stop at anything else), and the `cat -v` after it prints nothing or only
    what `ssh-keyscan` itself says. The unit's error output goes to that root
@@ -442,15 +504,19 @@ either.
    is not 0, and on the AI host `ls /srv/ah-releases/releases/probe` finds
    nothing). `ahafter` after each must print `inactive`, `probe: passed`, a
    `uid:` line and nothing more. Run `ahin` first when `/run/ah-fetch-in` is not mounted (step 4 made
-   it). Add `-o Port=N` before the destination when the AI host's sshd port
+   it). The batch of each run is the file `/var/lib/ah-fetch/hand.batch`, which
+   you write first: the unit's input is `/dev/null`, so no batch can be piped
+   in. Add `-o Port=N` before the destination when the AI host's sshd port
    is not 22, and put an IPv6 address in brackets there:
 
    ```
-   printf 'ls /\n' | ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1; echo "sftp exit: $?"; cat -v /var/lib/ah-fetch/probe.out
+   printf 'ls /\n' > /var/lib/ah-fetch/hand.batch
+   ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1; echo "sftp exit: $?"; cat -v /var/lib/ah-fetch/probe.out
    ahafter
-   printf 'put /etc/hostname /releases/probe\n' | ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1; echo "sftp exit: $?"; cat -v /var/lib/ah-fetch/probe.out
+   printf 'put /etc/hostname /releases/probe\n' > /var/lib/ah-fetch/hand.batch
+   ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1; echo "sftp exit: $?"; cat -v /var/lib/ah-fetch/probe.out
    ahafter
-   rm /var/lib/ah-fetch/probe.out
+   rm /var/lib/ah-fetch/probe.out /var/lib/ah-fetch/hand.batch
    umount /run/ah-fetch-in
    ```
 
@@ -519,14 +585,17 @@ for no root and no terminal, and prints, after `ah-fetch --self-test: nothing
 was run, read or written`, one line each for `sftp:` (the exact option line),
 `fetch:` (the whole command line of the fetch, `setsid -w systemd-run --wait
 --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-SUFFIX -p
-DynamicUser=yes ...`: the hand steps below use the same line), `second line:`,
-`systemd:` (the systemd floor, the unit's own check of its sandbox and the
-marker it leaves), `hidden:` (the host's `/dev/shm`, `/dev/mqueue` and
-`/dev/hugepages`, `/run` and `/var`, which the unit does not see, and the
-socket paths that stay reachable), `timeout:` (a fetch took longer than 600
-seconds only by the measured time, never by an exit code), `tools:` (the list
-above),
-`id grammar:`, `fetch folder:`, `fetch key and known_hosts:`, `limits:`,
+DynamicUser=yes ...`: the hand steps below use the same line, which ends
+`</dev/null`, with the batch as a credential), `second line:`,
+`systemd:` (the systemd floor, the unit's network rule and its own check of its
+sandbox, and the marker it leaves), `hidden:` (the host's `/dev/shm`,
+`/dev/mqueue` and `/dev/hugepages`, `/run` and `/var`, which the unit does not
+see, and the socket paths that stay reachable), `timeout:` (a fetch took longer
+than 600 seconds only by the measured time, never by an exit code), `tools:`
+(the list above),
+`id grammar:`, `tree digest:` (the command a second builder runs for the tree
+digest, see "What the owner compares, and against what"), `fetch folder:`,
+`fetch key and known_hosts:`, `limits:`,
 `manifest values:`, `sign:`, `verify:` and `switch:`.
 
 **Run it**, in `tmux`, in the owner's own session, with an id typed by hand,
@@ -568,7 +637,11 @@ and no core files, and in this order:
    entries at most, outside every home), makes a fetch folder in it, and runs one
    `sftp` batch (`get -R -p /releases/ID FETCH-FOLDER/ID`) as a transient unit,
    `setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no`
-   (so that the line `--self-test` prints is exactly what `sh` gets). The unit has
+   (so that the line `--self-test` prints is exactly what `sh` gets), started with
+   its input from `/dev/null`: the batch is a credential of the unit
+   (`LoadCredential=batch:`, read with `sftp -b`), not its input, and
+   `systemd-run --pipe` would pass its own input to the unit, so no terminal, pipe
+   or other descriptor of the owner's session reaches the unit or the client. The unit has
    a dynamic user (`DynamicUser=yes`: one that exists only while the unit runs), a
    private keyring and IPC, a `/dev` of its own with the host's `/dev/shm`,
    `/dev/mqueue` and `/dev/hugepages` hidden (`PrivateDevices=yes` alone binds
@@ -633,22 +706,55 @@ and no core files, and in this order:
    1073741824 and `pids.max` 32 (`MemoryMax=` and `TasksMax=`, which do nothing
    when the controllers are not on for the unit; they bound the tmpfs of `/tmp`
    and `/var/tmp` and the forks), and a TCP connect to an address outside the
-   allow rule (`127.0.0.1`, or `127.0.0.2` when the AI host is `127.0.0.1`) fails
-   with the whole line `ssh: connect to host ADDRESS port 9: Operation not
-   permitted` or `ssh: connect to host ADDRESS port 9: Connection timed out`, and
-   no other (a refusal, a working connect, or `timed out during banner
-   exchange`, which a connect that works to a silent listener gives, does not
-   count; a host firewall that drops loopback port 9 gives the second line
-   without the address rule, and the message of the probe says that the rule is
-   not in force or that this `ssh` words its connect line differently). A
-   privileged step right after it (`ExecStartPre=+`) writes the marker
+   allow rule, over IPv4 (`127.0.0.1`, or `127.0.0.2` when the AI host is
+   `127.0.0.1`) and over IPv6 (`::1`), fails with the whole line `ssh: connect to
+   host ADDRESS port 9: Operation not permitted` or `ssh: connect to host ADDRESS
+   port 9: Connection timed out`, and no other (a refusal, a working connect, or
+   `timed out during banner exchange`, which a connect that works to a silent
+   listener gives, does not count; a host firewall that drops loopback port 9
+   gives the second line without the address rule, and the message of the probe
+   says that the rule is not in force or that this `ssh` words its connect line
+   differently). Before it, a privileged step (`ExecStartPre=+`, outside the
+   sandbox, so it can ask systemd) reads the unit's properties with `systemctl
+   show` and stops the unit unless the unit is in `system.slice`, its
+   `IPAddressDeny` is `any` (`0.0.0.0/0 ::/0`), its `IPAddressAllow` is the AI
+   host's address and nothing else (the address, or the address with its full
+   prefix, `/32` or `/128`: an IPv6 address has to be written in `fetch.conf` as
+   `systemctl show` prints it, lowercase and compressed, and the message shows what
+   `systemctl` said), and neither `system.slice` nor `-.slice` sets any
+   `IPAddressAllow` (the allow lists of a parent slice are added to the unit's,
+   so an allow there would widen the unit while the probe's connect still
+   failed). **What these network checks do not prove:** that a host firewall does
+   not give the probe the same result without the unit's own rule (the probe
+   cannot tell a rule of the unit from a firewall that drops loopback port 9, and
+   the property check reads what systemd was told, not what the kernel
+   enforces), and that the eBPF program is attached to the unit's cgroup (it is
+   inferred from the properties and the failed connects, never read from the
+   kernel). The parent slices it checks are `system.slice` and `-.slice`. The
+   exact text that `systemctl show` prints for these properties is taken from
+   systemd's documentation and has not been tried on a host: the first pull is
+   the first run, and a text that differs stops the run with its own line, never
+   with a pass. A host with no `::1` on its loopback (IPv6 switched off) fails the
+   IPv6 connect with another line and is refused: enable `::1` on `lo`. An AI host
+   at `::1` is refused (the IPv6 connect goes there; the message is `fetch.conf line
+   N: AI_HOST is ::1, the address the unit's own check connects to over IPv6 to see
+   its address rule hold: the AI host is another machine`). A privileged step
+   right after the probe (`ExecStartPre=+`) writes the marker
    `probe.ok` in the root-only work folder: only a unit that passed the check
    leaves it, and the dynamic user cannot write there. The helper says that the
    check failed only when the marker is absent; with the marker there, a line
    like the check's in the output is the AI host's (the client prints what the
-   server sends), and the helper says so and treats the host as hostile. The same
-   marker decides whether `No such file` and `No space left` in the output are
-   read as the AI host's answer. Not checked: `LimitFSIZE=` (a limit that cannot
+   server sends), and the helper says so and treats the host as hostile, and it
+   looks for such a line whatever the client's exit status, a fetch that ended
+   well included. The same marker decides whether `No such file` and `No space
+   left` in the output are read at all, and both are worded as the AI host's
+   claim, never as the helper's finding: `No such file` says what the AI host's
+   output says (`the fetch failed (systemd-run exit N): the AI host's output says
+   release ID is not in its export folder (its words, not a check of this
+   helper...)`), and `No space left` becomes `too large` or `too many entries`
+   only from the helper's own measure of the fetch folder (its blocks and entries
+   against the size and inodes of its tmpfs) and otherwise is quoted as the AI
+   host's words about a folder that is not full. Not checked: `LimitFSIZE=` (a limit that cannot
    be off). The properties were tried in a user manager's unit, which has no
    dynamic user and no `/run/systemd/userdb`, so the dynamic user's lookup
    (`id -un` above), the mounts over the read-only `/run` and `/var` and the
@@ -657,9 +763,17 @@ and no core files, and in this order:
    "The fetch key" (step 4) and the proof of step 6, each before any pull, so a
    fault of one of them shows there first, as a line `ah-fetch probe:`; any of
    them that fails stops the run before `sftp`. The
-   fetch folder is root's 0700; a privileged `ExecStartPre=` of the unit opens it
-   just before `sftp` starts and writes the dynamic uid into a file of the
-   helper's own work folder. The unit's output goes to the root-only log
+   fetch folder is never open to anyone but the unit's dynamic user: it is
+   root's and 0700, a privileged `ExecStartPre=` of the unit gives it to the
+   unit's user (`chown` to the unit's user, `chmod 0700`, never 0777) just before
+   `sftp` starts, and another writes the dynamic uid into a file of the helper's
+   own work folder. As soon as the unit is gone, and before anything reads the
+   folder, the helper gives it back (`chown root:root`, `chmod 0700`), and after
+   the scan for stray files it refuses any entry of it that the dynamic uid does
+   not own (`an entry of the fetch folder is not the fetch's (PATH): another
+   account wrote there; treat the accounts of this host as hostile and do not go
+   on`: a local account that got into the folder while the unit ran has no way to
+   leave an entry that is the unit's). The unit's output goes to the root-only log
    `/var/lib/ah-fetch/fetch.out`, at most 1 MiB of it, and is shown only when the
    fetch fails, each line after `| ` and through `cat -v`, never raw. Every wait is
    bounded. That the fetch took longer than 600 seconds is told by the measured
@@ -672,7 +786,14 @@ and no core files, and in this order:
    the unit's dynamic uid exists outside the fetch folder: `find -xdev` from the
    mount point of every local filesystem of `/proc/self/mounts` that is not
    read-only (not `proc`, `sysfs`, `devtmpfs` and the other kernel or network
-   filesystems), at most 300 seconds (Ctrl-C does not stop that last scan). It
+   filesystems; a writable FUSE mount is looked at too, by a `find` of its own,
+   and one that cannot be looked at stops the run with a message that names it),
+   at most 300 seconds in all (Ctrl-C does not stop that last scan). A look is
+   clean only when every `find` recorded a status of 0 and wrote nothing on its
+   standard error: any other status, a status that was not recorded, or any line
+   on standard error is an incomplete look, which stops the run, keeping and naming
+   any file it did find (`...; the look was incomplete too (WHY), so there can be
+   more`). It
    prints one line, `files owned by uid N outside the fetch folder: COUNT[ (K of
    them with a byte in the name outside A-Za-z0-9._/@+-: not listed, find / -xdev
    -uid N finds them)]; the list (names of letters, digits and ._@+-/ only) is in
@@ -726,14 +847,19 @@ and no core files, and in this order:
    is refused unless the owner passes `--counter-jump N` with that exact counter,
    because a switch that runs uses its counter for good). A missing
    `highest-counter` is refused when a current release exists, as the switch does.
-   Each failure removes the stage and exits non-zero, and a path that came from
-   the AI host is printed cut to 80 bytes, with control bytes made visible.
+   It takes the tree digest of the stage (see "What the owner compares, and
+   against what"). Each failure removes the stage and exits non-zero, and a path
+   that came from the AI host is printed cut to 80 bytes, with control bytes made
+   visible.
 5. **Show.** Nothing fetched reaches the terminal raw: every value and every diff
    line goes through a filter that makes control bytes visible, a file with
    control bytes is not shown, and no pager is used. It prints `release:`,
    `counter: H -> N`, `commit:`, `go_version:`, `built_on:` and
    `package_snapshot:` of `MANIFEST`; `SHA256SUMS sha256:`, the one value the AI
-   host also printed; the live release (`live release: ID (signed: yes)` or `no`,
+   host also printed; `tree sha256:`, the digest of the release folder's files
+   with their executable bits and of its folders, and the exact command a second
+   builder runs for it (the next line; `--self-test` prints it as `tree digest:`);
+   the live release (`live release: ID (signed: yes)` or `no`,
    or `live release: none found`) and `highest counter:`; and `changes against
    the live release:` with ` expected:` and ` unexpected:` under it, in two
    classes. **Expected** changes are `MANIFEST` (when only its `id`, `counter` and
@@ -749,10 +875,18 @@ and no core files, and in this order:
    each it prints `diff -u` against the live copy, except a file with a byte
    outside printable ASCII, tab and newline (`changed, holds control bytes: not
    shown`) or over 64 KiB (`too large to show`). A path under `bin/` is `(a
-   program: not shown)`. One line sums up: `no unexpected change`, or `N unexpected
-   changes: read each one, or compare a second builder's digest, before signing`.
-6. **Sign.** It repeats the SHA-256 of `SHA256SUMS` and that summary just above
-   the prompt, and asks the owner to type the id (`type the release ID to sign it
+   program: not shown)`. The comparison with the live release is a set of sorted
+   lists, each merged in one pass (not a scan of a whole table for each key, so a
+   manifest of 4 MiB or a tree of 20000 entries is no quadratic loop), and every
+   producer and every write of a comparison file is checked: when one fails, the
+   helper stops before the digests and the signing prompt with `the comparison
+   with the live release is incomplete (WHY): nothing was signed; look at the
+   state folder and the disk (full or read-only?) and run again` (the log's result
+   is `compare-failed`), never a summary that is missing a change. One line sums
+   up: `no unexpected change`, or `N unexpected changes: read each one, or compare
+   a second builder's digests (both: SHA256SUMS and tree), before signing`.
+6. **Sign.** It repeats the SHA-256 of `SHA256SUMS`, the tree digest and that
+   summary just above the prompt, and asks the owner to type the id (`type the release ID to sign it
    (anything else removes the stage and signs nothing): `). Anything else removes
    the stage and signs nothing. The id he types is never printed, logged or passed
    on by the helper (the terminal itself does echo it, as he types it). Then it says `signing SHA256SUMS: ssh-keygen asks for the passphrase of the key; type it there`
@@ -794,7 +928,8 @@ and no core files, and in this order:
    `--resume` below), and appends
    one line to the root-only `/var/lib/ah-fetch/log`: the time, the id, the sums
    digest, the `sudo` user, the result (`switched`, `kept`, `refused`,
-   `fetch-failed`, `switch-failed`, `interrupted` or `dropped`), and
+   `fetch-failed`, `compare-failed`, `switch-failed`, `interrupted` or
+   `dropped`), and
    `typed-twice=yes` or `typed-twice=no` (never the typed text).
 
 **Options.**
@@ -832,8 +967,17 @@ The `SHA256SUMS` digest the lead prints comes from the AI host, and so does the
 release. If they are equal, that proves two things: the transfer was intact,
 and what arrived is what the lead says it built. It does **not** prove that the
 release is what its commit would build, or that it is free of a fault made by
-an AI. A compromised AI host prints the digest of whatever it serves. What is
-independent of the AI host:
+an AI.
+
+A compromised AI host prints the digest of whatever it serves. **A hash printed
+on the AI host is not independent evidence**: it controls both the file it serves
+and the hash it prints for it, so typing
+that hash by hand on the authority host protects the transfer and nothing more.
+That holds for the first root executable of a fresh host (the switch binary and
+`host-bootstrap.sh` of step 3 of "The first deploy", which root runs on the
+strength of such a hash), for the boot unit and the baseline's checker (the same
+kind of hash), and for every release: both digests the helper shows are of the
+bytes the AI host served. What is independent of the AI host:
 
 | Check | What it ties | Independent of the AI host? |
 | --- | --- | --- |
@@ -842,14 +986,49 @@ independent of the AI host:
 | A reproducible rebuild on a second builder | The binaries and the whole folder match what the commit builds | Yes, against a compromise of the one AI host; not against a fault in the source, or one the two builders share |
 | Code review of the diff since the last release | What changed in the source | Only as far as the reviewer is independent |
 
-The standing check on every pull is the change summary and the code-host tag. A
-reproducible rebuild on a second builder is asked for whenever the helper
-reports an unexpected change, which covers `bin/`, the command lists, the units
-and the helper itself. A second builder needs a clean checkout of the tag, the
-toolchain pinned in `.go-version`, the same build flags, the same filled source
-and the same `ah-release build` flags; `ah-release build` uses no clock, so it
-should reach the same digest. The authority host cannot be that builder: `go`
-is a forbidden package there.
+**The second builder's rebuild is the independent check, and it is recommended,
+not optional, for a fresh host's bootstrap and for any release whose summary
+shows a program change** (a line `... (a program: not shown)` under `bin/`; a
+changed command list, unit or `share/ah-fetch` runs as root too, so read it, and
+rebuild when you cannot explain it). The standing check on every other pull is
+the change summary and the code-host tag. A second builder is a machine that is
+not the AI host that built the release and does not take its source from it: a
+clean checkout of the tag from the code host, the toolchain pinned in
+`.go-version`, the same build flags, the same filled source and the same
+`ah-release build` flags; `ah-release build` uses no clock, so it should reach
+the same digests. The authority host cannot be that builder: `go` is a forbidden
+package there. What he compares, by hand, with what the authority host shows:
+
+- **For a release, two digests**, both of which the helper prints, repeats just
+  above the signing prompt and logs, and both of which must match:
+  - the digest of `SHA256SUMS` (the line `SHA256SUMS sha256:`), which covers the
+    contents of every file: on the second builder,
+    `sha256sum RELEASE-FOLDER/SHA256SUMS | cut -d' ' -f1`;
+  - the tree digest (the line `tree sha256:`), which also covers every file's
+    executable bit and every folder, and so an executable bit changed or an empty
+    folder added, which `SHA256SUMS` does not show (the helper lists both as
+    unexpected changes, and a matching `SHA256SUMS` digest alone leaves them
+    unchecked). It is the SHA-256 of the sorted lines `d PATH` (a folder), `x PATH`
+    (a file with an execute bit) and `f PATH` (any other file) of the release
+    folder. On the second builder, in the folder of his own build of the
+    release (`RELEASE-FOLDER`; the signature, when there is one, is left out):
+
+    ```
+    (cd RELEASE-FOLDER && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)
+    ```
+
+    The helper prints this command after the tree digest, and `sh ah-fetch
+    --self-test` prints it as `tree digest:`. Both digests have to equal the
+    values on the authority host's screen, typed by hand where you compare them.
+- **For the bootstrap files** (`host-bootstrap.sh`, the switch binary, and the
+  boot unit), the digests are of the copies in `/root/ah-bootstrap` (step 3 of
+  "The first deploy"): on the second builder, build `ah-switch` with the command of
+  step 1 from the same clean checkout and run `sha256sum` on it and on
+  `deploy/authority-host/bootstrap/host-bootstrap.sh` (and on
+  `deploy/authority-host/bootstrap/ah-switch-boot.service`); the values must
+  equal what `sha256sum` prints for the copies on the authority host, **and**
+  the hash you pass to `--switch-sha256`. The hash printed on the AI host in
+  step 1 is only the transfer's check.
 
 ### Rules for pasting
 
@@ -885,53 +1064,77 @@ on the AI host: the release's `ID`, or `bootstrap` for the files of step 3 of
 
    ```
    ahin; IN=/run/ah-fetch-in/in
-   printf 'get -R -p /releases/EXPORT %s/EXPORT\n' "$IN" | ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/fetch.out 2>&1; echo "sftp exit: $?"
+   printf 'get -R -p /releases/EXPORT %s/EXPORT\n' "$IN" > /var/lib/ah-fetch/hand.batch
+   ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/fetch.out 2>&1; echo "sftp exit: $?"
    cat -v /var/lib/ah-fetch/fetch.out
    ahafter
-   ls -A "$IN"
-   find "$IN" | wc -l
-   du -sm "$IN"
+   ls -A "$IN" | ahsee
    ```
 
    `sftp exit: 0` is required. `ahafter` (step 3 of "The fetch key") is the
    helper's second line: `is-active` must say `inactive` (the unit is gone, with
    everything in it), `probe:` must say `passed`, `uid:` a number from 61184 to
-   65519, and its `find` over every writable mount that is not a kernel or
-   network file system (the helper's own list, in the definition) must print
-   nothing (a file of the unit's dynamic uid outside the fetch folder means a
-   fetch client wrote where it should not: do not go on, and treat the AI host as
-   hostile). `ls -A "$IN"`
+   65519, it has taken the fetch folder back (`chown root:root`, `chmod 0700`)
+   before you read anything, and its `find` over every writable mount that is not
+   a kernel or network file system (the helper's own list, in the definition) must
+   print nothing, and so must the line about an entry of the fetch folder that is
+   not the unit's (a file of the unit's dynamic uid outside the fetch folder, or
+   an entry in it that the unit's uid does not own, means a fetch client or
+   another account wrote where it should not: do not go on, and treat the AI host
+   as hostile). `ls -A "$IN" | ahsee`
    must print `EXPORT` and nothing else (the helper's `the fetch did not make
-   exactly releases/ID`). The entry count must be well under 20000 and the size
-   what you expect (a release is about 50 MiB). The fetch has no terminal and its
+   exactly releases/ID`). The fetch has no terminal and its
    output is read only through `cat -v`. `-F /dev/null` leaves every forwarding
    off, and `-o ForwardAgent=no` says so again; `ah-fetch --self-test` prints the
    helper's own exact option line.
 
-2. **Stage**, as root, in a fresh folder that is no home, with the setuid,
+2. **Check the fetched folder, then stage it**, as root. The unit is gone and
+   `ahafter` has given the folder back to root (`0700`), so nothing changes under
+   these lines. Check it the way the helper does, **before any copy** (a hard-linked
+   file that a recursive copy turns into independent files would pass the same check
+   afterwards): a real folder; at most 20000 entries; no file over 512 MiB and
+   at most 2 GiB in all (apparent size, in KiB); only names of letters, digits and
+   `._@+-`, of at most 128 bytes, and paths of at most 512 bytes; no folder more
+   than 16 deep; only folders and regular files, each file with one link. Each line
+   must print what it says; any other output means stop (do not copy, run `umount
+   /run/ah-fetch-in`, and treat the AI host as hostile). `D` is the fetched
+   folder, and the names go through `ahsee` (at most three, cut to 80 bytes, the
+   control bytes visible):
+
+   ```
+   D="$IN/EXPORT"
+   test -d "$D" -a ! -L "$D" && echo real-folder                                # real-folder
+   find "$D" -mindepth 1 | wc -l                                                # at most 20000
+   find "$D" -type f -size +524288k -printf '%P\n' | ahsee                      # nothing
+   du -sk --apparent-size "$D"                                                  # at most 2097152, then the folder
+   find "$D" -mindepth 1 -name '*[!A-Za-z0-9._@+-]*' -printf '%P\n' | ahsee     # nothing
+   find "$D" -mindepth 1 -printf '%f\n' | LC_ALL=C awk 'length > 128' | ahsee   # nothing
+   find "$D" -mindepth 1 -printf '%P\n' | LC_ALL=C awk 'length > 512' | ahsee   # nothing
+   find "$D" -mindepth 17 -type d -printf '%P\n' | ahsee                        # nothing
+   find "$D" ! -type f ! -type d -printf '%P\n' | ahsee                         # nothing
+   find "$D" -type f -links +1 -printf '%P\n' | ahsee                           # nothing
+   ```
+
+   Only then copy it into a fresh folder that is no home, with the setuid,
    setgid and sticky bits stripped as the helper does:
 
    ```
-   test -d "$IN/EXPORT" -a ! -L "$IN/EXPORT" && echo real-folder   # real-folder
    S=$(mktemp -d /var/lib/ah-fetch/EXPORT.XXXXXXXX)
    cp -R -P --preserve=mode "$IN/EXPORT/." "$S/"
    chown -R root:root "$S"; chmod -R go-w,u-s,g-s,a-t "$S"
    umount /run/ah-fetch-in
+   rm -f /var/lib/ah-fetch/hand.batch
    ```
 
-   The first line must print `real-folder`: the fetch folder's `EXPORT` is a real
-   folder and not a link.
+   The first line of the check must print `real-folder`: the fetch folder's
+   `EXPORT` is a real folder and not a link.
 
-3. **Verify.** Each line must print what is said, or remove `$S` and stop. For
-   a release (not for `bootstrap`):
+3. **Verify** the stage. Run the checks of step 2 again, with `D="$S"` as their
+   first line (the stage is root's copy; they must say the same), then each line
+   below must print what is said, or remove `$S` and stop. For a release (not for
+   `bootstrap`):
 
    ```
-   find "$S" ! -type f ! -type d                      # nothing
-   find "$S" -type f -links +1                        # nothing
-   find "$S" -mindepth 1 -name '*[!A-Za-z0-9._@+-]*'  # nothing
-   find "$S" -mindepth 1 -printf '%f\n' | LC_ALL=C awk 'length > 128'   # nothing
-   find "$S" -mindepth 1 -printf '%P\n' | LC_ALL=C awk 'length > 512'   # nothing
-   find "$S" -mindepth 17 -type d                     # nothing
    test ! -e "$S/SHA256SUMS.sig" && echo no-sig       # no-sig
    grep -vcE '^[0-9a-f]{64}  [A-Za-z0-9._/@+-]+$' "$S/SHA256SUMS"    # 0
    cut -c67- "$S/SHA256SUMS" | grep -cE '(^|/)\.\.?(/|$)|^/|//|/$'   # 0
@@ -951,13 +1154,43 @@ on the AI host: the release's `ID`, or `bootstrap` for the files of step 3 of
    lowercase hex (7 to 64 digits) that starts with the id's short commit, and
    `go_version`, `built_on` and `package_snapshot` of 1 to 128 bytes of letters,
    digits and `._:+-` (the two lines above print the keys' counts and the count of
-   values that fail the pattern). The counter must be above
+   values that fail the pattern). **The counter rule**, as a command (the
+   helper's own: the counter is a number, it is the id's counter, it is above
    `/var/lib/authority-host/highest-counter` and not more than 8 above it, and
-   when a current release exists that file must be there and hold a number.
+   when a current release exists that file must be there, a regular file, and
+   hold a number). Put the id you pulled in place of `ID`:
 
-4. **Compare**, as in "What the owner compares, and against what":
-   `sha256sum "$S/SHA256SUMS"` against the lead's value (it proves the transfer
-   only), and, when a release is live, `diff /opt/authority-host/current/SHA256SUMS
+   ```
+   HF=/var/lib/authority-host/highest-counter
+   if [ -f "$HF" -a ! -L "$HF" ]; then H=$(sed 's/[[:space:]]//g' "$HF"); elif [ -e "$HF" -o -L "$HF" -o -e /opt/authority-host/current -o -L /opt/authority-host/current ]; then H=bad; else H=0; fi
+   N=$(sed -n 's/^[[:space:]]*counter[[:space:]]*:[[:space:]]*//p' "$S/MANIFEST" | sed 's/[[:space:]]*$//')
+   printf '%s\n%s\n' "$H" "$N" | grep -cvE '^[0-9]{1,18}$'       # 0: both are numbers
+   H=$(printf '%s' "$H" | sed 's/^0*//'); N=$(printf '%s' "$N" | sed 's/^0*//')
+   [ "${N:-0}" -gt "${H:-0}" ] && [ "${N:-0}" -le $((${H:-0} + 8)) ] && echo counter-ok          # counter-ok
+   [ "${N:-0}" = "$(printf '%s' ID | sed 's/-.*//; s/^0*//')" ] && echo counter-of-id            # counter-of-id
+   ```
+
+   The first prints `0`, the second `counter-ok` and the third `counter-of-id`;
+   anything else is a stop (a `highest-counter` that is missing while `current`
+   exists, a link, or not a number gives `bad` and a count above 0; a counter
+   that is not above the highest is a release that needs a new build; a jump of
+   more than 8 is the owner's own decision, which the helper takes only with
+   `--counter-jump N` naming that exact counter, and a stop here until you made
+   it).
+
+4. **Compare**, as in "What the owner compares, and against what". The two
+   digests the helper prints are these (the second is the command the helper and
+   `--self-test` print, with `"$S"` for `RELEASE-FOLDER`):
+
+   ```
+   sha256sum "$S/SHA256SUMS" | cut -d' ' -f1
+   (cd "$S" && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)
+   ```
+
+   Against the lead's values they prove the transfer only. Against a second
+   builder's rebuild of the same commit they are the independent check, and a
+   fresh host's bootstrap and any release with a program change get it (see
+   above). When a release is live, also `diff /opt/authority-host/current/SHA256SUMS
    "$S/SHA256SUMS"`, which must show only the lines you expect. For each unit
    file, let the host do the comparison, with `OLD` the id that `current`
    points at (`ah-switch status` shows it):
@@ -967,7 +1200,8 @@ on the AI host: the release's `ID`, or `bootstrap` for the files of step 3 of
    ```
 
    It must print `only-the-id`. `SHA256SUMS` does not show two changes of the
-   helper's own comparison, so make them too, when a release is live: a file
+   helper's own comparison (the tree digest does), so make them too, when a
+   release is live: a file
    whose bytes are the same but whose executable bit changed, and a folder added
    or removed. Each `diff` must print nothing, or only what you expect (the
    helper lists them as `mode changed PATH: OLD -> NEW`, `added folder PATH` and
@@ -1026,6 +1260,15 @@ sha256sum build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bo
 Keep the two `sha256sum` lines (the switch binary and the bootstrap script): you
 type those hashes on the authority host in step 3. Do not copy them from the
 authority host, and do not paste them from a message (see "Rules for pasting").
+**These hashes are not independent evidence.** They are made on the AI host, and a
+compromised AI host controls both the binary and the hash it prints; comparing
+them on the authority host shows only that the transfer was intact. The first
+root executable of a fresh host, the switch binary, runs on this hash alone unless
+a second builder rebuilds it: build the same commit on a machine that is not the
+AI host, from a clean checkout of the tag from the code host, with the command
+above and the pinned toolchain, and compare its `sha256sum` of `ah-switch`
+and of `host-bootstrap.sh` with the hashes of the copies in step 3 (see "What
+the owner compares, and against what"). Do this for a fresh host's bootstrap.
 
 ### 2. Build the release
 
@@ -1099,23 +1342,42 @@ cp deploy/authority-host/bootstrap/host-bootstrap.sh build/authority-host/ah-swi
 
 Then, on the authority host, run step 1 of "Pulling by hand" with `EXPORT` set
 to `bootstrap` (`/releases/bootstrap`, fetched into `"$IN"/bootstrap`). The
-fetch folder holds what the unit fetched until the tmpfs is gone, so as root copy
-both files into a new folder only root can write, check that they are plain
-files, and judge and run only those copies. Nothing in the fetch folder is
-read, hashed or run in place:
+fetch folder holds what the unit fetched until the tmpfs is gone, so as root
+check each file to be a plain one **before** it is copied (a file that is not
+regular, such as a pipe, could block the copy before you saw any message), copy
+both files into a new folder only root can write, and judge and run only those
+copies. Nothing in the fetch folder is read, hashed or run in place. The names
+go through `ahsee`, and a name is only a fixed one here:
 
 ```
 mkdir -m 0700 /root/ah-bootstrap
+test -d "$IN/bootstrap" -a ! -L "$IN/bootstrap" && echo real-folder
+ls -A "$IN/bootstrap" | ahsee
+find "$IN/bootstrap" -mindepth 1 \( ! -type f -o -links +1 -o -size +524288k \) -printf '%P\n' | ahsee
+for f in host-bootstrap.sh ah-switch; do test -f "$IN/bootstrap/$f" -a ! -L "$IN/bootstrap/$f" || echo "not a regular file: $f"; done
 cp -P "$IN/bootstrap/host-bootstrap.sh" "$IN/bootstrap/ah-switch" /root/ah-bootstrap/
 find /root/ah-bootstrap -mindepth 1 ! -type f
 umount /run/ah-fetch-in
+rm -f /var/lib/ah-fetch/hand.batch
 sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch
 ```
 
-The `find` must print nothing.
+The first line must print `real-folder`, the `ls` the two names (and the boot
+unit's, when you pulled it, see the README's "Boot requalification") and nothing
+else, and the `find`, the `for` and the second `find` nothing: any other output
+is a stop before the copy (`umount /run/ah-fetch-in`, and treat the AI host as
+hostile).
 
-Compare the two hashes with the lines you kept in step 1, typed by hand: they
-must be equal, and then the copies are the files you built. Read
+**What the hashes are worth.** Compare the two hashes with the lines you kept in
+step 1, typed by hand: if they are equal, the copies are the files that the AI
+host printed hashes for, and the transfer was intact. That is **not independent
+evidence**: a compromised AI host controls the binary and the hash it prints for
+it, and root runs these files next. The independent check is a second builder's
+rebuild (see "What the owner compares, and against what"): his `sha256sum` of
+`ah-switch` and of `host-bootstrap.sh`, from a clean checkout of the tag built
+on a machine that is not the AI host, must equal the two hashes above, and the
+value you give `--switch-sha256` should be his. It is recommended for every fresh
+host. Read
 `/root/ah-bootstrap/host-bootstrap.sh` (the copy, not the fetched file). From
 here on run only the copies, even for `--dry`:
 
@@ -1579,38 +1841,55 @@ and never in this repository:
   other reason for the same file, and it waives only the hit that the check's own
   read of that file gave: a hit at the same path from a walk, a folder's open or
   the release tree is never waived and marks the path, so no line waives anything
-  at it. Only a file owned by
-  root and not writable by group or others is waived, and so must every folder
-  above it, from the root down, be a plain folder (no link) owned by root and
-  not writable by group or others (as the waiver file's own folders must be):
-  whoever can write the file or one of its folders can change the file after the
-  check. The hit of any other file stays a finding and the report says why
-  (`NOTE waiver not applied, the file and the folders above it must be owned by
-  root and not writable by group or others to be waived: PATH`), so a profile in a
-  home that is not root's cannot be waived, and the owner fixes or removes it.
+  at it. A hit names the path its file was
+  reached by, not the path of its target: a startup file reached through a link
+  is named by the path it was reached by, and a line for the link's target does
+  not waive it. A line for that path waives it only when the file, every folder
+  on its way, every link on its way and each link they lead to are owned by root
+  and not writable by group or others (a link's own mode is not asked), and the
+  path still leads to the file the check read, a read served from its parse
+  cache included: whoever can write the file, one of its folders or a link on
+  its way can change what the path leads to after the check. A link that a user
+  controls anywhere on the way leaves the hit a finding. The same holds for a
+  file that two names reach, whichever the check reads first (a user's startup
+  link to a file a trusted path names), and for an environment file a unit names
+  through a link or a file a release's Caddyfile imports through a link: each
+  name is judged on its own. The hit of any other path stays a finding and the
+  report says why (`NOTE waiver not applied, the file, the folders above it and
+  any link on its way must be owned by root and not writable by group or others to
+  be waived: PATH`), so a profile in a home that is not root's cannot be waived,
+  and the owner fixes or removes it.
   The waiver file is
   `root:root`, mode 0644, with no link and with every folder above it root-owned
   and not writable by group or others, or the check ignores it and says `HIT
   incomplete waivers untrusted`. Write a line from the root session, from a copy
   that nobody else can change, so that what he read and what he hashes are the
-  same bytes:
+  same bytes. The recipe **replaces** the line for the same reason and path and
+  never appends a second one: two lines with one reason and path make the whole
+  file malformed (`the reason and path are named twice`), nothing it names is
+  waived, and the check says `HIT incomplete waivers malformed`. It filters out
+  the old line for the reason and path (`grep -v -F`, which keeps every other
+  line, other reasons for the same file included), adds the new one, and installs
+  the result as the root-owned file at its mode:
 
   ```
   f=/etc/profile.d/x.sh
+  w=/etc/authority-host/noaicheck-waivers
   d=$(mktemp -d /root/waive.XXXXXX)
   cp -p "$f" "$d/copy"
   less "$d/copy"
   sha=$(sha256sum "$d/copy" | cut -d' ' -f1)
-  printf 'env-source %s %s\n' "$f" "$sha" >> /etc/authority-host/noaicheck-waivers
-  chown root:root /etc/authority-host/noaicheck-waivers
-  chmod 0644 /etc/authority-host/noaicheck-waivers
+  { test ! -e "$w" || grep -v -F -e "env-source $f " "$w"; } > "$d/new"
+  printf 'env-source %s %s\n' "$f" "$sha" >> "$d/new"
+  install -m 0644 -o root -g root "$d/new" "$w"
   rm -r "$d"
   ```
 
-  Use the reason word of the hit. A waived hit is printed as `NOTICE` and the
+  Use the reason word of the hit. Read the new file before the next boot
+  (`cat -v "$w"`): one line for each reason and path. A waived hit is printed as `NOTICE` and the
   check exits 3 (a notice is no finding). A file that changes after the owner read
   it, a missing file, and a waiver file that does not parse make the hit a
-  finding again, so a line is rewritten when its file changes. Waiving
+  finding again, so a line is replaced, with the recipe, when its file changes. Waiving
   `env-source` or `path` accepts whatever the unresolved source or PATH folder
   reaches when the file runs, which nothing pins: waive such a file only when
   root has read it and knows what it resolves to. The budget (entries, bytes,
@@ -1694,9 +1973,9 @@ state; read the message, fix the cause, run the step again.
 | Bootstrap | `Caddyfile.pre-authority-host exists and is never overwritten`, or the Caddyfile is a link to elsewhere | Nothing was changed. Move the old backup (or link) away by hand, then run again |
 | Pull, usage | `usage: ah-fetch [--counter-jump N] ID` and the other usage lines, for an unknown option, a missing or a second id, or an option without its value (exit 2); or `ah-fetch: ah-fetch activation is not built (TODO, note Q9a: it belongs to the N6 build)` | Nothing was done. Run it as the usage says. `activation` is refused because the managed activation record has no path, format or replay guard yet |
 | Pull, refused at once | `ah-fetch: run as root (sudo ah-fetch ID)`, `ah-fetch: it needs a terminal: run it in your own session, inside tmux`, `ah-fetch: missing tool: NAME`, `ah-fetch: bad release id (it must be like 0017-ab12cd3, the switch's own grammar ^[0-9]{4,18}-[0-9a-f]{7,40}$): ...`, `ah-fetch: --counter-jump takes the exact counter, a number`, `ah-fetch: --local DIR: DIR must be an absolute path`, or `ah-fetch: --local DIR must be a real folder, not a link: PATH` | Nothing was fetched (exit 2). Fix the cause and run it again. The id must be the switch's own, a counter of 4 to 18 digits, a hyphen and 7 to 40 lowercase hex digits. `NAME` is a program that `ah-fetch --self-test` lists and the host lacks |
-| Pull, config | `ah-fetch: no /etc/authority-host/fetch.conf: write AI_HOST=ADDRESS there (root-owned, not writable by others)`, `ah-fetch: fetch.conf must be a root-owned file that is not group- or other-writable: /etc/authority-host/fetch.conf`, `ah-fetch: fetch.conf line N: not KEY=VALUE`, `fetch.conf line N: unknown key`, `fetch.conf line N: AI_HOST must be an IPv4 address or an IPv6 address (a name is refused: the unit may reach the AI host's address only)`, `fetch.conf line N: AI_PORT must be a port number (1 to 65535)`, `fetch.conf line N: SIGN_KEY must be an absolute path of letters, digits and . _ / -`, `fetch.conf line N: SIGN_KEY has an empty, . or .. part`, or `ah-fetch: fetch.conf has no AI_HOST` | Nothing was fetched. Write the file as "The fetch key", step 5, says: root-owned, not group- or other-writable, only the three keys, and `AI_HOST` an address (a name is refused: the unit's network rule is an address). `--local` and `--resume` need no `AI_HOST` |
+| Pull, config | `ah-fetch: no /etc/authority-host/fetch.conf: write AI_HOST=ADDRESS there (root-owned, not writable by others)`, `ah-fetch: fetch.conf must be a root-owned file that is not group- or other-writable: /etc/authority-host/fetch.conf`, `ah-fetch: fetch.conf line N: not KEY=VALUE`, `fetch.conf line N: unknown key`, `fetch.conf line N: AI_HOST must be an IPv4 address or an IPv6 address (a name is refused: the unit may reach the AI host's address only)`, `fetch.conf line N: AI_HOST is ::1, the address the unit's own check connects to over IPv6 to see its address rule hold: the AI host is another machine`, `fetch.conf line N: AI_PORT must be a port number (1 to 65535)`, `fetch.conf line N: SIGN_KEY must be an absolute path of letters, digits and . _ / -`, `fetch.conf line N: SIGN_KEY has an empty, . or .. part`, or `ah-fetch: fetch.conf has no AI_HOST` | Nothing was fetched. Write the file as "The fetch key", step 5, says: root-owned, not group- or other-writable, only the three keys, and `AI_HOST` an address (a name is refused: the unit's network rule is an address; `::1` is refused too, because the unit's IPv6 check connects there and the allow rule would let it through). `--local` and `--resume` need no `AI_HOST` |
 | Pull, state | `ah-fetch: /var/lib/ah-fetch must be a root-owned folder of mode 0700`, `ah-fetch: cannot make /var/lib/ah-fetch`, `ah-fetch: cannot open /var/lib/ah-fetch`, `ah-fetch: cannot make a work folder in /var/lib/ah-fetch`, or `ah-fetch: another ah-fetch is running (it holds the lock on /var/lib/ah-fetch): wait until it has ended` | Nothing was fetched. Fix the folder's owner and mode, or wait for the other run. Only one `ah-fetch` runs at a time |
-| Pull, host files | `ah-fetch: releases/ID exists: nothing to pull (ah-switch status says what is live)`, `ah-fetch: no fetch key at /etc/authority-host/fetch/fetch-key: it must be a regular file, root-owned, with no access for group or others`, `ah-fetch: no known_hosts file at /etc/authority-host/fetch/known_hosts: it must be a regular file, root-owned and not group- or other-writable, naming the AI host by its address`, `ah-fetch: missing tool: /usr/bin/chmod (the unit's first steps run it)` (also `/usr/bin/id` and `/usr/bin/sh`), `ah-fetch: no signing key at PATH (SIGN_KEY of fetch.conf): it must be a regular file, not a link, root-owned, with no access for group or others`, `ah-fetch: no allowed_signers file at /etc/authority-host/allowed_signers`, or `ah-fetch: no installed switch at /usr/local/sbin/ah-switch` | Nothing was fetched. Make or repair the file as "The fetch key" and "The signing key" say. A release that exists already is never pulled again: `ah-switch status` says what is live |
+| Pull, host files | `ah-fetch: releases/ID exists: nothing to pull (ah-switch status says what is live)`, `ah-fetch: no fetch key at /etc/authority-host/fetch/fetch-key: it must be a regular file, root-owned, with no access for group or others`, `ah-fetch: no known_hosts file at /etc/authority-host/fetch/known_hosts: it must be a regular file, root-owned and not group- or other-writable, naming the AI host by its address`, `ah-fetch: missing tool: /usr/bin/chmod (the unit's first steps run it)` (also `/usr/bin/chown`, `id`, `sh`, `grep`, `cat`, `systemctl` and `sftp`: the unit's privileged steps and its check run them), `ah-fetch: no signing key at PATH (SIGN_KEY of fetch.conf): it must be a regular file, not a link, root-owned, with no access for group or others`, `ah-fetch: no allowed_signers file at /etc/authority-host/allowed_signers`, or `ah-fetch: no installed switch at /usr/local/sbin/ah-switch` | Nothing was fetched. Make or repair the file as "The fetch key" and "The signing key" say. A release that exists already is never pulled again: `ah-switch status` says what is live |
 | Pull, systemd | `ah-fetch: systemd N is older than 256, the oldest the fetch unit's properties need (PrivateTmp=disconnected 256, systemd-run --expand-environment 254, PrivateIPC 248, ProtectProc, ProcSubset and LoadCredential 247): update systemd; nothing was started`, or `ah-fetch: cannot tell the version of systemd (systemctl --version): the fetch unit needs systemd 256 or newer; nothing was started` | Nothing was started. Update systemd, or bring the folder yourself and run `ah-fetch --local DIR ID`, which has no unit. An older systemd would refuse a property it does not know |
 | Pull | `ah-fetch: a stage is kept for ID: ah-fetch --resume ID goes on with it, ah-fetch --drop ID removes it` | Nothing was fetched. Go on with `--resume ID`, or remove it with `--drop ID` |
 | Resume, drop | `ah-fetch: no kept stage for ID`, `ah-fetch: no kept stage for ID: /var/lib/ah-fetch does not exist`, `more than one kept stage for ID: remove all but one by hand`, or `the kept stage for ID is missing` | Nothing was done. A stage is kept only on purpose, with its marker `ID.XXXXXXXX.kept` in `/var/lib/ah-fetch`; with none, pull the release again, and with more than one remove the extra ones and their markers by hand |
@@ -1704,16 +1983,19 @@ state; read the message, fix the cause, run the step again.
 | Pull | `ssh: connect to host ... timed out` or `Connection refused`, shown under `output of the fetch (control bytes made visible, every line starts with '\| '):`, then `ah-fetch: the fetch failed (systemd-run exit N): nothing was staged` | Nothing was fetched. The AI host is down, its firewall does not admit `AUTH-ADDR`, the address in `fetch.conf` is not the one the unit may reach (`AI_HOST` is also its `IPAddressAllow=`), or the authority host drops the replies to its own connection (see "The export folder on the AI host"). If it will last, bring the folder yourself and run `ah-fetch --local DIR ID` |
 | Pull | `Host key verification failed.`, then `the fetch failed (systemd-run exit N)` | Nothing was fetched. The known-hosts file lacks the AI host's key (by its address), or the key changed. Read the fingerprint on the AI host in a root session there, compare, and only then add it again (see "The fetch key", step 4). Never accept a key unchecked |
 | Pull | `Permission denied (publickey)`, then `the fetch failed (systemd-run exit N)` | Nothing was fetched. The key line is missing from `/etc/ssh/ah-releases.keys`, or `from=` does not match `AUTH-ADDR`. Read the AI host's sshd log in a root session there: it also says when the account is refused as locked, or by `AllowUsers` or `AllowGroups` |
-| Pull | `ah-fetch: the unit's own check of its sandbox failed (the line that starts '\| ah-fetch probe:' above says which): the unit is not what it should be on this host, so nothing was fetched; do not run the fetch until it is`, after a line `ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)`, `the unit can gain privileges (NoNewPrivs is not 1)`, `the unit has a capability bounding set (CapBnd is not zero)`, `the unit has an effective capability (CapEff is not zero)`, `the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)`, `the unit sees /proc/sys (ProcSubset=pid is not in force)`, `the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)`, `the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)`, `the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)` or `a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)` | Nothing was fetched: the transfer program never started, and the marker `probe.ok` is not there. The kernel or systemd of this host does not enforce one of the unit's settings (a kernel without seccomp, without eBPF cgroup support or without `hidepid` and `subset=`, a cgroup without the memory or pids controller for the unit), or the name service cannot look up the dynamic user (is `nss-systemd` in `nsswitch.conf`, and is `/run/systemd/userdb/io.systemd.DynamicUser` there?), and the unit would have run without it. On a host that follows this guide the key scan of "The fetch key" (step 4) and the proof of step 6 are the first system-unit runs, each before any pull, so a message about the dynamic user, the read-only `/run` or `/var` or the cgroup path shows there first, as the line `ah-fetch probe:` in the file that step 4 reads with `cat -v` (`ahafter` says `probe: not passed`). The last message does not by itself prove that the address rule is off: it also comes when the client words its connect line differently, or when a firewall drops loopback port 9 and the rule is not what dropped it. Do not pull until it is fixed; use `ah-fetch --local DIR ID` in the meantime |
-| Pull | `ah-fetch: the output of the fetch has a line that imitates the unit's own check of its sandbox, though that check passed (its marker is there): the AI host's output is made to mislead; treat the AI host as hostile and do not go on` | The unit's own check passed (its marker `probe.ok` is there, which only a privileged step of the unit writes after it), so a line that begins `ah-fetch probe:` in the output came from the AI host's server through the client. Nothing was staged. Do not pull again until the AI host is explained |
+| Pull | `ah-fetch: the unit's own check of its sandbox failed (the line that starts '\| ah-fetch probe:' above says which): the unit is not what it should be on this host, so nothing was fetched; do not run the fetch until it is`, after a line `ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)`, `the unit can gain privileges (NoNewPrivs is not 1)`, `the unit has a capability bounding set (CapBnd is not zero)`, `the unit has an effective capability (CapEff is not zero)`, `the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)`, `the unit sees /proc/sys (ProcSubset=pid is not in force)`, `the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)`, `the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)`, `the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)`, `a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)`, `an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)`, `the unit is not in system.slice (its parent slices are not the ones this helper checked)`, `the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)`, `the IPAddressAllow of the unit is not exactly the address of the AI host, ADDRESS (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)`, `system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)` or `-.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)` | Nothing was fetched: the transfer program never started, and the marker `probe.ok` is not there. The kernel or systemd of this host does not enforce one of the unit's settings (a kernel without seccomp, without eBPF cgroup support or without `hidepid` and `subset=`, a cgroup without the memory or pids controller for the unit), or the name service cannot look up the dynamic user (is `nss-systemd` in `nsswitch.conf`, and is `/run/systemd/userdb/io.systemd.DynamicUser` there?), and the unit would have run without it. On a host that follows this guide the key scan of "The fetch key" (step 4) and the proof of step 6 are the first system-unit runs, each before any pull, so a message about the dynamic user, the read-only `/run` or `/var` or the cgroup path shows there first, as the line `ah-fetch probe:` in the file that step 4 reads with `cat -v` (`ahafter` says `probe: not passed`). The last message does not by itself prove that the address rule is off: it also comes when the client words its connect line differently, or when a firewall drops loopback port 9 and the rule is not what dropped it. The five lines of `systemctl show` that follow a network message are what systemd said, so read them: a unit in another slice, a deny that is not `any`, an allow that is not exactly the AI host's address (an IPv6 address must be written in `fetch.conf` as `systemctl show` prints it: lowercase and compressed), or an `IPAddressAllow` on `system.slice` or `-.slice` (the allow lists of a parent slice are added to the unit's, so the unit could reach more than the AI host while the probe's connect still failed: remove it, or pull with `--local`). Neither the probe nor the property check proves what the kernel enforces: a host firewall that drops loopback port 9 gives the same `Connection timed out` without the unit's rule, and the eBPF program's attachment is inferred, never read. The IPv6 line is also what a host with no `::1` on `lo` gives: enable `::1` on `lo`. Do not pull until it is fixed; use `ah-fetch --local DIR ID` in the meantime |
+| Pull | `ah-fetch: the output of the fetch has a line that imitates the unit's own check of its sandbox, though that check passed (its marker is there): the AI host's output is made to mislead; treat the AI host as hostile and do not go on` | The unit's own check passed (its marker `probe.ok` is there, which only a privileged step of the unit writes after it), so a line that begins `ah-fetch probe:` in the output came from the AI host's server through the client; the helper looks for it whatever the client's exit status, a fetch that ended well included. Nothing was staged. Do not pull again until the AI host is explained |
 | Pull | `ah-fetch: the unit of the fetch ended well but left no marker of its own check of its sandbox: do not go on; look at it` | Nothing was staged. The unit ended with success and the marker its check leaves is not there: the unit is not the one the helper started. Do not go on: look at `systemctl status` of the unit and the host, and treat it as a fault of the host until it is explained |
-| Pull | `ah-fetch: release ID is not in the AI host's export folder: ask for it to be exported` (sftp: `No such file or directory`) | Nothing was staged. Ask the lead to export it |
-| Pull | `ah-fetch: fetch took longer than 600 s: the partial fetch was removed`, `the fetch did not end within 630 s: its unit was stopped and the partial fetch was removed`, `the fetch is too large (its tmpfs is full) or has too many entries: the partial fetch was removed`, `too many entries: N (at most 20000)`, `too large: a file is over 512 MiB`, `too large: the release is over 2 GiB`, or `the fetch wrote more than 1 MiB of output: treat the AI host as hostile` | The partial fetch was removed and the tmpfs unmounted. Nothing reached the stage. Look at the network, or at what the AI host serves; the last one is a hostile sign |
+| Pull | `ah-fetch: the fetch failed (systemd-run exit N): the AI host's output says release ID is not in its export folder (its words, not a check of this helper: ask for it to be exported, or look at the output above)` (sftp: `No such file or directory`) | Nothing was staged. These are the AI host's words: the helper read them only because the unit's own check passed, and it does not check them. They may be true (ask the lead to export the release) or chosen by a host that is hostile: read the output shown above the message |
+| Pull | `ah-fetch: fetch took longer than 600 s: the partial fetch was removed`, `the fetch did not end within 630 s: its unit was stopped and the partial fetch was removed`, `too many entries: N (at most 20000)`, `too large: a file is over 512 MiB`, `too large: the release is over 2 GiB`, or `the fetch wrote more than 1 MiB of output: treat the AI host as hostile` | The partial fetch was removed and the tmpfs unmounted. Nothing reached the stage. Look at the network, or at what the AI host serves; the last one is a hostile sign |
 | Pull | `ah-fetch: the fetch failed (systemd-run exit 124, 137 or 143, after S s, less than 600 s: not a timeout; the AI host can choose that exit code, so treat it as a failed fetch of a host that may be hostile): nothing was staged` | Nothing was staged. A fetch took longer than its time only by the measured time (`fetch took longer than 600 s`), never by an exit code: the client's exit code is the AI host's to choose, and a hijacked client can end with 124, 137 or 143 at once. Look at the output shown above it, and treat the AI host as suspect until it is explained |
+| Pull | `ah-fetch: the fetch is too large: the fetch folder holds K KiB of the T KiB it may have (this helper's own measure of it): the partial fetch was removed`, `the fetch has too many entries: the fetch folder holds N (this helper's own count; it has room for 20100 inodes and a release may have 20000): the partial fetch was removed`, or `the fetch failed (systemd-run exit N): the AI host's output says 'No space left', but the fetch folder holds K KiB of T and E entries, so it is not full (its words, not a finding of this helper)` | The first two are the helper's own measure of the fetch folder (its blocks against the size of its tmpfs, 95 percent or more, and its entries against 20000): the release is larger than the folder allows, or the AI host serves more than it should; the partial fetch was removed. The third is the AI host's claim that the folder is full, which the measure does not bear out: treat the AI host as suspect and look at the output shown above it |
+| Pull | `ah-fetch: cannot write the batch of the fetch in the work folder`, `ah-fetch: cannot give the fetch folder back to root: do not go on`, or `ah-fetch: cannot close the fetch folder (chmod 0700): do not go on` | Nothing was copied. The batch of the fetch is a file of the helper's own work folder (the unit reads it as a credential, so that its input is `/dev/null`), and the folder is root's again (`chown root:root`, `chmod 0700`) before anything reads it: a full or read-only `/var/lib/ah-fetch`, or a folder that cannot be given back. Do not go on until it can: look at the disk and the folder, then run it again |
+| Pull | `ah-fetch: could not look at who owns what the fetch left in the fetch folder: do not go on`, or `ah-fetch: an entry of the fetch folder is not the fetch's (PATH): another account wrote there; treat the accounts of this host as hostile and do not go on` | Nothing was copied. The fetch folder was the unit's dynamic user's alone while the unit ran (`chown`, `0700`, never `0777`), so an entry of another uid was put there by another account: a local account that tried to swap in a release that the owner would then sign. Treat the accounts of this host as hostile, look at who is logged in and what runs, and do not pull again until it is explained. The first message is a `find` that could not look: nothing says the folder is clean |
 | Pull | `ah-fetch: the fetch did not make exactly releases/ID` | Nothing was copied. The export folder served something other than the one folder asked for, or the fetch folder holds more than it. Tell the lead, and treat the AI host as hostile until it is explained |
 | Pull | `ah-fetch: a unit of the fetch is still active: do not go on; look at it (systemctl status UNIT.service) and treat the AI host as hostile`, or `the unit UNIT of the fetch is still there: /run/ah-fetch-in is left mounted; look at it (systemctl status UNIT.service), stop it (systemctl kill UNIT.service), then umount /run/ah-fetch-in`, or `could not unmount /run/ah-fetch-in: check that no ah-fetch runs, then umount it` | Nothing was copied. The unit would not go, which it should never do: stopping it ends everything in it. Do not go on: look at it as the message says, and treat the AI host as hostile. The tmpfs stays mounted until the unit is gone, and a later run refuses while it is |
-| Pull | `files owned by uid N outside the fetch folder: COUNT[ (K of them with a byte in the name outside A-Za-z0-9._/@+-: not listed, find / -xdev -uid N finds them)]; the list (names of letters, digits and ._@+-/ only) is in /var/lib/ah-fetch/owned.list; the first ones:` and the paths, then `ah-fetch: a file of the fetch's dynamic user exists outside the fetch folder: a fetch client wrote where it should not; do not go on, look at the files, remove them as root, and treat the AI host as hostile (but the uid is one that systemd hands out again, so a file of a stopped DynamicUser service from before keeps it and can be a false alarm: judge each file)` (on the way out, after a signal or a refusal for the log: `ah-fetch: a file of the fetch's dynamic user exists outside the fetch folder: a fetch client wrote where it should not; look at the files above, remove them as root, and treat the AI host as hostile (but the uid is one that systemd hands out again, so a file of a stopped DynamicUser service from before keeps it and can be a false alarm: judge each file)`) | Nothing was copied. The sandbox did not stop a write, or the file is a stale one: a dynamic uid is handed out again, so a file of a stopped `DynamicUser=` service from before keeps it. Judge each file: read the list, remove the files as root, and do not pull again until the AI host is explained. The scan also runs when the fetch failed or was interrupted, so a stray file is named then too. `at least COUNT` means the list was cut at 100000 lines. The bracketed part counts the files whose name has a byte outside `A-Za-z0-9._/@+-`: they are never printed or listed (the list's first line, `not listed:`, repeats the count), so find them with the `find` the message gives |
-| Pull | `ah-fetch: could not look for files of the fetch's dynamic user outside the fetch folder (WHY): do not go on` (on the way out: `...(WHY): look for them by hand (find / -xdev -uid UID)`), with WHY one of `the unit's dynamic uid is not known`, `cannot read /proc/self/mounts`, `cannot write in the work folder`, `a writable mount point has a name that cannot be listed safely: PATH`, `no writable local filesystem in /proc/self/mounts` or `the scan did not end within 300 s` | Nothing was copied. The scan could not be made, so nothing says the fetch left no file: do as the message says (look by hand with the uid, as root) before you run it again. A mount point whose name holds a blank or a mark must be renamed or unmounted first |
+| Pull | `files owned by uid N outside the fetch folder: COUNT[ (K of them with a byte in the name outside A-Za-z0-9._/@+-: not listed, find / -xdev -uid N finds them)]; the list (names of letters, digits and ._@+-/ only) is in /var/lib/ah-fetch/owned.list; the first ones:` (when the look was incomplete too, the words `; the look was incomplete too (WHY), so there can be more` come before `; the list`) and the paths, then `ah-fetch: a file of the fetch's dynamic user exists outside the fetch folder: a fetch client wrote where it should not; do not go on, look at the files, remove them as root, and treat the AI host as hostile (but the uid is one that systemd hands out again, so a file of a stopped DynamicUser service from before keeps it and can be a false alarm: judge each file)` (on the way out, after a signal or a refusal for the log: `ah-fetch: a file of the fetch's dynamic user exists outside the fetch folder: a fetch client wrote where it should not; look at the files above, remove them as root, and treat the AI host as hostile (but the uid is one that systemd hands out again, so a file of a stopped DynamicUser service from before keeps it and can be a false alarm: judge each file)`) | Nothing was copied. The sandbox did not stop a write, or the file is a stale one: a dynamic uid is handed out again, so a file of a stopped `DynamicUser=` service from before keeps it. Judge each file: read the list, remove the files as root, and do not pull again until the AI host is explained. The scan also runs when the fetch failed or was interrupted, so a stray file is named then too. `at least COUNT` means the list was cut at 100000 lines. The bracketed part counts the files whose name has a byte outside `A-Za-z0-9._/@+-`: they are never printed or listed (the list's first line, `not listed:`, repeats the count), so find them with the `find` the message gives |
+| Pull | `ah-fetch: could not look for files of the fetch's dynamic user outside the fetch folder (WHY): do not go on` (on the way out: `...(WHY): look for them by hand (find / -xdev -uid UID)`), with WHY one of `the unit's dynamic uid is not known`, `cannot read /proc/self/mounts`, `cannot write in the work folder`, `a writable mount point has a name that cannot be listed safely: PATH`, `no writable local filesystem in /proc/self/mounts` or `the scan did not end within 300 s (LABEL)`, `LABEL was not looked at: the 300 s of the scan were used up`, `LABEL: its result could not be written in the work folder`, `LABEL: find ended with status N` (and `LABEL: find ended with status 141`, a `find` ended by a closed pipe before the list's cap was reached), `LABEL: no status of find was recorded`, `LABEL: find wrote on its standard error (TEXT)`, `the writable FSTYPE mount PATH cannot be looked at (root has no access to its mount point)` or `cannot sort the mount points` (`LABEL` is `the scan of the local filesystems`, or `the FSTYPE mount PATH` for a writable FUSE mount, which has a `find` of its own) | Nothing was copied. The scan could not be made, so nothing says the fetch left no file: do as the message says (look by hand with the uid, as root) before you run it again. A mount point whose name holds a blank or a mark must be renamed or unmounted first. A look is clean only when every `find` recorded a status of 0 and wrote nothing on its standard error, so a traversal that failed, a status that was not recorded or any message of `find` is an incomplete look and stops the run; a FUSE mount root cannot read is named and stops it too (the file that was found, if any, is kept and named in the first message) |
 | Pull | `ah-fetch: the unit of the fetch ended well but wrote no uid: do not go on; look at it and treat the AI host as hostile`, `the unit of the fetch wrote no usable uid (id -u of its dynamic user failed, or gave one outside 61184-65519, systemd's range for dynamic users: does the name service know dynamic users?): do not go on; look for files of the fetch's dynamic user by hand`, or on the way out `the unit left no usable uid (none, or one outside 61184-65519): look for files of the fetch's dynamic user by hand` | Nothing was copied. The unit's first step did not leave the dynamic uid, so the scan for stray files could not run. Look at `systemctl status` of the host's dynamic-user support and at the files by hand before you run it again |
 | Pull | `ah-fetch: cannot make /run/ah-fetch-in`, `ah-fetch: /run/ah-fetch-in is already mounted: check that no ah-fetch runs, umount /run/ah-fetch-in, run again`, `ah-fetch: cannot mount /run/ah-fetch-in`, `ah-fetch: cannot make a fetch folder in /run/ah-fetch-in`, `ah-fetch: the fetch folder has an unsafe name`, or `ah-fetch: the work folder has an unsafe name` | Nothing was fetched. An earlier run (or a hand pull) did not end cleanly, or a folder is missing: check that no `ah-fetch` runs, `umount /run/ah-fetch-in`, and run again |
 | Pull | `ah-fetch: cannot make a stage in /var/lib/ah-fetch`, `ah-fetch: cannot copy the release into the stage`, `ah-fetch: cannot give the stage to root`, or `ah-fetch: cannot make the stage read-only for others` | The stage was removed and nothing was signed. The disk is full or the folder is not root's to write: look at `/var/lib/ah-fetch`, then run it again |
@@ -1725,7 +2007,9 @@ state; read the message, fix the cause, run the step again.
 | Pull | `ah-fetch: highest-counter is missing but a current release exists: ah-switch status says what to do (it is not 0)`, or `highest-counter is not a regular file: ah-switch status says what to do` or `highest-counter does not hold a counter: ah-switch status says what to do` | As above. The switch's own state is wrong: run `ah-switch status` and read what it says before any pull |
 | Pull, show | `changed, holds control bytes: not shown` for a text file | Stop. Do not sign. A text file of a release never needs such bytes |
 | Pull, show | `MANIFEST KEY: OLD -> NEW` for any key but `id`, `counter` and `commit` (`(absent)` for a key added or removed), `changed MANIFEST: same keys and values, different bytes`, `mode changed PATH: OLD -> NEW`, `added folder PATH`, `removed folder PATH`, or `changed MANIFEST: the live MANIFEST cannot be read, so it is not compared` | Each is one unexpected change. A changed `package_snapshot`, `go_version` or `built_on` says the release was built another way; a `share/` file whose mode changed may now be executed, or no longer, and an added file marked `(executable)` can run. Ask the lead for the reason of each before signing |
-| Pull, show | `N unexpected changes: read each one, or compare a second builder's digest, before signing` | Read each diff, or wait for the digest of a second builder. Sign only when every one is explained |
+| Pull, show | `N unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing` | Read each diff, or wait for the digests of a second builder: both must match, `SHA256SUMS sha256:` and `tree sha256:` (the tree digest is the one that covers an executable bit and an added folder; the command is the one printed under it). Sign only when every one is explained |
+| Pull, show | `ah-fetch: the comparison with the live release is incomplete (WHY): nothing was signed; look at the state folder and the disk (full or read-only?) and run again`, with WHY one of `a file of a release could not be looked at`, `a file of the release could not be read for the check of its bytes`, `a file of the stage could not be looked at`, `a write of the list of expected changes failed`, `a write of the list of unexpected changes failed`, `MANIFEST could not be listed`, `the added folders could not be compared`, `the changed paths could not be cut`, `the changed paths could not be sorted`, `the difference of PATH could not be made`, `the executable bits could not be merged`, `the executable bits could not be put together`, `the executable bits of the live release could not be listed`, `the executable bits of the stage could not be listed`, `the folders of the live release could not be listed`, `the folders of the live release could not be sorted`, `the folders of the stage could not be listed`, `the folders of the stage could not be sorted`, `the list of expected changes could not be written`, `the list of unexpected changes could not be written`, `the live MANIFEST could not be listed`, `the paths could not be merged`, `the paths could not be put together`, `the paths of the live release could not be cut`, `the paths of the live release could not be sorted`, `the paths of the stage could not be cut`, `the paths of the stage could not be sorted`, `the removed folders could not be compared`, `the sums could not be compared`, `the sums of the live release could not be sorted`, `the sums of the live release could not be written`, `the sums of the stage could not be sorted`, `the two MANIFESTs could not be merged` or `the two MANIFESTs could not be put together` (each names what could not be listed, sorted, merged, cut or written; the log's result is `compare-failed`) | Nothing was signed and no digest or prompt was shown: a comparison that could not be made is never shown as a summary with a change missing. The state folder is full or read-only, or a tool failed: look at `/var/lib/ah-fetch` and the disk, then run it again |
+| Pull | `ah-fetch: cannot list the stage for its tree digest: nothing was signed`, `cannot sort the list of the stage for its tree digest: nothing was signed`, `cannot take the tree digest of the stage: nothing was signed`, or `the tree digest of the stage is not a digest: nothing was signed` | The stage was removed and nothing was signed. The tree digest is made in steps that are each checked, so a list that cannot be made or written is no digest of a partial list: look at `/var/lib/ah-fetch` and the disk, then run it again |
 | Pull, show | The digest differs from the lead's message, or you type anything but the id at a prompt (`ah-fetch: not signed: the stage was removed`) | Stop: type nothing more. Nothing was signed and the stage is removed. The id you type is never printed, logged or passed on; the terminal itself echoes it |
 | Pull, show | The diff shows changes the lead did not announce, or `changed bin/... (a program: not shown)` when the lead said `bin/` was unchanged | Stop. Ask for the reason before signing |
 | Pull, sign | `Enter passphrase:`, then `incorrect passphrase supplied to decrypt private key`, then `ah-fetch: nothing was signed; the stage is kept: run ah-fetch --resume ID and type the passphrase again` | Nothing was signed; the stage is kept. Run `ah-fetch --resume ID` and type it again. A forgotten passphrase is a rotation (see "The signing key") |
@@ -1742,8 +2026,10 @@ state; read the message, fix the cause, run the step again.
 | Pull | The terminal is gone in the middle of the switch (`tmux attach` shows the run, or nothing) | The hangup did not stop the switch. Run `ah-switch status` first. Never pull the same id again: if the import was done, `releases/ID exists`. Then follow the switch rows below |
 | Pull | At the start of a run, `ah-fetch: notice: current/share/ah-fetch differs from the installed ah-fetch: read the difference and install it by hand` | A notice only; the run goes on. Install the new copy by hand as in "Pull: `ah-fetch ID`" |
 | Reboot | `ah-switch boot` fails and decisions stay inhibited | The live release is unsigned under a signed policy, or its signer's line was removed (see "The signing key"), or the no-AI check found a finding (exit status 1: an AI tool, or an incomplete result nobody waived). Pull a newly signed release, or put the line back; for a finding, run the check by hand as the next rows say |
-| Reboot | After a reboot, `ah-switch boot` ends `result: ok ... its no-AI check reported only notices` and `status` shows `outcome owed (boot requalification of ...)` | Decisions run: only an AI finding stops them at boot. Run `ah-noaicheck --phase post --require-policy --nft-listing FILE` by hand as root to see the notices (nothing is recorded; `owed.json`, `status` and boot's output are the notice, the switch has no seat notice path), then `ah-switch ack --txn RUN --asked WORDS`; switches and rollbacks are refused until then. If the boot was killed before it lifted its inhibit, `status` says `decisions stay inhibited until the next boot qualifies current`: acknowledge or not, the next boot takes the inhibit over and lifts it when `current` qualifies |
-| Reboot | After a reboot, `ah-switch boot` ends `failed at boot` and the check printed `HIT incomplete env-source FILE` (or `env-syntax`, `unreadable`, ...) | The check could not see a place and no waiver covers it, so decisions stay inhibited. Read FILE as root. If it is the owner's and safe, add its waiver line (`REASON FILE SHA256`, the reason word of the hit, for a file that root owns: see "The no-AI waiver file" under "Owner-only items" and [the README](README.md#waiving-an-incomplete-result)), acknowledge the outcome as `status` says, and let the next boot qualify `current` again; a file that changes later needs a new line. `HIT incomplete budget`, `depth`, `caddy-import-depth`, `env-file`, `env-xdg` and `caddy-import` can never be waived (a file that is not there is made, not waived) |
+| Reboot | After a reboot, `ah-switch boot` ends `result: ok ... its no-AI check reported only notices` and `status` shows `outcome owed (boot requalification of ...)` | Decisions run: only an AI finding stops them at boot. Run `ah-noaicheck --phase post --require-policy --nft-listing FILE` by hand as root to see the notices (nothing is recorded; `owed.json`, `status` and boot's output are the notice, the switch has no seat notice path), then `ah-switch ack --txn RUN --asked WORDS`; switches and rollbacks are refused until then. If the boot was killed before it lifted its inhibit, `status` says `decisions stay inhibited until the next boot qualifies current`: acknowledge or not, the next boot takes the inhibit over and lifts it when `current` qualifies. A host that boots again with the same notices for the same release, before you acknowledged the earlier outcome, owes **one** outcome: the later boot replaces the earlier one, so `owed.json` does not fill (16 outcomes) and a later healthy boot does not fail on it; a finding, a failed requalification and the outcome of a switch or rollback each owe their own |
+| Reboot | After a reboot, `ah-switch boot` ends `failed at boot` and the check printed `HIT incomplete env-source FILE` (or `env-syntax`, `unreadable`, ...) | The check could not see a place and no waiver covers it, so decisions stay inhibited. Read FILE as root. If it is the owner's and safe, add its waiver line (`REASON FILE SHA256`, the reason word of the hit, for a file that root owns: see "The no-AI waiver file" under "Owner-only items" and [the README](README.md#waiving-an-incomplete-result)), acknowledge the outcome as `status` says, and let the next boot qualify `current` again; a file that changes later needs its line **replaced** (the recipe of that item removes the old line for the same reason and path before it adds the new one: a second line for the same reason and path makes the whole waiver file malformed). `HIT incomplete budget`, `depth`, `caddy-import-depth`, `env-file`, `env-xdg` and `caddy-import` can never be waived (a file that is not there is made, not waived) |
+| Reboot, or the check run by hand | `NOTE waiver not applied, the file, the folders above it and any link on its way must be owned by root and not writable by group or others to be waived: PATH` beside a `HIT` of that PATH | The waiver line names PATH, but the file, a folder above it or a link on its way is not root's or can be written by group or others, or the path no longer leads to the file the check read. A hit names the path its file was reached by: a startup file reached through a link is waived only by the link's own path, and only when every link and folder on its way is root's, so a line for the link's target does not waive it and a link a user controls leaves the hit a finding. Fix the path (a profile in a home that is not root's cannot be waived: remove it or fix it) |
+| Reboot, or the check run by hand | `HIT incomplete waivers malformed` (or `untrusted`, `unreadable`) after the owner added a waiver line | The whole file is ignored, so every waiver stops applying. A line appended for a reason and path that already had one makes the file malformed (`the reason and path are named twice`). Replace the line with the recipe of "The no-AI waiver file" under "Owner-only items" (it removes the old line for the same reason and path), then read the file with `cat -v` |
 | Pull or switch | `HIT nft` when the switch's check after the reload is run by hand, or `postcheck` fails | The authority host's ruleset changed. Build a release from a new baseline (see "The export folder on the AI host") |
 | Switch | `step 4/9 noaicheck: FAILED: noaicheck-failed: exit status N (run it by hand to see its hits)`: the no-AI check found something before activation (`HIT` lines that only the checker prints, step `noaicheck`, phase `pre`) | The switch prints no `HIT` line, here or in phase `post`, and `ah-release check` prints only codes: when the checker finds a hit it exits 1 for a finding (3 when no hit is one), so the builder prints both `noaicheck-exit` and `noaicheck-hit` (and `noaicheck-hit` alone only for a checker that prints a hit and exits 0); the `HIT` lines themselves exist only when you run the checker. The release is imported by now (`releases/ID`), so, from a real root login, run `/opt/authority-host/releases/ID/bin/ah-noaicheck --phase pre --root / --release /opt/authority-host/releases/ID --require-policy` (the switch's own arguments) and read its `HIT` lines (`HIT policy units.allow empty`, `ports.allow empty` or `nft.digest missing` means that list was not filled; `packages.allow` is empty on purpose and never a cause; `exit status 1` with a `HIT incomplete ...` or `HIT unreadable` line means the check could not see a place (a profile whose source it cannot resolve, an unreadable file) and the owner did not waive it: read the file, then waive it in `/etc/authority-host/noaicheck-waivers` (see "The no-AI waiver file" under "Owner-only items") or fix it; `HIT incomplete budget`, `depth`, `caddy-import-depth`, `env-file`, `env-xdg` and `caddy-import` can never be waived; `exit status 3` is not a failure: the check found no AI and only waived results or notes, and the switch passes it with the notices in its step line (`passed (phase pre) with notices`); the README's [no-AI check](README.md#the-no-ai-check) lists the kinds). If the result line says `result: failed at noaicheck; current unchanged (...)` and does not say the decision services are stopped, nothing was changed: fix the host or the release and deploy again (a release that must change is a new build with a higher counter, see the `release-exists` row). If it says they are stopped, the release's package step ran before the check: take the failed rows below |
 | Pull (by hand), or the switch's own refusal | the same release again: `step 0/9 import: FAILED: release-exists: releases/ID exists; --from imports only a new release (switch to it without --from)` | An earlier pull imported that release and stopped later, and the import is kept; this run imported nothing and moved nothing (the helper itself stops earlier, with `releases/ID exists`). It does rewrite the record: `ah-switch status` now shows this refusal as the last switch (`failed step: import`, `error: release-exists`) in place of how the earlier attempt ended, so read that from the output of the earlier pull; the `decisions:` line and any owed outcome in `status` still describe the host. If the earlier attempt's outcome is still owed (not acknowledged), the same request prints `settled: this switch to ID has been settled already; it is not done again` instead, and the outcome stays owed until you acknowledge it. Never pull the same id a second time. If the earlier attempt was refused before anything began (`result: failed at ... current unchanged`, such as the no-AI check of phase `pre`, a validator or a static release refused at packages) and the cause was on the host and is fixed, switch to the imported release from your own root session, without `--from` (`ah-switch ID`). Otherwise (the cause is in the release, or the switch step ran and used its counter, as after a `rolled-back` result, or the host was changed and the decision services stopped, as after a `failed` or `failed-recovery` one: take those rows below first) build a new release with a higher counter and pull that |

@@ -5,11 +5,17 @@ package tests
 // unit. The pull's helper is checked in its own file.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"ataniq/internal/authorityhost/noaicheck"
 )
 
 // ahSSHOpts are the ssh options of a push from the AI host: no ssh
@@ -193,6 +199,8 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 		"a place whose every file and folder is owned by root",
 		"which a non-root actor could have caused", "the line NOTE deferred-source <file>, which is not a hit",
 		"as an unprivileged account that has no terminal", "The helper, its account, its checks",
+		// A waiver is by the path a file was reached by, and a line is replaced, never appended.
+		"NOTE waiver not applied, the file and the folders above it", ">> /etc/authority-host/noaicheck-waivers", "owed.json then holds one incomplete outcome per boot",
 	} {
 		if strings.Contains(rf, gone) {
 			t.Errorf("README.md still says %q", gone)
@@ -229,23 +237,31 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 		"A line waives only the hit that logged read gave: the log keeps, with each read, the hit it gave (the reason and the detail), and a hit at the same path from anything else (a walk, a folder's open, the release tree's failure) is never waived and marks the path as conflicting, so that no line waives anything at it. A hit about a required file that is not there (env-file, caddy-import) has no file to hash and is never waivable.",
 		"HIT incomplete caddy-import <path> | a file a Caddyfile of the candidate release imports (pre, post) that is not there (no waiver covers it: no file was read)",
 		"a required file that is not there, an XDG_CONFIG_HOME the check could not use or an input that is not a regular file can never be waived",
-		"A file that is not root's, or that lies in a folder that is not root's, is never waived.",
+		"A file that is not root's, or that lies in a folder that is not root's, or is reached through a link that is not root's, is never waived.",
 		"HIT incomplete env-xdg <file> | a startup file sets XDG_CONFIG_HOME to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved (no waiver covers it: whether the folders below it were scanned depends on other files, not on the bytes of this one)",
 		"is HIT incomplete env-xdg <file> for the file that gives it, which no waiver covers",
 		"SHA256 is the 64 lower-case hexadecimal digits of the bytes of that file, the first field of sha256sum's output",
 		"What a line pins is the bytes the check **itself read** from the file in the run",
-		"A file that is **not owned by root**, or is writable by group or others, is never waived, and neither is one whose folders above it, from the root down, are not all plain folders (no link) owned by root and not writable by group or others (as the waiver file's own folders must be): whoever can write the file or one of its folders can change the file after the check.",
-		"The hit stays a finding and the report says so in a NOTE waiver not applied, the file and the folders above it must be owned by root and not writable by group or others to be waived: PATH line.",
+		"A file that is **not owned by root**, or is writable by group or others, is never waived. **A hit names the path its file was reached by**, not the path of its target: a startup file reached through a link is named by the path it was reached by, and a line for the link's target does not waive it.",
+		"A line for that path waives it only when the file, every folder on its way, every link on its way and each link they lead to are owned by root and not writable by group or others (a link's own mode is not asked; the waiver file's own folders must be as plain), and the path still leads to the file the check read, also for a read served from its parse cache",
+		"A link a user controls anywhere on the way leaves the hit a finding.",
+		"The same holds for a file that two names reach, whichever the check reads first (a user's startup link to a file a trusted path names), and for an environment file a unit names through a link, or a file a release's Caddyfile imports through a link: each name is judged on its own.",
+		"The hit stays a finding and the report says so in a NOTE waiver not applied, the file, the folders above it and any link on its way must be owned by root and not writable by group or others to be waived: PATH line.",
 		"NOTE waiver not applied",
 		"Waive such a file only when its owner (root) has read it and knows what the source resolves to.",
 		"One bad line makes the whole file malformed, and nothing it names is waived.",
-		"The owner writes a line **after he read the file himself**, as root, from a copy that nobody else can change (the hash and the reading are of the same bytes):",
+		"The owner writes a line **after he read the file himself**, as root, from a copy that nobody else can change (the hash and the reading are of the same bytes).",
 		"d=$(mktemp -d /root/waive.XXXXXX)",
 		"cp -p \"$f\" \"$d/copy\"",
 		"less \"$d/copy\"",
 		"sha=$(sha256sum \"$d/copy\" | cut -d' ' -f1)",
-		"printf 'env-source %s %s\\n' \"$f\" \"$sha\" >> /etc/authority-host/noaicheck-waivers",
-		"chmod 0644 /etc/authority-host/noaicheck-waivers",
+		// The recipe replaces the line for the same reason and path, and never appends one.
+		"The recipe **replaces** the line for the same reason and path and never appends a second one",
+		"w=/etc/authority-host/noaicheck-waivers",
+		"{ test ! -e \"$w\" || grep -v -F -e \"env-source $f \" \"$w\"; } > \"$d/new\"",
+		"printf 'env-source %s %s\\n' \"$f\" \"$sha\" >> \"$d/new\"",
+		"install -m 0644 -o root -g root \"$d/new\" \"$w\"",
+		"Without the ack the next boot does the same; a boot whose check reports only the same notices for the same release replaces the earlier boot's outcome that is still owed, so owed.json holds one outcome for them, not one per boot",
 		"rm -r \"$d\"",
 		"The next check prints NOTICE incomplete env-source /etc/profile.d/x.sh in place of the HIT.",
 		"HIT incomplete waivers untrusted, malformed or unreadable",
@@ -268,8 +284,11 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 	boot := rf[i:j]
 	for _, want := range []string{
 		"/srv/ah-releases/releases/bootstrap, beside the other bootstrap files",
+		`find "$IN/bootstrap/ah-switch-boot.service" -maxdepth 0 \( ! -type f -o -links +1 \) -printf 'not a plain file\n'`,
 		`cp -P "$IN/bootstrap/ah-switch-boot.service" /root/ah-bootstrap/`,
 		"umount /run/ah-fetch-in",
+		"is **not independent evidence**",
+		"the independent check is a second builder's sha256sum of the same file",
 	} {
 		if !strings.Contains(boot, want) {
 			t.Errorf("README.md, Boot requalification, does not say %q", want)
@@ -358,24 +377,36 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"/etc/authority-host/fetch/fetch-key.pub",
 		// The sandbox of the hand steps is the helper's own systemd-run line.
 		"the same systemd-run line that sh ah-fetch --self-test prints as fetch:",
-		"ahunit() { setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-hand -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes -p 'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages' -p ProtectSystem=strict -p ProtectHome=yes -p ReadWritePaths=/run/ah-fetch-in -p 'TemporaryFileSystem=/run:ro /var:ro' -p BindReadOnlyPaths=/run/systemd/userdb/io.systemd.DynamicUser -p BindPaths=/run/ah-fetch-in -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes -p SystemCallFilter=@system-service -p 'SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register' -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid -p MemoryMax=1G -p TasksMax=32 -p LimitFSIZE=536870912 -p RuntimeMaxSec=600 -p TimeoutStopSec=10 -p IPAddressDeny=any -p IPAddressAllow=AI-HOST-ADDR -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' -p LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key -p LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts -p 'ExecStartPre=+/usr/bin/chmod 0777 /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/sh -c \"/usr/bin/id -u ah-fetch-hand >/var/lib/ah-fetch/hand.uid\"' -p 'ExecStartPre=/usr/bin/sh -c \"/usr/bin/grep -Eqx \\\"Seccomp:[[:space:]]+2\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)\\\" >&2; exit 1; }; /usr/bin/grep -Eqx \\\"NoNewPrivs:[[:space:]]+1\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit can gain privileges (NoNewPrivs is not 1)\\\" >&2; exit 1; }; /usr/bin/grep -Eqx \\\"CapBnd:[[:space:]]+0+\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit has a capability bounding set (CapBnd is not zero)\\\" >&2; exit 1; }; /usr/bin/grep -Eqx \\\"CapEff:[[:space:]]+0+\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit has an effective capability (CapEff is not zero)\\\" >&2; exit 1; }; [ ! -e /proc/1 ] || { echo \\\"ah-fetch probe: the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)\\\" >&2; exit 1; }; [ ! -e /proc/sys ] || { echo \\\"ah-fetch probe: the unit sees /proc/sys (ProcSubset=pid is not in force)\\\" >&2; exit 1; }; /usr/bin/id -un >/dev/null 2>&1 || { echo \\\"ah-fetch probe: the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)\\\" >&2; exit 1; }; /usr/bin/grep -Fxq 1073741824 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/memory.max || { echo \\\"ah-fetch probe: the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)\\\" >&2; exit 1; }; /usr/bin/grep -Fxq 32 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/pids.max || { echo \\\"ah-fetch probe: the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)\\\" >&2; exit 1; }; /usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 127.0.0.1 2>&1 </dev/null | /usr/bin/grep -Eqx \\\"ssh: connect to host 127.0.0.1 port 9: (Operation not permitted|Connection timed out)\\\" || { echo \\\"ah-fetch probe: a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)\\\" >&2; exit 1; }; \"' -p 'ExecStartPre=+/usr/bin/sh -c \"echo ok >/var/lib/ah-fetch/hand.probe.ok\"' -- \"$@\"; }",
-		"ahsftp() { ahunit sh -c 'exec sftp -F /dev/null -b - -i \"$CREDENTIALS_DIRECTORY/fetch-key\" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$CREDENTIALS_DIRECTORY/known_hosts\" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no \"$@\"' ah-fetch-sh \"$@\"; }",
-		"ahin() { install -d -m 0755 -o root -g root /run/ah-fetch-in && mount -t tmpfs -o size=512m,nr_inodes=20100,nosuid,nodev,noexec,mode=0711 tmpfs /run/ah-fetch-in && install -d -m 0700 -o root -g root /run/ah-fetch-in/in /var/lib/ah-fetch; }",
-		"ahafter() { systemctl stop ah-fetch-hand.service >/dev/null 2>&1; systemctl is-active ah-fetch-hand.service; chmod 0700 /run/ah-fetch-in/in; U=$(cat /var/lib/ah-fetch/hand.uid); if [ -f /var/lib/ah-fetch/hand.probe.ok ]; then echo \"probe: passed\"; else echo \"probe: not passed\"; fi; rm -f /var/lib/ah-fetch/hand.uid /var/lib/ah-fetch/hand.probe.ok; echo \"uid: $U\"; findmnt -rn -o TARGET -O rw -t noproc,sysfs,devtmpfs,devpts,cgroup,cgroup2,mqueue,securityfs,debugfs,tracefs,configfs,fusectl,pstore,bpf,binfmt_misc,autofs,efivarfs,hugetlbfs,selinuxfs,rpc_pipefs,nsfs,fuse,nfs,nfs4,cifs,smb3,smbfs,afs,ceph,glusterfs,lustre,9p,ncpfs,coda | while read -r m; do find \"$m\" -xdev \\( -path /run/ah-fetch-in/in -o -path \"/run/ah-fetch-in/in/*\" \\) -prune -o -uid \"$U\" -print; done; }",
-		"Put AI-HOST-ADDR in the IPAddressAllow= of ahunit: an address, never a name, and an IPv6 address without brackets there (the brackets belong only to the destination ah-releases@[ADDRESS] of sftp).",
+		ahHandUnit,
+		ahHandSftp,
+		ahHandIn,
+		ahHandAfter,
+		ahHandSee,
+		"Put AI-HOST-ADDR in each of the four places of ahunit that name it (the IPAddressAllow=, the two grep -Fxq checks of the allow list and the message after them; an address, never a name; an IPv6 address without brackets, lowercase and compressed as systemctl show prints it, with /128 in place of /32; the brackets belong only to the destination ah-releases@[ADDRESS] of sftp).",
 		"ahafter is the second line the helper runs after every unit that started",
-		"After every ahunit or ahsftp below, run ahafter: is-active must say inactive, probe: must say passed, uid: must name a number from 61184 to 65519, and the find must print nothing",
-		"it stops the unit (silently: the unit is already gone after a normal run), requires is-active to say inactive, closes the fetch folder again to root (0700), says whether the unit's own check of its sandbox passed (probe:, from the marker the unit leaves, see below)",
+		"After every ahunit or ahsftp below, run ahafter: is-active must say inactive, probe: must say passed, uid: must name a number from 61184 to 65519, and nothing else may print: not a path (a file of the unit's dynamic user outside the fetch folder means a fetch client wrote where it should not), not incomplete look at, not a message of find",
+		"it stops the unit (silently: the unit is already gone after a normal run), requires is-active to say inactive, takes the fetch folder back to root (chown root:root, chmod 0700) before anything reads it, says whether the unit's own check of its sandbox passed (probe:, from the marker the unit leaves, see below), lists every file of the unit's dynamic user outside that folder, and prints a line that says to stop when an entry of the fetch folder is not the unit's uid's.",
+		// The fetch folder is the unit's user's alone: chown and 0700, never 0777.
+		"The fetch folder is the unit's user's alone, never open to anyone else**: it is root's and 0700, a privileged ExecStartPre= gives it to the unit's dynamic user (chown ah-fetch-hand, then chmod 0700) just before the command starts, and ahafter takes it back (chown root:root, chmod 0700) before anything reads it, and prints an entry of the fetch folder is not the fetch's, or it could not be looked at: another account wrote there: do not go on when any entry of it belongs to another uid than the unit's",
+		"The unit has no terminal and its input is /dev/null",
+		"with its input from /dev/null (the line ends </dev/null: no terminal, pipe or other descriptor of your root shell reaches the unit, whatever it runs, the key scan included)",
+		"sftp's batch is a credential of the unit, LoadCredential=batch:, read with -b, never its input: you write the batch into /var/lib/ah-fetch/hand.batch before each run",
+		"A privileged step before the unit's own check reads systemctl show and stops the unit, with a line that begins ah-fetch probe:, unless the unit is in system.slice, its IPAddressDeny is any, its IPAddressAllow is exactly AI-HOST-ADDR, and neither system.slice nor -.slice sets any IPAddressAllow: the allow lists of a parent slice are added to the unit's, so an allow there would widen the unit while the probe's connect still failed.",
+		"that a host firewall does not give the probe the same result without the unit's own rule (a firewall that drops loopback port 9 gives Connection timed out whether or not the unit's rule is in force, and the property check reads what systemd was told, not what the kernel enforces), and that the eBPF filter is attached to the unit's cgroup (it is inferred from the properties and the two failed connects, never read from the kernel)",
+		"The parent slices the helper checks are system.slice and -.slice, and the unit must be in system.slice.",
+		"a text that differs stops the run with its own line, never with a pass",
+		"A host with no ::1 on its loopback (IPv6 switched off) fails the IPv6 connect with another line and is refused: enable ::1 on lo. An AI host at ::1 is refused",
+		"every find ended without an error: a mount root cannot read, a FUSE mount included, makes it incomplete",
 		"and its marker /var/lib/ah-fetch/hand.probe.ok",
 		"A privileged step right after it writes the marker hand.probe.ok, which only a unit that passed the check leaves, and which the unit's user cannot write.",
 		"A line ah-fetch probe: in the output of the command with probe: passed is not the unit's: the AI host's client printed it, so treat the AI host as hostile; with probe: not passed it is the unit's own, and the command never ran.",
-		"ahafter removes the uid file and the marker, so that the next run never reads an old one.",
-		"The helper also skips every type that begins fuse., which findmnt cannot match by a pattern: if the host mounts one, add its exact type (fuse.NAME) to that list.",
-		"Its last ExecStartPre= without a + is the unit's own check of its sandbox: it stops the unit before the command starts, with a line that begins ah-fetch probe:, unless the unit has a seccomp filter, no new privileges and no capability, /proc/1 and /proc/sys are not there, the name service knows the unit's user (id -un), the unit's cgroup holds the memory and task limits, and a connect to 127.0.0.1 (an address outside the allow rule) fails with Operation not permitted or Connection timed out.",
+		"ahafter removes the uid file, the marker and the hand.net.* files, so that the next run never reads an old one.",
+		"a FUSE mount included, and prints what it finds through cat -v, so that a name made of control bytes shows as text.",
+		"Its last ExecStartPre= without a + is the unit's own check of its sandbox: it stops the unit before the command starts, with a line that begins ah-fetch probe:, unless the unit has a seccomp filter, no new privileges and no capability, /proc/1 and /proc/sys are not there, the name service knows the unit's user (id -un), the unit's cgroup holds the memory and task limits, and a connect to 127.0.0.1 and a connect to ::1 (addresses outside the allow rule) each fail with Operation not permitted or Connection timed out.",
 		"sees a /run that is empty but for the fetch folder, the credentials and the one socket /run/systemd/userdb/io.systemd.DynamicUser",
 		"The helper signs only with a key that is a regular file (a link is refused), owned by root and with no access for group or others",
 		"a regular file owned by root with no access for group or others",
-		"ahunit ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > /root/ai-host.key 2> /var/lib/ah-fetch/keyscan.err",
+		"ahunit ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR </dev/null > /root/ai-host.key 2> /var/lib/ah-fetch/keyscan.err",
 		"Read the AI host's host key with the authority host's own ssh-keyscan, run in the sandbox, never by pasting it",
 		"install -m 0644 -o root -g root /root/ai-host.key /etc/authority-host/fetch/known_hosts",
 		// The config: an address, never a name.
@@ -387,12 +418,14 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"A line of another key is refused (fetch.conf line N: unknown key)",
 		"--local and --resume read the file when it is there and need no AI_HOST",
 		// "Prove it": the two batches, in the sandbox.
-		`printf 'ls /\n' | ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1`,
-		"ahunit ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > /root/ai-host.key 2> /var/lib/ah-fetch/keyscan.err ahafter cat -v /var/lib/ah-fetch/keyscan.err rm -f /var/lib/ah-fetch/keyscan.err wc -l < /root/ai-host.key",
+		`printf 'ls /\n' > /var/lib/ah-fetch/hand.batch ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1; echo "sftp exit: $?"`,
+		"The batch of each run is the file /var/lib/ah-fetch/hand.batch, which you write first: the unit's input is /dev/null, so no batch can be piped in.",
+		"rm /var/lib/ah-fetch/probe.out /var/lib/ah-fetch/hand.batch umount /run/ah-fetch-in",
+		"ahunit ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR </dev/null > /root/ai-host.key 2> /var/lib/ah-fetch/keyscan.err ahafter cat -v /var/lib/ah-fetch/keyscan.err rm -f /var/lib/ah-fetch/keyscan.err wc -l < /root/ai-host.key",
 		"The unit's error output goes to that root file, not away: when the unit's own check of its sandbox stops the run, ahafter says probe: not passed and the file holds the line ah-fetch probe: ... that names the setting that is not in force, so read it before anything else, and stop there",
 		"ahafter after each must print inactive, probe: passed, a uid: line and nothing more",
 		"ahafter prints inactive, probe: passed and a uid: line, and nothing more (stop at anything else), and the cat -v after it prints nothing or only what ssh-keyscan itself says.",
-		`printf 'put /etc/hostname /releases/probe\n' | ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1`,
+		`printf 'put /etc/hostname /releases/probe\n' > /var/lib/ah-fetch/hand.batch ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/probe.out 2>&1; echo "sftp exit: $?"`,
 		"must print releases and no other name",
 		"sftp exit: is not 0",
 		"must end with a timeout or Connection refused; Permission denied means port 22 is open and fails this proof",
@@ -417,7 +450,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"/run/ah-fetch-in", "no terminal", "never raw",
 		"in systemd's own service sandbox, not in one the helper built",
 		"setsid -w systemd-run --wait --pipe --collect --quiet",
-		"fetch: (the whole command line of the fetch, setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-SUFFIX -p DynamicUser=yes ...: the hand steps below use the same line), second line:, systemd: (the systemd floor, the unit's own check of its sandbox and the marker it leaves), hidden: (the host's /dev/shm, /dev/mqueue and /dev/hugepages, /run and /var, which the unit does not see, and the socket paths that stay reachable), timeout: (a fetch took longer than 600 seconds only by the measured time, never by an exit code), tools: (the list above)",
+		"fetch: (the whole command line of the fetch, setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-SUFFIX -p DynamicUser=yes ...: the hand steps below use the same line, which ends </dev/null, with the batch as a credential), second line:, systemd: (the systemd floor, the unit's network rule and its own check of its sandbox, and the marker it leaves), hidden: (the host's /dev/shm, /dev/mqueue and /dev/hugepages, /run and /var, which the unit does not see, and the socket paths that stay reachable), timeout: (a fetch took longer than 600 seconds only by the measured time, never by an exit code), tools: (the list above), id grammar:, tree digest: (the command a second builder runs for the tree digest, see \"What the owner compares, and against what\"), fetch folder:, fetch key and known_hosts:, limits:, manifest values:, sign:, verify: and switch:",
 		"DynamicUser=yes", "a private keyring and IPC, a /dev of its own with the host's /dev/shm, /dev/mqueue and /dev/hugepages hidden (PrivateDevices=yes alone binds them into it; InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages: sftp needs none, and a hijacked client then makes no file or queue there for another process of the authority host to see), and a /tmp and /var/tmp of its own in memory, not on the host's disk (PrivateTmp=disconnected: a tmpfs that MemoryMax= bounds)",
 		"setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no (so that the line --self-test prints is exactly what sh gets)",
 		"ProtectSystem=strict, ProtectHome=yes, ReadWritePaths= and BindPaths= that folder only",
@@ -428,8 +461,38 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"A socket file of the authority host is out of reach only where its folder is hidden: everything under /run but the one socket above",
 		"everything under /var, the homes and /run/user (ProtectHome=yes), and /tmp, /var/tmp and /dev, which are the unit's own. Linux lets a process connect to a socket file on a read-only mount, so a socket file in any other folder (/etc, /usr, /srv, /opt, /mnt, /media), which the unit sees read-only, stays reachable when its mode lets the unit's user connect: the authority host should keep none there that others may write to.",
 		"every socket of the abstract namespace of the host's network namespace, which no file hides",
-		"its last ExecStartPre= without a + (so under the same sandbox) stops the unit, and so the run before sftp starts, unless /proc/self/status shows Seccomp: 2, NoNewPrivs: 1 and an all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there (ProtectProc=invisible and ProcSubset=pid, which need a kernel with hidepid and subset= per mount), id -un names the unit's own user (the name service knows the dynamic user), the unit's cgroup holds memory.max 1073741824 and pids.max 32 (MemoryMax= and TasksMax=, which do nothing when the controllers are not on for the unit; they bound the tmpfs of /tmp and /var/tmp and the forks), and a TCP connect to an address outside the allow rule (127.0.0.1, or 127.0.0.2 when the AI host is 127.0.0.1) fails with the whole line ssh: connect to host ADDRESS port 9: Operation not permitted or ssh: connect to host ADDRESS port 9: Connection timed out, and no other (a refusal, a working connect, or timed out during banner exchange, which a connect that works to a silent listener gives, does not count; a host firewall that drops loopback port 9 gives the second line without the address rule, and the message of the probe says that the rule is not in force or that this ssh words its connect line differently)",
-		"A privileged step right after it (ExecStartPre=+) writes the marker probe.ok in the root-only work folder: only a unit that passed the check leaves it, and the dynamic user cannot write there. The helper says that the check failed only when the marker is absent; with the marker there, a line like the check's in the output is the AI host's (the client prints what the server sends), and the helper says so and treats the host as hostile. The same marker decides whether No such file and No space left in the output are read as the AI host's answer.",
+		"its last ExecStartPre= without a + (so under the same sandbox) stops the unit, and so the run before sftp starts, unless /proc/self/status shows Seccomp: 2, NoNewPrivs: 1 and an all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there (ProtectProc=invisible and ProcSubset=pid, which need a kernel with hidepid and subset= per mount), id -un names the unit's own user (the name service knows the dynamic user), the unit's cgroup holds memory.max 1073741824 and pids.max 32 (MemoryMax= and TasksMax=, which do nothing when the controllers are not on for the unit; they bound the tmpfs of /tmp and /var/tmp and the forks), and a TCP connect to an address outside the allow rule, over IPv4 (127.0.0.1, or 127.0.0.2 when the AI host is 127.0.0.1) and over IPv6 (::1), fails with the whole line ssh: connect to host ADDRESS port 9: Operation not permitted or ssh: connect to host ADDRESS port 9: Connection timed out, and no other (a refusal, a working connect, or timed out during banner exchange, which a connect that works to a silent listener gives, does not count; a host firewall that drops loopback port 9 gives the second line without the address rule, and the message of the probe says that the rule is not in force or that this ssh words its connect line differently)",
+		"Before it, a privileged step (ExecStartPre=+, outside the sandbox, so it can ask systemd) reads the unit's properties with systemctl show and stops the unit unless the unit is in system.slice, its IPAddressDeny is any (0.0.0.0/0 ::/0), its IPAddressAllow is the AI host's address and nothing else (the address, or the address with its full prefix, /32 or /128: an IPv6 address has to be written in fetch.conf as systemctl show prints it, lowercase and compressed, and the message shows what systemctl said), and neither system.slice nor -.slice sets any IPAddressAllow (the allow lists of a parent slice are added to the unit's, so an allow there would widen the unit while the probe's connect still failed)",
+		"that a host firewall does not give the probe the same result without the unit's own rule (the probe cannot tell a rule of the unit from a firewall that drops loopback port 9, and the property check reads what systemd was told, not what the kernel enforces), and that the eBPF program is attached to the unit's cgroup (it is inferred from the properties and the failed connects, never read from the kernel)",
+		"The parent slices it checks are system.slice and -.slice.",
+		"The exact text that systemctl show prints for these properties is taken from systemd's documentation and has not been tried on a host: the first pull is the first run, and a text that differs stops the run with its own line, never with a pass.",
+		"A host with no ::1 on its loopback (IPv6 switched off) fails the IPv6 connect with another line and is refused: enable ::1 on lo. An AI host at ::1 is refused (the IPv6 connect goes there; the message is fetch.conf line N: AI_HOST is ::1, the address the unit's own check connects to over IPv6 to see its address rule hold: the AI host is another machine).",
+		"A privileged step right after the probe (ExecStartPre=+) writes the marker probe.ok in the root-only work folder: only a unit that passed the check leaves it, and the dynamic user cannot write there. The helper says that the check failed only when the marker is absent; with the marker there, a line like the check's in the output is the AI host's (the client prints what the server sends), and the helper says so and treats the host as hostile, and it looks for such a line whatever the client's exit status, a fetch that ended well included. The same marker decides whether No such file and No space left in the output are read at all, and both are worded as the AI host's claim, never as the helper's finding",
+		"No space left becomes too large or too many entries only from the helper's own measure of the fetch folder (its blocks and entries against the size and inodes of its tmpfs) and otherwise is quoted as the AI host's words about a folder that is not full.",
+		"started with its input from /dev/null: the batch is a credential of the unit (LoadCredential=batch:, read with sftp -b), not its input, and systemd-run --pipe would pass its own input to the unit, so no terminal, pipe or other descriptor of the owner's session reaches the unit or the client.",
+		// The fetch folder is the unit's dynamic user's alone, never 0777.
+		"The fetch folder is never open to anyone but the unit's dynamic user: it is root's and 0700, a privileged ExecStartPre= of the unit gives it to the unit's user (chown to the unit's user, chmod 0700, never 0777) just before sftp starts, and another writes the dynamic uid into a file of the helper's own work folder.",
+		"As soon as the unit is gone, and before anything reads the folder, the helper gives it back (chown root:root, chmod 0700), and after the scan for stray files it refuses any entry of it that the dynamic uid does not own (an entry of the fetch folder is not the fetch's (PATH): another account wrote there; treat the accounts of this host as hostile and do not go on",
+		"a writable FUSE mount is looked at too, by a find of its own, and one that cannot be looked at stops the run with a message that names it",
+		"A look is clean only when every find recorded a status of 0 and wrote nothing on its standard error: any other status, a status that was not recorded, or any line on standard error is an incomplete look, which stops the run, keeping and naming any file it did find",
+		"the look was incomplete too (WHY), so there can be more",
+		"It takes the tree digest of the stage",
+		"tree sha256:, the digest of the release folder's files with their executable bits and of its folders, and the exact command a second builder runs for it",
+		"The comparison with the live release is a set of sorted lists, each merged in one pass",
+		"every producer and every write of a comparison file is checked: when one fails, the helper stops before the digests and the signing prompt with the comparison with the live release is incomplete (WHY): nothing was signed; look at the state folder and the disk (full or read-only?) and run again (the log's result is compare-failed)",
+		"(switched, kept, refused, fetch-failed, compare-failed, switch-failed, interrupted or dropped)",
+		"It repeats the SHA-256 of SHA256SUMS, the tree digest and that summary just above the prompt",
+		// A hash printed on the AI host is not independent evidence; the second builder is.
+		"A compromised AI host prints the digest of whatever it serves. **A hash printed on the AI host is not independent evidence**: it controls both the file it serves and the hash it prints for it, so typing that hash by hand on the authority host protects the transfer and nothing more.",
+		"That holds for the first root executable of a fresh host (the switch binary and host-bootstrap.sh of step 3 of \"The first deploy\", which root runs on the strength of such a hash), for the boot unit and the baseline's checker (the same kind of hash), and for every release: both digests the helper shows are of the bytes the AI host served.",
+		"**The second builder's rebuild is the independent check, and it is recommended, not optional, for a fresh host's bootstrap and for any release whose summary shows a program change**",
+		"A second builder is a machine that is not the AI host that built the release and does not take its source from it: a clean checkout of the tag from the code host, the toolchain pinned in .go-version",
+		"**For a release, two digests**, both of which the helper prints, repeats just above the signing prompt and logs, and both of which must match:",
+		`sha256sum RELEASE-FOLDER/SHA256SUMS | cut -d' ' -f1`,
+		"the tree digest (the line tree sha256:), which also covers every file's executable bit and every folder, and so an executable bit changed or an empty folder added, which SHA256SUMS does not show",
+		ahTreeCmd("RELEASE-FOLDER"),
+		"**For the bootstrap files** (host-bootstrap.sh, the switch binary, and the boot unit), the digests are of the copies in /root/ah-bootstrap (step 3 of \"The first deploy\")",
+		"must equal what sha256sum prints for the copies on the authority host, **and** the hash you pass to --switch-sha256. The hash printed on the AI host in step 1 is only the transfer's check.",
 		"Not checked: LimitFSIZE= (a limit that cannot be off). The properties were tried in a user manager's unit, which has no dynamic user and no /run/systemd/userdb, so the dynamic user's lookup (id -un above), the mounts over the read-only /run and /var and the cgroup path have never run as a system unit before your host runs them. On a host that follows this guide the first system-unit runs are the key scan of \"The fetch key\" (step 4) and the proof of step 6, each before any pull, so a fault of one of them shows there first, as a line ah-fetch probe:; any of them that fails stops the run before sftp.",
 		"That the fetch took longer than 600 seconds is told by the measured time alone, never by an exit code: the client's exit code is the AI host's to choose, so systemd-run exit 124, 137 or 143 after a shorter time is a failed fetch whose exit code the AI host can choose, and the helper says so.",
 		"prints one line, files owned by uid N outside the fetch folder: COUNT[ (K of them with a byte in the name outside A-Za-z0-9._/@+-: not listed, find / -xdev -uid N finds them)]; the list (names of letters, digits and ._@+-/ only) is in /var/lib/ah-fetch/owned.list; the first ones: (the part in square brackets only when there are such files; COUNT is at least COUNT when the list was cut at 100000 lines), and then the first ten, cut to 80 bytes.",
@@ -459,7 +522,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"the counter is above /var/lib/authority-host/highest-counter and at most 8 above it",
 		"--counter-jump N", "no unexpected change",
 		"changes are MANIFEST (when only its id, counter and commit differ, key by key) and a unit file that is byte-equal to the live one once the live release's id is replaced by the new id",
-		"N unexpected changes: read each one, or compare a second builder's digest, before signing",
+		"N unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing",
 		"(a program: not shown)",
 		// The helper's usage, its tool list and its exit statuses, as it prints them.
 		"usage: ah-fetch [--counter-jump N] ID", "ah-fetch [--counter-jump N] --local DIR ID", "ah-fetch --resume ID", "ah-fetch --drop ID", "ah-fetch --self-test",
@@ -499,12 +562,35 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"the fetch runs in the same sandbox",
 		"as the unit ah-fetch-hand",
 		"ahin; IN=/run/ah-fetch-in/in",
-		"printf 'get -R -p /releases/EXPORT %s/EXPORT\\n' \"$IN\" | ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/fetch.out 2>&1",
-		"ahafter ls -A \"$IN\" find \"$IN\" | wc -l",
+		`printf 'get -R -p /releases/EXPORT %s/EXPORT\n' "$IN" > /var/lib/ah-fetch/hand.batch ahsftp ah-releases@AI-HOST-ADDR > /var/lib/ah-fetch/fetch.out 2>&1; echo "sftp exit: $?"`,
+		`ahafter ls -A "$IN" | ahsee`,
+		"it has taken the fetch folder back (chown root:root, chmod 0700) before you read anything",
+		"an entry in it that the unit's uid does not own, means a fetch client or another account wrote where it should not: do not go on, and treat the AI host as hostile",
 		"is-active must say inactive",
-		"ls -A \"$IN\" must print EXPORT and nothing else",
-		"test -d \"$IN/EXPORT\" -a ! -L \"$IN/EXPORT\" && echo real-folder",
-		"The first line must print real-folder",
+		`ls -A "$IN" | ahsee must print EXPORT and nothing else`,
+		"Check it the way the helper does, **before any copy**",
+		"a hard-linked file that a recursive copy turns into independent files would pass the same check afterwards",
+		`D="$IN/EXPORT"`,
+		`find "$D" -mindepth 1 | wc -l`,
+		`find "$D" -type f -size +524288k -printf '%P\n' | ahsee`,
+		`du -sk --apparent-size "$D"`,
+		`find "$D" -mindepth 1 -name '*[!A-Za-z0-9._@+-]*' -printf '%P\n' | ahsee`,
+		`find "$D" -mindepth 1 -printf '%f\n' | LC_ALL=C awk 'length > 128' | ahsee`,
+		`find "$D" -mindepth 1 -printf '%P\n' | LC_ALL=C awk 'length > 512' | ahsee`,
+		`find "$D" -mindepth 17 -type d -printf '%P\n' | ahsee`,
+		`find "$D" ! -type f ! -type d -printf '%P\n' | ahsee`,
+		`find "$D" -type f -links +1 -printf '%P\n' | ahsee`,
+		"Run the checks of step 2 again, with D=\"$S\" as their first line",
+		"**The counter rule**, as a command",
+		`HF=/var/lib/authority-host/highest-counter`,
+		`N=$(sed -n 's/^[[:space:]]*counter[[:space:]]*:[[:space:]]*//p' "$S/MANIFEST" | sed 's/[[:space:]]*$//')`,
+		`[ "${N:-0}" -gt "${H:-0}" ] && [ "${N:-0}" -le $((${H:-0} + 8)) ] && echo counter-ok`,
+		`[ "${N:-0}" = "$(printf '%s' ID | sed 's/-.*//; s/^0*//')" ] && echo counter-of-id`,
+		ahTreeCmd(`"$S"`),
+		"sha256sum \"$S/SHA256SUMS\" | cut -d' ' -f1",
+		"Against a second builder's rebuild of the same commit they are the independent check",
+		`test -d "$D" -a ! -L "$D" && echo real-folder`,
+		"The first line of the check must print real-folder",
 		"(cd /opt/authority-host/current && find . -type f -perm /111 | LC_ALL=C sort) > /root/exec-live.txt",
 		"(cd \"$S\" && find . -type f -perm /111 | LC_ALL=C sort) > /root/exec-new.txt",
 		"diff /root/exec-live.txt /root/exec-new.txt | cat -v",
@@ -519,7 +605,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		`grep -E '^[[:space:]]*(go_version|built_on|package_snapshot)[[:space:]]*:' "$S/MANIFEST" | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' | grep -cvE '^[A-Za-z0-9._:+-]{1,128}$'`,
 		"a commit of lowercase hex (7 to 64 digits) that starts with the id's short commit",
 		"go_version, built_on and package_snapshot of 1 to 128 bytes of letters, digits and ._:+-",
-		"when a current release exists that file must be there and hold a number",
+		"when a current release exists that file must be there, a regular file, and hold a number",
 		"sha256sum -c --strict --quiet SHA256SUMS",
 		`cut -c67- "$S/SHA256SUMS" | grep -cE '(^|/)\.\.?(/|$)|^/|//|/$'`,
 		`ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release "$S/SHA256SUMS"`,
@@ -538,7 +624,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 	for _, line := range strings.Split(data, "\n") {
 		if strings.Contains(line, " sftp ") && strings.Contains(line, "exec sftp") {
 			for _, want := range []string{
-				"exec sftp -F /dev/null -b - -i \"$CREDENTIALS_DIRECTORY/fetch-key\"",
+				"exec sftp -F /dev/null -b \"$CREDENTIALS_DIRECTORY/batch\" -i \"$CREDENTIALS_DIRECTORY/fetch-key\"",
 				"-o IdentitiesOnly=yes", "-o IdentityAgent=none", "-o BatchMode=yes", "-o StrictHostKeyChecking=yes",
 				"-o GlobalKnownHostsFile=/dev/null", "-o UserKnownHostsFile=\"$CREDENTIALS_DIRECTORY/known_hosts\"",
 				"-o ProxyCommand=none", "-o ClearAllForwardings=yes", "-o ForwardAgent=no",
@@ -550,7 +636,11 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		} else if strings.Contains(line, " sftp ") && !strings.Contains(line, "systemctl sftp ssh-keygen") {
 			t.Errorf("DEPLOY.md runs sftp outside the sandbox: %.100s", line)
 		}
-		if strings.Contains(line, "| ahsftp ") && !strings.Contains(line, "ah-releases@AI-HOST-ADDR") {
+		// The unit's input is /dev/null: a batch is a file, never a pipe.
+		if strings.Contains(line, "| ahsftp") || strings.Contains(line, "-b -") {
+			t.Errorf("DEPLOY.md pipes a batch into the unit, whose input is /dev/null: %.100s", line)
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "ahsftp ") && !strings.Contains(line, "ah-releases@AI-HOST-ADDR") {
 			t.Errorf("DEPLOY.md runs ahsftp without the destination ah-releases@AI-HOST-ADDR: %.100s", line)
 		}
 	}
@@ -572,6 +662,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"IPAddressAllow=AI-HOST-ADDR", "ReadWritePaths=/run/ah-fetch-in",
 		"BindReadOnlyPaths=/run/systemd/userdb/io.systemd.DynamicUser", "BindPaths=/run/ah-fetch-in", "SystemCallErrorNumber=EPERM",
 		"LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key", "LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts",
+		"LoadCredential=batch:/var/lib/ah-fetch/hand.batch",
 	} {
 		if strings.Count(def, " -p "+prop+" ") != 1 {
 			t.Errorf("DEPLOY.md's ahunit lacks the property %q of the helper's systemd-run line", prop)
@@ -588,8 +679,15 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		" -p 'SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register' ",
 		" -p 'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages' ",
 		" -p 'TemporaryFileSystem=/run:ro /var:ro' ",
-		" -p 'ExecStartPre=+/usr/bin/chmod 0777 /run/ah-fetch-in/in' ",
+		// The folder is given to the unit's user and closed, never opened to everyone.
+		" -p 'ExecStartPre=+/usr/bin/chown ah-fetch-hand /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/chmod 0700 /run/ah-fetch-in/in' ",
 		" -p 'ExecStartPre=+/usr/bin/sh -c \"/usr/bin/id -u ah-fetch-hand >/var/lib/ah-fetch/hand.uid\"' ",
+		// The privileged check of the unit's network rule, before the probe.
+		"/usr/bin/systemctl show -p Slice --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.slice && /usr/bin/grep -Fxq system.slice /var/lib/ah-fetch/hand.net.slice || { echo \\\"ah-fetch probe: the unit is not in system.slice (its parent slices are not the ones this helper checked)\\\" >&2; ",
+		"/usr/bin/systemctl show -p IPAddressDeny --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.deny && { /usr/bin/grep -Fxq \\\"0.0.0.0/0 ::/0\\\" /var/lib/ah-fetch/hand.net.deny || /usr/bin/grep -Fxq \\\"::/0 0.0.0.0/0\\\" /var/lib/ah-fetch/hand.net.deny; } || { echo \\\"ah-fetch probe: the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)\\\" >&2; ",
+		"{ /usr/bin/grep -Fxq AI-HOST-ADDR /var/lib/ah-fetch/hand.net.allow || /usr/bin/grep -Fxq AI-HOST-ADDR/32 /var/lib/ah-fetch/hand.net.allow; } || { echo \\\"ah-fetch probe: the IPAddressAllow of the unit is not exactly the address of the AI host, AI-HOST-ADDR (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)\\\" >&2; ",
+		"/usr/bin/systemctl show -p IPAddressAllow --value -- system.slice >/var/lib/ah-fetch/hand.net.sallow && /usr/bin/grep -Eqx \\\"\\\" /var/lib/ah-fetch/hand.net.sallow && ! /usr/bin/grep -Eq . /var/lib/ah-fetch/hand.net.sallow || { echo \\\"ah-fetch probe: system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)\\\" >&2; ",
+		"/usr/bin/systemctl show -p IPAddressAllow --value -- -.slice >/var/lib/ah-fetch/hand.net.rallow && /usr/bin/grep -Eqx \\\"\\\" /var/lib/ah-fetch/hand.net.rallow && ! /usr/bin/grep -Eq . /var/lib/ah-fetch/hand.net.rallow || { echo \\\"ah-fetch probe: -.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)\\\" >&2; ",
 		" -p 'ExecStartPre=/usr/bin/sh -c \"/usr/bin/grep -Eqx \\\"Seccomp:[[:space:]]+2\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)\\\" >&2; exit 1; }; ",
 		"/usr/bin/grep -Eqx \\\"NoNewPrivs:[[:space:]]+1\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit can gain privileges (NoNewPrivs is not 1)\\\" >&2; exit 1; }; ",
 		"/usr/bin/grep -Eqx \\\"CapBnd:[[:space:]]+0+\\\" /proc/self/status || { echo \\\"ah-fetch probe: the unit has a capability bounding set (CapBnd is not zero)\\\" >&2; exit 1; }; ",
@@ -600,11 +698,25 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"/usr/bin/grep -Fxq 1073741824 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/memory.max || { echo \\\"ah-fetch probe: the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)\\\" >&2; exit 1; }; ",
 		"/usr/bin/grep -Fxq 32 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/pids.max || { echo \\\"ah-fetch probe: the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)\\\" >&2; exit 1; }; ",
 		"/usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 127.0.0.1 2>&1 </dev/null | /usr/bin/grep -Eqx \\\"ssh: connect to host 127.0.0.1 port 9: (Operation not permitted|Connection timed out)\\\" || { echo \\\"ah-fetch probe: a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)\\\" >&2; exit 1; }; ",
-		"\"' -p 'ExecStartPre=+/usr/bin/sh -c \"echo ok >/var/lib/ah-fetch/hand.probe.ok\"' -- \"$@\"; }",
+		"/usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 \\\"[::1]\\\" 2>&1 </dev/null | /usr/bin/grep -Eqx \\\"ssh: connect to host ::1 port 9: (Operation not permitted|Connection timed out)\\\" || { echo \\\"ah-fetch probe: an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)\\\" >&2; exit 1; }; ",
+		"\"' -p 'ExecStartPre=+/usr/bin/sh -c \"echo ok >/var/lib/ah-fetch/hand.probe.ok\"' -- \"$@\" </dev/null; }",
 	} {
 		if !strings.Contains(def, want) {
 			t.Errorf("DEPLOY.md's ahunit lacks %q of the helper's systemd-run line", want)
 		}
+	}
+	// The hand unit is the helper's line and never opens the fetch folder to everyone;
+	// its input is /dev/null.
+	if !strings.Contains(data, "\n   "+ahHandUnit+"\n") {
+		t.Error("DEPLOY.md's ahunit is not the helper's own line of --self-test (unit ah-fetch-hand, folder /run/ah-fetch-in/in, files hand.*)")
+	}
+	for _, bad := range []string{"chmod 0777", "ExecStartPre=+/usr/bin/chmod 0777"} {
+		if strings.Contains(data, bad) {
+			t.Errorf("DEPLOY.md still opens the fetch folder to everyone: %q", bad)
+		}
+	}
+	if !strings.HasSuffix(def, " </dev/null; }") {
+		t.Error("DEPLOY.md's ahunit does not end with the input from /dev/null")
 	}
 	// The helper's own checks of a unit that started run after each unit of the
 	// hand steps: ssh-keyscan, the two batches and the fetch.
@@ -632,7 +744,8 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"fetch.conf line N: ", "no signing key at PATH (SIGN_KEY of fetch.conf)", "another ah-fetch is running",
 		"the fetch failed (systemd-run exit N): nothing was staged",
 		"Host key verification failed.", "Permission denied (publickey)",
-		"release ID is not in the AI host's export folder: ask for it to be exported",
+		"the fetch failed (systemd-run exit N): the AI host's output says release ID is not in its export folder (its words, not a check of this helper: ask for it to be exported, or look at the output above)",
+		"These are the AI host's words: the helper read them only because the unit's own check passed, and it does not check them.",
 		"fetch took longer than 600 s",
 		"systemd N is older than 256, the oldest the fetch unit's properties need (PrivateTmp=disconnected 256, systemd-run --expand-environment 254, PrivateIPC 248, ProtectProc, ProcSubset and LoadCredential 247): update systemd; nothing was started",
 		"cannot tell the version of systemd (systemctl --version): the fetch unit needs systemd 256 or newer; nothing was started",
@@ -673,6 +786,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"the unit UNIT of the fetch is still there: /run/ah-fetch-in is left mounted",
 		"could not unmount /run/ah-fetch-in: check that no ah-fetch runs, then umount it",
 		"files owned by uid N outside the fetch folder: COUNT[ (K of them with a byte in the name outside A-Za-z0-9._/@+-: not listed, find / -xdev -uid N finds them)]; the list (names of letters, digits and ._@+-/ only) is in /var/lib/ah-fetch/owned.list; the first ones:",
+		"when the look was incomplete too, the words ; the look was incomplete too (WHY), so there can be more come before ; the list",
 		"The bracketed part counts the files whose name has a byte outside A-Za-z0-9._/@+-: they are never printed or listed (the list's first line, not listed:, repeats the count), so find them with the find the message gives",
 		"the fetch failed (systemd-run exit 124, 137 or 143, after S s, less than 600 s: not a timeout; the AI host can choose that exit code, so treat it as a failed fetch of a host that may be hostile): nothing was staged",
 		"A fetch took longer than its time only by the measured time (fetch took longer than 600 s), never by an exit code",
@@ -691,7 +805,74 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"cannot make /run/ah-fetch-in", "/run/ah-fetch-in is already mounted", "cannot make a fetch folder in /run/ah-fetch-in",
 		"the fetch folder has an unsafe name", "the work folder has an unsafe name",
 		"the fetch did not end within 630 s: its unit was stopped and the partial fetch was removed",
-		"the fetch is too large (its tmpfs is full) or has too many entries: the partial fetch was removed",
+		// The helper's own measure of the fetch folder, and the AI host's words.
+		"the fetch is too large: the fetch folder holds K KiB of the T KiB it may have (this helper's own measure of it): the partial fetch was removed",
+		"the fetch has too many entries: the fetch folder holds N (this helper's own count; it has room for 20100 inodes and a release may have 20000): the partial fetch was removed",
+		"the AI host's output says 'No space left', but the fetch folder holds K KiB of T and E entries, so it is not full (its words, not a finding of this helper)",
+		"ah-fetch: cannot write the batch of the fetch in the work folder", "ah-fetch: cannot give the fetch folder back to root: do not go on", "ah-fetch: cannot close the fetch folder (chmod 0700): do not go on",
+		"ah-fetch: could not look at who owns what the fetch left in the fetch folder: do not go on",
+		"ah-fetch: an entry of the fetch folder is not the fetch's (PATH): another account wrote there; treat the accounts of this host as hostile and do not go on",
+		"The fetch folder was the unit's dynamic user's alone while the unit ran (chown, 0700, never 0777), so an entry of another uid was put there by another account",
+		"the scan did not end within 300 s (LABEL)", "LABEL was not looked at: the 300 s of the scan were used up", "LABEL: its result could not be written in the work folder",
+		"LABEL: find ended with status N", "LABEL: no status of find was recorded", "LABEL: find wrote on its standard error (TEXT)",
+		"the writable FSTYPE mount PATH cannot be looked at (root has no access to its mount point)", "cannot sort the mount points",
+		"A look is clean only when every find recorded a status of 0 and wrote nothing on its standard error, so a traversal that failed, a status that was not recorded or any message of find is an incomplete look and stops the run",
+		"fetch.conf line N: AI_HOST is ::1, the address the unit's own check connects to over IPv6 to see its address rule hold: the AI host is another machine",
+		"also /usr/bin/chown, id, sh, grep, cat, systemctl and sftp",
+		"an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)",
+		"the unit is not in system.slice (its parent slices are not the ones this helper checked)",
+		"the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)",
+		"the IPAddressAllow of the unit is not exactly the address of the AI host, ADDRESS (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)",
+		"system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)",
+		"-.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)",
+		"a host firewall that drops loopback port 9 gives the same Connection timed out without the unit's rule, and the eBPF program's attachment is inferred, never read",
+		"the helper looks for it whatever the client's exit status, a fetch that ended well included",
+		"ah-fetch: the comparison with the live release is incomplete (WHY): nothing was signed; look at the state folder and the disk (full or read-only?) and run again",
+		// Every step that can make the comparison incomplete has its words in the row.
+		"a file of a release could not be looked at",
+		"a file of the release could not be read for the check of its bytes",
+		"a file of the stage could not be looked at",
+		"a write of the list of expected changes failed",
+		"a write of the list of unexpected changes failed",
+		"MANIFEST could not be listed",
+		"the added folders could not be compared",
+		"the changed paths could not be cut",
+		"the changed paths could not be sorted",
+		"the difference of PATH could not be made",
+		"the executable bits could not be merged",
+		"the executable bits could not be put together",
+		"the executable bits of the live release could not be listed",
+		"the executable bits of the stage could not be listed",
+		"the folders of the live release could not be listed",
+		"the folders of the live release could not be sorted",
+		"the folders of the stage could not be listed",
+		"the folders of the stage could not be sorted",
+		"the list of expected changes could not be written",
+		"the list of unexpected changes could not be written",
+		"the live MANIFEST could not be listed",
+		"the paths could not be merged",
+		"the paths could not be put together",
+		"the paths of the live release could not be cut",
+		"the paths of the live release could not be sorted",
+		"the paths of the stage could not be cut",
+		"the paths of the stage could not be sorted",
+		"the removed folders could not be compared",
+		"the sums could not be compared",
+		"the sums of the live release could not be sorted",
+		"the sums of the live release could not be written",
+		"the sums of the stage could not be sorted",
+		"the two MANIFESTs could not be merged",
+		"the two MANIFESTs could not be put together",
+		"LABEL: find ended with status 141",
+		"the log's result is compare-failed",
+		"ah-fetch: cannot list the stage for its tree digest: nothing was signed", "cannot sort the list of the stage for its tree digest: nothing was signed", "cannot take the tree digest of the stage: nothing was signed", "the tree digest of the stage is not a digest: nothing was signed",
+		"N unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing",
+		"NOTE waiver not applied, the file, the folders above it and any link on its way must be owned by root and not writable by group or others to be waived: PATH",
+		"A hit names the path its file was reached by: a startup file reached through a link is waived only by the link's own path, and only when every link and folder on its way is root's",
+		"HIT incomplete waivers malformed",
+		"A line appended for a reason and path that already had one makes the file malformed (the reason and path are named twice)",
+		"a file that changes later needs its line **replaced** (the recipe of that item removes the old line for the same reason and path before it adds the new one: a second line for the same reason and path makes the whole waiver file malformed)",
+		"A host that boots again with the same notices for the same release, before you acknowledged the earlier outcome, owes **one** outcome: the later boot replaces the earlier one, so owed.json does not fill (16 outcomes) and a later healthy boot does not fail on it",
 		"too many entries: N (at most 20000)", "too large: a file is over 512 MiB", "too large: the release is over 2 GiB",
 		"the fetch wrote more than 1 MiB of output: treat the AI host as hostile",
 		"output of the fetch (control bytes made visible, every line starts with '\\| '):",
@@ -748,15 +929,20 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 		"and it waives only the hit that the check's own read of that file gave: a hit at the same path from a walk, a folder's open or the release tree is never waived and marks the path, so no line waives anything at it",
 		"SHA256 is the first field of sha256sum of the file as it is now",
 		"A line names one reason, so it covers no other reason for the same file",
-		"Only a file owned by root and not writable by group or others is waived, and so must every folder above it, from the root down, be a plain folder (no link) owned by root and not writable by group or others (as the waiver file's own folders must be): whoever can write the file or one of its folders can change the file after the check.",
-		"The hit of any other file stays a finding and the report says why (NOTE waiver not applied, the file and the folders above it must be owned by root and not writable by group or others to be waived: PATH), so a profile in a home that is not root's cannot be waived",
+		"The hit of any other path stays a finding and the report says why (NOTE waiver not applied, the file, the folders above it and any link on its way must be owned by root and not writable by group or others to be waived: PATH), so a profile in a home that is not root's cannot be waived",
 		"from a copy that nobody else can change, so that what he read and what he hashes are the same bytes",
 		"d=$(mktemp -d /root/waive.XXXXXX)",
 		"sha=$(sha256sum \"$d/copy\" | cut -d' ' -f1)",
 		"Waiving env-source or path accepts whatever the unresolved source or PATH folder reaches when the file runs, which nothing pins",
 		"The waiver file is root:root, mode 0644, with no link and with every folder above it root-owned and not writable by group or others",
 		"HIT incomplete waivers untrusted",
-		"chmod 0644 /etc/authority-host/noaicheck-waivers",
+		"install -m 0644 -o root -g root \"$d/new\" \"$w\"",
+		"A hit names the path its file was reached by, not the path of its target: a startup file reached through a link is named by the path it was reached by, and a line for the link's target does not waive it.",
+		"A line for that path waives it only when the file, every folder on its way, every link on its way and each link they lead to are owned by root and not writable by group or others (a link's own mode is not asked), and the path still leads to the file the check read, a read served from its parse cache included",
+		"A link that a user controls anywhere on the way leaves the hit a finding.",
+		"The same holds for a file that two names reach, whichever the check reads first (a user's startup link to a file a trusted path names), and for an environment file a unit names through a link or a file a release's Caddyfile imports through a link: each name is judged on its own.",
+		"The recipe **replaces** the line for the same reason and path and never appends a second one: two lines with one reason and path make the whole file malformed (the reason and path are named twice), nothing it names is waived, and the check says HIT incomplete waivers malformed.",
+		"so a line is replaced, with the recipe, when its file changes.",
 		"A waived hit is printed as NOTICE and the check exits 3",
 		"The budget (entries, bytes, time, memory, nesting), a walk's depth, an import chain stopped at its depth bound (caddy-import-depth), a required file that is not there (env-file, caddy-import: no file was read, so no hash pins it), an XDG_CONFIG_HOME the check could not use (env-xdg: whether the folders below it were scanned depends on other files, not on the bytes of the one that sets it) and an input that is not a regular file can never be waived",
 		"cp -p \"$f\" \"$d/copy\"",
@@ -770,7 +956,7 @@ func testAuthorityHostPull(t *testing.T, data string, section func(from, to stri
 	// The printf of the waiver line is one line, indented as the code block
 	// is, with its newline written as an escape: a real newline there ends the
 	// list item and drops the line from the command.
-	const waivePrintf = "\n  printf 'env-source %s %s\\n' \"$f\" \"$sha\" >> /etc/authority-host/noaicheck-waivers\n"
+	const waivePrintf = "\n  printf 'env-source %s %s\\n' \"$f\" \"$sha\" >> \"$d/new\"\n"
 	if strings.Count(string(data), waivePrintf) != 1 {
 		t.Errorf("DEPLOY.md, Owner-only items, lacks the waiver printf as one indented line with its newline escape: %q", waivePrintf)
 	}
@@ -801,6 +987,27 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 	dry := strings.Index(step3, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
 	if mk < 0 || cp < mk || sum < cp || dry < sum {
 		t.Errorf("DEPLOY.md step 3 does not copy into a new root-only folder, hash the copies, then run them (positions %d %d %d %d)", mk, cp, sum, dry)
+	}
+	// Each input is checked to be a regular file with one link before it is
+	// copied, and the hash typed from the AI host is said to be no independent
+	// evidence: the second builder's rebuild is.
+	chk := strings.Index(step3, `for f in host-bootstrap.sh ah-switch; do test -f "$IN/bootstrap/$f" -a ! -L "$IN/bootstrap/$f" || echo "not a regular file: $f"; done`)
+	if chk < 0 || chk > cp {
+		t.Errorf("DEPLOY.md step 3 does not check each bootstrap input to be a regular file before the cp (positions %d %d)", chk, cp)
+	}
+	for _, want := range []string{
+		"ls -A \"$IN/bootstrap\" | ahsee",
+		`find "$IN/bootstrap" -mindepth 1 \( ! -type f -o -links +1 -o -size +524288k \) -printf '%P\n' | ahsee`,
+		"is **not independent evidence**",
+		"The independent check is a second builder's rebuild",
+		"the value you give --switch-sha256 should be his",
+	} {
+		if !strings.Contains(step3, want) {
+			t.Errorf("DEPLOY.md step 3 does not say %q", want)
+		}
+	}
+	if !strings.Contains(step1, "These hashes are not independent evidence.") || !strings.Contains(step1, "a compromised AI host controls both the binary and the hash it prints") {
+		t.Error("DEPLOY.md step 1 does not say that the hashes printed on the AI host are not independent evidence")
 	}
 	for _, bad := range []string{"read the script, copy both files", "sh /root/host-bootstrap.sh", "--switch-bin /root/ah-switch", "incoming", "DEPLOYUSER"} {
 		if strings.Contains(step3, bad) {
@@ -902,8 +1109,9 @@ func ahPlaceholdersOnly(t *testing.T, name, text string) {
 	}
 	for _, m := range ahDottedQuad.FindAllString(text, -1) {
 		// 127.0.0.1 is the address the unit's own probe connects to, outside its allow rule
-		// (127.0.0.2 when the AI host itself is 127.0.0.1).
-		if m != "127.0.0.1" && m != "127.0.0.2" && !strings.HasPrefix(m, "192.0.2.") && !strings.HasPrefix(m, "198.51.100.") && !strings.HasPrefix(m, "203.0.113.") {
+		// (127.0.0.2 when the AI host itself is 127.0.0.1); 0.0.0.0 is the head of the
+		// 0.0.0.0/0 that IPAddressDeny=any reads as (an address range, no host).
+		if m != "127.0.0.1" && m != "127.0.0.2" && m != "0.0.0.0" && !strings.HasPrefix(m, "192.0.2.") && !strings.HasPrefix(m, "198.51.100.") && !strings.HasPrefix(m, "203.0.113.") {
 			t.Errorf("%s names an address outside the documentation ranges: %s", name, m)
 		}
 	}
@@ -993,7 +1201,8 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		// host's pin of the activation signer.
 		"List what is trusted now, in every key store.", "There are three:",
 		"the authority host's release signers: the file the switch policy names (allowed_signers in /etc/authority-host/switch-policy.json",
-		"ssh-keygen -lf /etc/authority-host/allowed_signers",
+		`awk '$1 == "release-signer" {print $3, $4}' /etc/authority-host/allowed_signers | ssh-keygen -lf -`,
+		"ssh-keygen -lf cannot read the file itself: its lines carry a principal and namespaces=; the awk hands it only the type and the key",
 		"It holds one key for the principal, the authority host's own release key",
 		"the AI host's pin of the key that signs managed activation records, where the AI host has one",
 		"restricted by namespaces= to that record's own namespace",
@@ -1024,7 +1233,9 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 	}
 	// No deploy key is left in the page's rule, and the authority host's own
 	// release key is never a laptop key.
-	for _, gone := range []string{"DEPLOY-KEY", "DEPLOYUSER", "Check the fingerprints of all three keys", "the deploy driver", "deploy session"} {
+	for _, gone := range []string{"DEPLOY-KEY", "DEPLOYUSER", "Check the fingerprints of all three keys", "the deploy driver", "deploy session",
+		// ssh-keygen -lf cannot read a line with a principal and namespaces=.
+		"ssh-keygen -lf /etc/authority-host/allowed_signers"} {
 		if strings.Contains(flat, gone) {
 			t.Errorf("docs/outward-keys.md still says %q", gone)
 		}
@@ -1198,5 +1409,297 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 	enable := strings.Index(boot, "systemctl enable")
 	if sum < 0 || inst < sum || enable < inst {
 		t.Errorf("README.md does not hash the root-owned copy of the unit before it is installed and enabled (positions %d %d %d)", sum, inst, enable)
+	}
+}
+
+// The hand steps' functions of DEPLOY.md, "The fetch key" step 3. ahHandUnit is the
+// round-8 helper's own `fetch:` line of --self-test, with the unit named
+// ah-fetch-hand, its fetch folder /run/ah-fetch-in/in and its files in
+// /var/lib/ah-fetch (hand.uid, hand.probe.ok, hand.batch, hand.net.*), the
+// command replaced by "$@" and the input from /dev/null.
+const (
+	ahHandUnit  = `ahunit() { setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-hand -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes -p 'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages' -p ProtectSystem=strict -p ProtectHome=yes -p ReadWritePaths=/run/ah-fetch-in -p 'TemporaryFileSystem=/run:ro /var:ro' -p BindReadOnlyPaths=/run/systemd/userdb/io.systemd.DynamicUser -p BindPaths=/run/ah-fetch-in -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes -p SystemCallFilter=@system-service -p 'SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register' -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid -p MemoryMax=1G -p TasksMax=32 -p LimitFSIZE=536870912 -p RuntimeMaxSec=600 -p TimeoutStopSec=10 -p IPAddressDeny=any -p IPAddressAllow=AI-HOST-ADDR -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' -p LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key -p LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts -p LoadCredential=batch:/var/lib/ah-fetch/hand.batch -p 'ExecStartPre=+/usr/bin/chown ah-fetch-hand /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/chmod 0700 /run/ah-fetch-in/in' -p 'ExecStartPre=+/usr/bin/sh -c "/usr/bin/id -u ah-fetch-hand >/var/lib/ah-fetch/hand.uid"' -p 'ExecStartPre=+/usr/bin/sh -c "/usr/bin/systemctl show -p Slice --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.slice && /usr/bin/grep -Fxq system.slice /var/lib/ah-fetch/hand.net.slice || { echo \"ah-fetch probe: the unit is not in system.slice (its parent slices are not the ones this helper checked)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.slice >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressDeny --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.deny && { /usr/bin/grep -Fxq \"0.0.0.0/0 ::/0\" /var/lib/ah-fetch/hand.net.deny || /usr/bin/grep -Fxq \"::/0 0.0.0.0/0\" /var/lib/ah-fetch/hand.net.deny; } || { echo \"ah-fetch probe: the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.deny >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressAllow --value ah-fetch-hand.service >/var/lib/ah-fetch/hand.net.allow && { /usr/bin/grep -Fxq AI-HOST-ADDR /var/lib/ah-fetch/hand.net.allow || /usr/bin/grep -Fxq AI-HOST-ADDR/32 /var/lib/ah-fetch/hand.net.allow; } || { echo \"ah-fetch probe: the IPAddressAllow of the unit is not exactly the address of the AI host, AI-HOST-ADDR (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.allow >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressAllow --value -- system.slice >/var/lib/ah-fetch/hand.net.sallow && /usr/bin/grep -Eqx \"\" /var/lib/ah-fetch/hand.net.sallow && ! /usr/bin/grep -Eq . /var/lib/ah-fetch/hand.net.sallow || { echo \"ah-fetch probe: system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.sallow >&2; exit 1; }; /usr/bin/systemctl show -p IPAddressAllow --value -- -.slice >/var/lib/ah-fetch/hand.net.rallow && /usr/bin/grep -Eqx \"\" /var/lib/ah-fetch/hand.net.rallow && ! /usr/bin/grep -Eq . /var/lib/ah-fetch/hand.net.rallow || { echo \"ah-fetch probe: -.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)\" >&2; /usr/bin/cat /var/lib/ah-fetch/hand.net.rallow >&2; exit 1; }; "' -p 'ExecStartPre=/usr/bin/sh -c "/usr/bin/grep -Eqx \"Seccomp:[[:space:]]+2\" /proc/self/status || { echo \"ah-fetch probe: the unit has no seccomp filter (Seccomp is not 2)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"NoNewPrivs:[[:space:]]+1\" /proc/self/status || { echo \"ah-fetch probe: the unit can gain privileges (NoNewPrivs is not 1)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"CapBnd:[[:space:]]+0+\" /proc/self/status || { echo \"ah-fetch probe: the unit has a capability bounding set (CapBnd is not zero)\" >&2; exit 1; }; /usr/bin/grep -Eqx \"CapEff:[[:space:]]+0+\" /proc/self/status || { echo \"ah-fetch probe: the unit has an effective capability (CapEff is not zero)\" >&2; exit 1; }; [ ! -e /proc/1 ] || { echo \"ah-fetch probe: the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)\" >&2; exit 1; }; [ ! -e /proc/sys ] || { echo \"ah-fetch probe: the unit sees /proc/sys (ProcSubset=pid is not in force)\" >&2; exit 1; }; /usr/bin/id -un >/dev/null 2>&1 || { echo \"ah-fetch probe: the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)\" >&2; exit 1; }; /usr/bin/grep -Fxq 1073741824 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/memory.max || { echo \"ah-fetch probe: the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)\" >&2; exit 1; }; /usr/bin/grep -Fxq 32 /sys/fs/cgroup/system.slice/ah-fetch-hand.service/pids.max || { echo \"ah-fetch probe: the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)\" >&2; exit 1; }; /usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 127.0.0.1 2>&1 </dev/null | /usr/bin/grep -Eqx \"ssh: connect to host 127.0.0.1 port 9: (Operation not permitted|Connection timed out)\" || { echo \"ah-fetch probe: a connect to 127.0.0.1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)\" >&2; exit 1; }; /usr/bin/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 \"[::1]\" 2>&1 </dev/null | /usr/bin/grep -Eqx \"ssh: connect to host ::1 port 9: (Operation not permitted|Connection timed out)\" || { echo \"ah-fetch probe: an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)\" >&2; exit 1; }; "' -p 'ExecStartPre=+/usr/bin/sh -c "echo ok >/var/lib/ah-fetch/hand.probe.ok"' -- "$@" </dev/null; }`
+	ahHandSftp  = `ahsftp() { ahunit sh -c 'exec sftp -F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no "$@" </dev/null' ah-fetch-sh "$@"; }`
+	ahHandIn    = `ahin() { install -d -m 0755 -o root -g root /run/ah-fetch-in && mount -t tmpfs -o size=512m,nr_inodes=20100,nosuid,nodev,noexec,mode=0711 tmpfs /run/ah-fetch-in && install -d -m 0700 -o root -g root /run/ah-fetch-in/in /var/lib/ah-fetch && install -m 0600 -o root -g root /dev/null /var/lib/ah-fetch/hand.batch; }`
+	ahHandAfter = `ahafter() { systemctl stop ah-fetch-hand.service >/dev/null 2>&1; systemctl is-active ah-fetch-hand.service; chown root:root /run/ah-fetch-in/in && chmod 0700 /run/ah-fetch-in/in || echo "the fetch folder is not closed to root: do not go on"; U=$(cat /var/lib/ah-fetch/hand.uid); if [ -f /var/lib/ah-fetch/hand.probe.ok ]; then echo "probe: passed"; else echo "probe: not passed"; fi; rm -f /var/lib/ah-fetch/hand.uid /var/lib/ah-fetch/hand.probe.ok /var/lib/ah-fetch/hand.net.slice /var/lib/ah-fetch/hand.net.deny /var/lib/ah-fetch/hand.net.allow /var/lib/ah-fetch/hand.net.sallow /var/lib/ah-fetch/hand.net.rallow; echo "uid: $U"; findmnt -rn -o TARGET -O rw -t noproc,sysfs,devtmpfs,devpts,cgroup,cgroup2,mqueue,securityfs,debugfs,tracefs,configfs,fusectl,pstore,bpf,binfmt_misc,autofs,efivarfs,hugetlbfs,selinuxfs,rpc_pipefs,nsfs,nfs,nfs4,cifs,smb3,smbfs,afs,ceph,glusterfs,lustre,9p,ncpfs,coda | while read -r m; do find "$m" -xdev \( -path /run/ah-fetch-in/in -o -path "/run/ah-fetch-in/in/*" \) -prune -o -uid "$U" -print 2>&1 || echo "incomplete look at $m"; done | cat -v; [ -z "$(find /run/ah-fetch-in/in -mindepth 1 ! -uid "$U" -print -quit 2>&1)" ] || echo "an entry of the fetch folder is not the fetch's, or it could not be looked at: another account wrote there: do not go on"; }`
+	ahHandSee   = `ahsee() { head -n 3 | cut -b1-80 | cat -v; }`
+)
+
+// ahTreeCmd is the command a second builder runs for the tree digest, as the
+// helper prints it (TREE_CMD of ah-fetch and the `tree digest:` line of
+// --self-test), with dir for the release folder, and flattened as the pins
+// are.
+func ahTreeCmd(dir string) string {
+	return ahFlat(`(cd ` + dir + ` && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)`)
+}
+
+// ahCodeBlock returns the text of the first fenced block of text that holds
+// start, from the line of start to the line of end (inclusive), with the
+// indent of the block taken off.
+func ahCodeBlock(t *testing.T, text, start, end string) string {
+	t.Helper()
+	i := strings.Index(text, start)
+	if i < 0 {
+		t.Fatalf("no %q in the text", start)
+	}
+	i = strings.LastIndex(text[:i], "\n") + 1
+	j := strings.Index(text[i:], end)
+	if j < 0 {
+		t.Fatalf("no %q after %q", end, start)
+	}
+	j += i + len(end)
+	var out []string
+	for _, l := range strings.Split(text[i:j], "\n") {
+		out = append(out, strings.TrimLeft(l, " "))
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestAuthorityHostDeploySignerFingerprint runs the manual's command for the
+// fingerprint of the signers file. ssh-keygen -lf cannot read a line that
+// carries a principal and namespaces= (it says "is not a public key file",
+// exit 255); the awk of the manual hands it the key fields only, and the
+// fingerprint it prints is the key's own.
+func TestAuthorityHostDeploySignerFingerprint(t *testing.T) {
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skip("no ssh-keygen: the fingerprint of the signers file is not tried")
+	}
+	dir := t.TempDir()
+	key := filepath.Join(dir, "k")
+	if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-C", "release-signer", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v\n%s", err, out)
+	}
+	pub, err := os.ReadFile(key + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(pub))
+	signers := filepath.Join(dir, "allowed_signers")
+	line := `release-signer namespaces="authority-host-release" ` + fields[0] + " " + fields[1] + " release-signer\n"
+	if err := os.WriteFile(signers, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The command the first deploy used before: it fails on the namespaced line.
+	if out, err := exec.Command(keygen, "-lf", signers).CombinedOutput(); err == nil {
+		t.Fatalf("ssh-keygen -lf reads the namespaced line now (%s): the manual's awk is no longer needed", out)
+	}
+	want, err := exec.Command(keygen, "-lf", key+".pub").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"deploy/authority-host/DEPLOY.md", "docs/outward-keys.md"} {
+		data, err := os.ReadFile(filepath.Join(root(t), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const cmd = `awk '$1 == "release-signer" {print $3, $4}' /etc/authority-host/allowed_signers | ssh-keygen -lf -`
+		if !strings.Contains(string(data), cmd) {
+			t.Errorf("%s does not give the fingerprint command %q", name, cmd)
+		}
+	}
+	got, err := exec.Command("/bin/sh", "-c", `awk '$1 == "release-signer" {print $3, $4}' `+signers+` | ssh-keygen -lf -`).Output()
+	if err != nil {
+		t.Fatalf("the manual's command failed on the namespaced line: %v", err)
+	}
+	if f := strings.Fields(string(got)); len(f) < 2 || f[1] != strings.Fields(string(want))[1] {
+		t.Errorf("the fingerprint of the signers file is %q, the key's own is %q", got, want)
+	}
+}
+
+// ahWaiverRecipe returns the recipe of a manual (the lines from f= to rm -r),
+// made to run in dir on a made-up file: the paths of the host are replaced by
+// ones in dir, the reading with less is left out, and the owner and group of the
+// install are the caller's.
+func ahWaiverRecipe(t *testing.T, text, dir, file string) string {
+	t.Helper()
+	r := ahCodeBlock(t, text, "f=/etc/profile.d/x.sh", `rm -r "$d"`)
+	r = strings.ReplaceAll(r, "f=/etc/profile.d/x.sh", "f="+file)
+	r = strings.ReplaceAll(r, "/etc/authority-host/noaicheck-waivers", filepath.Join(dir, "waivers"))
+	r = strings.ReplaceAll(r, "/root/waive.XXXXXX", filepath.Join(dir, "waive.XXXXXX"))
+	r = strings.ReplaceAll(r, "less \"$d/copy\"\n", "")
+	r = strings.ReplaceAll(r, " -o root -g root", "")
+	return r
+}
+
+// TestAuthorityHostDeployWaiverRecipeReplaces runs the manuals' recipe for a
+// waiver line twice for one reason and path, after the file changed: the old
+// line must be gone (a second line for the reason and path makes the whole file
+// malformed, which the checker's own parser refuses), the lines of other
+// reasons and other paths must stay, and the file must be what the checker reads.
+func TestAuthorityHostDeployWaiverRecipeReplaces(t *testing.T) {
+	for _, name := range []string{"deploy/authority-host/DEPLOY.md", "deploy/authority-host/README.md"} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(root(t), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			file := filepath.Join(dir, "x.sh")
+			waivers := filepath.Join(dir, "waivers")
+			other := "unreadable " + file + " " + strings.Repeat("a", 64) + "\n"
+			sibling := "env-source " + file + ".other " + strings.Repeat("b", 64) + "\n"
+			if err := os.WriteFile(waivers, []byte("# kept\n"+other+sibling), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			recipe := ahWaiverRecipe(t, string(data), dir, file)
+			for _, content := range []string{"first\n", "second\n"} {
+				if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("/bin/sh", "-c", "set -e\n"+recipe)
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir}
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("the recipe failed: %v\n%s\n%s", err, out, recipe)
+				}
+			}
+			got, err := os.ReadFile(waivers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256([]byte("second\n"))
+			want := "# kept\n" + other + sibling + "env-source " + file + " " + hex.EncodeToString(sum[:]) + "\n"
+			if string(got) != want {
+				t.Errorf("the waiver file after two runs of the recipe is\n%s\nwant\n%s", got, want)
+			}
+			if _, err := noaicheck.ParseWaivers(got); err != nil {
+				t.Errorf("the checker does not read the file the recipe made: %v", err)
+			}
+			if _, err := noaicheck.ParseWaivers([]byte(string(got) + "env-source " + file + " " + strings.Repeat("c", 64) + "\n")); err == nil {
+				t.Error("the checker accepts a second line for one reason and path: the recipe's point is gone")
+			}
+			if strings.Contains(recipe, ">> "+waivers) {
+				t.Error("the recipe appends to the waiver file itself")
+			}
+		})
+	}
+}
+
+// TestAuthorityHostDeployCounterRule runs the hand verify step's command for
+// the counter rule against made-up highest-counter files.
+func TestAuthorityHostDeployCounterRule(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), "deploy/authority-host/DEPLOY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := ahCodeBlock(t, string(data), "HF=/var/lib/authority-host/highest-counter", `echo counter-of-id`)
+	for _, c := range []struct {
+		name      string
+		highest   *string // nil: no file
+		link      bool
+		current   bool
+		counter   string
+		idCounter string
+		want      []string
+	}{
+		{"one above", ptr("0006\n"), false, true, "0007", "0007", []string{"0", "counter-ok", "counter-of-id"}},
+		{"eight above", ptr("0001\n"), false, true, "0009", "0009", []string{"0", "counter-ok", "counter-of-id"}},
+		{"nine above", ptr("0001\n"), false, true, "0010", "0010", []string{"0", "counter-of-id"}},
+		{"not above", ptr("0007\n"), false, true, "0007", "0007", []string{"0", "counter-of-id"}},
+		{"first release, no file", nil, false, false, "0007", "0007", []string{"0", "counter-ok", "counter-of-id"}},
+		{"file missing, current exists", nil, false, true, "0007", "0007", []string{"1", "counter-of-id"}},
+		{"not a number", ptr("x\n"), false, true, "0007", "0007", []string{"1", "counter-of-id"}},
+		{"a link", ptr("0001\n"), true, true, "0007", "0007", []string{"1", "counter-of-id"}},
+		{"not the id's counter", ptr("0001\n"), false, true, "0008", "0007", []string{"0", "counter-ok"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stage := filepath.Join(dir, "S")
+			if err := os.MkdirAll(stage, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			id := c.idCounter + "-ab12cd3"
+			manifest := "id: " + id + "\ncounter: " + c.counter + "\ncommit: ab12cd3ffff\n"
+			if err := os.WriteFile(filepath.Join(stage, "MANIFEST"), []byte(manifest), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			hf := filepath.Join(dir, "highest-counter")
+			current := filepath.Join(dir, "current")
+			if c.highest != nil {
+				target := hf
+				if c.link {
+					target = filepath.Join(dir, "target")
+				}
+				if err := os.WriteFile(target, []byte(*c.highest), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if c.link {
+					if err := os.Symlink(target, hf); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c.current {
+				if err := os.Mkdir(current, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.ReplaceAll(block, "printf '%s' ID", "printf '%s' "+id)
+			script = strings.ReplaceAll(script, "/var/lib/authority-host/highest-counter", hf)
+			script = strings.ReplaceAll(script, "/opt/authority-host/current", current)
+			cmd := exec.Command("/bin/sh", "-c", script)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "S=" + stage}
+			out, _ := cmd.Output() // a failed test ([ ... ] && echo) ends with a status, not an error of the recipe
+			var got []string
+			for _, l := range strings.Fields(string(out)) {
+				got = append(got, l)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("the counter rule printed %v, want %v\n%s", got, c.want, script)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// TestAuthorityHostDeployHandUnitIsTheHelpers compares the manual's hand unit
+// with what the helper prints, when the helper is the one that gives the unit
+// its batch as a credential and its folder to the unit's user (the round-8
+// helper): the line of `fetch:` of --self-test, with the unit named
+// ah-fetch-hand, its folder /run/ah-fetch-in/in and its files hand.*, is
+// ahunit's text, and the tree digest command is the one it prints.
+func TestAuthorityHostDeployHandUnitIsTheHelpers(t *testing.T) {
+	out, err := exec.Command("/bin/sh", filepath.Join(root(t), ahfScript), "--self-test").CombinedOutput()
+	if err != nil {
+		t.Fatalf("--self-test: %v\n%s", err, out)
+	}
+	var fetch, tree string
+	for _, l := range strings.Split(string(out), "\n") {
+		switch {
+		case strings.HasPrefix(l, "fetch: "):
+			fetch = strings.TrimPrefix(l, "fetch: ")
+		case strings.HasPrefix(l, "tree digest: "):
+			tree = l
+		}
+	}
+	if fetch == "" || !strings.Contains(fetch, "LoadCredential=batch:") {
+		t.Skip("the helper of this tree is not the one that reads its batch from a credential: the hand unit is pinned by ahHandUnit only")
+	}
+	cmd, _, _ := strings.Cut(fetch, ", batch (a credential")
+	cmd = strings.ReplaceAll(cmd, "ah-fetch-SUFFIX", "ah-fetch-hand")
+	cmd = strings.ReplaceAll(cmd, "FETCH-FOLDER", "/run/ah-fetch-in/in")
+	cmd = strings.ReplaceAll(cmd, "WORK-FOLDER/fetch.uid", "/var/lib/ah-fetch/hand.uid")
+	cmd = strings.ReplaceAll(cmd, "WORK-FOLDER/probe.ok", "/var/lib/ah-fetch/hand.probe.ok")
+	cmd = strings.ReplaceAll(cmd, "WORK-FOLDER/", "/var/lib/ah-fetch/hand.")
+	i := strings.Index(cmd, " -- sh -c ")
+	if i < 0 {
+		t.Fatalf("no main command in the helper's line: %.200s", cmd)
+	}
+	want := "ahunit() { " + cmd[:i] + ` -- "$@" </dev/null; }`
+	if want != ahHandUnit {
+		t.Errorf("ahunit of the manual is not the helper's line of --self-test\nhelper: %s\nmanual: %s", want, ahHandUnit)
+	}
+	if !strings.Contains(tree, ahTreeCmd("RELEASE-FOLDER")) && !strings.Contains(ahFlat(tree), ahTreeCmd("RELEASE-FOLDER")) {
+		t.Errorf("the tree digest command of the manual is not the helper's: %s", tree)
+	}
+	// The helper's sftp batch is the credential, and the hand sftp has the same option line.
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(l, "sftp: ") {
+			opts := strings.TrimSuffix(strings.TrimPrefix(l, "sftp: sftp "), " [-o Port=PORT] ah-releases@AI-HOST-ADDR")
+			if !strings.Contains(ahHandSftp, "exec sftp "+opts+` "$@" </dev/null'`) {
+				t.Errorf("ahsftp of the manual lacks the helper's option line:\n%s", opts)
+			}
+		}
 	}
 }

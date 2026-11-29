@@ -204,7 +204,9 @@ account](../deploy/authority-host/DEPLOY.md#removing-the-deploying-account-of-an
      example `/etc/authority-host/allowed_signers`), which `ah-switch`
      verifies every signed release against, for the policy's `principal`
      (see [the switch policy](../deploy/authority-host/README.md#the-switch-policy)):
-     `ssh-keygen -lf /etc/authority-host/allowed_signers`. It holds one key
+     `awk '$1 == "release-signer" {print $3, $4}' /etc/authority-host/allowed_signers | ssh-keygen -lf -`
+     (`ssh-keygen -lf` cannot read the file itself: its lines carry a principal
+     and `namespaces=`; the awk hands it only the type and the key). It holds one key
      for the principal, the authority host's own release key;
    - the AI host's pin of the key that signs managed activation records, where
      the AI host has one: it holds the same public key, restricted by
