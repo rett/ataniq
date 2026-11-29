@@ -174,6 +174,19 @@
 // leads' chat the seat may read moved (watchchat.go): no call and no room
 // beyond the waits'.
 //
+// # Control cards
+//
+// [Daemon.ControlOffered], [Daemon.ControlState], [Daemon.ControlCard] and
+// [Daemon.ControlAct] implement [seatapp.Control], the desk's control cards
+// and the seat's own acts on a desk (seat.control, N4), and only when the
+// gate's hello lists "control" ([CapControl]); otherwise every call is
+// [seatapp.ErrNotOffered] and nothing is sent. A card is built from the
+// canonical bytes the gate sends and the checks the card package makes
+// (control.go): the bytes are their digest's, are the card's canonical form,
+// are the card asked for and name the gate the link is pinned to. The state is
+// kept 20 seconds, which the app's banner needs, and an act drops it. Every
+// call takes the reads' room.
+//
 // # The interview
 //
 // [Daemon.Genesis] implements [seatapp.Genesis], the guided new-project
@@ -247,7 +260,7 @@ const (
 // Caps is the capability list the seat says in its hello
 // ([seatgate.ClientConfig].Caps), in a new slice.
 func Caps() []string {
-	return []string{CapPair, CapRead, CapLogin, CapDecide, CapWatch, CapGenesis, CapChat, CapWaitChat}
+	return []string{CapPair, CapRead, CapLogin, CapDecide, CapWatch, CapGenesis, CapChat, CapWaitChat, CapControl}
 }
 
 // errBadAnswer is the error of an answer that is not a pairing result of its
@@ -300,6 +313,8 @@ type Daemon struct {
 	// gmem is the link's short memory of the interview's answers, and
 	// gnow its clock (see genesis.go).
 	cmem chatMemory
+	// ctl is the memory of the desk's control calls (see control.go).
+	ctl  controlMemory
 	gmem genesisMemory
 	gnow func() time.Time
 	// wmu guards w and wclosed; wt are the watcher's timings, which tests

@@ -295,7 +295,7 @@ func TestPlanPageKeepsLinksOnly(t *testing.T) {
 			controls = e.controls
 		}
 	}
-	want := []string{"a#skip", "a#nav-cards", "a#nav-projects", "a#nav-leads", "a#project-page", "a#project-list"}
+	want := []string{"a#skip", "a#nav-cards", "a#nav-projects", "a#nav-leads", "a#nav-control", "a#project-page", "a#project-list"}
 	if strings.Join(controls, " ") != strings.Join(want, " ") {
 		t.Errorf("the plan page's inventory is %q, want %q", controls, want)
 	}
@@ -306,8 +306,10 @@ func TestPlanPageKeepsLinksOnly(t *testing.T) {
 			t.Errorf("the plan page holds %q", bad)
 		}
 	}
-	if n := strings.Count(body, "<a "); n != len(want)-1 {
-		t.Errorf("the plan page has %d links, want %d", n, len(want)-1)
+	// The inventory lists the Desk link, which this rig, with no control
+	// port, does not show.
+	if n := strings.Count(body, "<a "); n != len(want)-2 {
+		t.Errorf("the plan page has %d links, want %d", n, len(want)-2)
 	}
 }
 

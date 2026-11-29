@@ -1,0 +1,45 @@
+{{define "content"}}
+<h1>Desk control</h1>
+{{if .Note}}<p class="note" role="status">{{.Note}}</p>
+{{end}}<p class="label">Every count and time on this page is reported by the AI host. The seat shows it and checks none of it.</p>
+<section aria-labelledby="desks">
+<h2 id="desks">Desks</h2>
+{{with .State.Desks}}<ul class="cards">
+{{range .}}<li>
+<span class="what">Desk {{text .Principal maxName}} · account {{text .Account maxName}}</span>
+{{with .Window}}<span class="meta">Window open since {{when .Opened}} for {{num .Leads}} {{if eq .Leads 1}}lead{{else}}leads{{end}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} {{template "reported"}}</span>{{else}}<span class="meta">No window is open.</span>{{end}}
+{{if .Locked}}<span class="held">Locked: the desk's requests are refused.</span>{{end}}
+{{if .BrakeOff}}<span class="flag">The brake is switched off for this desk.</span>{{end}}
+<form method="post" action="{{mount}}/control/act" class="acts">
+<input type="hidden" name="principal" value="{{.Principal}}">
+{{with .Window}}<input type="hidden" name="epoch" value="{{num .Epoch}}">
+<button type="submit" name="act" value="close">Close window</button>
+{{end}}{{if not .Locked}}<button type="submit" name="act" value="lock">Lock this desk</button>
+{{end}}{{if not .BrakeOff}}<button type="submit" name="act" value="brake-off">Brake off for this desk</button>
+{{end}}{{if or .Locked .BrakeOff}}<button type="submit" name="act" value="unlock">Unlock this desk</button>
+{{end}}</form>
+</li>
+{{end}}</ul>
+{{else}}<p>The desk reports no desk.</p>
+{{end}}</section>
+<section aria-labelledby="waiting">
+<h2 id="waiting">Control cards waiting</h2>
+{{with .State.Pending}}<ul class="cards">
+{{range .}}<li><a href="{{mount}}{{cardHref .ID}}">
+<span class="what">{{text .Kind maxName}} · desk {{text .Principal maxName}}</span>
+<span class="meta">{{text .ID maxID}}. Asked {{when .Asked}}. Ends {{until $.Now .Expires}}.</span>
+</a></li>
+{{end}}</ul>
+{{else}}<p>No control card is waiting.</p>
+{{end}}</section>
+<section aria-labelledby="keys">
+<h2 id="keys">Paired passkeys</h2>
+<p>The desk reports {{num (len .State.Credentials)}} paired {{if eq (len .State.Credentials) 1}}passkey{{else}}passkeys{{end}} {{template "reported"}}.</p>
+{{with .State.Credentials}}<ul class="rows">
+{{range .}}<li><span class="mono">{{text .ID maxID}}</span> <span class="meta">{{text .Kind maxName}} (claimed by the authenticator, not attested), paired {{when .Paired}}</span>
+{{if .New}}<span class="flag">New passkey, paired since you last looked. If you did not pair it, revoke it at the desk.</span>{{end}}</li>
+{{end}}</ul>
+{{end}}</section>
+<p><a id="back" href="{{mount}}/cards/">Back to the cards</a></p>
+{{template "leave"}}
+{{end}}

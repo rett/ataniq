@@ -71,6 +71,11 @@ var inventory = []struct {
 	{pattern: "GET /leads/{kind}/{key}", kind: "page", controls: withCockpitLinks("a", "a#chat-refresh", "a#chat-jump", "a#chat-prev", "a#chat-next"), path: "/leads/daemon/alpha?after=4", authed: true},
 	// The new-project pages: plain forms that post to the app, and no
 	// decide control.
+	// The desk's pages: the desk page (plain forms that post the seat's acts
+	// on a desk, which only reduce what it can do) and its post.
+	{pattern: "GET /control/{$}", kind: "page", controls: withNav("a", "a#back", "button#logout", "form", "input", "button"), authed: true},
+	{pattern: "GET /control", kind: "redirect"},
+	{pattern: "POST /control/act", kind: "api"},
 	{pattern: "GET /projects/{$}", kind: "page", controls: withNav("a", "a#back", "button#logout", "form#start-project", "button#start-project-go"), authed: true},
 	{pattern: "GET /projects", kind: "redirect"},
 	{pattern: "POST /projects/new", kind: "api"},
@@ -93,7 +98,7 @@ var inventory = []struct {
 // navControls are the links every page behind a session holds before its
 // content: the skip link and the main navigation's, all plain links. The
 // Projects and Leads links follow their independent offers.
-var navControls = []string{"a#skip", "a#nav-cards", "a#nav-projects", "a#nav-leads"}
+var navControls = []string{"a#skip", "a#nav-cards", "a#nav-projects", "a#nav-leads", "a#nav-control"}
 
 // withNav is the controls given and the navigation's.
 func withNav(controls ...string) []string {
@@ -124,12 +129,15 @@ func questionControls(more ...string) []string {
 // the app's project routes, and no other page holds one. The forms post an
 // answer, a change, a finish, a discard or a start: never a decision.
 var formRoutes = map[string]bool{
-	"GET /cards/{$}": true, "GET /projects/{$}": true, "GET /projects/{thread}": true,
+	"GET /cards/{$}": true, "GET /control/{$}": true, "GET /projects/{$}": true, "GET /projects/{thread}": true,
 	"GET /projects/{thread}/change/{node}": true, "GET /projects/{thread}/discard": true,
 }
 
 // projectAction is the address of a project form post.
 var projectAction = regexp.MustCompile(`^/projects/[0-9a-f]{16}/(answer|change|finish|discard)$`)
+
+// controlAction is the address of the post of the seat's acts on a desk.
+const controlAction = "/control/act"
 
 // checkForms fails for a form that is not a plain post to a project route of
 // the app.
@@ -147,7 +155,7 @@ func checkForms(t testing.TB, pattern, html string) {
 		attrs := el.attrs
 		action := attrs["action"]
 		ok := attrs["method"] == "post" && attrs["enctype"] == "" && attrs["target"] == "" &&
-			(action == "/projects/new" || projectAction.MatchString(action))
+			(action == "/projects/new" || action == controlAction || projectAction.MatchString(action))
 		if !ok {
 			t.Errorf("%s: a form that is not a plain post to a project route: %s", pattern, action)
 		}
@@ -355,7 +363,11 @@ func checkProblemLinks(t *testing.T, page string, retry bool) {
 func TestPageInventory(t *testing.T) {
 	// The notifier is a PushPort, so the notices' routes and controls exist;
 	// the daemon runs the interview, so the project pages exist.
-	r := newRig(t, withPush(&fakePush{}), withGenesis(&fakeGenesis{}), withChat(sampleChat()))
+	r := newRig(t, withPush(&fakePush{}), withGenesis(&fakeGenesis{}), withChat(sampleChat()),
+		withControl(&fakeControl{offered: true, state: ControlState{
+			Desks:       []ControlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner", Locked: true, BrakeOff: true}},
+			Pending:     []ControlItem{{ID: ctlStartID, Kind: "start", Principal: "desk:owner"}},
+			Credentials: []ControlCredential{{ID: "0123456789abcdef", Kind: "platform-passkey", New: true}}}}))
 	session := r.login(t)
 	for _, e := range inventory {
 		if !strings.HasPrefix(e.pattern, "GET ") {
