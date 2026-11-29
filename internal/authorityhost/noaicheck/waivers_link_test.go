@@ -2,6 +2,7 @@ package noaicheck
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -123,5 +124,64 @@ func TestStartupAliasIsKeptForCachedReads(t *testing.T) {
 		if got, ok := c.t.reads.target(name); !ok || got != "/usr/share/x/real.sh" {
 			t.Errorf("%s: target %q, usable %v", name, got, ok)
 		}
+	}
+}
+
+// A user's startup link to a file that a waiver names by its trusted name
+// is a finding of its own (no line of the waiver file names it), whichever name the scan reaches first: the
+// system's files are scanned before the homes, so the file is in the parse
+// cache when the user's link reaches it. The waiver follows only the path
+// the owner approved.
+func TestWaiverDoesNotFollowAUserLinkToAWaivedFile(t *testing.T) {
+	h := sum(unresolvableSource)
+	for name, line := range map[string]string{
+		"the trusted name is waived":         "env-source /etc/profile.d/x.sh " + h,
+		"the target of both names is waived": "env-source /usr/share/x/real.sh " + h,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := linkedFixture(t, line)
+			f.link("home/user/.profile", "/usr/share/x/real.sh")
+			if err := os.Chmod(f.abs("home/user"), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			r := newWaiverChecker(f).RunAll(nil)
+			user := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/home/user/.profile"}
+			trusted := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/etc/profile.d/x.sh"}
+			if !slices.Contains(r.Hits, user) {
+				t.Fatalf("no hit for the user's link: %v", r.Hits)
+			}
+			if got := r.ClassOf(user); got != ClassFinding {
+				t.Errorf("the user's link: class %q, hits %v", got, r.Hits)
+			}
+			if name == "the trusted name is waived" {
+				if got := r.ClassOf(trusted); got != ClassNotice {
+					t.Errorf("the trusted name: class %q", got)
+				}
+			}
+			if r.ExitStatus() != ExitAIFinding {
+				t.Errorf("exit %d, hits %v", r.ExitStatus(), r.Hits)
+			}
+		})
+	}
+}
+
+// A file the startup scan reads once has an entry for each name it was
+// reached by, so that each name is judged for a waiver.
+func TestStartupHasAnEntryForEachNameOfAFile(t *testing.T) {
+	f := linkedFixture(t, "env-source /etc/profile.d/x.sh "+sum(unresolvableSource))
+	f.link("home/user/.profile", "/usr/share/x/real.sh")
+	if err := os.Chmod(f.abs("home/user"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	c := newWaiverChecker(f)
+	startupOnly(t, c)
+	var names []string
+	for _, sf := range c.startup() {
+		if sf.p == "usr/share/x/real.sh" {
+			names = append(names, sf.at)
+		}
+	}
+	if len(names) != 2 || names[0] != "/etc/profile.d/x.sh" || names[1] != "/home/user/.profile" {
+		t.Errorf("a file read once has one startup entry for each name it was reached by: %v", names)
 	}
 }

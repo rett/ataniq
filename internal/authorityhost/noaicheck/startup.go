@@ -147,20 +147,39 @@ more:
 		}
 	}
 
-	done := map[string]bool{}
+	// first is the file read under a resolved path, and named holds each
+	// name a file was reached by, with its resolved path: a file reached
+	// by another name is not read, queued or sourced again, but the name
+	// is a startupFile of its own, with the hits of the file, so that a
+	// waiver is judged for each name (see Checker.waived): the name a user
+	// controls by a link is a finding even when the trusted name came first.
+	first := map[string]*startupFile{}
+	named := map[[2]string]bool{}
 	var queue []envFile
 	read := func(f envFile, sourced bool) {
 		p, r, err := c.loadStartup(f.rel, f.syntax)
+		at := show(clean(f.rel))
 		if p != "" {
-			if done[p] {
+			if named[[2]string{at, p}] {
 				return
 			}
-			done[p] = true
+			if o := first[p]; o != nil {
+				if b.hold(int64(len(f.rel)+len(p)) + 96) {
+					named[[2]string{at, p}] = true
+					c.su.files = append(c.su.files, &startupFile{rel: f.rel, at: at, p: p, r: r, err: err,
+						unresolved: o.unresolved, xdgBad: o.xdgBad})
+				}
+				return
+			}
 		}
 		if !b.hold(int64(len(f.rel)+len(p)) + 96) {
 			return
 		}
-		sf := &startupFile{rel: f.rel, at: show(clean(f.rel)), p: p, r: r, err: err, xdgBad: xdgBad[p]}
+		sf := &startupFile{rel: f.rel, at: at, p: p, r: r, err: err, xdgBad: xdgBad[p]}
+		if p != "" {
+			first[p] = sf
+			named[[2]string{at, p}] = true
+		}
 		c.su.files = append(c.su.files, sf)
 		if r == nil {
 			return
