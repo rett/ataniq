@@ -310,6 +310,8 @@ func TestN4(t *testing.T) {
 		}
 	})
 
+	t.Run("ApproveWithheldWhenTruncated", n4ApproveWithheld)
+
 	t.Run("BannerWhileOpen", func(t *testing.T) {
 		r := newCtlRig(t)
 		r.desk.state = ctlStateResult{
@@ -475,7 +477,8 @@ func TestN4(t *testing.T) {
 	})
 
 	t.Run("UnlockCard", func(t *testing.T) {
-		r := newCtlRig(t)
+		p := newPhoneCtlRig(t)
+		r := p.ctlRig
 		ctx := context.Background()
 		// The unlock asks the gate for the card, which the seat then reads.
 		r.desk.actCard = "cc-unlock-0001"
@@ -498,6 +501,7 @@ func TestN4(t *testing.T) {
 				t.Errorf("an unlock answered %q: %v", id, err)
 			}
 		}
+		unlockDecision(t, p, c)
 	})
 
 	t.Run("CountsLabelledReported", func(t *testing.T) {
