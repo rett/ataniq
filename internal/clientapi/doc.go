@@ -127,6 +127,43 @@
 // reads a "unsupported-protocol" answer from a server without version 2 as
 // that refusal, never retrying with version 1.
 //
+// # Attach tickets
+//
+// A handler wrapped by [Attach.Wrap] serves [OpAttachIssue] and [OpAttachOpen]
+// for a target whose capabilities list them. A desk opens one stream per attach
+// attempt, asks for a ticket with params {"v":1,"launch","mode"} and redeems
+// it on that same stream with {"v":1,"redemption","token","launch","mode"}.
+// The decoders are strict: exactly those members, spelled exactly, once each.
+// Only the "viewer" mode is issued; "writer" is "forbidden" and never reaches
+// the backend. The ticket is the issuer's private [Ticket]: principal,
+// device, session, enrollment and policy revisions, target, the full launch
+// ID, the mode, the [ConnHash] of the issuing stream and the expiry, with
+// only the hash of the token. A ticket redeemed on another stream, by another
+// principal, with a changed channel, or for another launch or mode is
+// "forbidden" and spends nothing. An unredeemed ticket ends after 30 seconds
+// ([DefaultTicketTTL], on the clock of [AttachOptions]) or with its stream
+// ([Attach.ConnClosed]); a redeemed one keeps the launch's single slot until
+// [Attach.Drain]. The first owner device to ask reserves the slot, another
+// asker is "attach-busy", and a principal below the owner is "forbidden".
+//
+// The server's recheck after a handler returns does not turn what happened
+// into a refusal. A redemption that started (the ticket is spent and
+// [AttachOptions].Redeem accepted) is answered with its acknowledgement even
+// if the capability for attach.open changed in the same call, as an
+// [Admitted] result is. A reservation whose token cannot be delivered, because
+// the principal, the capability or the stream changed while the call ran, is
+// released at once: the peer never saw the token, so it holds no slot.
+//
+// The lost reply that remains is a redemption that started on a stream whose
+// principal changed, or that ended, before the acknowledgement was written:
+// the peer is answered "forbidden" or never answered, yet the holder side was
+// told. The ticket stays spent and the slot held, as for any redemption in
+// progress, until [Attach.Drain]. The holder side, not this package,
+// reconciles it: it must drain on the end of the viewer it started, and a
+// holder that is told of a stream's end ([Attach.ConnClosed], which keeps a
+// spent ticket) or of a revocation ([Attach.Revoke], which returns the spent
+// redemptions that match) must fence and drain those redemptions itself.
+//
 // # Wire
 //
 // One JSON object per line, UTF-8, each line ended by a single LF. A request

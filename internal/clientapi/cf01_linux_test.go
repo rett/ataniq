@@ -121,6 +121,13 @@ func TestCF01(t *testing.T) {
 			t.Fatal("forged principal reached the operation handler")
 		}
 	})
+
+	for _, c := range attachCases {
+		t.Run(c.name, c.run)
+	}
+	for _, c := range attachServiceCases {
+		t.Run(c.name, c.run)
+	}
 }
 
 // The result changes the grant while the server encodes the reply, after the
