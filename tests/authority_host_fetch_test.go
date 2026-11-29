@@ -41,7 +41,7 @@ const (
 	// ahfOptsSh are the sftp options of the fetch as the helper prints them in
 	// --self-test and gives them to the shell of the unit: the key and the
 	// known_hosts file are the unit's credentials.
-	ahfOptsSh = `-F /dev/null -b - -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no`
+	ahfOptsSh = `-F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no`
 	// ahfFetchUID is the number the id stub gives the unit's dynamic user (in
 	// systemd's range for dynamic users, 61184 to 65519): no file of the test is
 	// owned by it.
@@ -49,6 +49,12 @@ const (
 	// ahfOwnedName is the name of a file the find stub takes for one owned by the
 	// dynamic uid (a test cannot chown).
 	ahfOwnedName = "ah-fetch-owned"
+	// ahfTreeCmd is the command that gives the tree digest of a release folder, as
+	// the helper prints it for a second builder.
+	ahfTreeCmd = `(cd RELEASE-FOLDER && { find . -mindepth 1 -type d -printf "d %P\n"; find . -type f ! -path ./SHA256SUMS.sig -perm /111 -printf "x %P\n"; find . -type f ! -path ./SHA256SUMS.sig ! -perm /111 -printf "f %P\n"; } | LC_ALL=C sort | sha256sum | cut -d " " -f1)`
+	// ahfForeignName is the name of an entry of the fetch folder that the find
+	// stub takes for one that the dynamic uid does not own.
+	ahfForeignName = "ah-fetch-foreign"
 )
 
 // ahfStatus is the /proc/self/status the unit's probe reads in the test mode:
@@ -90,7 +96,7 @@ func ahfOwnedStarts(root string, mounts ...string) []string {
 // ahfOpts are the sftp options of the fetch as the client gets them after the
 // shell of the unit expanded $CREDENTIALS_DIRECTORY: cred is that folder.
 func ahfOpts(cred string) string {
-	return strings.NewReplacer(`"$CREDENTIALS_DIRECTORY`, cred, `fetch-key"`, "fetch-key", `known_hosts"`, "known_hosts").Replace(ahfOptsSh)
+	return strings.NewReplacer(`"$CREDENTIALS_DIRECTORY`, cred, `fetch-key"`, "fetch-key", `known_hosts"`, "known_hosts", `batch"`, "batch").Replace(ahfOptsSh)
 }
 
 // ahArgs is an option list as the recording stub writes ssh's arguments.
@@ -101,7 +107,7 @@ func ahArgs(opts string) string {
 // ahfUnitArgs are the arguments of systemd-run, in the helper's order: the one
 // property line of the note's Revision 2. root is the prefix of the test mode,
 // empty on a host; addr is the AI host's address and host how sftp names it.
-func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []string {
+func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port, batch string) []string {
 	tool := root + "/usr/bin"
 	args := []string{"--wait", "--pipe", "--collect", "--quiet", "--expand-environment=no", "--unit=" + unit}
 	for _, p := range []string{
@@ -118,14 +124,17 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []str
 		"IPAddressDeny=any", "IPAddressAllow=" + addr, "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
 		"LoadCredential=fetch-key:" + root + "/etc/authority-host/fetch/fetch-key",
 		"LoadCredential=known_hosts:" + root + "/etc/authority-host/fetch/known_hosts",
-		"ExecStartPre=+" + tool + "/chmod 0777 " + in,
+		"LoadCredential=batch:" + batch,
+		"ExecStartPre=+" + tool + "/chown " + unit + " " + in,
+		"ExecStartPre=+" + tool + "/chmod 0700 " + in,
 		"ExecStartPre=+" + tool + `/sh -c "` + tool + "/id -u " + unit + " >" + uidFile + `"`,
+		"ExecStartPre=+" + tool + `/sh -c "` + ahfNet(root, addr, unit, okFile[:strings.LastIndex(okFile, "/")]) + `"`,
 		"ExecStartPre=" + tool + `/sh -c "` + ahfProbe(root, addr, unit) + `"`,
 		"ExecStartPre=+" + tool + `/sh -c "echo ok >` + okFile + `"`,
 	} {
 		args = append(args, "-p", p)
 	}
-	args = append(args, "--", "sh", "-c", "exec sftp "+ahfOptsSh+` "$@"`, "ah-fetch-sh")
+	args = append(args, "--", "sh", "-c", "exec sftp "+ahfOptsSh+` "$@" </dev/null`, "ah-fetch-sh")
 	if port != "" {
 		args = append(args, "-o", "Port="+port)
 	}
@@ -134,16 +143,47 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []str
 
 // The probe's own lines, one for each way the unit can be less than asked.
 const (
-	ahfMsgSeccomp = "the unit has no seccomp filter (Seccomp is not 2)"
-	ahfMsgNoNew   = "the unit can gain privileges (NoNewPrivs is not 1)"
-	ahfMsgCapBnd  = "the unit has a capability bounding set (CapBnd is not zero)"
-	ahfMsgCapEff  = "the unit has an effective capability (CapEff is not zero)"
-	ahfMsgPID1    = "the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)"
-	ahfMsgProcSys = "the unit sees /proc/sys (ProcSubset=pid is not in force)"
-	ahfMsgIDUn    = "the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)"
-	ahfMsgMemory  = "the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)"
-	ahfMsgPids    = "the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)"
+	ahfMsgSeccomp  = "the unit has no seccomp filter (Seccomp is not 2)"
+	ahfMsgNoNew    = "the unit can gain privileges (NoNewPrivs is not 1)"
+	ahfMsgCapBnd   = "the unit has a capability bounding set (CapBnd is not zero)"
+	ahfMsgCapEff   = "the unit has an effective capability (CapEff is not zero)"
+	ahfMsgPID1     = "the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)"
+	ahfMsgProcSys  = "the unit sees /proc/sys (ProcSubset=pid is not in force)"
+	ahfMsgIDUn     = "the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)"
+	ahfMsgMemory   = "the memory limit of the unit is not in force (memory.max is not 1073741824: the memory controller is not on for the unit)"
+	ahfMsgPids     = "the task limit of the unit is not in force (pids.max is not 32: the pids controller is not on for the unit)"
+	ahfMsgConnect6 = "an IPv6 connect to ::1, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force for IPv6, this host has no ::1 on its loopback, or this ssh words its connect line differently)"
+
+	// The privileged check of the unit's network: its lines.
+	ahfMsgNetSlice = "the unit is not in system.slice (its parent slices are not the ones this helper checked)"
+	ahfMsgNetDeny  = "the IPAddressDeny of the unit is not any (0.0.0.0/0 ::/0): the address rule is not what was asked for (systemctl show says the lines below)"
+	ahfMsgNetSAll  = "system.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)"
+	ahfMsgNetRAll  = "-.slice sets an IPAddressAllow, which is added to that of the unit: the unit may reach more than the AI host (systemctl show says the lines below)"
 )
+
+// ahfMsgNetAllow is the line for an IPAddressAllow that is not the AI host's address.
+func ahfMsgNetAllow(addr string) string {
+	return "the IPAddressAllow of the unit is not exactly the address of the AI host, " + addr + " (systemctl show says the lines below: an IPv6 address has to be written in fetch.conf as systemctl shows it)"
+}
+
+// ahfNet is the privileged check of the unit's network, as the helper writes it:
+// the ExecStartPre=+ before the probe. work is the helper's work folder.
+func ahfNet(root, addr, unit, work string) string {
+	tool := root + "/usr/bin"
+	full := "/32"
+	if strings.Contains(addr, ":") {
+		full = "/128"
+	}
+	show, grep := tool+"/systemctl show", tool+"/grep"
+	step := func(test, msg, file string) string {
+		return test + ` || { echo \"ah-fetch probe: ` + msg + `\" >&2; ` + tool + `/cat ` + file + ` >&2; exit 1; }; `
+	}
+	return step(show+" -p Slice --value "+unit+".service >"+work+"/net.slice && "+grep+" -Fxq system.slice "+work+"/net.slice", ahfMsgNetSlice, work+"/net.slice") +
+		step(show+" -p IPAddressDeny --value "+unit+".service >"+work+"/net.deny && { "+grep+` -Fxq \"0.0.0.0/0 ::/0\" `+work+"/net.deny || "+grep+` -Fxq \"::/0 0.0.0.0/0\" `+work+"/net.deny; }", ahfMsgNetDeny, work+"/net.deny") +
+		step(show+" -p IPAddressAllow --value "+unit+".service >"+work+"/net.allow && { "+grep+" -Fxq "+addr+" "+work+"/net.allow || "+grep+" -Fxq "+addr+full+" "+work+"/net.allow; }", ahfMsgNetAllow(addr), work+"/net.allow") +
+		step(show+" -p IPAddressAllow --value -- system.slice >"+work+"/net.sallow && "+grep+` -Eqx \"\" `+work+"/net.sallow && ! "+grep+" -Eq . "+work+"/net.sallow", ahfMsgNetSAll, work+"/net.sallow") +
+		step(show+" -p IPAddressAllow --value -- -.slice >"+work+"/net.rallow && "+grep+` -Eqx \"\" `+work+"/net.rallow && ! "+grep+" -Eq . "+work+"/net.rallow", ahfMsgNetRAll, work+"/net.rallow")
+}
 
 // ahfMsgConnect is the probe's line for a connect that was not stopped.
 func ahfMsgConnect(probeAddr string) string {
@@ -177,7 +217,9 @@ func ahfProbe(root, addr, unit string) string {
 		step(tool+"/grep -Fxq 1073741824 "+cg+"/memory.max", ahfMsgMemory) +
 		step(tool+"/grep -Fxq 32 "+cg+"/pids.max", ahfMsgPids) +
 		step(tool+"/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 "+probeAddr+
-			` 2>&1 </dev/null | `+tool+`/grep -Eqx \"ssh: connect to host `+probeAddr+` port 9: (Operation not permitted|Connection timed out)\"`, ahfMsgConnect(probeAddr))
+			` 2>&1 </dev/null | `+tool+`/grep -Eqx \"ssh: connect to host `+probeAddr+` port 9: (Operation not permitted|Connection timed out)\"`, ahfMsgConnect(probeAddr)) +
+		step(tool+"/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P 9 "+`\"[::1]\"`+
+			` 2>&1 </dev/null | `+tool+`/grep -Eqx \"ssh: connect to host ::1 port 9: (Operation not permitted|Connection timed out)\"`, ahfMsgConnect6)
 }
 
 // ahfBracket is a line of the call record: each argument in brackets.
@@ -352,7 +394,10 @@ case " $* " in
   *' -P 9 '*)
     printf 'probe-connect [%s]\n' "$*" >>'@CALLS@'
     for h; do :; done
-    case "$(cat "$CTL/probe-connect" 2>/dev/null)" in
+    h=${h#[}; h=${h%]}
+    pc=probe-connect
+    [ "$h" != ::1 ] || pc=probe-connect-v6
+    case "$(cat "$CTL/$pc" 2>/dev/null)" in
       refused) echo "ssh: connect to host $h port 9: Connection refused" >&2; exit 255 ;;
       timeout) echo "ssh: connect to host $h port 9: Connection timed out" >&2; exit 255 ;;
       banner) echo "kex_exchange_identification: Connection timed out during banner exchange" >&2; echo "Connection to $h port 9 timed out" >&2; exit 255 ;;
@@ -365,7 +410,10 @@ case " $* " in
     exit 255
     ;;
 esac
-` + ahfRec + `read -r cmd f1 f2 src dest
+` + ahfRec + `b=; prev=
+for a; do [ "$prev" != -b ] || b=$a; prev=$a; done
+read -r cmd f1 f2 src dest <"$b"
+printf 'sftp-stdin bytes=%s\n' "$(cat | wc -c)" >>'@CALLS@'
 printf 'batch [%s] [%s] [%s] [%s] [%s]\n' "$cmd" "$f1" "$f2" "$src" "$dest" >>'@CALLS@'
 t0=no; t1=no; t2=no; ct=no
 [ -t 0 ] && t0=yes
@@ -375,12 +423,18 @@ t0=no; t1=no; t2=no; ct=no
 printf 'sftp-tty stdin=%s stdout=%s stderr=%s ctty=%s\n' "$t0" "$t1" "$t2" "$ct" >>'@CALLS@'
 printf 'sftp-cred dir=%s key=%s known=%s\n' "$CREDENTIALS_DIRECTORY" "$(cat "$CREDENTIALS_DIRECTORY/fetch-key" 2>&1)" "$(cat "$CREDENTIALS_DIRECTORY/known_hosts" 2>&1)" >>'@CALLS@'
 printf 'sftp-folder mode=%s\n' "$('@STAT@' -c %a "${dest%/*}")" >>'@CALLS@'
+if [ -f "$CTL/sftp-open" ]; then chmod 0777 "${dest%/*}"; fi
+if [ -f "$CTL/sftp-foreign" ]; then : >"${dest%/*}/@FOREIGN@-x"; fi
 if [ -f "$CTL/sftp-noise" ]; then cat "$CTL/sftp-noise"; cat "$CTL/sftp-noise" >&2; fi
 if [ -f "$CTL/sftp-hold" ]; then sleep 30 & echo $! >"$CTL/holder.pid"; date +%s%N >"$CTL/sftp-done"; fi
 if [ -f "$CTL/sftp-wait" ]; then
   : >"$CTL/sftp-started"
   i=0
   while [ -f "$CTL/sftp-wait" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+fi
+if [ -f "$CTL/sftp-entries" ]; then
+  n=$(cat "$CTL/sftp-entries"); i=0
+  while [ "$i" -lt "$n" ]; do : >"${dest%/*}/e$i"; i=$((i + 1)); done
 fi
 if [ -f "$CTL/sftp-rc" ]; then
   cat "$CTL/sftp-msg" >&2
@@ -397,7 +451,9 @@ exec '@CP@' -a --sparse=always '@EXPORT@'/"$id" "$dest"
 	// recorded. The unit counts as active while it runs.
 	ahfStubSystemdRun = `#!/bin/sh
 CTL='@CTL@'
-` + ahfRec + `unit=; pre=; rt=
+` + ahfRec + `printf 'systemd-run-stdin bytes=%s tty=%s\n' "$(cat | wc -c)" "$([ -t 0 ] && echo yes || echo no)" >>'@CALLS@'
+rm -f "$CTL/seen-allow" "$CTL/seen-deny"
+unit=; pre=; rt=
 while [ $# -gt 0 ]; do
   case "$1" in
     --unit=*) unit=${1#--unit=} ;;
@@ -410,6 +466,8 @@ while [ $# -gt 0 ]; do
           cat "$src" >"$CTL/cred/$name" || exit 1
           ;;
         RuntimeMaxSec=*) rt=${1#RuntimeMaxSec=} ;;
+        IPAddressAllow=*) echo "${1#IPAddressAllow=}" >>"$CTL/seen-allow" ;;
+        IPAddressDeny=*) echo "${1#IPAddressDeny=}" >>"$CTL/seen-deny" ;;
         ExecStartPre=+*) pre="$pre${1#ExecStartPre=+}
 " ;;
         ExecStartPre=*) pre="$pre${1#ExecStartPre=}
@@ -455,6 +513,30 @@ CTL='@CTL@'
     printf 'systemd %s (%s.1-1-test)\n+PAM +AUDIT +SELINUX\n' "$v" "$v"
     exit 0
     ;;
+  show)
+    # What systemd says of the unit it was started with (the stub of systemd-run
+    # kept the allow and deny it was given), and of its parent slices.
+    for last; do :; done
+    prop=; prev=
+    for a; do [ "$prev" != -p ] || prop=$a; prev=$a; done
+    case "$last" in
+      system.slice) printf '%s\n' "$(cat "$CTL/show-slice-allow" 2>/dev/null)"; exit 0 ;;
+      -.slice) printf '%s\n' "$(cat "$CTL/show-root-allow" 2>/dev/null)"; exit 0 ;;
+    esac
+    case "$prop" in
+      Slice) if [ -f "$CTL/show-slice" ]; then cat "$CTL/show-slice"; else echo system.slice; fi ;;
+      IPAddressDeny)
+        if [ -f "$CTL/show-deny" ]; then cat "$CTL/show-deny"
+        elif grep -qx any "$CTL/seen-deny" 2>/dev/null; then echo '0.0.0.0/0 ::/0'
+        else echo; fi
+        ;;
+      IPAddressAllow)
+        if [ -f "$CTL/show-allow" ]; then cat "$CTL/show-allow"
+        else v=; while IFS= read -r l; do v="$v${v:+ }$l"; done <"$CTL/seen-allow" 2>/dev/null; printf '%s\n' "$v"; fi
+        ;;
+    esac
+    exit 0
+    ;;
   stop)
     for f in hang.pid holder.pid; do
       if [ -f "$CTL/$f" ] && [ ! -f "$CTL/$f.ended" ]; then
@@ -491,26 +573,76 @@ exec '@ID@' "$@"
 	// The find stub stands in for files of the dynamic user: a test that cannot
 	// chown plants files named ah-fetch-owned*, and a find that is asked for the
 	// user's number looks for those names instead. Every such find is recorded.
+	// A find that asks for the entries the uid does not own (! -uid) is the check
+	// of the fetch folder: it is recorded as find-foreign and looks for names
+	// ah-fetch-foreign* instead.
 	ahfStubFind = `#!/bin/sh
-prev=; hit=no
-for a; do if [ "$prev" = -uid ] && [ "$a" = '` + ahfFetchUID + `' ]; then hit=yes; fi; prev=$a; done
-if [ "$hit" = yes ]; then
+prev=; pp=; hit=no; neg=no
+if [ -f '@CTL@/find-any-fail' ]; then
+  pat=$(cat '@CTL@/find-any-fail')
+  case "$*" in *"$pat"*) echo "find: simulated failure" >&2; exit 1 ;; esac
+fi
+for a; do
+  if [ "$prev" = -uid ]; then
+    if [ "$pp" = '!' ]; then neg=yes; elif [ "$a" = '` + ahfFetchUID + `' ]; then hit=yes; fi
+  fi
+  pp=$prev; prev=$a
+done
+if [ "$neg" = yes ]; then
+  { printf 'find-foreign'; for a; do printf ' [%s]' "$a"; done; printf '\n'; } >>'@CALLS@'
+  i=$#
+  while [ "$i" -gt 0 ]; do
+    if [ "$1" = '!' ] && [ "$2" = -uid ]; then set -- "$@" -name '@FOREIGN@*'; shift 3; i=$((i - 3)); else set -- "$@" "$1"; shift; i=$((i - 1)); fi
+  done
+elif [ "$hit" = yes ]; then
 ` + ahfRec + `  [ ! -f '@CTL@/find-hang' ] || exec sleep 60
+  if [ -f '@CTL@/find-fail' ]; then
+    pat=$(cat '@CTL@/find-fail')
+    case "$*" in *"$pat"*) echo "find: '$pat': Permission denied" >&2; exit 1 ;; esac
+  fi
   i=$#
   while [ "$i" -gt 0 ]; do
     if [ "$1" = -uid ] && [ "$2" = '` + ahfFetchUID + `' ]; then set -- "$@" -name '@OWNED@*'; shift 2; i=$((i - 2)); else set -- "$@" "$1"; shift; i=$((i - 1)); fi
   done
+  if [ -f '@CTL@/find-mkdir-unexpected' ]; then
+    for d in '@STATE@'/work.*; do mkdir "$d/unexpected.txt"; done
+  fi
+  if [ -f '@CTL@/find-rcdir' ]; then
+    for d in '@STATE@'/work.*; do rm -f "$d/owned.rc"; mkdir "$d/owned.rc"; done
+  fi
+  '@FIND@' "$@"
+  rc=$?
+  if [ -f '@CTL@/find-stderr' ]; then cat '@CTL@/find-stderr' >&2; fi
+  if [ -f '@CTL@/find-rc' ]; then exit "$(cat '@CTL@/find-rc')"; fi
+  exit $rc
 fi
 exec '@FIND@' "$@"
+`
+	// The tools of the comparison with the live release fail (status 2) when a
+	// ctl file named for the tool holds a text that their arguments contain.
+	ahfStubFailing = `#!/bin/sh
+if [ -f '@CTL@/fail-@NAME@' ]; then
+  pat=$(cat '@CTL@/fail-@NAME@')
+  case "$*" in *"$pat"*) echo "@NAME@: simulated failure" >&2; exit 2 ;; esac
+fi
+exec '@REAL@' "$@"
 `
 	ahfStubSetsid = `#!/bin/sh
 ` + ahfRec + `exec '@SETSID@' "$@"
 `
+	// The cp stub records the mode of the folder the stage is copied from: a
+	// fetch folder that is not 0700 then is one that was left open.
 	ahfStubCp = `#!/bin/sh
-` + ahfRec + `exec '@CP@' "$@"
+` + ahfRec + `if [ "$1" = -R ]; then
+  for a; do pre=$last; last=$a; done
+  s=${pre%/.}
+  printf 'cp-folder mode=%s\n' "$('@STAT@' -c %a "${s%/*}")" >>'@CALLS@'
+fi
+exec '@CP@' "$@"
 `
 	ahfStubQuiet = `#!/bin/sh
 ` + ahfRec + `[ ! -f '@CTL@/@NAME@-fail' ] || exit 1
+[ "$1" != root:root ] || [ ! -f '@CTL@/chown-back-fail' ] || exit 1
 exit 0
 `
 	// The mount stub fails for every target with mount-fail.
@@ -599,14 +731,17 @@ func newAhf(t *testing.T) *ahfFix {
 	ahfRelease(t, filepath.Join(f.export, ahfID), 17, nil)
 
 	bin := filepath.Join(f.root, "usr/bin")
-	for _, name := range strings.Fields("cat chmod cmp comm cut date diff du env flock grep head mkdir mktemp rm sed sh sha256sum sleep sort timeout wc") {
+	for _, name := range strings.Fields("cat chmod cmp date du env flock grep head mkdir mktemp rm sh sha256sum sleep timeout wc") {
 		if err := os.Symlink(ahfTool(t, name), filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@EXPORT@", f.export, "@CP@", ahfTool(t, "cp"), "@SETSID@", ahfTool(t, "setsid"), "@FIND@", ahfTool(t, "find"), "@ID@", ahfTool(t, "id"), "@ROOT@", f.root, "@STAT@", ahfTool(t, "stat"), "@WC@", ahfTool(t, "wc"), "@STATE@", f.state, "@OWNED@", ahfOwnedName)
+	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@EXPORT@", f.export, "@CP@", ahfTool(t, "cp"), "@SETSID@", ahfTool(t, "setsid"), "@FIND@", ahfTool(t, "find"), "@ID@", ahfTool(t, "id"), "@ROOT@", f.root, "@STAT@", ahfTool(t, "stat"), "@WC@", ahfTool(t, "wc"), "@STATE@", f.state, "@OWNED@", ahfOwnedName, "@FOREIGN@", ahfForeignName)
 	stub := func(path, name, body string) {
 		ahfWrite(t, path, fill.Replace(strings.NewReplacer("@NAME@", name).Replace(body)), 0o755)
+	}
+	for _, name := range []string{"comm", "cut", "diff", "sed", "sort"} {
+		ahfWrite(t, filepath.Join(bin, name), strings.NewReplacer("@NAME@", name, "@REAL@", ahfTool(t, name), "@CTL@", f.ctl).Replace(ahfStubFailing), 0o755)
 	}
 	stub(filepath.Join(bin, "sftp"), "sftp", ahfStubSftp)
 	stub(filepath.Join(bin, "systemd-run"), "systemd-run", ahfStubSystemdRun)
@@ -786,17 +921,18 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		lines := strings.Split(string(out), "\n")
 		// The one systemd-run line, with its placeholders: the line a pull runs.
-		unitLine := "setsid -w systemd-run " + ahfShell(ahfUnitArgs("", "ah-fetch-SUFFIX", "FETCH-FOLDER", "WORK-FOLDER/fetch.uid", "WORK-FOLDER/probe.ok", "AI-HOST-ADDR", "AI-HOST-ADDR", ""))
+		unitLine := "setsid -w systemd-run " + ahfShell(ahfUnitArgs("", "ah-fetch-SUFFIX", "FETCH-FOLDER", "WORK-FOLDER/fetch.uid", "WORK-FOLDER/probe.ok", "AI-HOST-ADDR", "AI-HOST-ADDR", "", "WORK-FOLDER/batch")) + " </dev/null"
 		for _, want := range []string{
 			"sftp: sftp " + ahfOptsSh + " [-o Port=PORT] ah-releases@AI-HOST-ADDR",
 			"tools: " + ahfTools,
 			"fetch folder: /run/ah-fetch-in (tmpfs " + ahfMountOpts + ")",
 			"fetch key and known_hosts: /etc/authority-host/fetch/fetch-key and /etc/authority-host/fetch/known_hosts, by LoadCredential= only",
-			"fetch: " + unitLine + ", batch: get -R -p /releases/ID FETCH-FOLDER/ID",
-			"second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in 61184-65519, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems), at most 300 s; the count is printed and the list is written to /var/lib/ah-fetch/owned.list",
-			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
+			"fetch: " + unitLine + ", batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID",
+			"second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in 61184-65519, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems; a writable FUSE mount is looked at by a find of its own, and one that cannot be looked at is named and stops the run), at most 300 s in all; a look is clean only when every find recorded a status of 0 and wrote nothing on its standard error (any other status, no status or any standard error stops the run); the count is printed and the list is written to /var/lib/ah-fetch/owned.list",
+			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out), over IPv4 (127.0.0.1) and over IPv6 (::1); a privileged step before it (ExecStartPre=+) reads systemctl show and stops the unit unless it is in system.slice, its IPAddressDeny is any (0.0.0.0/0 ::/0), its IPAddressAllow is the AI host's address and nothing else, and neither system.slice nor -.slice sets an IPAddressAllow; the privileged step after the probe writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
 			"hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace",
 			"timeout: a fetch took longer than 600 s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)",
+			"tree digest: a second builder runs, in the folder of his own build of the release, " + ahfTreeCmd + "; it must match the tree sha256 shown next to the SHA256SUMS one (executable bits and folders, which SHA256SUMS does not cover); both digests have to match",
 			"limits: 20000 entries, 2 GiB in all, 512 MiB per file, 128 bytes per name, 16 folders deep, 512 bytes per path; a counter jump above 8 needs --counter-jump N",
 			"manifest values: go_version, built_on and package_snapshot match ^[A-Za-z0-9._:+-]{1,128}$",
 			"sign: env -i PATH=... LC_ALL=C ssh-keygen -Y sign -f SIGN-KEY -n authority-host-release STAGE/SHA256SUMS (SIGN-KEY default /root/ataniq-signing/owner_ed25519)",
@@ -1030,25 +1166,52 @@ func TestAuthorityHostFetch(t *testing.T) {
 				t.Errorf("the fetch folder is in a home: %s", dest)
 			}
 		}
-		// The folder is root's and no one else's (0700) until the unit starts: the
-		// unit's own privileged step opens it, so it is writable to the dynamic user
-		// through the unit and no standing account owns it. It is the only place
-		// the unit may write.
-		if got := f.called("chown ["); len(got) != 1 || strings.Contains(got[0], f.mnt) {
-			t.Errorf("chown: %v", got)
-		}
-		if got := f.called("sftp-folder "); len(got) != 1 || got[0] != "sftp-folder mode=777" {
+		// The folder is root's and 0700 until the unit starts: the unit's own
+		// privileged step gives it to the unit's user and no one else (it is never
+		// open to others), and it is the only place the unit may write.
+		folder := filepath.Dir(dest)
+		if got := f.called("sftp-folder "); len(got) != 1 || got[0] != "sftp-folder mode=700" {
 			t.Errorf("the folder when the client starts: %v", got)
 		}
 		run := f.called("systemd-run ")
 		if len(run) != 1 {
 			t.Fatalf("systemd-run: %v", run)
 		}
+		unit := regexp.MustCompile(`\[--unit=(ah-fetch-[A-Za-z0-9]{8})\]`).FindStringSubmatch(run[0])[1]
 		if n := strings.Count(run[0], "[ReadWritePaths="); n != 1 || !strings.Contains(run[0], "[ReadWritePaths="+f.mnt+"] ") {
 			t.Errorf("the unit may write elsewhere than the fetch tmpfs: %s", run[0])
 		}
-		if !strings.Contains(run[0], "[ExecStartPre=+"+f.root+"/usr/bin/chmod 0777 "+filepath.Dir(dest)+"]") {
-			t.Errorf("the unit's own step does not open the folder: %s", run[0])
+		for _, want := range []string{"[ExecStartPre=+" + f.root + "/usr/bin/chown " + unit + " " + folder + "]", "[ExecStartPre=+" + f.root + "/usr/bin/chmod 0700 " + folder + "]"} {
+			if strings.Count(run[0], want) != 1 {
+				t.Errorf("the unit's own step does not give the folder to the unit's user and 0700 (%s): %s", want, run[0])
+			}
+		}
+		// Nothing makes it open to others: no 0777, no go+w, no a+w, no sticky bit.
+		for _, m := range regexp.MustCompile(`chmod ([^ \]]+)`).FindAllStringSubmatch(run[0], -1) {
+			if m[1] != "0700" {
+				t.Errorf("the unit's steps give the folder the mode %s, not 0700: %s", m[1], run[0])
+			}
+		}
+		// It goes to the unit's user, and back to root as soon as the unit is gone
+		// and before anything reads it (the scan, the copy).
+		chowns := f.called("chown [")
+		if len(chowns) != 3 || chowns[0] != "chown ["+unit+"] ["+folder+"]" || chowns[1] != "chown [root:root] ["+folder+"]" || !strings.HasPrefix(chowns[2], "chown [-R] [root:root] ["+f.state+"/"+ahfID+".") {
+			t.Errorf("chown: %v", chowns)
+		}
+		iUnitChown, iBack, iActive, iFind, iCpAt := f.index("chown ["+unit+"]", 0), f.index("chown [root:root] ["+folder+"]", 0), f.index("systemctl [is-active]", 0), f.index("find ", 0), f.index("cp ", 0)
+		if !(0 <= iUnitChown && iUnitChown < f.index("sftp ", 0) && f.index("sftp ", 0) < iActive && iActive < iBack && iBack < iFind && iFind < iCpAt) {
+			t.Errorf("order: chown to the unit %d, sftp %d, is-active %d, chown back %d, scan %d, cp %d\n%v", iUnitChown, f.index("sftp ", 0), iActive, iBack, iFind, iCpAt, f.callLines())
+		}
+		if got := f.called("cp-folder "); len(got) != 1 || got[0] != "cp-folder mode=700" {
+			t.Errorf("the folder when the copy starts: %v", got)
+		}
+		// The fetch's entries are checked against the unit's uid, once, after the scan
+		// for stray files and before the copy.
+		if got := f.called("find-foreign "); len(got) != 1 || !strings.Contains(got[0], "[!] [-uid] ["+ahfFetchUID+"]") || !strings.HasPrefix(got[0], "find-foreign ["+folder+"]") {
+			t.Errorf("the check of who owns the fetch's entries: %v", got)
+		}
+		if iForeign := f.index("find-foreign ", 0); !(iFind < iForeign && iForeign < iCpAt) {
+			t.Errorf("order: scan %d, owner check %d, cp %d", iFind, iForeign, iCpAt)
 		}
 		iMount, iSftp, iCp, iUmount := f.index("mount ", 0), f.index("sftp ", 0), f.index("cp ", 0), f.index("umount ", 0)
 		if !(iMount >= 0 && iMount < iSftp && iSftp < iCp && iCp < iUmount) {
@@ -1063,6 +1226,71 @@ func TestAuthorityHostFetch(t *testing.T) {
 		out, code := f2.pull("")
 		f2.refused(out, code, "is already mounted")
 		f2.never("mount ", "sftp ", "umount ")
+	})
+
+	t.Run("FetchFolderIsNeverOpenToOthers", func(t *testing.T) {
+		// A client that opens the folder to everyone while it runs (it owns it then)
+		// finds it closed again, to root only, before anything reads it.
+		f := newAhf(t)
+		f.ctlSet("sftp-open", "")
+		if out, code := f.pull(ahfAll); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		if got := f.called("cp-folder "); len(got) != 1 || got[0] != "cp-folder mode=700" {
+			t.Errorf("the folder was not closed before the copy: %v", got)
+		}
+		if got := f.called("chown [root:root] ["); len(got) != 1 {
+			t.Errorf("the folder was not given back to root: %v", f.called("chown ["))
+		}
+
+		// An entry that the unit's uid does not own was put there by another account:
+		// refused, nothing copied, and the fetch folder is gone.
+		g := newAhf(t)
+		g.ctlSet("sftp-foreign", "")
+		out, code := g.pull(ahfAll)
+		g.refused(out, code, "another account wrote there")
+		if !strings.Contains(out, "("+ahfForeignName+"-x)") || !strings.Contains(out, "treat the accounts of this host as hostile") {
+			t.Errorf("the entry is not named, or the host is not called hostile:\n%s", out)
+		}
+		g.never("cp ", "chown [-R]")
+		if len(g.called("umount ")) != 1 {
+			t.Errorf("the tmpfs was not unmounted: %v", g.callLines())
+		}
+		if entries, _ := os.ReadDir(g.mnt); len(entries) != 0 {
+			t.Errorf("the fetch folder is left: %v", entries)
+		}
+		// A foreign entry anywhere in the tree counts, not only at the top.
+		h := newAhf(t)
+		h.replaceRelease(func(m map[string]string) { m["share/"+ahfForeignName+"-deep"] = "x\n" })
+		out, code = h.pull(ahfAll)
+		h.refused(out, code, "another account wrote there")
+
+		// A name with a control byte is not printed raw.
+		k := newAhf(t)
+		k.replaceRelease(func(m map[string]string) { m["share/"+ahfForeignName+"-\x1b[2J"] = "x\n" })
+		out, code = k.pull(ahfAll)
+		k.refused(out, code, "another account wrote there")
+		if strings.Contains(out, "\x1b") {
+			t.Errorf("a raw escape byte in the output: %q", out)
+		}
+
+		// The folder that cannot be given back to root is no go.
+		n := newAhf(t)
+		n.ctlSet("chown-back-fail", "")
+		out, code = n.pull(ahfAll)
+		n.refused(out, code, "cannot give the fetch folder back to root")
+		n.never("cp ", "find-foreign ")
+		if len(n.called("umount ")) != 1 {
+			t.Errorf("the tmpfs was not unmounted: %v", n.callLines())
+		}
+
+		// A failed fetch does not look at the folder's entries (nothing is staged).
+		m := newAhf(t)
+		m.ctlSet("sftp-rc", "1")
+		m.ctlSet("sftp-msg", "boom\n")
+		out, code = m.pull("")
+		m.refused(out, code, "the fetch failed (systemd-run exit 1)")
+		m.never("find-foreign ")
 	})
 
 	t.Run("RefusesTooManyEntriesBeforeCopy", func(t *testing.T) {
@@ -1208,12 +1436,30 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		// The client of systemd-run has no controlling terminal (setsid -w), and
-		// the unit's own client gets no terminal either: its input is the batch.
+		// the unit's own client gets no terminal either, and no input at all: the
+		// unit, systemd-run's own stdin and the client's are /dev/null, and the batch
+		// is a credential the client reads with -b.
 		if got := f.called("setsid [-w] [systemd-run] [--wait] [--pipe] [--collect] [--quiet] ["); len(got) != 1 {
 			t.Errorf("setsid: %v", f.called("setsid "))
 		}
 		if got := f.called("sftp-tty "); len(got) != 1 || got[0] != "sftp-tty stdin=no stdout=no stderr=no ctty=no" {
 			t.Errorf("the fetch's terminals: %v", got)
+		}
+		if got := f.called("systemd-run-stdin "); len(got) != 1 || got[0] != "systemd-run-stdin bytes=0 tty=no" {
+			t.Errorf("what the unit gets as input: %v", got)
+		}
+		if got := f.called("sftp-stdin "); len(got) != 1 || got[0] != "sftp-stdin bytes=0" {
+			t.Errorf("what the client gets as input: %v", got)
+		}
+		batch := f.called("batch ")
+		if len(batch) != 1 || !strings.HasPrefix(batch[0], "batch [get] [-R] [-p] [/releases/"+ahfID+"] [") {
+			t.Fatalf("batch: %v", batch)
+		}
+		if got := string(ahfRead(t, filepath.Join(f.ctl, "cred", "batch"))); got != "get -R -p /releases/"+ahfID+" "+strings.TrimSuffix(strings.TrimPrefix(batch[0], "batch [get] [-R] [-p] [/releases/"+ahfID+"] ["), "]")+"\n" {
+			t.Errorf("the batch credential: %q", got)
+		}
+		if run := f.called("systemd-run "); len(run) != 1 || !strings.Contains(run[0], "[LoadCredential=batch:"+f.state+"/work.") || !strings.Contains(run[0], ` "$@" </dev/null]`) {
+			t.Errorf("the batch is no credential of the unit, or the client's input is not /dev/null: %v", run)
 		}
 		// Its output went to the log, which is gone when the helper has ended.
 		if _, err := os.Stat(filepath.Join(f.state, "fetch.out")); err == nil {
@@ -1562,7 +1808,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			}
 		}
 		// The digest and the count are said again just above the prompt.
-		if !strings.Contains(out, "SHA256SUMS sha256: "+hex.EncodeToString(digest[:])+"\n1 unexpected changes: read each one, or compare a second builder's digest, before signing\ntype the release ID to sign it") {
+		if !strings.Contains(out, "SHA256SUMS sha256: "+hex.EncodeToString(digest[:])+"\ntree sha256:       ") || !strings.Contains(out, "\n1 unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing\ntype the release ID to sign it") {
 			t.Errorf("no recap above the prompt:\n%s", out)
 		}
 		if n := strings.Count(out, "SHA256SUMS sha256: "+hex.EncodeToString(digest[:])); n != 2 {
@@ -2290,7 +2536,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		// A release that is not exported.
 		f.ctlClear("sftp-rc")
 		out, code = f.run("", "0018-ab12cd3")
-		f.refused(out, code, "is not in the AI host's export folder")
+		f.refused(out, code, "the AI host's output says release 0018-ab12cd3 is not in its export folder (its words, not a check of this helper")
 		// An exit code of 124, 137 or 143 after a short time is no timeout: the AI
 		// host can make the client exit with any of them at once, so the verdict
 		// is the measured time's alone, and the message says whose code it is.
@@ -2387,7 +2633,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("the expected keys are not listed:\n%s", out)
 		}
 		// The count and the digest are repeated above the prompt.
-		if !strings.Contains(out, "2 unexpected changes: read each one, or compare a second builder's digest, before signing\ntype the release ID to sign it") {
+		if !strings.Contains(out, "2 unexpected changes: read each one, or compare a second builder's digests (both: SHA256SUMS and tree), before signing\ntype the release ID to sign it") {
 			t.Errorf("no recap above the prompt:\n%s", out)
 		}
 		// go_version, built_on, a key that is added and a key that is removed.
@@ -2677,7 +2923,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		unit, in := m[1], batch[1]
 		// The whole line, as the helper's one place builds it, and the line --self-test prints.
-		args := ahfUnitArgs(f.root, unit, in, f.state+"/work."+m[2]+"/fetch.uid", f.state+"/work."+m[2]+"/probe.ok", ahfHost, ahfHost, "2222")
+		args := ahfUnitArgs(f.root, unit, in, f.state+"/work."+m[2]+"/fetch.uid", f.state+"/work."+m[2]+"/probe.ok", ahfHost, ahfHost, "2222", f.state+"/work."+m[2]+"/batch")
 		if want := "systemd-run " + ahfBracket(args); run[0] != want {
 			t.Errorf("systemd-run\n%s\nwant\n%s", run[0], want)
 		}
@@ -2784,6 +3030,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		for _, line := range f.called("systemctl ") {
 			if line == "systemctl [--version]" {
+				continue
+			}
+			if strings.HasPrefix(line, "systemctl [show] ") {
+				// The privileged check of the network asks about the unit and its parent slices.
+				if !strings.HasSuffix(line, "["+unit+".service]") && !strings.HasSuffix(line, "[system.slice]") && !strings.HasSuffix(line, "[-.slice]") {
+					t.Errorf("systemctl show asks about another unit: %s", line)
+				}
 				continue
 			}
 			if !strings.Contains(line, "["+unit+".service]") {
@@ -2909,7 +3162,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		// Other addresses of the family go through: IPv4 and IPv6, the allow is the bare
 		// address, the client names an IPv6 host in brackets.
-		for _, addr := range []string{"255.255.255.255", "10.0.0.1", "0.0.0.0", "2001:db8::1", "::1", "::", "1::", "1:2:3:4:5:6:7:8", "2001:db8:0:0:0:0:0:1", "fe80::1", "1:2:3:4:5:6:7::"} {
+		for _, addr := range []string{"255.255.255.255", "10.0.0.1", "0.0.0.0", "2001:db8::1", "::", "1::", "1:2:3:4:5:6:7:8", "2001:db8:0:0:0:0:0:1", "fe80::1", "1:2:3:4:5:6:7::"} {
 			forms := []string{addr}
 			if strings.Contains(addr, ":") {
 				forms = append(forms, "["+addr+"]") // a bracket is only for an IPv6 address
@@ -2930,6 +3183,25 @@ func TestAuthorityHostFetch(t *testing.T) {
 				if len(run) != 1 || !strings.Contains(run[0], "[-p] [IPAddressAllow="+addr+"] [") || !strings.HasSuffix(run[0], " [ah-releases@"+host+"]") {
 					t.Errorf("AI_HOST=%s: %v", form, run)
 				}
+			}
+		}
+		// ::1 is the address the unit's own check connects to over IPv6 to see its
+		// rule hold, in any spelling: an AI host there is refused, nothing is started.
+		for _, loop := range []string{"::1", "[::1]", "0:0:0:0:0:0:0:1", "0::1", "::0001", "0000:0:0::1"} {
+			g := newAhf(t)
+			ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST="+loop+"\n", 0o600)
+			out, code := g.pull(ahfAll)
+			if code != 2 || !strings.Contains(out, "AI_HOST is ::1, the address the unit's own check connects to over IPv6") {
+				t.Errorf("AI_HOST=%s: exit %d\n%s", loop, code, out)
+			}
+			g.never("mount ", "systemd-run ", "sftp ", "systemctl ")
+		}
+		// Not ::1: an address that only looks like it.
+		for _, near := range []string{"1::1", "::2", "::1:0", "fe80::1", "2001:db8::1"} {
+			g := newAhf(t)
+			ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST="+near+"\n", 0o600)
+			if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+				t.Errorf("AI_HOST=%s: exit %d\n%s", near, code, out)
 			}
 		}
 		// A name is refused, so are text that is no address and an address that
@@ -2959,6 +3231,128 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST=ai-host.example.invalid\n", 0o600)
 		if out, code := g.pull(ahfAll); code != 2 || !strings.Contains(out, "AI_HOST must be an IPv4 address or an IPv6 address") {
 			t.Errorf("a name: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("NetworkRuleIsReadFromSystemd", func(t *testing.T) {
+		// A privileged step of the unit (outside its sandbox, so it can ask systemd)
+		// reads what systemd says of the unit and of its parent slices before the
+		// probe connects, and stops the unit unless the rule is the AI host's address
+		// and nothing else.
+		f := newAhf(t)
+		if out, code := f.pull(ahfAll); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		run := f.called("systemd-run ")[0]
+		unit := regexp.MustCompile(`\[--unit=(ah-fetch-[A-Za-z0-9]{8})\]`).FindStringSubmatch(run)[1]
+		work := f.state + "/work." + strings.TrimPrefix(unit, "ah-fetch-")
+		net := "[-p] [ExecStartPre=+" + f.root + `/usr/bin/sh -c "` + ahfNet(f.root, ahfHost, unit, work) + `"]`
+		probe := "[-p] [ExecStartPre=" + f.root + `/usr/bin/sh -c "` + ahfProbe(f.root, ahfHost, unit) + `"]`
+		if strings.Count(run, net) != 1 || strings.Index(run, net) > strings.Index(run, probe) || strings.Index(run, net) < strings.Index(run, "[ExecStartPre=+"+f.root+"/usr/bin/sh -c \""+f.root+"/usr/bin/id -u") {
+			t.Errorf("the check of the network is not once, privileged, after the uid step and before the probe:\n%s", run)
+		}
+		// It holds nothing that systemd would read as a quote, a variable or a
+		// specifier (the same bare-text rule as the probe's).
+		if bare := strings.ReplaceAll(ahfNet(f.root, ahfHost, unit, work), `\"`, ""); strings.ContainsAny(bare, "$%\\'`") {
+			t.Errorf("the check of the network holds a $, a %%, a backslash that is no quote or a quote that systemd would read: %s", bare)
+		}
+		// systemd was asked about the unit and about both parent slices, in the unit's
+		// own start, before the client.
+		shows := f.called("systemctl [show] ")
+		if len(shows) != 5 {
+			t.Fatalf("systemctl show: %v", shows)
+		}
+		for i, want := range []string{"[Slice] [--value] [" + unit + ".service]", "[IPAddressDeny] [--value] [" + unit + ".service]", "[IPAddressAllow] [--value] [" + unit + ".service]", "[IPAddressAllow] [--value] [--] [system.slice]", "[IPAddressAllow] [--value] [--] [-.slice]"} {
+			if !strings.HasSuffix(shows[i], want) {
+				t.Errorf("systemctl show #%d is %s, want it to end %s", i, shows[i], want)
+			}
+		}
+		if iShow, iProbe, iSftp := f.index("systemctl [show]", 0), f.index("probe-connect ", 0), f.index("sftp ", 0); !(0 <= iShow && iShow < iProbe && iProbe < iSftp) {
+			t.Errorf("order: show %d, probe connect %d, client %d", iShow, iProbe, iSftp)
+		}
+
+		// Each way the rule can be less than asked stops the unit before the probe and
+		// the client, with the line of the step and what systemctl said under it.
+		for _, c := range []struct {
+			name, file, data, msg string
+		}{
+			{"unit in another slice", "show-slice", "user.slice\n", ahfMsgNetSlice},
+			{"deny is empty", "show-deny", "\n", ahfMsgNetDeny},
+			{"deny is only IPv4", "show-deny", "0.0.0.0/0\n", ahfMsgNetDeny},
+			{"deny is only IPv6", "show-deny", "::/0\n", ahfMsgNetDeny},
+			{"deny is more", "show-deny", "0.0.0.0/0 ::/0 10.0.0.0/8\n", ahfMsgNetDeny},
+			{"allow is empty", "show-allow", "\n", ahfMsgNetAllow(ahfHost)},
+			{"allow is another address", "show-allow", "198.51.100.1\n", ahfMsgNetAllow(ahfHost)},
+			{"allow has another address too", "show-allow", ahfHost + " 198.51.100.1\n", ahfMsgNetAllow(ahfHost)},
+			{"allow is the whole network", "show-allow", ahfHost + "/24\n", ahfMsgNetAllow(ahfHost)},
+			{"allow is the address and any", "show-allow", ahfHost + " 0.0.0.0/0\n", ahfMsgNetAllow(ahfHost)},
+			{"allow of system.slice", "show-slice-allow", "10.0.0.0/8\n", ahfMsgNetSAll},
+			{"allow of system.slice, the AI host's own address", "show-slice-allow", ahfHost + "\n", ahfMsgNetSAll},
+			{"allow of the root slice", "show-root-allow", "0.0.0.0/0\n", ahfMsgNetRAll},
+		} {
+			g := newAhf(t)
+			g.ctlSet(c.file, c.data)
+			out, code := g.pull(ahfAll)
+			g.refused(out, code, "the unit's own check of its sandbox failed")
+			if !strings.Contains(out, "| ah-fetch probe: "+c.msg+"\n") {
+				t.Errorf("%s: the line of the check is not shown after '| ':\n%s", c.name, out)
+			}
+			if strings.TrimSpace(c.data) != "" && !strings.Contains(out, "| "+strings.TrimSpace(c.data)+"\n") {
+				t.Errorf("%s: what systemctl said is not shown:\n%s", c.name, out)
+			}
+			if strings.Contains(out, "imitates") {
+				t.Errorf("%s: a failed check is called an imitation:\n%s", c.name, out)
+			}
+			g.never("sftp ", "batch ", "cp ", "chown [-R]", "probe-connect ")
+			if len(g.called("umount ")) != 1 || len(g.called("find [")) != 1 {
+				t.Errorf("%s: the clean-up or the second line did not run: %v", c.name, g.callLines())
+			}
+		}
+		// The address with its full prefix is the address (systemctl may print either).
+		for _, how := range []string{ahfHost, ahfHost + "/32"} {
+			g := newAhf(t)
+			g.ctlSet("show-allow", how+"\n")
+			if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+				t.Errorf("allow %q: exit %d\n%s", how, code, out)
+			}
+		}
+		// An IPv6 address: with /128 or without, as systemctl prints it; written as
+		// the other spelling it is refused, with what systemctl said under the line.
+		for _, c := range []struct {
+			conf, shows string
+			ok          bool
+		}{
+			{"2001:db8::1", "2001:db8::1", true},
+			{"2001:db8::1", "2001:db8::1/128", true},
+			{"2001:db8:0:0:0:0:0:1", "2001:db8::1", false},
+			{"2001:DB8::1", "2001:db8::1", false},
+			{"2001:db8::1", "2001:db8::1/64", false},
+			{"2001:db8::1", "2001:db8::1 192.0.2.10", false},
+		} {
+			g := newAhf(t)
+			ahfWrite(t, g.root+"/etc/authority-host/fetch.conf", "AI_HOST="+c.conf+"\n", 0o600)
+			g.ctlSet("show-allow", c.shows+"\n")
+			out, code := g.pull("no\n")
+			if c.ok && (code != 1 || !strings.Contains(out, "not signed")) {
+				t.Errorf("%s shown as %s: exit %d\n%s", c.conf, c.shows, code, out)
+			}
+			if !c.ok {
+				g.refused(out, code, "the unit's own check of its sandbox failed")
+				if !strings.Contains(out, "| ah-fetch probe: "+ahfMsgNetAllow(c.conf)+"\n") || !strings.Contains(out, "| "+c.shows+"\n") {
+					t.Errorf("%s shown as %s: the line or what systemctl said is not shown:\n%s", c.conf, c.shows, out)
+				}
+			}
+		}
+		// A network rule that the helper did not ask for is no pass: with no deny and
+		// no allow in the unit (the properties left out by hand) the check stops it.
+		h := newAhf(t)
+		h.ctlSet("show-deny", "\n")
+		h.ctlSet("show-allow", "\n")
+		out, code := h.pull(ahfAll)
+		h.refused(out, code, "the unit's own check of its sandbox failed")
+		// The marker is written only after the check and the probe passed.
+		if _, err := os.Stat(filepath.Join(h.state, "probe.ok")); err == nil {
+			t.Error("a marker is left")
 		}
 	})
 
@@ -3187,15 +3581,19 @@ func TestAuthorityHostFetch(t *testing.T) {
 				}
 			}
 		}
-		// Only the writable local filesystem is a start, once.
+		// Only the writable local filesystem is a start of the first find, once; the
+		// writable FUSE mount is looked at by a find of its own (the read-only root
+		// and the network filesystem are not looked at).
 		f := newAhf(t)
 		set(f, mounts)
 		if out, code := f.pull(ahfAll); code != 0 {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		finds := f.called("find ")
-		if want := "find [" + f.root + "/srv] [-xdev] [(] [-path] [" + f.mnt + "/in."; len(finds) != 1 || !strings.HasPrefix(finds[0], want) {
-			t.Errorf("find: %v\nwant it to start with %s", finds, want)
+		want := "find [" + f.root + "/srv] [-xdev] [(] [-path] [" + f.mnt + "/in."
+		wantFuse := "find [" + f.root + "/mnt/net] [-xdev] [(] [-path] [" + f.mnt + "/in."
+		if len(finds) != 2 || !strings.HasPrefix(finds[0], want) || !strings.HasPrefix(finds[1], wantFuse) {
+			t.Errorf("find: %v\nwant two, starting with %s and %s", finds, want, wantFuse)
 		}
 		// A file of the account on it is found, and a file on the read-only root is not looked for.
 		g := newAhf(t)
@@ -3322,6 +3720,157 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if strings.Contains(buf.String(), "outside the fetch folder") || len(h.called("find ")) != 1 {
 			t.Errorf("a clean signal run: %v\n%s", h.called("find "), buf.String())
 		}
+	})
+
+	t.Run("CleanScanNeedsRecordedZeroStatus", func(t *testing.T) {
+		const refusal = "could not look for files of the fetch's dynamic user outside the fetch folder"
+		// A find that ended with any status but 0 is a look that is not clean, whether
+		// or not it printed anything: the run stops before the copy and says what the
+		// status was.
+		for _, rc := range []string{"1", "2", "3", "141", "255"} {
+			f := newAhf(t)
+			f.ctlSet("find-rc", rc+"\n")
+			out, code := f.pull(ahfAll)
+			f.refused(out, code, refusal)
+			if !strings.Contains(out, "the scan of the local filesystems: find ended with status "+rc) {
+				t.Errorf("status %s: the status is not said:\n%s", rc, out)
+			}
+			f.never("cp ", "chown [-R]")
+			if len(f.called("umount ")) != 1 {
+				t.Errorf("status %s: the tmpfs was not unmounted: %v", rc, f.callLines())
+			}
+		}
+		// Anything on find's standard error is an incomplete look, status 0 or not.
+		g := newAhf(t)
+		g.ctlSet("find-stderr", "find: '/srv/x': Permission denied\n")
+		out, code := g.pull(ahfAll)
+		g.refused(out, code, refusal)
+		if !strings.Contains(out, "find wrote on its standard error (find: '/srv/x': Permission denied)") {
+			t.Errorf("the standard error is not said:\n%s", out)
+		}
+		g.never("cp ")
+		// A status that was not recorded (the file cannot be written) is no clean look.
+		h := newAhf(t)
+		h.ctlSet("find-rcdir", "")
+		out, code = h.pull(ahfAll)
+		h.refused(out, code, refusal)
+		if !strings.Contains(out, "no status of find was recorded") {
+			t.Errorf("the missing status is not said:\n%s", out)
+		}
+		h.never("cp ")
+		// What was found is kept: the file is named, and the incomplete look is said too.
+		k := newAhf(t)
+		ahfWrite(t, filepath.Join(k.root, "etc/"+ahfOwnedName+"-1"), "x\n", 0o644)
+		k.ctlSet("find-rc", "1\n")
+		out, code = k.pull(ahfAll)
+		k.refused(out, code, "a file of the fetch's dynamic user exists outside the fetch folder")
+		if !strings.Contains(out, "/etc/"+ahfOwnedName+"-1") || !strings.Contains(out, "the look was incomplete too (the scan of the local filesystems: find ended with status 1)") {
+			t.Errorf("the file is not named, or the incomplete look is not said:\n%s", out)
+		}
+		if list := string(ahfRead(t, filepath.Join(k.state, "owned.list"))); !strings.Contains(list, "/etc/"+ahfOwnedName+"-1") {
+			t.Errorf("owned.list lacks the file:\n%s", list)
+		}
+		k.never("cp ")
+		// A clean look is a recorded 0 and no standard error.
+		m := newAhf(t)
+		m.ctlSet("find-rc", "0\n")
+		if out, code := m.pull(ahfAll); code != 0 {
+			t.Errorf("a clean look: exit %d\n%s", code, out)
+		}
+		// The way out is no different: a signal during the fetch, then a look that is
+		// incomplete says so (and the stray file is named when it is found too).
+		n := newAhf(t)
+		n.ctlSet("find-rc", "1\n")
+		n.ctlSet("sftp-wait", "")
+		cmd := n.command("")
+		cmd.Args = append(cmd.Args, ahfID)
+		var buf bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &buf, &buf
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		ahfWaitFile(t, filepath.Join(n.ctl, "sftp-started"))
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("the helper did not end\n%s", buf.String())
+		}
+		n.ctlClear("sftp-wait")
+		if !strings.Contains(buf.String(), refusal) || !strings.Contains(buf.String(), "find ended with status 1") {
+			t.Errorf("a signal and a look that is not clean:\n%s", buf.String())
+		}
+	})
+
+	t.Run("WritableFuseMountsAreScanned", func(t *testing.T) {
+		const mounts = "/dev/a / ext4 rw,relatime 0 0\n" +
+			"remote /mnt/net fuse.sshfs rw,nosuid 0 0\n" +
+			"gvfs /srv fuse rw 0 0\n" +
+			"remote /boot fuse.sshfs ro 0 0\n" +
+			"fusectl /sys/fs/fuse/connections fusectl rw 0 0\n"
+		set := func(f *ahfFix, data string) {
+			ahfWrite(f.t, filepath.Join(f.root, "proc/self/mounts"), data, 0o644)
+			if err := os.MkdirAll(filepath.Join(f.root, "srv"), 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+		// Each writable FUSE mount (fuse and fuse.*) is a find of its own, after the
+		// find of the local filesystems; a read-only one and fusectl are not looked at.
+		f := newAhf(t)
+		set(f, mounts)
+		if out, code := f.pull(ahfAll); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		finds := f.called("find ")
+		if len(finds) != 3 || !strings.HasPrefix(finds[0], "find ["+f.root+"/] [-xdev]") || !strings.HasPrefix(finds[1], "find ["+f.root+"/mnt/net] [-xdev]") || !strings.HasPrefix(finds[2], "find ["+f.root+"/srv] [-xdev]") {
+			t.Errorf("finds: %v", finds)
+		}
+		// A file on one of them is found and named.
+		for _, rel := range []string{"mnt/net/" + ahfOwnedName + "-1", "srv/" + ahfOwnedName + "-2"} {
+			g := newAhf(t)
+			set(g, mounts)
+			ahfWrite(t, filepath.Join(g.root, rel), "x\n", 0o644)
+			out, code := g.pull(ahfAll)
+			g.refused(out, code, "a file of the fetch's dynamic user exists outside the fetch folder")
+			if !strings.Contains(out, "/"+rel) {
+				t.Errorf("%s: the file is not named:\n%s", rel, out)
+			}
+			g.never("cp ")
+		}
+		// A FUSE mount that cannot be looked at is named, and stops the run.
+		h := newAhf(t)
+		set(h, mounts)
+		h.ctlSet("find-fail", "/mnt/net")
+		out, code := h.pull(ahfAll)
+		h.refused(out, code, "could not look for files of the fetch's dynamic user outside the fetch folder")
+		for _, want := range []string{"the fuse.sshfs mount /mnt/net: find ended with status 1", "find wrote on its standard error (find: '/mnt/net': Permission denied)"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the mount is not named (%q):\n%s", want, out)
+			}
+		}
+		h.never("cp ")
+		// So is one whose mount point root cannot reach, and one with an odd name.
+		for _, c := range []struct{ name, data, msg string }{
+			{"not there", "/dev/a / ext4 rw 0 0\nremote /mnt/ghost fuse.sshfs rw 0 0\n", "the writable fuse.sshfs mount /mnt/ghost cannot be looked at"},
+			{"odd name", "/dev/a / ext4 rw 0 0\nremote /mnt/a\\040b fuse.sshfs rw 0 0\n", "cannot be listed safely"},
+		} {
+			k := newAhf(t)
+			set(k, c.data)
+			out, code := k.pull(ahfAll)
+			k.refused(out, code, "could not look for files of the fetch's dynamic user")
+			if !strings.Contains(out, c.msg) {
+				t.Errorf("%s: the mount is not named:\n%s", c.name, out)
+			}
+			k.never("cp ")
+		}
+		// A mount that cannot be looked at and nothing else to look at is still a stop.
+		m := newAhf(t)
+		set(m, "remote /mnt/ghost fuse.sshfs rw 0 0\n")
+		out, code = m.pull(ahfAll)
+		m.refused(out, code, "the writable fuse.sshfs mount /mnt/ghost cannot be looked at")
 	})
 
 	t.Run("FinalScanIsBounded", func(t *testing.T) {
@@ -3513,6 +4062,269 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfRelease(t, dir, 17, func(m map[string]string) { m["share/"+strings.Repeat(fill, 129)] = "x\n" })
 		out, code = f.run(ahfAll, "--local", dir, ahfID)
 		f.refused(out, code, "a name of more than 128 bytes")
+	})
+
+	t.Run("TreeDigestCoversModesAndFolders", func(t *testing.T) {
+		digests := func(out string) (sums, tree string) {
+			t.Helper()
+			ms := regexp.MustCompile(`(?m)^SHA256SUMS sha256: ([0-9a-f]{64})$`).FindAllStringSubmatch(out, -1)
+			mt := regexp.MustCompile(`(?m)^tree sha256:\s+([0-9a-f]{64})`).FindAllStringSubmatch(out, -1)
+			// Both are shown with the release and repeated just above the prompt.
+			if len(ms) < 1 || len(mt) != 2 || mt[0][1] != mt[1][1] {
+				t.Fatalf("the digests are not shown (twice for the tree digest, which the prompt repeats):\n%s", out)
+			}
+			return ms[0][1], mt[0][1]
+		}
+		// The command the helper prints, run in the folder of a build, gives the
+		// digest the helper shows for it.
+		own := func(out, dir string) string {
+			t.Helper()
+			m := regexp.MustCompile(`(?m)^  (\(cd RELEASE-FOLDER .*\))$`).FindStringSubmatch(out)
+			if m == nil || m[1] != ahfTreeCmd {
+				t.Fatalf("the command for a second builder is not printed as pinned (%v):\n%s", m, out)
+			}
+			got, err := exec.Command("/bin/sh", "-c", strings.Replace(m[1], "RELEASE-FOLDER", dir, 1)).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimSpace(string(got))
+		}
+		f := newAhf(t)
+		out, code := f.pull("no\n")
+		if code != 1 || !strings.Contains(out, "not signed") {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		sums0, tree0 := digests(out)
+		if got := own(out, filepath.Join(f.export, ahfID)); got != tree0 {
+			t.Errorf("the second builder's command gives %s, the helper shows %s", got, tree0)
+		}
+		if !strings.Contains(out, "a second builder must match both digests") {
+			t.Errorf("it is not said that both digests are to match:\n%s", out)
+		}
+		// The same release again: the same digests.
+		out, _ = f.pull("no\n")
+		if sums1, tree1 := digests(out); sums1 != sums0 || tree1 != tree0 {
+			t.Errorf("the digests of the same release differ: %s %s / %s %s", sums0, tree0, sums1, tree1)
+		}
+		// An executable bit changes no sum of SHA256SUMS: the tree digest changes.
+		if err := os.Chmod(filepath.Join(f.export, ahfID, "share/health.cmd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, _ = f.pull("no\n")
+		sums2, tree2 := digests(out)
+		if sums2 != sums0 || tree2 == tree0 {
+			t.Errorf("an executable bit: the SHA256SUMS digest %s -> %s, the tree digest %s -> %s", sums0, sums2, tree0, tree2)
+		}
+		if got := own(out, filepath.Join(f.export, ahfID)); got != tree2 {
+			t.Errorf("the second builder's command gives %s, the helper shows %s", got, tree2)
+		}
+		// An added empty folder is in no sum either.
+		g := newAhf(t)
+		if err := os.MkdirAll(filepath.Join(g.export, ahfID, "share/empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, _ = g.pull("no\n")
+		sums3, tree3 := digests(out)
+		if sums3 != sums0 || tree3 == tree0 {
+			t.Errorf("an empty folder: the SHA256SUMS digest %s -> %s, the tree digest %s -> %s", sums0, sums3, tree0, tree3)
+		}
+		if got := own(out, filepath.Join(g.export, ahfID)); got != tree3 {
+			t.Errorf("the second builder's command gives %s, the helper shows %s", got, tree3)
+		}
+		// A changed file is what SHA256SUMS covers: its digest changes, and the tree
+		// digest (kinds, executable bits and paths) does not.
+		h := newAhf(t)
+		h.replaceRelease(func(m map[string]string) { m["share/health.cmd"] = "false\n" })
+		out, _ = h.pull("no\n")
+		if sums4, tree4 := digests(out); sums4 == sums0 || tree4 != tree0 {
+			t.Errorf("a changed file: %s %s -> %s %s", sums0, tree0, sums4, tree4)
+		}
+		// The signature of a stage that is kept after it was signed is no part of the
+		// tree digest, so a resumed stage shows the digest it had.
+		k := newAhf(t)
+		k.ctlSet("dry-fail", "")
+		out, code = k.pull(ahfAll)
+		if code != 1 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		sums5, tree5 := digests(out)
+		k.ctlClear("dry-fail")
+		out, code = k.run("no\n", "--resume", ahfID)
+		if code != 0 && code != 1 {
+			t.Fatalf("resume: exit %d\n%s", code, out)
+		}
+		if sums6, tree6 := func() (string, string) {
+			ms := regexp.MustCompile(`(?m)^SHA256SUMS sha256: ([0-9a-f]{64})$`).FindStringSubmatch(out)
+			mt := regexp.MustCompile(`(?m)^tree sha256:\s+([0-9a-f]{64})`).FindStringSubmatch(out)
+			if ms == nil || mt == nil {
+				t.Fatalf("the resumed stage does not show its digests:\n%s", out)
+			}
+			return ms[1], mt[1]
+		}(); sums6 != sums5 || tree6 != tree5 {
+			t.Errorf("a resumed stage shows %s %s, not %s %s", sums6, tree6, sums5, tree5)
+		}
+		// A listing that fails is no digest: nothing is shown or signed.
+		for _, pat := range []string{"printf d %P", "printf x %P", "printf f %P"} {
+			n := newAhf(t)
+			n.ctlSet("find-any-fail", pat)
+			out, code := n.pull(ahfAll)
+			n.refused(out, code, "cannot list the stage for its tree digest")
+			if strings.Contains(out, "tree sha256:") {
+				t.Errorf("%s: a tree digest is shown:\n%s", pat, out)
+			}
+		}
+	})
+
+	t.Run("IncompleteComparisonStopsBeforeSigning", func(t *testing.T) {
+		// A release that has something to say in every part of the comparison: a
+		// changed MANIFEST key, a file that differs (a diff), a file made executable,
+		// an added folder.
+		prep := func(f *ahfFix) {
+			f.replaceRelease(func(m map[string]string) {
+				m["MANIFEST"] = strings.Replace(ahfManifest(ahfID, 17), "static-2", "static-3", 1)
+				m["share/health.cmd"] = "true\nfalse\n"
+			})
+			if err := os.Chmod(filepath.Join(f.export, ahfID, "share/reload.list"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(f.export, ahfID, "share/empty"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The release itself is shown, with all of it.
+		f := newAhf(t)
+		prep(f)
+		out, code := f.pull("no\n")
+		if code != 1 || !strings.Contains(out, "not signed") {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		for _, want := range []string{"MANIFEST package_snapshot: static-2 -> static-3", "+false", "mode changed share/reload.list: not executable -> executable", "added folder share/empty", "4 unexpected changes"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("the release does not show %q:\n%s", want, out)
+			}
+		}
+		// Each producer of a file of the comparison that fails, and the write of one,
+		// is an incomplete comparison: the run stops before the digests and the
+		// prompt, nothing is signed, and the message says what failed.
+		for _, c := range []struct{ tool, pat, msg string }{
+			{"sort", "mf.old.raw", "the live MANIFEST could not be listed"},
+			{"sort", "mf.new.raw", "MANIFEST could not be listed"},
+			{"sed", "mf.old", "the two MANIFESTs could not be put together"},
+			{"sort", "mf.tagged", "the two MANIFESTs could not be merged"},
+			{"find", "%P\\texe", "the executable bits of the live release could not be listed"},
+			{"sort", "live.modes.raw", "the executable bits of the live release could not be listed"},
+			{"sort", "new.modes.raw", "the executable bits of the stage could not be listed"},
+			{"sed", "live.modes", "the executable bits could not be put together"},
+			{"sort", "modes.tagged", "the executable bits could not be merged"},
+			{"find", "-type d -printf %P", "the folders of the live release could not be listed"},
+			{"sort", "live.dirs.raw", "the folders of the live release could not be sorted"},
+			{"sort", "new.dirs.raw", "the folders of the stage could not be sorted"},
+			{"comm", "live.dirs", "the removed folders could not be compared"},
+			{"sort", "current/SHA256SUMS", "the sums of the live release could not be sorted"},
+			{"comm", "/live ", "the sums could not be compared"},
+			{"cut", "changed.lines", "the changed paths could not be cut"},
+			{"sort", "changed.cut", "the changed paths could not be sorted"},
+			{"cut", "/live", "the paths of the live release could not be cut"},
+			{"sort", "live.cut", "the paths of the live release could not be sorted"},
+			{"cut", "/new", "the paths of the stage could not be cut"},
+			{"sort", "new.cut", "the paths of the stage could not be sorted"},
+			{"sed", "/changed", "the paths could not be put together"},
+			{"sort", "kinds.tagged", "the paths could not be merged"},
+			{"diff", "live/share/health.cmd", "the difference of share/health.cmd could not be made"},
+		} {
+			g := newAhf(t)
+			prep(g)
+			if c.tool == "find" {
+				g.ctlSet("find-any-fail", c.pat)
+			} else {
+				g.ctlSet("fail-"+c.tool, c.pat)
+			}
+			out, code := g.pull(ahfAll)
+			g.refused(out, code, "the comparison with the live release is incomplete ("+c.msg+")")
+			for _, not := range []string{"SHA256SUMS sha256:", "tree sha256:", "unexpected change", "type the release ID"} {
+				if strings.Contains(out, not) {
+					t.Errorf("%s %q: a summary or a prompt follows an incomplete comparison (%q):\n%s", c.tool, c.pat, not, out)
+				}
+			}
+			if len(g.called("umount ")) != 1 {
+				t.Errorf("%s %q: the tmpfs was not unmounted", c.tool, c.pat)
+			}
+		}
+		// A list that cannot be written: the file is a folder.
+		h := newAhf(t)
+		prep(h)
+		h.ctlSet("find-mkdir-unexpected", "")
+		out, code = h.pull(ahfAll)
+		h.refused(out, code, "the comparison with the live release is incomplete (the list of unexpected changes could not be written)")
+		if strings.Contains(out, "type the release ID") {
+			t.Errorf("a prompt follows an incomplete comparison:\n%s", out)
+		}
+		// The same stop for a stage that is resumed.
+		k := newAhf(t)
+		prep(k)
+		k.ctlSet("dry-fail", "")
+		if out, code := k.pull(ahfAll); code != 1 || !strings.Contains(out, "the dry run failed") {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		k.ctlClear("dry-fail")
+		k.ctlSet("fail-sort", "mf.tagged")
+		out, code = k.run("", "--resume", ahfID)
+		k.never("ah-switch [--from")
+		if code != 1 || !strings.Contains(out, "the comparison with the live release is incomplete (the two MANIFESTs could not be merged)") || strings.Contains(out, "type the release ID") {
+			t.Errorf("resume: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("ComparisonOfABigReleaseIsOnePass", func(t *testing.T) {
+		// 1500 MANIFEST keys that all differ, 1500 files that all lose their execute
+		// bit and 600 added files: every one is listed once, and the run does not
+		// take a scan of a table for each of them.
+		const n = 1500
+		f := newAhf(t)
+		var live, fresh strings.Builder
+		live.WriteString(ahfManifest(ahfLiveID, 16))
+		fresh.WriteString(ahfManifest(ahfID, 17))
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&live, "key%04d: old%d\n", i, i)
+			fmt.Fprintf(&fresh, "key%04d: new%d\n", i, i)
+		}
+		ahfWrite(t, filepath.Join(f.live, "MANIFEST"), live.String(), 0o644)
+		for i := 0; i < n; i++ {
+			ahfWrite(t, filepath.Join(f.live, fmt.Sprintf("share/m%04d", i)), "x\n", 0o555)
+		}
+		ahfSums(t, f.live)
+		ahfSeal(t, f.live)
+		f.replaceRelease(func(m map[string]string) {
+			m["MANIFEST"] = fresh.String()
+			for i := 0; i < n; i++ {
+				m[fmt.Sprintf("share/m%04d", i)] = "x\n"
+			}
+			for i := 0; i < 600; i++ {
+				m[fmt.Sprintf("share/a%04d", i)] = "a\n"
+			}
+		})
+		start := time.Now()
+		out, code := f.pull("no\n")
+		if code != 1 || !strings.Contains(out, "not signed") {
+			t.Fatalf("exit %d\n%.2000s", code, out)
+		}
+		if took := time.Since(start); took > 90*time.Second {
+			t.Errorf("the run took %v", took)
+		}
+		for want, count := range map[string]int{"\n  MANIFEST key": n, "\n  mode changed share/m": n, "\n  added share/a": 600} {
+			if got := strings.Count(out, want); got != count {
+				t.Errorf("%q is listed %d times, want %d", want, got, count)
+			}
+		}
+		if !strings.Contains(out, fmt.Sprintf("%d unexpected changes", 2*n+600)) {
+			t.Errorf("the count is not %d:\n%s", 2*n+600, out[len(out)-600:])
+		}
+		// A few of them, each with its own old and new value and mode.
+		for _, want := range []string{"MANIFEST key0000: old0 -> new0", "MANIFEST key1499: old1499 -> new1499", "mode changed share/m0000: executable -> not executable", "added share/a0599"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the output lacks %q", want)
+			}
+		}
 	})
 
 	t.Run("ModeOnlyChangeIsUnexpected", func(t *testing.T) {
@@ -3750,8 +4562,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("the marker of the probe is not once, privileged, after the probe:\n%s", run)
 		}
 		conn := f.called("probe-connect ")
-		if len(conn) != 1 || !strings.Contains(conn[0], " -P 9 127.0.0.1]") {
-			t.Errorf("the probe's connect: %v", conn)
+		if len(conn) != 2 || !strings.Contains(conn[0], " -P 9 127.0.0.1]") || !strings.Contains(conn[1], " -P 9 [::1]]") {
+			t.Errorf("the probe's connects (IPv4, then IPv6): %v", conn)
 		}
 		if iProbe, iFetch := f.index("probe-connect ", 0), f.index("sftp ", 0); !(0 <= iProbe && iProbe < iFetch) {
 			t.Errorf("the connect of the probe (%d) does not come before the fetch (%d)", iProbe, iFetch)
@@ -3762,16 +4574,18 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if out, code := l.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
 			t.Fatalf("AI_HOST=127.0.0.1: exit %d\n%s", code, out)
 		}
-		if got := l.called("probe-connect "); len(got) != 1 || !strings.Contains(got[0], " -P 9 127.0.0.2]") {
-			t.Errorf("the probe's address when the AI host is 127.0.0.1: %v", got)
+		if got := l.called("probe-connect "); len(got) != 2 || !strings.Contains(got[0], " -P 9 127.0.0.2]") || !strings.Contains(got[1], " -P 9 [::1]]") {
+			t.Errorf("the probe's addresses when the AI host is 127.0.0.1: %v", got)
 		}
 		// A connect that is dropped (EPERM from the rule, or no answer: 'timed out')
 		// is the rule at work.
 		for _, how := range []string{"", "timeout"} {
-			g := newAhf(t)
-			g.ctlSet("probe-connect", how)
-			if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
-				t.Errorf("connect %q: exit %d\n%s", how, code, out)
+			for _, file := range []string{"probe-connect", "probe-connect-v6"} {
+				g := newAhf(t)
+				g.ctlSet(file, how)
+				if out, code := g.pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+					t.Errorf("%s %q: exit %d\n%s", file, how, code, out)
+				}
 			}
 		}
 		// Each way the sandbox can be less than asked stops the run before sftp.
@@ -3791,6 +4605,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		connect := func(how string) func(g *ahfFix) {
 			return func(g *ahfFix) { g.ctlSet("probe-connect", how) }
+		}
+		connect6 := func(how string) func(g *ahfFix) {
+			return func(g *ahfFix) { g.ctlSet("probe-connect-v6", how) }
 		}
 		cgroup := func(file, data string) func(g *ahfFix) {
 			return func(g *ahfFix) { g.ctlSet(file, data) }
@@ -3827,6 +4644,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 			{"timed out during the banner exchange", connect("banner"), noConnect, true},
 			{"line with a suffix", connect("suffix"), noConnect, true},
 			{"line with a prefix", connect("prefix"), noConnect, true},
+			// The same over IPv6: a rule that holds for IPv4 only is not the rule.
+			{"IPv6 connect refused", connect6("refused"), ahfMsgConnect6, true},
+			{"IPv6 connect works", connect6("open"), ahfMsgConnect6, true},
+			{"IPv6 connect says nothing", connect6("silent"), ahfMsgConnect6, true},
+			{"IPv6 timed out during the banner exchange", connect6("banner"), ahfMsgConnect6, true},
+			{"IPv6 line with a suffix", connect6("suffix"), ahfMsgConnect6, true},
+			{"IPv6 line with a prefix", connect6("prefix"), ahfMsgConnect6, true},
 		} {
 			g := newAhf(t)
 			b.prep(g)
@@ -3843,8 +4667,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 			g.never("sftp ", "batch ", "cp ", "chown [-R]")
 			if !b.connect {
 				g.never("probe-connect ")
-			} else if len(g.called("probe-connect ")) != 1 {
-				t.Errorf("%s: the probe's connect was not made: %v", b.name, g.callLines())
+			} else if want := map[bool]int{false: 1, true: 2}[strings.HasPrefix(b.name, "IPv6")]; len(g.called("probe-connect ")) != want {
+				t.Errorf("%s: the probe's connects were not made (want %d): %v", b.name, want, g.callLines())
 			}
 			if len(g.called("umount ")) != 1 {
 				t.Errorf("%s: the tmpfs was not unmounted: %v", b.name, g.callLines())
@@ -3899,29 +4723,103 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if strings.Contains(out, "imitates") {
 			t.Errorf("a genuine probe failure is called an imitation:\n%s", out)
 		}
-		// 'No such file' and 'No space left' are read as the AI host's answer only
-		// when the marker is there: without it the client never ran, and the words
-		// are not its answer.
-		for _, tc := range []struct{ name, text, answer string }{
-			{"export folder", "get: No such file or directory\n", "is not in the AI host's export folder"},
-			{"full tmpfs", "write: No space left on device\n", "its tmpfs is full"},
-		} {
+		{
+			// The imitation is looked for whatever the client's exit status: a fetch that
+			// ended well (exit 0, a release and all) with such a line is refused too, and
+			// so is one that ended with any other status.
+			for _, rc := range []string{"0", "1", "2", "255"} {
+				k := newAhf(t)
+				k.ctlSet("sftp-noise", "fine\n"+forged+"\n")
+				if rc != "0" {
+					k.ctlSet("sftp-rc", rc)
+					k.ctlSet("sftp-msg", forged+"\n")
+				}
+				out, code := k.pull(ahfAll)
+				k.refused(out, code, "imitates the unit's own check of its sandbox")
+				k.never("cp ")
+				if len(k.called("sftp ")) != 1 || len(k.called("umount ")) != 1 {
+					t.Errorf("exit %s: the client or the clean-up did not run as it should: %v", rc, k.callLines())
+				}
+			}
+			// A fetch that ended well and printed nothing of the kind goes on.
+			if out, code := newAhf(t).pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+				t.Errorf("a clean fetch: exit %d\n%s", code, out)
+			}
+			// 'No such file' and 'No space left' are read at all only when the marker is
+			// there: without it the client never ran, and the words are not its answer.
+			// With it they are the AI host's words and are worded so, never as the
+			// helper's own finding.
+			const hisWords = "its words, not a check of this helper"
 			h := newAhf(t)
 			h.ctlSet("sftp-rc", "1")
-			h.ctlSet("sftp-msg", tc.text)
-			if out, code := h.pull(ahfAll); code != 1 || !strings.Contains(out, tc.answer) {
-				t.Errorf("%s with the marker: exit %d\n%s", tc.name, code, out)
+			h.ctlSet("sftp-msg", "get: No such file or directory\n")
+			out, code = h.pull(ahfAll)
+			h.refused(out, code, "the AI host's output says release "+ahfID+" is not in its export folder ("+hisWords)
+			if strings.Contains(out, "is not in the AI host's export folder") {
+				t.Errorf("the AI host's claim is worded as the helper's own finding:\n%s", out)
 			}
 			k := newAhf(t)
 			k.ctlSet("skip-ok", "")
 			k.ctlSet("sftp-rc", "1")
-			k.ctlSet("sftp-msg", tc.text)
-			out, code := k.pull(ahfAll)
+			k.ctlSet("sftp-msg", "get: No such file or directory\n")
+			out, code = k.pull(ahfAll)
 			k.refused(out, code, "the fetch failed (systemd-run exit 1)")
-			if strings.Contains(out, tc.answer) {
-				t.Errorf("%s without the marker is read as the AI host's answer:\n%s", tc.name, out)
+			if strings.Contains(out, "export folder") {
+				t.Errorf("without the marker the words are read as the AI host's answer:\n%s", out)
 			}
 			k.never("cp ")
+			// 'No space left': a fetch folder that is not full is no 'too large'; it is
+			// the AI host's claim about a folder the helper measured as empty enough.
+			full := func(f *ahfFix) {
+				f.ctlSet("sftp-rc", "1")
+				f.ctlSet("sftp-msg", "write: No space left on device\n")
+			}
+			m := newAhf(t)
+			full(m)
+			out, code = m.pull(ahfAll)
+			m.refused(out, code, "the AI host's output says 'No space left', but the fetch folder holds ")
+			for _, want := range []string{"KiB of 524288 and ", " entries, so it is not full (its words, not a finding of this helper)"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the measure is not said (%q):\n%s", want, out)
+				}
+			}
+			for _, not := range []string{"the fetch is too large", "its tmpfs is full", "too many entries"} {
+				if strings.Contains(out, not) {
+					t.Errorf("a folder that is not full is called %q:\n%s", not, out)
+				}
+			}
+			// The helper's own evidence: the folder's blocks against the size of its tmpfs.
+			n := newAhf(t)
+			full(n)
+			out, code = n.run(ahfAll, "--tmpfs-kb", "1", ahfID)
+			n.refused(out, code, "the fetch is too large: the fetch folder holds ")
+			if !strings.Contains(out, " KiB of the 1 KiB it may have (this helper's own measure of it)") || strings.Contains(out, "AI host's output says") {
+				t.Errorf("a full folder is not said from the helper's own measure:\n%s", out)
+			}
+			// ... and its entries against the release's limit.
+			e := newAhf(t)
+			full(e)
+			e.ctlSet("sftp-entries", "20000")
+			out, code = e.pull(ahfAll)
+			e.refused(out, code, "the fetch has too many entries: the fetch folder holds ")
+			if !strings.Contains(out, "this helper's own count; it has room for 20100 inodes and a release may have 20000") {
+				t.Errorf("the entries are not said from the helper's own count:\n%s", out)
+			}
+			// Without the marker, the same words are no answer of the AI host.
+			q := newAhf(t)
+			q.ctlSet("skip-ok", "")
+			full(q)
+			out, code = q.pull(ahfAll)
+			q.refused(out, code, "the fetch failed (systemd-run exit 1)")
+			if strings.Contains(out, "No space left', but") || strings.Contains(out, "too large") {
+				t.Errorf("the words are read without the marker:\n%s", out)
+			}
+			// --tmpfs-kb is a test option, and needs --root.
+			cmd := exec.Command("/bin/sh", filepath.Join(root(t), ahfScript), "--tmpfs-kb", "1", ahfID)
+			cmd.Env = q.env()
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs --root") {
+				t.Errorf("--tmpfs-kb without --root: %v\n%s", err, out)
+			}
 		}
 		// A unit that ended well and left no marker is not trusted.
 		n := newAhf(t)
