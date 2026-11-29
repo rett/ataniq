@@ -6,13 +6,52 @@ On the authority host, construct a `NewServer` with the witness TLS identity and
 
 Implementations check the provisioned key in `CheckHome` under the request context (including cancellation and shutdown), recheck the live grant while taking the read snapshot in `ReadHome`, and verify the signed claim or advance and current write grant as part of the transaction in `RawSubmit`. History exhaustion has the signed disposition `checkpoint.ErrCapacity`. A durable witness serves the home key pinned when its store was created. A successful mutation returns its committed receipt. A backend that loses certainty about commit returns `checkpoint.ErrUnknownOutcome`.
 
-For owner calls, use `ServeOwner` on a private Unix-domain stream listener. Supply the administrative capability, its backend's witness evidence capability, the pinned SPKI fingerprint of the owner's client certificate and the administrator UID. Dial that endpoint with `Remote.Administration` and the matching TLS identity. The authenticated owner can read, settle, enroll, release and retire. Enrollment also carries the home's proof of possession. A durable backend also
+For owner calls, use `ServeOwner` on a private Unix-domain stream listener. Supply the administrative capability, its backend's witness evidence capability, the pinned SPKI fingerprint of the owner's client certificate and the administrator UID. Dial that endpoint with `Remote.Administration` and the matching TLS identity. The authenticated owner can read, settle, enroll, release and retire, and, on a witness that has them, set the reclaim policy, acknowledge reclaims and read the slot status. Enrollment also carries the home's proof of possession. A durable backend also
 serves `Status` and `AcknowledgeStorageError` through this listener. Status
 signs the caller's fresh challenge, epoch, inhibition reason, directory head
 and counts of slots, receipts and fences. It works before enrollment. The
 owner checks this evidence and repairs storage before acknowledging. The
 acknowledgement names the expected epoch and receives a signed disposition.
 After a lost reply, use a new challenged status read to check the outcome.
+
+## Yield, reclaim and the advance hold
+
+These kinds are additive: the numeric kinds, the read, claim and advance
+records and their receipts of the earlier link keep their exact bytes, and a
+witness built before them refuses the new kinds as invalid frames. Switch the
+witness first and the home second. The rules live in `checkpoint.Control` and
+are the same in the memory and durable witnesses.
+
+- `yield` and `reclaim` have the layout of `claim` and are home mutations. A
+  yield is signed by the home key and the session key it ends. A reclaim is
+  signed by the home key and the new session key, as a claim is, and states the
+  counter, the boot and its class, the process and what the home vouches for
+  locally. Both carry the home's launch-log head, and the witness refuses a head
+  below the highest sequence it has seen for that log.
+- `session-read` is a read signed by the home key and by a session key named in
+  the request. It renews the lease only when that key is the current session;
+  with any other key it renews nothing. Its signed reply carries L, the time
+  remaining and the slot's bookkeeping (the policy, the hold, the reclaim
+  counts, the recorded boot and launch head). `checkpoint.VerifySlotView`
+  checks it. The older `read` is unchanged and renews nothing.
+- The witness's refusals cross the wire as the signed codes `policy-off`,
+  `lease-live`, `cap-reached`, `class-mismatch`, `launch-head-behind`,
+  `hold-unacknowledged`, `notice-not-ready` and `reclaims-changed`, beside the
+  existing ones. The code `lease-live` carries no delay; the home reads the time
+  remaining from a session-read.
+- The owner's `policy-set` and `reclaim-ack` are compare-and-swap on the
+  control position of a challenged `slot-status` read (a control revision and
+  the digest of the latest control receipt). They never change the slot's
+  state, so a running home's next advance is not affected: the controls have
+  their own revision and receipt chain, and a control receipt is checked with
+  `checkpoint.VerifyControlReceipt` or `checkpoint.MatchReceipt`. A reclaim does
+  not move the control position, so a `reclaim-ack` also names the reclaims the
+  owner's status read showed (the count since the last acknowledgement and the
+  digest of the latest reclaim or claim after a yield). The witness refuses it
+  with `reclaims-changed` when either differs, and signs both into the receipt
+  as what the acknowledgement covered.
+  `slot-status` is a signed, challenged read of the bookkeeping. They exist
+  only on the owner endpoint.
 
 ## Framing and bounds
 

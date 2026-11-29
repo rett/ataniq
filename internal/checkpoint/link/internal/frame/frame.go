@@ -37,11 +37,18 @@ const (
 	OwnerStatus                      // directory status challenge
 	OwnerAcknowledge                 // expected epoch; mutation nonce binds the signed response
 	DirectoryStatus                  // status body and signature
+	SessionRead                      // canonical session-read request, home public key, home and session signatures
+	Yield                            // same layout as Claim
+	Reclaim                          // same layout as Claim
+	OwnerPolicy                      // canonical policy-set intent
+	OwnerReclaimAck                  // canonical reclaim-ack intent
+	OwnerSlotStatus                  // canonical slot-status request
 )
 
 var arity = [...]int{
 	Read: 3, OwnerRead: 1, Claim: 5, Advance: 5, Enroll: 2, Release: 1, Retire: 1,
 	Receipt: 2, View: 1, Fresh: 2, Prior: 2, Failure: 2, Connect: 3, Granted: 1, Poll: 0, Idle: 0, Settle: 3, OwnerSettle: 1, PendingRead: 3, OwnerStatus: 1, OwnerAcknowledge: 1, DirectoryStatus: 2,
+	SessionRead: 4, Yield: 5, Reclaim: 5, OwnerPolicy: 1, OwnerReclaimAck: 1, OwnerSlotStatus: 1,
 }
 var ErrProtocol = errors.New("checkpoint link: invalid frame")
 
@@ -55,7 +62,7 @@ func New(kind Kind, fields ...[]byte) Message { return Message{Kind: kind, Field
 
 func (k Kind) Mutation() bool {
 	switch k {
-	case Claim, Advance, Enroll, Release, Retire, Settle, OwnerSettle, OwnerAcknowledge:
+	case Claim, Advance, Enroll, Release, Retire, Settle, OwnerSettle, OwnerAcknowledge, Yield, Reclaim, OwnerPolicy, OwnerReclaimAck:
 		return true
 	}
 	return false
