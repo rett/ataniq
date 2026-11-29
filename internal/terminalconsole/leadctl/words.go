@@ -80,6 +80,16 @@ var reasonWords = map[string]string{
 	"writer-ticket-not-offered": "the daemon does not offer a writer ticket for this lead",
 	"writer-off":                "writer off: start with --scratch-writer",
 
+	// A directory row of a managed home: the desk shows it and sends
+	// nothing about it.
+	ReasonReadOnlyDesk:    "read-only desk",
+	ReasonNoControlWindow: "open control on the seat",
+	ReasonControlUnbuilt:  "this console does not carry out managed control yet",
+	ReasonViewerUnbuilt:   "this console has no pane for a managed terminal yet",
+	ReasonNoManagedWriter: "a managed lead has no writer attach",
+	ReasonDefineAtHome:    "a managed lead is defined at its home",
+	ReasonDirectoryRow:    "no scratch commands for this directory row",
+
 	// The control plane's own (leadwire).
 	"max-running":       "the limit of running leads is reached",
 	"second-message":    "a message was already sent in this epoch",
@@ -460,6 +470,12 @@ func receiptLine(r Receipt, h held) string {
 	}
 	return head + "the status is not known to this console"
 }
+
+// RefusalWords returns the words the view uses for the reason code of a
+// control, so that a parent that draws the same refusal elsewhere says it in
+// the same words. A code the view has no words for gets its fixed line that
+// says so.
+func RefusalWords(code string) string { return reasonText(code) }
 
 func reasonText(code string) string {
 	if t, ok := reasonWords[code]; ok {
