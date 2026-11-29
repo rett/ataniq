@@ -604,6 +604,9 @@ elif [ "$hit" = yes ]; then
   while [ "$i" -gt 0 ]; do
     if [ "$1" = -uid ] && [ "$2" = '` + ahfFetchUID + `' ]; then set -- "$@" -name '@OWNED@*'; shift 2; i=$((i - 2)); else set -- "$@" "$1"; shift; i=$((i - 1)); fi
   done
+  if [ -f '@CTL@/find-mkdir-unexpected' ]; then
+    for d in '@STATE@'/work.*; do mkdir "$d/unexpected.txt"; done
+  fi
   if [ -f '@CTL@/find-rcdir' ]; then
     for d in '@STATE@'/work.*; do rm -f "$d/owned.rc"; mkdir "$d/owned.rc"; done
   fi
@@ -614,6 +617,15 @@ elif [ "$hit" = yes ]; then
   exit $rc
 fi
 exec '@FIND@' "$@"
+`
+	// The tools of the comparison with the live release fail (status 2) when a
+	// ctl file named for the tool holds a text that their arguments contain.
+	ahfStubFailing = `#!/bin/sh
+if [ -f '@CTL@/fail-@NAME@' ]; then
+  pat=$(cat '@CTL@/fail-@NAME@')
+  case "$*" in *"$pat"*) echo "@NAME@: simulated failure" >&2; exit 2 ;; esac
+fi
+exec '@REAL@' "$@"
 `
 	ahfStubSetsid = `#!/bin/sh
 ` + ahfRec + `exec '@SETSID@' "$@"
@@ -719,7 +731,7 @@ func newAhf(t *testing.T) *ahfFix {
 	ahfRelease(t, filepath.Join(f.export, ahfID), 17, nil)
 
 	bin := filepath.Join(f.root, "usr/bin")
-	for _, name := range strings.Fields("cat chmod cmp comm cut date diff du env flock grep head mkdir mktemp rm sed sh sha256sum sleep sort timeout wc") {
+	for _, name := range strings.Fields("cat chmod cmp date du env flock grep head mkdir mktemp rm sh sha256sum sleep timeout wc") {
 		if err := os.Symlink(ahfTool(t, name), filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -727,6 +739,9 @@ func newAhf(t *testing.T) *ahfFix {
 	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@EXPORT@", f.export, "@CP@", ahfTool(t, "cp"), "@SETSID@", ahfTool(t, "setsid"), "@FIND@", ahfTool(t, "find"), "@ID@", ahfTool(t, "id"), "@ROOT@", f.root, "@STAT@", ahfTool(t, "stat"), "@WC@", ahfTool(t, "wc"), "@STATE@", f.state, "@OWNED@", ahfOwnedName, "@FOREIGN@", ahfForeignName)
 	stub := func(path, name, body string) {
 		ahfWrite(t, path, fill.Replace(strings.NewReplacer("@NAME@", name).Replace(body)), 0o755)
+	}
+	for _, name := range []string{"comm", "cut", "diff", "sed", "sort"} {
+		ahfWrite(t, filepath.Join(bin, name), strings.NewReplacer("@NAME@", name, "@REAL@", ahfTool(t, name), "@CTL@", f.ctl).Replace(ahfStubFailing), 0o755)
 	}
 	stub(filepath.Join(bin, "sftp"), "sftp", ahfStubSftp)
 	stub(filepath.Join(bin, "systemd-run"), "systemd-run", ahfStubSystemdRun)
@@ -4156,6 +4171,158 @@ func TestAuthorityHostFetch(t *testing.T) {
 			n.refused(out, code, "cannot list the stage for its tree digest")
 			if strings.Contains(out, "tree sha256:") {
 				t.Errorf("%s: a tree digest is shown:\n%s", pat, out)
+			}
+		}
+	})
+
+	t.Run("IncompleteComparisonStopsBeforeSigning", func(t *testing.T) {
+		// A release that has something to say in every part of the comparison: a
+		// changed MANIFEST key, a file that differs (a diff), a file made executable,
+		// an added folder.
+		prep := func(f *ahfFix) {
+			f.replaceRelease(func(m map[string]string) {
+				m["MANIFEST"] = strings.Replace(ahfManifest(ahfID, 17), "static-2", "static-3", 1)
+				m["share/health.cmd"] = "true\nfalse\n"
+			})
+			if err := os.Chmod(filepath.Join(f.export, ahfID, "share/reload.list"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(f.export, ahfID, "share/empty"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The release itself is shown, with all of it.
+		f := newAhf(t)
+		prep(f)
+		out, code := f.pull("no\n")
+		if code != 1 || !strings.Contains(out, "not signed") {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		for _, want := range []string{"MANIFEST package_snapshot: static-2 -> static-3", "+false", "mode changed share/reload.list: not executable -> executable", "added folder share/empty", "4 unexpected changes"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("the release does not show %q:\n%s", want, out)
+			}
+		}
+		// Each producer of a file of the comparison that fails, and the write of one,
+		// is an incomplete comparison: the run stops before the digests and the
+		// prompt, nothing is signed, and the message says what failed.
+		for _, c := range []struct{ tool, pat, msg string }{
+			{"sort", "mf.old.raw", "the live MANIFEST could not be listed"},
+			{"sort", "mf.new.raw", "MANIFEST could not be listed"},
+			{"sed", "mf.old", "the two MANIFESTs could not be put together"},
+			{"sort", "mf.tagged", "the two MANIFESTs could not be merged"},
+			{"find", "%P\\texe", "the executable bits of the live release could not be listed"},
+			{"sort", "live.modes.raw", "the executable bits of the live release could not be listed"},
+			{"sort", "new.modes.raw", "the executable bits of the stage could not be listed"},
+			{"sed", "live.modes", "the executable bits could not be put together"},
+			{"sort", "modes.tagged", "the executable bits could not be merged"},
+			{"find", "-type d -printf %P", "the folders of the live release could not be listed"},
+			{"sort", "live.dirs.raw", "the folders of the live release could not be sorted"},
+			{"sort", "new.dirs.raw", "the folders of the stage could not be sorted"},
+			{"comm", "live.dirs", "the removed folders could not be compared"},
+			{"sort", "current/SHA256SUMS", "the sums of the live release could not be sorted"},
+			{"comm", "/live ", "the sums could not be compared"},
+			{"cut", "changed.lines", "the changed paths could not be cut"},
+			{"sort", "changed.cut", "the changed paths could not be sorted"},
+			{"cut", "/live", "the paths of the live release could not be cut"},
+			{"sort", "live.cut", "the paths of the live release could not be sorted"},
+			{"cut", "/new", "the paths of the stage could not be cut"},
+			{"sort", "new.cut", "the paths of the stage could not be sorted"},
+			{"sed", "/changed", "the paths could not be put together"},
+			{"sort", "kinds.tagged", "the paths could not be merged"},
+			{"diff", "live/share/health.cmd", "the difference of share/health.cmd could not be made"},
+		} {
+			g := newAhf(t)
+			prep(g)
+			if c.tool == "find" {
+				g.ctlSet("find-any-fail", c.pat)
+			} else {
+				g.ctlSet("fail-"+c.tool, c.pat)
+			}
+			out, code := g.pull(ahfAll)
+			g.refused(out, code, "the comparison with the live release is incomplete ("+c.msg+")")
+			for _, not := range []string{"SHA256SUMS sha256:", "tree sha256:", "unexpected change", "type the release ID"} {
+				if strings.Contains(out, not) {
+					t.Errorf("%s %q: a summary or a prompt follows an incomplete comparison (%q):\n%s", c.tool, c.pat, not, out)
+				}
+			}
+			if len(g.called("umount ")) != 1 {
+				t.Errorf("%s %q: the tmpfs was not unmounted", c.tool, c.pat)
+			}
+		}
+		// A list that cannot be written: the file is a folder.
+		h := newAhf(t)
+		prep(h)
+		h.ctlSet("find-mkdir-unexpected", "")
+		out, code = h.pull(ahfAll)
+		h.refused(out, code, "the comparison with the live release is incomplete (the list of unexpected changes could not be written)")
+		if strings.Contains(out, "type the release ID") {
+			t.Errorf("a prompt follows an incomplete comparison:\n%s", out)
+		}
+		// The same stop for a stage that is resumed.
+		k := newAhf(t)
+		prep(k)
+		k.ctlSet("dry-fail", "")
+		if out, code := k.pull(ahfAll); code != 1 || !strings.Contains(out, "the dry run failed") {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		k.ctlClear("dry-fail")
+		k.ctlSet("fail-sort", "mf.tagged")
+		out, code = k.run("", "--resume", ahfID)
+		k.never("ah-switch [--from")
+		if code != 1 || !strings.Contains(out, "the comparison with the live release is incomplete (the two MANIFESTs could not be merged)") || strings.Contains(out, "type the release ID") {
+			t.Errorf("resume: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("ComparisonOfABigReleaseIsOnePass", func(t *testing.T) {
+		// 1500 MANIFEST keys that all differ, 1500 files that all lose their execute
+		// bit and 600 added files: every one is listed once, and the run does not
+		// take a scan of a table for each of them.
+		const n = 1500
+		f := newAhf(t)
+		var live, fresh strings.Builder
+		live.WriteString(ahfManifest(ahfLiveID, 16))
+		fresh.WriteString(ahfManifest(ahfID, 17))
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&live, "key%04d: old%d\n", i, i)
+			fmt.Fprintf(&fresh, "key%04d: new%d\n", i, i)
+		}
+		ahfWrite(t, filepath.Join(f.live, "MANIFEST"), live.String(), 0o644)
+		for i := 0; i < n; i++ {
+			ahfWrite(t, filepath.Join(f.live, fmt.Sprintf("share/m%04d", i)), "x\n", 0o555)
+		}
+		ahfSums(t, f.live)
+		ahfSeal(t, f.live)
+		f.replaceRelease(func(m map[string]string) {
+			m["MANIFEST"] = fresh.String()
+			for i := 0; i < n; i++ {
+				m[fmt.Sprintf("share/m%04d", i)] = "x\n"
+			}
+			for i := 0; i < 600; i++ {
+				m[fmt.Sprintf("share/a%04d", i)] = "a\n"
+			}
+		})
+		start := time.Now()
+		out, code := f.pull("no\n")
+		if code != 1 || !strings.Contains(out, "not signed") {
+			t.Fatalf("exit %d\n%.2000s", code, out)
+		}
+		if took := time.Since(start); took > 90*time.Second {
+			t.Errorf("the run took %v", took)
+		}
+		for want, count := range map[string]int{"\n  MANIFEST key": n, "\n  mode changed share/m": n, "\n  added share/a": 600} {
+			if got := strings.Count(out, want); got != count {
+				t.Errorf("%q is listed %d times, want %d", want, got, count)
+			}
+		}
+		if !strings.Contains(out, fmt.Sprintf("%d unexpected changes", 2*n+600)) {
+			t.Errorf("the count is not %d:\n%s", 2*n+600, out[len(out)-600:])
+		}
+		// A few of them, each with its own old and new value and mode.
+		for _, want := range []string{"MANIFEST key0000: old0 -> new0", "MANIFEST key1499: old1499 -> new1499", "mode changed share/m0000: executable -> not executable", "added share/a0599"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the output lacks %q", want)
 			}
 		}
 	})
