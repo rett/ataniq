@@ -26,6 +26,9 @@ import (
 const usage = `usage: ataniq-witness run|check|status|acknowledge|init|recover|complete-publication --config FILE
        ataniq-witness enroll-submit --config FILE --prepared FILE --receipt-out FILE [--expect-digest HEX]
        ataniq-witness slot-read --config FILE [--archive-out FILE]
+       ataniq-witness slot-status --config FILE
+       ataniq-witness slot-policy --config FILE --auto-reclaim on|off --asked WORDS
+       ataniq-witness slot-reclaim-ack --config FILE --asked WORDS [--seen-count N --seen-digest HEX|none]
        ataniq-witness slot-release --config FILE --asked WORDS
        ataniq-witness slot-retire --config FILE --asked WORDS`
 const ownerUID = 0 // The owner administers this private socket locally as root.
@@ -33,7 +36,8 @@ const ownerTimeout = 5 * time.Second
 
 type command struct {
 	op, configPath, prepared, receiptOut, expectDigest string
-	archiveOut, asked                                  string
+	archiveOut, asked, autoReclaim                     string
+	seenCount, seenDigest                              string // slot-reclaim-ack: the reclaims the owner saw in slot-status
 }
 
 func parseCommand(args []string) (command, bool) {
@@ -54,8 +58,13 @@ func parseCommand(args []string) (command, bool) {
 		options["--prepared"], options["--receipt-out"], options["--expect-digest"] = &cmd.prepared, &cmd.receiptOut, &cmd.expectDigest
 	case "slot-read":
 		options["--archive-out"] = &cmd.archiveOut
+	case "slot-status":
 	case "slot-release", "slot-retire":
 		options["--asked"] = &cmd.asked
+	case "slot-reclaim-ack":
+		options["--asked"], options["--seen-count"], options["--seen-digest"] = &cmd.asked, &cmd.seenCount, &cmd.seenDigest
+	case "slot-policy":
+		options["--asked"], options["--auto-reclaim"] = &cmd.asked, &cmd.autoReclaim
 	default:
 		return cmd, false
 	}
@@ -69,6 +78,14 @@ func parseCommand(args []string) (command, bool) {
 	}
 	delete(options, "--expect-digest")
 	delete(options, "--archive-out")
+	delete(options, "--seen-count")
+	delete(options, "--seen-digest")
+	if _, _, ok := cmd.seen(); !ok {
+		return cmd, false
+	}
+	if cmd.op == "slot-policy" && cmd.autoReclaim != "on" && cmd.autoReclaim != "off" {
+		return cmd, false
+	}
 	return cmd, len(options) == 0 && (cmd.asked == "" || strings.TrimSpace(cmd.asked) != "")
 }
 
@@ -90,29 +107,40 @@ func run(ctx context.Context, hostRoot string, args []string, out, diag io.Write
 		return 2
 	}
 	if err := execute(ctx, hostRoot, cmd, out); err != nil {
-		// OS and codec errors can contain paths or input. Only fixed diagnoses
-		// cross this boundary.
-		var storage durable.StorageError
-		var refusal enrollmentRefusal
-		switch {
-		case errors.As(err, &refusal):
-			fmt.Fprintln(diag, refusal)
-		case errors.As(err, &storage):
-			fmt.Fprintln(diag, storage)
-		case errors.Is(err, errSocket):
-			fmt.Fprintln(diag, errSocket)
-		case errors.Is(err, os.ErrExist):
-			fmt.Fprintln(diag, "witness store or socket already exists")
-		case errors.Is(err, cp.ErrUnknownOutcome):
-			fmt.Fprintln(diag, "witness outcome unknown; check signed status")
-		case errors.Is(err, errEgress), errors.Is(err, errConfig), errors.Is(err, errFiles), errors.Is(err, errIdentity):
-			fmt.Fprintln(diag, err)
-		default:
-			fmt.Fprintln(diag, "witness operation refused")
-		}
+		diagnose(diag, cmd, err)
 		return 1
 	}
 	return 0
+}
+
+// diagnose writes the one fixed line for a failed command. OS and codec errors
+// can contain paths or input, so only fixed diagnoses cross this boundary.
+func diagnose(diag io.Writer, cmd command, err error) {
+	var storage durable.StorageError
+	var refusal enrollmentRefusal
+	var reason *cp.Reason
+	switch {
+	case errors.As(err, &refusal):
+		fmt.Fprintln(diag, refusal)
+	case errors.As(err, &storage):
+		fmt.Fprintln(diag, storage)
+	case errors.Is(err, errSocket):
+		fmt.Fprintln(diag, errSocket)
+	case errors.Is(err, os.ErrExist):
+		fmt.Fprintln(diag, "witness store or socket already exists")
+	case errors.Is(err, cp.ErrUnknownOutcome):
+		fmt.Fprintln(diag, "witness outcome unknown; check signed status")
+	case errors.Is(err, errEgress), errors.Is(err, errConfig), errors.Is(err, errFiles), errors.Is(err, errIdentity):
+		fmt.Fprintln(diag, err)
+	case errors.As(err, &reason) && reason.Kind == cp.NoticeNotReady:
+		fmt.Fprintln(diag, "automatic reclaim stays off: the witness has no ready notice path")
+	case errors.As(err, &reason) && reason.Kind == cp.ReclaimsChanged && cmd.op == "slot-reclaim-ack":
+		fmt.Fprintln(diag, "reclaims changed since you read slot-status; read it again and repeat the command with the new --seen-count and --seen-digest")
+	case errors.As(err, &reason) && reason.Kind == cp.PredecessorMismatch && (cmd.op == "slot-policy" || cmd.op == "slot-reclaim-ack"):
+		fmt.Fprintln(diag, "reclaim controls changed since they were read; read them again and repeat the command")
+	default:
+		fmt.Fprintln(diag, "witness operation refused")
+	}
 }
 
 func execute(ctx context.Context, hostRoot string, cmd command, out io.Writer) (retErr error) {

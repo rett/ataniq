@@ -48,6 +48,19 @@
 // serve the same identity. Retained signed sequences and head digests permit
 // detection when the copies present conflicting evidence.
 //
+// The yield, reclaim, policy-set and reclaim-ack records are journaled like
+// the operations beside them and re-proved on replay. The reclaim policy, the
+// counts since the owner's acknowledgement, the advance hold, the owner's
+// control revision and receipt chain, and the recorded boot and launch-log
+// heads are rebuilt from them. A policy-set and a reclaim-ack are control
+// records: each has a receipt on the slot's own control chain and leaves the
+// slot's state, which a running home proves its place with, as it was. A
+// reclaim-ack names the reclaims the owner saw, which replay checks like the
+// control position, and its receipt records them. A session lease is measured
+// on the witness's own clock and is not journaled: a witness start restarts
+// every lease, and replay skips only that rule and the one that a reclaim
+// needs this run's notice path, which is not journaled either.
+//
 // Each store serves exactly one home public key. Create binds its fingerprint
 // into genesis and Open checks it against Config.HomePin. The per-store limit
 // is 65,536 ordinary receipts and fences by default. ReceiptLimit may reduce

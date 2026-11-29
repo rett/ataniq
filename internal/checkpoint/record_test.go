@@ -129,7 +129,7 @@ func TestCanonicalTranscript(t *testing.T) {
 		case "claim":
 			b, err = mutationBody(op, s.HomeKeyID, m, public(f.session), nil, "")
 			requireOK(t, err)
-			r, err = f.c.Claim(ctx, Claim{m, public(f.session)})
+			r, err = f.c.Claim(ctx, Claim{Mutation: m, NewSessionPublicKey: public(f.session)})
 		case "advance":
 			next := s.Head
 			next.Sequence++
@@ -270,9 +270,9 @@ func TestCounterExhaustion(t *testing.T) {
 			e := f.w.slots[f.e.Slot]
 			if field == "fence" {
 				e.state.Fence = math.MaxUint64
-				_, err = f.c.Claim(ctx, Claim{Mutation{fixtureID("claim"), e.state}, public(f.session)})
+				_, err = f.c.Claim(ctx, Claim{Mutation: Mutation{fixtureID("claim"), e.state}, NewSessionPublicKey: public(f.session)})
 			} else {
-				_, err = f.c.Claim(ctx, Claim{Mutation{fixtureID("claim"), e.state}, public(f.session)})
+				_, err = f.c.Claim(ctx, Claim{Mutation: Mutation{fixtureID("claim"), e.state}, NewSessionPublicKey: public(f.session)})
 				requireOK(t, err)
 				if field == "sequence" {
 					e.state.Head.Sequence = math.MaxUint64

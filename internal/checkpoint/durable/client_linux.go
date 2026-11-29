@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"slices"
 
 	cp "ataniq/internal/checkpoint"
@@ -91,4 +92,32 @@ func (c *client) mutate(ctx context.Context, op string, s cp.State, intent cp.In
 		return cp.Receipt{}, err
 	}
 	return r, nil
+}
+
+var _ cp.SessionClient = (*client)(nil)
+
+func (c *client) Yield(ctx context.Context, q cp.Yield) (cp.Receipt, error) {
+	return c.mutate(ctx, "yield", q.Expected, q)
+}
+func (c *client) Reclaim(ctx context.Context, q cp.Reclaim) (cp.Receipt, error) {
+	if !bytes.Equal(c.session, q.NewSessionPublicKey) {
+		return cp.Receipt{}, &cp.Reason{Kind: cp.InvalidRequest}
+	}
+	return c.mutate(ctx, "reclaim", q.Expected, q)
+}
+
+// SessionRead names this handle's session key; it renews the lease only if
+// that key is the slot's current session.
+func (c *client) SessionRead(ctx context.Context, q cp.ReadRequest) (cp.View, error) {
+	if q.Slot != c.slot {
+		return cp.View{}, &cp.Reason{Kind: cp.Unauthorized}
+	}
+	v, err := c.w.SessionReadHome(ctx, q, c.home, c.session)
+	if err != nil && !errors.Is(err, cp.ErrUnavailable) {
+		return cp.View{}, err
+	}
+	if _, verifyErr := cp.VerifySlotView(c.w.pin, cp.OpSessionRead, q, v); verifyErr != nil && !errors.Is(verifyErr, cp.ErrUnavailable) {
+		return cp.View{}, verifyErr
+	}
+	return v, err
 }

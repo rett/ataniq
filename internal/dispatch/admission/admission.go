@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 
 	"ataniq/internal/assignment"
@@ -37,11 +38,17 @@ type Request struct {
 	// Authority and Epoch are the Authority and Epoch of the one
 	// dispatch.Intent this request admits. The dispatch package treats both
 	// as opaque, nonempty identity strings that the boundary compares with
-	// the authority and epoch it observes, so neither is the ledger
-	// holder's authority or its role epoch, and both are carried here as
-	// the intent spells them. The intent's Project must be the project of
-	// Expected.Key.
+	// the authority and epoch it observes, and both are carried here as the
+	// intent spells them. Authority is not the ledger holder's authority.
+	// For a legacy holder Epoch stays opaque; for a managed holder it is
+	// "<role epoch>/<intent>", the role epoch and launch intent of Launch,
+	// so a request cannot name the current launch while its intent targets
+	// another. The intent's Project must be the project of Expected.Key.
 	Authority, Epoch string
+	// Launch is the launch the request was made for, read from the signed
+	// LaunchBound record it carries, never from the LiveSource. A start
+	// carries the record it is starting.
+	Launch assignment.LaunchID
 }
 
 type requestKey struct{}
@@ -60,8 +67,9 @@ type Snapshot struct {
 
 // LiveSource reads a fresh snapshot. It is called under the boundary's lock
 // at every start and must not call back into the boundary. It reports the
-// live facts only: the boundary overwrites Live.BoundSession and
-// Live.RequiredRoutes with the Request's, so a source sets neither.
+// live facts only: the boundary overwrites Live.BoundSession,
+// Live.BoundLaunch and Live.RequiredRoutes with the Request's, so a source
+// sets none of them.
 type LiveSource interface {
 	Snapshot(context.Context) (Snapshot, error)
 }
@@ -71,6 +79,7 @@ type LiveSource interface {
 type Entry struct {
 	Authority, Project, Command, ID, Attempt string
 	Expected                                 assignment.Head
+	Launch                                   assignment.LaunchID
 }
 
 // Boundary admits each Start with assignment.Admit before it calls the inner
@@ -96,6 +105,11 @@ func New(inner dispatch.Boundary, src LiveSource) *Boundary {
 	return &Boundary{inner: inner, src: src, inflight: map[uint64]Entry{}}
 }
 
+// spell is the intent epoch of a managed launch: "<role epoch>/<intent>".
+func spell(l assignment.LaunchID) string {
+	return strconv.FormatUint(l.Epoch, 10) + "/" + l.Intent
+}
+
 func denied(format string, args ...any) (dispatch.StartStatus, string, error) {
 	return dispatch.StartDenied, "admission refused: " + fmt.Sprintf(format, args...), nil
 }
@@ -103,9 +117,10 @@ func denied(format string, args ...any) (dispatch.StartStatus, string, error) {
 // Start returns StartDenied, without any call to the inner boundary, when the
 // boundary is sealed, the context is done or carries no Request, the intent is
 // not the one the Request admits (its project, authority or epoch differs, or
-// the Request names none), the Request names no route, the snapshot cannot be
-// read, or assignment.Admit refuses. Otherwise it returns
-// the inner boundary's result unchanged.
+// the Request names none), a managed Request's epoch does not spell its
+// launch, the Request names no route, the snapshot cannot be read, or
+// assignment.Admit refuses. Otherwise it returns the inner boundary's result
+// unchanged.
 func (b *Boundary) Start(ctx context.Context, in dispatch.Intent) (dispatch.StartStatus, string, error) {
 	if b == nil || b.inner == nil || b.src == nil {
 		return denied("boundary not configured")
@@ -129,6 +144,10 @@ func (b *Boundary) Start(ctx context.Context, in dispatch.Intent) (dispatch.Star
 		b.mu.Unlock()
 		return denied("intent is not the bound request's")
 	}
+	if req.Holder.Kind == "managed" && req.Epoch != spell(req.Launch) {
+		b.mu.Unlock()
+		return denied("intent epoch does not spell the request's launch")
+	}
 	if len(req.Routes) == 0 {
 		b.mu.Unlock()
 		return denied("no required route named")
@@ -139,7 +158,7 @@ func (b *Boundary) Start(ctx context.Context, in dispatch.Intent) (dispatch.Star
 		return denied("live snapshot unavailable")
 	}
 	live := snap.Live
-	live.BoundSession, live.RequiredRoutes = req.Session, req.Routes
+	live.BoundSession, live.BoundLaunch, live.RequiredRoutes = req.Session, req.Launch, req.Routes
 	if err := assignment.Admit(snap.Row, req.Expected, req.Holder, req.PublicDigest, live); err != nil {
 		b.mu.Unlock()
 		return denied("%v", err)
@@ -148,7 +167,7 @@ func (b *Boundary) Start(ctx context.Context, in dispatch.Intent) (dispatch.Star
 	b.next++
 	b.inflight[id] = Entry{
 		Authority: in.Authority, Project: in.Project, Command: in.Command, ID: in.ID,
-		Attempt: in.Attempt, Expected: req.Expected,
+		Attempt: in.Attempt, Expected: req.Expected, Launch: req.Launch,
 	}
 	b.mu.Unlock()
 	defer func() {

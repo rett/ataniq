@@ -69,6 +69,10 @@ type Mutation struct {
 type Claim struct {
 	Mutation
 	NewSessionPublicKey []byte
+	// BootID and Launch together make the new claim form: the boot the home
+	// runs on and its launch-log head. Leave both unset for the older form.
+	BootID string
+	Launch *LaunchHead
 }
 type Advance struct {
 	Mutation

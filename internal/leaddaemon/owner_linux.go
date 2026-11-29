@@ -95,6 +95,20 @@ type OwnerChannel struct {
 	// locks and listens, and calls the returned function (when not nil) after
 	// the server has ended. An error stops the daemon. Required.
 	Build func() (OwnerService, func() error, error)
+	// SeatOnly closes the desk's decision route: owner.decide is refused to
+	// every connection, the decider's included, with the code "seat-only"
+	// and the text "decide on the seat", before its params are read and
+	// before the service is asked, so that no frame is journaled and none
+	// reaches a decision. The reads, the beat, the limit and the pairing and
+	// key operations are the service's, unchanged: the decider's place is
+	// still given, because the pairing writes need it. The setting is the
+	// extension's own and does not look at the service Build returns, so
+	// that a service wrapped in any number of layers keeps the refusal;
+	// Serve also wraps the service so that its Decide refuses, the second
+	// line. Serve applies that wrapper after Build, as the outermost layer,
+	// so it does not matter where the seat gate wraps the service in
+	// cmd/ataniqd. Default false: the route is as it was.
+	SeatOnly bool
 	// Inspector looks at the peer of a connection that asks to be the
 	// decider. Required; [ProcInspector] is the real one.
 	Inspector PeerInspector
@@ -139,12 +153,18 @@ type OwnerCounts struct {
 	// DecisionNotDecider counts decision frames from a connection that was
 	// not the decider.
 	DecisionNotDecider atomic.Uint64
+	// DecisionSeatOnly counts decision frames refused because this daemon's
+	// desk is never a decider ([OwnerChannel].SeatOnly), whichever connection sent them. It
+	// is counted instead of DecisionNotDecider, so that a refusal of a daemon
+	// that decides on the seat only is told from the refusal of a connection
+	// that was not the decider.
+	DecisionSeatOnly atomic.Uint64
 	// DecisionInvalid counts decision frames from the decider that did not
 	// pass the frame's own form.
 	DecisionInvalid atomic.Uint64
 	// DecisionFlooded counts connections closed because a connection that
-	// was not the decider sent more than [DecisionRefusalBound] decision
-	// frames.
+	// was not the decider, or any connection of a daemon that decides on the
+	// seat only, sent more than [DecisionRefusalBound] decision frames.
 	DecisionFlooded atomic.Uint64
 	// NoConnection counts requests that could not be tied to a connection.
 	NoConnection atomic.Uint64
@@ -198,8 +218,11 @@ func (o *OwnerChannel) Serve(l net.Listener, opts *clientapi.Options) (net.Liste
 		}
 		return nil, nil, errors.New("owner channel: the service could not be built")
 	}
+	if o.SeatOnly {
+		svc = closeDecide(svc)
+	}
 	reg := newOwnerConns(o.deciderIdle())
-	ext := &ownerExt{oc: o, svc: svc, reg: reg, seat: o.seat}
+	ext := &ownerExt{oc: o, svc: svc, reg: reg, seat: o.seat, seatOnly: o.SeatOnly}
 	opts.Extra = append(opts.Extra, ext)
 	base := opts.PeerUID
 	if base == nil {

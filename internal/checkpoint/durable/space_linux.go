@@ -21,8 +21,8 @@ func (w *Witness) closingDelta(r record, c change) int64 {
 	switch r.Op {
 	case "enroll", "claim":
 		return 1
-	case "release":
-		return -1
+	case "release", "yield":
+		return -1 // the writer's closing obligation is met
 	case "retire":
 		if w.slots[c.target.slot].state.SessionKeyID != "" {
 			return -2

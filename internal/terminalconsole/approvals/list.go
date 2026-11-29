@@ -22,6 +22,12 @@ func (m *Model) onListed(v listedMsg) tea.Cmd {
 	if v.seq != m.listSeq {
 		return nil
 	}
+	if !v.ok && v.why == SeatOnlyReason {
+		m.seat = true
+	}
+	if m.seat {
+		v.ok, v.why = false, SeatOnlyReason
+	}
 	m.deciderKnown, m.decider, m.deciderWhy = true, v.ok, v.why
 	if v.err != nil {
 		m.listErr = errLine("the list could not be read", v.err)
@@ -265,6 +271,8 @@ func (m *Model) listMessage() string {
 	switch {
 	case m.note != "":
 		return m.note
+	case m.seat:
+		return m.seatListLine()
 	case m.deciderKnown && !m.decider:
 		return "read-only: " + m.deciderReasonText()
 	case !m.deciderKnown:

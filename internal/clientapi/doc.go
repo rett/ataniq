@@ -56,6 +56,64 @@
 // permission gives "forbidden". The handler rechecks authorization when
 // committing an effect.
 //
+// # Connection identity and receipts
+//
+// [ManagedServer.ServeConn] draws a [ConnID] of 128 random bits for each
+// stream it admits. Every handler call sees it with [ConnFromContext], next
+// to the principal, so that state can be held per connection. The ID is never
+// written to the peer; the peer is told only [ConnID.Short]. A connection
+// belongs to the principal that its first proof named: a later proof for
+// another principal is "forbidden".
+// [ManagedOptions].OnClose runs exactly once for each connection that proved a
+// principal, with the principal, the ID and a [CloseReason], when the stream
+// ends for any reason; it is how the caller closes what the connection held.
+//
+// The server checks the capabilities again after a handler returns, and turns
+// a change into "forbidden". A handler whose effect is already admitted
+// returns [Admitted] (a receipt naming the command and its admission) instead:
+// the server then checks only the principal and the connection, and releases
+// the receipt, so that an effect that happened is not reported as a refusal.
+// Any other result keeps the full recheck.
+//
+// # Desk stream kinds
+//
+// A [ManagedServer] with a [ManagedOptions].Gate serves two kinds of stream.
+// The first line of every stream must be a [FrameOpen] frame, with the
+// "frame", "request_id" and "kind" members and the protocol name of version 2,
+// and the kind is "control" or "view-stream"; anything else is "forbidden" and
+// the stream is closed. The answer to an accepted frame is a response with an
+// [OpenResult]. A control stream asks [ControlGate.OpenControl]: the gate
+// decides whether it may open (a second one of a principal is the gate's to
+// refuse) and what follows from it; the server only closes a refused stream.
+// A control stream then serves the requests of version 2 as before. A view
+// stream carries "token", asks [ControlGate.ResolveView] for the parent
+// control stream and the one target, and opens only when that parent is a
+// live control stream of the same principal. It accepts no request (a line
+// from the peer ends it with "forbidden"), carries only the frames that the
+// [ManagedOptions].ServeView callback sends with [ViewStream.Send], and ends
+// when its parent ends, with [CloseParent]. A stream that the gate refuses
+// gets no OnClose call. A view stream that opened gets its own, with its own
+// ID and [CloseParent] when its parent ended first, and OnClose is told the
+// kind ([KindControl] or [KindViewStream]), so that a caller closes a control
+// window only for a control stream. Without a gate no kind exists, the kind
+// is empty and the stream is the plain one of version 2.
+//
+// # Liveness
+//
+// On a control stream the server sends a [FrameLiveness] frame every
+// [ManagedOptions].LivenessInterval (10 seconds by default), numbered from 1,
+// and the peer must echo it with the same "seq" within
+// [ManagedOptions].LivenessTimeout (5 seconds by default). Otherwise the server
+// closes the stream, and OnClose gets [CloseLiveness]. The echo is not a
+// request: it is not answered, not counted and does not move the idle
+// deadline, so a peer that only echoes still ends by the idle timeout. An echo
+// of a frame the server did not send counts for nothing. A reader of its own
+// takes every line off a control stream, so the echoes are handled while a
+// request is: only a peer that stops echoing is closed, never one that waits
+// for a slow handler. (A peer with more than sixteen requests in flight waits
+// on the stream, and its echoes with them.) This covers a broker that is alive
+// but stuck; view streams are not pinged.
+//
 // A handler offering [OpDirectoryList] advertises it on one directory target.
 // Send that target with "directory.list" to read a [DirectoryListResult].
 // Each row carries the assigned lead's target ID, also present in hello.

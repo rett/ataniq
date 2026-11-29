@@ -484,6 +484,10 @@ func (t transport) rawSubmit(ctx context.Context, k frame.Kind, slot cp.Slot, ho
 		id = q.ID
 	case cp.Advance:
 		id = q.ID
+	case cp.Yield:
+		id = q.ID
+	case cp.Reclaim:
+		id = q.ID
 	default:
 		return cp.Receipt{}, cp.ErrRefused
 	}
@@ -511,10 +515,83 @@ func (e Endpoint) RawSubmit(ctx context.Context, slot cp.Slot, home ed25519.Publ
 		return t.rawSubmit(ctx, frame.Claim, slot, home, body, homeSig, sessionSig)
 	case "advance":
 		return t.rawSubmit(ctx, frame.Advance, slot, home, body, homeSig, sessionSig)
+	case "yield":
+		return t.rawSubmit(ctx, frame.Yield, slot, home, body, homeSig, sessionSig)
+	case "reclaim":
+		return t.rawSubmit(ctx, frame.Reclaim, slot, home, body, homeSig, sessionSig)
 	default:
 		return cp.Receipt{}, &cp.Reason{Kind: cp.InvalidRequest}
 	}
 }
+
+var (
+	_ cp.SessionClient      = (*client)(nil)
+	_ cp.SlotAdministration = (*owner)(nil)
+)
+
+func (c *client) Yield(ctx context.Context, q cp.Yield) (cp.Receipt, error) {
+	return c.submit(ctx, frame.Yield, q.Expected, q)
+}
+func (c *client) Reclaim(ctx context.Context, q cp.Reclaim) (cp.Receipt, error) {
+	if !bytes.Equal(q.NewSessionPublicKey, c.keys.session) {
+		return cp.Receipt{}, &cp.Reason{Kind: cp.InvalidRequest}
+	}
+	return c.submit(ctx, frame.Reclaim, q.Expected, q)
+}
+
+// SessionRead proves possession of this process's session key. The witness
+// renews the lease only if that key is the current session.
+func (c *client) SessionRead(ctx context.Context, q cp.ReadRequest) (cp.View, error) {
+	if q.Slot != c.slot {
+		return cp.View{}, &cp.Reason{Kind: cp.Unauthorized}
+	}
+	b, err := cp.SlotRequestBody(cp.OpSessionRead, q, c.wid, c.keys.session)
+	if err != nil {
+		return cp.View{}, err
+	}
+	hs, err := c.keys.signHome(b)
+	if err != nil {
+		return cp.View{}, err
+	}
+	ss, err := c.keys.signSession(b)
+	if err != nil {
+		return cp.View{}, err
+	}
+	return c.slotView(ctx, cp.OpSessionRead, q, frame.New(frame.SessionRead, b, c.keys.home, hs, ss))
+}
+
+func (t transport) slotView(ctx context.Context, op string, q cp.ReadRequest, m frame.Message) (cp.View, error) {
+	a, err := t.exchange(ctx, m)
+	if err != nil {
+		return cp.View{}, err
+	}
+	_, err = cp.VerifySlotView(t.WitnessPin, op, q, a.view)
+	if err != nil && !errors.Is(err, cp.ErrUnavailable) {
+		return cp.View{}, cp.ErrUnavailable
+	}
+	if a.view.Current.Epoch != t.Epoch {
+		return cp.View{}, cp.ErrStale
+	}
+	if errors.Is(err, cp.ErrUnavailable) {
+		return a.view, ErrInhibited
+	}
+	return a.view, nil
+}
+
+func (c *owner) SetPolicy(ctx context.Context, q cp.PolicySet) (cp.Receipt, error) {
+	return c.end(ctx, frame.OwnerPolicy, q)
+}
+func (c *owner) AckReclaim(ctx context.Context, q cp.ReclaimAck) (cp.Receipt, error) {
+	return c.end(ctx, frame.OwnerReclaimAck, q)
+}
+func (c *owner) SlotStatus(ctx context.Context, q cp.ReadRequest) (cp.View, error) {
+	b, err := cp.SlotRequestBody(cp.OpSlotStatus, q, c.wid, nil)
+	if err != nil {
+		return cp.View{}, err
+	}
+	return c.slotView(ctx, cp.OpSlotStatus, q, frame.New(frame.OwnerSlotStatus, b))
+}
+
 func (c *owner) Enroll(ctx context.Context, q cp.Enrollment) (cp.Receipt, error) {
 	b, err := q.Body(c.wid)
 	if err != nil {

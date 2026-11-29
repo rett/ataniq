@@ -45,6 +45,7 @@ const (
 	msgOwnerJournal   = "the journal was reopened after a write that may not have been made; look at the card again"
 	msgOwnerFailed    = "the operation failed; see the daemon's log"
 	msgOwnerStopping  = "the daemon is stopping"
+	msgOwnerSeatOnly  = "decide on the seat"
 )
 
 // The codes the extension adds to the record package's, which are the owner
@@ -54,6 +55,9 @@ const (
 	ownerCodeDoor            clientapi.ErrorCode = "door-unavailable"
 	ownerCodeJournalReopened clientapi.ErrorCode = "journal-reopened"
 	ownerCodeFailed          clientapi.ErrorCode = "failed"
+	// ownerCodeSeatOnly answers a decision frame on a daemon whose desk is
+	// never a decider ([OwnerChannel].SeatOnly).
+	ownerCodeSeatOnly clientapi.ErrorCode = "seat-only"
 )
 
 // The codes of the pairing and key operations, each for one error of the
@@ -88,11 +92,42 @@ const (
 	msgOwnerNoSeat            = "this build has no seat that may pair a phone"
 )
 
+// errSeatOnly is the refusal of a decision by the service that closeDecide
+// makes.
+var errSeatOnly = errors.New("decide on the seat")
+
+// seatOnlyService is an [OwnerService] whose Decide is closed: the desk is
+// never a decider, and decisions are made on the seat.
+type seatOnlyService struct{ OwnerService }
+
+// Decide refuses every decision. The service under it is not called.
+func (seatOnlyService) Decide(context.Context, ownerchannel.Source, ownerwire.DecisionFrame) (ownerwire.DecideResult, error) {
+	return ownerwire.DecideResult{}, errSeatOnly
+}
+
+// closeDecide returns svc with Decide closed: the second line of
+// [OwnerChannel].SeatOnly, behind the extension's early refusal, which is the
+// extension's own setting and does not look at the service. A nil svc stays
+// nil.
+func closeDecide(svc OwnerService) OwnerService {
+	if svc == nil {
+		return nil
+	}
+	if _, ok := svc.(seatOnlyService); ok {
+		return svc
+	}
+	return seatOnlyService{svc}
+}
+
 // ownerExt is the extension that serves the owner.* operations.
 type ownerExt struct {
 	oc  *OwnerChannel
 	svc OwnerService
 	reg *ownerConns
+	// seatOnly is the extension's own setting, copied from
+	// [OwnerChannel].SeatOnly when it is built: when it is true owner.decide
+	// is refused early, whatever the service is.
+	seatOnly bool
 	// seat is [OwnerChannel]'s seat source; nil refuses seat.pair.
 	seat func(v ownerView) (ownerchannel.Source, bool)
 }
@@ -305,6 +340,9 @@ func (x *ownerExt) decide(ctx context.Context, params json.RawMessage) (any, *cl
 	if fail != nil {
 		return nil, fail
 	}
+	if x.seatOnly {
+		return x.deskRefused(c)
+	}
 	v := x.reg.view(c)
 	if !v.decider {
 		x.oc.counts.DecisionNotDecider.Add(1)
@@ -335,6 +373,24 @@ func (x *ownerExt) decide(ctx context.Context, params json.RawMessage) (any, *cl
 		return nil, x.fail(err)
 	}
 	return ownerResult(x.svc.Decide(ctx, x.source(v), f))(ownerwire.EncodeDecideResult, x)
+}
+
+// deskRefused answers an owner.decide of a daemon whose desk is never a
+// decider. The frame is not read and the service is not asked. The refusals of
+// a connection are bounded as the writes of one that is not the decider are:
+// the first DecisionRefusalBound are logged, the next ends the connection, and
+// no frame is journaled.
+func (x *ownerExt) deskRefused(c *ownerConn) (any, *clientapi.ErrorBody) {
+	x.oc.counts.DecisionSeatOnly.Add(1)
+	switch n := x.reg.refuseDecide(c); {
+	case n < DecisionRefusalBound+1:
+		x.oc.logf("owner channel: a decision frame was refused: this daemon decides on the seat only (peer pid %d)", c.pid)
+	case n == DecisionRefusalBound+1:
+		x.oc.counts.DecisionFlooded.Add(1)
+		x.oc.logf("owner channel: a connection sent more than %d decision frames to a daemon that decides on the seat only and was closed (peer pid %d)", DecisionRefusalBound, c.pid)
+		_ = c.Close()
+	}
+	return nil, &clientapi.ErrorBody{Code: ownerCodeSeatOnly, Message: msgOwnerSeatOnly}
 }
 
 // beat answers owner.beat: a beat reaches the service, which hears only the
@@ -529,6 +585,8 @@ func (x *ownerExt) fail(err error) *clientapi.ErrorBody {
 			msg = string(re.Code)
 		}
 		return &clientapi.ErrorBody{Code: code, Message: msg}
+	case errors.Is(err, errSeatOnly):
+		return &clientapi.ErrorBody{Code: ownerCodeSeatOnly, Message: msgOwnerSeatOnly}
 	case errors.Is(err, context.Canceled):
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopping}
 	case errors.Is(err, ownerchannel.ErrClosed), errors.Is(err, ownerchannel.ErrStopped):

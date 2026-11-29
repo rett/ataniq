@@ -28,6 +28,7 @@ const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHO
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
        ` + projectHomeUsage + `
+       ` + identityUsage + `
        ataniqd status [--socket PATH] [--json]
        ataniqd version
 
@@ -40,6 +41,9 @@ stops and manages no unit and defines no lead, and no flag changes that.
            --leave-old-journal  acknowledge the old journal will be unusable
   project-home   enroll or correct a project home with the daemon stopped
                  --home self uses this root's authority ID
+  identity export  print the daemon's public identity (authority, incarnation,
+                   store and public key) as one JSON line, for the home's
+                   daemon pin; it reads the state root and prints no private byte
   run      take the daemon lock and the runtime folder lock, open the
            registry, reconcile once and serve until SIGTERM or SIGINT
            --state-dir DIR    default $XDG_STATE_HOME/ataniq, else
@@ -121,6 +125,8 @@ func (a *app) run(args []string) int {
 		return a.initCmd(args[1:])
 	case "project-home":
 		return a.projectHomeCmd(args[1:])
+	case "identity":
+		return a.identityCmd(args[1:])
 	case "run":
 		return a.runCmd(args[1:])
 	case "status":

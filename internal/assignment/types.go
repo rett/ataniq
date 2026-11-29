@@ -62,6 +62,12 @@ func (b Binding) valid() bool {
 		b.Authority != "" && b.Store != "" && b.Incarnation != "" && b.Conversation != ""
 }
 
+// carriesLaunch reports a managed binding with launch members. Launches are
+// recorded in the home's launch log, never in the ledger.
+func (b Binding) carriesLaunch() bool {
+	return b.Kind == "managed" && (b.RoleEpoch != 0 || b.LaunchIntent != "")
+}
+
 type Phase string
 
 const (

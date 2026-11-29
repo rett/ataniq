@@ -8,12 +8,18 @@ import (
 	"ataniq/internal/approval/record"
 )
 
-// The labels of the three kinds of content a card holds beyond the binding.
-// A surface draws the label beside the content on every screen that shows
-// it.
+// The labels of the three kinds of content a card holds beyond the binding,
+// and the label of a tool input. A surface draws the label beside the content
+// on every screen that shows it.
 const (
 	// NoteLabel goes with Card.Note.
 	NoteLabel = "lead-stated, not checked"
+	// ToolInputLabel goes with the tool input a permission card shows: text a
+	// lead's provider supplied for one tool call, bounded and escaped, that the
+	// host did not check. It is not the label of a field of [Card], which has
+	// none for it; the permission card of the control family
+	// (internal/approval/controlcard) is the one that draws it.
+	ToolInputLabel = "lead-supplied, not checked"
 	// DiffersLabel goes with Card.Differs.
 	DiffersLabel = "from an earlier card"
 	// AfterLabel goes with Card.After and Card.Verdicts.

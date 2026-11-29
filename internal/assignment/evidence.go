@@ -18,6 +18,15 @@ func validDigest(s string) bool {
 	return err == nil
 }
 
+// validIntent reports a launch intent: 128 bits as 32 lowercase hex digits.
+func validIntent(s string) bool {
+	if len(s) != 32 || strings.ToLower(s) != s {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
 func proofs(c Command, scope Head, eventID string) (evidenceSet, error) {
 	for i, e := range c.Evidence {
 		if (e.Kind == "effect") != (e.Route != "") || !validDigest(e.Digest) ||

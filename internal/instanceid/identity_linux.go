@@ -213,19 +213,19 @@ func readIdentity(root int, dir string, mode readMode) (Identity, error) {
 }
 
 func loadKey(root int) (Identity, error) {
-	b, err := readPayload(root, FileName, magic, ed25519.SeedSize, maxLabel)
-	if err != nil {
-		return Identity{}, err
-	}
-	defer clear(b)
-	label := string(b[ed25519.SeedSize:])
-	if !validLabel(label) {
-		return Identity{}, fmt.Errorf("%w: invalid label", ErrInvalid)
-	}
-	key := ed25519.NewKeyFromSeed(b[:ed25519.SeedSize])
-	defer clear(key)
-	pub := sha256.Sum256(append([]byte("ataniq-instance-authority/1"), key.Public().(ed25519.PublicKey)...))
-	return Identity{Binding: Binding{Authority: hex.EncodeToString(pub[:])}, Label: label}, nil
+	var id Identity
+	err := withKey(root, func(key ed25519.PrivateKey, label string) {
+		id = Identity{Binding: Binding{Authority: AuthorityOf(key.Public().(ed25519.PublicKey))}, Label: label}
+	})
+	return id, err
+}
+
+// AuthorityOf is the authority ID of an instance public key: SHA-256 of the
+// ASCII bytes of "ataniq-instance-authority/1" followed by the 32 raw bytes of
+// the key, as 64 lowercase hexadecimal digits.
+func AuthorityOf(pub ed25519.PublicKey) string {
+	sum := sha256.Sum256(append([]byte("ataniq-instance-authority/1"), pub...))
+	return hex.EncodeToString(sum[:])
 }
 
 func loadIncarnation(root int) (string, error) {

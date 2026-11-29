@@ -29,7 +29,7 @@ func reduce(r Row, t Transfer, c Command, digest string, prior Evidence) (Row, T
 	}
 	switch c.Kind {
 	case Seed, Freeze, RollbackFreeze:
-		if !c.Candidate.valid() {
+		if !c.Candidate.valid() || c.Candidate.carriesLaunch() {
 			return r, t, ErrInvalid
 		}
 	case Reserve, Commit:

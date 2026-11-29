@@ -59,6 +59,19 @@
 // While a field is open every printable key goes to the field; only Enter,
 // Esc and ctrl+c act, and ctrl+c is reported to the parent.
 //
+// # Seat-only
+//
+// A console is never a decider when its backend says so: [SeatOnly] wraps a
+// backend so that Decider answers false with [SeatOnlyReason] ("decide on
+// the seat") and Decide refuses without calling the wrapped backend. A view
+// that has been told that once keeps it for as long as it lives, whatever a
+// later answer says. It then offers no sign-off, no approve and no deny, draws
+// no confirm code, and says in the list and on the card where to decide: the
+// card's reference, its four-word tag when it has one and its status on the
+// seat. The line on a card is made from the card as it was read and the line
+// in the list from the listing the rows come from, so a reference and a status
+// are never taken from two readings. The line holds nothing a lead wrote.
+//
 // # Hostile text
 //
 // Every string that a lead wrote reaches the view as a [card.LeadText] and

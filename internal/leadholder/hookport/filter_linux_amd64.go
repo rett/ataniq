@@ -1,13 +1,9 @@
 package hookport
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"errors"
 	"fmt"
-	"runtime"
-	"unsafe"
 
+	"ataniq/internal/sandboxfilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -64,30 +60,12 @@ func holderProgram() []unix.SockFilter {
 // after starting the sandbox and opening its listeners, before serving.
 func InstallFilter() (Filtered, error) {
 	program := holderProgram()
-	b, err := binary.Append(nil, binary.LittleEndian, program)
+	sum, err := sandboxfilter.Digest(program)
 	if err != nil {
 		return Filtered{}, err
 	}
-	if err := install(program); err != nil {
+	if err := sandboxfilter.Install(program); err != nil {
 		return Filtered{}, fmt.Errorf("hookport: holder filter unavailable: %w", err)
 	}
-	return Filtered{digest: sha256.Sum256(b)}, nil
-}
-
-func install(program []unix.SockFilter) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return err
-	}
-	fp := unix.SockFprog{Len: uint16(len(program)), Filter: &program[0]}
-	tid, _, errno := unix.RawSyscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&fp)))
-	runtime.KeepAlive(program)
-	if errno != 0 {
-		return errno
-	}
-	if tid != 0 {
-		return errors.New("incomplete filter thread synchronization")
-	}
-	return nil
+	return Filtered{digest: sum}, nil
 }

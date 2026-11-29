@@ -40,6 +40,9 @@ func (g *guardedWitness) ReadHome(ctx context.Context, q cp.ReadRequest, k ed255
 func (g *guardedWitness) RawSubmit(ctx context.Context, s cp.Slot, k ed25519.PublicKey, op string, b, hs, ss []byte) (cp.Receipt, error) {
 	return guarded(ctx, g, func() (cp.Receipt, error) { return g.Witness.RawSubmit(ctx, s, k, op, b, hs, ss) })
 }
+func (g *guardedWitness) SessionReadHome(ctx context.Context, q cp.ReadRequest, home, session ed25519.PublicKey) (cp.View, error) {
+	return guarded(ctx, g, func() (cp.View, error) { return g.Witness.SessionReadHome(ctx, q, home, session) })
+}
 func (g *guardedWitness) SettleHome(ctx context.Context, e uint64, s cp.Slot, id cp.ID, k ed25519.PublicKey) (cp.Receipt, error) {
 	return guarded(ctx, g, func() (cp.Receipt, error) { return g.Witness.SettleHome(ctx, e, s, id, k) })
 }
@@ -63,6 +66,30 @@ func (a ownerAdmin) Retire(ctx context.Context, q cp.Retirement) (cp.Receipt, er
 		return cp.Receipt{}, &cp.Reason{Kind: cp.Unauthorized}
 	}
 	return guarded(ctx, a.g, func() (cp.Receipt, error) { return a.g.Administration().Retire(ctx, q) })
+}
+func (a ownerAdmin) SetPolicy(ctx context.Context, q cp.PolicySet) (cp.Receipt, error) {
+	if q.Expected.Slot != a.g.slot {
+		return cp.Receipt{}, &cp.Reason{Kind: cp.Unauthorized}
+	}
+	return guarded(ctx, a.g, func() (cp.Receipt, error) {
+		return a.g.Administration().(cp.SlotAdministration).SetPolicy(ctx, q)
+	})
+}
+func (a ownerAdmin) AckReclaim(ctx context.Context, q cp.ReclaimAck) (cp.Receipt, error) {
+	if q.Expected.Slot != a.g.slot {
+		return cp.Receipt{}, &cp.Reason{Kind: cp.Unauthorized}
+	}
+	return guarded(ctx, a.g, func() (cp.Receipt, error) {
+		return a.g.Administration().(cp.SlotAdministration).AckReclaim(ctx, q)
+	})
+}
+func (a ownerAdmin) SlotStatus(ctx context.Context, q cp.ReadRequest) (cp.View, error) {
+	if q.Slot != a.g.slot {
+		return cp.View{}, &cp.Reason{Kind: cp.Unauthorized}
+	}
+	return guarded(ctx, a.g, func() (cp.View, error) {
+		return a.g.Administration().(cp.SlotAdministration).SlotStatus(ctx, q)
+	})
 }
 func (a ownerAdmin) Settle(ctx context.Context, e uint64, s cp.Slot, id cp.ID) (cp.Receipt, error) {
 	return guarded(ctx, a.g, func() (cp.Receipt, error) { return a.g.Administration().Settle(ctx, e, s, id) })
