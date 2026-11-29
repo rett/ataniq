@@ -29,6 +29,9 @@ type Store struct {
 	retainedPosition uint64
 	state            checkpoint.State
 	pending          *pendingAdvance
+	restart          *Restart
+	resumed          *AdvanceReceipt
+	reclaimed        *checkpoint.Receipt
 	fault            Fault
 	stopped          bool
 }
@@ -65,13 +68,21 @@ func (s *Store) read(ctx context.Context, prior checkpoint.ID) (checkpoint.View,
 	if err != nil {
 		return checkpoint.View{}, witnessError(err)
 	}
-	if v.Current.Slot != s.b.Slot || v.Current.Epoch != s.b.Epoch || v.Current.Header != s.b.Header {
-		return checkpoint.View{}, refuse(IdentityMismatch, nil)
-	}
-	if v.Current.Status == checkpoint.Retired {
-		return checkpoint.View{}, refuse(Retired, nil)
+	if err := s.identity(v); err != nil {
+		return checkpoint.View{}, err
 	}
 	return v, nil
+}
+
+// identity checks that a view is of this binding's slot and not retired.
+func (s *Store) identity(v checkpoint.View) error {
+	if v.Current.Slot != s.b.Slot || v.Current.Epoch != s.b.Epoch || v.Current.Header != s.b.Header {
+		return refuse(IdentityMismatch, nil)
+	}
+	if v.Current.Status == checkpoint.Retired {
+		return refuse(Retired, nil)
+	}
+	return nil
 }
 
 func compare(head assignment.Checkpoint, state checkpoint.State, retained ...uint64) error {
@@ -116,6 +127,10 @@ func (s *Store) confirm(ctx context.Context, op string, q checkpoint.Intent, r c
 // Start authenticates the ledger and any staged evidence before claiming a
 // fresh session. A committed advance can be verified by its historical receipt.
 func Start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.Client, session ed25519.PrivateKey, fault Fault) (*Store, error) {
+	return start(ctx, root, b, client, session, fault, nil)
+}
+
+func start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.Client, session ed25519.PrivateKey, fault Fault, restart *Restart) (*Store, error) {
 	if c := reflect.ValueOf(client); !c.IsValid() || (c.Kind() == reflect.Pointer && c.IsNil()) {
 		return nil, refuse(Unreachable, errors.New("missing witness client"))
 	}
@@ -142,7 +157,7 @@ func Start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.C
 		return nil, err
 	}
 	b.WitnessPin = slices.Clone(b.WitnessPin)
-	s := &Store{files: f, b: b, client: client, session: slices.Clone(session), verifier: verifier, fault: fault}
+	s := &Store{files: f, b: b, client: client, session: slices.Clone(session), verifier: verifier, fault: fault, restart: restart}
 	if err := s.start(ctx, q.HeaderBytes); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -175,9 +190,27 @@ func (s *Store) start(ctx context.Context, header []byte) error {
 	if err := s.files.check(); err != nil {
 		return err
 	}
+	if s.restart != nil {
+		// Before any mutation: the witness's signed lease must cover F, and an
+		// occupied session must be one the policy lets this process take over.
+		// Resuming a stage that no reclaim can follow would only extend the old
+		// session's lease.
+		info, err := s.leaseInfo(ctx)
+		if err != nil {
+			return err
+		}
+		if v.Current.SessionKeyID != "" {
+			if !info.AutoReclaim {
+				return refuse(PolicyOff, nil)
+			}
+			if info.SinceAck >= info.Cap {
+				return refuse(CapReached, nil)
+			}
+		}
+	}
 	var recovered *AdvanceReceipt
 	if stage != nil {
-		recovered, err = s.inspectStage(ctx, stage, last, ledger.Checkpoint(), v)
+		recovered, v, err = s.inspectStage(ctx, stage, last, ledger.Checkpoint(), v)
 		if err != nil {
 			return err
 		}
@@ -194,15 +227,11 @@ func (s *Store) start(ctx context.Context, header []byte) error {
 	if err := s.files.check(); err != nil {
 		return err
 	}
-	q := checkpoint.Claim{Mutation: checkpoint.Mutation{ID: id(), Expected: v.Current}, NewSessionPublicKey: s.session.Public().(ed25519.PublicKey)}
-	rct, err := s.client.Claim(ctx, q)
-	if err != nil {
-		return witnessError(err)
+	if s.restart != nil && v.Current.SessionKeyID != "" {
+		s.state, err = s.reclaim(ctx, ledger.Checkpoint())
+	} else {
+		s.state, err = s.claim(ctx, v)
 	}
-	if err := after(s.fault, "start.claimed"); err != nil {
-		return refuse(ClaimUncertain, err)
-	}
-	s.state, err = s.confirm(ctx, "claim", q, rct)
 	if err != nil {
 		return err
 	}

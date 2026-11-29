@@ -87,44 +87,54 @@ func (p *staged) classifyStage(f lockedLedger, raw, last []byte, head assignment
 	return &q, nil
 }
 
-func (s *Store) inspectStage(ctx context.Context, raw, last []byte, head assignment.Checkpoint, v checkpoint.View) (*AdvanceReceipt, error) {
+// inspectStage classifies a stage whose record was appended. It returns the
+// receipt of an advance the witness already holds and the view that proves the
+// heads equal. A restarting home also submits a stage the witness has not yet
+// seen, when the stage's session is still the witness's current one.
+func (s *Store) inspectStage(ctx context.Context, raw, last []byte, head assignment.Checkpoint, v checkpoint.View) (*AdvanceReceipt, checkpoint.View, error) {
 	var p staged
 	q, err := p.classifyStage(s.files, raw, last, head, v.Current, s.b.Receipt, s.b.Identity)
 	if err != nil {
-		return nil, err
+		return nil, v, err
 	}
 	if q == nil {
 		// Release can change the session and fence at the same predecessor.
 		// Start clears this intent only after confirming its claim.
 		if checkpoint.Compare(head, v.Current) != checkpoint.Equal {
-			return nil, refuse(Interrupted, nil)
+			return nil, v, refuse(Interrupted, nil)
 		}
-		return nil, nil
+		return nil, v, nil
 	}
 	switch checkpoint.Compare(head, v.Current) {
 	case checkpoint.HomeAhead:
+		if s.restart != nil {
+			if err := s.resume(ctx, p, *q, v); err != nil {
+				return nil, v, err
+			}
+			break
+		}
 		if v.Current != q.Expected || !bytes.Equal(p.Session, s.session.Public().(ed25519.PublicKey)) {
-			return nil, refuse(Interrupted, checkpoint.ErrStale)
+			return nil, v, refuse(Interrupted, checkpoint.ErrStale)
 		}
 		// The signed predecessor has an active session. Claim would return
 		// SessionConflict, even for the same public key. Release changes the
 		// predecessor and fence, so replay cannot transplant this intent.
-		return nil, refuse(Occupied, checkpoint.ErrStale)
+		return nil, v, refuse(Occupied, checkpoint.ErrStale)
 	case checkpoint.Equal:
 	default:
-		return nil, compare(head, v.Current)
+		return nil, v, compare(head, v.Current)
 	}
 	v, err = s.read(ctx, q.ID)
 	if err != nil {
-		return nil, err
+		return nil, v, err
 	}
 	if v.Prior == nil {
-		return nil, refuse(Interrupted, nil)
+		return nil, v, refuse(Interrupted, nil)
 	}
 	if err := checkpoint.MatchReceipt(s.b.WitnessPin, s.b.Epoch, "advance", p.Intent, *v.Prior); err != nil {
-		return nil, refuse(Interrupted, err)
+		return nil, v, refuse(Interrupted, err)
 	}
-	return &AdvanceReceipt{ID: q.ID, Receipt: *v.Prior}, compare(head, v.Current)
+	return &AdvanceReceipt{ID: q.ID, Receipt: *v.Prior}, v, compare(head, v.Current)
 }
 
 // AppendAndAdvance prepares and authenticates the event before writing. The

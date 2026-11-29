@@ -39,7 +39,20 @@
 // requires owner reconciliation. A successful start
 // is a startup decision. Actual dispatch still requires a live route fence.
 // Close releases the local lock. Replacing a claimed session requires the
-// owner's independent fencing and checkpoint.Administration.Release.
+// owner's independent fencing and checkpoint.Administration.Release, except on
+// the restart path.
+//
+// StartRestart is the restart path. After a crash the witness still holds the
+// old session. With the owner's per-slot policy on, the new process first
+// finishes the advance the old one staged, by submitting the proof the old
+// session signed (a StagedSubmitter client), then waits until the witness's
+// signed lease has run out and reclaims. Before it mutates anything it checks
+// that the witness's lease covers the freshness bound F, and it refuses, with
+// an owner action (see Action), when the policy is off, the cap is reached,
+// the witness has seen a later launch log, or the stage belongs to a session
+// that is no longer the witness's. A restarted or claiming home sends only
+// identifiers of printable ASCII without a space. RetryAdvance repeats an
+// interrupted advance in the same process, which still holds the session key.
 package enrollment
 
 import (
@@ -89,6 +102,11 @@ const (
 	HoldUnacknowledged Reason = "advance hold not acknowledged"
 	NoticeNotReady     Reason = "witness notice path not ready"
 	ReclaimsChanged    Reason = "reclaims changed since the owner read"
+
+	// The refusals of the restart path itself.
+	StageOtherSession Reason = "staged advance belongs to another session"
+	LeaseTooShort     Reason = "witness lease too short for the freshness bound"
+	InvalidRestart    Reason = "invalid restart statement"
 )
 
 type Error struct {
