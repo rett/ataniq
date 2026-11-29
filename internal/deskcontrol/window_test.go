@@ -65,6 +65,9 @@ func init() {
 		_, err = r.d.Authorize(otherP, conn, ref("a", "L1"), OpStop)
 		wantErr(t, err, ErrNoWindow)
 		wantErr(t, r.d.Effected(Authorization{Principal: deskP, Conn: conn, Epoch: 1}), ErrNoWindow)
+		wantErr(t, r.d.StartRebind(Authorization{Principal: deskP, Conn: conn, Epoch: 1, Ref: ref("a", "L1"), Op: OpStart}, "L2"), ErrNoWindow)
+		_, err = r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+		wantErr(t, err, ErrNoWindow)
 		r.noneSince(ev, h)
 
 		// A request that no one approved is no window.
@@ -155,9 +158,12 @@ func init() {
 			t.Fatalf("idle deadline %v, want %v", w.IdleDeadline, want)
 		}
 		// Operations that changed nothing do not keep a window alive: an
-		// authorization, a start request's check, reads.
+		// authorization, a renew request, a start request's check, reads.
 		r.clk.advance(29 * time.Minute)
 		if _, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce}); err != nil {
 			t.Fatal(err)
 		}
 		_ = r.d.State(deskP)

@@ -64,7 +64,7 @@ func validID(s string, empty bool) bool {
 	return true
 }
 
-// RequestID names a request for a window. It is drawn at random
+// RequestID names a request for a window or a renewal. It is drawn at random
 // by the process that took the request, so no other process can know it.
 type RequestID string
 
@@ -74,6 +74,7 @@ type RequestKind string
 // The kinds of request.
 const (
 	KindWindow RequestKind = "window"
+	KindRenew  RequestKind = "renew"
 )
 
 // CloseReason says why a window closed; it is the word the card and the
@@ -88,6 +89,7 @@ const (
 	CloseSeat       CloseReason = "seat"
 	CloseConnection CloseReason = "connection-ended"
 	CloseSecondConn CloseReason = "second-connection"
+	CloseNoTargets  CloseReason = "no-targets"
 )
 
 // HoldReason says why the sends queued under a window epoch become held.
@@ -96,7 +98,9 @@ type HoldReason string
 // The reasons a send is held by this package.
 const (
 	HoldWindowClosed    HoldReason = "window-closed"
+	HoldWindowRenewed   HoldReason = "window-renewed"
 	HoldConnectionEnded HoldReason = "connection-ended"
+	HoldTargetChanged   HoldReason = "target-changed"
 )
 
 // VoidReason says why a decision had no effect.
@@ -114,7 +118,7 @@ const (
 	VoidConnection VoidReason = "connection"
 	// VoidTarget: a target is gone or is at another launch.
 	VoidTarget VoidReason = "target"
-	// VoidWindow: a window is already open.
+	// VoidWindow: a renewal's window is not the current one.
 	VoidWindow VoidReason = "window"
 )
 
@@ -132,6 +136,7 @@ var (
 	ErrRate           = errors.New("deskcontrol: over the rate limit")
 	ErrUnknownToken   = errors.New("deskcontrol: unknown view token")
 	ErrTooManyTokens  = errors.New("deskcontrol: too many view tokens outstanding")
+	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")
 	ErrRandomness     = errors.New("deskcontrol: no randomness")
 	ErrConnContext    = errors.New("deskcontrol: the context does not carry the connection ID")
 	errNilDirectory   = errors.New("deskcontrol: Config.Directory is required")
@@ -174,13 +179,16 @@ type EventKind string
 
 // The events the package reports.
 const (
-	EventRequested  EventKind = "requested"
-	EventWithdrawn  EventKind = "withdrawn"
-	EventDenied     EventKind = "denied"
-	EventVoid       EventKind = "void"
-	EventOpened     EventKind = "opened"
-	EventClosed     EventKind = "closed"
-	EventSecondConn EventKind = "second-connection"
+	EventRequested     EventKind = "requested"
+	EventWithdrawn     EventKind = "withdrawn"
+	EventDenied        EventKind = "denied"
+	EventVoid          EventKind = "void"
+	EventOpened        EventKind = "opened"
+	EventRenewed       EventKind = "renewed"
+	EventClosed        EventKind = "closed"
+	EventTargetDropped EventKind = "target-dropped"
+	EventSecondConn    EventKind = "second-connection"
+	EventRebound       EventKind = "rebound"
 )
 
 // Event is one thing that happened. It carries no code, no nonce and no text.
@@ -195,6 +203,8 @@ type Event struct {
 	Conn      ConnID
 	Request   RequestID
 	Epoch     uint64
+	Target    Target
+	Launch    LaunchID
 	// Reason is the close reason, the void reason, or what withdrew a
 	// request.
 	Reason string

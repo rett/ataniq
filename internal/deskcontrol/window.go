@@ -2,6 +2,7 @@ package deskcontrol
 
 import (
 	"slices"
+	"strconv"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
@@ -32,7 +33,7 @@ type Outcome struct {
 
 // Authorization is the proof that an operation passed the window checks at one
 // epoch. It is a value; holding it grants nothing once the epoch has passed:
-// [Desk.Effected] checks the epoch again.
+// [Desk.Effected] and [Desk.StartRebind] check the epoch again.
 type Authorization struct {
 	Principal Principal
 	Conn      ConnID
@@ -109,7 +110,7 @@ func (d *Desk) current(p Principal, refs []TargetRef) bool {
 	return true
 }
 
-func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce string, refs []TargetRef, ops []Op) (*request, error) {
+func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce string, refs []TargetRef, ops []Op, epoch uint64) (*request, error) {
 	code, err := d.coder.Next()
 	if err != nil {
 		return nil, err
@@ -121,7 +122,7 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 	now := d.now()
 	return &request{
 		id: RequestID(id), kind: kind, conn: conn, nonce: nonce, code: code,
-		targets: slices.Clone(refs), ops: slices.Clone(ops),
+		targets: slices.Clone(refs), ops: slices.Clone(ops), epoch: epoch,
 		requested: now, expires: now.Add(d.lim.RequestTTL),
 	}, nil
 }
@@ -130,7 +131,7 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 func (d *Desk) raise(ps *principal, r *request) {
 	d.withdraw(ps, "replaced")
 	ps.pending = r
-	d.emit(Event{Kind: EventRequested, Principal: ps.p, Conn: r.conn, Request: r.id, Reason: string(r.kind)})
+	d.emit(Event{Kind: EventRequested, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Reason: string(r.kind)})
 }
 
 // Request takes "window.request" from the live control connection conn of p.
@@ -166,7 +167,7 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	if !d.current(p, req.Targets) {
 		return RequestInfo{}, ErrNoTarget
 	}
-	r, err := d.newRequest(KindWindow, ps, conn, req.Nonce, req.Targets, ops)
+	r, err := d.newRequest(KindWindow, ps, conn, req.Nonce, req.Targets, ops, 0)
 	if err != nil {
 		return RequestInfo{}, err
 	}
@@ -199,9 +200,13 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // commit. A decision is void, with no effect at all, when this process does
 // not know the request (it never did, it was withdrawn or replaced, or the
 // process restarted since), the request expired, its connection is not the
-// live control connection, or a target is
-// gone or at another launch. Otherwise a denial drops the request, and an
-// approval opens the window.
+// live control connection, a target is gone or at
+// another launch, or (for a renewal) the window it was bound to is not the
+// current one or holds a kept target at another launch than the renewal
+// names. Otherwise a denial drops the request, and an approval opens the
+// window, or replaces the open one with a new window epoch and fresh
+// deadlines, on the same connection; at a renewal the sends queued under the
+// old epoch become held (window-renewed).
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	d.lock()
 	defer d.unlock()
@@ -226,7 +231,7 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	}
 	if !approve {
 		ps.pending = nil
-		d.emit(Event{Kind: EventDenied, Principal: ps.p, Conn: r.conn, Request: r.id})
+		d.emit(Event{Kind: EventDenied, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch})
 		return Outcome{Kind: r.kind}, nil
 	}
 	fail := func(why VoidReason) (Outcome, error) {
@@ -244,14 +249,35 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
 		idle: now.Add(d.lim.IdleTimeout), absolute: now.Add(d.lim.AbsoluteTimeout),
 	}
-	if ps.window != nil {
-		return fail(VoidWindow)
+	switch r.kind {
+	case KindWindow:
+		if ps.window != nil {
+			return fail(VoidWindow)
+		}
+		ps.pending = nil
+		ps.epoch++
+		w.epoch = ps.epoch
+		ps.window = w
+		d.emit(Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch})
+	case KindRenew:
+		old := ps.window
+		if old == nil || old.epoch != r.epoch || old.conn != r.conn {
+			return fail(VoidWindow)
+		}
+		// A target the window holds stays at the launch the window holds it
+		// at; the directory alone is not enough.
+		for _, t := range r.targets {
+			if held := old.holds(t.Target); held != nil && held.Launch != t.Launch {
+				return fail(VoidTarget)
+			}
+		}
+		ps.pending = nil
+		ps.epoch++
+		w.epoch = ps.epoch
+		ps.window = w
+		d.hold(ps.p, old.epoch, "", HoldWindowRenewed)
+		d.emit(Event{Kind: EventRenewed, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch, Reason: strconv.FormatUint(old.epoch, 10)})
 	}
-	ps.pending = nil
-	ps.epoch++
-	w.epoch = ps.epoch
-	ps.window = w
-	d.emit(Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch})
 	return Outcome{Kind: r.kind, Approved: true, Window: d.snapshot(ps)}, nil
 }
 
@@ -262,7 +288,7 @@ func (d *Desk) void(ps *principal, id RequestID, r *request, why VoidReason) err
 		ev.Principal = ps.p
 	}
 	if r != nil {
-		ev.Conn = r.conn
+		ev.Conn, ev.Epoch = r.conn, r.epoch
 	}
 	d.emit(ev)
 	return &VoidError{Reason: why}
@@ -313,7 +339,7 @@ func (d *Desk) live(a Authorization) (*principal, *window) {
 // lead (a stop that stopped, a start that launched, a send that was
 // delivered, an interrupt that was confirmed): the idle deadline moves to now
 // plus the idle timeout. It is the only call that does. A refused or no-op
-// operation, a start request, a view read, a liveness echo and a
+// operation, a start or renewal request, a view read, a liveness echo and a
 // keystroke do not call it. When the window is gone or past a deadline by
 // then, it does nothing and returns [ErrNoWindow].
 func (d *Desk) Effected(a Authorization) error {

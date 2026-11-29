@@ -45,9 +45,11 @@ type RequestInfo struct {
 	Nonce      string
 	// Code is the short code of the card. It is for the card and the
 	// console's frame only; it is in no [Event].
-	Code      string
-	Targets   []TargetRef
-	Ops       []Op
+	Code    string
+	Targets []TargetRef
+	Ops     []Op
+	// Epoch is the window epoch a renewal is bound to; zero for a window.
+	Epoch     uint64
 	Requested time.Time
 	ExpiresAt time.Time
 }
@@ -131,6 +133,7 @@ type request struct {
 	code      string
 	targets   []TargetRef
 	ops       []Op
+	epoch     uint64
 	requested time.Time
 	expires   time.Time
 }
@@ -236,8 +239,9 @@ func (d *Desk) expire(ps *principal) {
 	}
 }
 
-// closeWindow closes the window of ps, if one is open. The epoch advances
-// first. The queued sends of the epoch become
+// closeWindow closes the window of ps, if one is open, and withdraws the
+// request that waits on it (a renewal; a window request has no window to
+// outlive). The epoch advances first. The queued sends of the epoch become
 // held, for connection-ended with that reason and for window-closed
 // otherwise.
 func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
@@ -248,6 +252,9 @@ func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
 	ps.window = nil
 	ps.epoch++
 	ps.last = &Closed{At: d.now(), Reason: why}
+	if ps.pending != nil && ps.pending.kind == KindRenew {
+		d.withdraw(ps, string(why))
+	}
 	held := HoldWindowClosed
 	if why == CloseConnection {
 		held = HoldConnectionEnded
@@ -264,7 +271,7 @@ func (d *Desk) withdraw(ps *principal, why string) {
 		return
 	}
 	ps.pending = nil
-	d.emit(Event{Kind: EventWithdrawn, Principal: ps.p, Conn: r.conn, Request: r.id, Reason: why})
+	d.emit(Event{Kind: EventWithdrawn, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Reason: why})
 }
 
 // snapshot copies the window of ps.
@@ -288,7 +295,7 @@ func (d *Desk) info(ps *principal, r *request) *RequestInfo {
 	return &RequestInfo{
 		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
 		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
-		Requested: r.requested, ExpiresAt: r.expires,
+		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires,
 	}
 }
 

@@ -48,4 +48,14 @@
 // and an operation the window does not allow, are refused. The idle deadline
 // only moves when [Desk.Effected] says that an admitted operation changed a
 // lead.
+//
+// A start that launches a lead rebinds that one target to the launch the
+// home's record names ([Desk.StartRebind]); a launch ID that changes by any
+// other cause, or an ownership commit that changes the target, drops that one
+// target ([Desk.LaunchChanged], [Desk.OwnershipChanged]) and holds its queued
+// sends, and the window closes when no target is left. A renewal
+// ([Desk.RenewRequest]) replaces the window with a new epoch on the same
+// connection, and every send queued under the old epoch is held. A kept
+// target must be at the launch the window holds it at, for the request and
+// again at the decision.
 package deskcontrol
