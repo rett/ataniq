@@ -24,7 +24,11 @@
 #      hand-built one: sftp runs as a transient unit, setsid -w systemd-run
 #      --wait --pipe --collect --quiet --expand-environment=no (so the line
 #      --self-test prints is exactly what sh gets), with no terminal and no
-#      standing account. The unit has a dynamic user (DynamicUser=yes: one that
+#      standing account, and with its input from /dev/null: every unit the helper
+#      starts has no terminal, pipe or descriptor of the owner's session as its
+#      stdin (systemd-run --pipe passes its own stdin to the unit, so the helper
+#      starts it with </dev/null, and sftp's batch is a credential of the unit,
+#      read with -b, not its input). The unit has a dynamic user (DynamicUser=yes: one that
 #      exists only while the unit runs), a private keyring, a private IPC
 #      namespace, a /dev of its own (PrivateDevices=yes: null, zero, random and
 #      the like; systemd bind-mounts the host's /dev/shm, /dev/mqueue and
@@ -460,7 +464,7 @@ INSTALLED_SELF=$R/usr/local/sbin/ah-fetch
 # unit expands $CREDENTIALS_DIRECTORY.
 # shellcheck disable=SC2016  # the variable is for the shell of the unit
 sftp_opts() {
-  printf '%s' '-F /dev/null -b - -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no'
+  printf '%s' '-F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no'
 }
 
 # words prints its arguments as one shell line: a word with a blank, a quote
@@ -524,7 +528,7 @@ probe_script() {
   probe_step "$TOOL_DIR/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=$PROBE_TIMEOUT -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P $PROBE_PORT $_pa 2>&1 </dev/null | $TOOL_DIR/grep -Eqx \\\"ssh: connect to host $_pa port $PROBE_PORT: (Operation not permitted|Connection timed out)\\\"" "a connect to $_pa, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)"
 }
 
-# unit_cmd MODE UNIT IN UIDFILE OKFILE ADDR HOST PORT: the whole line of the fetch, in
+# unit_cmd MODE UNIT IN UIDFILE OKFILE ADDR HOST PORT BATCH: the whole line of the fetch, in
 # one place so that --self-test prints the line that a pull runs. MODE is run
 # (it starts the unit) or show (it prints the line). The properties are the
 # note's Revision 2 and the round-4 recheck, in this order.
@@ -537,7 +541,8 @@ unit_cmd() {
   _addr=$6
   _host=$7
   _port=$8
-  _script="exec sftp $(sftp_opts) \"\$@\""
+  _batch=$9
+  _script="exec sftp $(sftp_opts) \"\$@\" </dev/null"
   _probe=$(probe_script "$_addr" "$_unit")
   set -- --wait --pipe --collect --quiet --expand-environment=no "--unit=$_unit" \
     -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes \
@@ -551,7 +556,7 @@ unit_cmd() {
     -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid \
     -p "MemoryMax=$MEMORY_MAX" -p "TasksMax=$TASKS_MAX" -p "LimitFSIZE=$MAX_FSIZE" -p "RuntimeMaxSec=$FETCH_TIMEOUT" -p "TimeoutStopSec=$STOP_TIMEOUT" \
     -p IPAddressDeny=any -p "IPAddressAllow=$_addr" -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
-    -p "LoadCredential=fetch-key:$FETCH_KEY" -p "LoadCredential=known_hosts:$KNOWN" \
+    -p "LoadCredential=fetch-key:$FETCH_KEY" -p "LoadCredential=known_hosts:$KNOWN" -p "LoadCredential=batch:$_batch" \
     -p "ExecStartPre=+$TOOL_DIR/chown $_unit $_in" \
     -p "ExecStartPre=+$TOOL_DIR/chmod 0700 $_in" \
     -p "ExecStartPre=+$TOOL_DIR/sh -c \"$TOOL_DIR/id -u $_unit >$_uidf\"" \
@@ -559,15 +564,15 @@ unit_cmd() {
     -p "ExecStartPre=+$TOOL_DIR/sh -c \"echo ok >$_okf\"" \
     -- sh -c "$_script" ah-fetch-sh ${_port:+-o "Port=$_port"} "$EXPORT_USER@$_host"
   case $_mode in
-    show) words setsid -w systemd-run "$@" ;;
-    *) setsid -w systemd-run "$@" ;;
+    show) printf '%s </dev/null' "$(words setsid -w systemd-run "$@")" ;;
+    *) setsid -w systemd-run "$@" </dev/null ;;
   esac
 }
 
 if [ "$MODE" = selftest ]; then
   say "ah-fetch --self-test: nothing was run, read or written"
   say "sftp: sftp $(sftp_opts) [-o Port=PORT] $EXPORT_USER@AI-HOST-ADDR"
-  say "fetch: $(unit_cmd show "$UNIT_PREFIX-SUFFIX" FETCH-FOLDER WORK-FOLDER/fetch.uid WORK-FOLDER/probe.ok AI-HOST-ADDR AI-HOST-ADDR ''), batch: get -R -p /releases/ID FETCH-FOLDER/ID"
+  say "fetch: $(unit_cmd show "$UNIT_PREFIX-SUFFIX" FETCH-FOLDER WORK-FOLDER/fetch.uid WORK-FOLDER/probe.ok AI-HOST-ADDR AI-HOST-ADDR '' WORK-FOLDER/batch), batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID"
   say "second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in $UID_MIN-$UID_MAX, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems), at most $SCAN_TIMEOUT s; the count is printed and the list is written to $STATE/owned.list"
   say "systemd: a pull refuses a systemd older than $MIN_SYSTEMD (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max $MEMORY_MAX_BYTES and pids.max $TASKS_MAX, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)"
   say "hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace"
@@ -1233,7 +1238,7 @@ do_fetch() {
   esac
   : >"$STATE/fetch.out"
   say "fetching releases/$ID from the AI host, in the unit $UNIT.service, with no terminal (up to $FETCH_TIMEOUT s)"
-  # The fetch has no terminal: its own session (setsid), input from a pipe,
+  # The fetch has no terminal: its own session (setsid), input from /dev/null,
   # both outputs in a root-only log. The unit is systemd's own sandbox (see
   # unit_cmd), and its dynamic user may write only into the fetch folder. It is
   # a background job so that a signal ends the helper at once (the trap runs;
@@ -1241,13 +1246,16 @@ do_fetch() {
   # bounded, so that a fetch that floods its output cannot fill the disk: head
   # ends, and the writers get SIGPIPE. Descriptor 9 (the lock) is closed for the
   # whole job.
-  rm -f "$WORK/fetch.rc" "$WORK/fetch.uid" "$WORK/probe.ok"
+  rm -f "$WORK/fetch.rc" "$WORK/fetch.uid" "$WORK/probe.ok" "$WORK/batch"
+  # The batch of sftp is a credential of the unit (a file it reads, not its
+  # input), so that the unit's input is /dev/null: no terminal, pipe or other
+  # descriptor of this session reaches it.
+  printf 'get -R -p /releases/%s %s/%s\n' "$ID" "$IN" "$ID" >"$WORK/batch" || stop "cannot write the batch of the fetch in the work folder"
   FETCHING=1
   _t0=$(date +%s)
   {
     {
-      printf 'get -R -p /releases/%s %s/%s\n' "$ID" "$IN" "$ID" |
-        unit_cmd run "$UNIT" "$IN" "$WORK/fetch.uid" "$WORK/probe.ok" "$AI_ADDR" "$AI_HOST" "$AI_PORT"
+      unit_cmd run "$UNIT" "$IN" "$WORK/fetch.uid" "$WORK/probe.ok" "$AI_ADDR" "$AI_HOST" "$AI_PORT" "$WORK/batch"
       echo "$?" >"$WORK/fetch.rc"
     } 2>&1 | head -c "$MAX_LOG" >>"$STATE/fetch.out" 2>/dev/null
   } >/dev/null 2>&1 9>&- &

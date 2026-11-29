@@ -41,7 +41,7 @@ const (
 	// ahfOptsSh are the sftp options of the fetch as the helper prints them in
 	// --self-test and gives them to the shell of the unit: the key and the
 	// known_hosts file are the unit's credentials.
-	ahfOptsSh = `-F /dev/null -b - -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no`
+	ahfOptsSh = `-F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no`
 	// ahfFetchUID is the number the id stub gives the unit's dynamic user (in
 	// systemd's range for dynamic users, 61184 to 65519): no file of the test is
 	// owned by it.
@@ -93,7 +93,7 @@ func ahfOwnedStarts(root string, mounts ...string) []string {
 // ahfOpts are the sftp options of the fetch as the client gets them after the
 // shell of the unit expanded $CREDENTIALS_DIRECTORY: cred is that folder.
 func ahfOpts(cred string) string {
-	return strings.NewReplacer(`"$CREDENTIALS_DIRECTORY`, cred, `fetch-key"`, "fetch-key", `known_hosts"`, "known_hosts").Replace(ahfOptsSh)
+	return strings.NewReplacer(`"$CREDENTIALS_DIRECTORY`, cred, `fetch-key"`, "fetch-key", `known_hosts"`, "known_hosts", `batch"`, "batch").Replace(ahfOptsSh)
 }
 
 // ahArgs is an option list as the recording stub writes ssh's arguments.
@@ -104,7 +104,7 @@ func ahArgs(opts string) string {
 // ahfUnitArgs are the arguments of systemd-run, in the helper's order: the one
 // property line of the note's Revision 2. root is the prefix of the test mode,
 // empty on a host; addr is the AI host's address and host how sftp names it.
-func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []string {
+func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port, batch string) []string {
 	tool := root + "/usr/bin"
 	args := []string{"--wait", "--pipe", "--collect", "--quiet", "--expand-environment=no", "--unit=" + unit}
 	for _, p := range []string{
@@ -121,6 +121,7 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []str
 		"IPAddressDeny=any", "IPAddressAllow=" + addr, "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
 		"LoadCredential=fetch-key:" + root + "/etc/authority-host/fetch/fetch-key",
 		"LoadCredential=known_hosts:" + root + "/etc/authority-host/fetch/known_hosts",
+		"LoadCredential=batch:" + batch,
 		"ExecStartPre=+" + tool + "/chown " + unit + " " + in,
 		"ExecStartPre=+" + tool + "/chmod 0700 " + in,
 		"ExecStartPre=+" + tool + `/sh -c "` + tool + "/id -u " + unit + " >" + uidFile + `"`,
@@ -129,7 +130,7 @@ func ahfUnitArgs(root, unit, in, uidFile, okFile, addr, host, port string) []str
 	} {
 		args = append(args, "-p", p)
 	}
-	args = append(args, "--", "sh", "-c", "exec sftp "+ahfOptsSh+` "$@"`, "ah-fetch-sh")
+	args = append(args, "--", "sh", "-c", "exec sftp "+ahfOptsSh+` "$@" </dev/null`, "ah-fetch-sh")
 	if port != "" {
 		args = append(args, "-o", "Port="+port)
 	}
@@ -369,7 +370,10 @@ case " $* " in
     exit 255
     ;;
 esac
-` + ahfRec + `read -r cmd f1 f2 src dest
+` + ahfRec + `b=; prev=
+for a; do [ "$prev" != -b ] || b=$a; prev=$a; done
+read -r cmd f1 f2 src dest <"$b"
+printf 'sftp-stdin bytes=%s\n' "$(cat | wc -c)" >>'@CALLS@'
 printf 'batch [%s] [%s] [%s] [%s] [%s]\n' "$cmd" "$f1" "$f2" "$src" "$dest" >>'@CALLS@'
 t0=no; t1=no; t2=no; ct=no
 [ -t 0 ] && t0=yes
@@ -403,7 +407,8 @@ exec '@CP@' -a --sparse=always '@EXPORT@'/"$id" "$dest"
 	// recorded. The unit counts as active while it runs.
 	ahfStubSystemdRun = `#!/bin/sh
 CTL='@CTL@'
-` + ahfRec + `unit=; pre=; rt=
+` + ahfRec + `printf 'systemd-run-stdin bytes=%s tty=%s\n' "$(cat | wc -c)" "$([ -t 0 ] && echo yes || echo no)" >>'@CALLS@'
+unit=; pre=; rt=
 while [ $# -gt 0 ]; do
   case "$1" in
     --unit=*) unit=${1#--unit=} ;;
@@ -814,13 +819,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		lines := strings.Split(string(out), "\n")
 		// The one systemd-run line, with its placeholders: the line a pull runs.
-		unitLine := "setsid -w systemd-run " + ahfShell(ahfUnitArgs("", "ah-fetch-SUFFIX", "FETCH-FOLDER", "WORK-FOLDER/fetch.uid", "WORK-FOLDER/probe.ok", "AI-HOST-ADDR", "AI-HOST-ADDR", ""))
+		unitLine := "setsid -w systemd-run " + ahfShell(ahfUnitArgs("", "ah-fetch-SUFFIX", "FETCH-FOLDER", "WORK-FOLDER/fetch.uid", "WORK-FOLDER/probe.ok", "AI-HOST-ADDR", "AI-HOST-ADDR", "", "WORK-FOLDER/batch")) + " </dev/null"
 		for _, want := range []string{
 			"sftp: sftp " + ahfOptsSh + " [-o Port=PORT] ah-releases@AI-HOST-ADDR",
 			"tools: " + ahfTools,
 			"fetch folder: /run/ah-fetch-in (tmpfs " + ahfMountOpts + ")",
 			"fetch key and known_hosts: /etc/authority-host/fetch/fetch-key and /etc/authority-host/fetch/known_hosts, by LoadCredential= only",
-			"fetch: " + unitLine + ", batch: get -R -p /releases/ID FETCH-FOLDER/ID",
+			"fetch: " + unitLine + ", batch (a credential of the unit, so that the unit's input is /dev/null): get -R -p /releases/ID FETCH-FOLDER/ID",
 			"second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in 61184-65519, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems), at most 300 s; the count is printed and the list is written to /var/lib/ah-fetch/owned.list",
 			"systemd: a pull refuses a systemd older than 256 (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max 1073741824 and pids.max 32, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)",
 			"hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace",
@@ -1328,12 +1333,30 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		// The client of systemd-run has no controlling terminal (setsid -w), and
-		// the unit's own client gets no terminal either: its input is the batch.
+		// the unit's own client gets no terminal either, and no input at all: the
+		// unit, systemd-run's own stdin and the client's are /dev/null, and the batch
+		// is a credential the client reads with -b.
 		if got := f.called("setsid [-w] [systemd-run] [--wait] [--pipe] [--collect] [--quiet] ["); len(got) != 1 {
 			t.Errorf("setsid: %v", f.called("setsid "))
 		}
 		if got := f.called("sftp-tty "); len(got) != 1 || got[0] != "sftp-tty stdin=no stdout=no stderr=no ctty=no" {
 			t.Errorf("the fetch's terminals: %v", got)
+		}
+		if got := f.called("systemd-run-stdin "); len(got) != 1 || got[0] != "systemd-run-stdin bytes=0 tty=no" {
+			t.Errorf("what the unit gets as input: %v", got)
+		}
+		if got := f.called("sftp-stdin "); len(got) != 1 || got[0] != "sftp-stdin bytes=0" {
+			t.Errorf("what the client gets as input: %v", got)
+		}
+		batch := f.called("batch ")
+		if len(batch) != 1 || !strings.HasPrefix(batch[0], "batch [get] [-R] [-p] [/releases/"+ahfID+"] [") {
+			t.Fatalf("batch: %v", batch)
+		}
+		if got := string(ahfRead(t, filepath.Join(f.ctl, "cred", "batch"))); got != "get -R -p /releases/"+ahfID+" "+strings.TrimSuffix(strings.TrimPrefix(batch[0], "batch [get] [-R] [-p] [/releases/"+ahfID+"] ["), "]")+"\n" {
+			t.Errorf("the batch credential: %q", got)
+		}
+		if run := f.called("systemd-run "); len(run) != 1 || !strings.Contains(run[0], "[LoadCredential=batch:"+f.state+"/work.") || !strings.Contains(run[0], ` "$@" </dev/null]`) {
+			t.Errorf("the batch is no credential of the unit, or the client's input is not /dev/null: %v", run)
 		}
 		// Its output went to the log, which is gone when the helper has ended.
 		if _, err := os.Stat(filepath.Join(f.state, "fetch.out")); err == nil {
@@ -2797,7 +2820,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		unit, in := m[1], batch[1]
 		// The whole line, as the helper's one place builds it, and the line --self-test prints.
-		args := ahfUnitArgs(f.root, unit, in, f.state+"/work."+m[2]+"/fetch.uid", f.state+"/work."+m[2]+"/probe.ok", ahfHost, ahfHost, "2222")
+		args := ahfUnitArgs(f.root, unit, in, f.state+"/work."+m[2]+"/fetch.uid", f.state+"/work."+m[2]+"/probe.ok", ahfHost, ahfHost, "2222", f.state+"/work."+m[2]+"/batch")
 		if want := "systemd-run " + ahfBracket(args); run[0] != want {
 			t.Errorf("systemd-run\n%s\nwant\n%s", run[0], want)
 		}
