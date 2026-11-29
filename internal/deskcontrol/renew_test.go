@@ -145,15 +145,23 @@ func init() {
 		// A kept target must be named at the launch the window holds it at.
 		_, err := r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("a", "L7")}, Nonce: nonce})
 		wantErr(t, err, ErrTargetNotHeld)
-		// A new one must be a current row.
-		_, err = r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("zz", "L1")}, Nonce: nonce})
-		wantErr(t, err, ErrNoTarget)
-		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("b", "L1"), ref("c", "L1")}, Nonce: nonce})
+		// A renewal cannot add a lead: a target the window does not hold is
+		// refused, whether it is a current row (c) or not (zz), alone or among
+		// held ones, and a refusal spends nothing and leaves nothing pending.
+		for _, extra := range []TargetRef{ref("c", "L1"), ref("zz", "L1")} {
+			_, err = r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("b", "L1"), extra}, Nonce: nonce})
+			wantErr(t, err, ErrNoTarget)
+		}
+		if st := r.d.State(deskP); st.Pending != nil {
+			t.Fatalf("a refused renewal left a request: %+v", st.Pending)
+		}
+		// It can narrow the window to some of its targets.
+		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("b", "L1")}, Nonce: nonce})
 		if err != nil {
 			t.Fatal(err)
 		}
 		// A launch that changed before the owner decided makes it void.
-		r.rows.set(deskP, "c", "L2")
+		r.rows.set(deskP, "b", "L2")
 		_, err = r.d.Decide(req.ID, true)
 		var v *VoidError
 		if !errors.As(err, &v) || v.Reason != VoidTarget {
@@ -162,11 +170,39 @@ func init() {
 		if st := r.d.State(deskP); st.Window == nil || len(st.Window.Targets) != 2 || st.Window.Targets[0].Target != "a" {
 			t.Fatalf("a void renewal changed the window: %+v", st.Window)
 		}
-		r.rows.set(deskP, "c", "L1")
-		req, _ = r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("b", "L1"), ref("c", "L1")}, Nonce: nonce})
+		r.rows.set(deskP, "b", "L1")
+		req, _ = r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("b", "L1")}, Nonce: nonce})
 		out, err := r.d.Decide(req.ID, true)
-		if err != nil || len(out.Window.Targets) != 2 || out.Window.Targets[1] != ref("c", "L1") {
+		if err != nil || len(out.Window.Targets) != 1 || out.Window.Targets[0] != ref("b", "L1") {
 			t.Fatalf("Decide: %+v %v", out, err)
 		}
+	})
+
+	n4("RenewCountsAgainstTheRequestCap", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		r.window(deskP, conn, ref("a", "L1")) // the first of six requests
+		for i := range DefaultRequestsPerHour - 1 {
+			if _, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce}); err != nil {
+				t.Fatalf("renewal %d: %v", i+1, err)
+			}
+		}
+		// The sixth is refused, with nothing changed: the pending renewal
+		// stays, and a refusal draws no code and emits no event.
+		before := r.d.State(deskP).Pending
+		ev, h := r.mark()
+		for range 20 {
+			_, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+			wantErr(t, err, ErrRate)
+		}
+		if got := r.d.State(deskP).Pending; got == nil || before == nil || got.ID != before.ID {
+			t.Fatalf("a refused renewal changed the pending request: %+v then %+v", before, got)
+		}
+		r.noneSince(ev, h)
+		// Refusals on the target rules come first and are not the rate.
+		_, err := r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("a", "L7")}, Nonce: nonce})
+		wantErr(t, err, ErrTargetNotHeld)
+		_, err = r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("zz", "L1")}, Nonce: nonce})
+		wantErr(t, err, ErrNoTarget)
 	})
 }

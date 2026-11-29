@@ -1,10 +1,12 @@
 package deskcontrol
 
+import "time"
+
 // RenewRequest is what the console asks for with "window.renew-request".
 type RenewRequest struct {
 	// Targets is the list the renewed window would hold; empty keeps the
-	// window's own. A target the window holds must be named at the launch the
-	// window holds it at.
+	// window's own. A renewal can only narrow the window: every target named
+	// must be one the window holds, at the launch the window holds it at.
 	Targets []TargetRef
 	Nonce   string
 }
@@ -13,7 +15,11 @@ type RenewRequest struct {
 // the open window. The renewal is bound to the current window epoch and has a
 // fresh short code; it keeps the window's operations and, by default, its
 // targets. It replaces a pending request. A closed window, or one on another
-// connection, refuses it.
+// connection, refuses it. A renewal counts against [Limits].RequestsPerHour
+// exactly as [Desk.Request] does (a refusal spends nothing), and it may name
+// only targets the window already holds, so that it cannot add a lead: a
+// target the window does not hold is [ErrNoTarget], and one it holds at
+// another launch is [ErrTargetNotHeld].
 func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (RequestInfo, error) {
 	if !validNonce(req.Nonce) || (len(req.Targets) > 0 && !d.validTargets(req.Targets)) {
 		return RequestInfo{}, ErrBadRequest
@@ -34,10 +40,18 @@ func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (Request
 		refs = req.Targets
 		for _, r := range refs {
 			held := w.holds(r.Target)
-			if held != nil && held.Launch != r.Launch {
+			if held == nil {
+				return RequestInfo{}, ErrNoTarget
+			}
+			if held.Launch != r.Launch {
 				return RequestInfo{}, ErrTargetNotHeld
 			}
 		}
+	}
+	now := d.now()
+	ps.requests = pruneBefore(ps.requests, now.Add(-time.Hour))
+	if len(ps.requests) >= d.lim.RequestsPerHour {
+		return RequestInfo{}, ErrRate
 	}
 	if !d.current(p, refs) {
 		return RequestInfo{}, ErrNoTarget
@@ -46,6 +60,7 @@ func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (Request
 	if err != nil {
 		return RequestInfo{}, err
 	}
+	ps.requests = append(ps.requests, now)
 	d.raise(ps, r)
 	return *d.info(ps, r), nil
 }

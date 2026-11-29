@@ -55,7 +55,9 @@
 // target ([Desk.LaunchChanged], [Desk.OwnershipChanged]) and holds its queued
 // sends, and the window closes when no target is left. A renewal
 // ([Desk.RenewRequest]) replaces the window with a new epoch on the same
-// connection, and every send queued under the old epoch is held. A kept
+// connection, and every send queued under the old epoch is held. A renewal
+// counts against the hourly cap of requests like any request, and it can only
+// keep or drop targets: one the window does not hold is refused. A kept
 // target must be at the launch the window holds it at, for the request and
 // again at the decision.
 //

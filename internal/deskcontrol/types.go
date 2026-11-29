@@ -232,7 +232,8 @@ type Limits struct {
 	// RequestTTL is how long a request waits for a decision. The note names
 	// no length; default 5 minutes.
 	RequestTTL time.Duration
-	// RequestsPerHour caps the window requests of a principal. Default 6.
+	// RequestsPerHour caps the window requests of a principal, renewals
+	// included. Default 6.
 	RequestsPerHour int
 	// BrakePerHour caps the brake stops of a principal. Default 6.
 	BrakePerHour int

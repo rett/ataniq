@@ -137,7 +137,8 @@ func (d *Desk) raise(ps *principal, r *request) {
 // Request takes "window.request" from the live control connection conn of p.
 // It refuses, changing nothing, when the connection is not the live one, the
 // principal is locked, a window is open, the principal already made
-// [Limits].RequestsPerHour requests in the last hour, the request is
+// [Limits].RequestsPerHour requests (a renewal counts as one) in the last
+// hour, the request is
 // malformed or asks for an operation outside the built phase, or a target is
 // not a current directory row at the launch named. It draws a fresh short
 // code and replaces the connection's earlier pending request, which is
