@@ -42,4 +42,10 @@
 // control connection tries to open. Every call checks the deadlines first,
 // and [Desk.Sweep] and [Desk.NextWake] let the daemon close a window on time
 // when no call comes.
+//
+// A control operation passes [Desk.Authorize] before it may run; it changes
+// nothing. A target the window does not hold, or holds at another launch ID,
+// and an operation the window does not allow, are refused. The idle deadline
+// only moves when [Desk.Effected] says that an admitted operation changed a
+// lead.
 package deskcontrol

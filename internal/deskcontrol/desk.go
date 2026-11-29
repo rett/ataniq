@@ -27,6 +27,8 @@ type Window struct {
 	OpenedAt         time.Time
 	IdleDeadline     time.Time
 	AbsoluteDeadline time.Time
+	// Effects counts the operations that had an effect on a lead.
+	Effects int
 }
 
 // RequestInfo is a request that waits for a decision, with what a card is
@@ -118,6 +120,7 @@ type window struct {
 	opened   time.Time
 	idle     time.Time
 	absolute time.Time
+	effects  int
 }
 
 type request struct {
@@ -272,7 +275,7 @@ func (d *Desk) snapshot(ps *principal) *Window {
 	}
 	return &Window{
 		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
-		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute,
+		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects,
 	}
 }
 

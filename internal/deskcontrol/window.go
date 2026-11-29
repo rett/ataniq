@@ -30,6 +30,17 @@ type Outcome struct {
 	Window *Window
 }
 
+// Authorization is the proof that an operation passed the window checks at one
+// epoch. It is a value; holding it grants nothing once the epoch has passed:
+// [Desk.Effected] checks the epoch again.
+type Authorization struct {
+	Principal Principal
+	Conn      ConnID
+	Epoch     uint64
+	Ref       TargetRef
+	Op        Op
+}
+
 func validNonce(s string) bool {
 	if len(s) < 16 || len(s) > 64 {
 		return false
@@ -164,6 +175,15 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	return *d.info(ps, r), nil
 }
 
+func (w *window) holds(t Target) *TargetRef {
+	for i := range w.targets {
+		if w.targets[i].Target == t {
+			return &w.targets[i]
+		}
+	}
+	return nil
+}
+
 // pruneBefore drops the leading times that are at or before cut: an event an
 // hour old no longer counts against an hourly cap.
 func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
@@ -246,6 +266,66 @@ func (d *Desk) void(ps *principal, id RequestID, r *request, why VoidReason) err
 	}
 	d.emit(ev)
 	return &VoidError{Reason: why}
+}
+
+// Authorize is the check a control operation passes before anything else:
+// the connection is the live control connection of p and holds an open window
+// that has not passed a deadline; the target is one of the window's targets
+// at exactly the launch ID the operation names; the operation is one the
+// window allows. It changes nothing: a refusal spends nothing, and a pass does
+// not move the idle deadline ([Desk.Effected] does).
+func (d *Desk) Authorize(p Principal, conn ConnID, ref TargetRef, op Op) (Authorization, error) {
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil {
+		return Authorization{}, ErrNoWindow
+	}
+	d.expire(ps)
+	w := ps.window
+	if w == nil || ps.conn == nil || ps.conn.id != conn || w.conn != conn {
+		return Authorization{}, ErrNoWindow
+	}
+	held := w.holds(ref.Target)
+	if held == nil || held.Launch != ref.Launch {
+		return Authorization{}, ErrTargetNotHeld
+	}
+	if !slices.Contains(w.ops, op) {
+		return Authorization{}, ErrOpNotAllowed
+	}
+	return Authorization{Principal: p, Conn: conn, Epoch: w.epoch, Ref: ref, Op: op}, nil
+}
+
+// live returns the window an authorization still stands under, or nil.
+func (d *Desk) live(a Authorization) (*principal, *window) {
+	ps := d.pr[a.Principal]
+	if ps == nil {
+		return nil, nil
+	}
+	d.expire(ps)
+	if w := ps.window; w != nil && w.epoch == a.Epoch && w.conn == a.Conn {
+		return ps, w
+	}
+	return nil, nil
+}
+
+// Effected records that an operation admitted under a had an effect on a
+// lead (a stop that stopped, a start that launched, a send that was
+// delivered, an interrupt that was confirmed): the idle deadline moves to now
+// plus the idle timeout. It is the only call that does. A refused or no-op
+// operation, a start request, a view read, a liveness echo and a
+// keystroke do not call it. When the window is gone or past a deadline by
+// then, it does nothing and returns [ErrNoWindow].
+func (d *Desk) Effected(a Authorization) error {
+	d.lock()
+	defer d.unlock()
+	_, w := d.live(a)
+	if w == nil {
+		return ErrNoWindow
+	}
+	w.idle = d.now().Add(d.lim.IdleTimeout)
+	w.effects++
+	return nil
 }
 
 // CloseFromConsole is "window.close" from the live control connection conn: it

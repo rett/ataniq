@@ -124,7 +124,10 @@ var (
 	ErrNoConnection   = errors.New("deskcontrol: not the live control connection of the principal")
 	ErrSecondControl  = errors.New("deskcontrol: the principal already has a control connection")
 	ErrWindowOpen     = errors.New("deskcontrol: a control window is open")
+	ErrNoWindow       = errors.New("deskcontrol: no control window is open on this connection")
 	ErrNoTarget       = errors.New("deskcontrol: no such target for this principal")
+	ErrTargetNotHeld  = errors.New("deskcontrol: the window does not hold the target at that launch")
+	ErrOpNotAllowed   = errors.New("deskcontrol: the window does not allow the operation")
 	ErrBadRequest     = errors.New("deskcontrol: the request is malformed")
 	ErrRate           = errors.New("deskcontrol: over the rate limit")
 	ErrUnknownToken   = errors.New("deskcontrol: unknown view token")
@@ -200,7 +203,8 @@ type Event struct {
 
 // Limits are the numbers of the lifecycle. A zero field takes its default.
 type Limits struct {
-	// IdleTimeout is how long a window stays open. Default 30 minutes.
+	// IdleTimeout is how long a window stays open after the last operation
+	// that had an effect on a lead. Default 30 minutes.
 	IdleTimeout time.Duration
 	// AbsoluteTimeout is the longest life of a window. Default 8 hours.
 	AbsoluteTimeout time.Duration

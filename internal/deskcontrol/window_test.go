@@ -55,6 +55,67 @@ func wantErr(t *testing.T, got, want error) {
 }
 
 func init() {
+	n4("ControlWithoutWindowZeroEffects", func(t *testing.T) {
+		r := newRig(t)
+		r.rows.set(deskP, "a", "L1")
+		conn := r.connect(deskP)
+		ev, h := r.mark()
+		_, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+		_, err = r.d.Authorize(otherP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+		wantErr(t, r.d.Effected(Authorization{Principal: deskP, Conn: conn, Epoch: 1}), ErrNoWindow)
+		r.noneSince(ev, h)
+
+		// A request that no one approved is no window.
+		if _, err := r.d.Request(deskP, conn, WindowRequest{Targets: []TargetRef{ref("a", "L1")}, Ops: []Op{OpStop}, Nonce: nonce}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+
+		// A window belongs to its connection: another connection of the same
+		// principal, or one the desk does not know, has none.
+		r.d.OnClose(deskP, conn, "control", "ended")
+		conn2 := r.connect(deskP)
+		w := r.window(deskP, conn2, ref("a", "L1"))
+		_, err = r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+		if _, err := r.d.Authorize(deskP, conn2, ref("a", "L1"), OpStop); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.d.State(deskP); st.Window == nil || st.Window.Epoch != w.Epoch {
+			t.Fatalf("state: %+v", st)
+		}
+	})
+
+	n4("TargetOutsideWindowRefused", func(t *testing.T) {
+		r := newRig(t)
+		r.rows.set(deskP, "b", "L1")
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		ev, h := r.mark()
+		_, err := r.d.Authorize(deskP, conn, ref("b", "L1"), OpStop)
+		wantErr(t, err, ErrTargetNotHeld)
+		_, err = r.d.Authorize(deskP, conn, ref("a", "L2"), OpStop)
+		wantErr(t, err, ErrTargetNotHeld)
+		_, err = r.d.Authorize(deskP, conn, ref("a", ""), OpStop)
+		wantErr(t, err, ErrTargetNotHeld)
+		_, err = r.d.Authorize(deskP, conn, ref("a", "L1"), OpSend)
+		wantErr(t, err, ErrOpNotAllowed)
+		_, err = r.d.Authorize(deskP, conn, ref("a", "L1"), OpInterrupt)
+		wantErr(t, err, ErrOpNotAllowed)
+		r.noneSince(ev, h)
+		a, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStart)
+		if err != nil || a.Epoch != w.Epoch || a.Ref != ref("a", "L1") {
+			t.Fatalf("Authorize: %+v %v", a, err)
+		}
+		// Refusals spent nothing and a pass moved nothing.
+		if got := r.d.State(deskP).Window; got.IdleDeadline != w.IdleDeadline || got.Effects != 0 {
+			t.Fatalf("window moved: %+v", got)
+		}
+	})
+
 	n4("RequestRefusals", func(t *testing.T) {
 		r := newRig(t)
 		r.rows.set(deskP, "b", "L1")
@@ -86,10 +147,61 @@ func init() {
 		}
 	})
 
+	n4("IdleCountsEffectsOnly", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		if want := w.OpenedAt.Add(30 * time.Minute); !w.IdleDeadline.Equal(want) {
+			t.Fatalf("idle deadline %v, want %v", w.IdleDeadline, want)
+		}
+		// Operations that changed nothing do not keep a window alive: an
+		// authorization, a start request's check, reads.
+		r.clk.advance(29 * time.Minute)
+		if _, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStart); err != nil {
+			t.Fatal(err)
+		}
+		_ = r.d.State(deskP)
+		r.clk.advance(2 * time.Minute)
+		_, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+		if got := r.closedReason(); got != CloseIdle {
+			t.Fatalf("closed for %q", got)
+		}
+	})
+
+	n4("EffectMovesIdleDeadline", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		r.clk.advance(20 * time.Minute)
+		a, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.d.Effected(a); err != nil {
+			t.Fatal(err)
+		}
+		got := r.d.State(deskP).Window
+		if want := w.OpenedAt.Add(50 * time.Minute); !got.IdleDeadline.Equal(want) || got.Effects != 1 {
+			t.Fatalf("after an effect: idle %v (want %v), effects %d", got.IdleDeadline, want, got.Effects)
+		}
+		r.clk.advance(20 * time.Minute) // 40 minutes from the open: still inside
+		if _, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop); err != nil {
+			t.Fatal(err)
+		}
+		r.clk.advance(11 * time.Minute)
+		_, err = r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+		if got := r.closedReason(); got != CloseIdle {
+			t.Fatalf("closed for %q", got)
+		}
+	})
+
 	n4("ExpiredIdle", func(t *testing.T) {
 		r := newRig(t)
 		conn := r.connect(deskP)
 		w := r.window(deskP, conn, ref("a", "L1"))
+		a, _ := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
 		if next, ok := r.d.NextWake(); !ok || !next.Equal(w.IdleDeadline) {
 			t.Fatalf("NextWake = %v %v, want %v", next, ok, w.IdleDeadline)
 		}
@@ -107,29 +219,35 @@ func init() {
 		if got := r.holdList(); len(got) != 1 || got[0] != (hold{deskP, w.Epoch, "", HoldWindowClosed}) {
 			t.Fatalf("holds: %+v", got)
 		}
+		// What was authorized under the closed window grants nothing.
+		wantErr(t, r.d.Effected(a), ErrNoWindow)
 		if _, ok := r.d.NextWake(); ok {
 			t.Fatal("a wake with nothing to wake for")
 		}
 	})
 
 	n4("ExpiredAbsolute", func(t *testing.T) {
-		// The idle deadline is set far off, so that only the absolute one
-		// can end the window.
-		r := newRig(t, func(c *Config) { c.Limits.IdleTimeout = 24 * time.Hour })
+		r := newRig(t)
 		conn := r.connect(deskP)
 		w := r.window(deskP, conn, ref("a", "L1"))
 		if want := w.OpenedAt.Add(8 * time.Hour); !w.AbsoluteDeadline.Equal(want) {
 			t.Fatalf("absolute deadline %v, want %v", w.AbsoluteDeadline, want)
 		}
-		r.clk.advance(8*time.Hour - time.Second)
-		r.d.Sweep()
-		if r.d.State(deskP).Window == nil {
-			t.Fatal("closed a second early")
+		// An effect every 20 minutes keeps the idle deadline away for ever; the
+		// absolute one still ends the window at 8 hours.
+		for i := 1; i < 24; i++ {
+			r.clk.advance(20 * time.Minute)
+			a, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+			if err != nil {
+				t.Fatalf("minute %d: %v", i*20, err)
+			}
+			if err := r.d.Effected(a); err != nil {
+				t.Fatal(err)
+			}
 		}
-		r.clk.advance(time.Second)
-		if st := r.d.State(deskP); st.Window != nil {
-			t.Fatalf("the window outlived its absolute deadline: %+v", st.Window)
-		}
+		r.clk.advance(20 * time.Minute)
+		_, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
 		if got := r.closedReason(); got != CloseAbsolute {
 			t.Fatalf("closed for %q", got)
 		}
@@ -147,7 +265,9 @@ func init() {
 		if got := r.holdList(); len(got) != 1 || got[0] != (hold{deskP, w.Epoch, "", HoldConnectionEnded}) {
 			t.Fatalf("holds: %+v", got)
 		}
-		_, err := r.d.Request(deskP, conn, WindowRequest{Targets: []TargetRef{ref("a", "L1")}, Ops: []Op{OpStop}, Nonce: nonce})
+		_, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop)
+		wantErr(t, err, ErrNoWindow)
+		_, err = r.d.Request(deskP, conn, WindowRequest{Targets: []TargetRef{ref("a", "L1")}, Ops: []Op{OpStop}, Nonce: nonce})
 		wantErr(t, err, ErrNoConnection)
 		// Reported once: a second OnClose has nothing to close.
 		ev, h := r.mark()
