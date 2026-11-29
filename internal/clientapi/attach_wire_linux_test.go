@@ -114,6 +114,11 @@ func testConnHashIsDomainSeparated(t *testing.T) {
 	if bare := sha256.Sum256(id[:]); ConnHash(bare) == id.Hash() {
 		t.Fatal("the connection hash is a bare SHA-256 of the ID")
 	}
+	// The vector is the card's hash too: deskcontrol.HashConn is its hex.
+	vec := ConnID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	if got := hex.EncodeToString(func() []byte { h := vec.Hash(); return h[:] }()); got != "c65bacfabbcef71d9eafef53c8ddfd9467481329ee1eb08cf36a14bc03ab465b" {
+		t.Fatalf("the connection hash of the vector changed: %s", got)
+	}
 	if len(id.Hash().String()) != 8 {
 		t.Fatal("the hash prints more than its short form")
 	}
@@ -147,7 +152,9 @@ func testStrictIssueDecoder(t *testing.T) {
 		{"launch empty", `{"v":1,"launch":"","mode":"viewer"}`, false},
 		{"launch long", `{"v":1,"launch":"` + long + `","mode":"viewer"}`, false},
 		{"launch max", `{"v":1,"launch":"` + long[:256] + `","mode":"viewer"}`, true},
-		{"launch space", `{"v":1,"launch":"a b","mode":"viewer"}`, true},
+		{"launch space", `{"v":1,"launch":"a b","mode":"viewer"}`, false},
+		{"launch edge characters", `{"v":1,"launch":"!~","mode":"viewer"}`, true},
+		{"launch del", `{"v":1,"launch":"a\u007fb","mode":"viewer"}`, false},
 		{"launch control", `{"v":1,"launch":"a\u0001b","mode":"viewer"}`, false},
 		{"launch non-ascii", `{"v":1,"launch":"café","mode":"viewer"}`, false},
 		{"launch lone surrogate", `{"v":1,"launch":"\ud800","mode":"viewer"}`, false},
@@ -194,6 +201,7 @@ func testStrictOpenDecoder(t *testing.T) {
 		{"padded token", strings.Replace(obj(""), tok, tok[:42]+"=", 1), false},
 		{"standard base64 token", strings.Replace(obj(""), tok, tok[:42]+"+", 1), false},
 		{"token symbols", strings.Replace(obj(""), tok, strings.Repeat("-_", 21)+"A", 1), true},
+		{"launch space", strings.Replace(obj(""), `"L1"`, `"L 1"`, 1), false},
 		{"no token", `{"v":1,"redemption":"` + red + `","launch":"L1","mode":"viewer"}`, false},
 		{"no redemption", `{"v":1,"token":"` + tok + `","launch":"L1","mode":"viewer"}`, false},
 		{"no launch", `{"v":1,"redemption":"` + red + `","token":"` + tok + `","mode":"viewer"}`, false},

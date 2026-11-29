@@ -46,7 +46,12 @@ it has a build tag.
 ### What a renderer does
 
 It is started with exactly three pipes: lead bytes in, grid out, log out
-(stderr). It refuses to run with any other descriptor open. Before it reads a
+(stderr). It refuses to run with any other descriptor open, so the binary turns
+off the Go runtime's cgroup-aware default for GOMAXPROCS
+(`//go:debug containermaxprocs=0`): with it on, a runtime in a cgroup that
+exposes the CPU-limit files would keep one open as descriptor 3 and every view
+would fail. A `GODEBUG` setting in the environment overrides that line; the
+broker starts the renderer with none. Before it reads a
 byte it makes itself non-dumpable, applies Landlock (every file right the kernel
 knows, none granted) and installs a seccomp allow list. If any of those cannot
 be done it exits with code 3 and the pane shows "view unavailable: confinement

@@ -36,7 +36,8 @@ func (d *Desk) LockFromSeat(p Principal) {
 
 // lockDesk closes the window, withdraws the request, ends every desk
 // connection of the principal, control and view streams, and refuses new
-// requests until [Desk.Unlock]. The connections are ended after the lock is
+// requests until [Desk.Unlock]. A desk that is already locked keeps the first
+// lock's name. The connections are ended after the lock is
 // released; the principal's record no longer holds them, so their OnClose
 // finds nothing to do.
 func (d *Desk) lockDesk(ps *principal, by string) {
@@ -51,7 +52,13 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 		}
 		ps.conn = nil
 	}
-	ps.locked, ps.lockedBy = true, by
+	if !ps.locked {
+		// The first lock says what locked the desk; a later lock, from the
+		// desk itself on a new connection or from the seat again, does not
+		// rewrite it, so the unlock card names the lock that began it.
+		ps.lockedBy = by
+	}
+	ps.locked = true
 	d.endConns(ps.p, ids)
 	d.emit(Event{Kind: EventLocked, Principal: ps.p, Reason: by})
 }

@@ -18,4 +18,15 @@
 //
 // The command imports no approval, owner-channel or scratch-writer package
 // and has no file with a build tag: tests/ checks its whole import closure.
+//
+// A renderer refuses every descriptor but its three pipes, so the runtime
+// must not hold one of its own. Since Go 1.25 a runtime in a cgroup that has
+// the cpu controller (or the cgroup v1 CPU-limit files) opens the cgroup's CPU
+// limit for its container-aware GOMAXPROCS and keeps it open, close-on-exec, at
+// the lowest free number, which is 3 in a renderer: it would end every view
+// with "view failed". The command turns that default off in the program itself
+// (containermaxprocs=0), as the holder and the probe do; a GODEBUG setting in
+// the environment overrides the directive, and the broker clears its own.
+//
+//go:debug containermaxprocs=0
 package main
