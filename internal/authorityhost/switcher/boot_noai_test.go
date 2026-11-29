@@ -769,8 +769,9 @@ func TestIncompleteNamesAnotherInhibitAsFound(t *testing.T) {
 	}
 }
 
-// Without the ack the next boot takes the same record over too, and owes one
-// incomplete outcome per boot.
+// Without the ack the next boot takes the same record over too, and its
+// outcome replaces the one the crashed boot owed: the same notices of the
+// same release are owed once (see owedOutcome.coalesces).
 func TestBootIncompleteCrashNoAck(t *testing.T) {
 	e, g := rebooted(t)
 	e.realNoAI(bootLists)
@@ -783,7 +784,7 @@ func TestBootIncompleteCrashNoAck(t *testing.T) {
 		t.Errorf("after the next boot: inhibited %v, a decision is %s", ok, g.decide())
 	}
 	owed := e.owed()
-	if len(owed) != 2 || !owed[0].Incomplete || !owed[1].Incomplete || owed[0].Txn == owed[1].Txn {
+	if len(owed) != 1 || !owed[0].Incomplete {
 		t.Errorf("owed: %+v", owed)
 	}
 	if code := e.ack("saw them"); code != ExitOK || len(e.owed()) != 0 {
@@ -940,4 +941,40 @@ func TestBootSettleIncomplete(t *testing.T) {
 			t.Errorf("owed: %+v", owed)
 		}
 	})
+}
+
+// A host that boots with the same waived notices again and again, never
+// acknowledging them, owes them once: each boot's outcome replaces the one
+// before, so that no number of healthy boots fills owed.json (maxOwed) and
+// fails the next. A finding still owes its own outcome beside them.
+func TestBootNoticesAreOwedOnce(t *testing.T) {
+	e, g := rebooted(t)
+	e.realNoAI(bootLists)
+	e.source(true)
+	txns := map[string]bool{}
+	for i := 1; i <= 20; i++ {
+		if code := e.boot(); code != ExitOK {
+			t.Fatalf("boot %d: exit %d\n%s", i, code, e.last)
+		}
+		owed := e.owed()
+		if len(owed) != 1 || !owed[0].Incomplete || owed[0].Direction != DirBoot || txns[owed[0].Txn] {
+			t.Fatalf("boot %d: owed %+v", i, owed)
+		}
+		txns[owed[0].Txn] = true
+		if _, ok := e.inhibited(); ok || g.decide() != "accepted" {
+			t.Fatalf("boot %d: inhibited %v, a decision is %s", i, ok, g.decide())
+		}
+	}
+	if len(e.owed()) != 1 {
+		t.Fatalf("owed: %+v", e.owed())
+	}
+	// A finding on the next boot is its own outcome, beside the notices.
+	e.write(filepath.Join(e.root, "usr/bin/agentx"), "x", 0o755)
+	if code := e.boot(); code != ExitFailed {
+		t.Fatalf("boot with a finding: exit %d\n%s", code, e.last)
+	}
+	owed := e.owed()
+	if len(owed) != 2 || !owed[0].Incomplete || owed[1].Incomplete || !owed[1].RequalifyFailed {
+		t.Errorf("owed after a finding: %+v", owed)
+	}
 }
