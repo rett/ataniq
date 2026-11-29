@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -18,13 +19,54 @@ type ManagedOptions struct {
 	// connection and respect cancellation. A missing or incomplete proof
 	// refuses dispatch and delivery.
 	ResolvePrincipal func(context.Context, net.Conn) (Principal, error)
+	// OnClose runs exactly once for each connection that proved a principal,
+	// when the connection ends for any reason: the peer closed it, the idle
+	// timeout, the context of ServeConn, a write failure. It runs in the
+	// connection's goroutine after the connection's last handler call has
+	// returned, and ServeConn returns after it. The daemon uses it to close a
+	// control window and withdraw what the connection had pending. A
+	// connection that never proved a principal has nothing to report and
+	// gets no call. A panic in OnClose is recovered and dropped.
+	//
+	// With a Gate, a view stream gets its own call too, with reason
+	// [CloseParent] when its control connection ended first. The kind
+	// argument is [KindControl] or [KindViewStream] and tells the two apart,
+	// so that a caller ends the control window only for the control
+	// connection and not for a view stream of it. It is empty without a Gate.
+	OnClose func(p Principal, id ConnID, kind string, reason CloseReason)
+	// Gate, when set, makes every stream open with a [FrameOpen] that
+	// declares its kind, control or view stream, and asks the gate before a
+	// stream opens as either. Nil keeps the plain stream of version 2, with no
+	// kinds. A stream that the gate refuses gets no OnClose call.
+	Gate ControlGate
+	// ServeView receives each view stream that opened, in its own goroutine,
+	// with a context that ends with the stream. It sends the stream's frames
+	// with [ViewStream.Send]; ServeConn returns after it does. A panic in it
+	// is recovered and ends nothing but the call. Nil leaves a view stream
+	// that carries no frames. It is used only with a Gate.
+	ServeView func(ctx context.Context, v *ViewStream)
+	// LivenessInterval is how often a control stream gets a [FrameLiveness];
+	// zero means [DefaultLivenessInterval]. LivenessTimeout is how long the
+	// peer has to echo it; zero means [DefaultLivenessTimeout], and a value at
+	// or over the interval is replaced by half of it. Both are used only with
+	// a Gate, and only control streams get the frames.
+	LivenessInterval time.Duration
+	LivenessTimeout  time.Duration
 }
 
 // ManagedServer serves version 2 on authenticated desk streams. Share one
 // instance across streams to enforce the advertised connection limit.
 type ManagedServer struct {
-	s     *server
-	slots chan struct{}
+	s         *server
+	slots     chan struct{}
+	onClose   func(Principal, ConnID, string, CloseReason)
+	gate      ControlGate
+	serveView func(ctx context.Context, v *ViewStream)
+
+	liveInterval, liveTimeout time.Duration
+
+	mu       sync.Mutex
+	controls map[ConnID]*connState // live control connections
 }
 
 // NewManagedServer takes only the handler for principal-scoped data. The
@@ -35,14 +77,31 @@ func NewManagedServer(h ManagedHandler, opts ManagedOptions) *ManagedServer {
 		WriteTimeout: opts.WriteTimeout, Counters: opts.Counters,
 	})
 	s.protocol, s.managed, s.resolvePrincipal = ProtocolV2, h, opts.ResolvePrincipal
-	return &ManagedServer{s: s, slots: make(chan struct{}, s.maxConns)}
+	interval, timeout := opts.LivenessInterval, opts.LivenessTimeout
+	if interval <= 0 {
+		interval = DefaultLivenessInterval
+	}
+	if timeout <= 0 {
+		timeout = DefaultLivenessTimeout
+	}
+	if timeout >= interval {
+		timeout = interval / 2
+	}
+	return &ManagedServer{s: s, liveInterval: interval, liveTimeout: timeout, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose,
+		gate: opts.Gate, serveView: opts.ServeView, controls: map[ConnID]*connState{}}
 }
 
 // ServeConn takes ownership of an already authenticated connection. It closes
 // the stream on return or cancellation. The caller performs desk authentication
 // and ties ctx to the lifetime of the admitted session.
+//
+// Each admitted connection gets a [ConnID], which every handler call sees in
+// its context ([ConnFromContext]); [ManagedOptions].OnClose reports the
+// connection's end.
 func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	m.s.counters.accepted.Add(1)
@@ -55,7 +114,38 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 		conn.Write(encodeError(ProtocolV2, "", &ErrorBody{Code: CodeBusy, Message: msgBusy}))
 		return
 	}
+	cs := &connState{id: newConnID(), m: m, conn: conn, cancel: cancel, echoNote: make(chan struct{}, 1)}
+	ctx = context.WithValue(context.WithValue(ctx, connIDKey{}, cs.id), connStateKey{}, cs)
+	defer m.finish(ctx, cs)
 	m.s.serveConn(ctx, conn)
+}
+
+// finish runs when the connection's serving ended, before the stream is
+// closed by the deferred calls of ServeConn. It ends what hangs on the
+// connection (its view streams, its callback), then reports the end.
+func (m *ManagedServer) finish(ctx context.Context, cs *connState) {
+	reason := cs.finalReason(ctx)
+	cs.closeNow(reason)
+	m.mu.Lock()
+	cs.ending = true
+	kind := cs.kind
+	if m.controls[cs.id] == cs {
+		delete(m.controls, cs.id)
+	}
+	children := cs.children
+	cs.children = nil
+	if cs.parent != nil {
+		delete(cs.parent.children, cs)
+	}
+	m.mu.Unlock()
+	for child := range children {
+		child.closeNow(CloseParent)
+	}
+	cs.wg.Wait()
+	if p, ok := cs.boundPrincipal(); ok && m.onClose != nil {
+		defer func() { recover() }()
+		m.onClose(p, cs.id, kind, reason)
+	}
 }
 
 func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request) ([]byte, *ErrorBody) {
@@ -65,6 +155,9 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 	}
 	p, err := s.resolvePrincipal(ctx, conn)
 	if err != nil || p.Issuer == "" || p.ClientID == "" {
+		return nil, forbidden
+	}
+	if cs := connStateFrom(ctx); cs != nil && !cs.bind(p) {
 		return nil, forbidden
 	}
 	handlerCtx := context.WithValue(ctx, principalKey{}, p)
@@ -94,10 +187,20 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 
 	// The handler and even its JSON marshaler may run across a policy
 	// change. Recheck before releasing their bytes or a handler error.
+	receipt, admitted := admittedOf(result)
+	admitted = admitted && fail == nil && req.Op != OpHello
+	if admitted && !receipt.valid() {
+		return nil, s.internal(msgInternal)
+	}
 	out, fail := s.encodeResult(req, result, fail)
 	current, err := s.resolvePrincipal(ctx, conn)
 	if err != nil || current != p || ctx.Err() != nil {
 		return nil, forbidden
+	}
+	if admitted && fail == nil {
+		// The effect is admitted: only the principal and the connection are
+		// rechecked, so that it is reported as a receipt.
+		return out, nil
 	}
 	currentCaps, err := s.managed.Capabilities(handlerCtx)
 	if err != nil {
