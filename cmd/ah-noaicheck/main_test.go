@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"go/parser"
 	"go/token"
@@ -20,6 +22,11 @@ const (
 	secret  = "sk-planted-SECRET-9876543210"
 	content = "CONTENT-OF-A-PLANTED-FILE"
 )
+
+func init() {
+	// The fixture trees below are the test user's, standing for root's.
+	trustedUID = uint32(os.Getuid())
+}
 
 func write(t *testing.T, dir, rel, data string) {
 	t.Helper()
@@ -147,7 +154,8 @@ func TestPackagesEnforced(t *testing.T) {
 	root := host(t)
 	write(t, root, "var/lib/pacman/local/zsh-5-1/desc", "%NAME%\nzsh\n")
 	code, out, _ := runCmd(t, "", "--root", root, "--release", release(t, map[string]string{"packages.allow": "bash\n"}))
-	if code != exitHit || out != "HIT package zsh not-allowed\nNOTE nft not pinned\nRUN incomplete\nFAILED 1 hit(s)\n" {
+	// An unlisted package is a note, no finding: exit 3, not 1.
+	if code != exitNotice || out != "NOTE package zsh not-allowed\nNOTE nft not pinned\nRUN incomplete\nok with 1 note(s)\n" {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 }
@@ -242,7 +250,6 @@ func TestRequirePolicy(t *testing.T) {
 		want  string
 	}{
 		{"empty units.allow", with("units.allow", "# none\n"), []string{"--nft-listing", file}, "HIT policy units.allow empty\n"},
-		{"empty packages.allow", with("packages.allow", ""), []string{"--nft-listing", file}, "HIT policy packages.allow empty\n"},
 		{"empty ports.allow", with("ports.allow", ""), []string{"--nft-listing", file}, "HIT policy ports.allow empty\n"},
 		{"no nft.digest", map[string]string{"packages.allow": "bash\n"}, []string{"--nft-listing", file}, "HIT policy nft.digest missing\n"},
 		{"pinned, no listing", full, nil, "HIT incomplete nft listing-missing\nRUN incomplete\n"},
@@ -251,10 +258,18 @@ func TestRequirePolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"--root", host(t), "--release", release(t, tc.files), "--require-policy"}, tc.args...)
 			code, out, _ := runCmd(t, "", args...)
+			// A policy left unset is an incomplete result: a finding, and
+			// no waiver can pin it.
 			if code != exitHit || !strings.Contains(out, tc.want) || strings.Contains(out, "NOTE") {
 				t.Errorf("exit %d\n%s\nwant %s", code, out, tc.want)
 			}
 		})
+	}
+	// The package allowlist stays empty by rule: with the flag an empty
+	// packages.allow is only a note, and the run is complete and clean.
+	code, out, errOut = runCmd(t, "", "--root", host(t), "--release", release(t, with("packages.allow", "")), "--require-policy", "--nft-listing", file)
+	if code != exitClean || out != "NOTE packages not enforced\nRUN complete\nok\n" || errOut != "" {
+		t.Errorf("empty packages.allow: exit %d\n%s%s", code, out, errOut)
 	}
 	// Without the flag the same release prints notes, and the run says it
 	// was not complete.
@@ -457,6 +472,8 @@ func TestNamedInputsAreRegularFiles(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errOut := runWithin(t, "", tc.args...)
 			want := "HIT incomplete input " + tc.in + "\nRUN incomplete\nFAILED 1 hit(s)\n"
+			// An input that is not a regular file is not read, so the check did
+			// not finish, and a non-root user could have caused it: a finding.
 			if code != exitHit || out != want || errOut != "" {
 				t.Errorf("exit %d\nstdout %q\nstderr %q\nwant %q", code, out, errOut, want)
 			}
@@ -590,5 +607,86 @@ func TestImportGuard(t *testing.T) {
 				t.Errorf("%s imports %s", name, p)
 			}
 		}
+	}
+}
+
+// A waiver is the owner's, through the program: the same profile whose
+// source the check cannot resolve is exit 1 and "HIT" without a waiver file,
+// exit 3 and "NOTICE" with a line that names its reason, path and sha256, and
+// exit 1 again once the file changed, or the waiver file is writable by
+// others, or does not parse. The budget and a missing firewall listing are
+// not covered by any line.
+func TestWaiverThroughTheProgram(t *testing.T) {
+	const unresolvable = ". \"$(cmd)/x.sh\"\n"
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	const waivers = "etc/authority-host/noaicheck-waivers"
+	line := "env-source /etc/profile.d/x.sh " + sum(unresolvable) + "\n"
+	cases := []struct {
+		name  string
+		plant func(r string)
+		want  int
+		hit   string
+	}{
+		{"no waiver file", func(r string) {}, exitHit, "HIT incomplete env-source /etc/profile.d/x.sh\n"},
+		{"a waiver for it", func(r string) { write(t, r, waivers, line) },
+			exitNotice, "NOTICE incomplete env-source /etc/profile.d/x.sh\n"},
+		{"a waiver with comments", func(r string) { write(t, r, waivers, "# I read it\n\n"+line) },
+			exitNotice, "NOTICE incomplete env-source /etc/profile.d/x.sh\n"},
+		{"the file changed", func(r string) {
+			write(t, r, waivers, line)
+			write(t, r, "etc/profile.d/x.sh", unresolvable+"# edited\n")
+		}, exitHit, "HIT incomplete env-source /etc/profile.d/x.sh\n"},
+		{"a writable waiver file", func(r string) {
+			write(t, r, waivers, line)
+			os.Chmod(filepath.Join(r, waivers), 0o666)
+		}, exitHit, "HIT incomplete waivers untrusted\n"},
+		{"a writable folder", func(r string) {
+			write(t, r, waivers, line)
+			os.Chmod(filepath.Join(r, "etc/authority-host"), 0o777)
+		}, exitHit, "HIT incomplete waivers untrusted\n"},
+		{"a malformed waiver file", func(r string) { write(t, r, waivers, line+"not a waiver\n") },
+			exitHit, "HIT incomplete waivers malformed\n"},
+		{"a waiver for a finding", func(r string) {
+			write(t, r, waivers, line+"incomplete /usr/bin/claude "+sum("x")+"\n")
+			write(t, r, "usr/bin/claude", "x")
+		}, exitHit, "HIT binary /usr/bin/claude\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := host(t)
+			write(t, root, "etc/profile.d/x.sh", unresolvable)
+			tc.plant(root)
+			code, out, errOut := runCmd(t, "", "--root", root, "--release", release(t, nil), "--phase", "full")
+			if code != tc.want || !strings.Contains(out, tc.hit) || errOut != "" {
+				t.Errorf("exit %d, want %d\n%s%s", code, tc.want, out, errOut)
+			}
+		})
+	}
+	// A waiver file is not read when it is not there, and a world-writable
+	// folder is no problem then.
+	root := host(t)
+	os.Chmod(filepath.Join(root, "etc"), 0o777)
+	if code, out, _ := runCmd(t, "", "--root", root, "--release", release(t, nil), "--phase", "full"); code != exitClean || strings.Contains(out, "waivers") {
+		t.Errorf("no waiver file: exit %d\n%s", code, out)
+	}
+	// The JSON marks each hit.
+	root = host(t)
+	write(t, root, "etc/profile.d/x.sh", unresolvable)
+	write(t, root, waivers, line)
+	write(t, root, "usr/bin/claude", "x")
+	_, out, _ := runCmd(t, "", "--root", root, "--release", release(t, nil), "--phase", "full", "--json")
+	var doc struct {
+		Result string
+		Hits   []struct{ Kind, Path, Detail, Class string }
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Result != "failed" {
+		t.Fatalf("json %s: %v", out, err)
+	}
+	classes := map[string]string{}
+	for _, h := range doc.Hits {
+		classes[h.Kind+" "+h.Path] = h.Class
+	}
+	if classes["incomplete env-source"] != "notice" || classes["binary /usr/bin/claude"] != "finding" {
+		t.Errorf("classes %v\n%s", classes, out)
 	}
 }

@@ -284,3 +284,39 @@ func TestSplitPath(t *testing.T) {
 		}
 	}
 }
+
+// A tool manager's install folder inside a home is walked once, by the
+// home's own walk; only one that is a link to elsewhere is walked again,
+// where it leads.
+func TestInstallFoldersAreNotWalkedTwice(t *testing.T) {
+	const n = 300
+	plant := func(f *fixture, dir string) {
+		for i := 0; i < n; i++ {
+			f.file(dir+"/pkg-"+strings.Repeat("x", i%5)+string(rune('a'+i%26))+string(rune('a'+i/26))+"/file", "")
+		}
+	}
+	// entries is what the open-ended walks list for the fixture.
+	entries := func(f *fixture) (int64, []string) {
+		c := f.checker(testLists())
+		within(t, c.scanOpenBinaries)
+		return c.t.b.entries, c.binHits
+	}
+	f := cleanFixture(t)
+	plant(f, "home/user/.local/share/mise")
+	once, _ := entries(f)
+	if once < n || once > n*2+n/2 {
+		t.Errorf("a plain install folder cost %d entries, want between %d and %d: it is walked once", once, n, n*2+n/2)
+	}
+
+	// A link is followed: the folder it leads to is walked, and what is in
+	// it is found.
+	f = cleanFixture(t)
+	plant(f, "srv/mise-real")
+	f.exe("srv/mise-real/pkg/claude")
+	f.dir("home/user/.local/share")
+	f.link("home/user/.local/share/mise", "/srv/mise-real")
+	_, hits := entries(f)
+	if !reflect.DeepEqual(hits, []string{"srv/mise-real/pkg/claude"}) {
+		t.Errorf("hits %v", hits)
+	}
+}

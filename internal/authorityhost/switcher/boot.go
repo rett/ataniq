@@ -46,6 +46,32 @@ const bootReason = "boot: decisions are refused from the boot until ah-switch bo
 // then added to owed.json with requalify_failed, and exits 1 (see
 // bootFailed).
 //
+// Only a real AI finding fails the qualification at boot. The no-AI check
+// is the last step of it, and every hit is a finding unless it is a note (an
+// unlisted package) or a notice (an incomplete result the owner waived in
+// the root-owned waiver file, naming its reason, its file and the sha256 of
+// the bytes the check read from it: see noaicheck.Hit.Class). A check that exits
+// noaicheck.ExitNoticeOnly has hits and none is a finding: boot does not
+// stop decisions then, it reports the notices. It writes the result to
+// owed.json as an outcome marked incomplete, which status shows, and lifts
+// its inhibit (bootIncomplete). Any other incomplete result, one the owner
+// did not waive, or waived for a file that changed since, is a finding and
+// fails the qualification as an agent binary does, and so does the budget,
+// time, entries, depth or input spent, which no waiver covers. The no-AI
+// check has no other notice path: the switch has no seat notice of its own
+// (the seat's notifier only sends the cards that wait), so owed.json, status
+// and the output are it.
+// The same holds where boot settles a transaction left open in phase done
+// (bootSettle, through requalifyCurrent): a notice-only check leaves
+// the transaction as decided and its outcome is owed marked incomplete; a
+// finding fails it as before. Every other command, a forward switch, a
+// rollback and a recovery, passes a notice-only check with the notices
+// printed in its step line, and fails on a finding. If the crash of bootIncomplete leaves its
+// inhibit beside the incomplete outcome, ack leaves the inhibit (see
+// ackBootFailure), the outcome and status say decisions stay inhibited until
+// the next boot qualifies current, which takes the record over; for any other
+// inhibit they name it as found (decisionsAfterIncomplete).
+//
 // Any other inhibit stays exactly as found (a transaction's, a held
 // journal, a failure, one waiting for the owner's inhibit-clear, one that
 // cannot be read strictly): boot lifts nothing then. It settles an open
@@ -67,6 +93,7 @@ func (s *Switcher) Boot(ctx context.Context) int {
 		s.errorf("boot takes only --root and --allow-exec")
 		return ExitUsage
 	}
+	s.boot = true
 	// A policy that cannot be used is a failure of the qualification,
 	// once decisions are inhibited; it never keeps them from being.
 	code, usage, blocked := s.applyPolicy()
@@ -164,13 +191,25 @@ func (s *Switcher) Boot(ctx context.Context) int {
 	if errors.Is(err, errCrashed) {
 		return ExitFailed
 	}
+	// The no-AI check is the last step of the qualification, so its status
+	// says the reload and the health check passed. A check that exited
+	// noaicheck.ExitNoticeOnly (hits, none of them a finding) is not a
+	// failure at boot, and the other statuses but 0 are; boot is the one
+	// command that owes the notices (see postCheck).
+	var incomplete error
+	if incompleteOnly(err) {
+		incomplete, err = err, nil
+	}
 	if err != nil {
 		return s.bootFailed(ctx, run, cur, err)
 	}
 	if err := s.crash(CrashBootQualified); err != nil {
 		return ExitFailed
 	}
-	return s.bootLift(run, cur)
+	if incomplete != nil {
+		return s.bootIncomplete(run, cur)
+	}
+	return s.bootLift(run, cur, false)
 }
 
 // bootCurrent reads where current points; ok is false when opt/authority-host
@@ -266,7 +305,10 @@ func (s *Switcher) unfinishedBoot(in inhibit, pending bool) bool {
 		return false
 	}
 	for _, o := range owed {
-		if o.Txn == in.Txn {
+		// An incomplete outcome is not a failure: the boot that owes it
+		// qualified current, and a crash before it lifted the inhibit left
+		// this record, which the next boot takes over.
+		if o.Txn == in.Txn && !o.Incomplete {
 			return false
 		}
 	}
@@ -431,7 +473,8 @@ func bootFailedReason(cur, why string) string {
 // record of a boot (bootReason) whose failure is owed under its run (that
 // boot could not rewrite it with the failure, see bootFailed), the record
 // is rewritten as that failure, as bootFailed would have written it, so
-// that no later boot takes it over once the outcome is acknowledged.
+// that no later boot takes it over once the outcome is acknowledged. An
+// incomplete outcome (owedOutcome.Incomplete) is skipped: it is no failure.
 // rewrote says it was; err is a write that failed, and the ack must then
 // acknowledge nothing.
 func (s *Switcher) ackBootFailure(owed []owedOutcome) (run string, rewrote bool, err error) {
@@ -440,7 +483,10 @@ func (s *Switcher) ackBootFailure(owed []owedOutcome) (run string, rewrote bool,
 		return "", false, nil
 	}
 	for _, o := range owed {
-		if o.Direction != DirBoot || o.Txn != in.Txn {
+		// An incomplete outcome is no failure: the inhibit it may sit
+		// beside (a crash of bootIncomplete) stays the boot's own record,
+		// which the next boot takes over and qualifies again.
+		if o.Direction != DirBoot || o.Txn != in.Txn || o.Incomplete {
 			continue
 		}
 		cur := ""
@@ -455,9 +501,62 @@ func (s *Switcher) ackBootFailure(owed []owedOutcome) (run string, rewrote bool,
 	return "", false, nil
 }
 
+// noAINotices is the words of a no-AI check that reported only notices, in
+// the outcome owed and the output: the program's exit status and what it
+// means. No hit is written (a switch never records the check's output): the
+// owner runs the check by hand to see them.
+const noAINotices = "exit status 3: notices only, no finding; run ah-noaicheck --phase post by hand to see them"
+
+// bootIncomplete ends a boot whose current (cur) passed its reload list and
+// its health check, and whose no-AI check exited
+// noaicheck.ExitNoticeOnly: it could not see a place that the owner waived
+// (an environment source it cannot resolve in a profile he read, whose
+// sha256 his waiver line pins) or found a package that is not listed, and
+// none of its hits is a finding (see noaicheck.Hit.Class).
+// Only a finding stops decisions at boot, so this boot lifts its
+// inhibit, after it wrote the incomplete outcome to owed.json (direction
+// boot, result ok, incomplete): status and the next switch's refusal show
+// it, and the owner acknowledges it with ack once he has looked at the
+// notices. The switch has no seat notice path of its own (the seat's
+// notifier only sends the cards that wait), so owed.json, status and this
+// output are the notice; none is invented. The outcome is written
+// first: a crash before it keeps the inhibit, and a later boot takes it over
+// and qualifies again; one after it leaves the same inhibit and an
+// incomplete outcome owed under its run, which a later boot also takes over
+// (see unfinishedBoot). Not being able to write owed.json keeps decisions
+// inhibited, as any failure of a boot does.
+func (s *Switcher) bootIncomplete(run inhibit, cur string) int {
+	id := ""
+	if rid, err := s.targetID(cur); err == nil && cur != "" {
+		id = rid.Name
+	}
+	s.printf("boot: %s passed its reload list and health check, and its no-AI check reported only notices and found no AI (%s)", id, noAINotices)
+	o := owedOutcome{
+		Txn:        run.Txn,
+		RequestID:  requestID(DirBoot, id),
+		Direction:  DirBoot,
+		Requested:  DirBoot,
+		ID:         id,
+		CurrentID:  id,
+		Result:     ResultOK,
+		Detail:     boundDetail(fmt.Sprintf("after the boot, the no-AI check of %s reported only notices and found no AI (%s)", id, noAINotices)),
+		Time:       s.now(),
+		Incomplete: true,
+	}
+	if _, err := s.addOwedOutcome(o); err != nil {
+		s.printf("boot: FAILED: %s not written: %s; the incomplete result is not recorded, so decisions stay inhibited (%s)", OwedFile, describe(err), InhibitFile)
+		return ExitFailed
+	}
+	if err := s.crash(CrashBootIncomplete); err != nil {
+		return ExitFailed
+	}
+	return s.bootLift(run, cur, true)
+}
+
 // bootLift removes the inhibit of this run, run, once current (cur) was
 // qualified again: it must still be exactly what this run wrote.
-func (s *Switcher) bootLift(run inhibit, cur string) int {
+// incomplete says its no-AI check reported only notices (see bootIncomplete).
+func (s *Switcher) bootLift(run inhibit, cur string, incomplete bool) int {
 	in, _, there, err := s.readInhibit()
 	if err != nil || !there || in != run {
 		s.printf("boot: FAILED: %s is no longer the record this boot wrote; it is left as it is, and nothing is lifted", InhibitFile)
@@ -471,8 +570,17 @@ func (s *Switcher) bootLift(run inhibit, cur string) int {
 		return ExitFailed
 	}
 	s.printf("boot: decisions no longer inhibited: %s removed", InhibitFile)
+	if incomplete {
+		// Only now, with the inhibit gone: until it was lifted decisions
+		// were stopped, and a boot that crashed or could not lift says so.
+		s.printf("boot: decisions are not stopped: the no-AI check reported only notices")
+	}
 	s.printOwed()
 	id, _ := s.targetID(cur)
+	if incomplete {
+		s.emit("result: ok; current -> %s, qualified since the boot; its no-AI check reported only notices, which are owed until the owner acknowledges them (see the line above and ah-switch status)", id.Name)
+		return ExitOK
+	}
 	s.emit("result: ok; current -> %s, qualified since the boot", id.Name)
 	return ExitOK
 }

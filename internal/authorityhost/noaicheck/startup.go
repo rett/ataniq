@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// NoteDeferredSource is the start of the note of a profile that sources,
-// in a function body, a file by a path the check cannot resolve:
-// "NOTE deferred-source <file>". Such a source runs only when the function
-// is called (bash-completion's loader, say), not at login.
-const NoteDeferredSource = "deferred-source"
-
 // startupFile is a shell or environment startup file the startup scan
 // reached, and what reading it gave.
 type startupFile struct {
@@ -19,8 +13,7 @@ type startupFile struct {
 	p          string    // its resolved path; "" when it could not be resolved
 	r          *envParse // what it sets; nil when it could not be read (err)
 	err        error
-	unresolved bool // it sources a file by a path the check cannot resolve
-	deferred   bool // it sources, in a function body, a file by a path the check cannot resolve
+	unresolved bool // it sources a file by a path the check cannot resolve, in a function body or not
 	xdgBad     bool // it sets XDG_CONFIG_HOME to a value the check cannot use (see startup)
 }
 
@@ -66,8 +59,8 @@ var (
 // the home's fish and environment.d files are read below it too. A value
 // the check cannot resolve (a command substitution, another variable),
 // and any value given by a file reached only by sourcing, after the
-// sources were resolved, is "incomplete env-source <file>" for the file
-// that gives it.
+// sources were resolved, is "incomplete env-xdg <file>" for the file that
+// gives it.
 func (c *Checker) startup() []*startupFile {
 	if c.su != nil {
 		return c.su.files
@@ -188,11 +181,7 @@ more:
 				}) && globbed
 				return !b.out()
 			})
-			switch {
-			case ok && globbed:
-			case w.deferred:
-				sf.deferred = true
-			default:
+			if !ok || !globbed {
 				sf.unresolved = true
 			}
 		}
@@ -241,8 +230,8 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 
 // reportStartup reports what the startup files set (see CheckEnv): a file
 // that cannot be read, each provider-key name, syntax the check cannot
-// parse, a source or an XDG_CONFIG_HOME it cannot resolve, and the note of
-// a deferred source.
+// parse, and a source or an XDG_CONFIG_HOME it cannot resolve, a source in
+// a function body included.
 func (c *Checker) reportStartup() {
 	for _, f := range c.startup() {
 		if f.r == nil {
@@ -258,10 +247,11 @@ func (c *Checker) reportStartup() {
 		if f.r.bad {
 			c.hit(KindIncomplete, PathEnvSyntax, at)
 		}
-		if f.unresolved || f.xdgBad {
+		if f.unresolved {
 			c.hit(KindIncomplete, PathEnvSource, at)
-		} else if f.deferred {
-			c.note(NoteDeferredSource + " " + field(at))
+		}
+		if f.xdgBad {
+			c.hit(KindIncomplete, PathEnvXDG, at)
 		}
 	}
 }

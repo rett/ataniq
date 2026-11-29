@@ -1,0 +1,1871 @@
+#!/bin/sh
+# ah-fetch: pull a release of the authority host from the AI host, show it,
+# sign it and switch to it. Run by the owner, as root, in his own session on
+# the authority host, inside tmux:
+#
+#   sudo ah-fetch [--counter-jump N] ID        pull release ID
+#   sudo ah-fetch [--counter-jump N] --local DIR ID
+#                                              use the release folder DIR that
+#                                              the owner brought himself
+#   sudo ah-fetch --resume ID                  go on with a stage kept on purpose
+#   sudo ah-fetch --drop ID                    remove a stage kept on purpose
+#   sh ah-fetch --self-test                    print what it would run; run nothing
+#
+# What it does, in order (the design note's section 1.2 and its Revision 2):
+#   1. Refuses unless it runs as root with a terminal. PATH, umask 077,
+#      LC_ALL=C and no core files are set. ID must match the switch's own
+#      grammar, ^[0-9]{4,18}-[0-9a-f]{7,40}$; releases/ID must not exist.
+#      /etc/authority-host/fetch.conf is read as KEY=VALUE lines, never
+#      sourced, and every value is checked against a strict pattern.
+#   2. Refuses a systemd older than 256 (systemctl --version; the oldest whose
+#      properties the unit needs: PrivateTmp=disconnected is 256, systemd-run's
+#      --expand-environment 254, PrivateIPC 248, ProtectProc, ProcSubset and
+#      LoadCredential 247). Then fetches in systemd's own service sandbox, not a
+#      hand-built one: sftp runs as a transient unit, setsid -w systemd-run
+#      --wait --pipe --collect --quiet --expand-environment=no (so the line
+#      --self-test prints is exactly what sh gets), with no terminal and no
+#      standing account. The unit has a dynamic user (DynamicUser=yes: one that
+#      exists only while the unit runs), a private keyring, a private IPC
+#      namespace, a /dev of its own (PrivateDevices=yes: null, zero, random and
+#      the like; systemd bind-mounts the host's /dev/shm, /dev/mqueue and
+#      /dev/hugepages into it, so InaccessiblePaths=-/dev/shm -/dev/mqueue
+#      -/dev/hugepages hides them: sftp needs none, and a hijacked client then
+#      makes no file or queue there for another process of the authority host
+#      to see), a /tmp and /var/tmp of its own in memory, not on the host's disk
+#      (PrivateTmp=disconnected: tmpfs, which MemoryMax bounds), a read-only file system but the capped fetch
+#      folder (ProtectSystem=strict, ProtectHome=yes, ReadWritePaths= and
+#      BindPaths= that folder only: a tmpfs of 512 MiB the helper mounts for the
+#      run at /run/ah-fetch-in, outside every home), a /run that is an empty
+#      read-only tmpfs but for the one socket
+#      /run/systemd/userdb/io.systemd.DynamicUser (read-only: ssh looks up the
+#      dynamic user through nss-systemd there; the other sockets of userdb, the
+#      multiplexer, the name-service one that runs the host's NSS modules, homed
+#      and machined, are not there), the fetch folder and the credentials
+#      (TemporaryFileSystem=/run:ro), a /var that is an empty read-only tmpfs
+#      (TemporaryFileSystem=/var:ro; only the helper's own privileged
+#      ExecStartPre= steps use /var/lib/ah-fetch, and they run outside the
+#      unit's namespace; /var/tmp is the unit's own tmpfs), no new privileges, no
+#      capability (empty bounding and ambient sets), no namespaces, no SUID, no
+#      personality change, no writable and executable memory, no realtime, the
+#      system calls of @system-service on the native architecture less the
+#      keyring calls (@keyring: the unit's uid keeps no key after it ends) and
+#      io_uring (RestrictAddressFamilies= does not cover a socket made through
+#      it); a denied call fails with EPERM (SystemCallErrorNumber=EPERM)
+#      instead of killing the process, so that a hijacked client that makes
+#      denied calls in children, up to TasksMax for the whole run, makes no
+#      stream of kills for the kernel to log and no log to rotate older entries
+#      out), no access to kernel tunables, modules, logs, control groups, the
+#      clock or the host name, a /proc of its own processes only, and limits for
+#      memory, tasks, file size and run time. Its network is the AI host's
+#      address only (IPAddressDeny=any, IPAddressAllow= that address) over IPv4,
+#      IPv6 or a local socket. A socket FILE of the authority host is out of reach
+#      only where its folder is hidden: everything under /run but the one socket
+#      below (the D-Bus system bus /run/dbus/system_bus_socket, journald's
+#      /run/systemd/journal/*, systemd-resolved's /run/systemd/resolve/*,
+#      nscd's /run/nscd/socket, the other sockets of userdb), everything under
+#      /var (/var/run is /run; /var/lib, /var/spool, /var/cache, /var/log), the
+#      homes and /run/user (ProtectHome=yes), and /tmp, /var/tmp and /dev, which
+#      are the unit's own. Linux lets a process connect to a socket file on a
+#      read-only mount (only a regular file, a folder or a link gets EROFS), so
+#      a socket file in any other folder (/etc, /usr, /srv, /opt, /mnt, /media),
+#      which the unit sees read-only, stays reachable when its mode lets the
+#      unit's user connect: the authority host should keep none there that
+#      others may write to. What stays reachable besides: the one socket
+#      /run/systemd/userdb/io.systemd.DynamicUser, and every ABSTRACT-
+#      namespace socket of the host's network namespace, which no file hides
+#      and the unit's network (the AI host's address, so not a network
+#      namespace of its own) leaves open: a hijacked client can still connect
+#      to one that a service of the authority host listens on. The fetch key and the known_hosts file reach it
+#      by LoadCredential= (ssh -i "$CREDENTIALS_DIRECTORY/fetch-key" ...), so no
+#      file of the unit's own is needed. Some of these settings do nothing, with
+#      no word, when the kernel lacks what is behind them (the seccomp filter
+#      without seccomp, IPAddressDeny without eBPF cgroup support, a mount
+#      namespace, ProtectProc without hidepid), so the unit checks itself: its
+#      last ExecStartPre= (no +, so under the same sandbox) stops the unit, and
+#      so the run before sftp starts, unless /proc/self/status shows Seccomp 2,
+#      NoNewPrivs 1 and an all-zero CapBnd and CapEff, /proc/1 and /proc/sys are
+#      not there (ProtectProc=invisible and ProcSubset=pid, which need a kernel
+#      with hidepid and subset= per mount), id -un names the unit's own user
+#      (the name service knows the dynamic user), the unit's cgroup holds
+#      memory.max 1073741824 and pids.max 32 (MemoryMax and TasksMax, which do
+#      nothing when the controllers are not enabled for the unit; they bound the
+#      tmpfs of /tmp and /var/tmp and the forks), and a TCP connect to an
+#      address outside the allow rule (127.0.0.1) fails with the whole line
+#      'ssh: connect to host ADDRESS port 9: Operation not permitted' or
+#      'ssh: connect to host ADDRESS port 9: Connection timed out', and no other
+#      (a host firewall that drops loopback port 9 gives the second line without
+#      the address rule; the probe message says the rule is not in force or that
+#      this ssh words its connect line differently; a refusal, a working connect, or 'timed out during banner exchange',
+#      which a connect that works to a silent listener gives, does not count).
+#      A privileged step right after it (ExecStartPre=+) writes the marker
+#      probe.ok in the root-only work folder: only a unit that passed the probe
+#      leaves it, and the dynamic user cannot write there. The helper says that
+#      the probe failed only when the marker is absent; with the marker there, a
+#      line like the probe's in the output is the AI host's (the client prints
+#      what the server sends), and the helper says so and treats the host as
+#      hostile. The same marker decides whether 'No such file' and 'No space
+#      left' in the output are read as the AI host's answer. Not checked:
+#      LimitFSIZE (a limit that cannot be off). The first real pull is the first
+#      run as a system unit: the properties were tried in a user manager's unit,
+#      which has no dynamic user and no /run/systemd/userdb, so the dynamic
+#      user's lookup (id -un above), the mounts over the read-only /run and the
+#      cgroup path are first run by the owner's own pull, and any of them that
+#      fails stops the run before sftp. --self-test prints the exact
+#      systemd-run line, and a test pins it. The fetch folder is made writable
+#      to the dynamic user only through the unit: it is 0700 for root, and a
+#      privileged ExecStartPre= of the unit opens it just before sftp starts
+#      and writes the dynamic uid into a file of the helper's own work folder.
+#      The unit's output goes to a root-only log, at most 1 MiB of it, and is
+#      shown only when the fetch fails, each line after '| ' and through cat -v.
+#      That the fetch took longer than its time is told by the measured time
+#      alone, never by an exit code: the client's exit code is the AI host's to
+#      choose, and 124, 137 or 143 after a short time is reported as a failed
+#      fetch whose exit code the AI host can choose.
+#      Every wait is bounded. Afterwards the helper stops the unit (that ends
+#      every process of the fetch), and as a second line it stops if a unit of
+#      the fetch is left (systemctl is-active) or if any file owned by the
+#      unit's dynamic uid exists outside the fetch folder: find -xdev -uid from the
+#      mount point of every local filesystem of /proc/self/mounts that is not
+#      read-only (not proc, sysfs, devtmpfs and the other kernel or network
+#      filesystems), at most 300 s (Ctrl-C does not stop that last scan); it
+#      prints how many there are and writes the whole list to a root-only file
+#      in the state folder. It runs after every fetch that started, also when
+#      the fetch is refused for its log, fails to end, or the helper gets a
+#      signal, so that a stray file is always named. Each file is one line of
+#      find however its name is made (a name with a newline is one file); only a
+#      name of letters, digits and ._@+-/ is printed, the others are counted.
+#      The uid has to be one of systemd's dynamic range, 61184 to 65519, else
+#      the run stops (a small uid would make the scan look for a real account's
+#      files). A dynamic uid is handed out again, so files of a stopped
+#      DynamicUser service from before keep it: the message says that a hit can
+#      be such a stale file, and each file is to be judged.
+#   3. Counts the fetched tree (entries and bytes) before it copies anything,
+#      then copies it into a fresh root-owned stage, /var/lib/ah-fetch/ID.XXXXXXXX,
+#      as links stay links (cp -R -P), and removes the fetch folder.
+#   4. Checks the stage; any failure removes it: first the names (only letters,
+#      digits and ._@+-, the switch's own name set: @ and + are for unit
+#      templates; at most 128 bytes to a name, 16 folders deep, 512 bytes to a
+#      path, the limits of the switch), and only then the rest: only folders
+#      and regular files with one link, MANIFEST and SHA256SUMS with printable
+#      ASCII only, a clean SHA256SUMS that lists exactly the files present,
+#      sha256sum -c, no SHA256SUMS.sig (a signature never comes from the AI
+#      host), MANIFEST naming the id and counter, the counter above the highest
+#      and at most 8 above it unless --counter-jump N names it. go_version,
+#      built_on and package_snapshot are each 1 to 128 bytes of letters,
+#      digits and ._:+- (the builder's own set). A missing highest-counter is
+#      refused when a current release exists, as the switch does. A path from
+#      the AI host is printed cut to 80 bytes.
+#   5. Shows the release: ID, counter step, commit, go_version, built_on,
+#      package_snapshot, the SHA-256 of SHA256SUMS, the live release, and
+#      every path that differs from it, in two classes: expected (the id,
+#      counter and commit of MANIFEST, and a unit file that differs only by
+#      the release id) and unexpected (everything else, with diff -u for a
+#      text file; a file that is executable in one release and not in the
+#      other, a share/ file made executable for one, is listed as mode changed
+#      PATH: not executable -> executable; the switch seals imports to 0444 or
+#      0555, so only the executable bit is compared; an added file that is
+#      executable says so). MANIFEST is compared key by key against the live
+#      one: a change of any other key (package_snapshot, components,
+#      go_version, built_on, ...) and an added or removed key is printed as
+#      KEY: OLD -> NEW and counted as unexpected, and so is an added or removed
+#      folder. Nothing fetched reaches the terminal raw: control bytes are made
+#      visible, a file with control bytes is not shown, and no pager is used.
+#   6. Repeats the SHA-256 of SHA256SUMS and the count of unexpected changes
+#      just above the prompt, and asks the owner to type the ID; anything else
+#      removes the stage and signs nothing. Signs SHA256SUMS with
+#      ssh-keygen -Y sign (the key is
+#      SIGN_KEY of the config; the passphrase is typed at ssh-keygen's own
+#      prompt, in a cleared environment) and verifies the signature against
+#      /etc/authority-host/allowed_signers.
+#   7. Runs the installed /usr/local/sbin/ah-switch only, never a file of the
+#      stage: --dry --from STAGE ID, shows its output, then this helper (not
+#      ah-switch) asks for the ID again, then --from STAGE ID with hangup,
+#      interrupt and terminate ignored in the helper until it has ended.
+#      What ah-switch does with a signal is its own: it keeps an ignored
+#      hangup and interrupt (the runtime does), but it does not keep terminate
+#      ignored, so a terminate sent to ah-switch itself (kill, not the
+#      terminal) ends it. That is why the run is in tmux: the terminal then
+#      cannot go away, and no hangup reaches the switch. A kept stage (a wrong
+#      passphrase, a failed dry run, a second ID that did not match) has a
+#      marker, ID.XXXXXXXX.kept, and is the only kind --resume takes;
+#      --resume runs every check again. The marker also holds a counter jump
+#      the owner accepted with --counter-jump N, so that --resume does not
+#      ask for the flag again.
+#   8. Removes the stage and appends one line to /var/lib/ah-fetch/log: the
+#      time, the ID, the sums digest, the sudo user, the result, and whether
+#      the ID was typed twice (yes or no, never the typed text).
+#
+# The config, /etc/authority-host/fetch.conf (root-owned, not writable by
+# group or others; read, never sourced):
+#   AI_HOST=ADDRESS           the AI host (required for a pull): an IPv4
+#                             address, or an IPv6 address (in brackets or not).
+#                             A name is refused: the unit's network rule is an
+#                             address, and a name could answer with another.
+#   AI_PORT=N                 its sshd port (default 22)
+#   SIGN_KEY=/ABSOLUTE/PATH   the signing key (default
+#                             /root/ataniq-signing/owner_ed25519): a regular
+#                             file, root-owned, with no access for group or
+#                             others, else the run is refused
+# The fetch key, /etc/authority-host/fetch/fetch-key (a regular file, root-owned,
+# no access for group or others), and the known_hosts file of the AI host,
+# /etc/authority-host/fetch/known_hosts (root-owned, not writable by group or
+# others, naming the AI host by its address), go into the unit as credentials.
+# The host has no standing account for the fetch.
+#
+# Only one run at a time: it takes an exclusive lock on /var/lib/ah-fetch
+# (flock) and a second run is refused until the first has ended.
+#
+# Exit status: 0 done; 1 refused or failed after it started (the stage is
+# removed unless kept on purpose); 2 refused before it made anything.
+#
+# The test mode `--root DIR` prefixes every host path with DIR and takes its
+# tools from DIR/usr/bin; it asks for no root and no terminal, and is refused
+# when run as root. DIR must be an absolute path with no empty, . or .. part.
+# In it, `--fetch-timeout N` sets the timeout of the fetch (and shortens the
+# grace the helper allows after it) so that a test can run a fetch that hangs,
+# and `--scan-timeout N` the bound of the final scan.
+#
+# TODO (note Q9a, N6): `ah-fetch activation` would pull a managed activation
+# record through the same export folder, and the owner would carry the
+# armored signature back by hand. The note fixes no record path, no format,
+# no show rules and no guard against replay for it (review L12), so it is not
+# built: the word is refused. It belongs to the N6 build.
+#
+# POSIX sh only. The tools are listed by --self-test.
+
+LC_ALL=C
+export LC_ALL
+unset CDPATH ENV BASH_ENV
+set -f
+set -u
+umask 077
+NL='
+'
+TAB=$(printf '\t')
+IFS=" $TAB$NL"
+
+AHF=ah-fetch
+SYS_PATH=/usr/sbin:/usr/bin:/sbin:/bin
+PATH=$SYS_PATH
+export PATH
+
+# What the fetch and the checks are bounded by (the note's section 1.2).
+EXPORT_USER=ah-releases
+UNIT_PREFIX=ah-fetch
+FETCH_TIMEOUT=600
+FETCH_GRACE=30
+TMPFS_OPTS=size=512m,nr_inodes=20100,nosuid,nodev,noexec,mode=0711
+MAX_ENTRIES=20000
+MAX_TOTAL_KB=2097152
+MAX_FILE_KB=524288
+MAX_FSIZE=536870912
+MEMORY_MAX=1G
+MEMORY_MAX_BYTES=1073741824
+TASKS_MAX=32
+STOP_TIMEOUT=10
+MAX_JUMP=8
+MAX_LOG=1048576
+# The oldest systemd the unit's properties need: PrivateTmp=disconnected is
+# 256, systemd-run's --expand-environment is 254, PrivateIPC 248, ProtectProc,
+# ProcSubset and LoadCredential 247. An older one refuses a property it does not
+# know, and one it knows but whose kernel feature is missing turns it off
+# silently, so the unit also checks itself (the probe).
+MIN_SYSTEMD=256
+# systemd's range for dynamic users: the uid of the unit is in it, or it is no
+# uid of the fetch.
+UID_MIN=61184
+UID_MAX=65519
+# The probe's connect goes to this port of an address outside the allow rule.
+PROBE_PORT=9
+PROBE_TIMEOUT=3
+# The final scan: its bound (Ctrl-C does not stop it), the most lines it keeps
+# and the most paths it shows.
+SCAN_TIMEOUT=300
+OWNED_CAP=100000
+OWNED_SHOW=10
+# A path from the AI host is printed cut to this many bytes.
+MAX_SHOW=80
+# The values of MANIFEST that the builder takes (names.go, valuePattern).
+VALUE_RE='^[A-Za-z0-9._:+-]{1,128}$'
+MAX_NAME=128
+MAX_DEPTH=16
+MAX_PATH=512
+SIGN_NS=authority-host-release
+SIGN_PRINCIPAL=release-signer
+DEFAULT_SIGN_KEY=/root/ataniq-signing/owner_ed25519
+ID_GRAMMAR='^[0-9]{4,18}-[0-9a-f]{7,40}$'
+TOOLS='systemd-run systemctl sftp ssh-keygen setsid flock sh timeout mount umount mktemp mkdir rm cp chown chmod find sort comm cut grep sed sha256sum cat diff cmp env id sleep wc du date head'
+
+say() { printf '%s\n' "$*" 2>/dev/null || :; }
+err() { printf '%s: %s\n' "$AHF" "$*" >&2 2>/dev/null || :; }
+# v TEXT prints TEXT with every control byte made visible (cat -v).
+v() { printf '%s' "$1" | cat -v; }
+# vp PATH prints a path that came from the AI host, an argument or the config:
+# its first line only, cut to MAX_SHOW bytes, control bytes made visible, and
+# three dots when anything was cut.
+vp() {
+  _vp=$(printf '%s' "$1" | head -n 1 | head -c "$MAX_SHOW" | cat -v)
+  case $1 in
+    *"$NL"*) printf '%s...' "$_vp" ;;
+    *) if [ "${#1}" -gt "$MAX_SHOW" ]; then printf '%s...' "$_vp"; else printf '%s' "$_vp"; fi ;;
+  esac
+}
+# cutlines cuts each line of its input to MAX_SHOW bytes, with three dots.
+cutlines() { sed "s/^\\(.\\{$MAX_SHOW\\}\\).\\{1,\\}\$/\\1.../"; }
+
+usage() {
+  cat >&2 <<'EOF'
+usage: ah-fetch [--counter-jump N] ID
+       ah-fetch [--counter-jump N] --local DIR ID
+       ah-fetch --resume ID
+       ah-fetch --drop ID
+       ah-fetch --self-test
+Run the first four as root, with sudo, in your own session on the authority
+host, inside tmux (the switch is not shielded from a terminate sent to it, and
+tmux keeps the terminal from going away). It fetches release ID from the AI
+host in a systemd sandbox, shows what changed against the live release,
+asks you to type the ID, signs the release with your key (you type its
+passphrase), shows the dry run of the installed ah-switch, and then this helper
+(not ah-switch) asks you to type the ID once more before it runs ah-switch.
+Only one ah-fetch runs at a time.
+TODO (note Q9a, N6): `ah-fetch activation` is not built; the note does not
+fix its record path, its show rules or its replay guard.
+EOF
+  exit 2
+}
+
+# --- arguments --------------------------------------------------------------
+R=
+MODE=pull
+LOCAL_DIR=
+JUMP=
+T_FETCH=
+T_SCAN=
+ID=
+ID_SET=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --self-test) MODE=selftest ;;
+    --root)
+      [ $# -ge 2 ] || usage
+      R=$2
+      shift
+      ;;
+    --local)
+      [ $# -ge 2 ] || usage
+      [ "$MODE" = pull ] || usage
+      MODE=local
+      LOCAL_DIR=$2
+      shift
+      ;;
+    --resume)
+      [ "$MODE" = pull ] || usage
+      MODE=resume
+      ;;
+    --drop)
+      [ "$MODE" = pull ] || usage
+      MODE=drop
+      ;;
+    --counter-jump)
+      [ $# -ge 2 ] || usage
+      JUMP=$2
+      shift
+      ;;
+    --fetch-timeout)
+      [ $# -ge 2 ] || usage
+      T_FETCH=$2
+      shift
+      ;;
+    --scan-timeout)
+      [ $# -ge 2 ] || usage
+      T_SCAN=$2
+      shift
+      ;;
+    activation)
+      err "ah-fetch activation is not built (TODO, note Q9a: it belongs to the N6 build)"
+      exit 2
+      ;;
+    -h | --help) usage ;;
+    -*) usage ;;
+    *)
+      [ "$ID_SET" = 0 ] || usage
+      ID=$1
+      ID_SET=1
+      ;;
+  esac
+  shift
+done
+
+# --- paths (every one is prefixed by R in the test mode) ---------------------
+if [ -n "$R" ]; then
+  while [ "${R%/}" != "$R" ]; do R=${R%/}; done
+  printf '%s\n' "$R" | grep -Eq '^/[A-Za-z0-9._/-]+$' ||
+    {
+      err "--root must be an absolute path of letters, digits and . _ / -"
+      exit 2
+    }
+  case $R in
+    *//* | */./* | */../* | */. | */..)
+      err "--root has an empty, . or .. part"
+      exit 2
+      ;;
+  esac
+fi
+if [ -n "$T_FETCH" ]; then
+  [ -n "$R" ] || {
+    err "--fetch-timeout is a test option and needs --root"
+    exit 2
+  }
+  printf '%s\n' "$T_FETCH" | grep -Eq '^[1-9][0-9]{0,3}$' || {
+    err "--fetch-timeout takes a number of seconds"
+    exit 2
+  }
+  FETCH_TIMEOUT=$T_FETCH
+  FETCH_GRACE=2
+fi
+if [ -n "$T_SCAN" ]; then
+  [ -n "$R" ] || {
+    err "--scan-timeout is a test option and needs --root"
+    exit 2
+  }
+  printf '%s\n' "$T_SCAN" | grep -Eq '^[1-9][0-9]{0,3}$' || {
+    err "--scan-timeout takes a number of seconds"
+    exit 2
+  }
+  SCAN_TIMEOUT=$T_SCAN
+fi
+CONF_F=$R/etc/authority-host/fetch.conf
+KNOWN=$R/etc/authority-host/fetch/known_hosts
+SIGNERS=$R/etc/authority-host/allowed_signers
+FETCH_KEY=$R/etc/authority-host/fetch/fetch-key
+TOOL_DIR=$R/usr/bin
+STATE=$R/var/lib/ah-fetch
+MNT=$R/run/ah-fetch-in
+MOUNTS=$R/proc/self/mounts
+HIGHEST_F=$R/var/lib/authority-host/highest-counter
+RELDIR=$R/opt/authority-host/releases
+CURRENT=$R/opt/authority-host/current
+SWITCH=$R/usr/local/sbin/ah-switch
+INSTALLED_SELF=$R/usr/local/sbin/ah-fetch
+
+# The ssh options of the fetch, one word each, so that the unquoted expansion
+# splits into exactly these words (no glob character, no blank in a word). The
+# key and the known_hosts file are the unit's credentials: the shell inside the
+# unit expands $CREDENTIALS_DIRECTORY.
+# shellcheck disable=SC2016  # the variable is for the shell of the unit
+sftp_opts() {
+  printf '%s' '-F /dev/null -b - -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no'
+}
+
+# words prints its arguments as one shell line: a word with a blank, a quote
+# mark or a dollar sign is in single quotes.
+words() {
+  _wl=
+  for _w in "$@"; do
+    case $_w in
+      *' '* | *"$TAB"* | *'"'* | *'$'*) _w="'$_w'" ;;
+    esac
+    _wl="$_wl $_w"
+  done
+  printf '%s' "${_wl# }"
+}
+
+# probe_step TEST MESSAGE prints one step of the unit's probe: it stops the unit
+# with the line MESSAGE unless TEST succeeds. The probe is one word of systemd's
+# command line, so it holds no $, no % and no backslash but the \" that quotes
+# for systemd and then for the shell.
+probe_step() {
+  printf '%s || { echo \\"ah-fetch probe: %s\\" >&2; exit 1; }; ' "$1" "$2"
+}
+
+# probe_check PATTERN MESSAGE: PATTERN is a whole line of the unit's own
+# /proc/self/status.
+probe_check() {
+  probe_step "$TOOL_DIR/grep -Eqx \\\"$1\\\" $R/proc/self/status" "$2"
+}
+
+# probe_script ADDR UNIT is the unit's check of its own sandbox, run by systemd
+# as an ExecStartPre= WITHOUT the + prefix, so inside the same sandbox as sftp
+# and before sftp starts. Some settings do nothing when the kernel lacks the
+# feature behind them (the seccomp filter without seccomp, the address rule
+# without eBPF cgroup support, ProtectProc and ProcSubset without hidepid and
+# subset=, MemoryMax and TasksMax without the controllers), and systemd does not
+# say so; this does. It stops the unit unless /proc/self/status shows Seccomp 2,
+# NoNewPrivs 1 and all-zero CapBnd and CapEff; PID 1 and /proc/sys are not
+# visible; id -un names the unit's user (the name service finds the dynamic
+# user: it stops, with a message of its own, before the connect that could not
+# name the user); the cgroup of UNIT holds the memory and the task limit that
+# were set; and a TCP connect to an address outside the allow rule (127.0.0.1,
+# or 127.0.0.2 when the AI host is 127.0.0.1) fails with the whole line ssh
+# prints for it, 'ssh: connect to host ADDRESS port 9: Operation not permitted'
+# (EPERM) or, when the packet is dropped, '...: Connection timed out' (-x: the
+# 'Connection timed out during banner exchange' of a connect that worked to a
+# silent listener is no match); 'refused' or a connect that works is a rule
+# that does not hold.
+probe_script() {
+  _pa=127.0.0.1
+  [ "$1" != 127.0.0.1 ] || _pa=127.0.0.2
+  _cg=$R/sys/fs/cgroup/system.slice/$2.service
+  probe_check 'Seccomp:[[:space:]]+2' "the unit has no seccomp filter (Seccomp is not 2)"
+  probe_check 'NoNewPrivs:[[:space:]]+1' "the unit can gain privileges (NoNewPrivs is not 1)"
+  probe_check 'CapBnd:[[:space:]]+0+' "the unit has a capability bounding set (CapBnd is not zero)"
+  probe_check 'CapEff:[[:space:]]+0+' "the unit has an effective capability (CapEff is not zero)"
+  probe_step "[ ! -e $R/proc/1 ]" "the unit sees PID 1 in /proc (ProtectProc=invisible is not in force)"
+  probe_step "[ ! -e $R/proc/sys ]" "the unit sees /proc/sys (ProcSubset=pid is not in force)"
+  probe_step "$TOOL_DIR/id -un >/dev/null 2>&1" "the name service does not know the user of the unit (id -un failed: nss-systemd could not look up the dynamic user, which is not the address rule)"
+  probe_step "$TOOL_DIR/grep -Fxq $MEMORY_MAX_BYTES $_cg/memory.max" "the memory limit of the unit is not in force (memory.max is not $MEMORY_MAX_BYTES: the memory controller is not on for the unit)"
+  probe_step "$TOOL_DIR/grep -Fxq $TASKS_MAX $_cg/pids.max" "the task limit of the unit is not in force (pids.max is not $TASKS_MAX: the pids controller is not on for the unit)"
+  probe_step "$TOOL_DIR/sftp -F /dev/null -o BatchMode=yes -o ConnectTimeout=$PROBE_TIMEOUT -o ConnectionAttempts=1 -o ProxyCommand=none -o ProxyJump=none -o ClearAllForwardings=yes -P $PROBE_PORT $_pa 2>&1 </dev/null | $TOOL_DIR/grep -Eqx \\\"ssh: connect to host $_pa port $PROBE_PORT: (Operation not permitted|Connection timed out)\\\"" "a connect to $_pa, outside the allow rule, did not give the ssh line of a blocked connect (the address rule is not in force, or this ssh words its connect line differently)"
+}
+
+# unit_cmd MODE UNIT IN UIDFILE OKFILE ADDR HOST PORT: the whole line of the fetch, in
+# one place so that --self-test prints the line that a pull runs. MODE is run
+# (it starts the unit) or show (it prints the line). The properties are the
+# note's Revision 2 and the round-4 recheck, in this order.
+unit_cmd() {
+  _mode=$1
+  _unit=$2
+  _in=$3
+  _uidf=$4
+  _okf=$5
+  _addr=$6
+  _host=$7
+  _port=$8
+  _script="exec sftp $(sftp_opts) \"\$@\""
+  _probe=$(probe_script "$_addr" "$_unit")
+  set -- --wait --pipe --collect --quiet --expand-environment=no "--unit=$_unit" \
+    -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes \
+    -p "InaccessiblePaths=-$R/dev/shm -$R/dev/mqueue -$R/dev/hugepages" \
+    -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$MNT" \
+    -p "TemporaryFileSystem=$R/run:ro $R/var:ro" -p "BindReadOnlyPaths=$R/run/systemd/userdb/io.systemd.DynamicUser" -p "BindPaths=$MNT" \
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= \
+    -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes \
+    -p SystemCallFilter=@system-service -p "SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register" -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM \
+    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes \
+    -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid \
+    -p "MemoryMax=$MEMORY_MAX" -p "TasksMax=$TASKS_MAX" -p "LimitFSIZE=$MAX_FSIZE" -p "RuntimeMaxSec=$FETCH_TIMEOUT" -p "TimeoutStopSec=$STOP_TIMEOUT" \
+    -p IPAddressDeny=any -p "IPAddressAllow=$_addr" -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
+    -p "LoadCredential=fetch-key:$FETCH_KEY" -p "LoadCredential=known_hosts:$KNOWN" \
+    -p "ExecStartPre=+$TOOL_DIR/chmod 0777 $_in" \
+    -p "ExecStartPre=+$TOOL_DIR/sh -c \"$TOOL_DIR/id -u $_unit >$_uidf\"" \
+    -p "ExecStartPre=$TOOL_DIR/sh -c \"$_probe\"" \
+    -p "ExecStartPre=+$TOOL_DIR/sh -c \"echo ok >$_okf\"" \
+    -- sh -c "$_script" ah-fetch-sh ${_port:+-o "Port=$_port"} "$EXPORT_USER@$_host"
+  case $_mode in
+    show) words setsid -w systemd-run "$@" ;;
+    *) setsid -w systemd-run "$@" ;;
+  esac
+}
+
+if [ "$MODE" = selftest ]; then
+  say "ah-fetch --self-test: nothing was run, read or written"
+  say "sftp: sftp $(sftp_opts) [-o Port=PORT] $EXPORT_USER@AI-HOST-ADDR"
+  say "fetch: $(unit_cmd show "$UNIT_PREFIX-SUFFIX" FETCH-FOLDER WORK-FOLDER/fetch.uid WORK-FOLDER/probe.ok AI-HOST-ADDR AI-HOST-ADDR ''), batch: get -R -p /releases/ID FETCH-FOLDER/ID"
+  say "second line: after every fetch that started, stop the unit once and refuse when systemctl is-active (asked until it is gone, at most 2 s) says it is still there, or when a file owned by the unit's dynamic uid (one in $UID_MIN-$UID_MAX, else refused) exists outside the fetch folder: find -xdev MOUNT-POINT... -uid UID, one MOUNT-POINT for each local filesystem of /proc/self/mounts that is not read-only (not proc, sysfs, devtmpfs, network or kernel filesystems), at most $SCAN_TIMEOUT s; the count is printed and the list is written to $STATE/owned.list"
+  say "systemd: a pull refuses a systemd older than $MIN_SYSTEMD (systemctl --version); the unit's own probe (an ExecStartPre= with no +, the last of the unit's own steps) stops it before sftp starts unless /proc/self/status shows Seccomp 2, NoNewPrivs 1 and all-zero CapBnd and CapEff, /proc/1 and /proc/sys are not there, id -un names the unit's user, its cgroup holds memory.max $MEMORY_MAX_BYTES and pids.max $TASKS_MAX, and a TCP connect to an address outside the allow rule fails with the whole ssh line (Operation not permitted or Connection timed out); the privileged step after it writes probe.ok in the work folder, and a probe failure is reported only when that marker is absent (a probe line in the output of a unit with the marker is the AI host's)"
+  say "hidden: the host's /dev/shm, /dev/mqueue and /dev/hugepages (InaccessiblePaths=; PrivateDevices=yes alone would bind them into the unit's /dev), all of /run but the one userdb socket and the fetch folder (TemporaryFileSystem=/run:ro), all of /var (TemporaryFileSystem=/var:ro; only the privileged ExecStartPre= steps use /var/lib/ah-fetch, outside the unit's namespace); a socket file in another folder (/etc, /usr, /srv, /opt, /mnt, /media) stays reachable when its mode lets the unit's user connect, and so do the abstract-namespace sockets of the host's network namespace"
+  say "timeout: a fetch took longer than $FETCH_TIMEOUT s only by the measured time, never by an exit code (124, 137 and 143 after a short time are a failed fetch whose exit code the AI host can choose)"
+  say "tools: $TOOLS"
+  say "id grammar: $ID_GRAMMAR"
+  say "fetch folder: $MNT (tmpfs $TMPFS_OPTS)"
+  say "fetch key and known_hosts: $FETCH_KEY and $KNOWN, by LoadCredential= only"
+  say "limits: $MAX_ENTRIES entries, 2 GiB in all, 512 MiB per file, $MAX_NAME bytes per name, $MAX_DEPTH folders deep, $MAX_PATH bytes per path; a counter jump above $MAX_JUMP needs --counter-jump N"
+  say "manifest values: go_version, built_on and package_snapshot match $VALUE_RE"
+  say "sign: env -i PATH=... LC_ALL=C ssh-keygen -Y sign -f SIGN-KEY -n $SIGN_NS STAGE/SHA256SUMS (SIGN-KEY default $DEFAULT_SIGN_KEY)"
+  say "verify: ssh-keygen -Y verify -f $SIGNERS -I $SIGN_PRINCIPAL -n $SIGN_NS -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS"
+  say "switch: $SWITCH --dry --from STAGE ID, then $SWITCH --from STAGE ID"
+  exit 0
+fi
+
+die() {
+  err "$*"
+  exit 2
+}
+
+# --- who runs it ------------------------------------------------------------
+EUID_N=$(id -u)
+if [ -n "$R" ]; then
+  [ "$EUID_N" != 0 ] || die "--root is a test mode and is refused as root"
+  ME=$EUID_N
+  PATH=$R/usr/bin
+else
+  [ "$EUID_N" = 0 ] || die "run as root (sudo ah-fetch ID)"
+  { [ -t 0 ] && [ -t 1 ]; } || die "it needs a terminal: run it in your own session, inside tmux"
+  ME=0
+fi
+export PATH
+# shellcheck disable=SC3045  # ulimit -c is not in POSIX, but every sh of the host has it
+ulimit -c 0 2>/dev/null || :
+for _t in $TOOLS; do
+  command -v "$_t" >/dev/null 2>&1 || die "missing tool: $_t"
+done
+
+# --- state of the run ---------------------------------------------------------
+LOGGING=0
+RESULT=refused
+STAGE=
+KEEP=0
+WORK=
+IN=
+MOUNTED=0
+STUCK=0
+FETCHING=0
+UNIT=
+FETCH_UID=
+IN_SAVED=
+OWNED_DONE=0
+OWNED_WHY=
+JUMP_OK=
+DIGEST=
+TYPED=0
+HI=
+NUM=
+M_ID=
+M_COUNTER=
+M_COMMIT=
+M_GO=
+M_BUILT=
+M_SNAP=
+
+# shellcheck disable=SC2329  # run by finish, which the EXIT trap names
+record() {
+  [ "$LOGGING" = 1 ] || return 0
+  _u=${SUDO_USER:-unknown}
+  printf '%s\n' "$_u" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || _u=unknown
+  _tw=no
+  [ "$TYPED" -lt 2 ] || _tw=yes
+  printf '%s %s %s %s %s typed-twice=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${ID:--}" "${DIGEST:--}" "$_u" "$RESULT" "$_tw" >>"$STATE/log" 2>/dev/null || :
+}
+
+# unit_stop asks systemd to stop the unit of the fetch (it ends every process in
+# it, a child that holds the log pipe included). It is bounded, and it is no
+# harm when the unit was never started.
+unit_stop() {
+  [ -n "$UNIT" ] || return 0
+  timeout -k 5 60 systemctl stop "$UNIT.service" >/dev/null 2>&1 || :
+}
+
+# unit_gone TICKS stops the unit once, then waits (at most TICKS tenths of a
+# second, asking systemctl is-active at each tick) until it says the unit is
+# neither active nor on its way in or out. It returns 1 when it is. The stop is
+# bounded (60 s) and is not repeated at each tick, so the worst case is the
+# stop, the ticks and no more.
+unit_gone() {
+  [ -n "$UNIT" ] || return 0
+  unit_stop
+  _ti=0
+  while :; do
+    _st=$(systemctl is-active "$UNIT.service" 2>/dev/null)
+    case $_st in
+      inactive | failed) return 0 ;;
+    esac
+    _ti=$((_ti + 1))
+    [ "$_ti" -lt "$1" ] || return 1
+    sleep 0.1
+  done
+}
+
+# end_fetch ends the unit of the fetch, waits (bounded) until none is left,
+# empties the fetch folder and unmounts the tmpfs. It runs on every exit, also
+# on a signal. When the unit will not go, the tmpfs stays mounted and the helper
+# says so: it never unmounts under a process, and a later run refuses while the
+# mount is there.
+end_fetch() {
+  [ -z "$IN" ] && [ "$MOUNTED" = 0 ] && return 0
+  if [ "$STUCK" = 1 ] || ! unit_gone 20; then
+    STUCK=1
+    err "the unit $UNIT of the fetch is still there: $MNT is left mounted; look at it (systemctl status $UNIT.service), stop it (systemctl kill $UNIT.service), then umount $MNT"
+    IN=
+    return 1
+  fi
+  [ -z "$IN" ] || rm -rf "$IN"
+  IN=
+  if [ "$MOUNTED" = 1 ]; then
+    umount "$MNT" >/dev/null 2>&1 || err "could not unmount $MNT: check that no ah-fetch runs, then umount it"
+    MOUNTED=0
+  fi
+}
+
+# learn_uid reads the dynamic uid of the unit, which the unit's own privileged
+# ExecStartPre= wrote into the work folder (id -u of the unit's user, while the
+# unit was starting). It returns 0 and sets FETCH_UID, 1 when there is no file
+# (the unit never got as far as its first step, so nothing of it ran), 2 when
+# the file holds no uid, or one outside systemd's range for dynamic users
+# ($UID_MIN to $UID_MAX): a small uid would make the scan look for the files of a
+# real account.
+learn_uid() {
+  [ -z "$FETCH_UID" ] || return 0
+  [ -f "$WORK/fetch.uid" ] || return 1
+  _u=$(head -n 1 "$WORK/fetch.uid" 2>/dev/null)
+  case $_u in
+    '' | *[!0-9]*) return 2 ;;
+  esac
+  [ "${#_u}" -le 10 ] || return 2
+  _u=$(num "$_u")
+  [ "$_u" -ge "$UID_MIN" ] && [ "$_u" -le "$UID_MAX" ] || return 2
+  FETCH_UID=$_u
+}
+
+# owned_scan looks for files owned by the unit's dynamic uid outside the fetch
+# folder, the second line against a hijacked fetch client. The unit's file system
+# is read-only but for the fetch folder and its own private /tmp, so a hit is a
+# write that the sandbox did not stop. It looks from the mount point of every
+# local filesystem of /proc/self/mounts that is not read-only (find -xdev from
+# each of them): not the kernel's (proc, sysfs, devtmpfs, ...) and not network
+# ones. It takes at most SCAN_TIMEOUT seconds and keeps at most OWNED_CAP
+# paths; it prints how many it found and a few of them cut to MAX_SHOW bytes,
+# and it writes all of them to the root-only file $STATE/owned.list. A file is
+# counted by one line of find, however its name is made; only a name of letters,
+# digits and ._@+- is printed (the others are counted and said). It returns 0 when there is none, 1 when it printed
+# some, 2 when it could not look (OWNED_WHY says why). It never stops the run
+# itself, so that the exit path can use it too.
+owned_scan() {
+  case $FETCH_UID in
+    '' | *[!0-9]*)
+      OWNED_WHY="the unit's dynamic uid is not known"
+      return 2
+      ;;
+  esac
+  [ -r "$MOUNTS" ] || {
+    OWNED_WHY="cannot read $MOUNTS"
+    return 2
+  }
+  : >"$WORK/starts" 2>/dev/null || {
+    OWNED_WHY="cannot write in the work folder"
+    return 2
+  }
+  _odd=
+  while IFS=' ' read -r _dev _mp _fs _opt _rest; do
+    case $_opt in
+      rw | rw,*) ;;
+      *) continue ;;
+    esac
+    case $_fs in
+      proc | sysfs | devtmpfs | devpts | cgroup | cgroup2 | mqueue | securityfs | debugfs | tracefs | configfs | fusectl | pstore | bpf | binfmt_misc | autofs | efivarfs | hugetlbfs | selinuxfs | rpc_pipefs | nsfs | fuse | fuse.* | nfs | nfs4 | cifs | smb3 | smbfs | afs | ceph | glusterfs | lustre | 9p | ncpfs | coda) continue ;;
+    esac
+    case $_mp in
+      /*) ;;
+      *) continue ;;
+    esac
+    case $_mp in
+      *[!A-Za-z0-9._/@+-]*)
+        _odd=$_mp
+        continue
+        ;;
+    esac
+    [ -d "$R$_mp" ] || continue
+    printf '%s\n' "$R$_mp" >>"$WORK/starts"
+  done <"$MOUNTS"
+  if [ -n "$_odd" ]; then
+    OWNED_WHY="a writable mount point has a name that cannot be listed safely: $(vp "$_odd")"
+    return 2
+  fi
+  sort -u "$WORK/starts" >"$WORK/starts.u"
+  set --
+  while IFS= read -r _s; do
+    [ -z "$_s" ] || set -- "$@" "$_s"
+  done <"$WORK/starts.u"
+  [ $# -gt 0 ] || {
+    OWNED_WHY="no writable local filesystem in $MOUNTS"
+    return 2
+  }
+  # The fetch folder is the unit's, and is pruned. A find that is cut short (a
+  # file that vanished) does not change what it found; one that is cut off at
+  # the bound is a scan that did not end.
+  rm -f "$WORK/owned.rc"
+  {
+    timeout -k 5 "$SCAN_TIMEOUT" find "$@" -xdev \( -path "$IN_SAVED" -o -path "$IN_SAVED/*" \) -prune -o -uid "$FETCH_UID" \( -path '*[!A-Za-z0-9._/@+-]*' -printf '?%D:%i\n' -o -print \) 2>/dev/null
+    echo "$?" >"$WORK/owned.rc"
+  } 2>/dev/null | head -n "$OWNED_CAP" >"$WORK/owned.raw" 2>/dev/null
+  _frc=$(cat "$WORK/owned.rc" 2>/dev/null)
+  case $_frc in
+    124 | 137)
+      OWNED_WHY="the scan did not end within $SCAN_TIMEOUT s"
+      return 2
+      ;;
+  esac
+  [ -s "$WORK/owned.raw" ] || return 0
+  # One line of find for each file: its path when every byte of it is in
+  # A-Za-z0-9._/@+-, and ? with its device and inode when not, so that a name
+  # with a newline in it is one file and one line, never several, and is never
+  # printed (the same file seen from two start points is one). The paths are
+  # host paths (in the test mode the prefix of --root is left off).
+  grep -v '^?' "$WORK/owned.raw" | sort -u | if [ -n "$R" ]; then sed "s|^$R||"; else cat; fi >"$WORK/owned.safe" 2>/dev/null || :
+  _nodd=$(grep '^?' "$WORK/owned.raw" | sort -u | wc -l)
+  _nodd=$((_nodd + 0))
+  _safe=$(wc -l <"$WORK/owned.safe")
+  _cnt=$((_safe + _nodd))
+  _note=
+  [ "$_nodd" = 0 ] || _note=" ($_nodd of them with a byte in the name outside A-Za-z0-9._/@+-: not listed, find / -xdev -uid $FETCH_UID finds them)"
+  {
+    [ -z "$_note" ] || printf 'not listed:%s\n' "$_note"
+    cat "$WORK/owned.safe"
+  } >"$STATE/owned.list" 2>/dev/null || :
+  chmod 0600 "$STATE/owned.list" 2>/dev/null || :
+  _more=
+  [ "$_cnt" -lt "$OWNED_CAP" ] || _more="at least "
+  say "files owned by uid $FETCH_UID outside the fetch folder: $_more$_cnt$_note; the list (names of letters, digits and ._@+-/ only) is in $STATE/owned.list; the first ones:"
+  head -n "$OWNED_SHOW" "$WORK/owned.safe" | cutlines | sed 's/^/  /'
+  return 1
+}
+
+# owned_report is owned_scan for the way out: when a fetch started and no scan
+# was made (a signal, a refusal for the log, a unit that would not go), it names
+# the files, and says that the AI host is not to be trusted. It is not
+# interruptible (finish ignores the signals), so it says how long it takes.
+# shellcheck disable=SC2329  # run by finish, which the EXIT trap names
+owned_report() {
+  [ "$FETCHING" = 1 ] && [ "$OWNED_DONE" = 0 ] && [ -n "$IN_SAVED" ] && [ -n "$WORK" ] || return 0
+  OWNED_DONE=1
+  learn_uid
+  case $? in
+    0) ;;
+    1) return 0 ;;
+    *)
+      err "the unit left no usable uid (none, or one outside $UID_MIN-$UID_MAX): look for files of the fetch's dynamic user by hand"
+      return 0
+      ;;
+  esac
+  say "looking for files of the fetch's dynamic user (uid $FETCH_UID) on every writable local filesystem: it ends within $SCAN_TIMEOUT s, and Ctrl-C does not stop it"
+  owned_scan
+  case $? in
+    0) ;;
+    1)
+      RESULT=fetch-failed
+      err "a file of the fetch's dynamic user exists outside the fetch folder: a fetch client wrote where it should not; look at the files above, remove them as root, and treat the AI host as hostile (but the uid is one that systemd hands out again, so a file of a stopped DynamicUser service from before keeps it and can be a false alarm: judge each file)"
+      ;;
+    *) err "could not look for files of the fetch's dynamic user outside the fetch folder ($OWNED_WHY): look for them by hand (find / -xdev -uid $FETCH_UID)" ;;
+  esac
+}
+
+# shellcheck disable=SC2329  # the EXIT trap names it
+finish() {
+  _rc=$?
+  trap - EXIT
+  # The clean-up is bounded; a signal in it must not leave the mount behind.
+  trap '' HUP INT TERM
+  end_fetch
+  owned_report
+  if [ -n "$STAGE" ] && [ "$KEEP" = 0 ]; then
+    rm -rf "$STAGE" "$STAGE.kept"
+  fi
+  [ -z "$WORK" ] || rm -rf "$WORK"
+  # The log of the fetch is the helper's own while the lock is held.
+  [ "$LOGGING" != 1 ] || rm -f "$STATE/fetch.out"
+  record
+  exit "$_rc"
+}
+
+# shellcheck disable=SC2329  # the traps below name it
+sig_exit() {
+  RESULT=interrupted
+  err "interrupted"
+  exit "$1"
+}
+trap finish EXIT
+trap 'sig_exit 129' HUP
+trap 'sig_exit 130' INT
+trap 'sig_exit 143' TERM
+
+# stop MESSAGE [RESULT] ends the run with status 1.
+stop() {
+  RESULT=${2:-refused}
+  err "$1"
+  exit 1
+}
+
+# --- checks of arguments ------------------------------------------------------
+valid_id() {
+  case $1 in
+    '' | *"$NL"*) return 1 ;;
+  esac
+  printf '%s\n' "$1" | grep -Eq "$ID_GRAMMAR"
+}
+num() {
+  _n=$(printf '%s' "$1" | sed 's/^0*//')
+  printf '%s' "${_n:-0}"
+}
+
+case $MODE in
+  pull | local | resume | drop)
+    [ "$ID_SET" = 1 ] || usage
+    valid_id "$ID" || die "bad release id (it must be like 0017-ab12cd3, the switch's own grammar $ID_GRAMMAR): $(vp "$ID")"
+    ;;
+esac
+if [ -n "$JUMP" ]; then
+  printf '%s\n' "$JUMP" | grep -Eq '^[0-9]{1,18}$' || die "--counter-jump takes the exact counter, a number"
+  JUMP=$(num "$JUMP")
+fi
+if [ "$MODE" = local ]; then
+  case $LOCAL_DIR in
+    /*) ;;
+    *) die "--local DIR: DIR must be an absolute path" ;;
+  esac
+  [ -d "$LOCAL_DIR" ] && [ ! -L "$LOCAL_DIR" ] || die "--local DIR must be a real folder, not a link: $(vp "$LOCAL_DIR")"
+fi
+
+# --- owner and mode of a root-only file or folder ----------------------------
+# root_only PATH TYPE: PATH is of that type (f or d), owned by root (by the
+# test's user in the test mode) and not writable by group or others.
+root_only() {
+  [ -n "$(find "$1" -maxdepth 0 -type "$2" -user "$ME" ! -perm /022 -print 2>/dev/null)" ]
+}
+
+# valid_v4 STRING: four numbers of 0 to 255 with no leading zero, in dots.
+valid_v4() {
+  printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$' || return 1
+  _o=$IFS
+  IFS=.
+  # shellcheck disable=SC2086  # split on the dots, on purpose
+  set -- $1
+  IFS=$_o
+  for _g in "$@"; do
+    [ "$_g" -le 255 ] || return 1
+  done
+}
+
+# valid_v6 STRING: eight groups of up to four hex digits, or fewer with one ::.
+valid_v6() {
+  case $1 in
+    '' | *[!0-9A-Fa-f:]* | *:::*) return 1 ;;
+    :[!:]* | *[!:]:) return 1 ;;
+    *:*:*) ;;
+    *) return 1 ;;
+  esac
+  _dc=$(printf '%s\n' "$1" | grep -o '::' | wc -l)
+  [ "$_dc" -le 1 ] || return 1
+  _o=$IFS
+  IFS=:
+  # shellcheck disable=SC2086  # split on the colons, on purpose
+  set -- $1
+  IFS=$_o
+  _gn=0
+  for _g in "$@"; do
+    [ -n "$_g" ] || continue
+    [ "${#_g}" -le 4 ] || return 1
+    _gn=$((_gn + 1))
+  done
+  if [ "$_dc" = 1 ]; then
+    [ "$_gn" -le 7 ]
+  else
+    [ "$_gn" = 8 ]
+  fi
+}
+
+valid_addr() {
+  case $1 in
+    *:*) valid_v6 "$1" ;;
+    *) valid_v4 "$1" ;;
+  esac
+}
+
+# --- the config: read line by line, never sourced -----------------------------
+AI_HOST=
+AI_ADDR=
+AI_PORT=
+SIGN_KEY=$DEFAULT_SIGN_KEY
+read_conf() {
+  _need=$1
+  if [ ! -e "$CONF_F" ] && [ ! -L "$CONF_F" ]; then
+    [ "$_need" = 0 ] || die "no $CONF_F: write AI_HOST=ADDRESS there (root-owned, not writable by others)"
+    return 0
+  fi
+  if [ -L "$CONF_F" ] || ! root_only "$CONF_F" f; then
+    die "fetch.conf must be a root-owned file that is not group- or other-writable: $CONF_F"
+  fi
+  _n=0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _n=$((_n + 1))
+    case $_line in
+      '' | '#'*) continue ;;
+    esac
+    printf '%s\n' "$_line" | grep -Eq '^[A-Z_]+=[^[:space:]]*$' || die "fetch.conf line $_n: not KEY=VALUE"
+    _k=${_line%%=*}
+    _val=${_line#*=}
+    case $_k in
+      AI_HOST)
+        # An address, not a name: the unit's network rule is an address.
+        _a=$_val
+        case $_a in
+          \[*:*\])
+            _a=${_a#\[}
+            _a=${_a%\]}
+            ;;
+        esac
+        valid_addr "$_a" || die "fetch.conf line $_n: AI_HOST must be an IPv4 address or an IPv6 address (a name is refused: the unit may reach the AI host's address only)"
+        AI_ADDR=$_a
+        case $_a in
+          *:*) AI_HOST="[$_a]" ;;
+          *) AI_HOST=$_a ;;
+        esac
+        ;;
+      AI_PORT)
+        printf '%s\n' "$_val" | grep -Eq '^[1-9][0-9]{0,4}$' && [ "$_val" -le 65535 ] ||
+          die "fetch.conf line $_n: AI_PORT must be a port number (1 to 65535)"
+        AI_PORT=$_val
+        ;;
+      SIGN_KEY)
+        printf '%s\n' "$_val" | grep -Eq '^/[A-Za-z0-9._/-]*[A-Za-z0-9_-]$' || die "fetch.conf line $_n: SIGN_KEY must be an absolute path of letters, digits and . _ / -"
+        case $_val in
+          *//* | */./* | */../*) die "fetch.conf line $_n: SIGN_KEY has an empty, . or .. part" ;;
+        esac
+        SIGN_KEY=$_val
+        ;;
+      *) die "fetch.conf line $_n: unknown key" ;;
+    esac
+  done <"$CONF_F"
+  if [ "$_need" = 1 ] && [ -z "$AI_HOST" ]; then
+    die "fetch.conf has no AI_HOST"
+  fi
+}
+
+# check_systemd refuses a systemd older than MIN_SYSTEMD, with a message that
+# says why. (An older one would refuse a property it does not know and the fetch
+# would fail, which is no harm but a bad message; a property it knows and the
+# kernel cannot do is the probe's.)
+check_systemd() {
+  _sv=$(systemctl --version 2>/dev/null | head -n 1 | sed -n 's/^systemd \([0-9]\{1,6\}\)\([^0-9].*\)\{0,1\}$/\1/p')
+  [ -n "$_sv" ] || die "cannot tell the version of systemd (systemctl --version): the fetch unit needs systemd $MIN_SYSTEMD or newer; nothing was started"
+  [ "$_sv" -ge "$MIN_SYSTEMD" ] || die "systemd $_sv is older than $MIN_SYSTEMD, the oldest the fetch unit's properties need (PrivateTmp=disconnected 256, systemd-run --expand-environment 254, PrivateIPC 248, ProtectProc, ProcSubset and LoadCredential 247): update systemd; nothing was started"
+}
+
+case $MODE in
+  pull)
+    read_conf 1
+    check_systemd
+    ;;
+  local | resume) read_conf 0 ;;
+esac
+
+# --- the state folder -------------------------------------------------------
+if [ -e "$STATE" ] || [ -L "$STATE" ]; then
+  [ ! -L "$STATE" ] && root_only "$STATE" d && [ -z "$(find "$STATE" -maxdepth 0 -perm /077 -print)" ] ||
+    die "$STATE must be a root-owned folder of mode 0700"
+else
+  case $MODE in
+    pull | local) mkdir -m 0700 "$STATE" || die "cannot make $STATE" ;;
+    *) die "no kept stage for $ID: $STATE does not exist" ;;
+  esac
+fi
+# One run at a time: the lock is on the state folder itself, held by file
+# descriptor 9 until the helper ends (the fetch and the switch get no copy of
+# it). A second run is refused before it touches anything.
+exec 9<"$STATE" || die "cannot open $STATE"
+flock -n 9 || die "another ah-fetch is running (it holds the lock on $STATE): wait until it has ended"
+LOGGING=1
+
+# Stages left by an earlier run are only reported, never used.
+find "$STATE" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-*.????????' -print 2>/dev/null >"$STATE/.left"
+while IFS= read -r _d; do
+  [ -n "$_d" ] || continue
+  if [ -f "$_d.kept" ]; then
+    err "notice: kept stage $(v "$_d"): ah-fetch --resume ID goes on with it, ah-fetch --drop ID removes it"
+  else
+    err "notice: stage left by an earlier run: $(v "$_d"): it is never used again; look at it and remove it by hand"
+  fi
+done <"$STATE/.left"
+rm -f "$STATE/.left"
+
+# The release's own copy of the helper, against the installed one: a notice.
+if [ -f "$CURRENT/share/ah-fetch" ] && [ -f "$INSTALLED_SELF" ] && ! cmp -s "$CURRENT/share/ah-fetch" "$INSTALLED_SELF"; then
+  err "notice: current/share/ah-fetch differs from the installed ah-fetch: read the difference and install it by hand"
+fi
+
+# kept_stage ID sets STAGE to the one stage kept on purpose for ID.
+kept_stage() {
+  _m=$(find "$STATE" -mindepth 1 -maxdepth 1 -type f -name "$ID.????????.kept" -print)
+  [ -n "$_m" ] || stop "no kept stage for $ID"
+  case $_m in
+    *"$NL"*) stop "more than one kept stage for $ID: remove all but one by hand" ;;
+  esac
+  _s=${_m%.kept}
+  [ -d "$_s" ] && [ ! -L "$_s" ] || stop "the kept stage for $ID is missing"
+  STAGE=$_s
+}
+
+if [ "$MODE" = drop ]; then
+  kept_stage
+  rm -rf "$STAGE" "$STAGE.kept"
+  say "dropped the kept stage of $ID"
+  STAGE=
+  RESULT=dropped
+  exit 0
+fi
+
+# --- early checks that need the host ------------------------------------------
+if [ "$MODE" != drop ]; then
+  if [ -e "$RELDIR/$ID" ] || [ -L "$RELDIR/$ID" ]; then
+    stop "releases/$ID exists: nothing to pull (ah-switch status says what is live)"
+  fi
+fi
+if [ "$MODE" = pull ] || [ "$MODE" = local ]; then
+  _kept=$(find "$STATE" -mindepth 1 -maxdepth 1 -type f -name "$ID.????????.kept" -print)
+  [ -z "$_kept" ] || stop "a stage is kept for $ID: ah-fetch --resume $ID goes on with it, ah-fetch --drop $ID removes it"
+fi
+if [ "$MODE" = pull ]; then
+  # The fetch key and the known_hosts file go into the unit as credentials: they
+  # are root's, and nobody else may read the key.
+  [ -f "$FETCH_KEY" ] && [ ! -L "$FETCH_KEY" ] && [ -n "$(find "$FETCH_KEY" -maxdepth 0 -type f -user "$ME" ! -perm /077 -print 2>/dev/null)" ] ||
+    stop "no fetch key at ${FETCH_KEY#"$R"}: it must be a regular file, root-owned, with no access for group or others"
+  if [ -L "$KNOWN" ] || ! root_only "$KNOWN" f; then
+    stop "no known_hosts file at ${KNOWN#"$R"}: it must be a regular file, root-owned and not group- or other-writable, naming the AI host by its address"
+  fi
+  for _t in chmod id sh grep sftp; do
+    [ -x "$TOOL_DIR/$_t" ] || stop "missing tool: $TOOL_DIR/$_t (the unit's first steps run it)"
+  done
+fi
+SIGN_KEY_F=$R$SIGN_KEY
+# The signing key is read by ssh-keygen as root; a key that others can read could
+# be read by the unit of a fetch too (it sees every file the sandbox does not hide).
+[ -n "$(find "$SIGN_KEY_F" -maxdepth 0 -type f -user "$ME" ! -perm /077 -print 2>/dev/null)" ] ||
+  stop "no signing key at $(vp "$SIGN_KEY") (SIGN_KEY of fetch.conf): it must be a regular file, not a link, root-owned, with no access for group or others"
+[ -f "$SIGNERS" ] || stop "no allowed_signers file at $SIGNERS"
+[ -f "$SWITCH" ] && [ ! -L "$SWITCH" ] && [ -x "$SWITCH" ] || stop "no installed switch at $SWITCH"
+
+WORK=$(mktemp -d "$STATE/work.XXXXXXXX") || stop "cannot make a work folder in $STATE"
+
+# --- the fetch ---------------------------------------------------------------
+# bounds DIR refuses a tree with too many entries or too many bytes; it runs
+# on what was fetched before anything is copied, and on the stage.
+bounds() {
+  _n=$(find "$1" -mindepth 1 2>/dev/null | wc -l)
+  _n=$((_n + 0))
+  [ "$_n" -le "$MAX_ENTRIES" ] || stop "too many entries: $_n (at most $MAX_ENTRIES)"
+  _big=$(find "$1" -type f -size +"$MAX_FILE_KB"k -print 2>/dev/null | head -n 1)
+  [ -z "$_big" ] || stop "too large: a file is over 512 MiB"
+  _kb=$(du -sk --apparent-size "$1" 2>/dev/null | cut -f1)
+  _kb=$((${_kb:-0} + 0))
+  [ "$_kb" -le "$MAX_TOTAL_KB" ] || stop "too large: the release is over 2 GiB"
+}
+
+# shown ROOT PATH prints PATH relative to ROOT, cut and with control bytes visible.
+shown() {
+  _s=${2#"$1"}
+  _s=${_s#/}
+  vp "$_s"
+}
+
+# shape DIR: only safe names, within the switch's limits, and then only
+# folders and regular files with one link. The names and the lengths come
+# first, before any path of the release is printed, and a path that is printed
+# is cut.
+shape() {
+  # The switch's own name set (release/names.go): @ and + are for unit templates.
+  _p=$(find "$1" -mindepth 1 -name '*[!A-Za-z0-9._@+-]*' -print 2>/dev/null | head -n 1)
+  [ -z "$_p" ] || stop "a name with a character outside A-Za-z0-9._@+- in the release: $(shown "$1" "$_p")"
+  # The switch's own limits (release/names.go), so that nothing is shown that the
+  # switch would refuse: 128 bytes to a name, 512 to a path, and no folder of
+  # more than 16 parts (the folders below the top). The names are safe to print
+  # now, and are cut when they are long.
+  _p=$(find "$1" -mindepth 1 -printf '%P\n' 2>/dev/null | grep -E "(^|/)[^/]{$((MAX_NAME + 1)),}(/|\$)" | head -n 1)
+  [ -z "$_p" ] || stop "a name of more than $MAX_NAME bytes in the release: $(vp "$_p")"
+  _p=$(find "$1" -mindepth 1 -printf '%P\n' 2>/dev/null | grep -E "^.{$((MAX_PATH + 1)),}\$" | head -n 1)
+  [ -z "$_p" ] || stop "a path of more than $MAX_PATH bytes in the release: $(vp "$_p")"
+  _p=$(find "$1" -mindepth "$((MAX_DEPTH + 1))" -type d -printf '%P\n' 2>/dev/null | head -n 1)
+  [ -z "$_p" ] || stop "a folder more than $MAX_DEPTH deep in the release: $(vp "$_p")"
+  _p=$(find "$1" ! -type f ! -type d -print 2>/dev/null | head -n 1)
+  [ -z "$_p" ] || stop "link or special file in the release: $(shown "$1" "$_p")"
+  _p=$(find "$1" -type f -links +1 -print 2>/dev/null | head -n 1)
+  [ -z "$_p" ] || stop "hard-linked file in the release: $(shown "$1" "$_p")"
+}
+
+# owned_outside RC is the second line against a hijacked fetch client, run after
+# the unit of the fetch is gone: it stops the run when a file owned by the
+# unit's dynamic uid exists outside the fetch folder (owned_scan names the
+# files). RC is the exit status of the fetch: a unit that never wrote its uid
+# never ran, which is no fault when the fetch failed, and one when it did not.
+owned_outside() {
+  learn_uid
+  case $? in
+    0) ;;
+    1)
+      OWNED_DONE=1
+      [ "$1" != 0 ] || stop "the unit of the fetch ended well but wrote no uid: do not go on; look at it and treat the AI host as hostile" fetch-failed
+      return 0
+      ;;
+    *)
+      OWNED_DONE=1
+      stop "the unit of the fetch wrote no usable uid (id -u of its dynamic user failed, or gave one outside $UID_MIN-$UID_MAX, systemd's range for dynamic users: does the name service know dynamic users?): do not go on; look for files of the fetch's dynamic user by hand" fetch-failed
+      ;;
+  esac
+  say "looking for files of the fetch's dynamic user (uid $FETCH_UID) on every writable local filesystem (at most $SCAN_TIMEOUT s)"
+  owned_scan
+  _r=$?
+  OWNED_DONE=1
+  case $_r in
+    0) return 0 ;;
+    1) stop "a file of the fetch's dynamic user exists outside the fetch folder: a fetch client wrote where it should not; do not go on, look at the files, remove them as root, and treat the AI host as hostile (but the uid is one that systemd hands out again, so a file of a stopped DynamicUser service from before keeps it and can be a false alarm: judge each file)" fetch-failed ;;
+    *) stop "could not look for files of the fetch's dynamic user outside the fetch folder ($OWNED_WHY): do not go on" fetch-failed ;;
+  esac
+}
+
+# show_fetch_log shows what the fetch wrote, only when it failed: made visible,
+# every line after '| ', at most 8 KiB.
+show_fetch_log() {
+  say "output of the fetch (control bytes made visible, every line starts with '| '):"
+  head -c 8192 "$STATE/fetch.out" | cat -v | sed 's/^/| /'
+  say ""
+}
+
+do_fetch() {
+  [ -e "$MNT" ] || mkdir -p "$MNT" || stop "cannot make $MNT"
+  # The mounts file names host paths; in the test mode they lack the prefix.
+  if grep -qF " ${MNT#"$R"} " "$MOUNTS" 2>/dev/null; then
+    stop "$MNT is already mounted: check that no ah-fetch runs, umount $MNT, run again"
+  fi
+  mount -t tmpfs -o "$TMPFS_OPTS" tmpfs "$MNT" || stop "cannot mount $MNT"
+  MOUNTED=1
+  IN=$(mktemp -d "$MNT/in.XXXXXXXX") || stop "cannot make a fetch folder in $MNT"
+  IN_SAVED=$IN
+  case $IN in
+    *[!A-Za-z0-9._/-]*) stop "the fetch folder has an unsafe name" ;;
+  esac
+  UNIT=$UNIT_PREFIX-${WORK##*.}
+  case $UNIT in
+    *[!A-Za-z0-9-]*) stop "the work folder has an unsafe name" ;;
+  esac
+  : >"$STATE/fetch.out"
+  say "fetching releases/$ID from the AI host, in the unit $UNIT.service, with no terminal (up to $FETCH_TIMEOUT s)"
+  # The fetch has no terminal: its own session (setsid), input from a pipe,
+  # both outputs in a root-only log. The unit is systemd's own sandbox (see
+  # unit_cmd), and its dynamic user may write only into the fetch folder. It is
+  # a background job so that a signal ends the helper at once (the trap runs;
+  # end_fetch stops the unit, and owned_report names stray files). The log is
+  # bounded, so that a fetch that floods its output cannot fill the disk: head
+  # ends, and the writers get SIGPIPE. Descriptor 9 (the lock) is closed for the
+  # whole job.
+  rm -f "$WORK/fetch.rc" "$WORK/fetch.uid" "$WORK/probe.ok"
+  FETCHING=1
+  _t0=$(date +%s)
+  {
+    {
+      printf 'get -R -p /releases/%s %s/%s\n' "$ID" "$IN" "$ID" |
+        unit_cmd run "$UNIT" "$IN" "$WORK/fetch.uid" "$WORK/probe.ok" "$AI_ADDR" "$AI_HOST" "$AI_PORT"
+      echo "$?" >"$WORK/fetch.rc"
+    } 2>&1 | head -c "$MAX_LOG" >>"$STATE/fetch.out" 2>/dev/null
+  } >/dev/null 2>&1 9>&- &
+  _pid=$!
+  # Every wait is bounded. The unit has its own run-time limit; this wait is a
+  # little longer, for a fetch that does not end at it.
+  _ticks=$(((FETCH_TIMEOUT + FETCH_GRACE) * 10))
+  _i=0
+  while [ ! -s "$WORK/fetch.rc" ] && [ "$_i" -lt "$_ticks" ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  _rc=$(cat "$WORK/fetch.rc" 2>/dev/null)
+  _elapsed=$(($(date +%s) - _t0))
+  _timedout=0
+  [ -n "$_rc" ] || _timedout=1
+  # Stopping the unit ends everything in it. The log writer ends when the pipe
+  # closes; if the pipe is still held after a moment, the helper closes the job
+  # and goes on (what was logged is what there is).
+  unit_stop
+  _i=0
+  while kill -0 "$_pid" 2>/dev/null && [ "$_i" -lt 30 ]; do
+    sleep 0.1
+    _i=$((_i + 1))
+  done
+  if kill -0 "$_pid" 2>/dev/null; then
+    kill -KILL "$_pid" >/dev/null 2>&1 || :
+  fi
+  wait "$_pid" >/dev/null 2>&1 || :
+  _rc=${_rc:-1}
+  # The second line, after the unit is gone and before anything is copied, and
+  # whatever else the fetch did (a log over the bound included), so that a
+  # stray file is always named: no unit of the fetch is left, and no file of
+  # its dynamic uid is outside the fetch folder.
+  unit_gone 20 || {
+    STUCK=1
+    stop "a unit of the fetch is still active: do not go on; look at it (systemctl status $UNIT.service) and treat the AI host as hostile" fetch-failed
+  }
+  _flood=0
+  [ "$(wc -c <"$STATE/fetch.out")" -lt "$MAX_LOG" ] || _flood=1
+  # What the fetch wrote is shown only when it failed.
+  if [ "$_flood" = 1 ] || [ "$_timedout" = 1 ] || [ "$_rc" -ne 0 ]; then
+    show_fetch_log
+  fi
+  if [ "$_flood" = 1 ]; then
+    # (the way out names the stray files too: owned_report in finish)
+    stop "the fetch wrote more than 1 MiB of output: treat the AI host as hostile" fetch-failed
+  fi
+  owned_outside "$_rc"
+  if [ "$_timedout" = 1 ]; then
+    stop "the fetch did not end within $((FETCH_TIMEOUT + FETCH_GRACE)) s: its unit was stopped and the partial fetch was removed" fetch-failed
+  fi
+  if [ "$_rc" -eq 0 ] && [ ! -f "$WORK/probe.ok" ]; then
+    stop "the unit of the fetch ended well but left no marker of its own check of its sandbox: do not go on; look at it" fetch-failed
+  fi
+  if [ "$_rc" -ne 0 ]; then
+    # A timeout is told by the measured time alone, never by the exit code: the
+    # unit's run-time limit counts from after _t0, so a fetch that used it up
+    # has an _elapsed of FETCH_TIMEOUT or more whatever systemd-run says of it,
+    # while a hijacked client can exit with 124, 137 or 143 at once.
+    if [ "$_elapsed" -ge "$FETCH_TIMEOUT" ]; then
+      stop "fetch took longer than $FETCH_TIMEOUT s: the partial fetch was removed" fetch-failed
+    fi
+    # The marker is written by a privileged step of the unit right after its probe
+    # passed, in the work folder, which only root can write: it is the only word
+    # on whether the probe passed. What is in the log is not: after the probe
+    # the client runs, and the AI host can make it print any line.
+    if [ -f "$WORK/probe.ok" ]; then
+      if grep -q 'ah-fetch probe:' "$STATE/fetch.out"; then
+        stop "the output of the fetch has a line that imitates the unit's own check of its sandbox, though that check passed (its marker is there): the AI host's output is made to mislead; treat the AI host as hostile and do not go on" fetch-failed
+      fi
+      if grep -q 'No such file' "$STATE/fetch.out"; then
+        stop "release $ID is not in the AI host's export folder: ask for it to be exported" fetch-failed
+      fi
+      if grep -q 'No space left' "$STATE/fetch.out"; then
+        stop "the fetch is too large (its tmpfs is full) or has too many entries: the partial fetch was removed" fetch-failed
+      fi
+    elif grep -q 'ah-fetch probe:' "$STATE/fetch.out"; then
+      # No marker: the client never started, so the line is the probe's own.
+      stop "the unit's own check of its sandbox failed (the line that starts '| ah-fetch probe:' above says which): the unit is not what it should be on this host, so nothing was fetched; do not run the fetch until it is" fetch-failed
+    fi
+    case $_rc in
+      124 | 137 | 143)
+        stop "the fetch failed (systemd-run exit $_rc, after $_elapsed s, less than $FETCH_TIMEOUT s: not a timeout; the AI host can choose that exit code, so treat it as a failed fetch of a host that may be hostile): nothing was staged" fetch-failed
+        ;;
+    esac
+    stop "the fetch failed (systemd-run exit $_rc): nothing was staged" fetch-failed
+  fi
+  _only=$(find "$IN" -mindepth 1 -maxdepth 1 -print)
+  [ "$_only" = "$IN/$ID" ] && [ -d "$IN/$ID" ] && [ ! -L "$IN/$ID" ] || stop "the fetch did not make exactly releases/$ID" fetch-failed
+  bounds "$IN"
+  SRC=$IN/$ID
+}
+
+# --- the stage ---------------------------------------------------------------
+make_stage() {
+  shape "$SRC"
+  bounds "$SRC"
+  STAGE=$(mktemp -d "$STATE/$ID.XXXXXXXX") || stop "cannot make a stage in $STATE"
+  # A link is copied as a link and never followed.
+  cp -R -P --preserve=mode "$SRC/." "$STAGE/" || stop "cannot copy the release into the stage"
+  chown -R root:root "$STAGE" || stop "cannot give the stage to root"
+  chmod -R go-w,u-s,g-s,a-t "$STAGE" || stop "cannot make the stage read-only for others"
+  end_fetch
+}
+
+# mf KEY FILE prints the one value of KEY in a MANIFEST.
+mf() {
+  _c=$(grep -c -E "^[[:space:]]*$1[[:space:]]*:" "$2")
+  [ "$_c" = 1 ] || return 1
+  grep -E "^[[:space:]]*$1[[:space:]]*:" "$2" | sed -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# printable FILE: only printable ASCII and newlines.
+printable() {
+  ! grep -a -q '[^ -~]' "$1"
+}
+
+verify_stage() {
+  _d=$STAGE
+  shape "$_d"
+  bounds "$_d"
+  for _f in MANIFEST SHA256SUMS; do
+    [ -f "$_d/$_f" ] && [ ! -L "$_d/$_f" ] || stop "no $_f in the release"
+    [ -z "$(find "$_d/$_f" -size +4096k -print)" ] || stop "$_f is over 4 MiB"
+    printable "$_d/$_f" || stop "control byte in $_f: someone tried to change what the screen shows; treat the AI host as hostile"
+  done
+  if [ -e "$_d/SHA256SUMS.sig" ] || [ -L "$_d/SHA256SUMS.sig" ]; then
+    [ "$1" = sig-ok ] || stop "the AI host sent a SHA256SUMS.sig: a signature never comes from the AI host"
+  fi
+  [ -s "$_d/SHA256SUMS" ] || stop "SHA256SUMS lists no file"
+  _bad=$(grep -n -v -E '^[0-9a-f]{64}  [A-Za-z0-9._/@+-]+$' "$_d/SHA256SUMS" | head -n 1)
+  [ -z "$_bad" ] || stop "bad line ${_bad%%:*} in SHA256SUMS"
+  _bad=$(cut -c67- "$_d/SHA256SUMS" | grep -n -E '(^|/)\.\.?(/|$)|^/|//|/$' | head -n 1)
+  [ -z "$_bad" ] || stop "bad line ${_bad%%:*} in SHA256SUMS: a path with a . or .. part, or a leading, doubled or trailing slash"
+  cut -c67- "$_d/SHA256SUMS" | sort >"$WORK/listed"
+  _all=$(wc -l <"$WORK/listed")
+  _uniq=$(sort -u "$WORK/listed" | wc -l)
+  [ $((_all + 0)) -eq $((_uniq + 0)) ] || stop "a path is listed twice in SHA256SUMS"
+  (cd "$_d" && find . -type f ! -path ./SHA256SUMS ! -path ./SHA256SUMS.sig -printf '%P\n') | sort >"$WORK/have"
+  _p=$(comm -23 "$WORK/have" "$WORK/listed" | head -n 1)
+  [ -z "$_p" ] || stop "file not listed: $(vp "$_p")"
+  _p=$(comm -13 "$WORK/have" "$WORK/listed" | head -n 1)
+  [ -z "$_p" ] || stop "listed file missing: $(vp "$_p")"
+  if ! (cd "$_d" && sha256sum -c --strict --quiet SHA256SUMS) >"$WORK/sums.out" 2>&1; then
+    head -n 20 "$WORK/sums.out" | cat -v | cutlines >&2
+    stop "sha256sum -c failed: the export is wrong or tampered with; do not sign"
+  fi
+  DIGEST=$(sha256sum "$_d/SHA256SUMS" | cut -d' ' -f1)
+
+  # MANIFEST: the id, the counter and the commit.
+  for _k in id counter commit built_on go_version package_snapshot; do
+    mf "$_k" "$_d/MANIFEST" >/dev/null || stop "MANIFEST: $_k is missing or given twice"
+    [ -n "$(mf "$_k" "$_d/MANIFEST")" ] || stop "MANIFEST: $_k is empty"
+  done
+  M_ID=$(mf id "$_d/MANIFEST")
+  M_COUNTER=$(mf counter "$_d/MANIFEST")
+  M_COMMIT=$(mf commit "$_d/MANIFEST")
+  M_GO=$(mf go_version "$_d/MANIFEST")
+  M_BUILT=$(mf built_on "$_d/MANIFEST")
+  M_SNAP=$(mf package_snapshot "$_d/MANIFEST")
+  [ "$M_ID" = "$ID" ] || stop "MANIFEST does not say id: $ID"
+  printf '%s\n' "$M_COUNTER" | grep -Eq '^[0-9]{1,18}$' || stop "MANIFEST: counter is not a number"
+  _idc=${ID%%-*}
+  _short=${ID#*-}
+  NUM=$(num "$_idc")
+  [ "$(num "$M_COUNTER")" = "$NUM" ] || stop "MANIFEST counter $M_COUNTER is not the counter of $ID"
+  printf '%s\n' "$M_COMMIT" | grep -Eq '^[0-9a-f]{7,64}$' || stop "MANIFEST: commit is not lowercase hex"
+  case $M_COMMIT in
+    "$_short"*) ;;
+    *) stop "MANIFEST commit does not start with $_short" ;;
+  esac
+  # The builder's own set for these three (names.go, valuePattern): the switch
+  # takes any text, the builder never writes one with a blank or a mark in it.
+  for _k in go_version built_on package_snapshot; do
+    case $_k in
+      go_version) _val=$M_GO ;;
+      built_on) _val=$M_BUILT ;;
+      *) _val=$M_SNAP ;;
+    esac
+    printf '%s\n' "$_val" | grep -Eq "$VALUE_RE" || stop "MANIFEST: $_k is not 1 to 128 bytes of letters, digits and ._:+-"
+  done
+
+  # The counter: above the highest, and not a big jump.
+  # A missing file is 0 only on a host with no current release; the switch
+  # refuses a host that has one and no highest-counter, and so does this.
+  if [ -L "$HIGHEST_F" ] || { [ -e "$HIGHEST_F" ] && [ ! -f "$HIGHEST_F" ]; }; then
+    stop "highest-counter is not a regular file: ah-switch status says what to do"
+  elif [ -f "$HIGHEST_F" ]; then
+    HI=$(sed 's/[[:space:]]//g' "$HIGHEST_F")
+    printf '%s\n' "$HI" | grep -Eq '^[0-9]{1,18}$' || stop "highest-counter does not hold a counter: ah-switch status says what to do"
+    HI=$(num "$HI")
+  elif [ -e "$CURRENT" ] || [ -L "$CURRENT" ]; then
+    stop "highest-counter is missing but a current release exists: ah-switch status says what to do (it is not 0)"
+  else
+    HI=0
+  fi
+  [ "$NUM" -gt "$HI" ] || stop "counter $NUM is not above the highest, $HI: a higher counter needs a new build"
+  JUMP_OK=
+  if [ $((NUM - HI)) -gt "$MAX_JUMP" ]; then
+    if [ "$JUMP" != "$NUM" ]; then
+      stop "counter jumps from $HI to $NUM: a counter is used for good, and a release's counter is normally one above the last; if the jump is meant, run again with --counter-jump $NUM"
+    fi
+    # What the owner accepted: a kept stage records it for --resume.
+    JUMP_OK=$NUM
+  fi
+}
+
+# --- what changed against the live release -----------------------------------
+text_ok() {
+  # printable ASCII, tab and newline only
+  ! grep -a -q "[^ -~$TAB]" "$1"
+}
+
+# man_pairs FILE prints KEY, a tab and VALUE for each line of a MANIFEST, with
+# blanks trimmed at both ends of each, sorted. A line without a colon is a key
+# of its own with no value, so that any added or removed line shows.
+man_pairs() {
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    case $_l in
+      *:*)
+        _mk=${_l%%:*}
+        _mv=${_l#*:}
+        ;;
+      *)
+        _mk=$_l
+        _mv=
+        ;;
+    esac
+    _mk=${_mk#"${_mk%%[![:space:]]*}"}
+    _mk=${_mk%"${_mk##*[![:space:]]}"}
+    _mv=${_mv#"${_mv%%[![:space:]]*}"}
+    _mv=${_mv%"${_mv##*[![:space:]]}"}
+    [ -n "$_mk$_mv" ] || continue
+    [ -n "$_mk" ] || _mk='(no key)'
+    printf '%s\t%s\n' "$_mk" "$_mv"
+  done <"$1" | sort
+}
+
+# man_vals PAIRS KEY sets MV to the values of KEY in PAIRS (joined by ", "),
+# and MV_N to how many there are.
+man_vals() {
+  MV=
+  MV_N=0
+  while IFS=$TAB read -r _pk _pv; do
+    [ "$_pk" = "$2" ] || continue
+    if [ "$MV_N" = 0 ]; then MV=$_pv; else MV="$MV, $_pv"; fi
+    MV_N=$((MV_N + 1))
+  done <"$1"
+}
+
+# classify_manifest compares MANIFEST with the live one key by key. A change
+# of the value of id, counter or commit is expected. Every other change is
+# unexpected, however small: another key's value (package_snapshot,
+# components, go_version, built_on, ...), a key that is added and a key that
+# is removed (also of those three); each is printed as KEY: OLD -> NEW through
+# the control-byte filter (the live file is not checked for control bytes) and
+# counted.
+classify_manifest() {
+  if [ ! -f "$CURRENT/MANIFEST" ] || [ -L "$CURRENT/MANIFEST" ]; then
+    UNEXPECTED=$((UNEXPECTED + 1))
+    printf '  changed MANIFEST: the live MANIFEST cannot be read, so it is not compared\n' >>"$WORK/unexpected.txt"
+    return 0
+  fi
+  man_pairs "$CURRENT/MANIFEST" >"$WORK/mf.old"
+  man_pairs "$STAGE/MANIFEST" >"$WORK/mf.new"
+  { comm -23 "$WORK/mf.old" "$WORK/mf.new"; comm -13 "$WORK/mf.old" "$WORK/mf.new"; } | cut -f1 | sort -u >"$WORK/mf.keys"
+  _exp=
+  _nk=0
+  while IFS= read -r _k; do
+    [ -n "$_k" ] || continue
+    _nk=$((_nk + 1))
+    man_vals "$WORK/mf.old" "$_k"
+    _ov=$MV
+    _on=$MV_N
+    man_vals "$WORK/mf.new" "$_k"
+    _nv=$MV
+    _nn=$MV_N
+    case $_k in
+      id | counter | commit)
+        if [ "$_on" = 1 ] && [ "$_nn" = 1 ]; then
+          _exp="$_exp $_k "
+          continue
+        fi
+        ;;
+    esac
+    [ "$_on" != 0 ] || _ov='(absent)'
+    [ "$_nn" != 0 ] || _nv='(absent)'
+    UNEXPECTED=$((UNEXPECTED + 1))
+    printf '  MANIFEST %s: %s -> %s\n' "$(vp "$_k")" "$(vp "$_ov")" "$(vp "$_nv")" >>"$WORK/unexpected.txt"
+  done <"$WORK/mf.keys"
+  if [ "$_nk" = 0 ]; then
+    # The sums differ and no key does: the bytes differ in blanks only.
+    UNEXPECTED=$((UNEXPECTED + 1))
+    printf '  changed MANIFEST: same keys and values, different bytes\n' >>"$WORK/unexpected.txt"
+  fi
+  if [ -n "$_exp" ]; then
+    _list=
+    for _k in id counter commit; do
+      case $_exp in
+        *" $_k "*) _list="${_list:+$_list, }$_k" ;;
+      esac
+    done
+    printf '  changed MANIFEST (%s)\n' "$_list" >>"$WORK/expected.txt"
+  fi
+}
+
+# exec_list DIR prints, for every regular file below DIR, its path, a tab and
+# exe or plain: whether any execute bit is set. The switch seals what it
+# imports to 0444 or 0555, so the write bits are no change; whether a file runs
+# is.
+exec_list() {
+  (cd "$1" && {
+    find . -type f -perm /111 -printf '%P\texe\n'
+    find . -type f ! -perm /111 -printf '%P\tplain\n'
+  }) 2>/dev/null | sort
+}
+
+# classify_modes lists every file that both releases have and whose executable
+# bit differs, also when its bytes are the same (a file of share/ made
+# executable changes no sum): each is an unexpected change.
+classify_modes() {
+  [ -d "$CURRENT" ] || return 0
+  exec_list "$CURRENT" >"$WORK/live.modes"
+  exec_list "$STAGE" >"$WORK/new.modes"
+  { comm -23 "$WORK/live.modes" "$WORK/new.modes"; comm -13 "$WORK/live.modes" "$WORK/new.modes"; } | cut -f1 | sort -u >"$WORK/mode.paths"
+  while IFS= read -r _p; do
+    [ -n "$_p" ] || continue
+    _om=
+    _nm=
+    while IFS=$TAB read -r _mp _mm; do
+      [ "$_mp" = "$_p" ] || continue
+      _om=$_mm
+    done <"$WORK/live.modes"
+    while IFS=$TAB read -r _mp _mm; do
+      [ "$_mp" = "$_p" ] || continue
+      _nm=$_mm
+    done <"$WORK/new.modes"
+    # A file that only one of them has is an added or removed file, listed already.
+    [ -n "$_om" ] && [ -n "$_nm" ] || continue
+    [ "$_om" != exe ] || _om=executable
+    [ "$_om" != plain ] || _om="not executable"
+    [ "$_nm" != exe ] || _nm=executable
+    [ "$_nm" != plain ] || _nm="not executable"
+    UNEXPECTED=$((UNEXPECTED + 1))
+    printf '  mode changed %s: %s -> %s\n' "$(vp "$_p")" "$_om" "$_nm" >>"$WORK/unexpected.txt"
+  done <"$WORK/mode.paths"
+}
+
+# classify_folders lists the folders of the stage that the live release does
+# not have and the other way round: each is an unexpected change (the sums
+# list files only, so an empty folder is not in them).
+classify_folders() {
+  [ -d "$CURRENT" ] || return 0
+  (cd "$CURRENT" && find . -mindepth 1 -type d -printf '%P\n') 2>/dev/null | sort >"$WORK/live.dirs"
+  (cd "$STAGE" && find . -mindepth 1 -type d -printf '%P\n') 2>/dev/null | sort >"$WORK/new.dirs"
+  for _which in removed added; do
+    if [ "$_which" = removed ]; then
+      comm -23 "$WORK/live.dirs" "$WORK/new.dirs" >"$WORK/dirs.diff"
+    else
+      comm -13 "$WORK/live.dirs" "$WORK/new.dirs" >"$WORK/dirs.diff"
+    fi
+    while IFS= read -r _p; do
+      [ -n "$_p" ] || continue
+      UNEXPECTED=$((UNEXPECTED + 1))
+      printf '  %s folder %s\n' "$_which" "$(vp "$_p")" >>"$WORK/unexpected.txt"
+    done <"$WORK/dirs.diff"
+  done
+}
+
+UNEXPECTED=0
+classify() {
+  LIVE_SUMS=$CURRENT/SHA256SUMS
+  LIVE_ID=
+  LIVE_SIGNED=no
+  if [ -f "$LIVE_SUMS" ]; then
+    sort "$LIVE_SUMS" >"$WORK/live"
+    LIVE_ID=$(mf id "$CURRENT/MANIFEST" 2>/dev/null) || LIVE_ID=
+    valid_id "$LIVE_ID" || LIVE_ID=
+    [ ! -f "$CURRENT/SHA256SUMS.sig" ] || LIVE_SIGNED=yes
+  else
+    : >"$WORK/live"
+  fi
+  sort "$STAGE/SHA256SUMS" >"$WORK/new"
+  { comm -23 "$WORK/live" "$WORK/new"; comm -13 "$WORK/live" "$WORK/new"; } | cut -c67- | sort -u >"$WORK/changed"
+  cut -c67- "$WORK/live" | sort >"$WORK/live.paths"
+  cut -c67- "$WORK/new" | sort >"$WORK/new.paths"
+  : >"$WORK/expected.txt"
+  : >"$WORK/unexpected.txt"
+  UNEXPECTED=0
+  while IFS= read -r _p; do
+    [ -n "$_p" ] || continue
+    _inlive=0
+    _innew=0
+    grep -qxF -- "$_p" "$WORK/live.paths" && _inlive=1
+    grep -qxF -- "$_p" "$WORK/new.paths" && _innew=1
+    _kind=changed
+    [ "$_inlive" = 1 ] || _kind=added
+    [ "$_innew" = 1 ] || _kind=removed
+    _vp=$(vp "$_p")
+    if [ "$_p" = MANIFEST ]; then
+      # Compared key by key; only the id, counter and commit may differ.
+      if [ "$_kind" = changed ]; then
+        classify_manifest
+      else
+        printf '  %s %s\n' "$_kind" "$_vp" >>"$WORK/expected.txt"
+      fi
+      continue
+    fi
+    case $_p in
+      etc/systemd/*)
+        if [ "$_kind" = changed ] && [ -n "$LIVE_ID" ] &&
+          sed "s/$LIVE_ID/$ID/g" "$CURRENT/$_p" | cmp -s - "$STAGE/$_p"; then
+          printf '  %s %s (only the release id differs)\n' "$_kind" "$_vp" >>"$WORK/expected.txt"
+          continue
+        fi
+        ;;
+    esac
+    UNEXPECTED=$((UNEXPECTED + 1))
+    # An added file that can run says so.
+    _exe=
+    if [ "$_kind" = added ] && [ -n "$(find "$STAGE/$_p" -maxdepth 0 -type f -perm /111 -print 2>/dev/null)" ]; then
+      _exe=" (executable)"
+    fi
+    case $_p in
+      bin/*)
+        printf '  %s %s%s (a program: not shown)\n' "$_kind" "$_vp" "$_exe" >>"$WORK/unexpected.txt"
+        continue
+        ;;
+    esac
+    _old=$CURRENT/$_p
+    _new=$STAGE/$_p
+    [ "$_inlive" = 1 ] || _old=/dev/null
+    [ "$_innew" = 1 ] || _new=/dev/null
+    # A text file is shown as a diff. A file with any byte but printable
+    # ASCII, tab and newline is not shown, and neither is a large one.
+    _why=
+    for _f in "$_old" "$_new"; do
+      [ "$_f" != /dev/null ] || continue
+      if [ -n "$(find "$_f" -size +64k -print)" ]; then
+        _why="too large to show"
+        break
+      fi
+      if ! text_ok "$_f"; then
+        _why="holds control bytes"
+        break
+      fi
+    done
+    if [ -z "$_why" ]; then
+      printf '  %s %s%s\n' "$_kind" "$_vp" "$_exe" >>"$WORK/unexpected.txt"
+      diff -u --label "live/$_vp" --label "new/$_vp" "$_old" "$_new" | cat -v >>"$WORK/unexpected.txt"
+    else
+      printf '  %s %s%s: changed, %s: not shown\n' "$_kind" "$_vp" "$_exe" "$_why" >>"$WORK/unexpected.txt"
+    fi
+  done <"$WORK/changed"
+  classify_modes
+  classify_folders
+}
+
+show_release() {
+  classify
+  say ""
+  say "release:          $ID"
+  say "counter: $HI -> $NUM"
+  say "commit:           $(v "$M_COMMIT")"
+  say "go_version:       $(v "$M_GO")"
+  say "built_on:         $(v "$M_BUILT")"
+  say "package_snapshot: $(v "$M_SNAP")"
+  say "SHA256SUMS sha256: $DIGEST"
+  if [ -n "$LIVE_ID" ]; then
+    say "live release:     $LIVE_ID (signed: $LIVE_SIGNED)"
+  else
+    say "live release:     none found"
+  fi
+  say "highest counter:   $HI"
+  say "changes against the live release:"
+  say " expected:"
+  cat "$WORK/expected.txt"
+  say " unexpected:"
+  cat "$WORK/unexpected.txt"
+  unexpected_summary
+}
+
+# unexpected_summary says how many unexpected changes there are.
+unexpected_summary() {
+  if [ "$UNEXPECTED" = 0 ]; then
+    say "no unexpected change"
+  else
+    say "$UNEXPECTED unexpected changes: read each one, or compare a second builder's digest, before signing"
+  fi
+}
+
+# ask PROMPT reads one line into ANSWER. What was typed is never printed,
+# logged or passed on.
+ask() {
+  printf '%s' "$1"
+  ANSWER=
+  IFS= read -r ANSWER || ANSWER=
+}
+
+# keep_stage keeps the stage on purpose, with its marker, for --resume.
+keep_stage() {
+  _marker=$STAGE.kept
+  printf '%s\n' "$DIGEST" >"$_marker" || stop "cannot write the marker of the kept stage"
+  # An accepted counter jump goes in the marker (the counter itself, which the
+  # owner named), so that --resume does not need the flag again.
+  if [ -n "$JUMP_OK" ]; then
+    printf 'counter-jump=%s\n' "$JUMP_OK" >>"$_marker" || stop "cannot write the marker of the kept stage"
+  fi
+  KEEP=1
+}
+
+# --- the signature -----------------------------------------------------------
+verify_sig() {
+  _out=$(ssh-keygen -Y verify -f "$SIGNERS" -I "$SIGN_PRINCIPAL" -n "$SIGN_NS" -s "$STAGE/SHA256SUMS.sig" <"$STAGE/SHA256SUMS" 2>&1)
+  _rc=$?
+  [ "$_rc" -eq 0 ] && printf '%s\n' "$_out" | grep -q "^Good \"$SIGN_NS\" signature for $SIGN_PRINCIPAL"
+}
+
+sign_stage() {
+  say "signing SHA256SUMS: ssh-keygen asks for the passphrase of the key; type it there"
+  if ! env -i PATH="$PATH" LC_ALL=C ssh-keygen -Y sign -f "$SIGN_KEY_F" -n "$SIGN_NS" "$STAGE/SHA256SUMS"; then
+    rm -f "$STAGE/SHA256SUMS.sig"
+    keep_stage
+    stop "nothing was signed; the stage is kept: run ah-fetch --resume $ID and type the passphrase again" kept
+  fi
+  if ! verify_sig; then
+    rm -f "$STAGE/SHA256SUMS.sig"
+    keep_stage
+    stop "signature does not verify against allowed_signers for $SIGN_PRINCIPAL: the .sig was removed; fix the signers file as root, then run ah-fetch --resume $ID" kept
+  fi
+  say "signature verified: Good \"$SIGN_NS\" signature for $SIGN_PRINCIPAL"
+}
+
+# --- the switch --------------------------------------------------------------
+dry_run() {
+  say "dry run: ah-switch --dry --from STAGE $ID"
+  "$SWITCH" --dry --from "$STAGE" "$ID" >"$WORK/dry.out" 2>&1 </dev/null 9>&-
+  _rc=$?
+  head -c 65536 "$WORK/dry.out" | cat -v
+  if [ "$_rc" -ne 0 ]; then
+    keep_stage
+    stop "the dry run failed (ah-switch exit $_rc); nothing changed and the signed stage is kept: fix the host file it names, then ah-fetch --resume $ID, or ah-fetch --drop $ID if the fault is in the release" kept
+  fi
+}
+
+# stream_vis copies standard input to the terminal with control bytes made
+# visible. It never ends early and never fails, so that a terminal that went
+# away cannot break the pipe of a switch that is still working.
+stream_vis() {
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    printf '%s\n' "$_l" | cat -v 2>/dev/null || :
+  done
+}
+
+real_switch() {
+  say "switching: ah-switch --from STAGE $ID (hangup, interrupt and terminate are ignored until it ends)"
+  trap '' HUP INT TERM
+  RESULT=switch-failed
+  { "$SWITCH" --from "$STAGE" "$ID" </dev/null 2>&1 9>&-; echo "$?" >"$WORK/switch.rc"; } | stream_vis
+  trap 'sig_exit 129' HUP
+  trap 'sig_exit 130' INT
+  trap 'sig_exit 143' TERM
+  _rc=$(cat "$WORK/switch.rc" 2>/dev/null)
+  _rc=${_rc:-1}
+  say ""
+  say "ah-switch status:"
+  "$SWITCH" status </dev/null 2>&1 | stream_vis
+  if [ "$_rc" -ne 0 ]; then
+    stop "the switch failed (ah-switch exit $_rc): see DEPLOY.md, \"When a step fails\"; the stage was removed" switch-failed
+  fi
+  RESULT=switched
+  say ""
+  say "type the ack that status prints, in your own words: this helper never types it"
+}
+
+# --- the run ------------------------------------------------------------------
+case $MODE in
+  pull)
+    do_fetch
+    make_stage
+    verify_stage no-sig
+    ;;
+  local)
+    SRC=$LOCAL_DIR
+    make_stage
+    verify_stage no-sig
+    ;;
+  resume)
+    kept_stage
+    _kdigest=$(head -n 1 "$STAGE.kept" 2>/dev/null)
+    # A counter jump the owner accepted when the stage was kept stands; the
+    # same check of the counter still runs.
+    _kjump=$(sed -n 's/^counter-jump=\([0-9]\{1,18\}\)$/\1/p' "$STAGE.kept" 2>/dev/null | head -n 1)
+    [ -z "$_kjump" ] || [ -n "$JUMP" ] || JUMP=$(num "$_kjump")
+    verify_stage sig-ok
+    [ "$_kdigest" = "$DIGEST" ] || stop "the kept stage changed since it was kept: SHA256SUMS is not the one in its marker"
+    ;;
+esac
+
+show_release
+if [ ! -e "$STAGE/SHA256SUMS.sig" ]; then
+  # The two numbers that matter, again, where the owner decides.
+  say ""
+  say "SHA256SUMS sha256: $DIGEST"
+  unexpected_summary
+  ask "type the release ID to sign it (anything else removes the stage and signs nothing): "
+  [ "$ANSWER" = "$ID" ] || stop "not signed: the stage was removed"
+  TYPED=1
+  sign_stage
+else
+  [ -f "$STAGE/SHA256SUMS.sig" ] && [ ! -L "$STAGE/SHA256SUMS.sig" ] || stop "SHA256SUMS.sig is not a regular file"
+  verify_sig || {
+    rm -f "$STAGE/SHA256SUMS.sig"
+    keep_stage
+    stop "the signature of the kept stage does not verify: the .sig was removed; run ah-fetch --resume $ID to sign again" kept
+  }
+  say "signature verified: Good \"$SIGN_NS\" signature for $SIGN_PRINCIPAL"
+fi
+dry_run
+ask "type the release ID again to switch (anything else keeps the signed stage for ah-fetch --resume $ID): "
+if [ "$ANSWER" != "$ID" ]; then
+  keep_stage
+  stop "not switched: the signed stage is kept for ah-fetch --resume $ID (or ah-fetch --drop $ID)" kept
+fi
+TYPED=$((TYPED + 1))
+real_switch
+exit 0

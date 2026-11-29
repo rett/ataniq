@@ -2,6 +2,8 @@
 # ../README.md). One package name per line, as pacman names it; blank lines
 # and lines starting with '#' are ignored.
 #
-# Empty on purpose: the lead fills it from the host's baseline at deploy
-# time. While it is empty, packages are not enforced and the check prints
-# "NOTE packages not enforced"; forbidden-packages.list still applies.
+# Empty on purpose, by the owner's rule: the package allowlist is not a
+# control of this host. While it is empty the check prints
+# "NOTE packages not enforced", with or without --require-policy, and an
+# installed package that is not listed is a note, never a hit. The
+# forbidden-packages.list still applies: a package named there is a hit.

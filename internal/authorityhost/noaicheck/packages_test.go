@@ -73,12 +73,15 @@ func TestCheckPackages(t *testing.T) {
 	}
 }
 
+// The package allowlist stays empty by rule: with RequirePolicy an empty
+// packages.allow is still only the note, never a policy hit, and the run
+// stays complete; a forbidden package is a hit either way.
 func TestCheckPackagesRequirePolicy(t *testing.T) {
 	c := cleanFixture(t).checker(testLists())
 	c.RequirePolicy = true
 	c.CheckPackages()
 	r := c.Report()
-	if want := []Hit{{KindPolicy, FilePackagesAllow, DetailEmpty}}; !reflect.DeepEqual(r.Hits, want) || len(r.Notes) != 0 || r.Complete {
+	if len(r.Hits) != 0 || !reflect.DeepEqual(r.Notes, []string{NotePackagesNotEnforced}) || !r.Complete {
 		t.Errorf("%+v", r)
 	}
 }

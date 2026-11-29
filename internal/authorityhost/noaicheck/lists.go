@@ -37,7 +37,8 @@ type Lists struct {
 	// ForbiddenPackages are packages the host never needs; one installed is
 	// a hit even while the package allowlist is empty.
 	ForbiddenPackages []string
-	// PackagesAllow is the package allowlist; empty means not enforced yet.
+	// PackagesAllow is the package allowlist; it stays empty by rule, which
+	// means not enforced (only a note).
 	PackagesAllow []string
 	// UnitsAllow is the allowlist of enabled units; empty allows none.
 	UnitsAllow []string

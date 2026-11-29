@@ -4,7 +4,7 @@
 //
 //	ah-release build --out DIR --counter N --commit SHA --go-version V --built-on CLASS --package-snapshot S --bin FILE... --src deploy/authority-host [--components static]
 //	ah-release check [--no-noaicheck] [--root DIR] [--require-policy] DIR/<id>
-//	ah-release baseline --src DIR --units FILE --ports FILE --packages FILE --nft FILE [--out DIR] [--stamp TEXT] [--require-default-deny]
+//	ah-release baseline --src DIR --units FILE --ports FILE [--packages FILE] --nft FILE [--out DIR] [--stamp TEXT] [--require-default-deny]
 //
 // Exit codes: 0 ok, 1 refused or check failed (FAIL lines), 2 usage.
 package main
@@ -34,7 +34,7 @@ func main() {
 
 const usage = `usage: ah-release build --out DIR --counter N --commit SHA --go-version V --built-on CLASS --package-snapshot S --bin FILE... --src DIR [--components static]
        ah-release check [--no-noaicheck] [--root DIR] [--require-policy] DIR/ID
-       ah-release baseline --src DIR --units FILE --ports FILE --packages FILE --nft FILE [--out DIR] [--stamp TEXT] [--require-default-deny]
+       ah-release baseline --src DIR --units FILE --ports FILE [--packages FILE] --nft FILE [--out DIR] [--stamp TEXT] [--require-default-deny]
 `
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -170,7 +170,7 @@ func baseline(args []string, stdout, stderr io.Writer, bad func(string) int) int
 	src := fs.String("src", "", "the deployment source folder, deploy/authority-host")
 	units := fs.String("units", "", "the file of unit names, one per line")
 	ports := fs.String("ports", "", "the file of listening TCP ports, one per line")
-	packages := fs.String("packages", "", "the output of pacman -Qq")
+	packages := fs.String("packages", "", "the output of pacman -Qq; optional, the package allowlist is empty by rule")
 	nft := fs.String("nft", "", "the output of nft list ruleset")
 	out := fs.String("out", "", "the folder made (default: a new folder of the temporary folder)")
 	stamp := fs.String("stamp", "", "a text, a date, the headers of the filled files carry")
