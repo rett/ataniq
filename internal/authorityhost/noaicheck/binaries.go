@@ -65,48 +65,109 @@ func inNodeBin(rel string) bool {
 	return path.Base(dir) == ".bin" && path.Base(path.Dir(dir)) == "node_modules"
 }
 
-// scanBinaries looks, once per run, through every place binaries are
-// looked for (see CheckBinaries). It keeps the paths of the entries named
-// like an agent tool or an installer, not the entries themselves; the walks
-// stream each folder, so a wide folder costs time, not memory.
-func (c *Checker) scanBinaries() {
+// binMatcher keeps the paths of the entries named like an agent tool or an
+// installer, not the entries themselves.
+type binMatcher struct{ c *Checker }
+
+func (m binMatcher) keep(dst *[]string, rel string) {
+	if m.c.t.b.hold(int64(len(rel)) + 32) {
+		*dst = append(*dst, rel)
+	}
+}
+
+func (m binMatcher) match(e *wentry) {
+	if slices.Contains(m.c.lists.AINames, e.name) {
+		m.keep(&m.c.binHits, e.rel)
+	}
+	if slices.Contains(ToolNames, e.name) {
+		m.keep(&m.c.toolHits, e.rel)
+	}
+}
+
+// scanDirectBinaries looks, once per run, for an agent tool or an installer
+// in the places where one is put to be run, which are few and known: every
+// folder of the PATH inventory (see pathDirs, which holds the fixed system
+// bin folders, BinDirs) and each home's bin folders. It is a bounded lookup:
+// in each folder it asks for each executable name of ai-names.list and each
+// of ToolNames by name (an lstat of the entry, so a file, a link or a folder
+// of that name is a hit) and never lists the folder, so a folder planted
+// with a million entries costs nothing here and cannot hide a name from it.
+// These are direct AI tests and run before any open-ended walk (see RunPhase
+// and scanOpenBinaries). A folder it cannot look into is "unreadable".
+func (c *Checker) scanDirectBinaries() {
 	if c.binScanned {
 		return
 	}
 	c.binScanned = true
-	keep := func(dst *[]string, rel string) {
-		if c.t.b.hold(int64(len(rel)) + 32) {
-			*dst = append(*dst, rel)
+	for _, dir := range c.pathDirs() {
+		c.lookup(dir)
+	}
+	for _, home := range c.homeFolders() {
+		for _, d := range homeBinDirs {
+			c.lookup(path.Join(home, d))
 		}
 	}
-	match := func(e *wentry) {
-		if slices.Contains(c.lists.AINames, e.name) {
-			keep(&c.binHits, e.rel)
-		}
-		if slices.Contains(ToolNames, e.name) {
-			keep(&c.toolHits, e.rel)
+}
+
+// lookup asks the folder dir (a link is followed) for each name the check
+// knows (see scanDirectBinaries), with one lstat each, charged to the run's
+// entries. A folder that is not there or not a folder has nothing in it; one
+// that cannot be searched is the hit "unreadable", once.
+func (c *Checker) lookup(dir string) {
+	p, err := c.t.resolve(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return
+	case err != nil:
+		c.unreadable(dir, err)
+		return
+	}
+	m := binMatcher{c}
+	for _, set := range []struct {
+		names []string
+		dst   *[]string
+	}{{c.lists.AINames, &c.binHits}, {ToolNames, &c.toolHits}} {
+		for _, name := range set.names {
+			if !c.t.b.entry() {
+				return
+			}
+			rel := path.Join(p, name)
+			switch _, err := c.t.r.Lstat(rel); {
+			case err == nil:
+				m.keep(set.dst, rel)
+			case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+			default:
+				c.unreadable(p, err)
+				return
+			}
 		}
 	}
-	one := func(e *wentry) bool { match(e); return false }
-	all := func(e *wentry) bool { match(e); return true }
+}
+
+// scanOpenBinaries looks, once per run and after every direct test, through
+// the open-ended places: the folders searched completely, at every depth
+// (WholeTrees, the node_modules/.bin folders of the global module folder),
+// the immediate subfolders of the system's bin folders (BinParents), and in
+// each home the install folders of the tool managers (a link to elsewhere is
+// followed) and the home as a whole, where a regular executable named like
+// an agent tool is a hit at any depth and a folder named "bin" is one up to
+// homeBinDepth levels down. Whatever it cannot finish is an incomplete
+// hit, not a reason for a direct test to be skipped.
+func (c *Checker) scanOpenBinaries() {
+	if c.binWalked {
+		return
+	}
+	c.binWalked = true
+	if testHookOpenWalks != nil {
+		testHookOpenWalks(c)
+	}
+	m := binMatcher{c}
+	all := func(e *wentry) bool { m.match(e); return true }
 	nodeBins := func(e *wentry) bool {
 		if inNodeBin(e.rel) {
-			match(e)
+			m.match(e)
 		}
 		return true
-	}
-
-	for _, dir := range c.pathDirs() {
-		c.walk(dir, 1, one)
-	}
-	for _, dir := range BinParents {
-		c.walk(dir, 2, func(e *wentry) bool {
-			if e.depth == 2 {
-				match(e)
-				return false
-			}
-			return e.isDir()
-		})
 	}
 	for _, dir := range WholeTrees {
 		c.walk(dir, treeDepth, all)
@@ -114,7 +175,22 @@ func (c *Checker) scanBinaries() {
 	for _, dir := range nodeModuleRoots {
 		c.walk(dir, treeDepth, nodeBins)
 	}
+	for _, dir := range BinParents {
+		c.walk(dir, 2, func(e *wentry) bool {
+			if e.depth == 2 {
+				m.match(e)
+				return false
+			}
+			return e.isDir()
+		})
+	}
 	for _, home := range c.homeFolders() {
+		// The whole-home walk below does not follow a link: an install
+		// folder that is one is walked where it leads, and one that is
+		// not is walked once, there (see walkLinked).
+		for _, d := range homeInstallDirs {
+			c.walkLinked(path.Join(home, d), treeDepth, all)
+		}
 		var installs []string
 		for _, d := range homeInstallDirs {
 			installs = append(installs, path.Join(home, d)+"/")
@@ -125,22 +201,45 @@ func (c *Checker) scanBinaries() {
 			case path.Base(parent) == "bin" && e.depth-1 <= homeBinDepth,
 				inNodeBin(e.rel),
 				slices.ContainsFunc(installs, func(p string) bool { return strings.HasPrefix(e.rel, p) }):
-				match(e)
+				m.match(e)
 			case e.isRegular() && slices.Contains(c.lists.AINames, e.name):
-				if m, err := statAt(e.dirfd, e.name); err == nil && m.Type() == 0 && m&0o111 != 0 {
-					keep(&c.binHits, e.rel)
+				if st, err := statAt(e.dirfd, e.name); err == nil && st.Type() == 0 && st&0o111 != 0 {
+					m.keep(&c.binHits, e.rel)
 				}
 			}
 			return true
 		})
-		// The home's walk does not follow links: a bin or install folder
-		// that is a link to elsewhere is walked where it leads.
-		for _, d := range homeBinDirs {
-			c.walkLinked(path.Join(home, d), 1, one)
-		}
-		for _, d := range homeInstallDirs {
-			c.walkLinked(path.Join(home, d), treeDepth, all)
-		}
+	}
+}
+
+// walkLinked walks rel when a link is on its way (it resolves elsewhere)
+// or it cannot be resolved for another reason than not being there; a
+// folder reached without a link is covered by the walk it is in.
+func (c *Checker) walkLinked(rel string, maxDepth int, visit func(e *wentry) bool) {
+	p, err := c.t.resolve(rel)
+	if err == nil && p == clean(rel) {
+		return
+	}
+	c.walk(rel, maxDepth, visit)
+}
+
+// testHookOpenWalks, set by a test only, runs when the open-ended walks
+// begin, where a test spends the run's time.
+var testHookOpenWalks func(c *Checker)
+
+// scanBinaries is the direct places and then the open-ended ones.
+func (c *Checker) scanBinaries() {
+	c.scanDirectBinaries()
+	c.scanOpenBinaries()
+}
+
+// reportBinaries records the hits of the entries the scans kept so far.
+func (c *Checker) reportBinaries() {
+	for _, rel := range c.binHits {
+		c.hit(KindBinary, show(rel), "")
+	}
+	for _, rel := range c.toolHits {
+		c.hit(KindTool, show(rel), "")
 	}
 }
 
@@ -184,7 +283,7 @@ func (c *Checker) pathDirs() []string {
 		}
 		if f.r == nil {
 			if f.err != nil {
-				c.unreadable(orElse(f.p, f.rel), f.err)
+				c.unreadable(f.rel, f.err)
 			}
 			continue
 		}
@@ -195,7 +294,7 @@ func (c *Checker) pathDirs() []string {
 				return !b.out()
 			})
 			if !ok {
-				c.hit(KindIncomplete, PathPATH, show(f.p))
+				c.hit(KindIncomplete, PathPATH, f.at)
 			}
 			if b.out() {
 				break
@@ -203,17 +302,6 @@ func (c *Checker) pathDirs() []string {
 		}
 	}
 	return dirs
-}
-
-// walkLinked walks rel when a link is on its way (it resolves elsewhere)
-// or it cannot be resolved for another reason than not being there; a
-// folder reached without a link is covered by the walk it is in.
-func (c *Checker) walkLinked(rel string, maxDepth int, visit func(e *wentry) bool) {
-	p, err := c.t.resolve(rel)
-	if err == nil && p == clean(rel) {
-		return
-	}
-	c.walk(rel, maxDepth, visit)
 }
 
 // CheckBinaries is check 1: a file, link or folder named exactly like an

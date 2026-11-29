@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -20,6 +21,14 @@ const PathEnvSyntax = "env-syntax"
 // sources a file by a path the check cannot resolve:
 // "HIT incomplete env-source <file>".
 const PathEnvSource = "env-source"
+
+// PathEnvXDG is the name of the incomplete hit for a profile that sets
+// XDG_CONFIG_HOME to a value the check cannot use (one it cannot resolve,
+// or one given by a file reached only by sourcing, after the sources were
+// resolved): "HIT incomplete env-xdg <file>". It is never waivable: whether
+// the folders below that variable were scanned depends on other files, not
+// on the bytes of this one, so no hash of this file pins it.
+const PathEnvXDG = "env-xdg"
 
 // envFile is a file that sets variables, and the syntax it is read in.
 type envFile struct {
@@ -100,8 +109,8 @@ const PathEnvFile = "env-file"
 // it) and each file a profile sources (see startup and sourcePaths: a
 // literal absolute path, or one that starts with $HOME, ~ or
 // $XDG_CONFIG_HOME, resolved in each home; a path the check cannot resolve
-// is the hit "incomplete env-source <file>", never passed over, except
-// in a function body, where it is the note "deferred-source <file>"). A
+// is the hit "incomplete env-source <file>", never passed over, one in a
+// function body included). A
 // required EnvironmentFile= that is not there is the hit
 // "incomplete env-file <path>"; an optional one ('-') is passed over.
 //
@@ -171,11 +180,13 @@ func (s *envScan) drain() {
 // manager's context (a manager configuration file); once per file.
 func (s *envScan) scan(rel string, syn envSyntax) {
 	p, r := s.parse(rel, syn)
-	if r == nil || s.done[p] {
+	// A file is queued from once per syntax: the same file read in another
+	// syntax is another parse, with its own EnvironmentFile= lines.
+	if r == nil || s.done[parseKey(syn, p)] {
 		return
 	}
-	s.done[p] = true
-	s.envFiles(show(p), r.files, manager{})
+	s.done[parseKey(syn, p)] = true
+	s.envFiles(show(clean(rel)), r.files, manager{})
 }
 
 // unit reads the files systemd reads for one unit in the manager m, in
@@ -193,11 +204,11 @@ func (s *envScan) unit(files []string, m manager) {
 	s.done[key] = true
 	var refs []unitRef
 	for _, f := range files {
-		p, r := s.parse(f, syntaxSystemd)
+		_, r := s.parse(f, syntaxSystemd)
 		if r == nil {
 			continue
 		}
-		refs = appendUnitRefs(refs, show(p), r)
+		refs = appendUnitRefs(refs, show(clean(f)), r)
 	}
 	for _, x := range refs {
 		s.envFiles(x.unit, []envRef{x.envRef}, m)
@@ -225,11 +236,26 @@ func appendUnitRefs(refs []unitRef, shown string, r *envParse) []unitRef {
 	return refs
 }
 
+// parseKey is the key of what the file at the resolved path p sets in the
+// syntax syn, in the run's parse cache and the marks of what was scanned.
+// A file is a different parse in each syntax (a profile reached as an
+// EnvironmentFile=, a unit linked as a startup file): a mark or a cache
+// entry of one syntax never stands for another, whichever scan reads the
+// file first.
+func parseKey(syn envSyntax, p string) string {
+	return strconv.Itoa(int(syn)) + "\x00" + p
+}
+
 // parse resolves the file rel of the root and returns its resolved path
 // and what it sets in the syntax syn, read and parsed once per run: its
-// provider-key names are reported, and its syntax trouble too, on the
-// first read. A file that cannot be read is reported and nil; so is a
-// masked file (a link to /dev/null), which is empty.
+// provider-key names are reported, and its syntax trouble too, for each name
+// the file is reached by (the first read, and a later access by another
+// name served from the cache). The hits name the path the file was reached
+// by, not its resolved path, which is the name a waiver gives it and is
+// judged by (see Checker.waived); the read log keeps that name as an alias
+// of the path it logs the read under, on every access. A file that cannot
+// be read is reported and nil; so is a masked file (a link to /dev/null),
+// which is empty.
 func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	c := s.c
 	p, err := c.t.resolve(rel)
@@ -240,36 +266,41 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	if p == "dev/null" {
 		return p, nil
 	}
-	// A systemd file may also be a linked startup file, parsed in another syntax.
-	key := p
-	if syn == syntaxSystemd {
-		key = "systemd\x00" + p
-	}
+	at := show(clean(rel))
+	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
+	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
+	key := parseKey(syn, p)
 	if r := c.parsed[key]; r != nil {
+		s.report(at, r)
 		return p, r
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
 	if err != nil {
-		c.unreadable(p, err)
+		c.unreadable(rel, err)
 		return p, nil
 	}
 	r := &envParse{}
 	text := string(data)
 	if syn == syntaxSystemd && !HostUnitTextSafe(text) {
-		c.hit(KindUnit, show(p), UnitSyntax)
+		c.hit(KindUnit, at, UnitSyntax)
 	} else {
 		*r = parseEnv(syn, text, strings.HasSuffix(p, ".fish"))
 	}
 	if c.t.b.hold(int64(len(key)) + r.cost()) {
 		c.parsed[key] = r
 	}
+	s.report(at, r)
+	return p, r
+}
+
+// report gives the hits of what a file sets (see parse) under the name at.
+func (s *envScan) report(at string, r *envParse) {
 	for _, n := range r.names {
-		c.hit(KindEnv, show(p), n)
+		s.c.hit(KindEnv, at, n)
 	}
 	if r.bad {
-		c.hit(KindIncomplete, PathEnvSyntax, show(p))
+		s.c.hit(KindIncomplete, PathEnvSyntax, at)
 	}
-	return p, r
 }
 
 // envFiles queues the files a unit's EnvironmentFile= lines name, in the

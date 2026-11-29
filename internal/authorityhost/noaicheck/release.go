@@ -48,8 +48,9 @@ const PathReleaseSyntax = "release-syntax"
 //     which describe the services the switch has not started yet, and
 //     not the installed packages against packages.allow, which the
 //     switch's package step changes after this phase (with
-//     RequirePolicy an empty ports.allow, packages.allow and a missing
-//     nft.digest are still hits: the release must carry them);
+//     RequirePolicy an empty ports.allow and a missing nft.digest are
+//     still hits: the release must carry them; an empty packages.allow
+//     is the rule and only a note);
 //   - post, after a switch: all of pre, and the listening ports and the
 //     firewall digest against listing;
 //   - full, the default, a check of the host as it is: every check of the
@@ -59,35 +60,56 @@ const PathReleaseSyntax = "release-syntax"
 // release is the release folder; its etc/ is read in pre and post. An
 // unknown phase, or a release folder that cannot be opened in pre or post,
 // is an error and no report.
+//
+// The order is the rule that keeps the check from being blinded. The direct
+// AI tests come first, each to completion on a budget of its own (see
+// Checker.stage), before any open-ended walk: the release's own units, the
+// running processes, the installed packages (the forbidden ones), the
+// startup files and the credential paths of each home, the executable names
+// in every folder of the PATH inventory (the system's bin folders among
+// them) and in each home's bin folders, which are asked for each name and
+// never listed, the environment files, and the enabled units. Only then the
+// open-ended walks (/usr/local, /opt, the node_modules folders, the
+// subfolders of the system's bin folders, each home's install folders and
+// every home as a whole), the listening ports and the firewall digest, on
+// the run's own budget. A tree that is nested
+// or wide enough to spend that budget can therefore not make a running
+// agent, a forbidden package or a planted binary go unreported: it adds
+// "incomplete budget" to the hits, and the report still lists what the
+// direct tests found.
 func (c *Checker) RunPhase(phase, release string, listing []byte) (Report, error) {
+	var err error
 	switch phase {
 	case PhasePre, PhasePost:
-		if err := c.CheckRelease(release); err != nil {
+		c.stage(func() { err = c.CheckRelease(release) })
+		if err != nil {
 			return Report{}, err
 		}
 	case PhaseFull:
 	default:
 		return Report{}, fmt.Errorf("unknown phase %s", Field(phase))
 	}
-	c.CheckBinaries()
-	c.CheckTools()
-	c.CheckCredentials()
-	c.CheckEnv()
-	c.CheckProcesses()
-	c.checkUnits(phase == PhasePost && c.witnessRelease)
+	c.stage(c.CheckProcesses)
+	c.stage(func() { c.checkPackages(phase != PhasePre) })
+	c.stage(func() { c.homeFolders(); c.startup() })
+	c.stage(c.CheckCredentials)
+	c.stage(func() { c.scanDirectBinaries(); c.reportBinaries() })
+	c.stage(c.CheckEnv)
+	c.stage(func() { c.checkUnits(phase == PhasePost && c.witnessRelease) })
+
+	// The open-ended walks, then what describes the services and the
+	// firewall.
+	c.scanOpenBinaries()
+	c.reportBinaries()
 	if phase == PhasePre {
 		if len(c.lists.PortsAllow) == 0 && c.RequirePolicy {
 			c.notEnforced(FilePortsAllow, DetailEmpty, "")
 		}
-	} else {
-		c.CheckPorts()
-	}
-	c.checkPackages(phase != PhasePre)
-	if phase == PhasePre {
 		if c.lists.NFTDigest == "" && c.RequirePolicy {
 			c.notEnforced(FileNFTDigest, DetailMissing, "")
 		}
 	} else {
+		c.CheckPorts()
 		c.CheckNFT(listing)
 	}
 	r := c.Report()
@@ -121,8 +143,8 @@ func (c *Checker) CheckRelease(dir string) error {
 		return err
 	}
 	defer r.Close()
-	rt := &tree{r: r, b: c.t.b}
 	disp := c.releaseDisplay(dir)
+	rt := &tree{r: r, b: c.t.b, reads: c.t.reads, prefix: disp}
 	at := func(rel string) string { return disp + "/" + clean(rel) }
 	fail := func(rel string, err error) {
 		switch {
@@ -130,7 +152,7 @@ func (c *Checker) CheckRelease(dir string) error {
 		case errors.Is(err, errUntyped):
 			c.hit(KindIncomplete, at(rel), DetailType)
 		default:
-			c.hit(KindUnreadable, at(rel), describe(err))
+			c.emit(KindUnreadable, at(rel), describe(err), errors.Is(err, errTooLarge))
 		}
 	}
 	walk := func(start string, visit func(e *wentry)) {
@@ -186,7 +208,7 @@ func (c *Checker) CheckRelease(dir string) error {
 	}
 	walk(".", func(e *wentry) {
 		if e.isLink() {
-			c.hit(KindIncomplete, at(e.rel), "release-symlink")
+			c.hit(KindIncomplete, at(e.rel), DetailReleaseSymlink)
 			return
 		}
 		if !strings.HasPrefix(e.rel, releaseUnits+"/") {
@@ -286,7 +308,7 @@ func (c *Checker) CheckRelease(dir string) error {
 				c.hit(KindIncomplete, PathReleaseSyntax, at(p))
 			}
 			if !strings.HasSuffix(p, ".json") {
-				imports.followImports(at(p), string(data), "", 0)
+				imports.followImports(at(p), string(data), "", 0, true)
 			}
 		})
 	}

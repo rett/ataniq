@@ -31,29 +31,31 @@ const (
 // desc file in the pacman database, var/lib/pacman/local) that is named in
 // forbidden-packages.list is a hit of kind "package" with detail
 // "forbidden"; while packages.allow is not empty, every other package not
-// in it is a hit with detail "not-allowed". An empty packages.allow means
-// not enforced: the note "packages not enforced" or, with RequirePolicy, the
-// hit "policy packages.allow empty".
+// in it is a hit with detail "not-allowed". An empty packages.allow is the
+// rule, not a gap: the package allowlist stays empty on purpose, so it is
+// only the note "packages not enforced", with or without RequirePolicy, and
+// it does not make the run incomplete. An installed package that is not
+// listed is a note (see Hit.Class), reported and no finding.
 //
 // The database is the evidence of every one of these, and forbidden
 // packages are checked whether or not the allowlist is enforced, so a
-// database the check cannot use is never a pass and never a finding: a
-// missing database is "incomplete packages missing", one that lists no
+// database the check cannot use is never a pass, and no waiver covers it:
+// a missing database is "incomplete packages missing", one that lists no
 // package at all (no installed host has none) "incomplete packages db",
 // and an entry whose desc names no package "incomplete <entry> no-name".
 func (c *Checker) CheckPackages() { c.checkPackages(true) }
 
 // checkPackages is CheckPackages; without allowlist the installed packages
 // are checked against forbidden-packages.list only, never against
-// packages.allow (whose being empty is still a note or a policy hit): the
-// pre phase runs on the host before the switch's package step moves it to
-// the candidate's package set, so a package the old host needs and the
-// candidate drops is not a hit there. The post and full phases check the
-// allowlist.
+// packages.allow: the pre phase runs on the host before the switch's
+// package step moves it to the candidate's package set, so a package the
+// old host needs and the candidate drops is not a hit there. The post and
+// full phases check the allowlist.
 func (c *Checker) checkPackages(allowlist bool) {
 	enforced := len(c.lists.PackagesAllow) > 0
 	if !enforced {
-		c.notEnforced(FilePackagesAllow, DetailEmpty, NotePackagesNotEnforced)
+		// Empty by rule: a note, never a policy hit and never partial.
+		c.note(NotePackagesNotEnforced)
 	}
 	enforced = enforced && allowlist
 	entries := 0

@@ -25,11 +25,16 @@ const (
 	// would refuse to start, and the check cannot know what the file would
 	// hold once it is there.
 	PathCaddyImport = "caddy-import"
+	// PathCaddyImportDepth is the name of the incomplete hit for a chain
+	// of imports stopped by maxImportDepth: "HIT incomplete
+	// caddy-import-depth <file>", the file at the bound. The files it
+	// imports are never read, so it is never waived.
+	PathCaddyImportDepth = "caddy-import-depth"
 )
 
 // maxImportDepth bounds how deep imports of imports are followed; Caddy's
-// own use nests a few levels at most. A file past it is
-// "incomplete caddy-import <file>".
+// own use nests a few levels at most. A file at the bound that imports
+// more is "incomplete caddy-import-depth <file>".
 const maxImportDepth = 8
 
 // importScan follows the files that the Caddyfiles of a release import,
@@ -37,6 +42,8 @@ const maxImportDepth = 8
 type importScan struct {
 	c    *Checker
 	done map[string]bool
+	text map[string]string // the text of each file read, to report it again under another name
+	errs map[string]error  // the error of each file whose read failed, to report it again under another name
 }
 
 // followImports reads the "import" lines of the Caddyfile text data (shown
@@ -53,8 +60,10 @@ type importScan struct {
 // front-end file is (placeholders named like a provider key, see
 // releaseRefs) and for outbound reverse_proxy targets (see
 // caddyProxyTargets), and its own imports are followed in turn. An
-// imported file that is not there is "incomplete caddy-import <path>".
-func (s *importScan) followImports(shown, data, hostDir string, depth int) {
+// imported file that is not there is "incomplete caddy-import <path>". With
+// follow false the files are not followed, only the hits of the lines are
+// reported again (a file imported by a second name).
+func (s *importScan) followImports(shown, data, hostDir string, depth int, follow bool) {
 	c := s.c
 	for _, arg := range caddyImports(data) {
 		var rels []string
@@ -80,60 +89,92 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 			continue
 		}
 		for _, rel := range rels {
-			s.file(rel, depth+1)
+			if follow {
+				s.file(rel, depth+1)
+			}
 		}
 	}
 }
 
-// file reads the imported file rel of the root, once, and scans it.
+// file reads the imported file rel of the root, once, and scans it. Its
+// hits name the path it was imported by (rel), never the path it resolves
+// to, which is what a waiver names and is judged by (see Checker.waived):
+// the read log keeps the name as an alias of the resolved path on every
+// access. A file imported again, by the same name or another, is not read
+// or followed again, but its hits are reported again under that name, so a
+// name that a user controls by a link is judged on its own. A file whose
+// read failed (too large, say) is reported again with that error under each
+// later name: a waiver for one name does not cover another.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
 	p, err := c.t.resolve(rel)
 	if err == nil && p == "dev/null" {
 		return // a mask, which is empty
 	}
-	var data []byte
+	at := show(clean(rel))
+	var text string
+	again := false
 	if err == nil {
-		if s.done[p] {
-			return
-		}
+		c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
 		if !c.t.b.entry() {
 			return
 		}
-		s.done[p] = true
-		_, data, err = c.t.readFile(p, maxEnvFile)
+		if s.done[p] {
+			var ok bool
+			if text, ok = s.text[p]; ok {
+				again = true
+			} else if err, ok = s.errs[p]; !ok {
+				return // read, but not kept: the memory budget is spent
+			}
+		} else {
+			s.done[p] = true
+			var data []byte
+			_, data, err = c.t.readFile(p, maxEnvFile)
+			text = string(data)
+			if err != nil && !errors.Is(err, errBudget) && c.t.b.hold(int64(len(p))+96) {
+				if s.errs == nil {
+					s.errs = map[string]error{}
+				}
+				s.errs[p] = err
+			}
+		}
 	}
 	switch {
 	case err == nil:
 	case errors.Is(err, errBudget):
 		return
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
-		c.hit(KindIncomplete, PathCaddyImport, show(clean(rel)))
+		c.hit(KindIncomplete, PathCaddyImport, at)
 		return
 	default:
 		c.unreadable(rel, err)
 		return
 	}
-	shown := show(p)
-	names, bad := releaseRefs(p, string(data))
+	if !again && c.t.b.hold(int64(len(text))+64) {
+		if s.text == nil {
+			s.text = map[string]string{}
+		}
+		s.text[p] = text
+	}
+	names, bad := releaseRefs(p, text)
 	for _, n := range names {
-		c.hit(KindEnv, shown, n)
+		c.hit(KindEnv, at, n)
 	}
 	if bad {
-		c.hit(KindIncomplete, PathReleaseSyntax, shown)
+		c.hit(KindIncomplete, PathReleaseSyntax, at)
 	}
-	for _, t := range caddyProxyTargets(string(data)) {
+	for _, t := range caddyProxyTargets(text) {
 		if !localProxyTarget(t) {
-			c.hit(KindProxy, shown, DetailOutbound)
+			c.hit(KindProxy, at, DetailOutbound)
 		}
 	}
 	if depth >= maxImportDepth {
-		if len(caddyImports(string(data))) > 0 {
-			c.hit(KindIncomplete, PathCaddyImport, shown)
+		if len(caddyImports(text)) > 0 {
+			c.hit(KindIncomplete, PathCaddyImportDepth, at)
 		}
 		return
 	}
-	s.followImports(shown, string(data), path.Dir(p), depth)
+	s.followImports(at, text, path.Dir(p), depth, !again)
 }
 
 // caddyWords splits Caddyfile text into its lines of words. A word is

@@ -6,21 +6,15 @@ import (
 	"strings"
 )
 
-// NoteDeferredSource is the start of the note of a profile that sources,
-// in a function body, a file by a path the check cannot resolve:
-// "NOTE deferred-source <file>". Such a source runs only when the function
-// is called (bash-completion's loader, say), not at login.
-const NoteDeferredSource = "deferred-source"
-
 // startupFile is a shell or environment startup file the startup scan
 // reached, and what reading it gave.
 type startupFile struct {
 	rel        string    // the path it was reached by
+	at         string    // the name its hits give it: the path it was reached by, not its resolved path
 	p          string    // its resolved path; "" when it could not be resolved
 	r          *envParse // what it sets; nil when it could not be read (err)
 	err        error
-	unresolved bool // it sources a file by a path the check cannot resolve
-	deferred   bool // it sources, in a function body, a file by a path the check cannot resolve
+	unresolved bool // it sources a file by a path the check cannot resolve, in a function body or not
 	xdgBad     bool // it sets XDG_CONFIG_HOME to a value the check cannot use (see startup)
 }
 
@@ -66,8 +60,8 @@ var (
 // the home's fish and environment.d files are read below it too. A value
 // the check cannot resolve (a command substitution, another variable),
 // and any value given by a file reached only by sourcing, after the
-// sources were resolved, is "incomplete env-source <file>" for the file
-// that gives it.
+// sources were resolved, is "incomplete env-xdg <file>" for the file that
+// gives it.
 func (c *Checker) startup() []*startupFile {
 	if c.su != nil {
 		return c.su.files
@@ -127,7 +121,7 @@ xdg:
 					return !b.out()
 				})
 				if !ok {
-					xdgBad[p] = true
+					xdgBad[parseKey(f.syntax, p)] = true
 				}
 				if b.out() {
 					break xdg
@@ -153,20 +147,43 @@ more:
 		}
 	}
 
-	done := map[string]bool{}
+	// first is the file read under a resolved path, and named holds each
+	// name a file was reached by, with its resolved path: a file reached
+	// by another name is not read, queued or sourced again, but the name
+	// is a startupFile of its own, with the hits of the file, so that a
+	// waiver is judged for each name (see Checker.waived): the name a user
+	// controls by a link is a finding even when the trusted name came first.
+	first := map[string]*startupFile{}
+	named := map[[2]string]bool{}
 	var queue []envFile
 	read := func(f envFile, sourced bool) {
 		p, r, err := c.loadStartup(f.rel, f.syntax)
+		at := show(clean(f.rel))
+		// A file is read once per syntax (see parseKey): the same file
+		// reached as another kind of file is another parse.
+		key := ""
 		if p != "" {
-			if done[p] {
+			key = parseKey(f.syntax, p)
+			if named[[2]string{at, key}] {
 				return
 			}
-			done[p] = true
+			if o := first[key]; o != nil {
+				if b.hold(int64(len(f.rel)+len(p)) + 96) {
+					named[[2]string{at, key}] = true
+					c.su.files = append(c.su.files, &startupFile{rel: f.rel, at: at, p: p, r: r, err: err,
+						unresolved: o.unresolved, xdgBad: o.xdgBad})
+				}
+				return
+			}
 		}
 		if !b.hold(int64(len(f.rel)+len(p)) + 96) {
 			return
 		}
-		sf := &startupFile{rel: f.rel, p: p, r: r, err: err, xdgBad: xdgBad[p]}
+		sf := &startupFile{rel: f.rel, at: at, p: p, r: r, err: err, xdgBad: xdgBad[key]}
+		if p != "" {
+			first[key] = sf
+			named[[2]string{at, key}] = true
+		}
 		c.su.files = append(c.su.files, sf)
 		if r == nil {
 			return
@@ -188,11 +205,7 @@ more:
 				}) && globbed
 				return !b.out()
 			})
-			switch {
-			case ok && globbed:
-			case w.deferred:
-				sf.deferred = true
-			default:
+			if !ok || !globbed {
 				sf.unresolved = true
 			}
 		}
@@ -221,7 +234,13 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 	if err != nil {
 		return "", nil, err
 	}
-	if r := c.parsed[p]; r != nil {
+	// The hits of the file name the path it was reached by, which a waiver
+	// names; the read is logged at the resolved path. Every access says so,
+	// the ones served from the parse cache as well.
+	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
+	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
+	key := parseKey(syn, p)
+	if r := c.parsed[key]; r != nil {
 		return p, r, nil
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
@@ -233,43 +252,36 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 	}
 	r := &envParse{}
 	*r = parseEnvFuncs(syn, string(data), strings.HasSuffix(p, ".fish"), c.funcs, c.t.b)
-	if c.t.b.hold(int64(len(p)) + r.cost()) {
-		c.parsed[p] = r
+	if c.t.b.hold(int64(len(key)) + r.cost()) {
+		c.parsed[key] = r
 	}
 	return p, r, nil
 }
 
 // reportStartup reports what the startup files set (see CheckEnv): a file
 // that cannot be read, each provider-key name, syntax the check cannot
-// parse, a source or an XDG_CONFIG_HOME it cannot resolve, and the note of
-// a deferred source.
+// parse, and a source or an XDG_CONFIG_HOME it cannot resolve, a source in
+// a function body included.
 func (c *Checker) reportStartup() {
 	for _, f := range c.startup() {
 		if f.r == nil {
 			if f.err != nil {
-				c.unreadable(orElse(f.p, f.rel), f.err)
+				c.unreadable(f.rel, f.err)
 			}
 			continue
 		}
-		at := show(f.p)
+		at := f.at
 		for _, n := range f.r.names {
 			c.hit(KindEnv, at, n)
 		}
 		if f.r.bad {
 			c.hit(KindIncomplete, PathEnvSyntax, at)
 		}
-		if f.unresolved || f.xdgBad {
+		if f.unresolved {
 			c.hit(KindIncomplete, PathEnvSource, at)
-		} else if f.deferred {
-			c.note(NoteDeferredSource + " " + field(at))
+		}
+		if f.xdgBad {
+			c.hit(KindIncomplete, PathEnvXDG, at)
 		}
 	}
-}
-
-// orElse is a when it is not empty, otherwise b.
-func orElse(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

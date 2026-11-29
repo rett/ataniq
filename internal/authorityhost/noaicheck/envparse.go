@@ -935,14 +935,13 @@ var shReserved = map[string]bool{
 }
 
 // srcWord is the path word of a "." or "source" command: its text with
-// quotes removed and expansions kept as written, whether it holds an
-// expansion (a word without one is a literal path, "$" and all), and
-// whether the command is in a function body (deferred: it runs when the
-// function is called, not when the file is read).
+// quotes removed and expansions kept as written, and whether it holds an
+// expansion (a word without one is a literal path, "$" and all). A command
+// in a function body is read like any other: the function may be called by
+// the login.
 type srcWord struct {
-	lit      string
-	exp      bool
-	deferred bool
+	lit string
+	exp bool
 }
 
 // forList is what a for loop's variable takes: the words of its list, or,
@@ -980,8 +979,8 @@ type forList struct {
 // element too.
 //
 // The path word of every "." and "source" command is returned (sourced),
-// to be resolved by the caller (see Checker.sourcePaths), marked deferred
-// when the command is in a function body; a word that is exactly the
+// to be resolved by the caller (see Checker.sourcePaths), also when the
+// command is in a function body; a word that is exactly the
 // variable of an earlier "for NAME in WORDS" loop stands for each of those
 // words (". "$profile"" in a loop over /etc/profile.d/*.sh). The value
 // given to XDG_CONFIG_HOME is returned too (xdg, see addXDG).
@@ -1261,16 +1260,12 @@ loop:
 			r.addPath(w.lit, w.exp, fn(), funcs)
 			args = argNone
 		case argSource:
-			deferred := fn() != ""
 			if n, ok := plainRef(w); ok {
 				if fl, found := loops[n]; found && fl.ok {
 					if !m.charge(wordsCost(fl.words)) {
 						break loop
 					}
-					for _, lw := range fl.words {
-						lw.deferred = deferred
-						r.sourced = append(r.sourced, lw)
-					}
+					r.sourced = append(r.sourced, fl.words...)
 					args = argNone
 					continue
 				}
@@ -1278,7 +1273,7 @@ loop:
 			if !m.charge(int64(len(w.lit)) + 48) {
 				break loop
 			}
-			r.sourced = append(r.sourced, srcWord{lit: w.lit, exp: w.exp, deferred: deferred})
+			r.sourced = append(r.sourced, srcWord{lit: w.lit, exp: w.exp})
 			args = argNone
 		case argFunc:
 			// function NAME [()] { ... }
