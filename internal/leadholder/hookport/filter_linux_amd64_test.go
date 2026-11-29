@@ -23,6 +23,7 @@ import (
 
 	"ataniq/internal/leadholder/hookport/internal/probe"
 	"ataniq/internal/leadholder/ptyhost"
+	"ataniq/internal/sandboxfilter"
 	"golang.org/x/sys/unix"
 )
 
@@ -484,7 +485,7 @@ func TestHP8Child(t *testing.T) {
 		}
 		p := attribution(probed)
 		marker := []byte("READY " + digest(p) + "\n")
-		if err := install(p); err != nil {
+		if err := sandboxfilter.Install(p); err != nil {
 			childError("install attribution", err, true)
 		}
 		// Keep the P until the marker is out. A scheduler handoff here
@@ -620,4 +621,27 @@ func positiveCase(name, dir, marker string, checkOld chan chan error) (call, err
 		}, nil
 	}
 	return nil, errors.New("unknown positive case")
+}
+
+// The holder's deny list is part of its contract with the lead's sandbox:
+// moving the installer into sandboxfilter must not change one instruction.
+// The expected values were taken from the program before the move.
+func TestN4(t *testing.T) {
+	t.Run("HolderProgramDigestUnchanged", func(t *testing.T) {
+		const wantLen, wantDigest = 63, "2ae688a274c293a24920a622501b6788084174857a37c78ddd885ed1e5fda402"
+		program := holderProgram()
+		if len(program) != wantLen {
+			t.Fatalf("program has %d instructions, want %d", len(program), wantLen)
+		}
+		if got := digest(program); got != wantDigest {
+			t.Fatalf("holder program digest %s, want %s", got, wantDigest)
+		}
+		shared, err := sandboxfilter.Digest(program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%x", shared); got != wantDigest {
+			t.Fatalf("sandboxfilter.Digest %s, want %s", got, wantDigest)
+		}
+	})
 }
