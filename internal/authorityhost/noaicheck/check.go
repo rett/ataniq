@@ -73,15 +73,19 @@ type Report struct {
 	Phase    string   `json:"phase,omitempty"` // the phase RunPhase ran
 }
 
-// NotePackagesNotEnforced is the note of an empty package allowlist.
+// NotePackagesNotEnforced is the note of an empty package allowlist. The
+// allowlist stays empty by rule, so the note neither makes the run
+// incomplete nor, with RequirePolicy, becomes a hit.
 const NotePackagesNotEnforced = "packages not enforced"
 
 // Checker runs the checks over one tree with one release's lists.
 type Checker struct {
 	// RequirePolicy turns each policy a release leaves unset into a hit of
 	// kind "policy" instead of a note or a silent default: an empty
-	// units.allow, packages.allow or ports.allow, and no share/nft.digest.
-	// The switch always sets it; a person checking by hand may not.
+	// units.allow or ports.allow, and no share/nft.digest. An empty
+	// packages.allow is not one: it stays empty by rule and is only the
+	// note "packages not enforced". The switch always sets RequirePolicy;
+	// a person checking by hand may not.
 	RequirePolicy bool
 
 	t       *tree

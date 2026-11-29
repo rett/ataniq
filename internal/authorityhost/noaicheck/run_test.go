@@ -51,7 +51,7 @@ func TestRunAllRequirePolicy(t *testing.T) {
 			{Kind: KindPort, Path: "tcp:0.0.0.0:22"},
 			{Kind: KindPort, Path: "tcp6:[::]:443"},
 		}, false},
-		{"empty packages.allow", func(l *Lists) { l.PackagesAllow = nil }, []Hit{policy(FilePackagesAllow, DetailEmpty)}, false},
+		{"empty packages.allow", func(l *Lists) { l.PackagesAllow = nil }, nil, true},
 		{"no nft.digest", func(l *Lists) { l.NFTDigest = "" }, []Hit{policy(FileNFTDigest, DetailMissing)}, false},
 	}
 	for _, tc := range cases {
@@ -69,14 +69,23 @@ func TestRunAllRequirePolicy(t *testing.T) {
 			if !(len(r.Hits) == 0 && len(tc.want) == 0) && !reflect.DeepEqual(r.Hits, tc.want) {
 				t.Errorf("hits\n got %v\nwant %v", r.Hits, tc.want)
 			}
-			if r.Complete != tc.complete || len(r.Notes) != 0 {
-				t.Errorf("complete %v notes %v, want %v and no notes", r.Complete, r.Notes, tc.complete)
+			// An empty packages.allow is the rule: only its note.
+			notes := 0
+			if tc.name == "empty packages.allow" {
+				notes = 1
+			}
+			if r.Complete != tc.complete || len(r.Notes) != notes {
+				t.Errorf("complete %v notes %v, want %v and %d note(s)", r.Complete, r.Notes, tc.complete, notes)
 			}
 			var out bytes.Buffer
 			if err := r.WriteText(&out); err != nil {
 				t.Fatal(err)
 			}
-			if tc.complete && out.String() != "RUN complete\nok\n" {
+			want := "RUN complete\nok\n"
+			if notes == 1 {
+				want = "NOTE " + NotePackagesNotEnforced + "\n" + want
+			}
+			if tc.complete && out.String() != want {
 				t.Errorf("text %q", out.String())
 			}
 		})

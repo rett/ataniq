@@ -48,8 +48,9 @@ const PathReleaseSyntax = "release-syntax"
 //     which describe the services the switch has not started yet, and
 //     not the installed packages against packages.allow, which the
 //     switch's package step changes after this phase (with
-//     RequirePolicy an empty ports.allow, packages.allow and a missing
-//     nft.digest are still hits: the release must carry them);
+//     RequirePolicy an empty ports.allow and a missing nft.digest are
+//     still hits: the release must carry them; an empty packages.allow
+//     is the rule and only a note);
 //   - post, after a switch: all of pre, and the listening ports and the
 //     firewall digest against listing;
 //   - full, the default, a check of the host as it is: every check of the

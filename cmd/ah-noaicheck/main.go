@@ -49,8 +49,8 @@ a variable's value.
 The first form checks for agent binaries, installers and runtimes, agent
 credential folders, provider-key variables in environment files, profiles
 and units, agent processes, enabled units not in units.allow, listening
-TCP ports not in ports.allow, packages forbidden or not in packages.allow
-and, when the release pins share/nft.digest, the firewall rules. "ports"
+TCP ports not in ports.allow, packages forbidden (or, when packages.allow
+is filled, not in it; it is empty by rule) and, when the release pins share/nft.digest, the firewall rules. "ports"
 checks only the listening TCP ports. "nft-digest" prints the digest of the
 normalised listing in FILE ("-" for stdin), the value of share/nft.digest.
 
@@ -66,8 +66,10 @@ normalised listing in FILE ("-" for stdin), the value of share/nft.digest.
   --release DIR       the release folder whose share/ holds the lists
                       (default: the folder above this program's bin/)
   --require-policy    a release policy left unset is a hit ("HIT policy"):
-                      an empty units.allow, packages.allow or ports.allow,
-                      or no share/nft.digest; the switch always passes it
+                      an empty units.allow or ports.allow, or no
+                      share/nft.digest; the switch always passes it. An
+                      empty packages.allow is not one: it stays empty by
+                      rule and is only the note "packages not enforced"
   --nft-listing FILE  the output of "nft list ruleset" ("-" for stdin);
                       not read in the pre phase
   --json              write the report as one JSON object

@@ -242,7 +242,6 @@ func TestRequirePolicy(t *testing.T) {
 		want  string
 	}{
 		{"empty units.allow", with("units.allow", "# none\n"), []string{"--nft-listing", file}, "HIT policy units.allow empty\n"},
-		{"empty packages.allow", with("packages.allow", ""), []string{"--nft-listing", file}, "HIT policy packages.allow empty\n"},
 		{"empty ports.allow", with("ports.allow", ""), []string{"--nft-listing", file}, "HIT policy ports.allow empty\n"},
 		{"no nft.digest", map[string]string{"packages.allow": "bash\n"}, []string{"--nft-listing", file}, "HIT policy nft.digest missing\n"},
 		{"pinned, no listing", full, nil, "HIT incomplete nft listing-missing\nRUN incomplete\n"},
@@ -255,6 +254,12 @@ func TestRequirePolicy(t *testing.T) {
 				t.Errorf("exit %d\n%s\nwant %s", code, out, tc.want)
 			}
 		})
+	}
+	// The package allowlist stays empty by rule: with the flag an empty
+	// packages.allow is only a note, and the run is complete and clean.
+	code, out, errOut = runCmd(t, "", "--root", host(t), "--release", release(t, with("packages.allow", "")), "--require-policy", "--nft-listing", file)
+	if code != exitClean || out != "NOTE packages not enforced\nRUN complete\nok\n" || errOut != "" {
+		t.Errorf("empty packages.allow: exit %d\n%s%s", code, out, errOut)
 	}
 	// Without the flag the same release prints notes, and the run says it
 	// was not complete.
