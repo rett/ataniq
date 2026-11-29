@@ -107,8 +107,15 @@
 #      the probe failed only when the marker is absent; with the marker there, a
 #      line like the probe's in the output is the AI host's (the client prints
 #      what the server sends), and the helper says so and treats the host as
-#      hostile. The same marker decides whether 'No such file' and 'No space
-#      left' in the output are read as the AI host's answer. Not checked:
+#      hostile, and it looks for such a line whatever the client's exit status,
+#      a fetch that ended well included. The same marker decides whether 'No
+#      such file' and 'No space left' in the output are read at all, and both
+#      are worded as the AI host's claim, never as the helper's finding: 'No
+#      such file' says what the AI host's output says; 'No space left' becomes
+#      'too large' only from the helper's own evidence (the blocks and entries
+#      the fetch folder holds, against the size and inodes of its tmpfs), and
+#      otherwise is quoted as the AI host's words about a folder that is not
+#      full. Not checked:
 #      LimitFSIZE (a limit that cannot be off). The first real pull is the first
 #      run as a system unit: the properties were tried in a user manager's unit,
 #      which has no dynamic user and no /run/systemd/userdb, so the dynamic
@@ -233,7 +240,8 @@
 # when run as root. DIR must be an absolute path with no empty, . or .. part.
 # In it, `--fetch-timeout N` sets the timeout of the fetch (and shortens the
 # grace the helper allows after it) so that a test can run a fetch that hangs,
-# and `--scan-timeout N` the bound of the final scan.
+# and `--scan-timeout N` the bound of the final scan, `--tmpfs-kb N` the size
+# the helper takes the fetch folder to have when it judges 'No space left'.
 #
 # TODO (note Q9a, N6): `ah-fetch activation` would pull a managed activation
 # record through the same export folder, and the owner would carry the
@@ -265,6 +273,9 @@ UNIT_PREFIX=ah-fetch
 FETCH_TIMEOUT=600
 FETCH_GRACE=30
 TMPFS_OPTS=size=512m,nr_inodes=20100,nosuid,nodev,noexec,mode=0711
+# What TMPFS_OPTS allows, for the helper's own measure of a full folder.
+TMPFS_KB=524288
+TMPFS_INODES=20100
 MAX_ENTRIES=20000
 MAX_TOTAL_KB=2097152
 MAX_FILE_KB=524288
@@ -351,6 +362,7 @@ LOCAL_DIR=
 JUMP=
 T_FETCH=
 T_SCAN=
+T_KB=
 ID=
 ID_SET=0
 while [ $# -gt 0 ]; do
@@ -379,6 +391,11 @@ while [ $# -gt 0 ]; do
     --counter-jump)
       [ $# -ge 2 ] || usage
       JUMP=$2
+      shift
+      ;;
+    --tmpfs-kb)
+      [ $# -ge 2 ] || usage
+      T_KB=$2
       shift
       ;;
     --fetch-timeout)
@@ -432,6 +449,17 @@ if [ -n "$T_FETCH" ]; then
   }
   FETCH_TIMEOUT=$T_FETCH
   FETCH_GRACE=2
+fi
+if [ -n "$T_KB" ]; then
+  [ -n "$R" ] || {
+    err "--tmpfs-kb is a test option and needs --root"
+    exit 2
+  }
+  printf '%s\n' "$T_KB" | grep -Eq '^[1-9][0-9]{0,6}$' || {
+    err "--tmpfs-kb takes a number of KiB"
+    exit 2
+  }
+  TMPFS_KB=$T_KB
 fi
 if [ -n "$T_SCAN" ]; then
   [ -n "$R" ] || {
@@ -1219,6 +1247,24 @@ show_fetch_log() {
   say ""
 }
 
+# fetch_full RC stops the run after the client's words 'No space left': it says
+# the fetch folder is full only when the helper's own measure (the folder's
+# blocks, and its entries against the tmpfs's inodes) says so, and otherwise
+# quotes the words as the AI host's.
+fetch_full() {
+  _used=$(du -sk "$IN" 2>/dev/null | cut -f1)
+  _used=$((${_used:-0} + 0))
+  _ents=$(find "$IN" -mindepth 1 2>/dev/null | wc -l)
+  _ents=$((_ents + 0))
+  if [ "$_used" -ge $((TMPFS_KB * 95 / 100)) ]; then
+    stop "the fetch is too large: the fetch folder holds $_used KiB of the $TMPFS_KB KiB it may have (this helper's own measure of it): the partial fetch was removed" fetch-failed
+  fi
+  if [ "$_ents" -ge "$MAX_ENTRIES" ]; then
+    stop "the fetch has too many entries: the fetch folder holds $_ents (this helper's own count; it has room for $TMPFS_INODES inodes and a release may have $MAX_ENTRIES): the partial fetch was removed" fetch-failed
+  fi
+  stop "the fetch failed (systemd-run exit $1): the AI host's output says 'No space left', but the fetch folder holds $_used KiB of $TMPFS_KB and $_ents entries, so it is not full (its words, not a finding of this helper)" fetch-failed
+}
+
 do_fetch() {
   [ -e "$MNT" ] || mkdir -p "$MNT" || stop "cannot make $MNT"
   # The mounts file names host paths; in the test mode they lack the prefix.
@@ -1314,6 +1360,15 @@ do_fetch() {
   if [ "$_rc" -eq 0 ] && [ ! -f "$WORK/probe.ok" ]; then
     stop "the unit of the fetch ended well but left no marker of its own check of its sandbox: do not go on; look at it" fetch-failed
   fi
+  # The marker is written by a privileged step of the unit right after its probe
+  # passed, in the work folder, which only root can write: it is the only word
+  # on whether the probe passed. What is in the log is not: after the probe the
+  # client runs, and the AI host can make it print any line, whatever its exit
+  # status: a line that imitates the probe's is checked for a fetch that ended
+  # well, too.
+  if [ -f "$WORK/probe.ok" ] && grep -q 'ah-fetch probe:' "$STATE/fetch.out"; then
+    stop "the output of the fetch has a line that imitates the unit's own check of its sandbox, though that check passed (its marker is there): the AI host's output is made to mislead; treat the AI host as hostile and do not go on" fetch-failed
+  fi
   if [ "$_rc" -ne 0 ]; then
     # A timeout is told by the measured time alone, never by the exit code: the
     # unit's run-time limit counts from after _t0, so a fetch that used it up
@@ -1322,19 +1377,15 @@ do_fetch() {
     if [ "$_elapsed" -ge "$FETCH_TIMEOUT" ]; then
       stop "fetch took longer than $FETCH_TIMEOUT s: the partial fetch was removed" fetch-failed
     fi
-    # The marker is written by a privileged step of the unit right after its probe
-    # passed, in the work folder, which only root can write: it is the only word
-    # on whether the probe passed. What is in the log is not: after the probe
-    # the client runs, and the AI host can make it print any line.
+    # What the client printed is the AI host's, whatever the exit status: the
+    # words of the AI host are quoted as its words, and a fact about this host
+    # (the fetch folder is full) is said only from what the helper measured.
     if [ -f "$WORK/probe.ok" ]; then
-      if grep -q 'ah-fetch probe:' "$STATE/fetch.out"; then
-        stop "the output of the fetch has a line that imitates the unit's own check of its sandbox, though that check passed (its marker is there): the AI host's output is made to mislead; treat the AI host as hostile and do not go on" fetch-failed
-      fi
       if grep -q 'No such file' "$STATE/fetch.out"; then
-        stop "release $ID is not in the AI host's export folder: ask for it to be exported" fetch-failed
+        stop "the fetch failed (systemd-run exit $_rc): the AI host's output says release $ID is not in its export folder (its words, not a check of this helper: ask for it to be exported, or look at the output above)" fetch-failed
       fi
       if grep -q 'No space left' "$STATE/fetch.out"; then
-        stop "the fetch is too large (its tmpfs is full) or has too many entries: the partial fetch was removed" fetch-failed
+        fetch_full "$_rc"
       fi
     elif grep -q 'ah-fetch probe:' "$STATE/fetch.out"; then
       # No marker: the client never started, so the line is the probe's own.

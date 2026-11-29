@@ -392,6 +392,10 @@ if [ -f "$CTL/sftp-wait" ]; then
   i=0
   while [ -f "$CTL/sftp-wait" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 fi
+if [ -f "$CTL/sftp-entries" ]; then
+  n=$(cat "$CTL/sftp-entries"); i=0
+  while [ "$i" -lt "$n" ]; do : >"${dest%/*}/e$i"; i=$((i + 1)); done
+fi
 if [ -f "$CTL/sftp-rc" ]; then
   cat "$CTL/sftp-msg" >&2
   exit "$(cat "$CTL/sftp-rc")"
@@ -2433,7 +2437,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		// A release that is not exported.
 		f.ctlClear("sftp-rc")
 		out, code = f.run("", "0018-ab12cd3")
-		f.refused(out, code, "is not in the AI host's export folder")
+		f.refused(out, code, "the AI host's output says release 0018-ab12cd3 is not in its export folder (its words, not a check of this helper")
 		// An exit code of 124, 137 or 143 after a short time is no timeout: the AI
 		// host can make the client exit with any of them at once, so the verdict
 		// is the measured time's alone, and the message says whose code it is.
@@ -4042,29 +4046,103 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if strings.Contains(out, "imitates") {
 			t.Errorf("a genuine probe failure is called an imitation:\n%s", out)
 		}
-		// 'No such file' and 'No space left' are read as the AI host's answer only
-		// when the marker is there: without it the client never ran, and the words
-		// are not its answer.
-		for _, tc := range []struct{ name, text, answer string }{
-			{"export folder", "get: No such file or directory\n", "is not in the AI host's export folder"},
-			{"full tmpfs", "write: No space left on device\n", "its tmpfs is full"},
-		} {
+		{
+			// The imitation is looked for whatever the client's exit status: a fetch that
+			// ended well (exit 0, a release and all) with such a line is refused too, and
+			// so is one that ended with any other status.
+			for _, rc := range []string{"0", "1", "2", "255"} {
+				k := newAhf(t)
+				k.ctlSet("sftp-noise", "fine\n"+forged+"\n")
+				if rc != "0" {
+					k.ctlSet("sftp-rc", rc)
+					k.ctlSet("sftp-msg", forged+"\n")
+				}
+				out, code := k.pull(ahfAll)
+				k.refused(out, code, "imitates the unit's own check of its sandbox")
+				k.never("cp ")
+				if len(k.called("sftp ")) != 1 || len(k.called("umount ")) != 1 {
+					t.Errorf("exit %s: the client or the clean-up did not run as it should: %v", rc, k.callLines())
+				}
+			}
+			// A fetch that ended well and printed nothing of the kind goes on.
+			if out, code := newAhf(t).pull("no\n"); code != 1 || !strings.Contains(out, "not signed") {
+				t.Errorf("a clean fetch: exit %d\n%s", code, out)
+			}
+			// 'No such file' and 'No space left' are read at all only when the marker is
+			// there: without it the client never ran, and the words are not its answer.
+			// With it they are the AI host's words and are worded so, never as the
+			// helper's own finding.
+			const hisWords = "its words, not a check of this helper"
 			h := newAhf(t)
 			h.ctlSet("sftp-rc", "1")
-			h.ctlSet("sftp-msg", tc.text)
-			if out, code := h.pull(ahfAll); code != 1 || !strings.Contains(out, tc.answer) {
-				t.Errorf("%s with the marker: exit %d\n%s", tc.name, code, out)
+			h.ctlSet("sftp-msg", "get: No such file or directory\n")
+			out, code = h.pull(ahfAll)
+			h.refused(out, code, "the AI host's output says release "+ahfID+" is not in its export folder ("+hisWords)
+			if strings.Contains(out, "is not in the AI host's export folder") {
+				t.Errorf("the AI host's claim is worded as the helper's own finding:\n%s", out)
 			}
 			k := newAhf(t)
 			k.ctlSet("skip-ok", "")
 			k.ctlSet("sftp-rc", "1")
-			k.ctlSet("sftp-msg", tc.text)
-			out, code := k.pull(ahfAll)
+			k.ctlSet("sftp-msg", "get: No such file or directory\n")
+			out, code = k.pull(ahfAll)
 			k.refused(out, code, "the fetch failed (systemd-run exit 1)")
-			if strings.Contains(out, tc.answer) {
-				t.Errorf("%s without the marker is read as the AI host's answer:\n%s", tc.name, out)
+			if strings.Contains(out, "export folder") {
+				t.Errorf("without the marker the words are read as the AI host's answer:\n%s", out)
 			}
 			k.never("cp ")
+			// 'No space left': a fetch folder that is not full is no 'too large'; it is
+			// the AI host's claim about a folder the helper measured as empty enough.
+			full := func(f *ahfFix) {
+				f.ctlSet("sftp-rc", "1")
+				f.ctlSet("sftp-msg", "write: No space left on device\n")
+			}
+			m := newAhf(t)
+			full(m)
+			out, code = m.pull(ahfAll)
+			m.refused(out, code, "the AI host's output says 'No space left', but the fetch folder holds ")
+			for _, want := range []string{"KiB of 524288 and ", " entries, so it is not full (its words, not a finding of this helper)"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("the measure is not said (%q):\n%s", want, out)
+				}
+			}
+			for _, not := range []string{"the fetch is too large", "its tmpfs is full", "too many entries"} {
+				if strings.Contains(out, not) {
+					t.Errorf("a folder that is not full is called %q:\n%s", not, out)
+				}
+			}
+			// The helper's own evidence: the folder's blocks against the size of its tmpfs.
+			n := newAhf(t)
+			full(n)
+			out, code = n.run(ahfAll, "--tmpfs-kb", "1", ahfID)
+			n.refused(out, code, "the fetch is too large: the fetch folder holds ")
+			if !strings.Contains(out, " KiB of the 1 KiB it may have (this helper's own measure of it)") || strings.Contains(out, "AI host's output says") {
+				t.Errorf("a full folder is not said from the helper's own measure:\n%s", out)
+			}
+			// ... and its entries against the release's limit.
+			e := newAhf(t)
+			full(e)
+			e.ctlSet("sftp-entries", "20000")
+			out, code = e.pull(ahfAll)
+			e.refused(out, code, "the fetch has too many entries: the fetch folder holds ")
+			if !strings.Contains(out, "this helper's own count; it has room for 20100 inodes and a release may have 20000") {
+				t.Errorf("the entries are not said from the helper's own count:\n%s", out)
+			}
+			// Without the marker, the same words are no answer of the AI host.
+			q := newAhf(t)
+			q.ctlSet("skip-ok", "")
+			full(q)
+			out, code = q.pull(ahfAll)
+			q.refused(out, code, "the fetch failed (systemd-run exit 1)")
+			if strings.Contains(out, "No space left', but") || strings.Contains(out, "too large") {
+				t.Errorf("the words are read without the marker:\n%s", out)
+			}
+			// --tmpfs-kb is a test option, and needs --root.
+			cmd := exec.Command("/bin/sh", filepath.Join(root(t), ahfScript), "--tmpfs-kb", "1", ahfID)
+			cmd.Env = q.env()
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "needs --root") {
+				t.Errorf("--tmpfs-kb without --root: %v\n%s", err, out)
+			}
 		}
 		// A unit that ended well and left no marker is not trusted.
 		n := newAhf(t)
