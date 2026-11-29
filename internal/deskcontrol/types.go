@@ -1,0 +1,321 @@
+package deskcontrol
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/clientapi"
+)
+
+// Principal and ConnID are the desk principal and the connection ID of
+// [clientapi].
+type (
+	Principal = clientapi.Principal
+	ConnID    = clientapi.ConnID
+)
+
+// Target is a lead as the directory names it (the home's target, version 2).
+// The package holds it as an opaque value and compares it for equality.
+type Target string
+
+// LaunchID is the full launch ID of a lead's launch. The package holds it as
+// an opaque value and compares it for equality. The zero value says that the
+// target has never been launched.
+type LaunchID string
+
+// TargetRef is a target at one launch: what a window holds and what a control
+// operation names.
+type TargetRef struct {
+	Target Target
+	Launch LaunchID
+}
+
+// Op is an operation a window may allow.
+type Op string
+
+// The operations of a window, as the control card names them.
+const (
+	OpStop      Op = controlcard.OpStop
+	OpStart     Op = controlcard.OpStart
+	OpSend      Op = controlcard.OpSend
+	OpInterrupt Op = controlcard.OpInterrupt
+)
+
+// maxIDLen caps a target and a launch ID.
+const maxIDLen = 256
+
+func validID(s string, empty bool) bool {
+	if s == "" {
+		return empty
+	}
+	if len(s) > maxIDLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// RequestID names a request for a window or a renewal. It is drawn at random
+// by the process that took the request, so no other process can know it.
+type RequestID string
+
+// RequestKind says what a request asks for.
+type RequestKind string
+
+// The kinds of request.
+const (
+	KindWindow RequestKind = "window"
+	KindRenew  RequestKind = "renew"
+)
+
+// CloseReason says why a window closed; it is the word the card and the
+// control journal carry.
+type CloseReason string
+
+// The reasons a window closes.
+const (
+	CloseIdle       CloseReason = "idle"
+	CloseAbsolute   CloseReason = "absolute"
+	CloseConsole    CloseReason = "console"
+	CloseSeat       CloseReason = "seat"
+	CloseLock       CloseReason = "lock"
+	CloseConnection CloseReason = "connection-ended"
+	CloseSecondConn CloseReason = "second-connection"
+	CloseNoTargets  CloseReason = "no-targets"
+)
+
+// HoldReason says why the sends queued under a window epoch become held.
+type HoldReason string
+
+// The reasons a send is held by this package.
+const (
+	HoldWindowClosed    HoldReason = "window-closed"
+	HoldWindowRenewed   HoldReason = "window-renewed"
+	HoldConnectionEnded HoldReason = "connection-ended"
+	HoldTargetChanged   HoldReason = "target-changed"
+)
+
+// VoidReason says why a decision had no effect.
+type VoidReason string
+
+// The reasons a decision is void.
+const (
+	// VoidUnknown: this process does not know the request. It never did
+	// (a restart forgot it) or it is already decided or withdrawn.
+	VoidUnknown VoidReason = "unknown"
+	// VoidExpired: the request outlived its time to live.
+	VoidExpired VoidReason = "expired"
+	// VoidConnection: the request's connection is not the live control
+	// connection of the principal.
+	VoidConnection VoidReason = "connection"
+	// VoidLocked: the principal is locked.
+	VoidLocked VoidReason = "locked"
+	// VoidTarget: a target is gone or is at another launch.
+	VoidTarget VoidReason = "target"
+	// VoidWindow: a renewal's window is not the current one.
+	VoidWindow VoidReason = "window"
+)
+
+// The refusals of a call. Each is a state, not a crash: none of them has
+// changed anything.
+var (
+	ErrNoConnection   = errors.New("deskcontrol: not the live control connection of the principal")
+	ErrSecondControl  = errors.New("deskcontrol: the principal already has a control connection")
+	ErrLocked         = errors.New("deskcontrol: the principal is locked")
+	ErrWindowOpen     = errors.New("deskcontrol: a control window is open")
+	ErrNoWindow       = errors.New("deskcontrol: no control window is open on this connection")
+	ErrNoTarget       = errors.New("deskcontrol: no such target for this principal")
+	ErrTargetNotHeld  = errors.New("deskcontrol: the window does not hold the target at that launch")
+	ErrOpNotAllowed   = errors.New("deskcontrol: the window does not allow the operation")
+	ErrBadRequest     = errors.New("deskcontrol: the request is malformed")
+	ErrRate           = errors.New("deskcontrol: over the rate limit")
+	ErrBrakeOff       = errors.New("deskcontrol: the brake is switched off for this desk")
+	ErrNotLocked      = errors.New("deskcontrol: the desk is neither locked nor without its brake")
+	ErrUnknownToken   = errors.New("deskcontrol: unknown view token")
+	ErrTooManyTokens  = errors.New("deskcontrol: too many view tokens outstanding")
+	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")
+	ErrRandomness     = errors.New("deskcontrol: no randomness")
+	ErrConnContext    = errors.New("deskcontrol: the context does not carry the connection ID")
+	errNilDirectory   = errors.New("deskcontrol: Config.Directory is required")
+	errNilRandom      = errors.New("deskcontrol: Config.Rand is required")
+	errNilClock       = errors.New("deskcontrol: Config.Now is required")
+	errNilEndConn     = errors.New("deskcontrol: Config.EndConn is required")
+	errNegativeLimits = errors.New("deskcontrol: a limit is negative")
+)
+
+// VoidError is the result of a decision that had no effect.
+type VoidError struct{ Reason VoidReason }
+
+func (e *VoidError) Error() string { return fmt.Sprintf("deskcontrol: decision void (%s)", e.Reason) }
+
+// ErrVoid matches every [VoidError] with errors.Is.
+var ErrVoid = errors.New("deskcontrol: decision void")
+
+// Is makes errors.Is(err, ErrVoid) true for a [VoidError].
+func (e *VoidError) Is(target error) bool { return target == ErrVoid }
+
+// Directory is the daemon's view of the directory rows. It is called with the
+// package's lock held, so it must not call back into the [Desk].
+type Directory interface {
+	// Launch returns the current launch ID of a target that the principal
+	// may control, and false for a target that is not a current row of the
+	// principal's directory.
+	Launch(p Principal, t Target) (LaunchID, bool)
+}
+
+// Sends is what the queued sends of the control windows answer to. The
+// package calls it, after it released its lock, when sends queued under a
+// window epoch must become held.
+type Sends interface {
+	// Hold holds every send of the principal queued under epoch, for the one
+	// target, or for every target when target is empty.
+	Hold(p Principal, epoch uint64, target Target, reason HoldReason)
+}
+
+// EventKind names an [Event].
+type EventKind string
+
+// The events the package reports.
+const (
+	EventRequested     EventKind = "requested"
+	EventWithdrawn     EventKind = "withdrawn"
+	EventDenied        EventKind = "denied"
+	EventVoid          EventKind = "void"
+	EventOpened        EventKind = "opened"
+	EventRenewed       EventKind = "renewed"
+	EventClosed        EventKind = "closed"
+	EventTargetDropped EventKind = "target-dropped"
+	EventSecondConn    EventKind = "second-connection"
+	EventRebound       EventKind = "rebound"
+	EventLocked        EventKind = "locked"
+	EventUnlocked      EventKind = "unlocked"
+	EventBrakeOff      EventKind = "brake-off"
+	EventBrake         EventKind = "brake"
+)
+
+// Event is one thing that happened. It carries no code, no nonce and no text.
+type Event struct {
+	// Seq numbers the events of a [Desk] from 1, in the order they happened.
+	// It is assigned under the Desk's mutex, while the sink is called after
+	// the mutex is released, so two events of two calls may reach the sink
+	// out of order: a journal orders them by Seq.
+	Seq       uint64
+	Kind      EventKind
+	Principal Principal
+	Conn      ConnID
+	Request   RequestID
+	Epoch     uint64
+	Target    Target
+	Launch    LaunchID
+	// Reason is the close reason, the void reason, the word that says what
+	// locked a desk, or what withdrew a request.
+	Reason string
+	At     time.Time
+}
+
+// Limits are the numbers of the lifecycle. A zero field takes its default.
+type Limits struct {
+	// IdleTimeout is how long a window stays open after the last operation
+	// that had an effect on a lead. Default 30 minutes.
+	IdleTimeout time.Duration
+	// AbsoluteTimeout is the longest life of a window. Default 8 hours.
+	AbsoluteTimeout time.Duration
+	// RequestTTL is how long a request waits for a decision. The note names
+	// no length; default 5 minutes.
+	RequestTTL time.Duration
+	// RequestsPerHour caps the window requests of a principal. Default 6.
+	RequestsPerHour int
+	// BrakePerHour caps the brake stops of a principal. Default 6.
+	BrakePerHour int
+	// BrakePerTarget is the spacing of the brake on one target. Default one
+	// minute.
+	BrakePerTarget time.Duration
+	// MaxViewTokens caps the view tokens a control connection has not yet
+	// used. Default 16.
+	MaxViewTokens int
+}
+
+// The defaults of [Limits].
+const (
+	DefaultIdleTimeout     = 30 * time.Minute
+	DefaultAbsoluteTimeout = 8 * time.Hour
+	DefaultRequestTTL      = 5 * time.Minute
+	DefaultRequestsPerHour = 6
+	DefaultBrakePerHour    = 6
+	DefaultBrakePerTarget  = time.Minute
+	DefaultMaxViewTokens   = 16
+)
+
+func (l Limits) withDefaults() (Limits, error) {
+	if l.IdleTimeout < 0 || l.AbsoluteTimeout < 0 || l.RequestTTL < 0 || l.RequestsPerHour < 0 ||
+		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 {
+		return l, errNegativeLimits
+	}
+	if l.IdleTimeout == 0 {
+		l.IdleTimeout = DefaultIdleTimeout
+	}
+	if l.AbsoluteTimeout == 0 {
+		l.AbsoluteTimeout = DefaultAbsoluteTimeout
+	}
+	if l.RequestTTL == 0 {
+		l.RequestTTL = DefaultRequestTTL
+	}
+	if l.RequestsPerHour == 0 {
+		l.RequestsPerHour = DefaultRequestsPerHour
+	}
+	if l.BrakePerHour == 0 {
+		l.BrakePerHour = DefaultBrakePerHour
+	}
+	if l.BrakePerTarget == 0 {
+		l.BrakePerTarget = DefaultBrakePerTarget
+	}
+	if l.MaxViewTokens == 0 {
+		l.MaxViewTokens = DefaultMaxViewTokens
+	}
+	return l, nil
+}
+
+// Config configures a [Desk].
+type Config struct {
+	// Now is the clock. It must carry a monotonic reading (time.Now does), so
+	// that a step of the wall clock moves no deadline. A test passes a fake.
+	Now func() time.Time
+	// Rand draws request IDs, view tokens and short codes; crypto/rand's
+	// reader in the daemon.
+	Rand io.Reader
+	// Directory answers which targets a principal may control, and at which
+	// launch.
+	Directory Directory
+	// Sends hears of sends that must become held. Nil holds nothing.
+	Sends Sends
+	// Sink hears of every [Event], after the lock is released. Nil drops them.
+	Sink func(Event)
+	// EndConn ends one desk connection (control or view stream) of a
+	// principal, as a lock does. It is called after the lock is released, and
+	// may be slow; it must not call a method of the [Desk] and wait for it.
+	// The caller later sees the end through OnClose, which finds nothing left
+	// to do. It is required: a lock must always end every connection.
+	EndConn func(p Principal, id ConnID)
+	// Ops is the set of operations a window may allow in the phase that is
+	// built. Empty means stop and start (phase 1).
+	Ops []Op
+	// Limits are the numbers; a zero field takes its default.
+	Limits Limits
+}
+
+// HashConn returns the hash of a connection ID that a control card carries:
+// the SHA-256 of the 16 bytes, 64 lower-case hexadecimal digits. The ID
+// itself never leaves the daemon.
+func HashConn(id ConnID) string {
+	sum := sha256.Sum256(id[:])
+	return hex.EncodeToString(sum[:])
+}
