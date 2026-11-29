@@ -336,6 +336,12 @@ func TestBootRequalify(t *testing.T) {
 			"a profile in a home": {bootLists, func(e *env) {
 				e.write(filepath.Join(e.root, "home/user/.profile"), unresolvable, 0o644)
 			}, "HIT incomplete env-source /home/user/.profile\n"},
+			// A waiver is only for a file under /etc or /usr: the line for a
+			// profile in a home waives nothing, and the owner removes the file.
+			"a waived profile in a home": {bootLists, func(e *env) {
+				e.write(filepath.Join(e.root, "home/user/.profile"), unresolvable, 0o644)
+				e.waivers(waiverLine("env-source", "/home/user/.profile", unresolvable))
+			}, "HIT incomplete env-source /home/user/.profile\n"},
 			"a profile it cannot parse": {bootLists, func(e *env) {
 				e.write(filepath.Join(e.root, sourceProfile), "A='unclosed\n", 0o644)
 			}, "HIT incomplete env-syntax /etc/profile.d/x.sh\n"},
@@ -387,10 +393,6 @@ func TestBootRequalify(t *testing.T) {
 				e.write(filepath.Join(e.root, sourceProfile), odd, 0o644)
 				e.waivers(waiverLine("env-syntax", "/"+sourceProfile, odd))
 			}, "NOTICE incomplete env-syntax /etc/profile.d/x.sh\n"},
-			"a waived profile in a home": {func(e *env) {
-				e.write(filepath.Join(e.root, "home/user/.profile"), unresolvable, 0o644)
-				e.waivers(waiverLine("env-source", "/home/user/.profile", unresolvable))
-			}, "NOTICE incomplete env-source /home/user/.profile\n"},
 			"two waived profiles": {func(e *env) {
 				e.write(filepath.Join(e.root, sourceProfile), unresolvable, 0o644)
 				e.write(filepath.Join(e.root, "etc/profile.d/y.sh"), unresolvable, 0o644)

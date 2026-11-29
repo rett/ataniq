@@ -308,7 +308,7 @@ func (c *Checker) CheckRelease(dir string) error {
 				c.hit(KindIncomplete, PathReleaseSyntax, at(p))
 			}
 			if !strings.HasSuffix(p, ".json") {
-				imports.followImports(at(p), string(data), "", 0, true)
+				imports.followImports(at(p), string(data), "", 0)
 			}
 		})
 	}

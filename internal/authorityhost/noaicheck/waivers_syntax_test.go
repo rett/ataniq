@@ -185,16 +185,123 @@ func TestStartupFileReadAsEnvironmentThenAsShell(t *testing.T) {
 }
 
 // parseKey is the key of both scans' parses: two syntaxes for one path are
-// two keys, and one syntax for one path is one.
-func TestParseKeyIsPerSyntax(t *testing.T) {
+// two keys, a shell file in two dialects is two keys, and one syntax and
+// dialect for one path is one.
+func TestParseKeyIsPerSyntaxAndDialect(t *testing.T) {
 	const p = "etc/app/k"
-	if parseKey(syntaxEnvFile, p) != parseKey(syntaxEnvFile, p) {
+	if parseKey(syntaxEnvFile, false, p) != parseKey(syntaxEnvFile, false, p) {
 		t.Error("one syntax and one path gave two keys")
 	}
-	if parseKey(syntaxEnvFile, p) == parseKey(syntaxShell, p) {
+	if parseKey(syntaxEnvFile, false, p) == parseKey(syntaxShell, false, p) {
 		t.Error("two syntaxes for one path gave one key")
 	}
-	if parseKey(syntaxEnvFile, p) == parseKey(syntaxEnvFile, p+"x") {
+	if parseKey(syntaxEnvFile, false, p) == parseKey(syntaxEnvFile, false, p+"x") {
 		t.Error("two paths in one syntax gave one key")
+	}
+	if parseKey(syntaxShell, false, p) == parseKey(syntaxShell, true, p) {
+		t.Error("a shell file read as POSIX and as fish gave one key")
+	}
+	if parseKey(syntaxEnvFile, false, p) != parseKey(syntaxEnvFile, true, p) {
+		t.Error("the dialect made two keys for a file that is not a shell file's")
+	}
+}
+
+// The dialect of a shell file is the invoking shell's: it is carried from the
+// startup entry through the files it sources, whatever their names, and it is
+// part of the key of a parse and of the files the scan has done. A fish
+// config that links to, or sources, a file without the .fish suffix is read
+// as fish (set -x sets a variable there), and a file two shells both reach is
+// read once in each.
+func TestFishDialectIsCarriedFromTheStartupEntry(t *testing.T) {
+	const fishKey = "set -x OPENAI_API_KEY sk\n"
+	want := func(file string) Hit { return Hit{Kind: KindEnv, Path: file, Detail: "OPENAI_API_KEY"} }
+	cases := map[string]struct {
+		build func(t *testing.T) *fixture
+		want  []Hit
+		not   []Hit
+	}{
+		"a fish config that links to a file without a suffix": {
+			func(t *testing.T) *fixture {
+				f := cleanFixture(t)
+				f.file("home/user/fishenv", fishKey)
+				f.link("home/user/.config/fish/config.fish", "/home/user/fishenv")
+				return f
+			},
+			[]Hit{want("/home/user/.config/fish/config.fish")}, nil,
+		},
+		"a fish config that sources a file without a suffix": {
+			func(t *testing.T) *fixture {
+				f := cleanFixture(t)
+				f.file("home/user/.config/fish/config.fish", "source ~/fishenv\n")
+				f.file("home/user/fishenv", fishKey)
+				return f
+			},
+			[]Hit{want("/home/user/fishenv")}, nil,
+		},
+		"a file that a fish conf.d file sources, and that sources another": {
+			func(t *testing.T) *fixture {
+				f := cleanFixture(t)
+				f.file("home/user/.config/fish/conf.d/a.fish", "source ~/one\n")
+				f.file("home/user/one", "source ~/two\n")
+				f.file("home/user/two", fishKey)
+				return f
+			},
+			[]Hit{want("/home/user/two")}, nil,
+		},
+		"a file two shells reach, bash first": {
+			func(t *testing.T) *fixture {
+				f := cleanFixture(t)
+				f.file("home/user/.bashrc", ". ~/shared\n")
+				f.file("home/user/.config/fish/config.fish", "source ~/shared\n")
+				f.file("home/user/shared", fishKey)
+				return f
+			},
+			[]Hit{want("/home/user/shared")}, nil,
+		},
+		"a file only bash reaches is not read as fish": {
+			func(t *testing.T) *fixture {
+				f := cleanFixture(t)
+				f.file("home/user/.bashrc", ". ~/shared.fish\n")
+				f.file("home/user/shared.fish", fishKey)
+				return f
+			},
+			nil, []Hit{want("/home/user/shared.fish")},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newWaiverChecker(tc.build(t)).RunAll(nil)
+			for _, h := range tc.want {
+				if !slices.Contains(r.Hits, h) {
+					t.Errorf("no hit %+v in %v", h, r.Hits)
+				}
+			}
+			for _, h := range tc.not {
+				if slices.Contains(r.Hits, h) {
+					t.Errorf("hit %+v in %v", h, r.Hits)
+				}
+			}
+			if len(tc.want) > 0 && r.ExitStatus() != ExitAIFinding {
+				t.Errorf("exit %d", r.ExitStatus())
+			}
+		})
+	}
+}
+
+// A unit file read through the link that enables it is reached through a
+// link: a line for it is refused, as for any file reached so.
+func TestWaiverRefusedForAUnitFileReachedThroughItsEnablingLink(t *testing.T) {
+	const unit = "[Service]\nEnvironmentFile=%z/x\n"
+	f := cleanFixture(t)
+	f.file("usr/lib/systemd/system/app.service", unit)
+	f.link("etc/systemd/system/multi-user.target.wants/app.service", "/usr/lib/systemd/system/app.service")
+	f.file(WaiverFolder+"/"+WaiverName, "env-syntax /usr/lib/systemd/system/app.service "+sum(unit)+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/usr/lib/systemd/system/app.service"}
+	if !slices.Contains(r.Hits, hit) {
+		t.Fatalf("no hit: %v", r.Hits)
+	}
+	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/usr/lib/systemd/system/app.service")) {
+		t.Errorf("class %q, notes %v", got, r.Notes)
 	}
 }

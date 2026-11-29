@@ -54,56 +54,75 @@ type hitKey struct{ reason, detail string }
 // a hit about a file not read at all, marks the path as conflicting: nothing
 // is waived at it. A file under proc/ is never kept.
 //
-// A startup file reached through a link is read at its resolved path, and
-// its hits name the path it was reached by (the original access path); the
-// log keeps that name as an alias of the resolved path (see aliasOf). A name
-// that has two targets in the run has no usable alias: nothing is waived at
-// it.
+// The log also keeps how each file was reached, for the waiver's narrow rule
+// (see Checker.waived): a file is waived only when it was reached by one name
+// and no link was on the way. The read is logged under the resolved path of
+// the file; reached notes each name it was reached by, and says whether a link
+// was on the way (a link in the path, or a folder link at the start of the walk
+// or glob that found it). A name reached through a link, and a file reached by
+// two names, are never waived.
 type readLog struct {
-	m     map[string]*readRec
-	alias map[string]string // original access path -> resolved path ("" for a name with two targets)
+	m      map[string]*readRec
+	named  map[string]*reach // the names each resolved path was reached by
+	linked map[string]bool   // the names a link was on the way to
+	// lost says the log could not keep every name (it holds no more): a
+	// waiver can then no longer be shown safe, and none is given.
+	lost bool
+}
+
+// reach is the first name a file was reached by, and whether another came.
+type reach struct {
+	first    string
+	twoNames bool
 }
 
 func newReadLog() *readLog {
-	return &readLog{m: map[string]*readRec{}, alias: map[string]string{}}
+	return &readLog{m: map[string]*readRec{}, named: map[string]*reach{}, linked: map[string]bool{}}
 }
 
-// aliasOf records that key, the name a hit gives a file, was reached by
-// following links to target, the name its read is logged under. The same
-// name that leads to another target at another time, or a name that a read
-// is logged under itself, has no alias that can be used.
-func (l *readLog) aliasOf(key, target string) {
-	if l == nil || key == target || strings.HasPrefix(key, "/proc/") {
+// reached records that the file logged under target (its resolved path) was
+// reached by the name, as a hit shows it; linked says a link was on the way.
+// It is called on every access, those served from the parse cache too.
+func (l *readLog) reached(name, target string, linked bool) {
+	if l == nil || strings.HasPrefix(target, "/proc/") {
 		return
 	}
-	if old, ok := l.alias[key]; ok {
-		if old != target {
-			l.alias[key] = ""
-		}
-		return
+	if linked {
+		l.markLinked(name)
 	}
-	if _, read := l.m[key]; read || len(l.alias) >= maxReadLog {
-		l.alias[key] = ""
-		return
+	r, ok := l.named[target]
+	switch {
+	case !ok && len(l.named) >= maxReadLog:
+		l.lost = true
+	case !ok:
+		l.named[target] = &reach{first: name}
+	case r.first != name:
+		r.twoNames = true
 	}
-	l.alias[key] = target
 }
 
-// target is the name the read of key is logged under: key itself, or the
-// resolved path it is an alias of. ok is false for a name that cannot be
-// used (two targets, or one that is also read under its own name).
-func (l *readLog) target(key string) (target string, ok bool) {
+// markLinked records that a link was on the way to the name.
+func (l *readLog) markLinked(name string) {
+	if l == nil || strings.HasPrefix(name, "/proc/") || l.linked[name] {
+		return
+	}
+	if len(l.linked) >= maxReadLog {
+		l.lost = true
+		return
+	}
+	l.linked[name] = true
+}
+
+// how says what the log knows of how the file named key was reached: a link
+// was on the way to the name, or the file was reached by two names.
+func (l *readLog) how(key string) (linked, twoNames bool) {
 	if l == nil {
-		return key, true
+		return false, false
 	}
-	t, aliased := l.alias[key]
-	if !aliased {
-		return key, true
+	if r := l.named[key]; r != nil {
+		twoNames = r.twoNames
 	}
-	if t == "" || l.m[key] != nil {
-		return key, false
-	}
-	return t, true
+	return l.linked[key], twoNames
 }
 
 // add records one read of key (the file's path as a hit shows it). sum is
@@ -167,11 +186,6 @@ func (l *readLog) attest(file, reason, detail string, unreadable, fromRead bool)
 	if l == nil {
 		return
 	}
-	file, usable := l.target(file)
-	if !usable {
-		l.conflicted(file)
-		return
-	}
 	rec, ok := l.m[file]
 	if !ok || rec.conflict {
 		l.conflicted(file)
@@ -201,8 +215,7 @@ func (l *readLog) get(key string) (readRec, bool) {
 	if l == nil {
 		return readRec{}, false
 	}
-	key, usable := l.target(key)
-	if !usable {
+	if l.lost {
 		return readRec{}, false
 	}
 	rec, ok := l.m[key]

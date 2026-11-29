@@ -1,7 +1,6 @@
 package noaicheck
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -11,14 +10,12 @@ import (
 // placeholder with a default that is never closed.
 const badSite = "example.invalid {\n\theader X {$APP_PRIVATE_FRAGMENT:tail"
 
-var (
-	siteAlias  = Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/srv/app/site.caddy"}
-	siteTarget = Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/etc/caddy/real.caddy"}
-)
+var siteTarget = Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/etc/caddy/real.caddy"}
 
 // importLinkFixture is a host whose release Caddyfile imports
 // /srv/app/site.caddy, a link to /etc/caddy/real.caddy (badSite), with a
-// waiver file of the given lines.
+// waiver file of the given lines. A test that imports the real file alone
+// sets the Caddyfile.
 func importLinkFixture(t *testing.T, lines ...string) *fixture {
 	t.Helper()
 	f := cleanFixture(t)
@@ -40,52 +37,71 @@ func releaseReport(t *testing.T, f *fixture) Report {
 	return c.Report()
 }
 
-func chmodApp(t *testing.T, f *fixture) {
-	t.Helper()
-	if err := os.Chmod(f.abs("srv/app"), 0o777); err != nil {
-		t.Fatal(err)
+// A file a Caddyfile imports by its own path under /etc is waived.
+func TestImportWaiverUnderEtcIsHonoured(t *testing.T) {
+	f := importLinkFixture(t, "release-syntax /etc/caddy/real.caddy "+sum(badSite))
+	f.file(importer, "import /etc/caddy/real.caddy\n")
+	r := releaseReport(t, f)
+	if !slices.Contains(r.Hits, siteTarget) {
+		t.Fatalf("no hit: %v", r.Hits)
+	}
+	if got := r.ClassOf(siteTarget); got != ClassNotice {
+		t.Errorf("class %q, notes %v", got, r.Notes)
 	}
 }
 
 // The hit about an imported file reached through a link names the path the
-// Caddyfile imported it by, and a waiver for the link's target does not
-// apply to it: the folder of the link is one the user controls.
-func TestImportWaiverDoesNotFollowAUserLink(t *testing.T) {
-	f := importLinkFixture(t, "release-syntax /etc/caddy/real.caddy "+sum(badSite))
-	chmodApp(t, f)
+// Caddyfile imported it by, and no line waives it: not a line for the link's
+// path, whatever folder the link is in, not a line for its target.
+func TestImportWaiverIsRefusedThroughALink(t *testing.T) {
+	h := sum(badSite)
+	other := badSite + " "
+	f := importLinkFixture(t, "release-syntax /srv/app/site.caddy "+h, "release-syntax /etc/caddy/real.caddy "+h, "release-syntax /etc/caddy/link.caddy "+sum(other))
+	f.file("etc/caddy/other.caddy", other)
+	f.link("etc/caddy/link.caddy", "other.caddy")
+	f.file(importer, "import /srv/app/site.caddy\nimport /etc/caddy/link.caddy\n")
 	r := releaseReport(t, f)
-	if !slices.Contains(r.Hits, siteAlias) || slices.Contains(r.Hits, siteTarget) {
-		t.Fatalf("the hit names the path the Caddyfile imported the file by: %v", r.Hits)
+	if slices.Contains(r.Hits, siteTarget) {
+		t.Fatalf("the hit names the resolved path: %v", r.Hits)
 	}
-	if got := r.ClassOf(siteAlias); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
-		t.Errorf("class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+	for _, name := range []string{"/srv/app/site.caddy", "/etc/caddy/link.caddy"} {
+		hit := Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: name}
+		if !slices.Contains(r.Hits, hit) {
+			t.Fatalf("no hit for %s: %v", name, r.Hits)
+		}
+		if got := r.ClassOf(hit); got != ClassFinding {
+			t.Errorf("%s: class %q, notes %v", name, got, r.Notes)
+		}
+	}
+	if r.ExitStatus() != ExitAIFinding {
+		t.Errorf("exit %d", r.ExitStatus())
+	}
+	if !contains(r.Notes, refusal(WhyLink, "/etc/caddy/link.caddy")) || !contains(r.Notes, refusal(WhyNotUnder, "/srv/app/site.caddy")) {
+		t.Errorf("notes %v", r.Notes)
 	}
 }
 
-// A line for the link's own path applies only when every folder and link on
-// the way is root's: refused, with the note, for a folder a user controls.
-func TestImportWaiverByTheLinkPath(t *testing.T) {
-	line := "release-syntax /srv/app/site.caddy " + sum(badSite)
-	t.Run("a folder the user controls", func(t *testing.T) {
-		f := importLinkFixture(t, line)
-		chmodApp(t, f)
-		r := releaseReport(t, f)
-		if got := r.ClassOf(siteAlias); got != ClassFinding || !contains(r.Notes, NoteWaiverRefused+"/srv/app/site.caddy") {
-			t.Errorf("class %q, notes %v, hits %v", got, r.Notes, r.Hits)
-		}
-	})
-	t.Run("a link only root can change", func(t *testing.T) {
-		f := importLinkFixture(t, line)
-		r := releaseReport(t, f)
-		if got := r.ClassOf(siteAlias); got != ClassNotice {
-			t.Errorf("class %q, notes %v, hits %v", got, r.Notes, r.Hits)
-		}
-	})
+// An import through a folder link is refused too, with the path the glob
+// gave (the resolved folder's), though the line names exactly that path.
+func TestImportWaiverIsRefusedThroughAFolderLink(t *testing.T) {
+	f := cleanFixture(t)
+	f.file(importer, "import /etc/sites/*.caddy\n")
+	f.file("usr/share/sites/a.caddy", badSite)
+	f.link("etc/sites", "/usr/share/sites")
+	f.file(WaiverFolder+"/"+WaiverName, "release-syntax /usr/share/sites/a.caddy "+sum(badSite)+"\n")
+	r := releaseReport(t, f)
+	hit := Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/usr/share/sites/a.caddy"}
+	if !slices.Contains(r.Hits, hit) {
+		t.Fatalf("no hit: %v", r.Hits)
+	}
+	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/usr/share/sites/a.caddy")) {
+		t.Errorf("class %q, notes %v", got, r.Notes)
+	}
 }
 
-// A file that two names import, the trusted one first, is judged for each
-// name though it is read once: the name by the user's link is a finding.
-func TestImportWaiverJudgesASecondNameOfTheFile(t *testing.T) {
+// A file that two names import, the trusted one first or last, is waived
+// under neither: it has two names, and the user's is through a link.
+func TestImportWaiverRefusesAFileWithTwoNames(t *testing.T) {
 	for name, caddyfile := range map[string]string{
 		"the trusted name first": "import /etc/caddy/real.caddy\nimport /srv/app/site.caddy\n",
 		"the link first":         "import /srv/app/site.caddy\nimport /etc/caddy/real.caddy\n",
@@ -93,49 +109,58 @@ func TestImportWaiverJudgesASecondNameOfTheFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := importLinkFixture(t, "release-syntax /etc/caddy/real.caddy "+sum(badSite))
 			f.file(importer, caddyfile)
-			chmodApp(t, f)
 			r := releaseReport(t, f)
-			if got := r.ClassOf(siteTarget); got != ClassNotice {
-				t.Errorf("the trusted name: class %q, hits %v", got, r.Hits)
+			var hit Hit
+			for _, h := range r.Hits {
+				if h.Kind == KindIncomplete && h.Path == PathReleaseSyntax {
+					hit = h
+				}
 			}
-			if !slices.Contains(r.Hits, siteAlias) {
-				t.Fatalf("the second name has no hit: %v", r.Hits)
+			if hit == (Hit{}) {
+				t.Fatalf("no hit: %v", r.Hits)
 			}
-			if got := r.ClassOf(siteAlias); got != ClassFinding {
-				t.Errorf("the user's name: class %q, hits %v", got, r.Hits)
+			if got := r.ClassOf(hit); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
+				t.Errorf("%+v: class %q, exit %d, notes %v", hit, got, r.ExitStatus(), r.Notes)
 			}
 		})
 	}
 }
 
-var (
-	siteAliasBig  = Hit{Kind: KindUnreadable, Path: "/srv/app/site.caddy", Detail: "file too large"}
-	siteTargetBig = Hit{Kind: KindUnreadable, Path: "/etc/caddy/real.caddy", Detail: "file too large"}
-)
+var siteTargetBig = Hit{Kind: KindUnreadable, Path: "/etc/caddy/real.caddy", Detail: "file too large"}
 
-// A file whose first read fails (too large to parse) is reported under each
-// name it is imported by: the waiver of the trusted name does not cover the
-// name in a folder the user controls, whichever name came first.
-func TestImportWaiverJudgesASecondNameOfAnUnreadableFile(t *testing.T) {
+// A file too large to parse is waived by its own path under /etc, by the
+// hash of the whole of it, and not when a second name reaches it.
+func TestImportWaiverOfAnUnreadableFile(t *testing.T) {
 	big := strings.Repeat("a", maxEnvFile) + "\n"
+	t.Run("one name", func(t *testing.T) {
+		f := importLinkFixture(t, "unreadable /etc/caddy/real.caddy "+sum(big))
+		f.file("etc/caddy/real.caddy", big)
+		f.file(importer, "import /etc/caddy/real.caddy\n")
+		r := releaseReport(t, f)
+		if got := r.ClassOf(siteTargetBig); !slices.Contains(r.Hits, siteTargetBig) || got != ClassNotice {
+			t.Errorf("class %q, hits %v, notes %v", got, r.Hits, r.Notes)
+		}
+	})
 	for name, caddyfile := range map[string]string{
 		"the trusted name first": "import /etc/caddy/real.caddy\nimport /srv/app/site.caddy\n",
 		"the link first":         "import /srv/app/site.caddy\nimport /etc/caddy/real.caddy\n",
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("two names, "+name, func(t *testing.T) {
 			f := importLinkFixture(t, "unreadable /etc/caddy/real.caddy "+sum(big))
 			f.file("etc/caddy/real.caddy", big)
 			f.file(importer, caddyfile)
-			chmodApp(t, f)
 			r := releaseReport(t, f)
-			if got := r.ClassOf(siteTargetBig); got != ClassNotice {
-				t.Errorf("the trusted name: class %q, hits %v", got, r.Hits)
+			var hit Hit
+			for _, h := range r.Hits {
+				if h.Kind == KindUnreadable {
+					hit = h
+				}
 			}
-			if !slices.Contains(r.Hits, siteAliasBig) {
-				t.Fatalf("the second name has no hit: %v", r.Hits)
+			if hit == (Hit{}) {
+				t.Fatalf("no hit: %v", r.Hits)
 			}
-			if got := r.ClassOf(siteAliasBig); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
-				t.Errorf("the user's name: class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+			if got := r.ClassOf(hit); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
+				t.Errorf("%+v: class %q, exit %d, notes %v", hit, got, r.ExitStatus(), r.Notes)
 			}
 		})
 	}

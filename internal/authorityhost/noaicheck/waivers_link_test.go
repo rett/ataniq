@@ -7,6 +7,16 @@ import (
 	"testing"
 )
 
+// The narrow rule of a waiver (see Checker.waived): the path of the hit,
+// exactly as the check reached it, is under /etc or /usr; no component of it
+// is a link and the check passed through no link to reach it; the file has
+// one name; every component and the file are root's and not writable by group
+// or others; and the hash of the bytes the check parsed is the line's. These
+// tests make each part fail alone, and show that the other part holds.
+
+// refusal is the note the report gives for a waiver not applied.
+func refusal(why, file string) string { return NoteWaiverRefused + why + ": " + file }
+
 // linkedFixture is a host whose startup file /etc/profile.d/x.sh is a link
 // to /usr/share/x/real.sh, which holds the source the check cannot resolve,
 // with a waiver file of the given lines.
@@ -19,16 +29,76 @@ func linkedFixture(t *testing.T, lines ...string) *fixture {
 	return f
 }
 
-// A hit about a startup file reached through a link names the path it was
-// reached by, and a waiver for the target of the link does not apply to it:
-// the owner approved a file, not whatever the link names (the reverse of the
-// waiver that names the alias).
-func TestWaiverForTheTargetOfALinkDoesNotApply(t *testing.T) {
+// A waiver under /etc is honoured; one under /usr is too.
+func TestWaiverUnderEtcAndUsrIsHonoured(t *testing.T) {
 	h := sum(unresolvableSource)
-	f := linkedFixture(t, "env-source /usr/share/x/real.sh "+h)
+	f := cleanFixture(t)
+	f.file("etc/profile", ". /usr/share/x/real.sh\n")
+	f.file("etc/profile.d/x.sh", unresolvableSource)
+	f.file("usr/share/x/real.sh", unresolvableSource)
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /etc/profile.d/x.sh "+h+"\nenv-source /usr/share/x/real.sh "+h+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	for _, file := range []string{"/etc/profile.d/x.sh", "/usr/share/x/real.sh"} {
+		hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: file}
+		if !slices.Contains(r.Hits, hit) {
+			t.Fatalf("no hit for %s: %v", file, r.Hits)
+		}
+		if got := r.ClassOf(hit); got != ClassNotice {
+			t.Errorf("%s: class %q, notes %v", file, got, r.Notes)
+		}
+	}
+	if r.ExitStatus() != ExitNoticeOnly {
+		t.Errorf("exit %d, hits %v", r.ExitStatus(), r.Hits)
+	}
+}
+
+// A file a user's home holds is never waived, whoever owns it and whatever
+// the hash: only /etc and /usr are the host's own.
+func TestWaiverUnderHomeIsRefused(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("home/user/.profile", unresolvableSource)
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /home/user/.profile "+sum(unresolvableSource)+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/home/user/.profile"}
+	if !slices.Contains(r.Hits, hit) {
+		t.Fatalf("no hit: %v", r.Hits)
+	}
+	if got := r.ClassOf(hit); got != ClassFinding || r.ExitStatus() != ExitAIFinding || !contains(r.Notes, refusal(WhyNotUnder, "/home/user/.profile")) {
+		t.Errorf("class %q, exit %d, notes %v", got, r.ExitStatus(), r.Notes)
+	}
+}
+
+// A path that only starts with the word is not under the folder.
+func TestWaiverNeedsTheFolderNotTheWord(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("etcetera/x.sh", unresolvableSource)
+	f.file("usrlocal/x.sh", unresolvableSource)
+	f.file("etc/profile", ". /etcetera/x.sh\n. /usrlocal/x.sh\n")
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /etcetera/x.sh "+sum(unresolvableSource)+"\nenv-source /usrlocal/x.sh "+sum(unresolvableSource)+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	for _, file := range []string{"/etcetera/x.sh", "/usrlocal/x.sh"} {
+		hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: file}
+		if !slices.Contains(r.Hits, hit) {
+			t.Fatalf("no hit for %s: %v", file, r.Hits)
+		}
+		if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyNotUnder, file)) {
+			t.Errorf("%s: class %q, notes %v", file, got, r.Notes)
+		}
+	}
+}
+
+// A hit about a startup file that is a link names the path it was reached
+// by, and no line waives it: not the line for that path, not the line for the
+// link's target, which the hit does not name.
+func TestWaiverForAFileReachedThroughALinkIsRefused(t *testing.T) {
+	h := sum(unresolvableSource)
+	f := linkedFixture(t, "env-source /etc/profile.d/x.sh "+h, "env-source /usr/share/x/real.sh "+h)
 	r := newWaiverChecker(f).RunAll(nil)
 	if got := classOfSource(t, r); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
-		t.Errorf("the target's waiver applied to the alias: class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+		t.Errorf("class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+	}
+	if !contains(r.Notes, refusal(WhyLink, "/etc/profile.d/x.sh")) {
+		t.Errorf("no note for the link: %v", r.Notes)
 	}
 	for _, hit := range r.Hits {
 		if hit.Kind == KindIncomplete && hit.Path == PathEnvSource && hit.Detail != "/etc/profile.d/x.sh" {
@@ -37,142 +107,159 @@ func TestWaiverForTheTargetOfALinkDoesNotApply(t *testing.T) {
 	}
 }
 
-// A startup file reached through links that only root can change is waived
-// by the path it was reached by.
-func TestWaiverNamesTheLinkThatRootOwns(t *testing.T) {
-	f := linkedFixture(t, "env-source /etc/profile.d/x.sh "+sum(unresolvableSource))
+// A line for the target alone does not waive the link's hit either, and
+// says nothing: the hit names another path.
+func TestWaiverForTheTargetOfALinkDoesNotApply(t *testing.T) {
+	f := linkedFixture(t, "env-source /usr/share/x/real.sh "+sum(unresolvableSource))
 	r := newWaiverChecker(f).RunAll(nil)
-	if got := classOfSource(t, r); got != ClassNotice || r.ExitStatus() != ExitNoticeOnly {
-		t.Errorf("class %q, exit %d, hits %v, notes %v", got, r.ExitStatus(), r.Hits, r.Notes)
+	if got := classOfSource(t, r); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
+		t.Errorf("class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
 	}
 }
 
-// A link that a user can replace anywhere on the way to the file refuses the
-// waiver and says why.
-func TestWaiverRefusedForAUserControlledLink(t *testing.T) {
+// A file reached through a link of a folder is not waived even when the
+// line names the path the walk gave it, the target's own: the folder of the
+// walk (here /etc/profile.d) is a link.
+func TestWaiverForAFileFoundThroughAFolderLinkIsRefused(t *testing.T) {
 	h := sum(unresolvableSource)
-	refused := NoteWaiverRefused + "/etc/profile.d/x.sh"
+	f := cleanFixture(t)
+	mustRemoveAll(f, "etc/profile.d")
+	f.file("usr/share/profile.d/x.sh", unresolvableSource)
+	f.link("etc/profile.d", "/usr/share/profile.d")
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/profile.d/x.sh "+h+"\nenv-source /etc/profile.d/x.sh "+h+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/usr/share/profile.d/x.sh"}
+	if !slices.Contains(r.Hits, hit) {
+		t.Fatalf("no hit: %v", r.Hits)
+	}
+	if got := r.ClassOf(hit); got != ClassFinding || r.ExitStatus() != ExitAIFinding || !contains(r.Notes, refusal(WhyLink, "/usr/share/profile.d/x.sh")) {
+		t.Errorf("class %q, exit %d, notes %v", got, r.ExitStatus(), r.Notes)
+	}
+}
+
+// The same for a glob: the folder of a sourced glob is a link.
+func TestWaiverForAFileFoundByAGlobThroughAFolderLinkIsRefused(t *testing.T) {
+	h := sum(unresolvableSource)
+	f := cleanFixture(t)
+	f.file("usr/share/app.d/a.conf", unresolvableSource)
+	f.link("etc/app.d", "/usr/share/app.d")
+	f.file("etc/profile.d/x.sh", ". /etc/app.d/*.conf\n")
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/app.d/a.conf "+h+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/usr/share/app.d/a.conf"}
+	if !slices.Contains(r.Hits, hit) {
+		t.Fatalf("no hit: %v", r.Hits)
+	}
+	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/usr/share/app.d/a.conf")) {
+		t.Errorf("class %q, notes %v", got, r.Notes)
+	}
+}
+
+// A file with two names is waived under neither: the user's link to a file
+// that a line names by its trusted name makes the trusted name a finding
+// too, whichever name the scan reaches first (the system's files come first).
+func TestWaiverForAFileWithTwoNamesIsRefused(t *testing.T) {
+	h := sum(unresolvableSource)
+	f := cleanFixture(t)
+	f.file("etc/profile.d/x.sh", unresolvableSource)
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /etc/profile.d/x.sh "+h+"\n")
+	f.link("home/user/.profile", "/etc/profile.d/x.sh")
+	r := newWaiverChecker(f).RunAll(nil)
+	if got := classOfSource(t, r); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
+		t.Errorf("class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+	}
+	if !contains(r.Notes, refusal(WhyTwoNames, "/etc/profile.d/x.sh")) {
+		t.Errorf("no note for the two names: %v", r.Notes)
+	}
+	// A host with one name is waived, as before.
+	if err := os.Remove(f.abs("home/user/.profile")); err != nil {
+		t.Fatal(err)
+	}
+	if r := newWaiverChecker(f).RunAll(nil); classOfSource(t, r) != ClassNotice {
+		t.Errorf("one name: hits %v, notes %v", r.Hits, r.Notes)
+	}
+}
+
+// A file under /usr that a folder lets the group write is not waived; nor
+// is one whose own mode lets others write it, nor one another user owns.
+func TestWaiverRefusedWhenAFolderOrTheFileIsNotRoots(t *testing.T) {
+	h := sum(unresolvableSource)
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/usr/share/x/real.sh"}
 	for name, plant := range map[string]func(t *testing.T, f *fixture){
-		"the link's folder is writable by the group": func(t *testing.T, f *fixture) {
-			if err := os.Chmod(f.abs("etc/profile.d"), 0o775); err != nil {
+		"the file's folder is writable by the group": func(t *testing.T, f *fixture) {
+			if err := os.Chmod(f.abs("usr/share/x"), 0o775); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"the target's folder is writable by others": func(t *testing.T, f *fixture) {
-			if err := os.Chmod(f.abs("usr/share/x"), 0o757); err != nil {
+		"a folder above it is writable by others": func(t *testing.T, f *fixture) {
+			if err := os.Chmod(f.abs("usr/share"), 0o757); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"a link of the chain is in a writable folder": func(t *testing.T, f *fixture) {
-			f.link("srv/a/hop.sh", "/usr/share/x/real.sh")
-			if err := os.Remove(f.abs("etc/profile.d/x.sh")); err != nil {
-				t.Fatal(err)
-			}
-			f.link("etc/profile.d/x.sh", "/srv/a/hop.sh")
-			if err := os.Chmod(f.abs("srv/a"), 0o777); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"the target is writable by the group": func(t *testing.T, f *fixture) {
+		"the file is writable by the group": func(t *testing.T, f *fixture) {
 			if err := os.Chmod(f.abs("usr/share/x/real.sh"), 0o664); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the top folder is writable by the group": func(t *testing.T, f *fixture) {
+			if err := os.Chmod(f.abs("usr"), 0o775); err != nil {
 				t.Fatal(err)
 			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := linkedFixture(t, "env-source /etc/profile.d/x.sh "+h)
+			f := cleanFixture(t)
+			f.file("etc/profile", ". /usr/share/x/real.sh\n")
+			f.file("usr/share/x/real.sh", unresolvableSource)
+			f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/x/real.sh "+h+"\n")
 			plant(t, f)
 			r := newWaiverChecker(f).RunAll(nil)
-			if got := classOfSource(t, r); got != ClassFinding || !contains(r.Notes, refused) {
+			if !slices.Contains(r.Hits, hit) {
+				t.Fatalf("no hit: %v", r.Hits)
+			}
+			if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyNotRoots, "/usr/share/x/real.sh")) {
 				t.Errorf("class %q, notes %v", got, r.Notes)
 			}
 		})
 	}
+	t.Run("another owner", func(t *testing.T) {
+		f := cleanFixture(t)
+		f.file("etc/profile", ". /usr/share/x/real.sh\n")
+		f.file("usr/share/x/real.sh", unresolvableSource)
+		f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/x/real.sh "+h+"\n")
+		c := f.checker(waiverLists())
+		c.TrustedUID = uint32(os.Getuid()) + 1
+		var r Report
+		within(t, func() { r = c.RunAll(nil) })
+		if got := r.ClassOf(hit); got != ClassFinding {
+			t.Errorf("class %q, notes %v", got, r.Notes)
+		}
+	})
 }
 
-// A link that leads somewhere else by the report than where the run read
-// the file waives nothing.
-func TestWaiverRefusedWhenTheLinkMovedAfterTheRead(t *testing.T) {
-	f := linkedFixture(t, "env-source /etc/profile.d/x.sh "+sum(unresolvableSource))
-	f.file("usr/share/x/other.sh", unresolvableSource)
+// A link planted in the path of the file after the check read it does not
+// move the waiver to another file: the path is looked at when the report is
+// made, and a link in it is refused.
+func TestWaiverRefusedForALinkPlantedAfterTheRead(t *testing.T) {
+	f := waiverFixture(t)
 	c := newWaiverChecker(f)
 	startupOnly(t, c)
+	f.file("usr/share/x/other.sh", unresolvableSource)
 	if err := os.Remove(f.abs("etc/profile.d/x.sh")); err != nil {
 		t.Fatal(err)
 	}
 	f.link("etc/profile.d/x.sh", "/usr/share/x/other.sh")
 	r := c.Report()
-	if got := classOfSource(t, r); got != ClassFinding || !contains(r.Notes, NoteWaiverRefused+"/etc/profile.d/x.sh") {
+	if got := classOfSource(t, r); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/etc/profile.d/x.sh")) {
 		t.Errorf("class %q, notes %v", got, r.Notes)
 	}
 }
 
-// A startup path served from the parse cache is an alias of the file as well
-// as the read that filled it.
-func TestStartupAliasIsKeptForCachedReads(t *testing.T) {
+// A file the startup scan reads once is named once: the second name does not
+// add a startup entry (its hits are the first name's), and the log knows both.
+func TestStartupKeepsOneEntryForAFileAndLogsBothNames(t *testing.T) {
 	f := linkedFixture(t)
-	f.link("etc/profile.d/y.sh", "/usr/share/x/real.sh")
-	c := newWaiverChecker(f)
-	within(t, func() {
-		for _, rel := range []string{"etc/profile.d/x.sh", "etc/profile.d/y.sh"} {
-			if _, r, err := c.loadStartup(rel, syntaxShell); err != nil || r == nil {
-				t.Fatalf("%s: %v", rel, err)
-			}
-		}
-	})
-	for _, name := range []string{"/etc/profile.d/x.sh", "/etc/profile.d/y.sh"} {
-		if got, ok := c.t.reads.target(name); !ok || got != "/usr/share/x/real.sh" {
-			t.Errorf("%s: target %q, usable %v", name, got, ok)
-		}
-	}
-}
-
-// A user's startup link to a file that a waiver names by its trusted name
-// is a finding of its own (no line of the waiver file names it), whichever name the scan reaches first: the
-// system's files are scanned before the homes, so the file is in the parse
-// cache when the user's link reaches it. The waiver follows only the path
-// the owner approved.
-func TestWaiverDoesNotFollowAUserLinkToAWaivedFile(t *testing.T) {
-	h := sum(unresolvableSource)
-	for name, line := range map[string]string{
-		"the trusted name is waived":         "env-source /etc/profile.d/x.sh " + h,
-		"the target of both names is waived": "env-source /usr/share/x/real.sh " + h,
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := linkedFixture(t, line)
-			f.link("home/user/.profile", "/usr/share/x/real.sh")
-			if err := os.Chmod(f.abs("home/user"), 0o777); err != nil {
-				t.Fatal(err)
-			}
-			r := newWaiverChecker(f).RunAll(nil)
-			user := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/home/user/.profile"}
-			trusted := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/etc/profile.d/x.sh"}
-			if !slices.Contains(r.Hits, user) {
-				t.Fatalf("no hit for the user's link: %v", r.Hits)
-			}
-			if got := r.ClassOf(user); got != ClassFinding {
-				t.Errorf("the user's link: class %q, hits %v", got, r.Hits)
-			}
-			if name == "the trusted name is waived" {
-				if got := r.ClassOf(trusted); got != ClassNotice {
-					t.Errorf("the trusted name: class %q", got)
-				}
-			}
-			if r.ExitStatus() != ExitAIFinding {
-				t.Errorf("exit %d, hits %v", r.ExitStatus(), r.Hits)
-			}
-		})
-	}
-}
-
-// A file the startup scan reads once has an entry for each name it was
-// reached by, so that each name is judged for a waiver.
-func TestStartupHasAnEntryForEachNameOfAFile(t *testing.T) {
-	f := linkedFixture(t, "env-source /etc/profile.d/x.sh "+sum(unresolvableSource))
 	f.link("home/user/.profile", "/usr/share/x/real.sh")
-	if err := os.Chmod(f.abs("home/user"), 0o777); err != nil {
-		t.Fatal(err)
-	}
 	c := newWaiverChecker(f)
 	startupOnly(t, c)
 	var names []string
@@ -181,27 +268,54 @@ func TestStartupHasAnEntryForEachNameOfAFile(t *testing.T) {
 			names = append(names, sf.at)
 		}
 	}
-	if len(names) != 2 || names[0] != "/etc/profile.d/x.sh" || names[1] != "/home/user/.profile" {
-		t.Errorf("a file read once has one startup entry for each name it was reached by: %v", names)
+	if len(names) != 1 || names[0] != "/etc/profile.d/x.sh" {
+		t.Errorf("one entry for a file read once: %v", names)
+	}
+	for _, name := range []string{"/etc/profile.d/x.sh", "/home/user/.profile"} {
+		if linked, two := c.t.reads.how(name); !linked || two {
+			t.Errorf("%s: linked %v, two names %v; want a link on its way", name, linked, two)
+		}
+	}
+	if linked, two := c.t.reads.how("/usr/share/x/real.sh"); linked || !two {
+		t.Errorf("the target: linked %v, two names %v; want two names", linked, two)
 	}
 }
 
-// A startup file too large to parse fails under each name it is reached by:
-// the waiver of the trusted name does not cover the user's link to it.
-func TestStartupWaiverJudgesASecondNameOfAnUnreadableFile(t *testing.T) {
-	big := strings.Repeat("a", maxEnvFile) + "\n"
-	f := linkedFixture(t, "unreadable /usr/share/x/real.sh "+sum(big))
-	f.file("usr/share/x/real.sh", big)
-	f.link("home/user/.profile", "/usr/share/x/real.sh")
-	if err := os.Chmod(f.abs("home/user"), 0o777); err != nil {
-		t.Fatal(err)
+// A startup path served from the parse cache is noted as well as the read
+// that filled it.
+func TestStartupLogsEachAccessEvenFromTheCache(t *testing.T) {
+	f := linkedFixture(t)
+	f.link("etc/profile.d/y.sh", "/usr/share/x/real.sh")
+	c := newWaiverChecker(f)
+	within(t, func() {
+		for _, rel := range []string{"etc/profile.d/x.sh", "etc/profile.d/y.sh"} {
+			if _, r, err := c.loadStartup(envFile{rel: rel, syntax: syntaxShell}); err != nil || r == nil {
+				t.Fatalf("%s: %v", rel, err)
+			}
+		}
+	})
+	for _, name := range []string{"/etc/profile.d/x.sh", "/etc/profile.d/y.sh"} {
+		if linked, _ := c.t.reads.how(name); !linked {
+			t.Errorf("%s: no link noted", name)
+		}
 	}
-	r := newWaiverChecker(f).RunAll(nil)
-	user := Hit{Kind: KindUnreadable, Path: "/home/user/.profile", Detail: "file too large"}
-	if !slices.Contains(r.Hits, user) {
-		t.Fatalf("no hit for the user's link: %v", r.Hits)
-	}
-	if got := r.ClassOf(user); got != ClassFinding || r.ExitStatus() != ExitAIFinding {
-		t.Errorf("the user's link: class %q, exit %d, hits %v", got, r.ExitStatus(), r.Hits)
+}
+
+// A walker says whether a link was on the way to its start.
+func TestWalkReportsALinkOnTheWayToItsStart(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("usr/share/d/a", "")
+	f.link("etc/d", "/usr/share/d")
+	f.link("etc/up", "/usr/share")
+	f.file("etc/plain/b", "")
+	c := f.checker(waiverLists())
+	for start, want := range map[string]bool{"etc/d": true, "etc/up/d": true, "etc/plain": false, "usr/share/d": false} {
+		var seen []bool
+		if _, err := c.walk(start, 1, func(e *wentry) bool { seen = append(seen, e.linked); return false }); err != nil {
+			t.Fatal(err)
+		}
+		if len(seen) == 0 || slices.Contains(seen, !want) {
+			t.Errorf("%s: linked %v, want %v for every entry", start, seen, want)
+		}
 	}
 }

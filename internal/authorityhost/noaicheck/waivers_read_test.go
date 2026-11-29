@@ -133,7 +133,7 @@ func TestWaiverLargeFileIsHashedFromItsRead(t *testing.T) {
 // A file that is not root's (the trusted user's), or that group or others
 // can write, is not waived: the hit stays a finding and the report says why.
 func TestWaiverNeedsATrustedOwner(t *testing.T) {
-	refused := NoteWaiverRefused + "/etc/profile.d/x.sh"
+	refused := refusal(WhyNotRoots, "/etc/profile.d/x.sh")
 	t.Run("writable by the group", func(t *testing.T) {
 		f := waiverFixture(t)
 		if err := os.Chmod(f.abs("etc/profile.d/x.sh"), 0o664); err != nil {
@@ -178,8 +178,9 @@ func contains(l []string, s string) bool {
 }
 
 // A file of the candidate release is read through the release's own tree
-// and logged under the path its hit shows.
-func TestWaiverOfAReleaseFile(t *testing.T) {
+// and logged under the path its hit shows; a release lies in the host's own
+// folders, never under /etc or /usr, so no line waives its files.
+func TestWaiverOfAReleaseFileIsRefused(t *testing.T) {
 	const caddy = "example.invalid {\n\theader X {$APP_PRIVATE_FRAGMENT:tail"
 	f := waiverFixture(t)
 	f.file(releaseDir+"/etc/caddy/Caddyfile", caddy)
@@ -193,8 +194,8 @@ func TestWaiverOfAReleaseFile(t *testing.T) {
 	})
 	r := c.Report()
 	hit := Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: file}
-	if got := r.ClassOf(hit); got != ClassNotice {
-		t.Errorf("%+v is %q; hits %v", hit, got, r.Hits)
+	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyNotUnder, file)) {
+		t.Errorf("%+v is %q; hits %v, notes %v", hit, got, r.Hits, r.Notes)
 	}
 }
 
@@ -254,15 +255,15 @@ func TestWaiverHitMustBeTheOneTheReadGave(t *testing.T) {
 		})
 	}
 	t.Run("a too-large file, then another failure at its path", func(t *testing.T) {
-		const bashrc = "/home/user/.bashrc"
+		const bashrc = "/etc/profile.d/big.sh"
 		big := strings.Repeat("a", maxEnvFile) + "\n"
 		f := cleanFixture(t)
-		f.file("home/user/.bashrc", big)
+		f.file("etc/profile.d/big.sh", big)
 		f.file(WaiverFolder+"/"+WaiverName, "unreadable "+bashrc+" "+sum(big)+"\n")
 		c := newWaiverChecker(f)
 		tooLarge := Hit{Kind: KindUnreadable, Path: bashrc, Detail: "file too large"}
-		within(t, func() { c.t.readFile("home/user/.bashrc", maxEnvFile) })
-		c.unreadable("home/user/.bashrc", &fs.PathError{Op: "read", Path: bashrc, Err: errTooLarge})
+		within(t, func() { c.t.readFile("etc/profile.d/big.sh", maxEnvFile) })
+		c.unreadable("etc/profile.d/big.sh", &fs.PathError{Op: "read", Path: bashrc, Err: errTooLarge})
 		if got := c.Report().ClassOf(tooLarge); got != ClassNotice {
 			t.Fatalf("the hit the read gave: class %q", got)
 		}
@@ -296,45 +297,6 @@ func TestWaiverHitMustBeTheOneTheReadGave(t *testing.T) {
 			t.Errorf("class %q, want a finding", got)
 		}
 	})
-}
-
-// A waived file's folders must be root's (the trusted user's) and not
-// writable by group or others, like the waiver file's own: whoever can write
-// one of them can swap the file after the check. A folder that is not
-// trusted refuses the waiver with a note, wherever the file lies.
-func TestWaiverNeedsTrustedFolders(t *testing.T) {
-	const rc = "/home/user/.bashrc"
-	plant := func(t *testing.T) *fixture {
-		f := cleanFixture(t)
-		f.file("home/user/.bashrc", unresolvableSource)
-		f.file(WaiverFolder+"/"+WaiverName, "env-source "+rc+" "+sum(unresolvableSource)+"\n")
-		return f
-	}
-	refused := NoteWaiverRefused + rc
-	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: rc}
-	for name, tc := range map[string]struct {
-		prep func(f *fixture)
-		want Class
-	}{
-		"folders only the owner writes":           {func(f *fixture) {}, ClassNotice},
-		"the file's folder writable by the group": {func(f *fixture) { os.Chmod(f.abs("home/user"), 0o775) }, ClassFinding},
-		"a folder above it writable by others":    {func(f *fixture) { os.Chmod(f.abs("home"), 0o757) }, ClassFinding},
-		"a sticky world-writable folder above":    {func(f *fixture) { os.Chmod(f.abs("home"), 0o1777) }, ClassFinding},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := plant(t)
-			tc.prep(f)
-			c := newWaiverChecker(f)
-			var r Report
-			within(t, func() { r = c.RunAll(nil) })
-			if got := r.ClassOf(hit); got != tc.want {
-				t.Errorf("%+v is %q, want %q; hits %v", hit, got, tc.want, r.Hits)
-			}
-			if got := contains(r.Notes, refused); got != (tc.want == ClassFinding) {
-				t.Errorf("note %v; notes %v", got, r.Notes)
-			}
-		})
-	}
 }
 
 // A line waives the hit that the logged read of its file gave and no other

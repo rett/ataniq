@@ -47,16 +47,24 @@ const (
 //     the waiver file: a line naming its reason, the exact path of the file
 //     it is about and the sha256 of the bytes the check read from that file,
 //     in a file and a folder chain only root can change (see
-//     Checker.waivers). A file that changed, was read with other bytes, is
-//     not root's, a malformed or untrusted waiver file, and a
-//     hit that is not about one regular file (the budget, a walk's depth, an
-//     input, the processes, the package database, the firewall listing, a
-//     unit link, a policy of the release, the waiver file itself) never
-//     make a notice: they stay findings (see Hit.Waivable).
+//     Checker.waivers). A file that changed, was read with other bytes, a
+//     malformed or untrusted waiver file, and a hit that is not about one
+//     regular file (the budget, a walk's depth, an input, the processes, the
+//     package database, the firewall listing, a unit link, a policy of the
+//     release, the waiver file itself) never make a notice: they stay
+//     findings (see Hit.Waivable).
 //
-// Where a file lies decides nothing: a profile in a home, in /etc or under
-// /usr/share is the same, because a shell startup file can route around any
-// rule that depends on where a file lives.
+// A waiver applies only to a file under /etc or /usr that root alone can
+// change, reached by one name and through no link: the path of the hit,
+// exactly as the check reached it, has no link in any part, and every part
+// and the file are root's and not writable by group or others (see
+// Checker.waived). A file a user's home holds, a file reached through a link
+// and a file reached by two names are findings, with a note that says why;
+// the owner fixes the file. The boot check is a tripwire for the owner's own
+// mistakes and for drift, not a wall against a local account that wants to
+// hide a tool: what it guarantees is that a direct AI finding always stops,
+// that no local account can turn its own file into a notice, and that
+// anything unknown is a finding.
 //
 // An incomplete hit is named by a word in its path field ("env-source",
 // "budget"), or, when it is about a path, by its detail ("depth", "type").

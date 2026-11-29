@@ -10,8 +10,10 @@
   spent, a walk stopped by its depth, an input that is not a regular file, a
   process list it cannot use, a file or folder it could not read, parse or
   resolve, a release policy left unset, a pinned firewall digest without a
-  listing. Where the place lies decides nothing, since a shell startup file
-  can route around any rule that depends on it. A source inside a function
+  listing. Where the place lies makes no incomplete result a lesser one,
+  since a shell startup file can route around any rule that depends on it;
+  only the owner's waiver of a root-owned file under `/etc` or `/usr` (see
+  the waiver entry) accepts one. A source inside a function
   body in a startup file that the check cannot resolve is now `HIT incomplete
   env-source <file>` (it was the note `deferred-source`), and an
   `XDG_CONFIG_HOME` that the check cannot use is `HIT incomplete env-xdg

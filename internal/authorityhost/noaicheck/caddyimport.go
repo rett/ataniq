@@ -42,8 +42,6 @@ const maxImportDepth = 8
 type importScan struct {
 	c    *Checker
 	done map[string]bool
-	text map[string]string // the text of each file read, to report it again under another name
-	errs map[string]error  // the error of each file whose read failed, to report it again under another name
 }
 
 // followImports reads the "import" lines of the Caddyfile text data (shown
@@ -60,10 +58,8 @@ type importScan struct {
 // front-end file is (placeholders named like a provider key, see
 // releaseRefs) and for outbound reverse_proxy targets (see
 // caddyProxyTargets), and its own imports are followed in turn. An
-// imported file that is not there is "incomplete caddy-import <path>". With
-// follow false the files are not followed, only the hits of the lines are
-// reported again (a file imported by a second name).
-func (s *importScan) followImports(shown, data, hostDir string, depth int, follow bool) {
+// imported file that is not there is "incomplete caddy-import <path>".
+func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 	c := s.c
 	for _, arg := range caddyImports(data) {
 		var rels []string
@@ -89,55 +85,34 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int, follo
 			continue
 		}
 		for _, rel := range rels {
-			if follow {
-				s.file(rel, depth+1)
-			}
+			s.file(rel, depth+1)
 		}
 	}
 }
 
 // file reads the imported file rel of the root, once, and scans it. Its
 // hits name the path it was imported by (rel), never the path it resolves
-// to, which is what a waiver names and is judged by (see Checker.waived):
-// the read log keeps the name as an alias of the resolved path on every
-// access. A file imported again, by the same name or another, is not read
-// or followed again, but its hits are reported again under that name, so a
-// name that a user controls by a link is judged on its own. A file whose
-// read failed (too large, say) is reported again with that error under each
-// later name: a waiver for one name does not cover another.
+// to; the read log keeps the name and whether a link was on the way on every
+// access, which is all a waiver asks (see Checker.waived). A file imported
+// again, by the same name or another, is not read, reported or followed
+// again: the log knows it has two names, and nothing waives it.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
-	p, err := c.t.resolve(rel)
+	p, linked, err := c.t.resolveLinked(rel)
 	if err == nil && p == "dev/null" {
 		return // a mask, which is empty
 	}
 	at := show(clean(rel))
 	var text string
-	again := false
 	if err == nil {
-		c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
-		if !c.t.b.entry() {
+		c.t.reads.reached(c.t.key(clean(rel)), c.t.key(p), linked)
+		if !c.t.b.entry() || s.done[p] {
 			return
 		}
-		if s.done[p] {
-			var ok bool
-			if text, ok = s.text[p]; ok {
-				again = true
-			} else if err, ok = s.errs[p]; !ok {
-				return // read, but not kept: the memory budget is spent
-			}
-		} else {
-			s.done[p] = true
-			var data []byte
-			_, data, err = c.t.readFile(p, maxEnvFile)
-			text = string(data)
-			if err != nil && !errors.Is(err, errBudget) && c.t.b.hold(int64(len(p))+96) {
-				if s.errs == nil {
-					s.errs = map[string]error{}
-				}
-				s.errs[p] = err
-			}
-		}
+		s.done[p] = true
+		var data []byte
+		_, data, err = c.t.readFile(p, maxEnvFile)
+		text = string(data)
 	}
 	switch {
 	case err == nil:
@@ -149,12 +124,6 @@ func (s *importScan) file(rel string, depth int) {
 	default:
 		c.unreadable(rel, err)
 		return
-	}
-	if !again && c.t.b.hold(int64(len(text))+64) {
-		if s.text == nil {
-			s.text = map[string]string{}
-		}
-		s.text[p] = text
 	}
 	names, bad := releaseRefs(p, text)
 	for _, n := range names {
@@ -174,7 +143,7 @@ func (s *importScan) file(rel string, depth int) {
 		}
 		return
 	}
-	s.followImports(at, text, path.Dir(p), depth, !again)
+	s.followImports(at, text, path.Dir(p), depth)
 }
 
 // caddyWords splits Caddyfile text into its lines of words. A word is

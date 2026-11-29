@@ -3,7 +3,6 @@ package noaicheck
 import (
 	"path"
 	"slices"
-	"strings"
 )
 
 // startupFile is a shell or environment startup file the startup scan
@@ -37,8 +36,8 @@ func startupFiles() (files, dirs []envFile) {
 // (by default .config), and xdgHomeDirs its folders of them: read again
 // below every folder a startup file gives XDG_CONFIG_HOME for the home.
 var (
-	xdgHomeFiles = []envFile{{"fish/config.fish", syntaxShell}}
-	xdgHomeDirs  = []envFile{{"environment.d", syntaxEnvFile}, {"fish/conf.d", syntaxShell}}
+	xdgHomeFiles = []envFile{{"fish/config.fish", syntaxShell, true}}
+	xdgHomeDirs  = []envFile{{"environment.d", syntaxEnvFile, false}, {"fish/conf.d", syntaxShell, true}}
 )
 
 // startup reads, once per run, the startup files of every login: the
@@ -70,24 +69,25 @@ func (c *Checker) startup() []*startupFile {
 	b := c.t.b
 	sysFiles, sysDirs := startupFiles()
 	var fixed []envFile
-	listDir := func(rel string, syn envSyntax) {
+	listDir := func(rel string, syn envSyntax, fish bool) {
 		c.walk(rel, 1, func(e *wentry) bool {
 			if (e.isRegular() || e.isLink()) && b.hold(queueCost(e.rel)) {
-				fixed = append(fixed, envFile{e.rel, syn})
+				c.markWalked(e)
+				fixed = append(fixed, envFile{e.rel, syn, fish})
 			}
 			return false
 		})
 	}
 	fixed = append(fixed, sysFiles...)
 	for _, d := range sysDirs {
-		listDir(d.rel, d.syntax)
+		listDir(d.rel, d.syntax, d.fish)
 	}
 	for _, home := range c.homeFolders() {
 		for _, f := range homeEnvFiles {
-			fixed = append(fixed, envFile{path.Join(home, f.rel), f.syntax})
+			fixed = append(fixed, envFile{path.Join(home, f.rel), f.syntax, f.fish})
 		}
 		for _, d := range homeEnvDirs {
-			listDir(path.Join(home, d.rel), d.syntax)
+			listDir(path.Join(home, d.rel), d.syntax, d.fish)
 		}
 	}
 
@@ -101,7 +101,7 @@ xdg:
 		if b.out() {
 			break
 		}
-		p, r, _ := c.loadStartup(f.rel, f.syntax)
+		p, r, _ := c.loadStartup(f)
 		if r == nil {
 			continue
 		}
@@ -121,7 +121,7 @@ xdg:
 					return !b.out()
 				})
 				if !ok {
-					xdgBad[parseKey(f.syntax, p)] = true
+					xdgBad[parseKey(f.syntax, f.fish, p)] = true
 				}
 				if b.out() {
 					break xdg
@@ -138,41 +138,31 @@ more:
 			}
 			for _, f := range xdgHomeFiles {
 				if b.hold(queueCost(f.rel) + int64(len(d))) {
-					fixed = append(fixed, envFile{path.Join(d, f.rel), f.syntax})
+					fixed = append(fixed, envFile{path.Join(d, f.rel), f.syntax, f.fish})
 				}
 			}
 			for _, sub := range xdgHomeDirs {
-				listDir(path.Join(d, sub.rel), sub.syntax)
+				listDir(path.Join(d, sub.rel), sub.syntax, sub.fish)
 			}
 		}
 	}
 
-	// first is the file read under a resolved path, and named holds each
-	// name a file was reached by, with its resolved path: a file reached
-	// by another name is not read, queued or sourced again, but the name
-	// is a startupFile of its own, with the hits of the file, so that a
-	// waiver is judged for each name (see Checker.waived): the name a user
-	// controls by a link is a finding even when the trusted name came first.
+	// first is the file read under a resolved path, per parse (see
+	// parseKey): a file reached by another name is not read, queued or
+	// sourced again, and the log knows it has two names (see
+	// readLog.reached), so nothing waives it.
 	first := map[string]*startupFile{}
-	named := map[[2]string]bool{}
 	var queue []envFile
 	read := func(f envFile, sourced bool) {
-		p, r, err := c.loadStartup(f.rel, f.syntax)
+		p, r, err := c.loadStartup(f)
 		at := show(clean(f.rel))
-		// A file is read once per syntax (see parseKey): the same file
-		// reached as another kind of file is another parse.
+		// A file is read once per syntax and dialect (see parseKey): the same
+		// file reached as another kind of file, or by another shell, is
+		// another parse.
 		key := ""
 		if p != "" {
-			key = parseKey(f.syntax, p)
-			if named[[2]string{at, key}] {
-				return
-			}
-			if o := first[key]; o != nil {
-				if b.hold(int64(len(f.rel)+len(p)) + 96) {
-					named[[2]string{at, key}] = true
-					c.su.files = append(c.su.files, &startupFile{rel: f.rel, at: at, p: p, r: r, err: err,
-						unresolved: o.unresolved, xdgBad: o.xdgBad})
-				}
+			key = parseKey(f.syntax, f.fish, p)
+			if first[key] != nil {
 				return
 			}
 		}
@@ -182,7 +172,6 @@ more:
 		sf := &startupFile{rel: f.rel, at: at, p: p, r: r, err: err, xdgBad: xdgBad[key]}
 		if p != "" {
 			first[key] = sf
-			named[[2]string{at, key}] = true
 		}
 		c.su.files = append(c.su.files, sf)
 		if r == nil {
@@ -200,7 +189,7 @@ more:
 			ok := c.sourcePaths(w, home, func(s string) bool {
 				globbed = c.envFileGlob(s, func(m string) {
 					if b.entry() && b.hold(queueCost(m)) {
-						queue = append(queue, envFile{m, syntaxShell})
+						queue = append(queue, envFile{m, syntaxShell, f.fish})
 					}
 				}) && globbed
 				return !b.out()
@@ -225,21 +214,23 @@ more:
 	return c.su.files
 }
 
-// loadStartup resolves the startup file rel and returns its resolved path
-// and what it sets in the syntax syn, read and parsed once per run (a
-// shell file with the run's functions that add their argument to PATH,
+// loadStartup resolves the startup file f and returns its resolved path
+// and what it sets in its syntax and dialect, read and parsed once per run
+// (a shell file with the run's functions that add their argument to PATH,
 // see parseShell); the error of a file that cannot be resolved or read.
-func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, error) {
-	p, err := c.t.resolve(rel)
+func (c *Checker) loadStartup(f envFile) (string, *envParse, error) {
+	p, linked, err := c.t.resolveLinked(f.rel)
 	if err != nil {
 		return "", nil, err
 	}
-	// The hits of the file name the path it was reached by, which a waiver
-	// names; the read is logged at the resolved path. Every access says so,
-	// the ones served from the parse cache as well.
-	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
-	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
-	key := parseKey(syn, p)
+	// The hits of the file name the path it was reached by; the read is
+	// logged at the resolved path. Every access says so, the ones served from
+	// the parse cache as well, with whether a link was on the way (see
+	// readLog.reached).
+	c.t.reads.reached(c.t.key(clean(f.rel)), c.t.key(p), linked)
+	// Both scans key their parses with parseKey, so that a parse is never
+	// shared across syntaxes or dialects.
+	key := parseKey(f.syntax, f.fish, p)
 	if r := c.parsed[key]; r != nil {
 		return p, r, nil
 	}
@@ -251,7 +242,7 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 		c.funcs = map[string]bool{}
 	}
 	r := &envParse{}
-	*r = parseEnvFuncs(syn, string(data), strings.HasSuffix(p, ".fish"), c.funcs, c.t.b)
+	*r = parseEnvFuncs(f.syntax, string(data), f.fish, c.funcs, c.t.b)
 	if c.t.b.hold(int64(len(key)) + r.cost()) {
 		c.parsed[key] = r
 	}

@@ -217,112 +217,103 @@ func (c *Checker) waivers() *waiverSet {
 
 // waived reports whether the owner waived h: a line of the waiver file
 // names the reason of the hit (Hit.Waivable) and the exact path of its file,
-// and the sha256 the line pins is that of the bytes this run read from that
-// file, once or several times alike (the readLog: the bytes the check
-// parsed, never a second read made to report). It is not when the path was
-// read with different bytes, or failed once, or when the file was not read
-// at all. The path is the one the hit names, which for a startup file
-// reached through a link is the path it was reached by, never the target's.
-// A line for a file that is not owned by the trusted user (root) or is
-// writable by group or others, or whose path, from the root down, has a
-// folder, a link or a file that is not owned by the trusted user and not
-// writable by group or others (a link's mode is not asked: it has none), or
-// leads to another file than the one the run read (see pathTrusted), is
-// refused: whoever can write the file, one of its folders or a link on its
-// way can change the file after the check; refused is true for it.
-func (c *Checker) waived(h Hit) (ok, refused bool) {
+// the file is one the narrow rule below allows, and the sha256 the line pins
+// is that of the bytes this run read from that file, once or several times
+// alike (the readLog: the bytes the check parsed, never a second read made to
+// report). It is not when the path was read with different bytes, or failed
+// once, or when the file was not read at all.
+//
+// The narrow rule: the path of the hit, exactly as the check reached it, is
+// under /etc or /usr; no component of it is a link, and the check passed
+// through no link to reach it (a link in the path, a folder link at the start
+// of the walk or glob that found it: see readLog.reached); the file was not
+// reached by two names; and every component of the path, from the root down,
+// and the file the check read are owned by the trusted user (root) and not
+// writable by group or others. Nothing is followed, aliased or judged name by
+// name: a file reached through a link, or by two names, is not waived, and
+// the owner fixes the file. why says in one sentence why a line that names
+// the hit was refused (a Why constant); it is "" when the hit is waived or
+// no line names it.
+func (c *Checker) waived(h Hit) (ok bool, why string) {
 	reason, file, can := h.Waivable()
 	if !can {
-		return false, false
+		return false, ""
 	}
 	w := c.waivers()
 	for _, wv := range w.list {
 		if wv.Reason != reason || wv.Path != file {
 			continue
 		}
+		if why := c.notWaivable(file); why != "" {
+			return false, why
+		}
 		rec, read := c.t.reads.get(file)
 		if !read || rec.sum != wv.SHA256 || !rec.hits[hitKey{reason, h.Detail}] {
-			return false, false
+			return false, ""
 		}
-		target, _ := c.t.reads.target(file)
-		if rec.uid != c.TrustedUID || rec.perm&0o022 != 0 || !c.pathTrusted(file, target) {
-			return false, true
+		if rec.uid != c.TrustedUID || rec.perm&0o022 != 0 {
+			return false, WhyNotRoots
 		}
-		return true, false
+		return true, ""
 	}
-	return false, false
+	return false, ""
 }
 
-// pathTrusted reports whether the path file (a clean absolute path, as a
-// hit names it), followed from the root down as a process follows it, holds
-// only nodes owned by the trusted user: every folder and the file not
-// writable by group or others, every link it passes (a link in a folder
-// that is trusted, and so itself the trusted user's to change), and the
-// links they lead to in turn; and whether it ends at target, the name the
-// read of the file is logged under (see readLog.aliasOf). It looks at them
-// when the hit is classified, with no budget (a few lstats of a path the run
-// already read); a node it cannot look at, a loop, or an end that is not the
-// file the run read, is not trusted. A file that is no longer there at its
-// end is not a change of it, and the run's own record of the read decides.
-func (c *Checker) pathTrusted(file, target string) bool {
-	trusted := func(fi fs.FileInfo) bool {
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		return ok && st.Uid == c.TrustedUID
+// The reasons a waiver is not applied (see NoteWaiverRefused).
+const (
+	WhyNotUnder   = "the file is not under /etc or /usr"
+	WhyLink       = "a link is on the way to the file"
+	WhyTwoNames   = "the file is reached by two names"
+	WhyNotRoots   = "the file or a folder above it is not owned by root, or is writable by group or others"
+	whyNotChecked = "the path could not be checked"
+)
+
+// notWaivable returns why the file (a clean absolute path, as a hit names
+// it) cannot be waived by its path, or "". It looks at the path when the hit
+// is classified, with no budget (a few lstats of a path the run already
+// read): every component, from the root down, must be there, not a link, and
+// owned by the trusted user and not writable by group or others (only the
+// file itself may be gone, as it may be once the run has read it: its owner
+// and mode are those of the descriptor the run read).
+func (c *Checker) notWaivable(file string) string {
+	if !strings.HasPrefix(file, "/etc/") && !strings.HasPrefix(file, "/usr/") {
+		return WhyNotUnder
 	}
-	fi, err := c.t.r.Lstat(".")
-	if err != nil || !fi.IsDir() || !c.trustedNode(fi) {
-		return false
+	linked, two := c.t.reads.how(file)
+	switch {
+	case linked:
+		return WhyLink
+	case two:
+		return WhyTwoNames
 	}
-	parts := strings.Split(clean(file), "/")
-	done := "."
-	links := 0
-	for len(parts) > 0 {
-		p := parts[0]
-		parts = parts[1:]
-		switch p {
-		case "", ".":
-			continue
-		case "..":
-			done = clean(path.Dir(done))
-			continue
+	node := func(rel string, last bool) string {
+		fi, err := c.t.r.Lstat(rel)
+		switch {
+		case err != nil && last && errors.Is(err, fs.ErrNotExist):
+			return ""
+		case err != nil:
+			return whyNotChecked
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return WhyLink
+		case !c.trustedNode(fi), !last && !fi.IsDir():
+			return WhyNotRoots
 		}
-		next := path.Join(done, p)
-		fi, err := c.t.r.Lstat(next)
-		if errors.Is(err, fs.ErrNotExist) && len(parts) == 0 {
-			// The file itself is gone, as it may be once the run has read
-			// it (the report reads nothing again): its owner and mode are
-			// those of the descriptor the run read.
-			done = next
-			break
-		}
-		if err != nil || !trusted(fi) {
-			return false
-		}
-		if fi.Mode()&fs.ModeSymlink == 0 {
-			if !c.trustedNode(fi) || (len(parts) > 0 && !fi.IsDir()) {
-				return false
-			}
-			done = next
-			continue
-		}
-		links++
-		if links > maxLinks {
-			return false
-		}
-		dest, err := c.t.r.Readlink(next)
-		if err != nil {
-			return false
-		}
-		if strings.HasPrefix(dest, "/") {
-			done = "."
-		}
-		parts = append(strings.Split(dest, "/"), parts...)
+		return ""
 	}
-	return c.t.key(done) == target
+	if why := node(".", false); why != "" {
+		return why
+	}
+	rel := ""
+	parts := strings.Split(file[1:], "/")
+	for i, part := range parts {
+		rel = path.Join(rel, part)
+		if why := node(rel, i == len(parts)-1); why != "" {
+			return why
+		}
+	}
+	return ""
 }
 
-// NoteWaiverRefused is the text of the note that says a waiver was refused
-// because of who owns the file or one of the folders above it; the file's
-// path follows it.
-const NoteWaiverRefused = "waiver not applied, the file, the folders above it and any link on its way " +
-	"must be owned by root and not writable by group or others to be waived: "
+// NoteWaiverRefused starts the note that says a waiver was refused: the
+// note is NoteWaiverRefused, a Why constant, ": " and the file's path.
+const NoteWaiverRefused = "waiver not applied, "

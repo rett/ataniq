@@ -191,12 +191,12 @@ func (c *Checker) Report() Report {
 		}
 		cls := h.Class()
 		if cls == ClassFinding {
-			ok, refused := c.waived(h)
+			ok, why := c.waived(h)
 			if ok {
 				cls = ClassNotice
 			}
-			if _, file, _ := h.Waivable(); refused {
-				if n := NoteWaiverRefused + file; !slices.Contains(r.Notes, n) {
+			if _, file, _ := h.Waivable(); why != "" {
+				if n := NoteWaiverRefused + why + ": " + file; !slices.Contains(r.Notes, n) {
 					r.Notes = append(r.Notes, n)
 				}
 			}
