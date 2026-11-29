@@ -1062,7 +1062,8 @@ Before it, a requalification ran only while a journal was open.
   finding again, and a budget spent, a depth limit, a required file that is not
   there, an `XDG_CONFIG_HOME` the check could not use or an input that is not a
   regular file can never be waived. A file that is not root's, or that lies in
-  a folder that is not root's, is never waived.
+  a folder that is not root's, or is reached through a link that is not root's,
+  is never waived.
 - The outcome is written before the inhibit is lifted, and `decisions run`
   is said only when no inhibit is there. A crash between the two leaves
   `boot`'s own inhibit beside the incomplete outcome: until the next boot,
@@ -1076,8 +1077,11 @@ Before it, a requalification ran only while a journal was open.
   takes it back but leaves the inhibit exactly as the boot wrote it (it is
   not rewritten as a failure, which an `ack` does for a failure owed under
   a boot's run), so the next boot takes it over, qualifies `current` again
-  and lifts it. Without the `ack` the next boot does the same, and
-  `owed.json` then holds one incomplete outcome per boot. When `owed.json`
+  and lifts it. Without the `ack` the next boot does the same; a boot whose check reports only the same notices for the same release
+  replaces the earlier boot's outcome that is still owed, so `owed.json` holds one
+  outcome for them, not one per boot (it holds at most 16, and a full file would
+  fail a later healthy boot); a finding, a failed requalification and the outcome
+  of a switch or rollback each still owe their own. When `owed.json`
   cannot be written, `boot` fails and decisions stay inhibited.
 - The same rule holds where `boot` settles a transaction left open in
   phase `done` (a switch or rollback that ended healthy and was interrupted
@@ -1234,10 +1238,12 @@ missing`, which the owner acknowledges before that switch):
    root, fetch that folder with step 1 of "Pulling by hand" in DEPLOY.md
    (`EXPORT` is `bootstrap`), copy the unit into the root-only folder of
    DEPLOY.md step 3 (the fetch folder `"$IN"` is the one that step 1 made),
-   compare the hash of that copy with the one from the build host, typed
-   by hand, and install the copy:
+   check that the unit is a regular file with one link before it is copied
+   (a pipe could block the copy before any message), compare the hash of that
+   copy with the one from the build host, typed by hand, and install the copy:
 
    ```
+   find "$IN/bootstrap/ah-switch-boot.service" -maxdepth 0 \( ! -type f -o -links +1 \) -printf 'not a plain file\n'
    cp -P "$IN/bootstrap/ah-switch-boot.service" /root/ah-bootstrap/
    find /root/ah-bootstrap -mindepth 1 ! -type f
    umount /run/ah-fetch-in
@@ -1245,8 +1251,12 @@ missing`, which the owner acknowledges before that switch):
    install -o root -g root -m 0644 /root/ah-bootstrap/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service
    ```
 
-   The `find` must print nothing; install only the copy in
-   `/root/ah-bootstrap`, never the file in the fetch folder.
+   The first `find` must print nothing (and no error: a missing file is one), and so must the second; install only the
+   copy in `/root/ah-bootstrap`, never the file in the fetch folder. The hash
+   from the build host is **not independent evidence** (a compromised AI host
+   controls the file and the hash it prints for it): the independent check is a
+   second builder's `sha256sum` of the same file from a clean checkout of the
+   tag (see "What the owner compares, and against what" in DEPLOY.md).
 
 2. Before enabling it, add the line `ah-switch-boot.service` to
    `units.allow` in the release source and switch to a release built with
@@ -1750,15 +1760,25 @@ walk, a folder's open, the release tree's failure) is never waived and marks
 the path as conflicting, so that no line waives anything at it. A hit about a
 required file that is not there (`env-file`, `caddy-import`) has no file to
 hash and is never waivable. A file that is
-**not owned by root**, or is writable by group or others, is never waived, and
-neither is one whose folders above it, from the root down, are not all plain
-folders (no link) owned by root and not writable by group or others (as the
-waiver file's own folders must be): whoever can write the file or one of its
-folders can change the file after the check. The hit stays a finding and the
-report says so in a `NOTE waiver not applied, the file and the folders above it
-must be owned by root and not writable by group or others to be waived: PATH`
-line. A home profile (for example `/home/user/.bashrc`) cannot be waived for
-that reason: the owner fixes or removes it.
+**not owned by root**, or is writable by group or others, is never waived.
+**A hit names the path its file was reached by**, not the path of its target:
+a startup file reached through a link is named by the path it was reached by, and
+a line for the link's target does not waive it. A line for that path waives it
+only when the file, every folder on its way, every link on its way and each link
+they lead to are owned by root and not writable by group or others (a link's own
+mode is not asked; the waiver file's own folders must be as plain), and the path
+still leads to the file the check read, also for a read served from its parse
+cache: whoever can write the file, one of its folders or a link on its way can
+change what the path leads to after the check. A link a user controls anywhere on
+the way leaves the hit a finding. The same holds for a file that two names reach,
+whichever the check reads first (a user's startup link to a file a trusted path
+names), and for an environment file a unit names through a link, or a file a
+release's Caddyfile imports through a link: each name is judged on its own. The
+hit stays a finding and the report says so in a `NOTE waiver not applied, the
+file, the folders above it and any link on its way must be owned by root and not
+writable by group or others to be waived: PATH` line. A home profile (for example
+`/home/user/.bashrc`) cannot be waived for that reason: the owner fixes or
+removes it.
 
 **Waiving `env-source` or `path` accepts whatever the unresolved source or
 PATH folder reaches when the file runs.** The line pins the file's own bytes,
@@ -1768,22 +1788,26 @@ knows what the source resolves to.
 
 The owner writes a line **after he read the file himself**, as root, from a
 copy that nobody else can change (the hash and the reading are of the same
-bytes):
+bytes). The recipe **replaces** the line for the same reason and path and never
+appends a second one (two lines with one reason and path make the whole file
+malformed, and nothing it names is waived): it filters the old line out with
+`grep -v -F`, adds the new one and installs the result as the root-owned file:
 
 ```
 f=/etc/profile.d/x.sh
+w=/etc/authority-host/noaicheck-waivers
 d=$(mktemp -d /root/waive.XXXXXX)
 cp -p "$f" "$d/copy"
 less "$d/copy"
 sha=$(sha256sum "$d/copy" | cut -d' ' -f1)
-printf 'env-source %s %s\n' "$f" "$sha" >> /etc/authority-host/noaicheck-waivers
-chown root:root /etc/authority-host/noaicheck-waivers
-chmod 0644 /etc/authority-host/noaicheck-waivers
+{ test ! -e "$w" || grep -v -F -e "env-source $f " "$w"; } > "$d/new"
+printf 'env-source %s %s\n' "$f" "$sha" >> "$d/new"
+install -m 0644 -o root -g root "$d/new" "$w"
 rm -r "$d"
 ```
 
 (use the reason word of the hit; `unreadable` for a `HIT unreadable /path`
-line). The next check prints `NOTICE incomplete env-source
+line; a file that changed needs its line replaced, which the recipe does). The next check prints `NOTICE incomplete env-source
 /etc/profile.d/x.sh` in place of the `HIT`. Any change of the file (its
 sha256 differs), a missing file, or a waiver file that is not trusted or does
 not parse makes the hit a finding again, at boot and at a switch; a waiver
@@ -2264,8 +2288,8 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
   rather than pass.
 - An incomplete result is a finding wherever it is: only the owner's
   waiver, by file and sha256, accepts one (see "Waiving an incomplete
-  result"). A waiver is trusted as far as the file and the folders above it
-  are root's (owner and mode, read as the check runs; an access control list
+  result"). A waiver is trusted as far as the file, the folders above it and
+  every link on the way to it are root's (owner and mode, read as the check runs; an access control list
   or a capability that lets another user write them is not seen), and it
   accepts what the check could not read in a file the owner read, not what
   that file does when it runs; waiving `env-source` or `path` accepts
@@ -2570,7 +2594,10 @@ copied to the build host by any way the owner trusts):
   folder only root can write (`mkdir -m 0700 /root/ah-baseline`,
   `cp -R SOURCE/ID /root/ah-baseline/`, so RELEASE is
   `/root/ah-baseline/ID`), compare `sha256sum RELEASE/SHA256SUMS` with the
-  hash of `SHA256SUMS` you took from the build host by hand, and then, in
+  hash of `SHA256SUMS` you took from the build host by hand (it shows the
+  transfer was intact, nothing more: a compromised build host prints the hash of
+  whatever it serves, so the independent check is a second builder's two digests,
+  see "What the owner compares, and against what" in DEPLOY.md), and then, in
   RELEASE, `sha256sum -c SHA256SUMS` must pass, `find . ! -type d ! -type f`
   must print nothing, and `find . -type f ! -name SHA256SUMS ! -name
   SHA256SUMS.sig | wc -l` must equal `wc -l < SHA256SUMS`. Only then run
