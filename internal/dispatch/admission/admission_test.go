@@ -25,9 +25,15 @@ func head() assignment.Head {
 func holder() assignment.Binding {
 	return assignment.Binding{
 		Authority: "a", Conversation: "c", ID: "b1", Incarnation: "i",
-		Kind: "managed", LaunchIntent: "l", RoleEpoch: 3, Store: "s",
+		Kind: "managed", Store: "s",
 	}
 }
+
+// launch is the launch the request was made for. The managed request's
+// epoch spells it, so the intent carries launchEpoch.
+var launch = assignment.LaunchID{Epoch: 3, Intent: "0123456789abcdef0123456789abcdef"}
+
+const launchEpoch = "3/0123456789abcdef0123456789abcdef"
 
 func snapshot() Snapshot {
 	return Snapshot{
@@ -36,7 +42,11 @@ func snapshot() Snapshot {
 			// BoundSession and RequiredRoutes are the request's to name: the
 			// boundary overwrites whatever a source puts there, so set them
 			// to values that would admit nothing if they were believed.
-			Activation: true, Session: "s1", BoundSession: "ignored", RoleEpoch: 3,
+			// BoundLaunch is the request's too, and the source's value is
+			// overwritten.
+			Activation: true, Session: "s1", BoundSession: "ignored",
+			Launch: launch, BoundLaunch: assignment.LaunchID{Epoch: 99, Intent: "ignored"},
+			LaunchKey: head().Key, LaunchGeneration: head().Generation, LaunchBindingID: head().BindingID,
 			RequiredRoutes: nil, LiveRoutes: []string{"r1"},
 		},
 	}
@@ -45,14 +55,14 @@ func snapshot() Snapshot {
 func request() Request {
 	return Request{
 		Expected: head(), Holder: holder(), PublicDigest: "digest",
-		Session: "s1", Routes: []string{"r1"}, Authority: "auth", Epoch: "e1",
+		Session: "s1", Routes: []string{"r1"}, Authority: "auth", Epoch: launchEpoch, Launch: launch,
 	}
 }
 
 func bound(ctx context.Context) context.Context { return WithRequest(ctx, request()) }
 
 func intent(id string) dispatch.Intent {
-	return dispatch.Intent{ID: id, Attempt: "1", Project: "p", Authority: "auth", Epoch: "e1"}
+	return dispatch.Intent{ID: id, Attempt: "1", Project: "p", Authority: "auth", Epoch: launchEpoch}
 }
 
 type source struct {
@@ -216,6 +226,108 @@ func TestAdmissionBindsTheIntentAndTheFencesToTheRequest(t *testing.T) {
 			t.Fatalf("Start = %v %q %v, want the bound routes to hold", s, d, err)
 		}
 	})
+}
+
+// TestAdmissionBoundLaunchFromRequest: the launch a start is bound to is the
+// request's, never the source's. The source vouches for launch X as both the
+// current and the bound launch while the request carries Y; the start is
+// denied and the inner boundary is not called. The test fails if the boundary
+// stops overwriting Live.BoundLaunch.
+func TestAdmissionBoundLaunchFromRequest(t *testing.T) {
+	x := assignment.LaunchID{Epoch: 5, Intent: "fedcba9876543210fedcba9876543210"}
+	y := assignment.LaunchID{Epoch: 4, Intent: "00112233445566778899aabbccddeeff"}
+	inn, src := &inner{}, &source{snap: snapshot()}
+	src.snap.Live.Launch, src.snap.Live.BoundLaunch = x, x
+	r := request()
+	r.Launch, r.Epoch = y, spell(y)
+	it := intent("x")
+	it.Epoch = spell(y)
+	s, d, err := New(inn, src).Start(WithRequest(context.Background(), r), it)
+	if s != dispatch.StartDenied || err != nil || !strings.Contains(d, assignment.ReasonRoleEpoch.Error()) {
+		t.Fatalf("Start = %v %q %v, want denied for the launch", s, d, err)
+	}
+	if c := inn.calls.Load(); c != 0 {
+		t.Fatalf("inner started %d times", c)
+	}
+	if n := src.reads.Load(); n != 1 {
+		t.Fatalf("snapshot read %d times, want 1", n)
+	}
+
+	// The request names the launch the source reads: admitted, whatever the
+	// source put in BoundLaunch.
+	src.snap.Live.Launch, src.snap.Live.BoundLaunch = y, x
+	if s, d, err := New(inn, src).Start(WithRequest(context.Background(), r), it); s != dispatch.StartAcknowledged || err != nil {
+		t.Fatalf("Start = %v %q %v, want admitted", s, d, err)
+	}
+}
+
+// TestAdmissionLaunchMatchesIntentEpoch: a managed request whose epoch spells
+// another launch than the one it names is refused before the source is read.
+func TestAdmissionLaunchMatchesIntentEpoch(t *testing.T) {
+	other := assignment.LaunchID{Epoch: launch.Epoch, Intent: "fedcba9876543210fedcba9876543210"}
+	for _, tc := range []struct {
+		name  string
+		epoch string
+		want  bool
+	}{
+		{"spells the launch", launchEpoch, true},
+		{"spells another intent", spell(other), false},
+		{"spells another epoch", spell(assignment.LaunchID{Epoch: launch.Epoch + 1, Intent: launch.Intent}), false},
+		{"role epoch only", "3", false},
+		{"opaque epoch", "e1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inn, src := &inner{}, &source{snap: snapshot()}
+			r := request()
+			r.Epoch = tc.epoch
+			it := intent("x")
+			it.Epoch = tc.epoch
+			s, d, err := New(inn, src).Start(WithRequest(context.Background(), r), it)
+			if tc.want {
+				if s != dispatch.StartAcknowledged || err != nil || inn.calls.Load() != 1 {
+					t.Fatalf("Start = %v %q %v, inner calls %d", s, d, err, inn.calls.Load())
+				}
+				return
+			}
+			if s != dispatch.StartDenied || err != nil || !strings.Contains(d, "does not spell") {
+				t.Fatalf("Start = %v %q %v, want denied", s, d, err)
+			}
+			if c, n := inn.calls.Load(), src.reads.Load(); c != 0 || n != 0 {
+				t.Fatalf("inner calls %d, snapshot reads %d, want none", c, n)
+			}
+		})
+	}
+
+	t.Run("legacy holder keeps an opaque epoch", func(t *testing.T) {
+		inn, src := &inner{}, &source{snap: snapshot()}
+		src.snap.Row.Holder.Kind = "legacy"
+		src.snap.Live.Launch = assignment.LaunchID{}
+		r := request()
+		r.Holder.Kind, r.Launch, r.Epoch = "legacy", assignment.LaunchID{}, "e1"
+		it := intent("x")
+		it.Epoch = "e1"
+		if s, d, err := New(inn, src).Start(WithRequest(context.Background(), r), it); s != dispatch.StartAcknowledged || err != nil {
+			t.Fatalf("Start = %v %q %v, want admitted", s, d, err)
+		}
+	})
+}
+
+// TestSealCapturesLaunch: an in-flight start's entry carries the launch it
+// was admitted for.
+func TestSealCapturesLaunch(t *testing.T) {
+	in := &inner{entered: make(chan string), release: make(chan struct{})}
+	b := New(in, &source{snap: snapshot()})
+	first := start(b, bound(context.Background()), "first")
+	recv(t, in.entered, "inner entry")
+	entries := b.Seal()
+	if len(entries) != 1 || entries[0].Launch != launch {
+		t.Fatalf("Seal = %+v, want the in-flight start under launch %+v", entries, launch)
+	}
+	close(in.release)
+	recv(t, first, "first start")
+	if again := b.Seal(); len(again) != 1 || again[0].Launch != launch {
+		t.Fatalf("repeated Seal = %+v", again)
+	}
 }
 
 func TestAdmissionBoundary(t *testing.T) {

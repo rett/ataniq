@@ -60,7 +60,7 @@ func TestAuthorizationAndPhaseRefusals(t *testing.T) {
 	}{
 		{"seed cannot replace existing identity", 0, Seed, nil, ErrPhase},
 		{"unknown kind", 1, Kind("elect"), nil, ErrInvalid},
-		{"competing reservation candidate", 3, Reserve, func(c *Command) { c.Candidate.RoleEpoch++ }, ErrConflict},
+		{"competing reservation candidate", 3, Reserve, func(c *Command) { c.Candidate.Conversation += "-other" }, ErrConflict},
 		{"receipt from another transfer", 4, FenceReceipt, func(c *Command) { c.Evidence[0].TransferID = "U" }, ErrEvidence},
 		{"unknown route", 4, FenceReceipt, func(c *Command) { c.Evidence[0].Subject = "unlisted" }, ErrEvidence},
 		{"duplicate route", 4, FenceReceipt, func(c *Command) { c.Evidence = append(c.Evidence, c.Evidence[0]) }, ErrEvidence},
@@ -147,7 +147,7 @@ func TestManagedLaunchIdentityPair(t *testing.T) {
 			intent string
 			epoch  uint64
 			valid  bool
-		}{{"launch", 0, false}, {"", 1, false}, {"", 0, true}, {"launch", 1, true}} {
+		}{{"launch", 0, false}, {"", 1, false}, {"", 0, true}, {"launch", 1, false}} {
 			s := fresh(t)
 			if kind == Freeze {
 				s = seeded(t)
@@ -164,6 +164,51 @@ func TestManagedLaunchIdentityPair(t *testing.T) {
 				refused(t, s.ledger, c, ErrInvalid)
 			}
 		}
+	}
+}
+
+// A managed candidate never carries launch members: launches live in the
+// home's launch log. Every kind that names a candidate refuses them, whether
+// the pair is whole or half, and accepts the same candidate without them.
+// RollbackFreeze runs from a ledger whose previous holder is the managed
+// binding, so the control proves the members alone are the refusal.
+func TestManagedCandidateCarriesNoLaunch(t *testing.T) {
+	for _, kind := range []Kind{Seed, Freeze, RollbackFreeze} {
+		t.Run(string(kind), func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				intent string
+				epoch  uint64
+				valid  bool
+			}{
+				{"pair", "launch", 1, false}, {"intent only", "launch", 0, false}, {"epoch only", "", 1, false},
+				{"none", "", 0, true},
+			} {
+				s := fresh(t)
+				id := "T"
+				switch kind {
+				case Freeze:
+					s = seeded(t)
+				case RollbackFreeze:
+					// managed is committed, then replaced by legacy, so managed
+					// is the previous holder a rollback may name.
+					s = forward(t, len(forwardSteps))
+					s.steps(t, "U", forwardSteps)
+					id = "V"
+				}
+				c := next(s.ledger, key, kind, id, "")
+				c.Candidate = managed
+				c.Candidate.LaunchIntent, c.Candidate.RoleEpoch = tc.intent, tc.epoch
+				if kind == Seed {
+					c.Evidence[0].Subject = managed.ID
+				}
+				if tc.valid {
+					s.accept(t, c)
+				} else {
+					refused(t, s.ledger, c, ErrInvalid)
+				}
+			}
+		})
 	}
 }
 
