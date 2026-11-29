@@ -176,11 +176,12 @@
 #      folder. A look is clean only when every find recorded a status of 0 and
 #      wrote nothing on its standard error: any other status, a status that was
 #      not recorded, or any line on standard error is an incomplete look, which
-#      stops the run (keeping and naming any file it did find). It runs after every fetch that started, also when
-#      the fetch is refused for its log, fails to end, or the helper gets a
-#      signal, so that a stray file is always named. Each file is one line of
-#      find however its name is made (a name with a newline is one file); only a
-#      name of letters, digits and ._@+-/ is printed, the others are counted.
+#      stops the run (keeping and naming any file it did find). It runs after
+#      every fetch that started, also when the fetch is refused for its log,
+#      fails to end, or the helper gets a signal, so that a stray file is always
+#      named. Each file is one line of find however its name is made (a name
+#      with a newline is one file); only a name of letters, digits and ._@+-/ is
+#      printed, the others are counted.
 #      The uid has to be one of systemd's dynamic range, 61184 to 65519, else
 #      the run stops (a small uid would make the scan look for a real account's
 #      files). A dynamic uid is handed out again, so files of a stopped
