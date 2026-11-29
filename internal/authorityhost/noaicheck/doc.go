@@ -76,7 +76,11 @@
 // (and every link it leads to) and the file on its way are owned by root and
 // not writable by group or others (a link's mode is not asked), and the path
 // still leads to the file the run read; a link a user controls anywhere on
-// the way leaves the hit a finding, with the same note. A profile of a home
+// the way leaves the hit a finding, with the same note. A file that two
+// names reach (a user's link to a file a trusted path names, an
+// EnvironmentFile= by a link) is judged under each name, whichever the run
+// reads first, and an environment file or unit reached through a link is
+// named by its access path like a startup file. A profile of a home
 // that is not root's is not waived; the fix is to not keep it there. The owner writes a line after he reads the file himself,
 // from a copy he made in a place only root can write, hashing that copy:
 // sha256sum COPY gives the hash in its first field. The waiver file and every

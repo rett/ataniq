@@ -6,3 +6,7 @@
   still leads to the file the check read, also for a read served from its
   parse cache. A link a user controls anywhere on the way leaves the hit a
   finding and the report adds the note that the waiver was not applied.
+  The same holds for a file that two names reach, whichever the check reads
+  first (a user's startup link to a file a trusted path names), and for an
+  environment file a unit names through a link: each name is judged on its
+  own.
