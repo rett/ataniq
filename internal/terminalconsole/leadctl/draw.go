@@ -171,7 +171,8 @@ func (m *Model) Draw(dst Canvas, area uv.Rectangle) {
 	switch {
 	case !m.have && !m.listErr:
 		head += "  (" + readingLine + ")"
-	case m.have:
+	case m.have && m.capacity > 0:
+		// A listing of directory rows has no limit to say.
 		head += "  " + strconv.Itoa(m.running) + " running of " + strconv.Itoa(m.capacity)
 	}
 	d.put(1, 0, w-1, head, d.style(sHead))
@@ -284,7 +285,7 @@ func (m *Model) hintLines(w, h int) []string {
 		return []string{strconv.Itoa(len(m.edit.text)) + " of " + strconv.Itoa(maxBody) + " bytes"}
 	}
 	l, ok := m.under()
-	if !ok || m.confirm != nil || l.Offline || l.unreadable() || l.HomeID != "" {
+	if !ok || m.confirm != nil || l.Offline || l.unreadable() {
 		return []string{""}
 	}
 	lines := []string{""}

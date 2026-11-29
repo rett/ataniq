@@ -595,6 +595,13 @@ func (a *app) decideChallenge(w http.ResponseWriter, r *http.Request) {
 		writeDecideError(w, errDecideExpired)
 		return
 	}
+	if approve && validControlID(in.Card) && rd.whole != AllWhole {
+		// A control card the page did not show whole is not approved from
+		// the phone, whatever the port would say: nothing is asked.
+		e, _ := decideFailure(&NotAllowedError{Reason: reasonControlCut})
+		writeDecideError(w, e)
+		return
+	}
 	for _, i := range in.SignedOff {
 		if i >= rd.flagged {
 			writeDecideError(w, errDecideBad)

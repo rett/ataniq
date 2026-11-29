@@ -78,6 +78,11 @@ case "${1-}" in
           printf 'fail: cached module dependencies modified; remove the named module from the module cache (its files are read-only; run chmod -R u+w on it first, or use go clean -modcache), then run make bootstrap\n'; status=1
         else
           printf 'ok: module dependencies available and unmodified offline (go mod verify does not cover the directory replacements in third_party/patched; git protects those copies)\n'
+          # The desk binary is among the packages loaded above; name it, so
+          # that doctor lists what it covers beyond the module's libraries.
+          if [ -d cmd/ataniq-desk ]; then
+            printf 'ok: ataniq-desk (cmd/ataniq-desk, the desk broker and its render mode; linux/amd64, built by make desk-build) loads offline\n'
+          fi
         fi
       else
         printf 'fail: selected Go %s unavailable or mismatched; run make bootstrap\n' "$version"; status=1

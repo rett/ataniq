@@ -39,6 +39,11 @@ type navView struct {
 	// is offered, the condition of the card list's "New projects" part.
 	Projects bool
 	Leads    bool
+	// Control says the "Desk" link is shown: the gate offers the desk's
+	// control cards. Banner is the banner of an open control window, which
+	// every page behind a session shows under the navigation, or nil.
+	Control bool
+	Banner  *controlBanner
 }
 
 // The sections of the main navigation.
@@ -46,12 +51,13 @@ const (
 	navLeads    = "leads"
 	navCards    = "cards"
 	navProjects = "projects"
+	navControl  = "control"
 )
 
 // projectsNav is the navigation of a project page: the page exists only
 // while the interview is offered, so its link is shown.
 func (a *app) projectsNav() *navView {
-	return &navView{Current: navProjects, Projects: true, Leads: a.chatOffered()}
+	return a.newNav(navProjects, true, a.chatOffered())
 }
 
 // cardsNav is the navigation of a Card page and of a page of a card's path
@@ -59,21 +65,22 @@ func (a *app) projectsNav() *navView {
 // "Projects" link follows the card list's last answer (see listProjects);
 // the card list itself uses its own.
 func (a *app) cardsNav() *navView {
-	return &navView{Current: navCards, Projects: a.projectsOffered.Load(), Leads: a.chatOffered()}
+	return a.newNav(navCards, a.projectsOffered.Load(), a.chatOffered())
 }
 
 // pageNames are the pages, one template file each; each defines "content"
 // inside the shared layout.
 var pageNames = []string{"home", "pair", "login", "cards", "card", "paths", "problem",
-	"projects", "question", "summary", "finished", "change", "discard", "plan", "leads", "conversation"}
+	"projects", "question", "summary", "finished", "change", "discard", "plan", "leads", "conversation", "control", "controlcard"}
 
 var pageTitles = map[string]string{
 	"home":  "Authority seat",
 	"leads": "Leads", "conversation": "Lead conversation",
-	"pair":  "Pair this phone",
-	"login": "Log in",
-	"cards": "Cards",
-	"card":  "Card",
+	"pair":    "Pair this phone",
+	"login":   "Log in",
+	"cards":   "Cards",
+	"card":    "Card",
+	"control": "Desk control", "controlcard": "Control card",
 	"paths": "Changed paths",
 	// The pages of the guided new-project interview.
 	"projects": "Projects",
@@ -125,6 +132,9 @@ func rowsWhole(rows []PathRow) bool {
 // wholeOf says which parts of c the Card page shows whole, with the caps
 // the template cuts them at.
 func wholeOf(c Card) Whole {
+	if c.controlWhole != nil {
+		return *c.controlWhole
+	}
 	w := AllWhole
 	for _, n := range []string{c.Project, c.Role, c.Verb, c.Feature, c.Target, c.Class} {
 		w.Names = w.Names && fitsText(n, maxName)
@@ -169,6 +179,15 @@ var funcs = template.FuncMap{
 	"maxLine":    func() int { return maxLine },
 	"maxPath":    func() int { return maxPath },
 	"maxText":    func() int { return maxText },
+	"maxControl": func() int { return maxControl },
+	// The control pages' own writing of a gate, a digest, a limit, a time
+	// of day and a window's operations: the app's formats of the host's text.
+	"gateShort":   gateShort,
+	"digestShort": digestShort,
+	"headDigits":  headDigits,
+	"span":        span,
+	"hhmm":        hhmm,
+	"opsLine":     opsLine,
 	// The project pages' own addresses and the names and ids of a
 	// question's controls, made of the app's own words and of ids the app
 	// checked.

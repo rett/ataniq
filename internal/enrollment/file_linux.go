@@ -1,6 +1,7 @@
 package enrollment
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -300,6 +301,51 @@ func (f *fileLedger) append(b []byte) error {
 		}
 	}
 	return errors.Join(err, file.Close())
+}
+
+// discardTail takes back the last record appended, b, after the witness
+// refused the advance that carried it and committed nothing. It removes exactly
+// those bytes, and only when they are the end of the ledger this handle last
+// observed, so the file never loses a record that anything has accepted.
+func (f *fileLedger) discardTail(b []byte) error {
+	file, st, err := f.open(ledgerName, syscall.O_RDWR)
+	if err != nil {
+		return err
+	}
+	err = f.truncateTail(file, st, b)
+	return errors.Join(err, file.Close())
+}
+
+func (f *fileLedger) truncateTail(file *os.File, st syscall.Stat_t, b []byte) error {
+	if err := f.checkLedger(st); err != nil {
+		return err
+	}
+	n := int64(len(b))
+	if n == 0 || n > st.Size {
+		return refuse(Interrupted, errors.New("no appended record to discard"))
+	}
+	tail := make([]byte, n)
+	if _, err := file.ReadAt(tail, st.Size-n); err != nil || !bytes.Equal(tail, b) {
+		return refuse(Interrupted, err)
+	}
+	if err := file.Truncate(st.Size - n); err != nil {
+		return err
+	}
+	if err := after(f.fault, "discard.truncated"); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := f.dir.Sync(); err != nil {
+		return err
+	}
+	st, err := inspect(file, false)
+	if err != nil {
+		return err
+	}
+	f.size, f.changed = st.Size, st.Ctim
+	return f.checkLedger(st)
 }
 
 // Keep one replacement slot. The intact stage can reconstruct the receipt

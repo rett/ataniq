@@ -1,0 +1,89 @@
+# The desk binary
+
+`ataniq-desk` is the one program of the desk account on the AI host: its login
+shell and forced command. It is provisional and unqualified, and this build has
+no control or view screen yet: it takes the terminal, checks the daemon and shows
+a bare frame (header, body, footer). The broker and its renderers below are the
+part that is built.
+
+On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
+binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
+the binary among what it checks. The renderer's seccomp program is for the
+x86-64 syscall table, so the binary refuses to run a renderer on any other
+architecture.
+
+## Two parts, one binary
+
+The **broker** (no argument) holds the one connection to the daemon's desk
+socket, reads the keyboard and draws the screen. A **renderer** (the argument
+`render`, given only by the broker to a copy of itself) turns the output of one
+lead into a grid of cells. Lead output is hostile text, so the broker never
+parses it: it hands the bytes to the lead's own renderer, one process per viewed
+lead, and accepts only a grid back.
+
+### What the broker does
+
+1. Makes itself non-dumpable, first.
+2. Clears its environment and keeps a `TERM` from a short list (any other value
+   becomes `xterm-256color`). Its arguments and `SSH_ORIGINAL_COMMAND` are never
+   read.
+3. Refuses to run unless stdin and stdout are terminals, so `su`, a subsystem
+   request or a request with no pty runs nothing.
+4. Reads `/etc/ataniq/desk.conf`: lines `socket=ABSOLUTE_PATH` and `uid=NUMBER`,
+   each once, `#` comments allowed. The file must be a regular file, opened
+   without following a link, owned by root and writable by no one else.
+5. Connects to the socket and reads the peer's user from the kernel through
+   `internal/peercred`. It sends nothing unless that user is the configured one.
+6. Runs the screen until the terminal hangs up or fails (SIGHUP, a read error),
+   it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D), or the daemon's end
+   goes away.
+
+It starts no process but its own renderers (from `/proc/self/exe`, with an empty
+environment) and imports no approval, owner-channel or scratch-writer package;
+`tests/desk_binary_test.go` checks the whole import closure and that no file in
+it has a build tag.
+
+### What a renderer does
+
+It is started with exactly three pipes: lead bytes in, grid out, log out
+(stderr). It refuses to run with any other descriptor open, so the binary turns
+off the Go runtime's cgroup-aware default for GOMAXPROCS
+(`//go:debug containermaxprocs=0`): with it on, a runtime in a cgroup that
+exposes the CPU-limit files would keep one open as descriptor 3 and every view
+would fail. A `GODEBUG` setting in the environment overrides that line; the
+broker starts the renderer with none. Before it reads a
+byte it makes itself non-dumpable, applies Landlock (every file right the kernel
+knows, none granted) and installs a seccomp allow list. If any of those cannot
+be done it exits with code 3 and the pane shows "view unavailable: confinement
+missing"; there is no fallback to seccomp alone. A renderer that is taken over
+can lie about its own lead's picture or die; it has no socket, no file, no exec
+and no signal.
+
+The grid (`internal/terminalconsole/deskgrid`) is rows of cells: one printable
+rune, two colours and a set of attributes. It has no width and no escape
+sequence. The broker checks every rune (no control, format, separator,
+private-use or unassigned character), measures it with its own width table,
+clips the picture to the pane it gave the renderer, and moves the cursor
+explicitly before every row; the fixed header and footer are drawn last. Text
+the daemon sends that a lead may have written passes through one printable-text
+filter before it is drawn.
+
+A lead's renderer is restarted at most three times in ten minutes. Its log is
+kept to 4 KiB and never drawn.
+
+## Host requirements
+
+The account kit sets up the desk account, `/etc/ataniq/desk.conf` and the login
+shell. The renderer needs a kernel with Landlock enabled; the broker needs
+Linux 6.5 or newer for the daemon's peer credentials (`SO_PEERPIDFD`).
+
+## Checks
+
+After `make doctor`:
+
+```sh
+sh scripts/go-tool.sh test ./cmd/ataniq-desk/... ./internal/terminalconsole/deskgrid/ ./tests/ -run 'TestN4|DeskImport|DeskBuild'
+```
+
+The tests start only copies of their own test binary and use pseudo-terminals, a
+unix-socket stub and `net.Pipe`; they never connect to a real daemon.

@@ -37,9 +37,10 @@ func TestSeatCardPagesNeedASession(t *testing.T) {
 		t.Fatalf("%d card routes in the inventory", len(routes))
 	}
 	// The project pages need a session too (TestGenesisNeedsASession): every
-	// page of the inventory that needs one is a card page or a project or chat page.
-	if n := len(authedRoutes("GET /")) - len(routes) - len(authedRoutes("GET /projects/")) - len(authedRoutes("GET /leads/")); n != 0 {
-		t.Fatalf("%d pages that need a session are outside Cards, Projects and Leads", n)
+	// page of the inventory that needs one is a card page or a project, chat
+	// or desk page.
+	if n := len(authedRoutes("GET /")) - len(routes) - len(authedRoutes("GET /projects/")) - len(authedRoutes("GET /leads/")) - len(authedRoutes("GET /control/")); n != 0 {
+		t.Fatalf("%d pages that need a session are outside Cards, Projects, Leads and the desk", n)
 	}
 	r := newRig(t)
 	planted := &http.Cookie{Name: SessionCookie, Value: b64.EncodeToString(make([]byte, 32))}
@@ -193,7 +194,10 @@ func TestSeatTemplatesShowOnlyThroughText(t *testing.T) {
 		// The project pages' addresses (of ids the app checked) and the
 		// names, ids and types of a question's controls (of the app's own
 		// words and numbers).
-		"mount": true, "projectHref": true, "changeHref": true, "field": true, "oid": true, "qid": true, "pickName": true, "inputType": true}
+		"mount": true, "projectHref": true, "changeHref": true, "field": true, "oid": true, "qid": true, "pickName": true, "inputType": true,
+		// The control pages' formats of the host's text (each draws it
+		// through Text) and of a time or a limit.
+		"gateShort": true, "digestShort": true, "headDigits": true, "span": true, "hhmm": true, "opsLine": true}
 	// The fields the app fills itself: the page title and the problem's
 	// words (fixed words of this package), the relying party (the config),
 	// addresses made by cardHref and pathsHref, and the id of a page's
@@ -203,7 +207,10 @@ func TestSeatTemplatesShowOnlyThroughText(t *testing.T) {
 	// project pages' note (a fixed text of genesisNotes) and the headings
 	// of a summary's groups (fixed words of groupsOf).
 	appFields := map[string]bool{".Title": true, ".Message": true, ".RPID": true, ".RPName": true, ".Prev": true, ".Next": true, ".Back": true, ".Form": true,
-		".Version": true, ".Card": true, ".Binding": true, ".Note": true, ".Heading": true, ".Empty": true}
+		".Version": true, ".Card": true, ".Binding": true, ".Note": true, ".Heading": true, ".Empty": true,
+		// A desk principal the app checked (validPrincipal) before it
+		// drew it into the value of a hidden field.
+		".Principal": true}
 	action := regexp.MustCompile(`\{\{-?\s*(.*?)\s*-?\}\}`)
 	files, err := fs.Glob(templateFS, "templates/*.html")
 	if err != nil || len(files) < 7 {

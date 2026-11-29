@@ -113,8 +113,12 @@ type Desk struct {
 // Conn is what a card says of the control connection of its request. The
 // daemon reports it; the seat labels it as the AI host's claim.
 type Conn struct {
-	// Hash is the SHA-256 of the connection id, 64 lower-case hexadecimal
-	// digits. The id never goes on the wire in clear.
+	// Hash is the connection hash of the connection id, 64 lower-case
+	// hexadecimal digits: the SHA-256 of the domain string
+	// "ataniq-desk-conn/1" and a zero byte, then the 16 bytes of the id (the
+	// daemon's clientapi.ConnID.Hash, which an attach ticket binds, so the
+	// card and the ticket name a connection by one value). The id never goes
+	// on the wire in clear.
 	Hash string `json:"hash"`
 	// Nonce is the request's nonce: 16 to 64 lower-case hexadecimal digits.
 	Nonce string `json:"nonce"`

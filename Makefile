@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-canary test-ownerchannel ownerchannel-build scratch-seat-build home-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor test test-canary test-ownerchannel ownerchannel-build scratch-seat-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # The patched charmbracelet modules in third_party/patched are directory
 # replacements, so ./... does not reach them; they are tested by package name
@@ -86,6 +86,16 @@ scratch-seat-build: doctor
 home-build: doctor
 	@mkdir -p build/home
 	@sh scripts/go-tool.sh build -trimpath -o build/home/ataniq-home ./cmd/ataniq-home
+
+# The desk's one binary, the broker and its render mode (cmd/ataniq-desk), built
+# static for Linux/amd64 into build/desk/, which git ignores. Its renderer's
+# seccomp program is for the x86-64 syscall table, and nothing in its closure
+# uses cgo or a build tag (tests/desk_binary_test.go checks both). Building it
+# starts nothing: the owner's desk account runs it as its login shell (see
+# docs/desk-control.md).
+desk-build: doctor
+	@mkdir -p build/desk
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/desk/ataniq-desk ./cmd/ataniq-desk
 
 # The binaries of the attended canary run, built with the canary build tag into
 # build/canary/, which git ignores: the daemon, the holder, the provisioning

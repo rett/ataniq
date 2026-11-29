@@ -206,6 +206,9 @@ func cutWhy(c card.Card, w seatapp.Whole) string {
 // not list "decide") offers neither, so the page holds no form and no
 // passkey is asked for. It asks the gate nothing.
 func (d *Daemon) Offer(id, binding string, r seatapp.Reading, now time.Time) seatapp.Offer {
+	if ownerwire.ValidControlCardID(id) {
+		return d.offerControl(id, binding, r, now)
+	}
 	if d.pin == "" || !d.offers(CapDecide) {
 		return seatapp.Offer{ApproveWhy: reasonNotOffered, DenyWhy: reasonNotOffered}
 	}
@@ -355,6 +358,9 @@ func wireFrame(f seatapp.DecisionFrame) ownerwire.DecisionFrame {
 // [*seatapp.NotAllowedError]; params over the gate's cap are
 // [seatapp.ErrTooLarge]. None is sent.
 func (d *Daemon) DecideChallenge(ctx context.Context, r seatapp.DecideChallengeRequest) (seatapp.DecideChallenge, error) {
+	if ownerwire.ValidControlCardID(r.ID) {
+		return d.controlChallenge(ctx, r)
+	}
 	if err := d.decidable(ctx); err != nil {
 		return seatapp.DecideChallenge{}, err
 	}
@@ -445,6 +451,9 @@ func (d *Daemon) challenge(ctx context.Context, frame ownerwire.DecisionFrame, w
 func (d *Daemon) Decide(ctx context.Context, r seatapp.DecideRequest) (seatapp.DecideResult, error) {
 	// A decision that returns before its answer is counted is never sent,
 	// so the room kept for it goes with it (the app has burnt the challenge).
+	if ownerwire.ValidControlCardID(r.Frame.ID) {
+		return d.controlDecide(ctx, r)
+	}
 	sent := false
 	defer func() {
 		if !sent {
@@ -498,7 +507,11 @@ func (d *Daemon) Decide(ctx context.Context, r seatapp.DecideRequest) (seatapp.D
 // error, a code that leaves the outcome unknown, a lost link and an ended
 // context to [seatapp.ErrOutcomeUnknown], and any other code to a
 // [*RefusedError].
-func mapDecide(err error) error {
+func mapDecide(err error) error { return mapDecideVia(OpDecide, err) }
+
+// mapDecideVia is mapDecide for the operation op, which names it in a
+// [*RefusedError].
+func mapDecideVia(op string, err error) error {
 	var re *seatgate.RemoteError
 	if errors.As(err, &re) {
 		if mapped, ok := refusalCodes[re.Code]; ok {
@@ -507,7 +520,7 @@ func mapDecide(err error) error {
 		if unknownCodes[re.Code] || !seatgate.ValidCode(re.Code) {
 			return seatapp.ErrOutcomeUnknown
 		}
-		return &RefusedError{Op: OpDecide, Code: re.Code}
+		return &RefusedError{Op: op, Code: re.Code}
 	}
 	return seatapp.ErrOutcomeUnknown
 }

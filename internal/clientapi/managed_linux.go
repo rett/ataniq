@@ -185,6 +185,17 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 		result, fail = s.handlerResult(s.managed.HandleManaged(handlerCtx, req.Target, req.Op, req.Params))
 	}
 
+	// A result that holds something for its peer is told when the server
+	// does not deliver it.
+	delivered := false
+	if w, ok := result.(replyWithholder); ok && fail == nil {
+		defer func() {
+			if !delivered {
+				w.withheld()
+			}
+		}()
+	}
+
 	// The handler and even its JSON marshaler may run across a policy
 	// change. Recheck before releasing their bytes or a handler error.
 	receipt, admitted := admittedOf(result)
@@ -192,14 +203,17 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 	if admitted && !receipt.valid() {
 		return nil, s.internal(msgInternal)
 	}
+	_, settled := result.(replySettled)
+	settled = settled && fail == nil && req.Op != OpHello
 	out, fail := s.encodeResult(req, result, fail)
 	current, err := s.resolvePrincipal(ctx, conn)
 	if err != nil || current != p || ctx.Err() != nil {
 		return nil, forbidden
 	}
-	if admitted && fail == nil {
-		// The effect is admitted: only the principal and the connection are
-		// rechecked, so that it is reported as a receipt.
+	if (admitted || settled) && fail == nil {
+		// The effect is admitted or done: only the principal and the
+		// connection are rechecked, so that it is reported.
+		delivered = true
 		return out, nil
 	}
 	currentCaps, err := s.managed.Capabilities(handlerCtx)
@@ -216,5 +230,6 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 	} else if !slices.Contains(currentCaps[req.Target], req.Op) {
 		return nil, forbidden
 	}
+	delivered = fail == nil
 	return out, fail
 }
