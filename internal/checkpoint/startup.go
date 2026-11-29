@@ -1,6 +1,10 @@
 package checkpoint
 
-import "ataniq/internal/assignment"
+import (
+	"time"
+
+	"ataniq/internal/assignment"
+)
 
 // ReasonKind distinguishes refusal and conflict causes for the startup gate.
 type ReasonKind string
@@ -18,14 +22,32 @@ const (
 	EnrollmentConflict  ReasonKind = "enrollment conflict"
 	CounterExhausted    ReasonKind = "counter exhausted"
 	InvalidSuccessor    ReasonKind = "invalid successor"
+
+	// The refusals of yield, reclaim and the advance hold. Their spellings are
+	// the codes the witness signs on the link.
+	PolicyOff          ReasonKind = "policy-off"
+	LeaseLive          ReasonKind = "lease-live"
+	CapReached         ReasonKind = "cap-reached"
+	ClassMismatch      ReasonKind = "class-mismatch"
+	LaunchHeadBehind   ReasonKind = "launch-head-behind"
+	HoldUnacknowledged ReasonKind = "hold-unacknowledged"
+	NoticeNotReady     ReasonKind = "notice-not-ready"
+	// ReclaimsChanged refuses a reclaim-ack made against reclaims other than
+	// the ones on the slot now: the owner reads status again.
+	ReclaimsChanged ReasonKind = "reclaims-changed"
 )
 
-// Reason supports errors.As and unwraps to ErrRefused or ErrStale.
-type Reason struct{ Kind ReasonKind }
+// Reason supports errors.As and unwraps to ErrRefused or ErrStale. RetryAfter
+// is set by a witness called in process on a lease-live refusal; the link
+// carries only the code, and a home reads the remaining lease instead.
+type Reason struct {
+	Kind       ReasonKind
+	RetryAfter time.Duration
+}
 
 func (r *Reason) Unwrap() error {
 	switch r.Kind {
-	case MutationConflict, Superseded, PredecessorMismatch, SessionConflict, EnrollmentConflict, CounterExhausted, InvalidSuccessor:
+	case MutationConflict, Superseded, PredecessorMismatch, ReclaimsChanged, SessionConflict, EnrollmentConflict, CounterExhausted, InvalidSuccessor:
 		return ErrStale
 	default:
 		return ErrRefused
