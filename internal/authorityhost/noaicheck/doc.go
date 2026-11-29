@@ -51,7 +51,7 @@
 // about (the path of "HIT unreadable /path ..." and the last word of "HIT
 // incomplete env-source /path") and the sha256 of that file's content:
 //
-//	env-source /home/user/.bashrc 0123...cdef
+//	env-source /etc/profile.d/x.sh 0123...cdef
 //
 // The hash is checked against the bytes the check itself read from that
 // file (the readLog of the run), once or several times alike, and never
