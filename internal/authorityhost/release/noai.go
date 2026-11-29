@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"ataniq/internal/authorityhost/noaicheck"
 )
 
 // NoAICheckTimeout is how long the shipped no-AI check may run.
@@ -37,7 +39,9 @@ var beforeNoAIStart func()
 // is given the absolute path of --root, as of the release, since it runs
 // from the folder /. It adds a finding
 // when the program does not start, does not finish in the timeout, exits
-// non-zero or prints any line that starts "HIT ". Nothing it prints is shown.
+// with a status other than 0 and noaicheck.ExitNoticeOnly (a check whose
+// hits are all notices or notes passes, as it does a switch) or prints any
+// line that starts "HIT ", which is a finding. Nothing it prints is shown.
 //
 // The checker reads the release's etc/ and share/ by dir, its path: those
 // are read as they are when it runs, not as Check verified them.
@@ -111,6 +115,10 @@ func (c *checker) runNoAICheck(root *os.Root, dir string, o CheckOptions) {
 		c.add(CodeNoAITimeout, "")
 	case werr != nil && !errors.As(werr, &ee):
 		c.add(CodeNoAIStart, "")
+	case werr != nil && ee.ExitCode() == noaicheck.ExitNoticeOnly:
+		// Hits and none a finding: a notice (an incomplete result the
+		// owner waived) or a note. A finding is a line that starts "HIT "
+		// and is counted above.
 	case werr != nil:
 		c.add(CodeNoAIExit, "")
 	}

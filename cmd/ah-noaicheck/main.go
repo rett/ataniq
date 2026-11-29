@@ -107,7 +107,9 @@ that is not a regular file, a process list it cannot use, a profile that
 sources a file by a path it cannot resolve, a function body included, a file
 or folder it could not read, a policy of the release left unset, a missing
 firewall listing); 3 hits, none of them a finding: notices and notes only; 2 a
-usage or read error.
+usage or read error. A switch and "ah-switch boot" fail on 1; a switch passes
+a status of 3 with the notices in its step line, and boot owes them and leaves
+decisions running (see "Boot requalification" in the README).
 
 The owner can waive an incomplete result that is about one file, and only
 that: a line of /etc/authority-host/noaicheck-waivers (the file and every
