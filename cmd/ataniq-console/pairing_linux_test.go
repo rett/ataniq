@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/consoleclient"
 	"ataniq/internal/terminalconsole"
+	"ataniq/internal/terminalconsole/approvals"
 )
 
 // pairDaemon is a fake daemon with an owner channel whose pairing the test
@@ -314,9 +315,13 @@ func TestTheRigGivesBothBackendsTheSameOwner(t *testing.T) {
 	if !ok {
 		t.Fatalf("the pairing backend is %T", r.cfg.options.Pairing)
 	}
-	owner, ok := r.cfg.options.Backend.(*consoleclient.Owner)
+	seat, ok := r.cfg.options.Backend.(*approvals.SeatOnlyBackend)
 	if !ok {
-		t.Fatalf("the approvals backend is %T", r.cfg.options.Backend)
+		t.Fatalf("the approvals backend is %T, want the seat-only one", r.cfg.options.Backend)
+	}
+	owner, ok := seat.Backend.(*consoleclient.Owner)
+	if !ok {
+		t.Fatalf("the seat-only backend reads through %T", seat.Backend)
 	}
 	if adapter.o != owner {
 		t.Fatal("the pairing and the approvals use two owner clients")

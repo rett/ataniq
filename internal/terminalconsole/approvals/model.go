@@ -78,6 +78,10 @@ type Model struct {
 	deciderKnown bool
 	decider      bool
 	deciderWhy   string
+	// seat says that the backend once said this console is seat-only
+	// ([SeatOnlyReason]). It is never cleared: a later answer that says
+	// otherwise changes nothing, and no decision leaves the view.
+	seat bool
 
 	// The card being opened or open.
 	openSeq int
@@ -234,6 +238,11 @@ func (m *Model) decideCmd(d card.Decision) tea.Cmd {
 	cs := m.cs
 	cs.decideSeq++
 	seq, b := cs.decideSeq, m.b
+	if m.seat {
+		// Not reached: every way to a decision stops at the reason first.
+		// A seat-only view hands the backend nothing, whatever got here.
+		return func() tea.Msg { return decidedMsg{owner: m, id: d.ID, seq: seq, err: ErrSeatOnly} }
+	}
 	return func() tea.Msg {
 		out, err := b.Decide(d)
 		return decidedMsg{owner: m, id: d.ID, seq: seq, out: out, err: err}

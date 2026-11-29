@@ -8,6 +8,7 @@ import (
 
 	"ataniq/internal/consoleclient"
 	"ataniq/internal/terminalconsole"
+	"ataniq/internal/terminalconsole/approvals"
 )
 
 // The daemon's view. With --daemon the cockpit shows what the daemon says of
@@ -198,7 +199,8 @@ func reconcileText(completed bool) string {
 }
 
 // daemonRig is what outlives one console of --daemon: the daemon's approvals
-// backend, which is also the backend of the pair-a-phone view, and the lead client when the daemon has lead control. The loop
+// backend (seat-only: it reads and never decides), the owner client under it,
+// which is also the backend of the pair-a-phone view, and the lead client when the daemon has lead control. The loop
 // makes a console from it each time it opens one, so that an attach, which
 // ends a console, leaves the connections and the lead client's unconfirmed
 // commands where they were.
@@ -223,7 +225,10 @@ func newDaemonRig(cfg config, mk newLeadsFunc) (*daemonRig, error) {
 		return nil, err
 	}
 	r := &daemonRig{cfg: cfg, read: consoleclient.Read, closes: []func(){closeOwner}}
-	r.cfg.options.Backend = owner
+	// The desk is never a decider: the approvals view reads through the owner
+	// client and decides nothing. The pairing view keeps the owner client
+	// itself, which holds the connection and its place.
+	r.cfg.options.Backend = approvals.SeatOnly(owner)
 	r.cfg.options = r.cfg.options.WithPairing(newPairAdapter(owner), pairOrigin(os.Getenv))
 	if r.leads = detectLeads(cfg.daemon, cfg.scratchWriter, mk); r.leads != nil {
 		r.cfg.options.Leads = r.leads
