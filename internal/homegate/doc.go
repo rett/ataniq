@@ -19,9 +19,11 @@
 // over T in namespace [NamespaceHome]; client_sig is the instance key's SSHSIG
 // over T in [NamespaceClient]; ready's home_sig is over T ‖ body in
 // [NamespaceHome], and the Backend's witness read for it happens only after
-// the proof verified. Every later reply, a refusal included, is signed in
-// [NamespaceReply] over T ‖ seq ‖ body, so a reply cannot be moved to another
-// connection or another request. Signatures are OpenSSH SSHSIG, made and
+// the proof verified. Every later reply but pong, a refusal included, is
+// signed in [NamespaceReply] over T ‖ seq ‖ body, so a reply cannot be moved to
+// another connection or another request. A pong is not signed: it is a
+// liveness probe only, and a client must not take it as proof that the home is
+// there. Signatures are OpenSSH SSHSIG, made and
 // checked with the helpers of internal/assignment/wire; the daemon signs
 // through internal/instanceid.
 //
