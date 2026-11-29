@@ -190,16 +190,26 @@ func (s *Store) sessionInfo(ctx context.Context) (checkpoint.SlotInfo, checkpoin
 	q := checkpoint.ReadRequest{Slot: s.b.Slot, Challenge: id()}
 	v, err := sc.SessionRead(ctx, q)
 	if err != nil {
-		return checkpoint.SlotInfo{}, v, witnessError(err)
+		return checkpoint.SlotInfo{}, v, sessionReadError(ctx, err)
 	}
 	info, err := checkpoint.VerifySlotView(s.b.WitnessPin, checkpoint.OpSessionRead, q, v)
 	if err != nil {
-		return checkpoint.SlotInfo{}, v, witnessError(err)
+		return checkpoint.SlotInfo{}, v, sessionReadError(ctx, err)
 	}
 	if err := s.identity(v); err != nil {
 		return checkpoint.SlotInfo{}, v, err
 	}
 	return info, v, nil
+}
+
+// sessionReadError classifies a failed session read. A call that fails because
+// the caller's context ended is a witness that could not be reached, whatever
+// the client made of the empty reply.
+func sessionReadError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return refuse(Unreachable, err)
+	}
+	return witnessError(err)
 }
 
 // leaseInfo is sessionInfo that also refuses a witness whose lease is too

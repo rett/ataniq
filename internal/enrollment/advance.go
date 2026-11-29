@@ -166,7 +166,11 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 	if err != nil {
 		return nil, ledgerError(err)
 	}
-	v, err := s.read(ctx, checkpoint.ID{})
+	// Read the slot before anything is staged or appended. Under the advance
+	// hold the witness refuses the advance, and a refusal that leaves a record
+	// behind would let a later restart commit a command that was refused. The
+	// store keeps issuing: the owner's acknowledgement lifts the hold.
+	v, held, err := s.advanceView(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +178,9 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 		// The challenged read proves this session has lost its fence.
 		s.stopped = true
 		return nil, refuse(Occupied, checkpoint.ErrStale)
+	}
+	if held {
+		return nil, refuse(HoldUnacknowledged, errors.New("advance refused before it was staged"))
 	}
 	q := checkpoint.Advance{Mutation: checkpoint.Mutation{ID: id(), Expected: s.state}, Next: next.Checkpoint()}
 	intent, err := checkpoint.AdvanceBody(q)
@@ -208,6 +215,11 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 	s.pending = &pendingAdvance{q, next}
 	r, err := s.client.Advance(ctx, q)
 	if err != nil {
+		if isHold(err) {
+			// The hold arrived between the read and the advance. The witness
+			// committed nothing, so no later process may commit this record.
+			return nil, s.discardAdvance(frame, err)
+		}
 		return nil, advanceError(err)
 	}
 	if err := after(s.fault, "advance.committed"); err != nil {
@@ -216,15 +228,52 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 	return s.settle(ctx, q, next, r)
 }
 
-// advanceError classifies a witness failure of an appended advance. The stage
-// and the store's pending request stay either way, so a hold the owner lifts
-// later lets the same process repeat the advance.
-func advanceError(err error) error {
+// advanceView reads the slot for an advance: the witness's view, and whether
+// the slot is under the advance hold. A client that cannot make a session read
+// has no hold to see, and the witness's own refusal is then the only check.
+func (s *Store) advanceView(ctx context.Context) (checkpoint.View, bool, error) {
+	if _, ok := s.client.(checkpoint.SessionClient); !ok {
+		v, err := s.read(ctx, checkpoint.ID{})
+		return v, false, err
+	}
+	info, v, err := s.sessionInfo(ctx)
+	return v, info.Hold, err
+}
+
+func isHold(err error) bool {
 	var r *checkpoint.Reason
-	if errors.As(err, &r) && r.Kind == checkpoint.HoldUnacknowledged {
+	return errors.As(err, &r) && r.Kind == checkpoint.HoldUnacknowledged
+}
+
+// advanceError classifies a witness failure of an appended advance whose
+// outcome is open. The stage and the store's pending request stay, so the same
+// process can repeat the advance, byte for byte, once the cause is gone.
+func advanceError(err error) error {
+	if isHold(err) {
 		return refuse(HoldUnacknowledged, err)
 	}
 	return refuse(Interrupted, err)
+}
+
+// discardAdvance undoes an advance the witness refused under the hold before
+// it committed anything: it takes the record back out of the ledger, removes
+// the stage and drops the pending request, then lets the store issue again.
+// The record goes first. A crash between the two leaves a stage whose record
+// is not appended, which a restart already treats as unsubmitted. If the undo
+// fails, the store stays stopped with the evidence on disk.
+func (s *Store) discardAdvance(frame []byte, cause error) error {
+	s.pending = nil
+	if err := s.files.discardTail(frame); err != nil {
+		return refuse(Interrupted, err)
+	}
+	if err := s.files.clearStage(); err != nil {
+		return refuse(Interrupted, err)
+	}
+	if err := s.files.check(); err != nil {
+		return err
+	}
+	s.stopped = false
+	return refuse(HoldUnacknowledged, cause)
 }
 
 // pendingAdvance is an advance whose record is appended and whose witness

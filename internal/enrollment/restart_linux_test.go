@@ -146,6 +146,9 @@ type recorder struct {
 	// them; inAdvance runs in an Advance the witness is about to see; onYield
 	// runs before a Yield is sent.
 	failAdvance int
+	// holdAdvance makes the next Advance calls fail as the witness does under
+	// the hold, before it commits anything.
+	holdAdvance int
 	inAdvance   func()
 	onYield     func()
 }
@@ -179,6 +182,10 @@ func (r *recorder) Advance(ctx context.Context, q cp.Advance) (cp.Receipt, error
 	if r.failAdvance > 0 {
 		r.failAdvance--
 		return cp.Receipt{}, cp.ErrUnavailable
+	}
+	if r.holdAdvance > 0 {
+		r.holdAdvance--
+		return cp.Receipt{}, &cp.Reason{Kind: cp.HoldUnacknowledged}
 	}
 	if r.inAdvance != nil {
 		r.inAdvance()
@@ -542,8 +549,9 @@ func TestStartAfterCrash(t *testing.T) {
 		}
 	})
 
-	// After a reclaim the slot is under the hold: an advance is refused and keeps
-	// its stage, and the owner's acknowledgement lets the same process repeat it.
+	// After a reclaim the slot is under the hold. The store reads the slot before
+	// it stages anything, so an advance is refused with nothing left behind and
+	// the store keeps issuing; the owner's acknowledgement lets the next one commit.
 	t.Run("AdvanceUnderHold", func(t *testing.T) {
 		c := newCrashed(t)
 		c.policy(true)
@@ -551,27 +559,35 @@ func TestStartAfterCrash(t *testing.T) {
 		c.lapse()
 		c.next()
 		s := c.open(nil)
-		err := appendOnly(c.ctx, s, c.seed(t, s, "project"))
-		want(t, err, HoldUnacknowledged)
-		if Action(err) == "" || c.state(t).Head.Sequence != 0 {
-			t.Fatalf("hold: %v", err)
+		ledger := contents(t, c.ledgerPath())
+		for range 2 {
+			err := appendOnly(c.ctx, s, c.seed(t, s, "project"))
+			want(t, err, HoldUnacknowledged)
+			if Action(err) == "" || c.state(t).Head.Sequence != 0 {
+				t.Fatalf("hold: %v", err)
+			}
+			if _, err := os.Stat(c.stagePath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("a refused advance left a stage", err)
+			}
+			if string(contents(t, c.ledgerPath())) != string(ledger) || c.rec.count("advance") != 0 {
+				t.Fatalf("a refused advance left a record or reached the witness: %v", c.rec.calls)
+			}
+			if _, err := s.Ledger(); err != nil {
+				t.Fatal("the store stopped issuing", err)
+			}
+			_, err = s.RetryAdvance(c.ctx)
+			want(t, err, Unknown)
 		}
-		if _, err := os.Stat(c.stagePath()); err != nil {
-			t.Fatal("a held advance lost its stage", err)
-		}
-		_, err = s.RetryAdvance(c.ctx)
-		want(t, err, HoldUnacknowledged)
 		c.acknowledge()
-		if _, err = s.RetryAdvance(c.ctx); err != nil {
-			t.Fatal(err)
-		}
+		check(t, appendOnly(c.ctx, s, c.seed(t, s, "project")))
 		if c.state(t).Head.Sequence != 1 {
-			t.Fatal("the acknowledged advance did not commit")
+			t.Fatal("the advance after the acknowledgement did not commit")
 		}
 		check(t, appendOnly(c.ctx, s, c.seed(t, s, "second")))
 	})
 
-	// The same hold stops a restarted home from resuming a stage until the owner looks.
+	// A restart after a refused advance has nothing to resume, before and after
+	// the owner's acknowledgement: the refused command is never committed.
 	t.Run("ResumeUnderHoldOwnerAction", func(t *testing.T) {
 		c := newCrashed(t)
 		c.policy(true)
@@ -579,23 +595,88 @@ func TestStartAfterCrash(t *testing.T) {
 		c.lapse()
 		c.next()
 		held := c.open(nil)
-		want(t, appendOnly(c.ctx, held, c.seed(t, held, "project")), HoldUnacknowledged)
+		ledger := contents(t, c.ledgerPath())
+		err := appendOnly(c.ctx, held, c.seed(t, held, "refused"))
+		want(t, err, HoldUnacknowledged)
+		if Action(err) == "" {
+			t.Fatal("no action for the owner")
+		}
 		check(t, held.Close())
+		c.acknowledge()
 		c.lapse()
 		c.next()
-		s, err := c.startRestart(nil)
-		if s != nil {
-			s.Close()
-		}
-		want(t, err, HoldUnacknowledged)
-		if Action(err) == "" || c.state(t).Head.Sequence != 0 {
-			t.Fatalf("calls %v: %v", c.rec.calls, err)
+		got := c.open(nil)
+		if got.Restarted().Resumed != nil || c.rec.count("advance-stored-proof") != 0 || c.rec.count("advance") != 0 ||
+			c.state(t).Head.Sequence != 0 || string(contents(t, c.ledgerPath())) != string(ledger) {
+			t.Fatalf("the restart committed or kept the refused advance: %v", c.rec.calls)
 		}
 		c.acknowledge()
+		check(t, appendOnly(c.ctx, got, c.seed(t, got, "later")))
+		if l, err := got.Ledger(); err != nil || l.Checkpoint() != c.state(t).Head || c.state(t).Head.Sequence != 1 {
+			t.Fatal("the next advance is not the only one", err)
+		}
+	})
+
+	// The hold can arrive between the store's read and its advance. The witness
+	// commits nothing then, and the store takes the record back, drops the stage
+	// and the pending request, and keeps issuing; a restart commits nothing old.
+	t.Run("HoldArrivesAfterTheRead", func(t *testing.T) {
+		c := newCrashed(t)
+		c.policy(true)
+		s := c.open(nil)
+		ledger := contents(t, c.ledgerPath())
+		c.rec.holdAdvance = 1
+		want(t, appendOnly(c.ctx, s, c.seed(t, s, "refused")), HoldUnacknowledged)
+		if _, err := os.Stat(c.stagePath()); !errors.Is(err, os.ErrNotExist) || string(contents(t, c.ledgerPath())) != string(ledger) {
+			t.Fatal("the refused advance left a stage or a record")
+		}
+		if _, err := s.Ledger(); err != nil {
+			t.Fatal("the store stopped issuing", err)
+		}
+		_, err := s.RetryAdvance(c.ctx)
+		want(t, err, Unknown)
+		check(t, s.Close())
+
+		c.lapse()
 		c.next()
 		got := c.open(nil)
-		if got.Restarted().Resumed == nil || c.state(t).Head.Sequence != 1 || !c.sessionIs(pub(c.session)) {
-			t.Fatalf("calls %v", c.rec.calls)
+		if got.Restarted().Resumed != nil || c.rec.count("advance-stored-proof") != 0 || c.state(t).Head.Sequence != 0 {
+			t.Fatalf("a restart committed the refused advance: %v", c.rec.calls)
+		}
+		c.acknowledge()
+		c.rec.holdAdvance = 0
+		check(t, appendOnly(c.ctx, got, c.seed(t, got, "later")))
+		if c.state(t).Head.Sequence != 1 {
+			t.Fatal("the store did not issue after the refusal")
+		}
+	})
+
+	// A crash between taking the record back and removing the stage leaves a
+	// stage whose record is not appended: the next process submits nothing.
+	t.Run("HoldRefusalInterruptedInTheUndo", func(t *testing.T) {
+		c := newCrashed(t)
+		c.policy(true)
+		s := c.open(&once{point: "discard.truncated"})
+		ledger := contents(t, c.ledgerPath())
+		c.rec.holdAdvance = 1
+		want(t, appendOnly(c.ctx, s, c.seed(t, s, "refused")), Interrupted)
+		_, err := s.Ledger()
+		want(t, err, Closed)
+		check(t, s.Close())
+		if _, err := os.Stat(c.stagePath()); err != nil || string(contents(t, c.ledgerPath())) != string(ledger) {
+			t.Fatal("expected the stage to remain over an unchanged ledger", err)
+		}
+		c.lapse()
+		c.next()
+		c.rec.holdAdvance = 0
+		got := c.open(nil)
+		if got.Restarted().Resumed != nil || c.rec.count("advance-stored-proof") != 0 || c.state(t).Head.Sequence != 0 {
+			t.Fatalf("a restart committed the refused advance: %v", c.rec.calls)
+		}
+		c.acknowledge()
+		check(t, appendOnly(c.ctx, got, c.seed(t, got, "later")))
+		if c.state(t).Head.Sequence != 1 {
+			t.Fatal("the store did not issue after the restart")
 		}
 	})
 

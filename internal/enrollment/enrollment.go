@@ -200,6 +200,7 @@ type lockedLedger interface {
 	saveReceipt([]byte) error
 	saveStage([]byte) error // exclusive create
 	append([]byte) error
+	discardTail([]byte) error // remove the last appended record, which no witness accepted
 	clearStage() error
 	close() error
 }
