@@ -19,14 +19,14 @@ import (
 // Include the field types so an existing name cannot become a function.
 // Methods are the effective method sets, including promoted methods.
 var admittedSurface = map[string]string{
-	"const": "Capacity ClaimUncertain Closed Corrupt EnrollmentFailed Fork HomeAhead HomeBehind IdentityMismatch Insecure Interrupted Legacy MissingHeader Occupied Retired Truncated Unknown Unreachable",
+	"const": "Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted LaunchHeadBehind LeaseLive Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged Retired Truncated Unknown Unreachable",
 	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart",
 	"type":  "AdvanceReceipt Binding Error Fault FileRoot Identity LedgerStore Prepared Reason Store",
 
 	"method *Prepared": "UnmarshalJSON",
 	"method *Error":    "Error Unwrap",
 	"method Fault":     "After",
-	"method *Store":    "Close LastReceipt Ledger",
+	"method *Store":    "Close LastReceipt Ledger RetryAdvance",
 
 	"field AdvanceReceipt ataniq/internal/checkpoint.ID":      "ID",
 	"field AdvanceReceipt ataniq/internal/checkpoint.Receipt": "Receipt",

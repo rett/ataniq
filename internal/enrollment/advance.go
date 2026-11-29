@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/checkpoint"
@@ -192,13 +193,70 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 	if err := s.files.check(); err != nil {
 		return nil, err
 	}
+	// From here the signed record is on disk. The store keeps the exact request
+	// so that the same process, which still holds the session key, can repeat it.
+	s.pending = &pendingAdvance{q, next}
 	r, err := s.client.Advance(ctx, q)
 	if err != nil {
-		return nil, refuse(Interrupted, err)
+		return nil, advanceError(err)
 	}
 	if err := after(s.fault, "advance.committed"); err != nil {
 		return nil, refuse(Interrupted, err)
 	}
+	return s.settle(ctx, q, next, r)
+}
+
+// advanceError classifies a witness failure of an appended advance. The stage
+// and the store's pending request stay either way, so a hold the owner lifts
+// later lets the same process repeat the advance.
+func advanceError(err error) error {
+	var r *checkpoint.Reason
+	if errors.As(err, &r) && r.Kind == checkpoint.HoldUnacknowledged {
+		return refuse(HoldUnacknowledged, err)
+	}
+	return refuse(Interrupted, err)
+}
+
+// pendingAdvance is an advance whose record is appended and whose witness
+// outcome the process has not yet confirmed.
+type pendingAdvance struct {
+	q    checkpoint.Advance
+	next assignment.Ledger
+}
+
+// RetryAdvance repeats the advance that the last AppendAndAdvance left
+// interrupted, byte for byte, under its original mutation ID and with the
+// session key this process still holds. The witness returns the original
+// receipt if it had committed, and commits now if it had not. A refusal leaves
+// the store as it was: still stopped, the stage still on disk for the next
+// process to resume. It applies only to an advance whose record was appended.
+func (s *Store) RetryAdvance(ctx context.Context) (*AdvanceReceipt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.retryLocked(ctx)
+}
+
+func (s *Store) retryLocked(ctx context.Context) (*AdvanceReceipt, error) {
+	if s.files == nil {
+		return nil, refuse(Closed, nil)
+	}
+	p := s.pending
+	if p == nil {
+		return nil, refuse(Unknown, errors.New("no interrupted advance to repeat"))
+	}
+	if err := s.files.check(); err != nil {
+		return nil, err
+	}
+	r, err := s.client.Advance(ctx, p.q)
+	if err != nil {
+		return nil, advanceError(err)
+	}
+	return s.settle(ctx, p.q, p.next, r)
+}
+
+// settle confirms a witness receipt for an appended advance, retains it and
+// clears the stage. Only then does the store issue again.
+func (s *Store) settle(ctx context.Context, q checkpoint.Advance, next assignment.Ledger, r checkpoint.Receipt) (*AdvanceReceipt, error) {
 	state, err := s.confirm(ctx, "advance", q, r)
 	if err != nil {
 		return nil, err
@@ -219,6 +277,6 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 	if err := s.files.check(); err != nil {
 		return nil, err
 	}
-	s.ledger, s.state, s.stopped = next, state, false
+	s.ledger, s.state, s.stopped, s.pending = next, state, false, nil
 	return evidence.clone(), nil
 }

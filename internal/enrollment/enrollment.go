@@ -78,6 +78,17 @@ const (
 	ClaimUncertain   Reason = "session claim outcome unknown"
 	EnrollmentFailed Reason = "enrollment failed. This root cannot be used for this enrollment"
 	Closed           Reason = "store closed"
+
+	// The refusals of the witness's yield, reclaim and advance hold. Each
+	// keeps its own reason so a caller can print the owner's next step.
+	PolicyOff          Reason = "automatic reclaim is off for this slot"
+	LeaseLive          Reason = "previous session still renewing"
+	CapReached         Reason = "reclaim cap reached"
+	ClassMismatch      Reason = "reclaim class refused"
+	LaunchHeadBehind   Reason = "launch log behind the witness"
+	HoldUnacknowledged Reason = "advance hold not acknowledged"
+	NoticeNotReady     Reason = "witness notice path not ready"
+	ReclaimsChanged    Reason = "reclaims changed since the owner read"
 )
 
 type Error struct {
@@ -96,6 +107,17 @@ func (e *Error) Unwrap() error { return e.Err }
 
 func refuse(r Reason, err error) error { return &Error{r, err} }
 
+var refusals = map[checkpoint.ReasonKind]Reason{
+	checkpoint.PolicyOff:          PolicyOff,
+	checkpoint.LeaseLive:          LeaseLive,
+	checkpoint.CapReached:         CapReached,
+	checkpoint.ClassMismatch:      ClassMismatch,
+	checkpoint.LaunchHeadBehind:   LaunchHeadBehind,
+	checkpoint.HoldUnacknowledged: HoldUnacknowledged,
+	checkpoint.NoticeNotReady:     NoticeNotReady,
+	checkpoint.ReclaimsChanged:    ReclaimsChanged,
+}
+
 func witnessError(err error) error {
 	var r *checkpoint.Reason
 	switch {
@@ -104,6 +126,9 @@ func witnessError(err error) error {
 	case errors.Is(err, checkpoint.ErrRetired):
 		return refuse(Retired, err)
 	case errors.As(err, &r):
+		if reason, ok := refusals[r.Kind]; ok {
+			return refuse(reason, err)
+		}
 		if r.Kind == checkpoint.SessionConflict {
 			return refuse(Occupied, err)
 		}

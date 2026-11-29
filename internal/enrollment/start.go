@@ -28,6 +28,7 @@ type Store struct {
 	lastReceipt      *AdvanceReceipt
 	retainedPosition uint64
 	state            checkpoint.State
+	pending          *pendingAdvance
 	fault            Fault
 	stopped          bool
 }
