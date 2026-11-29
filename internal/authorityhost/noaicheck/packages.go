@@ -35,12 +35,12 @@ const (
 // rule, not a gap: the package allowlist stays empty on purpose, so it is
 // only the note "packages not enforced", with or without RequirePolicy, and
 // it does not make the run incomplete. An installed package that is not
-// listed is a note, never an AI finding (see Hit.AIFinding).
+// listed is a note (see Hit.Class), reported and no finding.
 //
 // The database is the evidence of every one of these, and forbidden
 // packages are checked whether or not the allowlist is enforced, so a
-// database the check cannot use is never a pass and never a finding: a
-// missing database is "incomplete packages missing", one that lists no
+// database the check cannot use is never a pass, and no waiver covers it:
+// a missing database is "incomplete packages missing", one that lists no
 // package at all (no installed host has none) "incomplete packages db",
 // and an entry whose desc names no package "incomplete <entry> no-name".
 func (c *Checker) CheckPackages() { c.checkPackages(true) }

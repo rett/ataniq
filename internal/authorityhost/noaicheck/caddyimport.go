@@ -25,11 +25,16 @@ const (
 	// would refuse to start, and the check cannot know what the file would
 	// hold once it is there.
 	PathCaddyImport = "caddy-import"
+	// PathCaddyImportDepth is the name of the incomplete hit for a chain
+	// of imports stopped by maxImportDepth: "HIT incomplete
+	// caddy-import-depth <file>", the file at the bound. The files it
+	// imports are never read, so it is never waived.
+	PathCaddyImportDepth = "caddy-import-depth"
 )
 
 // maxImportDepth bounds how deep imports of imports are followed; Caddy's
-// own use nests a few levels at most. A file past it is
-// "incomplete caddy-import <file>".
+// own use nests a few levels at most. A file at the bound that imports
+// more is "incomplete caddy-import-depth <file>".
 const maxImportDepth = 8
 
 // importScan follows the files that the Caddyfiles of a release import,
@@ -129,7 +134,7 @@ func (s *importScan) file(rel string, depth int) {
 	}
 	if depth >= maxImportDepth {
 		if len(caddyImports(string(data))) > 0 {
-			c.hit(KindIncomplete, PathCaddyImport, shown)
+			c.hit(KindIncomplete, PathCaddyImportDepth, shown)
 		}
 		return
 	}

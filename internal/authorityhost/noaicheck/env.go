@@ -21,6 +21,14 @@ const PathEnvSyntax = "env-syntax"
 // "HIT incomplete env-source <file>".
 const PathEnvSource = "env-source"
 
+// PathEnvXDG is the name of the incomplete hit for a profile that sets
+// XDG_CONFIG_HOME to a value the check cannot use (one it cannot resolve,
+// or one given by a file reached only by sourcing, after the sources were
+// resolved): "HIT incomplete env-xdg <file>". It is never waivable: whether
+// the folders below that variable were scanned depends on other files, not
+// on the bytes of this one, so no hash of this file pins it.
+const PathEnvXDG = "env-xdg"
+
 // envFile is a file that sets variables, and the syntax it is read in.
 type envFile struct {
 	rel    string
@@ -100,8 +108,8 @@ const PathEnvFile = "env-file"
 // it) and each file a profile sources (see startup and sourcePaths: a
 // literal absolute path, or one that starts with $HOME, ~ or
 // $XDG_CONFIG_HOME, resolved in each home; a path the check cannot resolve
-// is the hit "incomplete env-source <file>", never passed over, except
-// in a function body, where it is the note "deferred-source <file>"). A
+// is the hit "incomplete env-source <file>", never passed over, one in a
+// function body included). A
 // required EnvironmentFile= that is not there is the hit
 // "incomplete env-file <path>"; an optional one ('-') is passed over.
 //

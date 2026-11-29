@@ -97,6 +97,13 @@ func newBudget(l limits) *budget {
 	return &budget{lim: l, deadline: time.Now().Add(l.time)}
 }
 
+// fork is a budget with b's limits and deadline and nothing spent: the
+// budget of a read that must not be charged to the run's (see
+// Checker.waivers). Time stays the run's.
+func (b *budget) fork() *budget {
+	return &budget{lim: b.lim, deadline: b.deadline}
+}
+
 // out reports whether the budget is spent, checking the time.
 func (b *budget) out() bool {
 	if b.spent == "" && !time.Now().Before(b.deadline) {
@@ -157,6 +164,11 @@ func (b *budget) release(n int64) { b.memory -= n }
 type tree struct {
 	r *os.Root
 	b *budget
+	// reads keeps the hash of the bytes of each file read (see readLog);
+	// prefix, when set, is the name of the tree's root in the path a hit
+	// shows (a release folder outside the host's root).
+	reads  *readLog
+	prefix string
 }
 
 func openTree(dir string) (*tree, error) {
@@ -164,7 +176,7 @@ func openTree(dir string) (*tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tree{r: r, b: newBudget(defaultLimits)}, nil
+	return &tree{r: r, b: newBudget(defaultLimits), reads: newReadLog()}, nil
 }
 
 func (t *tree) close() error { return t.r.Close() }
@@ -268,49 +280,74 @@ func (t *tree) lstat(rel string) (string, fs.FileInfo, error) {
 // so a file swapped in between is refused, not read. The bytes count
 // against the run's budget.
 func (t *tree) readFile(rel string, max int64) (string, []byte, error) {
+	p, data, _, err := t.readFileInfo(rel, max)
+	return p, data, err
+}
+
+// readFileInfo is readFile and also returns what the opened descriptor
+// says of the file (its fstat), the checked descriptor that the bytes were
+// read from: its owner and mode are the file's at the moment of the read.
+func (t *tree) readFileInfo(rel string, max int64) (string, []byte, fs.FileInfo, error) {
 	if t.b.out() {
-		return "", nil, errBudget
+		return "", nil, nil, errBudget
 	}
 	p, err := t.resolve(rel)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
+	}
+	// Every read that gets as far as a file is logged with the hash of the
+	// bytes it returned, or with none when it failed (see readLog).
+	fail := func(fi fs.FileInfo, err error) (string, []byte, fs.FileInfo, error) {
+		if !errors.Is(err, errBudget) && !errors.Is(err, fs.ErrNotExist) {
+			t.reads.add(t.key(p), "", fi, &hitKey{KindUnreadable, describe(err)})
+		}
+		return p, nil, nil, err
 	}
 	lfi, err := t.r.Lstat(p)
 	if err != nil {
-		return p, nil, err
+		return fail(nil, err)
 	}
 	if !lfi.Mode().IsRegular() {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
+		return fail(nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular})
 	}
 	if testHookBeforeOpen != nil {
 		testHookBeforeOpen(p)
 	}
 	f, err := t.r.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return p, nil, err
+		return fail(nil, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return p, nil, err
+		return fail(nil, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
+		return fail(fi, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular})
 	}
 	if !os.SameFile(lfi, fi) {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errChanged}
+		return fail(fi, &fs.PathError{Op: "read", Path: show(p), Err: errChanged})
 	}
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if !t.b.read(int64(len(data))) {
-		return p, nil, errBudget
+		return p, nil, nil, errBudget
 	}
 	if err != nil {
-		return p, nil, err
+		return fail(fi, err)
 	}
 	if int64(len(data)) > max {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errTooLarge}
+		// The file is too large to parse. Its hash is of the whole of it,
+		// read from the same descriptor, so that the owner can waive "HIT
+		// unreadable <file> file too large" at the content he looked at.
+		sum, ok := t.sumLarge(f, data)
+		if !ok {
+			return p, nil, nil, errBudget
+		}
+		t.reads.add(t.key(p), sum, fi, &hitKey{KindUnreadable, describe(errTooLarge)})
+		return p, nil, nil, &fs.PathError{Op: "read", Path: show(p), Err: errTooLarge}
 	}
-	return p, data, nil
+	t.reads.add(t.key(p), sumOf(data), fi, nil)
+	return p, data, fi, nil
 }
 
 // testHookBeforeOpen, set by a test only, runs between the type check and

@@ -128,8 +128,8 @@ func TestCheckReleaseImportDepthIsBounded(t *testing.T) {
 			f.file("etc/c/"+string(rune('0'+i))+".caddy", "import /etc/c/"+string(rune('0'+i+1))+".caddy\n")
 		}
 	})
-	if len(hits) != 1 || hits[0].Kind != KindIncomplete || hits[0].Path != PathCaddyImport {
-		t.Errorf("hits %v, want one incomplete caddy-import", hits)
+	if len(hits) != 1 || hits[0].Kind != KindIncomplete || hits[0].Path != PathCaddyImportDepth || hits[0].Detail != "/etc/c/7.caddy" {
+		t.Errorf("hits %v, want one incomplete caddy-import-depth of /etc/c/7.caddy", hits)
 	}
 }
 

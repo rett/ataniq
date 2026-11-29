@@ -122,8 +122,8 @@ func (c *Checker) CheckRelease(dir string) error {
 		return err
 	}
 	defer r.Close()
-	rt := &tree{r: r, b: c.t.b}
 	disp := c.releaseDisplay(dir)
+	rt := &tree{r: r, b: c.t.b, reads: c.t.reads, prefix: disp}
 	at := func(rel string) string { return disp + "/" + clean(rel) }
 	fail := func(rel string, err error) {
 		switch {
@@ -131,7 +131,7 @@ func (c *Checker) CheckRelease(dir string) error {
 		case errors.Is(err, errUntyped):
 			c.hit(KindIncomplete, at(rel), DetailType)
 		default:
-			c.hit(KindUnreadable, at(rel), describe(err))
+			c.emit(KindUnreadable, at(rel), describe(err), errors.Is(err, errTooLarge))
 		}
 	}
 	walk := func(start string, visit func(e *wentry)) {
@@ -187,7 +187,7 @@ func (c *Checker) CheckRelease(dir string) error {
 	}
 	walk(".", func(e *wentry) {
 		if e.isLink() {
-			c.hit(KindIncomplete, at(e.rel), "release-symlink")
+			c.hit(KindIncomplete, at(e.rel), DetailReleaseSymlink)
 			return
 		}
 		if !strings.HasPrefix(e.rel, releaseUnits+"/") {
