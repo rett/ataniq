@@ -126,6 +126,11 @@ type Card struct {
 	// DiffersRefused is the host's line when the earlier card could not be
 	// compared.
 	DiffersRefused string
+
+	// controlWhole is set for the stand-in of a control card in the
+	// session's readings (see ControlCard.asCard): the parts shown whole,
+	// all or none.
+	controlWhole *Whole
 }
 
 // Ref is one ref line of a card.
@@ -233,11 +238,11 @@ const (
 	maxCardID = 3 + 48
 )
 
-// validCardID reports whether s is a card's id: "ap-" and 1 to 48 lower-case
-// letters, digits and dashes, starting with a letter or digit, as the record
+// validCardID reports whether s is a card's id: "ap-" (a Qargi approval) or
+// "cc-" (a control card of the desk) and 1 to 48 lower-case letters, digits and dashes, starting with a letter or digit, as the record
 // package says. An id that is not one is not asked of the daemon.
 func validCardID(s string) bool {
-	if len(s) < 4 || len(s) > maxCardID || s[:3] != "ap-" || s[3] == '-' {
+	if len(s) < 4 || len(s) > maxCardID || (s[:3] != "ap-" && s[:3] != ControlID) || s[3] == '-' {
 		return false
 	}
 	for i := 3; i < len(s); i++ {
@@ -413,6 +418,10 @@ func (a *app) cardPage(w http.ResponseWriter, r *http.Request, s Session) {
 	id := r.PathValue("id")
 	if !validCardID(id) {
 		a.problem(w, r, problemNotFound)
+		return
+	}
+	if validControlID(id) {
+		a.controlCardPage(w, r, s, id)
 		return
 	}
 	ctx, cancel, ok := a.read(w, r, s)

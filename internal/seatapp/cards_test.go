@@ -193,7 +193,10 @@ func TestSeatTemplatesShowOnlyThroughText(t *testing.T) {
 		// The project pages' addresses (of ids the app checked) and the
 		// names, ids and types of a question's controls (of the app's own
 		// words and numbers).
-		"mount": true, "projectHref": true, "changeHref": true, "field": true, "oid": true, "qid": true, "pickName": true, "inputType": true}
+		"mount": true, "projectHref": true, "changeHref": true, "field": true, "oid": true, "qid": true, "pickName": true, "inputType": true,
+		// The control card's formats of the host's text (each draws it
+		// through Text) and of a time or a limit.
+		"gateShort": true, "digestShort": true, "headDigits": true, "span": true, "hhmm": true, "opsLine": true}
 	// The fields the app fills itself: the page title and the problem's
 	// words (fixed words of this package), the relying party (the config),
 	// addresses made by cardHref and pathsHref, and the id of a page's

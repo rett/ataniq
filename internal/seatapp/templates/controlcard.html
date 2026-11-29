@@ -1,0 +1,67 @@
+{{define "title"}}Control card {{text .Card.ID maxID}}{{end}}
+{{define "content"}}
+{{with .Card}}
+<h1>{{if eq .Kind "window"}}Desk control · open a window{{else if eq .Kind "renew"}}Desk control · renew the window{{else if eq .Kind "start"}}Start a lead{{else if eq .Kind "unlock"}}Unlock a desk{{else}}Desk control card{{end}}</h1>
+{{if not $.Whole}}<p class="flag" id="cut">Part of this card is too long to show whole on the phone. Approve is not offered for it. Read it at the desk.</p>
+{{end}}<dl class="facts">
+<dt>Request</dt><dd class="mono">{{text .ID maxControl}}</dd>
+<dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{gateShort .Gate}}</span></dd>
+<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>
+<dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">approve only if the console shows the same code</span></dd>
+{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · launch <span class="mono">{{text .Launch maxControl}}</span><br>{{end}}</dd>
+<dt>Allows</dt><dd>{{opsLine .Ops}}</dd>
+<dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
+<dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
+<dt>Now</dt><dd>{{if .OtherWindowOpen}}another window is open{{else}}no other window open{{end}}{{if not .LastClosed.IsZero}} · last window closed {{hhmm .LastClosed}} ({{text .LastClosedReason maxControl}}){{end}}</dd>
+<dt>Held sends</dt><dd>{{num .Held}} waiting (release them at the console after this window opens) {{template "reported"}}</dd>
+{{end}}{{with .Renew}}<dt>Current window</dt><dd>epoch {{num .Epoch}}, opened {{hhmm .Opened}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} {{template "reported"}}</dd>
+<dt>Sends that become held</dt><dd>{{range .Queued}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}: {{num .Count}} {{template "reported"}}<br>{{else}}none{{end}}</dd>
+{{end}}{{with .Start}}<dt>Window</dt><dd>under the window opened {{hhmm .WindowOpened}} (epoch {{num .WindowEpoch}})</dd>
+<dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
+<dt>Lead</dt><dd>{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}}<br>{{if .Supersedes}}the launch after <span class="mono">{{text .Supersedes maxControl}}</span> ({{text .Outcome maxControl}}){{else}}the first launch of this role{{end}}</dd>
+<dt>Ownership</dt><dd>generation {{text .Generation maxControl}} · binding {{headDigits .BindingID 8}}</dd>
+<dt>Definition</dt><dd>revision {{text .DefinitionRevision maxControl}} · sha256 <span class="mono">{{digestShort .DefinitionSHA256}}</span></dd>
+<dt>Provider</dt><dd>{{text .Provider maxControl}} · build {{text .Build maxControl}} · permission mode {{text .PermissionMode maxControl}} (class {{text .Class maxControl}})<br>remote control {{if .RemoteControlOff}}off{{else}}ON{{end}} · workspace hooks {{if .WorkspaceHooksOff}}off{{else}}ON{{end}} · hook settings {{if .HookSettingsReadOnly}}read-only{{else}}WRITABLE{{end}}</dd>
+<dt>Sandbox</dt><dd>profile {{text .Sandbox maxControl}} rev {{text .SandboxRevision maxControl}} · egress {{text .Egress maxControl}} rev {{text .EgressRevision maxControl}}</dd>
+<dt>Workspace</dt><dd>{{text .Workspace maxControl}}</dd>
+<dt>Budget</dt><dd>{{text .Budget maxControl}}</dd>
+<dt>Profile</dt><dd class="mono">{{digestShort .ProfileDigest}}</dd>
+{{end}}{{with .Unlock}}<dt>Locked</dt><dd>{{hhmm .LockedAt}} by the {{text .LockedBy maxControl}}</dd>
+<dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
+<dt>Held sends</dt><dd>{{num .Held}} waiting {{template "reported"}}</dd>
+<dt>Brake</dt><dd>{{if .BrakeRestored}}the brake comes back on{{else}}the brake stays as it is{{end}}</dd>
+{{end}}<dt>Seat keys</dt><dd>{{num .SeatKeys}} paired {{if eq .SeatKeys 1}}credential{{else}}credentials{{end}} {{template "reported"}}</dd>
+<dt>Ends</dt><dd>{{if .Ended}}ended{{else}}{{until $.Now .Expires}}, {{when .Expires}}{{end}}</dd>
+<dt>Counts</dt><dd>Operations, connections, sends, keys and times on this card are reported by the AI host. The seat shows them and checks none of them.</dd>
+<dt>Digest</dt><dd class="mono">{{short .BindingSHA256}}</dd>
+</dl>
+{{if or .State $.Card.Ended}}<p>{{if .State}}{{text .State maxID}}{{else}}ended{{end}}</p>
+{{end}}{{end}}
+{{if .Decide}}<section id="decide" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}">
+<h2 id="decide-title">Decide on the phone</h2>
+<p>Your phone asks for your face, finger or passcode once for each decision. Approve only if the code above is the one the console shows.</p>
+{{if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve</button>
+{{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
+{{end}}{{if .Offer.Deny}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>
+{{end}}<div id="confirm" hidden>
+<p id="confirm-action" class="confirm-action"></p>
+<dl class="facts">
+<dt>Card</dt><dd>{{text .Card.ID maxID}}</dd>
+<dt>Code</dt><dd class="mono">{{text .Card.Code maxControl}}</dd>
+<dt>Digest</dt><dd class="mono">{{short .Card.BindingSHA256}}</dd>
+</dl>
+<button id="confirm-go" type="button" data-offer="open"></button>
+<button id="confirm-cancel" type="button" class="quiet">Cancel</button>
+</div>
+<p id="decide-status" role="status"></p>
+<p><a id="look" href="{{mount}}{{cardHref .Card.ID}}" hidden>Look again</a></p>
+<noscript><p>Deciding on the phone needs script. Turn script on for this site, or decide at the desk.</p></noscript>
+</section>
+<script src="/static/decide.js"></script>
+{{else if .Offer.Inhibited}}<p class="readonly" id="decisions-paused">Decisions are paused on this host.</p>
+{{else if .Unsettled}}<p class="held">The decision was sent. Its outcome is still unknown.</p><p><a id="look" href="{{mount}}{{cardHref .Card.ID}}">Look again</a></p>
+{{else if not .Card.Ended}}<p class="readonly">This card cannot be decided now{{if .Offer.DenyWhy}}: {{text .Offer.DenyWhy maxLine}}{{end}}. Look at it at the desk.</p>
+{{end}}<p><a id="back" href="{{mount}}/control/">Back to the desk</a></p>
+{{template "watch" .Watch}}
+{{template "leave"}}
+{{end}}

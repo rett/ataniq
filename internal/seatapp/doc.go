@@ -347,6 +347,28 @@
 // the port keeps the interview to its own room at the gate. No project page
 // holds an approve or decide control, and the page inventory says so.
 //
+// # Control cards
+//
+// When the [Daemon] is also a [Control] whose gate offers it, the seat shows
+// the control cards of the desk (N4: managed control from the AI host). A
+// control card is the daemon's own record, schema ataniq.control-card/1, of
+// four kinds: a window, a renewal, a start and an unlock. It is read with
+// [Control].ControlCard and shown on the Card page at /cards/cc-..., by the
+// same decide form as any card, whose calls (Offer, DecideChallenge, Decide)
+// the port takes by the card's "cc-" id and answers over the control
+// challenge, not the decision's. Every field of the card is shown, in the
+// design's order, as plain text: the home and its gate (the first 6 and last
+// 2 digits of the fingerprint), the desk's account and principal, the code
+// the owner compares with the console's, the leads with their launches, what
+// the window allows and when it closes, what a start covers, or why a desk is
+// locked. Approve is not offered, and a tap that approves is not taken, when
+// a part of the card is not shown whole (a text longer than 128 characters,
+// more rows than the page shows, or a part the port cut); Deny stays. Every
+// count and time on a card is the AI host's claim, and each count is labelled
+// "(reported by the AI host)" beside it: the seat shows it and checks none
+// of it. Without the port, or while the gate does not offer it, the page of
+// a control card is the "not offered" problem and nothing is asked.
+//
 // # Text nobody on the owner's side wrote
 //
 // [Text] is the one function that renders such text (the words from the
