@@ -76,6 +76,35 @@ func init() {
 		wantErr(t, r.d.LockFromConsole(otherP, conn), ErrNoConnection)
 	})
 
+	n4("LockKeepsTheFirstLocker", func(t *testing.T) {
+		for name, order := range map[string][2]string{"seat first": {"seat", "console"}, "console first": {"console", "seat"}} {
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				lock := func(by string) {
+					t.Helper()
+					if by == "seat" {
+						r.d.LockFromSeat(deskP)
+						return
+					}
+					// A locked desk may open a new control connection, and
+					// the desk itself locks again on it.
+					wantErr(t, r.d.LockFromConsole(deskP, r.connect(deskP)), nil)
+				}
+				lock(order[0])
+				lock(order[1])
+				if st := r.d.State(deskP); !st.Locked || st.LockedBy != order[0] {
+					t.Fatalf("after %s then %s: Locked=%v LockedBy=%q", order[0], order[1], st.Locked, st.LockedBy)
+				}
+				// An unlock clears it, and the next lock names its own cause.
+				wantErr(t, r.d.Unlock(deskP), nil)
+				lock(order[1])
+				if st := r.d.State(deskP); !st.Locked || st.LockedBy != order[1] {
+					t.Fatalf("a lock after the unlock: Locked=%v LockedBy=%q", st.Locked, st.LockedBy)
+				}
+			})
+		}
+	})
+
 	n4("LockRefusesNew", func(t *testing.T) {
 		r := newRig(t)
 		r.rows.set(deskP, "a", "L1")
