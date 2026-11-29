@@ -6,5 +6,5 @@
   dialect (fish, or the POSIX family) is carried from the startup entry
   through every file it sources and is part of the parse and of the files the
   scan has done: a fish config that links to or sources a file without the
-  `.fish` suffix, which sets `OPENAI_API_KEY` with `set -x`, is a finding, and
+  `.fish` suffix, which sets `SEAT_API_KEY` with `set -x`, is a finding, and
   a file only bash reaches is not read as fish.

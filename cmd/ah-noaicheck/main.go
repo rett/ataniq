@@ -123,9 +123,12 @@ sha256sum prints it:
 
 A hit that matches a line is a notice when it is the hit a read of that file
 gave (a hit at the same path from a walk or another failure is not waived),
-every read of the file in this run returned the bytes the line pins and the
-file and each folder above it are owned by root and not writable by group or
-others (else it stays a finding, with a note that says so). A changed, unread
+every read of the file in this run returned the bytes the line pins, the path
+of the hit as the check reached it is under /etc or /usr, no part of it is a
+link and the check passed through none to reach it, the file was reached by
+one name, and the file and each folder above it are owned by root and not
+writable by group or others (else it stays a finding, with a note that says
+why: a file in a home, reached through a link or by two names, or not root's). A changed, unread
 or differently read file, or a waiver file that is not root's, not writable
 only by root or does not follow the grammar ("#" comment lines, blank lines,
 single spaces), leaves the hit a finding, and an unusable waiver file is "HIT

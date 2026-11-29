@@ -213,8 +213,8 @@ func TestParseKeyIsPerSyntaxAndDialect(t *testing.T) {
 // as fish (set -x sets a variable there), and a file two shells both reach is
 // read once in each.
 func TestFishDialectIsCarriedFromTheStartupEntry(t *testing.T) {
-	const fishKey = "set -x OPENAI_API_KEY sk\n"
-	want := func(file string) Hit { return Hit{Kind: KindEnv, Path: file, Detail: "OPENAI_API_KEY"} }
+	const fishKey = "set -x SEAT_API_KEY sk\n"
+	want := func(file string) Hit { return Hit{Kind: KindEnv, Path: file, Detail: "SEAT_API_KEY"} }
 	cases := map[string]struct {
 		build func(t *testing.T) *fixture
 		want  []Hit

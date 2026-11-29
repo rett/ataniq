@@ -1039,14 +1039,15 @@ Before it, a requalification ran only while a journal was open.
   post-activation check passes with the notices in its step line (`passed
   (phase post) with notices: ...`) and owes nothing; it fails on a finding,
   an incomplete result nobody waived included. The owner's waiver is the
-  only way to accept an incomplete result: a shell startup file can route
-  around any rule that depends on where it lies, so none does. A waiver
-  names a file and its sha256, so a file changed after he read it is a
+  only way to accept an incomplete result, and it is narrow: it applies only
+  to a root-owned file under `/etc` or `/usr` that the check reached with no
+  link on the way and by one name, by the sha256 of the bytes it parsed (see
+  "Waiving an incomplete result"). A file changed after he read it is a
   finding again, and a budget spent, a depth limit, a required file that is not
   there, an `XDG_CONFIG_HOME` the check could not use or an input that is not a
-  regular file can never be waived. A file that is not root's, or that lies in
-  a folder that is not root's, or is reached through a link that is not root's,
-  is never waived.
+  regular file can never be waived. A file in a home, one reached through a
+  link or by two names, and one in a folder that is not root's are never
+  waived.
 - The outcome is written before the inhibit is lifted, and `decisions run`
   is said only when no inhibit is there. A crash between the two leaves
   `boot`'s own inhibit beside the incomplete outcome: until the next boot,
@@ -1686,7 +1687,9 @@ incomplete proc ...`, `proc-access` and `proc-identity`; `HIT unreadable`,
 and an entry whose `type`, `no-name` or `header` cannot be found. A source in a function body in a startup file that the
 check cannot resolve is `HIT incomplete env-source FILE` too, no longer a
 `NOTE deferred-source`. A hit of a kind or a name the check does not know
-is a finding: unknown inhibits. Where a file lies decides nothing.
+is a finding: unknown inhibits. Where a file lies makes no incomplete result
+a lesser one; only a waiver of a root-owned file under `/etc` or `/usr` (next
+section) accepts one.
 
 ### Waiving an incomplete result
 
@@ -1727,26 +1730,41 @@ the hit that logged read gave: the log keeps, with each read, the hit it gave
 walk, a folder's open, the release tree's failure) is never waived and marks
 the path as conflicting, so that no line waives anything at it. A hit about a
 required file that is not there (`env-file`, `caddy-import`) has no file to
-hash and is never waivable. A file that is
-**not owned by root**, or is writable by group or others, is never waived.
-**A hit names the path its file was reached by**, not the path of its target:
-a startup file reached through a link is named by the path it was reached by, and
-a line for the link's target does not waive it. A line for that path waives it
-only when the file, every folder on its way, every link on its way and each link
-they lead to are owned by root and not writable by group or others (a link's own
-mode is not asked; the waiver file's own folders must be as plain), and the path
-still leads to the file the check read, also for a read served from its parse
-cache: whoever can write the file, one of its folders or a link on its way can
-change what the path leads to after the check. A link a user controls anywhere on
-the way leaves the hit a finding. The same holds for a file that two names reach,
-whichever the check reads first (a user's startup link to a file a trusted path
-names), and for an environment file a unit names through a link, or a file a
-release's Caddyfile imports through a link: each name is judged on its own. The
-hit stays a finding and the report says so in a `NOTE waiver not applied, the
-file, the folders above it and any link on its way must be owned by root and not
-writable by group or others to be waived: PATH` line. A home profile (for example
-`/home/user/.bashrc`) cannot be waived for that reason: the owner fixes or
-removes it.
+hash and is never waivable.
+
+**The rule is narrow.** A line waives a hit only when all of these hold:
+
+- the path of the hit, **exactly as the check reached it**, is under `/etc` or
+  `/usr`;
+- no part of that path is a symbolic link, and the check passed through no link
+  to reach it: not as the file, not as a folder of its path, and not as a
+  folder link at the start of the walk or glob that found it (a startup folder
+  or an `EnvironmentFile=` glob that is itself a link names its files by the
+  resolved folder, and none of them is waived);
+- the file was reached by **one name** (the same file reached again by another
+  name, say a user's startup link to a file a trusted path names, is not waived
+  under either name);
+- every folder from the root down and the file itself are owned by root and not
+  writable by group or others (the waiver file's own folders must be as plain);
+  and
+- the sha256 of the bytes the check parsed is the line's.
+
+Nothing is followed, aliased or judged name by name. A hit about a file that is
+reached through a link, by two names, outside `/etc` and `/usr` (a profile in a
+home such as `/home/user/.bashrc`, a release folder) or in a folder that is
+not root's stays a finding, and the report says why in a note: `NOTE waiver not
+applied, REASON: PATH`, where REASON is `the file is not under /etc or /usr`,
+`a link is on the way to the file`, `the file is reached by two names` or `the
+file or a folder above it is not owned by root, or is writable by group or
+others`. A hit names the path its file was reached by, so a line for a link's
+target does not waive the link's hit (the hit does not name the target). The
+owner fixes the file, not the waiver: he removes the profile in the home, makes
+the link a plain file, or names the file by its own path, and writes the line
+for that path. A legitimate file that a distribution reaches only through a link
+cannot be waived; list the hits the check shows today (`ah-noaicheck --phase
+post`, see "After a package update, before a reboot") before relying on a waiver.
+An access control list or a capability that lets another user write one of the
+folders or the file is not seen.
 
 **Waiving `env-source` or `path` accepts whatever the unresolved source or
 PATH folder reaches when the file runs.** The line pins the file's own bytes,
@@ -1789,6 +1807,58 @@ depth bound (`caddy-import-depth`), a required file that is not there
 not on the bytes of the one that sets it), an input that is not a regular file,
 the process list, the package database, the firewall listing, a unit link, a
 policy of the release and the waiver file itself.
+
+### After a package update, before a reboot
+
+A package update can add or change a profile snippet or a unit that the check
+cannot read (a `source` of a path built at run time, say), and the boot check
+fails closed: the next boot would stop decisions. So run the boot check dry
+after the update and before the reboot. It is the check the boot unit runs (the
+last step of `ah-switch boot`, see "Boot requalification": the release's own
+`bin/ah-noaicheck`, phase `post`, with a new listing of the firewall), run by
+hand, as root, and it changes nothing:
+
+```
+rel=$(readlink -f /opt/authority-host/current)
+d=$(mktemp -d /root/boot-check.XXXXXX)
+nft list ruleset > "$d/nft-ruleset"
+"$rel/bin/ah-noaicheck" --phase post --root / --release "$rel" --require-policy --nft-listing "$d/nft-ruleset"; echo "exit status $?"
+rm -r "$d"
+```
+
+It prints one line per hit and the exit status:
+
+- `0`, or `3` (notices and notes only, each waived or harmless): reboot. With 3
+  the boot passes the same notices and owes them (see "Boot requalification");
+  read the `NOTICE` lines once.
+- `1`: a `HIT` stops the boot's decisions. Read each `HIT` line, and do not
+  reboot until the check exits 0 or 3. What to do with a line:
+  - a real finding (an agent binary, a credential path, a provider-key variable,
+    a package from the forbidden list): remove it, then find out how it got
+    there.
+  - `HIT incomplete env-source`, `env-syntax`, `path`, `release-syntax` or
+    `HIT unreadable ... file too large` about a file **under `/etc` or `/usr`**
+    that is a plain file you can reach without a link: read it yourself, and if
+    it is the package's and harmless, write its line with the recipe of
+    "Waiving an incomplete result" (the hash is of the file as the check parsed
+    it, so write it after the update, and again after the next update changes
+    the file). Run the check again.
+  - the same hit about a file in a home, one reached through a link or by two
+    names, or one in a folder that is not root's: the check says so in a `NOTE
+    waiver not applied, ...: PATH` line. No waiver applies: fix the file (remove
+    it from the home, replace the link by a plain file, name the file by its own
+    path, make the folder root's) and run the check again.
+  - `HIT incomplete budget`, `depth`, `input`, `proc`, `env-file`, `env-xdg`,
+    `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy` or a
+    `HIT incomplete waivers ...`: never waivable. Fix what it names (a tree too
+    wide or deep, a missing file or listing, an unusable waiver file) and run the
+    check again.
+- `2`: a usage error or an unreadable root, listing or release; fix the command.
+
+The check is a tripwire for the owner's own mistakes and for drift: it does not
+stop a local account that wants to hide a tool. This run covers the check
+only, not the reload list and the health check that `ah-switch boot` runs
+before it.
 
 ### Phases
 
@@ -2255,13 +2325,21 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
   or folders; it says so (`HIT incomplete proc-access`, `HIT unreadable`)
   rather than pass.
 - An incomplete result is a finding wherever it is: only the owner's
-  waiver, by file and sha256, accepts one (see "Waiving an incomplete
-  result"). A waiver is trusted as far as the file, the folders above it and
-  every link on the way to it are root's (owner and mode, read as the check runs; an access control list
-  or a capability that lets another user write them is not seen), and it
-  accepts what the check could not read in a file the owner read, not what
-  that file does when it runs; waiving `env-source` or `path` accepts
-  whatever the unresolved source or PATH folder reaches, which nothing pins.
+  waiver of a root-owned, link-free file under `/etc` or `/usr`, by its sha256,
+  accepts one (see "Waiving an incomplete result"). A waiver is trusted as far
+  as the file and the folders above it are root's (owner and mode, read as the
+  check runs; an access control list or a capability that lets another user
+  write them is not seen), and it accepts what the check could not read in a
+  file the owner read, not what that file does when it runs; waiving
+  `env-source` or `path` accepts whatever the unresolved source or PATH folder
+  reaches, which nothing pins.
+- The check is a **tripwire** for the owner's own mistakes and for drift. It
+  does not stop a local account that wants to hide a tool. What it guarantees
+  is that a direct AI finding always stops decisions at boot and fails a
+  switch, that such an account cannot turn its own file into a notice (a
+  waiver applies only to a root-owned, link-free file under `/etc` or `/usr`),
+  and that anything the check does not know is a finding. A local account that
+  makes the check fail is accepted: the check fails closed.
 
 ## The release builder
 

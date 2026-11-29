@@ -36,9 +36,10 @@
 // it cannot use, a file it could not read, parse or resolve, a profile that
 // sources a file by a path it cannot resolve (in a function body too) or
 // sets an XDG_CONFIG_HOME it cannot use, a release policy left unset. Where
-// the place lies decides nothing: a shell startup file can route around any
-// rule that depends on where a file lives. A kind or a name of hit nobody
-// classified is a finding too.
+// the place lies makes no such result a lesser one (a shell startup file can
+// route around any rule that depends on where a file lives); only a waiver
+// of a root-owned file under /etc or /usr, below, accepts one. A kind or a
+// name of hit nobody classified is a finding too.
 //
 // Only two things are not findings. A note is an installed package that is
 // not in a filled package allowlist (the list is empty by rule). A notice is
@@ -65,27 +66,26 @@
 // waived and marks the path as conflicting, so that no line waives anything
 // at it. For "HIT unreadable ... file too large" the check hashes the whole
 // file from the descriptor it read, up to 8 MiB; no other unreadable hit has
-// a hash. The
-// file waived must be owned by root and not writable by group or others, and
-// so must every folder above it, from the root down (as the waiver file's own
-// folders must be), else the hit stays a finding and a note says so: whoever
-// can write the file or one of its folders can change the file after the
-// check. A startup file reached through a link is named by the path it was
-// reached by, never by its target's: a line for the target does not waive
-// it, and a line for that path waives it only when every folder, every link
-// (and every link it leads to) and the file on its way are owned by root and
-// not writable by group or others (a link's mode is not asked), and the path
-// still leads to the file the run read; a link a user controls anywhere on
-// the way leaves the hit a finding, with the same note. A file that two
-// names reach (a user's link to a file a trusted path names, an
-// EnvironmentFile= by a link) is judged under each name, whichever the run
-// reads first, and an environment file, a unit, or a file a Caddyfile imports,
-// reached through a link, is named by its access path like a startup file. A profile of a home
-// that is not root's is not waived; the fix is to not keep it there. The owner writes a line after he reads the file himself,
-// from a copy he made in a place only root can write, hashing that copy:
-// sha256sum COPY gives the hash in its first field. The waiver file and every
-// folder above it must be owned by root and not writable by group or others,
-// and it is read from the descriptor that was checked; the grammar is strict (see [ParseWaivers]). A hit that matches
+// a hash.
+//
+// A waiver applies only by one narrow rule (see [Checker.waived]). The path
+// of the hit, exactly as the check reached it, is under /etc or /usr; no
+// part of it is a link, and the check passed through no link to reach it (a
+// link as the file or in a folder of its path, or a folder link at the start
+// of the walk or glob that found it); the file was reached by one name;
+// every folder from the root down, and the file, are owned by root and not
+// writable by group or others (as the waiver file's own folders must be);
+// and the hash matches. Nothing is followed, aliased or judged name by name:
+// a file reached through a link or by two names, a file outside /etc and
+// /usr (a profile in a home, a release folder) and a file in a folder that
+// is not root's stay findings, and a note says which of these it is ("NOTE
+// waiver not applied, REASON: PATH"). The fix is the file's: not to keep it
+// there, or to name it by its own path. The owner writes a line after he
+// reads the file himself, from a copy he made in a place only root can
+// write, hashing that copy: sha256sum COPY gives the hash in its first
+// field. The waiver file and every folder above it must be owned by root and
+// not writable by group or others, and it is read from the descriptor that
+// was checked; the grammar is strict (see [ParseWaivers]). A hit that matches
 // a line is reported as a notice, in the text ("NOTICE kind path") and in the
 // JSON ("class": "notice"), and the run exits 3 when nothing else is a
 // finding. A changed or unread file or a waiver file that is not trusted or
@@ -103,6 +103,18 @@
 // of the one that sets it), an input, the process list, the package
 // database, the firewall listing, a unit link, a policy of the release and
 // the waiver file itself are never waivable.
+//
+// The check is a tripwire for the owner's own mistakes and for drift. It does
+// not stop a local account that wants to hide a tool. What it guarantees is
+// that a direct AI finding always stops decisions at boot and fails a
+// switch, that such an account cannot turn its own file into a notice (a
+// waiver applies only to a root-owned, link-free file under /etc or /usr, by
+// the hash of the bytes parsed), and that anything unknown is a finding. A
+// local account that makes the check fail is accepted: it fails closed.
+//
+// The shell dialect of a profile (fish, or the POSIX family) is the
+// invoking shell's: the startup entry gives it and every file it sources is
+// read in it, whatever the file is called. It is part of the key of a parse.
 //
 // The order of a run is part of that: the direct AI tests run first, each to
 // completion on a budget of its own, before any open-ended walk (see
