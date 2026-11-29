@@ -56,7 +56,14 @@ func validUnicode(b []byte) bool {
 // The only schema-1 number is the schema major. Numeric input is limited
 // to interoperable exact integers. Assignment counters are strings.
 func Canonicalize(b []byte) ([]byte, error) {
-	if len(b) > recordLimit {
+	return CanonicalizeLimit(b, recordLimit)
+}
+
+// CanonicalizeLimit is Canonicalize for input of at most limit bytes, for a
+// caller whose frames may exceed the record limit. Every other rule is the
+// same, including the exact-integer rule for numbers.
+func CanonicalizeLimit(b []byte, limit int) ([]byte, error) {
+	if len(b) > limit {
 		return nil, assignment.ErrLimit
 	}
 	if !json.Valid(b) || !validUnicode(b) {
