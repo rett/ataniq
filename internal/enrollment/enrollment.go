@@ -53,6 +53,8 @@
 // that is no longer the witness's. A restarted or claiming home sends only
 // identifiers of printable ASCII without a space. RetryAdvance repeats an
 // interrupted advance in the same process, which still holds the session key.
+// Shutdown is the clean stop: it stops issuing, yields the session to the
+// witness, then closes, and with a stage pending it never yields.
 package enrollment
 
 import (

@@ -142,6 +142,12 @@ type recorder struct {
 	reclaims      []cp.Reclaim
 	reclaimTimes  []time.Time
 	beforeReclaim func()
+	// failAdvance makes the next Advance calls fail before the witness sees
+	// them; inAdvance runs in an Advance the witness is about to see; onYield
+	// runs before a Yield is sent.
+	failAdvance int
+	inAdvance   func()
+	onYield     func()
 }
 
 func (r *recorder) count(call string) int {
@@ -170,11 +176,21 @@ func (r *recorder) Claim(ctx context.Context, q cp.Claim) (cp.Receipt, error) {
 
 func (r *recorder) Advance(ctx context.Context, q cp.Advance) (cp.Receipt, error) {
 	r.calls = append(r.calls, "advance")
+	if r.failAdvance > 0 {
+		r.failAdvance--
+		return cp.Receipt{}, cp.ErrUnavailable
+	}
+	if r.inAdvance != nil {
+		r.inAdvance()
+	}
 	return r.SessionClient.Advance(ctx, q)
 }
 
 func (r *recorder) Yield(ctx context.Context, q cp.Yield) (cp.Receipt, error) {
 	r.calls = append(r.calls, "yield")
+	if r.onYield != nil {
+		r.onYield()
+	}
 	return r.SessionClient.Yield(ctx, q)
 }
 

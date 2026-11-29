@@ -116,6 +116,10 @@ func lowerHex64(v string) bool {
 	return true
 }
 
+func launchOK(h checkpoint.LaunchHead) bool {
+	return identifierOK(h.LogID) && lowerHex64(h.ChainHash)
+}
+
 // validate applies the witness's identifier grammar before anything is sent
 // or locked: 1 to 128 bytes of printable ASCII without a space, so nothing
 // the home chooses can end a line the owner reads or start an escape sequence.
@@ -128,10 +132,8 @@ func (r Restart) validate() error {
 		return bad("invocation identifier")
 	case r.Process.PID == 0:
 		return bad("process ID")
-	case !identifierOK(r.Launch.LogID):
-		return bad("launch log identifier")
-	case !lowerHex64(r.Launch.ChainHash):
-		return bad("launch chain hash")
+	case !launchOK(r.Launch):
+		return bad("launch log head")
 	case r.Freshness < 0:
 		return bad("freshness bound")
 	}

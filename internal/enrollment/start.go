@@ -49,6 +49,10 @@ func (s *Store) Ledger() (assignment.Ledger, error) {
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.closeLocked()
+}
+
+func (s *Store) closeLocked() error {
 	s.stopped = true
 	if s.files == nil {
 		return nil

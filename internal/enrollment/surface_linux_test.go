@@ -27,7 +27,7 @@ var admittedSurface = map[string]string{
 	"method *Error":          "Error Unwrap",
 	"method Fault":           "After",
 	"method stagedSubmitter": "SubmitAdvance",
-	"method *Store":          "Close LastReceipt Ledger RetryAdvance Restarted",
+	"method *Store":          "Close LastReceipt Ledger RetryAdvance Restarted Shutdown",
 
 	"field AdvanceReceipt ataniq/internal/checkpoint.ID":             "ID",
 	"field AdvanceReceipt ataniq/internal/checkpoint.Receipt":        "Receipt",
