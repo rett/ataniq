@@ -5,6 +5,7 @@
 <li><a id="nav-cards" href="{{mount}}/cards/"{{if eq .Current "cards"}} aria-current="page"{{end}}>Cards</a></li>
 {{if .Projects}}<li><a id="nav-projects" href="{{mount}}/projects/"{{if eq .Current "projects"}} aria-current="page"{{end}}>Projects</a></li>
 {{end}}{{if .Leads}}<li><a id="nav-leads" href="{{mount}}/leads/"{{if eq .Current "leads"}} aria-current="page"{{end}}>Leads</a></li>
+{{end}}{{if .Control}}<li><a id="nav-control" href="{{mount}}/control/"{{if eq .Current "control"}} aria-current="page"{{end}}>Desk</a></li>
 {{end}}{{/* Section links use locally available offers. The active section alone marks its link current. */}}</ul>
 </nav>{{end}}
 {{define "readonly"}}<p class="readonly">Approve or deny on the card's own page, or at the desk.</p>{{end}}
@@ -99,5 +100,24 @@
   </li>{{end}}
 </ul>{{else}}<p>No leads are listed.</p>{{end}}
 {{end}}
+
+{{/* The banner every page behind a session shows while a control window is open: the seat's own acts, which only reduce what the desk can do. */}}
+{{define "control-banner"}}{{if .Windows}}<section id="control-banner" class="banner flag" aria-labelledby="control-banner-h">
+<h2 id="control-banner-h">Desk control is open</h2>
+{{range .Windows}}<p>Desk control open since {{when .Opened}} for {{num .Leads}} {{if eq .Leads 1}}lead{{else}}leads{{end}} · {{num .Operations}} {{if eq .Operations 1}}operation{{else}}operations{{end}} <span class="meta">(reported by the AI host)</span>. Desk {{text .Principal maxName}}.</p>
+<form method="post" action="{{mount}}/control/act" class="acts">
+<input type="hidden" name="principal" value="{{.Principal}}">
+<input type="hidden" name="epoch" value="{{num .Epoch}}">
+<button type="submit" name="act" value="close">Close window</button>
+<button type="submit" name="act" value="lock">Lock this desk</button>
+{{if not .BrakeOff}}<button type="submit" name="act" value="brake-off">Brake off for this desk</button>
+{{end}}</form>
+{{end}}<p><a id="banner-desk" href="{{mount}}/control/">The desk page</a></p>
+</section>
+{{end}}{{if .NewKeys}}<section id="new-keys-notice" class="banner flag" aria-labelledby="new-keys-h">
+<h2 id="new-keys-h">New passkey</h2>
+<p>{{num .NewKeys}} {{if eq .NewKeys 1}}passkey was{{else}}passkeys were{{end}} paired since you last looked. If you did not pair {{if eq .NewKeys 1}}it{{else}}them{{end}}, revoke {{if eq .NewKeys 1}}it{{else}}them{{end}} at the desk. The Desk page lists the paired passkeys.</p>
+</section>
+{{end}}{{end}}
 
 {{define "reported"}}<span class="meta">(reported by the AI host)</span>{{end}}

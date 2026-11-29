@@ -409,7 +409,7 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	// cannot be read leaves the start offered and says so.
 	d.Projects, d.Genesis = a.listProjects(ctx)
 	a.projectsOffered.Store(d.Genesis)
-	d.Nav = &navView{Current: navCards, Projects: d.Genesis, Leads: a.chatOffered()}
+	d.Nav = a.newNav(navCards, d.Genesis, a.chatOffered())
 	a.render(w, "cards", http.StatusOK, d)
 }
 

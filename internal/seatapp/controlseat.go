@@ -1,0 +1,290 @@
+package seatapp
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// maxControlDesks, maxControlPending and maxControlKeys bound the state's
+// lists the pages draw.
+const (
+	maxControlDesks   = 8
+	maxControlPending = 16
+	maxControlKeys    = 16
+)
+
+// validPrincipal reports whether s is a desk principal's name as the card
+// writes it: 1 to 64 lower-case letters, digits, dashes and colons.
+func validPrincipal(s string) bool {
+	if len(s) < 1 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+// controlOffered says the seat shows the desk's pages: for the navigation.
+func (a *app) controlOffered() bool {
+	_, ok := a.controlPort()
+	return ok
+}
+
+const (
+	// controlPath is the desk page and controlActPath its one post.
+	controlPath    = "/control/"
+	controlActPath = "/control/act"
+	// controlFresh is how long the banner's state is kept: every page of
+	// the app asks for it, and the gate is not asked for each one.
+	controlFresh = 5 * time.Second
+	// controlRequests and controlWindow bound the acts of a credential.
+	controlRequests = 12
+	controlWindow   = time.Minute
+)
+
+// controlMemory is the banner's state, kept controlFresh.
+type controlMemory struct {
+	mu    sync.Mutex
+	at    time.Time
+	have  bool
+	state ControlState
+}
+
+// controlBanner is what the banner shows: one row for each open window.
+type controlBanner struct {
+	Windows []bannerWindow
+	// NewKeys is how many paired credentials the owner has not seen since
+	// they were paired: each is a notice on every page, since a credential
+	// is what decides, and one the owner did not pair is the first sign that
+	// the pairing was taken.
+	NewKeys int
+}
+
+type bannerWindow struct {
+	Principal, Account string
+	Epoch              int
+	Opened             time.Time
+	Leads, Operations  int
+	// BrakeOff says the brake is already off for this desk: the banner then
+	// does not offer to switch it off.
+	BrakeOff bool
+}
+
+// controlStateNow returns the state for the banner: the one kept, while it
+// is fresh, else a read. A read that fails is kept as no state, so a gate
+// that does not answer is asked once in controlFresh and not for each page.
+func (a *app) controlStateNow(c Control) (ControlState, bool) {
+	now := a.cfg.Now()
+	a.ctl.mu.Lock()
+	if a.ctl.have && now.Sub(a.ctl.at) < controlFresh && !now.Before(a.ctl.at) {
+		st, ok := a.ctl.state, a.ctl.state.Desks != nil || len(a.ctl.state.Pending) != 0 || len(a.ctl.state.Credentials) != 0
+		a.ctl.mu.Unlock()
+		return st, ok
+	}
+	a.ctl.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), daemonTimeout)
+	defer cancel()
+	st, err := c.ControlState(ctx)
+	a.ctl.mu.Lock()
+	defer a.ctl.mu.Unlock()
+	a.ctl.at, a.ctl.have = now, true
+	if err != nil {
+		a.ctl.state = ControlState{}
+		return ControlState{}, false
+	}
+	a.ctl.state = st
+	return st, true
+}
+
+// controlForget drops the banner's state: the next page asks again.
+func (a *app) controlForget() {
+	a.ctl.mu.Lock()
+	a.ctl.have = false
+	a.ctl.mu.Unlock()
+}
+
+// banner returns the banner every page behind a session shows while a
+// control window is open, or nil.
+func (a *app) banner() *controlBanner {
+	c, ok := a.controlPort()
+	if !ok {
+		return nil
+	}
+	st, ok := a.controlStateNow(c)
+	if !ok {
+		return nil
+	}
+	var b controlBanner
+	for i, d := range st.Desks {
+		if i >= maxControlDesks {
+			break
+		}
+		if d.Window == nil || !validPrincipal(d.Principal) {
+			continue
+		}
+		b.Windows = append(b.Windows, bannerWindow{Principal: d.Principal, Account: d.Account, Epoch: d.Window.Epoch,
+			Opened: d.Window.Opened, Leads: d.Window.Leads, Operations: d.Window.Operations, BrakeOff: d.BrakeOff})
+	}
+	for i, k := range st.Credentials {
+		if i < maxControlKeys && k.New {
+			b.NewKeys++
+		}
+	}
+	if len(b.Windows) == 0 && b.NewKeys == 0 {
+		return nil
+	}
+	return &b
+}
+
+// newNav is a page's navigation: its section, the offers learned so far,
+// and the banner of an open control window.
+func (a *app) newNav(current string, projects, leads bool) *navView {
+	return &navView{Current: current, Projects: projects, Leads: leads, Control: a.controlOffered(), Banner: a.banner()}
+}
+
+// controlData is the data of the desk page.
+type controlData struct {
+	Title string
+	Now   time.Time
+	// Note is one of the fixed words of controlNotes, or empty.
+	Note  string
+	State ControlState
+	Nav   *navView
+}
+
+// controlNotes are the fixed words the desk page shows after an act, by the
+// note the redirect carries.
+var controlNotes = map[string]string{
+	"closed":      "The window was closed.",
+	"locked":      "The desk was locked. Its connections were ended.",
+	"brake-off":   "The brake was switched off for this desk.",
+	"stale":       "The window had changed. Nothing was done. Look at the desk again.",
+	"busy":        "The desk is busy. Try again in a minute.",
+	"unavailable": "The desk cannot be reached. Nothing was done.",
+	"failed":      "That could not be done. Look at the desk again.",
+	"too-many":    "Too many acts in a minute. Wait a minute, then try again.",
+}
+
+// controlPage answers GET /control/: the desks and their windows, the control
+// cards waiting, and the paired credentials with a notice for each new one.
+func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
+	c, ok := a.controlPort()
+	if !ok {
+		a.problem(w, r, problemNotOffered)
+		return
+	}
+	ctx, cancel, ok := a.read(w, r, s)
+	if !ok {
+		return
+	}
+	defer cancel()
+	st, err := c.ControlState(ctx)
+	if err != nil {
+		a.problem(w, r, readProblem(err))
+		return
+	}
+	a.ctl.mu.Lock()
+	a.ctl.at, a.ctl.have, a.ctl.state = a.cfg.Now(), true, st
+	a.ctl.mu.Unlock()
+	// A desk whose name the app cannot draw is a desk the page cannot act on.
+	desks := st.Desks[:0:0]
+	for _, d := range st.Desks {
+		if validPrincipal(d.Principal) {
+			desks = append(desks, d)
+		}
+	}
+	st.Desks = capRows(desks, maxControlDesks)
+	st.Pending = capRows(st.Pending, maxControlPending)
+	st.Credentials = capRows(st.Credentials, maxControlKeys)
+	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st, Nav: &navView{Current: navControl, Projects: a.projectsOffered.Load(),
+		Leads: a.chatOffered(), Control: true, Banner: a.banner()}}
+	if n, ok := controlNotes[r.URL.Query().Get("note")]; ok {
+		d.Note = n
+	}
+	a.render(w, "control", http.StatusOK, d)
+}
+
+func capRows[T any](rows []T, max int) []T {
+	if len(rows) > max {
+		return rows[:max]
+	}
+	return rows
+}
+
+// controlAct answers POST /control/act: one of the seat's acts on a desk.
+// Each reduces what the desk can do, and needs the seat's login and nothing
+// more; an unlock raises the unlock card, which is then decided as a card.
+// The answer is a redirect, so that a reload never repeats the act.
+func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
+	c, ok := a.controlPort()
+	if !ok {
+		a.seeOther(w, controlPath, "unavailable")
+		return
+	}
+	req := ControlActRequest{Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
+	if !validPrincipal(req.Principal) {
+		a.seeOther(w, controlPath, "failed")
+		return
+	}
+	switch req.Act {
+	case ControlActClose:
+		n, err := strconv.Atoi(r.PostForm.Get("epoch"))
+		if err != nil || n < 1 || n > maxControlCount || strconv.Itoa(n) != r.PostForm.Get("epoch") {
+			a.seeOther(w, controlPath, "failed")
+			return
+		}
+		req.Epoch = n
+	case ControlActLock, ControlActBrakeOff, ControlActUnlock:
+		// The epoch the banner's form carries is the close's; these name a
+		// desk, not a window.
+	default:
+		a.seeOther(w, controlPath, "failed")
+		return
+	}
+	if !a.controls.allow(s.Credential, a.cfg.Now()) {
+		a.seeOther(w, controlPath, "too-many")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), daemonTimeout)
+	defer cancel()
+	res, err := c.ControlAct(ctx, req)
+	a.controlForget()
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrControlStale):
+		a.seeOther(w, controlPath, "stale")
+		return
+	case errors.Is(err, ErrBusy):
+		a.seeOther(w, controlPath, "busy")
+		return
+	case errors.Is(err, ErrDaemonUnavailable), errors.Is(err, ErrNotOffered):
+		a.seeOther(w, controlPath, "unavailable")
+		return
+	default:
+		a.seeOther(w, controlPath, "failed")
+		return
+	}
+	if req.Act == ControlActUnlock {
+		if validControlID(res.Card) {
+			a.seeOther(w, cardHref(res.Card), "")
+			return
+		}
+		a.seeOther(w, controlPath, "failed")
+		return
+	}
+	a.seeOther(w, controlPath, controlDone[req.Act])
+}
+
+// controlDone is the note of each act that ends in the desk page.
+var controlDone = map[string]string{ControlActClose: "closed", ControlActLock: "locked", ControlActBrakeOff: "brake-off"}
+
+// maxControlCount is the most any count the control pages take from a form.
+const maxControlCount = 1 << 20

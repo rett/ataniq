@@ -52,7 +52,12 @@
 //	GET  /projects/{thread}/discard         the step before a discard (a session, a Genesis)
 //	GET  /projects/{thread}/plan            the project's plan, links only (a session, a Genesis)
 //	POST /projects/{thread}/answer, /change, /finish, /discard   forms (a session, a Genesis)
+//	GET  /control/             the desks, the control cards waiting and the paired passkeys (a session, a Control)
+//	GET  /control              a 308 to /control/
+//	POST /control/act          a form: close a window, lock a desk, switch its brake off, or ask for its unlock card (a session, a Control)
 //
+// The routes marked Control answer the "not offered" page (a post: a redirect
+// to it) unless [Config].Daemon is also a [Control] whose gate offers it.
 // The routes marked PushPort exist only when [Config].Notifier is also a
 // [PushPort]; without one they answer 404 and no page mentions notices. The
 // routes marked Genesis answer the "not offered" page (a post: a redirect to
@@ -368,6 +373,27 @@
 // "(reported by the AI host)" beside it: the seat shows it and checks none
 // of it. Without the port, or while the gate does not offer it, the page of
 // a control card is the "not offered" problem and nothing is asked.
+//
+// # Desk control
+//
+// While any control window is open, every page behind a session shows a
+// banner under the navigation: "Desk control open since 2026-11-22 10:43 UTC
+// for 2 leads · 14 operations (reported by the AI host)", with the seat's own
+// acts, each a plain form that posts to /control/act: Close window (bound to
+// the window's epoch, so a window that was replaced is not closed), Lock this
+// desk (which ends the desk's connections and refuses its requests), and
+// Brake off for this desk. Each only reduces what the desk can do, so each
+// needs the seat's login and no card, and is answered with a 303 to the desk
+// page, which says what happened in one of a fixed set of notes. The unlock of
+// a locked desk, or of one whose brake is off, is a card: the act "unlock"
+// raises the unlock card, and the seat goes to it. A credential that is new
+// since the owner last looked is a notice on every page, and the desk page at
+// /control/ lists the desks, the control cards waiting and the paired
+// credentials, each with what its authenticator claims (nothing is attested).
+// The state the banner shows is kept 5 seconds, so the gate is not asked for
+// each page; an act drops it. The acts of one credential are limited to 12 a
+// minute. The "Desk" link of the navigation is shown while the gate offers
+// control.
 //
 // # Text nobody on the owner's side wrote
 //

@@ -396,6 +396,7 @@ func TestN4(t *testing.T) {
 		unlock := r.body(t, "/cards/"+ctlUnlockID, s)
 		wantReported(t, "the unlock card", unlock, "3 waiting")
 		wantReported(t, "the unlock card", unlock, "2 paired credentials")
+		seatCountsReported(t, r, s)
 		// No count of a card is drawn bare: every digit run of a drawn
 		// count's line is in a line that says who reports it.
 		for what, page := range map[string]string{"window": window, "renew": renew, "start": start, "unlock": unlock} {
@@ -404,6 +405,7 @@ func TestN4(t *testing.T) {
 			}
 		}
 	})
+	n4Seat(t)
 }
 
 // cutLess is the digest as the card shows it: the first 12 characters.

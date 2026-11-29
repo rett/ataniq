@@ -96,6 +96,8 @@ func listedChatLink(id, href string) bool {
 		return href == "/projects/"
 	case "nav-leads", "chat-back":
 		return href == "/leads/"
+	case "nav-control":
+		return href == "/control/"
 	case "chat-conversation":
 		return href == "#conversation-h"
 	case "chat-evidence":
