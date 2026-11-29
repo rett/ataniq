@@ -206,6 +206,21 @@ const (
 	redemptionLen = 32
 )
 
+// validLaunchID reports whether s is a launch ID: 1 to maxLaunchLen bytes, each
+// printable ASCII from 0x21 to 0x7e, so no space. It is the grammar of
+// deskcontrol's launch and target IDs, which every desk call checks.
+func validLaunchID(s string) bool {
+	if s == "" || len(s) > maxLaunchLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // validBoundedID reports whether s is 1 to max printable ASCII characters.
 func validBoundedID(s string, max int) bool {
 	return len(s) <= max && validRequestIDChars(s)
@@ -268,7 +283,7 @@ func DecodeAttachIssue(raw json.RawMessage) (AttachIssueParams, error) {
 		return p, errAttachParams
 	}
 	p.V = AttachVersion
-	if p.Launch, ok = strictString(f["launch"]); !ok || !validBoundedID(p.Launch, maxLaunchLen) {
+	if p.Launch, ok = strictString(f["launch"]); !ok || !validLaunchID(p.Launch) {
 		return AttachIssueParams{}, errAttachParams
 	}
 	if p.Mode, ok = strictString(f["mode"]); !ok || !validMode(p.Mode) {
@@ -294,7 +309,7 @@ func DecodeAttachOpen(raw json.RawMessage) (AttachOpenParams, error) {
 	if p.Token, ok = strictString(f["token"]); !ok || !validToken(p.Token) {
 		return AttachOpenParams{}, errAttachParams
 	}
-	if p.Launch, ok = strictString(f["launch"]); !ok || !validBoundedID(p.Launch, maxLaunchLen) {
+	if p.Launch, ok = strictString(f["launch"]); !ok || !validLaunchID(p.Launch) {
 		return AttachOpenParams{}, errAttachParams
 	}
 	if p.Mode, ok = strictString(f["mode"]); !ok || !validMode(p.Mode) {

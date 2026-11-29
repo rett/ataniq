@@ -1,7 +1,6 @@
 package deskcontrol
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -314,9 +313,11 @@ type Config struct {
 }
 
 // HashConn returns the hash of a connection ID that a control card carries:
-// the SHA-256 of the 16 bytes, 64 lower-case hexadecimal digits. The ID
-// itself never leaves the daemon.
+// the 64 lower-case hexadecimal digits of [clientapi.ConnID.Hash], the
+// domain-separated SHA-256 that an attach ticket binds. There is one hash of a
+// desk connection, so the card's desk.conn.hash and the ticket's connection
+// are the same value. The ID itself never leaves the daemon.
 func HashConn(id ConnID) string {
-	sum := sha256.Sum256(id[:])
-	return hex.EncodeToString(sum[:])
+	h := id.Hash()
+	return hex.EncodeToString(h[:])
 }
