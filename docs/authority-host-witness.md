@@ -14,6 +14,9 @@ separate files under protected directories.
 | `acknowledge` | Local root | Sends a pinned, epoch-bound acknowledgement over the owner socket. |
 | `enroll-submit --config FILE --prepared FILE --receipt-out FILE [--expect-digest HEX]` | Local root | Checks the signed home request and its pairing, submits it over the owner socket, writes the signed receipt and prints both digests and verified witness status. |
 | `slot-read --config FILE [--archive-out FILE]` | Local root | Verifies a freshly challenged read of the configured slot and prints `sequence=N head=HEX`. The optional archive is a new 0600 file containing that line. |
+| `slot-status --config FILE` | Local root | Verifies a freshly challenged, signed read of the slot's reclaim bookkeeping and prints one line: see [Yield, reclaim and the advance hold](#yield-reclaim-and-the-advance-hold). |
+| `slot-policy --config FILE --auto-reclaim on\|off --asked WORDS` | Local root | Turns automatic reclaim of a lapsed session on or off for the configured slot, against the control position of a challenged status. Prints the verified receipt digest, the setting and the owner's quoted words. When the setting already has that value it commits nothing and prints `policy_set_committed=no reason=unchanged`. `on` is refused until the witness has a ready notice path. |
+| `slot-reclaim-ack --config FILE --asked WORDS [--seen-count N --seen-digest HEX\|none]` | Local root | Acknowledges the reclaims and claims after a yield, against a challenged status read the command makes itself. The acknowledgement names the reclaims it covers, the count since the last acknowledgement and the digest of the latest reclaim or claim after a yield, and the witness refuses it if either changed: see [Yield, reclaim and the advance hold](#yield-reclaim-and-the-advance-hold). Lifts the advance hold and restarts the reclaim cap. It acknowledges only with `--seen-count` and `--seen-digest`, the `seen_count` and `seen_digest` of a `slot-status` the owner read: when they differ from the command's own fresh read it is refused and commits nothing. Without them it commits nothing either: it prints `reclaim_ack_committed=no reason=seen-values-required` with the `seen_count=N seen_digest=HEX` (`none` before any) it would cover and the exact command to run with them, says `nothing was acknowledged` and exits non-zero. With both and a match it prints the verified receipt digest, the same `seen_` fields and the owner's quoted words. When there is nothing to acknowledge (no hold and no reclaim since the last acknowledgement) it commits nothing and prints `reclaim_ack_committed=no reason=nothing-to-acknowledge` with the same `seen_` fields, and exits zero. |
 | `slot-release --config FILE --asked WORDS` | Local root | After fencing the writer, releases its claimed session against the challenged state. Prints the verified release receipt digest and the owner's quoted words. |
 | `slot-retire --config FILE --asked WORDS` | Local root | Permanently retires the challenged slot. The disposition digest is SHA-256 of the exact words. Prints the verified retirement receipt digest and quoted words. |
 | `recover` | Witness service, under owner control | Re-proves storage and serves only the owner socket with decisions inhibited. |
@@ -266,6 +269,109 @@ inhibition.
    Compare its `receipt_digest` with the owner's archived value. Verify that
    a fresh signed read agrees with home replay before opening managed admission.
    [Home enrollment and recovery](home.md)
+
+## Yield, reclaim and the advance hold
+
+These witness operations let a home hand its session back after a clean stop
+(`yield`) or take a silent one back after a crash (`reclaim`), so that a reboot
+of the AI host does not wait for the owner. Nothing here changes how an older
+home works: the read, claim and advance records and their receipts keep their
+exact bytes, and the new kinds are additive. A witness built before this
+refuses the new kinds, so switch the witness first and the home second. The
+owner decides when to rely on them. Until the owner turns the policy on, the
+witness behaves as it did.
+
+**What the witness checks for a reclaim**, in one transaction: the slot policy
+is on; the state in the statement equals the current state and a session is
+present; the session has been silent for at least L, **7 minutes** on the
+witness's own clock (a restart of the witness, and every claim, reclaim,
+advance and session-signed read, restart the lease); the reclaim counter is
+exactly the slot's recorded count plus one; the stated class (`reboot` or
+`restart`) matches the comparison of the boot identifier with the one recorded
+at the last claim or reclaim (when none is recorded the class is accepted and
+recorded as `unverified`); fewer than 3 reclaims since the owner's last
+acknowledgement; the new session key was never used on the slot; the witness
+is not inhibited; and the launch-log head is not below the highest sequence
+the witness saw for that log. A yield, a reclaim and the new claim form all
+carry that head. The head of the assignment ledger never changes on a reclaim
+or a yield. An honest home that comes back renews the lease with a
+session-read and loses nothing.
+
+**The advance hold.** A reclaim, and an ordinary claim that follows a yield
+rather than the owner's release, put the slot under a hold. The session may
+read, and launches resume, but the witness refuses an `advance` with
+`hold-unacknowledged` until the owner acknowledges. The hold belongs to the
+slot, so a yield and a new claim do not clear it. A copy of the home's files
+therefore cannot change ownership without the owner, however the session was
+obtained.
+
+**The owner's steps.**
+
+1. Run `WITNESS slot-status --config CONFIG` as local root. The line reports,
+   in order, `auto_reclaim` (`on`/`off`), `notice` (`ready`/`not-ready`),
+   `hold` and `hold_next_claim` (`yes`/`no`), `reclaims` (all on the slot),
+   `reclaims_since_ack` and `cap`, `last_class` (`reboot`, `restart`,
+   `unverified` or `none`), `boot_id` and `previous_boot_id`,
+   `last_reclaim_receipt` (the digest of the latest reclaim or claim after a
+   yield), `launch_logs` (how many launch logs the witness has seen),
+   `last_launch` (`LOG@SEQUENCE`), `lease_remaining_seconds`, and
+   `control_revision` and `control_receipt` (the owner's control chain, below),
+   and last `seen_count` and `seen_digest`: the same values as
+   `reclaims_since_ack` and `last_reclaim_receipt` (`none` before any), in the
+   spelling of the options of step 3, to copy across as they are.
+2. Check the pushed notice and the home's own record of what happened. A
+   reclaim you cannot explain is a reason to turn the policy off and to look
+   for a copy of the home's files.
+3. Run `WITNESS slot-reclaim-ack --config CONFIG --asked "WORDS"
+   --seen-count N --seen-digest HEX`, with the `seen_count` and `seen_digest`
+   you read in step 1 (`none` when the digest says `none`) after checking the
+   reclaims they stand for. The acknowledgement covers exactly those reclaims:
+   a reclaim or a claim after a yield that landed since you read does not move
+   the control position, so the witness compares the count and the digest as
+   well and refuses with `reclaims changed since you read slot-status; read it
+   again and repeat the command with the new --seen-count and --seen-digest`.
+   Run without the two options, the command acknowledges nothing: it reads the
+   slot afresh, prints `reclaim_ack_committed=no reason=seen-values-required`,
+   the `seen_count` and `seen_digest` it would cover and the exact command to
+   run with them, says `nothing was acknowledged` and exits non-zero. That
+   printout is a convenience, not the check: read it as you read step 1 before
+   you run what it prints. A successful acknowledgement lifts the hold and
+   restarts the cap of 3, and both values are signed into its receipt as what
+   it covered. The count carries on: the next reclaim states the recorded count
+   plus one.
+4. Turn the policy on or off with `WITNESS slot-policy --config CONFIG
+   --auto-reclaim on --asked "WORDS"` (or `off`). The witness refuses `on`
+   until its notice path is configured and a test notice was delivered. No
+   notice path ships with this release, so the command answers
+   `automatic reclaim stays off: the witness has no ready notice path`; `off`
+   always works.
+
+**The owner's controls have their own chain.** `slot-policy` and
+`slot-reclaim-ack` do not touch the slot's state. A running home proves its
+place with the state's revision and last receipt digest, and any difference
+there is a lost fence, so an owner command that moved them would stop the
+home's next advance. The controls keep a control revision and a chain of
+control receipts of their own, and each command compares against the
+`control_revision` and `control_receipt` of a challenged status read that the
+command makes itself, not against anything the owner read earlier. A policy
+change or an acknowledgement therefore never stops the running home's next
+advance, nor an older home's. The advance hold itself stays enforced at the
+witness. If the controls changed between that read and the command, the command
+answers `reclaim controls changed since they were read; read them again and
+repeat the command`; `slot-release` and `slot-retire` keep their own refusals,
+against the slot's state. A reclaim does not move the control position, so a
+`slot-reclaim-ack` is also bound to the reclaims the owner saw, as step 3
+says: the control position cannot tell it that a reclaim landed after the
+owner read status, the count and digest can.
+
+**What stays with the owner.** The home stays down and prints the action when
+the policy is off or the cap is reached; when the lease stays live for more
+than 15 minutes (another process is renewing, so suspect a copy); when the
+launch-log head is behind; or when L does not cover the home's freshness
+bound. A durable witness that ended uncleanly is inhibited until the owner has
+checked its storage and run `acknowledge`, so a power loss on both hosts at
+once still needs the owner. Reclaim does not change the rule that only the
+owner's `slot-release` ends a session the holder did not yield.
 
 ## Outage or uncertain delivery
 

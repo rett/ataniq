@@ -162,6 +162,32 @@ func TestWitnessAttendedEnrollment(t *testing.T) {
 	must(t, os.Remove(filepath.Join(g.dir, "decisions.inhibit")))
 	_, err = cl.Claim(ctx, cp.Claim{Mutation: cp.Mutation{ID: cp.ID{6}, Expected: v.Current}, NewSessionPublicKey: sessionKey.Public().(ed25519.PublicKey)})
 	must(t, err)
+	// The session-read crosses the guard like every other home call and
+	// renews the lease of the session that signs it.
+	sq := cp.ReadRequest{Slot: c.Slot, Challenge: cp.ID{7}}
+	sv, err := cl.(cp.SessionClient).SessionRead(ctx, sq)
+	must(t, err)
+	if info, err := cp.VerifySlotView(store.Pin, cp.OpSessionRead, sq, sv); err != nil || !info.Renewed || info.Hold || info.Lease != cp.SessionLease {
+		t.Fatalf("session read: %+v %v", info, err)
+	}
+	// The owner's reclaim commands, on the real socket. Nothing wires the
+	// notice path yet, so the policy cannot be turned on.
+	for _, step := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"slot-status", "--config", path}, 0, "auto_reclaim=off notice=not-ready hold=no hold_next_claim=no reclaims=0 reclaims_since_ack=0 cap=3 "},
+		{[]string{"slot-policy", "--config", path, "--auto-reclaim", "on", "--asked", "try"}, 1, "automatic reclaim stays off: the witness has no ready notice path"},
+		// With nothing to change, neither command commits anything, and both say so.
+		{[]string{"slot-policy", "--config", path, "--auto-reclaim", "off", "--asked", "keep it off"}, 0, "policy_set_committed=no reason=unchanged "},
+		{[]string{"slot-reclaim-ack", "--config", path, "--asked", "seen"}, 0, "reclaim_ack_committed=no reason=nothing-to-acknowledge "},
+	} {
+		output.Reset()
+		if code := run(ctx, filepath.Dir(path), step.args, &output, &output); code != step.code || !strings.HasPrefix(output.String(), step.want) || strings.Count(output.String(), "\n") != 1 {
+			t.Fatalf("%s: exit %d, %q", step.args[0], code, &output)
+		}
+	}
 	for _, args := range [][]string{
 		{"slot-read", "--config", path, "--archive-out", filepath.Join(filepath.Dir(path), "archive")},
 		{"slot-release", "--config", path, "--asked", "previous writer fenced"},
