@@ -97,6 +97,7 @@ type rig struct {
 	mu    sync.Mutex
 	evs   []Event
 	holds []hold
+	ended []ConnID
 	next  byte
 }
 
@@ -114,6 +115,11 @@ func newRig(t *testing.T, mod ...func(*Config)) *rig {
 		Sink: func(e Event) {
 			r.mu.Lock()
 			r.evs = append(r.evs, e)
+			r.mu.Unlock()
+		},
+		EndConn: func(_ Principal, id ConnID) {
+			r.mu.Lock()
+			r.ended = append(r.ended, id)
 			r.mu.Unlock()
 		},
 	}
@@ -157,6 +163,12 @@ func (r *rig) holdList() []hold {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.holds)
+}
+
+func (r *rig) endedList() []ConnID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ended)
 }
 
 // mark returns how many events and holds there are now; noneSince fails the

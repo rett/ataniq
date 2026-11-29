@@ -11,7 +11,9 @@ import (
 // when the principal has a window open or a request pending, that window is
 // closed and that request withdrawn: a second process of the desk's UID
 // opening a connection ends what the first one held, and the seat is told
-// ([EventSecondConn]). The first connection stays.
+// ([EventSecondConn]). The first connection stays. A locked principal may
+// open a control connection: it is the view tier and the brake, and it is how
+// the owner gets back in after a lock.
 func (d *Desk) OpenControl(ctx context.Context, p Principal, id ConnID) error {
 	if got, ok := clientapi.ConnFromContext(ctx); !ok || got != id {
 		return ErrConnContext
@@ -44,8 +46,8 @@ func (d *Desk) openControl(p Principal, id ConnID) error {
 // ResolveView is the [clientapi.ControlGate] decision for a new view stream.
 // The token must have been issued by [Desk.IssueView] on the live control
 // connection of p; it is used up by the first stream that presents it. The
-// view stream's own ID, from the context, is remembered so that [State]
-// counts it until it ends.
+// view stream's own ID, from the context, is remembered so that a lock ends
+// it.
 func (d *Desk) ResolveView(ctx context.Context, p Principal, token string) (clientapi.ViewGrant, error) {
 	vid, ok := clientapi.ConnFromContext(ctx)
 	if !ok {
@@ -105,7 +107,7 @@ func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
 // request it made is withdrawn, the sends queued under the window are held
 // (connection-ended) and the principal has no control connection left. A view
 // stream's end only forgets the stream. A connection the package does not
-// know is ignored.
+// know (a lock already took it) is ignored.
 func (d *Desk) OnClose(p Principal, id ConnID, kind string, _ clientapi.CloseReason) {
 	d.lock()
 	defer d.unlock()

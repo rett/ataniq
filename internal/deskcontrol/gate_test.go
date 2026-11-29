@@ -96,11 +96,12 @@ func init() {
 
 	n4("NewRejectsMissingParts", func(t *testing.T) {
 		base := newRig(t)
-		good := Config{Now: base.clk.now, Rand: base.d.rand, Directory: base.rows}
+		good := Config{Now: base.clk.now, Rand: base.d.rand, Directory: base.rows, EndConn: func(Principal, ConnID) {}}
 		for name, mod := range map[string]func(*Config){
 			"clock":     func(c *Config) { c.Now = nil },
 			"rand":      func(c *Config) { c.Rand = nil },
 			"directory": func(c *Config) { c.Directory = nil },
+			"endconn":   func(c *Config) { c.EndConn = nil },
 			"limit":     func(c *Config) { c.Limits.MaxViewTokens = -1 },
 			"rate":      func(c *Config) { c.Limits.RequestsPerHour = -1 },
 		} {

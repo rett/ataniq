@@ -87,6 +87,7 @@ const (
 	CloseAbsolute   CloseReason = "absolute"
 	CloseConsole    CloseReason = "console"
 	CloseSeat       CloseReason = "seat"
+	CloseLock       CloseReason = "lock"
 	CloseConnection CloseReason = "connection-ended"
 	CloseSecondConn CloseReason = "second-connection"
 	CloseNoTargets  CloseReason = "no-targets"
@@ -116,6 +117,8 @@ const (
 	// VoidConnection: the request's connection is not the live control
 	// connection of the principal.
 	VoidConnection VoidReason = "connection"
+	// VoidLocked: the principal is locked.
+	VoidLocked VoidReason = "locked"
 	// VoidTarget: a target is gone or is at another launch.
 	VoidTarget VoidReason = "target"
 	// VoidWindow: a renewal's window is not the current one.
@@ -127,6 +130,7 @@ const (
 var (
 	ErrNoConnection   = errors.New("deskcontrol: not the live control connection of the principal")
 	ErrSecondControl  = errors.New("deskcontrol: the principal already has a control connection")
+	ErrLocked         = errors.New("deskcontrol: the principal is locked")
 	ErrWindowOpen     = errors.New("deskcontrol: a control window is open")
 	ErrNoWindow       = errors.New("deskcontrol: no control window is open on this connection")
 	ErrNoTarget       = errors.New("deskcontrol: no such target for this principal")
@@ -134,6 +138,8 @@ var (
 	ErrOpNotAllowed   = errors.New("deskcontrol: the window does not allow the operation")
 	ErrBadRequest     = errors.New("deskcontrol: the request is malformed")
 	ErrRate           = errors.New("deskcontrol: over the rate limit")
+	ErrBrakeOff       = errors.New("deskcontrol: the brake is switched off for this desk")
+	ErrNotLocked      = errors.New("deskcontrol: the desk is neither locked nor without its brake")
 	ErrUnknownToken   = errors.New("deskcontrol: unknown view token")
 	ErrTooManyTokens  = errors.New("deskcontrol: too many view tokens outstanding")
 	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")
@@ -142,6 +148,7 @@ var (
 	errNilDirectory   = errors.New("deskcontrol: Config.Directory is required")
 	errNilRandom      = errors.New("deskcontrol: Config.Rand is required")
 	errNilClock       = errors.New("deskcontrol: Config.Now is required")
+	errNilEndConn     = errors.New("deskcontrol: Config.EndConn is required")
 	errNegativeLimits = errors.New("deskcontrol: a limit is negative")
 )
 
@@ -189,6 +196,10 @@ const (
 	EventTargetDropped EventKind = "target-dropped"
 	EventSecondConn    EventKind = "second-connection"
 	EventRebound       EventKind = "rebound"
+	EventLocked        EventKind = "locked"
+	EventUnlocked      EventKind = "unlocked"
+	EventBrakeOff      EventKind = "brake-off"
+	EventBrake         EventKind = "brake"
 )
 
 // Event is one thing that happened. It carries no code, no nonce and no text.
@@ -205,8 +216,8 @@ type Event struct {
 	Epoch     uint64
 	Target    Target
 	Launch    LaunchID
-	// Reason is the close reason, the void reason, or what withdrew a
-	// request.
+	// Reason is the close reason, the void reason, the word that says what
+	// locked a desk, or what withdrew a request.
 	Reason string
 	At     time.Time
 }
@@ -223,6 +234,11 @@ type Limits struct {
 	RequestTTL time.Duration
 	// RequestsPerHour caps the window requests of a principal. Default 6.
 	RequestsPerHour int
+	// BrakePerHour caps the brake stops of a principal. Default 6.
+	BrakePerHour int
+	// BrakePerTarget is the spacing of the brake on one target. Default one
+	// minute.
+	BrakePerTarget time.Duration
 	// MaxViewTokens caps the view tokens a control connection has not yet
 	// used. Default 16.
 	MaxViewTokens int
@@ -234,12 +250,14 @@ const (
 	DefaultAbsoluteTimeout = 8 * time.Hour
 	DefaultRequestTTL      = 5 * time.Minute
 	DefaultRequestsPerHour = 6
+	DefaultBrakePerHour    = 6
+	DefaultBrakePerTarget  = time.Minute
 	DefaultMaxViewTokens   = 16
 )
 
 func (l Limits) withDefaults() (Limits, error) {
 	if l.IdleTimeout < 0 || l.AbsoluteTimeout < 0 || l.RequestTTL < 0 || l.RequestsPerHour < 0 ||
-		l.MaxViewTokens < 0 {
+		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 {
 		return l, errNegativeLimits
 	}
 	if l.IdleTimeout == 0 {
@@ -253,6 +271,12 @@ func (l Limits) withDefaults() (Limits, error) {
 	}
 	if l.RequestsPerHour == 0 {
 		l.RequestsPerHour = DefaultRequestsPerHour
+	}
+	if l.BrakePerHour == 0 {
+		l.BrakePerHour = DefaultBrakePerHour
+	}
+	if l.BrakePerTarget == 0 {
+		l.BrakePerTarget = DefaultBrakePerTarget
 	}
 	if l.MaxViewTokens == 0 {
 		l.MaxViewTokens = DefaultMaxViewTokens
@@ -275,6 +299,12 @@ type Config struct {
 	Sends Sends
 	// Sink hears of every [Event], after the lock is released. Nil drops them.
 	Sink func(Event)
+	// EndConn ends one desk connection (control or view stream) of a
+	// principal, as a lock does. It is called after the lock is released, and
+	// may be slow; it must not call a method of the [Desk] and wait for it.
+	// The caller later sees the end through OnClose, which finds nothing left
+	// to do. It is required: a lock must always end every connection.
+	EndConn func(p Principal, id ConnID)
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op

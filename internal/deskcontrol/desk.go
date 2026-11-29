@@ -62,6 +62,9 @@ type Closed struct {
 
 // State is what the package holds of one principal, for a card or a banner.
 type State struct {
+	Locked   bool
+	LockedBy string
+	BrakeOff bool
 	// Conn is the live control connection, valid when HasConn.
 	Conn       ConnID
 	HasConn    bool
@@ -77,14 +80,15 @@ type State struct {
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now   func() time.Time
-	rand  io.Reader
-	dir   Directory
-	sends Sends
-	sink  func(Event)
-	ops   []Op
-	lim   Limits
-	coder *controlcard.Coder
+	now     func() time.Time
+	rand    io.Reader
+	dir     Directory
+	sends   Sends
+	sink    func(Event)
+	endConn func(Principal, ConnID)
+	ops     []Op
+	lim     Limits
+	coder   *controlcard.Coder
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
@@ -93,7 +97,10 @@ type Desk struct {
 }
 
 type principal struct {
-	p Principal
+	p        Principal
+	locked   bool
+	lockedBy string
+	brakeOff bool
 
 	conn *controlConn
 	// epoch is the last window epoch drawn for the principal. It only rises.
@@ -102,7 +109,9 @@ type principal struct {
 	pending *request
 	last    *Closed
 
-	requests []time.Time // window requests, for the hourly cap
+	requests  []time.Time // window requests, for the hourly cap
+	brakes    []time.Time // brake stops, for the hourly cap
+	brakeLast map[Target]time.Time
 }
 
 type controlConn struct {
@@ -148,6 +157,8 @@ func New(cfg Config) (*Desk, error) {
 		return nil, errNilRandom
 	case cfg.Directory == nil:
 		return nil, errNilDirectory
+	case cfg.EndConn == nil:
+		return nil, errNilEndConn
 	}
 	lim, err := cfg.Limits.withDefaults()
 	if err != nil {
@@ -159,7 +170,7 @@ func New(cfg Config) (*Desk, error) {
 	}
 	return &Desk{
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
-		ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
+		endConn: cfg.EndConn, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{},
 	}, nil
 }
@@ -202,11 +213,19 @@ func (d *Desk) hold(p Principal, epoch uint64, t Target, why HoldReason) {
 	d.post(func() { s.Hold(p, epoch, t, why) })
 }
 
+// endConns queues the end of connections.
+func (d *Desk) endConns(p Principal, ids []ConnID) {
+	end := d.endConn
+	for _, id := range ids {
+		d.post(func() { end(p, id) })
+	}
+}
+
 // state returns the record of p, made when absent.
 func (d *Desk) state(p Principal) *principal {
 	ps := d.pr[p]
 	if ps == nil {
-		ps = &principal{p: p}
+		ps = &principal{p: p, brakeLast: map[Target]time.Time{}}
 		d.pr[p] = ps
 	}
 	return ps
@@ -309,7 +328,7 @@ func (d *Desk) State(p Principal) State {
 		return State{}
 	}
 	d.expire(ps)
-	st := State{Window: d.snapshot(ps)}
+	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, Window: d.snapshot(ps)}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
 	}

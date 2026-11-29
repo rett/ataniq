@@ -135,11 +135,11 @@ func (d *Desk) raise(ps *principal, r *request) {
 }
 
 // Request takes "window.request" from the live control connection conn of p.
-// It refuses, changing nothing, when the connection is not the live one, a
-// window is open, the principal already made [Limits].RequestsPerHour
-// requests in the last hour, the request is malformed or asks for an
-// operation outside the built phase, or a target is not a current directory
-// row at the launch named. It draws a fresh short
+// It refuses, changing nothing, when the connection is not the live one, the
+// principal is locked, a window is open, the principal already made
+// [Limits].RequestsPerHour requests in the last hour, the request is
+// malformed or asks for an operation outside the built phase, or a target is
+// not a current directory row at the launch named. It draws a fresh short
 // code and replaces the connection's earlier pending request, which is
 // withdrawn: one request is outstanding per principal. The returned
 // [RequestInfo] holds the request ID, the code and when it expires.
@@ -156,6 +156,8 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	}
 	d.expire(ps)
 	switch {
+	case ps.locked:
+		return RequestInfo{}, ErrLocked
 	case ps.window != nil:
 		return RequestInfo{}, ErrWindowOpen
 	}
@@ -200,13 +202,13 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // commit. A decision is void, with no effect at all, when this process does
 // not know the request (it never did, it was withdrawn or replaced, or the
 // process restarted since), the request expired, its connection is not the
-// live control connection, a target is gone or at
-// another launch, or (for a renewal) the window it was bound to is not the
-// current one or holds a kept target at another launch than the renewal
-// names. Otherwise a denial drops the request, and an approval opens the
-// window, or replaces the open one with a new window epoch and fresh
-// deadlines, on the same connection; at a renewal the sends queued under the
-// old epoch become held (window-renewed).
+// live control connection, the principal is
+// locked, a target is gone or at another launch, or (for a renewal) the
+// window it was bound to is not the current one or holds a kept target at
+// another launch than the renewal names. Otherwise a denial drops the
+// request, and an approval opens the window, or replaces the open one with a
+// new window epoch and fresh deadlines, on the same connection; at a renewal
+// the sends queued under the old epoch become held (window-renewed).
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	d.lock()
 	defer d.unlock()
@@ -241,6 +243,8 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	switch {
 	case ps.conn == nil || ps.conn.id != r.conn:
 		return fail(VoidConnection)
+	case ps.locked:
+		return fail(VoidLocked)
 	case !d.current(ps.p, r.targets):
 		return fail(VoidTarget)
 	}

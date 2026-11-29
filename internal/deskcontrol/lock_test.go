@@ -1,0 +1,251 @@
+package deskcontrol
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func sameIDs(got, want []ConnID) bool {
+	cmp := func(a, b ConnID) int { return slices.Compare(a[:], b[:]) }
+	slices.SortFunc(got, cmp)
+	slices.SortFunc(want, cmp)
+	return slices.Equal(got, want)
+}
+
+func init() {
+	n4("LockEndsAllConns", func(t *testing.T) {
+		for name, lock := range map[string]func(*rig, ConnID){
+			"console": func(r *rig, c ConnID) { wantErr(t, r.d.LockFromConsole(deskP, c), nil) },
+			"seat":    func(r *rig, _ ConnID) { r.d.LockFromSeat(deskP) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				r.rows.set(deskP, "a", "L1")
+				conn := r.connect(deskP)
+				other := r.connect(otherP)
+				w := r.window(deskP, conn, ref("a", "L1"))
+				var views []ConnID
+				for i := range 2 {
+					token, err := r.d.IssueView(deskP, conn, "a")
+					if err != nil {
+						t.Fatal(err)
+					}
+					v := ConnID{0xA0 + byte(i)}
+					if _, err := r.d.resolveView(deskP, v, token); err != nil {
+						t.Fatal(err)
+					}
+					views = append(views, v)
+				}
+				if _, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce}); err != nil {
+					t.Fatal(err)
+				}
+				lock(r, conn)
+				if got := r.endedList(); !sameIDs(got, append([]ConnID{conn}, views...)) {
+					t.Fatalf("connections ended: %v", got)
+				}
+				st := r.d.State(deskP)
+				if !st.Locked || st.HasConn || st.Views != 0 || st.Window != nil || st.Pending != nil || st.LastClosed.Reason != CloseLock {
+					t.Fatalf("state: %+v", st)
+				}
+				if got := r.holdList(); len(got) != 1 || got[0] != (hold{deskP, w.Epoch, "", HoldWindowClosed}) {
+					t.Fatalf("holds: %+v", got)
+				}
+				// The streams' own OnClose, which comes later, finds nothing to do.
+				ev, h := r.mark()
+				r.d.OnClose(deskP, conn, "control", "shutdown")
+				for _, v := range views {
+					r.d.OnClose(deskP, v, "view-stream", "parent")
+				}
+				r.noneSince(ev, h)
+				// Nothing of another principal moved.
+				if st := r.d.State(otherP); st.Locked || !st.HasConn || st.Conn != other {
+					t.Fatalf("the other principal: %+v", st)
+				}
+				last := r.events()[len(r.events())-1]
+				if last.Kind != EventLocked || last.Principal != deskP {
+					t.Fatalf("last event %+v", last)
+				}
+			})
+		}
+		r := newRig(t)
+		wantErr(t, r.d.LockFromConsole(deskP, ConnID{1}), ErrNoConnection)
+		conn := r.connect(deskP)
+		wantErr(t, r.d.LockFromConsole(deskP, ConnID{2}), ErrNoConnection)
+		wantErr(t, r.d.LockFromConsole(otherP, conn), ErrNoConnection)
+	})
+
+	n4("LockRefusesNew", func(t *testing.T) {
+		r := newRig(t)
+		r.rows.set(deskP, "a", "L1")
+		conn := r.connect(deskP)
+		q := WindowRequest{Targets: []TargetRef{ref("a", "L1")}, Ops: []Op{OpStop}, Nonce: nonce}
+		pending, err := r.d.Request(deskP, conn, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.d.LockFromSeat(deskP)
+		// What waited for a decision is gone, and a decision on it is void.
+		_, err = r.d.Decide(pending.ID, true)
+		wantErr(t, err, ErrVoid)
+		// The owner can reconnect; the desk is still locked: no request, from
+		// any connection, until it is unlocked.
+		conn2 := r.connect(deskP)
+		_, err = r.d.Request(deskP, conn2, q)
+		wantErr(t, err, ErrLocked)
+		if st := r.d.State(deskP); !st.Locked || st.LockedBy != "seat" || st.Pending != nil {
+			t.Fatalf("state: %+v", st)
+		}
+		// A request that was pending at the moment of the lock cannot be
+		// decided later either, even by an approval that arrives after unlock.
+		wantErr(t, r.d.Unlock(deskP), nil)
+		_, err = r.d.Decide(pending.ID, true)
+		wantErr(t, err, ErrVoid)
+		if _, err := r.d.Request(deskP, conn2, q); err != nil {
+			t.Fatalf("after unlock: %v", err)
+		}
+		wantErr(t, r.d.Unlock(deskP), ErrNotLocked)
+	})
+
+	n4("BrakeWithoutWindow", func(t *testing.T) {
+		r := newRig(t)
+		r.rows.set(deskP, "a", "L1")
+		r.rows.set(deskP, "never", "")
+		conn := r.connect(deskP)
+		got, err := r.d.Brake(deskP, conn, "a")
+		if err != nil || got != (BrakeGrant{"a", "L1"}) {
+			t.Fatalf("Brake: %+v %v", got, err)
+		}
+		last := r.events()[len(r.events())-1]
+		if last.Kind != EventBrake || last.Target != "a" || last.Launch != "L1" {
+			t.Fatalf("event %+v", last)
+		}
+		// The brake is the view tier's: it asks for no window, and it neither
+		// opens nor changes one.
+		if st := r.d.State(deskP); st.Window != nil || st.Pending != nil {
+			t.Fatalf("state: %+v", st)
+		}
+		r.clk.advance(time.Minute)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		r.clk.advance(time.Minute)
+		if _, err := r.d.Brake(deskP, conn, "a"); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.d.State(deskP).Window; st == nil || st.Epoch != w.Epoch || st.Effects != 0 || !st.IdleDeadline.Equal(w.IdleDeadline) {
+			t.Fatalf("the brake moved the window: %+v", st)
+		}
+		// It needs a live connection, a target that is a row, with a launch.
+		_, err = r.d.Brake(deskP, ConnID{0x77}, "a")
+		wantErr(t, err, ErrNoConnection)
+		_, err = r.d.Brake(otherP, conn, "a")
+		wantErr(t, err, ErrNoConnection)
+		_, err = r.d.Brake(deskP, conn, "zz")
+		wantErr(t, err, ErrNoTarget)
+		_, err = r.d.Brake(deskP, conn, "never")
+		wantErr(t, err, ErrNoTarget)
+		_, err = r.d.Brake(deskP, conn, "")
+		wantErr(t, err, ErrBadRequest)
+
+		// A locked desk still has it: the brake only reduces.
+		r.d.LockFromSeat(deskP)
+		conn2 := r.connect(deskP)
+		r.clk.advance(time.Minute)
+		if got, err := r.d.Brake(deskP, conn2, "a"); err != nil || got.Launch != "L1" {
+			t.Fatalf("Brake while locked: %+v %v", got, err)
+		}
+	})
+
+	n4("BrakeRateLimited", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		names := []Target{"t1", "t2", "t3", "t4", "t5", "t6", "t7"}
+		for _, n := range names {
+			r.rows.set(deskP, n, "L1")
+		}
+		// One per target per minute; a refusal spends nothing.
+		if _, err := r.d.Brake(deskP, conn, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		for range 10 {
+			_, err := r.d.Brake(deskP, conn, "t1")
+			wantErr(t, err, ErrRate)
+		}
+		r.clk.advance(59 * time.Second)
+		_, err := r.d.Brake(deskP, conn, "t1")
+		wantErr(t, err, ErrRate)
+		r.clk.advance(time.Second)
+		if _, err := r.d.Brake(deskP, conn, "t1"); err != nil {
+			t.Fatalf("a minute later: %v", err)
+		}
+		// Six per hour per principal: two are spent, four more are allowed.
+		for _, n := range names[1:5] {
+			if _, err := r.d.Brake(deskP, conn, n); err != nil {
+				t.Fatalf("%s: %v", n, err)
+			}
+		}
+		_, err = r.d.Brake(deskP, conn, "t6")
+		wantErr(t, err, ErrRate)
+		// Another principal has its own budget.
+		other := r.connect(otherP)
+		r.rows.set(otherP, "o1", "L1")
+		if _, err := r.d.Brake(otherP, other, "o1"); err != nil {
+			t.Fatal(err)
+		}
+		// The budget comes back an hour after the first brake.
+		r.clk.advance(time.Hour)
+		for _, n := range names[:6] {
+			if _, err := r.d.Brake(deskP, conn, n); err != nil {
+				t.Fatalf("%s after the hour: %v", n, err)
+			}
+		}
+		_, err = r.d.Brake(deskP, conn, "t7")
+		wantErr(t, err, ErrRate)
+	})
+
+	n4("BrakeOffRefuses", func(t *testing.T) {
+		r := newRig(t)
+		r.rows.set(deskP, "a", "L1")
+		r.rows.set(otherP, "a", "L1")
+		conn := r.connect(deskP)
+		oconn := r.connect(otherP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		r.d.BrakeOff(deskP)
+		_, err := r.d.Brake(deskP, conn, "a")
+		wantErr(t, err, ErrBrakeOff)
+		// Switching the brake off only reduces: the window is untouched, the
+		// refusal spent nothing, and another desk keeps its brake.
+		if st := r.d.State(deskP); !st.BrakeOff || st.Window == nil || st.Window.Epoch != w.Epoch || st.Locked {
+			t.Fatalf("state: %+v", st)
+		}
+		if _, err := r.d.Brake(otherP, oconn, "a"); err != nil {
+			t.Fatal(err)
+		}
+		// It stays off across a reconnect, and a repeated switch is not news.
+		r.d.OnClose(deskP, conn, "control", "ended")
+		conn = r.connect(deskP)
+		ev, h := r.mark()
+		r.d.BrakeOff(deskP)
+		r.noneSince(ev, h)
+		_, err = r.d.Brake(deskP, conn, "a")
+		wantErr(t, err, ErrBrakeOff)
+		// Only an unlock brings it back; it needs no lock to have been set.
+		wantErr(t, r.d.Unlock(deskP), nil)
+		if _, err := r.d.Brake(deskP, conn, "a"); err != nil {
+			t.Fatalf("after unlock: %v", err)
+		}
+		if st := r.d.State(deskP); st.BrakeOff || st.Locked {
+			t.Fatalf("state: %+v", st)
+		}
+		// A lock does not switch the brake off, and an unlock lifts both.
+		r.d.LockFromSeat(deskP)
+		r.d.BrakeOff(deskP)
+		wantErr(t, r.d.Unlock(deskP), nil)
+		if st := r.d.State(deskP); st.BrakeOff || st.Locked {
+			t.Fatalf("state: %+v", st)
+		}
+		if !errors.Is(r.d.Unlock(deskP), ErrNotLocked) {
+			t.Fatal("a second unlock")
+		}
+	})
+}

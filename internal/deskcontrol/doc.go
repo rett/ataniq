@@ -58,4 +58,14 @@
 // connection, and every send queued under the old epoch is held. A kept
 // target must be at the launch the window holds it at, for the request and
 // again at the decision.
+//
+// # Lock and brake
+//
+// A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,
+// withdraws the request, ends every connection of the principal (control and
+// view streams, through [Config].EndConn, which is required) and refuses new
+// requests until [Desk.Unlock]. The brake ([Desk.Brake]) is the view tier's
+// one stop: it needs no window, works while the desk is locked, and has an
+// hourly budget and a spacing per target. [Desk.BrakeOff] switches it off for
+// the desk, which only reduces what the desk can do.
 package deskcontrol
