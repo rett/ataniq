@@ -93,6 +93,11 @@ func ahfOpts(cred string) string {
 	return strings.NewReplacer(`"$CREDENTIALS_DIRECTORY`, cred, `fetch-key"`, "fetch-key", `known_hosts"`, "known_hosts").Replace(ahfOptsSh)
 }
 
+// ahArgs is an option list as the recording stub writes ssh's arguments.
+func ahArgs(opts string) string {
+	return "[" + strings.Join(strings.Fields(opts), "] [") + "]"
+}
+
 // ahfUnitArgs are the arguments of systemd-run, in the helper's order: the one
 // property line of the note's Revision 2. root is the prefix of the test mode,
 // empty on a host; addr is the AI host's address and host how sftp names it.
