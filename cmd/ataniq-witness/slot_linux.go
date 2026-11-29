@@ -257,9 +257,16 @@ func slotStatus(ctx context.Context, admin cp.Administration, store durable.Conf
 	if err != nil {
 		return err
 	}
+	return writeSlotStatus(out, info)
+}
+
+// writeSlotStatus prints the one line. Every identifier a home chose (the boot
+// identifiers and the launch log's) is printed quoted: a record that an earlier
+// witness stored may hold a space or a control character.
+func writeSlotStatus(out io.Writer, info cp.SlotInfo) error {
 	last := "none"
 	if info.LastLaunch != nil {
-		last = fmt.Sprintf("%s@%d", info.LastLaunch.LogID, info.LastLaunch.Sequence)
+		last = fmt.Sprintf("%q@%d", info.LastLaunch.LogID, info.LastLaunch.Sequence)
 	}
 	field := func(s string) string {
 		if s == "" {
@@ -267,7 +274,7 @@ func slotStatus(ctx context.Context, admin cp.Administration, store durable.Conf
 		}
 		return s
 	}
-	_, err = fmt.Fprintf(out, "auto_reclaim=%s notice=%s hold=%s hold_next_claim=%s reclaims=%d reclaims_since_ack=%d cap=%d last_class=%s boot_id=%q previous_boot_id=%q last_reclaim_receipt=%s launch_logs=%d last_launch=%s lease_remaining_seconds=%d control_revision=%d control_receipt=%s %s\n",
+	_, err := fmt.Fprintf(out, "auto_reclaim=%s notice=%s hold=%s hold_next_claim=%s reclaims=%d reclaims_since_ack=%d cap=%d last_class=%s boot_id=%q previous_boot_id=%q last_reclaim_receipt=%s launch_logs=%d last_launch=%s lease_remaining_seconds=%d control_revision=%d control_receipt=%s %s\n",
 		map[bool]string{true: "on", false: "off"}[info.AutoReclaim], map[bool]string{true: "ready", false: "not-ready"}[info.NoticeReady],
 		yesNo(info.Hold), yesNo(info.HoldNext), info.Reclaims, info.SinceAck, info.Cap, field(info.LastClass), info.BootID, info.PrevBoot,
 		field(info.LastDigest), info.LaunchLogs, last, int64(info.Remaining/time.Second), info.ControlRevision, field(info.ControlDigest), seenFields(info.Seen()))

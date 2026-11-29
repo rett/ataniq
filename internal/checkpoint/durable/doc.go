@@ -58,7 +58,8 @@
 // reclaim-ack names the reclaims the owner saw, which replay checks like the
 // control position, and its receipt records them. A session lease is measured
 // on the witness's own clock and is not journaled: a witness start restarts
-// every lease, and replay skips only that rule.
+// every lease, and replay skips only that rule and the one that a reclaim
+// needs this run's notice path, which is not journaled either.
 //
 // Each store serves exactly one home public key. Create binds its fingerprint
 // into genesis and Open checks it against Config.HomePin. The per-store limit

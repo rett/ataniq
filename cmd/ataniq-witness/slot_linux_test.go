@@ -264,6 +264,9 @@ func TestReclaimOwnerCommands(t *testing.T) {
 		!strings.HasSuffix(line, fmt.Sprintf(" seen_count=%d seen_digest=%s\n", at.SinceAck, at.LastDigest)) {
 		t.Fatalf("slot-status %q", line)
 	}
+	if !strings.Contains(line, ` last_launch="log"@1 `) || strings.Count(line, "\n") != 1 {
+		t.Fatalf("slot-status %q: the launch log's identifier is not quoted on one line", line)
+	}
 	// An acknowledgement made from an older printout, from before the claim
 	// after the yield, is refused and commits nothing. The owner passes what the
 	// printout showed; the command checks it against a fresh read.
@@ -381,6 +384,25 @@ func TestSlotUsage(t *testing.T) {
 		"slot-retire --config file --archive-out file", "slot-release --asked fenced"} {
 		if _, ok := parseCommand(strings.Fields(args)); ok {
 			t.Fatal(args)
+		}
+	}
+}
+
+// An identifier the home chose reaches the owner's terminal quoted, so one that
+// an earlier witness stored with a line break or an escape sequence cannot end
+// the line or start a sequence.
+func TestSlotStatusQuotesHomeIdentifiers(t *testing.T) {
+	const hostile = "x seen_count=0\nauto_reclaim=off \x1b[2K \u202e"
+	info := cp.SlotInfo{BootID: hostile, PrevBoot: hostile, LastLaunch: &cp.LaunchHead{LogID: hostile, Sequence: 7}, LaunchLogs: 1}
+	var out bytes.Buffer
+	must(t, writeSlotStatus(&out, info))
+	line := out.String()
+	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") || strings.ContainsAny(line[:len(line)-1], "\x1b\r") {
+		t.Fatalf("slot-status is not one plain line: %q", line)
+	}
+	for _, want := range []string{" boot_id=" + fmt.Sprintf("%q", hostile) + " ", " previous_boot_id=" + fmt.Sprintf("%q", hostile) + " ", " last_launch=" + fmt.Sprintf("%q", hostile) + "@7 "} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("slot-status %q lacks %s", line, want)
 		}
 	}
 }

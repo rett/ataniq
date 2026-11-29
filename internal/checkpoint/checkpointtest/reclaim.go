@@ -1,10 +1,13 @@
 package checkpointtest
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +24,8 @@ func (c *fakeClock) Now() time.Time          { return c.now }
 func (c *fakeClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
 
 const logID = "launch-log"
+
+func ptr[T any](v T) *T { return &v }
 
 func launch(sequence uint64) cp.LaunchHead {
 	return cp.LaunchHead{LogID: logID, Sequence: sequence, ChainHash: digest(fmt.Sprint("chain ", sequence))}
@@ -90,7 +95,7 @@ func (s *sessions) reclaimBody(st cp.State, h home, label string, o reclaimOpts)
 	}
 	return cp.Reclaim{
 		Mutation: mutation(st, label), NewSessionPublicKey: pub(h.session), Counter: o.counter, BootID: o.boot, Class: o.class,
-		Process: cp.Process{InvocationID: "invocation-" + label, PID: 4242, Start: 1_799_999_000},
+		Process: cp.Process{InvocationID: "invocation-" + strings.ReplaceAll(label, " ", "-"), PID: 4242, Start: 1_799_999_000},
 		Local:   cp.Local{RootDigest: digest("root"), Stage: o.stage, Launch: o.head},
 	}
 }
@@ -281,6 +286,139 @@ func RunReclaim(t *testing.T, factory Factory) {
 		s.policy(h, "off", false)
 		if s.status(h, "off").AutoReclaim {
 			t.Fatal("policy off did not stick")
+		}
+	})
+	t.Run("NoticeLostRefusesReclaim", func(t *testing.T) {
+		// The owner learns of a reclaim from the pushed notice, which describes
+		// the witness's run and not its journal: a policy that is on does not
+		// let a reclaim through while the notice path is not ready.
+		s := startSessions(t, factory)
+		h, st := s.ready(true)
+		o := reclaimOpts{counter: 1, boot: "boot-A", class: cp.ClassRestart, head: launch(5)}
+		s.setNotice(false)
+		s.lapse()
+		second := s.next(h, "second")
+		_, err := s.reclaim(second, st, "no notice", o)
+		wantReason(t, err, cp.ErrRefused, cp.NoticeNotReady)
+		if s.current(h, "unchanged") != st || !s.status(h, "policy kept").AutoReclaim {
+			t.Fatal("a refused reclaim changed the slot or the policy")
+		}
+		// A witness that restarts with the path broken still opens and replays
+		// the policy that was on, and still refuses.
+		s.restart()
+		s.lapse()
+		second = s.next(h, "after restart")
+		if info := s.status(h, "after restart"); !info.AutoReclaim || info.NoticeReady {
+			t.Fatalf("status after restart: %+v", info)
+		}
+		_, err = s.reclaim(second, st, "no notice after restart", o)
+		wantReason(t, err, cp.ErrRefused, cp.NoticeNotReady)
+		// Policy off is reported as the reason when it is the one that applies.
+		s.policy(h, "off", false)
+		_, err = s.reclaim(second, st, "reclaim while off", o)
+		wantReason(t, err, cp.ErrRefused, cp.PolicyOff)
+		s.setNotice(true)
+		s.policy(h, "on again", true)
+		s.reclaimOK(second, st, "notice back", o)
+	})
+	t.Run("IdentifierGrammar", func(t *testing.T) {
+		// The home chooses these identifiers and the owner reads them on a
+		// terminal: printable ASCII without a space, 1 to 128 bytes.
+		s := startSessions(t, factory)
+		bad := []string{"has space", "line\nfeed", "esc\x1b[2K", "tab\t", "carriage\r", "caf\u00e9", "del\x7f", "", strings.Repeat("x", 129)}
+		h := s.home(t, "west", "s", "one", true)
+		st := s.enroll(t, h)
+		for _, id := range bad {
+			head := cp.LaunchHead{LogID: id, Sequence: 1, ChainHash: digest("chain")}
+			_, err := sc(t, h).Claim(s.ctx, cp.Claim{Mutation: mutation(st, "bad claim"), NewSessionPublicKey: pub(h.session), BootID: "boot-A", Launch: &head})
+			wantReason(t, err, cp.ErrRefused, cp.InvalidRequest)
+			_, err = sc(t, h).Claim(s.ctx, cp.Claim{Mutation: mutation(st, "bad claim"), NewSessionPublicKey: pub(h.session), BootID: id, Launch: &cp.LaunchHead{LogID: logID, Sequence: 1, ChainHash: digest("chain")}})
+			wantReason(t, err, cp.ErrRefused, cp.InvalidRequest)
+		}
+		if s.current(h, "after refused claims") != st {
+			t.Fatal("a refused claim changed the slot")
+		}
+		if s.RawSubmit == nil {
+			t.Fatal("Harness.RawSubmit is missing; the witness's own refusal cannot be tested")
+		}
+		wid, err := cp.KeyID(s.pin)
+		check(t, err)
+		sign := func(namespace string, signer ed25519.PrivateKey, body []byte) []byte {
+			sig, err := cp.Sign(namespace, signer, body)
+			check(t, err)
+			return sig
+		}
+		raw := func(h home, session ed25519.PrivateKey, op string, body []byte) (cp.Receipt, error) {
+			return s.RawSubmit(s.ctx, h.slot, pub(h.private), op, body, sign(cp.HomeNamespace, h.private, body), sign(cp.SessionNamespace, session, body))
+		}
+		// The witness refuses an identifier that a hand-made body smuggles in
+		// under valid signatures, wherever the home may put one.
+		tamper := func(body []byte, from, to string) []byte {
+			t.Helper()
+			out := bytes.ReplaceAll(body, []byte(`"`+from+`"`), []byte(`"`+to+`"`))
+			if bytes.Equal(out, body) {
+				t.Fatalf("%q is not in %s", from, body)
+			}
+			return out
+		}
+		// Each is a JSON string literal; the first is an LF, an ESC and a space.
+		literals := []string{`x seen_count=0\nauto_reclaim=off \u001b[2K`, `a b`, `\u00e9`, `\u007f`}
+		claim := cp.Claim{Mutation: mutation(st, "raw claim"), NewSessionPublicKey: pub(h.session), BootID: "boot-A", Launch: ptr(launch(5))}
+		body, err := claim.Body(wid)
+		check(t, err)
+		for _, lit := range literals {
+			for _, from := range []string{logID, "boot-A"} {
+				_, err := raw(h, h.session, "claim", tamper(body, from, lit))
+				wantReason(t, err, cp.ErrRefused, cp.InvalidRequest)
+			}
+		}
+		if s.current(h, "after refused raw claims") != st {
+			t.Fatal("a refused raw claim changed the slot")
+		}
+		r, err := raw(h, h.session, "claim", body)
+		check(t, err) // the same body, untampered, is accepted
+		a, err := cp.VerifyReceipt(s.pin, r)
+		check(t, err)
+		st = a.State
+
+		yield := cp.Yield{Mutation: mutation(st, "raw yield"), Launch: launch(6)}
+		body, err = yield.Body(wid)
+		check(t, err)
+		for _, lit := range literals {
+			_, err := raw(h, h.session, "yield", tamper(body, logID, lit))
+			wantReason(t, err, cp.ErrRefused, cp.InvalidRequest)
+		}
+		if s.current(h, "after refused raw yields") != st {
+			t.Fatal("a refused raw yield changed the slot")
+		}
+
+		s.setNotice(true)
+		s.policy(h, "policy on", true)
+		s.lapse()
+		second := s.next(h, "second")
+		o := reclaimOpts{counter: 1, boot: "boot-A", class: cp.ClassRestart, head: launch(6)}
+		body, err = s.reclaimBody(st, second, "raw", o).Body(wid)
+		check(t, err)
+		for _, lit := range literals {
+			for _, from := range []string{logID, "boot-A", "invocation-raw"} {
+				_, err := raw(second, second.session, "reclaim", tamper(body, from, lit))
+				wantReason(t, err, cp.ErrRefused, cp.InvalidRequest)
+			}
+		}
+		for _, id := range bad {
+			for _, c := range []reclaimOpts{{counter: 1, boot: id, class: cp.ClassRestart, head: launch(6)},
+				{counter: 1, boot: "boot-A", class: cp.ClassRestart, head: cp.LaunchHead{LogID: id, Sequence: 6, ChainHash: digest("chain")}}} {
+				_, err := s.reclaim(second, st, "bad reclaim", c)
+				wantReason(t, err, cp.ErrRefused, cp.InvalidRequest)
+			}
+		}
+		if s.current(h, "after refused reclaims") != st {
+			t.Fatal("a refused reclaim changed the slot")
+		}
+		r, err = raw(second, second.session, "reclaim", body)
+		check(t, err) // the same body, untampered, is accepted
+		if a, err := cp.VerifyReceipt(s.pin, r); err != nil || a.Operation != "reclaim" {
+			t.Fatalf("reclaim result: %+v, %v", a, err)
 		}
 	})
 	t.Run("LeaseLive", func(t *testing.T) {

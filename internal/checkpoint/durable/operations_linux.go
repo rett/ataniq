@@ -357,9 +357,10 @@ func (w *Witness) genesis(q cp.Enrollment) (cp.State, error) {
 }
 
 // successor derives the next state and applies the witness's acceptance rules
-// for the operation. A replay skips the one rule that needs the lease clock,
-// which is gone with the process that made the journal; every other rule is a
-// function of the journal alone.
+// for the operation. A replay skips the two rules that need this run: the one
+// that needs the lease clock, which is gone with the process that made the
+// journal, and the notice path of a reclaim; every other rule is a function of
+// the journal alone.
 func (w *Witness) successor(q cp.Intent, m cp.Mutation, e *enrollment, session ed25519.PublicKey, replay bool) (cp.State, error) {
 	s := e.state
 	if s.Status == cp.Retired {
@@ -413,6 +414,11 @@ func (w *Witness) successor(q cp.Intent, m cp.Mutation, e *enrollment, session e
 		}
 		var remaining *time.Duration
 		if !replay {
+			// The owner relies on the pushed notice to learn of a reclaim, and the
+			// notice path describes this run, not the journal: replay skips this.
+			if e.ctl.AutoReclaim && !w.noticeReady {
+				return s, &cp.Reason{Kind: cp.NoticeNotReady}
+			}
 			left := e.ctl.Remaining(w.now(), w.started)
 			remaining = &left
 		}

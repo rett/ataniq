@@ -348,6 +348,18 @@ standard error, the STAND-IN banner:
 ataniqd: owner channel: STAND-IN door, scratch state: no real approval
 ```
 
+**The desk's decision route is open.** `leaddaemon.OwnerChannel` has a setting,
+`SeatOnly`, that closes the desk's route to a decision: `owner.decide` is then
+refused to every connection, the decider's included, with the code `seat-only`
+and the text "decide on the seat", and the reads, the pairing and the key
+operations stay as they are. No shipped command sets it yet: `ataniqd` never
+sets it, so it is false. Until it does, an owner-channel daemon still accepts
+`owner.decide` from the connection that holds the decider's place. That is any
+process of the same user that wins the place, and an older console, which does
+decide at the desk. The console of this release started with `--daemon` sends no
+`owner.decide` (see [the console guide](terminal-console.md#the-owner-channel-tagged-daemon-only)),
+but that is the console's own behavior, and the daemon does not enforce it.
+
 ### The seat gate
 
 ```text

@@ -235,10 +235,17 @@ no search key.
 
 ## Approvals
 
-The approvals view is where the owner decides a card. A card is one request
-that waits for his approval or denial. This section says what the view does;
+The approvals view shows a card: one request that waits for the owner's
+approval or denial. This section says what the view does;
 [What is a sample](#what-is-a-sample-and-what-is-not-qualified) says what is
 not real.
+
+The view decides in the console with `--demo` only, on the sample cards below.
+The console started with `--daemon` never decides: it shows each card and its
+status on the seat and says "decide on the seat", and decisions are made on the
+seat. The sign-off, approve, deny and confirm-step sections describe the
+`--demo` view; the [daemon view](#the-owner-channel-tagged-daemon-only) says
+what the `--daemon` console shows instead.
 
 ### Opening the view
 
@@ -276,16 +283,17 @@ The keys on the card are:
 | Key | Action |
 | --- | --- |
 | Up, Down, j, k, PgUp, PgDn | Scroll. |
-| Space | Sign off the flagged path under the cursor. |
+| Space | Sign off the flagged path under the cursor (`--demo` only). |
 | d | Open the full patch in a pager. |
 | ] and [ | Read the next or previous page of a long path list. |
 | l | Open the lead. |
-| a | Approve: open the confirm step. |
-| x | Deny: open a field for an optional reason of at most 500 bytes. Enter sends the denial; no code is asked. |
+| a | Approve: open the confirm step (`--demo` only). |
+| x | Deny: open a field for an optional reason of at most 500 bytes. Enter sends the denial; no code is asked (`--demo` only). |
 | Esc | Go back one step. |
 
 ### The confirm step
 
+This step is in the `--demo` view only; the `--daemon` console has none.
 Approve opens a field that asks for a code of four characters. The code is
 drawn only in the card's title and is made again each time a card opens. An
 approval is made only by typing the code and pressing Enter; a denial needs no
@@ -360,10 +368,12 @@ imitate activity: presence is a convenience and a record, not a fence.
 socket, shows the projects with their lead and coordinators and each one's
 state, and asks the daemon again every few seconds. The view is read-only:
 every control is unavailable with its reason, and it has no session terminal.
-The leads view of a daemon with lead control (`L`) and the approvals of a daemon
-with the owner channel are the two places that act, each on its own screen. With
-no daemon, a slow one or one that speaks another protocol, it says so with the
-next step and keeps asking. See [the lead daemon guide](lead-daemon.md).
+The leads view of a daemon with lead control (`L`) is the one place that acts,
+on its own screen; the approvals of a daemon with the owner channel are read
+there and never decided (see
+[the owner channel](#the-owner-channel-tagged-daemon-only)). With no daemon, a
+slow one or one that speaks another protocol, it says so with the next step and
+keeps asking. See [the lead daemon guide](lead-daemon.md).
 
 ## The owner channel (tagged daemon only)
 
@@ -381,10 +391,11 @@ answer and does not dial for each reading.
 A daemon built with the tag `ataniq_ownerchannel` and started with
 `ataniqd run --owner-channel` lists them. Then the approvals view shows that
 daemon's cards instead of sample cards: the list, a card, its paths and patch in
-pages, the limit, and a decision, which the console sends once and shows the
-outcome it is told. A lost connection drops what was typed and decides
-nothing. Only one console at a time gets the place that may decide, and it
-needs a controlling terminal. The daemon's section,
+pages, and the limit. The console decides nothing there: it offers no sign-off,
+approve or deny, draws no confirm code, sends no `owner.decide` whatever the
+daemon says of the decider's place, and says "decide on the seat" with the
+card's reference, its four-word tag and its status on the seat in the list and
+on the card. Decisions are made on the seat. The daemon's section,
 [The owner channel](lead-daemon.md#the-owner-channel-tagged-build-only), says what
 the daemon does, how it is started and which of its settings are scratch
 settings. That daemon's door is a stand-in: it prints
@@ -394,12 +405,9 @@ console makes none of that real.
 
 None of this is qualified. For each case, whether the end-to-end test ran it on
 the stand-in, ran only part of it, or whether it needs a seated lead, see the
-daemon's section. The console's own part of the cases (the typed text dropped when a
-card ends, hostile text, terminal answers at the confirm field) is covered by the
-console's tests; the end-to-end test does not run the typed-text drop. The
-confirm code appears in no place: the console draws it and keeps it in its
-model. If a request is interrupted, the daemon answers it request-invalid and the
-lead must ask again.
+daemon's section. The console's own part of the cases (hostile text in a
+card) is covered by the console's tests. If a request is interrupted, the
+daemon answers it request-invalid and the lead must ask again.
 
 ## Lead control (scratch daemon only)
 
@@ -756,11 +764,12 @@ See `internal/terminalconsole/pairview`.
   console's client side of the owner channel is in every build.
 - The sample cards of `--demo` change nothing: the header says "sample cards: a
   decision changes nothing".
-- The daemon view is read-only, except for the approvals of a daemon that
-  serves the owner channel (see [The owner channel](#the-owner-channel-tagged-daemon-only))
-  and the leads view of a daemon that serves lead control, which is a scratch
-  daemon of a tagged build: it drives scratch leads on throwaway repositories
-  and nothing else (see [Lead control](#lead-control-scratch-daemon-only)).
+- The daemon view is read-only, and it never decides an approval: a daemon that
+  serves the owner channel shows its cards (see
+  [The owner channel](#the-owner-channel-tagged-daemon-only)) and decisions are
+  made on the seat. The one place that acts is the leads view of a daemon that
+  serves lead control, which is a scratch daemon of a tagged build: it drives
+  scratch leads on throwaway repositories and nothing else (see [Lead control](#lead-control-scratch-daemon-only)).
   With any other daemon `L` says "no lead control in this daemon".
 - Nothing here has been qualified on a real lead.
 
