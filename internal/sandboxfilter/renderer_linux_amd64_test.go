@@ -1,6 +1,7 @@
 package sandboxfilter
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ func init() {
 	childModes["renderer-kill"] = rendererKillChild
 	childModes["renderer-socket"] = rendererSocketChild
 	childModes["renderer-go"] = rendererGoChild
+	childModes["renderer-rand"] = rendererRandChild
 	n4Case("RendererAllowListRefusesKill", func(t *testing.T) {
 		got := runChild(t, "renderer-kill")
 		want := map[string]string{
@@ -45,6 +47,11 @@ func init() {
 		if got["workload"] != "ok" {
 			t.Fatalf("workload: %v", got)
 		}
+	})
+	n4Case("RendererAllowsCryptoRand", func(t *testing.T) {
+		got := runChild(t, "renderer-rand")
+		want := map[string]string{"before-rand": "ok", "after-rand": "ok", "after-getrandom": "ok", "after-open": "EPERM"}
+		compare(t, got, want)
 	})
 	n4Case("RendererProgramShape", func(t *testing.T) {
 		p, err := RendererProgram(4242)
@@ -347,6 +354,27 @@ func rendererGoChild() {
 		childError("workload", fmt.Errorf("read %d: %v", n, err), false)
 	}
 	fmt.Println("workload ok")
+}
+
+// crypto/rand.Read aborts the whole program when the system call fails, so a
+// renderer that touches it must be allowed getrandom.
+func rendererRandChild() {
+	read := func() string {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err != nil || slices.Equal(b, make([]byte, 32)) {
+			return "bad"
+		}
+		return "ok"
+	}
+	fmt.Println("before-rand", read())
+	installRenderer()
+	fmt.Println("after-rand", read())
+	var b [16]byte
+	_, _, e := unix.RawSyscall(unix.SYS_GETRANDOM, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
+	report("after-getrandom", e)
+	path, _ := unix.BytePtrFromString("/")
+	_, _, e = unix.RawSyscall6(unix.SYS_OPENAT, ^uintptr(99), uintptr(unsafe.Pointer(path)), unix.O_RDONLY, 0, 0, 0) // AT_FDCWD
+	report("after-open", e)
 }
 
 func mustPipe() [2]*os.File {

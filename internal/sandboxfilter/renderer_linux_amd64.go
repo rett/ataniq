@@ -11,6 +11,8 @@ import (
 // write descriptors it already holds, allocate, schedule goroutines on the
 // threads it has, sleep and exit. Nothing opens a file, makes a socket, starts
 // a program, sends a signal to another process or inspects another process.
+// getrandom is on it because crypto/rand cannot fail gracefully: a renderer
+// path that touches it, directly or through a dependency, would otherwise abort.
 // A call that is not listed returns EPERM, including every call a later kernel
 // adds.
 var rendererAllowed = [...]uint32{
@@ -23,6 +25,7 @@ var rendererAllowed = [...]uint32{
 	unix.SYS_EPOLL_CREATE1, unix.SYS_EPOLL_CTL, unix.SYS_EPOLL_WAIT, unix.SYS_EPOLL_PWAIT, unix.SYS_EVENTFD2,
 	unix.SYS_SCHED_YIELD,
 	unix.SYS_GETPID, unix.SYS_GETTID,
+	unix.SYS_GETRANDOM,  // crypto/rand.Read aborts the program when it fails; it opens nothing and signals nothing
 	unix.SYS_ARCH_PRCTL, // the Go runtime sets the thread pointer of each new thread
 	unix.SYS_EXIT, unix.SYS_EXIT_GROUP,
 }
