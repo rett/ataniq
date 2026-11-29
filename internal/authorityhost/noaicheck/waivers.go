@@ -221,12 +221,15 @@ func (c *Checker) waivers() *waiverSet {
 // file, once or several times alike (the readLog: the bytes the check
 // parsed, never a second read made to report). It is not when the path was
 // read with different bytes, or failed once, or when the file was not read
-// at all, or was reached through a link. A line for a file that is not owned
-// by the trusted user (root) or is writable by group or others, or whose
-// folders above it, from the root down, are not plain folders owned by the
-// trusted user and not writable by group or others (as the waiver file's own
-// folders must be), is refused: whoever can write the file or one of its
-// folders can change the file after the check; refused is true for it.
+// at all. The path is the one the hit names, which for a startup file
+// reached through a link is the path it was reached by, never the target's.
+// A line for a file that is not owned by the trusted user (root) or is
+// writable by group or others, or whose path, from the root down, has a
+// folder, a link or a file that is not owned by the trusted user and not
+// writable by group or others (a link's mode is not asked: it has none), or
+// leads to another file than the one the run read (see pathTrusted), is
+// refused: whoever can write the file, one of its folders or a link on its
+// way can change the file after the check; refused is true for it.
 func (c *Checker) waived(h Hit) (ok, refused bool) {
 	reason, file, can := h.Waivable()
 	if !can {
@@ -241,7 +244,8 @@ func (c *Checker) waived(h Hit) (ok, refused bool) {
 		if !read || rec.sum != wv.SHA256 || !rec.hits[hitKey{reason, h.Detail}] {
 			return false, false
 		}
-		if rec.uid != c.TrustedUID || rec.perm&0o022 != 0 || !c.foldersTrusted(file) {
+		target, _ := c.t.reads.target(file)
+		if rec.uid != c.TrustedUID || rec.perm&0o022 != 0 || !c.pathTrusted(file, target) {
 			return false, true
 		}
 		return true, false
@@ -249,33 +253,76 @@ func (c *Checker) waived(h Hit) (ok, refused bool) {
 	return false, false
 }
 
-// foldersTrusted reports whether every folder above file (a clean absolute
-// path), from the root down, is a plain folder (no link) owned by the
-// trusted user and not writable by group or others. It looks at them when
-// the hit is classified, with no budget (it is a few lstats of a path the
-// run already read); a folder it cannot look at is not trusted.
-func (c *Checker) foldersTrusted(file string) bool {
-	chain := []string{"."}
-	dir := ""
-	parts := strings.Split(strings.TrimPrefix(path.Dir(file), "/"), "/")
-	for _, p := range parts {
-		if p == "" || p == "." {
+// pathTrusted reports whether the path file (a clean absolute path, as a
+// hit names it), followed from the root down as a process follows it, holds
+// only nodes owned by the trusted user: every folder and the file not
+// writable by group or others, every link it passes (a link in a folder
+// that is trusted, and so itself the trusted user's to change), and the
+// links they lead to in turn; and whether it ends at target, the name the
+// read of the file is logged under (see readLog.aliasOf). It looks at them
+// when the hit is classified, with no budget (a few lstats of a path the run
+// already read); a node it cannot look at, a loop, or an end that is not the
+// file the run read, is not trusted. A file that is no longer there at its
+// end is not a change of it, and the run's own record of the read decides.
+func (c *Checker) pathTrusted(file, target string) bool {
+	trusted := func(fi fs.FileInfo) bool {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		return ok && st.Uid == c.TrustedUID
+	}
+	fi, err := c.t.r.Lstat(".")
+	if err != nil || !fi.IsDir() || !c.trustedNode(fi) {
+		return false
+	}
+	parts := strings.Split(clean(file), "/")
+	done := "."
+	links := 0
+	for len(parts) > 0 {
+		p := parts[0]
+		parts = parts[1:]
+		switch p {
+		case "", ".":
+			continue
+		case "..":
+			done = clean(path.Dir(done))
 			continue
 		}
-		dir = path.Join(dir, p)
-		chain = append(chain, dir)
-	}
-	for _, rel := range chain {
-		fi, err := c.t.r.Lstat(rel)
-		if err != nil || !fi.IsDir() || !c.trustedNode(fi) {
+		next := path.Join(done, p)
+		fi, err := c.t.r.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) && len(parts) == 0 {
+			// The file itself is gone, as it may be once the run has read
+			// it (the report reads nothing again): its owner and mode are
+			// those of the descriptor the run read.
+			done = next
+			break
+		}
+		if err != nil || !trusted(fi) {
 			return false
 		}
+		if fi.Mode()&fs.ModeSymlink == 0 {
+			if !c.trustedNode(fi) || (len(parts) > 0 && !fi.IsDir()) {
+				return false
+			}
+			done = next
+			continue
+		}
+		links++
+		if links > maxLinks {
+			return false
+		}
+		dest, err := c.t.r.Readlink(next)
+		if err != nil {
+			return false
+		}
+		if strings.HasPrefix(dest, "/") {
+			done = "."
+		}
+		parts = append(strings.Split(dest, "/"), parts...)
 	}
-	return true
+	return c.t.key(done) == target
 }
 
 // NoteWaiverRefused is the text of the note that says a waiver was refused
 // because of who owns the file or one of the folders above it; the file's
 // path follows it.
-const NoteWaiverRefused = "waiver not applied, the file and the folders above it " +
+const NoteWaiverRefused = "waiver not applied, the file, the folders above it and any link on its way " +
 	"must be owned by root and not writable by group or others to be waived: "

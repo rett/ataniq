@@ -10,6 +10,7 @@ import (
 // reached, and what reading it gave.
 type startupFile struct {
 	rel        string    // the path it was reached by
+	at         string    // the name its hits give it: the path it was reached by, not its resolved path
 	p          string    // its resolved path; "" when it could not be resolved
 	r          *envParse // what it sets; nil when it could not be read (err)
 	err        error
@@ -159,7 +160,7 @@ more:
 		if !b.hold(int64(len(f.rel)+len(p)) + 96) {
 			return
 		}
-		sf := &startupFile{rel: f.rel, p: p, r: r, err: err, xdgBad: xdgBad[p]}
+		sf := &startupFile{rel: f.rel, at: show(clean(f.rel)), p: p, r: r, err: err, xdgBad: xdgBad[p]}
 		c.su.files = append(c.su.files, sf)
 		if r == nil {
 			return
@@ -210,6 +211,10 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 	if err != nil {
 		return "", nil, err
 	}
+	// The hits of the file name the path it was reached by, which a waiver
+	// names; the read is logged at the resolved path. Every access says so,
+	// the ones served from the parse cache as well.
+	c.t.reads.aliasOf(c.t.key(clean(rel)), c.t.key(p))
 	if r := c.parsed[p]; r != nil {
 		return p, r, nil
 	}
@@ -236,11 +241,11 @@ func (c *Checker) reportStartup() {
 	for _, f := range c.startup() {
 		if f.r == nil {
 			if f.err != nil {
-				c.unreadable(orElse(f.p, f.rel), f.err)
+				c.unreadable(f.rel, f.err)
 			}
 			continue
 		}
-		at := show(f.p)
+		at := f.at
 		for _, n := range f.r.names {
 			c.hit(KindEnv, at, n)
 		}
@@ -254,12 +259,4 @@ func (c *Checker) reportStartup() {
 			c.hit(KindIncomplete, PathEnvXDG, at)
 		}
 	}
-}
-
-// orElse is a when it is not empty, otherwise b.
-func orElse(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

@@ -53,11 +53,58 @@ type hitKey struct{ reason, detail string }
 // gave (a walk, a folder's open, the release tree's failure at the path) or
 // a hit about a file not read at all, marks the path as conflicting: nothing
 // is waived at it. A file under proc/ is never kept.
+//
+// A startup file reached through a link is read at its resolved path, and
+// its hits name the path it was reached by (the original access path); the
+// log keeps that name as an alias of the resolved path (see aliasOf). A name
+// that has two targets in the run has no usable alias: nothing is waived at
+// it.
 type readLog struct {
-	m map[string]*readRec
+	m     map[string]*readRec
+	alias map[string]string // original access path -> resolved path ("" for a name with two targets)
 }
 
-func newReadLog() *readLog { return &readLog{m: map[string]*readRec{}} }
+func newReadLog() *readLog {
+	return &readLog{m: map[string]*readRec{}, alias: map[string]string{}}
+}
+
+// aliasOf records that key, the name a hit gives a file, was reached by
+// following links to target, the name its read is logged under. The same
+// name that leads to another target at another time, or a name that a read
+// is logged under itself, has no alias that can be used.
+func (l *readLog) aliasOf(key, target string) {
+	if l == nil || key == target || strings.HasPrefix(key, "/proc/") {
+		return
+	}
+	if old, ok := l.alias[key]; ok {
+		if old != target {
+			l.alias[key] = ""
+		}
+		return
+	}
+	if _, read := l.m[key]; read || len(l.alias) >= maxReadLog {
+		l.alias[key] = ""
+		return
+	}
+	l.alias[key] = target
+}
+
+// target is the name the read of key is logged under: key itself, or the
+// resolved path it is an alias of. ok is false for a name that cannot be
+// used (two targets, or one that is also read under its own name).
+func (l *readLog) target(key string) (target string, ok bool) {
+	if l == nil {
+		return key, true
+	}
+	t, aliased := l.alias[key]
+	if !aliased {
+		return key, true
+	}
+	if t == "" || l.m[key] != nil {
+		return key, false
+	}
+	return t, true
+}
 
 // add records one read of key (the file's path as a hit shows it). sum is
 // "" for a read that gave no bytes; fi is the opened descriptor's stat, or
@@ -120,6 +167,11 @@ func (l *readLog) attest(file, reason, detail string, unreadable, fromRead bool)
 	if l == nil {
 		return
 	}
+	file, usable := l.target(file)
+	if !usable {
+		l.conflicted(file)
+		return
+	}
 	rec, ok := l.m[file]
 	if !ok || rec.conflict {
 		l.conflicted(file)
@@ -147,6 +199,10 @@ func (l *readLog) attest(file, reason, detail string, unreadable, fromRead bool)
 // marked as conflicting, or one whose read gave no bytes.
 func (l *readLog) get(key string) (readRec, bool) {
 	if l == nil {
+		return readRec{}, false
+	}
+	key, usable := l.target(key)
+	if !usable {
 		return readRec{}, false
 	}
 	rec, ok := l.m[key]
