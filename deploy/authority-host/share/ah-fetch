@@ -58,7 +58,10 @@
 #     `ah-switch --from STAGE ID` with hangup, interrupt and terminate ignored,
 #     then prints `ah-switch status`. The owner types the ack himself; the
 #     helper never prints, types or logs it, and never echoes or logs what was
-#     typed.
+#     typed. After a healthy switch it prints one notice line when the
+#     installed helper differs from the live release's share/ah-fetch, or the
+#     release has none; it never copies, replaces or runs that copy (DEPLOY.md
+#     step 2 installs it by hand).
 #  7. A stage that was not switched to (no yes, a failed signature or dry
 #     run) is kept: the stage folder under /var/lib/authority-host/stage, the
 #     archive /var/lib/ah-fetch/ID.tar and the root-only marker ID.kept, which
@@ -110,6 +113,8 @@ done
 TOOL_DIR=$R/usr/bin STATE=$R/var/lib/ah-fetch STAGES=$R/var/lib/authority-host/stage RUNDIR=$R/run/ah-fetch
 IN=$R/run/ah-fetch/in SWITCH=$R/usr/local/sbin/ah-switch CONF=$R/etc/authority-host/fetch.conf
 KEYF=$R/etc/authority-host/fetch/fetch-key KNOWN=$R/etc/authority-host/fetch/known_hosts
+HELPER=$R/usr/local/sbin/ah-fetch HCOPY=$R/opt/authority-host/current/share/ah-fetch
+GUIDE='DEPLOY.md, "2. Set the host up, once: bootstrap, dry then apply"'
 [ -z "$R" ] || PATH=$TOOL_DIR
 
 # The sftp options: the key and known_hosts are the unit's credentials, read
@@ -154,7 +159,9 @@ if [ "$MODE" = selftest ]; then
     "batch (a credential): get EXPORT/ID.tar $IN/ID.tar; fetch folder: tmpfs $IN of $FETCH_MAX bytes, in the root-only $RUNDIR" \
     "gate: $SWITCH netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd $MIN_SYSTEMD or newer" "stage: $SWITCH stage ID --from ARCHIVE [--counter-jump N] [--second-builder-match]" \
     "sign: env -i PATH=$PATH LC_ALL=C ssh-keygen -Y sign -f SIGN_KEY -n $SIGN_NS STAGE/SHA256SUMS" "verify: ssh-keygen -Y verify -f SIGNERS -I $SIGN_ID -n $SIGN_NS -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS" \
-    "switch: $SWITCH --dry --from STAGE ID, a yes, $SWITCH --from STAGE ID, $SWITCH status" "id grammar: $ID_RE" "tools: $TOOLS"
+    "switch: $SWITCH --dry --from STAGE ID, a yes, $SWITCH --from STAGE ID, $SWITCH status" \
+    "helper: after a healthy switch, one notice when $HELPER differs from $HCOPY or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: $GUIDE)" \
+    "id grammar: $ID_RE" "tools: $TOOLS"
   exit 0
 fi
 
@@ -348,4 +355,11 @@ run_vis "$SWITCH" status
 [ "$_r" = 0 ] || stop "the switch failed (ah-switch exit $_r): read its output and the status above" switch-failed
 RESULT=switched
 say "switched to $ID: type the ack that status asks for yourself; this helper never types it"
+# The installed helper against the live release's copy: a notice only; the
+# copy is read for its digest, never copied, installed or run.
+_hc=$({ [ -f "$HCOPY" ] && sha256sum <"$HCOPY"; } 2>/dev/null | cut -c1-64)
+_w="differs from the live release's copy $HCOPY"
+[ -n "$_hc" ] || _w="cannot be compared: the live release has no copy at $HCOPY"
+[ -n "$_hc" ] && [ "$_hc" = "$({ sha256sum <"$HELPER"; } 2>/dev/null | cut -c1-64)" ] ||
+  say "notice: the installed helper $HELPER $_w; a pull never replaces it: read the diff and install it by hand, as $GUIDE says"
 exit 0

@@ -425,7 +425,10 @@ sh /usr/local/sbin/ah-fetch --self-test
 
 `--self-test` prints the fetch unit's exact line, the commands it will run and
 the tool list, and runs, reads and writes nothing. The helper is never replaced by a pull: it,
-like the switch, changes only by hand.
+like the switch, changes only by hand. After a healthy switch it prints a
+`notice:` line when the installed helper differs from the live release's
+`share/ah-fetch` (or the release has none), naming this step; the install
+below is then yours to do.
 
 **Later: the helper and the switch from a verified release.** Every release
 carries the helper as `share/ah-fetch` and the switch as `bin/ah-switch`, both
@@ -573,7 +576,17 @@ terminal, and shows the AI host's words and the switch's output made visible
 5. shows `ah-switch --dry --from STAGE ID`, asks for a yes, runs `ah-switch
    --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
    (a lost connection cannot stop a transaction half way), then prints
-   `ah-switch status`.
+   `ah-switch status`;
+6. after a healthy switch, compares the installed `/usr/local/sbin/ah-fetch`
+   with the live release's copy, `/opt/authority-host/current/share/ah-fetch`,
+   and, when they differ or the release has no copy, prints one line that
+   starts `notice: the installed helper /usr/local/sbin/ah-fetch differs from
+   the live release's copy` (or `cannot be compared: the live release has no
+   copy`) and names the step that installs it, "2. Set the host up, once:
+   bootstrap, dry then apply". It is a notice, not a failure: the switch is
+   done. The helper never copies, replaces or runs the release's copy; install
+   it yourself as "Later: the helper and the switch from a verified release"
+   in step 2 says, after reading the diff.
 
 **What you type**: the command with the ID; the passphrase of the signing key
 when `ssh-keygen` asks for it, which is your consent to this release, so type it
@@ -627,7 +640,7 @@ sh ah-fetch --self-test
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
 | `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. A switch refuses the same jump without the flag |
 | `--second-builder-match` | You say that this archive's digest matched a second builder's. The stage then treats a changed program of `bin/` as expected. Only for a pull or `--local`, and only for an archive. Pass it only when you did compare |
-| `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
+| `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
 
 **A kept stage.** A stage that was not switched to (you did not type `yes`,
 the passphrase failed, the signature or the dry run failed) is kept on purpose:

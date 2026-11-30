@@ -23,4 +23,7 @@
   archive's SHA-256: `--resume ID` stages it again (and reuses its
   signature only when it verifies), `--drop ID` and `--clean` remove kept
   stages, `--local FILE.tar` skips the fetch only, and `--self-test`
-  prints the pinned unit line and the tool list and runs nothing.
+  prints the pinned unit line and the tool list and runs nothing. After a
+  healthy switch it prints one notice line when the installed helper
+  differs from the live release's `share/ah-fetch`, or the release has
+  none, and never copies, replaces or runs that copy.
