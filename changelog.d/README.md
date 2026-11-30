@@ -12,14 +12,19 @@ there; correcting one of them is an edit of `CHANGELOG.md`.
 - The content is the entry as it appears in `CHANGELOG.md`: a list item
   starting with `- `, wrapped at about 80 columns with continuation lines
   indented by two spaces. No blank line and no heading.
-- No line starts with `<` after its leading spaces, in a fragment or in
-  `CHANGELOG.md`: the project's site renders `CHANGELOG.md` with Kramdown,
-  which reads such a line as the start of a raw HTML block and shows the rest
-  as plain text, so the site build refuses it. Wrap the line so that another
-  word comes first, for example by keeping a code span such as `<file>` on
-  the line of the text before it. The fold refuses such a fragment, and
-  `make changelog-check` fails on such a line of `CHANGELOG.md`, naming
-  `CHANGELOG.md:N`.
+- No line starts with `<` after its leading spaces and any list or quote
+  markers (`-`, `*`, `+`, `1.` or `1)` followed by a space, and `>`), in a
+  fragment or in `CHANGELOG.md`. The project's site renders `CHANGELOG.md`
+  with Kramdown, where a wrapped placeholder such as `<file>` first in a line
+  (or after a list or quote marker) can begin a raw HTML block and make the
+  site check fail. The changelog rule refuses every such line, which is
+  stricter than the site's own check (that one lets some through, such as a
+  comment or a line in a code fence), and so simple and always safe. Wrap the
+  line so that another word comes first, for example by keeping a code span
+  such as `<file>` on the line of the text before it. The fold refuses such a
+  fragment, and `make changelog-check` fails on such a line of
+  `CHANGELOG.md`, naming `CHANGELOG.md:N`, and is refused (exit 2) when
+  `CHANGELOG.md` is missing.
 - `qargi release start VERSION` dates the changelog in the release branch's
   first commit, leaving a new empty `## [Unreleased]` above `## [VERSION] -
   DATE`. When the release's entries are all fragments, `[Unreleased]` is empty
