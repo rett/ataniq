@@ -318,9 +318,10 @@ func newStageName(id ReleaseID) (string, error) {
 
 // stageContent checks a stage's copy as the switch checks a release before
 // its signature (checkContent and the unit environment), and what only a
-// stage refuses: a SHA256SUMS.sig brought with the release, and a MANIFEST
-// or SHA256SUMS that holds anything but printable ASCII and newlines, the
-// two files whose words the owner reads.
+// stage refuses: a SHA256SUMS.sig brought with the release, a MANIFEST or
+// SHA256SUMS that holds anything but printable ASCII and newlines, the two
+// files whose words the owner reads, and a unit environment that could not
+// be checked whole (see checkUnitEnv).
 func (s *Switcher) stageContent(rel *release) error {
 	s.printf("stage: %d files match %s", rel.files, SumsFile)
 	sig, err := rel.exists(SignatureFile)

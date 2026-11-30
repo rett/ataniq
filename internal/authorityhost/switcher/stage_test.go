@@ -258,6 +258,11 @@ func TestStageRefusals(t *testing.T) {
 			e.sums(in)
 			return ""
 		}},
+		{"unit environment not checked whole", rel3, CodeUnitEnv, func(e *env, in string) string {
+			e.write(filepath.Join(in, "etc/systemd/app.service"), unresolvedEnvUnit, 0o644)
+			e.sums(in)
+			return ""
+		}},
 		{"typed id not the MANIFEST's", rel3, CodeManifestMismatch, func(e *env, in string) string {
 			return e.releaseIn(filepath.Join(e.in, "other"), "0003-ddddddd", "2026-11-01")
 		}},
@@ -351,6 +356,54 @@ func TestStageRefusals(t *testing.T) {
 				t.Errorf("commands run: %v", e.runner.calls)
 			}
 		})
+	}
+}
+
+// unresolvedEnvUnit is a unit whose environment file the switch cannot
+// resolve (the %h specifier), so the variable its command takes is not
+// checked: one note of the unit environment check and no problem.
+const unresolvedEnvUnit = "[Service]\nEnvironmentFile=%h/app.env\nExecStart=/bin/app $A\n"
+
+// TestStageUnitEnvNotCheckedWhole: a unit environment check that could not
+// be finished (a note, no problem) fails the stage with unit-env-missing,
+// naming the file it could not resolve, with no summary and no copy kept;
+// a switch to the same release prints the note and goes on, as before.
+func TestStageUnitEnvNotCheckedWhole(t *testing.T) {
+	e := active(t)
+	in := e.incoming(rel3, "2026-11-01")
+	e.write(filepath.Join(in, "etc/systemd/app.service"), unresolvedEnvUnit, 0o644)
+	e.sums(in)
+	before := e.outside()
+	if code := e.stage(rel3, in); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{
+		"stage: FAILED: " + CodeUnitEnv + ": the unit environment could not be checked whole: ",
+		"unit app.service: EnvironmentFile= %h/app.env uses a specifier the switch does not resolve",
+		"result: not staged; nothing is kept",
+	} {
+		if !strings.Contains(e.last, want) {
+			t.Errorf("the output lacks %q:\n%s", want, e.last)
+		}
+	}
+	for _, never := range []string{"stage: summary of", "digest:", "result: staged"} {
+		if strings.Contains(e.last, never) {
+			t.Errorf("an incomplete unit environment check printed %q:\n%s", never, e.last)
+		}
+	}
+	if got := e.stages(); len(got) != 0 {
+		t.Errorf("stages %v", got)
+	}
+	if e.outside() != before {
+		t.Errorf("stage changed something outside its stage folder")
+	}
+
+	// The switch's own behaviour is unchanged: the note, and on.
+	if code := e.switchTo(rel3, func(c *Config) { c.From = in }); code != ExitOK {
+		t.Fatalf("switch: exit %d\n%s", code, e.last)
+	}
+	if !strings.Contains(e.last, "unit environment: unit app.service: EnvironmentFile= %h/app.env uses a specifier") {
+		t.Errorf("the switch did not print the note:\n%s", e.last)
 	}
 }
 

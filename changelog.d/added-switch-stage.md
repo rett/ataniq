@@ -6,7 +6,10 @@
   name and sum of `SHA256SUMS`, no `SHA256SUMS.sig` brought with it
   (`signature-brought`), `MANIFEST` and `SHA256SUMS` in printable ASCII
   (`not-printable`), `MANIFEST` against the typed ID, the command lists,
-  the units' environment and the counter rule of a switch. It then prints
+  the units' environment and the counter rule of a switch; a units'
+  environment it cannot check whole (an `EnvironmentFile=` whose specifier
+  it does not resolve, so the variables are not checked), which a switch
+  only notes, fails the stage with `unit-env-missing`. It then prints
   a one-screen summary, every value quoted, and the SHA-256 of
   `SHA256SUMS`, the bytes a signature covers, and exits 0; any step that
   fails exits 1 and keeps no copy. It takes the switch lock shared, never
