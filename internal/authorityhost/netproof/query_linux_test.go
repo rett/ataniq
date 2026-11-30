@@ -401,8 +401,25 @@ func TestNetproofSystemShowArguments(t *testing.T) {
 			t.Errorf("environment holds %q", l)
 		}
 	}
+	if _, err := (System{Systemctl: stub}).ShowSlice("system.slice"); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines = strings.Split(string(b), "\n")
+	want = []string{"--system", "show", "--property=" + SliceProperties, "--", "system.slice"}
+	for i, w := range want {
+		if i >= len(lines) || lines[i] != w {
+			t.Fatalf("slice arguments %q, want %q first", lines, want)
+		}
+	}
 	if _, err := (System{Systemctl: "systemctl"}).Show("ah-fetch.service"); err == nil {
 		t.Error("a relative systemctl path ran")
+	}
+	if _, err := (System{Systemctl: "systemctl"}).ShowSlice("system.slice"); err == nil {
+		t.Error("a relative systemctl path ran for a slice")
 	}
 	big := filepath.Join(dir, "big")
 	if err := os.WriteFile(big, []byte("#!/bin/sh\nhead -c 20000 /dev/zero\n"), 0o700); err != nil {

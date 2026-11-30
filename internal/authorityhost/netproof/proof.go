@@ -9,8 +9,15 @@
 // IPIngressFilterPath and IPEgressFilterPath, so systemd attaches no program
 // of the owner's own; IPAddressDeny equal to any (systemctl prints it as the
 // set 0.0.0.0/0 ::/0); IPAddressAllow equal, as a whole set, to the one given
-// address with its full prefix; a running main process whose cgroup, read from
-// /proc/MAINPID/cgroup, is the unit's ControlGroup. It then asks the kernel,
+// address with its full prefix; an empty RestrictNetworkInterfaces, so systemd
+// attaches no interface filter (a cgroup_skb program too, which would count as
+// an address filter); a running main process whose cgroup, read from
+// /proc/MAINPID/cgroup, is the unit's ControlGroup. It walks the unit's
+// parent slices, from its Slice up to -.slice, with systemctl show of each,
+// and requires that none of them sets IPAddressAllow, IPAddressDeny,
+// IPIngressFilterPath or IPEgressFilterPath, or has IPAccounting other than
+// no, and that the slices are, from the top down, the folders of the unit's
+// ControlGroup. It then asks the kernel,
 // with BPF_PROG_QUERY on that cgroup2 directory, which programs are attached
 // there for BPF_CGROUP_INET_INGRESS and BPF_CGROUP_INET_EGRESS, and requires at
 // least one in each direction, each of type BPF_PROG_TYPE_CGROUP_SKB. It reads
@@ -22,15 +29,17 @@
 // names. It does not say who attached them or what they filter: that they are
 // systemd's firewall programs and that they let through only the given
 // address rests on the settings check (with accounting and custom filters
-// off, systemd attaches nothing else of that type to the unit's cgroup), not
-// on the kernel. The query is of programs attached to that cgroup itself
-// (flags 0), not of programs inherited from parent cgroups. The allow list
-// of a parent slice is added by systemd to the unit's program, and
-// systemctl show of the unit does not print it: the caller has to know that
-// no parent slice sets one. A process with CAP_BPF or CAP_SYS_ADMIN, that is
-// root, can attach, detach or replace programs at any time; the proof is a
-// fact about the instant of the query. The real kernel call is proved only by
-// the owner's qualification run; the tests of this package feed fakes.
+// off and no interface restriction, systemd attaches nothing else of that
+// type to the unit's cgroup), not on the kernel. The query is of programs
+// attached to that cgroup itself (flags 0), not of programs inherited from
+// parent cgroups. The allow list of a parent slice is added by systemd to the
+// unit's program, and
+// systemctl show of the unit does not print it: that is why no parent slice
+// may set one, nor any other address setting. A process with CAP_BPF or
+// CAP_SYS_ADMIN, that is root, can attach, detach or replace programs at any
+// time; the proof is a fact about the instant of the query. The real kernel
+// call is proved only by the owner's qualification run; the tests of this
+// package feed fakes.
 package netproof
 
 import (
@@ -52,7 +61,18 @@ var ErrRefused = errors.New("netproof refused")
 
 // ShowProperties is the list of properties the proof asks systemctl show for,
 // as one --property= argument. The output must hold exactly these, once each.
-const ShowProperties = "Id,InvocationID,MainPID,ControlGroup,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,IPAddressDeny,IPAddressAllow"
+const ShowProperties = "Id,InvocationID,MainPID,ControlGroup,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,IPAddressDeny,IPAddressAllow,RestrictNetworkInterfaces"
+
+// SliceProperties is the list of properties the proof asks systemctl show
+// for of each parent slice, as one --property= argument. The output must
+// hold exactly these, once each.
+const SliceProperties = "Id,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,IPAddressDeny,IPAddressAllow"
+
+// RootSlice is the slice at the top of every unit's slices.
+const RootSlice = "-.slice"
+
+// maxSlices bounds the parent slices the proof walks.
+const maxSlices = 32
 
 // MaxShow bounds the systemctl show output the proof parses.
 const MaxShow = 16 << 10
@@ -95,6 +115,9 @@ type Source interface {
 	// Show returns the output of systemctl show --property=ShowProperties
 	// for the unit.
 	Show(unit string) (string, error)
+	// ShowSlice returns the output of systemctl show
+	// --property=SliceProperties for the slice.
+	ShowSlice(slice string) (string, error)
 	// ProcCgroup returns the text of /proc/PID/cgroup.
 	ProcCgroup(pid int) (string, error)
 	// Query asks the kernel which programs are attached to the cgroup2
@@ -107,6 +130,10 @@ type Source interface {
 // name needs no escape and cannot be read as an option.
 var unitName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9:_.@-]{0,240}\.service$`)
 
+// sliceName is the shape of a slice name the proof accepts: the root slice,
+// or a slice whose name needs no escape and cannot be read as an option.
+var sliceName = regexp.MustCompile(`^(-|[A-Za-z0-9_][A-Za-z0-9:_.-]{0,240})\.slice$`)
+
 // invocationID is the shape of an invocation id as systemctl show prints it.
 var invocationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -115,6 +142,10 @@ type unit struct {
 	invocation string
 	pid        int
 	cgroup     string
+	slice      string // the unit's Slice
+	// slices are the unit's parent slices, from its own up to RootSlice,
+	// joined by spaces.
+	slices string
 }
 
 // Prove runs the proof for the unit with the one allowed address and returns
@@ -161,24 +192,113 @@ func Prove(src Source, unitID string, allow netip.Addr) (string, error) {
 		return "", err
 	}
 	if after != before {
-		return "", refuse("the unit changed during the query (invocation %s, main process %d, cgroup %s before; %s, %d, %s after)",
-			field(before.invocation), before.pid, field(before.cgroup), field(after.invocation), after.pid, field(after.cgroup))
+		return "", refuse("the unit changed during the query (invocation %s, main process %d, cgroup %s, slices %s before; %s, %d, %s, %s after)",
+			field(before.invocation), before.pid, field(before.cgroup), field(before.slices), field(after.invocation), after.pid, field(after.cgroup), field(after.slices))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "netproof ok: unit %s invocation %s cgroup %s allow %s\n", field(unitID), before.invocation, field(before.cgroup), want)
+	var slices []string
+	for _, sl := range strings.Fields(before.slices) {
+		slices = append(slices, field(sl))
+	}
+	fmt.Fprintf(&b, "netproof slices: %s; none sets an address list, a filter path or accounting\n", strings.Join(slices, " "))
 	writeDirection(&b, "ingress", got.Ingress)
 	writeDirection(&b, "egress", got.Egress)
 	b.WriteString("netproof not shown: that these programs are systemd's and pass only that address; that rests on the settings check\n")
 	return b.String(), nil
 }
 
-// settings reads and checks the unit's settings once.
+// settings reads and checks the unit's settings once, and those of its
+// parent slices.
 func settings(src Source, unitID string, want netip.Prefix, when string) (unit, error) {
 	out, err := src.Show(unitID)
 	if err != nil {
 		return unit{}, fmt.Errorf("%w: systemctl show %s: %w", ErrRefused, when, err)
 	}
-	return checkShow(out, unitID, want, when)
+	u, err := checkShow(out, unitID, want, when)
+	if err != nil {
+		return unit{}, err
+	}
+	chain, err := parentSlices(src, u.slice, when)
+	if err != nil {
+		return unit{}, err
+	}
+	// The slices, from the top down without the root, are the folders of
+	// the unit's ControlGroup: the slices checked are the cgroups above the
+	// one queried.
+	var cg strings.Builder
+	for i := len(chain) - 2; i >= 0; i-- {
+		cg.WriteString("/" + chain[i])
+	}
+	cg.WriteString("/" + unitID)
+	if cg.String() != u.cgroup {
+		return unit{}, refuse("the ControlGroup %s is not %s, the path of the unit's slices", field(u.cgroup), field(cg.String()))
+	}
+	u.slices = strings.Join(chain, " ")
+	return u, nil
+}
+
+// parentSlices walks the slices from slice up to RootSlice, reading each with
+// ShowSlice, and returns them in that order. Each must name itself, parse as
+// a whole, and set no address list, no filter path and no accounting: systemd
+// adds a parent's allow and deny lists to the unit's own program and attaches
+// the parent's own programs to the parent's cgroup, none of which the unit's
+// settings or the query of its cgroup shows.
+func parentSlices(src Source, slice, when string) ([]string, error) {
+	var chain []string
+	seen := map[string]bool{}
+	for {
+		if len(chain) == maxSlices {
+			return nil, refuse("the unit has more than %d parent slices", maxSlices)
+		}
+		if !sliceName.MatchString(slice) || seen[slice] {
+			return nil, refuse("the slice %s is not a plain slice name, or repeats", field(slice))
+		}
+		seen[slice] = true
+		chain = append(chain, slice)
+		out, err := src.ShowSlice(slice)
+		if err != nil {
+			return nil, fmt.Errorf("%w: systemctl show of the slice %s %s: %w", ErrRefused, field(slice), when, err)
+		}
+		parent, err := checkSlice(out, slice, when)
+		if err != nil {
+			return nil, err
+		}
+		if slice == RootSlice {
+			if parent != "" {
+				return nil, refuse("the slice %s names the parent %s", RootSlice, field(parent))
+			}
+			return chain, nil
+		}
+		if parent == "" {
+			return nil, refuse("the slice %s names no parent slice: it does not reach %s", field(slice), RootSlice)
+		}
+		slice = parent
+	}
+}
+
+// checkSlice parses the systemctl show output of one slice as a whole,
+// checks it, and returns the slice's parent ("" for none).
+func checkSlice(out, slice, when string) (string, error) {
+	p, err := systemd.ParseProperties(out, SliceProperties, MaxShow)
+	if err != nil {
+		return "", refuse("systemctl show of the slice %s %s: %v", field(slice), when, err)
+	}
+	if len(p) != strings.Count(SliceProperties, ",")+1 {
+		return "", refuse("systemctl show of the slice %s %s: unexpected show property", field(slice), when)
+	}
+	if p["Id"] != slice {
+		return "", refuse("systemctl show of the slice %s %s names %s", field(slice), when, field(p["Id"]))
+	}
+	if v := p["IPAccounting"]; v != "no" {
+		return "", refuse("the parent slice %s has IPAccounting %s, not no", field(slice), field(v))
+	}
+	for _, key := range []string{"IPAddressAllow", "IPAddressDeny", "IPIngressFilterPath", "IPEgressFilterPath"} {
+		if v := p[key]; v != "" {
+			return "", refuse("the parent slice %s sets %s to %s: a parent slice may set no address setting", field(slice), key, field(v))
+		}
+	}
+	return p["Slice"], nil
 }
 
 // checkShow parses the systemctl show output as a whole and checks it.
@@ -194,6 +314,9 @@ func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error)
 	}
 	if p["Id"] != unitID {
 		return unit{}, refuse("systemctl show %s names the unit %s, not %s", when, field(p["Id"]), field(unitID))
+	}
+	if v := p["RestrictNetworkInterfaces"]; v != "" {
+		return unit{}, refuse("RestrictNetworkInterfaces is %s, not empty: its interface filter would count as an address filter", field(v))
 	}
 	if v := p["IPAccounting"]; v != "no" {
 		return unit{}, refuse("IPAccounting is %s, not no: accounting programs would count as filters", field(v))
@@ -223,7 +346,7 @@ func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error)
 	if !cleanCgroup(cg) {
 		return unit{}, refuse("the ControlGroup %s is not a plain cgroup path", field(cg))
 	}
-	return unit{invocation: inv, pid: pid, cgroup: cg}, nil
+	return unit{invocation: inv, pid: pid, cgroup: cg, slice: p["Slice"]}, nil
 }
 
 // prefixSet parses a list of address prefixes as systemctl show prints it:

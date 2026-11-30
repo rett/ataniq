@@ -293,6 +293,16 @@ type System struct {
 // Show runs systemctl --system show --property=ShowProperties -- UNIT with a
 // fixed locale and no other environment, bounded in time and output.
 func (s System) Show(unitID string) (string, error) {
+	return s.show(ShowProperties, unitID)
+}
+
+// ShowSlice runs systemctl --system show --property=SliceProperties -- SLICE
+// as Show does.
+func (s System) ShowSlice(slice string) (string, error) {
+	return s.show(SliceProperties, slice)
+}
+
+func (s System) show(properties, name string) (string, error) {
 	exe := s.Systemctl
 	if exe == "" {
 		exe = systemctlPath
@@ -300,7 +310,7 @@ func (s System) Show(unitID string) (string, error) {
 	if !path.IsAbs(exe) {
 		return "", errors.New("systemctl path is not absolute")
 	}
-	args := []string{"--system", "show", "--property=" + ShowProperties, "--", unitID}
+	args := []string{"--system", "show", "--property=" + properties, "--", name}
 	return systemd.Run(exe, args, time.Now().Add(systemd.MaxCall), []string{"LANG=C", "LC_ALL=C"}, MaxShow)
 }
 
