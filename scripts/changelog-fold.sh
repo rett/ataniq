@@ -10,7 +10,11 @@
 # added, changed, deprecated, removed, fixed, security and <slug> is lowercase
 # letters, digits and hyphens. Its content is the entry text, written as in
 # CHANGELOG.md: a list item starting with "- " and wrapped continuation lines,
-# with no blank line and no heading. changelog.d/README.md is not a fragment.
+# with no blank line and no heading. No line may start with "<" after its
+# leading spaces: the project's site renders CHANGELOG.md with Kramdown, which
+# reads such a line as the start of a raw HTML block and shows the rest of it
+# as plain text, so the site build refuses it; wrap the line so that another
+# word comes first. changelog.d/README.md is not a fragment.
 #
 # Folding appends each fragment to the end of its section in [Unreleased]
 # (the heading is created in the Keep a Changelog order when the section is
@@ -35,14 +39,17 @@
 # "## [" heading or at the link reference definitions ("[1.0.0]: URL") that
 # close a changelog.
 #
-# --check changes nothing and fails while any fragment is left, which the
-# release flow runs after the fold.
+# --check changes nothing and fails while any fragment is left, and while a
+# line of CHANGELOG.md starts with "<" after its leading spaces, naming each
+# such line as CHANGELOG.md:N: the fragments' rule, applied to the whole file
+# because an entry already in it is edited by hand. The release flow runs it
+# after the fold and before the push, so such a line is found before the tag.
 #
-# Exit status: 0 success; 1 --check found fragments, or a file could not be
-# written (CHANGELOG.md is then unchanged); 2 refused (invalid fragment,
-# missing CHANGELOG.md, [Unreleased] or the --into section) or usage error;
-# 129, 130 or 143 when interrupted by HUP, INT or TERM, with CHANGELOG.md
-# unchanged.
+# Exit status: 0 success; 1 --check found fragments or a line starting with
+# "<", or a file could not be written (CHANGELOG.md is then unchanged); 2
+# refused (invalid fragment, missing CHANGELOG.md, [Unreleased] or the --into
+# section) or usage error; 129, 130 or 143 when interrupted by HUP, INT or
+# TERM, with CHANGELOG.md unchanged.
 # Uses only POSIX shell and utilities that are always present with it.
 #
 # Test hook: when CHANGELOG_FOLD_TEST_HOLD names an existing file, a fold
@@ -62,8 +69,10 @@ usage: changelog-fold.sh [--dry-run] [--into VERSION] [--root DIR]
 Fold changelog.d/<section>-<slug>.md into [Unreleased] in CHANGELOG.md and
 remove them. --into VERSION folds into the dated "## [VERSION] - DATE" section
 instead and refuses when it does not exist. --dry-run reports without
-changing anything. --check fails when any fragment is left. --root DIR selects
-the repository root (default: the parent of this script's directory).
+changing anything. --check fails when any fragment is left or a line of
+CHANGELOG.md starts with "<" after its leading spaces (the site's Markdown
+reads it as raw HTML). --root DIR selects the repository root (default: the
+parent of this script's directory).
 EOF
 }
 
@@ -155,18 +164,42 @@ list_entries() {
 	done
 }
 
+# True when the line starts with "<" after its leading white space, which the
+# site's Markdown (Kramdown) reads as the start of a raw HTML block.
+angle_why="starts with <, which the site's Markdown reads as raw HTML; wrap it so that another word comes first"
+starts_with_angle() {
+	lead=${1%%[![:space:]]*}
+	case ${1#"$lead"} in
+	"<"*) return 0 ;;
+	esac
+	return 1
+}
+
 entries=$(list_entries)
 set -f
 
 if [ "$mode" = check ]; then
+	status=0
 	if [ -n "$entries" ]; then
 		echo "error: unfolded changelog fragments (run scripts/changelog-fold.sh):" >&2
 		printf '%s\n' "$entries" | while IFS= read -r leftover; do
 			printf '  changelog.d/%s\n' "$leftover" >&2
 		done
-		exit 1
+		status=1
 	fi
+	if [ -f "$changelog" ]; then
+		n=0
+		while IFS= read -r line || [ -n "$line" ]; do
+			n=$((n + 1))
+			if starts_with_angle "$line"; then
+				printf 'error: CHANGELOG.md:%d: the line %s\n' "$n" "$angle_why" >&2
+				status=1
+			fi
+		done <"$changelog"
+	fi
+	[ "$status" -eq 0 ] || exit 1
 	echo "changelog fragments: none unfolded"
+	echo "CHANGELOG.md: no line starts with <"
 	exit 0
 fi
 
@@ -225,6 +258,10 @@ for name in $entries; do
 			break
 			;;
 		esac
+		if starts_with_angle "$line"; then
+			bad="line $n $angle_why"
+			break
+		fi
 	done <"$path"
 	if [ -n "$bad" ]; then
 		err "changelog.d/$name: $bad"
