@@ -244,6 +244,12 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   prints a warning instead. Before, such a host failed its health check after
   the services had been stopped, as when a seat unit that took `SEAT_GATE_ARGS`
   met a `seat.env` that still held only `SEAT_GATE`.
+- `ataniq-desk` marks every descriptor it inherited above stderr
+  close-on-exec when it starts as a broker, before it starts any renderer.
+  A descriptor its starter left open without the flag (an sshd, a login
+  manager or a CI runner can) was passed on to each renderer, which refused
+  to start, so no lead's view opened. The renderer still refuses any
+  descriptor but its three pipes.
 
 ## [0.0.15] - 2026-11-28
 

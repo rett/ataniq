@@ -254,6 +254,32 @@ func init() {
 			t.Fatalf("a renderer with a leaked descriptor: %v, log %q", err, logText)
 		}
 	})
+	n4Case("InheritedDescriptorNotPassedOn", func(t *testing.T) {
+		// A descriptor the broker's starter left open without close-on-exec
+		// does not reach a renderer once the broker has cleared it.
+		inherited, err := unix.Open("/dev/null", unix.O_RDONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(inherited)
+		if err := closeInheritedOnExec(); err != nil {
+			t.Fatal(err)
+		}
+		cmd, in, out, logr, err := spawn(os.Args[0], []string{"fds"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer in.Close()
+		defer out.Close()
+		defer logr.Close()
+		text, _ := io.ReadAll(out)
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(text), fmt.Sprintf("fd=%d ", inherited)) {
+			t.Fatalf("the renderer inherited descriptor %d: %q", inherited, text)
+		}
+	})
 	n4Case("OneRendererPerLead", func(t *testing.T) {
 		vs := testViews()
 		defer vs.Close()

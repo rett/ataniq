@@ -105,3 +105,16 @@ func connectDaemon(dial func(string) (net.Conn, error), peers peercred.Reader, c
 	}
 	return conn, nil
 }
+
+// closeInheritedOnExec marks every descriptor above stderr close-on-exec.
+// Descriptors the broker opens itself are close-on-exec already, but the
+// process that started it (sshd, a login manager, a CI runner) can leave
+// others open without the flag, and Go keeps those across exec. A renderer
+// that inherited one refuses to start, so the broker clears them first, before
+// it starts any renderer.
+func closeInheritedOnExec() error {
+	if err := unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
+		return fmt.Errorf("mark inherited descriptors close-on-exec: %w", err)
+	}
+	return nil
+}
