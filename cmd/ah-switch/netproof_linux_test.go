@@ -135,9 +135,9 @@ func TestNetproofUsage(t *testing.T) {
 }
 
 // TestNetproofVerb: as root, netproof prints the proof's report and exits 0
-// on a full proof; any refusal (here a parent slice with an allow list, the
-// unit's RestrictNetworkInterfaces, or a bad unit name) exits 1 with the
-// refusal escaped and no report.
+// on a full proof; any refusal (here a parent slice with an allow list or a
+// BPF program, the unit's RestrictNetworkInterfaces or BPFProgram, or a bad
+// unit name) exits 1 with the refusal escaped and no report.
 func TestNetproofVerb(t *testing.T) {
 	h := newFakeHost()
 	useFakeHost(t, h, 0)
@@ -166,6 +166,8 @@ func TestNetproofVerb(t *testing.T) {
 		{"parent slice allow list", npUnit, "sets IPAddressAllow", func(h *fakeHost) { h.slice["system.slice"]["IPAddressAllow"] = "0.0.0.0/0" }},
 		{"root slice accounting", npUnit, "IPAccounting yes", func(h *fakeHost) { h.slice[netproof.RootSlice]["IPAccounting"] = "yes" }},
 		{"interfaces restricted", npUnit, "RestrictNetworkInterfaces", func(h *fakeHost) { h.unit["RestrictNetworkInterfaces"] = "eth0" }},
+		{"a BPF program of the unit", npUnit, "BPFProgram is egress:/sys/fs/bpf/z, not empty", func(h *fakeHost) { h.unit["BPFProgram"] = "egress:/sys/fs/bpf/z" }},
+		{"a BPF program of a parent slice", npUnit, "sets BPFProgram", func(h *fakeHost) { h.slice["system.slice"]["BPFProgram"] = "ingress:/sys/fs/bpf/x" }},
 		{"planted name", npUnit, "names the unit", func(h *fakeHost) { h.unit["Id"] = "x\x1b[2J.service" }},
 		{"bad unit name", "ah-fetch", "plain service name", func(*fakeHost) {}},
 	} {
