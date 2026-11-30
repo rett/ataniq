@@ -6,20 +6,15 @@
 //	ah-noaicheck ports [--root DIR] [--release DIR] [--require-policy] [--json]
 //	ah-noaicheck nft-digest FILE
 //
-// It marks every hit as a finding ("HIT"), a notice ("NOTICE", an incomplete
-// result the owner waived) or a note ("NOTE", an unlisted package), and exits
-// 0 when clean, 1 when any hit is a finding, 3 when there are hits and none
-// is one and 2 on a usage error or a read error it cannot continue past. A
-// finding is what the check found (an agent tool, a credential path, a
-// provider-key variable, an agent process, a forbidden package, an unlisted
-// unit or port, a firewall difference) and every incomplete result: a check
-// that did not finish or could not see, parse or resolve a place, wherever
-// the place lies. Only the owner's waiver turns one into a notice: a line of
-// the root-owned file /etc/authority-host/noaicheck-waivers naming the hit's
-// reason (the word of the hit that says why), the exact path of its file
-// and the sha256 of the bytes the check read from it
-// (noaicheck.ParseWaivers). The budget, a walk's depth, an import chain's
-// depth bound and an input that is not a regular file are never waived. A diagnostic
+// It marks every hit as a finding ("HIT") or a note ("NOTE", an unlisted
+// package), and exits 0 when no hit is a finding (notes allowed), 1 when any
+// hit is a finding and 2 on a usage error or a read error it cannot continue
+// past; there is no other status. A finding is what the check found (an
+// agent tool, a credential path, a provider-key variable, an agent process, a
+// forbidden package, an unlisted unit or port, a firewall difference) and
+// every incomplete result: a check that did not finish or could not see,
+// parse or resolve a place, wherever the place lies; the owner fixes the
+// cause. A diagnostic
 // writes every path and word that came from outside the program through
 // the check's bounded field encoder (noaicheck.Field). See
 // deploy/authority-host/README.md.
@@ -39,15 +34,10 @@ import (
 )
 
 const (
-	exitClean  = noaicheck.ExitClean
-	exitHit    = noaicheck.ExitAIFinding
-	exitError  = 2
-	exitNotice = noaicheck.ExitNoticeOnly
+	exitClean = noaicheck.ExitClean
+	exitHit   = noaicheck.ExitAIFinding
+	exitError = 2
 )
-
-// trustedUID is the user whose files and folders are the host's own: root.
-// A test sets it to the user that owns its fixture tree.
-var trustedUID uint32
 
 // maxListing bounds the firewall listing read from a file or stdin.
 const maxListing = 16 << 20
@@ -58,12 +48,11 @@ const usage = `usage: ah-noaicheck [--phase pre|post|full] [--root DIR] [--relea
 
 The authority host's no-AI check. It reads the host and release. On a live systemd
 witness host it also reads effective address grants with systemctl show. It prints one line per hit, marked by what it is: "HIT kind path [detail]"
-for a finding, "NOTICE kind path [detail]" for an incomplete result the owner
-waived (see below), "NOTE kind path [detail]" for an installed package that is
+for a finding, "NOTE kind path [detail]" for an installed package that is
 not in a filled packages.allow; a "NOTE" line for what is not a hit (a policy
 that is not enforced, a masked unit); "RUN complete" or "RUN incomplete", and
-a final "ok", "ok with n notice(s) and m note(s)" or "FAILED n hit(s)" (the
-findings); it never prints a file's content or a variable's value.
+a final "ok" or "FAILED n hit(s)" (the findings); it never prints a file's
+content or a variable's value.
 
 The first form checks for agent binaries, installers and runtimes, agent
 credential folders, provider-key variables in environment files, profiles
@@ -97,48 +86,18 @@ A list, listing or nft-digest FILE that is not a regular file (a FIFO, a
 device, a folder, a link) is not read or waited on: it is "HIT incomplete
 input <name>" and the run exits 1.
 
-Exit status: 0 clean; 1 when a hit is a finding: an agent binary, installer,
-credential path, provider-key variable, running agent process, a forbidden
-package, an enabled unit, listening port or firewall rule that differs from
-the release's, and every incomplete result, a check that did not finish or
-could not see, read, parse or resolve a place, wherever it lies (the budget of
-entries, bytes, time or memory spent, a walk stopped by its depth, an input
-that is not a regular file, a process list it cannot use, a profile that
-sources a file by a path it cannot resolve, a function body included, a file
-or folder it could not read, a policy of the release left unset, a missing
-firewall listing); 3 hits, none of them a finding: notices and notes only; 2 a
-usage or read error. A switch and "ah-switch boot" fail on 1; a switch passes
-a status of 3 with the notices in its step line, and boot owes them and leaves
-decisions running (see "Boot requalification" in the README).
-
-The owner can waive an incomplete result that is about one file, and only
-that: a line of /etc/authority-host/noaicheck-waivers (the file and every
-folder above it owned by root and not writable by group or others) with the
-reason of the hit ("unreadable", or for "HIT incomplete NAME FILE" the NAME:
-path, env-syntax, env-source or release-syntax), the exact path of the file
-the hit names and the sha256 of the bytes the check read from that file, as
-sha256sum prints it:
-
-  env-source /etc/profile.d/x.sh 0123456789abcdef...0123456789abcdef
-
-A hit that matches a line is a notice when it is the hit a read of that file
-gave (a hit at the same path from a walk or another failure is not waived),
-every read of the file in this run returned the bytes the line pins, the path
-of the hit as the check reached it is under /etc or /usr, no part of it is a
-link and the check passed through none to reach it, the file was reached by
-one name, and the file and each folder above it are owned by root and not
-writable by group or others (else it stays a finding, with a note that says
-why: a file in a home, reached through a link or by two names, or not root's). A changed, unread
-or differently read file, or a waiver file that is not root's, not writable
-only by root or does not follow the grammar ("#" comment lines, blank lines,
-single spaces), leaves the hit a finding, and an unusable waiver file is "HIT
-incomplete waivers untrusted|malformed|unreadable". Waiving env-source or path
-accepts whatever the unresolved source or PATH folder reaches at login;
-nothing pins that. The budget, a walk's depth, an import chain's depth bound,
-a required file that is not there (env-file, caddy-import, caddy-import-depth),
-an XDG_CONFIG_HOME the check could not use (env-xdg), an input, the process
-list, the package database, the firewall listing, a unit link and a policy of
-the release are never waived.
+Exit status: 0 clean (notes allowed); 1 when a hit is a finding: an agent
+binary, installer, credential path, provider-key variable, running agent
+process, a forbidden package, an enabled unit, listening port or firewall
+rule that differs from the release's, and every incomplete result, a check
+that did not finish or could not see, read, parse or resolve a place,
+wherever it lies (the budget of entries, bytes, time or memory spent, a walk
+stopped by its depth, an input that is not a regular file, a process list it
+cannot use, a profile that sources a file by a path it cannot resolve, a
+function body included, a file or folder it could not read, a policy of the
+release left unset, a missing firewall listing); 2 a usage or read error.
+There is no other status: the owner fixes the cause of a finding. A switch and "ah-switch boot" fail on 1 (see "Boot
+requalification" in the README).
 `
 
 func main() {
@@ -245,7 +204,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer c.Close()
 	c.RequirePolicy = *requirePolicy
-	c.TrustedUID = trustedUID
 	var report noaicheck.Report
 	if mode == "ports" {
 		c.CheckPorts()

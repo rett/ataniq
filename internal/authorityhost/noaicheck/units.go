@@ -303,16 +303,6 @@ func (c *Checker) emptyFile(rel string) bool {
 // root is a hit of kind "unit-link", and a link to /dev/null or an empty
 // file is a mask.
 func (c *Checker) unitTarget(e *uent) (string, unitLink) {
-	p, k := c.unitTargetOf(e)
-	if k == unitFile && e.link {
-		// The file is read by the name the link leads to, which does not show
-		// the link: the name is marked (see readLog.markLinked).
-		c.t.reads.markLinked(c.t.key(p))
-	}
-	return p, k
-}
-
-func (c *Checker) unitTargetOf(e *uent) (string, unitLink) {
 	switch {
 	case !e.link && c.emptyFile(e.rel):
 		return e.rel, unitMasked

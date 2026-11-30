@@ -27,9 +27,7 @@ const PathEnvSource = "env-source"
 // one with a glob character or white space in it, which a source below it could not be
 // matched in, or one given by a file reached only by sourcing, after the
 // sources were resolved): "HIT incomplete env-xdg <file>", on the file that
-// gives the value, never on a file that sources below it. It is never waivable: whether
-// the folders below that variable were scanned depends on other files, not
-// on the bytes of this one, so no hash of this file pins it.
+// gives the value, never on a file that sources below it.
 const PathEnvXDG = "env-xdg"
 
 // envFile is a file that sets variables, and the syntax it is read in. For a
@@ -261,13 +259,10 @@ func parseKey(syn envSyntax, fish bool, p string) string {
 
 // parse resolves the file rel of the root and returns its resolved path
 // and what it sets in the syntax syn, read and parsed once per run: its
-// provider-key names are reported, and its syntax trouble too, for each name
-// the file is reached by (the first read, and a later access by another
-// name served from the cache). The hits name the path the file was reached
-// by (rel as spelled, see rooted and join); the read log keeps each name on
-// every access, which is all a waiver asks (see Checker.waived). A file that
-// cannot be read is reported and nil; so is a masked file (a link to
-// /dev/null), which is empty.
+// provider-key names are reported, and its syntax trouble too, on the first
+// read. The hits name the path the file was reached by (rel as spelled, see
+// rooted and join). A file that cannot be read is reported and nil; so is a
+// masked file (a link to /dev/null), which is empty.
 func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	c := s.c
 	p, err := c.t.resolve(rel)
@@ -279,11 +274,9 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 		return p, nil
 	}
 	at := show(rel)
-	c.t.reads.reached(c.t.key(rel), c.t.key(p))
 	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
 	key := parseKey(syn, false, p)
 	if r := c.parsed[key]; r != nil {
-		s.report(at, r)
 		return p, r
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
@@ -301,18 +294,13 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	if c.t.b.hold(int64(len(key)) + r.cost()) {
 		c.parsed[key] = r
 	}
-	s.report(at, r)
-	return p, r
-}
-
-// report gives the hits of what a file sets (see parse) under the name at.
-func (s *envScan) report(at string, r *envParse) {
 	for _, n := range r.names {
-		s.c.hit(KindEnv, at, n)
+		c.hit(KindEnv, at, n)
 	}
 	if r.bad {
-		s.c.hit(KindIncomplete, PathEnvSyntax, at)
+		c.hit(KindIncomplete, PathEnvSyntax, at)
 	}
+	return p, r
 }
 
 // envFiles queues the files a unit's EnvironmentFile= lines name, in the

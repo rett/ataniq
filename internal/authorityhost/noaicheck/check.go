@@ -47,11 +47,10 @@ const (
 // env, process and the forbidden packages, and the findings of the host's
 // allowlists and firewall, unit, port, nft, proxy), false for a kind that
 // says the check could not cover a place (policy, incomplete, unreadable,
-// unit-link), which makes the run incomplete. Both are findings, unless the
-// owner waived the incomplete one (see Hit.Class and Checker.Report); the
-// table says which of the two a hit is, for Report.Complete. A kind in no
-// entry (a later one) is a finding all the same, never a quiet pass, and
-// the run is incomplete.
+// unit-link), which makes the run incomplete. Both are findings (see
+// Hit.Class); the table says which of the two a hit is, for Report.Complete.
+// A kind in no entry (a later one) is a finding all the same, never a quiet
+// pass, and the run is incomplete.
 var kindIsFinding = map[string]bool{
 	KindBinary: true, KindTool: true, KindCredential: true, KindEnv: true,
 	KindProcess: true, KindUnit: true, KindPort: true, KindPackage: true,
@@ -82,10 +81,6 @@ type Report struct {
 	Notes    []string `json:"notes"`
 	Complete bool     `json:"complete"`
 	Phase    string   `json:"phase,omitempty"` // the phase RunPhase ran
-
-	// classes says what each hit is, once the owner's waivers were read:
-	// a finding, a notice (waived) or a note (see Class and ClassOf).
-	classes map[Hit]Class
 }
 
 // NotePackagesNotEnforced is the note of an empty package allowlist. The
@@ -118,18 +113,12 @@ type Checker struct {
 	su      *startupScan    // the startup files, once read (see startup)
 	funcs   map[string]bool // the shell functions that add their argument to PATH
 
-	// TrustedUID is the user whose files are the host's own: 0, root. The
-	// waiver file and the folders above it must be this user's (see
-	// waivers). A test sets it to the user that owns its fixture.
-	TrustedUID uint32
-
-	waiver         *waiverSet // the waiver file, once read (see waivers)
-	witnessRelease bool       // candidate carries the outbound-only witness
-	forks          []*budget  // the budgets of the stages RunPhase gave their own (see stage)
-	binScanned     bool       // the direct places of scanBinaries are done
-	binWalked      bool       // so are its open-ended walks
-	binHits        []string   // paths named like an agent tool
-	toolHits       []string   // paths named like an installer or runtime
+	witnessRelease bool      // candidate carries the outbound-only witness
+	forks          []*budget // the budgets of the stages RunPhase gave their own (see stage)
+	binScanned     bool      // the direct places of scanBinaries are done
+	binWalked      bool      // so are its open-ended walks
+	binHits        []string  // paths named like an agent tool
+	toolHits       []string  // paths named like an installer or runtime
 }
 
 // Open opens the tree beneath rootDir for the checks; close it with Close.
@@ -177,31 +166,10 @@ func (c *Checker) Report() Report {
 			r.Hits = append(r.Hits, h)
 		}
 	}
-	// A waiver file that cannot be used is a finding of its own, and
-	// nothing is waived by it.
-	if p := c.waivers().problem; p != "" {
-		if h := (Hit{Kind: KindIncomplete, Path: PathWaivers, Detail: p}); !slices.Contains(r.Hits, h) {
-			r.Hits = append(r.Hits, h)
-		}
-	}
-	r.classes = make(map[Hit]Class, len(r.Hits))
 	for _, h := range r.Hits {
 		if !kindIsFinding[h.Kind] {
 			r.Complete = false
 		}
-		cls := h.Class()
-		if cls == ClassFinding {
-			ok, why := c.waived(h)
-			if ok {
-				cls = ClassNotice
-			}
-			if _, file, _ := h.Waivable(); why != "" {
-				if n := NoteWaiverRefused + why + ": " + file; !slices.Contains(r.Notes, n) {
-					r.Notes = append(r.Notes, n)
-				}
-			}
-		}
-		r.classes[h] = cls
 	}
 	return r
 }
@@ -224,21 +192,7 @@ func (c *Checker) stage(f func()) {
 // hit records a hit once. Each counts against the run's memory budget; once
 // that is spent no more is kept, and the report ends with the budget hit.
 func (c *Checker) hit(kind, rel, detail string) {
-	c.emit(kind, rel, detail, false)
-}
-
-// emit is hit with fromRead: the hit is the one a logged read of the file
-// gave, which is known by the error that came from that read (errTooLarge,
-// which only readFileInfo returns), never by the hit's text: another error
-// can have the same words (EFBIG is "file too large"). Only an unreadable
-// hit made from a read can be the hit that a read gave.
-func (c *Checker) emit(kind, rel, detail string, fromRead bool) {
 	h := Hit{Kind: kind, Path: rel, Detail: detail}
-	// A hit a waiver can pin is checked against the read log (see
-	// readLog.attest): the read that gave it, or none.
-	if reason, file, ok := h.Waivable(); ok {
-		c.t.reads.attest(file, reason, h.Detail, kind == KindUnreadable, fromRead)
-	}
 	if c.seen[h] {
 		return
 	}
@@ -281,7 +235,7 @@ func (c *Checker) unreadable(rel string, err error) {
 		c.hit(KindIncomplete, show(rel), DetailType)
 		return
 	}
-	c.emit(KindUnreadable, show(rel), describe(err), errors.Is(err, errTooLarge))
+	c.hit(KindUnreadable, show(rel), describe(err))
 }
 
 // walk walks the tree from start (see tree.walk) and reports what keeps it
@@ -315,29 +269,22 @@ func (c *Checker) RunAll(listing []byte) Report {
 }
 
 // WriteText writes the report as lines, each hit marked by its class: "HIT
-// kind path [detail]" for a finding, "NOTICE kind path [detail]" for an
-// incomplete result the owner waived, "NOTE kind path [detail]" for a note
+// kind path [detail]" for a finding, "NOTE kind path [detail]" for a note
 // (an unlisted package); then one "NOTE text" per note that is not a hit,
-// "RUN complete" or "RUN incomplete", and a final line: "ok" with no hit,
-// "FAILED n hit(s)" with n findings, otherwise "ok with" the notices and
-// notes counted. A field that holds anything but printable ASCII (a space, a
-// control byte, any other Unicode), a quote or a backslash is written quoted
-// with Go's ASCII escapes, so that a planted name cannot forge a line or
-// the terminal.
+// "RUN complete" or "RUN incomplete", and a final line: "ok" with no
+// finding, "FAILED n hit(s)" with n findings. A field that holds anything
+// but printable ASCII (a space, a control byte, any other Unicode), a quote
+// or a backslash is written quoted with Go's ASCII escapes, so that a
+// planted name cannot forge a line or the terminal.
 func (r Report) WriteText(w io.Writer) error {
 	var b strings.Builder
-	var findings, notices, notes int
+	var findings int
 	for _, h := range r.Hits {
-		switch r.ClassOf(h) {
-		case ClassNotice:
-			b.WriteString("NOTICE ")
-			notices++
-		case ClassNote:
-			b.WriteString("NOTE ")
-			notes++
-		default:
+		if h.AIFinding() {
 			b.WriteString("HIT ")
 			findings++
+		} else {
+			b.WriteString("NOTE ")
 		}
 		b.WriteString(field(h.Kind) + " " + field(h.Path))
 		if h.Detail != "" {
@@ -353,30 +300,19 @@ func (r Report) WriteText(w io.Writer) error {
 	} else {
 		b.WriteString("RUN incomplete\n")
 	}
-	switch {
-	case len(r.Hits) == 0:
-		b.WriteString("ok\n")
-	case findings > 0:
+	if findings > 0 {
 		fmt.Fprintf(&b, "FAILED %d hit(s)\n", findings)
-	default:
-		var parts []string
-		if notices > 0 {
-			parts = append(parts, fmt.Sprintf("%d notice(s)", notices))
-		}
-		if notes > 0 {
-			parts = append(parts, fmt.Sprintf("%d note(s)", notes))
-		}
-		b.WriteString("ok with " + strings.Join(parts, " and ") + "\n")
+	} else {
+		b.WriteString("ok\n")
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
-// WriteJSON writes the report as one JSON object with "result" ("ok" with
-// no hit, "failed" with a finding, "notice" when every hit is a notice or a
-// note), "complete", the phase (when one ran), the count of hits, the hits,
-// each with its "class" ("finding", "notice" for a waived hit or "note"),
-// and the notes.
+// WriteJSON writes the report as one JSON object with "result" ("ok", or
+// "failed" with a finding), "complete", the phase (when one ran), the count
+// of hits, the hits, each with its "class" ("finding" or "note"), and the
+// notes.
 func (r Report) WriteJSON(w io.Writer) error {
 	type jsonHit struct {
 		Hit
@@ -391,16 +327,13 @@ func (r Report) WriteJSON(w io.Writer) error {
 		Notes    []string  `json:"notes"`
 	}{"ok", r.Complete, r.Phase, len(r.Hits), []jsonHit{}, r.Notes}
 	for _, h := range r.Hits {
-		out.Hits = append(out.Hits, jsonHit{h, r.ClassOf(h)})
+		out.Hits = append(out.Hits, jsonHit{h, h.Class()})
 	}
 	if out.Notes == nil {
 		out.Notes = []string{}
 	}
-	if len(r.Hits) > 0 {
-		out.Result = "notice"
-		if len(r.AIFindings()) > 0 {
-			out.Result = "failed"
-		}
+	if len(r.AIFindings()) > 0 {
+		out.Result = "failed"
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
@@ -439,9 +372,7 @@ func field(s string) string {
 // as it is configured, never as it resolves: every path built from a home is
 // built from that spelling (see join), so a link or an unclean part of it
 // stays in the names of what is read below it. Two spellings that reach one
-// folder are two homes and the files below it have two names (see
-// readLog.reached), as the login shells of the two users reach them: no order
-// of etc/passwd decides which of the two a waiver applies to.
+// folder are two homes, as the login shells of the two users reach them.
 // Each has its user id (that of etc/passwd, 0 for root, the folder's owner
 // for a folder of home/ that etc/passwd does not name). A home inside the
 // kernel's own trees (proc/, sys/, dev/), such as a service user's

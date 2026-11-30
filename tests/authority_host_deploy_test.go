@@ -7,8 +7,6 @@ package tests
 // never show.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
 	"os"
 	"os/exec"
@@ -17,8 +15,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"ataniq/internal/authorityhost/noaicheck"
 )
 
 const (
@@ -1582,95 +1578,5 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 	enable := strings.Index(boot, "systemctl enable")
 	if sum < 0 || inst < sum || enable < inst {
 		t.Errorf("README.md does not hash the root-owned copy of the unit before it is installed and enabled (positions %d %d %d)", sum, inst, enable)
-	}
-}
-
-// ahCodeBlock returns the text of the first fenced block of text that holds
-// start, from the line of start to the line of end (inclusive), with the
-// indent of the block taken off.
-func ahCodeBlock(t *testing.T, text, start, end string) string {
-	t.Helper()
-	i := strings.Index(text, start)
-	if i < 0 {
-		t.Fatalf("no %q in the text", start)
-	}
-	i = strings.LastIndex(text[:i], "\n") + 1
-	j := strings.Index(text[i:], end)
-	if j < 0 {
-		t.Fatalf("no %q after %q", end, start)
-	}
-	j += i + len(end)
-	var out []string
-	for _, l := range strings.Split(text[i:j], "\n") {
-		out = append(out, strings.TrimLeft(l, " "))
-	}
-	return strings.Join(out, "\n")
-}
-
-// ahWaiverRecipe returns the recipe of a manual (the lines from f= to rm -r),
-// made to run in dir on a made-up file: the paths of the host are replaced by
-// ones in dir, the reading with less is left out, and the owner and group of the
-// install are the caller's.
-func ahWaiverRecipe(t *testing.T, text, dir, file string) string {
-	t.Helper()
-	r := ahCodeBlock(t, text, "f=/etc/profile.d/x.sh", `rm -r "$d"`)
-	r = strings.ReplaceAll(r, "f=/etc/profile.d/x.sh", "f="+file)
-	r = strings.ReplaceAll(r, "/etc/authority-host/noaicheck-waivers", filepath.Join(dir, "waivers"))
-	r = strings.ReplaceAll(r, "/root/waive.XXXXXX", filepath.Join(dir, "waive.XXXXXX"))
-	r = strings.ReplaceAll(r, "less \"$d/copy\"\n", "")
-	r = strings.ReplaceAll(r, " -o root -g root", "")
-	return r
-}
-
-// TestAuthorityHostDeployWaiverRecipeReplaces runs the README's recipe for a
-// waiver line twice for one reason and path, after the file changed: the old
-// line must be gone (a second line for the reason and path makes the whole file
-// malformed, which the checker's own parser refuses), the lines of other
-// reasons and other paths must stay, and the file must be what the checker reads.
-func TestAuthorityHostDeployWaiverRecipeReplaces(t *testing.T) {
-	for _, name := range []string{"deploy/authority-host/README.md"} {
-		t.Run(filepath.Base(name), func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join(root(t), name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := t.TempDir()
-			file := filepath.Join(dir, "x.sh")
-			waivers := filepath.Join(dir, "waivers")
-			other := "unreadable " + file + " " + strings.Repeat("a", 64) + "\n"
-			sibling := "env-source " + file + ".other " + strings.Repeat("b", 64) + "\n"
-			if err := os.WriteFile(waivers, []byte("# kept\n"+other+sibling), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			recipe := ahWaiverRecipe(t, string(data), dir, file)
-			for _, content := range []string{"first\n", "second\n"} {
-				if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				cmd := exec.Command("/bin/sh", "-c", "set -e\n"+recipe)
-				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir}
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("the recipe failed: %v\n%s\n%s", err, out, recipe)
-				}
-			}
-			got, err := os.ReadFile(waivers)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sum := sha256.Sum256([]byte("second\n"))
-			want := "# kept\n" + other + sibling + "env-source " + file + " " + hex.EncodeToString(sum[:]) + "\n"
-			if string(got) != want {
-				t.Errorf("the waiver file after two runs of the recipe is\n%s\nwant\n%s", got, want)
-			}
-			if _, err := noaicheck.ParseWaivers(got); err != nil {
-				t.Errorf("the checker does not read the file the recipe made: %v", err)
-			}
-			if _, err := noaicheck.ParseWaivers([]byte(string(got) + "env-source " + file + " " + strings.Repeat("c", 64) + "\n")); err == nil {
-				t.Error("the checker accepts a second line for one reason and path: the recipe's point is gone")
-			}
-			if strings.Contains(recipe, ">> "+waivers) {
-				t.Error("the recipe appends to the waiver file itself")
-			}
-		})
 	}
 }
