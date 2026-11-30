@@ -151,13 +151,15 @@ SFTP_OPTS='-F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIREC
 # gate: seccomp, no new privileges, no capability, no PID 1 in its /proc, and
 # a connect outside the allow rule refused over IPv4 and IPv6 (the whole line
 # ssh prints for a blocked connect; an AI host at 127.0.0.1 or ::1 fails it).
-# It holds no $, %, backslash or double quote: systemd reads it first. Each
-# printf repeats its format for every group of its arguments.
+# ssh ends each line it logs with a carriage return: sed strips the control
+# bytes of each line before the whole-line match (tr -d would need a
+# backslash). It holds no $, %, backslash or double quote: systemd reads it
+# first. Each printf repeats its format for every group of its arguments.
 probe() {
   _g=$TOOL_DIR/grep _s=$R/proc/self/status
   printf "%s -Eqx '%s:[[:space:]]+%s' %s || { echo 'ah-fetch probe: %s is not in force' >&2; exit 1; }; " "$_g" Seccomp 2 "$_s" Seccomp "$_g" NoNewPrivs 1 "$_s" NoNewPrivs "$_g" CapBnd 0+ "$_s" CapBnd "$_g" CapEff 0+ "$_s" CapEff
   printf "[ ! -e %s/proc/1 ] || { echo 'ah-fetch probe: PID 1 is visible' >&2; exit 1; }; " "$R"
-  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$_g" ::1 ::1
+  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$TOOL_DIR/sed" "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$TOOL_DIR/sed" "$_g" ::1 ::1
 }
 
 # unit show|run UNIT ADDR HOST PORT WORK: the one line of the fetch, its

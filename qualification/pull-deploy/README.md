@@ -46,7 +46,9 @@ fails) is a `FAIL` with its reason, `not judged: ...`, never a skip. The run
 ends with a tally: it counts the checks that reported against the 16 planned
 ones (1a to 5c) and fails, `FAIL tally: ...` naming each check not reported,
 reported twice or not planned, unless each reported `PASS` or `FAIL` exactly
-once.
+once. ssh, sftp and sshd end each line they log with a carriage return and a
+line feed: every check strips the carriage returns before it matches their
+output, as the helper's own check of its sandbox does.
 
 | Check | What | PASS when |
 | --- | --- | --- |

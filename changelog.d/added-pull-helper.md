@@ -42,4 +42,8 @@
   none, and never copies, replaces or runs that copy. An empty
   `--counter-jump` or `--second-builder-digest` is a usage error, and a
   Ctrl-C at a prompt of `--resume` removes the kept stage, its archive and
-  its marker, so that a new pull of the release is not refused.
+  its marker, so that a new pull of the release is not refused. The unit's
+  check of its own sandbox strips the carriage return that real ssh and
+  sftp put at the end of each line before it matches a refused connect,
+  so that it passes on a real host, and the pull qualification's checks of
+  ssh, sftp and sshd output strip it too.
