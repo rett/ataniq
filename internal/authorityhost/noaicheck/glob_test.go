@@ -32,12 +32,12 @@ func TestGlobMatchLeadingDot(t *testing.T) {
 // matches, and a provider assignment in one is a finding; the same files are
 // not read by an ordinary wildcard, as the shell does not read them.
 func TestSourcedGlobAppliesTheLeadingDotRule(t *testing.T) {
-	const dotConf = "export OPENAI_API_KEY=x\n"
+	const dotConf = "export SEAT_API_KEY=x\n"
 	for name, tc := range map[string]struct {
 		pattern string
 		want    []Hit
 	}{
-		"an explicit dot pattern": {".*.conf", []Hit{{Kind: KindEnv, Path: "/etc/extra.d/.p.conf", Detail: "OPENAI_API_KEY"}}},
+		"an explicit dot pattern": {".*.conf", []Hit{{Kind: KindEnv, Path: "/etc/extra.d/.p.conf", Detail: "SEAT_API_KEY"}}},
 		"an ordinary wildcard":    {"*.conf", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -61,12 +61,12 @@ func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
 		pattern string
 		want    []Hit
 	}{
-		"an explicit dot pattern": {".*.env", []Hit{{Kind: KindEnv, Path: "/etc/app.d/.p.env", Detail: "OPENAI_API_KEY"}}},
+		"an explicit dot pattern": {".*.env", []Hit{{Kind: KindEnv, Path: "/etc/app.d/.p.env", Detail: "SEAT_API_KEY"}}},
 		"an ordinary wildcard":    {"*.env", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := cleanFixture(t)
-			f.file("etc/app.d/.p.env", "OPENAI_API_KEY=x\n")
+			f.file("etc/app.d/.p.env", "SEAT_API_KEY=x\n")
 			f.file("etc/app.d/q.env", "LANG=C\n")
 			f.file("etc/systemd/system/app.service", "[Service]\nEnvironmentFile=-/etc/app.d/"+tc.pattern+"\n")
 			f.link("etc/systemd/system/multi-user.target.wants/app.service", "../app.service")

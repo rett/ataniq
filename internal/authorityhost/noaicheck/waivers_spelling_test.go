@@ -40,9 +40,9 @@ func TestSourceNameWithALinkBeforeDotDotIsReadAsTheShellReadsIt(t *testing.T) {
 	}
 	t.Run("the file read holds a provider key", func(t *testing.T) {
 		f := cleanFixture(t)
-		plant(f, unresolvableSource+"export OPENAI_API_KEY=x\n")
+		plant(f, unresolvableSource+"export SEAT_API_KEY=x\n")
 		r := newWaiverChecker(f).RunAll(nil)
-		hasHit(t, r, Hit{Kind: KindEnv, Path: spelled, Detail: "OPENAI_API_KEY"})
+		hasHit(t, r, Hit{Kind: KindEnv, Path: spelled, Detail: "SEAT_API_KEY"})
 		if r.ExitStatus() != ExitAIFinding {
 			t.Errorf("exit %d, hits %v", r.ExitStatus(), r.Hits)
 		}
