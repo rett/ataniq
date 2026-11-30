@@ -106,11 +106,15 @@ type Config struct {
 	// above the highest that this command may use (--counter-jump N).
 	CounterJump uint64
 
-	// SecondBuilder, a stage from a release archive only, says that the
-	// owner compared the archive's digest with a second builder's and they
-	// matched (--second-builder-match): the comparison with the live
-	// release then counts a changed file of bin/ as expected.
-	SecondBuilder bool
+	// SecondBuilderDigest, a stage from a release archive only, is the
+	// SHA-256 a second builder printed for the archive, 64 lowercase hex
+	// digits (--second-builder-digest HEX). The stage compares it with the
+	// SHA-256 of the archive it read and fails with
+	// CodeBuilderDigestMismatch when they differ; only when they are equal
+	// does the comparison with the live release count every change as
+	// expected (the archive is what the tagged source builds), with no
+	// diff shown or needed.
+	SecondBuilderDigest string
 }
 
 // Switcher runs switches with one Config.

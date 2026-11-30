@@ -138,12 +138,14 @@ func TestStageUsage(t *testing.T) {
 		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter-jump", "0"},
 		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter-jump", "9"},
 		{"--root", "", "stage", "0001-aaaaaaa", "--from", in},
-		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--second-builder-match"},
-		{"--root", root, "stage", "0001-aaaaaaa", "--from", in + ".tar", "--second-builder-match=false"},
-		{"--root", root, "--second-builder-match", "status"},
-		{"--root", root, "--second-builder-match", "--from", in, "0001-aaaaaaa"},
-		{"--root", root, "--second-builder-match", "--rollback-to", "previous"},
-		{"--root", root, "--second-builder-match", "boot"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--second-builder-digest", anyDigest},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in + ".tar", "--second-builder-digest"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in + ".tar", "--second-builder-digest", ""},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in + ".tar", "--second-builder-match"},
+		{"--root", root, "--second-builder-digest", anyDigest, "status"},
+		{"--root", root, "--second-builder-digest", anyDigest, "--from", in, "0001-aaaaaaa"},
+		{"--root", root, "--second-builder-digest", anyDigest, "--rollback-to", "previous"},
+		{"--root", root, "--second-builder-digest", anyDigest, "boot"},
 	} {
 		code, out, errOut := call(args...)
 		if code != switcher.ExitUsage || !strings.Contains(errOut, "ah-switch: ") {
@@ -157,7 +159,7 @@ func TestStageUsage(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Errorf("a usage error wrote into the root: %v, %v", entries, err)
 	}
-	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]") || !strings.Contains(out, "-second-builder-match") {
+	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-digest HEX]") || !strings.Contains(out, "-second-builder-digest") {
 		t.Errorf("--help: exit %d, %q", code, out)
 	}
 }
@@ -264,12 +266,26 @@ func TestStageFromArchive(t *testing.T) {
 	if strings.Index(out, "stage: no live release") > strings.Index(out, "  digest:") {
 		t.Errorf("the comparison does not come before the digest:\n%s", out)
 	}
-	// The second builder's match is taken for an archive.
-	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-match")
-	if code != switcher.ExitOK {
-		t.Fatalf("--second-builder-match: exit %d\n%s%s", code, out, errOut)
+	// The second builder's digest is taken for an archive, and compared:
+	// the archive's own passes, any other fails the stage, and one that
+	// is not 64 lowercase hex digits is a usage error.
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", hex.EncodeToString(archiveDigest[:]))
+	if code != switcher.ExitOK || !strings.Contains(out, "stage: the archive's sha256 is the second builder's") || !strings.Contains(out, "every path of 0001-aaaaaaa is new, and explained by a matching second build") {
+		t.Fatalf("--second-builder-digest of the archive: exit %d\n%s%s", code, out, errOut)
+	}
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", anyDigest)
+	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: "+switcher.CodeBuilderDigestMismatch+": ") {
+		t.Fatalf("--second-builder-digest of another archive: exit %d\n%s%s", code, out, errOut)
+	}
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", strings.ToUpper(hex.EncodeToString(archiveDigest[:])))
+	if code != switcher.ExitUsage || !strings.Contains(errOut, "is not a SHA-256") {
+		t.Fatalf("--second-builder-digest in capitals: exit %d\n%s%s", code, out, errOut)
 	}
 }
+
+// anyDigest is a SHA-256 in the form --second-builder-digest takes that is
+// no archive's of the tests.
+const anyDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // archiveOf is the canonical release archive of the folder dir.
 func archiveOf(t *testing.T, dir string) []byte {

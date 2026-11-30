@@ -44,11 +44,14 @@ const maxSummaryUnits = 8
 // Before the summary it compares the checked copy with the live release
 // (compareWithCurrent) and prints every change, expected or not, and the
 // diffs of the unexpected ones (showComparison). A changed program of bin/
-// is expected only with cfg.SecondBuilder (--second-builder-match), which a
-// stage from an archive alone takes: the owner says that the archive's
-// digest matched a second builder's. A comparison that cannot be made whole
-// or shown whole fails the stage like any other step, before anything is
-// signed.
+// is expected only when cfg.SecondBuilderDigest (--second-builder-digest
+// HEX), which a stage from an archive alone takes, is the SHA-256 of the
+// archive the stage read: the stage compares the two itself, as soon as the
+// archive is read, and fails with CodeBuilderDigestMismatch when they
+// differ. With a match every change is expected and shown without a diff
+// (the archive is what the tagged source builds); the summary says which
+// applied. A comparison that cannot be made whole or shown whole fails the
+// stage like any other step, before anything is signed.
 //
 // It takes the switch lock shared and opens releases/ to read it only. It
 // never creates the state folder, a lock file, a journal, deploy.json or an
@@ -69,15 +72,19 @@ func (s *Switcher) Stage(arg string) int {
 		s.errorf("--from %s is not an absolute path", q(s.cfg.From))
 		return ExitUsage
 	case s.cfg.Dry || s.cfg.Mode != "" || s.cfg.NoAICheck != "" || s.cfg.AllowExec:
-		s.errorf("stage takes only --root, --from DIR or FILE.tar, --counter-jump N and --second-builder-match")
+		s.errorf("stage takes only --root, --from DIR or FILE.tar, --counter-jump N and --second-builder-digest HEX")
 		return ExitUsage
 	}
-	if s.cfg.SecondBuilder {
+	if d := s.cfg.SecondBuilderDigest; d != "" {
+		if !digestPattern.MatchString(d) {
+			s.errorf("--second-builder-digest %s is not a SHA-256: 64 lowercase hex digits, as the second builder printed it", q(d))
+			return ExitUsage
+		}
 		// Only an archive has the digest a second builder's is compared
-		// with; the archive is found again below, and the comparison
-		// takes the match only for one.
+		// with; the archive is found again below, and its digest is
+		// compared once it is read.
 		if seen, err := os.Lstat(s.cfg.From); err != nil || !seen.Mode().IsRegular() {
-			s.errorf("--second-builder-match is only for a stage from a release archive: --from %s is not a regular file", q(s.cfg.From))
+			s.errorf("--second-builder-digest is only for a stage from a release archive: --from %s is not a regular file", q(s.cfg.From))
 			return ExitUsage
 		}
 	}
@@ -191,6 +198,12 @@ func (s *Switcher) Stage(arg string) int {
 		}
 		read = &got
 		s.printf("stage: %d files of the archive %s extracted into %s; the archive is canonical, %d bytes of sha256 %s", got.files, q(s.cfg.From), q(stagePath), got.bytes, got.sum)
+		if d := s.cfg.SecondBuilderDigest; d != "" {
+			if got.sum != d {
+				return s.stageFailed(failf(CodeBuilderDigestMismatch, "the archive's sha256 %s is not the second builder's %s: this is not the archive the second builder made", got.sum, d))
+			}
+			s.printf("stage: the archive's sha256 is the second builder's, as --second-builder-digest gives it")
+		}
 	} else {
 		files, err := s.importTree(src, dst)
 		if err != nil {
@@ -219,14 +232,17 @@ func (s *Switcher) Stage(arg string) int {
 	}
 	// The comparison with the live release, on the sealed copy: every
 	// change listed, or the stage fails.
-	cmp, err := s.compareWithCurrent(rel, s.cfg.SecondBuilder && read != nil)
+	// The digest was compared when the archive was read: a stage that is
+	// here with one has a match.
+	matched := read != nil && s.cfg.SecondBuilderDigest != "" && read.sum == s.cfg.SecondBuilderDigest
+	cmp, err := s.compareWithCurrent(rel, matched)
 	if err == nil {
 		err = s.showComparison(cmp)
 	}
 	if err != nil {
 		return s.stageFailed(err)
 	}
-	if err := s.stageSummary(rel, stagePath, highest, read); err != nil {
+	if err := s.stageSummary(rel, stagePath, highest, read, cmp); err != nil {
 		return s.stageFailed(failf(CodeIOError, "the summary could not be shown: %s", q(err.Error())))
 	}
 	kept = true
@@ -318,9 +334,10 @@ func newStageName(id ReleaseID) (string, error) {
 
 // stageContent checks a stage's copy as the switch checks a release before
 // its signature (checkContent and the unit environment), and what only a
-// stage refuses: a SHA256SUMS.sig brought with the release, and a MANIFEST
-// or SHA256SUMS that holds anything but printable ASCII and newlines, the
-// two files whose words the owner reads.
+// stage refuses: a SHA256SUMS.sig brought with the release, a MANIFEST or
+// SHA256SUMS that holds anything but printable ASCII and newlines, the two
+// files whose words the owner reads, and a unit environment that could not
+// be checked whole (see checkUnitEnv).
 func (s *Switcher) stageContent(rel *release) error {
 	s.printf("stage: %d files match %s", rel.files, SumsFile)
 	sig, err := rel.exists(SignatureFile)
@@ -368,7 +385,7 @@ func printable(name string, data []byte) error {
 // archive (read not nil) of the archive, which the owner compares with a
 // second build. Each line is written and flushed; one that cannot be is an
 // incomplete stage.
-func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, read *archiveRead) error {
+func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, read *archiveRead, cmp *comparison) error {
 	m := rel.manifest
 	counter := fmt.Sprintf("%d, above the highest ever attempted, %d", rel.id.Counter, highest)
 	if rel.id.Counter-highest > MaxCounterStep {
@@ -403,10 +420,15 @@ func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, 
 		fmt.Sprintf("  files:            %d, each listed in %s with its SHA-256", rel.files, SumsFile),
 		fmt.Sprintf("  services:         %s", units),
 		fmt.Sprintf("  commands:         %d validators, %d reloads, %d health checks, %d stops", len(rel.validators), len(rel.reloads), len(rel.health), len(rel.stops)),
+		fmt.Sprintf("  changes:          %s", cmp.counts()),
 	}
 	if read != nil {
+		second := "the one a second build is compared with"
+		if s.cfg.SecondBuilderDigest != "" {
+			second = "the second builder's, as --second-builder-digest gives it"
+		}
 		lines = append(lines,
-			fmt.Sprintf("  digest:           sha256 %s of the archive, %d bytes, the one a second build is compared with", read.sum, read.bytes),
+			fmt.Sprintf("  digest:           sha256 %s of the archive, %d bytes, %s", read.sum, read.bytes, second),
 			fmt.Sprintf("  sums digest:      sha256 %s of %s, the bytes a signature covers", sumOf(rel.sums), SumsFile))
 	} else {
 		lines = append(lines, fmt.Sprintf("  digest:           sha256 %s of %s, the bytes a signature covers", sumOf(rel.sums), SumsFile))

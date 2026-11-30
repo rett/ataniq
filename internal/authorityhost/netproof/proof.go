@@ -6,8 +6,10 @@
 //
 // What the proof shows. Prove reads the unit's settings with systemctl show
 // and requires: IPAccounting=no, so no accounting program is attached; empty
-// IPIngressFilterPath and IPEgressFilterPath, so systemd attaches no program
-// of the owner's own; IPAddressDeny equal to any (systemctl prints it as the
+// IPIngressFilterPath and IPEgressFilterPath, and an empty BPFProgram, so
+// systemd attaches no program of the owner's own (BPFProgram= attaches
+// pinned programs of any cgroup type, cgroup_skb ingress and egress
+// included); IPAddressDeny equal to any (systemctl prints it as the
 // set 0.0.0.0/0 ::/0); IPAddressAllow equal, as a whole set, to the one given
 // address with its full prefix; an empty RestrictNetworkInterfaces, so systemd
 // attaches no interface filter (a cgroup_skb program too, which would count as
@@ -15,8 +17,8 @@
 // /proc/MAINPID/cgroup, is the unit's ControlGroup. It walks the unit's
 // parent slices, from its Slice up to -.slice, with systemctl show of each,
 // and requires that none of them sets IPAddressAllow, IPAddressDeny,
-// IPIngressFilterPath or IPEgressFilterPath, or has IPAccounting other than
-// no, and that the slices are, from the top down, the folders of the unit's
+// IPIngressFilterPath, IPEgressFilterPath or BPFProgram, or has IPAccounting
+// other than no, and that the slices are, from the top down, the folders of the unit's
 // ControlGroup. It then asks the kernel,
 // with BPF_PROG_QUERY on that cgroup2 directory, which programs are attached
 // there for BPF_CGROUP_INET_INGRESS and BPF_CGROUP_INET_EGRESS, and requires at
@@ -28,9 +30,9 @@
 // attached to the unit's cgroup in both directions, with their ids, tags and
 // names. It does not say who attached them or what they filter: that they are
 // systemd's firewall programs and that they let through only the given
-// address rests on the settings check (with accounting and custom filters
-// off and no interface restriction, systemd attaches nothing else of that
-// type to the unit's cgroup), not on the kernel. The query is of programs
+// address rests on the settings check (with accounting, custom filters and
+// BPFProgram off and no interface restriction, systemd attaches nothing else
+// of that type to the unit's cgroup), not on the kernel. The query is of programs
 // attached to that cgroup itself (flags 0), not of programs inherited from
 // parent cgroups. The allow list of a parent slice is added by systemd to the
 // unit's program, and
@@ -61,12 +63,12 @@ var ErrRefused = errors.New("netproof refused")
 
 // ShowProperties is the list of properties the proof asks systemctl show for,
 // as one --property= argument. The output must hold exactly these, once each.
-const ShowProperties = "Id,InvocationID,MainPID,ControlGroup,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,IPAddressDeny,IPAddressAllow,RestrictNetworkInterfaces"
+const ShowProperties = "Id,InvocationID,MainPID,ControlGroup,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow,RestrictNetworkInterfaces"
 
 // SliceProperties is the list of properties the proof asks systemctl show
 // for of each parent slice, as one --property= argument. The output must
 // hold exactly these, once each.
-const SliceProperties = "Id,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,IPAddressDeny,IPAddressAllow"
+const SliceProperties = "Id,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow"
 
 // RootSlice is the slice at the top of every unit's slices.
 const RootSlice = "-.slice"
@@ -201,7 +203,7 @@ func Prove(src Source, unitID string, allow netip.Addr) (string, error) {
 	for _, sl := range strings.Fields(before.slices) {
 		slices = append(slices, field(sl))
 	}
-	fmt.Fprintf(&b, "netproof slices: %s; none sets an address list, a filter path or accounting\n", strings.Join(slices, " "))
+	fmt.Fprintf(&b, "netproof slices: %s; none sets an address list, a filter path, a BPF program or accounting\n", strings.Join(slices, " "))
 	writeDirection(&b, "ingress", got.Ingress)
 	writeDirection(&b, "egress", got.Egress)
 	b.WriteString("netproof not shown: that these programs are systemd's and pass only that address; that rests on the settings check\n")
@@ -240,10 +242,10 @@ func settings(src Source, unitID string, want netip.Prefix, when string) (unit, 
 
 // parentSlices walks the slices from slice up to RootSlice, reading each with
 // ShowSlice, and returns them in that order. Each must name itself, parse as
-// a whole, and set no address list, no filter path and no accounting: systemd
-// adds a parent's allow and deny lists to the unit's own program and attaches
-// the parent's own programs to the parent's cgroup, none of which the unit's
-// settings or the query of its cgroup shows.
+// a whole, and set no address list, no filter path, no BPF program and no
+// accounting: systemd adds a parent's allow and deny lists to the unit's own
+// program and attaches the parent's own programs to the parent's cgroup,
+// none of which the unit's settings or the query of its cgroup shows.
 func parentSlices(src Source, slice, when string) ([]string, error) {
 	var chain []string
 	seen := map[string]bool{}
@@ -293,9 +295,9 @@ func checkSlice(out, slice, when string) (string, error) {
 	if v := p["IPAccounting"]; v != "no" {
 		return "", refuse("the parent slice %s has IPAccounting %s, not no", field(slice), field(v))
 	}
-	for _, key := range []string{"IPAddressAllow", "IPAddressDeny", "IPIngressFilterPath", "IPEgressFilterPath"} {
+	for _, key := range []string{"IPAddressAllow", "IPAddressDeny", "IPIngressFilterPath", "IPEgressFilterPath", "BPFProgram"} {
 		if v := p[key]; v != "" {
-			return "", refuse("the parent slice %s sets %s to %s: a parent slice may set no address setting", field(slice), key, field(v))
+			return "", refuse("the parent slice %s sets %s to %s: a parent slice may set no address setting and no BPF program", field(slice), key, field(v))
 		}
 	}
 	return p["Slice"], nil
@@ -321,7 +323,7 @@ func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error)
 	if v := p["IPAccounting"]; v != "no" {
 		return unit{}, refuse("IPAccounting is %s, not no: accounting programs would count as filters", field(v))
 	}
-	for _, key := range []string{"IPIngressFilterPath", "IPEgressFilterPath"} {
+	for _, key := range []string{"IPIngressFilterPath", "IPEgressFilterPath", "BPFProgram"} {
 		if v := p[key]; v != "" {
 			return unit{}, refuse("%s is %s, not empty: a program of its own would count as a filter", key, field(v))
 		}

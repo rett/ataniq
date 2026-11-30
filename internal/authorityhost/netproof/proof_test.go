@@ -30,6 +30,7 @@ func goodShow() map[string]string {
 		"IPAccounting":              "no",
 		"IPIngressFilterPath":       "",
 		"IPEgressFilterPath":        "",
+		"BPFProgram":                "",
 		"IPAddressDeny":             "0.0.0.0/0 ::/0",
 		"IPAddressAllow":            "192.0.2.4/32",
 		"RestrictNetworkInterfaces": "",
@@ -44,6 +45,7 @@ func goodSlice(id, parent string) map[string]string {
 		"IPAccounting":        "no",
 		"IPIngressFilterPath": "",
 		"IPEgressFilterPath":  "",
+		"BPFProgram":          "",
 		"IPAddressDeny":       "",
 		"IPAddressAllow":      "",
 	}
@@ -176,7 +178,7 @@ func TestNetproofProveHappyPath(t *testing.T) {
 		t.Errorf("queried %q", src.queried)
 	}
 	wantReport := "netproof ok: unit " + testUnit + " invocation " + testInv + " cgroup " + testCg + " allow 192.0.2.4/32\n" +
-		"netproof slices: system.slice -.slice; none sets an address list, a filter path or accounting\n" +
+		"netproof slices: system.slice -.slice; none sets an address list, a filter path, a BPF program or accounting\n" +
 		"netproof ingress: flags multi id 41 tag a102030405060708 name sd_fw_ingress\n" +
 		"netproof egress: flags multi id 42 tag 090a0b0c0d0e0f10 name sd_fw_egress\n" +
 		"netproof not shown: that these programs are systemd's and pass only that address; that rests on the settings check\n"
@@ -229,6 +231,8 @@ func TestNetproofProveRefusesSettings(t *testing.T) {
 		{"accounting empty", func(p map[string]string) { p["IPAccounting"] = "" }, "", "IPAccounting"},
 		{"ingress filter path", func(p map[string]string) { p["IPIngressFilterPath"] = "/sys/fs/bpf/x" }, "", "IPIngressFilterPath"},
 		{"egress filter path", func(p map[string]string) { p["IPEgressFilterPath"] = "/sys/fs/bpf/y" }, "", "IPEgressFilterPath"},
+		{"a BPF program", func(p map[string]string) { p["BPFProgram"] = "egress:/sys/fs/bpf/z" }, "", "BPFProgram is egress:/sys/fs/bpf/z, not empty"},
+		{"two BPF programs", func(p map[string]string) { p["BPFProgram"] = "ingress:/sys/fs/bpf/x egress:/sys/fs/bpf/y" }, "", "BPFProgram"},
 		{"deny empty", func(p map[string]string) { p["IPAddressDeny"] = "" }, "", "IPAddressDeny"},
 		{"deny IPv4 only", func(p map[string]string) { p["IPAddressDeny"] = "0.0.0.0/0" }, "", "IPAddressDeny"},
 		{"deny IPv6 only", func(p map[string]string) { p["IPAddressDeny"] = "::/0" }, "", "IPAddressDeny"},
@@ -269,6 +273,7 @@ func TestNetproofProveRefusesSettings(t *testing.T) {
 		{"control group not below the slice", func(p map[string]string) { p["ControlGroup"] = "/user.slice/" + testUnit }, "", "the path of the unit's slices"},
 		{"control group of another unit", func(p map[string]string) { p["ControlGroup"] = "/system.slice/other.service" }, "", "the path of the unit's slices"},
 		{"missing key", func(p map[string]string) { delete(p, "IPAccounting") }, "", "missing show property"},
+		{"no BPFProgram line", func(p map[string]string) { delete(p, "BPFProgram") }, "", "missing show property"},
 		{"unknown key", nil, render(goodShow()) + "IPAddressAllowExtra=x\n", "unexpected show property"},
 		{"repeated key", nil, render(goodShow()) + "IPAddressAllow=192.0.2.4/32\n", "duplicate show property"},
 		{"key with a comma", nil, render(goodShow()) + "IPAddressDeny,IPAddressAllow=x\n", "unexpected show property"},
@@ -411,6 +416,8 @@ func TestNetproofProveRefusesParentSlices(t *testing.T) {
 		{"deny on the root", RootSlice, set("IPAddressDeny", "10.0.0.0/8"), "", "sets IPAddressDeny"},
 		{"ingress filter on system.slice", "system.slice", set("IPIngressFilterPath", "/sys/fs/bpf/x"), "", "sets IPIngressFilterPath"},
 		{"egress filter on the root", RootSlice, set("IPEgressFilterPath", "/sys/fs/bpf/y"), "", "sets IPEgressFilterPath"},
+		{"a BPF program on system.slice", "system.slice", set("BPFProgram", "ingress:/sys/fs/bpf/x"), "", "sets BPFProgram"},
+		{"a BPF program on the root", RootSlice, set("BPFProgram", "egress:/sys/fs/bpf/y"), "", "sets BPFProgram"},
 		{"accounting on system.slice", "system.slice", set("IPAccounting", "yes"), "", "IPAccounting yes"},
 		{"accounting on the root", RootSlice, set("IPAccounting", "yes"), "", "IPAccounting yes"},
 		{"accounting unknown", "system.slice", set("IPAccounting", ""), "", "IPAccounting"},
@@ -420,6 +427,7 @@ func TestNetproofProveRefusesParentSlices(t *testing.T) {
 		{"a parent of the root", RootSlice, set("Slice", "system.slice"), "", "names the parent"},
 		{"parent name not plain", "system.slice", set("Slice", "a b.slice"), "", "not a plain slice name"},
 		{"missing key", "system.slice", func(p map[string]string) { delete(p, "IPAddressDeny") }, "", "missing show property"},
+		{"no BPFProgram line", RootSlice, func(p map[string]string) { delete(p, "BPFProgram") }, "", "missing show property"},
 		{"unit key", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "MainPID=1\n", "unexpected show property"},
 		{"repeated key", RootSlice, nil, renderSlice(goodSlice(RootSlice, "")) + "Slice=\n", "duplicate show property"},
 		{"key with a comma", RootSlice, nil, renderSlice(goodSlice(RootSlice, "")) + "Id,Slice=x\n", "unexpected show property"},

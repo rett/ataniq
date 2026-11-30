@@ -14,9 +14,9 @@ import (
 // compareFixture is a live release rel1 in releases/, which current points
 // at, and a stage of rel2 in a folder outside the root, both written as
 // releaseIn writes them. The stage's MANIFEST is the live one with its id
-// and counter lines changed, and the service unit of both names its own
-// release, so that the only change the two have that is not expected is
-// bin/app ("app of <id>"), and none with secondBuilder.
+// and counter lines changed, the service unit of both names its own
+// release, and bin/app is the live one, so that the two have no change that
+// is not expected; changeApp changes the stage's program.
 type compareFixture struct {
 	e     *env
 	live  string
@@ -41,10 +41,18 @@ func newCompareFixture(t *testing.T) *compareFixture {
 	f.setLive("etc/systemd/app.service", unitOf(rel1), 0o644)
 	f.setStage(ManifestFile, stageManifest(), 0o644)
 	f.setStage("etc/systemd/app.service", unitOf(rel2), 0o644)
+	f.setStage("bin/app", "app of "+rel1+"\n", 0o755)
 	if err := os.Symlink("releases/"+rel1, filepath.Join(e.root, BaseDir, "current")); err != nil {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// changeApp makes the stage's bin/app its own program, a changed file of
+// bin/.
+func (f *compareFixture) changeApp() {
+	f.e.t.Helper()
+	f.setStage("bin/app", "app of "+rel2+"\n", 0o755)
 }
 
 func (f *compareFixture) setLive(p, content string, perm os.FileMode) {
@@ -198,6 +206,7 @@ func wantCompareFailed(t *testing.T, err error, code string) {
 // changed program is listed as changed, unexpected, and never shown.
 func TestCompareExpectedClasses(t *testing.T) {
 	f := newCompareFixture(t)
+	f.changeApp()
 	c := f.mustCompare(false)
 	if c.liveID != rel1 || c.newID != rel2 {
 		t.Fatalf("ids %q %q", c.liveID, c.newID)
@@ -236,37 +245,104 @@ func TestCompareExpectedClasses(t *testing.T) {
 	}
 }
 
-// TestCompareBinWithSecondBuilder: with the archive digest matched by a
-// second builder a changed program is expected, and the comparison holds no
-// unexpected change; an added or removed program stays unexpected.
+// TestCompareBinWithSecondBuilder: with the archive's digest the second
+// builder's, every change is expected: a changed, added or removed program,
+// a changed, added or removed text file of etc/ or share/, a change of mode
+// alone, a MANIFEST and a unit that differ beyond their ids, and a folder
+// that became a file. None is shown as a diff, and the comparison says
+// that every change is explained by a matching second build. Without it
+// the same changes are unexpected.
 func TestCompareBinWithSecondBuilder(t *testing.T) {
 	f := newCompareFixture(t)
+	f.changeApp()
 	c := f.mustCompare(true)
 	wantChanges(t, c, map[string]bool{
 		"changed " + ManifestFile:         true,
 		"changed etc/systemd/app.service": true,
 		"changed bin/app":                 true,
 	})
-	if ch := c.find("bin/app", false); ch.why != "the archive digest matched a second builder's" {
+	if ch := c.find("bin/app", false); ch.why != "the archive's sha256 is the second builder's" {
 		t.Errorf("bin/app: %+v", ch)
 	}
-	if l := c.lines(); l[len(l)-1] != "stage: no unexpected change" {
+	if l := c.lines(); l[len(l)-1] != "stage: every change is explained by a matching second build" {
 		t.Errorf("last line %q", l[len(l)-1])
 	}
 
 	f.setStage("bin/new-tool", "new\n", 0o755)
 	f.remove(f.stage, PackageStepProgram)
-	c = f.mustCompare(true)
-	wantChanges(t, c, map[string]bool{
+	f.setStage("etc/added.conf", "a = 1\n", 0o644)
+	f.remove(f.stage, StopList)
+	f.setLive("share/notes.txt", "old\n", 0o644)
+	f.setStage("share/notes.txt", "new\n", 0o644)
+	f.setStage(HealthCmd, "health-probe http://127.0.0.1/healthz\n", 0o755)
+	f.setStage(ManifestFile, strings.Replace(stageManifest(), "package_snapshot: snap", "package_snapshot: other", 1), 0o644)
+	f.setStage("etc/systemd/app.service", unitOf(rel2)+"User=root\n", 0o644)
+	f.setLive("share/thing/inner", "in\n", 0o644)
+	f.setStage("share/thing", "now a file\n", 0o644)
+	all := map[string]bool{
 		"changed " + ManifestFile:         true,
 		"changed etc/systemd/app.service": true,
 		"changed bin/app":                 true,
-		"added bin/new-tool":              false,
-		"removed " + PackageStepProgram:   false,
-	})
-	if ch := c.find("bin/new-tool", false); ch.why != "executable" || ch.diff != nil {
+		"added bin/new-tool":              true,
+		"removed " + PackageStepProgram:   true,
+		"added etc/added.conf":            true,
+		"removed " + StopList:             true,
+		"changed share/notes.txt":         true,
+		"mode changed " + HealthCmd:       true,
+		"removed folder share/thing":      true,
+		"removed share/thing/inner":       true,
+		"added share/thing":               true,
+	}
+	c = f.mustCompare(true)
+	wantChanges(t, c, all)
+	for _, ch := range c.changes {
+		if ch.diff != nil || !strings.Contains(ch.why, "the archive's sha256 is the second builder's") && ch.path != ManifestFile {
+			t.Errorf("%s: %+v", ch.path, ch)
+		}
+	}
+	if ch := c.find("bin/new-tool", false); ch.why != "executable; the archive's sha256 is the second builder's" {
 		t.Errorf("bin/new-tool: %+v", ch)
 	}
+	if c.unexpected() != 0 || !c.explained {
+		t.Errorf("%d unexpected, explained %v", c.unexpected(), c.explained)
+	}
+	if got := c.counts(); got != "every change is explained by a matching second build (12 changes, none shown as a diff)" {
+		t.Errorf("counts %q", got)
+	}
+
+	c = f.mustCompare(false)
+	for k := range all {
+		all[k] = false
+	}
+	all["changed etc/systemd/app.service"] = false
+	wantChanges(t, c, all)
+	if c.explained || c.unexpected() != len(all) {
+		t.Errorf("without the second build: %d unexpected, explained %v", c.unexpected(), c.explained)
+	}
+}
+
+// TestCompareSecondBuilderPastEveryBound: with a matching second build a
+// share/ file rewritten past every bound of a diff (more cells, lines and
+// bytes than a diff may hold, and a copy over maxShownFile) is expected and
+// shown without a diff; without it the same release fails compare-failed.
+func TestCompareSecondBuilderPastEveryBound(t *testing.T) {
+	f := newCompareFixture(t)
+	var live, staged strings.Builder
+	for i := 0; i < 1100; i++ {
+		live.WriteString("a" + strconv.Itoa(i) + "\n")
+		staged.WriteString("b" + strconv.Itoa(i) + strings.Repeat("x", maxLine) + "\n")
+	}
+	f.setLive("share/ah-fetch", live.String(), 0o644)
+	f.setStage("share/ah-fetch", staged.String(), 0o644)
+	f.setStage("share/huge.txt", strings.Repeat("x\n", maxShownFile), 0o644)
+	c := f.mustCompare(true)
+	for _, p := range []string{"share/ah-fetch", "share/huge.txt"} {
+		if ch := c.find(p, false); ch == nil || !ch.expected || ch.diff != nil || ch.why != explainedWhy {
+			t.Errorf("%s: %+v", p, ch)
+		}
+	}
+	_, err := f.compare(false)
+	wantNotShownWhole(t, err, "share/ah-fetch")
 }
 
 // TestCompareModeOnly: a file whose bytes are the same and whose execute
@@ -279,10 +355,9 @@ func TestCompareModeOnly(t *testing.T) {
 	f.setStage("etc/systemd/app.service", unitOf(rel2), 0o755)
 	f.setStage(NoAICheckProgram, "#!/bin/sh\nexit 0\n", 0o644)
 	f.setStage(ReloadList, "reload-units\nreload-more\n", 0o755)
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
 		"changed " + ManifestFile:          true,
-		"changed bin/app":                  true,
 		"mode changed " + HealthCmd:        false,
 		"mode changed " + NoAICheckProgram: false,
 		"changed etc/systemd/app.service":  false,
@@ -315,11 +390,10 @@ func TestCompareAddedAndRemoved(t *testing.T) {
 	}
 	f.remove(f.stage, StopList)
 	f.setLive("share/old/notes.txt", "old\n", 0o644)
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
 		"changed " + ManifestFile:         true,
 		"changed etc/systemd/app.service": true,
-		"changed bin/app":                 true,
 		"added etc/added.conf":            false,
 		"added folder lib":                false,
 		"added lib/extra":                 false,
@@ -345,11 +419,10 @@ func TestCompareFolderBecomesFile(t *testing.T) {
 	f := newCompareFixture(t)
 	f.setLive("share/thing/inner", "in\n", 0o644)
 	f.setStage("share/thing", "now a file\n", 0o644)
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
 		"changed " + ManifestFile:         true,
 		"changed etc/systemd/app.service": true,
-		"changed bin/app":                 true,
 		"removed folder share/thing":      false,
 		"added share/thing":               false,
 		"removed share/thing/inner":       false,
@@ -364,10 +437,9 @@ func TestCompareUnitDiffersBeyondID(t *testing.T) {
 	f.setStage("etc/systemd/app.service", unitOf(rel2)+"User=root\n", 0o644)
 	f.setStage("etc/systemd/other.service", "[Service]\nExecStart=/opt/authority-host/releases/"+rel2+"/bin/app\n", 0o644)
 	f.setLive("etc/systemd/other.service", "[Service]\nExecStart=/opt/authority-host/releases/0000-0000000/bin/app\n", 0o644)
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
 		"changed " + ManifestFile:           true,
-		"changed bin/app":                   true,
 		"changed etc/systemd/app.service":   false,
 		"changed etc/systemd/other.service": false,
 	})
@@ -401,7 +473,7 @@ func TestCompareManifestBeyondIDCounter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCompareFixture(t)
 			f.setStage(ManifestFile, tc.manifest, 0o644)
-			c := f.mustCompare(true)
+			c := f.mustCompare(false)
 			ch := c.find(ManifestFile, false)
 			if ch == nil || ch.expected || ch.kind != changeChanged {
 				t.Fatalf("MANIFEST: %+v", ch)
@@ -426,7 +498,7 @@ func TestCompareManifestCommitLine(t *testing.T) {
 	t.Run("expected", func(t *testing.T) {
 		f := newCompareFixture(t)
 		f.setStage(ManifestFile, newCommit, 0o644)
-		c := f.mustCompare(true)
+		c := f.mustCompare(false)
 		ch := c.find(ManifestFile, false)
 		if ch == nil || !ch.expected || ch.why != "only its id, counter and commit lines differ" || ch.diff != nil {
 			t.Fatalf("MANIFEST: %+v", ch)
@@ -439,7 +511,7 @@ func TestCompareManifestCommitLine(t *testing.T) {
 		f := newCompareFixture(t)
 		f.setLive(ManifestFile, strings.Replace(liveManifest, "commit: aaaaaaa0123456789", "commit: ddddddd0123456789", 1), 0o644)
 		f.setStage(ManifestFile, newCommit, 0o644)
-		c := f.mustCompare(true)
+		c := f.mustCompare(false)
 		ch := c.find(ManifestFile, false)
 		if ch == nil || ch.expected || ch.kind != changeChanged || len(ch.diff) < 4 {
 			t.Fatalf("MANIFEST: %+v", ch)
@@ -458,7 +530,7 @@ func TestCompareDiffEscapesControlBytes(t *testing.T) {
 	f.setLive("share/table.txt", "a\tb\n", 0o644)
 	f.setStage("share/table.txt", "a\tc \\ d\n", 0o644)
 	f.setLive("etc/a\x1b[2Jb", "x\n", 0o644)
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	noRawBytes(t, c)
 	want := "--- live/share/table.txt\n+++ new/share/table.txt\n@@ -1,1 +1,1 @@\n-a\\x09b\n+a\\x09c \\x5c d"
 	if got := strings.Join(c.find("share/table.txt", false).diff, "\n"); got != want {
@@ -483,7 +555,7 @@ func TestCompareControlBytesNotShown(t *testing.T) {
 	f.setLive("share/msg", "caf\xc3\xa9\n", 0o644)
 	f.setStage("share/msg", "cafe\n", 0o644)
 	f.setStage("share/crlf", "line\r\n", 0o644)
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	noRawBytes(t, c)
 	for _, p := range []string{"etc/banner", "share/msg", "share/crlf"} {
 		ch := c.find(p, false)
@@ -548,7 +620,7 @@ func TestCompareReadFailure(t *testing.T) {
 		if err := os.RemoveAll(f.live); err != nil {
 			t.Fatal(err)
 		}
-		c, err := f.compare(true)
+		c, err := f.compare(false)
 		if c != nil {
 			t.Fatalf("a list: %v", c.lines())
 		}
@@ -557,7 +629,7 @@ func TestCompareReadFailure(t *testing.T) {
 	t.Run("live release does not verify", func(t *testing.T) {
 		f := newCompareFixture(t)
 		f.e.write(filepath.Join(f.live, ReloadList), "changed after its sums\n", 0o644)
-		c, err := f.compare(true)
+		c, err := f.compare(false)
 		if c != nil {
 			t.Fatalf("a list: %v", c.lines())
 		}
@@ -568,7 +640,7 @@ func TestCompareReadFailure(t *testing.T) {
 		cur := filepath.Join(f.e.root, BaseDir, "current")
 		os.Remove(cur)
 		os.Symlink("/etc", cur)
-		c, err := f.compare(true)
+		c, err := f.compare(false)
 		if c != nil {
 			t.Fatalf("a list: %v", c.lines())
 		}
@@ -587,7 +659,7 @@ func (f *compareFixture) compareStageOpenFirst(change func()) (*comparison, erro
 		f.e.t.Fatal(err)
 	}
 	defer s.closeRoots()
-	return s.compareWithCurrent(staged, true)
+	return s.compareWithCurrent(staged, false)
 }
 
 // openLive opens and verifies the live release; the test closes it.
@@ -653,7 +725,7 @@ func TestCompareOverBudget(t *testing.T) {
 	})
 	t.Run("switcher budget spent", func(t *testing.T) {
 		f := newCompareFixture(t)
-		c, err := f.compare(true, func(s *Switcher) {
+		c, err := f.compare(false, func(s *Switcher) {
 			s.budget = &budget{lim: s.cfg.Limits, deadline: now, now: func() time.Time { return now }}
 		})
 		if c != nil {
@@ -670,7 +742,7 @@ func TestCompareNoCurrent(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.e.root, BaseDir, "current")); err != nil {
 		t.Fatal(err)
 	}
-	c := f.mustCompare(true)
+	c := f.mustCompare(false)
 	if c.liveID != "" {
 		t.Fatalf("live %q", c.liveID)
 	}
@@ -721,43 +793,128 @@ type failWriter struct{}
 
 func (failWriter) Write(p []byte) (int, error) { return 0, errors.New("no space left on device") }
 
-// TestCompareDiffBounds: a diff longer than its bound is cut, and says how
-// many lines are not shown; past the comparison's bound a diff is left out
-// and the line says so; the changes are all listed whatever is shown.
-func TestCompareDiffBounds(t *testing.T) {
-	f := newCompareFixture(t)
-	var long strings.Builder
-	for i := 0; i < maxDiffLines*2; i++ {
-		long.WriteString("line " + strconv.Itoa(i) + "\n")
+// wantNotShownWhole fails the test unless err is the compare-failed of a
+// diff of p that passes a bound, naming the path and every word of bound.
+func wantNotShownWhole(t *testing.T, err error, p string, bound ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the comparison passed")
 	}
-	f.setStage("share/long.txt", long.String(), 0o644)
-	n := maxShownDiffLines/maxDiffLines + 2
-	for i := 0; i < n; i++ {
-		f.setStage("share/many/"+strconv.Itoa(1000+i), long.String(), 0o644)
+	code, detail := codeOf(err)
+	if code != CodeCompareFailed {
+		t.Fatalf("code %s, want %s: %v", code, CodeCompareFailed, err)
 	}
-	f.setStage("share/huge.txt", strings.Repeat("x\n", maxShownFile), 0o644)
-	c := f.mustCompare(true)
-	noRawBytes(t, c)
-	ch := c.find("share/long.txt", false)
-	if len(ch.diff) != maxDiffLines+1 || ch.diff[maxDiffLines] != "... "+strconv.Itoa(maxDiffLines*2+3-maxDiffLines)+" more lines of this diff are not shown" {
-		t.Errorf("long: %d lines, last %q", len(ch.diff), ch.diff[len(ch.diff)-1])
-	}
-	shown, left := 0, 0
-	for _, ch := range c.changes {
-		shown += len(ch.diff)
-		if strings.Contains(ch.why, "this comparison has shown its") {
-			left++
+	for _, want := range append([]string{"cannot be shown whole, so nothing may be signed: the diff of " + p + " "}, bound...) {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail %q lacks %q", detail, want)
 		}
 	}
-	if shown > maxShownDiffLines+n+1 || left == 0 {
-		t.Errorf("%d diff lines shown, %d left out", shown, left)
+	if strings.Count(err.Error(), CodeCompareFailed) != 1 {
+		t.Errorf("the code is repeated: %v", err)
 	}
-	if ch := c.find("share/huge.txt", false); ch == nil || ch.diff != nil || !strings.Contains(ch.why, "not shown") {
-		t.Errorf("huge: %+v", ch)
+}
+
+// numbered is n lines "line I", each as long as width (at least).
+func numbered(n, width int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		l := "line " + strconv.Itoa(i)
+		if len(l) < width {
+			l += strings.Repeat("x", width-len(l))
+		}
+		b.WriteString(l + "\n")
 	}
-	if c.unexpected() != n+3 { // and the folder share/many
-		t.Errorf("%d unexpected, want %d", c.unexpected(), n+3)
-	}
+	return b.String()
+}
+
+// TestCompareDiffBounds: a diff is shown whole or the comparison fails with
+// compare-failed, naming the path and the bound it would pass: a copy over
+// maxShownFile, a diff over maxDiffCells, over maxDiffLines or maxDiffBytes
+// of one file, or past maxShownDiffLines of the comparison. Up to each
+// bound the diff is shown whole, and nothing is ever cut.
+func TestCompareDiffBounds(t *testing.T) {
+	// Each added file's diff is its lines and the two header lines and the
+	// hunk line.
+	const extra = 3
+	t.Run("a file at the bounds is shown whole", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/long.txt", numbered(maxDiffLines-extra, 0), 0o644)
+		f.setStage("share/wide.txt", numbered(maxDiffBytes/maxLine-extra, maxLine-1), 0o644)
+		c := f.mustCompare(false)
+		noRawBytes(t, c)
+		if ch := c.find("share/long.txt", false); ch == nil || len(ch.diff) != maxDiffLines || ch.why != "" {
+			t.Errorf("long: %+v", ch)
+		}
+		if ch := c.find("share/wide.txt", false); ch == nil || len(ch.diff) != maxDiffBytes/maxLine {
+			t.Errorf("wide: %+v", ch)
+		}
+		for _, l := range c.lines() {
+			if strings.Contains(l, "not shown") {
+				t.Errorf("a line says something is not shown: %q", l)
+			}
+		}
+	})
+	t.Run("lines of one file", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/long.txt", numbered(maxDiffLines-extra+1, 0), 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "share/long.txt", strconv.Itoa(maxDiffLines+1)+" lines", "more than the "+strconv.Itoa(maxDiffLines)+" of one file's diff")
+	})
+	t.Run("bytes of one file", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/wide.txt", numbered(maxDiffBytes/maxLine+1, maxLine-1), 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "share/wide.txt", "bytes, more than the "+strconv.Itoa(maxDiffBytes)+" of one file's diff")
+	})
+	t.Run("lines of the comparison", func(t *testing.T) {
+		f := newCompareFixture(t)
+		n := maxShownDiffLines/maxDiffLines + 1
+		for i := 0; i < n; i++ {
+			f.setStage("share/many/"+strconv.Itoa(1000+i), numbered(maxDiffLines-extra, 0), 0o644)
+		}
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "share/many/"+strconv.Itoa(1000+n-1), "past the "+strconv.Itoa(maxShownDiffLines)+" diff lines of one comparison", "("+strconv.Itoa(maxShownDiffLines)+" shown before it)")
+	})
+	t.Run("a copy over the file bound", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive("share/huge.txt", "small\n", 0o644)
+		f.setStage("share/huge.txt", strings.Repeat("x\n", maxShownFile), 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "share/huge.txt", "larger than "+strconv.Itoa(maxShownFile)+" bytes")
+	})
+	t.Run("a live copy over the file bound", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive("etc/huge.conf", strings.Repeat("x\n", maxShownFile), 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "etc/huge.conf", "larger than "+strconv.Itoa(maxShownFile)+" bytes")
+	})
+	t.Run("a line over the line bound", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive("etc/app.conf", "a\nb\n", 0o644)
+		f.setStage("etc/app.conf", "a\n"+strings.Repeat("y", maxLine)+"\n", 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "etc/app.conf", "holds 1 lines longer than the "+strconv.Itoa(maxLine)+" bytes a diff line shows")
+	})
+	t.Run("a tab makes a line longer once escaped", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/tabs.txt", strings.Repeat("\t", maxLine/4+1)+"\n", 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "share/tabs.txt", "longer than the "+strconv.Itoa(maxLine)+" bytes")
+	})
+	t.Run("the cells of a diff", func(t *testing.T) {
+		// Codex's case: a shipped helper replaced by as many lines, none
+		// in common, short enough to pass the file bound.
+		f := newCompareFixture(t)
+		var live, staged strings.Builder
+		for i := 0; i < 1100; i++ {
+			live.WriteString("a" + strconv.Itoa(i) + "\n")
+			staged.WriteString("b" + strconv.Itoa(i) + "\n")
+		}
+		f.setLive("share/ah-fetch", live.String(), 0o644)
+		f.setStage("share/ah-fetch", staged.String(), 0o644)
+		_, err := f.compare(false)
+		wantNotShownWhole(t, err, "share/ah-fetch", "more than "+strconv.Itoa(maxDiffCells)+" cells")
+	})
 }
 
 // TestCompareUnifiedDiff: the hunks of a diff, with their context, a
@@ -771,8 +928,8 @@ func TestCompareUnifiedDiff(t *testing.T) {
 	b[1] = "two\n"
 	b = append(b[:15], b[16:]...)
 	b[len(b)-1] = "end"
-	got, ok := unifiedDiff("f", a, b)
-	if !ok {
+	got, long, ok := unifiedDiff("f", a, b)
+	if !ok || long != 0 {
 		t.Fatal("too large")
 	}
 	want := []string{
@@ -783,7 +940,7 @@ func TestCompareUnifiedDiff(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("diff\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if _, ok := unifiedDiff("f", []string{"same\n"}, []string{"same\n"}); !ok {
+	if _, _, ok := unifiedDiff("f", []string{"same\n"}, []string{"same\n"}); !ok {
 		t.Error("no diff of equal files")
 	}
 	big := make([]string, 2000)
@@ -791,7 +948,7 @@ func TestCompareUnifiedDiff(t *testing.T) {
 	for i := range big {
 		big[i], other[i] = "a"+strconv.Itoa(i)+"\n", "b"+strconv.Itoa(i)+"\n"
 	}
-	if _, ok := unifiedDiff("f", big, other); ok {
+	if _, _, ok := unifiedDiff("f", big, other); ok {
 		t.Error("a diff over maxDiffCells was made")
 	}
 }
@@ -800,6 +957,7 @@ func TestCompareUnifiedDiff(t *testing.T) {
 // once, and the count of unexpected changes is the number of them.
 func TestCompareLosesNoChange(t *testing.T) {
 	f := newCompareFixture(t)
+	f.changeApp()
 	want := map[string]bool{
 		"changed " + ManifestFile:         true,
 		"changed etc/systemd/app.service": true,

@@ -74,6 +74,11 @@ const (
 	CodeCompareFailed      = "compare-failed"      // stage: the comparison with the live release could not be made whole (a read, a bound or a write failed), so nothing may be signed
 )
 
+// CodeBuilderDigestMismatch: a stage's archive does not have the SHA-256
+// --second-builder-digest gives, so it is not the archive the second
+// builder made.
+const CodeBuilderDigestMismatch = "builder-digest-mismatch"
+
 // failure is an error with a stable code and a detail made only of fixed
 // words and identifiers quoted by q.
 type failure struct {
@@ -157,11 +162,17 @@ const maxLine = 512
 // at maxLine bytes ("..." follows when it is cut). Spaces and quotes stay,
 // so a sentence reads as one.
 func EscapeLine(s string) string {
+	line, _ := escapeLine(s)
+	return line
+}
+
+// escapeLine is EscapeLine, and whether it cut s.
+func escapeLine(s string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if b.Len() >= maxLine {
 			b.WriteString("...")
-			break
+			return b.String(), true
 		}
 		if c := s[i]; c < ' ' || c >= 0x7f || c == '\\' {
 			fmt.Fprintf(&b, "\\x%02x", c)
@@ -169,7 +180,7 @@ func EscapeLine(s string) string {
 			b.WriteByte(c)
 		}
 	}
-	return b.String()
+	return b.String(), false
 }
 
 // qargv quotes each word of a command for output, at most maxArgvText bytes

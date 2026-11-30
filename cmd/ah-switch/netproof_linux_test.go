@@ -111,7 +111,7 @@ func TestNetproofUsage(t *testing.T) {
 		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--dry"}, "takes only UNIT and --allow ADDR"},
 		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--from", "/x"}, "takes only UNIT and --allow ADDR"},
 		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--counter-jump", "9"}, "takes only UNIT and --allow ADDR"},
-		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--second-builder-match"}, "only for stage"},
+		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--second-builder-digest", anyDigest}, "only for stage"},
 		{0, []string{"--root", root, "status", "--allow", "192.0.2.4"}, "only for netproof"},
 		{0, []string{"--root", root, "--allow-exec", "--allow", "192.0.2.4", "0001-aaaaaaa"}, "only for netproof"},
 		{0, []string{"--root", root, "stage", "0001-aaaaaaa", "--from", "/x", "--allow", "192.0.2.4"}, "only for netproof"},
@@ -135,9 +135,9 @@ func TestNetproofUsage(t *testing.T) {
 }
 
 // TestNetproofVerb: as root, netproof prints the proof's report and exits 0
-// on a full proof; any refusal (here a parent slice with an allow list, the
-// unit's RestrictNetworkInterfaces, or a bad unit name) exits 1 with the
-// refusal escaped and no report.
+// on a full proof; any refusal (here a parent slice with an allow list or a
+// BPF program, the unit's RestrictNetworkInterfaces or BPFProgram, or a bad
+// unit name) exits 1 with the refusal escaped and no report.
 func TestNetproofVerb(t *testing.T) {
 	h := newFakeHost()
 	useFakeHost(t, h, 0)
@@ -166,6 +166,8 @@ func TestNetproofVerb(t *testing.T) {
 		{"parent slice allow list", npUnit, "sets IPAddressAllow", func(h *fakeHost) { h.slice["system.slice"]["IPAddressAllow"] = "0.0.0.0/0" }},
 		{"root slice accounting", npUnit, "IPAccounting yes", func(h *fakeHost) { h.slice[netproof.RootSlice]["IPAccounting"] = "yes" }},
 		{"interfaces restricted", npUnit, "RestrictNetworkInterfaces", func(h *fakeHost) { h.unit["RestrictNetworkInterfaces"] = "eth0" }},
+		{"a BPF program of the unit", npUnit, "BPFProgram is egress:/sys/fs/bpf/z, not empty", func(h *fakeHost) { h.unit["BPFProgram"] = "egress:/sys/fs/bpf/z" }},
+		{"a BPF program of a parent slice", npUnit, "sets BPFProgram", func(h *fakeHost) { h.slice["system.slice"]["BPFProgram"] = "ingress:/sys/fs/bpf/x" }},
 		{"planted name", npUnit, "names the unit", func(h *fakeHost) { h.unit["Id"] = "x\x1b[2J.service" }},
 		{"bad unit name", "ah-fetch", "plain service name", func(*fakeHost) {}},
 	} {
