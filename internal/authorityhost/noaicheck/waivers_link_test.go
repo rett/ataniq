@@ -117,9 +117,9 @@ func TestWaiverForTheTargetOfALinkDoesNotApply(t *testing.T) {
 	}
 }
 
-// A file reached through a link of a folder is not waived even when the
-// line names the path the walk gave it, the target's own: the folder of the
-// walk (here /etc/profile.d) is a link.
+// A file reached through a link of a folder is not waived, whichever of its
+// two paths a line names: the hit names the path the walk was asked for
+// (here /etc/profile.d is a link), never the target's.
 func TestWaiverForAFileFoundThroughAFolderLinkIsRefused(t *testing.T) {
 	h := sum(unresolvableSource)
 	f := cleanFixture(t)
@@ -128,29 +128,30 @@ func TestWaiverForAFileFoundThroughAFolderLinkIsRefused(t *testing.T) {
 	f.link("etc/profile.d", "/usr/share/profile.d")
 	f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/profile.d/x.sh "+h+"\nenv-source /etc/profile.d/x.sh "+h+"\n")
 	r := newWaiverChecker(f).RunAll(nil)
-	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/usr/share/profile.d/x.sh"}
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/etc/profile.d/x.sh"}
 	if !slices.Contains(r.Hits, hit) {
 		t.Fatalf("no hit: %v", r.Hits)
 	}
-	if got := r.ClassOf(hit); got != ClassFinding || r.ExitStatus() != ExitAIFinding || !contains(r.Notes, refusal(WhyLink, "/usr/share/profile.d/x.sh")) {
+	if got := r.ClassOf(hit); got != ClassFinding || r.ExitStatus() != ExitAIFinding || !contains(r.Notes, refusal(WhyLink, "/etc/profile.d/x.sh")) {
 		t.Errorf("class %q, exit %d, notes %v", got, r.ExitStatus(), r.Notes)
 	}
 }
 
-// The same for a glob: the folder of a sourced glob is a link.
+// The same for a glob: the folder of a sourced glob is a link, and the hit
+// names the match by the glob's folder.
 func TestWaiverForAFileFoundByAGlobThroughAFolderLinkIsRefused(t *testing.T) {
 	h := sum(unresolvableSource)
 	f := cleanFixture(t)
 	f.file("usr/share/app.d/a.conf", unresolvableSource)
 	f.link("etc/app.d", "/usr/share/app.d")
 	f.file("etc/profile.d/x.sh", ". /etc/app.d/*.conf\n")
-	f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/app.d/a.conf "+h+"\n")
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/app.d/a.conf "+h+"\nenv-source /etc/app.d/a.conf "+h+"\n")
 	r := newWaiverChecker(f).RunAll(nil)
-	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/usr/share/app.d/a.conf"}
+	hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/etc/app.d/a.conf"}
 	if !slices.Contains(r.Hits, hit) {
 		t.Fatalf("no hit: %v", r.Hits)
 	}
-	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/usr/share/app.d/a.conf")) {
+	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/etc/app.d/a.conf")) {
 		t.Errorf("class %q, notes %v", got, r.Notes)
 	}
 }
@@ -228,10 +229,22 @@ func TestWaiverRefusedWhenAFolderOrTheFileIsNotRoots(t *testing.T) {
 		f.file("usr/share/x/real.sh", unresolvableSource)
 		f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/x/real.sh "+h+"\n")
 		c := f.checker(waiverLists())
+		// The waiver file is read as its owner's, once; then the trusted
+		// user is another one, so that only the owner of the files the line
+		// names is in question (a trusted user that is another one from the
+		// start would make the waiver file untrusted, and nothing be waived
+		// for that reason).
+		c.TrustedUID = uint32(os.Getuid())
+		if w := c.waivers(); w.problem != "" || len(w.list) != 1 {
+			t.Fatalf("the waiver file is not read: %+v", w)
+		}
 		c.TrustedUID = uint32(os.Getuid()) + 1
 		var r Report
 		within(t, func() { r = c.RunAll(nil) })
-		if got := r.ClassOf(hit); got != ClassFinding {
+		if hasWaiverHit(r, "") {
+			t.Fatalf("the waiver file was refused: %v", r.Hits)
+		}
+		if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyNotRoots, "/usr/share/x/real.sh")) {
 			t.Errorf("class %q, notes %v", got, r.Notes)
 		}
 	})
@@ -255,26 +268,22 @@ func TestWaiverRefusedForALinkPlantedAfterTheRead(t *testing.T) {
 	}
 }
 
-// A file the startup scan reads once is named once: the second name does not
-// add a startup entry (its hits are the first name's), and the log knows both.
+// A file the startup scan reads once is named once: the second name in the
+// same place (no home, or the same home) does not add a startup entry (its
+// hits are the first name's), and the log knows both.
 func TestStartupKeepsOneEntryForAFileAndLogsBothNames(t *testing.T) {
 	f := linkedFixture(t)
-	f.link("home/user/.profile", "/usr/share/x/real.sh")
+	f.link("etc/profile.d/y.sh", "/usr/share/x/real.sh")
 	c := newWaiverChecker(f)
 	startupOnly(t, c)
 	var names []string
 	for _, sf := range c.startup() {
-		if sf.p == "usr/share/x/real.sh" {
+		if sf.at == "/etc/profile.d/x.sh" || sf.at == "/etc/profile.d/y.sh" {
 			names = append(names, sf.at)
 		}
 	}
 	if len(names) != 1 || names[0] != "/etc/profile.d/x.sh" {
 		t.Errorf("one entry for a file read once: %v", names)
-	}
-	for _, name := range []string{"/etc/profile.d/x.sh", "/home/user/.profile"} {
-		if linked, two := c.t.reads.how(name); !linked || two {
-			t.Errorf("%s: linked %v, two names %v; want a link on its way", name, linked, two)
-		}
 	}
 	if linked, two := c.t.reads.how("/usr/share/x/real.sh"); linked || !two {
 		t.Errorf("the target: linked %v, two names %v; want two names", linked, two)
@@ -294,28 +303,38 @@ func TestStartupLogsEachAccessEvenFromTheCache(t *testing.T) {
 			}
 		}
 	})
-	for _, name := range []string{"/etc/profile.d/x.sh", "/etc/profile.d/y.sh"} {
-		if linked, _ := c.t.reads.how(name); !linked {
-			t.Errorf("%s: no link noted", name)
-		}
+	if _, two := c.t.reads.how("/usr/share/x/real.sh"); !two {
+		t.Error("the second access, served from the cache, was not noted")
 	}
 }
 
-// A walker says whether a link was on the way to its start.
-func TestWalkReportsALinkOnTheWayToItsStart(t *testing.T) {
+// A walk names every entry by the spelling of its start, never by the
+// resolved start: a link on the way to the start stays in the name.
+func TestWalkNamesEntriesByTheSpellingOfItsStart(t *testing.T) {
 	f := cleanFixture(t)
 	f.file("usr/share/d/a", "")
 	f.link("etc/d", "/usr/share/d")
 	f.link("etc/up", "/usr/share")
 	f.file("etc/plain/b", "")
+	f.link("etc/lnk", "/usr/share")
 	c := f.checker(waiverLists())
-	for start, want := range map[string]bool{"etc/d": true, "etc/up/d": true, "etc/plain": false, "usr/share/d": false} {
-		var seen []bool
-		if _, err := c.walk(start, 1, func(e *wentry) bool { seen = append(seen, e.linked); return false }); err != nil {
+	for start, want := range map[string]string{
+		"etc/d":              "etc/d/a",
+		"etc/up/d":           "etc/up/d/a",
+		"etc/plain":          "etc/plain/b",
+		"usr/share/d":        "usr/share/d/a",
+		"etc/lnk/../plain":   "etc/lnk/../plain/b", // the kernel's ".." after a link
+		"etc/plain/../plain": "etc/plain/../plain/b",
+	} {
+		var seen []string
+		if _, err := c.walk(start, 1, func(e *wentry) bool { seen = append(seen, e.rel); return false }); err != nil && start != "etc/lnk/../plain" {
 			t.Fatal(err)
 		}
-		if len(seen) == 0 || slices.Contains(seen, !want) {
-			t.Errorf("%s: linked %v, want %v for every entry", start, seen, want)
+		if start == "etc/lnk/../plain" {
+			continue // /usr/share/../plain does not exist in this fixture; the next test reads it
+		}
+		if !slices.Equal(seen, []string{want}) {
+			t.Errorf("%s: entries %v, want %s", start, seen, want)
 		}
 	}
 }

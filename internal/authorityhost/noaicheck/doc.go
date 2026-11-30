@@ -69,10 +69,15 @@
 // a hash.
 //
 // A waiver applies only by one narrow rule (see [Checker.waived]). The path
-// of the hit, exactly as the check reached it, is under /etc or /usr; no
-// part of it is a link, and the check passed through no link to reach it (a
-// link as the file or in a folder of its path, or a folder link at the start
-// of the walk or glob that found it); the file was reached by one name;
+// of the hit is the exact spelling the check followed to read the file, never
+// a cleaned or resolved one: it is absolute, has no '.', '..' or empty part,
+// and is under /etc or /usr; an lstat walk of exactly that spelling shows no
+// link in any part. Every path the check builds from another (a source name,
+// a home's startup files, a relative Caddy import, a glob or a walk below a
+// folder) is built from the spelling of its parent, so a link or an unclean
+// part of the parent stays in the child's name (two homes that reach one
+// folder by different spellings are two homes, whichever comes first in
+// etc/passwd); the file was reached by one name;
 // every folder from the root down, and the file, are owned by root and not
 // writable by group or others (as the waiver file's own folders must be);
 // and the hash matches. Nothing is followed, aliased or judged name by name:

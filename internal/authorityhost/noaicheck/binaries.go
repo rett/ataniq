@@ -104,13 +104,13 @@ func (c *Checker) scanDirectBinaries() {
 	}
 	for _, home := range c.homeFolders() {
 		for _, d := range homeBinDirs {
-			c.lookup(path.Join(home, d))
+			c.lookup(join(home, d))
 		}
 	}
 }
 
-// lookup asks the folder dir (a link is followed) for each name the check
-// knows (see scanDirectBinaries), with one lstat each, charged to the run's
+// lookup asks the folder dir (a link is followed; a hit names the entry by
+// dir as spelled) for each name the check knows (see scanDirectBinaries), with one lstat each, charged to the run's
 // entries. A folder that is not there or not a folder has nothing in it; one
 // that cannot be searched is the hit "unreadable", once.
 func (c *Checker) lookup(dir string) {
@@ -131,13 +131,12 @@ func (c *Checker) lookup(dir string) {
 			if !c.t.b.entry() {
 				return
 			}
-			rel := path.Join(p, name)
-			switch _, err := c.t.r.Lstat(rel); {
+			switch _, err := c.t.r.Lstat(path.Join(p, name)); {
 			case err == nil:
-				m.keep(set.dst, rel)
+				m.keep(set.dst, join(dir, name))
 			case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 			default:
-				c.unreadable(p, err)
+				c.unreadable(dir, err)
 				return
 			}
 		}
@@ -189,11 +188,11 @@ func (c *Checker) scanOpenBinaries() {
 		// folder that is one is walked where it leads, and one that is
 		// not is walked once, there (see walkLinked).
 		for _, d := range homeInstallDirs {
-			c.walkLinked(path.Join(home, d), treeDepth, all)
+			c.walkLinked(join(home, d), treeDepth, all)
 		}
 		var installs []string
 		for _, d := range homeInstallDirs {
-			installs = append(installs, path.Join(home, d)+"/")
+			installs = append(installs, join(home, d)+"/")
 		}
 		c.walk(home, treeDepth, func(e *wentry) bool {
 			parent := path.Dir(e.rel)
@@ -255,7 +254,8 @@ func (c *Checker) reportBinaries() {
 // sourcePaths). An element that only refers to PATH itself adds nothing.
 // Any other element (a relative folder, another variable, a command
 // substitution) is the hit "incomplete path <file>". Each folder is
-// resolved within the root and listed once.
+// resolved within the root and listed once, under the first spelling it was
+// reached by.
 func (c *Checker) pathDirs() []string {
 	var dirs []string
 	seen := map[string]bool{}
@@ -268,9 +268,9 @@ func (c *Checker) pathDirs() []string {
 			c.unreadable(rel, err)
 			return
 		}
-		if !seen[p] && c.t.b.hold(int64(len(p))+32) {
+		if !seen[p] && c.t.b.hold(int64(len(rel))+32) {
 			seen[p] = true
-			dirs = append(dirs, p)
+			dirs = append(dirs, rel)
 		}
 	}
 	for _, d := range BinDirs {
@@ -287,7 +287,7 @@ func (c *Checker) pathDirs() []string {
 			}
 			continue
 		}
-		home := c.homeOf(f.p)
+		home := c.homeOf(f.rel)
 		for _, e := range f.r.paths {
 			ok := c.sourcePaths(e, home, func(d string) bool {
 				add(d)

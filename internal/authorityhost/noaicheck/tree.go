@@ -190,7 +190,8 @@ func show(rel string) string {
 }
 
 // clean turns an absolute or relative path into a clean path relative to the
-// root; ".." never climbs above the root.
+// root; ".." never climbs above the root. It is for a path the check makes
+// itself; a path a file names is never cleaned (see rooted).
 func clean(p string) string {
 	p = path.Clean("/" + p)
 	if p == "/" {
@@ -199,19 +200,41 @@ func clean(p string) string {
 	return p[1:]
 }
 
+// rooted is the path p a file names, relative to the root: its one leading
+// '/' dropped and nothing else changed, so that show gives p back. A
+// '..' after a link, a '.', an empty part or a trailing '/' stay where the
+// file wrote them: the check reads, and names in its hits, the path the
+// login shell or the manager opens, never a cleaned one (see Hit.Waivable).
+func rooted(p string) string { return strings.TrimPrefix(p, "/") }
+
+// join is the path of the entry name in the folder dir, as spelled: dir is
+// the path the folder was reached by, kept as it is (no link of it resolved,
+// nothing cleaned). Every path the check builds from another is built so,
+// which keeps a link or an unclean part of the parent in the child's name.
+func join(dir, name string) string {
+	if dir == "" || dir == "." {
+		return name
+	}
+	return dir + "/" + name
+}
+
+// dirOf is the folder of the spelled path p, as spelled.
+func dirOf(p string) string {
+	switch i := strings.LastIndexByte(p, '/'); {
+	case i < 0:
+		return "."
+	case i == 0:
+		return "/"
+	default:
+		return p[:i]
+	}
+}
+
 // resolve follows every link in rel, component by component, within the root:
 // an absolute target starts again at the root and ".." stops at it, as for a
 // process whose root folder is the tree's root. The result holds no link
 // (barring a change while it runs) and names an existing entry.
 func (t *tree) resolve(rel string) (string, error) {
-	p, _, err := t.resolveLinks(rel, false)
-	return p, err
-}
-
-// resolveLinked is resolve, and also says whether a link was on the way: a
-// link as the last component or as any folder of rel, which the resolved
-// path no longer shows. A path with no link resolves to itself.
-func (t *tree) resolveLinked(rel string) (p string, linked bool, err error) {
 	return t.resolveLinks(rel, false)
 }
 
@@ -219,13 +242,14 @@ func (t *tree) resolveLinked(rel string) (p string, linked bool, err error) {
 // climb above the root is the error errEscape instead of stopping at it:
 // such a link points outside the tree that is checked.
 func (t *tree) resolveStrict(rel string) (string, error) {
-	p, _, err := t.resolveLinks(rel, true)
-	return p, err
+	return t.resolveLinks(rel, true)
 }
 
-// resolveLinks resolves rel; linked is true when it followed a link.
-func (t *tree) resolveLinks(rel string, strict bool) (string, bool, error) {
-	parts := strings.Split(clean(rel), "/")
+// resolveLinks resolves rel as the kernel does: rel is not cleaned first, so
+// a ".." that follows a link leads out of the folder the link names, not out
+// of the folder that holds the link.
+func (t *tree) resolveLinks(rel string, strict bool) (string, error) {
+	parts := strings.Split(rel, "/")
 	done := "."
 	links := 0
 	for len(parts) > 0 {
@@ -236,7 +260,7 @@ func (t *tree) resolveLinks(rel string, strict bool) (string, bool, error) {
 			continue
 		case "..":
 			if strict && done == "." && links > 0 {
-				return "", links > 0, &fs.PathError{Op: "resolve", Path: show(rel), Err: errEscape}
+				return "", &fs.PathError{Op: "resolve", Path: show(rel), Err: errEscape}
 			}
 			done = clean(path.Dir(done))
 			continue
@@ -244,7 +268,7 @@ func (t *tree) resolveLinks(rel string, strict bool) (string, bool, error) {
 		next := path.Join(done, c)
 		fi, err := t.r.Lstat(next)
 		if err != nil {
-			return "", links > 0, err
+			return "", err
 		}
 		if fi.Mode()&fs.ModeSymlink == 0 {
 			done = next
@@ -252,33 +276,34 @@ func (t *tree) resolveLinks(rel string, strict bool) (string, bool, error) {
 		}
 		links++
 		if links > maxLinks {
-			return "", true, &fs.PathError{Op: "resolve", Path: show(rel), Err: errLoop}
+			return "", &fs.PathError{Op: "resolve", Path: show(rel), Err: errLoop}
 		}
 		target, err := t.r.Readlink(next)
 		if err != nil {
-			return "", links > 0, err
+			return "", err
 		}
 		if strings.HasPrefix(target, "/") {
 			done = "."
 		}
 		parts = append(strings.Split(target, "/"), parts...)
 	}
-	return done, links > 0, nil
+	return done, nil
 }
 
-// lstat resolves the folder of rel and stats its last component without
-// following it.
+// lstat resolves the folder of rel, as spelled, and stats its last component
+// without following it. A last component that is "", "." or ".." names the
+// folder itself (as the kernel reads it) and is resolved whole.
 func (t *tree) lstat(rel string) (string, fs.FileInfo, error) {
-	rel = clean(rel)
-	if rel == "." {
-		fi, err := t.r.Lstat(".")
-		return ".", fi, err
+	base := rel[strings.LastIndexByte(rel, '/')+1:]
+	dir := dirOf(rel)
+	if base == "" || base == "." || base == ".." {
+		dir, base = rel, "."
 	}
-	dir, err := t.resolve(path.Dir(rel))
+	dir, err := t.resolve(dir)
 	if err != nil {
 		return "", nil, err
 	}
-	p := path.Join(dir, path.Base(rel))
+	p := path.Join(dir, base)
 	fi, err := t.r.Lstat(p)
 	return p, fi, err
 }
@@ -301,13 +326,13 @@ func (t *tree) readFileInfo(rel string, max int64) (string, []byte, fs.FileInfo,
 	if t.b.out() {
 		return "", nil, nil, errBudget
 	}
-	p, linked, err := t.resolveLinked(rel)
+	p, err := t.resolve(rel)
 	if err != nil {
 		return "", nil, nil, err
 	}
 	// The name the file was reached by, for the waiver's rule that a file
-	// reached through a link, or by two names, is never waived.
-	t.reads.reached(t.key(clean(rel)), t.key(p), linked)
+	// reached by two names is never waived.
+	t.reads.reached(t.key(rel), t.key(p))
 	// Every read that gets as far as a file is logged with the hash of the
 	// bytes it returned, or with none when it failed (see readLog).
 	fail := func(fi fs.FileInfo, err error) (string, []byte, fs.FileInfo, error) {
@@ -374,17 +399,11 @@ func (t *tree) readlink(rel string) (string, error) {
 
 // wentry is one entry a walk meets.
 type wentry struct {
-	rel   string      // its path from the root
+	rel   string      // its path from the root, spelled as the walk was asked for its folder (see join)
 	name  string      // its name in its folder
 	typ   fs.FileMode // its type bits: fs.ModeDir, fs.ModeSymlink, 0 for a regular file, ...
 	depth int         // 1 for an entry of the folder the walk starts at
 	dirfd int         // its folder's descriptor, open while the entry is visited
-	// linked says a link was on the way to the walk's start (the start, or a
-	// folder above it, is a link): every entry is then reached through a link
-	// and shows the resolved path of the start, not the path the walk was asked
-	// for. A link inside the walk is never followed, so none is on the way
-	// below the start.
-	linked bool
 }
 
 func (e *wentry) isDir() bool     { return e.typ == fs.ModeDir }
@@ -560,15 +579,15 @@ func (t *tree) next(d *dirStream) ([]dent, int64, error) {
 // following a link, so a walk never follows a link and always ends. A
 // folder that cannot be read is passed to fail, one that went away is not.
 // The start's own error is returned (with the resolved start when there is
-// one), not passed to fail. Each entry says whether a link was on the way to
-// the start (wentry.linked): its path is then the resolved start's. Every
-// entry counts against the budget; once it
-// is spent the walk stops and returns errBudget.
+// one), not passed to fail. An entry's path is the start's spelling and its
+// name (see join), never the resolved start's: a link on the way to the start
+// stays in the path of every entry below it. Every entry counts against the
+// budget; once it is spent the walk stops and returns errBudget.
 func (t *tree) walk(start string, maxDepth int, visit func(e *wentry) bool, fail func(rel string, err error)) (p string, deep bool, err error) {
 	if t.b.out() {
 		return "", false, errBudget
 	}
-	p, linked, err := t.resolveLinked(start)
+	p, err = t.resolve(start)
 	if err != nil {
 		return "", false, err
 	}
@@ -577,8 +596,8 @@ func (t *tree) walk(start string, maxDepth int, visit func(e *wentry) bool, fail
 		return p, false, err
 	}
 	defer f.Close()
-	w := walker{t: t, maxDepth: maxDepth, visit: visit, fail: fail, linked: linked}
-	if err := w.dir(int(f.Fd()), p, 1); err != nil {
+	w := walker{t: t, maxDepth: maxDepth, visit: visit, fail: fail}
+	if err := w.dir(int(f.Fd()), start, 1); err != nil {
 		return p, w.deep, err
 	}
 	return p, w.deep, nil
@@ -590,7 +609,6 @@ type walker struct {
 	visit    func(e *wentry) bool
 	fail     func(rel string, err error)
 	deep     bool
-	linked   bool // a link was on the way to the start (see wentry.linked)
 }
 
 // dir visits the entries of the open folder fd, at path dir and depth.
@@ -627,7 +645,7 @@ func (w *walker) batch(fd int, dir string, depth int, batch []dent) error {
 		if !w.t.b.entry() {
 			return errBudget
 		}
-		e := wentry{rel: path.Join(dir, d.name), name: d.name, typ: d.typ, depth: depth, dirfd: fd, linked: w.linked}
+		e := wentry{rel: join(dir, d.name), name: d.name, typ: d.typ, depth: depth, dirfd: fd}
 		if d.untyped {
 			w.fail(e.rel, &fs.PathError{Op: "stat", Path: show(e.rel), Err: errUntyped})
 		}

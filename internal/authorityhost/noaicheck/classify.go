@@ -55,10 +55,10 @@ const (
 //     findings (see Hit.Waivable).
 //
 // A waiver applies only to a file under /etc or /usr that root alone can
-// change, reached by one name and through no link: the path of the hit,
-// exactly as the check reached it, has no link in any part, and every part
-// and the file are root's and not writable by group or others (see
-// Checker.waived). A file a user's home holds, a file reached through a link
+// change, reached by one name and through no link: the path of the hit is the
+// exact spelling the check followed (never a cleaned or resolved one), it has
+// no link in any part, and every part and the file are root's and not
+// writable by group or others (see Checker.waived). A file a user's home holds, a file reached through a link
 // and a file reached by two names are findings, with a note that says why;
 // the owner fixes the file. The boot check is a tripwire for the owner's own
 // mistakes and for drift, not a wall against a local account that wants to

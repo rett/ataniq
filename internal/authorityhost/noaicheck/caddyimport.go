@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"net/netip"
-	"path"
 	"strings"
 	"syscall"
 )
@@ -68,7 +67,7 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 			c.hit(KindIncomplete, PathReleaseSyntax, shown)
 			continue
 		case strings.HasPrefix(arg, "/"):
-			if !c.envFileGlob(arg, func(rel string) { rels = append(rels, rel) }) {
+			if !c.envFileGlob(rooted(arg), func(rel string) { rels = append(rels, rel) }) {
 				c.hit(KindIncomplete, PathReleaseSyntax, shown)
 				continue
 			}
@@ -76,7 +75,7 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 			if !strings.ContainsAny(arg, ".*?[") || hostDir == "" {
 				continue // a snippet's name, or a file of the release's own folder
 			}
-			if !c.envFileGlob(path.Join(hostDir, arg), func(rel string) { rels = append(rels, rel) }) {
+			if !c.envFileGlob(join(hostDir, arg), func(rel string) { rels = append(rels, rel) }) {
 				c.hit(KindIncomplete, PathReleaseSyntax, shown)
 				continue
 			}
@@ -92,20 +91,22 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 
 // file reads the imported file rel of the root, once, and scans it. Its
 // hits name the path it was imported by (rel), never the path it resolves
-// to; the read log keeps the name and whether a link was on the way on every
-// access, which is all a waiver asks (see Checker.waived). A file imported
+// to, and a file it imports beside itself is named from rel's folder, as
+// spelled (see dirOf and join), so that a link on the way to the importing
+// file stays on the way to the imported one; the read log keeps the name on
+// every access, which is all a waiver asks (see Checker.waived). A file imported
 // again, by the same name or another, is not read, reported or followed
 // again: the log knows it has two names, and nothing waives it.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
-	p, linked, err := c.t.resolveLinked(rel)
+	p, err := c.t.resolve(rel)
 	if err == nil && p == "dev/null" {
 		return // a mask, which is empty
 	}
-	at := show(clean(rel))
+	at := show(rel)
 	var text string
 	if err == nil {
-		c.t.reads.reached(c.t.key(clean(rel)), c.t.key(p), linked)
+		c.t.reads.reached(c.t.key(rel), c.t.key(p))
 		if !c.t.b.entry() || s.done[p] {
 			return
 		}
@@ -143,7 +144,7 @@ func (s *importScan) file(rel string, depth int) {
 		}
 		return
 	}
-	s.followImports(at, text, path.Dir(p), depth)
+	s.followImports(at, text, dirOf(rel), depth)
 }
 
 // caddyWords splits Caddyfile text into its lines of words. A word is

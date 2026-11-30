@@ -110,8 +110,8 @@ type Checker struct {
 	hits    []Hit
 	seen    map[Hit]bool
 	notes   []string
-	partial bool // a policy was not enforced
-	homes   []string
+	partial bool              // a policy was not enforced
+	homes   []string          // each home as configured (see homeFolders)
 	uids    map[string]string // the user id of each home
 	udirs   map[string]*udir  // the unit folders listed so far
 	parsed  map[string]*envParse
@@ -278,10 +278,10 @@ func (c *Checker) unreadable(rel string, err error) {
 		return
 	}
 	if errors.Is(err, errUntyped) {
-		c.hit(KindIncomplete, show(clean(rel)), DetailType)
+		c.hit(KindIncomplete, show(rel), DetailType)
 		return
 	}
-	c.emit(KindUnreadable, show(clean(rel)), describe(err), errors.Is(err, errTooLarge))
+	c.emit(KindUnreadable, show(rel), describe(err), errors.Is(err, errTooLarge))
 }
 
 // walk walks the tree from start (see tree.walk) and reports what keeps it
@@ -294,7 +294,7 @@ func (c *Checker) walk(start string, maxDepth int, visit func(e *wentry) bool) (
 	p, deep, err := c.t.walk(start, maxDepth, visit, c.unreadable)
 	if err != nil {
 		if p == "" {
-			p = clean(start)
+			p = start
 		}
 		c.unreadable(p, err)
 		return p, err
@@ -435,9 +435,15 @@ func field(s string) string {
 }
 
 // homes are the home folders to look into: every home in etc/passwd except
-// "/", root, and every folder in home/, each resolved and listed once, with
-// its user id (that of etc/passwd, 0 for root, the folder's owner for a
-// folder of home/ that etc/passwd does not name). A home inside the
+// "/", root, and every folder in home/, each listed once per spelling,
+// as it is configured, never as it resolves: every path built from a home is
+// built from that spelling (see join), so a link or an unclean part of it
+// stays in the names of what is read below it. Two spellings that reach one
+// folder are two homes and the files below it have two names (see
+// readLog.reached), as the login shells of the two users reach them: no order
+// of etc/passwd decides which of the two a waiver applies to.
+// Each has its user id (that of etc/passwd, 0 for root, the folder's owner
+// for a folder of home/ that etc/passwd does not name). A home inside the
 // kernel's own trees (proc/, sys/, dev/), such as a service user's
 // "/proc", is not a place files are put and is not walked.
 func (c *Checker) homeFolders() []string {
@@ -470,16 +476,13 @@ func (c *Checker) homeFolders() []string {
 	c.homes = []string{}
 	c.uids = map[string]string{}
 	for _, h := range cands {
-		rel := clean(h.home)
-		if rel == "." {
-			continue
-		}
+		rel := rooted(h.home)
 		r, err := c.t.resolve(rel)
 		if err != nil {
 			c.unreadable(rel, err)
 			continue
 		}
-		if r == "." || seen[r] || kernelTree(r) {
+		if r == "." || seen[rel] || kernelTree(r) {
 			continue
 		}
 		_, fi, err := c.t.lstat(r)
@@ -490,9 +493,9 @@ func (c *Checker) homeFolders() []string {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok && uid == "" {
 			uid = strconv.FormatUint(uint64(st.Uid), 10)
 		}
-		seen[r] = true
-		c.homes = append(c.homes, r)
-		c.uids[r] = uid
+		seen[rel] = true
+		c.homes = append(c.homes, rel)
+		c.uids[rel] = uid
 	}
 	return c.homes
 }
