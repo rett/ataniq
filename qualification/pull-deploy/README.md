@@ -56,7 +56,7 @@ exit status.
 | 4d | The allowed address | the helper's unit, its gate opened only after netproof passed, lists the export over sftp, and sshd logs `Accepted publickey for ah-releases from 192.0.2.10` |
 | 5a | The machine is clean | the unfilled test release's own no-AI check finds nothing but its empty allowlists (`HIT` of kind unit, policy, port or nft) |
 | 5b | The test release | `ah-release check --require-policy` of the filled release prints `ok` |
-| 5c | One full pull | `ah-fetch 0001-0123456` exits 0, `current` is `releases/0001-0123456`, and the helper's log ends with that ID, the archive's SHA-256 and `switched` |
+| 5c | One full pull | `ah-fetch --second-builder-digest HEX 0001-0123456` exits 0 (a first pull, with no `current`, needs a matching second build: the run builds the same inputs a second time and gives that archive's digest, which shows the build repeats, not that another machine agrees), `current` is `releases/0001-0123456`, and the helper's log ends with that ID, the archive's SHA-256 and `switched` |
 
 Step 6 records `bpftool cgroup show` of the unit of 1a beside the Go result,
 once, when bpftool is installed: recorded, not checked.
@@ -175,8 +175,8 @@ has ended.
 - 5a: a `HIT` of another kind is a finding of the no-AI check on this machine
   (an agent tool, a credential): fix the machine or use another, then run
   again.
-- 5b, 5c: `5d-build.txt`, `5e-check.txt`, `5-status.txt` and `5-ah-fetch.log`,
-  and the output ah-fetch printed.
+- 5b, 5c: `5d-build.txt`, `5d-build-second.txt`, `5e-check.txt`,
+  `5-status.txt` and `5-ah-fetch.log`, and the output ah-fetch printed.
 
 ## Tests
 

@@ -834,9 +834,24 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		}
 		last = i
 	}
+	// The bootstrap's comparison does not block; only the first pull needs a
+	// matching second build, because the stage refuses a first release
+	// without one (first-release-needs-builder), and step 4 says so plainly.
 	for _, bad := range []string{"must compare a second builder", "required: a second builder", "refuses without a second builder"} {
 		if strings.Contains(flat, bad) {
-			t.Errorf("DEPLOY.md makes the second builder a gate: %q", bad)
+			t.Errorf("DEPLOY.md makes the second builder a gate of the bootstrap: %q", bad)
+		}
+	}
+	if !strings.Contains(step2, "A host without a second builder goes on with the bootstrap, on the trust above; its first pull, though, needs one (step 4).") {
+		t.Error("DEPLOY.md step 2 does not say that the first pull needs a second builder")
+	}
+	for _, want := range []string{
+		"The first pull needs a second build.",
+		"the stage refuses it with first-release-needs-builder unless you give --second-builder-digest HEX and the archive has that very digest: a first release is checked only by a matching second build",
+		"sudo ah-fetch --second-builder-digest HEX ID",
+	} {
+		if !strings.Contains(step4, want) {
+			t.Errorf("DEPLOY.md step 4 does not say %q", want)
 		}
 	}
 	// The one-time hand install of the helper, and its later install from a
@@ -1148,5 +1163,33 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README.md lacks %q", want)
 		}
+	}
+	// A first release needs a matching second build; a file outside bin/
+	// that is not plain text fails the comparison; a path is never cut.
+	for _, want := range []string{
+		"| `ah-fetch`, stage | `stage: FAILED: first-release-needs-builder: ...` |",
+		"`stage: FAILED: compare-failed: ...` naming a path that `cannot be shown as text`",
+		"`first-release-needs-builder` (the host has no live release: see its row below)",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("DEPLOY.md lacks %q", want)
+		}
+	}
+	flatReadme := ahFlat(readme)
+	for _, want := range []string{
+		"the stage refuses the release with first-release-needs-builder unless a matching --second-builder-digest HEX is given, so a first release is checked only by a matching second build",
+		"cannot be shown as text and fails the stage with compare-failed",
+		"is printed whole, escaped, never cut",
+		"| first-release-needs-builder |",
+		"ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX",
+	} {
+		if !strings.Contains(flatReadme, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
+	// What a matching digest proves is said once: the build, not the source.
+	const proves = "A matching digest proves that the release is what the tagged source builds, not what that source does"
+	if n := strings.Count(ahFlat(guide), proves); n != 1 {
+		t.Errorf("DEPLOY.md says %d times %q, want once", n, proves)
 	}
 }
