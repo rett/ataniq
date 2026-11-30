@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1042,6 +1043,63 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfVisible(t, out.String())
 	})
 
+	t.Run("InterruptAtSwitchQuestionRemovesSignedStage", func(t *testing.T) {
+		// Ctrl-C at "switch to ID now?": the stage is signed and the dry run
+		// passed, yet the run ends (130) and removes the signed stage, the
+		// archive and the work folder, as DEPLOY.md says. Nothing is switched.
+		f := newAhf(t)
+		cmd := f.command("", ahfID)
+		cmd.Stdin = nil
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		var out lockedBuf
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		question := "switch to " + ahfID + " now?"
+		for i := 0; i < 300 && !strings.Contains(out.String(), question); i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !strings.Contains(out.String(), question) {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("the question was not reached\n%s", out.String())
+		}
+		if len(f.stageDirs()) != 1 {
+			t.Fatalf("no stage at the question: %v", f.stageDirs())
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+				t.Errorf("want exit 130, got %v\n%s", err, out.String())
+			}
+		case <-time.After(20 * time.Second):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("the helper did not end\n%s", out.String())
+		}
+		_ = in.Close()
+		if len(f.called("ah-switch [--dry]")) != 1 {
+			t.Errorf("no dry run before the question: %v", f.callLines())
+		}
+		f.never("ah-switch [--from]")
+		if f.kept() {
+			t.Error("an interrupted run kept the signed stage")
+		}
+		f.clean()
+		if !strings.Contains(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner interrupted\n") {
+			t.Errorf("log: %q", f.log())
+		}
+		ahfVisible(t, out.String())
+	})
+
 	t.Run("NoSwitchWithoutYes", func(t *testing.T) {
 		for _, answer := range []string{"no\n", "YES\n", "yes \n", " yes\n", ahfID + "\n", ""} {
 			f := newAhf(t)
@@ -1433,4 +1491,22 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("the helper has %d lines of code, more than %d: its checks belong in ah-switch", code, ahfMaxCode)
 		}
 	})
+}
+
+// lockedBuf is a buffer a test may read while a command still writes to it.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
