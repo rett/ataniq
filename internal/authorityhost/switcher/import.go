@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -182,7 +183,8 @@ func openIncoming(from string) (*os.Root, error) {
 }
 
 // importTree copies the incoming folder src into the folder dst, a staging
-// folder this very command made (newStaging in releases/), as new inodes:
+// folder this very command made (newStaging in releases/, or a stage's
+// own folder), as new inodes:
 // folders and regular files only (a link, device,
 // fifo, socket or hard-linked file is refused), folders mode 0700 for now
 // and files 0644, or 0755 when the incoming file had any execute bit, with
@@ -193,12 +195,19 @@ func openIncoming(from string) (*os.Root, error) {
 // read to that size; one that changes while it is read is refused. It
 // returns the number of files.
 //
+// It holds the builder's mode rules, the canonical archive's too: no file
+// outside bin/ has an execute bit (modeRule), and no folder but bin, etc
+// and share is empty.
+//
 // The walk counts the entries against the switch's budget, and the copy
 // charges every byte it writes to the budget's total as it writes it: the
 // copy stops at the limit, and the caller removes the partial copy.
 func (s *Switcher) importTree(src, dst *os.Root) (int, error) {
 	files := 0
 	t := tally{b: s.budget}
+	// Each folder, and whether it holds an entry: the walk lists a folder
+	// before what it holds.
+	folders := map[string]bool{}
 	err := walkTree(src, func(rel string, info fs.FileInfo) error {
 		if err := entryKind(rel, info); err != nil {
 			return err
@@ -206,13 +215,33 @@ func (s *Switcher) importTree(src, dst *os.Root) (int, error) {
 		if err := t.entry(rel, 0); err != nil {
 			return err
 		}
+		if parent := path.Dir(rel); parent != "." {
+			folders[parent] = true
+		}
 		if info.IsDir() {
+			folders[rel] = false
 			return dst.Mkdir(rel, 0o700)
+		}
+		if err := modeRule(rel, info.Mode()&0o111 != 0); err != nil {
+			return err
 		}
 		files++
 		return s.copyFile(src, dst, rel, info, &t)
 	})
+	if err == nil {
+		err = emptyFolders(folders)
+	}
 	return files, err
+}
+
+// modeRule refuses a file of a release, rel, with an execute bit outside
+// bin/: the builder makes only the files below bin/ executable. (A file
+// below bin/ without one is copied 0644, as it was.)
+func modeRule(rel string, exec bool) error {
+	if exec && !ExecutablePath(rel) {
+		return failf(CodeBadMode, "%s has an execute bit: only a file below bin/ is executable in a release", q(rel))
+	}
+	return nil
 }
 
 // copyFile copies the file rel of src, which the walk saw as listed, into
@@ -235,7 +264,7 @@ func (s *Switcher) copyFile(src, dst *os.Root, rel string, listed fs.FileInfo, t
 	if info.Size() > s.budget.lim.FileBytes {
 		return failf(CodeFileTooLarge, "%s is larger than %d bytes", q(rel), s.budget.lim.FileBytes)
 	}
-	out, err := dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	out, err := createFresh(dst, rel)
 	if err != nil {
 		return err
 	}
@@ -255,8 +284,22 @@ func (s *Switcher) copyFile(src, dst *os.Root, rel string, listed fs.FileInfo, t
 	if err != nil || n != info.Size() || !sameContent(info, after) {
 		return failf(CodeFileChanged, "%s changed while it was copied", q(rel))
 	}
+	return finishFresh(out, info.Mode()&0o111 != 0)
+}
+
+// createFresh makes the file rel of dst, which must be new (it is never
+// opened through a link, and one that is there is an error), mode 0600
+// until finishFresh gives it its own.
+func createFresh(dst *os.Root, rel string) (*os.File, error) {
+	return dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+}
+
+// finishFresh ends a file createFresh made and the import wrote: owned by
+// root:root when the switch runs as root, mode 0755 when exec and 0644
+// otherwise, and synced.
+func finishFresh(out *os.File, exec bool) error {
 	mode := fs.FileMode(0o644)
-	if info.Mode()&0o111 != 0 {
+	if exec {
 		mode = 0o755
 	}
 	if os.Geteuid() == 0 {

@@ -70,6 +70,7 @@ const (
 	CodeBadName            = "bad-name"            // a path of a release breaks the path rules (ValidPath, WithinDepth)
 	CodeEmptyFolder        = "empty-folder"        // a folder of a release other than bin, etc and share holds nothing
 	CodeArchiveInvalid     = "archive-invalid"     // a release archive is not in the canonical form ah-release build writes
+	CodeBadMode            = "bad-mode"            // a file of a release outside bin/ has an execute bit
 )
 
 // failure is an error with a stable code and a detail made only of fixed
