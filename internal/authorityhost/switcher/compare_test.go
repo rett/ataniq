@@ -721,43 +721,128 @@ type failWriter struct{}
 
 func (failWriter) Write(p []byte) (int, error) { return 0, errors.New("no space left on device") }
 
-// TestCompareDiffBounds: a diff longer than its bound is cut, and says how
-// many lines are not shown; past the comparison's bound a diff is left out
-// and the line says so; the changes are all listed whatever is shown.
-func TestCompareDiffBounds(t *testing.T) {
-	f := newCompareFixture(t)
-	var long strings.Builder
-	for i := 0; i < maxDiffLines*2; i++ {
-		long.WriteString("line " + strconv.Itoa(i) + "\n")
+// wantNotShownWhole fails the test unless err is the compare-failed of a
+// diff of p that passes a bound, naming the path and every word of bound.
+func wantNotShownWhole(t *testing.T, err error, p string, bound ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the comparison passed")
 	}
-	f.setStage("share/long.txt", long.String(), 0o644)
-	n := maxShownDiffLines/maxDiffLines + 2
-	for i := 0; i < n; i++ {
-		f.setStage("share/many/"+strconv.Itoa(1000+i), long.String(), 0o644)
+	code, detail := codeOf(err)
+	if code != CodeCompareFailed {
+		t.Fatalf("code %s, want %s: %v", code, CodeCompareFailed, err)
 	}
-	f.setStage("share/huge.txt", strings.Repeat("x\n", maxShownFile), 0o644)
-	c := f.mustCompare(true)
-	noRawBytes(t, c)
-	ch := c.find("share/long.txt", false)
-	if len(ch.diff) != maxDiffLines+1 || ch.diff[maxDiffLines] != "... "+strconv.Itoa(maxDiffLines*2+3-maxDiffLines)+" more lines of this diff are not shown" {
-		t.Errorf("long: %d lines, last %q", len(ch.diff), ch.diff[len(ch.diff)-1])
-	}
-	shown, left := 0, 0
-	for _, ch := range c.changes {
-		shown += len(ch.diff)
-		if strings.Contains(ch.why, "this comparison has shown its") {
-			left++
+	for _, want := range append([]string{"cannot be shown whole, so nothing may be signed: the diff of " + p + " "}, bound...) {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail %q lacks %q", detail, want)
 		}
 	}
-	if shown > maxShownDiffLines+n+1 || left == 0 {
-		t.Errorf("%d diff lines shown, %d left out", shown, left)
+	if strings.Count(err.Error(), CodeCompareFailed) != 1 {
+		t.Errorf("the code is repeated: %v", err)
 	}
-	if ch := c.find("share/huge.txt", false); ch == nil || ch.diff != nil || !strings.Contains(ch.why, "not shown") {
-		t.Errorf("huge: %+v", ch)
+}
+
+// numbered is n lines "line I", each as long as width (at least).
+func numbered(n, width int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		l := "line " + strconv.Itoa(i)
+		if len(l) < width {
+			l += strings.Repeat("x", width-len(l))
+		}
+		b.WriteString(l + "\n")
 	}
-	if c.unexpected() != n+3 { // and the folder share/many
-		t.Errorf("%d unexpected, want %d", c.unexpected(), n+3)
-	}
+	return b.String()
+}
+
+// TestCompareDiffBounds: a diff is shown whole or the comparison fails with
+// compare-failed, naming the path and the bound it would pass: a copy over
+// maxShownFile, a diff over maxDiffCells, over maxDiffLines or maxDiffBytes
+// of one file, or past maxShownDiffLines of the comparison. Up to each
+// bound the diff is shown whole, and nothing is ever cut.
+func TestCompareDiffBounds(t *testing.T) {
+	// Each added file's diff is its lines and the two header lines and the
+	// hunk line.
+	const extra = 3
+	t.Run("a file at the bounds is shown whole", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/long.txt", numbered(maxDiffLines-extra, 0), 0o644)
+		f.setStage("share/wide.txt", numbered(maxDiffBytes/maxLine-extra, maxLine-1), 0o644)
+		c := f.mustCompare(true)
+		noRawBytes(t, c)
+		if ch := c.find("share/long.txt", false); ch == nil || len(ch.diff) != maxDiffLines || ch.why != "" {
+			t.Errorf("long: %+v", ch)
+		}
+		if ch := c.find("share/wide.txt", false); ch == nil || len(ch.diff) != maxDiffBytes/maxLine {
+			t.Errorf("wide: %+v", ch)
+		}
+		for _, l := range c.lines() {
+			if strings.Contains(l, "not shown") {
+				t.Errorf("a line says something is not shown: %q", l)
+			}
+		}
+	})
+	t.Run("lines of one file", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/long.txt", numbered(maxDiffLines-extra+1, 0), 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "share/long.txt", strconv.Itoa(maxDiffLines+1)+" lines", "more than the "+strconv.Itoa(maxDiffLines)+" of one file's diff")
+	})
+	t.Run("bytes of one file", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/wide.txt", numbered(maxDiffBytes/maxLine+1, maxLine-1), 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "share/wide.txt", "bytes, more than the "+strconv.Itoa(maxDiffBytes)+" of one file's diff")
+	})
+	t.Run("lines of the comparison", func(t *testing.T) {
+		f := newCompareFixture(t)
+		n := maxShownDiffLines/maxDiffLines + 1
+		for i := 0; i < n; i++ {
+			f.setStage("share/many/"+strconv.Itoa(1000+i), numbered(maxDiffLines-extra, 0), 0o644)
+		}
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "share/many/"+strconv.Itoa(1000+n-1), "past the "+strconv.Itoa(maxShownDiffLines)+" diff lines of one comparison", "("+strconv.Itoa(maxShownDiffLines)+" shown before it)")
+	})
+	t.Run("a copy over the file bound", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive("share/huge.txt", "small\n", 0o644)
+		f.setStage("share/huge.txt", strings.Repeat("x\n", maxShownFile), 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "share/huge.txt", "larger than "+strconv.Itoa(maxShownFile)+" bytes")
+	})
+	t.Run("a live copy over the file bound", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive("etc/huge.conf", strings.Repeat("x\n", maxShownFile), 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "etc/huge.conf", "larger than "+strconv.Itoa(maxShownFile)+" bytes")
+	})
+	t.Run("a line over the line bound", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive("etc/app.conf", "a\nb\n", 0o644)
+		f.setStage("etc/app.conf", "a\n"+strings.Repeat("y", maxLine)+"\n", 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "etc/app.conf", "holds 1 lines longer than the "+strconv.Itoa(maxLine)+" bytes a diff line shows")
+	})
+	t.Run("a tab makes a line longer once escaped", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("share/tabs.txt", strings.Repeat("\t", maxLine/4+1)+"\n", 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "share/tabs.txt", "longer than the "+strconv.Itoa(maxLine)+" bytes")
+	})
+	t.Run("the cells of a diff", func(t *testing.T) {
+		// Codex's case: a shipped helper replaced by as many lines, none
+		// in common, short enough to pass the file bound.
+		f := newCompareFixture(t)
+		var live, staged strings.Builder
+		for i := 0; i < 1100; i++ {
+			live.WriteString("a" + strconv.Itoa(i) + "\n")
+			staged.WriteString("b" + strconv.Itoa(i) + "\n")
+		}
+		f.setLive("share/ah-fetch", live.String(), 0o644)
+		f.setStage("share/ah-fetch", staged.String(), 0o644)
+		_, err := f.compare(true)
+		wantNotShownWhole(t, err, "share/ah-fetch", "more than "+strconv.Itoa(maxDiffCells)+" cells")
+	})
 }
 
 // TestCompareUnifiedDiff: the hunks of a diff, with their context, a
@@ -771,8 +856,8 @@ func TestCompareUnifiedDiff(t *testing.T) {
 	b[1] = "two\n"
 	b = append(b[:15], b[16:]...)
 	b[len(b)-1] = "end"
-	got, ok := unifiedDiff("f", a, b)
-	if !ok {
+	got, long, ok := unifiedDiff("f", a, b)
+	if !ok || long != 0 {
 		t.Fatal("too large")
 	}
 	want := []string{
@@ -783,7 +868,7 @@ func TestCompareUnifiedDiff(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("diff\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if _, ok := unifiedDiff("f", []string{"same\n"}, []string{"same\n"}); !ok {
+	if _, _, ok := unifiedDiff("f", []string{"same\n"}, []string{"same\n"}); !ok {
 		t.Error("no diff of equal files")
 	}
 	big := make([]string, 2000)
@@ -791,7 +876,7 @@ func TestCompareUnifiedDiff(t *testing.T) {
 	for i := range big {
 		big[i], other[i] = "a"+strconv.Itoa(i)+"\n", "b"+strconv.Itoa(i)+"\n"
 	}
-	if _, ok := unifiedDiff("f", big, other); ok {
+	if _, _, ok := unifiedDiff("f", big, other); ok {
 		t.Error("a diff over maxDiffCells was made")
 	}
 }

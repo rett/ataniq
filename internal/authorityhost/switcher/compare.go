@@ -13,9 +13,10 @@ import (
 	"strings"
 )
 
-// The bounds of what a comparison shows. A change past them is still
-// listed and counted; only its diff is cut or left out, and the line says
-// so.
+// The bounds of what a comparison shows. A diff that would pass one of
+// them cannot be shown whole, and the comparison fails (compare-failed,
+// naming the path and the bound) before anything is signed: nothing is cut
+// or left out of what the owner reads.
 const (
 	// maxShownFile: a text file larger than this is not shown as a diff.
 	maxShownFile = 256 << 10
@@ -53,7 +54,8 @@ type change struct {
 	mode string
 	// diff is the unified diff of an unexpected text file of etc/,
 	// share/ or MANIFEST against the live copy, each line escaped by
-	// EscapeLine, bounded by maxDiffLines and maxDiffBytes.
+	// EscapeLine, whole: within maxDiffLines and maxDiffBytes, or the
+	// comparison fails.
 	diff []string
 }
 
@@ -143,8 +145,19 @@ func (s *Switcher) showComparison(c *comparison) error {
 }
 
 // compareFailed is the error of a comparison that could not be made whole.
+// An error that already is one (see notShownWhole) is returned as it is.
 func compareFailed(err error) error {
+	if code, _ := codeOf(err); code == CodeCompareFailed {
+		return err
+	}
 	return failf(CodeCompareFailed, "the comparison with the live release is incomplete, so nothing may be signed: %s", describe(err))
+}
+
+// notShownWhole is the error of a diff of the file p that would pass one of
+// the comparison's bounds, which bound names: the comparison cannot be
+// shown whole, so it fails.
+func notShownWhole(p, bound string) error {
+	return failf(CodeCompareFailed, "the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of %s %s", q(p), bound)
 }
 
 // compareWithCurrent compares the stage staged (as Stage holds it after its
@@ -204,8 +217,9 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //     keeps), and any other change of MANIFEST. A file of bin/ is never
 //     shown, only said to be changed. An unexpected text file of etc/,
 //     share/ or MANIFEST (printable ASCII, tab and newline only) gets a
-//     unified diff against the live copy; a file with any other byte is
-//     said to hold bytes that are not shown.
+//     unified diff against the live copy, whole, or the comparison fails
+//     (see attachDiff); a file with any other byte is said to hold bytes
+//     that are not shown.
 //
 // SHA256SUMS and SHA256SUMS.sig are the release's metadata, not compared.
 // The sums of each release are its verified ones; each tree is walked again
@@ -447,7 +461,11 @@ func (c *comparer) unitExpected(p, liveSum, newSum string) (bool, string, error)
 // attachDiff gives the unexpected change ch of a file its diff against the
 // live copy, when the file is shown: a text file of etc/, share/ or
 // MANIFEST. Either copy holding a byte other than printable ASCII, tab and
-// newline is said to hold bytes that are not shown.
+// newline is said to hold bytes that are not shown. The diff is shown whole
+// or not at all: a copy larger than maxShownFile, a diff over maxDiffCells,
+// a line of it longer than maxLine once escaped, a diff over maxDiffLines or
+// maxDiffBytes, or one that would take the comparison past
+// maxShownDiffLines fails the comparison (notShownWhole).
 func (c *comparer) attachDiff(ch *change, liveSum, newSum string) error {
 	p := ch.path
 	if !(p == ManifestFile || strings.HasPrefix(p, "etc/") || strings.HasPrefix(p, "share/")) {
@@ -478,31 +496,32 @@ func (c *comparer) attachDiff(ch *change, liveSum, newSum string) error {
 	}
 	switch {
 	case big:
-		note(fmt.Sprintf("larger than %d bytes: not shown", maxShownFile))
-		return nil
+		return notShownWhole(p, fmt.Sprintf("is not made: a copy is larger than %d bytes, the most a comparison shows of a file", maxShownFile))
 	case !textOnly(old) || !textOnly(cur):
 		note("holds bytes that are not shown")
 		return nil
-	case c.shown >= maxShownDiffLines:
-		note(fmt.Sprintf("not shown: this comparison has shown its %d diff lines", maxShownDiffLines))
-		return nil
 	}
-	diff, ok := unifiedDiff(p, splitLines(old), splitLines(cur))
+	diff, long, ok := unifiedDiff(p, splitLines(old), splitLines(cur))
 	if !ok {
-		note("too large to show as a diff")
-		return nil
+		return notShownWhole(p, fmt.Sprintf("is not made: the lines that differ need more than %d cells to compare", maxDiffCells))
 	}
-	room := min(maxDiffLines, maxShownDiffLines-c.shown)
+	if long > 0 {
+		return notShownWhole(p, fmt.Sprintf("holds %d lines longer than the %d bytes a diff line shows", long, maxLine))
+	}
 	size := 0
-	for i, l := range diff {
-		if i >= room || size+len(l) > maxDiffBytes {
-			ch.diff = append(ch.diff, fmt.Sprintf("... %d more lines of this diff are not shown", len(diff)-i))
-			break
-		}
-		ch.diff = append(ch.diff, l)
+	for _, l := range diff {
 		size += len(l)
 	}
-	c.shown += len(ch.diff)
+	switch {
+	case len(diff) > maxDiffLines:
+		return notShownWhole(p, fmt.Sprintf("is %d lines, more than the %d of one file's diff", len(diff), maxDiffLines))
+	case size > maxDiffBytes:
+		return notShownWhole(p, fmt.Sprintf("is %d bytes, more than the %d of one file's diff", size, maxDiffBytes))
+	case c.shown+len(diff) > maxShownDiffLines:
+		return notShownWhole(p, fmt.Sprintf("is %d lines, past the %d diff lines of one comparison (%d shown before it)", len(diff), maxShownDiffLines, c.shown))
+	}
+	ch.diff = diff
+	c.shown += len(diff)
 	return nil
 }
 
@@ -683,12 +702,14 @@ func diffOps(a, b []string) ([]diffOp, bool) {
 // new copy of path, with diffContext lines around each change: headers
 // naming live/PATH and new/PATH, hunks, and each line escaped by EscapeLine
 // (a tab, a backslash and any byte that is not printable ASCII is written
-// as \xNN). false when the files are too large to compare (see diffOps).
-func unifiedDiff(path string, a, b []string) ([]string, bool) {
+// as \xNN), and the number of those lines that EscapeLine cut at maxLine.
+// false when the files are too large to compare (see diffOps).
+func unifiedDiff(path string, a, b []string) ([]string, int, bool) {
 	ops, ok := diffOps(a, b)
 	if !ok {
-		return nil, false
+		return nil, 0, false
 	}
+	cut := 0
 	out := []string{"--- live/" + q(path), "+++ new/" + q(path)}
 	// aLine and bLine are the lines of a and b before ops[k].
 	aLine := make([]int, len(ops)+1)
@@ -731,12 +752,16 @@ func unifiedDiff(path string, a, b []string) ([]string, bool) {
 		out = append(out, fmt.Sprintf("@@ -%d,%d +%d,%d @@", aStart, aLen, bStart, bLen))
 		for _, o := range ops[start:end] {
 			text, nl := strings.CutSuffix(o.line, "\n")
-			out = append(out, EscapeLine(string(o.op)+text))
+			line, long := escapeLine(string(o.op) + text)
+			if long {
+				cut++
+			}
+			out = append(out, line)
 			if !nl {
 				out = append(out, `\ No newline at end of file`)
 			}
 		}
 		k = end
 	}
-	return out, true
+	return out, cut, true
 }

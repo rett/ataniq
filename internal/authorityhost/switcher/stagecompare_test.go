@@ -3,6 +3,7 @@ package switcher
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -139,4 +140,45 @@ func TestStageComparisonFails(t *testing.T) {
 			t.Errorf("stages %v", got)
 		}
 	})
+}
+
+// TestStageComparisonCut: a diff that cannot be shown whole (here a shipped
+// text file replaced by as many different lines, past the comparison's
+// cells) fails the stage with compare-failed, naming the path and the
+// bound, before the summary: no digest is printed and no copy is kept.
+func TestStageComparisonCut(t *testing.T) {
+	e := active(t)
+	var live, staged strings.Builder
+	for i := 0; i < 1100; i++ {
+		live.WriteString("a" + strconv.Itoa(i) + "\n")
+		staged.WriteString("b" + strconv.Itoa(i) + "\n")
+	}
+	e.release("0004-ddddddd", "2026-11-01")
+	e.write(filepath.Join(e.relDir("0004-ddddddd"), "share/ah-fetch"), live.String(), 0o644)
+	e.sums(e.relDir("0004-ddddddd"))
+	if code := e.switchTo("0004-ddddddd"); code != ExitOK {
+		t.Fatalf("switch: exit %d\n%s", code, e.last)
+	}
+	in := e.incoming("0005-eeeeeee", "2026-11-01")
+	e.write(filepath.Join(in, "share/ah-fetch"), staged.String(), 0o644)
+	e.sums(in)
+	before := e.outside()
+	if code := e.stage("0005-eeeeeee", in); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	want := "stage: FAILED: " + CodeCompareFailed + ": the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of share/ah-fetch is not made: the lines that differ need more than " + strconv.Itoa(maxDiffCells) + " cells to compare"
+	if !strings.Contains(e.last, want) {
+		t.Errorf("the output lacks %q:\n%s", want, e.last)
+	}
+	for _, never := range []string{"stage: summary of", "digest:", "result: staged", "too large to show"} {
+		if strings.Contains(e.last, never) {
+			t.Errorf("a cut comparison printed %q:\n%s", never, e.last)
+		}
+	}
+	if got := e.stages(); len(got) != 0 {
+		t.Errorf("stages %v", got)
+	}
+	if e.outside() != before {
+		t.Errorf("stage changed something outside its stage folder")
+	}
 }

@@ -10,7 +10,12 @@
   unexpected. A comparison that cannot be made whole or shown whole (a read,
   a bound, a file that no longer matches its sums, a live release that does
   not verify, a line that cannot be written) fails the stage with
-  `compare-failed`, before anything is signed, and keeps no copy.
+  `compare-failed`, before anything is signed, and keeps no copy. A diff is
+  never cut: one that would pass a bound (a text file over 256 KiB, more
+  than 1048576 cells to compare, a line over 512 bytes once escaped, more
+  than 200 lines or 32 KiB for one file, more than 2000 lines for the
+  whole comparison) fails the stage the same way, naming the path and the
+  bound.
   `--second-builder-match`, for a stage from a release archive only, says
   that the archive's digest matched a second builder's: a changed program
   of `bin/` is then an expected change.
