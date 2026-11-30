@@ -1,0 +1,21 @@
+- The authority host's push is gone. `deploy/authority-host/deploy.sh`, its
+  tests and every guide section about pushing (the deploy key, the deploying
+  user, its sudo rule and "Who may switch") are removed: no account takes a
+  login from an AI host and no sudo rule names the switch. A release is now
+  pulled by the owner, in his own session on the authority host, with
+  `sudo ah-fetch ID` (see `deploy/authority-host/DEPLOY.md`, rewritten for the
+  pull: the read-only export folder on the AI host, the fetch key,
+  `known_hosts` and `/etc/authority-host/fetch.conf`, the signing key and
+  `allowed_signers`, the one-time hand install of `ah-fetch` and the switch,
+  and what the owner types). The release signing key now lives on the
+  authority host, not on the laptop (`docs/outward-keys.md`). The README
+  documents `ah-switch stage`, `ah-switch netproof`, `--counter-jump`, the
+  failure codes `counter-jump`, `signature-brought`, `not-printable`,
+  `compare-failed`, `bad-mode`, `empty-folder` and `archive-invalid`, the
+  release archive and its limits (255-byte paths, 100-byte names, depth 16),
+  the stage folder and the classes of the comparison. The bootstrap is said
+  once to be trust on first use, with a second builder's archive digest
+  recommended before its first root run. A test fails when the guide and
+  `ah-fetch` disagree about an option or a `fetch.conf` key. An older host
+  removes its deploying account by the new section "Removing the deploying
+  account of an older host".
