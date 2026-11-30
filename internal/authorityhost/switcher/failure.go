@@ -74,6 +74,11 @@ const (
 	CodeCompareFailed      = "compare-failed"      // stage: the comparison with the live release could not be made whole (a read, a bound or a write failed), so nothing may be signed
 )
 
+// CodeBuilderDigestMismatch: a stage's archive does not have the SHA-256
+// --second-builder-digest gives, so it is not the archive the second
+// builder made.
+const CodeBuilderDigestMismatch = "builder-digest-mismatch"
+
 // failure is an error with a stable code and a detail made only of fixed
 // words and identifiers quoted by q.
 type failure struct {

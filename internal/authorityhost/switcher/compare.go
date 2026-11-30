@@ -169,8 +169,9 @@ func notShownWhole(p, bound string) error {
 // unexpected. A current link that cannot be read, or whose release cannot be
 // opened or verified, is an error, never a first release.
 //
-// secondBuilder says that the archive digest of the stage matched a second
-// builder's; then a changed file of bin/ is expected (see compareReleases).
+// secondBuilder says that the SHA-256 of the stage's archive is the one the
+// second builder gave (Stage compares them); then a changed file of bin/ is
+// expected (see compareReleases).
 //
 // releases/ must be open (openReleases). The work counts against the
 // switch's budget, s.budget, or a new one of the configured limits.
@@ -210,7 +211,7 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //     file of
 //     etc/systemd/ that is byte-equal to the live one once every live
 //     release id in it is replaced by the stage's id; and, only when
-//     secondBuilder says that the archive digest matched a second
+//     secondBuilder says that the archive's SHA-256 is the second
 //     builder's, a changed file of bin/.
 //   - Unexpected: every other file or folder that is added, removed or
 //     changed, a change of the execute bits alone (the only mode the import
@@ -351,7 +352,7 @@ func (c *comparer) both(p string, ln, nn node, liveSum, newSum string) (change, 
 		expected, why, err = c.unitExpected(p, liveSum, newSum)
 	case strings.HasPrefix(p, "bin/"):
 		if c.secondBuilder {
-			expected, why = true, "the archive digest matched a second builder's"
+			expected, why = true, "the archive's sha256 is the second builder's"
 		} else {
 			why = "a program: not shown"
 		}

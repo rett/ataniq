@@ -16,6 +16,9 @@
   than 200 lines or 32 KiB for one file, more than 2000 lines for the
   whole comparison) fails the stage the same way, naming the path and the
   bound.
-  `--second-builder-match`, for a stage from a release archive only, says
-  that the archive's digest matched a second builder's: a changed program
-  of `bin/` is then an expected change.
+  `--second-builder-digest HEX`, for a stage from a release archive only,
+  takes the SHA-256 a second builder printed for the archive (64 lowercase
+  hex digits); the stage compares it with the archive's own as soon as it
+  has read the archive and fails with `builder-digest-mismatch`, naming
+  both, when they differ. Only when they are equal is a changed program of
+  `bin/` an expected change.

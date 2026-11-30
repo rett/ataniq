@@ -111,7 +111,7 @@ func TestNetproofUsage(t *testing.T) {
 		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--dry"}, "takes only UNIT and --allow ADDR"},
 		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--from", "/x"}, "takes only UNIT and --allow ADDR"},
 		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--counter-jump", "9"}, "takes only UNIT and --allow ADDR"},
-		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--second-builder-match"}, "only for stage"},
+		{0, []string{"netproof", npUnit, "--allow", "192.0.2.4", "--second-builder-digest", anyDigest}, "only for stage"},
 		{0, []string{"--root", root, "status", "--allow", "192.0.2.4"}, "only for netproof"},
 		{0, []string{"--root", root, "--allow-exec", "--allow", "192.0.2.4", "0001-aaaaaaa"}, "only for netproof"},
 		{0, []string{"--root", root, "stage", "0001-aaaaaaa", "--from", "/x", "--allow", "192.0.2.4"}, "only for netproof"},

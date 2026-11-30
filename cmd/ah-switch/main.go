@@ -13,9 +13,12 @@
 // comparison that cannot be made whole fails the stage), and prints a
 // summary and the SHA-256 of its SHA256SUMS, and for an archive the
 // archive's SHA-256; it runs, signs and switches nothing, and never makes
-// the state folder, a journal or an import record. --second-builder-match,
-// for a stage from an archive only, says that the archive's digest matched a
-// second builder's: a changed program of bin/ is then an expected change.
+// the state folder, a journal or an import record. --second-builder-digest
+// HEX, for a stage from an archive only, is the SHA-256 a second builder
+// printed for the archive (64 lowercase hex digits): the stage compares it
+// with the archive's own and fails (builder-digest-mismatch) when they
+// differ; only when they are equal is a changed program of bin/ an expected
+// change.
 //
 // netproof proves, before the fetch client of a pull starts, that the
 // transient fetch unit UNIT may reach only ADDR: from systemctl show, that
@@ -30,7 +33,7 @@
 //
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] --rollback-to previous
-//	ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]
+//	ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-digest HEX]
 //	ah-switch netproof UNIT --allow ADDR
 //	ah-switch [--root DIR] status
 //	ah-switch [--root DIR [--allow-exec]] boot
@@ -73,7 +76,7 @@ func main() {
 
 const usage = `usage: ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
        ah-switch [--root DIR [--allow-exec]] [--dry] [--mode ...] [--noaicheck PATH] --rollback-to previous
-       ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]
+       ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-digest HEX]
        ah-switch netproof UNIT --allow ADDR
        ah-switch [--root DIR] status
        ah-switch [--root DIR [--allow-exec]] boot
@@ -97,7 +100,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first; stage: the folder or release archive (ID.tar) to copy the release from")
 	counter := fs.Uint64("counter", 0, "recover: the highest counter this host ever switched to")
 	counterJump := fs.Uint64("counter-jump", 0, "a switch or stage: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
-	secondBuilder := fs.Bool("second-builder-match", false, "stage from ARCHIVE.tar: the archive's digest matched a second builder's, so a changed program of bin/ is an expected change")
+	secondBuilder := fs.String("second-builder-digest", "", "stage from ARCHIVE.tar: the SHA-256 a second builder printed for the archive, 64 lowercase hex digits; the stage fails when the archive's differs, and only a match makes a changed program of bin/ an expected change")
 	allowAddr := fs.String("allow", "", "netproof: the one address the fetch unit may reach")
 	stopped := fs.Bool("services-stopped", false, "recover: the decision services are stopped (settles a switch whose stop commands failed)")
 	pkgState := fs.String("package-state", "", "recover: the package snapshot the host is at, after a package step that did not finish")
@@ -146,8 +149,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bad("--root %s: %s", switcher.QuoteField(*root), switcher.EscapeLine(err.Error()))
 	}
 
-	if set["second-builder-match"] && (len(pos) == 0 || pos[0] != "stage") {
-		return bad("--second-builder-match is only for stage")
+	if set["second-builder-digest"] && (len(pos) == 0 || pos[0] != "stage") {
+		return bad("--second-builder-digest is only for stage")
 	}
 	if set["allow"] && (len(pos) == 0 || pos[0] != "netproof") {
 		return bad("--allow is only for netproof")
@@ -257,7 +260,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(pos) > 0 && pos[0] == "stage" {
 		for _, name := range []string{"dry", "mode", "noaicheck", "allow-exec", "rollback-to"} {
 			if set[name] {
-				return bad("stage takes only --root, --from INCOMING_DIR|ARCHIVE.tar, --counter-jump N and --second-builder-match")
+				return bad("stage takes only --root, --from INCOMING_DIR|ARCHIVE.tar, --counter-jump N and --second-builder-digest HEX")
 			}
 		}
 		switch {
@@ -267,14 +270,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return bad("stage needs --from INCOMING_DIR|ARCHIVE.tar: the folder or release archive to copy the release from")
 		case set["counter-jump"] && *counterJump == 0:
 			return bad("--counter-jump needs the release's counter")
-		case set["second-builder-match"] && !*secondBuilder:
-			return bad("--second-builder-match takes no value")
+		case set["second-builder-digest"] && *secondBuilder == "":
+			return bad("--second-builder-digest needs the SHA-256 the second builder printed")
 		}
 		fromAbs, err := abs(*from)
 		if err != nil {
 			return bad("--from %s: %s", switcher.QuoteField(*from), switcher.EscapeLine(err.Error()))
 		}
-		return switcher.New(switcher.Config{Root: rootAbs, From: fromAbs, CounterJump: *counterJump, SecondBuilder: *secondBuilder, Out: stdout, Err: stderr}).Stage(pos[1])
+		return switcher.New(switcher.Config{Root: rootAbs, From: fromAbs, CounterJump: *counterJump, SecondBuilderDigest: *secondBuilder, Out: stdout, Err: stderr}).Stage(pos[1])
 	}
 
 	switch {

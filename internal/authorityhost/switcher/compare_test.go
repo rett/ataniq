@@ -236,8 +236,8 @@ func TestCompareExpectedClasses(t *testing.T) {
 	}
 }
 
-// TestCompareBinWithSecondBuilder: with the archive digest matched by a
-// second builder a changed program is expected, and the comparison holds no
+// TestCompareBinWithSecondBuilder: with the archive's digest the second
+// builder's a changed program is expected, and the comparison holds no
 // unexpected change; an added or removed program stays unexpected.
 func TestCompareBinWithSecondBuilder(t *testing.T) {
 	f := newCompareFixture(t)
@@ -247,7 +247,7 @@ func TestCompareBinWithSecondBuilder(t *testing.T) {
 		"changed etc/systemd/app.service": true,
 		"changed bin/app":                 true,
 	})
-	if ch := c.find("bin/app", false); ch.why != "the archive digest matched a second builder's" {
+	if ch := c.find("bin/app", false); ch.why != "the archive's sha256 is the second builder's" {
 		t.Errorf("bin/app: %+v", ch)
 	}
 	if l := c.lines(); l[len(l)-1] != "stage: no unexpected change" {
