@@ -1,0 +1,353 @@
+package switcher
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// StageDir is the folder of the state folder that ah-switch stage copies a
+// release into, var/lib/authority-host/stage: root-owned, mode 0700, outside
+// releases/ and outside any folder a release is fetched into. Each stage is
+// a new folder in it, <id>.<16 hex digits>, that stays once the stage passes
+// (for the owner to sign, then to switch from); nothing but the owner's own
+// cleaning removes one that passed.
+const StageDir = "stage"
+
+// maxSummaryUnits bounds the services the summary of a stage names.
+const maxSummaryUnits = 8
+
+// Stage copies the release named id from the incoming folder cfg.From into
+// a new folder of StageDir with the switch's own import (new root-owned
+// inodes, folders and regular files only, read-only once checked) and
+// checks only that copy: the names and sums (SHA256SUMS lists every file,
+// and every file matches), no SHA256SUMS.sig brought with it (the owner
+// signs on this host, after the stage), MANIFEST and SHA256SUMS in
+// printable ASCII, MANIFEST describing id, the command lists and their
+// programs, the units' environment, and the counter rule of a forward switch
+// (counterAllowed: above the highest and every counter this host shows, a
+// jump only as cfg.CounterJump names it; a missing highest-counter is 0 only
+// when there is no current). It then prints a one-screen summary, every
+// value of the release quoted by q, and the SHA-256 of the copy's
+// SHA256SUMS, the bytes a signature covers.
+//
+// It takes the switch lock shared and opens releases/ to read it only. It
+// never creates the state folder, a lock file, a journal, deploy.json or an
+// import record, never writes in releases/, and never runs a file of the
+// release: what it writes is its own folder of StageDir (and StageDir
+// itself, the first time). Any step that fails or cannot be finished exits
+// ExitFailed, and the copy it made is removed.
+func (s *Switcher) Stage(arg string) int {
+	s.staging = true
+	switch {
+	case !filepath.IsAbs(s.cfg.Root):
+		s.errorf("--root %s is not an absolute path", q(s.cfg.Root))
+		return ExitUsage
+	case s.cfg.From == "":
+		s.errorf("stage needs --from DIR: the folder to copy the release from")
+		return ExitUsage
+	case !filepath.IsAbs(s.cfg.From):
+		s.errorf("--from %s is not an absolute path", q(s.cfg.From))
+		return ExitUsage
+	case s.cfg.Dry || s.cfg.Mode != "" || s.cfg.NoAICheck != "" || s.cfg.AllowExec:
+		s.errorf("stage takes only --root, --from DIR and --counter-jump N")
+		return ExitUsage
+	}
+	id, err := ParseID(arg)
+	if err != nil {
+		s.errorf("%v", err)
+		return ExitUsage
+	}
+	if msg := checkCounterJump(s.cfg.CounterJump, id); msg != "" {
+		s.errorf("%s", msg)
+		return ExitUsage
+	}
+	// The policy is not needed to check the copy, but a stage is the
+	// first step of a switch, which needs it: one that cannot be used
+	// stops here.
+	if _, _, blocked := s.applyPolicy(); blocked != nil {
+		s.errorf("%s; nothing staged", describe(blocked))
+		return ExitFailed
+	}
+	s.printf("ah-switch: stage %s from %s (root %s): a copy is made and checked; nothing is run, signed or switched", id.Name, q(s.cfg.From), q(s.cfg.Root))
+
+	lk, code := s.lockWith(true, false)
+	if lk == nil {
+		return code
+	}
+	defer lk.release()
+	defer s.closeRoots()
+	if s.stateRoot == nil {
+		return s.stageFailed(failf(CodeStateInvalid, "the state folder %s is missing: stage never makes it; the bootstrap makes it", q(s.stateDir())))
+	}
+	if err := s.openReleases(); err != nil {
+		return s.stageFailed(err)
+	}
+	if _, err := s.relRoot.Lstat(id.Name); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			err = failf(CodeReleaseExists, "releases/%s exists; stage takes only a new release", id.Name)
+		}
+		return s.stageFailed(err)
+	}
+
+	// The counter, first: it reads the state and writes nothing.
+	line, highest, err := s.stageCounter(id)
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	s.printf("stage: %s", line)
+
+	parent, err := s.openStageParent()
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	defer parent.Close()
+	parentPath := filepath.Join(s.stateDir(), StageDir)
+	src, err := openIncoming(s.cfg.From)
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	defer src.Close()
+	if err := s.incomingApart(s.cfg.From, src); err != nil {
+		return s.stageFailed(err)
+	}
+	if err := incomingApartFrom(s.cfg.From, src, parentPath, parent); err != nil {
+		return s.stageFailed(err)
+	}
+
+	// The copy: a new folder of the stage folder, the only one this stage
+	// ever removes.
+	name, err := newStageName(id)
+	if err == nil {
+		err = parent.Mkdir(name, 0o700)
+	}
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	stagePath := filepath.Join(parentPath, name)
+	kept := false
+	defer func() {
+		if !kept {
+			s.dropImport(parent, name)
+		}
+	}()
+	s.budget = &budget{lim: s.cfg.Limits, deadline: s.cfg.Now().Add(s.cfg.Limits.Time), now: s.cfg.Now}
+	dst, err := parent.OpenRoot(name)
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	defer dst.Close()
+	files, err := s.importTree(src, dst)
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	s.printf("stage: %d files of %s copied into %s", files, q(s.cfg.From), q(stagePath))
+
+	// The checks, on the copy only.
+	relDir := filepath.Join(s.base(), "releases", id.Name)
+	rel, err := openRelease(id, parent, name, relDir, s.entryTrusted, s.budget)
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	defer rel.Close()
+	rel.path = stagePath
+	if err := s.stageContent(rel); err != nil {
+		return s.stageFailed(err)
+	}
+	err = s.sealTree(dst)
+	if err == nil {
+		err = syncRoot(parent)
+	}
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	if err := s.stageSummary(rel, stagePath, highest); err != nil {
+		return s.stageFailed(failf(CodeIOError, "the summary could not be shown: %s", q(err.Error())))
+	}
+	kept = true
+	return ExitOK
+}
+
+// stageFailed reports why a stage stopped; the caller removes its copy.
+func (s *Switcher) stageFailed(err error) int {
+	s.printf("stage: FAILED: %s", describe(err))
+	s.printf("result: not staged; nothing is kept, and nothing was run, signed or switched")
+	return ExitFailed
+}
+
+// stageCounter is the counter rule of a stage of id, as a forward switch
+// applies it (see counterState and counterAllowed): the line that says why
+// the counter is allowed, and the highest counter ever attempted.
+func (s *Switcher) stageCounter(id ReleaseID) (string, uint64, error) {
+	target, current, err := readLink(s.baseRoot, "current")
+	if err != nil {
+		return "", 0, err
+	}
+	if current {
+		if _, err := s.targetID(target); err != nil {
+			return "", 0, fmt.Errorf("current: %w", err)
+		}
+	}
+	// A highest-counter that is missing is 0 only on a host with no
+	// current and no counter used.
+	if err := s.counterState(&attempt{oldExists: current}); err != nil {
+		return "", 0, err
+	}
+	highest, _, err := s.readHighest()
+	if err != nil {
+		return "", 0, err
+	}
+	ev, err := s.counterEvidence(id.Name, true)
+	if err != nil {
+		return "", 0, evidenceError(err)
+	}
+	line, err := counterAllowed(id, highest, ev, s.cfg.CounterJump)
+	return line, highest, err
+}
+
+// openStageParent opens StageDir in the state folder, which lockWith
+// opened and checked from the root down (see openTrusted), making StageDir
+// with mode 0700 when it is missing; never the state folder itself. StageDir
+// must be a real folder, trusted as the state folder is, and of mode 0700.
+func (s *Switcher) openStageParent() (*os.Root, error) {
+	full := filepath.Join(s.stateDir(), StageDir)
+	info, err := s.stateRoot.Lstat(StageDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = s.stateRoot.Mkdir(StageDir, 0o700); err == nil {
+			// The umask cannot widen 0700, but may narrow it.
+			err = s.stateRoot.Chmod(StageDir, 0o700)
+		}
+		if err == nil || errors.Is(err, fs.ErrExist) {
+			info, err = s.stateRoot.Lstat(StageDir)
+		}
+	}
+	if err == nil {
+		err = s.trusted(full, info, true)
+	}
+	if err == nil && info.Mode().Perm() != 0o700 {
+		err = failf(CodeUntrusted, "%s must be mode 0700, as ah-switch stage makes it", q(full))
+	}
+	if err != nil {
+		return nil, err
+	}
+	r, err := s.stateRoot.OpenRoot(StageDir)
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := r.Stat("."); err != nil || !opened.IsDir() || !os.SameFile(info, opened) {
+		r.Close()
+		return nil, failf(CodeUntrusted, "%s changed while it was opened", q(full))
+	}
+	return r, nil
+}
+
+// newStageName is the name of a new stage of id: the id, a dot and 16
+// random hex digits.
+func newStageName(id ReleaseID) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return id.Name + "." + hex.EncodeToString(b[:]), nil
+}
+
+// stageContent checks a stage's copy as the switch checks a release before
+// its signature (checkContent and the unit environment), and what only a
+// stage refuses: a SHA256SUMS.sig brought with the release, and a MANIFEST
+// or SHA256SUMS that holds anything but printable ASCII and newlines, the
+// two files whose words the owner reads.
+func (s *Switcher) stageContent(rel *release) error {
+	s.printf("stage: %d files match %s", rel.files, SumsFile)
+	sig, err := rel.exists(SignatureFile)
+	if err != nil {
+		return err
+	}
+	if sig {
+		return failf(CodeSignatureBrought, "the incoming folder holds a %s: a release is signed on this host, after its stage, so a signature brought with it is refused", SignatureFile)
+	}
+	data, err := rel.readSmall(ManifestFile)
+	if err != nil {
+		return err
+	}
+	if err := printable(ManifestFile, data); err != nil {
+		return err
+	}
+	if err := printable(SumsFile, rel.sums); err != nil {
+		return err
+	}
+	if err := s.checkContent(rel); err != nil {
+		return err
+	}
+	return s.checkUnitEnv(&attempt{}, rel)
+}
+
+// printable refuses data, the file name, when it holds a byte other than
+// printable ASCII and the newline: a control byte (a carriage return or a
+// terminal's escape included) or any byte above 0x7e.
+func printable(name string, data []byte) error {
+	line := 1
+	for _, b := range data {
+		switch {
+		case b == '\n':
+			line++
+		case b < ' ' || b > '~':
+			return failf(CodeNotPrintable, "%s line %d holds the byte 0x%02x, which is not printable ASCII; a stage shows the release's words to the owner and refuses control bytes", name, line, b)
+		}
+	}
+	return nil
+}
+
+// stageSummary prints the summary of a stage that passed, one screen: what
+// MANIFEST says, the counter, the files, services and commands, and the
+// digest to compare and sign. Each line is written and flushed; one that
+// cannot be is an incomplete stage.
+func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64) error {
+	m := rel.manifest
+	counter := fmt.Sprintf("%d, above the highest ever attempted, %d", rel.id.Counter, highest)
+	if rel.id.Counter-highest > MaxCounterStep {
+		counter += fmt.Sprintf("; a jump of more than %d, named by --counter-jump %d", MaxCounterStep, rel.id.Counter)
+	}
+	components := "decision services"
+	if m.Components == ComponentsStatic {
+		components = ComponentsStatic + " (no decision services)"
+	}
+	units := "none"
+	if n := len(rel.units); n > 0 {
+		shown := rel.units
+		more := ""
+		if n > maxSummaryUnits {
+			shown, more = shown[:maxSummaryUnits], fmt.Sprintf(" and %d more", n-maxSummaryUnits)
+		}
+		quoted := make([]string, len(shown))
+		for i, u := range shown {
+			quoted[i] = q(u)
+		}
+		units = strings.Join(quoted, ", ") + more
+	}
+	lines := []string{
+		fmt.Sprintf("stage: summary of %s, as copied into %s", rel.id.Name, q(stagePath)),
+		fmt.Sprintf("  id:               %s", q(m.ID)),
+		fmt.Sprintf("  counter:          %s", counter),
+		fmt.Sprintf("  commit:           %s", q(m.Commit)),
+		fmt.Sprintf("  built on:         %s", q(m.BuiltOn)),
+		fmt.Sprintf("  go version:       %s", q(m.GoVersion)),
+		fmt.Sprintf("  package snapshot: %s", q(m.PackageSnapshot)),
+		fmt.Sprintf("  components:       %s", components),
+		fmt.Sprintf("  files:            %d, each listed in %s with its SHA-256", rel.files, SumsFile),
+		fmt.Sprintf("  services:         %s", units),
+		fmt.Sprintf("  commands:         %d validators, %d reloads, %d health checks, %d stops", len(rel.validators), len(rel.reloads), len(rel.health), len(rel.stops)),
+		fmt.Sprintf("  digest:           sha256 %s of %s, the bytes a signature covers", sumOf(rel.sums), SumsFile),
+		fmt.Sprintf("result: staged in %s; nothing was run, signed or switched", q(stagePath)),
+	}
+	for _, l := range lines {
+		if err := s.emit("%s", l); err != nil {
+			return err
+		}
+	}
+	return nil
+}

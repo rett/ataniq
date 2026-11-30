@@ -27,6 +27,8 @@ const (
 	CodeManifestMismatch   = "manifest-mismatch"  // MANIFEST does not describe the folder
 	CodeSignatureMissing   = "signature-missing"  // signed mode and no SHA256SUMS.sig
 	CodeSignatureBad       = "signature-bad"      // the signature does not verify
+	CodeSignatureBrought   = "signature-brought"  // stage: the incoming folder holds a SHA256SUMS.sig, which is made on the authority host after the stage, never brought
+	CodeNotPrintable       = "not-printable"      // stage: MANIFEST or SHA256SUMS holds a byte that is not printable ASCII
 	CodeListMissing        = "list-missing"       // a required command list is missing
 	CodeListInvalid        = "list-invalid"       // a command list does not parse
 	CodeReadFailed         = "read-failed"        // a file could not be read

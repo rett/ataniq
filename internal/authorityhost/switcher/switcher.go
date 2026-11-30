@@ -139,6 +139,9 @@ type Switcher struct {
 	// crashAt, when set, is called at each point of crash; an error stops
 	// the switch there as a crash would.
 	crashAt func(point string) error
+	// staging: this command is a stage (see Stage), which prints its
+	// lines as its own, not as steps of a switch.
+	staging bool
 }
 
 // New returns a Switcher, filling in the defaults of cfg.
@@ -194,6 +197,12 @@ func (s *Switcher) errorf(format string, args ...any) {
 }
 
 func (s *Switcher) step(n int, format string, args ...any) {
+	if s.staging {
+		// A stage has no steps of a switch: what the shared checks print
+		// is said as the stage's.
+		s.printf("stage: %s", fmt.Sprintf(format, args...))
+		return
+	}
 	s.printf("step %d/9 %s: %s", n, stepNames[n], fmt.Sprintf(format, args...))
 }
 

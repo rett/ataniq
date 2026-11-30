@@ -72,7 +72,12 @@ func (s *Switcher) reportLeftImports() {
 // the root may be releases/, and no folder from releases/ up to the root
 // may be src. A path that cannot be resolved or read is refused too.
 func (s *Switcher) incomingApart(from string, src *os.Root) error {
-	relPath := filepath.Join(s.base(), "releases")
+	return incomingApartFrom(from, src, filepath.Join(s.base(), "releases"), s.relRoot)
+}
+
+// incomingApartFrom is incomingApart against the folder relPath, opened as
+// relRoot: releases/ for an import, and the stage folder too for a stage.
+func incomingApartFrom(from string, src *os.Root, relPath string, relRoot *os.Root) error {
 	overlap := func() error {
 		return failf(CodeIncomingOverlaps, "incoming %s is, contains or lies beneath %s; copy the release to an incoming folder outside it", q(from), q(relPath))
 	}
@@ -94,7 +99,7 @@ func (s *Switcher) incomingApart(from string, src *os.Root) error {
 	if err != nil {
 		return unreadable(err)
 	}
-	relInfo, err := s.relRoot.Stat(".")
+	relInfo, err := relRoot.Stat(".")
 	if err != nil {
 		return unreadable(err)
 	}

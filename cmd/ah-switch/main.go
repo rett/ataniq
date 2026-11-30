@@ -2,8 +2,16 @@
 // release folder under /opt/authority-host/releases, rolls back to the previous
 // one, or shows the state. See deploy/authority-host/README.md.
 //
+// stage copies an incoming release folder into a new root-owned folder of
+// /var/lib/authority-host/stage with the switch's import, checks that copy
+// (names, sums, no signature brought with it, MANIFEST against the typed ID,
+// the command lists, the units' environment, the counter) and prints a
+// summary and the SHA-256 of its SHA256SUMS; it runs, signs and switches
+// nothing, and never makes the state folder, a journal or an import record.
+//
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] --rollback-to previous
+//	ah-switch [--root DIR] stage ID --from INCOMING_DIR [--counter-jump N]
 //	ah-switch [--root DIR] status
 //	ah-switch [--root DIR [--allow-exec]] boot
 //	ah-switch [--root DIR [--allow-exec]] [--dry] recover --counter N
@@ -14,10 +22,12 @@
 //	ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
 //
 // A release whose counter is more than 8 above the highest counter ever
-// attempted is switched to only with --counter-jump N, N that very counter.
+// attempted is switched to or staged only with --counter-jump N, N that very
+// counter.
 //
-// Exit codes: 0 ok, 1 failed (the outcome is recorded), 2 usage, 3 locked,
-// 4 boot found nothing ever deployed.
+// Exit codes: 0 ok, 1 failed (the outcome is recorded; a stage records
+// nothing and keeps no copy), 2 usage, 3 locked, 4 boot found nothing ever
+// deployed.
 package main
 
 import (
@@ -39,6 +49,7 @@ func main() {
 
 const usage = `usage: ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
        ah-switch [--root DIR [--allow-exec]] [--dry] [--mode ...] [--noaicheck PATH] --rollback-to previous
+       ah-switch [--root DIR] stage ID --from INCOMING_DIR [--counter-jump N]
        ah-switch [--root DIR] status
        ah-switch [--root DIR [--allow-exec]] boot
        ah-switch [--root DIR [--allow-exec]] [--dry] recover --counter N
@@ -58,9 +69,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	mode := fs.String("mode", "", "manual (SHA256SUMS only) or signed (also SHA256SUMS.sig); default and minimum: the switch policy's")
 	noai := fs.String("noaicheck", "", "the no-AI check program instead of the release's bin/ah-noaicheck: an absolute path on the host (below --root), root-owned and protected, bound by its SHA-256; refused under sudo")
 	rollback := fs.String("rollback-to", "", "previous: go back to the release previous points at")
-	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first")
+	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first; stage: the folder to copy the release from")
 	counter := fs.Uint64("counter", 0, "recover: the highest counter this host ever switched to")
-	counterJump := fs.Uint64("counter-jump", 0, "a switch: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
+	counterJump := fs.Uint64("counter-jump", 0, "a switch or stage: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
 	stopped := fs.Bool("services-stopped", false, "recover: the decision services are stopped (settles a switch whose stop commands failed)")
 	pkgState := fs.String("package-state", "", "recover: the package snapshot the host is at, after a package step that did not finish")
 	discard := fs.String("discard-journal", "", "recover: set aside the journal of this transaction (as status shows it), which does not match the host")
@@ -188,6 +199,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bad("--counter, --package-state, --services-stopped and --discard-journal are only for recover")
 	}
 
+	if len(pos) > 0 && pos[0] == "stage" {
+		for _, name := range []string{"dry", "mode", "noaicheck", "allow-exec", "rollback-to"} {
+			if set[name] {
+				return bad("stage takes only --root, --from INCOMING_DIR and --counter-jump N")
+			}
+		}
+		switch {
+		case len(pos) != 2:
+			return bad("stage takes one release id: stage ID --from INCOMING_DIR")
+		case !set["from"] || *from == "":
+			return bad("stage needs --from INCOMING_DIR: the folder to copy the release from")
+		case set["counter-jump"] && *counterJump == 0:
+			return bad("--counter-jump needs the release's counter")
+		}
+		fromAbs, err := abs(*from)
+		if err != nil {
+			return bad("--from %s: %s", switcher.QuoteField(*from), switcher.EscapeLine(err.Error()))
+		}
+		return switcher.New(switcher.Config{Root: rootAbs, From: fromAbs, CounterJump: *counterJump, Out: stdout, Err: stderr}).Stage(pos[1])
+	}
+
 	switch {
 	case set["rollback-to"] && len(pos) != 0:
 		return bad("--rollback-to takes no release id")
@@ -200,7 +232,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case set["from"] && *from == "":
 		return bad("--from needs a folder")
 	case !set["rollback-to"] && len(pos) != 1:
-		return bad("give one release id, --rollback-to previous, status, boot, recover, inhibit-clear or ack")
+		return bad("give one release id, --rollback-to previous, stage, status, boot, recover, inhibit-clear or ack")
 	}
 	// A path on the host, below --root: never resolved against the
 	// working folder.
