@@ -3,8 +3,8 @@
 # with the installed switch, sign it and switch to it. The owner runs it as
 # root, in his own session on the authority host, inside tmux:
 #
-#   sudo ah-fetch [--counter-jump N] [--second-builder-match] ID
-#   sudo ah-fetch [--counter-jump N] [--second-builder-match] --local FILE.tar ID
+#   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID
+#   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] --local FILE.tar ID
 #   sudo ah-fetch --resume ID      go on with the stage kept for ID
 #   sudo ah-fetch --drop ID        remove what is kept for ID
 #   sudo ah-fetch --clean          remove every kept or left stage
@@ -49,14 +49,19 @@
 #     helper adds no guess of its own to it.
 #  4. Root copies the archive into its own work folder, the unit being gone,
 #     and runs `ah-switch stage ID --from ARCHIVE [--counter-jump N]
-#     [--second-builder-match]`; its output is shown made visible. A non-zero
-#     exit stops the run before anything is signed.
+#     [--second-builder-digest HEX]`; its output is shown made visible. A
+#     non-zero exit stops the run before anything is signed. HEX is the
+#     archive's SHA-256 as a second builder printed it, 64 lowercase hex
+#     digits; the helper checks only its shape, the stage compares it with
+#     the archive.
 #  5. It signs the stage's SHA256SUMS with a cleared environment: the
 #     passphrase prompt of ssh-keygen is the owner's consent. Then it verifies
 #     the signature against SIGNERS for release-signer.
-#  6. It shows `ah-switch --dry --from STAGE ID`, asks for a yes, and runs
-#     `ah-switch --from STAGE ID` with hangup, interrupt and terminate ignored,
-#     then prints `ah-switch status`. The owner types the ack himself; the
+#  6. It shows `ah-switch --dry --from STAGE [--counter-jump N] ID`, asks for
+#     a yes, and runs `ah-switch --from STAGE [--counter-jump N] ID` with
+#     hangup, interrupt and terminate ignored, then prints `ah-switch status`:
+#     the switch applies the stage's counter rule again, so the owner's jump
+#     is passed to both. The owner types the ack himself; the
 #     helper never prints, types or logs it, and never echoes or logs what was
 #     typed. After a healthy switch it prints one notice line when the
 #     installed helper differs from the live release's share/ah-fetch, or the
@@ -70,6 +75,9 @@
 #     check of stage, against the live release of now), and reuses the kept
 #     stage's signature only when it verifies on the new stage. --local takes
 #     an absolute path of a regular file, not a link, and skips the fetch only.
+#     An interrupt before the switch (Ctrl-C at the passphrase prompt) is not
+#     a refusal: the run ends (130) and removes the stage, the archive and
+#     its work folder; nothing is kept.
 #
 # Test mode: --root DIR puts every host path below DIR and takes its tools
 # from DIR/usr/bin (the tests' stubs); it is refused as root.
@@ -90,12 +98,12 @@ TOOLS='systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount m
 
 say() { printf '%s\n' "$@" 2>/dev/null || :; }
 die() { printf 'ah-fetch: %s\n' "$*" >&2; exit 2; }
-usage() { die "usage: ah-fetch [--counter-jump N] [--second-builder-match] [--local FILE.tar] ID | --resume ID | --drop ID | --clean | --self-test"; }
+usage() { die "usage: ah-fetch [--counter-jump N] [--second-builder-digest HEX] [--local FILE.tar] ID | --resume ID | --drop ID | --clean | --self-test"; }
 # vis shows its input with control bytes made visible; when the terminal is
 # gone it reads on, so that a writer never gets a broken pipe from it.
 vis() { cat -v 2>/dev/null; cat >/dev/null; }
 
-R='' MODE=pull SRC='' JUMP='' SBM='' ID='' HAS_ID=0
+R='' MODE=pull SRC='' JUMP='' SBD='' ID='' HAS_ID=0
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test) MODE=selftest ;;
@@ -103,7 +111,7 @@ while [ $# -gt 0 ]; do
     --local) [ $# -ge 2 ] && [ "$MODE" = pull ] || usage; MODE=local SRC=$2; shift ;;
     --resume | --drop | --clean) [ "$MODE" = pull ] || usage; MODE=${1#--} ;;
     --counter-jump) [ $# -ge 2 ] || usage; JUMP=$2; shift ;;
-    --second-builder-match) SBM=1 ;;
+    --second-builder-digest) [ $# -ge 2 ] || usage; SBD=$2; shift ;;
     -*) usage ;;
     *) [ "$HAS_ID" = 0 ] || usage; ID=$1 HAS_ID=1 ;;
   esac
@@ -157,9 +165,9 @@ unit() {
 if [ "$MODE" = selftest ]; then
   say "ah-fetch --self-test: nothing was run, read or written" "fetch: $(unit show ah-fetch-SUFFIX AI-HOST-ADDR AI-HOST-ADDR AI-PORT WORK)" \
     "batch (a credential): get EXPORT/ID.tar $IN/ID.tar; fetch folder: tmpfs $IN of $FETCH_MAX bytes, in the root-only $RUNDIR" \
-    "gate: $SWITCH netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd $MIN_SYSTEMD or newer" "stage: $SWITCH stage ID --from ARCHIVE [--counter-jump N] [--second-builder-match]" \
+    "gate: $SWITCH netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd $MIN_SYSTEMD or newer" "stage: $SWITCH stage ID --from ARCHIVE [--counter-jump N] [--second-builder-digest HEX]" \
     "sign: env -i PATH=$PATH LC_ALL=C ssh-keygen -Y sign -f SIGN_KEY -n $SIGN_NS STAGE/SHA256SUMS" "verify: ssh-keygen -Y verify -f SIGNERS -I $SIGN_ID -n $SIGN_NS -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS" \
-    "switch: $SWITCH --dry --from STAGE ID, a yes, $SWITCH --from STAGE ID, $SWITCH status" \
+    "switch: $SWITCH --dry --from STAGE [--counter-jump N] ID, a yes, $SWITCH --from STAGE [--counter-jump N] ID, $SWITCH status" \
     "helper: after a healthy switch, one notice when $HELPER differs from $HCOPY or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: $GUIDE)" \
     "id grammar: $ID_RE" "tools: $TOOLS"
   exit 0
@@ -173,9 +181,11 @@ ulimit -c 0 2>/dev/null || :
 for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || die "missing tool: $_t"; done
 { [ "$MODE" = clean ] && [ "$HAS_ID" = 0 ]; } || { [ "$MODE" != clean ] && [ "$HAS_ID" = 1 ]; } || usage
 case $ID in *"$NL"*) ID=x ;; esac
+case $JUMP$SBD in *"$NL"*) usage ;; esac
 [ "$MODE" = clean ] || printf '%s\n' "$ID" | grep -Eqx -- "$ID_RE" || die "bad release id: it must match $ID_RE, the switch's own grammar"
-[ -z "$JUMP$SBM" ] || [ "$MODE" = pull ] || [ "$MODE" = local ] || die "--counter-jump and --second-builder-match are for a pull or --local (--resume takes them from its marker)"
+[ -z "$JUMP$SBD" ] || [ "$MODE" = pull ] || [ "$MODE" = local ] || die "--counter-jump and --second-builder-digest are for a pull or --local (--resume takes them from its marker)"
 [ -z "$JUMP" ] || printf '%s\n' "$JUMP" | grep -Eqx '[1-9][0-9]{0,17}' || die "--counter-jump takes the release's counter, a number"
+[ -z "$SBD" ] || printf '%s\n' "$SBD" | grep -Eqx '[0-9a-f]{64}' || die "--second-builder-digest takes the archive's SHA-256 a second builder printed: 64 lowercase hex digits"
 [ "$MODE" != local ] || { case $SRC in /*) [ -f "$SRC" ] && [ ! -L "$SRC" ] ;; *) false ;; esac; } || die "--local FILE.tar: FILE must be an absolute path of a regular file, not a link"
 
 # root_only PATH TYPE PERM: PATH is of TYPE (never a link), owned by root (the
@@ -245,18 +255,22 @@ trap 'RESULT=interrupted; exit 130' HUP INT TERM
 stop() { RESULT=${2:-refused}; printf 'ah-fetch: %s\n' "$1" >&2; exit 1; }
 show_log() { say "$1"; cat -v "$WORK/fetch.out" | sed 's/^/| /'; say ""; }
 # run_vis CMD...: runs CMD with no input and without the lock, shows its
-# output made visible, and returns its status.
+# output made visible, and returns its status. The status file of the step
+# before is removed first: a step that dies before it writes its own reads as
+# a failure (1), never as an earlier step's 0.
 run_vis() {
+  rm -f -- "$WORK/rc" || return 1
   { "$@" </dev/null 2>&1 8>&- 9>&-; echo "$?" >"$WORK/rc"; } | vis
   _vr=$(cat "$WORK/rc" 2>/dev/null)
   return "${_vr:-1}"
 }
 verify() { ssh-keygen -Y verify -f "$SIGNF" -I "$SIGN_ID" -n "$SIGN_NS" -s "$STAGE/SHA256SUMS.sig" <"$STAGE/SHA256SUMS" >/dev/null 2>&1 8>&- 9>&-; }
 # keep keeps the stage on purpose for --resume: its folder, the archive and
-# the marker (the archive's SHA-256, the stage's name and the flags).
+# the marker (the archive's SHA-256, the stage's name, the counter jump or 0
+# and the second builder's digest or -).
 keep() {
   { [ "$ARC" = "$STATE/$ID.tar" ] || mv -- "$ARC" "$STATE/$ID.tar"; } &&
-    printf '%s %s %s %s\n' "$DIG" "${STAGE##*/}" "${JUMP:-0}" "${SBM:-0}" >"$STATE/$ID.kept" && KEEP=1 && return 0
+    printf '%s %s %s %s\n' "$DIG" "${STAGE##*/}" "${JUMP:-0}" "${SBD:--}" >"$STATE/$ID.kept" && KEEP=1 && return 0
   say "ah-fetch: the stage could not be kept"
 }
 
@@ -308,8 +322,9 @@ fetch() {
 
 if [ "$MODE" = resume ]; then
   ARC=$STATE/$ID.tar
-  read -r DIG _ks JUMP SBM _x <"$KEPT" || :
-  { printf '%s %s %s %s\n' "$DIG" "$_ks" "$JUMP" "$SBM" | grep -Eqx "[0-9a-f]{64} $ID\\.[0-9a-f]{16} (0|[1-9][0-9]{0,17}) [01]" && [ -z "$_x" ]; } || stop "$KEPT is not a marker this helper wrote"
+  read -r DIG _ks JUMP SBD _x <"$KEPT" || :
+  { printf '%s %s %s %s\n' "$DIG" "$_ks" "$JUMP" "$SBD" | grep -Eqx "[0-9a-f]{64} $ID\\.[0-9a-f]{16} (0|[1-9][0-9]{0,17}) (-|[0-9a-f]{64})" && [ -z "$_x" ]; } || stop "$KEPT is not a marker this helper wrote"
+  [ "$SBD" != - ] || SBD=''
   [ "$(sha256sum <"$ARC" | cut -c1-64)" = "$DIG" ] || stop "the kept archive changed since it was kept: its SHA-256 is not the one in its marker"
   [ ! -f "$STAGES/$_ks/SHA256SUMS.sig" ] || [ -L "$STAGES/$_ks/SHA256SUMS.sig" ] || cat "$STAGES/$_ks/SHA256SUMS.sig" >"$WORK/sig" || stop "cannot read the kept signature"
   find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" -exec rm -rf -- {} + 2>/dev/null
@@ -324,7 +339,7 @@ fi
 
 set -- stage "$ID" --from "$ARC"
 [ "${JUMP:-0}" = 0 ] || set -- "$@" --counter-jump "$JUMP"
-[ "${SBM:-0}" = 0 ] || set -- "$@" --second-builder-match
+[ -z "$SBD" ] || set -- "$@" --second-builder-digest "$SBD"
 say "staging: ah-switch $*"
 run_vis "$SWITCH" "$@" || stop "ah-switch stage refused the release (exit $?): nothing was signed"
 STAGE=$(find "$STAGES" -mindepth 1 -maxdepth 1 -type d -name "$ID.*" 2>/dev/null)
@@ -338,16 +353,20 @@ if [ ! -f "$STAGE/SHA256SUMS.sig" ]; then
     { rm -f -- "$STAGE/SHA256SUMS.sig"; keep; stop "nothing was signed; the stage is kept: ah-fetch --resume $ID signs it, ah-fetch --drop $ID removes it" kept; }
 fi
 verify || { rm -f -- "$STAGE/SHA256SUMS.sig"; keep; stop "the signature does not verify against $SIGNERS for $SIGN_ID: it was removed and the stage is kept for ah-fetch --resume $ID" kept; }
-say "signature verified against $SIGNERS for $SIGN_ID" "dry run: ah-switch --dry --from $STAGE $ID"
-run_vis "$SWITCH" --dry --from "$STAGE" "$ID" ||
+# The switch checks the counter rule again: the jump the owner named goes to
+# the dry run and the switch as it went to the stage.
+set -- --from "$STAGE"
+[ "${JUMP:-0}" = 0 ] || set -- "$@" --counter-jump "$JUMP"
+say "signature verified against $SIGNERS for $SIGN_ID" "dry run: ah-switch --dry $* $ID"
+run_vis "$SWITCH" --dry "$@" "$ID" ||
   { _r=$?; keep; stop "the dry run failed (ah-switch exit $_r): nothing changed; the signed stage is kept for ah-fetch --resume $ID" kept; }
 printf 'switch to %s now? type yes (anything else keeps the signed stage for ah-fetch --resume %s): ' "$ID" "$ID"
 IFS= read -r _a || _a=''
 [ "$_a" = yes ] || { _a=''; keep; stop "not switched: the signed stage is kept for ah-fetch --resume $ID (or ah-fetch --drop $ID)" kept; }
 trap '' HUP INT TERM
 RESULT=switch-failed
-say "switching: ah-switch --from $STAGE $ID (hangup, interrupt and terminate are ignored until it ends)"
-run_vis "$SWITCH" --from "$STAGE" "$ID"
+say "switching: ah-switch $* $ID (hangup, interrupt and terminate are ignored until it ends)"
+run_vis "$SWITCH" "$@" "$ID"
 _r=$?
 rm -f -- "$STATE/$ID.tar" "$KEPT"
 say "ah-switch status:"

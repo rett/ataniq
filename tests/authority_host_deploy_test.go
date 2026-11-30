@@ -37,6 +37,9 @@ const (
 	// first root run, as a strong recommendation that does not block.
 	ahTrustSentence         = "The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet."
 	ahSecondBuilderSentence = "compare a second builder's digests with the ones your build printed: this is a strong recommendation, and it does not block."
+	// ahOutsideSentence follows the trust sentence in step 2, once: the first
+	// install is outside what the pull guarantees.
+	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first sudo ah-fetch ID, run by the switch and the helper this step installs."
 )
 
 // ahFlat joins the lines of a Markdown text into one and drops the code marks.
@@ -308,6 +311,21 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 	run := strings.Index(fill, "sudo RELEASE/bin/ah-noaicheck")
 	if !strings.Contains(fill, "mkdir -m 0700 /root/ah-baseline") || hash < 0 || verify < hash || run < verify {
 		t.Errorf("README.md baseline does not verify a root-owned copy of the release before running its checker (positions %d %d %d)", hash, verify, run)
+	}
+	// The checker runs as root, so the owner's signature on the stage's sums
+	// verifies first (claim C1 of the pull): sign with the owner's key,
+	// verify against allowed_signers as release-signer in the release
+	// namespace, stop on failure, and only then run the checker of that same
+	// stage, once.
+	sign := strings.Index(fill, "ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release RELEASE/SHA256SUMS")
+	sigOK := strings.Index(fill, "ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s RELEASE/SHA256SUMS.sig < RELEASE/SHA256SUMS")
+	good := strings.Index(fill, `The verify must say Good "authority-host-release" signature for release-signer. If it does not, stop: run nothing of RELEASE`)
+	same := strings.Index(fill, "Only then run the checker from that same root-owned stage, RELEASE")
+	if sign < verify || sigOK < sign || good < sigOK || same < good || run < same {
+		t.Errorf("README.md baseline does not sign and verify the stage's sums, stop on failure, then run the checker of that stage (positions %d %d %d %d %d %d)", verify, sign, sigOK, good, same, run)
+	}
+	if n := strings.Count(fill, "RELEASE/bin/"); n != 1 {
+		t.Errorf("README.md baseline names a program of RELEASE %d times, want only the one checker run after the signature", n)
 	}
 }
 
@@ -706,6 +724,23 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 	if !strings.Contains(step2, ahTrustSentence) {
 		t.Error("DEPLOY.md step 2 does not say that the bootstrap is trust on first use, in the fixed sentence")
 	}
+	// Once, right after that sentence in step 2: the first install is outside
+	// the pull's guarantees.
+	if n := strings.Count(flat, "outside the pull's guarantees"); n != 1 || !strings.Contains(step2, ahTrustSentence+" "+ahOutsideSentence) {
+		t.Errorf("DEPLOY.md says the first install is outside the pull's guarantees %d times, or not right after the trust sentence in step 2: want once, %q", n, ahOutsideSentence)
+	}
+	// Root reads the fetched copies only made visible, after their hashes and
+	// before it runs them: no raw byte of them reaches the root terminal.
+	hashed := strings.Index(step2, "sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch")
+	readBoot := strings.Index(step2, "cat -v /root/ah-bootstrap/host-bootstrap.sh | less")
+	readFetch := strings.Index(step2, "cat -v /root/ah-bootstrap/ah-fetch | less")
+	firstRun := strings.Index(step2, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
+	if hashed < 0 || readBoot < hashed || readFetch < readBoot || firstRun < readFetch {
+		t.Errorf("DEPLOY.md step 2 does not read the hashed copies through cat -v before it runs them (positions %d %d %d %d)", hashed, readBoot, readFetch, firstRun)
+	}
+	if !strings.Contains(step2, "so that no raw byte of them reaches your root terminal") {
+		t.Error("DEPLOY.md step 2 does not say why the copies are read through cat -v")
+	}
 	// The second builder's archive digest stands right before the first root
 	// run, as a strong recommendation, and it does not block.
 	if n := strings.Count(flat, ahSecondBuilderSentence); n != 1 {
@@ -766,13 +801,24 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"yes when it asks switch to ID now?",
 		"the ack, yourself, in your own words",
 		"never prints, types or logs the ack",
-		"A changed program of bin/ is shown only as changed: it is expected only when the archive's digest matched a second builder's and you ran with --second-builder-match",
+		"A changed program of bin/ is shown only as changed: it is expected only when you ran with --second-builder-digest HEX, the digest a second builder printed, and the stage found that the archive has that very digest",
 		"no unexpected change",
 		"N unexpected changes: read each one before signing",
 		"a digest that differs from the builder's message means stop",
 	} {
 		if !strings.Contains(step4, want) {
 			t.Errorf("DEPLOY.md step 4 does not say %q", want)
+		}
+	}
+	// Ctrl-C at the passphrase prompt ends the run and removes the stage, as
+	// the helper does (TestAuthorityHostFetch, InterruptAtPassphraseRemovesStage):
+	// the manual says so once and nowhere says that Ctrl-C keeps it.
+	if n := strings.Count(flat, "Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is signed, and the stage folder, the fetched archive and the work folder are removed, so nothing is kept for --resume"); n != 1 {
+		t.Errorf("DEPLOY.md says %d times that Ctrl-C at the passphrase prompt ends the run and removes the stage, want once", n)
+	}
+	for _, bad := range []string{"Ctrl-C: nothing is signed and the stage is kept", "(Ctrl-C), then ah-fetch --drop ID"} {
+		if strings.Contains(flat, bad) {
+			t.Errorf("DEPLOY.md still says %q: Ctrl-C removes the stage", bad)
 		}
 	}
 	// The failure rows of the helper's own messages.
@@ -839,7 +885,7 @@ func TestAuthorityHostGuideAgreesWithFetch(t *testing.T) {
 	for _, m := range ahFetchConfigKey.FindAllStringSubmatch(string(src), -1) {
 		takenKeys[m[1]] = true
 	}
-	for _, want := range []string{"--self-test", "--local", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-match"} {
+	for _, want := range []string{"--self-test", "--local", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-digest"} {
 		if !takenFlags[want] {
 			t.Errorf("the helper's option loop does not take %s: the test no longer reads it (%v)", want, ahSortedKeys(takenFlags))
 		}

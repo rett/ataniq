@@ -348,7 +348,7 @@ from the host. The helper is a script you can read before you install it.
 
 ### 2. Set the host up, once: bootstrap, dry then apply
 
-The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet.
+The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet. The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first `sudo ah-fetch ID`, run by the switch and the helper this step installs.
 
 Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. They come before any release: the switch's state folder, which the bootstrap makes, and the installed `ah-switch` with its `stage` verb must exist before anything runs `ah-switch stage` (the baseline of step 3 and every pull). (A first install of the boot unit, `bootstrap/ah-switch-boot.service`, follows the same way, see [Boot requalification](README.md#boot-requalification).) On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
 
@@ -374,7 +374,14 @@ cp OWNER-HOME/ah-bootstrap-in/host-bootstrap.sh OWNER-HOME/ah-bootstrap-in/ah-sw
 sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch
 ```
 
-Compare each of the three hashes with the lines you kept in step 1 and with the second builder's value, typed by hand: they must be equal, and then the copies are the files you built. Read `/root/ah-bootstrap/host-bootstrap.sh` and `/root/ah-bootstrap/ah-fetch` (the copies). From here on run only the copies, even for `--dry`:
+Compare each of the three hashes with the lines you kept in step 1 and with the second builder's value, typed by hand: they must be equal, and then the copies are the files you built. Then read the two scripts, the copies, through `cat -v`, so that no raw byte of them reaches your root terminal (`cat -v` shows a control byte as a caret and a character, `^[` for escape, and a byte above ASCII as `M-` and a character, and never sends either; never read them with a bare `cat`, `less -R` or an editor first):
+
+```
+cat -v /root/ah-bootstrap/host-bootstrap.sh | less
+cat -v /root/ah-bootstrap/ah-fetch | less
+```
+
+The hashes already say that the copies are the files you built; `cat -v` keeps a byte you did not expect from acting on the terminal all the same. From here on run only the copies, even for `--dry`:
 
 ```
 sh /root/ah-bootstrap/host-bootstrap.sh --dry   --switch-bin /root/ah-bootstrap/ah-switch --switch-sha256 HASH_FROM_STEP_1 --link-caddy
@@ -498,7 +505,8 @@ allowlists of the source tree from the host's baseline first, with
 allowlists](README.md#filling-the-allowlists)): collect four files on the host
 (`HIT unit` names, `ss -H -ltn` ports, `pacman -Qq`, `nft list ruleset`; the
 unit names come from running the unfilled release's own checker as root, so
-verify a root-owned copy of that release first, as the README says there), run
+verify a root-owned copy of that release, and sign it and verify your
+signature, before it runs, as the README says there), run
 `ah-release baseline --src deploy/authority-host ... --out DIR` and build with
 `--src DIR`. `baseline` enrolls any firewall listing, but it prints a `WARNING:
 no-default-deny HOOK` line (and writes the same words into the header of
@@ -536,7 +544,9 @@ check after the reload refuses a listener it does not name.
 
 Before the first pull, compare a second builder's archive digest with the one
 the build printed (see step 2, "Before the first root run": a strong
-recommendation, and it does not block).
+recommendation, and it does not block). When you have one, give it to the
+helper as `--second-builder-digest HEX`, typed from the second builder's own
+output: the stage then checks it against the archive it fetched.
 
 Log in to the authority host with your own account, as always (the console, or
 ssh typed from your keyboard device straight to the authority host, never from
@@ -576,7 +586,9 @@ terminal, and shows the AI host's words and the switch's output made visible
 5. shows `ah-switch --dry --from STAGE ID`, asks for a yes, runs `ah-switch
    --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
    (a lost connection cannot stop a transaction half way), then prints
-   `ah-switch status`;
+   `ah-switch status`; with `--counter-jump N` both carry it, `--dry --from
+   STAGE --counter-jump N ID` and `--from STAGE --counter-jump N ID`, because
+   the switch applies the stage's counter rule again;
 6. after a healthy switch, compares the installed `/usr/local/sbin/ah-fetch`
    with the live release's copy, `/opt/authority-host/current/share/ah-fetch`,
    and, when they differ or the release has no copy, prints one line that
@@ -604,7 +616,8 @@ logs the `ack`, and never echoes or writes to its log what you typed.
   signature covers). Compare the digest with the one the builder sent you, and
   the `commit` with the tag on the code host, on any device that is not an AI
   host (all 40 hex digits); a digest that differs from the builder's message
-  means stop: type nothing at the passphrase, and `--drop ID`;
+  means stop: type nothing at the passphrase, press Ctrl-C instead, which
+  ends the run and removes the stage;
 - the changes against the live release, each classed as expected or
   unexpected (see [the stage verb](README.md#the-stage-verb)), and the summary
   line `no unexpected change`, or `N unexpected changes: read each one before
@@ -612,20 +625,20 @@ logs the `ack`, and never echoes or writes to its log what you typed.
   for a text file: the command lists in `share/`, the units and `share/ah-fetch`
   run as root, so a changed text file weighs as much as a changed program. A
   changed program of `bin/` is shown only as changed: it is expected only when
-  the archive's digest matched a second builder's and you ran with
-  `--second-builder-match`. Do not wait for a second builder when the stage
-  says `no unexpected change`; when it reports an unexpected change, sign only
-  when each one is explained, and strongly consider the second builder's digest
-  first. A change you were not told of is a reason to stop.
+  you ran with `--second-builder-digest HEX`, the digest a second builder
+  printed, and the stage found that the archive has that very digest. Do not
+  wait for a second builder when the stage says `no unexpected change`; when
+  it reports an unexpected change, sign only when each one is explained, and
+  strongly consider the second builder's digest first. A change you were not
+  told of is a reason to stop.
 
-The passphrase prompt can be answered with Ctrl-C: nothing is signed and the
-stage is kept (see "A kept stage" below).
+Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is signed, and the stage folder, the fetched archive and the work folder are removed, so nothing is kept for `--resume` (the log line ends `interrupted`). To go on later, pull again with `sudo ah-fetch ID`. A stage is kept only when `ssh-keygen` itself fails (a wrong passphrase), the signature or the dry run fails, or you answer the question with anything but `yes` (see "A kept stage" below).
 
 #### The options of `ah-fetch`
 
 ```
-sudo ah-fetch [--counter-jump N] [--second-builder-match] ID
-sudo ah-fetch [--counter-jump N] [--second-builder-match] --local FILE.tar ID
+sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID
+sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] --local FILE.tar ID
 sudo ah-fetch --resume ID
 sudo ah-fetch --drop ID
 sudo ah-fetch --clean
@@ -635,11 +648,11 @@ sh ah-fetch --self-test
 | Option | What it does |
 | --- | --- |
 | `--local FILE.tar` | Skips the fetch only. `FILE.tar` is an absolute path of a regular file, not a link: the archive you brought yourself (removable media, or copied with your own login from your keyboard device) when the pull cannot connect (the AI host's sshd is down, a firewall change is needed first, you are on another network). The stage, the signature and the switch are the same, and every check runs |
-| `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-match` from the marker; it takes none of its own |
+| `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-digest` from the marker; it takes none of its own |
 | `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
-| `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. A switch refuses the same jump without the flag |
-| `--second-builder-match` | You say that this archive's digest matched a second builder's. The stage then treats a changed program of `bin/` as expected. Only for a pull or `--local`, and only for an archive. Pass it only when you did compare |
+| `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. The switch refuses the same jump without the flag, so the helper passes `--counter-jump N` to the stage, the dry run and the switch alike, and `--resume` passes the one its marker keeps |
+| `--second-builder-digest HEX` | `HEX` is the archive's SHA-256 as a second builder printed it, typed by hand from the second builder's own output: 64 lowercase hex digits (the helper refuses any other shape, exit 2). The helper passes it to the stage, which compares it with the archive it read: when the archive's digest is not `HEX` the stage refuses and nothing is signed; when it is, a changed program of `bin/` is expected. Only for a pull or `--local`, and only for an archive. The marker of a kept stage keeps it for `--resume` |
 | `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
 
 **A kept stage.** A stage that was not switched to (you did not type `yes`,
@@ -1102,7 +1115,7 @@ state; read the message, fix the cause, run the step again.
 | `ah-fetch`, fetch | `the fetch left no regular file ID.tar`, `the archive is larger than N bytes`, `cannot copy the archive` | Nothing was staged. The export is wrong or too large: tell the builder |
 | `ah-fetch`, stage | `ah-switch stage refused the release (exit N): nothing was signed`, above it `stage: FAILED: CODE: ...` and `result: not staged; nothing is kept` | The stage removed its copy and nothing was signed. The code says why, as in [the stage verb](README.md#the-stage-verb): `archive-invalid`, `bad-entry`, `bad-name`, `empty-folder` or `bad-mode` (the archive is not what `ah-release build` writes: compare its digest, rebuild and export again); `sums-mismatch`, `file-not-listed`, `file-missing`, `sums-malformed`, `manifest-mismatch` or `manifest-invalid` (the release's own content is wrong); `signature-brought` (a `SHA256SUMS.sig` came with it: a signature is never exported); `not-printable` (a control byte in `MANIFEST` or `SHA256SUMS`: treat the AI host as hostile); `counter-not-above` (a higher counter needs a new build); `counter-jump` (a counter more than 8 above the highest ever attempted: if the jump is meant, run again with `--counter-jump N` naming that counter); `compare-failed` (the comparison with the live release could not be made whole or shown whole, or the live release no longer verifies: fix the host's cause); `unit-env-missing` (a variable a unit needs is not set in a file on the host, see the rows below). Tell the builder; do not sign anything |
 | `ah-fetch`, stage | `ah-switch stage did not leave exactly one stage of ID` | Nothing was signed. Look in `/var/lib/authority-host/stage` and remove what is there with `ah-fetch --drop ID` |
-| `ah-fetch`, stage | `N unexpected changes: read each one before signing`; the digest differs from the builder's message; a change the builder did not announce (`bin/` changed when it was said to be unchanged) | Stop: type nothing at the passphrase prompt (Ctrl-C), then `ah-fetch --drop ID`. Ask the builder for the reason, and for a second builder's digest, before signing |
+| `ah-fetch`, stage | `N unexpected changes: read each one before signing`; the digest differs from the builder's message; a change the builder did not announce (`bin/` changed when it was said to be unchanged) | Stop: type nothing at the passphrase prompt, press Ctrl-C: the run ends and removes the stage, the archive and its work folder, so nothing is kept. Ask the builder for the reason, and for a second builder's digest, before signing |
 | `ah-fetch`, sign | `Enter passphrase`, then `incorrect passphrase`, and `nothing was signed; the stage is kept: ah-fetch --resume ID signs it, ah-fetch --drop ID removes it` | Nothing was signed. `ah-fetch --resume ID` asks again. A forgotten passphrase is a rotation of the key (see "The signing key", step 5) |
 | `ah-fetch`, sign | `the signature does not verify against SIGNERS for release-signer: it was removed and the stage is kept` | The signers file lacks the key's line, the line has no `namespaces="authority-host-release"`, or its principal is not `release-signer`. Fix the file as root, then `ah-fetch --resume ID` |
 | `ah-fetch`, dry run | `the dry run failed (ah-switch exit N): nothing changed; the signed stage is kept for ah-fetch --resume ID`: `refused: an outcome is owed` | Run `ah-switch status`, type the `ack` it prints (see step 5), then `ah-fetch --resume ID` |
