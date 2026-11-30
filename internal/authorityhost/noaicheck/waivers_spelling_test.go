@@ -209,3 +209,50 @@ func TestHomeFoldersAreKeptAsConfigured(t *testing.T) {
 		t.Errorf("startup names %v: an empty part of the home's spelling stays in the name", names)
 	}
 }
+
+// Two homes that reach one folder, one of them through a link, are two
+// names of its startup files whichever line of etc/passwd comes first: the
+// profile is read by the login shell of each user, so the link of the
+// second is on the way to it, and no waiver applies to either name.
+func TestTwoHomesReachingOneFolderAreTwoNames(t *testing.T) {
+	const direct, linked = "a:x:2000:2000::/etc/h:/bin/sh\n", "b:x:2001:2001::/var/l/h:/bin/sh\n"
+	for name, passwd := range map[string]string{"direct first": direct + linked, "linked first": linked + direct} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanFixture(t)
+			f.file("etc/passwd", "root:x:0:0::/root:/bin/bash\n"+passwd)
+			f.file("etc/h/.profile", unresolvableSource)
+			f.link("var/l", "/etc")
+			f.file(WaiverFolder+"/"+WaiverName, "env-source /etc/h/.profile "+sum(unresolvableSource)+"\n")
+			r := newWaiverChecker(f).RunAll(nil)
+			for _, at := range []string{"/etc/h/.profile", "/var/l/h/.profile"} {
+				hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: at}
+				hasHit(t, r, hit)
+				if got := r.ClassOf(hit); got != ClassFinding {
+					t.Errorf("%s: class %q, notes %v", at, got, r.Notes)
+				}
+			}
+			if r.ExitStatus() != ExitAIFinding || !contains(r.Notes, refusal(WhyTwoNames, "/etc/h/.profile")) {
+				t.Errorf("exit %d, notes %v", r.ExitStatus(), r.Notes)
+			}
+		})
+	}
+}
+
+// A file a second home's profile sources by its home is named by that home's
+// spelling too: the link of the second home is on the way to it.
+func TestTwoHomesSourceTheirOwnSpelling(t *testing.T) {
+	f := cleanFixture(t)
+	f.file("etc/passwd", "root:x:0:0::/root:/bin/bash\na:x:2000:2000::/etc/h:/bin/sh\nb:x:2001:2001::/var/l/h:/bin/sh\n")
+	f.file("etc/h/.profile", ". ~/x.sh\n")
+	f.file("etc/h/x.sh", unresolvableSource)
+	f.link("var/l", "/etc")
+	f.file(WaiverFolder+"/"+WaiverName, "env-source /etc/h/x.sh "+sum(unresolvableSource)+"\n")
+	r := newWaiverChecker(f).RunAll(nil)
+	for _, at := range []string{"/etc/h/x.sh", "/var/l/h/x.sh"} {
+		hit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: at}
+		hasHit(t, r, hit)
+		if got := r.ClassOf(hit); got != ClassFinding {
+			t.Errorf("%s: class %q, notes %v", at, got, r.Notes)
+		}
+	}
+}

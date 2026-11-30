@@ -1742,7 +1742,9 @@ hash and is never waivable.
   path and cannot name it. Every path the check builds from another (a
   source name, a home's startup files, a relative Caddy import, a glob or a
   walk below a folder) is built from the spelling of its parent, a home as it
-  is configured in `/etc/passwd`, never from a resolved folder;
+  is configured in `/etc/passwd`, never from a resolved folder; two homes that
+  reach one folder by different spellings are two homes, whichever comes first
+  in `/etc/passwd`, and what is below it has the name of each;
 - no part of that spelling is a symbolic link (an lstat walk of exactly that
   path, from the root down, finds none): not as the file, and not as a folder
   of its path, a startup folder, an import's folder or a home that is itself a
@@ -2054,7 +2056,7 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   - in any `node_modules/.bin` there, in `/usr/lib/node_modules` or in a
     home;
   - in every home (the homes of `/etc/passwd`, `/root` and every folder in
-    `/home`; a home in `/proc`, `/sys` or `/dev` is not walked): in any
+    `/home`, each spelling of a folder once; a home in `/proc`, `/sys` or `/dev` is not walked): in any
     folder named `bin` at most three levels below it (`bin`, `.local/bin`,
     `.cargo/bin`, `go/bin`, `src/tool/bin` ...), also when `bin`,
     `.local/bin`, `.cargo/bin` or `go/bin` is a link to elsewhere, anywhere

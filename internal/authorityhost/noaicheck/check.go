@@ -112,7 +112,6 @@ type Checker struct {
 	notes   []string
 	partial bool              // a policy was not enforced
 	homes   []string          // each home as configured (see homeFolders)
-	homeRes []string          // the resolved path of each home, in the same order
 	uids    map[string]string // the user id of each home
 	udirs   map[string]*udir  // the unit folders listed so far
 	parsed  map[string]*envParse
@@ -436,10 +435,13 @@ func field(s string) string {
 }
 
 // homes are the home folders to look into: every home in etc/passwd except
-// "/", root, and every folder in home/, each listed once (by where it
-// resolves to) under the path it is configured by, never the resolved one:
-// every path built from a home is built from that spelling (see join), so a
-// link or an unclean part of it stays in the names of what is read below it.
+// "/", root, and every folder in home/, each listed once per spelling,
+// as it is configured, never as it resolves: every path built from a home is
+// built from that spelling (see join), so a link or an unclean part of it
+// stays in the names of what is read below it. Two spellings that reach one
+// folder are two homes and the files below it have two names (see
+// readLog.reached), as the login shells of the two users reach them: no order
+// of etc/passwd decides which of the two a waiver applies to.
 // Each has its user id (that of etc/passwd, 0 for root, the folder's owner
 // for a folder of home/ that etc/passwd does not name). A home inside the
 // kernel's own trees (proc/, sys/, dev/), such as a service user's
@@ -480,7 +482,7 @@ func (c *Checker) homeFolders() []string {
 			c.unreadable(rel, err)
 			continue
 		}
-		if r == "." || seen[r] || kernelTree(r) {
+		if r == "." || seen[rel] || kernelTree(r) {
 			continue
 		}
 		_, fi, err := c.t.lstat(r)
@@ -491,9 +493,8 @@ func (c *Checker) homeFolders() []string {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok && uid == "" {
 			uid = strconv.FormatUint(uint64(st.Uid), 10)
 		}
-		seen[r] = true
+		seen[rel] = true
 		c.homes = append(c.homes, rel)
-		c.homeRes = append(c.homeRes, r)
 		c.uids[rel] = uid
 	}
 	return c.homes

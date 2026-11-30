@@ -441,14 +441,15 @@ func globMatch(pattern, name string) bool {
 	return ok
 }
 
-// homeOf returns the home folder (as configured) that the resolved path p is
-// in, or "" when it is in none: a file a home's profile sources from that
-// home is resolved for that home alone, any other for every home.
-func (c *Checker) homeOf(p string) string {
-	best, n := "", 0
-	for i, h := range c.homeFolders() {
-		if r := c.homeRes[i]; (p == r || strings.HasPrefix(p, r+"/")) && len(r) > n {
-			best, n = h, len(r)
+// homeOf returns the home folder (as configured) whose spelling the path rel,
+// as spelled, starts with (the longest of them), or "" when it is in none: a
+// file a home's profile sources from that home is resolved for that home
+// alone, any other for every home.
+func (c *Checker) homeOf(rel string) string {
+	best := ""
+	for _, h := range c.homeFolders() {
+		if (rel == h || strings.HasPrefix(rel, h+"/")) && len(h) > len(best) {
+			best = h
 		}
 	}
 	return best

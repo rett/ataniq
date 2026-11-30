@@ -18,7 +18,8 @@
   name, a home's startup files, a relative Caddy import, a glob or a walk, is
   built from its parent's spelling); no part of that spelling is a link (an
   lstat walk of exactly it finds none, a configured home or a startup or
-  import folder that is a link included); the file was reached by one name;
+  import folder that is a link included, and two homes that reach one folder by
+  different spellings both named, whichever comes first in `/etc/passwd`); the file was reached by one name;
   every folder from the root down and the file are owned by root and not
   writable by group or others; the file was read by the check and the hit is
   the one that read gave (a hit at the same path from a walk, a folder's open

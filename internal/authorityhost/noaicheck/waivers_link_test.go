@@ -268,16 +268,17 @@ func TestWaiverRefusedForALinkPlantedAfterTheRead(t *testing.T) {
 	}
 }
 
-// A file the startup scan reads once is named once: the second name does not
-// add a startup entry (its hits are the first name's), and the log knows both.
+// A file the startup scan reads once is named once: the second name in the
+// same place (no home, or the same home) does not add a startup entry (its
+// hits are the first name's), and the log knows both.
 func TestStartupKeepsOneEntryForAFileAndLogsBothNames(t *testing.T) {
 	f := linkedFixture(t)
-	f.link("home/user/.profile", "/usr/share/x/real.sh")
+	f.link("etc/profile.d/y.sh", "/usr/share/x/real.sh")
 	c := newWaiverChecker(f)
 	startupOnly(t, c)
 	var names []string
 	for _, sf := range c.startup() {
-		if sf.p == "usr/share/x/real.sh" {
+		if sf.at == "/etc/profile.d/x.sh" || sf.at == "/etc/profile.d/y.sh" {
 			names = append(names, sf.at)
 		}
 	}

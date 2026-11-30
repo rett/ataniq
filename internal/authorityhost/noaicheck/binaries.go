@@ -287,7 +287,7 @@ func (c *Checker) pathDirs() []string {
 			}
 			continue
 		}
-		home := c.homeOf(f.p)
+		home := c.homeOf(f.rel)
 		for _, e := range f.r.paths {
 			ok := c.sourcePaths(e, home, func(d string) bool {
 				add(d)

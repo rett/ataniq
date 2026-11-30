@@ -75,8 +75,9 @@
 // link in any part. Every path the check builds from another (a source name,
 // a home's startup files, a relative Caddy import, a glob or a walk below a
 // folder) is built from the spelling of its parent, so a link or an unclean
-// part of the parent stays in the child's name; the file was reached by one
-// name;
+// part of the parent stays in the child's name (two homes that reach one
+// folder by different spellings are two homes, whichever comes first in
+// etc/passwd); the file was reached by one name;
 // every folder from the root down, and the file, are owned by root and not
 // writable by group or others (as the waiver file's own folders must be);
 // and the hash matches. Nothing is followed, aliased or judged name by name:
