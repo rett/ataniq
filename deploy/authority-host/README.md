@@ -324,8 +324,8 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   two classes. *Expected*: a `MANIFEST` whose `id`, `counter` and `commit` lines
   alone differ, each naming its release (the `commit` value starts with the
   short commit of the release ID); a unit of `etc/systemd/` that differs only by
-  the release ID; and, with `--second-builder-digest HEX`, a changed program
-  of `bin/`. *Unexpected*: every other change, a mode-only change and a meaningful
+  the release ID; and, with a matching `--second-builder-digest HEX`, every
+  change. *Unexpected*: every other change, a mode-only change and a meaningful
   change of `MANIFEST` included; with no live release every path is new and
   unexpected. For each unexpected text file of `etc/`, `share/` or `MANIFEST`
   the stage shows an escaped diff against the live copy, bounded in size; a
@@ -339,8 +339,12 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   (any other `--from` is a usage error): `HEX` is the archive's SHA-256 as a
   second builder printed it, 64 lowercase hex digits, and the stage compares
   it with the digest of the archive it read. An archive whose digest is not
-  `HEX` is refused, before anything is signed; only an equal one makes a
-  changed program of `bin/` expected.
+  `HEX` is refused with `builder-digest-mismatch`, before anything is signed.
+  An equal one means the archive is what the tagged source builds, so every
+  change is expected and no diff is shown (the last line and the summary say
+  `every change is explained by a matching second build`). Without a digest
+  every unexpected change is shown whole, or the stage fails with
+  `compare-failed` before anything is signed.
 - **The summary and the digests.** One screen, every value quoted: the id, the
   counter, the commit, the build host's class, the Go version, the package
   snapshot, the components, the number of files, the services and the number

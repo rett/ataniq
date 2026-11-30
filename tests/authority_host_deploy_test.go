@@ -1054,3 +1054,38 @@ func TestAuthorityHostDeployScriptIsRetired(t *testing.T) {
 		t.Fatalf("the scan saw only %d files: it no longer reads the deploy folder and the docs", seen)
 	}
 }
+
+// TestAuthorityHostGuidePinsStageAndInterrupt pins the sentences of the guide
+// and the README on what a matching second-builder digest does, the failure
+// rows of the stage, and the two Ctrl-C sentences of the pull helper.
+func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
+	read := func(rel string) string {
+		data, err := os.ReadFile(filepath.Join(root(t), rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	guide := read("deploy/authority-host/DEPLOY.md")
+	readme := read("deploy/authority-host/README.md")
+	for _, want := range []string{
+		"Ctrl-C at the passphrase prompt ends the run and removes the stage",
+		"Ctrl-C at the question `switch to ID now?` does the same, though the stage is signed by then",
+		"the signed stage, the fetched archive and the work folder are removed, and nothing is switched",
+		"every change is explained by a matching second build",
+		"`stage: FAILED: builder-digest-mismatch: ...`",
+		"`stage: FAILED: compare-failed: ...`",
+		"`stage: FAILED: unit-env-missing: ...`",
+		"do not sign",
+		"--second-builder-digest HEX",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("DEPLOY.md lacks %q", want)
+		}
+	}
+	for _, want := range []string{"every change is explained by a matching second build", "builder-digest-mismatch", "compare-failed"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md lacks %q", want)
+		}
+	}
+}
