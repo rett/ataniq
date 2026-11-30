@@ -348,7 +348,7 @@ from the host. The helper is a script you can read before you install it.
 
 ### 2. Set the host up, once: bootstrap, dry then apply
 
-The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet.
+The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet. The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first `sudo ah-fetch ID`, run by the switch and the helper this step installs.
 
 Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. They come before any release: the switch's state folder, which the bootstrap makes, and the installed `ah-switch` with its `stage` verb must exist before anything runs `ah-switch stage` (the baseline of step 3 and every pull). (A first install of the boot unit, `bootstrap/ah-switch-boot.service`, follows the same way, see [Boot requalification](README.md#boot-requalification).) On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
 
@@ -374,7 +374,14 @@ cp OWNER-HOME/ah-bootstrap-in/host-bootstrap.sh OWNER-HOME/ah-bootstrap-in/ah-sw
 sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch
 ```
 
-Compare each of the three hashes with the lines you kept in step 1 and with the second builder's value, typed by hand: they must be equal, and then the copies are the files you built. Read `/root/ah-bootstrap/host-bootstrap.sh` and `/root/ah-bootstrap/ah-fetch` (the copies). From here on run only the copies, even for `--dry`:
+Compare each of the three hashes with the lines you kept in step 1 and with the second builder's value, typed by hand: they must be equal, and then the copies are the files you built. Then read the two scripts, the copies, through `cat -v`, so that no raw byte of them reaches your root terminal (`cat -v` shows a control byte as a caret and a character, `^[` for escape, and a byte above ASCII as `M-` and a character, and never sends either; never read them with a bare `cat`, `less -R` or an editor first):
+
+```
+cat -v /root/ah-bootstrap/host-bootstrap.sh | less
+cat -v /root/ah-bootstrap/ah-fetch | less
+```
+
+The hashes already say that the copies are the files you built; `cat -v` keeps a byte you did not expect from acting on the terminal all the same. From here on run only the copies, even for `--dry`:
 
 ```
 sh /root/ah-bootstrap/host-bootstrap.sh --dry   --switch-bin /root/ah-bootstrap/ah-switch --switch-sha256 HASH_FROM_STEP_1 --link-caddy

@@ -37,6 +37,9 @@ const (
 	// first root run, as a strong recommendation that does not block.
 	ahTrustSentence         = "The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet."
 	ahSecondBuilderSentence = "compare a second builder's digests with the ones your build printed: this is a strong recommendation, and it does not block."
+	// ahOutsideSentence follows the trust sentence in step 2, once: the first
+	// install is outside what the pull guarantees.
+	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first sudo ah-fetch ID, run by the switch and the helper this step installs."
 )
 
 // ahFlat joins the lines of a Markdown text into one and drops the code marks.
@@ -720,6 +723,23 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 	}
 	if !strings.Contains(step2, ahTrustSentence) {
 		t.Error("DEPLOY.md step 2 does not say that the bootstrap is trust on first use, in the fixed sentence")
+	}
+	// Once, right after that sentence in step 2: the first install is outside
+	// the pull's guarantees.
+	if n := strings.Count(flat, "outside the pull's guarantees"); n != 1 || !strings.Contains(step2, ahTrustSentence+" "+ahOutsideSentence) {
+		t.Errorf("DEPLOY.md says the first install is outside the pull's guarantees %d times, or not right after the trust sentence in step 2: want once, %q", n, ahOutsideSentence)
+	}
+	// Root reads the fetched copies only made visible, after their hashes and
+	// before it runs them: no raw byte of them reaches the root terminal.
+	hashed := strings.Index(step2, "sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch")
+	readBoot := strings.Index(step2, "cat -v /root/ah-bootstrap/host-bootstrap.sh | less")
+	readFetch := strings.Index(step2, "cat -v /root/ah-bootstrap/ah-fetch | less")
+	firstRun := strings.Index(step2, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
+	if hashed < 0 || readBoot < hashed || readFetch < readBoot || firstRun < readFetch {
+		t.Errorf("DEPLOY.md step 2 does not read the hashed copies through cat -v before it runs them (positions %d %d %d %d)", hashed, readBoot, readFetch, firstRun)
+	}
+	if !strings.Contains(step2, "so that no raw byte of them reaches your root terminal") {
+		t.Error("DEPLOY.md step 2 does not say why the copies are read through cat -v")
 	}
 	// The second builder's archive digest stands right before the first root
 	// run, as a strong recommendation, and it does not block.
