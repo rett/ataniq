@@ -38,8 +38,9 @@ const (
 	ahTrustSentence         = "The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet."
 	ahSecondBuilderSentence = "compare a second builder's digests with the ones your build printed: this is a strong recommendation, and it does not block."
 	// ahOutsideSentence follows the trust sentence in step 2, once: the first
-	// install is outside what the pull guarantees.
-	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first sudo ah-fetch ID, run by the switch and the helper this step installs."
+	// install is outside what the pull guarantees, and the guarantees start
+	// with the helper's first fetch, the baseline's included.
+	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the helper's first fetch (sudo ah-fetch --fetch-only ID for the baseline of step 3, or sudo ah-fetch ID), run by the switch and the helper this step installs: after this step nothing is fetched from the AI host but through the helper."
 )
 
 // ahFlat joins the lines of a Markdown text into one and drops the code marks.
@@ -306,11 +307,32 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 		t.Fatal("README.md lacks the section Filling the allowlists")
 	}
 	fill := rf[i:j]
+	// The unfilled release comes through the helper's gated fetch, which
+	// keeps a root-owned archive, and that archive is staged: never the
+	// owner's own sftp (claim C3 holds for the baseline too).
+	fetchOnly := strings.Index(fill, "sudo ah-fetch --fetch-only ID")
+	stage := strings.Index(fill, "ah-switch stage ID --from /var/lib/ah-fetch/ID.tar")
 	hash := strings.Index(fill, "sha256sum RELEASE/SHA256SUMS")
 	verify := strings.Index(fill, "sha256sum -c SHA256SUMS")
 	run := strings.Index(fill, "sudo RELEASE/bin/ah-noaicheck")
-	if !strings.Contains(fill, "mkdir -m 0700 /root/ah-baseline") || hash < 0 || verify < hash || run < verify {
-		t.Errorf("README.md baseline does not verify a root-owned copy of the release before running its checker (positions %d %d %d)", hash, verify, run)
+	if fetchOnly < 0 || stage < fetchOnly || hash < stage || verify < hash || run < verify {
+		t.Errorf("README.md baseline does not fetch with ah-fetch --fetch-only, stage that archive and verify the stage before running its checker (positions %d %d %d %d %d)", fetchOnly, stage, hash, verify, run)
+	}
+	for _, bad := range []string{"as your own unprivileged account", "/root/ah-baseline", "own unprivileged account, never as root, then, as root, copy it"} {
+		if strings.Contains(fill, bad) {
+			t.Errorf("README.md baseline still has %q: the archive comes through ah-fetch --fetch-only", bad)
+		}
+	}
+	for _, want := range []string{"never with your own sftp", "it keeps root's copy as /var/lib/ah-fetch/ID.tar, root's alone"} {
+		if !strings.Contains(fill, want) {
+			t.Errorf("README.md baseline does not say %q", want)
+		}
+	}
+	if !strings.Contains(section("### 3.", "### 4."), "fetch that release with sudo ah-fetch --fetch-only ID, the gated fetch of a pull that stops at a root-owned archive") {
+		t.Error("DEPLOY.md step 3 does not fetch the baseline's release with ah-fetch --fetch-only")
+	}
+	if !strings.Contains(section("## When a step fails", "A release that was imported stays"), "its unfilled release comes through sudo ah-fetch --fetch-only ID, never through your own sftp") {
+		t.Error("DEPLOY.md's firewall row does not fetch the new baseline's release with ah-fetch --fetch-only")
 	}
 	// The checker runs as root, so the owner's signature on the stage's sums
 	// verifies first (claim C1 of the pull): sign with the owner's key,
@@ -924,7 +946,7 @@ func TestAuthorityHostGuideAgreesWithFetch(t *testing.T) {
 	for _, m := range ahFetchConfigKey.FindAllStringSubmatch(string(src), -1) {
 		takenKeys[m[1]] = true
 	}
-	for _, want := range []string{"--self-test", "--local", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-digest"} {
+	for _, want := range []string{"--self-test", "--local", "--fetch-only", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-digest"} {
 		if !takenFlags[want] {
 			t.Errorf("the helper's option loop does not take %s: the test no longer reads it (%v)", want, ahSortedKeys(takenFlags))
 		}

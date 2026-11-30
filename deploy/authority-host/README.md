@@ -2638,11 +2638,21 @@ copied to the build host by any way the owner trusts):
   release yet, so RELEASE is a root-owned copy you verify first, never a
   folder an AI host or another account wrote: after the bootstrap (DEPLOY.md
   step 2, which comes first because `ah-switch stage` needs the installed
-  switch and its state folder), fetch the unfilled release's archive as your
-  own unprivileged account, never as root, then, as root, copy it into a new
-  folder only root can write (`mkdir -m 0700 /root/ah-baseline`) and run
-  `ah-switch stage ID --from
-  /root/ah-baseline/ID.tar`: RELEASE is the stage folder it names, a copy
+  switch and its state folder), fetch the unfilled release's archive with
+  the helper, never with your own `sftp`:
+
+  ```
+  sudo ah-fetch --fetch-only ID
+  ```
+
+  It is the same fetch as a pull's (the fetch unit, its own check of its
+  sandbox, and the gate opened only after `ah-switch netproof` proves the
+  address filters), and it stops there: it keeps root's copy as
+  `/var/lib/ah-fetch/ID.tar`, root's alone, prints `fetched:
+  /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX`, and stages, signs and
+  switches nothing. Compare that `HEX` with the archive digest the builder
+  sent you, then, as root, run `ah-switch stage ID --from
+  /var/lib/ah-fetch/ID.tar`: RELEASE is the stage folder it names, a copy
   made and checked by the switch's own import (the stage records nothing, so
   the unfilled release's counter is not spent, but it must pass the stage's
   counter rule). Compare `sha256sum RELEASE/SHA256SUMS` with the

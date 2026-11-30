@@ -348,7 +348,7 @@ from the host. The helper is a script you can read before you install it.
 
 ### 2. Set the host up, once: bootstrap, dry then apply
 
-The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet. The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first `sudo ah-fetch ID`, run by the switch and the helper this step installs.
+The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet. The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the helper's first fetch (`sudo ah-fetch --fetch-only ID` for the baseline of step 3, or `sudo ah-fetch ID`), run by the switch and the helper this step installs: after this step nothing is fetched from the AI host but through the helper.
 
 Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. They come before any release: the switch's state folder, which the bootstrap makes, and the installed `ah-switch` with its `stage` verb must exist before anything runs `ah-switch stage` (the baseline of step 3 and every pull). The boot unit is not one of them: every release carries it as `share/ah-switch-boot.service`, listed in `SHA256SUMS` and covered by your signature, and it is installed from the verified live release after a first healthy switch (see [Boot requalification](README.md#boot-requalification)), never fetched by hand. On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
 
@@ -505,8 +505,10 @@ allowlists of the source tree from the host's baseline first, with
 allowlists](README.md#filling-the-allowlists)): collect four files on the host
 (`HIT unit` names, `ss -H -ltn` ports, `pacman -Qq`, `nft list ruleset`; the
 unit names come from running the unfilled release's own checker as root, so
-verify a root-owned copy of that release, and sign it and verify your
-signature, before it runs, as the README says there), run
+fetch that release with `sudo ah-fetch --fetch-only ID`, the gated fetch of a
+pull that stops at a root-owned archive, stage it, and sign it and verify your
+signature before it runs, as the README says there; never fetch it with your
+own `sftp`), run
 `ah-release baseline --src deploy/authority-host ... --out DIR` and build with
 `--src DIR`. `baseline` enrolls any firewall listing, but it prints a `WARNING:
 no-default-deny HOOK` line (and writes the same words into the header of
@@ -650,6 +652,7 @@ Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is s
 ```
 sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID
 sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] --local FILE.tar ID
+sudo ah-fetch --fetch-only ID
 sudo ah-fetch --resume ID
 sudo ah-fetch --drop ID
 sudo ah-fetch --clean
@@ -659,12 +662,13 @@ sh ah-fetch --self-test
 | Option | What it does |
 | --- | --- |
 | `--local FILE.tar` | Skips the fetch only. `FILE.tar` is an absolute path of a regular file, not a link: the archive you brought yourself (removable media, or copied with your own login from your keyboard device) when the pull cannot connect (the AI host's sshd is down, a firewall change is needed first, you are on another network). The stage, the signature and the switch are the same, and every check runs |
+| `--fetch-only` | For a baseline (see [Filling the allowlists](README.md#filling-the-allowlists)). The same fetch as a pull, in the fetch unit, its gate opened only after `ah-switch netproof` exits 0, then root's copy is kept as `/var/lib/ah-fetch/ID.tar` (root's alone) and the helper prints `fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX` and stops: it stages, signs and switches nothing. You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar`. `--drop ID` removes the archive. It takes no `--local`, `--counter-jump` or `--second-builder-digest` |
 | `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-digest` from the marker; it takes none of its own |
 | `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
 | `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. The switch refuses the same jump without the flag, so the helper passes `--counter-jump N` to the stage, the dry run and the switch alike, and `--resume` passes the one its marker keeps |
 | `--second-builder-digest HEX` | `HEX` is the archive's SHA-256 as a second builder printed it, typed by hand from the second builder's own output: 64 lowercase hex digits (the helper refuses any other shape, exit 2). The helper passes it to the stage, which compares it with the archive it read: when the archive's digest is not `HEX` the stage refuses and nothing is signed; when it is, a changed program of `bin/` is expected. Only for a pull or `--local`, and only for an archive. The marker of a kept stage keeps it for `--resume` |
-| `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
+| `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, what `--fetch-only` keeps, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
 
 **A kept stage.** A stage that was not switched to (you did not type `yes`,
 the passphrase failed, the signature or the dry run failed) is kept on purpose:
@@ -1161,7 +1165,7 @@ state; read the message, fix the cause, run the step again.
 | Switch | exit 3 | Another switch holds the lock; wait for it, then run again. Nothing was done |
 | Switch | exit 2 | Bad arguments or a root other than `/` without `--allow-exec`; nothing was done |
 | Reboot | `ah-switch boot` fails and decisions stay inhibited | The live release is unsigned, or its signer's line was removed from `allowed_signers` (see "The signing key", steps 4 and 5). Pull a newly signed release, or put the line back |
-| Firewall | The switch fails at `postcheck` with a `HIT nft` when run by hand | The authority host's ruleset changed. Build a release from a new baseline (see "The export folder on the AI host", step 3) |
+| Firewall | The switch fails at `postcheck` with a `HIT nft` when run by hand | The authority host's ruleset changed. Build a release from a new baseline (see [Filling the allowlists](README.md#filling-the-allowlists)): its unfilled release comes through `sudo ah-fetch --fetch-only ID`, never through your own `sftp` |
 | Any | You are not sure what the host holds | `sudo /usr/local/sbin/ah-switch status` changes nothing and says what is live, what is owed and what is to resume |
 
 A release that was imported stays in `releases/` when a later step fails: switch
