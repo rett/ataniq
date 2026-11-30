@@ -56,7 +56,7 @@ var (
 // element then stands for that folder as well as the home's .config, and
 // the home's fish and environment.d files are read below it too. A value
 // the check cannot resolve (a command substitution, another variable) or
-// cannot match a source below (a folder name with a glob character), and
+// cannot match a source below (a folder name with a glob character or white space), and
 // any value given by a file reached only by sourcing, after the
 // sources were resolved, is "incomplete env-xdg <file>" for the file that
 // gives it.
@@ -112,12 +112,12 @@ xdg:
 			for _, h := range homes {
 				unusable := false
 				ok := c.sourcePaths(w, h, func(d string) bool {
-					// A folder the glob matcher cannot read (see envFileGlob)
-					// is not kept: a source below it would be the incomplete
+					// A folder the glob matcher cannot read (see envFileGlob),
+					// or one the shell would split in a source, is not kept: a source below it would be the incomplete
 					// result of the file that sources it, a root file the
 					// owner may have waived, when it is the result of the
 					// file that gave the value.
-					if isGlob(d) {
+					if unusableFolder(d) {
 						unusable = true
 						return !b.out()
 					}

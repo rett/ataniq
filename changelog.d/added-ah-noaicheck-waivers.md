@@ -47,7 +47,7 @@
   listing, a unit link and a policy of the release are never waivable. A line
   covers only an incomplete result that comes from the file's own bytes: a
   result that depends on a value a home's user gave (an `XDG_CONFIG_HOME` with
-  `*`, `?` or `[` in it) is `HIT incomplete env-xdg` on the user's file that
+  `*`, `?`, `[`, a space, a tab or a newline in it) is `HIT incomplete env-xdg` on the user's file that
   gives it, never a notice on the root file that sources below it. The
   boot check is a tripwire for the owner's own mistakes and for drift: it does
   not stop a local account that wants to hide a tool, but no local account can

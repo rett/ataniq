@@ -15,7 +15,7 @@ func TestUserXDGFolderIsNeverTheWaivedRootFilesResult(t *testing.T) {
 	const rootFile = unresolvableSource + ". \"$XDG_CONFIG_HOME/extra.sh\"\n"
 	rootHit := Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/etc/profile.d/x.sh"}
 	for _, startup := range []string{"home/user/.bash_profile", "home/user/.bashrc"} {
-		for _, folder := range []string{"ab", "a[b]", "a*b", "a?b"} {
+		for _, folder := range []string{"ab", "a[b]", "a*b", "a?b", "a b", "a\tb"} {
 			t.Run(startup+" "+folder, func(t *testing.T) {
 				f := cleanFixture(t)
 				f.file("etc/profile.d/x.sh", rootFile)

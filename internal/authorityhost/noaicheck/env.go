@@ -24,7 +24,7 @@ const PathEnvSource = "env-source"
 
 // PathEnvXDG is the name of the incomplete hit for a profile that sets
 // XDG_CONFIG_HOME to a value the check cannot use (one it cannot resolve,
-// one with a glob character in it, which a source below it could not be
+// one with a glob character or white space in it, which a source below it could not be
 // matched in, or one given by a file reached only by sourcing, after the
 // sources were resolved): "HIT incomplete env-xdg <file>", on the file that
 // gives the value, never on a file that sources below it. It is never waivable: whether
@@ -434,6 +434,11 @@ func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 
 // isGlob reports whether s holds a character of a glob pattern.
 func isGlob(s string) bool { return strings.ContainsAny(s, "*?[") }
+
+// unusableFolder reports whether a folder a user gave a variable cannot be
+// read as one word of a source below it: it holds a glob character (see
+// envFileGlob) or an IFS character, which an unquoted $VAR splits at.
+func unusableFolder(s string) bool { return isGlob(s) || strings.ContainsAny(s, " \t\n") }
 
 // globMatch reports whether the entry name matches the glob pattern as the
 // shell and systemd match it: a name that starts with a '.' matches only a
