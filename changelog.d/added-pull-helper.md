@@ -8,9 +8,11 @@
   in a transient systemd unit (a dynamic user, systemd's sandbox, address
   filters that let through only `AI_HOST`, the key, `known_hosts` and the
   batch as credentials) into a bounded tmpfs at `/run/ah-fetch/in`. The
-  unit checks its own sandbox, then waits at a gate for one byte that the
-  helper sends only when `ah-switch netproof UNIT --allow AI_HOST` exits
-  0. Root copies the archive, runs `ah-switch stage ID --from ARCHIVE`
+  unit checks its own sandbox in its one, unprivileged step, then waits at
+  a gate for one byte that the helper sends only once systemd's own record
+  of the unit (`systemctl show`) says that check exited 0 and the gate
+  runs, and only when `ah-switch netproof UNIT --allow AI_HOST` exits 0.
+  Root copies the archive, runs `ah-switch stage ID --from ARCHIVE`
   (passing `--counter-jump N` and `--second-builder-digest HEX`, the
   archive's SHA-256 a second builder printed, whose shape it checks and
   which the stage compares with the archive; every pull carries it unless

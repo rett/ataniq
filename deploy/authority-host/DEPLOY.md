@@ -596,10 +596,14 @@ terminal, and shows the AI host's words and the switch's output made visible
    user with no capability and no terminal, a read-only system, address filters
    that let through only `AI_HOST`, limits of memory, tasks, file size and 600
    seconds), into a bounded tmpfs at `/run/ah-fetch/in`. The unit checks its
-   own sandbox first, then waits at a gate. The helper opens the gate only when
-   `ah-switch netproof UNIT --allow AI_HOST` exits 0, the kernel's proof that
-   the address filters are attached; otherwise it stops the unit and the run and
-   `sftp` never starts;
+   own sandbox first, unprivileged (its one `ExecStartPre=`), then waits at a
+   gate. systemd starts the gate only after that check exited 0, and the
+   helper reads that from systemd's own record of the unit: it waits until
+   `systemctl show` gives `ActiveState=active`, `SubState=running` and the
+   check's `ExecStartPre=` record with `code=exited ; status=0`. It then opens
+   the gate only when `ah-switch netproof UNIT --allow AI_HOST` exits 0, the
+   kernel's proof that the address filters are attached; otherwise it stops
+   the unit and the run and `sftp` never starts;
 3. copies the archive into its own work folder, once the unit is gone, and runs
    `ah-switch stage ID --from ARCHIVE --second-builder-digest HEX` (the
    digest only when you gave it): the switch's own code reads the archive,
@@ -1149,7 +1153,7 @@ state; read the message, fix the cause, run the step again.
 | `ah-fetch`, before anything | `a stage of ID is kept or left: ah-fetch --resume ID goes on with a kept one, ah-fetch --drop ID removes it` | An earlier run kept this stage on purpose, or was killed. `--resume ID` goes on, `--drop ID` removes it, `--clean` removes every one |
 | `ah-fetch`, before anything | `the signing key SIGN_KEY must be a regular file, root-owned, with no access for group or others`, `the signers file SIGNERS must be a regular file, root-owned, not writable by group or others`, `no installed switch at /usr/local/sbin/ah-switch`, `the fetch key ... and ... must be root's regular files` | Nothing was started. Fix the file it names (see "The fetch key, the known host and fetch.conf" and "The signing key") |
 | `ah-fetch`, fetch | `cannot mount the fetch folder /run/ah-fetch/in`, or `could not unmount` | An earlier run did not end cleanly. Check that no `ah-fetch` runs, `umount /run/ah-fetch/in`, run again |
-| `ah-fetch`, fetch | `the fetch unit failed its own check of its sandbox, ended, or did not start its gate in time: sftp never started`, with the unit's own words under `the unit's own check of its sandbox said` | Nothing was fetched and the unit is gone. The unit checks seccomp, no new privileges, no capability, its own `/proc` and that a connect outside the allow rule is refused, before the gate. Do not go on until the words say why; if it persists, bring the archive with `--local` |
+| `ah-fetch`, fetch | `the fetch unit failed its own check of its sandbox, ended, or did not start its gate in time: sftp never started`, with systemd's record of the unit under `systemd's last record of the unit` and the unit's own words under `the unit's own check of its sandbox said` | Nothing was fetched and the unit is gone. The unit checks seccomp, no new privileges, no capability, its own `/proc` and that a connect outside the allow rule is refused, before the gate. The record shows the unit's state and its check's `ExecStartPre=` line: `code=exited ; status=1` is a failed check (its words say why), `code=(null)` a check that had not ended in time, and no line at all a unit systemd had already removed. Do not go on until the words say why; if it persists, bring the archive with `--local` |
 | `ah-fetch`, fetch | `ah-switch netproof gave no proof that the fetch unit reaches only ADDR: the gate's byte was not sent, sftp never started`, after a `netproof: REFUSED:` report | Nothing was fetched. The kernel did not show the address filters attached as the helper set them, so the helper stopped the unit. Read the report; if it persists, use `--local` |
 | `ah-fetch`, fetch | `the fetch failed (exit N): nothing was staged`, after `the fetch's output, the AI host's words, made visible` | Read the words: they are the AI host's and `sftp`'s, not the helper's, and the helper guesses nothing. `Connection refused` or a timeout: the AI host's sshd is down, its firewall does not admit `AUTH-ADDR`, or the authority host drops the replies. `Host key verification failed.`: the known-hosts file lacks the AI host's key or it changed; read the fingerprint on the AI host in a root session there, compare, and only then fix the file, never accept a key unchecked. `Permission denied (publickey)`: the key line is missing from `/etc/ssh/ah-releases.keys`, or `from=` does not match `AUTH-ADDR`. No such file: the archive is not in the export folder, ask the builder to export it |
 | `ah-fetch`, fetch | `the fetch left no regular file ID.tar`, `the archive is larger than N bytes`, `cannot copy the archive` | Nothing was staged. The export is wrong or too large: tell the builder |

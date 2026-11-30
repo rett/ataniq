@@ -31,6 +31,10 @@ const (
 	pqFetch = "/usr/local/sbin/ah-fetch"
 	// pqUnit is the unit name --self-test prints for its sample unit.
 	pqUnit = "ah-qualify-RUNID-NAME"
+	// pqPreOK is systemd's record of the unit's own check that exited 0, as
+	// the helper and qualify.sh both match it (their shell text, in double
+	// quotes).
+	pqPreOK = `ExecStartPre=\\{ path=$TOOL_DIR/sh ; argv\\[\\]=.* ; ignore_errors=no ; start_time=\\[[^]]*] ; stop_time=\\[[^]]*] ; pid=[1-9][0-9]* ; code=exited ; status=0 \\}`
 )
 
 // pqExtraStubs are programs beyond the script's tool list that a careless
@@ -220,10 +224,15 @@ func TestPullQualifHelperUnit(t *testing.T) {
 	if got := asHelper.Replace(unit); got != helper {
 		t.Errorf("unit helper, with the helper's placeholders, is not the helper's line:\n%s", got)
 	}
-	probe := regexp.MustCompile(` -p 'ExecStartPre=[^ ]+ -c "[^"]*"' -p 'ExecStartPre=\+[^']*'`)
+	// The probe is the unit's one step before the gate: no privileged step
+	// (an ExecStartPre= with +) follows it, in the helper or in any variant.
+	probe := regexp.MustCompile(` -p 'ExecStartPre=[^ ]+ -c "[^"]*"'`)
 	ip := " -p IPAddressDeny=any -p IPAddressAllow=" + pqAllow
-	if !probe.MatchString(unit) || !strings.Contains(unit, ip) {
-		t.Fatalf("unit helper has no probe or no address lines:\n%s", unit)
+	if !probe.MatchString(unit) || !strings.Contains(unit, ip) || strings.Count(unit, "ExecStartPre=") != 1 {
+		t.Fatalf("unit helper has no probe, more than one step or no address lines:\n%s", unit)
+	}
+	if strings.Contains(st, "ExecStartPre=+") || strings.Contains(string(mustRead(t, filepath.Join(root(t), pqScript))), "probe.ok") {
+		t.Error("qualify.sh still makes a unit with a privileged step or waits for its marker")
 	}
 	tail := " -- /usr/bin/sh -c "
 	for _, c := range []struct {
@@ -384,7 +393,10 @@ func TestPullQualifCommands(t *testing.T) {
 		"internal/authorityhost/netproof/proof.go":       {`"netproof %s: flags %s id %d tag %x name %s\n"`, `"IPAddressDeny is %s, not any`, `"IPAccounting is %s, not no:`, `"the parent slice %s sets %s to %s:`, `"RestrictNetworkInterfaces is %s, not unset:`},
 		"internal/authorityhost/netproof/query_linux.go": {`"EPERM (the query needs root`},
 		pqHelper: {"ah-fetch gate: closed, sftp not started", "RESULT=switched", `printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT"`, "switch to %s now? type yes",
-			`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`},
+			`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`,
+			// The gate waits for systemd's record, as qualify.sh does.
+			`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNIT.service" >"$WORK/show"`, "grep -qx ActiveState=active", "grep -qx SubState=running",
+			`[ "$(grep -c '^ExecStartPre=' "$WORK/show")" = 1 ]`, `grep -Eqx "` + pqPreOK + `"`},
 	} {
 		text := string(mustRead(t, filepath.Join(root(t), file)))
 		for _, want := range wants {
@@ -399,7 +411,11 @@ func TestPullQualifCommands(t *testing.T) {
 		`has() { [ "$DRY" = 0 ] && tr -d '\r' 2>/dev/null <"$1" | grep -Eq -- "$2"; }`,
 		`last_has() { [ "$DRY" = 0 ] && tail -n 1 "$1" 2>/dev/null | tr -d '\r' | grep -Eq -- "$2"; }`,
 		`tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log" | grep -c 'Connection from' || :;`,
-		`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`} {
+		`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`,
+		// The units' gates are waited for on systemd's record, as the helper
+		// waits for it.
+		`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show"`, `has "$UW/show" '^ActiveState=active$'`, `has "$UW/show" '^SubState=running$'`,
+		`[ "$(grep -c '^ExecStartPre=' "$UW/show")" = 1 ]`, `PRE_OK="^` + pqPreOK + `\$"`} {
 		if !strings.Contains(string(mustRead(t, filepath.Join(root(t), pqScript))), want) {
 			t.Errorf("qualify.sh does not wait for %s", want)
 		}
@@ -611,6 +627,45 @@ func TestPullQualifJudgesStripCR(t *testing.T) {
 	for _, step := range []string{"step1", "step3", "step4", "step5"} {
 		if body := pqFunc(t, script, step); strings.Contains(body, "grep") {
 			t.Errorf("%s matches output with grep of its own, not through has, last_has or conns:\n%s", step, body)
+		}
+	}
+}
+
+// The units' gates are waited for on systemd's own record, as the helper
+// waits for it: wait_gate yes returns 0 only when systemctl show gives
+// ActiveState=active, SubState=running and one ExecStartPre record, the
+// unit's own check, with code=exited and status=0; wait_gate no needs only
+// the first two. The script's own wait_gate runs on sample records, with
+// systemctl a function that prints the sample and sleep a no-op.
+func TestPullQualifWaitsForSystemdsRecord(t *testing.T) {
+	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
+	const up = "ActiveState=active\nSubState=running\n"
+	rec := func(tail string) string {
+		return "ExecStartPre={ path=/usr/bin/sh ; argv[]=/usr/bin/sh -c probe; [ ok ] ; ignore_errors=no ; start_time=[Mon 2026-11-30 10:00:00 UTC] ; stop_time=[Mon 2026-11-30 10:00:01 UTC] ; " + tail + " }\n"
+	}
+	ok := rec("pid=4242 ; code=exited ; status=0")
+	for _, c := range []struct {
+		name, show, probe, want string
+	}{
+		{"all three", up + ok, "yes", "up"},
+		{"all three, in another order", ok + "SubState=running\nActiveState=active\n", "yes", "up"},
+		{"no probe record", up, "yes", "not yet"},
+		{"probe exited 1", up + rec("pid=4242 ; code=exited ; status=1"), "yes", "not yet"},
+		{"probe not run yet", up + rec("pid=0 ; code=(null) ; status=0/0"), "yes", "not yet"},
+		{"probe killed", up + rec("pid=4242 ; code=killed ; status=15/TERM"), "yes", "not yet"},
+		{"two steps", up + ok + ok, "yes", "not yet"},
+		{"sub-state start-pre", "ActiveState=active\nSubState=start-pre\n" + ok, "yes", "not yet"},
+		{"no sub-state", "ActiveState=active\n" + ok, "yes", "not yet"},
+		{"activating", "ActiveState=activating\nSubState=running\n" + ok, "yes", "not yet"},
+		{"nothing", "", "yes", "not yet"},
+		{"a control, no probe", up, "no", "up"},
+		{"a control, not running", "ActiveState=active\nSubState=exited\n", "no", "not yet"},
+	} {
+		code := "wait_gate() {\n" + pqFunc(t, script, "wait_gate") + "}\nsystemctl() { cat \"$RESULTS/show.in\"; }\nsleep() { :; }\nGATE_WAIT=1\n" +
+			"if wait_gate " + c.probe + "; then echo 'gate: up'; else echo 'gate: not yet'; fi; cp \"$UW/show\" \"$RESULTS/show.out\" && echo kept"
+		out := pqJudge(t, map[string]string{"show.in": c.show, "unit/unit.out": ""}, code)
+		if !strings.Contains(out, "gate: "+c.want+"\nkept\n") {
+			t.Errorf("%s: want %s:\n%s", c.name, c.want, out)
 		}
 	}
 }

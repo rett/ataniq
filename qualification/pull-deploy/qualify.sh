@@ -175,7 +175,7 @@ unit() {
     -p MemoryMax=1G -p TasksMax=32 -p "LimitFSIZE=$FETCH_MAX" -p "RuntimeMaxSec=$FETCH_TIME" -p TimeoutStopSec=10
   case $_v in noip | acct) ;; *) set -- "$@" -p IPAddressDeny=any -p "IPAddressAllow=$_a" ;; esac
   set -- "$@" -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" -p "LoadCredential=fetch-key:$KEYF" -p "LoadCredential=known_hosts:$KNOWN" -p "LoadCredential=batch:$_w/batch"
-  case $_v in helper | check) set -- "$@" -p "ExecStartPre=$TOOL_DIR/sh -c \"$(probe)\"" -p "ExecStartPre=+$TOOL_DIR/sh -c \"echo ok >$_w/probe.ok\"" ;; esac
+  case $_v in helper | check) set -- "$@" -p "ExecStartPre=$TOOL_DIR/sh -c \"$(probe)\"" ;; esac
   case $_v in acct) set -- "$@" -p IPAccounting=yes ;; rni) set -- "$@" -p RestrictNetworkInterfaces=lo ;; esac
   if [ "$_v" = check ]; then
     set -- "$@" -- "$TOOL_DIR/sh" -c "$CHECK" ah-qualify-check
@@ -331,20 +331,28 @@ start_unit() {
   { unit run "$1" "$UNAME" "$ALLOW" "$ALLOW" "$QPORT" "$UW" <"$UW/gate" >"$UW/unit.out" 2>&1; echo "$?" >"$UW/unit.rc"; } 8>&- &
   UPID=$!
 }
-# wait_gate MARKER: waits until the unit is active and, with MARKER yes, its
-# own check wrote its marker; fails when the unit ended or after GATE_WAIT.
+# PRE_OK is systemd's record of the unit's own check that exited 0, as the
+# helper waits for it: systemd starts the gate only after it. The unit has no
+# privileged step: one with + runs in the unit's mount namespace, where /var
+# and /run are read-only and empty.
+PRE_OK="^ExecStartPre=\\{ path=$TOOL_DIR/sh ; argv\\[\\]=.* ; ignore_errors=no ; start_time=\\[[^]]*] ; stop_time=\\[[^]]*] ; pid=[1-9][0-9]* ; code=exited ; status=0 \\}\$"
+# wait_gate PROBE: waits until systemd's own record of the unit (systemctl
+# show, into UW/show, kept as evidence by end_unit) says ActiveState=active
+# and SubState=running and, with PROBE yes, holds one ExecStartPre record,
+# the unit's own check, that is PRE_OK; a field missing or unknown is "not
+# yet". Fails when the unit ended or after GATE_WAIT.
 wait_gate() {
   if [ "$DRY" = 1 ]; then
     _w=''
-    [ "$1" != yes ] || _w=" and $UW/probe.ok (the unit's own check passed) is there"
-    say "    wait: until systemctl is-active $UNAME.service prints active$_w; at most $GATE_WAIT s"
+    [ "$1" != yes ] || _w=" and one ExecStartPre= record, the unit's own check, ending code=exited ; status=0 }"
+    say "    wait: until systemctl show -p ActiveState -p SubState -p ExecStartPre $UNAME.service >$UW/show prints ActiveState=active, SubState=running$_w; at most $GATE_WAIT s"
     return 0
   fi
   _i=0
   while :; do
-    if [ "$1" != yes ] || [ -f "$UW/probe.ok" ]; then
-      [ "$(systemctl is-active "$UNAME.service" 2>/dev/null)" != active ] || return 0
-    fi
+    systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null
+    has "$UW/show" '^ActiveState=active$' && has "$UW/show" '^SubState=running$' &&
+      { [ "$1" != yes ] || { [ "$(grep -c '^ExecStartPre=' "$UW/show")" = 1 ] && has "$UW/show" "$PRE_OK"; }; } && return 0
     [ ! -s "$UW/unit.rc" ] && [ $((_i += 1)) -le $((GATE_WAIT * 2)) ] || return 1
     sleep 0.5
   done
@@ -373,6 +381,7 @@ end_unit() {
   [ -z "$UPID" ] || wait "$UPID" 2>/dev/null
   UPID=''
   cp "$UW/unit.out" "$RESULTS/unit-${UNAME#"$UPRE"-}.out" 2>>"$LOG"
+  [ ! -f "$UW/show" ] || cp "$UW/show" "$RESULTS/unit-${UNAME#"$UPRE"-}.show" 2>>"$LOG"
 }
 # wait_gone: waits up to 10 s until the unit is unloaded (collected).
 wait_gone() {
@@ -470,7 +479,7 @@ step1() {
   _r=$?
   _ok=no
   [ "$_wr" = 0 ] && [ "$_r" = 0 ] && has "$RESULTS/1a-netproof.txt" '^netproof ingress: flags [^ ]+ id [1-9]' && has "$RESULTS/1a-netproof.txt" '^netproof egress: flags [^ ]+ id [1-9]' && _ok=yes
-  judge 1a "netproof proves both directions on the helper's unit" "the unit's own check passed and its gate waits; netproof exits 0 with at least one netproof ingress: and one netproof egress: line, each a cgroup_skb program (netproof refuses any other type)" "1a-netproof.txt" "$_ok"
+  judge 1a "netproof proves both directions on the helper's unit" "systemd recorded the unit's own check (its one ExecStartPre) as exited with status 0 and the unit as active and running, its gate waiting; netproof exits 0 with at least one netproof ingress: and one netproof egress: line, each a cgroup_skb program (netproof refuses any other type)" "1a-netproof.txt, unit-layout.show" "$_ok"
   xo "$RESULTS/1b-netproof-nobody.txt" setpriv --reuid=nobody --regid=nobody --clear-groups "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW"
   _r=$?
   _ok=no
@@ -530,7 +539,7 @@ step3() {
   _c1=$(conns)
   _ok=no
   [ "$_wr" = 0 ] && has "$RESULTS/3a-processes.txt" '^[0-9]+ ' && ! has "$RESULTS/3a-processes.txt" '^[0-9]+ (sftp|ssh)$' && [ "$_c0" = "$_c1" ] && _ok=yes
-  judge 3a "the gate waits: no sftp before the byte" "the unit is active, its processes (5 s after its check passed) include no sftp or ssh, and sshd logged no new connection" "3a-processes.txt, sshd.log" "$_ok"
+  judge 3a "the gate waits: no sftp before the byte" "systemd recorded the unit's own check as exited with status 0 and the unit as active and running, its processes (5 s after that) include no sftp or ssh, and sshd logged no new connection" "3a-processes.txt, unit-gate.show, sshd.log" "$_ok"
   say "    (no byte is sent: the gate's own limit of $GATE_WAIT s runs out)"
   wait_end $((GATE_WAIT + 30))
   _we=$?

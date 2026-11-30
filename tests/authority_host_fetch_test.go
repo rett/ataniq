@@ -6,10 +6,11 @@ package tests
 // links to the real coreutils and recording stubs for what a test must never
 // start for real: systemd-run and systemctl, mount and umount, sftp,
 // ssh-keygen and the installed switch. The stub of systemd-run runs the
-// unit's steps as the real one would (the probe, the privileged marker, then
-// the gate with the helper's FIFO as its input) but keeps no sandbox. The
-// stubs record their arguments in one file, so the order of the calls is
-// checked. The test needs no root, no network and no terminal.
+// unit's steps as the real one would (the probe, then the gate with the
+// helper's FIFO as its input) and keeps systemd's record of them for the
+// stub of systemctl show, but keeps no sandbox. The stubs record their
+// arguments in one file, so the order of the calls is checked. The test
+// needs no root, no network and no terminal.
 
 import (
 	"bytes"
@@ -77,15 +78,38 @@ while [ $# -gt 0 ]; do
 done
 echo "$unit" >"$CTL/unit"
 echo activating >"$CTL/state"
-printf '%s' "$pre" | while IFS= read -r line; do sh -c "$line" </dev/null || exit 1; done || { echo failed >"$CTL/state"; exit 1; }
+# ctl/show is the record systemctl show prints, as systemd keeps it: the
+# unit's state, then one ExecStartPre record per step (ctl/pre.N), first not
+# yet run, then with its pid and exit status once it ran. A collected unit
+# has none.
+show() { { printf 'ActiveState=%s\nSubState=%s\n' "$1" "$2"; cat "$CTL"/pre.* 2>/dev/null; } >"$CTL/show"; }
+record() { printf 'ExecStartPre={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[%s] ; stop_time=[%s] ; pid=%s ; code=%s ; status=%s }\n' "${2%% *}" "$2" "$3" "$3" "$4" "$5" "$6" >"$CTL/pre.$1"; }
+n=0
+printf '%s' "$pre" | while IFS= read -r line; do n=$((n + 1)); record "$n" "$line" n/a 0 '(null)' 0/0; done
+show activating start-pre
+n=0
+printf '%s' "$pre" | while IFS= read -r line; do
+  n=$((n + 1))
+  sh -c "$line" </dev/null & p=$!
+  wait "$p"; r=$?
+  record "$n" "$line" 'Mon 2026-11-30 10:00:00 UTC' "$p" exited "$r"
+  [ "$r" = 0 ] || exit 1
+done || { echo failed >"$CTL/state"; show failed failed; exit 1; }
 echo active >"$CTL/state"
+show active running
 CREDENTIALS_DIRECTORY=$CTL/cred
 export CREDENTIALS_DIRECTORY
 "$@" <&0 &
-echo $! >"$CTL/main.pid"
-wait $!
+m=$!
+echo "$m" >"$CTL/main.pid"
+# ctl/unit-life: the unit ends after that many seconds, its gate still
+# waiting for its byte.
+[ ! -f "$CTL/unit-life" ] || { sleep "$(cat "$CTL/unit-life")"; kill "$m"; } 2>/dev/null &
+wait "$m"
 rc=$?
 echo inactive >"$CTL/state"
+rm -f "$CTL"/pre.*
+show inactive dead
 exit $rc
 `
 	ahfStubSystemctl = `#!/bin/sh
@@ -93,6 +117,14 @@ CTL='@CTL@'
 ` + ahfRec + `case $1 in
   --version) printf 'systemd %s (%s.1-1-test)\n+PAM +AUDIT\n' "$(cat "$CTL/systemd-version" 2>/dev/null || echo 262)" x; exit 0 ;;
   is-active) if [ -f "$CTL/stuck" ]; then echo active; else cat "$CTL/state" 2>/dev/null || echo inactive; fi; exit 0 ;;
+  # show prints the fields of ctl/show-pin when a test pins them, else the
+  # record the stub of systemd-run keeps (active, running and the probe's
+  # record with status=0 once the probe passed); its last arguments are in
+  # ctl/show-args.
+  show)
+    printf '%s\n' "$*" >"$CTL/show-args"
+    if [ -f "$CTL/show-pin" ]; then cat "$CTL/show-pin"; else cat "$CTL/show" 2>/dev/null || printf 'ActiveState=inactive\nSubState=dead\n'; fi
+    exit 0 ;;
   stop) rec systemctl "$@"; [ ! -f "$CTL/main.pid" ] || kill "$(cat "$CTL/main.pid")" 2>/dev/null; exit 0 ;;
 esac
 rec systemctl "$@"
@@ -472,7 +504,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"-p LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key -p LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts -p LoadCredential=batch:WORK/batch ",
 			"'ExecStartPre=/usr/bin/sh -c \"/usr/bin/grep -Eqx 'Seccomp:[[:space:]]+2' /proc/self/status",
 			"ah-fetch probe: a connect to ::1 was not refused",
-			`-p 'ExecStartPre=+/usr/bin/sh -c "echo ok >WORK/probe.ok"' -- /usr/bin/sh -c '_b=$(/usr/bin/timeout 60 /usr/bin/head -c 1) && [ "$_b" = g ]`,
+			// The probe is the unit's one step before the gate: no
+			// privileged step follows it.
+			`ah-fetch probe: a connect to ::1 was not refused' >&2; exit 1; }; "' -- /usr/bin/sh -c '_b=$(/usr/bin/timeout 60 /usr/bin/head -c 1) && [ "$_b" = g ]`,
 			`exec /usr/bin/sftp -F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts"`,
 			`ah-fetch-gate -o Port=AI-PORT ah-releases@AI-HOST-ADDR <GATE-FIFO`,
 			"gate: /usr/local/sbin/ah-switch netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd 257 or newer",
@@ -809,8 +843,12 @@ func TestAuthorityHostFetch(t *testing.T) {
 			}
 			out, code := f.run("yes\n", ahfID)
 			f.refused(out, code, 1, "failed its own check of its sandbox")
-			if !strings.Contains(out, "| "+c.msg) || !strings.Contains(out, "no marker: sftp never started") {
+			if !strings.Contains(out, "the unit's own check of its sandbox said:\n") || !strings.Contains(out, "| "+c.msg) {
 				t.Errorf("the probe's line is not shown:\n%s", out)
+			}
+			// What systemd recorded is shown in place of a marker.
+			if !strings.Contains(out, "systemd's last record of the unit (its state and its own check's ExecStartPre; a collected unit has none):\n| ActiveState=") {
+				t.Errorf("systemd's record of the unit is not shown:\n%s", out)
 			}
 			f.never("sftp ", "ah-switch")
 			f.clean()
@@ -823,6 +861,132 @@ func TestAuthorityHostFetch(t *testing.T) {
 		out, code := f.run("yes\n", ahfID)
 		f.refused(out, code, 1, "failed its own check of its sandbox")
 		f.never("sftp ", "ah-switch")
+	})
+
+	// The unit has no privileged step: an ExecStartPre= with + runs in the
+	// unit's mount namespace, where /var and /run are read-only and empty, so
+	// a marker it writes there never appears. The probe is the unit's one
+	// step before the gate.
+	t.Run("UnitHasNoPrivilegedStep", func(t *testing.T) {
+		data, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "ExecStartPre=+") || strings.Contains(string(data), "probe.ok") {
+			t.Error("the helper still has a privileged step or its marker")
+		}
+		st, err := exec.Command("/bin/sh", script, "--self-test").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, st)
+		}
+		if n := strings.Count(string(st), "ExecStartPre="); n != 1 {
+			t.Errorf("the unit line has %d ExecStartPre= steps, want the probe alone:\n%s", n, st)
+		}
+		f := newAhf(t)
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		run := f.called("systemd-run ")
+		if len(run) != 1 || strings.Count(run[0], "[ExecStartPre=") != 1 || !strings.Contains(run[0], "[ExecStartPre="+filepath.Join(f.root, "usr/bin/sh")+" -c ") {
+			t.Errorf("the unit's steps: %v", run)
+		}
+	})
+
+	// systemd runs the gate only after every ExecStartPre exited 0, and its
+	// own record says so: the helper sends the gate's byte only when
+	// systemctl show gives ActiveState=active, SubState=running and the one
+	// ExecStartPre record, the probe's, with code=exited and status=0. Each
+	// other record is pinned while the unit's gate waits for its byte, until
+	// the unit ends (ctl/unit-life): the byte is never sent (no netproof, no
+	// sftp), and the run stops showing the record.
+	t.Run("GateWaitsForSystemdsRecord", func(t *testing.T) {
+		rec := func(f *ahfFix, path, tail string) string {
+			sh := filepath.Join(f.root, "usr/bin/sh")
+			if path == "" {
+				path = sh
+			}
+			return "ExecStartPre={ path=" + path + " ; argv[]=" + sh + " -c probe; [ ok ] ; ignore_errors=no ; start_time=[Mon 2026-11-30 10:00:00 UTC] ; stop_time=[Mon 2026-11-30 10:00:01 UTC] ; " + tail + " }\n"
+		}
+		const up, ok = "ActiveState=active\nSubState=running\n", "pid=4242 ; code=exited ; status=0"
+		for _, c := range []struct {
+			name   string
+			fields func(f *ahfFix) string
+		}{
+			// (a) The probe's record is missing or not an exit with status 0.
+			{"NoProbeRecord", func(f *ahfFix) string { return up }},
+			{"ProbeExited1", func(f *ahfFix) string { return up + rec(f, "", "pid=4242 ; code=exited ; status=1") }},
+			{"ProbeExited10", func(f *ahfFix) string { return up + rec(f, "", "pid=4242 ; code=exited ; status=10") }},
+			{"ProbeNotRun", func(f *ahfFix) string { return up + rec(f, "", "pid=0 ; code=(null) ; status=0/0") }},
+			{"ProbeKilled", func(f *ahfFix) string { return up + rec(f, "", "pid=4242 ; code=killed ; status=15/TERM") }},
+			{"ProbeNoPid", func(f *ahfFix) string { return up + rec(f, "", "pid=0 ; code=exited ; status=0") }},
+			{"AnotherProgram", func(f *ahfFix) string { return up + rec(f, "/usr/bin/true", ok) }},
+			{"ErrorsIgnored", func(f *ahfFix) string {
+				return up + strings.Replace(rec(f, "", ok), "ignore_errors=no", "ignore_errors=yes", 1)
+			}},
+			{"TwoSteps", func(f *ahfFix) string { return up + rec(f, "", ok) + rec(f, "", ok) }},
+			{"RecordWithTrailingText", func(f *ahfFix) string { return up + strings.TrimSuffix(rec(f, "", ok), "\n") + " x\n" }},
+			// (b) SubState is not running, or missing.
+			{"SubStateStartPre", func(f *ahfFix) string { return "ActiveState=active\nSubState=start-pre\n" + rec(f, "", ok) }},
+			{"SubStateExited", func(f *ahfFix) string { return "ActiveState=active\nSubState=exited\n" + rec(f, "", ok) }},
+			{"SubStateMissing", func(f *ahfFix) string { return "ActiveState=active\n" + rec(f, "", ok) }},
+			{"SubStateRunningish", func(f *ahfFix) string { return "ActiveState=active\nSubState=running-ish\n" + rec(f, "", ok) }},
+			// And ActiveState is not active, or missing.
+			{"ActiveStateActivating", func(f *ahfFix) string { return "ActiveState=activating\nSubState=running\n" + rec(f, "", ok) }},
+			{"ActiveStateMissing", func(f *ahfFix) string { return "SubState=running\n" + rec(f, "", ok) }},
+			{"NothingRecorded", func(f *ahfFix) string { return "" }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				f := newAhf(t)
+				fields := c.fields(f)
+				f.ctlSet("show-pin", fields)
+				f.ctlSet("unit-life", "2")
+				out, code := f.run("yes\n", ahfID)
+				f.refused(out, code, 1, "the fetch unit failed its own check of its sandbox, ended, or did not start its gate in time: sftp never started")
+				f.never("sftp ", "ah-switch", "batch ")
+				if len(f.called("systemd-run ")) != 1 {
+					t.Errorf("the unit did not start: %v", f.callLines())
+				}
+				unit, _ := os.ReadFile(filepath.Join(f.ctl, "unit"))
+				if args, _ := os.ReadFile(filepath.Join(f.ctl, "show-args")); string(args) != "show -p ActiveState -p SubState -p ExecStartPre "+strings.TrimSpace(string(unit))+".service\n" {
+					t.Errorf("systemctl show was not asked for the unit's record: %q", args)
+				}
+				shown := "systemd's last record of the unit (its state and its own check's ExecStartPre; a collected unit has none):\n"
+				for line := range strings.Lines(fields) {
+					shown += "| " + line
+				}
+				if !strings.Contains(out, shown+"\n") {
+					t.Errorf("the record is not shown as systemd gave it, want\n%s\nin:\n%s", shown, out)
+				}
+				if !strings.Contains(f.log(), " fetch-failed\n") {
+					t.Errorf("log: %q", f.log())
+				}
+				f.clean()
+			})
+		}
+	})
+
+	// (c) When all three hold, in any order, the helper goes on: netproof,
+	// then the byte, then sftp.
+	t.Run("GateOpensOnSystemdsRecord", func(t *testing.T) {
+		f := newAhf(t)
+		sh := filepath.Join(f.root, "usr/bin/sh")
+		f.ctlSet("show-pin", "ExecStartPre={ path="+sh+" ; argv[]="+sh+" -c probe ; ignore_errors=no ; start_time=[Mon 2026-11-30 10:00:00 UTC] ; stop_time=[Mon 2026-11-30 10:00:01 UTC] ; pid=4242 ; code=exited ; status=0 }\nSubState=running\nActiveState=active\n")
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		if p, s := f.index("ah-switch [netproof]"), f.index("sftp "); p < 0 || s < p {
+			t.Errorf("sftp did not start after the proof: %v", f.callLines())
+		}
+		// The record the stub of systemd-run keeps is the default: after the
+		// probe passed, active, running and the probe's record with status=0.
+		g := newAhf(t)
+		if out, code := g.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		if g.index("sftp ") < 0 {
+			t.Errorf("sftp did not start on the default record: %v", g.callLines())
+		}
 	})
 
 	// Real ssh and sftp end each line they log with "\r\n": the probe strips

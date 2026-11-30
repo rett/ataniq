@@ -50,16 +50,25 @@ once. ssh, sftp and sshd end each line they log with a carriage return and a
 line feed: every check strips the carriage returns before it matches their
 output, as the helper's own check of its sandbox does.
 
+Before a check uses the helper's unit, the script waits, as the helper does,
+until systemd's own record of the unit (`systemctl show -p ActiveState -p
+SubState -p ExecStartPre`) gives `ActiveState=active`, `SubState=running` and
+one `ExecStartPre=` record, the unit's own check, ending `code=exited ;
+status=0 }`: systemd starts the gate only after that check exited 0. The unit
+has no privileged step to write a marker: a step with `+` runs in the unit's
+own mount namespace, where `/var` and `/run` are read-only and empty. The
+record is kept as `unit-NAME.show` beside the unit's output `unit-NAME.out`.
+
 | Check | What | PASS when |
 | --- | --- | --- |
-| 1a | The bpf query layout | `ah-switch netproof UNIT --allow 192.0.2.10` on a unit made with the helper's own properties (its own check and its gate included) exits 0 and names at least one program per direction; netproof accepts only cgroup_skb programs |
+| 1a | The bpf query layout | systemd records the unit's own check as exited with status 0 and the unit as active and running, and `ah-switch netproof UNIT --allow 192.0.2.10` on that unit, made with the helper's own properties (its own check and its gate included), exits 0 and names at least one program per direction; netproof accepts only cgroup_skb programs |
 | 1b | Not as another user | the same, run as the nobody user with `setpriv`, exits 2: `netproof runs only as root` |
 | 1c | The kernel refuses without a capability | the same, as root with every capability dropped (`setpriv --inh-caps=-all --bounding-set=-all`), exits 1 with `EPERM`: the query reached the kernel, which refused it |
 | 2a | No filter | a unit without `IPAddress` lines is refused (`IPAddressDeny is ...`) |
 | 2b | Accounting is not a filter | a unit with `IPAccounting=yes` only is refused (`IPAccounting is yes`) |
 | 2c | A parent slice's list | a unit under a slice with its own `IPAddressAllow` is refused (`the parent slice ... sets IPAddressAllow`) |
 | 2d | An interface filter | a unit with `RestrictNetworkInterfaces=lo` is refused |
-| 3a | The gate waits | the helper's unit is active, no `sftp` or `ssh` runs in its cgroup before the byte, and sshd logs no connection |
+| 3a | The gate waits | systemd records the helper's unit's own check as exited with status 0 and the unit as active and running; 5 seconds later no `sftp` or `ssh` runs in its cgroup, before the byte, and sshd logs no connection |
 | 3b | A gate that times out | after the gate's 60 seconds without a byte, systemd-run returns, the unit is collected (`not-found`), and its output says `ah-fetch gate: closed, sftp not started` |
 | 4a, 4b, 4c | Only the allowed address | from inside the helper's unit, a connect to sshd's port on 127.0.0.1, on ::1 and on the second address 192.0.2.20 fails with `Operation not permitted` (or times out), while sshd listens on each and logs no connection from them |
 | 4d | The allowed address | the helper's unit, its gate opened only after netproof passed, lists the export over sftp, and sshd logs `Accepted publickey for ah-releases from 192.0.2.10` |
@@ -171,15 +180,20 @@ has ended.
 
 ## Reading a FAIL
 
-- 1a: read `1a-netproof.txt` and `unit-layout.out`. `EINVAL` names a query
-  layout the kernel does not accept; a count of 0 with the filters set names a
-  query that does not see systemd's programs. Compare with `6-bpftool.txt`.
+- 1a: read `1a-netproof.txt`, `unit-layout.out` and `unit-layout.show`. An
+  `ExecStartPre=` line in the `.show` that does not end `code=exited ;
+  status=0 }` is a check of the unit's sandbox that failed (`status=1`) or had
+  not ended (`code=(null)`), and the `.out` holds its words. `EINVAL` names a
+  query layout the kernel does not accept; a count of 0 with the filters set
+  names a query that does not see systemd's programs. Compare with
+  `6-bpftool.txt`.
 - 1c without `EPERM`: the kernel did not refuse the query without a
   capability, or netproof failed earlier (its line says where).
 - 2a to 2d with another reason: the machine's systemd defaults differ (an
   accounting or address default of its own), or the proof accepts what it
   must refuse.
-- 3a, 3b: `3a-processes.txt` lists what ran in the unit; `3b-unit.out` and
+- 3a, 3b: `3a-processes.txt` lists what ran in the unit and `unit-gate.show`
+  is systemd's record of it, read as for 1a; `3b-unit.out` and
   `3b-unit-after.txt` what was left.
 - 4a to 4d: `4-reach.out` holds the line of each connect; `Connection refused`
   means the packet left the unit, which the filter must stop.
