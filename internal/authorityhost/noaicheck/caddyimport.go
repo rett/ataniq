@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"net/netip"
-	"path"
 	"strings"
 	"syscall"
 )
@@ -25,11 +24,16 @@ const (
 	// would refuse to start, and the check cannot know what the file would
 	// hold once it is there.
 	PathCaddyImport = "caddy-import"
+	// PathCaddyImportDepth is the name of the incomplete hit for a chain
+	// of imports stopped by maxImportDepth: "HIT incomplete
+	// caddy-import-depth <file>", the file at the bound. The files it
+	// imports are never read.
+	PathCaddyImportDepth = "caddy-import-depth"
 )
 
 // maxImportDepth bounds how deep imports of imports are followed; Caddy's
-// own use nests a few levels at most. A file past it is
-// "incomplete caddy-import <file>".
+// own use nests a few levels at most. A file at the bound that imports
+// more is "incomplete caddy-import-depth <file>".
 const maxImportDepth = 8
 
 // importScan follows the files that the Caddyfiles of a release import,
@@ -63,7 +67,7 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 			c.hit(KindIncomplete, PathReleaseSyntax, shown)
 			continue
 		case strings.HasPrefix(arg, "/"):
-			if !c.envFileGlob(arg, func(rel string) { rels = append(rels, rel) }) {
+			if !c.envFileGlob(rooted(arg), func(rel string) { rels = append(rels, rel) }) {
 				c.hit(KindIncomplete, PathReleaseSyntax, shown)
 				continue
 			}
@@ -71,7 +75,7 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 			if !strings.ContainsAny(arg, ".*?[") || hostDir == "" {
 				continue // a snippet's name, or a file of the release's own folder
 			}
-			if !c.envFileGlob(path.Join(hostDir, arg), func(rel string) { rels = append(rels, rel) }) {
+			if !c.envFileGlob(join(hostDir, arg), func(rel string) { rels = append(rels, rel) }) {
 				c.hit(KindIncomplete, PathReleaseSyntax, shown)
 				continue
 			}
@@ -85,55 +89,58 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 	}
 }
 
-// file reads the imported file rel of the root, once, and scans it.
+// file reads the imported file rel of the root, once, and scans it. Its
+// hits name the path it was imported by (rel), never the path it resolves
+// to, and a file it imports beside itself is named from rel's folder, as
+// spelled (see dirOf and join). A file imported again, by the same name or
+// another, is not read, reported or followed again.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
 	p, err := c.t.resolve(rel)
 	if err == nil && p == "dev/null" {
 		return // a mask, which is empty
 	}
-	var data []byte
+	at := show(rel)
+	var text string
 	if err == nil {
-		if s.done[p] {
-			return
-		}
-		if !c.t.b.entry() {
+		if !c.t.b.entry() || s.done[p] {
 			return
 		}
 		s.done[p] = true
+		var data []byte
 		_, data, err = c.t.readFile(p, maxEnvFile)
+		text = string(data)
 	}
 	switch {
 	case err == nil:
 	case errors.Is(err, errBudget):
 		return
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
-		c.hit(KindIncomplete, PathCaddyImport, show(clean(rel)))
+		c.hit(KindIncomplete, PathCaddyImport, at)
 		return
 	default:
 		c.unreadable(rel, err)
 		return
 	}
-	shown := show(p)
-	names, bad := releaseRefs(p, string(data))
+	names, bad := releaseRefs(p, text)
 	for _, n := range names {
-		c.hit(KindEnv, shown, n)
+		c.hit(KindEnv, at, n)
 	}
 	if bad {
-		c.hit(KindIncomplete, PathReleaseSyntax, shown)
+		c.hit(KindIncomplete, PathReleaseSyntax, at)
 	}
-	for _, t := range caddyProxyTargets(string(data)) {
+	for _, t := range caddyProxyTargets(text) {
 		if !localProxyTarget(t) {
-			c.hit(KindProxy, shown, DetailOutbound)
+			c.hit(KindProxy, at, DetailOutbound)
 		}
 	}
 	if depth >= maxImportDepth {
-		if len(caddyImports(string(data))) > 0 {
-			c.hit(KindIncomplete, PathCaddyImport, shown)
+		if len(caddyImports(text)) > 0 {
+			c.hit(KindIncomplete, PathCaddyImportDepth, at)
 		}
 		return
 	}
-	s.followImports(shown, string(data), path.Dir(p), depth)
+	s.followImports(at, text, dirOf(rel), depth)
 }
 
 // caddyWords splits Caddyfile text into its lines of words. A word is

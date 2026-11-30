@@ -6,8 +6,15 @@
 //	ah-noaicheck ports [--root DIR] [--release DIR] [--require-policy] [--json]
 //	ah-noaicheck nft-digest FILE
 //
-// It exits 0 when clean, 1 on any hit (an incomplete run included) and 2 on
-// a usage error or a read error it cannot continue past. A diagnostic
+// It marks every hit as a finding ("HIT") or a note ("NOTE", an unlisted
+// package), and exits 0 when no hit is a finding (notes allowed), 1 when any
+// hit is a finding and 2 on a usage error or a read error it cannot continue
+// past; there is no other status. A finding is what the check found (an
+// agent tool, a credential path, a provider-key variable, an agent process, a
+// forbidden package, an unlisted unit or port, a firewall difference) and
+// every incomplete result: a check that did not finish or could not see,
+// parse or resolve a place, wherever the place lies; the owner fixes the
+// cause. A diagnostic
 // writes every path and word that came from outside the program through
 // the check's bounded field encoder (noaicheck.Field). See
 // deploy/authority-host/README.md.
@@ -27,8 +34,8 @@ import (
 )
 
 const (
-	exitClean = 0
-	exitHit   = 1
+	exitClean = noaicheck.ExitClean
+	exitHit   = noaicheck.ExitAIFinding
 	exitError = 2
 )
 
@@ -40,17 +47,18 @@ const usage = `usage: ah-noaicheck [--phase pre|post|full] [--root DIR] [--relea
        ah-noaicheck nft-digest FILE
 
 The authority host's no-AI check. It reads the host and release. On a live systemd
-witness host it also reads effective address grants with systemctl show. It prints one line per hit ("HIT kind path [detail]"), a "NOTE"
-line for what is not a hit (a policy that is not enforced, a masked unit, a
-deferred source), "RUN complete" or "RUN incomplete",
-and a final "ok" or "FAILED n hit(s)"; it never prints a file's content or
-a variable's value.
+witness host it also reads effective address grants with systemctl show. It prints one line per hit, marked by what it is: "HIT kind path [detail]"
+for a finding, "NOTE kind path [detail]" for an installed package that is
+not in a filled packages.allow; a "NOTE" line for what is not a hit (a policy
+that is not enforced, a masked unit); "RUN complete" or "RUN incomplete", and
+a final "ok" or "FAILED n hit(s)" (the findings); it never prints a file's
+content or a variable's value.
 
 The first form checks for agent binaries, installers and runtimes, agent
 credential folders, provider-key variables in environment files, profiles
 and units, agent processes, enabled units not in units.allow, listening
-TCP ports not in ports.allow, packages forbidden or not in packages.allow
-and, when the release pins share/nft.digest, the firewall rules. "ports"
+TCP ports not in ports.allow, packages forbidden (or, when packages.allow
+is filled, not in it; it is empty by rule) and, when the release pins share/nft.digest, the firewall rules. "ports"
 checks only the listening TCP ports. "nft-digest" prints the digest of the
 normalised listing in FILE ("-" for stdin), the value of share/nft.digest.
 
@@ -66,8 +74,10 @@ normalised listing in FILE ("-" for stdin), the value of share/nft.digest.
   --release DIR       the release folder whose share/ holds the lists
                       (default: the folder above this program's bin/)
   --require-policy    a release policy left unset is a hit ("HIT policy"):
-                      an empty units.allow, packages.allow or ports.allow,
-                      or no share/nft.digest; the switch always passes it
+                      an empty units.allow or ports.allow, or no
+                      share/nft.digest; the switch always passes it. An
+                      empty packages.allow is not one: it stays empty by
+                      rule and is only the note "packages not enforced"
   --nft-listing FILE  the output of "nft list ruleset" ("-" for stdin);
                       not read in the pre phase
   --json              write the report as one JSON object
@@ -76,7 +86,18 @@ A list, listing or nft-digest FILE that is not a regular file (a FIFO, a
 device, a folder, a link) is not read or waited on: it is "HIT incomplete
 input <name>" and the run exits 1.
 
-Exit status: 0 clean, 1 any hit, 2 a usage or read error.
+Exit status: 0 clean (notes allowed); 1 when a hit is a finding: an agent
+binary, installer, credential path, provider-key variable, running agent
+process, a forbidden package, an enabled unit, listening port or firewall
+rule that differs from the release's, and every incomplete result, a check
+that did not finish or could not see, read, parse or resolve a place,
+wherever it lies (the budget of entries, bytes, time or memory spent, a walk
+stopped by its depth, an input that is not a regular file, a process list it
+cannot use, a profile that sources a file by a path it cannot resolve, a
+function body included, a file or folder it could not read, a policy of the
+release left unset, a missing firewall listing); 2 a usage or read error.
+There is no other status: the owner fixes the cause of a finding. A switch and "ah-switch boot" fail on 1 (see "Boot
+requalification" in the README).
 `
 
 func main() {
@@ -197,10 +218,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := write(stdout); err != nil {
 		return fail(err)
 	}
-	if len(report.Hits) > 0 {
-		return exitHit
-	}
-	return exitClean
+	return report.ExitStatus()
 }
 
 // diag is err for a diagnostic line: the path of a filesystem error through
@@ -267,7 +285,7 @@ func inputHit(err error, phase string, asJSON bool, stdout, stderr io.Writer) (i
 		fmt.Fprintf(stderr, "ah-noaicheck: %s\n", diag(err))
 		return exitError, true
 	}
-	return exitHit, true
+	return r.ExitStatus(), true
 }
 
 // readListing reads a firewall listing from path, or from stdin for "-",

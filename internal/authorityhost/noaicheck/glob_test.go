@@ -1,0 +1,142 @@
+package noaicheck
+
+import (
+	"slices"
+	"testing"
+)
+
+// A glob matches a name that starts with a '.' only when its pattern starts
+// with an explicit '.': the rule of the invoking shell and of systemd's
+// glob. An ordinary wildcard, a bracket and a '?' never match such a name.
+func TestGlobMatchLeadingDot(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, name string
+		want          bool
+	}{
+		{".*.conf", ".p.conf", true},
+		{".p.conf", ".p.conf", true},
+		{`\.p.conf`, ".p.conf", true},
+		{".*", ".p", true},
+		{"*.conf", ".p.conf", false},
+		{"*", ".p", false},
+		{"?p.conf", ".p.conf", false},
+		{"[.]p.conf", ".p.conf", false},
+		{"*.conf", "p.conf", true},
+		{".*.conf", "p.conf", false},
+		{"*.conf", "p.sh", false},
+	} {
+		if got := globMatch(tc.pattern, tc.name); got != tc.want {
+			t.Errorf("globMatch(%q, %q) = %v, want %v", tc.pattern, tc.name, got, tc.want)
+		}
+	}
+}
+
+// A profile that sources a glob reads the dot files an explicit dot pattern
+// matches, and a provider assignment in one is a finding; the same files are
+// not read by an ordinary wildcard, as the shell does not read them.
+func TestSourcedGlobAppliesTheLeadingDotRule(t *testing.T) {
+	const dotConf = "export SEAT_API_KEY=x\n"
+	for name, tc := range map[string]struct {
+		pattern string
+		want    []Hit
+	}{
+		"an explicit dot pattern": {".*.conf", []Hit{{Kind: KindEnv, Path: "/etc/extra.d/.p.conf", Detail: "SEAT_API_KEY"}}},
+		"an ordinary wildcard":    {"*.conf", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanFixture(t)
+			f.file("etc/extra.d/.p.conf", dotConf)
+			f.file("etc/extra.d/q.conf", "export LANG=C\n")
+			f.file("etc/profile.d/x.sh", ". /etc/extra.d/"+tc.pattern+"\n")
+			c := f.checker(testLists())
+			within(t, c.CheckEnv)
+			got := c.Report().Hits
+			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+				t.Errorf("hits %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An EnvironmentFile= glob follows the same rule.
+func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pattern string
+		want    []Hit
+	}{
+		"an explicit dot pattern": {".*.env", []Hit{{Kind: KindEnv, Path: "/etc/app.d/.p.env", Detail: "SEAT_API_KEY"}}},
+		"an ordinary wildcard":    {"*.env", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanFixture(t)
+			f.file("etc/app.d/.p.env", "SEAT_API_KEY=x\n")
+			f.file("etc/app.d/q.env", "LANG=C\n")
+			f.file("etc/systemd/system/app.service", "[Service]\nEnvironmentFile=-/etc/app.d/"+tc.pattern+"\n")
+			f.link("etc/systemd/system/multi-user.target.wants/app.service", "../app.service")
+			c := f.checker(testLists())
+			within(t, c.CheckEnv)
+			var got []Hit
+			for _, h := range c.Report().Hits {
+				if h.Kind == KindEnv {
+					got = append(got, h)
+				}
+			}
+			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+				t.Errorf("hits %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A profile that changes what a glob matches, or runs eval, is not read as
+// the shell would run it: the check reports "incomplete env-syntax" for it,
+// and a provider assignment in a file such a glob reads, or in what eval
+// runs, which the check does not see, cannot pass as read.
+func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		profile string
+		want    bool
+	}{
+		"shopt dotglob":             {"shopt -s dotglob\n. ~/d/*\n", true},
+		"shopt extglob":             {"shopt -s extglob\n. ~/d/!(x)\n", true},
+		"shopt nocaseglob":          {"shopt -s nocaseglob\n. ~/e/*.sh\n", true},
+		"shopt with an expansion":   {"shopt -s $opt\n. ~/d/*\n", true},
+		"GLOBIGNORE":                {"GLOBIGNORE=x\n. ~/d/*\n", true},
+		"exported GLOBIGNORE":       {"export GLOBIGNORE=x\n. ~/d/*\n", true},
+		"zsh setopt globdots":       {"setopt globdots\n. ~/d/*\n", true},
+		"zsh setopt GLOB_DOTS":      {"setopt GLOB_DOTS\n. ~/d/*\n", true},
+		"zsh set -o globdots":       {"set -o globdots\n. ~/d/*\n", true},
+		"zsh extendedglob":          {"setopt extendedglob\n. ~/d/^x\n", true},
+		"zsh glob qualifier":        {". ~/d/*(D)\n", true},
+		"eval of a literal":         {"eval 'export SEAT_API_KEY=x'\n", true},
+		"eval of a substitution":    {"eval \"$(cmd)\"\n", true},
+		"eval with no argument":     {"eval\n", false},
+		"a word that names eval":    {"echo eval x\n", false},
+		"shopt nullglob":            {"shopt -s nullglob\n. ~/d/*\n", false},
+		"setopt nullglob":           {"setopt nullglob\n. ~/d/*\n", false},
+		"another shell option":      {"shopt -s histappend\nset -e\nset -- \"$@\"\n. ~/d/*\n", false},
+		"a plain glob":              {". ~/d/*\n", false},
+		"another variable":          {"GLOBAL=x\n. ~/d/*\n", false},
+		"a parenthesis after a gap": {". ~/d/* (echo x)\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanFixture(t)
+			f.file("home/user/.bashrc", tc.profile)
+			f.file("home/user/d/.k", "export SEAT_API_KEY=x\n")
+			f.file("home/user/e/l.SH", "export SEAT_API_KEY=x\n")
+			c := f.checker(testLists())
+			within(t, c.CheckEnv)
+			r := c.Report()
+			want := Hit{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/home/user/.bashrc"}
+			if got := slices.Contains(r.Hits, want); got != tc.want {
+				t.Errorf("hit %+v present %v, want %v: %v", want, got, tc.want, r.Hits)
+			}
+			if tc.want && r.ExitStatus() != ExitAIFinding {
+				t.Errorf("exit %d, hits %v", r.ExitStatus(), r.Hits)
+			}
+			if !tc.want && len(r.Hits) != 0 {
+				t.Errorf("hits %v", r.Hits)
+			}
+		})
+	}
+}

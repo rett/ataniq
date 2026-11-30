@@ -101,7 +101,7 @@ func TestCheckEnvFollowsUnitLinks(t *testing.T) {
 		{"a drop-in folder that is a link", func(f *fixture) {
 			f.file("srv/dropins/x.conf", "[Service]\nEnvironment=ANTHROPIC_API_KEY=x\n")
 			f.link("etc/systemd/system/sshd.service.d", "/srv/dropins")
-		}, []Hit{env("/srv/dropins/x.conf", "ANTHROPIC_API_KEY")}},
+		}, []Hit{env("/etc/systemd/system/sshd.service.d/x.conf", "ANTHROPIC_API_KEY")}},
 		{"a folder that is not a unit folder is not read", func(f *fixture) {
 			f.file("etc/systemd/system/backup/x.service", "Environment=OPENAI_API_KEY=x\n")
 		}, nil},
@@ -364,7 +364,7 @@ func TestCheckUnitsView(t *testing.T) {
 		{"a linked wants folder", func(f *fixture) {
 			f.link("srv/wants/agent.service", "/x")
 			f.link("etc/systemd/system/multi-user.target.wants", "/srv/wants")
-		}, []Hit{unit("/srv/wants/agent.service")}, nil},
+		}, []Hit{unit("/etc/systemd/system/multi-user.target.wants/agent.service")}, nil},
 		{"a linked wants folder that loops", func(f *fixture) {
 			f.link("etc/systemd/system/multi-user.target.wants", "multi-user.target.wants")
 		}, []Hit{{Kind: KindUnitLink, Path: "/etc/systemd/system/multi-user.target.wants", Detail: DetailLoop}}, nil},

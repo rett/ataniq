@@ -180,7 +180,8 @@ fi
 // completionSample is in the style of the packaged bash-completion
 // library: functions whose local declarations name their variables by
 // positional parameters. Loading it sets no login variable, and it must
-// parse.
+// parse. (The packaged library's eval lines are left out: a file that runs
+// eval is incomplete, see TestProfileThatChangesAGlobIsIncomplete.)
 const completionSample = `# a completion library
 _comp_get_words()
 {
@@ -205,10 +206,10 @@ function _comp_upvars {
         case $1 in
             -a*)
                 [[ ${1#-a} ]] || return 1
-                unset -v "$2" && eval $2=\(\"\${@:3:${1#-a}}\"\) && shift $((${1#-a} + 2)) || return 1
+                unset -v "$2" && shift $((${1#-a} + 2)) || return 1
                 ;;
             -v)
-                unset -v "$2" && eval $2=\"\$3\" && shift 3 || return 1
+                unset -v "$2" && shift 3 || return 1
                 ;;
         esac
     done
@@ -289,6 +290,7 @@ func TestCheckEnv(t *testing.T) {
 			f.file("root/.profile", "load() { . \"$1\"; }\n")
 		}, []Hit{
 			{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/etc/profile.d/dyn.sh"},
+			{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/root/.profile"}, // in a function body: not passed over
 			{Kind: KindIncomplete, Path: PathEnvSource, Detail: "/home/user/.bashrc"},
 		}},
 		{"a commented-out profile line", func(f *fixture) {
@@ -381,30 +383,31 @@ func TestNoAIHostUnitContinuations(t *testing.T) {
 	}
 }
 
-// A source in a function body runs only when the function is called: one
-// the check cannot resolve is a note, not an incomplete run, and one it
-// can resolve is still read. An unresolvable source at the top level or in
-// a top-level loop stays incomplete.
-func TestCheckEnvDeferredSource(t *testing.T) {
+// A source in a function body is read like any other: one the check cannot
+// resolve is "incomplete env-source <file>", not a note, since the login may
+// call the function; one it can resolve is read. Nothing is passed over.
+func TestCheckEnvSourceInFunctionBody(t *testing.T) {
 	inc := func(p string) Hit { return Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: p} }
 	cases := []struct {
 		name  string
 		plant func(f *fixture)
 		want  []Hit
-		notes []string
 	}{
 		{"a completion loader in a function", func(f *fixture) {
 			f.file("etc/bash.bashrc", ". /usr/share/bash-completion/bash_completion\n")
 			f.file("usr/share/bash-completion/bash_completion", completionLoaderSample)
-		}, nil, []string{"deferred-source /usr/share/bash-completion/bash_completion"}},
+		}, []Hit{inc("/usr/share/bash-completion/bash_completion")}},
 		{"a resolvable source in a function is read", func(f *fixture) {
 			f.file("home/user/.bashrc", "work() {\n  . ~/.work.sh\n  for x in /etc/app/*.sh; do . \"$x\"; done\n}\n")
 			f.file("home/user/.work.sh", "export OPENAI_API_KEY=x\n")
 			f.file("etc/app/a.sh", "export CODEX_HOME=x\n")
-		}, []Hit{{Kind: KindEnv, Path: "/home/user/.work.sh", Detail: "OPENAI_API_KEY"}, {Kind: KindEnv, Path: "/etc/app/a.sh", Detail: "CODEX_HOME"}}, nil},
-		{"a top-level loop over an array stays incomplete", func(f *fixture) {
+		}, []Hit{{Kind: KindEnv, Path: "/home/user/.work.sh", Detail: "OPENAI_API_KEY"}, {Kind: KindEnv, Path: "/etc/app/a.sh", Detail: "CODEX_HOME"}}},
+		{"an unresolvable source in a function body", func(f *fixture) {
+			f.file("home/user/.bashrc", "load() {\n  . \"$(cmd)/x.sh\"\n}\n")
+		}, []Hit{inc("/home/user/.bashrc")}},
+		{"a top-level loop over an array", func(f *fixture) {
 			f.file("etc/bash.bashrc", "for f in \"${startup[@]}\"; do . \"$f\"; done\nload() { . \"$1\"; }\n")
-		}, []Hit{inc("/etc/bash.bashrc")}, nil},
+		}, []Hit{inc("/etc/bash.bashrc")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -413,14 +416,14 @@ func TestCheckEnvDeferredSource(t *testing.T) {
 			c := f.checker(testLists())
 			within(t, c.CheckEnv)
 			r := c.Report()
-			if !(len(r.Hits) == 0 && len(tc.want) == 0) && !reflect.DeepEqual(r.Hits, tc.want) {
+			if !reflect.DeepEqual(r.Hits, tc.want) {
 				t.Errorf("hits %v, want %v", r.Hits, tc.want)
 			}
-			if !(len(r.Notes) == 0 && len(tc.notes) == 0) && !reflect.DeepEqual(r.Notes, tc.notes) {
-				t.Errorf("notes %v, want %v", r.Notes, tc.notes)
+			if len(r.Notes) != 0 {
+				t.Errorf("notes %v, want none", r.Notes)
 			}
-			if len(tc.want) == 0 && !r.Complete {
-				t.Errorf("a deferred source made the run incomplete: %+v", r)
+			if incomplete := len(tc.want) == 1 && tc.want[0].Kind == KindIncomplete; r.Complete == incomplete {
+				t.Errorf("complete %v for hits %v", r.Complete, r.Hits)
 			}
 		})
 	}
@@ -445,7 +448,7 @@ const completionLoaderSample = `_comp_load()
 // cannot resolve, or one given by a sourced file, is incomplete.
 func TestCheckEnvXDGConfigHome(t *testing.T) {
 	env := func(p, n string) Hit { return Hit{Kind: KindEnv, Path: p, Detail: n} }
-	inc := func(p string) Hit { return Hit{Kind: KindIncomplete, Path: PathEnvSource, Detail: p} }
+	inc := func(p string) Hit { return Hit{Kind: KindIncomplete, Path: PathEnvXDG, Detail: p} }
 	runCases(t, []checkCase{
 		{"a home's own value", func(f *fixture) {
 			f.file("home/user/.profile", "export XDG_CONFIG_HOME=\"$HOME/cfg\"\n")
@@ -500,7 +503,7 @@ func TestSourcePaths(t *testing.T) {
 		ok   bool
 	}{
 		{"/etc/x", false, "", []string{"etc/x"}, true},
-		{"/etc/../etc/x", false, "", []string{"etc/x"}, true},
+		{"/etc/../etc/x", false, "", []string{"etc/../etc/x"}, true}, // as spelled, never cleaned
 		{"relative", false, "", nil, false},
 		{"$HOME/x", false, "", nil, false}, // a literal "$HOME" folder name is relative
 		{"~/x", false, "home/user", []string{"home/user/x"}, true},

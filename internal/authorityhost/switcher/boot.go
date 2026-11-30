@@ -46,6 +46,11 @@ const bootReason = "boot: decisions are refused from the boot until ah-switch bo
 // then added to owed.json with requalify_failed, and exits 1 (see
 // bootFailed).
 //
+// Any finding of the no-AI check fails the qualification at boot: the check
+// must exit 0, and every incomplete result is a finding (there are no
+// waivers and no notices). An installed package that is not listed is a
+// note, and the check exits 0 with it.
+//
 // Any other inhibit stays exactly as found (a transaction's, a held
 // journal, a failure, one waiting for the owner's inhibit-clear, one that
 // cannot be read strictly): boot lifts nothing then. It settles an open

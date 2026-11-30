@@ -147,7 +147,8 @@ func TestPackagesEnforced(t *testing.T) {
 	root := host(t)
 	write(t, root, "var/lib/pacman/local/zsh-5-1/desc", "%NAME%\nzsh\n")
 	code, out, _ := runCmd(t, "", "--root", root, "--release", release(t, map[string]string{"packages.allow": "bash\n"}))
-	if code != exitHit || out != "HIT package zsh not-allowed\nNOTE nft not pinned\nRUN incomplete\nFAILED 1 hit(s)\n" {
+	// An unlisted package is a note, no finding: exit 0, not 1.
+	if code != exitClean || out != "NOTE package zsh not-allowed\nNOTE nft not pinned\nRUN incomplete\nok\n" {
 		t.Errorf("exit %d\n%s", code, out)
 	}
 }
@@ -242,7 +243,6 @@ func TestRequirePolicy(t *testing.T) {
 		want  string
 	}{
 		{"empty units.allow", with("units.allow", "# none\n"), []string{"--nft-listing", file}, "HIT policy units.allow empty\n"},
-		{"empty packages.allow", with("packages.allow", ""), []string{"--nft-listing", file}, "HIT policy packages.allow empty\n"},
 		{"empty ports.allow", with("ports.allow", ""), []string{"--nft-listing", file}, "HIT policy ports.allow empty\n"},
 		{"no nft.digest", map[string]string{"packages.allow": "bash\n"}, []string{"--nft-listing", file}, "HIT policy nft.digest missing\n"},
 		{"pinned, no listing", full, nil, "HIT incomplete nft listing-missing\nRUN incomplete\n"},
@@ -251,10 +251,17 @@ func TestRequirePolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"--root", host(t), "--release", release(t, tc.files), "--require-policy"}, tc.args...)
 			code, out, _ := runCmd(t, "", args...)
+			// A policy left unset is an incomplete result: a finding.
 			if code != exitHit || !strings.Contains(out, tc.want) || strings.Contains(out, "NOTE") {
 				t.Errorf("exit %d\n%s\nwant %s", code, out, tc.want)
 			}
 		})
+	}
+	// The package allowlist stays empty by rule: with the flag an empty
+	// packages.allow is only a note, and the run is complete and clean.
+	code, out, errOut = runCmd(t, "", "--root", host(t), "--release", release(t, with("packages.allow", "")), "--require-policy", "--nft-listing", file)
+	if code != exitClean || out != "NOTE packages not enforced\nRUN complete\nok\n" || errOut != "" {
+		t.Errorf("empty packages.allow: exit %d\n%s%s", code, out, errOut)
 	}
 	// Without the flag the same release prints notes, and the run says it
 	// was not complete.
@@ -457,6 +464,8 @@ func TestNamedInputsAreRegularFiles(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			code, out, errOut := runWithin(t, "", tc.args...)
 			want := "HIT incomplete input " + tc.in + "\nRUN incomplete\nFAILED 1 hit(s)\n"
+			// An input that is not a regular file is not read, so the check did
+			// not finish, and a non-root user could have caused it: a finding.
 			if code != exitHit || out != want || errOut != "" {
 				t.Errorf("exit %d\nstdout %q\nstderr %q\nwant %q", code, out, errOut, want)
 			}
@@ -590,5 +599,39 @@ func TestImportGuard(t *testing.T) {
 				t.Errorf("%s imports %s", name, p)
 			}
 		}
+	}
+}
+
+// An incomplete result is a finding, through the program: a profile whose
+// source the check cannot resolve is exit 1 and "HIT", whoever owns the file,
+// and the JSON marks it a finding like an agent binary; an unlisted package
+// alone is a note and exit 0.
+func TestIncompleteResultIsAFindingThroughTheProgram(t *testing.T) {
+	const unresolvable = ". \"$(cmd)/x.sh\"\n"
+	for _, file := range []string{"etc/profile.d/x.sh", "home/user/.profile"} {
+		root := host(t)
+		write(t, root, file, unresolvable)
+		code, out, errOut := runCmd(t, "", "--root", root, "--release", release(t, nil), "--phase", "full")
+		if code != exitHit || !strings.Contains(out, "HIT incomplete env-source /"+file+"\n") || errOut != "" {
+			t.Errorf("%s: exit %d\n%s%s", file, code, out, errOut)
+		}
+	}
+	root := host(t)
+	write(t, root, "etc/profile.d/x.sh", unresolvable)
+	write(t, root, "usr/bin/claude", "x")
+	_, out, _ := runCmd(t, "", "--root", root, "--release", release(t, nil), "--phase", "full", "--json")
+	var doc struct {
+		Result string
+		Hits   []struct{ Kind, Path, Detail, Class string }
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.Result != "failed" {
+		t.Fatalf("json %s: %v", out, err)
+	}
+	classes := map[string]string{}
+	for _, h := range doc.Hits {
+		classes[h.Kind+" "+h.Path] = h.Class
+	}
+	if classes["incomplete env-source"] != "finding" || classes["binary /usr/bin/claude"] != "finding" {
+		t.Errorf("classes %v\n%s", classes, out)
 	}
 }

@@ -3,7 +3,6 @@ package noaicheck
 import (
 	"errors"
 	"io/fs"
-	"path"
 	"syscall"
 )
 
@@ -15,7 +14,7 @@ import (
 func (c *Checker) CheckCredentials() {
 	for _, home := range append([]string{"."}, c.homeFolders()...) {
 		for _, p := range c.lists.AIHomePaths {
-			rel := path.Join(home, p)
+			rel := join(home, p)
 			_, _, err := c.t.lstat(rel)
 			switch {
 			case err == nil:

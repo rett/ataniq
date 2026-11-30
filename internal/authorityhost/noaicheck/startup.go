@@ -1,26 +1,17 @@
 package noaicheck
 
 import (
-	"path"
 	"slices"
-	"strings"
 )
-
-// NoteDeferredSource is the start of the note of a profile that sources,
-// in a function body, a file by a path the check cannot resolve:
-// "NOTE deferred-source <file>". Such a source runs only when the function
-// is called (bash-completion's loader, say), not at login.
-const NoteDeferredSource = "deferred-source"
 
 // startupFile is a shell or environment startup file the startup scan
 // reached, and what reading it gave.
 type startupFile struct {
 	rel        string    // the path it was reached by
-	p          string    // its resolved path; "" when it could not be resolved
+	at         string    // the name its hits give it: the path it was reached by, not its resolved path
 	r          *envParse // what it sets; nil when it could not be read (err)
 	err        error
-	unresolved bool // it sources a file by a path the check cannot resolve
-	deferred   bool // it sources, in a function body, a file by a path the check cannot resolve
+	unresolved bool // it sources a file by a path the check cannot resolve, in a function body or not
 	xdgBad     bool // it sets XDG_CONFIG_HOME to a value the check cannot use (see startup)
 }
 
@@ -43,8 +34,8 @@ func startupFiles() (files, dirs []envFile) {
 // (by default .config), and xdgHomeDirs its folders of them: read again
 // below every folder a startup file gives XDG_CONFIG_HOME for the home.
 var (
-	xdgHomeFiles = []envFile{{"fish/config.fish", syntaxShell}}
-	xdgHomeDirs  = []envFile{{"environment.d", syntaxEnvFile}, {"fish/conf.d", syntaxShell}}
+	xdgHomeFiles = []envFile{{"fish/config.fish", syntaxShell, true}}
+	xdgHomeDirs  = []envFile{{"environment.d", syntaxEnvFile, false}, {"fish/conf.d", syntaxShell, true}}
 )
 
 // startup reads, once per run, the startup files of every login: the
@@ -64,10 +55,11 @@ var (
 // home or in every home, and a $XDG_CONFIG_HOME of a source or a PATH
 // element then stands for that folder as well as the home's .config, and
 // the home's fish and environment.d files are read below it too. A value
-// the check cannot resolve (a command substitution, another variable),
-// and any value given by a file reached only by sourcing, after the
-// sources were resolved, is "incomplete env-source <file>" for the file
-// that gives it.
+// the check cannot resolve (a command substitution, another variable) or
+// cannot match a source below (a folder name with a glob character or white space), and
+// any value given by a file reached only by sourcing, after the
+// sources were resolved, is "incomplete env-xdg <file>" for the file that
+// gives it.
 func (c *Checker) startup() []*startupFile {
 	if c.su != nil {
 		return c.su.files
@@ -76,24 +68,24 @@ func (c *Checker) startup() []*startupFile {
 	b := c.t.b
 	sysFiles, sysDirs := startupFiles()
 	var fixed []envFile
-	listDir := func(rel string, syn envSyntax) {
+	listDir := func(rel string, syn envSyntax, fish bool) {
 		c.walk(rel, 1, func(e *wentry) bool {
 			if (e.isRegular() || e.isLink()) && b.hold(queueCost(e.rel)) {
-				fixed = append(fixed, envFile{e.rel, syn})
+				fixed = append(fixed, envFile{e.rel, syn, fish})
 			}
 			return false
 		})
 	}
 	fixed = append(fixed, sysFiles...)
 	for _, d := range sysDirs {
-		listDir(d.rel, d.syntax)
+		listDir(d.rel, d.syntax, d.fish)
 	}
 	for _, home := range c.homeFolders() {
 		for _, f := range homeEnvFiles {
-			fixed = append(fixed, envFile{path.Join(home, f.rel), f.syntax})
+			fixed = append(fixed, envFile{join(home, f.rel), f.syntax, f.fish})
 		}
 		for _, d := range homeEnvDirs {
-			listDir(path.Join(home, d.rel), d.syntax)
+			listDir(join(home, d.rel), d.syntax, d.fish)
 		}
 	}
 
@@ -107,27 +99,35 @@ xdg:
 		if b.out() {
 			break
 		}
-		p, r, _ := c.loadStartup(f.rel, f.syntax)
+		p, r, _ := c.loadStartup(f)
 		if r == nil {
 			continue
 		}
-		home := c.homeOf(p)
+		home := c.homeOf(f.rel)
 		homes := []string{home}
 		if home == "" {
 			homes = c.homeFolders()
 		}
 		for _, w := range r.xdg {
 			for _, h := range homes {
+				unusable := false
 				ok := c.sourcePaths(w, h, func(d string) bool {
+					// A folder the glob matcher cannot read (see envFileGlob),
+					// or one the shell would split in a source, is not kept: it is the incomplete
+					// result of the file that gave the value.
+					if unusableFolder(d) {
+						unusable = true
+						return !b.out()
+					}
 					key := h + "\x00" + d
-					if d != path.Join(h, ".config") && !xdgSeen[key] && b.hold(int64(len(key))+64) {
+					if d != join(h, ".config") && !xdgSeen[key] && b.hold(int64(len(key))+64) {
 						xdgSeen[key] = true
 						c.su.xdg[h] = append(c.su.xdg[h], d)
 					}
 					return !b.out()
 				})
-				if !ok {
-					xdgBad[p] = true
+				if !ok || unusable {
+					xdgBad[parseKey(f.syntax, f.fish, p)] = true
 				}
 				if b.out() {
 					break xdg
@@ -144,29 +144,42 @@ more:
 			}
 			for _, f := range xdgHomeFiles {
 				if b.hold(queueCost(f.rel) + int64(len(d))) {
-					fixed = append(fixed, envFile{path.Join(d, f.rel), f.syntax})
+					fixed = append(fixed, envFile{join(d, f.rel), f.syntax, f.fish})
 				}
 			}
 			for _, sub := range xdgHomeDirs {
-				listDir(path.Join(d, sub.rel), sub.syntax)
+				listDir(join(d, sub.rel), sub.syntax, sub.fish)
 			}
 		}
 	}
 
-	done := map[string]bool{}
+	// first is the file read under a resolved path, per parse (see
+	// parseKey) and per home its name is in: a file reached by another name
+	// in the same home is not read, queued or sourced again. One reached
+	// through the other spelling of a home is read again, its sources named
+	// from that spelling.
+	first := map[string]*startupFile{}
 	var queue []envFile
 	read := func(f envFile, sourced bool) {
-		p, r, err := c.loadStartup(f.rel, f.syntax)
+		p, r, err := c.loadStartup(f)
+		at := show(f.rel)
+		// A file is read once per syntax and dialect (see parseKey): the same
+		// file reached as another kind of file, or by another shell, is
+		// another parse.
+		key, home := "", c.homeOf(f.rel)
 		if p != "" {
-			if done[p] {
+			key = parseKey(f.syntax, f.fish, p) + "\x00" + home
+			if first[key] != nil {
 				return
 			}
-			done[p] = true
 		}
 		if !b.hold(int64(len(f.rel)+len(p)) + 96) {
 			return
 		}
-		sf := &startupFile{rel: f.rel, p: p, r: r, err: err, xdgBad: xdgBad[p]}
+		sf := &startupFile{rel: f.rel, at: at, r: r, err: err, xdgBad: xdgBad[parseKey(f.syntax, f.fish, p)]}
+		if p != "" {
+			first[key] = sf
+		}
 		c.su.files = append(c.su.files, sf)
 		if r == nil {
 			return
@@ -174,7 +187,6 @@ more:
 		if sourced && len(r.xdg) > 0 {
 			sf.xdgBad = true // too late: the sources were resolved without it
 		}
-		home := c.homeOf(p)
 		for _, w := range r.sourced {
 			if b.out() {
 				return
@@ -183,16 +195,12 @@ more:
 			ok := c.sourcePaths(w, home, func(s string) bool {
 				globbed = c.envFileGlob(s, func(m string) {
 					if b.entry() && b.hold(queueCost(m)) {
-						queue = append(queue, envFile{m, syntaxShell})
+						queue = append(queue, envFile{m, syntaxShell, f.fish})
 					}
 				}) && globbed
 				return !b.out()
 			})
-			switch {
-			case ok && globbed:
-			case w.deferred:
-				sf.deferred = true
-			default:
+			if !ok || !globbed {
 				sf.unresolved = true
 			}
 		}
@@ -212,16 +220,19 @@ more:
 	return c.su.files
 }
 
-// loadStartup resolves the startup file rel and returns its resolved path
-// and what it sets in the syntax syn, read and parsed once per run (a
-// shell file with the run's functions that add their argument to PATH,
+// loadStartup resolves the startup file f and returns its resolved path
+// and what it sets in its syntax and dialect, read and parsed once per run
+// (a shell file with the run's functions that add their argument to PATH,
 // see parseShell); the error of a file that cannot be resolved or read.
-func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, error) {
-	p, err := c.t.resolve(rel)
+func (c *Checker) loadStartup(f envFile) (string, *envParse, error) {
+	p, err := c.t.resolve(f.rel)
 	if err != nil {
 		return "", nil, err
 	}
-	if r := c.parsed[p]; r != nil {
+	// Both scans key their parses with parseKey, so that a parse is never
+	// shared across syntaxes or dialects.
+	key := parseKey(f.syntax, f.fish, p)
+	if r := c.parsed[key]; r != nil {
 		return p, r, nil
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
@@ -232,44 +243,37 @@ func (c *Checker) loadStartup(rel string, syn envSyntax) (string, *envParse, err
 		c.funcs = map[string]bool{}
 	}
 	r := &envParse{}
-	*r = parseEnvFuncs(syn, string(data), strings.HasSuffix(p, ".fish"), c.funcs, c.t.b)
-	if c.t.b.hold(int64(len(p)) + r.cost()) {
-		c.parsed[p] = r
+	*r = parseEnvFuncs(f.syntax, string(data), f.fish, c.funcs, c.t.b)
+	if c.t.b.hold(int64(len(key)) + r.cost()) {
+		c.parsed[key] = r
 	}
 	return p, r, nil
 }
 
 // reportStartup reports what the startup files set (see CheckEnv): a file
 // that cannot be read, each provider-key name, syntax the check cannot
-// parse, a source or an XDG_CONFIG_HOME it cannot resolve, and the note of
-// a deferred source.
+// parse, and a source or an XDG_CONFIG_HOME it cannot resolve, a source in
+// a function body included.
 func (c *Checker) reportStartup() {
 	for _, f := range c.startup() {
 		if f.r == nil {
 			if f.err != nil {
-				c.unreadable(orElse(f.p, f.rel), f.err)
+				c.unreadable(f.rel, f.err)
 			}
 			continue
 		}
-		at := show(f.p)
+		at := f.at
 		for _, n := range f.r.names {
 			c.hit(KindEnv, at, n)
 		}
 		if f.r.bad {
 			c.hit(KindIncomplete, PathEnvSyntax, at)
 		}
-		if f.unresolved || f.xdgBad {
+		if f.unresolved {
 			c.hit(KindIncomplete, PathEnvSource, at)
-		} else if f.deferred {
-			c.note(NoteDeferredSource + " " + field(at))
+		}
+		if f.xdgBad {
+			c.hit(KindIncomplete, PathEnvXDG, at)
 		}
 	}
-}
-
-// orElse is a when it is not empty, otherwise b.
-func orElse(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }

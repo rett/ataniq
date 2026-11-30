@@ -935,14 +935,13 @@ var shReserved = map[string]bool{
 }
 
 // srcWord is the path word of a "." or "source" command: its text with
-// quotes removed and expansions kept as written, whether it holds an
-// expansion (a word without one is a literal path, "$" and all), and
-// whether the command is in a function body (deferred: it runs when the
-// function is called, not when the file is read).
+// quotes removed and expansions kept as written, and whether it holds an
+// expansion (a word without one is a literal path, "$" and all). A command
+// in a function body is read like any other: the function may be called by
+// the login.
 type srcWord struct {
-	lit      string
-	exp      bool
-	deferred bool
+	lit string
+	exp bool
 }
 
 // forList is what a for loop's variable takes: the words of its list, or,
@@ -980,8 +979,8 @@ type forList struct {
 // element too.
 //
 // The path word of every "." and "source" command is returned (sourced),
-// to be resolved by the caller (see Checker.sourcePaths), marked deferred
-// when the command is in a function body; a word that is exactly the
+// to be resolved by the caller (see Checker.sourcePaths), also when the
+// command is in a function body; a word that is exactly the
 // variable of an earlier "for NAME in WORDS" loop stands for each of those
 // words (". "$profile"" in a loop over /etc/profile.d/*.sh). The value
 // given to XDG_CONFIG_HOME is returned too (xdg, see addXDG).
@@ -1016,6 +1015,9 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		argSetenvXDG
 		argPathCall
 		argFuncDecl
+		argEval    // eval: what it runs is not read
+		argGlobOpt // shopt, setopt, unsetopt: an option that changes a glob
+		argSetOpt  // set (not fish's): the same, an expansion allowed
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
 	declFlag := false // a function's declaration is global or exported (argFuncDecl)
@@ -1024,6 +1026,9 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
 		r.add(n)
+		if n == "GLOBIGNORE" {
+			r.bad = true // bash then matches dot files, and not the ones it names
+		}
 		eq := strings.IndexByte(w.lit, '=')
 		if eq < 0 {
 			return
@@ -1191,9 +1196,14 @@ loop:
 			case "setenv":
 				args = argSetenv
 			case "set":
+				args = argSetOpt
 				if fish {
 					args = argFirst
 				}
+			case "eval":
+				args = argEval
+			case "shopt", "setopt", "unsetopt":
+				args = argGlobOpt
 			case ".", "source":
 				args = argSource
 			case "function":
@@ -1260,17 +1270,25 @@ loop:
 		case argPathCall:
 			r.addPath(w.lit, w.exp, fn(), funcs)
 			args = argNone
+		case argEval:
+			r.bad = true // a command the check does not read, which can set anything
+			args = argNone
+		case argGlobOpt, argSetOpt:
+			if (w.exp && args == argGlobOpt) || changesGlob(w.lit) {
+				r.bad = true
+			}
 		case argSource:
-			deferred := fn() != ""
+			// A '(' right after the word is a glob qualifier (zsh) or an
+			// extended pattern (bash): the check matches neither.
+			if l.i < len(l.s) && l.s[l.i] == '(' {
+				r.bad = true
+			}
 			if n, ok := plainRef(w); ok {
 				if fl, found := loops[n]; found && fl.ok {
 					if !m.charge(wordsCost(fl.words)) {
 						break loop
 					}
-					for _, lw := range fl.words {
-						lw.deferred = deferred
-						r.sourced = append(r.sourced, lw)
-					}
+					r.sourced = append(r.sourced, fl.words...)
 					args = argNone
 					continue
 				}
@@ -1278,7 +1296,7 @@ loop:
 			if !m.charge(int64(len(w.lit)) + 48) {
 				break loop
 			}
-			r.sourced = append(r.sourced, srcWord{lit: w.lit, exp: w.exp, deferred: deferred})
+			r.sourced = append(r.sourced, srcWord{lit: w.lit, exp: w.exp})
 			args = argNone
 		case argFunc:
 			// function NAME [()] { ... }
@@ -1305,6 +1323,16 @@ loop:
 	if l.bad || (m.over && m.b == nil) {
 		r.bad = true
 	}
+}
+
+// changesGlob reports whether the shell option named by s (a word of shopt,
+// setopt, unsetopt or set -o: bash's case is exact, zsh's ignores case and
+// underscores) changes what a glob matches: dotglob, globdots, extglob,
+// extendedglob, nocaseglob and the like. Only an option that changes what
+// happens when nothing matches (nullglob, failglob) does not.
+func changesGlob(s string) bool {
+	n := strings.ToLower(strings.ReplaceAll(s, "_", ""))
+	return strings.Contains(n, "glob") && !strings.Contains(n, "nullglob") && !strings.Contains(n, "failglob")
 }
 
 // plainRef returns NAME when the word is exactly $NAME or ${NAME}.

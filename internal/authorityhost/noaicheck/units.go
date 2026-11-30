@@ -96,7 +96,7 @@ func (m manager) dirs() []lookupDir {
 		if m.home == "" {
 			return ""
 		}
-		return path.Join(m.home, p)
+		return join(m.home, p)
 	}
 	run := "run/user/" + m.uid
 	if m.uid == "" {
@@ -154,7 +154,8 @@ func isDepDir(name string) bool {
 func isDropinDir(name string) bool { return strings.HasSuffix(name, ".d") }
 
 // uent is an entry of a unit folder: its path (in the folder it was listed
-// in, links in the way resolved) and name, and whether it is a link.
+// in, as spelled: a link of the folder stays in it) and name, and whether it
+// is a link.
 type uent struct {
 	rel  string
 	name string
@@ -200,9 +201,8 @@ func (c *Checker) unitDir(rel string) *udir {
 		return false
 	})
 	for _, s := range subs {
-		start := s.rel
 		if s.isLink() {
-			p, err := c.t.resolveStrict(s.rel)
+			_, err := c.t.resolveStrict(s.rel)
 			switch {
 			case errors.Is(err, errLoop):
 				c.hit(KindUnitLink, show(s.rel), DetailLoop)
@@ -216,10 +216,9 @@ func (c *Checker) unitDir(rel string) *udir {
 				c.unreadable(s.rel, err)
 				continue
 			}
-			start = p
 		}
 		var list []*uent
-		c.walk(start, 1, func(e *wentry) bool {
+		c.walk(s.rel, 1, func(e *wentry) bool {
 			if e.isRegular() || e.isLink() {
 				if u := keep(e); u != nil {
 					list = append(list, u)

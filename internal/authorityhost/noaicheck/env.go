@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -21,43 +22,57 @@ const PathEnvSyntax = "env-syntax"
 // "HIT incomplete env-source <file>".
 const PathEnvSource = "env-source"
 
-// envFile is a file that sets variables, and the syntax it is read in.
+// PathEnvXDG is the name of the incomplete hit for a profile that sets
+// XDG_CONFIG_HOME to a value the check cannot use (one it cannot resolve,
+// one with a glob character or white space in it, which a source below it could not be
+// matched in, or one given by a file reached only by sourcing, after the
+// sources were resolved): "HIT incomplete env-xdg <file>", on the file that
+// gives the value, never on a file that sources below it.
+const PathEnvXDG = "env-xdg"
+
+// envFile is a file that sets variables, and the syntax it is read in. For a
+// shell file, fish says the invoking shell is fish: the dialect is the
+// startup entry's, and every file it sources is read in it, whatever the
+// file is called (a fish config that links to a file without the .fish
+// suffix sets variables with set -x, and nothing else does). It is part of
+// the key of a parse (see parseKey).
 type envFile struct {
 	rel    string
 	syntax envSyntax
+	fish   bool
 }
 
 // envFiles are the system files that set variables for every login or
 // service.
 var envFiles = []envFile{
-	{"etc/environment", syntaxEnvFile},
-	{"etc/profile", syntaxShell}, {"etc/bash.bashrc", syntaxShell},
-	{"etc/zsh/zshenv", syntaxShell}, {"etc/zsh/zprofile", syntaxShell},
-	{"etc/zsh/zshrc", syntaxShell}, {"etc/zsh/zlogin", syntaxShell},
-	{"etc/systemd/system.conf", syntaxSystemd}, {"etc/systemd/user.conf", syntaxSystemd},
+	{"etc/environment", syntaxEnvFile, false},
+	{"etc/profile", syntaxShell, false}, {"etc/bash.bashrc", syntaxShell, false},
+	{"etc/zsh/zshenv", syntaxShell, false}, {"etc/zsh/zprofile", syntaxShell, false},
+	{"etc/zsh/zshrc", syntaxShell, false}, {"etc/zsh/zlogin", syntaxShell, false},
+	{"etc/systemd/system.conf", syntaxSystemd, false}, {"etc/systemd/user.conf", syntaxSystemd, false},
 }
 
 // envDirs are folders whose regular files set variables, one level deep.
 var envDirs = []envFile{
-	{"etc/profile.d", syntaxShell},
-	{"etc/environment.d", syntaxEnvFile},
-	{"usr/lib/environment.d", syntaxEnvFile},
-	{"etc/systemd/system.conf.d", syntaxSystemd},
-	{"etc/systemd/user.conf.d", syntaxSystemd},
+	{"etc/profile.d", syntaxShell, false},
+	{"etc/environment.d", syntaxEnvFile, false},
+	{"usr/lib/environment.d", syntaxEnvFile, false},
+	{"etc/systemd/system.conf.d", syntaxSystemd, false},
+	{"etc/systemd/user.conf.d", syntaxSystemd, false},
 }
 
 // homeEnvFiles are a home's shell profiles and environment files, and
 // homeEnvDirs its folders of them.
 var (
 	homeEnvFiles = []envFile{
-		{".profile", syntaxShell}, {".bash_profile", syntaxShell}, {".bash_login", syntaxShell},
-		{".bashrc", syntaxShell}, {".zshenv", syntaxShell}, {".zprofile", syntaxShell},
-		{".zshrc", syntaxShell}, {".zlogin", syntaxShell}, {".pam_environment", syntaxPam},
-		{".config/fish/config.fish", syntaxShell},
+		{".profile", syntaxShell, false}, {".bash_profile", syntaxShell, false}, {".bash_login", syntaxShell, false},
+		{".bashrc", syntaxShell, false}, {".zshenv", syntaxShell, false}, {".zprofile", syntaxShell, false},
+		{".zshrc", syntaxShell, false}, {".zlogin", syntaxShell, false}, {".pam_environment", syntaxPam, false},
+		{".config/fish/config.fish", syntaxShell, true},
 	}
 	homeEnvDirs = []envFile{
-		{".config/environment.d", syntaxEnvFile},
-		{".config/fish/conf.d", syntaxShell},
+		{".config/environment.d", syntaxEnvFile, false},
+		{".config/fish/conf.d", syntaxShell, true},
 	}
 )
 
@@ -100,8 +115,8 @@ const PathEnvFile = "env-file"
 // it) and each file a profile sources (see startup and sourcePaths: a
 // literal absolute path, or one that starts with $HOME, ~ or
 // $XDG_CONFIG_HOME, resolved in each home; a path the check cannot resolve
-// is the hit "incomplete env-source <file>", never passed over, except
-// in a function body, where it is the note "deferred-source <file>"). A
+// is the hit "incomplete env-source <file>", never passed over, one in a
+// function body included). A
 // required EnvironmentFile= that is not there is the hit
 // "incomplete env-file <path>"; an optional one ('-') is passed over.
 //
@@ -171,11 +186,13 @@ func (s *envScan) drain() {
 // manager's context (a manager configuration file); once per file.
 func (s *envScan) scan(rel string, syn envSyntax) {
 	p, r := s.parse(rel, syn)
-	if r == nil || s.done[p] {
+	// A file is queued from once per syntax: the same file read in another
+	// syntax is another parse, with its own EnvironmentFile= lines.
+	if r == nil || s.done[parseKey(syn, false, p)] {
 		return
 	}
-	s.done[p] = true
-	s.envFiles(show(p), r.files, manager{})
+	s.done[parseKey(syn, false, p)] = true
+	s.envFiles(show(rel), r.files, manager{})
 }
 
 // unit reads the files systemd reads for one unit in the manager m, in
@@ -193,11 +210,11 @@ func (s *envScan) unit(files []string, m manager) {
 	s.done[key] = true
 	var refs []unitRef
 	for _, f := range files {
-		p, r := s.parse(f, syntaxSystemd)
+		_, r := s.parse(f, syntaxSystemd)
 		if r == nil {
 			continue
 		}
-		refs = appendUnitRefs(refs, show(p), r)
+		refs = appendUnitRefs(refs, show(f), r)
 	}
 	for _, x := range refs {
 		s.envFiles(x.unit, []envRef{x.envRef}, m)
@@ -225,10 +242,26 @@ func appendUnitRefs(refs []unitRef, shown string, r *envParse) []unitRef {
 	return refs
 }
 
+// parseKey is the key of what the file at the resolved path p sets in the
+// syntax syn, in the run's parse cache and the marks of what was scanned. A
+// file is a different parse in each syntax (a profile reached as an
+// EnvironmentFile=, a unit linked as a startup file) and, as a shell file, in
+// each dialect (fish, or the POSIX family, by the shell that reaches it: see
+// envFile): a mark or a cache entry of one never stands for another,
+// whichever scan reads the file first.
+func parseKey(syn envSyntax, fish bool, p string) string {
+	d := "0"
+	if fish && syn == syntaxShell {
+		d = "1" // the dialect only means something to a shell file
+	}
+	return strconv.Itoa(int(syn)) + d + "\x00" + p
+}
+
 // parse resolves the file rel of the root and returns its resolved path
 // and what it sets in the syntax syn, read and parsed once per run: its
-// provider-key names are reported, and its syntax trouble too, on the
-// first read. A file that cannot be read is reported and nil; so is a
+// provider-key names are reported, and its syntax trouble too, on the first
+// read. The hits name the path the file was reached by (rel as spelled, see
+// rooted and join). A file that cannot be read is reported and nil; so is a
 // masked file (a link to /dev/null), which is empty.
 func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	c := s.c
@@ -240,34 +273,32 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	if p == "dev/null" {
 		return p, nil
 	}
-	// A systemd file may also be a linked startup file, parsed in another syntax.
-	key := p
-	if syn == syntaxSystemd {
-		key = "systemd\x00" + p
-	}
+	at := show(rel)
+	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
+	key := parseKey(syn, false, p)
 	if r := c.parsed[key]; r != nil {
 		return p, r
 	}
 	_, data, err := c.t.readFile(p, maxEnvFile)
 	if err != nil {
-		c.unreadable(p, err)
+		c.unreadable(rel, err)
 		return p, nil
 	}
 	r := &envParse{}
 	text := string(data)
 	if syn == syntaxSystemd && !HostUnitTextSafe(text) {
-		c.hit(KindUnit, show(p), UnitSyntax)
+		c.hit(KindUnit, at, UnitSyntax)
 	} else {
-		*r = parseEnv(syn, text, strings.HasSuffix(p, ".fish"))
+		*r = parseEnv(syn, text, false)
 	}
 	if c.t.b.hold(int64(len(key)) + r.cost()) {
 		c.parsed[key] = r
 	}
 	for _, n := range r.names {
-		c.hit(KindEnv, show(p), n)
+		c.hit(KindEnv, at, n)
 	}
 	if r.bad {
-		c.hit(KindIncomplete, PathEnvSyntax, show(p))
+		c.hit(KindIncomplete, PathEnvSyntax, at)
 	}
 	return p, r
 }
@@ -289,12 +320,12 @@ func (s *envScan) envFiles(unit string, files []envRef, m manager) {
 			continue
 		}
 		n := 0
-		globbed := c.envFileGlob(f, func(rel string) { n++; s.push(rel, syntaxEnvFile) })
+		globbed := c.envFileGlob(rooted(f), func(rel string) { n++; s.push(rel, syntaxEnvFile) })
 		switch {
 		case !globbed:
 			c.hit(KindIncomplete, PathEnvSyntax, unit)
 		case !ref.optional && (n == 0 || c.missing(f)):
-			c.hit(KindIncomplete, PathEnvFile, show(clean(f)))
+			c.hit(KindIncomplete, PathEnvFile, show(rooted(f)))
 		}
 		c.t.b.release(held)
 	}
@@ -360,17 +391,20 @@ func (c *Checker) expand(p string, m manager) (string, int64, error) {
 	return b.String(), n, nil
 }
 
-// envFileGlob passes the path of an EnvironmentFile= to found, or, when
-// its last component is a glob, every entry of its folder that matches.
-// A glob in a folder's name, or a pattern that is not valid, cannot be
+// envFileGlob passes the path rel (relative to the root, as spelled: see
+// rooted) of a file a unit, a profile or a Caddyfile names to found, or, when
+// its last component is a glob, every entry of its folder that matches, each
+// named from the folder's spelling (see join). A glob in a folder's name, or a pattern that is not valid, cannot be
 // resolved: false.
-func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
-	rel := clean(p)
-	dir, base := path.Split(rel)
-	if strings.ContainsAny(dir, "*?[") {
+func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
+	dir, base := dirOf(rel), rel
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		base = rel[i+1:]
+	}
+	if isGlob(dir) {
 		return false
 	}
-	if !strings.ContainsAny(base, "*?[") {
+	if !isGlob(base) {
 		found(rel)
 		return true
 	}
@@ -378,7 +412,7 @@ func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
 		return false
 	}
 	c.walk(dir, 1, func(e *wentry) bool {
-		if ok, _ := path.Match(base, e.name); ok && !strings.HasPrefix(e.name, ".") {
+		if globMatch(base, e.name) {
 			found(e.rel)
 		}
 		return false
@@ -386,13 +420,33 @@ func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
 	return true
 }
 
-// homeOf returns the home folder p is in, or "" when it is in none: a
+// isGlob reports whether s holds a character of a glob pattern.
+func isGlob(s string) bool { return strings.ContainsAny(s, "*?[") }
+
+// unusableFolder reports whether a folder a user gave a variable cannot be
+// read as one word of a source below it: it holds a glob character (see
+// envFileGlob) or an IFS character, which an unquoted $VAR splits at.
+func unusableFolder(s string) bool { return isGlob(s) || strings.ContainsAny(s, " \t\n") }
+
+// globMatch reports whether the entry name matches the glob pattern as the
+// shell and systemd match it: a name that starts with a '.' matches only a
+// pattern that starts with an explicit '.', never a wildcard or a bracket.
+func globMatch(pattern, name string) bool {
+	if strings.HasPrefix(name, ".") && !strings.HasPrefix(pattern, ".") && !strings.HasPrefix(pattern, `\.`) {
+		return false
+	}
+	ok, _ := path.Match(pattern, name)
+	return ok
+}
+
+// homeOf returns the home folder (as configured) whose spelling the path rel,
+// as spelled, starts with (the longest of them), or "" when it is in none: a
 // file a home's profile sources from that home is resolved for that home
 // alone, any other for every home.
-func (c *Checker) homeOf(p string) string {
+func (c *Checker) homeOf(rel string) string {
 	best := ""
 	for _, h := range c.homeFolders() {
-		if (p == h || strings.HasPrefix(p, h+"/")) && len(h) > len(best) {
+		if (rel == h || strings.HasPrefix(rel, h+"/")) && len(h) > len(best) {
 			best = h
 		}
 	}
@@ -415,8 +469,8 @@ var homeForms = []struct{ form, sub string }{
 	{"$HOME", ""},
 }
 
-// sourcePaths passes to yield, one at a time, the paths, clean and
-// relative to the root, that the path word w of a "." or "source" command
+// sourcePaths passes to yield, one at a time, the paths, as spelled and
+// relative to the root (see rooted and join), that the path word w of a "." or "source" command
 // (or a PATH element, or a value of XDG_CONFIG_HOME) stands for, and
 // returns whether it could resolve it. The paths are streamed, never
 // gathered: each is charged against the run's budget (an entry) before it
@@ -457,7 +511,7 @@ func (c *Checker) sourcePaths(w srcWord, home string, yield func(rel string) boo
 			return false
 		}
 		if b.entry() {
-			yield(clean(lit))
+			yield(rooted(lit))
 		}
 		return true
 	}
@@ -469,12 +523,16 @@ func (c *Checker) sourcePaths(w srcWord, home string, yield func(rel string) boo
 		homes = c.homeFolders()
 	}
 	for _, h := range homes {
-		if !b.entry() || !yield(clean(path.Join(h, sub, rest))) {
+		dir := h
+		if sub != "" {
+			dir = join(h, sub)
+		}
+		if !b.entry() || !yield(dir+rest) {
 			return true
 		}
 		if sub == ".config" && c.su != nil && c.su.ready {
 			for _, d := range c.su.xdg[h] {
-				if !b.entry() || !yield(clean(path.Join(d, rest))) {
+				if !b.entry() || !yield(d+rest) {
 					return true
 				}
 			}
