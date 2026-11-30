@@ -47,7 +47,7 @@ func TestStageComparison(t *testing.T) {
 		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
 		"  unexpected  changed bin/app",
 		"stage: changed bin/app is not explained by the fixed rules: it needs a matching second build",
-		"stage: FAILED: " + CodeCompareFailed + ": changed bin/app is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit or drop-in of etc/systemd/system/ that differs only by the release id), so nothing may be signed without a matching second build: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it",
+		"stage: FAILED: " + CodeCompareFailed + ": changed bin/app is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a plain service unit etc/systemd/system/NAME.service that differs only by the release id), so nothing may be signed without a matching second build: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it",
 		"result: not staged; nothing is kept, and nothing was run, signed or switched",
 	}
 	last := -1
@@ -200,25 +200,29 @@ func TestStageComparisonFails(t *testing.T) {
 
 // TestStageUnexpectedChange: an added, changed or removed file in bin/,
 // share/, etc/, etc/systemd/ (a unit that differs beyond the release id;
-// the manager's configuration, even when it differs only by the release
-// id) or another top folder, which no fixed rule explains, fails a stage
+// the manager's configuration or a drop-in, even when it differs only by
+// the release id) or another top folder, which no fixed rule explains, fails a stage
 // from the release archive without a second builder's digest with
 // compare-failed naming it, after the list and before the summary: no
 // digest is printed and no copy is kept. With the archive's own digest the
 // same archive stages, every change expected.
 func TestStageUnexpectedChange(t *testing.T) {
 	// content is the text of path in the release id, old in the live
-	// release: the manager's configuration differs only by the release id.
+	// release: the manager's configuration and the drop-in differ only by
+	// the release id.
+	const dropIn = "etc/systemd/system/roll+pin@.target.d/10-release.conf"
 	content := func(path, id string, old bool) string {
 		switch {
 		case path == "etc/systemd/system.conf.d/50-release.conf":
 			return "[Manager]\nDefaultEnvironment=PINNED=bytes-xyz-" + id + "\n"
+		case path == dropIn:
+			return "[Unit]\nDescription=bytes-xyz-" + id + "\n"
 		case old:
 			return "old-bytes-xyz\n"
 		}
 		return "new-bytes-xyz\n"
 	}
-	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "etc/systemd/system/extra.service", "etc/systemd/system.conf.d/50-release.conf", "lib/hook.sh"} {
+	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "etc/systemd/system/extra.service", "etc/systemd/system.conf.d/50-release.conf", dropIn, "lib/hook.sh"} {
 		for _, kind := range []string{changeAdded, changeChanged, changeRemoved} {
 			t.Run(kind+" "+path, func(t *testing.T) {
 				perm := os.FileMode(0o644)
@@ -253,7 +257,7 @@ func TestStageUnexpectedChange(t *testing.T) {
 					switch path {
 					case "lib/hook.sh":
 						what = kind + " folder lib"
-					case "etc/systemd/system/extra.service":
+					case "etc/systemd/system/extra.service", dropIn:
 						what = kind + " folder etc/systemd/system"
 					case "etc/systemd/system.conf.d/50-release.conf":
 						what = kind + " folder etc/systemd/system.conf.d"
@@ -279,6 +283,53 @@ func TestStageUnexpectedChange(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestStageSumsNotCanonical: a release whose changes are fixed ones alone,
+// but whose SHA256SUMS is not byte for byte the canonical form of its lines
+// (an extra blank line, a line out of order, ...), fails a stage from the
+// folder and from the archive with no second builder's digest with
+// compare-failed naming SHA256SUMS, before the summary, and keeps no copy;
+// from its archive with the archive's own digest it stages.
+func TestStageSumsNotCanonical(t *testing.T) {
+	for name, mod := range sumsVariants {
+		t.Run(name, func(t *testing.T) {
+			e := active(t)
+			in := e.incoming(rel3, "2026-11-01")
+			e.sameApp(in, rel2)
+			p := filepath.Join(in, SumsFile)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.write(p, mod(string(data)), 0o644)
+			archive, adata := e.archiveOf(in)
+			before := e.outside()
+			want := "stage: FAILED: " + CodeCompareFailed + ": " + SumsFile + " is not byte for byte the form the release builder writes"
+			for _, from := range []string{in, archive} {
+				if code := e.stage(rel3, from); code != ExitFailed {
+					t.Fatalf("--from %s: exit %d\n%s", from, code, e.last)
+				}
+				if !strings.Contains(e.last, want) || !strings.Contains(e.last, "without a matching second build") {
+					t.Errorf("--from %s: the output lacks %q:\n%s", from, want, e.last)
+				}
+				for _, never := range []string{"stage: summary of", "digest:", "result: staged"} {
+					if strings.Contains(e.last, never) {
+						t.Errorf("--from %s: a failed stage printed %q:\n%s", from, never, e.last)
+					}
+				}
+			}
+			if got := e.stages(); len(got) != 0 || e.outside() != before {
+				t.Errorf("stages %v, or the root changed", got)
+			}
+			if code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(adata) }); code != ExitOK {
+				t.Fatalf("with the second builder's digest: exit %d\n%s", code, e.last)
+			}
+			if lineIndex(e.last, "stage: every change is explained by a matching second build") < 0 {
+				t.Errorf("output:\n%s", e.last)
+			}
+		})
 	}
 }
 

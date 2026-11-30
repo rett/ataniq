@@ -108,6 +108,11 @@ func TestBuildSumsFormat(t *testing.T) {
 	if len(listed) != 11 {
 		t.Errorf("%d files listed", len(listed))
 	}
+	// It is byte for byte the canonical form of its own lines, which a
+	// stage with no matching second build requires.
+	if !bytes.Equal(data, switcher.CanonicalSums(listed)) {
+		t.Errorf("SHA256SUMS is not the canonical form of its lines:\n%s", data)
+	}
 	for p, sum := range listed {
 		content, err := os.ReadFile(filepath.Join(dir, p))
 		if err != nil || sumOf(content) != sum {

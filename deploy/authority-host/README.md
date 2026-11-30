@@ -327,13 +327,19 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   two classes, and the content of no file is shown. *Expected* by the fixed
   rules: a `MANIFEST` whose `id`, `counter` and `commit` lines alone differ,
   each naming its release (the `commit` value starts with the short commit of
-  the release ID), and a unit file `etc/systemd/system/NAME.TYPE` (`TYPE` one
-  of `service`, `socket`, `timer`, `path`, `mount`, `automount`, `swap`,
-  `target`, `slice` and `scope`) or its drop-in
-  `etc/systemd/system/NAME.TYPE.d/FILE.conf` that is byte for byte the live
-  one once the live release ID is replaced by the new one; no other file of
-  `etc/systemd/` has a fixed rule, the systemd manager's own configuration
-  (`etc/systemd/system.conf.d/`, say) included. *Expected* by a
+  the release ID), and a plain service unit
+  `etc/systemd/system/NAME.service` that is byte for byte the live one once
+  the live release ID is replaced by the new one, `NAME` a valid plain
+  systemd unit name (letters, digits and `:_.-` only, not starting with `.`
+  or `-`, the whole name at most 255 bytes); no other file of
+  `etc/systemd/` has a fixed rule: not a drop-in of any unit, a template or
+  an instance (`@`), a unit of any other type, nor the systemd manager's own
+  configuration (`etc/systemd/system.conf.d/`, say). Without a matching
+  second build the stage's `SHA256SUMS`, the bytes you sign, must also be
+  byte for byte the form the release builder writes of its own lines (one
+  line `<sha256>  <path>` per file, sorted by path, nothing else: no blank
+  line, no binary marker, a final newline), or the stage fails with
+  `compare-failed` naming `SHA256SUMS`. *Expected* by a
   matching second build: with a matching `--second-builder-digest HEX`, every
   change. *Unexpected*: every other change, in any folder (`bin/`, `etc/`,
   `share/` or another), added, changed or removed, a mode-only change and a
@@ -380,7 +386,7 @@ The failure codes of a stage and of the archive:
 | `counter-jump` | The counter is more than 8 above the highest ever attempted and `--counter-jump` does not name it: if the jump is meant, run again with `--counter-jump N` |
 | `signature-brought` | The incoming folder or archive holds a `SHA256SUMS.sig`: a release is signed on this host, after its stage |
 | `not-printable` | `MANIFEST` or `SHA256SUMS` holds a byte that is not printable ASCII or a newline; the message names the file, the line and the byte |
-| `compare-failed` | A change that is neither one of the fixed changes nor explained by a matching `--second-builder-digest`, or a comparison with the live release that could not be made whole; nothing may be signed |
+| `compare-failed` | A change that is neither one of the fixed changes nor explained by a matching `--second-builder-digest`, a `SHA256SUMS` that is not in the release builder's form with no matching `--second-builder-digest`, or a comparison with the live release that could not be made whole; nothing may be signed |
 | `first-release-needs-builder` | The host has no live release, so no fixed rule explains any change, and no matching `--second-builder-digest` was given: a first release is checked only by a matching second build |
 | `bad-mode` | A file outside `bin/` has an execute bit |
 | `empty-folder` | A folder other than `bin`, `etc` and `share` holds nothing |
@@ -2665,12 +2671,14 @@ copied to the build host by any way the owner trusts):
   sandbox, and the gate opened only after `ah-switch netproof` proves the
   address filters), and it stops there: it keeps root's copy as
   `/var/lib/ah-fetch/ID.tar`, root's alone, prints `fetched:
-  /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX`, and stages, signs and
-  switches nothing. As root, run `ah-switch stage ID --from
+  /var/lib/ah-fetch/ID.tar (root's alone) sha256 FETCHED_HEX`, and stages,
+  signs and switches nothing. As root, run `ah-switch stage ID --from
   /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, `HEX` typed from
   the second builder's own output: the archive's SHA-256 that an independent
-  rebuild of the tag printed, never a digest the AI host sent. The stage
-  compares it with the archive it read and refuses a different one
+  rebuild of the tag printed, never a digest the AI host sent, and never
+  copied from `FETCHED_HEX`, the digest of the archive the helper fetched.
+  The two are compared, never copied one into the other: the stage
+  compares `HEX` with the archive it read and refuses a different one
   (`builder-digest-mismatch`); on a host with no live release, as before the
   first pull, it refuses a release without it
   (`first-release-needs-builder`), and on a host with one it refuses every

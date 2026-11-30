@@ -479,28 +479,10 @@ func write(stage string, o Options, items []item) (int, error) {
 		return 0, ioRefusal(err)
 	}
 	sums[switcher.ManifestFile] = sumOf(manifest)
-	if err := writeFile(filepath.Join(stage, switcher.SumsFile), sumsText(sums), 0o644); err != nil {
+	if err := writeFile(filepath.Join(stage, switcher.SumsFile), switcher.CanonicalSums(sums), 0o644); err != nil {
 		return 0, ioRefusal(err)
 	}
 	return len(sums) + 1, nil
-}
-
-// sumsText is SHA256SUMS: a line "<sha256>  <path>" per file, sorted by path
-// as LC_ALL=C sort sorts it (by byte), as sha256sum writes it.
-func sumsText(sums map[string]string) []byte {
-	paths := make([]string, 0, len(sums))
-	for p := range sums {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	var b bytes.Buffer
-	for _, p := range paths {
-		b.WriteString(sums[p])
-		b.WriteString("  ")
-		b.WriteString(p)
-		b.WriteByte('\n')
-	}
-	return b.Bytes()
 }
 
 func sumOf(data []byte) string {

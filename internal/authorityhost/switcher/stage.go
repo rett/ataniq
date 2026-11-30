@@ -45,10 +45,12 @@ const maxSummaryUnits = 8
 // (compareWithCurrent) and prints every change with its class, expected or
 // unexpected, and never the content of a file (showComparison). A change is
 // expected only by the fixed rules (the id, counter and commit lines of
-// MANIFEST naming the two releases, a unit file or drop-in of
-// etc/systemd/system/ that differs only by the release id; no other file of
-// etc/systemd/, the manager's configuration included) or when cfg.SecondBuilderDigest (--second-builder-digest
-// HEX), which a stage from an archive alone takes, is the SHA-256 of the
+// MANIFEST naming the two releases, a plain service unit
+// etc/systemd/system/NAME.service that differs only by the release id; no
+// other file of etc/systemd/: no drop-in, template, instance or unit of
+// another type, nor the manager's configuration) or when
+// cfg.SecondBuilderDigest (--second-builder-digest HEX), which a stage from
+// an archive alone takes, is the SHA-256 of the
 // archive the stage read: the stage compares the two itself, as soon as the
 // archive is read, and fails with CodeBuilderDigestMismatch when they
 // differ. With a match every change is expected (the archive is what the

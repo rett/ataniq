@@ -360,7 +360,7 @@ fi
 if [ "$MODE" = fetch-only ]; then
   mv -- "$ARC" "$STATE/$ID.tar" || stop "cannot keep the archive in $STATE" fetch-failed
   RESULT=fetched
-  say "fetched: $STATE/$ID.tar (root's alone) sha256 $DIG" "nothing was staged, signed or switched: ah-switch stage $ID --from $STATE/$ID.tar --second-builder-digest HEX stages it (HEX: the archive's SHA-256 an independent rebuild of the tag printed), ah-fetch --drop $ID removes it"
+  say "fetched: $STATE/$ID.tar (root's alone) sha256 $DIG" "nothing was staged, signed or switched: ah-switch stage $ID --from $STATE/$ID.tar --second-builder-digest HEX stages it (HEX typed from an independent rebuild's own output, never copied from the sha256 above: the stage compares the two), ah-fetch --drop $ID removes it"
   exit 0
 fi
 

@@ -31,7 +31,9 @@
   baseline) runs the same gated fetch, keeps root's copy as
   `/var/lib/ah-fetch/ID.tar` and prints its path and SHA-256 without staging
   or signing anything, with a hint whose stage command carries
-  `--second-builder-digest HEX` (an archive of the ID already kept there
+  `--second-builder-digest HEX`, `HEX` typed from an independent rebuild's
+  own output and never copied from the printed SHA-256, which the stage
+  compares with it (an archive of the ID already kept there
   with no marker is never replaced: every run of the ID but `--resume` is
   refused until `--drop ID` removes it), and `--self-test`
   prints the pinned unit line and the tool list and runs nothing. After a

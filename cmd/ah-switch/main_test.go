@@ -414,19 +414,7 @@ func releaseIn(t *testing.T, dir, id string, counter int, health string) {
 	write(t, filepath.Join(dir, "share/reload.list"), own+"\n", 0o644)
 	write(t, filepath.Join(dir, "share/validators.list"), own+"\n", 0o644)
 	write(t, filepath.Join(dir, "share/stop.list"), own+"\n", 0o644)
-	var lines []string
-	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, _ := os.ReadFile(path)
-		sum := sha256.Sum256(data)
-		rel, _ := filepath.Rel(dir, path)
-		lines = append(lines, hex.EncodeToString(sum[:])+"  "+rel)
-		return nil
-	})
-	sort.Strings(lines)
-	write(t, filepath.Join(dir, "SHA256SUMS"), strings.Join(lines, "\n")+"\n", 0o644)
+	resum(t, dir)
 }
 
 func TestSwitchRollbackAndStatus(t *testing.T) {
@@ -736,10 +724,11 @@ func TestBoot(t *testing.T) {
 }
 
 // resum rewrites SHA256SUMS of the release folder dir over its files as they
-// are now.
+// are now, in its canonical form (switcher.CanonicalSums), as the release
+// builder writes it.
 func resum(t *testing.T, dir string) {
 	t.Helper()
-	var lines []string
+	sums := map[string]string{}
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -750,11 +739,10 @@ func resum(t *testing.T, dir string) {
 		}
 		data, _ := os.ReadFile(path)
 		sum := sha256.Sum256(data)
-		lines = append(lines, hex.EncodeToString(sum[:])+"  "+rel)
+		sums[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
 		return nil
 	})
-	sort.Strings(lines)
-	write(t, filepath.Join(dir, "SHA256SUMS"), strings.Join(lines, "\n")+"\n", 0o644)
+	write(t, filepath.Join(dir, "SHA256SUMS"), string(switcher.CanonicalSums(sums)), 0o644)
 }
 
 // TestSeatUnitEnvRefusedInRootMode: in --root test mode the switch reads the

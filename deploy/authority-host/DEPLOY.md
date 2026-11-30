@@ -538,7 +538,7 @@ site; use the ports your own Caddyfile serves) before you run `ah-release
 baseline`, and check that it is in `share/ports.allow` of the release you
 build.
 
-### 4. Pull: `sudo ah-fetch ID`
+### 4. Pull: `sudo ah-fetch --second-builder-digest HEX ID`
 
 Before the first pull read the release's `share/reload.list` and
 `share/health.cmd` (in the release folder on the AI host): they say whether the
@@ -551,11 +551,12 @@ check after the reload refuses a listener it does not name.
 
 **Every pull needs a second build.** The stage expects only the fixed changes
 between the live release and the new one: the `id`, `counter` and `commit`
-lines of `MANIFEST`, and a unit file of `etc/systemd/system/` or its drop-in
-(`NAME.TYPE.d/FILE.conf`) that is byte for byte the live one once the live
-release ID is replaced by the new one. Any other change, in any folder (a
-program of `bin/`, a script or command list of `share/`, a unit that differs
-beyond the ID, any other file of `etc/systemd/`, a file added or removed: in
+lines of `MANIFEST`, and a plain service unit
+`etc/systemd/system/NAME.service` (no drop-in, template or instance, and no
+other unit type) that is byte for byte the live one once the live release ID
+is replaced by the new one. Any other change, in any folder (a program of
+`bin/`, a script or command list of `share/`, a unit that differs beyond the
+ID, any other file of `etc/systemd/`, a file added or removed: in
 practice every release), and every release on a host with no live release
 (no `current`: the first pull, and the stage of the baseline in step 3) is
 refused (`compare-failed`, or `first-release-needs-builder`) unless you give
@@ -570,7 +571,8 @@ sudo ah-fetch --second-builder-digest HEX ID
 ```
 
 Only a release whose changes are all fixed ones stages without it, with
-`sudo ah-fetch ID`.
+`sudo ah-fetch ID`: such a release runs the live programs unchanged under a
+new ID, so it fixes nothing that a program, script or list holds.
 
 Log in to the authority host with your own account, as always (the console, or
 ssh typed from your keyboard device straight to the authority host, never from
@@ -683,7 +685,7 @@ sh ah-fetch --self-test
 | Option | What it does |
 | --- | --- |
 | `--local FILE.tar` | Skips the fetch only. `FILE.tar` is an absolute path of a regular file, not a link: the archive you brought yourself (removable media, or copied with your own login from your keyboard device) when the pull cannot connect (the AI host's sshd is down, a firewall change is needed first, you are on another network). The stage, the signature and the switch are the same, and every check runs |
-| `--fetch-only` | For a baseline (see [Filling the allowlists](README.md#filling-the-allowlists)). The same fetch as a pull, in the fetch unit, its gate opened only after `ah-switch netproof` exits 0, then root's copy is kept as `/var/lib/ah-fetch/ID.tar` (root's alone) and the helper prints `fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX` and stops: it stages, signs and switches nothing. You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, `HEX` from a second builder, as the helper's hint says. An archive of `ID` already in `/var/lib/ah-fetch` with no marker (from an earlier `--fetch-only` or an interrupted run) is never replaced: this and every other run of `ID` but `--resume` is refused (`... is there already, with no marker ...: nothing replaces it`) until `ah-fetch --drop ID` removes it. `--drop ID` removes the archive. It takes no `--local`, `--counter-jump` or `--second-builder-digest` |
+| `--fetch-only` | For a baseline (see [Filling the allowlists](README.md#filling-the-allowlists)). The same fetch as a pull, in the fetch unit, its gate opened only after `ah-switch netproof` exits 0, then root's copy is kept as `/var/lib/ah-fetch/ID.tar` (root's alone) and the helper prints `fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 FETCHED_HEX` and stops: it stages, signs and switches nothing. You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, as the helper's hint says: `HEX` typed from the second builder's own output, never copied from `FETCHED_HEX`, the digest of the archive the AI host sent. The two are compared (by the stage), never copied one into the other. An archive of `ID` already in `/var/lib/ah-fetch` with no marker (from an earlier `--fetch-only` or an interrupted run) is never replaced: this and every other run of `ID` but `--resume` is refused (`... is there already, with no marker ...: nothing replaces it`) until `ah-fetch --drop ID` removes it. `--drop ID` removes the archive. It takes no `--local`, `--counter-jump` or `--second-builder-digest` |
 | `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-digest` from the marker; it takes none of its own. Ctrl-C at its passphrase prompt or its question removes the kept stage, archive and marker, so that a new pull of `ID` starts clean |
 | `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
@@ -1155,6 +1157,7 @@ state; read the message, fix the cause, run the step again.
 | `ah-fetch`, stage | `stage: FAILED: builder-digest-mismatch: ...`, naming the archive's digest and the one given with `--second-builder-digest` | The archive is not the second builder's: stop and do not sign. Nothing was signed and nothing is kept. Find out why the two builds differ (a different input, or an archive that was changed on its way) before you pull again; tell the builder |
 | `ah-fetch`, stage | `stage: FAILED: first-release-needs-builder: ...` | The host has no live release (`current`), so no fixed rule explains any path of the release, and a first release is checked only by a matching second build. Nothing was signed and nothing is kept. Get a second build of the same inputs (step 2, "Before the first root run") and pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output; for the baseline of step 3, give `--second-builder-digest HEX` to `ah-switch stage` |
 | `ah-fetch`, stage | `stage: FAILED: compare-failed: CHANGE is not one of the fixed changes ..., so nothing may be signed without a matching second build`, after the comparison's last line `... needs a matching second build` | The release changes more than the fixed rules explain (a program, a script, a unit beyond its ID, a file added or removed), and no matching second build was given. Nothing was signed and nothing is kept. Have a second builder rebuild the tag with the same inputs (step 2, "Before the first root run") and print `archive ID.tar (N bytes) sha256 HEX`, then pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output (for the baseline of step 3, give it to `ah-switch stage`). Without a second builder, do not sign: there is no other way to stage such a release |
+| `ah-fetch`, stage | `stage: FAILED: compare-failed: SHA256SUMS is not byte for byte the form the release builder writes ...` | The release's `SHA256SUMS` lists its files but is not the exact text `ah-release build` writes (a blank line, a line out of order, a binary marker), and no matching second build was given: the bytes you would sign say more than the fixed rules explain. Nothing was signed and nothing is kept. Tell the builder; with a second builder's matching digest (`sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output) the archive is what the tagged source builds and stages |
 | `ah-fetch`, stage | `stage: FAILED: compare-failed: the comparison with the live release is incomplete, so nothing may be signed: ...` | A read, a bound or a line of the comparison failed, or the live release no longer matches its sums. Nothing was signed. Fix the host's cause the message names (`ah-switch status`, and `sha256sum -c SHA256SUMS` in the live release) before you pull again |
 | `ah-fetch`, stage | `stage: FAILED: unit-env-missing: ...` | A unit's environment could not be checked whole: a variable it needs is set by no `Environment=` or `EnvironmentFile=` line, an `EnvironmentFile=` path holds a specifier the switch does not resolve (any but `%%`, such as `%h`: the message says `uses a specifier the switch does not resolve`), or the file is not readable. Nothing was signed. Fix what the message names: the release (a unit of the release names its environment file by a plain absolute path, such as `/etc/authority-host/seat/seat.env`; ask for a new build) or the host's file it names, then pull again |
 | `ah-fetch`, stage | `ah-switch stage did not leave exactly one stage of ID` | Nothing was signed. Look in `/var/lib/authority-host/stage` and remove what is there with `ah-fetch --drop ID` |
