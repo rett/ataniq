@@ -791,6 +791,12 @@ func TestCompareNeverShowsContent(t *testing.T) {
 			t.Errorf("a byte of a file is shown (%q):\n%s", never, shown)
 		}
 	}
+	if ch := c.find("share/old.bin", false); ch == nil || ch.expected || ch.kind != changeRemoved || ch.why != "" {
+		t.Fatalf("removed file that is not text: %+v", ch)
+	}
+	if got := lineIndex(strings.Join(c.lines(), "\n"), "  unexpected  removed share/old.bin"); got < 0 {
+		t.Errorf("the removed file that is not text is not listed as unexpected:\n%s", shown)
+	}
 	ch := c.find("etc/a\x1b[2Jb", false)
 	if ch == nil || ch.expected {
 		t.Fatalf("planted name: %+v", ch)
@@ -799,6 +805,128 @@ func TestCompareNeverShowsContent(t *testing.T) {
 		t.Errorf("planted name described as %q", got)
 	}
 	wantNeedsBuilder(t, c.verdict(), `removed "etc/a\x1b[2Jb"`)
+}
+
+// wantSumsNotCanonical fails the test unless err is the compare-failed of
+// a stage's SHA256SUMS that is not in its canonical form, naming it and
+// saying a matching second build is needed.
+func wantSumsNotCanonical(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the comparison passed")
+	}
+	code, detail := codeOf(err)
+	if code != CodeCompareFailed {
+		t.Fatalf("code %s, want %s: %v", code, CodeCompareFailed, err)
+	}
+	for _, want := range []string{
+		SumsFile + " is not byte for byte the form the release builder writes",
+		"so nothing may be signed without a matching second build",
+		"--second-builder-digest HEX",
+	} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail %q lacks %q", detail, want)
+		}
+	}
+	if strings.Count(err.Error(), CodeCompareFailed) != 1 {
+		t.Errorf("the code is repeated: %v", err)
+	}
+}
+
+// sumsVariants are SHA256SUMS texts that the switch's parser reads as the
+// same lines as the canonical text s, but that are not its bytes.
+var sumsVariants = map[string]func(s string) string{
+	"an extra blank line": func(s string) string {
+		i := strings.Index(s, "\n")
+		return s[:i+1] + "\n" + s[i+1:]
+	},
+	"a blank line at the end": func(s string) string { return s + "\n" },
+	"a line out of order": func(s string) string {
+		lines := strings.SplitAfter(s, "\n")
+		lines[0], lines[1] = lines[1], lines[0]
+		return strings.Join(lines, "")
+	},
+	"the binary marker":     func(s string) string { return strings.Replace(s, "  ", " *", 1) },
+	"no newline at the end": func(s string) string { return strings.TrimSuffix(s, "\n") },
+}
+
+// TestCompareSumsCanonical: the stage's SHA256SUMS, the bytes the owner
+// signs, must be byte for byte the canonical form of its own lines (the
+// form the release builder writes) unless a matching second build explains
+// the archive. The fixture's sums are in that form and pass on the fixed
+// rules alone; the same lines with an extra blank line, a line out of
+// order, the binary marker or no final newline fail with compare-failed
+// naming SHA256SUMS without a second build, and pass with one. Trailing
+// spaces are not a form of the same lines at all: the parser reads them as
+// part of the path, so the stage does not open with or without a digest.
+func TestCompareSumsCanonical(t *testing.T) {
+	t.Run("canonical", func(t *testing.T) {
+		f := newCompareFixture(t)
+		data, err := os.ReadFile(filepath.Join(f.stage, SumsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums, err := ParseSums(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, CanonicalSums(sums)) {
+			t.Fatalf("the fixture's sums are not canonical:\n%s", data)
+		}
+		if err := f.mustCompare(false).verdict(); err != nil {
+			t.Errorf("verdict: %v", err)
+		}
+	})
+	for name, mod := range sumsVariants {
+		t.Run(name, func(t *testing.T) {
+			f := newCompareFixture(t)
+			p := filepath.Join(f.stage, SumsFile)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.e.write(p, mod(string(data)), 0o644)
+			c, err := f.compare(false)
+			if c != nil {
+				t.Errorf("a comparison was made: %+v", c)
+			}
+			wantSumsNotCanonical(t, err)
+			c = f.mustCompare(true)
+			if err := c.verdict(); err != nil || !c.explained {
+				t.Errorf("with a matching second build: explained %v, verdict %v", c.explained, err)
+			}
+		})
+	}
+	t.Run("trailing spaces", func(t *testing.T) {
+		f := newCompareFixture(t)
+		p := filepath.Join(f.stage, SumsFile)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.e.write(p, strings.Replace(string(data), "\n", "  \n", 1), 0o644)
+		parent, err := os.OpenRoot(filepath.Dir(f.stage))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parent.Close()
+		id, _ := ParseID(rel2)
+		if rel, err := openRelease(id, parent, rel2, f.stage, nil, nil); err == nil {
+			rel.Close()
+			t.Fatal("a SHA256SUMS with trailing spaces verifies")
+		}
+	})
+}
+
+// TestCanonicalSums: one line "<sha256>  <path>" per file, sorted by path
+// by byte, each ending in a newline, and nothing else.
+func TestCanonicalSums(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	got := string(CanonicalSums(map[string]string{"share/x": a, "MANIFEST": b, "bin/app": a, "Z": b}))
+	want := b + "  MANIFEST\n" + b + "  Z\n" + a + "  bin/app\n" + a + "  share/x\n"
+	if got != want {
+		t.Errorf("CanonicalSums = %q, want %q", got, want)
+	}
 }
 
 // TestCompareReadFailure: a file the fixed rules read (a unit, MANIFEST)

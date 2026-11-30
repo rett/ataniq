@@ -286,6 +286,53 @@ func TestStageUnexpectedChange(t *testing.T) {
 	}
 }
 
+// TestStageSumsNotCanonical: a release whose changes are fixed ones alone,
+// but whose SHA256SUMS is not byte for byte the canonical form of its lines
+// (an extra blank line, a line out of order, ...), fails a stage from the
+// folder and from the archive with no second builder's digest with
+// compare-failed naming SHA256SUMS, before the summary, and keeps no copy;
+// from its archive with the archive's own digest it stages.
+func TestStageSumsNotCanonical(t *testing.T) {
+	for name, mod := range sumsVariants {
+		t.Run(name, func(t *testing.T) {
+			e := active(t)
+			in := e.incoming(rel3, "2026-11-01")
+			e.sameApp(in, rel2)
+			p := filepath.Join(in, SumsFile)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.write(p, mod(string(data)), 0o644)
+			archive, adata := e.archiveOf(in)
+			before := e.outside()
+			want := "stage: FAILED: " + CodeCompareFailed + ": " + SumsFile + " is not byte for byte the form the release builder writes"
+			for _, from := range []string{in, archive} {
+				if code := e.stage(rel3, from); code != ExitFailed {
+					t.Fatalf("--from %s: exit %d\n%s", from, code, e.last)
+				}
+				if !strings.Contains(e.last, want) || !strings.Contains(e.last, "without a matching second build") {
+					t.Errorf("--from %s: the output lacks %q:\n%s", from, want, e.last)
+				}
+				for _, never := range []string{"stage: summary of", "digest:", "result: staged"} {
+					if strings.Contains(e.last, never) {
+						t.Errorf("--from %s: a failed stage printed %q:\n%s", from, never, e.last)
+					}
+				}
+			}
+			if got := e.stages(); len(got) != 0 || e.outside() != before {
+				t.Errorf("stages %v, or the root changed", got)
+			}
+			if code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(adata) }); code != ExitOK {
+				t.Fatalf("with the second builder's digest: exit %d\n%s", code, e.last)
+			}
+			if lineIndex(e.last, "stage: every change is explained by a matching second build") < 0 {
+				t.Errorf("output:\n%s", e.last)
+			}
+		})
+	}
+}
+
 // TestStageSecondBuilderDigestMismatch: a --second-builder-digest that is
 // not the archive's SHA-256 fails the stage with builder-digest-mismatch,
 // naming both, as soon as the archive is read: no comparison, no summary,

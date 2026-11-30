@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"ataniq/internal/authorityhost/switcher"
 )
 
 const testCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -187,7 +189,7 @@ func resum(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), sumsText(sums), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), switcher.CanonicalSums(sums), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

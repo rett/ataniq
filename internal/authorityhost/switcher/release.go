@@ -187,6 +187,29 @@ func ParseSums(data []byte) (map[string]string, error) {
 	return sums, nil
 }
 
+// CanonicalSums is the one form of SHA256SUMS: a line "<sha256>  <path>"
+// per file of sums, sorted by path as LC_ALL=C sort sorts it (by byte), as
+// sha256sum writes it, and nothing else (no blank line, no trailing space,
+// no asterisk). The release builder (ah-release) writes exactly these bytes
+// and its check refuses any other; a stage that no matching second build
+// explains requires them too (see compareReleases), so the bytes a
+// signature covers say nothing that the sums they list do not.
+func CanonicalSums(sums map[string]string) []byte {
+	paths := make([]string, 0, len(sums))
+	for p := range sums {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	var b bytes.Buffer
+	for _, p := range paths {
+		b.WriteString(sums[p])
+		b.WriteString("  ")
+		b.WriteString(p)
+		b.WriteByte('\n')
+	}
+	return b.Bytes()
+}
+
 // release is an opened, verified release folder.
 type release struct {
 	id    ReleaseID

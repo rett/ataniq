@@ -334,7 +334,12 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   or `-`, the whole name at most 255 bytes); no other file of
   `etc/systemd/` has a fixed rule: not a drop-in of any unit, a template or
   an instance (`@`), a unit of any other type, nor the systemd manager's own
-  configuration (`etc/systemd/system.conf.d/`, say). *Expected* by a
+  configuration (`etc/systemd/system.conf.d/`, say). Without a matching
+  second build the stage's `SHA256SUMS`, the bytes you sign, must also be
+  byte for byte the form the release builder writes of its own lines (one
+  line `<sha256>  <path>` per file, sorted by path, nothing else: no blank
+  line, no binary marker, a final newline), or the stage fails with
+  `compare-failed` naming `SHA256SUMS`. *Expected* by a
   matching second build: with a matching `--second-builder-digest HEX`, every
   change. *Unexpected*: every other change, in any folder (`bin/`, `etc/`,
   `share/` or another), added, changed or removed, a mode-only change and a
@@ -381,7 +386,7 @@ The failure codes of a stage and of the archive:
 | `counter-jump` | The counter is more than 8 above the highest ever attempted and `--counter-jump` does not name it: if the jump is meant, run again with `--counter-jump N` |
 | `signature-brought` | The incoming folder or archive holds a `SHA256SUMS.sig`: a release is signed on this host, after its stage |
 | `not-printable` | `MANIFEST` or `SHA256SUMS` holds a byte that is not printable ASCII or a newline; the message names the file, the line and the byte |
-| `compare-failed` | A change that is neither one of the fixed changes nor explained by a matching `--second-builder-digest`, or a comparison with the live release that could not be made whole; nothing may be signed |
+| `compare-failed` | A change that is neither one of the fixed changes nor explained by a matching `--second-builder-digest`, a `SHA256SUMS` that is not in the release builder's form with no matching `--second-builder-digest`, or a comparison with the live release that could not be made whole; nothing may be signed |
 | `first-release-needs-builder` | The host has no live release, so no fixed rule explains any change, and no matching `--second-builder-digest` was given: a first release is checked only by a matching second build |
 | `bad-mode` | A file outside `bin/` has an execute bit |
 | `empty-folder` | A folder other than `bin`, `etc` and `share` holds nothing |

@@ -238,7 +238,7 @@ func (c *checker) sums(root *os.Root, files map[string]entry) {
 		c.add(CodeSumsAbsent, p)
 		bad = true
 	}
-	if !bad && !bytes.Equal(data, sumsText(computed)) {
+	if !bad && !bytes.Equal(data, switcher.CanonicalSums(computed)) {
 		c.add(CodeSumsForm, "")
 	}
 	c.digests = computed

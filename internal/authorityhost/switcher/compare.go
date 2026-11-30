@@ -176,6 +176,14 @@ func (s *Switcher) showComparison(c *comparison) error {
 	return c.verdict()
 }
 
+// sumsNotCanonical is the failure of a stage, with no matching second
+// build, whose SHA256SUMS is not byte for byte the canonical form of its
+// own lines (CanonicalSums): the bytes the owner signs would differ from
+// what the release builder writes, which no fixed rule explains.
+func sumsNotCanonical() error {
+	return failf(CodeCompareFailed, "%s is not byte for byte the form the release builder writes (one line \"<sha256>  <path>\" per file, sorted by path, and nothing else), and no fixed rule explains its bytes, so nothing may be signed without a matching second build: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it", SumsFile)
+}
+
 // compareFailed is the error of a comparison that could not be made whole.
 // An error that already is one is returned as it is.
 func compareFailed(err error) error {
@@ -262,7 +270,13 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //     any other change of MANIFEST or of a unit. No content of a file is
 //     shown; an unexpected change fails the stage (see verdict).
 //
-// SHA256SUMS and SHA256SUMS.sig are the release's metadata, not compared.
+// SHA256SUMS and SHA256SUMS.sig are the release's metadata, not compared
+// with the live ones; but without a matching second build the stage's
+// SHA256SUMS must be byte for byte the canonical form of its own lines
+// (CanonicalSums, the form the release builder writes), or the comparison
+// fails with compare-failed naming it: a blank line, a line out of order or
+// a trailing space would change the bytes the owner signs beyond what the
+// sums they list say.
 // The sums of each release are its verified ones; each tree is walked again
 // and must hold exactly the files its sums list, and every file read (the
 // MANIFESTs and units the fixed rules compare, each bounded by
@@ -308,6 +322,9 @@ func (c *comparer) run() (*comparison, error) {
 			cmp.changes = append(cmp.changes, ch)
 		}
 		return cmp, nil
+	}
+	if !c.secondBuilder && !bytes.Equal(c.staged.sums, CanonicalSums(newSums)) {
+		return nil, sumsNotCanonical()
 	}
 	cmp.liveID = c.live.id.Name
 	liveSums, liveTree, err := c.scan(c.live)

@@ -12,7 +12,13 @@
   `etc/systemd/` has a fixed rule: a drop-in of any unit, a template or an
   instance (`@`), a unit of any other type and the systemd manager's own
   configuration (`etc/systemd/system.conf.d/`, say) need a matching second
-  build like any other change. `--second-builder-digest HEX`, for a stage
+  build like any other change. Without a matching second build the
+  stage's `SHA256SUMS`, the bytes the owner signs, must also be byte for
+  byte the form the release builder writes of its own lines (one line
+  `<sha256>  <path>` per file, sorted by path, nothing else: no blank line,
+  no binary marker, a final newline); any other form fails the stage with
+  `compare-failed` naming `SHA256SUMS` and saying that a matching second
+  build is needed. `--second-builder-digest HEX`, for a stage
   from a release
   archive only, takes the SHA-256 a second builder printed for the archive
   (64 lowercase hex digits); the stage compares it with the archive's own

@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -399,10 +398,11 @@ func (e *env) releaseIn(dir, id, snapshot string) string {
 }
 
 // sums writes SHA256SUMS over every regular file of dir but the sums and the
-// signature.
+// signature, in its canonical form (CanonicalSums), as the release builder
+// writes it.
 func (e *env) sums(dir string) {
 	e.t.Helper()
-	var lines []string
+	sums := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
@@ -416,14 +416,13 @@ func (e *env) sums(dir string) {
 			return err
 		}
 		sum := sha256.Sum256(data)
-		lines = append(lines, hex.EncodeToString(sum[:])+"  "+filepath.ToSlash(rel))
+		sums[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
 		return nil
 	})
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	sort.Strings(lines)
-	e.write(filepath.Join(dir, SumsFile), strings.Join(lines, "\n")+"\n", 0o644)
+	e.write(filepath.Join(dir, SumsFile), string(CanonicalSums(sums)), 0o644)
 	e.stamp(dir)
 }
 
