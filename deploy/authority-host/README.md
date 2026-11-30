@@ -2188,11 +2188,12 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   here-document that never ends, an `export` whose name is an expansion,
   another specifier, a line that is not `KEY=VALUE`) is
   `HIT incomplete env-syntax <file>`; so is a profile that changes what a
-  glob matches: `shopt`, `setopt`,
+  glob matches or runs a command the check does not read: `shopt`, `setopt`,
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
   `failglob`) or an expansion, an assignment to `GLOBIGNORE`, a `(` right
-  after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`). The check matches a glob as the shell does with
+  after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
+  `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its

@@ -180,7 +180,8 @@ fi
 // completionSample is in the style of the packaged bash-completion
 // library: functions whose local declarations name their variables by
 // positional parameters. Loading it sets no login variable, and it must
-// parse.
+// parse. (The packaged library's eval lines are left out: a file that runs
+// eval is incomplete, see TestProfileThatChangesAGlobIsIncomplete.)
 const completionSample = `# a completion library
 _comp_get_words()
 {
@@ -205,10 +206,10 @@ function _comp_upvars {
         case $1 in
             -a*)
                 [[ ${1#-a} ]] || return 1
-                unset -v "$2" && eval $2=\(\"\${@:3:${1#-a}}\"\) && shift $((${1#-a} + 2)) || return 1
+                unset -v "$2" && shift $((${1#-a} + 2)) || return 1
                 ;;
             -v)
-                unset -v "$2" && eval $2=\"\$3\" && shift 3 || return 1
+                unset -v "$2" && shift 3 || return 1
                 ;;
         esac
     done

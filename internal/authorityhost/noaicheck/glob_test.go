@@ -88,10 +88,10 @@ func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
 	}
 }
 
-// A profile that changes what a glob matches is
-// not read as the shell would read it: the check reports "incomplete
-// env-syntax" for it, and a provider assignment in the file such a glob
-// reads, which the check does not see, cannot pass as a read glob.
+// A profile that changes what a glob matches, or runs eval, is not read as
+// the shell would run it: the check reports "incomplete env-syntax" for it,
+// and a provider assignment in a file such a glob reads, or in what eval
+// runs, which the check does not see, cannot pass as read.
 func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 	for name, tc := range map[string]struct {
 		profile string
@@ -108,6 +108,10 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		"zsh set -o globdots":       {"set -o globdots\n. ~/d/*\n", true},
 		"zsh extendedglob":          {"setopt extendedglob\n. ~/d/^x\n", true},
 		"zsh glob qualifier":        {". ~/d/*(D)\n", true},
+		"eval of a literal":         {"eval 'export SEAT_API_KEY=x'\n", true},
+		"eval of a substitution":    {"eval \"$(cmd)\"\n", true},
+		"eval with no argument":     {"eval\n", false},
+		"a word that names eval":    {"echo eval x\n", false},
 		"shopt nullglob":            {"shopt -s nullglob\n. ~/d/*\n", false},
 		"setopt nullglob":           {"setopt nullglob\n. ~/d/*\n", false},
 		"another shell option":      {"shopt -s histappend\nset -e\nset -- \"$@\"\n. ~/d/*\n", false},

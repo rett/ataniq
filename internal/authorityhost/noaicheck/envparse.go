@@ -1015,6 +1015,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		argSetenvXDG
 		argPathCall
 		argFuncDecl
+		argEval    // eval: what it runs is not read
 		argGlobOpt // shopt, setopt, unsetopt: an option that changes a glob
 		argSetOpt  // set (not fish's): the same, an expansion allowed
 	)
@@ -1199,6 +1200,8 @@ loop:
 				if fish {
 					args = argFirst
 				}
+			case "eval":
+				args = argEval
 			case "shopt", "setopt", "unsetopt":
 				args = argGlobOpt
 			case ".", "source":
@@ -1266,6 +1269,9 @@ loop:
 			args = argNone
 		case argPathCall:
 			r.addPath(w.lit, w.exp, fn(), funcs)
+			args = argNone
+		case argEval:
+			r.bad = true // a command the check does not read, which can set anything
 			args = argNone
 		case argGlobOpt, argSetOpt:
 			if (w.exp && args == argGlobOpt) || changesGlob(w.lit) {
