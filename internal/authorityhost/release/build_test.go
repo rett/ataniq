@@ -601,3 +601,27 @@ func TestBuildRefusesAUnitTooLargeToRead(t *testing.T) {
 		t.Errorf("a refused build left %v", entries)
 	}
 }
+
+// TestShippedTreeCarriesHelperAndBootUnit: a release built from the shipped
+// source tree carries the pull helper and the boot unit in share/, each
+// listed in SHA256SUMS with the digest of the shipped file, so the owner's
+// signature covers both and he installs them from the verified live
+// release, never from the AI host by hand.
+func TestShippedTreeCarriesHelperAndBootUnit(t *testing.T) {
+	o := Options{
+		Out: t.TempDir(), Counter: 7, Commit: testCommit,
+		GoVersion: "go1.27.2", BuiltOn: "dev-linux-amd64", PackageSnapshot: "2026-11-21",
+		Bins: testBins(t, "ah-noaicheck", "ah-switch"), Src: baseTree, Components: switcher.ComponentsStatic,
+	}
+	dir := built(t, o)
+	sums := string(mustRead(t, filepath.Join(dir, switcher.SumsFile)))
+	for _, p := range []string{"share/ah-fetch", "share/ah-switch-boot.service"} {
+		shipped := mustRead(t, filepath.Join(baseTree, p))
+		if got := mustRead(t, filepath.Join(dir, p)); !bytes.Equal(got, shipped) {
+			t.Errorf("the release's %s is not the shipped file", p)
+		}
+		if line := sumOf(shipped) + "  " + p + "\n"; !strings.Contains(sums, line) {
+			t.Errorf("SHA256SUMS does not list %s with the shipped file's digest:\n%s", p, sums)
+		}
+	}
+}

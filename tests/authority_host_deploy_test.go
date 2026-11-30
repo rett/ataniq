@@ -529,8 +529,10 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 	ahPlaceholdersOnly(t, "docs/outward-keys.md", string(data))
 }
 
-// ahBootUnit is the unit that runs ah-switch boot at every boot.
-const ahBootUnit = "deploy/authority-host/bootstrap/ah-switch-boot.service"
+// ahBootUnit is the unit that runs ah-switch boot at every boot. It is in
+// share/, so every release carries it, listed in SHA256SUMS and covered by
+// the owner's signature.
+const ahBootUnit = "deploy/authority-host/share/ah-switch-boot.service"
 
 // ahUnitKeys reads a systemd unit file into its sections' keys, each with
 // its values in order. Comments and blank lines are skipped.
@@ -564,7 +566,9 @@ func ahUnitKeys(t *testing.T, text string) map[string][]string {
 // (the front end, the firewall, the network), and no service is ordered
 // after it, since the reload list it runs starts the decision services
 // (an ordering would deadlock that reload). The manual says how the owner
-// installs and enables it, and no script installs or enables it.
+// installs and enables it: from the verified live release, its line in
+// SHA256SUMS checked and the copy read through cat -v first, never fetched
+// from the AI host by hand. No script installs or enables it.
 func TestAuthorityHostBootUnit(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(root(t), ahBootUnit))
 	if err != nil {
@@ -639,7 +643,8 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 	boot := flat[i:j]
 	for _, want := range []string{
 		ahBootUnit,
-		"install -o root -g root -m 0644 /root/ah-bootstrap/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service",
+		"every release carries it as share/ah-switch-boot.service, listed in its SHA256SUMS and covered by the owner's signature",
+		"install -o root -g root -m 0644 share/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service",
 		"systemctl enable ah-switch-boot.service",
 		"ah-switch-boot.service to units.allow",
 		"no decision-capable service is enabled to start on its own",
@@ -649,11 +654,45 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 			t.Errorf("README.md, Boot requalification, does not say %q", want)
 		}
 	}
-	sum := strings.Index(boot, "sha256sum /root/ah-bootstrap/ah-switch-boot.service")
-	inst := strings.Index(boot, "install -o root")
-	enable := strings.Index(boot, "systemctl enable")
-	if sum < 0 || inst < sum || enable < inst {
-		t.Errorf("README.md does not hash the root-owned copy of the unit before it is installed and enabled (positions %d %d %d)", sum, inst, enable)
+	// The unit comes from the verified live release: the signature of
+	// current, the unit's line in its SHA256SUMS and its hash, a read through
+	// cat -v, then the install and the enable, in that order.
+	order := []string{
+		"ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s /opt/authority-host/current/SHA256SUMS.sig < /opt/authority-host/current/SHA256SUMS",
+		"cd /opt/authority-host/current",
+		"grep -F ' share/ah-switch-boot.service' SHA256SUMS",
+		"sha256sum share/ah-switch-boot.service",
+		"cat -v share/ah-switch-boot.service | less",
+		"install -o root -g root -m 0644 share/ah-switch-boot.service",
+		"systemctl enable ah-switch-boot.service",
+	}
+	last := -1
+	for _, step := range order {
+		i := strings.Index(boot, step)
+		if i < 0 || i < last {
+			t.Errorf("README.md, Boot requalification, does not have %q in its place: verify current, check the line, read through cat -v, install, enable", step)
+		}
+		last = i
+	}
+	// No step fetches the unit from the AI host by hand, or installs a copy
+	// that did not come from the verified live release.
+	guide, err := os.ReadFile(filepath.Join(root(t), "deploy/authority-host/DEPLOY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"README.md": string(readme), "DEPLOY.md": string(guide)} {
+		flatText := ahFlat(text)
+		for _, bad := range []string{
+			"ah-bootstrap-in/ah-switch-boot.service", "/root/ah-bootstrap/ah-switch-boot.service", "bootstrap/ah-switch-boot.service",
+			"sha256sum deploy/authority-host/share/ah-switch-boot.service",
+		} {
+			if strings.Contains(flatText, bad) {
+				t.Errorf("%s still has %q: the boot unit is installed only from the verified live release", name, bad)
+			}
+		}
+	}
+	if !strings.Contains(ahFlat(string(guide)), "The boot unit is not one of them: every release carries it as share/ah-switch-boot.service, listed in SHA256SUMS and covered by your signature, and it is installed from the verified live release") {
+		t.Error("DEPLOY.md step 2 does not say that the boot unit comes with every release and is installed from the verified live release")
 	}
 }
 

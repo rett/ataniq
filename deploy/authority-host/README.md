@@ -1290,7 +1290,9 @@ Before it, a requalification ran only while a journal was open.
   removes any.
 
 The unit that runs it at every boot is shipped as
-`deploy/authority-host/bootstrap/ah-switch-boot.service`: a oneshot that
+`deploy/authority-host/share/ah-switch-boot.service`, so every release
+carries it as `share/ah-switch-boot.service`, listed in its `SHA256SUMS`
+and covered by the owner's signature: a oneshot that
 stays active (`RemainAfterExit=yes`) and runs
 `/usr/local/sbin/ah-switch boot` as root, ordered after
 `local-fs.target`, `network.target`, `nftables.service` and
@@ -1316,20 +1318,28 @@ deployed it fails with exit 4; enabled after an import and before the
 first switch, it fails with exit 1 and owes a failure, `current is
 missing`, which the owner acknowledges before that switch):
 
-1. On the build host record its hash with the others of DEPLOY.md step 1
-   (`sha256sum deploy/authority-host/bootstrap/ah-switch-boot.service`)
-   and copy it into the export's `bootstrap` folder with the bootstrap files
-   (`/srv/ah-releases/bootstrap/`). On the host, fetch it as your own
-   unprivileged account, never as root, into `OWNER-HOME/ah-bootstrap-in/`
-   with the same `sftp` options as DEPLOY.md step 2; then, as root, copy it
-   into the root-only folder of that step, compare the hash of that copy with
-   the one from the build host (and a second builder's), and install the copy:
+1. Install it from the verified live release, never from the AI host: no
+   step fetches the unit by hand. In your root session, verify the
+   signature of `current`, check the unit's line in its `SHA256SUMS`, read
+   the unit through `cat -v` (so that no raw byte of it reaches your root
+   terminal) and install that copy:
 
    ```
-   cp OWNER-HOME/ah-bootstrap-in/ah-switch-boot.service /root/ah-bootstrap/
-   sha256sum /root/ah-bootstrap/ah-switch-boot.service
-   install -o root -g root -m 0644 /root/ah-bootstrap/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service
+   ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s /opt/authority-host/current/SHA256SUMS.sig < /opt/authority-host/current/SHA256SUMS
+   cd /opt/authority-host/current
+   grep -F '  share/ah-switch-boot.service' SHA256SUMS
+   sha256sum share/ah-switch-boot.service
+   cat -v share/ah-switch-boot.service | less
+   install -o root -g root -m 0644 share/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service
    ```
+
+   The verify must say `Good "authority-host-release" signature for
+   release-signer`, and the hash must equal its line: then the unit is the
+   file you signed for. A live release with no such line was built before
+   the unit was shipped in `share/`: pull a newer release first. A later
+   release that changes the unit shows the change in its stage's comparison
+   before you sign it; install the new copy the same way, then `systemctl
+   daemon-reload`.
 
 2. Before enabling it, add the line `ah-switch-boot.service` to
    `units.allow` in the release source and switch to a release built with
@@ -2392,8 +2402,9 @@ ah-release build --out DIR --counter N --commit SHA --go-version V --built-on CL
 - `--src` is the deployment source folder: its `etc/` is copied to
   `etc/` and its `share/` to `share/`, which must hold the four command
   lists and the lists of the no-AI check. Nothing else of it is copied (not
-  `bootstrap/` or this file; `share/ah-fetch` is in `share/`, so every release
-  carries the pull helper). The files are copied as they
+  `bootstrap/` or this file; `share/ah-fetch` and
+  `share/ah-switch-boot.service` are in `share/`, so every release carries
+  the pull helper and the boot unit). The files are copied as they
   are, but for one change: in every file under `etc/systemd` (units and
   drop-ins), each `{release}` becomes the release's own folder on the host,
   `/opt/authority-host/releases/<id>`, as `{release}` in the command lists

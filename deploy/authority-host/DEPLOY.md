@@ -350,7 +350,7 @@ from the host. The helper is a script you can read before you install it.
 
 The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet. The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first `sudo ah-fetch ID`, run by the switch and the helper this step installs.
 
-Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. They come before any release: the switch's state folder, which the bootstrap makes, and the installed `ah-switch` with its `stage` verb must exist before anything runs `ah-switch stage` (the baseline of step 3 and every pull). (A first install of the boot unit, `bootstrap/ah-switch-boot.service`, follows the same way, see [Boot requalification](README.md#boot-requalification).) On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
+Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. They come before any release: the switch's state folder, which the bootstrap makes, and the installed `ah-switch` with its `stage` verb must exist before anything runs `ah-switch stage` (the baseline of step 3 and every pull). The boot unit is not one of them: every release carries it as `share/ah-switch-boot.service`, listed in `SHA256SUMS` and covered by your signature, and it is installed from the verified live release after a first healthy switch (see [Boot requalification](README.md#boot-requalification)), never fetched by hand. On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
 
 ```
 cp build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bootstrap.sh deploy/authority-host/share/ah-fetch /srv/ah-releases/bootstrap/
@@ -747,9 +747,11 @@ Verification of the first deploy is not finished until the boot unit is
 installed. Neither script installs it, and without it nothing requalifies
 the host after a reboot: `ah-switch boot` runs from
 `ah-switch-boot.service` at every boot, and the unit is the owner's to
-install by hand. Install and enable it with the steps of [Boot
+install by hand, from the verified live release's
+`share/ah-switch-boot.service`. Install and enable it with the steps of [Boot
 requalification](README.md#boot-requalification) in the README (the
-unit's installation, the hash comparison, `systemctl enable`), then
+signature of `current`, the unit's line in its `SHA256SUMS`, the read
+through `cat -v`, the install, `systemctl enable`), then
 confirm it with `systemctl status ah-switch-boot.service` and `ah-switch
 status` after a reboot. `share/units.allow` of the release must name
 `ah-switch-boot.service` before the unit is enabled: the no-AI check

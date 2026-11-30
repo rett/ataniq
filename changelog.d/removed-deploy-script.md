@@ -19,3 +19,8 @@
   `ah-fetch` disagree about an option or a `fetch.conf` key. An older host
   removes its deploying account by the new section "Removing the deploying
   account of an older host".
+  The boot unit moved from `bootstrap/` to
+  `deploy/authority-host/share/ah-switch-boot.service`, so every release
+  carries it, listed in `SHA256SUMS` and covered by the owner's signature;
+  the guides install it from the verified live release (its line checked,
+  read through `cat -v`), and no step fetches it from the AI host by hand.
