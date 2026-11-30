@@ -252,8 +252,11 @@ trap 'RESULT=interrupted; exit 130' HUP INT TERM
 stop() { RESULT=${2:-refused}; printf 'ah-fetch: %s\n' "$1" >&2; exit 1; }
 show_log() { say "$1"; cat -v "$WORK/fetch.out" | sed 's/^/| /'; say ""; }
 # run_vis CMD...: runs CMD with no input and without the lock, shows its
-# output made visible, and returns its status.
+# output made visible, and returns its status. The status file of the step
+# before is removed first: a step that dies before it writes its own reads as
+# a failure (1), never as an earlier step's 0.
 run_vis() {
+  rm -f -- "$WORK/rc" || return 1
   { "$@" </dev/null 2>&1 8>&- 9>&-; echo "$?" >"$WORK/rc"; } | vis
   _vr=$(cat "$WORK/rc" 2>/dev/null)
   return "${_vr:-1}"

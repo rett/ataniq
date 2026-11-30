@@ -147,6 +147,9 @@ case $1 in
   status) echo "status: nothing owed"; exit 0 ;;
   --dry)
     printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
+    # dry-die: the step dies before it writes its status, as when the
+    # helper's subshell around it is killed: the stub kills that subshell.
+    if [ -f "$CTL/dry-die" ]; then kill -KILL "$PPID"; exit 0; fi
     if [ -f "$CTL/dry-fail" ]; then printf 'dry: FAILED\033[2J\n'; exit 1; fi
     printf 'dry run ok\033[2J\n'; exit 0 ;;
   --from)
@@ -963,6 +966,25 @@ func TestAuthorityHostFetch(t *testing.T) {
 			}
 			ahfVisible(t, out)
 		}
+	})
+
+	t.Run("StepThatDiesEarlyIsAFailure", func(t *testing.T) {
+		// The dry run's subshell dies before it writes its status: the stage's
+		// 0, written before it, must not be read as the dry run's.
+		f := newAhf(t)
+		f.ctlSet("dry-die", "")
+		out, code := f.run("yes\n", ahfID)
+		if code != 1 || !strings.Contains(out, "the dry run failed (ah-switch exit 1)") {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		if len(f.called("ah-switch [--dry]")) != 1 {
+			t.Errorf("no dry run: %v", f.callLines())
+		}
+		f.never("ah-switch [--from]")
+		if !f.kept() {
+			t.Error("the signed stage is not kept")
+		}
+		ahfVisible(t, out)
 	})
 
 	t.Run("NoSwitchWithoutYes", func(t *testing.T) {
