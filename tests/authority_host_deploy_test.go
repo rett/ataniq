@@ -40,7 +40,7 @@ const (
 	// ahOutsideSentence follows the trust sentence in step 2, once: the first
 	// install is outside what the pull guarantees, and the guarantees start
 	// with the helper's first fetch, the baseline's included.
-	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the helper's first fetch (sudo ah-fetch --fetch-only ID for the baseline of step 3, or sudo ah-fetch ID), run by the switch and the helper this step installs: after this step nothing is fetched from the AI host but through the helper."
+	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the helper's first fetch (sudo ah-fetch --fetch-only ID for the baseline of step 3, or sudo ah-fetch --second-builder-digest HEX ID), run by the switch and the helper this step installs: after this step nothing is fetched from the AI host but through the helper."
 )
 
 // ahFlat joins the lines of a Markdown text into one and drops the code marks.
@@ -1236,6 +1236,20 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 				t.Errorf("%s still says %q", name, bad)
 			}
 		}
+	}
+	// A pull is shown with the second builder's digest, which in practice
+	// every pull needs; only DEPLOY.md's sentence on a release of fixed
+	// changes alone shows it without.
+	const fixedOnly = "Only a release whose changes are all fixed ones stages without it, with sudo "
+	for name, text := range map[string]string{"DEPLOY.md": ahFlat(guide), "README.md": flatReadme} {
+		for _, m := range regexp.MustCompile(`ah-fetch ID\b`).FindAllStringIndex(text, -1) {
+			if name != "DEPLOY.md" || !strings.HasSuffix(text[:m[0]], fixedOnly) {
+				t.Errorf("%s shows a pull as a bare ah-fetch ID: %q", name, text[max(0, m[0]-60):m[1]])
+			}
+		}
+	}
+	if n := strings.Count(flatReadme, "(a pull, ah-fetch --second-builder-digest HEX ID, as in [DEPLOY.md](DEPLOY.md))"); n != 2 {
+		t.Errorf("README.md shows the pull to the seat's and the notifier's release with the digest %d times, want 2", n)
 	}
 	if strings.Contains(guide, "when it is, a changed program of `bin/` is expected") {
 		t.Error("DEPLOY.md's row of --second-builder-digest still says a match makes only a changed program expected")
