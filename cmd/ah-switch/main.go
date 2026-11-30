@@ -7,14 +7,19 @@
 // the builder's canonical form), into a new root-owned folder of
 // /var/lib/authority-host/stage with the switch's import rules, checks that
 // copy (names, modes, sums, no signature brought with it, MANIFEST against
-// the typed ID, the command lists, the units' environment, the counter) and
-// prints a summary and the SHA-256 of its SHA256SUMS, and for an archive
-// the archive's SHA-256; it runs, signs and switches nothing, and never
-// makes the state folder, a journal or an import record.
+// the typed ID, the command lists, the units' environment, the counter),
+// compares it with the live release (every change listed as expected or
+// unexpected, with the escaped diff of each unexpected text file; a
+// comparison that cannot be made whole fails the stage), and prints a
+// summary and the SHA-256 of its SHA256SUMS, and for an archive the
+// archive's SHA-256; it runs, signs and switches nothing, and never makes
+// the state folder, a journal or an import record. --second-builder-match,
+// for a stage from an archive only, says that the archive's digest matched a
+// second builder's: a changed program of bin/ is then an expected change.
 //
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] --rollback-to previous
-//	ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N]
+//	ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]
 //	ah-switch [--root DIR] status
 //	ah-switch [--root DIR [--allow-exec]] boot
 //	ah-switch [--root DIR [--allow-exec]] [--dry] recover --counter N
@@ -52,7 +57,7 @@ func main() {
 
 const usage = `usage: ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
        ah-switch [--root DIR [--allow-exec]] [--dry] [--mode ...] [--noaicheck PATH] --rollback-to previous
-       ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N]
+       ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]
        ah-switch [--root DIR] status
        ah-switch [--root DIR [--allow-exec]] boot
        ah-switch [--root DIR [--allow-exec]] [--dry] recover --counter N
@@ -75,6 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first; stage: the folder or release archive (ID.tar) to copy the release from")
 	counter := fs.Uint64("counter", 0, "recover: the highest counter this host ever switched to")
 	counterJump := fs.Uint64("counter-jump", 0, "a switch or stage: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
+	secondBuilder := fs.Bool("second-builder-match", false, "stage from ARCHIVE.tar: the archive's digest matched a second builder's, so a changed program of bin/ is an expected change")
 	stopped := fs.Bool("services-stopped", false, "recover: the decision services are stopped (settles a switch whose stop commands failed)")
 	pkgState := fs.String("package-state", "", "recover: the package snapshot the host is at, after a package step that did not finish")
 	discard := fs.String("discard-journal", "", "recover: set aside the journal of this transaction (as status shows it), which does not match the host")
@@ -122,6 +128,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bad("--root %s: %s", switcher.QuoteField(*root), switcher.EscapeLine(err.Error()))
 	}
 
+	if set["second-builder-match"] && (len(pos) == 0 || pos[0] != "stage") {
+		return bad("--second-builder-match is only for stage")
+	}
 	if len(pos) == 1 && pos[0] == "status" && !set["rollback-to"] {
 		for _, name := range []string{"dry", "mode", "noaicheck", "from", "allow-exec", "counter", "counter-jump", "services-stopped", "package-state", "discard-journal", "asked", "txn"} {
 			if set[name] {
@@ -205,7 +214,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(pos) > 0 && pos[0] == "stage" {
 		for _, name := range []string{"dry", "mode", "noaicheck", "allow-exec", "rollback-to"} {
 			if set[name] {
-				return bad("stage takes only --root, --from INCOMING_DIR|ARCHIVE.tar and --counter-jump N")
+				return bad("stage takes only --root, --from INCOMING_DIR|ARCHIVE.tar, --counter-jump N and --second-builder-match")
 			}
 		}
 		switch {
@@ -215,12 +224,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return bad("stage needs --from INCOMING_DIR|ARCHIVE.tar: the folder or release archive to copy the release from")
 		case set["counter-jump"] && *counterJump == 0:
 			return bad("--counter-jump needs the release's counter")
+		case set["second-builder-match"] && !*secondBuilder:
+			return bad("--second-builder-match takes no value")
 		}
 		fromAbs, err := abs(*from)
 		if err != nil {
 			return bad("--from %s: %s", switcher.QuoteField(*from), switcher.EscapeLine(err.Error()))
 		}
-		return switcher.New(switcher.Config{Root: rootAbs, From: fromAbs, CounterJump: *counterJump, Out: stdout, Err: stderr}).Stage(pos[1])
+		return switcher.New(switcher.Config{Root: rootAbs, From: fromAbs, CounterJump: *counterJump, SecondBuilder: *secondBuilder, Out: stdout, Err: stderr}).Stage(pos[1])
 	}
 
 	switch {

@@ -1,0 +1,142 @@
+package switcher
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// lineIndex is the index of the first line of out that is want, or -1.
+func lineIndex(out, want string) int {
+	for i, l := range strings.Split(out, "\n") {
+		if l == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestStageComparison: a stage that passes its checks prints the
+// comparison of its copy with the live release before the summary and its
+// digests: MANIFEST, whose id, counter and commit lines name the two
+// releases, is expected, and the changed program is unexpected and not
+// shown. From an archive with --second-builder-match the changed program is
+// expected, and there is no unexpected change.
+func TestStageComparison(t *testing.T) {
+	e := active(t)
+	in := e.incoming(rel3, "2026-11-01")
+	archive, _ := e.archiveOf(in)
+	before := e.outside()
+	if code := e.stage(rel3, in); code != ExitOK {
+		t.Fatalf("stage from the folder: exit %d", code)
+	}
+	head := "stage: changes of " + rel3 + " against the live release " + rel2 + ": 1 expected, 1 unexpected"
+	order := []string{
+		head,
+		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
+		"  unexpected  changed bin/app: a program: not shown",
+		"stage: 1 unexpected changes: read each one before signing",
+	}
+	last := -1
+	for _, want := range order {
+		i := lineIndex(e.last, want)
+		if i <= last {
+			t.Errorf("the line %q is missing or out of order:\n%s", want, e.last)
+		}
+		last = i
+	}
+	if i := lineIndex(e.last, "stage: summary of "+rel3+", as copied into "+filepath.Join(e.stageParent(), e.stages()[0])); i <= last {
+		t.Errorf("the summary does not follow the comparison:\n%s", e.last)
+	}
+
+	if code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilder = true }); code != ExitOK {
+		t.Fatalf("stage from the archive with a second builder's match: exit %d", code)
+	}
+	for _, want := range []string{
+		"stage: changes of " + rel3 + " against the live release " + rel2 + ": 2 expected, 0 unexpected",
+		"  expected    changed bin/app: the archive digest matched a second builder's",
+		"stage: no unexpected change",
+	} {
+		if lineIndex(e.last, want) < 0 {
+			t.Errorf("the output lacks %q:\n%s", want, e.last)
+		}
+	}
+	if e.outside() != before {
+		t.Errorf("stage changed something outside its stage folder")
+	}
+	if len(e.runner.calls) != 0 {
+		t.Errorf("commands run: %v", e.runner.calls)
+	}
+}
+
+// TestStageSecondBuilderNeedsArchive: --second-builder-match with an
+// incoming folder, or a --from that is missing, is a usage error before
+// anything is made.
+func TestStageSecondBuilderNeedsArchive(t *testing.T) {
+	e := active(t)
+	in := e.incoming(rel3, "2026-11-01")
+	before := e.outside()
+	for _, from := range []string{in, filepath.Join(e.in, "missing.tar")} {
+		code := e.stage(rel3, from, func(c *Config) { c.SecondBuilder = true })
+		if code != ExitUsage {
+			t.Errorf("--from %s: exit %d\n%s", from, code, e.last)
+		}
+	}
+	if e.outside() != before || len(e.stages()) != 0 {
+		t.Errorf("a usage error changed the root")
+	}
+	if _, err := os.Lstat(e.stageParent()); err == nil {
+		t.Errorf("a usage error made the stage folder")
+	}
+}
+
+// TestStageComparisonFails: a comparison that cannot be made whole (the
+// live release no longer verifies) or shown whole (a line of it cannot be
+// written) fails the stage with compare-failed before the summary: no
+// digest is printed, no copy is kept, and nothing outside the stage
+// folder changes.
+func TestStageComparisonFails(t *testing.T) {
+	t.Run("live release does not verify", func(t *testing.T) {
+		e := active(t)
+		in := e.incoming(rel3, "2026-11-01")
+		live := filepath.Join(e.relDir(rel2), ReloadList)
+		if err := os.Chmod(live, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.write(live, "changed after its sums\n", 0o644)
+		before := e.outside()
+		if code := e.stage(rel3, in); code != ExitFailed {
+			t.Fatalf("exit %d", code)
+		}
+		if !strings.Contains(e.last, "stage: FAILED: "+CodeCompareFailed+": ") || !strings.Contains(e.last, CodeSumsMismatch) {
+			t.Errorf("output:\n%s", e.last)
+		}
+		for _, never := range []string{"stage: summary of", "digest:", "result: staged"} {
+			if strings.Contains(e.last, never) {
+				t.Errorf("a failed comparison printed %q:\n%s", never, e.last)
+			}
+		}
+		if got := e.stages(); len(got) != 0 {
+			t.Errorf("stages %v", got)
+		}
+		if e.outside() != before {
+			t.Errorf("stage changed something outside its stage folder")
+		}
+	})
+	t.Run("comparison not shown", func(t *testing.T) {
+		e := active(t)
+		in := e.incoming(rel3, "2026-11-01")
+		w := &failingWriter{fail: "  unexpected  changed bin/app"}
+		code := e.switcher(func(c *Config) { c.AllowExec, c.From, c.Out = false, in, w }).Stage(rel3)
+		if code != ExitFailed {
+			t.Fatalf("exit %d\n%s", code, w.String())
+		}
+		if !strings.Contains(w.String(), "stage: FAILED: "+CodeCompareFailed+": ") || strings.Contains(w.String(), "digest:") {
+			t.Errorf("output:\n%s", w.String())
+		}
+		if got := e.stages(); len(got) != 0 {
+			t.Errorf("stages %v", got)
+		}
+	})
+}

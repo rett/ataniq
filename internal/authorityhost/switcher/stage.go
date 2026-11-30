@@ -41,6 +41,15 @@ const maxSummaryUnits = 8
 // the bytes a signature covers, and for an archive the archive's SHA-256,
 // the digest a second build is compared with.
 //
+// Before the summary it compares the checked copy with the live release
+// (compareWithCurrent) and prints every change, expected or not, and the
+// diffs of the unexpected ones (showComparison). A changed program of bin/
+// is expected only with cfg.SecondBuilder (--second-builder-match), which a
+// stage from an archive alone takes: the owner says that the archive's
+// digest matched a second builder's. A comparison that cannot be made whole
+// or shown whole fails the stage like any other step, before anything is
+// signed.
+//
 // It takes the switch lock shared and opens releases/ to read it only. It
 // never creates the state folder, a lock file, a journal, deploy.json or an
 // import record, never writes in releases/, and never runs a file of the
@@ -60,8 +69,17 @@ func (s *Switcher) Stage(arg string) int {
 		s.errorf("--from %s is not an absolute path", q(s.cfg.From))
 		return ExitUsage
 	case s.cfg.Dry || s.cfg.Mode != "" || s.cfg.NoAICheck != "" || s.cfg.AllowExec:
-		s.errorf("stage takes only --root, --from DIR or FILE.tar and --counter-jump N")
+		s.errorf("stage takes only --root, --from DIR or FILE.tar, --counter-jump N and --second-builder-match")
 		return ExitUsage
+	}
+	if s.cfg.SecondBuilder {
+		// Only an archive has the digest a second builder's is compared
+		// with; the archive is found again below, and the comparison
+		// takes the match only for one.
+		if seen, err := os.Lstat(s.cfg.From); err != nil || !seen.Mode().IsRegular() {
+			s.errorf("--second-builder-match is only for a stage from a release archive: --from %s is not a regular file", q(s.cfg.From))
+			return ExitUsage
+		}
 	}
 	id, err := ParseID(arg)
 	if err != nil {
@@ -195,6 +213,15 @@ func (s *Switcher) Stage(arg string) int {
 	err = s.sealTree(dst)
 	if err == nil {
 		err = syncRoot(parent)
+	}
+	if err != nil {
+		return s.stageFailed(err)
+	}
+	// The comparison with the live release, on the sealed copy: every
+	// change listed, or the stage fails.
+	cmp, err := s.compareWithCurrent(rel, s.cfg.SecondBuilder && read != nil)
+	if err == nil {
+		err = s.showComparison(cmp)
 	}
 	if err != nil {
 		return s.stageFailed(err)

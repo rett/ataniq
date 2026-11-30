@@ -105,6 +105,12 @@ type Config struct {
 	// CounterJump, when not 0, is the one counter more than MaxCounterStep
 	// above the highest that this command may use (--counter-jump N).
 	CounterJump uint64
+
+	// SecondBuilder, a stage from a release archive only, says that the
+	// owner compared the archive's digest with a second builder's and they
+	// matched (--second-builder-match): the comparison with the live
+	// release then counts a changed file of bin/ as expected.
+	SecondBuilder bool
 }
 
 // Switcher runs switches with one Config.
