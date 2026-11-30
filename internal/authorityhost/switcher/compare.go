@@ -93,8 +93,8 @@ func (c *comparison) unexpected() int {
 	return n
 }
 
-// lines is the comparison as the owner reads it, every value from a release
-// quoted by q and every diff line escaped: a head line, one line for each
+// lines is the comparison as the owner reads it, every path quoted whole by
+// qWhole, never cut, and every diff line escaped: a head line, one line for each
 // change (expected ones first), the diffs of the unexpected ones, and one
 // summary line.
 func (c *comparison) lines() []string {
@@ -131,11 +131,12 @@ func (c *comparison) lines() []string {
 	return out
 }
 
-// describe is the line of one change, without its diff.
+// describe is the line of one change, without its diff; its path is shown
+// whole (qWhole), never cut.
 func (ch change) describe() string {
-	what := ch.kind + " " + q(ch.path)
+	what := ch.kind + " " + qWhole(ch.path)
 	if ch.folder {
-		what = ch.kind + " folder " + q(ch.path)
+		what = ch.kind + " folder " + qWhole(ch.path)
 	}
 	var notes []string
 	if ch.mode != "" && ch.kind != changeMode {
@@ -176,7 +177,7 @@ func compareFailed(err error) error {
 // the comparison's bounds, which bound names: the comparison cannot be
 // shown whole, so it fails.
 func notShownWhole(p, bound string) error {
-	return failf(CodeCompareFailed, "the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of %s %s", q(p), bound)
+	return failf(CodeCompareFailed, "the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of %s %s", qWhole(p), bound)
 }
 
 // firstReleaseNeedsBuilder is the failure of a stage of the release id on a
@@ -646,7 +647,7 @@ func (c *comparer) scan(r *release) (map[string]string, map[string]node, error) 
 			return nil
 		}
 		if _, ok := sums[rel]; !ok {
-			return failf(CodeFileChanged, "%s is not listed in the sums that were verified", q(rel))
+			return failf(CodeFileChanged, "%s is not listed in the sums that were verified", qWhole(rel))
 		}
 		tree[rel] = node{exec: info.Mode()&0o111 != 0}
 		return nil
@@ -656,7 +657,7 @@ func (c *comparer) scan(r *release) (map[string]string, map[string]node, error) 
 	}
 	for p := range sums {
 		if n, ok := tree[p]; !ok || n.folder {
-			return nil, nil, failf(CodeFileChanged, "%s is listed in the sums that were verified but is no longer a file", q(p))
+			return nil, nil, failf(CodeFileChanged, "%s is listed in the sums that were verified but is no longer a file", qWhole(p))
 		}
 	}
 	return sums, tree, nil
@@ -669,7 +670,7 @@ func (c *comparer) scan(r *release) (map[string]string, map[string]node, error) 
 func (c *comparer) readFile(r *release, p, sum string, max int64) (data []byte, big bool, err error) {
 	f, info, err := openFileIn(r.root, p)
 	if err != nil {
-		return nil, false, failf(CodeReadFailed, "%s could not be opened: %s", q(p), q(err.Error()))
+		return nil, false, failf(CodeReadFailed, "%s could not be opened: %s", qWhole(p), q(err.Error()))
 	}
 	defer f.Close()
 	if info.Size() > max {
@@ -683,15 +684,15 @@ func (c *comparer) readFile(r *release, p, sum string, max int64) (data []byte, 
 		if code, _ := codeOf(err); code == CodeTimeBudget {
 			return nil, false, err
 		}
-		return nil, false, failf(CodeReadFailed, "%s: %s", q(p), q(err.Error()))
+		return nil, false, failf(CodeReadFailed, "%s: %s", qWhole(p), q(err.Error()))
 	}
 	after, err := f.Stat()
 	if err != nil || int64(len(data)) != info.Size() || !sameContent(info, after) {
-		return nil, false, failf(CodeFileChanged, "%s changed while it was read", q(p))
+		return nil, false, failf(CodeFileChanged, "%s changed while it was read", qWhole(p))
 	}
 	h := sha256.Sum256(data)
 	if hex.EncodeToString(h[:]) != sum {
-		return nil, false, failf(CodeFileChanged, "%s is not the file its sums list", q(p))
+		return nil, false, failf(CodeFileChanged, "%s is not the file its sums list", qWhole(p))
 	}
 	return data, false, nil
 }
@@ -784,9 +785,10 @@ func diffOps(a, b []string) ([]diffOp, bool) {
 
 // unifiedDiff is the unified diff of a and b, the lines of the live and the
 // new copy of path, with diffContext lines around each change: headers
-// naming live/PATH and new/PATH, hunks, and each line escaped by EscapeLine
-// (a tab, a backslash and any byte that is not printable ASCII is written
-// as \xNN), and the number of those lines that EscapeLine cut at maxLine.
+// naming live/PATH and new/PATH, the path whole (qWhole), hunks, and each
+// line escaped by EscapeLine (a tab, a backslash and any byte that is not
+// printable ASCII is written as \xNN), and the number of those lines that
+// EscapeLine cut at maxLine.
 // false when the files are too large to compare (see diffOps).
 func unifiedDiff(path string, a, b []string) ([]string, int, bool) {
 	ops, ok := diffOps(a, b)
@@ -794,7 +796,7 @@ func unifiedDiff(path string, a, b []string) ([]string, int, bool) {
 		return nil, 0, false
 	}
 	cut := 0
-	out := []string{"--- live/" + q(path), "+++ new/" + q(path)}
+	out := []string{"--- live/" + qWhole(path), "+++ new/" + qWhole(path)}
 	// aLine and bLine are the lines of a and b before ops[k].
 	aLine := make([]int, len(ops)+1)
 	bLine := make([]int, len(ops)+1)

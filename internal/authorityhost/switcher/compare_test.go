@@ -1071,3 +1071,66 @@ func TestCompareLosesNoChange(t *testing.T) {
 		t.Errorf("%d unexpected, want %d", c.unexpected(), unexpected)
 	}
 }
+
+// TestCompareLongPathsWhole: a path of a release is at most MaxPath (255)
+// bytes, more than q's maxField; the list and the diff headers show every
+// path whole, never cut, so two paths that differ only past their first
+// 200 bytes read as two. A failure of the comparison names its path whole.
+func TestCompareLongPathsWhole(t *testing.T) {
+	head := "share/" + strings.Repeat("a", 100) + "/" + strings.Repeat("b", 48) + "/" + strings.Repeat("c", 44)
+	one, two := head+strings.Repeat("x", 55), head+strings.Repeat("y", 55)
+	for _, p := range []string{one, two} {
+		if len(p) != MaxPath || !ValidPath(p) || p[:200] != one[:200] {
+			t.Fatalf("the path %q is not a valid path of %d bytes sharing its first 200", p, MaxPath)
+		}
+	}
+	f := newCompareFixture(t)
+	f.setStage(one, "one\n", 0o644)
+	f.setStage(two, "two\n", 0o644)
+	c := f.mustCompare(false)
+	var out bytes.Buffer
+	if err := f.e.switcher(func(cfg *Config) { cfg.Out = &out }).showComparison(c); err != nil {
+		t.Fatal(err)
+	}
+	shown := out.String()
+	for p, content := range map[string]string{one: "one", two: "two"} {
+		for _, want := range []string{
+			"\n  unexpected  added " + p + "\n",
+			"\n      --- live/" + p + "\n      +++ new/" + p + "\n      @@ -0,0 +1,1 @@\n      +" + content + "\n",
+		} {
+			if !strings.Contains(shown, want) {
+				t.Errorf("the comparison lacks %q:\n%s", want, shown)
+			}
+		}
+	}
+	if strings.Contains(shown, "...") {
+		t.Errorf("a path is cut:\n%s", shown)
+	}
+
+	f.setStage(two, "two\r\n", 0o644)
+	_, err := f.compare(false)
+	wantNotShownWhole(t, err, two, "cannot be shown as text")
+	if strings.Contains(err.Error(), "...") {
+		t.Errorf("the failure cuts the path: %v", err)
+	}
+}
+
+// TestQWhole: qWhole quotes as q does but never cuts.
+func TestQWhole(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	for in, want := range map[string]string{
+		"share/x":       "share/x",
+		"":              `""`,
+		"a b":           `"a b"`,
+		"etc/a\x1b[2Jb": `"etc/a\x1b[2Jb"`,
+		long:            long,
+		long + "\n":     `"` + long + `\n"`,
+	} {
+		if got := qWhole(in); got != want {
+			t.Errorf("qWhole(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := q(long); got != long[:maxField]+"..." {
+		t.Errorf("q of a long value: %q", got)
+	}
+}

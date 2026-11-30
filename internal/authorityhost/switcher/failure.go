@@ -133,10 +133,18 @@ const maxField = 160
 // other than a space, a quote or a backslash, quoted with Go's escapes, so a
 // planted name can neither forge a line nor carry a control sequence.
 func q(s string) string {
-	cut := false
 	if len(s) > maxField {
-		s, cut = s[:maxField], true
+		return qWhole(s[:maxField]) + "..."
 	}
+	return qWhole(s)
+}
+
+// qWhole is q without its bound: s whole, quoted with Go's escapes when it
+// holds anything but printable ASCII other than a space, a quote or a
+// backslash. It is for a path of a release in a comparison, which must be
+// shown whole (the path rules bound one to MaxPath bytes): two paths that
+// differ only past maxField must never read as one.
+func qWhole(s string) string {
 	quote := s == ""
 	for i := 0; i < len(s) && !quote; i++ {
 		if b := s[i]; b <= ' ' || b >= 0x7f || b == '"' || b == '\\' {
@@ -144,10 +152,7 @@ func q(s string) string {
 		}
 	}
 	if quote {
-		s = strconv.QuoteToASCII(s)
-	}
-	if cut {
-		s += "..."
+		return strconv.QuoteToASCII(s)
 	}
 	return s
 }

@@ -7,7 +7,9 @@
   whose old or new copy holds a byte other than printable ASCII, tab and
   newline (a carriage return or a control byte, say) cannot be shown as
   text and fails the stage with `compare-failed`, naming it; only a removed
-  one is listed as holding bytes that are not shown. Expected
+  one is listed as holding bytes that are not shown. Every path, in the
+  list and in the diff headers, is printed whole and escaped, never cut
+  (a path of a release is at most 255 bytes). Expected
   are a `MANIFEST` whose `id`, `counter` and `commit` lines alone differ,
   each naming its release (a `commit` value that starts with the short
   commit of the release ID), and a unit of `etc/systemd/` that differs only
