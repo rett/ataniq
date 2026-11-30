@@ -6,8 +6,10 @@
   are a `MANIFEST` whose `id`, `counter` and `commit` lines alone differ,
   each naming its release (a `commit` value that starts with the short
   commit of the release ID), and a unit of `etc/systemd/` that differs only
-  by the release ID. With no current release every path is new and
-  unexpected. A comparison that cannot be made whole or shown whole (a read,
+  by the release ID. With no current release there is nothing to show a
+  change against, so a first release is staged only from an archive with
+  a matching `--second-builder-digest` (below); without one the stage fails
+  with `first-release-needs-builder` before it copies anything. A comparison that cannot be made whole or shown whole (a read,
   a bound, a file that no longer matches its sums, a live release that does
   not verify, a line that cannot be written) fails the stage with
   `compare-failed`, before anything is signed, and keeps no copy. A diff is

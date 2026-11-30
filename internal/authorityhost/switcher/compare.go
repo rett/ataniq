@@ -77,11 +77,8 @@ const explainedWhy = "the archive's sha256 is the second builder's"
 // counts is the comparison in one line of numbers, for the summary.
 func (c *comparison) counts() string {
 	n := len(c.changes)
-	switch {
-	case c.explained:
+	if c.explained {
 		return fmt.Sprintf("every change is explained by a matching second build (%d changes, none shown as a diff)", n)
-	case c.liveID == "":
-		return fmt.Sprintf("%d paths, every one new and unexpected: there is no live release", n)
 	}
 	return fmt.Sprintf("%d expected, %d unexpected against the live release %s", n-c.unexpected(), c.unexpected(), c.liveID)
 }
@@ -103,12 +100,11 @@ func (c *comparison) unexpected() int {
 // summary line.
 func (c *comparison) lines() []string {
 	var out []string
-	switch {
-	case c.liveID == "" && c.explained:
+	// A comparison with no live release is made only with a matching second
+	// build (see compareWithCurrent).
+	if c.liveID == "" {
 		out = append(out, fmt.Sprintf("stage: no live release (there is no current): every path of %s is new, and explained by a matching second build", c.newID))
-	case c.liveID == "":
-		out = append(out, fmt.Sprintf("stage: no live release (there is no current): every path of %s is new, and unexpected", c.newID))
-	default:
+	} else {
 		out = append(out, fmt.Sprintf("stage: changes of %s against the live release %s: %d expected, %d unexpected", c.newID, c.liveID, len(c.changes)-c.unexpected(), c.unexpected()))
 	}
 	for _, expected := range []bool{true, false} {
@@ -184,14 +180,23 @@ func notShownWhole(p, bound string) error {
 	return failf(CodeCompareFailed, "the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of %s %s", q(p), bound)
 }
 
+// firstReleaseNeedsBuilder is the failure of a stage of the release id on a
+// host with no live release and no matching second build.
+func firstReleaseNeedsBuilder(id string) error {
+	return failf(CodeFirstReleaseNeedsBuilder, "there is no live release (no current) to compare %s with, so no change of it can be shown: a first release is only checked by a matching second build; give --second-builder-digest HEX, the SHA-256 a second builder printed for the release archive", q(id))
+}
+
 // compareWithCurrent compares the stage staged (as Stage holds it after its
 // checks: its verified sums and its root, the copy) with the release current
 // points at, which it opens to read only, as the switch opens a stored
 // release (openRelease below releases/, every entry trusted by entryTrusted,
 // every file hashed against its own SHA256SUMS), and closes again. No
-// current is a first release: every path of the stage is new and
-// unexpected. A current link that cannot be read, or whose release cannot be
-// opened or verified, is an error, never a first release.
+// current is a first release: every path of the stage is new, and there is
+// nothing to show a diff against, so it is compared only with a matching
+// second build (secondBuilder), which makes every path expected; without one
+// it fails with CodeFirstReleaseNeedsBuilder. A current link that cannot be
+// read, or whose release cannot be opened or verified, is an error, never a
+// first release.
 //
 // secondBuilder says that the SHA-256 of the stage's archive is the one the
 // second builder gave (Stage compares them); then every change is expected
@@ -212,6 +217,9 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 		return nil, compareFailed(err)
 	}
 	if !exists {
+		if !secondBuilder {
+			return nil, firstReleaseNeedsBuilder(staged.id.Name)
+		}
 		return compareReleases(staged, nil, secondBuilder, b)
 	}
 	id, err := s.targetID(target)
@@ -227,7 +235,8 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 }
 
 // compareReleases returns every path that differs between the live release
-// live (nil: there is none) and the stage staged, each classed:
+// live (nil: there is none, which only a matching second build may compare)
+// and the stage staged, each classed:
 //
 //   - Expected: MANIFEST when only its id, counter and commit lines differ
 //     (the old ones naming the live release, the new ones the stage: a
@@ -288,6 +297,9 @@ func (c *comparer) run() (*comparison, error) {
 		return nil, fmt.Errorf("the stage: %w", err)
 	}
 	if c.live == nil {
+		if !c.secondBuilder {
+			return nil, firstReleaseNeedsBuilder(c.staged.id.Name)
+		}
 		for _, p := range sortedKeys(newTree) {
 			ch := change{path: p, kind: changeAdded, folder: newTree[p].folder, why: "no live release to compare with"}
 			c.explain(&ch)

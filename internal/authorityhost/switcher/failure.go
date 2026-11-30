@@ -79,6 +79,12 @@ const (
 // builder made.
 const CodeBuilderDigestMismatch = "builder-digest-mismatch"
 
+// CodeFirstReleaseNeedsBuilder: a stage on a host with no live release (no
+// current) and no --second-builder-digest. With nothing to compare it with,
+// no change of a first release could be shown, so a first release is only
+// checked by a matching second build.
+const CodeFirstReleaseNeedsBuilder = "first-release-needs-builder"
+
 // failure is an error with a stable code and a detail made only of fixed
 // words and identifiers quoted by q.
 type failure struct {

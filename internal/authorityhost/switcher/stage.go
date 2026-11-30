@@ -51,7 +51,11 @@ const maxSummaryUnits = 8
 // differ. With a match every change is expected and shown without a diff
 // (the archive is what the tagged source builds); the summary says which
 // applied. A comparison that cannot be made whole or shown whole fails the
-// stage like any other step, before anything is signed.
+// stage like any other step, before anything is signed. With no live
+// release (no current) there is nothing to show a change against, so a
+// first release is staged only with a digest, which must match; without one
+// the stage fails with CodeFirstReleaseNeedsBuilder before it copies
+// anything.
 //
 // It takes the switch lock shared and opens releases/ to read it only. It
 // never creates the state folder, a lock file, a journal, deploy.json or an
@@ -131,6 +135,19 @@ func (s *Switcher) Stage(arg string) int {
 		return s.stageFailed(err)
 	}
 	s.printf("stage: %s", line)
+	// A first release (no current) has no live release to show a change
+	// against: it is staged only with a second builder's digest, which
+	// must then match (see compareWithCurrent). Refused here, before
+	// anything is copied.
+	if s.cfg.SecondBuilderDigest == "" {
+		_, current, err := readLink(s.baseRoot, "current")
+		if err == nil && !current {
+			err = firstReleaseNeedsBuilder(id.Name)
+		}
+		if err != nil {
+			return s.stageFailed(err)
+		}
+	}
 
 	parent, err := s.openStageParent()
 	if err != nil {

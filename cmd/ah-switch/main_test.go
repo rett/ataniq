@@ -168,7 +168,9 @@ func TestStageUsage(t *testing.T) {
 // release from a relative --from into the stage folder below the root,
 // prints its summary and digest and exits 0; it makes nothing in releases/
 // and no state file, and a later switch from the staged copy switches.
-// A refused stage exits 1 and keeps nothing.
+// A refused stage exits 1 and keeps nothing. On a host with no live
+// release a stage from a folder is refused (first-release-needs-builder):
+// a first release is only checked by a matching second build.
 func TestStageFrom(t *testing.T) {
 	root := t.TempDir()
 	t.Cleanup(func() { makeWritableAll(root) })
@@ -179,43 +181,75 @@ func TestStageFrom(t *testing.T) {
 	hostStops(t, root, health)
 	incoming := t.TempDir()
 	releaseIn(t, filepath.Join(incoming, "0001-aaaaaaa"), "0001-aaaaaaa", 1, health)
+	releaseIn(t, filepath.Join(incoming, "0002-bbbbbbb"), "0002-bbbbbbb", 2, health)
 	t.Chdir(incoming)
+	stage := filepath.Join(root, switcher.StateDir, switcher.StageDir)
+
+	// No live release: refused before anything is copied.
+	code, out, errOut := call("--root", root, "stage", "0001-aaaaaaa", "--from", "0001-aaaaaaa")
+	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: "+switcher.CodeFirstReleaseNeedsBuilder+": ") || !strings.Contains(out, "a first release is only checked by a matching second build") {
+		t.Fatalf("first release: exit %d\n%s%s", code, out, errOut)
+	}
+	if ents, err := os.ReadDir(stage); err == nil && len(ents) != 0 {
+		t.Fatalf("a refused stage kept %v", ents)
+	}
+	fakeNFT(t)
+	code, out, errOut = call("--root", root, "--allow-exec", "--from", "0001-aaaaaaa", "0001-aaaaaaa")
+	if code != switcher.ExitOK {
+		t.Fatalf("switch to the first release: exit %d\n%s%s", code, out, errOut)
+	}
+	if code, out, errOut := call("--root", root, "ack", "--txn", ackTxn(t, out), "--asked", "result seen"); code != switcher.ExitOK {
+		t.Fatalf("ack: exit %d\n%s%s", code, out, errOut)
+	}
 
 	// A refused stage first: the typed id is not the MANIFEST's.
-	code, out, errOut := call("--root", root, "stage", "0001-bbbbbbb", "--from", "0001-aaaaaaa")
+	code, out, errOut = call("--root", root, "stage", "0002-ccccccc", "--from", "0002-bbbbbbb")
 	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: manifest-mismatch") {
 		t.Fatalf("id mismatch: exit %d\n%s%s", code, out, errOut)
 	}
-	stage := filepath.Join(root, switcher.StateDir, switcher.StageDir)
 	if ents, err := os.ReadDir(stage); err != nil || len(ents) != 0 {
 		t.Fatalf("a refused stage kept %v (%v)", ents, err)
 	}
 
-	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", "0001-aaaaaaa")
+	stateBefore := listNames(t, filepath.Join(root, switcher.StateDir))
+	relsBefore := listNames(t, filepath.Join(root, switcher.BaseDir, "releases"))
+	code, out, errOut = call("--root", root, "stage", "0002-bbbbbbb", "--from", "0002-bbbbbbb")
 	if code != switcher.ExitOK {
 		t.Fatalf("exit %d\n%s%s", code, out, errOut)
 	}
-	sums, _ := os.ReadFile(filepath.Join(incoming, "0001-aaaaaaa", "SHA256SUMS"))
+	sums, _ := os.ReadFile(filepath.Join(incoming, "0002-bbbbbbb", "SHA256SUMS"))
 	digest := sha256.Sum256(sums)
-	if !strings.Contains(out, "  digest:           sha256 "+hex.EncodeToString(digest[:])+" of SHA256SUMS") || !strings.Contains(out, "result: staged in "+stage+"/0001-aaaaaaa.") {
+	if !strings.Contains(out, "  digest:           sha256 "+hex.EncodeToString(digest[:])+" of SHA256SUMS") || !strings.Contains(out, "result: staged in "+stage+"/0002-bbbbbbb.") {
 		t.Errorf("output:\n%s", out)
 	}
 	ents, err := os.ReadDir(stage)
 	if err != nil || len(ents) != 1 {
 		t.Fatalf("stages %v (%v)", ents, err)
 	}
-	state, _ := os.ReadDir(filepath.Join(root, switcher.StateDir))
-	if len(state) != 1 || state[0].Name() != switcher.StageDir {
-		t.Errorf("the state folder holds %v", state)
+	if got := listNames(t, filepath.Join(root, switcher.StateDir)); got != stateBefore {
+		t.Errorf("the state folder holds %s, not %s", got, stateBefore)
 	}
-	if rels, _ := os.ReadDir(filepath.Join(root, switcher.BaseDir, "releases")); len(rels) != 0 {
-		t.Errorf("releases/ holds %v", rels)
+	if got := listNames(t, filepath.Join(root, switcher.BaseDir, "releases")); got != relsBefore {
+		t.Errorf("releases/ holds %s, not %s", got, relsBefore)
 	}
-	fakeNFT(t)
 	staged := filepath.Join(stage, ents[0].Name())
-	if code, out, errOut := call("--root", root, "--allow-exec", "--from", staged, "0001-aaaaaaa"); code != switcher.ExitOK {
+	if code, out, errOut := call("--root", root, "--allow-exec", "--from", staged, "0002-bbbbbbb"); code != switcher.ExitOK {
 		t.Fatalf("switch from the stage: exit %d\n%s%s", code, out, errOut)
 	}
+}
+
+// listNames is the names of the folder dir, joined by spaces.
+func listNames(t *testing.T, dir string) string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
 }
 
 // TestStageFromArchive: stage --from FILE.tar reads a release archive in
@@ -238,7 +272,10 @@ func TestStageFromArchive(t *testing.T) {
 	write(t, archive, string(data)+"x", 0o644)
 	stage := filepath.Join(root, switcher.StateDir, switcher.StageDir)
 
-	code, out, errOut := call("--root", root, "stage", "0001-aaaaaaa", "--from", archive)
+	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	sumsDigest, archiveDigest := sha256.Sum256(sums), sha256.Sum256(data)
+	match := hex.EncodeToString(archiveDigest[:])
+	code, out, errOut := call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", match)
 	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: archive-invalid: bytes follow the two zero blocks") {
 		t.Fatalf("trailing byte: exit %d\n%s%s", code, out, errOut)
 	}
@@ -247,17 +284,26 @@ func TestStageFromArchive(t *testing.T) {
 	}
 
 	write(t, archive, string(data), 0o644)
+	// No live release and no second builder's digest: refused.
 	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive)
-	if code != switcher.ExitOK {
-		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: "+switcher.CodeFirstReleaseNeedsBuilder+": ") || strings.Contains(out, "digest:") {
+		t.Fatalf("first release without a digest: exit %d\n%s%s", code, out, errOut)
 	}
-	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
-	sumsDigest, archiveDigest := sha256.Sum256(sums), sha256.Sum256(data)
+	if ents, err := os.ReadDir(stage); err != nil || len(ents) != 0 {
+		t.Fatalf("a refused stage kept %v (%v)", ents, err)
+	}
+	// The second builder's digest is taken for an archive, and compared:
+	// the archive's own passes, any other fails the stage, and one that
+	// is not 64 lowercase hex digits is a usage error.
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", match)
+	if code != switcher.ExitOK || !strings.Contains(out, "stage: the archive's sha256 is the second builder's") {
+		t.Fatalf("--second-builder-digest of the archive: exit %d\n%s%s", code, out, errOut)
+	}
 	for _, want := range []string{
-		"  digest:           sha256 " + hex.EncodeToString(archiveDigest[:]) + " of the archive, " + strconv.Itoa(len(data)) + " bytes",
+		"  digest:           sha256 " + match + " of the archive, " + strconv.Itoa(len(data)) + " bytes",
 		"  sums digest:      sha256 " + hex.EncodeToString(sumsDigest[:]) + " of SHA256SUMS, the bytes a signature covers",
 		"result: staged in " + stage + "/0001-aaaaaaa.",
-		"stage: no live release (there is no current): every path of 0001-aaaaaaa is new, and unexpected\n",
+		"stage: no live release (there is no current): every path of 0001-aaaaaaa is new, and explained by a matching second build\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
@@ -265,13 +311,6 @@ func TestStageFromArchive(t *testing.T) {
 	}
 	if strings.Index(out, "stage: no live release") > strings.Index(out, "  digest:") {
 		t.Errorf("the comparison does not come before the digest:\n%s", out)
-	}
-	// The second builder's digest is taken for an archive, and compared:
-	// the archive's own passes, any other fails the stage, and one that
-	// is not 64 lowercase hex digits is a usage error.
-	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", hex.EncodeToString(archiveDigest[:]))
-	if code != switcher.ExitOK || !strings.Contains(out, "stage: the archive's sha256 is the second builder's") || !strings.Contains(out, "every path of 0001-aaaaaaa is new, and explained by a matching second build") {
-		t.Fatalf("--second-builder-digest of the archive: exit %d\n%s%s", code, out, errOut)
 	}
 	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", anyDigest)
 	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: "+switcher.CodeBuilderDigestMismatch+": ") {

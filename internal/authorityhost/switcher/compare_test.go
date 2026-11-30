@@ -3,6 +3,7 @@ package switcher
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -735,14 +736,29 @@ func TestCompareOverBudget(t *testing.T) {
 	})
 }
 
-// TestCompareNoCurrent: with no current (a first release) every path of the
-// stage is new and unexpected, and nothing is shown of it.
+// TestCompareNoCurrent: with no current (a first release) there is no live
+// release to show a change against: without a matching second build the
+// comparison fails with first-release-needs-builder and gives no list; with
+// one every path of the stage is new and expected, and nothing is shown of
+// it.
 func TestCompareNoCurrent(t *testing.T) {
 	f := newCompareFixture(t)
 	if err := os.Remove(filepath.Join(f.e.root, BaseDir, "current")); err != nil {
 		t.Fatal(err)
 	}
-	c := f.mustCompare(false)
+	c, err := f.compare(false)
+	if c != nil {
+		t.Fatalf("a list: %v", c.lines())
+	}
+	if code, detail := codeOf(err); code != CodeFirstReleaseNeedsBuilder || !strings.Contains(detail, "a first release is only checked by a matching second build") {
+		t.Fatalf("error %v, want %s", err, CodeFirstReleaseNeedsBuilder)
+	}
+	// compareReleases, which compareWithCurrent calls, refuses it too.
+	if c, err := compareReleases(f.openStage(), nil, false, &budget{lim: DefaultLimits, deadline: time.Now().Add(time.Hour), now: time.Now}); c != nil || !strings.Contains(fmt.Sprint(err), CodeFirstReleaseNeedsBuilder) {
+		t.Fatalf("compareReleases: %v, %v", c, err)
+	}
+
+	c = f.mustCompare(true)
 	if c.liveID != "" {
 		t.Fatalf("live %q", c.liveID)
 	}
@@ -754,21 +770,24 @@ func TestCompareNoCurrent(t *testing.T) {
 			return err
 		case rel == "." || rel == SumsFile:
 		case info.IsDir():
-			want["added folder "+filepath.ToSlash(rel)] = false
+			want["added folder "+filepath.ToSlash(rel)] = true
 		default:
-			want["added "+filepath.ToSlash(rel)] = false
+			want["added "+filepath.ToSlash(rel)] = true
 		}
 		return nil
 	})
 	wantChanges(t, c, want)
 	for _, ch := range c.changes {
-		if ch.diff != nil || ch.why != "no live release to compare with" {
+		if ch.diff != nil || ch.why != "no live release to compare with; "+explainedWhy {
 			t.Errorf("%+v", ch)
 		}
 	}
-	if l := c.lines(); l[0] != "stage: no live release (there is no current): every path of "+rel2+" is new, and unexpected" ||
-		l[len(l)-1] != "stage: "+strconv.Itoa(len(want))+" unexpected changes: read each one before signing" {
+	if l := c.lines(); l[0] != "stage: no live release (there is no current): every path of "+rel2+" is new, and explained by a matching second build" ||
+		l[len(l)-1] != "stage: every change is explained by a matching second build" {
 		t.Errorf("lines %q", l)
+	}
+	if got := c.counts(); got != "every change is explained by a matching second build ("+strconv.Itoa(len(want))+" changes, none shown as a diff)" {
+		t.Errorf("counts %q", got)
 	}
 }
 
