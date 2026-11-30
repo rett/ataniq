@@ -886,7 +886,10 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"A change the fixed rules do not explain, with no matching second build, has already failed the stage (compare-failed, naming it), before any passphrase prompt",
 		"every change is explained by the fixed rules",
 		"the content of no file is shown",
-		"a digest that differs from the builder's message means stop",
+		// The digest is compared with the second builder's, never with a
+		// message from the AI host.
+		"Compare the digest with the second builder's HEX, from the second builder's own output, never with a digest a message from the AI host gives",
+		"a digest that differs from the second builder's means stop",
 	} {
 		if !strings.Contains(step4, want) {
 			t.Errorf("DEPLOY.md step 4 does not say %q", want)
@@ -905,7 +908,7 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 	}
 	// The failure rows of the helper's own messages.
 	for _, want := range []string{
-		"ah-fetch --resume ID", "ah-fetch --drop ID", "ah-fetch --clean", "ah-fetch --local FILE.tar ID",
+		"ah-fetch --resume ID", "ah-fetch --drop ID", "ah-fetch --clean", "ah-fetch --second-builder-digest HEX --local FILE.tar ID",
 		"nothing was signed", "stage: FAILED: CODE", "counter-jump", "signature-brought", "not-printable", "compare-failed",
 		"archive-invalid", "bad-mode", "empty-folder", "netproof",
 	} {
@@ -1193,6 +1196,10 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		"`first-release-needs-builder` (the host has no live release: see its row below)",
 		"You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`",
 		"is never replaced: this and every other run of `ID` but `--resume` is refused",
+		// The pull again after a Ctrl-C and the local fallback carry the
+		// digest, and the digest is compared with the second builder's.
+		"To go on later, pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output.",
+		"Bring the archive yourself and run `sudo ah-fetch --second-builder-digest HEX --local FILE.tar ID`, `HEX` typed from the second builder's own output",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("DEPLOY.md lacks %q", want)
@@ -1213,7 +1220,7 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 	// The stage shows no diff, and nothing asks the owner to read one before
 	// signing; the baseline's stage is never staged without the digest.
 	for name, text := range map[string]string{"DEPLOY.md": ahFlat(guide), "README.md": flatReadme} {
-		for _, bad := range []string{"read each one before signing", "no unexpected change", "shows no diff", "escaped diff", "cannot be shown as text", "you may leave it out", "Later pulls do not need one", "the archive digest the builder sent you"} {
+		for _, bad := range []string{"read each one before signing", "no unexpected change", "shows no diff", "escaped diff", "cannot be shown as text", "you may leave it out", "Later pulls do not need one", "the archive digest the builder sent you", "the one the builder sent you", "the builder's message"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("%s still says %q", name, bad)
 			}
