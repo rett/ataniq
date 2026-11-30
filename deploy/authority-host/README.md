@@ -615,7 +615,7 @@ are stopped and decisions stay inhibited, see step 4).
    to stop.
 4. **noaicheck**: the new release's no-AI check runs in its first phase,
    `bin/ah-noaicheck --phase pre --root ROOT --release DIR --require-policy`,
-   and must exit 0 (or 3, notices only) within 5 minutes: before the package step when there is
+   and must exit 0 within 5 minutes: before the package step when there is
    one (a failure then changes nothing), and before the validators on the
    host as it now is. A failure of the second, or of a validator, after a
    package step ran is a failure of a host that changed and that nothing
@@ -625,11 +625,9 @@ are stopped and decisions stay inhibited, see step 4).
    and the environment names they set) and the host's AI binaries and
    credentials, but not the listening ports and the firewall digest: those
    are still the old release's until the reload, and are checked in step
-   8. Any exit status but 0 and 3 is a
+   8. Any other exit status is a
    failure, including the check's own report that it could not finish
-   (`HIT incomplete`) unless the owner waived it: it is never a warning.
-   Exit status 3 (notices and notes only) passes, and the step line says
-   `passed (phase pre) with notices`.
+   (`HIT incomplete`): it is never a warning.
    The switch prints none of the check's `HIT` lines, here or in step 8: a
    failure shows only `noaicheck-failed`, the exit status and `run it by hand
    to see its hits`. The owner reads the lines by running the same
@@ -675,9 +673,8 @@ are stopped and decisions stay inhibited, see step 4).
    mode 0600 in a new temporary folder of mode 0700, and runs
    `bin/ah-noaicheck --phase post --root ROOT --release DIR --require-policy --nft-listing FILE`,
    which checks everything, the live listeners and the loaded firewall
-   against the release's pinned digest included, and must exit 0 (or 3,
-   notices only: the step line says `passed (phase post) with notices`)
-   within 5 minutes; the folder is removed afterwards. A failure, or a failing `nft`
+   against the release's pinned digest included, and must exit 0 within 5
+   minutes; the folder is removed afterwards. A failure, or a failing `nft`
    (`nft-listing-failed`, and the check does not run), goes back as a
    failed health check does, so a release whose units open a new listener
    or set a provider variable is never recorded as `ok`. The check program
@@ -904,12 +901,6 @@ matters to the services.
   --txn ID --asked WORDS` takes it back, and the inhibit stays
   until a healthy switch or `inhibit-clear`. `status` says so while the
   journal is there (`requalify: ...`) and afterwards on the owed outcome.
-  A no-AI check that exits 3 (no hit is a finding: waived incomplete
-  results and notes) passes this requalification in every command, with the
-  notices in its step line; `ah-switch boot`, which settles such a journal
-  when it finds one, also records the outcome as it was decided, owes it
-  with `incomplete: true`, and lets decisions run (see "Boot
-  requalification").
 - Any other end keeps it, with the outcome as its reason: a failure after
   the package step changed the host, a failed recovery, a first switch
   that failed (with its release still `current`), an interrupted package
@@ -950,7 +941,7 @@ each write an atomic rename, synced):
 | A healthy end | Renames the journal over it, then removes it |
 | `recover --discard-journal` | Rewrites it as a plain record of the discard, whatever was there, then sets the journal aside |
 | `inhibit-clear` | Removes it on the owner's word; refused while a journal is there or it holds one |
-| `boot` | With no journal pending, writes its own record when it is not there (or is the record of a boot that did not finish), then removes that record once `current` qualified again (also when its no-AI check reported only notices, which are owed); leaves any other as found. With a journal pending, never writes its own record: the transaction's is written back first, or the plain record beside a journal that cannot be read, as in any command |
+| `boot` | With no journal pending, writes its own record when it is not there (or is the record of a boot that did not finish), then removes that record once `current` qualified again; leaves any other as found. With a journal pending, never writes its own record: the transaction's is written back first, or the plain record beside a journal that cannot be read, as in any command |
 | A failed `boot` | Rewrites its own record with the failure, then runs the host's stop list and owes the failure |
 
 Only the second step of a healthy end, `boot`'s removal of its own
@@ -986,104 +977,34 @@ Before it, a requalification ran only while a journal was open.
   `reload.list`, its `health.cmd` and its post-activation no-AI check
   (`--phase post`, with a new firewall listing; the release's own
   `bin/ah-noaicheck`, never a `--noaicheck` program an earlier switch was
-  given). Only when all of it passed (or the no-AI check reported only notices,
-  below) does it remove the inhibit, and only
+  given). Only when all of it passed does it remove the inhibit, and only
   its own record, which it reads back first: `result: ok; current -> ID,
   qualified since the boot`, exit 0. Every boot does all of it again; a
   qualification is never carried over from an earlier boot.
-- Only a real AI finding stops decisions at boot. The no-AI check is the
-  last step of the qualification, and `ah-noaicheck` marks every hit as a
-  finding, a notice or a note and tells them apart by its exit status (see
-  "The classification" under "The no-AI check"): 1 when a hit is a
-  finding, 3 when there are hits and none is one. A finding is what the
-  check found (an agent binary, installer or runtime, credential path,
-  provider-key variable in a profile, a unit or an environment file,
-  running agent process, forbidden package, or an enabled unit, listening
-  port, firewall difference or outbound proxy target that the release's
-  lists do not allow) and **every incomplete result**: a check that did not
-  finish or could not see a place (the budget of entries, bytes, time,
-  memory or nesting spent, a walk stopped by its depth, an input that is not
-  a regular file, a process list it cannot use, a file or folder it could
-  not read, parse or resolve, a profile that sources a file by a path it
-  cannot resolve, in a function body too, a policy of the release left
-  unset, a pinned digest without a listing), wherever the place lies. A hit
-  of a kind or name the check does not know is a finding too. Only two
-  things are not findings: an installed package that is not in a filled
+- Any finding stops decisions at boot. The no-AI check is the last step of
+  the qualification, and it must exit 0 (see "The classification" under "The
+  no-AI check"). A finding is what the check found (an agent binary,
+  installer or runtime, credential path, provider-key variable in a profile,
+  a unit or an environment file, running agent process, forbidden package,
+  or an enabled unit, listening port, firewall difference or outbound proxy
+  target that the release's lists do not allow) and **every incomplete
+  result**: a check that did not finish or could not see a place (the budget
+  of entries, bytes, time, memory or nesting spent, a walk stopped by its
+  depth, an input that is not a regular file, a process list it cannot use,
+  a file or folder it could not read, parse or resolve, a profile that
+  sources a file by a path it cannot resolve, in a function body too, a
+  policy of the release left unset, a pinned digest without a listing),
+  wherever the place lies. A hit of a kind or name the check does not know
+  is a finding too. **There are no waivers**: the owner fixes the cause of a
+  finding, and the check is a tripwire (see "The classification"). The one
+  thing that is no finding is an installed package that is not in a filled
   `packages.allow` (a note; the list is empty by rule, so this only arises
-  when it is filled all the same) and an incomplete result **the owner
-  waived** (a notice). A finding together with such a hit is still a
-  finding: exit 1, and decisions stay inhibited.
-  When the reload list and the health check passed and the check exits 3,
-  `boot` does **not** stop decisions and does not run the host's stop list.
-  It writes the result into `owed.json` as an outcome of its own
-  (`direction: boot`, `requested: boot`, `result: ok`, `incomplete: true`,
-  the release in `id` and `current_id`, `detail` starting `after the boot,
-  the no-AI check of ID reported only notices and found no AI`), then
-  removes its own inhibit as above, then prints `boot: decisions are not
-  stopped: the no-AI check reported only notices` (only after the inhibit
-  is gone: a boot that crashed before the lift, or could not lift it,
-  never says so), then `boot: outcome owed (boot requalification of ID,
-  transaction RUN): ...` and ends `result: ok; current -> ID, qualified
-  since the boot; its no-AI check reported only notices, which are owed
-  until the owner acknowledges them`, exit 0. `status` shows the same
-  `outcome owed (boot requalification of ID, transaction RUN)` line, with
-  the `ack` that takes it back and the hint to run `ah-noaicheck --phase
-  post` by hand to see the notices. The switch never records the check's
-  output, so the hits are not in `owed.json`. Every switch and rollback is
-  refused while the outcome is owed, so the owner looks first and
-  acknowledges it (`ah-switch ack --txn RUN --asked WORDS`). **There is no
-  seat notice path in the switch today** (the seat's notifier only sends
-  the cards that wait, and nothing connects it to `ah-switch`), so
-  `owed.json`, `status` and `boot`'s output are the notice, and none is
-  invented. A forward switch or rollback does not stop at exit 3 either: its
-  post-activation check passes with the notices in its step line (`passed
-  (phase post) with notices: ...`) and owes nothing; it fails on a finding,
-  an incomplete result nobody waived included. The owner's waiver is the
-  only way to accept an incomplete result, and it is narrow: it applies only
-  to a root-owned file under `/etc` or `/usr` that the check reached with no
-  link on the way and by one name, by the sha256 of the bytes it parsed (see
-  "Waiving an incomplete result"). A file changed after he read it is a
-  finding again, and a budget spent, a depth limit, a required file that is not
-  there, an `XDG_CONFIG_HOME` the check could not use or an input that is not a
-  regular file can never be waived. A file in a home, one reached through a
-  link or by two names, and one in a folder that is not root's are never
-  waived.
-- The outcome is written before the inhibit is lifted, and `decisions run`
-  is said only when no inhibit is there. A crash between the two leaves
-  `boot`'s own inhibit beside the incomplete outcome: until the next boot,
-  `status` and the `ack` output say `decisions stay inhibited until the next
-  boot qualifies current`, never `decisions run`. That sentence is said only
-  when the inhibit that is there is `boot`'s own record; for any other
-  inhibit (a failed switch's, a journal one holds, one that cannot be read)
-  they name it as found, `decisions stay inhibited: decisions.inhibit is
-  there as found (REASON) and is not this boot's`, because no later boot
-  promises to lift it. An `ack` of that outcome
-  takes it back but leaves the inhibit exactly as the boot wrote it (it is
-  not rewritten as a failure, which an `ack` does for a failure owed under
-  a boot's run), so the next boot takes it over, qualifies `current` again
-  and lifts it. Without the `ack` the next boot does the same; a boot whose check reports only the same notices for the same release
-  replaces the earlier boot's outcome that is still owed, so `owed.json` holds one
-  outcome for them, not one per boot (it holds at most 16, and a full file would
-  fail a later healthy boot); a finding, a failed requalification and the outcome
-  of a switch or rollback each still owe their own. When `owed.json`
-  cannot be written, `boot` fails and decisions stay inhibited.
-- The same rule holds where `boot` settles a transaction left open in
-  phase `done` (a switch or rollback that ended healthy and was interrupted
-  before it was settled, then a reboot). `boot` settles it as any command
-  does, qualifying `current` again first; when its no-AI check exits 3 the
-  settlement does not fail the requalification: the outcome as decided
-  (`ok`, or `rolled-back`) is recorded and owed with `incomplete: true`
-  (and no `requalify_failed`), the transaction ends healthy, decisions
-  run, the host's stop list does not run, and the output and `status` say
-  so with the `ack` that takes it back. A finding fails it as before
-  (`requalify_failed`, the host's stop list, decisions stay inhibited). A
-  command other than `boot` that settles the same journal passes exit 3
-  with the notices in its step line and owes nothing for them, and fails
-  on a finding. The result is not journaled: a crash before the outcome is
-  owed qualifies `current` again, which finds the same.
+  when it is filled all the same): the check exits 0 and boot qualifies
+  `current` as it does for a clean host. A forward switch, a rollback and a
+  settling fail on a finding exactly as boot does, and pass a note.
 - When any of it fails (a release that no longer verifies and a switch
   policy that cannot be used included, and a no-AI check that exits with a
-  finding or with any status but 0 and 3), the inhibit is first rewritten
+  finding or with any status but 0), the inhibit is first rewritten
   with the failure (`reason` starting `boot: after the boot,`), before
   anything else of it is done; then the host's stop list runs, since the
   reload may have started a service; then the failure is added to
@@ -1102,8 +1023,7 @@ Before it, a requalification ran only while a journal was open.
   owner runs `inhibit-clear`. `boot`'s own qualification writes nothing
   to `deploy.json`; only when it settles a transaction left open (below)
   does that settlement record the transaction's outcome there, as it does
-  in any command. A check that cannot start, is killed or times out, and a
-  check of an older release that exits 1 for every hit, still fail as before.
+  in any command.
 - An inhibit that is there when `boot` starts stays exactly as found,
   whoever wrote it: a transaction (its outcome, a failed requalification,
   a journal it holds), an earlier failed `boot`, one left for the owner's
@@ -1123,10 +1043,7 @@ Before it, a requalification ran only while a journal was open.
   not finish: exactly the record `boot` writes (its `reason`, a run id in
   `txn` and a `time` in UTC to the second, each as `boot` writes it; a
   record lacking any of them stays as found), with no journal open and no
-  outcome owed under its run (an incomplete outcome, `incomplete: true`,
-  is not a failure and does not count as owed under its run here: a boot
-  that died after writing it and before lifting its record is taken over).
-  Beside a `txn.json` that cannot be read such
+  outcome owed under its run. Beside a `txn.json` that cannot be read such
   a record is not kept: every command rewrites it as the plain record of
   that journal first (above), so a boot after the journal was set aside by
   hand does not lift it. That boot died (a power loss, a time limit)
@@ -1481,8 +1398,8 @@ see its messages. The text of a broken state file is not repeated either.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Switched and healthy (recorded, journal removed), a dry run whose checks passed, `status`, `recover`, `inhibit-clear` or `ack` done (or an `ack` of transactions acknowledged already), a retried request whose settled outcome was `ok`, or a `boot` after which decisions are no longer inhibited (`current` qualified since the boot), a no-AI check at boot that reported only notices included (its result is owed, see "Boot requalification") |
-| 1 | Failed; outside a dry run the outcome is in `deploy.json`, except when the state folder, the switch policy or the host's stop list is not trusted, or `releases/`, `current` or `previous` cannot be read (`state: FAILED`), which records nothing, or when the result is `unresolved`, which leaves the journal for the next command; a `boot` after which decisions stay inhibited (its qualification failed with a finding or any other failure, and is owed, it found an inhibit it did not write, or the transaction it settled did not end healthy) |
+| 0 | Switched and healthy (recorded, journal removed), a dry run whose checks passed, `status`, `recover`, `inhibit-clear` or `ack` done (or an `ack` of transactions acknowledged already), a retried request whose settled outcome was `ok`, or a `boot` after which decisions are no longer inhibited (`current` qualified since the boot) |
+| 1 | Failed; outside a dry run the outcome is in `deploy.json`, except when the state folder, the switch policy or the host's stop list is not trusted, or `releases/`, `current` or `previous` cannot be read (`state: FAILED`), which records nothing, or when the result is `unresolved`, which leaves the journal for the next command; a `boot` after which decisions stay inhibited (its qualification failed and is owed, it found an inhibit it did not write, or the transaction it settled did not end healthy) |
 | 2 | Bad arguments, `--mode` weaker than the switch policy, or a root other than `/` without `--allow-exec`; nothing was done |
 | 3 | Another switch holds the lock, or `status` holds it while a switch is asked for (`flock`, not waited for), or a package step that outlived its switch holds it (said as `surviving helper pid N`); nothing was done |
 | 4 | `boot` found nothing ever deployed (no current release, no release folder, no `deploy.json`, no journal open or held, and no `decisions.inhibit` it cannot read, which may hold one); nothing was run, created or changed, `decisions.inhibit` left as found. A deployed host whose `current` is missing exits 1 |
@@ -1521,7 +1438,7 @@ see its messages. The text of a broken state file is not repeated either.
 | First switch, or the old release missing or no longer verifying, and the new one fails | `current` stays; the host's and the release's stop lists run; `failed` or `failed-recovery`; decisions stay inhibited, across a reboot |
 | `decisions.inhibit` there after a failure | Decision-capable services may run but refuse every decision; a later healthy switch or `inhibit-clear --asked WORDS` removes it |
 | Crash or power loss between the two steps of a healthy end (the journal renamed over `decisions.inhibit`, the inhibit not removed yet) | Decisions are still refused; `inhibit-clear` and `ack` refuse it; the next command writes `txn.json` back from it and settles it as a journal in `done` (next row) |
-| Reboot or crash after a healthy release was decided (`done`) and before it was settled | The next command runs the reload list, health check and post-activation no-AI check of `current` again before removing the inhibit; when any fails, the host's stop list runs, decisions stay inhibited, the outcome stays owed with `requalify_failed`, and that command and every retry of the same request exit 1 until `ack --txn ID --asked WORDS`; a no-AI check that reports only notices (exit 3) does not fail it: `ah-switch boot` records the outcome as decided, owed with `incomplete`, and decisions run; a finding (exit 1, an incomplete result nobody waived included) fails it |
+| Reboot or crash after a healthy release was decided (`done`) and before it was settled | The next command runs the reload list, health check and post-activation no-AI check of `current` again before removing the inhibit; when any fails, the host's stop list runs, decisions stay inhibited, the outcome stays owed with `requalify_failed`, and that command and every retry of the same request exit 1 until `ack --txn ID --asked WORDS` |
 | A stop command fails during the terminal stopping phase | `result: unresolved`, exit 1; the journal stays in `stopping`; every later command runs the stops again and does nothing else until they pass, or `recover --services-stopped` |
 | A link folder cannot be synced | `result: unresolved`, exit 1; the journal stays; nothing is recorded as done until the next command syncs it |
 | `--rollback-to` when `previous` points at a missing release | Refused at counter (`no-previous`) |
@@ -1633,23 +1550,21 @@ ah-noaicheck nft-digest FILE
 It prints one line per hit, `HIT <kind> <path-or-name> [detail]`, a
 `NOTE` line for what is not a hit (a policy that is not enforced, a
 masked unit), `RUN complete` or
-`RUN incomplete`, and a final `ok` with no hit, `FAILED n hit(s)` (n
-findings), otherwise `ok with n notice(s) and m note(s)`; `--json` writes
-the same as one JSON object (with `"complete"` and `"phase"`, a `class` for
-each hit, and a `result` of `ok`, `failed` or `notice`). A field
+`RUN incomplete`, and a final `ok` with no finding or `FAILED n hit(s)` (n
+findings); `--json` writes the same as one JSON object (with `"complete"` and
+`"phase"`, a `class` for each hit, and a `result` of `ok` or `failed`). A field
 that holds anything but printable ASCII is quoted with Go's escapes, so a
 planted file name cannot forge a line. An error message writes every
 path or word that came from the caller (a `--root`, `--release` or
 `--nft-listing` path, a flag as typed) the same way, cut to 512 bytes. It
 never prints a file's content or a variable's value. Every hit is marked:
-`HIT` for a finding, `NOTICE` for an incomplete result the owner waived,
-`NOTE` for an unlisted package. Exit status: 0 clean; 1 a hit that is a
-finding; 3 hits, and none of them a finding (notices and notes only; see
-"The classification"); 2 a usage error or a read error it cannot continue
-past (a missing or invalid list, a root, listing or release folder it
-cannot open). A switch, a rollback, `ah-switch boot` and `ah-release check`
-fail on 1; a status of 3 is a notice: they pass it, and boot owes it (see
-"Boot requalification"). The program that runs it never shows these lines:
+`HIT` for a finding, `NOTE` for an unlisted package. Exit status: 0 clean
+(notes allowed); 1 any finding, every incomplete result included (see "The
+classification"); 2 a usage error or a read error it cannot continue past (a
+missing or invalid list, a root, listing or release folder it cannot open).
+There is no other status. A switch, a rollback, `ah-switch boot` and
+`ah-release check` fail on anything but 0 (see "Boot requalification"). The
+program that runs it never shows these lines:
 `ah-switch` prints only that the check failed (`noaicheck-failed`, with `run
 it by hand to see its hits`) and `ah-release check` only a code
 (`noaicheck-hit`, `noaicheck-exit`), so the hits of a refused release are
@@ -1670,158 +1585,30 @@ their place is a read error, not a wait.
 
 ### The classification
 
-Every hit is a finding, and the exit status is 1, unless it is
-
-- a **note**: an installed package that is not in a filled
-  `packages.allow` (`NOTE package NAME not-allowed`); or
-- a **notice**: an incomplete result the owner waived (`NOTICE ...`).
+Every hit is a finding, and the exit status is 1, unless it is a **note**:
+an installed package that is not in a filled `packages.allow` (`NOTE package
+NAME not-allowed`). There is nothing else: no waiver, no notice, no other
+exit status. The owner fixes the cause of a finding.
 
 A finding is what the check found (`binary`, `tool`, `credential`, `env`,
 `process`, `unit`, `port`, `nft`, `proxy` and a forbidden `package`) and
-every incomplete result: `HIT incomplete budget` (entries, bytes, time,
+**every incomplete result**: `HIT incomplete budget` (entries, bytes, time,
 memory, nesting), a walk's `depth`, `HIT incomplete input NAME`, `HIT
 incomplete proc ...`, `proc-access` and `proc-identity`; `HIT unreadable`,
 `HIT unit-link`, `HIT policy`; `HIT incomplete env-source`, `env-syntax`,
 `env-file`, `env-xdg`, `path`, `release-syntax`, `caddy-import`, `caddy-import-depth`
 (an import chain stopped at 8 levels), `packages`, `nft listing-missing`,
 and an entry whose `type`, `no-name` or `header` cannot be found. A source in a function body in a startup file that the
-check cannot resolve is `HIT incomplete env-source FILE` too, no longer a
-`NOTE deferred-source`. A hit of a kind or a name the check does not know
-is a finding: unknown inhibits. Where a file lies makes no incomplete result
-a lesser one; only a waiver of a root-owned file under `/etc` or `/usr` (next
-section) accepts one.
+check cannot resolve is `HIT incomplete env-source FILE` too. A hit of a kind
+or a name the check does not know is a finding: unknown inhibits. Where a
+file lies, and who owns it, makes no incomplete result a lesser one: a shell
+startup file is read in some user's context and can route around any rule that
+depends on where it lives.
 
-### Waiving an incomplete result
-
-The owner can waive an incomplete result that is about **one file**, in
-`/etc/authority-host/noaicheck-waivers`. The file and every folder above it
-must be owned by root and not writable by group or others, and no link; the
-check reads it from the descriptor whose owner and mode it checked, as it
-reads the switch policy. A line is
-
-```
-REASON PATH SHA256
-```
-
-with single spaces: `REASON` is the word of the hit that says why the check
-is not complete, and no other: `unreadable` for `HIT unreadable /path ...`,
-and for `HIT incomplete NAME /path` the NAME, one of `path`, `env-syntax`,
-`env-source` and `release-syntax` (not the word `incomplete`: a line names the
-reason, so a waiver for one reason covers no other reason for the same file;
-`env-file`, `env-xdg` and `caddy-import` are never waivable, see below); `PATH` is the exact path of the file the hit
-is about (the path of `HIT unreadable /path ...` and the last word of `HIT
-incomplete env-source /path`), a clean absolute path with no space, quote or
-backslash; `SHA256` is the 64 lower-case hexadecimal digits of the bytes of
-that file, the first field of `sha256sum`'s output. Blank lines and lines
-that start with `#` are allowed, and nothing else (no tab, carriage return,
-indentation, trailing space, comment after a field, reason and path named
-twice; at most 64 KiB; a final newline). One bad line makes the whole file
-malformed, and nothing it names is waived.
-
-What a line pins is the bytes the check **itself read** from the file in the
-run (the profile it parsed, the unit, the Caddyfile, the environment file),
-not a second read made when the report is built, so a file swapped back to
-the waived content after the check parsed another cannot be waived, and a
-path the check read twice with different bytes waives nothing. For `HIT
-unreadable ... file too large` the check hashes the whole file, up to 8 MiB;
-any other unreadable hit has no hash and cannot be waived. A line waives only
-the hit that logged read gave: the log keeps, with each read, the hit it gave
-(the reason and the detail), and a hit at the same path from anything else (a
-walk, a folder's open, the release tree's failure) is never waived and marks
-the path as conflicting, so that no line waives anything at it. A hit about a
-required file that is not there (`env-file`, `caddy-import`) has no file to
-hash and is never waivable.
-
-**The rule is narrow.** A line waives a hit only when all of these hold:
-
-- the path of the hit is **the exact spelling the check followed to read the
-  file**, never a cleaned or resolved one: it is absolute, has no `.`, `..` or
-  empty part (no `//`, no trailing `/`), and is under `/etc` or `/usr`. The
-  check reads a `..` after a link as the kernel does, out of the folder the
-  link names, and names the file by that spelling; a waiver line is a clean
-  path and cannot name it. Every path the check builds from another (a
-  source name, a home's startup files, a relative Caddy import, a glob or a
-  walk below a folder) is built from the spelling of its parent, a home as it
-  is configured in `/etc/passwd`, never from a resolved folder; two homes that
-  reach one folder by different spellings are two homes, whichever comes first
-  in `/etc/passwd`, and what is below it has the name of each;
-- no part of that spelling is a symbolic link (an lstat walk of exactly that
-  path, from the root down, finds none): not as the file, and not as a folder
-  of its path, a startup folder, an import's folder or a home that is itself a
-  link included (its files keep the link in their names, and none of them is
-  waived);
-- the file was reached by **one name** (the same file reached again by another
-  name, say a user's startup link to a file a trusted path names, is not waived
-  under either name);
-- every folder from the root down and the file itself are owned by root and not
-  writable by group or others (the waiver file's own folders must be as plain);
-  and
-- the sha256 of the bytes the check parsed is the line's.
-
-Nothing is followed, aliased or judged name by name. A hit about a file that is
-reached through a link, by two names, outside `/etc` and `/usr` (a profile in a
-home such as `/home/user/.bashrc`, a release folder) or in a folder that is
-not root's stays a finding, and the report says why in a note: `NOTE waiver not
-applied, REASON: PATH`, where REASON is `the file is not under /etc or /usr`,
-`a link is on the way to the file`, `the file is reached by two names` or `the
-file or a folder above it is not owned by root, or is writable by group or
-others`. A hit names the path its file was reached by, as spelled, so a line
-for a link's target does not waive the link's hit (the hit does not name the
-target), and a hit whose spelling is unclean (`/etc/./x`, `/etc/a/../x`) has
-no line that names it. The
-owner fixes the file, not the waiver: he removes the profile in the home, makes
-the link a plain file, or names the file by its own path, and writes the line
-for that path. A legitimate file that a distribution reaches only through a link
-cannot be waived; list the hits the check shows today (`ah-noaicheck --phase
-post`, see "After a package update, before a reboot") before relying on a waiver.
-An access control list or a capability that lets another user write one of the
-folders or the file is not seen.
-
-**Waiving `env-source` or `path` accepts whatever the unresolved source or
-PATH folder reaches when the file runs.** The line pins the file's own bytes,
-not what `. "$(cmd)/x.sh"` or `PATH=$X:$PATH` leads to at login; the check
-never read that. Waive such a file only when its owner (root) has read it and
-knows what the source resolves to. A line covers only an incomplete result
-that comes from the file's own bytes: a result that depends on a value a
-home's user gave (an `XDG_CONFIG_HOME` that holds `*`, `?`, `[`, a space, a tab or a newline) is that
-user's file's `HIT incomplete env-xdg`, which no line covers, and never the
-file's that sources below it.
-
-The owner writes a line **after he read the file himself**, as root, from a
-copy that nobody else can change (the hash and the reading are of the same
-bytes). The recipe **replaces** the line for the same reason and path and never
-appends a second one (two lines with one reason and path make the whole file
-malformed, and nothing it names is waived): it filters the old line out with
-`grep -v -F`, adds the new one and installs the result as the root-owned file:
-
-```
-f=/etc/profile.d/x.sh
-w=/etc/authority-host/noaicheck-waivers
-d=$(mktemp -d /root/waive.XXXXXX)
-cp -p "$f" "$d/copy"
-less "$d/copy"
-sha=$(sha256sum "$d/copy" | cut -d' ' -f1)
-{ test ! -e "$w" || grep -v -F -e "env-source $f " "$w"; } > "$d/new"
-printf 'env-source %s %s\n' "$f" "$sha" >> "$d/new"
-install -m 0644 -o root -g root "$d/new" "$w"
-rm -r "$d"
-```
-
-(use the reason word of the hit; `unreadable` for a `HIT unreadable /path`
-line; a file that changed needs its line replaced, which the recipe does). The next check prints `NOTICE incomplete env-source
-/etc/profile.d/x.sh` in place of the `HIT`. Any change of the file (its
-sha256 differs), a missing file, or a waiver file that is not trusted or does
-not parse makes the hit a finding again, at boot and at a switch; a waiver
-file that is there and cannot be used is itself `HIT incomplete waivers
-untrusted`, `malformed` or `unreadable`. A waiver file that is not there is no
-finding. Never waivable, because no file pins them: the budget (entries,
-bytes, time, memory, nesting), a walk's depth, an import chain stopped at its
-depth bound (`caddy-import-depth`), a required file that is not there
-(`env-file`, `caddy-import`), an `XDG_CONFIG_HOME` the check could not use
-(`env-xdg`: whether the folders below it were scanned depends on other files,
-not on the bytes of the one that sets it), an input that is not a regular file,
-the process list, the package database, the firewall listing, a unit link, a
-policy of the release and the waiver file itself.
+The check is a **tripwire** for the owner's own mistakes and for drift. It does
+not stop a local account that wants to hide a tool. What it guarantees is that
+a direct AI finding always stops decisions at boot and fails a switch, and
+that anything the check does not know is a finding.
 
 ### After a package update, before a reboot
 
@@ -1843,37 +1630,27 @@ rm -r "$d"
 
 It prints one line per hit and the exit status:
 
-- `0`, or `3` (notices and notes only, each waived or harmless): reboot. With 3
-  the boot passes the same notices and owes them (see "Boot requalification");
-  read the `NOTICE` lines once.
+- `0`: reboot. A `NOTE` line (an unlisted package) is no finding.
 - `1`: a `HIT` stops the boot's decisions. Read each `HIT` line, and do not
-  reboot until the check exits 0 or 3. What to do with a line:
+  reboot until the check exits 0. **Fix the cause of every finding**; nothing
+  accepts one. What to do with a line:
   - a real finding (an agent binary, a credential path, a provider-key variable,
     a package from the forbidden list): remove it, then find out how it got
     there.
-  - `HIT incomplete env-source`, `env-syntax`, `path`, `release-syntax` or
-    `HIT unreadable ... file too large` about a file **under `/etc` or `/usr`**
-    that is a plain file you can reach without a link: read it yourself, and if
-    it is the package's and harmless, write its line with the recipe of
-    "Waiving an incomplete result" (the hash is of the file as the check parsed
-    it, so write it after the update, and again after the next update changes
-    the file). Run the check again.
-  - the same hit about a file in a home, one reached through a link or by two
-    names, or one in a folder that is not root's: the check says so in a `NOTE
-    waiver not applied, ...: PATH` line. No waiver applies: fix the file (remove
-    it from the home, replace the link by a plain file, name the file by its own
-    path, make the folder root's) and run the check again.
+  - `HIT incomplete env-source`, `env-syntax`, `path` or `release-syntax`, or
+    `HIT unreadable ...`: the check could not read or resolve what the file
+    names. Change the file (a plain `PATH` or a literal path in place of a
+    built one, an `eval` or a glob option taken out, a file made readable), or
+    remove it, and run the check again. A package whose profile cannot be read
+    by the check is not installed on this host.
   - `HIT incomplete budget`, `depth`, `input`, `proc`, `env-file`, `env-xdg`,
-    `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy` or a
-    `HIT incomplete waivers ...`: never waivable. Fix what it names (a tree too
-    wide or deep, a missing file or listing, an unusable waiver file) and run the
-    check again.
+    `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy`:
+    fix what it names (a tree too wide or deep, a missing file or listing) and
+    run the check again.
 - `2`: a usage error or an unreadable root, listing or release; fix the command.
 
-The check is a tripwire for the owner's own mistakes and for drift: it does not
-stop a local account that wants to hide a tool. This run covers the check
-only, not the reload list and the health check that `ah-switch boot` runs
-before it.
+This run covers the check only, not the reload list and the health check that
+`ah-switch boot` runs before it.
 
 ### Phases
 
@@ -1957,7 +1734,7 @@ before it.
     is not there is `HIT incomplete caddy-import <path>`, a placeholder
     or a relative path with a separator in an `import`, is incomplete too
     (`release-syntax <file>`), a file past 8 levels is `HIT incomplete
-    caddy-import-depth <file>` (never waivable), and one that cannot be read is `HIT unreadable`: the
+    caddy-import-depth <file>`, and one that cannot be read is `HIT unreadable`: the
     import is a pass only when the file was read. The release's own files
     are not given the upstream scan.
 
@@ -1989,14 +1766,8 @@ What is complete and what is not, plainly:
   covers, listed below, to the end, with every policy of the release
   enforced, and no hit says otherwise.
 - Incomplete, and a failure: anything the check had to cover but could
-  not is a hit, so the run says `RUN incomplete`, and exits 1: that hit is
-  a finding unless the owner waived it (then `NOTICE`, `RUN incomplete`,
-  and exit 3 when nothing else is a finding); the budget spent, a depth
-  limit, an import chain stopped at its depth bound, a required file that is
-  not there, an input, the process
-  list, the package database, the firewall listing, a unit link and a policy
-  of the release cannot be waived (see
-  "The classification" and "Waiving an incomplete result"). These are `HIT incomplete ...`,
+  not is a hit, so the run says `RUN incomplete`, and exits 1: every such
+  hit is a finding (see "The classification"). These are `HIT incomplete ...`,
   `HIT unreadable ...`, `HIT unit-link ...` and `HIT policy ...`. A run
   never prints one of them together with `RUN complete`. Nothing is
   skipped silently.
@@ -2015,10 +1786,10 @@ The `HIT incomplete` lines:
 | `HIT incomplete env-syntax <file>` | a file whose syntax the check cannot parse, or an `EnvironmentFile=` it cannot resolve |
 | `HIT incomplete env-source <file>` | a profile sources a file by a path the check cannot resolve |
 | `HIT incomplete release-syntax <file>` | a front-end configuration file of the candidate release (`pre`, `post`) or a file it imports holds a placeholder the check cannot read, is Caddy JSON that does not parse, or has an `import` whose path the check cannot follow (a placeholder, a relative path with a separator) |
-| `HIT incomplete caddy-import <path>` | a file a Caddyfile of the candidate release imports (`pre`, `post`) that is not there (no waiver covers it: no file was read) |
-| `HIT incomplete caddy-import-depth <file>` | an import nested deeper than 8 levels (the file at the bound is named; the files beyond it are never read; no waiver covers it) |
-| `HIT incomplete env-xdg <file>` | a startup file sets `XDG_CONFIG_HOME` to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved (no waiver covers it: whether the folders below it were scanned depends on other files, not on the bytes of this one); a value with `*`, `?`, `[`, a space, a tab or a newline in it is one the check cannot resolve a source below, and the file that gives it gets the hit, never a root file that sources below it |
-| `HIT incomplete env-file <path>` | a required `EnvironmentFile=` (no leading `-`) that is not there, or a required glob that matches nothing (no waiver covers it: no file was read) |
+| `HIT incomplete caddy-import <path>` | a file a Caddyfile of the candidate release imports (`pre`, `post`) that is not there |
+| `HIT incomplete caddy-import-depth <file>` | an import nested deeper than 8 levels (the file at the bound is named; the files beyond it are never read) |
+| `HIT incomplete env-xdg <file>` | a startup file sets `XDG_CONFIG_HOME` to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved; whether the folders below it were scanned depends on other files, not on the bytes of this one; a value with `*`, `?`, `[`, a space, a tab or a newline in it is one the check cannot resolve a source below, and the file that gives it gets the hit, never a root file that sources below it |
+| `HIT incomplete env-file <path>` | a required `EnvironmentFile=` (no leading `-`) that is not there, or a required glob that matches nothing |
 | `HIT incomplete path <file>` | a PATH setting whose folder the check cannot resolve |
 | `HIT incomplete proc <why>` | no usable `/proc`: missing, unreadable, without processes, or listing processes of which not one name or executable could be read (`no-identity`) |
 | `HIT incomplete proc-access <n>` | run as another user than root, `n` processes refused their name or executable |
@@ -2168,16 +1939,16 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   folder too. A value the check cannot resolve, or one a sourced file
   gives (too late: the sources are resolved first), or one with `*`, `?`, `[`, a space, a tab or a newline
   in it (a source below it cannot be matched), is
-  `HIT incomplete env-xdg <file>` for the file that gives it, which no waiver
-  covers: whether the folders below that variable were scanned depends on
-  other files, not on the bytes of the one that sets it. A root file that
-  sources below such a folder is not blamed for it. Any other
+  `HIT incomplete env-xdg <file>` for the file that gives it: whether the
+  folders below that variable were scanned depends on other files, not on the
+  bytes of the one that sets it. A root file that sources below such a folder
+  is not blamed for it. Any other
   source at the top level or in a top-level loop (a relative path,
   another variable, a command substitution, an array) is
   `HIT incomplete env-source <file>`. A source in a function body runs
   only when the function is called, not at login: one the check can
   resolve is read, and one it cannot is `HIT incomplete env-source
-  <file>` too, a finding unless the owner waived that file.
+  <file>` too.
 
   A unit or manager file is read by its `Environment=`,
   `DefaultEnvironment=`, `ManagerEnvironment=` and `PassEnvironment=`
@@ -2236,7 +2007,7 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   by rule, so the check prints `NOTE packages not enforced` and any other
   package is only that note. If it is filled all the same, a package not
   in it is printed as `NOTE package NAME not-allowed` in `post` and `full`,
-  a note that is no finding (exit 3; boot only notifies); a forbidden
+  a note that is no finding (exit 0); a forbidden
   package is always a hit and a finding. The database is the evidence for both, and forbidden packages
   are checked either way, so a database the
   check cannot use is incomplete, never a pass and never a finding: no
@@ -2286,9 +2057,8 @@ lookups. Only then the open-ended walks (`/usr/local`, `/opt`, the
 home's tool manager folders and every home as a whole), the listening ports
 and the firewall digest. A tree that is nested or wide enough to spend the
 run's budget cannot make the check skip a running agent, a forbidden package
-or a planted binary: it adds `HIT incomplete budget LIMIT` (a finding that no
-waiver covers) to the hits, and the report still lists what the direct tests
-found.
+or a planted binary: it adds `HIT incomplete budget LIMIT` to the hits, and
+the report still lists what the direct tests found.
 
 The lists in `share/`, one entry per line, `#` comments and blank lines
 ignored; a line with a path separator (except between the components of a
@@ -2335,12 +2105,10 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
   `HIT incomplete env-syntax`, and so is one in a user unit for a home
   without a known user id.
 - A profile that sources files by a run-time variable, at its top level or
-  in a function body, is `HIT incomplete env-source` on every run, a
-  finding unless the owner waived that file. The packaged bash-completion
-  library is one, so the host does not install it. This is accepted: the
-  library is outside the host's package baseline, and a host that has
-  it fails the check, never passes it, unless the owner read its files and
-  waived them.
+  in a function body, is `HIT incomplete env-source` on every run. The
+  packaged bash-completion library is one, so the host does not install it.
+  This is accepted: the library is outside the host's package baseline, and a
+  host that has it fails the check, never passes it.
 - The enabled-unit check (`unit`) takes an entry of a dependency folder
   as masked when the file its link leads to is a mask (a link to
   `/dev/null` or an empty file), even when a folder of higher
@@ -2353,22 +2121,12 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
 - Run by hand as an ordinary user it cannot read other users' processes
   or folders; it says so (`HIT incomplete proc-access`, `HIT unreadable`)
   rather than pass.
-- An incomplete result is a finding wherever it is: only the owner's
-  waiver of a root-owned, link-free file under `/etc` or `/usr`, by its sha256,
-  accepts one (see "Waiving an incomplete result"). A waiver is trusted as far
-  as the file and the folders above it are root's (owner and mode, read as the
-  check runs; an access control list or a capability that lets another user
-  write them is not seen), and it accepts what the check could not read in a
-  file the owner read, not what that file does when it runs; waiving
-  `env-source` or `path` accepts whatever the unresolved source or PATH folder
-  reaches, which nothing pins.
+- An incomplete result is a finding wherever it is, and nothing accepts one.
 - The check is a **tripwire** for the owner's own mistakes and for drift. It
   does not stop a local account that wants to hide a tool. What it guarantees
   is that a direct AI finding always stops decisions at boot and fails a
-  switch, that such an account cannot turn its own file into a notice (a
-  waiver applies only to a root-owned, link-free file under `/etc` or `/usr`),
-  and that anything the check does not know is a finding. A local account that
-  makes the check fail is accepted: the check fails closed.
+  switch, and that anything the check does not know is a finding. A local
+  account that makes the check fail is accepted: the check fails closed.
 
 ## The release builder
 

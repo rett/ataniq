@@ -10,5 +10,4 @@
   tool manager folders included), and read the ports and the firewall. A
   nested or oversized tree that spends the run's budget can no longer make
   the check skip a running agent, a forbidden package or a planted binary: the
-  report lists them and ends with `HIT incomplete budget`, a finding that no
-  waiver covers.
+  report lists them and ends with `HIT incomplete budget`.
