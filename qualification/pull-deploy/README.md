@@ -82,9 +82,10 @@ once, when bpftool is installed: recorded, not checked.
 What it cannot prove: netproof reads the programs attached to the unit's own
 cgroup, their types, ids, tags and names; that they are systemd's and let
 through only the allowed address rests on the settings check, which 2a to 2d
-exercise. In 2a the settings check refuses (`IPAddressDeny is ""`) before the
-kernel is asked, so the count of 0 shows only in what the unit's cgroup holds;
-1a is the proof that the query layout returns real programs. Step 4 shows the
+exercise. In 2a the settings check refuses (`IPAddressDeny is ""`) before any
+kernel query is made, so 2a shows only that the settings check refuses a unit
+without `IPAddress` lines; 1a is the proof that the query layout returns real
+programs. Step 4 shows the
 filters at work for the addresses it tries, not for every address.
 
 ## The test network and export
@@ -120,6 +121,67 @@ makes: `/opt/authority-host`, `/etc/authority-host`, `/var/lib/authority-host`,
 `/run/ah-fetch`, `/var/lib/ah-qualify`, the user `ah-releases`, the link
 `ahq0`, the two addresses, or a listener on port 22022. The script refuses
 otherwise, before it makes anything.
+
+The machine must also have an nftables ruleset loaded, as an authority host
+does: the release pins the ruleset's digest, and `ah-release baseline` takes
+the listing of `nft list ruleset` as an input. A fresh machine has none, and an
+empty ruleset stops step 5 at the baseline with `FAIL: input-empty an input
+file holds no entry: nft`; the script's preflight refuses, before it makes
+anything, when `nft list ruleset` prints nothing. Load a minimal default-deny
+ruleset first, for example, as root (`nft -f FILE`):
+
+```
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+  }
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+  chain output {
+    type filter hook output priority 0; policy accept;
+  }
+}
+```
+
+Load it before step 4 of the steps below, and leave it as it is while the run
+goes: step 5 reads it into the release's allowlists.
+
+### A container on a development host
+
+The development host is itself an AI host, so step 5a rightly finds AI tools
+there and step 5 cannot pass on it. A development host can still run all 16
+checks, with the unchanged `qualify.sh --run`, inside a throwaway
+systemd-nspawn container on it, the container being the scratch machine. In
+this sketch ROOT is a new folder for the container's root and NAME its machine
+name; run it as root.
+
+1. Make the root with pacman from a configuration file CONF that holds
+   `[options]` and only `[core]` and `[extra]`, with the system's mirrorlist
+   (make `ROOT/var/lib/pacman` first):
+
+   ```
+   mkdir -p ROOT/var/lib/pacman
+   pacman --config CONF --disable-sandbox -r ROOT -Sy --needed base openssh nftables iproute2
+   ```
+
+2. Boot it, under a transient unit of your own, with the three capabilities.
+   Without `CAP_BPF`, `CAP_NET_ADMIN` and `CAP_PERFMON` the netproof inside
+   gets `EPERM` from the kernel and fails closed, so the checks that need the
+   query cannot pass:
+
+   ```
+   systemd-run --unit=UNIT systemd-nspawn -bD ROOT -M NAME --network-veth --capability=CAP_BPF,CAP_NET_ADMIN,CAP_PERFMON
+   ```
+
+3. Enter it with `machinectl shell NAME`, copy in the files of step 2 of the
+   steps below under `ROOT` (for example into `ROOT/root/pull-qualify/`),
+   load the ruleset above, and run steps 3 to 5 of the steps below inside. The
+   evidence lands at `ROOT/root/pull-qualification/RUNID` on the host.
+
+4. Afterwards, `machinectl poweroff NAME` and remove ROOT.
 
 ## Steps
 

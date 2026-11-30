@@ -14,4 +14,8 @@
   view is recorded once, and everything the run made is removed on exit or
   on a signal. `--dry` prints every step with its exact command and
   `--self-test` prints the units and commands; neither runs anything, and
-  they are the only modes an agent runs.
+  they are the only modes an agent runs. The scratch machine must have an nftables ruleset loaded,
+  as an authority host does, and `--run` refuses before it makes anything
+  when `nft list ruleset` prints nothing; the guide gives a minimal
+  default-deny ruleset and a systemd-nspawn container route for a
+  development host that has AI tools.
