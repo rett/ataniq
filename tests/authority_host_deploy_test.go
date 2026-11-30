@@ -838,20 +838,22 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		}
 		last = i
 	}
-	// The bootstrap's comparison does not block; only the first pull needs a
-	// matching second build, because the stage refuses a first release
-	// without one (first-release-needs-builder), and step 4 says so plainly.
+	// The bootstrap's comparison does not block; every pull needs a matching
+	// second build, because the stage refuses a first release without one
+	// (first-release-needs-builder) and any change but the fixed ones
+	// (compare-failed), and step 4 says so plainly.
 	for _, bad := range []string{"must compare a second builder", "required: a second builder", "refuses without a second builder"} {
 		if strings.Contains(flat, bad) {
 			t.Errorf("DEPLOY.md makes the second builder a gate of the bootstrap: %q", bad)
 		}
 	}
-	if !strings.Contains(step2, "A host without a second builder goes on with the bootstrap, on the trust above; its first pull, though, needs one (step 4).") {
-		t.Error("DEPLOY.md step 2 does not say that the first pull needs a second builder")
+	if !strings.Contains(step2, "A host without a second builder goes on with the bootstrap, on the trust above; every pull, though, needs one (step 4).") {
+		t.Error("DEPLOY.md step 2 does not say that every pull needs a second builder")
 	}
 	for _, want := range []string{
-		"The first pull needs a second build.",
-		"the stage refuses it with first-release-needs-builder unless you give --second-builder-digest HEX and the archive has that very digest: a first release is checked only by a matching second build",
+		"Every pull needs a second build.",
+		"is refused (compare-failed, or first-release-needs-builder) unless you give --second-builder-digest HEX and the archive has that very digest",
+		"rebuilds the tag with the same inputs and prints the line archive ID.tar (N bytes) sha256 HEX",
 		"sudo ah-fetch --second-builder-digest HEX ID",
 	} {
 		if !strings.Contains(step4, want) {
@@ -881,9 +883,9 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"yes when it asks switch to ID now?",
 		"the ack, yourself, in your own words",
 		"never prints, types or logs the ack",
-		"A changed program of bin/ is shown only as changed: it is expected only when you ran with --second-builder-digest HEX, the digest a second builder printed, and the stage found that the archive has that very digest",
-		"no unexpected change",
-		"N unexpected changes: read each one before signing",
+		"A change the fixed rules do not explain, with no matching second build, has already failed the stage (compare-failed, naming it), before any passphrase prompt",
+		"every change is explained by the fixed rules",
+		"the content of no file is shown",
 		"a digest that differs from the builder's message means stop",
 	} {
 		if !strings.Contains(step4, want) {
@@ -1155,17 +1157,19 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		// InterruptOnResumeKeepsNothing), so the new pull is not refused.
 		"On `sudo ah-fetch --resume ID`, Ctrl-C at either prompt removes the kept stage, its archive `/var/lib/ah-fetch/ID.tar` and its marker `ID.kept` as well",
 		// An empty value of a flag is refused, and the digest's row says
-		// what a match does now: every change expected, no diff (not only a
-		// program of bin/), and a first release needs one.
+		// what a match does now: every change expected (not only a program
+		// of bin/); without one only the fixed changes, and a first release
+		// needs one.
 		"the helper refuses any other shape, an empty value included, exit 2",
-		"when it is, every change is expected and the stage shows no diff",
-		"On a host with no live release the stage refuses a release without it (`first-release-needs-builder`)",
+		"when it is, every change is expected (see",
+		"Without it the stage refuses every change but the fixed ones (`compare-failed`",
+		"on a host with no live release it refuses the release (`first-release-needs-builder`)",
 		// The row of unit-env-missing names the specifier case.
 		"an `EnvironmentFile=` path holds a specifier the switch does not resolve",
 		"the signed stage, the fetched archive and the work folder are removed, and nothing is switched",
 		"every change is explained by a matching second build",
 		"`stage: FAILED: builder-digest-mismatch: ...`",
-		"`stage: FAILED: compare-failed: ...`",
+		"`stage: FAILED: compare-failed: the comparison with the live release is incomplete, so nothing may be signed: ...`",
 		"`stage: FAILED: unit-env-missing: ...`",
 		"do not sign",
 		"--second-builder-digest HEX",
@@ -1179,12 +1183,16 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 			t.Errorf("README.md lacks %q", want)
 		}
 	}
-	// A first release needs a matching second build; a file outside bin/
-	// that is not plain text fails the comparison; a path is never cut.
+	// A first release needs a matching second build; any change but the
+	// fixed ones fails the comparison without one, and its row says what to
+	// do; a path is never cut.
 	for _, want := range []string{
 		"| `ah-fetch`, stage | `stage: FAILED: first-release-needs-builder: ...` |",
-		"`stage: FAILED: compare-failed: ...` naming a path that `cannot be shown as text`",
+		"| `ah-fetch`, stage | `stage: FAILED: compare-failed: CHANGE is not one of the fixed changes ..., so nothing may be signed without a matching second build`",
+		"then pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output (for the baseline of step 3, give it to `ah-switch stage`)",
 		"`first-release-needs-builder` (the host has no live release: see its row below)",
+		"You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`",
+		"is never replaced: this and every other run of `ID` but `--resume` is refused",
 	} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("DEPLOY.md lacks %q", want)
@@ -1193,13 +1201,22 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 	flatReadme := ahFlat(readme)
 	for _, want := range []string{
 		"the stage refuses the release with first-release-needs-builder unless a matching --second-builder-digest HEX is given, so a first release is checked only by a matching second build",
-		"cannot be shown as text and fails the stage with compare-failed",
+		"An unexpected change fails the stage with compare-failed, naming it",
 		"is printed whole, escaped, never cut",
 		"| first-release-needs-builder |",
-		"ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX",
+		"ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX, HEX typed from the second builder's own output: the archive's SHA-256 that an independent rebuild of the tag printed, never a digest the AI host sent",
 	} {
 		if !strings.Contains(flatReadme, want) {
 			t.Errorf("README.md does not say %q", want)
+		}
+	}
+	// The stage shows no diff, and nothing asks the owner to read one before
+	// signing; the baseline's stage is never staged without the digest.
+	for name, text := range map[string]string{"DEPLOY.md": ahFlat(guide), "README.md": flatReadme} {
+		for _, bad := range []string{"read each one before signing", "no unexpected change", "shows no diff", "escaped diff", "cannot be shown as text", "you may leave it out", "Later pulls do not need one", "the archive digest the builder sent you"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s still says %q", name, bad)
+			}
 		}
 	}
 	if strings.Contains(guide, "when it is, a changed program of `bin/` is expected") {
