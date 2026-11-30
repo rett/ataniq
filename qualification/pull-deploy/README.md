@@ -26,7 +26,8 @@ qualify.sh --self-test
   only a run knows (the run's time stamp, a key) is printed as a name in
   capitals: `RUNID`, `KEY-OF-FILE`.
 - `--self-test` computes and prints the units, commands and files the steps
-  use, among them the helper's own unit line, and runs nothing.
+  use, among them the helper's own unit line, and the run's tally and verdict
+  of 5a on sample results, and runs nothing.
 - `--bins DIR` holds the static `ah-switch`, `ah-noaicheck` and `ah-release`
   of the commit under test. `--src DIR` is a copy of `deploy/authority-host`
   of the same commit: its `share/ah-fetch` is the helper the run installs and
@@ -39,7 +40,13 @@ qualify.sh --self-test
 
 Each check prints `PASS` or `FAIL` and writes its evidence into the results
 folder. `summary.txt` holds every line, `commands.log` every command with its
-exit status.
+exit status. A check whose setup fails before its judge runs (a unit that does
+not start, a slice that is not made, a step that stops early, a setup that
+fails) is a `FAIL` with its reason, `not judged: ...`, never a skip. The run
+ends with a tally: it counts the checks that reported against the 16 planned
+ones (1a to 5c) and fails, `FAIL tally: ...` naming each check not reported,
+reported twice or not planned, unless each reported `PASS` or `FAIL` exactly
+once.
 
 | Check | What | PASS when |
 | --- | --- | --- |
@@ -54,7 +61,7 @@ exit status.
 | 3b | A gate that times out | after the gate's 60 seconds without a byte, systemd-run returns, the unit is collected (`not-found`), and its output says `ah-fetch gate: closed, sftp not started` |
 | 4a, 4b, 4c | Only the allowed address | from inside the helper's unit, a connect to sshd's port on 127.0.0.1, on ::1 and on the second address 192.0.2.20 fails with `Operation not permitted` (or times out), while sshd listens on each and logs no connection from them |
 | 4d | The allowed address | the helper's unit, its gate opened only after netproof passed, lists the export over sftp, and sshd logs `Accepted publickey for ah-releases from 192.0.2.10` |
-| 5a | The machine is clean | the unfilled test release's own no-AI check finds nothing but its empty allowlists (`HIT` of kind unit, policy, port or nft) |
+| 5a | The machine is clean | the unfilled test release's own no-AI check exits 0 (clean) or 1 (findings), never with an error, a crash or a signal, and finds nothing but its empty allowlists (`HIT` of kind unit, policy, port or nft); after any other exit status its output is not judged |
 | 5b | The test release | `ah-release check --require-policy` of the filled release prints `ok` |
 | 5c | One full pull | `ah-fetch --second-builder-digest HEX 0001-0123456` exits 0 (a first pull, with no `current`, needs a matching second build: the run builds the same inputs a second time and gives that archive's digest, which shows the build repeats, not that another machine agrees), `current` is `releases/0001-0123456`, and the helper's log ends with that ID, the archive's SHA-256 and `switched` |
 
@@ -143,8 +150,10 @@ otherwise, before it makes anything.
    - ah-fetch ends by asking for the ack of `ah-switch status`: do not type
      it; the qualification ends there.
 
-5. Read `summary.txt` in the results folder. The run exits 0 only when every
-   check passed. Step 5 runs only when steps 1 to 4 passed.
+5. Read `summary.txt` in the results folder. The run exits 0 only when each
+   of the 16 planned checks reported and passed. Step 5 runs only when steps 1
+   to 4 passed; otherwise 5a to 5c are `FAIL` with `not judged: step 5 is not
+   run`.
 
 ## Cleanup
 
@@ -174,7 +183,12 @@ has ended.
   means the packet left the unit, which the filter must stop.
 - 5a: a `HIT` of another kind is a finding of the no-AI check on this machine
   (an agent tool, a credential): fix the machine or use another, then run
-  again.
+  again. An exit status other than 0 or 1 (`exit:` after its line in
+  `commands.log`) is a failure of the check itself: read its output.
+- `not judged`: the check's setup failed before its judge ran; the reason
+  names what, and `commands.log` holds the command that failed.
+- `FAIL tally`: a planned check did not report (or reported twice): the
+  script stopped early or has a defect; the run does not count as passed.
 - 5b, 5c: `5d-build.txt`, `5d-build-second.txt`, `5e-check.txt`,
   `5-status.txt` and `5-ah-fetch.log`, and the output ah-fetch printed.
 
@@ -185,4 +199,6 @@ runs `--self-test` and `--dry` with recording stubs on `PATH` and requires that
 none of them was called, runs `--run` only where it is refused (not root),
 holds the helper unit this script copies to the line `ah-fetch --self-test`
 prints, holds its netproof and ah-fetch commands to the shipped verb and
-helper, and checks the rule lines of `AGENTS.md` and `CLAUDE.md`.
+helper, holds the planned checks to the checks `--dry` prints, checks the
+tally and the verdict of 5a on the sample results `--self-test` runs them on,
+and checks the rule lines of `AGENTS.md` and `CLAUDE.md`.
