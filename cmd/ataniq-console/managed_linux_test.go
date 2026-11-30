@@ -569,33 +569,32 @@ func TestCF02(t *testing.T) {
 			t.Fatalf("writer calls %d, list calls %d", writes, lists)
 		}
 		// Over all the readings above, the desk asked each home for its hello
-		// and its directory and for nothing else, whatever the home lists.
-		// The console may still be refreshing (a home's hello answered, its
-		// directory not yet asked), so poll until every hello has its directory
-		// request, with a bounded deadline, and judge every op seen on each look.
-		var ops []string
-		var hellos, lists int
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			ops = hs.wire.seen()
-			hellos, lists = 0, 0
-			for _, op := range ops {
-				switch op {
-				case clientapi.OpHello:
-					hellos++
-				case clientapi.OpDirectoryList:
-					lists++
-				default:
-					t.Fatalf("the desk sent %q", op)
+		// and its directory and for nothing else, whatever the home lists. The
+		// console does not promise that every hello is followed by a directory
+		// request: readManagedOnce (internal/consoleclient/managed.go) ends a
+		// round after a hello that fails or times out, so a lone hello is
+		// allowed, and under load it happens. What it promises is that a
+		// directory request only ever follows a hello. The recorder keeps no
+		// home, so this is judged on one snapshot of the ops in order: every op
+		// is a hello or a directory list, at least one directory list was sent,
+		// and at no prefix are there more directory lists than hellos.
+		ops := hs.wire.seen()
+		hellos, lists := 0, 0
+		for _, op := range ops {
+			switch op {
+			case clientapi.OpHello:
+				hellos++
+			case clientapi.OpDirectoryList:
+				lists++
+				if lists > hellos {
+					t.Fatalf("a directory request came with no hello before it: %v", ops)
 				}
+			default:
+				t.Fatalf("the desk sent %q", op)
 			}
-			if (hellos == lists && hellos > 0) || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
 		}
-		if hellos == 0 || hellos != lists {
-			t.Fatalf("requests %v", ops)
+		if lists == 0 {
+			t.Fatalf("no directory request was sent: %v", ops)
 		}
 	})
 }
