@@ -105,7 +105,8 @@
 // incomplete caddy-import": no file was read, so no hash pins it), an
 // XDG_CONFIG_HOME the check could not use ("HIT incomplete env-xdg": whether
 // the folders below it were scanned depends on other files, not on the bytes
-// of the one that sets it), an input, the process list, the package
+// of the one that sets it; a value with a glob character in it is the file's
+// that gives it, never the file's that sources below it), an input, the process list, the package
 // database, the firewall listing, a unit link, a policy of the release and
 // the waiver file itself are never waivable.
 //

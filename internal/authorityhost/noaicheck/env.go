@@ -24,8 +24,10 @@ const PathEnvSource = "env-source"
 
 // PathEnvXDG is the name of the incomplete hit for a profile that sets
 // XDG_CONFIG_HOME to a value the check cannot use (one it cannot resolve,
-// or one given by a file reached only by sourcing, after the sources were
-// resolved): "HIT incomplete env-xdg <file>". It is never waivable: whether
+// one with a glob character in it, which a source below it could not be
+// matched in, or one given by a file reached only by sourcing, after the
+// sources were resolved): "HIT incomplete env-xdg <file>", on the file that
+// gives the value, never on a file that sources below it. It is never waivable: whether
 // the folders below that variable were scanned depends on other files, not
 // on the bytes of this one, so no hash of this file pins it.
 const PathEnvXDG = "env-xdg"
@@ -411,10 +413,10 @@ func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
 		base = rel[i+1:]
 	}
-	if strings.ContainsAny(dir, "*?[") {
+	if isGlob(dir) {
 		return false
 	}
-	if !strings.ContainsAny(base, "*?[") {
+	if !isGlob(base) {
 		found(rel)
 		return true
 	}
@@ -429,6 +431,9 @@ func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 	})
 	return true
 }
+
+// isGlob reports whether s holds a character of a glob pattern.
+func isGlob(s string) bool { return strings.ContainsAny(s, "*?[") }
 
 // globMatch reports whether the entry name matches the glob pattern as the
 // shell and systemd match it: a name that starts with a '.' matches only a
