@@ -433,12 +433,18 @@ func TestStageCounterJump(t *testing.T) {
 
 // TestStageFirstRelease: on a host that never switched (the state folder
 // is there, as the bootstrap makes it, but no highest-counter and no
-// current) the highest counter is 0: a first release of a small counter is
-// staged, a jump is refused. Without the state folder a stage is refused,
-// and the state folder is not made.
+// current) there is no live release to show a change against, so a first
+// release is staged only from an archive with the second builder's
+// matching digest: without one the stage fails with
+// first-release-needs-builder before it copies anything, from a folder or
+// an archive. With one, the highest counter is 0: a first release of a
+// small counter is staged, every path explained by the matching build, and
+// a jump is refused. Without the state folder a stage is refused, and the
+// state folder is not made.
 func TestStageFirstRelease(t *testing.T) {
 	e := newEnv(t)
 	in := e.incoming("0005-eeeeeee", "2026-11-01")
+	archive, data := e.archiveOf(in)
 	if code := e.stage("0005-eeeeeee", in); code != ExitFailed || !strings.Contains(e.last, "stage: FAILED: "+CodeStateInvalid+": the state folder") {
 		t.Fatalf("no state folder: exit %d\n%s", code, e.last)
 	}
@@ -449,11 +455,33 @@ func TestStageFirstRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := e.outside()
-	if code := e.stage("0005-eeeeeee", in); code != ExitOK {
+	for _, from := range []string{in, archive} {
+		code := e.stage("0005-eeeeeee", from)
+		want := "stage: FAILED: " + CodeFirstReleaseNeedsBuilder + ": there is no live release (no current) to compare 0005-eeeeeee with, so no change of it can be shown: a first release is only checked by a matching second build; give --second-builder-digest HEX"
+		if code != ExitFailed || !strings.Contains(e.last, want) {
+			t.Errorf("a first release from %s without a digest: exit %d\n%s", from, code, e.last)
+		}
+		if strings.Contains(e.last, "extracted") || strings.Contains(e.last, "copied") || strings.Contains(e.last, "digest:") {
+			t.Errorf("a first release without a digest was copied:\n%s", e.last)
+		}
+		if len(e.stages()) != 0 || e.outside() != before {
+			t.Errorf("a refused first release changed the root")
+		}
+	}
+	if code := e.stage("0005-eeeeeee", archive, func(c *Config) { c.SecondBuilderDigest = strings.Repeat("0", 64) }); code != ExitFailed || !strings.Contains(e.last, "stage: FAILED: "+CodeBuilderDigestMismatch+": ") {
+		t.Errorf("a first release with another digest: exit %d\n%s", code, e.last)
+	}
+	if code := e.stage("0005-eeeeeee", archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
 		t.Fatalf("first release: exit %d", code)
 	}
-	if !strings.Contains(e.last, "  counter:          5, above the highest ever attempted, 0\n") {
-		t.Errorf("output:\n%s", e.last)
+	for _, want := range []string{
+		"  counter:          5, above the highest ever attempted, 0\n",
+		"stage: no live release (there is no current): every path of 0005-eeeeeee is new, and explained by a matching second build\n",
+		"stage: every change is explained by a matching second build\n",
+	} {
+		if !strings.Contains(e.last, want) {
+			t.Errorf("the output lacks %q:\n%s", want, e.last)
+		}
 	}
 	if e.outside() != before {
 		t.Errorf("stage changed something outside its stage folder")
@@ -464,7 +492,8 @@ func TestStageFirstRelease(t *testing.T) {
 		}
 	}
 	in9 := e.incoming("0009-fffffff", "2026-11-01")
-	if code := e.stage("0009-fffffff", in9); code != ExitFailed || !strings.Contains(e.last, "counter 9 jumps from 0") {
+	archive9, data9 := e.archiveOf(in9)
+	if code := e.stage("0009-fffffff", archive9, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data9) }); code != ExitFailed || !strings.Contains(e.last, "counter 9 jumps from 0") {
 		t.Errorf("a first release of 9: exit %d\n%s", code, e.last)
 	}
 }

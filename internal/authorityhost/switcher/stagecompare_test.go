@@ -255,3 +255,38 @@ func TestStageSecondBuilderDigestMismatch(t *testing.T) {
 		t.Errorf("stage changed something outside its stage folder")
 	}
 }
+
+// TestStageCommandListNotText: a changed command list with carriage
+// returns parses as a list (each line is trimmed), but cannot be shown as
+// text: the stage fails with compare-failed naming it, before the summary,
+// and keeps no copy. From its archive with the second builder's matching
+// digest it stages, the change expected.
+func TestStageCommandListNotText(t *testing.T) {
+	e := active(t)
+	in := e.incoming(rel3, "2026-11-01")
+	e.write(filepath.Join(in, ReloadList), "reload-units\r\nreload-more\r\n", 0o644)
+	e.sums(in)
+	before := e.outside()
+	if code := e.stage(rel3, in); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	want := "stage: FAILED: " + CodeCompareFailed + ": the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of " + ReloadList + " cannot be made: the file cannot be shown as text, its new copy holds the byte 0x0d on line 1"
+	if !strings.Contains(e.last, want) {
+		t.Errorf("the output lacks %q:\n%s", want, e.last)
+	}
+	for _, never := range []string{"stage: summary of", "digest:", "result: staged", "reload-more"} {
+		if strings.Contains(e.last, never) {
+			t.Errorf("a failed comparison printed %q:\n%s", never, e.last)
+		}
+	}
+	if got := e.stages(); len(got) != 0 || e.outside() != before {
+		t.Errorf("stages %v, or the root changed", got)
+	}
+	archive, data := e.archiveOf(in)
+	if code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
+		t.Fatalf("with the second builder's digest: exit %d\n%s", code, e.last)
+	}
+	if !strings.Contains(e.last, "  expected    changed "+ReloadList+": the archive's sha256 is the second builder's") {
+		t.Errorf("output:\n%s", e.last)
+	}
+}

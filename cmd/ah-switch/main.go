@@ -9,8 +9,9 @@
 // copy (names, modes, sums, no signature brought with it, MANIFEST against
 // the typed ID, the command lists, the units' environment, the counter),
 // compares it with the live release (every change listed as expected or
-// unexpected, with the escaped diff of each unexpected text file; a
-// comparison that cannot be made whole fails the stage), and prints a
+// unexpected, with the escaped diff of each unexpected file but a program
+// of bin/; a comparison that cannot be made whole, or a file that cannot be
+// shown as text, fails the stage), and prints a
 // summary and the SHA-256 of its SHA256SUMS, and for an archive the
 // archive's SHA-256; it runs, signs and switches nothing, and never makes
 // the state folder, a journal or an import record. --second-builder-digest
@@ -20,6 +21,9 @@
 // differ; only when they are equal is every change expected, with no diff
 // shown or needed (the archive is what the tagged source builds). Without
 // it, every unexpected text change must be shown whole, or the stage fails.
+// With no live release (no current) there is nothing to show a change
+// against, so a first release is staged only with a matching digest; without
+// one the stage fails (first-release-needs-builder).
 //
 // netproof proves, before the fetch client of a pull starts, that the
 // transient fetch unit UNIT may reach only ADDR: from systemctl show, that
@@ -101,7 +105,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first; stage: the folder or release archive (ID.tar) to copy the release from")
 	counter := fs.Uint64("counter", 0, "recover: the highest counter this host ever switched to")
 	counterJump := fs.Uint64("counter-jump", 0, "a switch or stage: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
-	secondBuilder := fs.String("second-builder-digest", "", "stage from ARCHIVE.tar: the SHA-256 a second builder printed for the archive, 64 lowercase hex digits; the stage fails when the archive's differs, and only a match makes every change (programs, scripts, units, MANIFEST) expected, with no diff shown or needed")
+	secondBuilder := fs.String("second-builder-digest", "", "stage from ARCHIVE.tar: the SHA-256 a second builder printed for the archive, 64 lowercase hex digits; the stage fails when the archive's differs, and only a match makes every change (programs, scripts, units, MANIFEST) expected, with no diff shown or needed; a first release (no live release) is staged only with a match")
 	allowAddr := fs.String("allow", "", "netproof: the one address the fetch unit may reach")
 	stopped := fs.Bool("services-stopped", false, "recover: the decision services are stopped (settles a switch whose stop commands failed)")
 	pkgState := fs.String("package-state", "", "recover: the package snapshot the host is at, after a package step that did not finish")
