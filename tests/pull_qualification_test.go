@@ -383,7 +383,8 @@ func TestPullQualifCommands(t *testing.T) {
 		"cmd/ah-switch/netproof_linux.go":                {`"netproof: REFUSED: %s\n"`},
 		"internal/authorityhost/netproof/proof.go":       {`"netproof %s: flags %s id %d tag %x name %s\n"`, `"IPAddressDeny is %s, not any`, `"IPAccounting is %s, not no:`, `"the parent slice %s sets %s to %s:`, `"RestrictNetworkInterfaces is %s, not unset:`},
 		"internal/authorityhost/netproof/query_linux.go": {`"EPERM (the query needs root`},
-		pqHelper: {"ah-fetch gate: closed, sftp not started", "RESULT=switched", `printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT"`, "switch to %s now? type yes"},
+		pqHelper: {"ah-fetch gate: closed, sftp not started", "RESULT=switched", `printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT"`, "switch to %s now? type yes",
+			`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`},
 	} {
 		text := string(mustRead(t, filepath.Join(root(t), file)))
 		for _, want := range wants {

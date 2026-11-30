@@ -155,7 +155,7 @@ probe() {
   _g=$TOOL_DIR/grep _s=$R/proc/self/status
   printf "%s -Eqx '%s:[[:space:]]+%s' %s || { echo 'ah-fetch probe: %s is not in force' >&2; exit 1; }; " "$_g" Seccomp 2 "$_s" Seccomp "$_g" NoNewPrivs 1 "$_s" NoNewPrivs "$_g" CapBnd 0+ "$_s" CapBnd "$_g" CapEff 0+ "$_s" CapEff
   printf "[ ! -e %s/proc/1 ] || { echo 'ah-fetch probe: PID 1 is visible' >&2; exit 1; }; " "$R"
-  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$_g" ::1 ::1
+  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$TOOL_DIR/sed" "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$TOOL_DIR/sed" "$_g" ::1 ::1
 }
 # The reach checks of step 4: one connect to sshd's port on each address
 # outside the allow rule, with no key; one line of each answer.

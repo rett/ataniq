@@ -97,15 +97,21 @@ CTL='@CTL@'
 esac
 rec systemctl "$@"
 `
-	// A call with -P 9 is the probe's connect outside the allow rule.
+	// A call with -P 9 is the probe's connect outside the allow rule. Its
+	// error is Operation not permitted, Connection refused with
+	// ctl/probe-refused, or the text of ctl/probe-err; like real ssh and
+	// sftp, it ends each line it prints with a carriage return and a line
+	// feed, and sftp says Connection closed after it.
 	ahfStubSftp = `#!/bin/sh
 CTL='@CTL@'
 ` + ahfRec + `case " $* " in
   *' -P 9 '*)
     rec probe-connect "$@"
     for h; do :; done; h=${h#\[}; h=${h%\]}
-    if [ -f "$CTL/probe-refused" ]; then echo "ssh: connect to host $h port 9: Connection refused" >&2; exit 255; fi
-    echo "ssh: connect to host $h port 9: Operation not permitted" >&2; exit 255 ;;
+    e='Operation not permitted'
+    [ ! -f "$CTL/probe-refused" ] || e='Connection refused'
+    [ ! -f "$CTL/probe-err" ] || e=$(cat "$CTL/probe-err")
+    printf 'ssh: connect to host %s port 9: %s\r\nConnection closed\r\n' "$h" "$e" >&2; exit 255 ;;
 esac
 rec sftp "$@"
 t=no; [ -t 0 ] && t=yes
@@ -817,6 +823,46 @@ func TestAuthorityHostFetch(t *testing.T) {
 		out, code := f.run("yes\n", ahfID)
 		f.refused(out, code, 1, "failed its own check of its sandbox")
 		f.never("sftp ", "ah-switch")
+	})
+
+	// Real ssh and sftp end each line they log with "\r\n": the probe strips
+	// the carriage return before its whole-line match, so a blocked connect
+	// reads as refused on a real host.
+	t.Run("ProbeAcceptsRefusalLinesEndingInCR", func(t *testing.T) {
+		for _, e := range []string{"Operation not permitted", "Connection timed out"} {
+			f := newAhf(t)
+			f.ctlSet("probe-err", e)
+			stub, _ := exec.Command(filepath.Join(f.root, "usr/bin/sftp"), "-P", "9", "127.0.0.1").CombinedOutput()
+			if want := "ssh: connect to host 127.0.0.1 port 9: " + e + "\r\nConnection closed\r\n"; string(stub) != want {
+				t.Fatalf("the stub sftp does not print as real ssh does: %q, want %q", stub, want)
+			}
+			out, code := f.run("yes\n", ahfID)
+			if code != 0 || strings.Contains(out, "ah-fetch probe:") {
+				t.Fatalf("%s with \\r\\n is not taken as refused: exit %d\n%s", e, code, out)
+			}
+			if n := len(f.called("probe-connect")); n != 3 {
+				t.Errorf("%s: want the stub's own call and the probe's two connects, have %d: %v", e, n, f.callLines())
+			}
+			if f.index("sftp ") < f.index("ah-switch [netproof]") {
+				t.Errorf("%s: sftp started before the proof: %v", e, f.callLines())
+			}
+		}
+	})
+
+	// The strip widens nothing: a line naming any other error, ending in
+	// "\r\n" as real ssh prints it, is still not a refusal.
+	t.Run("ProbeRefusesOtherErrorsEndingInCR", func(t *testing.T) {
+		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s"} {
+			f := newAhf(t)
+			f.ctlSet("probe-err", e)
+			out, code := f.run("yes\n", ahfID)
+			f.refused(out, code, 1, "failed its own check of its sandbox")
+			if !strings.Contains(out, "| ah-fetch probe: a connect to 127.0.0.1 was not refused") {
+				t.Errorf("%s: the probe's line is not shown:\n%s", e, out)
+			}
+			f.never("sftp ", "ah-switch")
+			f.clean()
+		}
 	})
 
 	t.Run("FetchOutputIsTheAIHostsWords", func(t *testing.T) {
