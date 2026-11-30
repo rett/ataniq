@@ -1,0 +1,26 @@
+- `share/ah-fetch`, the authority host's pull helper, run by the owner as
+  `sudo ah-fetch ID` in tmux: a thin POSIX sh wrapper whose every check of
+  the fetched bytes is the installed `ah-switch`'s. It refuses unless it
+  runs as root with a terminal, reads `/etc/authority-host/fetch.conf`
+  line by line (`AI_HOST`, an address; `AI_PORT`; `EXPORT`; `SIGN_KEY`;
+  `SIGNERS`; never sourced, each value checked), takes a single-run lock
+  and needs systemd 257. It fetches the one file `EXPORT/ID.tar` with sftp
+  in a transient systemd unit (a dynamic user, systemd's sandbox, address
+  filters that let through only `AI_HOST`, the key, `known_hosts` and the
+  batch as credentials) into a bounded tmpfs at `/run/ah-fetch/in`. The
+  unit checks its own sandbox, then waits at a gate for one byte that the
+  helper sends only when `ah-switch netproof UNIT --allow AI_HOST` exits
+  0. Root copies the archive, runs `ah-switch stage ID --from ARCHIVE`
+  (passing `--counter-jump N` and `--second-builder-match`), signs
+  `SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment (the
+  passphrase is the owner's consent), verifies it against
+  `allowed_signers`, shows `ah-switch --dry`, asks for a yes and switches
+  with hangup, interrupt and terminate ignored, then prints
+  `ah-switch status`; the owner types the ack. Every output from the AI
+  host or the switch is shown made visible, nothing typed is echoed or
+  logged, and any failure stops before the signing prompt. A stage not
+  switched to is kept with its archive and a root-only marker holding the
+  archive's SHA-256: `--resume ID` stages it again (and reuses its
+  signature only when it verifies), `--drop ID` and `--clean` remove kept
+  stages, `--local FILE.tar` skips the fetch only, and `--self-test`
+  prints the pinned unit line and the tool list and runs nothing.

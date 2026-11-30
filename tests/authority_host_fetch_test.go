@@ -1,0 +1,1196 @@
+package tests
+
+// The checks of the authority host's pull helper, share/ah-fetch, run by
+// TestAuthorityHostFetch. The helper runs in its test mode, `--root DIR`:
+// every host path is below DIR, and its tools are the ones in DIR/usr/bin,
+// links to the real coreutils and recording stubs for what a test must never
+// start for real: systemd-run and systemctl, mount and umount, sftp,
+// ssh-keygen and the installed switch. The stub of systemd-run runs the
+// unit's steps as the real one would (the probe, the privileged marker, then
+// the gate with the helper's FIFO as its input) but keeps no sandbox. The
+// stubs record their arguments in one file, so the order of the calls is
+// checked. The test needs no root, no network and no terminal.
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const (
+	ahfScript = "deploy/authority-host/share/ah-fetch"
+	ahfID     = "0017-ab12cd3"
+	// ahfHost is the AI host's address (192.0.2.0/24 is a documentation
+	// range): the helper takes an address, never a name.
+	ahfHost = "192.0.2.10"
+	// ahfMaxCode is the most lines of code (comments and blank lines apart)
+	// the thin helper may have.
+	ahfMaxCode = 260
+	// ahfStatus is the /proc/self/status the unit's probe reads: what a unit
+	// sandboxed as asked shows.
+	ahfStatus = "Name:\tsh\nNoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"
+	// ahfArchive stands for the release archive on the AI host; the stub of
+	// the switch never parses it.
+	ahfArchive = "release archive of " + ahfID + "\x1b[2J\n"
+)
+
+// ahfRec is the recording function of the stubs.
+const ahfRec = `rec() { { printf '%s' "$1"; shift; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >>'@CALLS@'; }
+`
+
+const (
+	ahfStubSystemdRun = `#!/bin/sh
+CTL='@CTL@'
+` + ahfRec + `rec systemd-run "$@"
+t=no; [ -t 0 ] && t=yes
+printf 'systemd-run-stdin tty=%s\n' "$t" >>'@CALLS@'
+unit='' pre=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    --unit=*) unit=${1#--unit=} ;;
+    -p)
+      shift
+      case $1 in
+        LoadCredential=*) c=${1#LoadCredential=}; mkdir -p "$CTL/cred"; cat "${c#*:}" >"$CTL/cred/${c%%:*}" || exit 1 ;;
+        ExecStartPre=+*) pre="$pre${1#ExecStartPre=+}
+" ;;
+        ExecStartPre=*) pre="$pre${1#ExecStartPre=}
+" ;;
+      esac
+      ;;
+    --) shift; break ;;
+  esac
+  shift
+done
+echo "$unit" >"$CTL/unit"
+echo activating >"$CTL/state"
+printf '%s' "$pre" | while IFS= read -r line; do sh -c "$line" </dev/null || exit 1; done || { echo failed >"$CTL/state"; exit 1; }
+echo active >"$CTL/state"
+CREDENTIALS_DIRECTORY=$CTL/cred
+export CREDENTIALS_DIRECTORY
+"$@" <&0 &
+echo $! >"$CTL/main.pid"
+wait $!
+rc=$?
+echo inactive >"$CTL/state"
+exit $rc
+`
+	ahfStubSystemctl = `#!/bin/sh
+CTL='@CTL@'
+` + ahfRec + `case $1 in
+  --version) printf 'systemd %s (%s.1-1-test)\n+PAM +AUDIT\n' "$(cat "$CTL/systemd-version" 2>/dev/null || echo 262)" x; exit 0 ;;
+  is-active) if [ -f "$CTL/stuck" ]; then echo active; else cat "$CTL/state" 2>/dev/null || echo inactive; fi; exit 0 ;;
+  stop) rec systemctl "$@"; [ ! -f "$CTL/main.pid" ] || kill "$(cat "$CTL/main.pid")" 2>/dev/null; exit 0 ;;
+esac
+rec systemctl "$@"
+`
+	// A call with -P 9 is the probe's connect outside the allow rule.
+	ahfStubSftp = `#!/bin/sh
+CTL='@CTL@'
+` + ahfRec + `case " $* " in
+  *' -P 9 '*)
+    rec probe-connect "$@"
+    for h; do :; done; h=${h#\[}; h=${h%\]}
+    if [ -f "$CTL/probe-refused" ]; then echo "ssh: connect to host $h port 9: Connection refused" >&2; exit 255; fi
+    echo "ssh: connect to host $h port 9: Operation not permitted" >&2; exit 255 ;;
+esac
+rec sftp "$@"
+t=no; [ -t 0 ] && t=yes
+printf 'sftp-stdin bytes=%s tty=%s\n' "$(cat | wc -c)" "$t" >>'@CALLS@'
+b='' prev=''
+for a; do [ "$prev" != -b ] || b=$a; prev=$a; done
+read -r cmd src dest <"$b"
+printf 'batch [%s] [%s] [%s]\n' "$cmd" "$src" "$dest" >>'@CALLS@'
+printf 'sftp-cred key=%s known=%s\n' "$(cat "$CREDENTIALS_DIRECTORY/fetch-key")" "$(cat "$CREDENTIALS_DIRECTORY/known_hosts")" >>'@CALLS@'
+if [ -f "$CTL/sftp-rc" ]; then cat "$CTL/sftp-msg" >&2; exit "$(cat "$CTL/sftp-rc")"; fi
+cat "$CTL/export/${src##*/}" >"$dest"
+`
+	ahfStubSwitch = `#!/bin/sh
+CTL='@CTL@'
+` + ahfRec + `rec ah-switch "$@"
+case $1 in
+  netproof)
+    if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
+    echo "netproof ok: unit $2"; exit 0 ;;
+  stage)
+    printf 'stage-input sha=%s\n' "$(sha256sum <"$4" | cut -c1-64)" >>'@CALLS@'
+    n=$(cat "$CTL/stage-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$CTL/stage-n"
+    d='@STAGES@'/$2.$(printf '%016x' "$n")
+    mkdir -p "$d/bin"
+    sha256sum <"$4" >"$d/SHA256SUMS"
+    # A failed stage here leaves its folder, so that only the exit status
+    # can stop the helper.
+    if [ -f "$CTL/stage-fail" ]; then printf 'stage: FAILED: counter\033]0;title\007\r\n'; exit 1; fi
+    printf '#!/bin/sh\necho RAN >>%s\n' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
+    printf 'stage: summary of %s\033[31m red\n' "$2"
+    exit 0 ;;
+  status) echo "status: nothing owed"; exit 0 ;;
+  --dry)
+    printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
+    if [ -f "$CTL/dry-fail" ]; then printf 'dry: FAILED\033[2J\n'; exit 1; fi
+    printf 'dry run ok\033[2J\n'; exit 0 ;;
+  --from)
+    if [ -f "$CTL/switch-wait" ]; then
+      : >"$CTL/switch-ready"; i=0
+      while [ -f "$CTL/switch-wait" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+      : >"$CTL/switch-survived"
+    fi
+    printf '\033[2Jswitch noise\n'
+    exit "$(cat "$CTL/switch-rc" 2>/dev/null || echo 0)" ;;
+esac
+exit 2
+`
+	// The signature of the stub is the SHA-256 of the signed bytes, so a
+	// signature verifies only on the same bytes.
+	ahfStubKeygen = `#!/bin/sh
+CTL='@CTL@'
+` + ahfRec + `rec ssh-keygen "$@"
+case $2 in
+  sign)
+    env >"$CTL/keygen.env"
+    if [ -f "$CTL/sign-fail" ]; then echo "incorrect passphrase supplied to decrypt private key" >&2; exit 255; fi
+    for last; do :; done
+    printf 'SIG %s\n' "$(sha256sum <"$last" | cut -c1-64)" >"$last.sig"; exit 0 ;;
+  verify)
+    s='' prev=''
+    for a; do [ "$prev" != -s ] || s=$a; prev=$a; done
+    want="SIG $(sha256sum | cut -c1-64)"
+    if [ -f "$CTL/verify-fail" ] || [ "$(cat "$s")" != "$want" ]; then echo "Could not verify signature." >&2; exit 255; fi
+    exit 0 ;;
+esac
+exit 4
+`
+	ahfStubQuiet = `#!/bin/sh
+` + ahfRec + `rec @NAME@ "$@"
+[ ! -f '@CTL@/@NAME@-fail' ] || exit 1
+`
+)
+
+type ahfFix struct {
+	t                                       *testing.T
+	base, root, ctl, calls, state, stages   string
+	export, conf, key, signers, local, runf string
+	// mark is the number of calls recorded before the last run started.
+	mark int
+}
+
+func ahfTool(t *testing.T, name string) string {
+	t.Helper()
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("%s is not installed: %v", name, err)
+	}
+	return p
+}
+
+func ahfWrite(t *testing.T, path, data string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newAhf(t *testing.T) *ahfFix {
+	t.Helper()
+	base := t.TempDir()
+	f := &ahfFix{t: t, base: base, root: filepath.Join(base, "root"), ctl: filepath.Join(base, "ctl")}
+	f.calls = filepath.Join(f.ctl, "calls")
+	f.state = filepath.Join(f.root, "var/lib/ah-fetch")
+	f.stages = filepath.Join(f.root, "var/lib/authority-host/stage")
+	f.export = filepath.Join(f.ctl, "export", ahfID+".tar")
+	f.conf = filepath.Join(f.root, "etc/authority-host/fetch.conf")
+	f.key = filepath.Join(f.root, "root/ataniq-signing/owner_ed25519")
+	f.signers = filepath.Join(f.root, "etc/authority-host/allowed_signers")
+	f.runf = filepath.Join(f.root, "run/ah-fetch")
+	for _, d := range []string{"usr/bin", "usr/local/sbin", "run", "var/lib/authority-host", "opt/authority-host/releases", "proc/self", "dev"} {
+		if err := os.MkdirAll(filepath.Join(f.root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ahfWrite(t, filepath.Join(f.root, "proc/self/status"), ahfStatus, 0o644)
+	ahfWrite(t, f.conf, "# the AI host\nAI_HOST="+ahfHost+"\nAI_PORT=2222\n\nEXPORT=/releases\n", 0o600)
+	ahfWrite(t, filepath.Join(f.root, "etc/authority-host/fetch/fetch-key"), "fetch-key-secret\n", 0o600)
+	ahfWrite(t, filepath.Join(f.root, "etc/authority-host/fetch/known_hosts"), ahfHost+" ssh-ed25519 AAAA\n", 0o644)
+	ahfWrite(t, f.signers, "release-signer ssh-ed25519 AAAA\n", 0o644)
+	ahfWrite(t, f.key, "signing-key\n", 0o400)
+	ahfWrite(t, f.export, ahfArchive, 0o644)
+	f.local = filepath.Join(base, "brought", ahfID+".tar")
+	ahfWrite(t, f.local, ahfArchive, 0o644)
+
+	bin := filepath.Join(f.root, "usr/bin")
+	for _, name := range strings.Fields("setsid flock timeout mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep sh chmod") {
+		if err := os.Symlink(ahfTool(t, name), filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@STAGES@", f.stages)
+	stub := func(path, name, body string) {
+		ahfWrite(t, path, fill.Replace(strings.ReplaceAll(body, "@NAME@", name)), 0o755)
+	}
+	stub(filepath.Join(bin, "systemd-run"), "systemd-run", ahfStubSystemdRun)
+	stub(filepath.Join(bin, "systemctl"), "systemctl", ahfStubSystemctl)
+	stub(filepath.Join(bin, "sftp"), "sftp", ahfStubSftp)
+	stub(filepath.Join(bin, "ssh-keygen"), "ssh-keygen", ahfStubKeygen)
+	stub(filepath.Join(bin, "mount"), "mount", ahfStubQuiet)
+	stub(filepath.Join(bin, "umount"), "umount", ahfStubQuiet)
+	stub(filepath.Join(f.root, "usr/local/sbin/ah-switch"), "ah-switch", ahfStubSwitch)
+	return f
+}
+
+func (f *ahfFix) ctlSet(name, data string) {
+	f.t.Helper()
+	ahfWrite(f.t, filepath.Join(f.ctl, name), data, 0o644)
+}
+
+func (f *ahfFix) command(stdin string, args ...string) *exec.Cmd {
+	f.mark = len(f.callLines())
+	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(f.t), ahfScript), "--root", f.root}, args...)...)
+	cmd.Dir = f.base
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + f.base, "SUDO_USER=owner",
+		"SSH_ASKPASS=/evil/askpass", "SSH_ASKPASS_REQUIRE=force", "DISPLAY=:0", "SSH_AUTH_SOCK=/evil/agent"}
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd
+}
+
+// run runs the helper to its end and returns its output (both streams) and
+// exit status.
+func (f *ahfFix) run(stdin string, args ...string) (string, int) {
+	f.t.Helper()
+	cmd := f.command(stdin, args...)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if exit, ok := err.(*exec.ExitError); ok {
+			return out.String(), exit.ExitCode()
+		} else if err != nil {
+			f.t.Fatalf("the helper did not run: %v", err)
+		}
+		return out.String(), 0
+	case <-time.After(60 * time.Second):
+		_ = cmd.Process.Kill()
+		f.t.Fatalf("the helper did not end:\n%s", out.String())
+	}
+	return "", -1
+}
+
+func (f *ahfFix) callLines() []string {
+	if _, err := os.Stat(f.calls); err != nil {
+		return nil
+	}
+	return ahCalls(f.t, f.calls)
+}
+
+// called returns the recorded calls that start with prefix.
+func (f *ahfFix) called(prefix string) []string {
+	var got []string
+	for _, line := range f.callLines() {
+		if strings.HasPrefix(line, prefix) {
+			got = append(got, line)
+		}
+	}
+	return got
+}
+
+// index is the position of the first call with the prefix, or -1.
+func (f *ahfFix) index(prefix string) int {
+	for i, line := range f.callLines() {
+		if strings.HasPrefix(line, prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *ahfFix) never(prefixes ...string) {
+	f.t.Helper()
+	for _, p := range prefixes {
+		if got := f.called(p); len(got) != 0 {
+			f.t.Errorf("%q was called: %v", p, got)
+		}
+	}
+}
+
+// stageDirs lists the stage folders the switch's stub left.
+func (f *ahfFix) stageDirs() []string {
+	entries, _ := os.ReadDir(f.stages)
+	var dirs []string
+	for _, e := range entries {
+		dirs = append(dirs, filepath.Join(f.stages, e.Name()))
+	}
+	return dirs
+}
+
+func (f *ahfFix) exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// kept says whether a stage of ahfID is kept: its marker and archive.
+func (f *ahfFix) kept() bool {
+	return f.exists(filepath.Join(f.state, ahfID+".kept")) && f.exists(filepath.Join(f.state, ahfID+".tar"))
+}
+
+// clean checks that nothing of a run is left: no stage, no marker, no work
+// folder.
+func (f *ahfFix) clean() {
+	f.t.Helper()
+	if dirs := f.stageDirs(); len(dirs) != 0 {
+		f.t.Errorf("a stage is left: %v", dirs)
+	}
+	entries, _ := os.ReadDir(f.state)
+	for _, e := range entries {
+		if e.Name() != "log" {
+			f.t.Errorf("left in the state folder: %s", e.Name())
+		}
+	}
+}
+
+// refused checks a refusal: the exit status, the message, nothing signed or
+// switched by the last run, and no raw control byte shown.
+func (f *ahfFix) refused(out string, code, want int, msg string) {
+	f.t.Helper()
+	if code != want || !strings.Contains(out, msg) {
+		f.t.Errorf("want exit %d and %q, got exit %d:\n%s", want, msg, code, out)
+	}
+	for _, line := range f.callLines()[f.mark:] {
+		for _, p := range []string{"ssh-keygen", "ah-switch [--dry]", "ah-switch [--from]"} {
+			if strings.HasPrefix(line, p) {
+				f.t.Errorf("a refused run called %s", line)
+			}
+		}
+	}
+	ahfVisible(f.t, out)
+}
+
+func (f *ahfFix) log() string {
+	data, _ := os.ReadFile(filepath.Join(f.state, "log"))
+	return string(data)
+}
+
+// ahfVisible fails when out holds a control byte other than a newline or a
+// tab: everything shown went through cat -v.
+func ahfVisible(t *testing.T, out string) {
+	t.Helper()
+	for _, b := range []byte(out) {
+		if (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f {
+			t.Errorf("the output holds the raw byte 0x%02x:\n%q", b, out)
+			return
+		}
+	}
+}
+
+func ahfSum(data string) string {
+	s := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(s[:])
+}
+
+func TestAuthorityHostFetch(t *testing.T) {
+	script := filepath.Join(root(t), ahfScript)
+
+	t.Run("SelfTestPrintsPinnedOptions", func(t *testing.T) {
+		out, err := exec.Command("/bin/sh", script, "--self-test").CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		text := string(out)
+		for _, want := range []string{
+			"fetch: setsid -w systemd-run --wait --pipe --collect --quiet --expand-environment=no --unit=ah-fetch-SUFFIX ",
+			"-p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes ",
+			"-p 'InaccessiblePaths=-/dev/shm -/dev/mqueue -/dev/hugepages' -p ProtectSystem=strict -p ProtectHome=yes -p ReadWritePaths=/run/ah-fetch/in -p BindPaths=/run/ah-fetch/in ",
+			"-p 'TemporaryFileSystem=/run:ro /var:ro' -p BindReadOnlyPaths=/run/systemd/userdb/io.systemd.DynamicUser ",
+			"-p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= ",
+			"-p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes ",
+			"-p SystemCallFilter=@system-service -p 'SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register' -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM ",
+			"-p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid ",
+			"-p MemoryMax=1G -p TasksMax=32 -p LimitFSIZE=536870912 -p RuntimeMaxSec=600 -p TimeoutStopSec=10 ",
+			"-p IPAddressDeny=any -p IPAddressAllow=AI-HOST-ADDR -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' ",
+			"-p LoadCredential=fetch-key:/etc/authority-host/fetch/fetch-key -p LoadCredential=known_hosts:/etc/authority-host/fetch/known_hosts -p LoadCredential=batch:WORK/batch ",
+			"'ExecStartPre=/usr/bin/sh -c \"/usr/bin/grep -Eqx 'Seccomp:[[:space:]]+2' /proc/self/status",
+			"ah-fetch probe: a connect to ::1 was not refused",
+			`-p 'ExecStartPre=+/usr/bin/sh -c "echo ok >WORK/probe.ok"' -- /usr/bin/sh -c '_b=$(/usr/bin/timeout 60 /usr/bin/head -c 1) && [ "$_b" = g ]`,
+			`exec /usr/bin/sftp -F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts"`,
+			`ah-fetch-gate -o Port=AI-PORT ah-releases@AI-HOST-ADDR <GATE-FIFO`,
+			"gate: /usr/local/sbin/ah-switch netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd 257 or newer",
+			"sign: env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C ssh-keygen -Y sign -f SIGN_KEY -n authority-host-release STAGE/SHA256SUMS",
+			"verify: ssh-keygen -Y verify -f SIGNERS -I release-signer -n authority-host-release -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS",
+			"tools: systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep\n",
+			"id grammar: ^[0-9]{4,18}-[0-9a-f]{7,40}$\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("--self-test does not print %q:\n%s", want, text)
+			}
+		}
+		// The handback, the uid walk, the stray-file scan and the bpftool
+		// step are gone.
+		for _, gone := range []string{"chown", "chmod", "id -u", "bpftool", "systemctl show", "find -xdev"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("--self-test prints %q", gone)
+			}
+		}
+	})
+
+	t.Run("SelfTestRunsNothing", func(t *testing.T) {
+		f := newAhf(t)
+		out, code := f.run("", "--self-test")
+		if code != 0 || !strings.Contains(out, "nothing was run, read or written") {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		if lines := f.callLines(); len(lines) != 0 {
+			t.Errorf("--self-test ran a tool: %v", lines)
+		}
+		if f.exists(f.state) || f.exists(f.runf) {
+			t.Error("--self-test made a folder")
+		}
+	})
+
+	t.Run("TestModeIsRefusedAsRoot", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			data, err := os.ReadFile(script)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), `[ -z "$R" ] || [ "$ME" != 0 ] || die "--root is a test mode and is refused as root"`) {
+				t.Error("the helper does not refuse its test mode as root")
+			}
+			return
+		}
+		f := newAhf(t)
+		out, code := f.run("", ahfID)
+		if code != 2 || !strings.Contains(out, "refused as root") {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("RefusesBadID", func(t *testing.T) {
+		f := newAhf(t)
+		for _, id := range []string{"17-ab12cd3", "0017-AB12CD3", "0017-ab12cd", "0017-ab12cd3 ", "0017-ab12cd3\n0018-ab12cd3", "\x1b[2J0017-ab12cd3", "../0017-ab12cd3", ""} {
+			out, code := f.run("", id)
+			f.refused(out, code, 2, "bad release id")
+			if strings.Contains(out, "0018") {
+				t.Errorf("the bad id is shown back: %q", out)
+			}
+		}
+		f.never("systemd-run", "mount", "ah-switch")
+		if f.exists(f.state) {
+			t.Error("a refused id made the state folder")
+		}
+		if out, code := f.run("", "--clean", ahfID); code != 2 {
+			t.Errorf("--clean took an id: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("ConfigIsReadNotSourced", func(t *testing.T) {
+		for _, c := range []struct{ conf, msg string }{
+			{"AI_HOST=$(touch PWNED)\n", "fetch.conf line 1"},
+			{"AI_HOST=`touch PWNED`\n", "fetch.conf line 1"},
+			{"# names are refused\nAI_HOST=ai.example.org\n", "fetch.conf line 2"},
+			{"AI_HOST=192.0.2.256\n", "fetch.conf line 1"},
+			{"AI_HOST=" + ahfHost + "\nAI_PORT=70000\n", "fetch.conf line 2"},
+			{"AI_HOST=" + ahfHost + "\nEXPORT=/releases/../etc\n", "fetch.conf line 2"},
+			{"AI_HOST=" + ahfHost + "\nEXPORT=releases\n", "fetch.conf line 2"},
+			{"AI_HOST=" + ahfHost + "\nSIGN_KEY=/root/key; touch PWNED\n", "fetch.conf line 2"},
+			{"AI_HOST=" + ahfHost + "\nPATH=/tmp\n", "fetch.conf line 2"},
+			{" AI_HOST=" + ahfHost + "\n", "fetch.conf line 1"},
+			{"AI_PORT=2222\n", "no AI_HOST"},
+		} {
+			f := newAhf(t)
+			ahfWrite(t, f.conf, c.conf, 0o600)
+			out, code := f.run("yes\n", ahfID)
+			f.refused(out, code, 2, c.msg)
+			f.never("systemd-run", "mount")
+			if f.exists(filepath.Join(f.base, "PWNED")) {
+				t.Errorf("%q: the config was run", c.conf)
+			}
+		}
+		// Only a root-owned file, not a link, not writable by others.
+		f := newAhf(t)
+		if err := os.Chmod(f.conf, 0o620); err != nil {
+			t.Fatal(err)
+		}
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 2, "must be a root-owned file")
+		g := newAhf(t)
+		real := filepath.Join(g.base, "fetch.conf")
+		ahfWrite(t, real, "AI_HOST="+ahfHost+"\n", 0o600)
+		if err := os.Remove(g.conf); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, g.conf); err != nil {
+			t.Fatal(err)
+		}
+		out, code = g.run("yes\n", ahfID)
+		g.refused(out, code, 2, "must be a root-owned file")
+		// An IPv6 address, comments and blank lines: the unit's rule and the
+		// target take the address as written.
+		h := newAhf(t)
+		ahfWrite(t, h.conf, "# v6\n\nAI_HOST=2001:db8::10\nSIGNERS=/etc/authority-host/allowed_signers\n", 0o600)
+		if out, code := h.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		run := strings.Join(h.called("systemd-run "), "\n")
+		for _, want := range []string{"[IPAddressAllow=2001:db8::10]", "[Port=22] [ah-releases@[2001:db8::10]]"} {
+			if !strings.Contains(run, want) {
+				t.Errorf("systemd-run lacks %q: %s", want, run)
+			}
+		}
+		if got := h.called("ah-switch [netproof]"); len(got) != 1 || !strings.HasSuffix(got[0], "[--allow] [2001:db8::10]") {
+			t.Errorf("netproof: %v", got)
+		}
+	})
+
+	t.Run("RefusesOldSystemd", func(t *testing.T) {
+		for _, v := range []string{"256", "garbage"} {
+			f := newAhf(t)
+			f.ctlSet("systemd-version", v)
+			out, code := f.run("yes\n", ahfID)
+			f.refused(out, code, 2, "systemd 257 or newer")
+			f.never("systemd-run", "mount")
+		}
+		// --local needs no systemd.
+		f := newAhf(t)
+		f.ctlSet("systemd-version", "250")
+		if out, code := f.run("yes\n", "--local", f.local, ahfID); code != 0 {
+			t.Errorf("--local: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("OnlyOneRunAtATime", func(t *testing.T) {
+		f := newAhf(t)
+		if err := os.MkdirAll(f.state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := os.Open(f.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{ahfID}, {"--resume", ahfID}, {"--drop", ahfID}, {"--clean"}} {
+			out, code := f.run("yes\n", args...)
+			f.refused(out, code, 2, "another ah-fetch is running")
+		}
+		f.never("systemd-run", "mount", "ah-switch")
+		_ = dir.Close()
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Errorf("after the lock was released: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("FetchRunsInSystemdSandbox", func(t *testing.T) {
+		f := newAhf(t)
+		out, code := f.run("yes\n", ahfID)
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		in := filepath.Join(f.runf, "in")
+		mounts := f.called("mount ")
+		if len(mounts) != 1 || mounts[0] != "mount [-t] [tmpfs] [-o] [size=536870912,nr_inodes=16,mode=0777,nosuid,nodev,noexec] [tmpfs] ["+in+"]" {
+			t.Errorf("mount: %v", mounts)
+		}
+		if got := f.called("umount "); len(got) != 1 || got[0] != "umount ["+in+"]" {
+			t.Errorf("umount: %v", got)
+		}
+		if info, err := os.Stat(f.runf); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("the fetch folder's parent is not 0700: %v %v", info, err)
+		}
+		runs := f.called("systemd-run ")
+		if len(runs) != 1 {
+			t.Fatalf("systemd-run: %v", runs)
+		}
+		unit, _ := os.ReadFile(filepath.Join(f.ctl, "unit"))
+		if !regexp.MustCompile(`^ah-fetch-[A-Za-z0-9]{8}\n$`).Match(unit) {
+			t.Errorf("unit name %q", unit)
+		}
+		for _, want := range []string{
+			"systemd-run [--wait] [--pipe] [--collect] [--quiet] [--expand-environment=no] [--unit=ah-fetch-",
+			"[-p] [DynamicUser=yes]", "[-p] [PrivateTmp=disconnected]", "[-p] [ProtectSystem=strict]", "[-p] [ProtectHome=yes]",
+			"[-p] [ReadWritePaths=" + in + "]", "[-p] [BindPaths=" + in + "]", "[-p] [TemporaryFileSystem=" + f.root + "/run:ro " + f.root + "/var:ro]",
+			"[-p] [CapabilityBoundingSet=]", "[-p] [NoNewPrivileges=yes]", "[-p] [IPAddressDeny=any]", "[-p] [IPAddressAllow=" + ahfHost + "]",
+			"[-p] [RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX]", "[-p] [MemoryMax=1G]", "[-p] [TasksMax=32]", "[-p] [RuntimeMaxSec=600]",
+			"[ah-fetch-gate] [-o] [Port=2222] [ah-releases@" + ahfHost + "]",
+		} {
+			if !strings.Contains(runs[0], want) {
+				t.Errorf("systemd-run lacks %q:\n%s", want, runs[0])
+			}
+		}
+		for _, gone := range []string{"chown", "chmod", "id -u", "bpftool", "systemctl show"} {
+			if strings.Contains(runs[0], gone) {
+				t.Errorf("the unit still has %q", gone)
+			}
+		}
+		if got := f.called("systemd-run-stdin"); len(got) != 1 || got[0] != "systemd-run-stdin tty=no" {
+			t.Errorf("the unit's input: %v", got)
+		}
+		if got := f.called("sftp-stdin"); len(got) != 1 || got[0] != "sftp-stdin bytes=0 tty=no" {
+			t.Errorf("sftp's input is not /dev/null: %v", got)
+		}
+		if !strings.Contains(out, "netproof ok: unit ah-fetch-") || !strings.Contains(out, "^[[2J") {
+			t.Errorf("the netproof report or the shown output:\n%s", out)
+		}
+		ahfVisible(t, out)
+		f.clean()
+	})
+
+	t.Run("FetchKeyByCredential", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		in := filepath.Join(f.runf, "in")
+		if got := f.called("batch "); len(got) != 1 || got[0] != "batch [get] [/releases/"+ahfID+".tar] ["+in+"/"+ahfID+".tar]" {
+			t.Errorf("batch: %v", got)
+		}
+		if got := f.called("sftp-cred "); len(got) != 1 || got[0] != "sftp-cred key=fetch-key-secret known="+ahfHost+" ssh-ed25519 AAAA" {
+			t.Errorf("credentials: %v", got)
+		}
+		cred := filepath.Join(f.ctl, "cred")
+		sftp := f.called("sftp ")
+		if len(sftp) != 1 || !strings.HasPrefix(sftp[0], "sftp [-F] [/dev/null] [-b] ["+cred+"/batch] [-i] ["+cred+"/fetch-key] [-o] [IdentitiesOnly=yes]") ||
+			!strings.HasSuffix(sftp[0], "[-o] [Port=2222] [ah-releases@"+ahfHost+"]") {
+			t.Errorf("sftp: %v", sftp)
+		}
+		// The key reaches the unit as a credential: one that others may read
+		// is refused before anything starts.
+		g := newAhf(t)
+		if err := os.Chmod(filepath.Join(g.root, "etc/authority-host/fetch/fetch-key"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		out, code := g.run("yes\n", ahfID)
+		g.refused(out, code, 1, "the fetch key")
+		g.never("systemd-run", "mount")
+		g.clean()
+	})
+
+	t.Run("GateNeverOpensWhenNetproofFails", func(t *testing.T) {
+		f := newAhf(t)
+		f.ctlSet("netproof-fail", "")
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "the gate's byte was not sent, sftp never started")
+		if !strings.Contains(out, "netproof: REFUSED: no program attached^[[2J") {
+			t.Errorf("netproof's output is not shown made visible:\n%s", out)
+		}
+		f.never("sftp ", "batch", "ah-switch [stage]")
+		if f.index("probe-connect") < 0 || f.index("ah-switch [netproof]") < f.index("probe-connect") {
+			t.Errorf("netproof did not run after the unit's own check: %v", f.callLines())
+		}
+		if f.index("systemctl [stop]") < f.index("ah-switch [netproof]") {
+			t.Errorf("the unit was not stopped: %v", f.callLines())
+		}
+		if len(f.called("umount")) != 1 {
+			t.Errorf("the fetch folder was not unmounted: %v", f.callLines())
+		}
+		f.clean()
+		if !strings.Contains(f.log(), " fetch-failed\n") {
+			t.Errorf("log: %q", f.log())
+		}
+	})
+
+	t.Run("GateOpensOnlyAfterNetproof", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		unit, _ := os.ReadFile(filepath.Join(f.ctl, "unit"))
+		proof := f.called("ah-switch [netproof]")
+		if len(proof) != 1 || proof[0] != "ah-switch [netproof] ["+strings.TrimSpace(string(unit))+".service] [--allow] ["+ahfHost+"]" {
+			t.Errorf("netproof: %v", proof)
+		}
+		if p, s := f.index("ah-switch [netproof]"), f.index("sftp "); p < 0 || s < p {
+			t.Errorf("sftp started before the proof: %v", f.callLines())
+		}
+	})
+
+	t.Run("SandboxProbeStopsRunBeforeSftp", func(t *testing.T) {
+		for _, c := range []struct{ status, ctl, msg string }{
+			{strings.Replace(ahfStatus, "Seccomp:\t2", "Seccomp:\t0", 1), "", "ah-fetch probe: Seccomp is not in force"},
+			{strings.Replace(ahfStatus, "CapEff:\t0000000000000000", "CapEff:\t0000000000000400", 1), "", "ah-fetch probe: CapEff is not in force"},
+			{ahfStatus, "probe-refused", "ah-fetch probe: a connect to 127.0.0.1 was not refused"},
+		} {
+			f := newAhf(t)
+			ahfWrite(t, filepath.Join(f.root, "proc/self/status"), c.status, 0o644)
+			if c.ctl != "" {
+				f.ctlSet(c.ctl, "")
+			}
+			out, code := f.run("yes\n", ahfID)
+			f.refused(out, code, 1, "failed its own check of its sandbox")
+			if !strings.Contains(out, "| "+c.msg) || !strings.Contains(out, "no marker: sftp never started") {
+				t.Errorf("the probe's line is not shown:\n%s", out)
+			}
+			f.never("sftp ", "ah-switch")
+			f.clean()
+		}
+		// PID 1 in the unit's /proc.
+		f := newAhf(t)
+		if err := os.MkdirAll(filepath.Join(f.root, "proc/1"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "failed its own check of its sandbox")
+		f.never("sftp ", "ah-switch")
+	})
+
+	t.Run("FetchOutputIsTheAIHostsWords", func(t *testing.T) {
+		f := newAhf(t)
+		f.ctlSet("sftp-rc", "1")
+		f.ctlSet("sftp-msg", "\x1b]0;owned\x07No space left on device\r\n"+strings.Repeat("flood\x1b[31m\n", 30000))
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "the fetch failed (exit 1)")
+		if !strings.Contains(out, "the AI host's words") || !strings.Contains(out, "| ^[]0;owned^GNo space left on device^M") {
+			t.Errorf("the AI host's words are not shown as theirs, made visible:\n%.2000s", out)
+		}
+		if len(out) > 200000 {
+			t.Errorf("the fetch log is not bounded: %d bytes shown", len(out))
+		}
+		for _, guess := range []string{"too large", "is full", "not exported"} {
+			if strings.Contains(out, guess) {
+				t.Errorf("the helper guesses %q", guess)
+			}
+		}
+		f.never("ah-switch [stage]")
+		f.clean()
+	})
+
+	t.Run("NoUnitLeftAfterFetch", func(t *testing.T) {
+		f := newAhf(t)
+		f.ctlSet("stuck", "")
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "is still there after the fetch")
+		f.never("ah-switch [stage]")
+		if len(f.called("systemctl [stop]")) == 0 {
+			t.Errorf("the unit was not stopped: %v", f.callLines())
+		}
+		f.clean()
+	})
+
+	t.Run("StageGetsRootCopyAndFlags", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("yes\n", "--counter-jump", "40", "--second-builder-match", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		stage := f.called("ah-switch [stage]")
+		re := regexp.MustCompile(`^ah-switch \[stage\] \[` + ahfID + `\] \[--from\] \[` + regexp.QuoteMeta(f.state) + `/work\.[A-Za-z0-9]{8}/` + ahfID + `\.tar\] \[--counter-jump\] \[40\] \[--second-builder-match\]$`)
+		if len(stage) != 1 || !re.MatchString(stage[0]) {
+			t.Errorf("stage: %v", stage)
+		}
+		if got := f.called("stage-input"); len(got) != 1 || got[0] != "stage-input sha="+ahfSum(ahfArchive) {
+			t.Errorf("stage read other bytes: %v", got)
+		}
+		if f.index("umount") > f.index("ah-switch [stage]") {
+			t.Errorf("the fetch folder was still mounted at the stage: %v", f.callLines())
+		}
+		if !strings.Contains(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner switched\n") {
+			t.Errorf("log: %q", f.log())
+		}
+		for _, args := range [][]string{{"--counter-jump", "x", ahfID}, {"--counter-jump", "040", ahfID}, {"--resume", "--counter-jump", "40", ahfID}, {"--drop", "--second-builder-match", ahfID}} {
+			out, code := f.run("yes\n", args...)
+			f.refused(out, code, 2, "")
+		}
+	})
+
+	t.Run("StageFailureStopsBeforeSigning", func(t *testing.T) {
+		f := newAhf(t)
+		f.ctlSet("stage-fail", "")
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "ah-switch stage refused the release (exit 1): nothing was signed")
+		if !strings.Contains(out, "stage: FAILED: counter^[]0;title^G^M") {
+			t.Errorf("the stage's output is not shown made visible:\n%s", out)
+		}
+		f.never("ssh-keygen", "ah-switch [--dry]")
+		if f.kept() {
+			t.Error("a failed stage was kept")
+		}
+		// A stage folder of the release left by an earlier run stops a pull
+		// before anything is fetched: the stage found afterwards must be the
+		// only one.
+		g := newAhf(t)
+		for _, d := range []string{ahfID + ".0000000000000005"} {
+			if err := os.MkdirAll(filepath.Join(g.stages, d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, code = g.run("yes\n", ahfID)
+		g.refused(out, code, 1, "a stage of "+ahfID+" is kept or left")
+		g.never("systemd-run", "ah-switch [stage]")
+	})
+
+	t.Run("SignRunsWithClearedEnvironment", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		env, _ := os.ReadFile(filepath.Join(f.ctl, "keygen.env"))
+		for _, bad := range []string{"SSH_ASKPASS", "DISPLAY", "SSH_AUTH_SOCK", "SUDO_USER", "HOME="} {
+			if strings.Contains(string(env), bad) {
+				t.Errorf("ssh-keygen got %s:\n%s", bad, env)
+			}
+		}
+		if !strings.Contains(string(env), "PATH="+filepath.Join(f.root, "usr/bin")+"\n") {
+			t.Errorf("ssh-keygen's PATH:\n%s", env)
+		}
+		sign := f.called("ssh-keygen [-Y] [sign]")
+		re := regexp.MustCompile(`^ssh-keygen \[-Y\] \[sign\] \[-f\] \[` + regexp.QuoteMeta(f.key) + `\] \[-n\] \[authority-host-release\] \[` + regexp.QuoteMeta(f.stages) + `/` + ahfID + `\.[0-9a-f]{16}/SHA256SUMS\]$`)
+		if len(sign) != 1 || !re.MatchString(sign[0]) {
+			t.Errorf("sign: %v", sign)
+		}
+		verify := f.called("ssh-keygen [-Y] [verify]")
+		if len(verify) != 1 || !strings.HasPrefix(verify[0], "ssh-keygen [-Y] [verify] [-f] ["+f.signers+"] [-I] [release-signer] [-n] [authority-host-release] [-s] [") {
+			t.Errorf("verify: %v", verify)
+		}
+		order := []string{"ah-switch [stage]", "ssh-keygen [-Y] [sign]", "ssh-keygen [-Y] [verify]", "ah-switch [--dry]", "ah-switch [--from]", "ah-switch [status]"}
+		for i := 1; i < len(order); i++ {
+			if a, b := f.index(order[i-1]), f.index(order[i]); a < 0 || b < a {
+				t.Errorf("%s does not come before %s: %v", order[i-1], order[i], f.callLines())
+			}
+		}
+		if got := f.called("dry-sig"); len(got) != 1 || got[0] != "dry-sig yes" {
+			t.Errorf("the dry run did not see the signature: %v", got)
+		}
+		// The signing key is root's alone.
+		g := newAhf(t)
+		if err := os.Chmod(g.key, 0o440); err != nil {
+			t.Fatal(err)
+		}
+		out, code := g.run("yes\n", ahfID)
+		g.refused(out, code, 1, "the signing key")
+		g.never("systemd-run", "mount")
+	})
+
+	t.Run("FailedSignatureKeepsStage", func(t *testing.T) {
+		for _, c := range []struct{ ctl, msg string }{
+			{"sign-fail", "nothing was signed; the stage is kept"},
+			{"verify-fail", "does not verify against"},
+			{"dry-fail", "the dry run failed (ah-switch exit 1)"},
+		} {
+			f := newAhf(t)
+			f.ctlSet(c.ctl, "")
+			out, code := f.run("yes\n", ahfID)
+			if code != 1 || !strings.Contains(out, c.msg) {
+				t.Errorf("%s: exit %d\n%s", c.ctl, code, out)
+			}
+			f.never("ah-switch [--from]")
+			if !f.kept() || len(f.stageDirs()) != 1 {
+				t.Errorf("%s: the stage is not kept: %v", c.ctl, f.stageDirs())
+			}
+			sig := filepath.Join(f.stageDirs()[0], "SHA256SUMS.sig")
+			if c.ctl != "dry-fail" && f.exists(sig) {
+				t.Errorf("%s: a signature is left", c.ctl)
+			}
+			if c.ctl == "dry-fail" && !f.exists(sig) {
+				t.Errorf("%s: the signed stage lost its signature", c.ctl)
+			}
+			if c.ctl == "dry-fail" && !strings.Contains(out, "dry: FAILED^[[2J") {
+				t.Errorf("the dry run's output is not shown made visible:\n%s", out)
+			}
+			ahfVisible(t, out)
+		}
+	})
+
+	t.Run("NoSwitchWithoutYes", func(t *testing.T) {
+		for _, answer := range []string{"no\n", "YES\n", "yes \n", " yes\n", ahfID + "\n", ""} {
+			f := newAhf(t)
+			out, code := f.run(answer, ahfID)
+			if code != 1 || !strings.Contains(out, "not switched: the signed stage is kept") {
+				t.Errorf("%q: exit %d\n%s", answer, code, out)
+			}
+			if len(f.called("ah-switch [--dry]")) != 1 {
+				t.Errorf("%q: no dry run before the question", answer)
+			}
+			f.never("ah-switch [--from]")
+			if !f.kept() {
+				t.Errorf("%q: the stage is not kept", answer)
+			}
+		}
+	})
+
+	t.Run("TypedTextNeverLogged", func(t *testing.T) {
+		const secret = "typed-secret-words-9b1c"
+		f := newAhf(t)
+		out, code := f.run(secret+"\n", ahfID)
+		if code != 1 || strings.Contains(out, secret) {
+			t.Errorf("exit %d, or the answer is shown:\n%s", code, out)
+		}
+		_ = filepath.WalkDir(f.base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if data, err := os.ReadFile(path); err == nil && bytes.Contains(data, []byte(secret)) {
+				t.Errorf("%s holds what was typed", path)
+			}
+			return nil
+		})
+		if !strings.Contains(f.log(), " owner kept\n") {
+			t.Errorf("log: %q", f.log())
+		}
+	})
+
+	t.Run("SwitchSurvivesHangup", func(t *testing.T) {
+		f := newAhf(t)
+		f.ctlSet("switch-wait", "")
+		cmd := f.command("yes\n", ahfID)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		ready := filepath.Join(f.ctl, "switch-ready")
+		for i := 0; i < 300 && !f.exists(ready); i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !f.exists(ready) {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("the switch did not start\n%s", out.String())
+		}
+		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
+			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+		select {
+		case err := <-done:
+			t.Fatalf("the helper ended while the switch ran: %v\n%s", err, out.String())
+		default:
+		}
+		if err := os.Remove(filepath.Join(f.ctl, "switch-wait")); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("the helper: %v\n%s", err, out.String())
+			}
+		case <-time.After(20 * time.Second):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("the helper did not end\n%s", out.String())
+		}
+		if !f.exists(filepath.Join(f.ctl, "switch-survived")) {
+			t.Error("the switch did not live through the hangup")
+		}
+		text := out.String()
+		if !strings.Contains(text, "^[[2Jswitch noise") || !strings.Contains(text, "status: nothing owed") || !strings.Contains(text, "type the ack that status asks for yourself") {
+			t.Errorf("the switch's output and status:\n%s", text)
+		}
+		ahfVisible(t, text)
+		if strings.Contains(text, "ah-switch ack") {
+			t.Errorf("the helper prints an ack:\n%s", text)
+		}
+		f.clean()
+		// A failed switch is a failure, and its status is shown.
+		g := newAhf(t)
+		g.ctlSet("switch-rc", "1")
+		out2, code := g.run("yes\n", ahfID)
+		if code != 1 || !strings.Contains(out2, "the switch failed (ah-switch exit 1)") || !strings.Contains(out2, "status: nothing owed") {
+			t.Errorf("exit %d\n%s", code, out2)
+		}
+		g.clean()
+	})
+
+	t.Run("LocalFileGetsEveryCheck", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("yes\n", "--local", f.local, ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		f.never("systemd-run", "mount", "sftp", "ah-switch [netproof]")
+		if got := f.called("stage-input"); len(got) != 1 || got[0] != "stage-input sha="+ahfSum(ahfArchive) {
+			t.Errorf("stage: %v", got)
+		}
+		stage := f.called("ah-switch [stage]")
+		if len(stage) != 1 || !strings.Contains(stage[0], "[--from] ["+f.state+"/work.") {
+			t.Errorf("the stage is not of root's copy: %v", stage)
+		}
+		for _, name := range []string{"ssh-keygen [-Y] [sign]", "ah-switch [--dry]", "ah-switch [--from]"} {
+			if len(f.called(name)) != 1 {
+				t.Errorf("%s was not called once: %v", name, f.callLines())
+			}
+		}
+		f.clean()
+		g := newAhf(t)
+		link := filepath.Join(g.base, "link.tar")
+		if err := os.Symlink(g.local, link); err != nil {
+			t.Fatal(err)
+		}
+		for _, src := range []string{"brought/" + ahfID + ".tar", link, filepath.Dir(g.local), filepath.Join(g.base, "missing.tar")} {
+			out, code := g.run("yes\n", "--local", src, ahfID)
+			g.refused(out, code, 2, "--local FILE.tar")
+		}
+		g.never("ah-switch")
+	})
+
+	t.Run("ResumeRunsStageAgain", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("no\n", "--counter-jump", "40", ahfID); code != 1 || !f.kept() {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		marker, _ := os.ReadFile(filepath.Join(f.state, ahfID+".kept"))
+		if !regexp.MustCompile(`^` + ahfSum(ahfArchive) + ` ` + ahfID + `\.[0-9a-f]{16} 40 0\n$`).Match(marker) {
+			t.Errorf("marker %q", marker)
+		}
+		if info, err := os.Stat(filepath.Join(f.state, ahfID+".tar")); err != nil || info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("the kept archive is not root's alone: %v %v", info, err)
+		}
+		// A new pull of the same release is refused while one is kept.
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "is kept or left")
+		out, code = f.run("yes\n", "--resume", ahfID)
+		if code != 0 {
+			t.Fatalf("resume: exit %d\n%s", code, out)
+		}
+		stages := f.called("ah-switch [stage]")
+		if len(stages) != 2 || !strings.Contains(stages[1], "[--from] ["+f.state+"/"+ahfID+".tar] [--counter-jump] [40]") {
+			t.Errorf("resume did not stage again with the kept flags: %v", stages)
+		}
+		if got := f.called("ssh-keygen [-Y] [sign]"); len(got) != 1 {
+			t.Errorf("the kept signature was not reused: %v", got)
+		}
+		if got := f.called("systemd-run ["); len(got) != 1 {
+			t.Errorf("resume fetched again: %d fetches", len(got))
+		}
+		if len(f.called("ah-switch [--from]")) != 1 {
+			t.Errorf("resume did not switch: %v", f.callLines())
+		}
+		f.clean()
+
+		// The kept archive changed: refused before the stage.
+		g := newAhf(t)
+		if _, code := g.run("no\n", ahfID); code != 1 || !g.kept() {
+			t.Fatal("not kept")
+		}
+		ahfWrite(t, filepath.Join(g.state, ahfID+".tar"), ahfArchive+"more", 0o600)
+		out, code = g.run("yes\n", "--resume", ahfID)
+		g.refused(out, code, 1, "the kept archive changed since it was kept")
+		if len(g.called("ah-switch [stage]")) != 1 {
+			t.Errorf("a changed archive was staged: %v", g.callLines())
+		}
+		// A marker that is not the helper's, or none.
+		ahfWrite(t, filepath.Join(g.state, ahfID+".kept"), "x\n", 0o600)
+		out, code = g.run("yes\n", "--resume", ahfID)
+		g.refused(out, code, 1, "is not a marker this helper wrote")
+		h := newAhf(t)
+		out, code = h.run("yes\n", "--resume", ahfID)
+		h.refused(out, code, 1, "no kept stage of "+ahfID)
+		h.never("ah-switch")
+
+		// A kept stage with no signature: resume signs it.
+		k := newAhf(t)
+		k.ctlSet("sign-fail", "")
+		if _, code := k.run("", ahfID); code != 1 || !k.kept() {
+			t.Fatal("not kept")
+		}
+		if err := os.Remove(filepath.Join(k.ctl, "sign-fail")); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := k.run("yes\n", "--resume", ahfID); code != 0 || len(k.called("ssh-keygen [-Y] [sign]")) != 2 {
+			t.Errorf("exit %d, sign calls %v\n%s", code, k.called("ssh-keygen [-Y] [sign]"), out)
+		}
+	})
+
+	t.Run("DropAndClean", func(t *testing.T) {
+		f := newAhf(t)
+		if _, code := f.run("no\n", ahfID); code != 1 || !f.kept() {
+			t.Fatal("not kept")
+		}
+		other := filepath.Join(f.stages, "0018-bbbbbbb.0000000000000001")
+		if err := os.MkdirAll(other, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := f.run("", "--drop", ahfID); code != 0 || f.kept() {
+			t.Errorf("drop: exit %d\n%s", code, out)
+		}
+		if dirs := f.stageDirs(); len(dirs) != 1 || dirs[0] != other {
+			t.Errorf("drop removed other stages, or not its own: %v", dirs)
+		}
+		if out, code := f.run("", "--clean"); code != 0 {
+			t.Errorf("clean: exit %d\n%s", code, out)
+		}
+		f.clean()
+		f.never("ah-switch [--from]")
+	})
+
+	t.Run("RefusesExistingRelease", func(t *testing.T) {
+		f := newAhf(t)
+		if err := os.MkdirAll(filepath.Join(f.root, "opt/authority-host/releases", ahfID), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, code := f.run("yes\n", ahfID)
+		f.refused(out, code, 1, "releases/"+ahfID+" exists")
+		f.never("systemd-run", "mount", "ah-switch")
+	})
+
+	t.Run("NeverRunsAFileOfTheStage", func(t *testing.T) {
+		f := newAhf(t)
+		if out, code := f.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		f.never("RAN")
+		for _, line := range f.callLines() {
+			if strings.Contains(line, "/bin/run-me") {
+				t.Errorf("a file of the stage was named: %s", line)
+			}
+		}
+	})
+
+	t.Run("ScriptIsPortableShell", func(t *testing.T) {
+		if out, err := exec.Command("/bin/sh", "-n", script).CombinedOutput(); err != nil {
+			t.Errorf("sh -n: %v\n%s", err, out)
+		}
+		if sc, err := exec.LookPath("shellcheck"); err == nil {
+			if out, err := exec.Command(sc, "-s", "sh", script).CombinedOutput(); err != nil {
+				t.Errorf("shellcheck: %v\n%s", err, out)
+			}
+		}
+		data, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(data, []byte("#!/bin/sh\n")) {
+			t.Error("the helper does not start with #!/bin/sh")
+		}
+		for _, re := range []string{`\[\[ `, `(?m)^[ \t]*local [A-Za-z_]`, `echo -e`, `(?m)^\s*source\s`, `<<<`, `(?m)^\s*set -e`, `\bfunction\s+\w+`, `(?m)^\s*\w+=\(`, `\$\{\w+//`, `(?m)^\s*\. `, `\beval\b`} {
+			if regexp.MustCompile(re).Match(data) {
+				t.Errorf("the helper uses %s, which is not POSIX sh or is not wanted", re)
+			}
+		}
+	})
+
+	t.Run("HelperStaysThin", func(t *testing.T) {
+		data, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := 0
+		for _, line := range strings.Split(string(data), "\n") {
+			if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "#") {
+				code++
+			}
+		}
+		if code > ahfMaxCode {
+			t.Errorf("the helper has %d lines of code, more than %d: its checks belong in ah-switch", code, ahfMaxCode)
+		}
+	})
+}
