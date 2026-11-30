@@ -538,7 +538,7 @@ site; use the ports your own Caddyfile serves) before you run `ah-release
 baseline`, and check that it is in `share/ports.allow` of the release you
 build.
 
-### 4. Pull: `sudo ah-fetch ID`
+### 4. Pull: `sudo ah-fetch --second-builder-digest HEX ID`
 
 Before the first pull read the release's `share/reload.list` and
 `share/health.cmd` (in the release folder on the AI host): they say whether the
@@ -571,7 +571,8 @@ sudo ah-fetch --second-builder-digest HEX ID
 ```
 
 Only a release whose changes are all fixed ones stages without it, with
-`sudo ah-fetch ID`.
+`sudo ah-fetch ID`: such a release runs the live programs unchanged under a
+new ID, so it fixes nothing that a program, script or list holds.
 
 Log in to the authority host with your own account, as always (the console, or
 ssh typed from your keyboard device straight to the authority host, never from
@@ -684,7 +685,7 @@ sh ah-fetch --self-test
 | Option | What it does |
 | --- | --- |
 | `--local FILE.tar` | Skips the fetch only. `FILE.tar` is an absolute path of a regular file, not a link: the archive you brought yourself (removable media, or copied with your own login from your keyboard device) when the pull cannot connect (the AI host's sshd is down, a firewall change is needed first, you are on another network). The stage, the signature and the switch are the same, and every check runs |
-| `--fetch-only` | For a baseline (see [Filling the allowlists](README.md#filling-the-allowlists)). The same fetch as a pull, in the fetch unit, its gate opened only after `ah-switch netproof` exits 0, then root's copy is kept as `/var/lib/ah-fetch/ID.tar` (root's alone) and the helper prints `fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX` and stops: it stages, signs and switches nothing. You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, `HEX` from a second builder, as the helper's hint says. An archive of `ID` already in `/var/lib/ah-fetch` with no marker (from an earlier `--fetch-only` or an interrupted run) is never replaced: this and every other run of `ID` but `--resume` is refused (`... is there already, with no marker ...: nothing replaces it`) until `ah-fetch --drop ID` removes it. `--drop ID` removes the archive. It takes no `--local`, `--counter-jump` or `--second-builder-digest` |
+| `--fetch-only` | For a baseline (see [Filling the allowlists](README.md#filling-the-allowlists)). The same fetch as a pull, in the fetch unit, its gate opened only after `ah-switch netproof` exits 0, then root's copy is kept as `/var/lib/ah-fetch/ID.tar` (root's alone) and the helper prints `fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 FETCHED_HEX` and stops: it stages, signs and switches nothing. You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, as the helper's hint says: `HEX` typed from the second builder's own output, never copied from `FETCHED_HEX`, the digest of the archive the AI host sent. The two are compared (by the stage), never copied one into the other. An archive of `ID` already in `/var/lib/ah-fetch` with no marker (from an earlier `--fetch-only` or an interrupted run) is never replaced: this and every other run of `ID` but `--resume` is refused (`... is there already, with no marker ...: nothing replaces it`) until `ah-fetch --drop ID` removes it. `--drop ID` removes the archive. It takes no `--local`, `--counter-jump` or `--second-builder-digest` |
 | `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-digest` from the marker; it takes none of its own. Ctrl-C at its passphrase prompt or its question removes the kept stage, archive and marker, so that a new pull of `ID` starts clean |
 | `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |

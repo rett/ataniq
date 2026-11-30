@@ -855,10 +855,14 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"is refused (compare-failed, or first-release-needs-builder) unless you give --second-builder-digest HEX and the archive has that very digest",
 		"rebuilds the tag with the same inputs and prints the line archive ID.tar (N bytes) sha256 HEX",
 		"sudo ah-fetch --second-builder-digest HEX ID",
+		"such a release runs the live programs unchanged under a new ID",
 	} {
 		if !strings.Contains(step4, want) {
 			t.Errorf("DEPLOY.md step 4 does not say %q", want)
 		}
+	}
+	if !strings.Contains(flat, "### 4. Pull: sudo ah-fetch --second-builder-digest HEX ID") {
+		t.Error("DEPLOY.md step 4's heading does not show the pull with --second-builder-digest HEX")
 	}
 	// The one-time hand install of the helper, and its later install from a
 	// verified release; the pull never replaces itself.
@@ -1195,6 +1199,11 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		"then pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output (for the baseline of step 3, give it to `ah-switch stage`)",
 		"`first-release-needs-builder` (the host has no live release: see its row below)",
 		"You stage that path yourself with `ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`",
+		// The fetched archive's digest and the second builder's are two
+		// values, each with its own name: compared, never copied.
+		"the helper prints `fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 FETCHED_HEX`",
+		"`HEX` typed from the second builder's own output, never copied from `FETCHED_HEX`",
+		"The two are compared (by the stage), never copied one into the other.",
 		"is never replaced: this and every other run of `ID` but `--resume` is refused",
 		// The pull again after a Ctrl-C and the local fallback carry the
 		// digest, and the digest is compared with the second builder's.
@@ -1212,6 +1221,8 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		"is printed whole, escaped, never cut",
 		"| first-release-needs-builder |",
 		"ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX, HEX typed from the second builder's own output: the archive's SHA-256 that an independent rebuild of the tag printed, never a digest the AI host sent",
+		"prints fetched: /var/lib/ah-fetch/ID.tar (root's alone) sha256 FETCHED_HEX",
+		"never copied from FETCHED_HEX, the digest of the archive the helper fetched. The two are compared, never copied one into the other",
 	} {
 		if !strings.Contains(flatReadme, want) {
 			t.Errorf("README.md does not say %q", want)
@@ -1220,7 +1231,7 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 	// The stage shows no diff, and nothing asks the owner to read one before
 	// signing; the baseline's stage is never staged without the digest.
 	for name, text := range map[string]string{"DEPLOY.md": ahFlat(guide), "README.md": flatReadme} {
-		for _, bad := range []string{"read each one before signing", "no unexpected change", "shows no diff", "escaped diff", "cannot be shown as text", "you may leave it out", "Later pulls do not need one", "the archive digest the builder sent you", "the one the builder sent you", "the builder's message"} {
+		for _, bad := range []string{"read each one before signing", "no unexpected change", "shows no diff", "escaped diff", "cannot be shown as text", "you may leave it out", "Later pulls do not need one", "the archive digest the builder sent you", "the one the builder sent you", "the builder's message", "(root's alone) sha256 HEX"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("%s still says %q", name, bad)
 			}

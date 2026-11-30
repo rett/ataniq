@@ -2671,12 +2671,14 @@ copied to the build host by any way the owner trusts):
   sandbox, and the gate opened only after `ah-switch netproof` proves the
   address filters), and it stops there: it keeps root's copy as
   `/var/lib/ah-fetch/ID.tar`, root's alone, prints `fetched:
-  /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX`, and stages, signs and
-  switches nothing. As root, run `ah-switch stage ID --from
+  /var/lib/ah-fetch/ID.tar (root's alone) sha256 FETCHED_HEX`, and stages,
+  signs and switches nothing. As root, run `ah-switch stage ID --from
   /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, `HEX` typed from
   the second builder's own output: the archive's SHA-256 that an independent
-  rebuild of the tag printed, never a digest the AI host sent. The stage
-  compares it with the archive it read and refuses a different one
+  rebuild of the tag printed, never a digest the AI host sent, and never
+  copied from `FETCHED_HEX`, the digest of the archive the helper fetched.
+  The two are compared, never copied one into the other: the stage
+  compares `HEX` with the archive it read and refuses a different one
   (`builder-digest-mismatch`); on a host with no live release, as before the
   first pull, it refuses a release without it
   (`first-release-needs-builder`), and on a host with one it refuses every

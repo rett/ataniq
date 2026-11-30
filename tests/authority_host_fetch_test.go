@@ -1451,8 +1451,10 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("log: %q", f.log())
 		}
 		ahfVisible(t, out)
-		// The hint names the digest a stage of it needs.
-		if !strings.Contains(out, "ah-switch stage "+ahfID+" --from "+kept+" --second-builder-digest HEX stages it") {
+		// The hint names the digest a stage of it needs, and says that it
+		// is the second builder's, compared with the printed one, never
+		// copied from it.
+		if !strings.Contains(out, "ah-switch stage "+ahfID+" --from "+kept+" --second-builder-digest HEX stages it (HEX typed from an independent rebuild's own output, never copied from the sha256 above: the stage compares the two)") {
 			t.Errorf("the hint does not give the stage's digest:\n%s", out)
 		}
 		// An archive of the ID already there, with no marker, is never
