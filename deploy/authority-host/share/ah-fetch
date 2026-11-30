@@ -96,7 +96,8 @@
 #     replaced: every run but --resume refuses until --drop ID.
 #
 # Test mode: --root DIR puts every host path below DIR and takes its tools
-# from DIR/usr/bin (the tests' stubs); it is refused as root.
+# from DIR/usr/bin (the tests' stubs); it is refused as root, by the host's
+# /usr/bin/id, before any program is taken from DIR.
 # POSIX sh only.
 
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -190,8 +191,12 @@ if [ "$MODE" = selftest ]; then
   exit 0
 fi
 
+# The test mode is refused as root before any program is taken from DIR
+# (the self-test above runs none): the host's own /usr/bin/id says who runs
+# it, real and effective uid, and an answer that is not a number above 0
+# refuses too.
+[ -z "$R" ] || case $(/usr/bin/id -ru 2>/dev/null):$(/usr/bin/id -u 2>/dev/null) in [1-9]*:[1-9]*) ;; *) die "--root is a test mode and is refused as root" ;; esac
 ME=$(id -u)
-[ -z "$R" ] || [ "$ME" != 0 ] || die "--root is a test mode and is refused as root"
 [ -n "$R" ] || { [ "$ME" = 0 ] && [ -t 0 ] && [ -t 1 ]; } || die "run it as root, with a terminal: sudo ah-fetch ID, in your own session, inside tmux"
 # shellcheck disable=SC3045
 ulimit -c 0 2>/dev/null || :
