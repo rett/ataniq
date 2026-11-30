@@ -251,6 +251,13 @@ func TestChangelogFoldRefusesBadFragments(t *testing.T) {
 		{"line starting with <", "added-x.md", "- X.\n<file> y.\n"},
 		{"continuation starting with <", "added-x.md", "- X is\n  <file>.\n"},
 		{"tab before <", "added-x.md", "- X is\n\t<b>.\n"},
+		{"< after the list marker", "added-x.md", "- <widget> was removed.\n"},
+		{"< after a quote marker", "added-x.md", "- X.\n> <widget>\n"},
+		{"< after a quote marker without a space", "added-x.md", "- X.\n><widget>\n"},
+		{"< after a numbered marker", "added-x.md", "- X.\n1. <widget>\n"},
+		{"< after a numbered marker with )", "added-x.md", "- X.\n12) <widget>\n"},
+		{"< after other list markers", "added-x.md", "- X.\n  * <a>\n"},
+		{"< after nested markers", "added-x.md", "- X.\n  - > <x>\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := changelogRoot(t, changelogBase, map[string]string{
@@ -278,9 +285,10 @@ func TestChangelogFoldRefusesBadFragments(t *testing.T) {
 	}
 }
 
-// A line that starts with "<" after its leading spaces is read as raw HTML by
-// the site's Markdown, so the fold refuses the fragment and names the line,
-// with or without --into, and changes nothing.
+// A line that starts with "<" after its leading spaces and any list or quote
+// markers can begin a raw HTML block in the site's Markdown, so the fold
+// refuses the fragment and names the line, with or without --into, and
+// changes nothing.
 func TestChangelogFoldRefusesAngleLine(t *testing.T) {
 	for _, args := range [][]string{nil, {"--into", "0.0.2"}} {
 		dir := changelogRoot(t, changelogDated, map[string]string{
@@ -309,10 +317,10 @@ func TestChangelogFoldRefusesAngleLine(t *testing.T) {
 	}
 }
 
-// A "<" anywhere but at the start of a line is plain text to the site's
-// Markdown, so such a fragment is folded.
+// A "<" anywhere but first in a line, after its white space and markers, is
+// plain text to the site's Markdown, so such a fragment is folded.
 func TestChangelogFoldKeepsAngleInsideALine(t *testing.T) {
-	frag := "- Report `HIT incomplete env-xdg <file>` as a finding.\n  A <b> tag and a < sign\n  stay.\n"
+	frag := "- Report `HIT incomplete env-xdg <file>` as a finding.\n  A <b> tag and a < sign\n  stay.\n  - a <b> c\n"
 	dir := changelogRoot(t, changelogBase, map[string]string{"fixed-angle.md": frag})
 	if out, code := runFold(t, dir); code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -410,7 +418,7 @@ func TestChangelogCheck(t *testing.T) {
 }
 
 // --check fails on a line of CHANGELOG.md that starts with "<" after its
-// leading spaces, an entry edited there by hand, naming each such line, also
+// leading spaces and any list or quote markers, an entry edited there by hand, naming each such line, also
 // when no fragment is left, and changes nothing.
 func TestChangelogCheckAngleLine(t *testing.T) {
 	for _, tc := range []struct {
@@ -422,6 +430,10 @@ func TestChangelogCheckAngleLine(t *testing.T) {
 		{"after a tab", strings.Replace(changelogBase, "  Wrapped.\n", "\t<file>.\n", 1), []string{"CHANGELOG.md:10:"}},
 		{"two lines", strings.Replace(strings.Replace(changelogBase, "Intro.\n", "<b>Intro.</b>\n", 1), "- Released.\n", "- Released\n  <here>.\n", 1), []string{"CHANGELOG.md:3:", "CHANGELOG.md:21:"}},
 		{"last line without a newline", strings.TrimSuffix(changelogBase, "\n") + "\n   <end>", []string{"CHANGELOG.md:21:"}},
+		{"after a list marker", strings.Replace(changelogBase, "- Old changed.\n", "- <widget> was removed.\n", 1), []string{"CHANGELOG.md:14:"}},
+		{"after a quote marker", strings.Replace(changelogBase, "Intro.\n", "> <widget>\n", 1), []string{"CHANGELOG.md:3:"}},
+		{"after a numbered marker", strings.Replace(changelogBase, "Intro.\n", "1. <widget>\n", 1), []string{"CHANGELOG.md:3:"}},
+		{"after nested markers", strings.Replace(changelogBase, "  Wrapped.\n", "  - > <x>\n", 1), []string{"CHANGELOG.md:10:"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := changelogRoot(t, tc.changelog, nil)
@@ -451,11 +463,49 @@ func TestChangelogCheckAngleLine(t *testing.T) {
 		t.Errorf("with a fragment: exit %d: %s", code, out)
 	}
 
-	// A "<" inside a line is plain text.
-	good := strings.Replace(changelogBase, "  Wrapped.\n", "  Wrapped `HIT x <file>`, a <b> tag.\n", 1)
-	dir = changelogRoot(t, good, nil)
-	if out, code := runFold(t, dir, "--check"); code != 0 {
-		t.Errorf("a < inside a line: exit %d: %s", code, out)
+	// A "<" inside a line is plain text, also after a marker, and so is a
+	// marker without the white space that makes it one.
+	for _, line := range []string{"  Wrapped `HIT x <file>`, a <b> tag.", "- a <b> c", "> a <b> c", "  -<x>", "  1.<x>", "  2026 <x>"} {
+		good := strings.Replace(changelogBase, "  Wrapped.\n", line+"\n", 1)
+		dir = changelogRoot(t, good, nil)
+		if out, code := runFold(t, dir, "--check"); code != 0 {
+			t.Errorf("%q: exit %d: %s", line, code, out)
+		}
+	}
+}
+
+// --check is refused, with no success line, when CHANGELOG.md is missing or
+// is not a regular file: it cannot vouch for a file it did not read.
+func TestChangelogCheckMissingChangelog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(path string) error
+	}{
+		{"missing", os.Remove},
+		{"a directory", func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Mkdir(path, 0755)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := changelogRoot(t, changelogBase, nil)
+			path := filepath.Join(dir, "CHANGELOG.md")
+			if err := tc.make(path); err != nil {
+				t.Fatal(err)
+			}
+			out, code := runFold(t, dir, "--check")
+			if code != 2 {
+				t.Fatalf("exit %d, want 2: %s", code, out)
+			}
+			if !strings.Contains(out, "error: "+path+" is missing or is not a regular file") {
+				t.Errorf("output does not name the path: %s", out)
+			}
+			if strings.Contains(out, "no line starts with <") || strings.Contains(out, "none unfolded") {
+				t.Errorf("a success line was printed: %s", out)
+			}
+		})
 	}
 }
 

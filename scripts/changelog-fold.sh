@@ -11,10 +11,14 @@
 # letters, digits and hyphens. Its content is the entry text, written as in
 # CHANGELOG.md: a list item starting with "- " and wrapped continuation lines,
 # with no blank line and no heading. No line may start with "<" after its
-# leading spaces: the project's site renders CHANGELOG.md with Kramdown, which
-# reads such a line as the start of a raw HTML block and shows the rest of it
-# as plain text, so the site build refuses it; wrap the line so that another
-# word comes first. changelog.d/README.md is not a fragment.
+# leading white space and any list or quote markers ("-", "*", "+", "1." or
+# "1)" followed by white space, and ">"): the project's site renders
+# CHANGELOG.md with Kramdown, where a wrapped placeholder such as <file> first
+# in a line (or after such a marker) can begin a raw HTML block and make the
+# site check fail. This rule refuses every such line, which is stricter than
+# the site's own check (that one lets some through, such as a comment or a
+# line in a code fence) and so simple and always safe; wrap the line so that
+# another word comes first. changelog.d/README.md is not a fragment.
 #
 # Folding appends each fragment to the end of its section in [Unreleased]
 # (the heading is created in the Keep a Changelog order when the section is
@@ -40,10 +44,12 @@
 # close a changelog.
 #
 # --check changes nothing and fails while any fragment is left, and while a
-# line of CHANGELOG.md starts with "<" after its leading spaces, naming each
-# such line as CHANGELOG.md:N: the fragments' rule, applied to the whole file
-# because an entry already in it is edited by hand. The release flow runs it
-# after the fold and before the push, so such a line is found before the tag.
+# line of CHANGELOG.md starts with "<" after its leading white space and any
+# list or quote markers, naming each such line as CHANGELOG.md:N: the
+# fragments' rule, applied to the whole file because an entry already in it is
+# edited by hand. It is refused (exit 2) when CHANGELOG.md is missing or is not
+# a regular file. The release flow runs it after the fold and before the push,
+# so such a line is found before the tag.
 #
 # Exit status: 0 success; 1 --check found fragments or a line starting with
 # "<", or a file could not be written (CHANGELOG.md is then unchanged); 2
@@ -70,9 +76,12 @@ Fold changelog.d/<section>-<slug>.md into [Unreleased] in CHANGELOG.md and
 remove them. --into VERSION folds into the dated "## [VERSION] - DATE" section
 instead and refuses when it does not exist. --dry-run reports without
 changing anything. --check fails when any fragment is left or a line of
-CHANGELOG.md starts with "<" after its leading spaces (the site's Markdown
-reads it as raw HTML). --root DIR selects the repository root (default: the
-parent of this script's directory).
+CHANGELOG.md starts with "<" after its leading white space and any list or
+quote markers (a placeholder such as <file> there can begin a raw HTML block
+and make the site check fail; this rule refuses every such line, stricter
+than the site's own check), and is refused when CHANGELOG.md is missing.
+--root DIR selects the repository root (default: the parent of this script's
+directory).
 EOF
 }
 
@@ -164,21 +173,43 @@ list_entries() {
 	done
 }
 
-# True when the line starts with "<" after its leading white space, which the
-# site's Markdown (Kramdown) reads as the start of a raw HTML block.
-angle_why="starts with <, which the site's Markdown reads as raw HTML; wrap it so that another word comes first"
+# True when the line starts with "<" after its leading white space and any
+# Markdown block markers, stripped repeatedly: a quote marker ">" and a list
+# marker ("-", "*", "+", or digits and "." or ")") followed by white space.
+# Such a "<" can begin a raw HTML block in the site's Markdown (Kramdown). The
+# rule is stricter than the site's check, which has exceptions (code fences,
+# comments, some inline tags): every such line is refused.
+angle_why="starts with < (after any list or quote marker), which can begin a raw HTML block and make the site check fail; the changelog refuses every such line, stricter than the site's own check, so wrap it so that another word comes first"
 starts_with_angle() {
-	lead=${1%%[![:space:]]*}
-	case ${1#"$lead"} in
-	"<"*) return 0 ;;
-	esac
-	return 1
+	rest=$1
+	while :; do
+		lead=${rest%%[![:space:]]*}
+		rest=${rest#"$lead"}
+		case $rest in
+		"<"*) return 0 ;;
+		">"*) rest=${rest#">"} ;;
+		[-*+][[:space:]]*) rest=${rest#?} ;;
+		[0-9]*)
+			digits=${rest%%[!0-9]*}
+			rest=${rest#"$digits"}
+			case $rest in
+			"."[[:space:]]* | ")"[[:space:]]*) rest=${rest#?} ;;
+			*) return 1 ;;
+			esac
+			;;
+		*) return 1 ;;
+		esac
+	done
 }
 
 entries=$(list_entries)
 set -f
 
 if [ "$mode" = check ]; then
+	if [ ! -f "$changelog" ]; then
+		printf 'error: %s is missing or is not a regular file\n' "$changelog" >&2
+		exit 2
+	fi
 	status=0
 	if [ -n "$entries" ]; then
 		echo "error: unfolded changelog fragments (run scripts/changelog-fold.sh):" >&2
@@ -187,16 +218,14 @@ if [ "$mode" = check ]; then
 		done
 		status=1
 	fi
-	if [ -f "$changelog" ]; then
-		n=0
-		while IFS= read -r line || [ -n "$line" ]; do
-			n=$((n + 1))
-			if starts_with_angle "$line"; then
-				printf 'error: CHANGELOG.md:%d: the line %s\n' "$n" "$angle_why" >&2
-				status=1
-			fi
-		done <"$changelog"
-	fi
+	n=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		n=$((n + 1))
+		if starts_with_angle "$line"; then
+			printf 'error: CHANGELOG.md:%d: the line %s\n' "$n" "$angle_why" >&2
+			status=1
+		fi
+	done <"$changelog"
 	[ "$status" -eq 0 ] || exit 1
 	echo "changelog fragments: none unfolded"
 	echo "CHANGELOG.md: no line starts with <"
