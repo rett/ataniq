@@ -35,6 +35,9 @@ const (
 	// ahfMaxCode is the most lines of code (comments and blank lines apart)
 	// the thin helper may have.
 	ahfMaxCode = 260
+	// ahfGuideStep is the heading of DEPLOY.md whose step installs the
+	// helper by hand, named by its notice after a switch.
+	ahfGuideStep = "2. Set the host up, once: bootstrap, dry then apply"
 	// ahfStatus is the /proc/self/status the unit's probe reads: what a unit
 	// sandboxed as asked shows.
 	ahfStatus = "Name:\tsh\nNoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\nCapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"
@@ -436,6 +439,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"verify: ssh-keygen -Y verify -f SIGNERS -I release-signer -n authority-host-release -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS",
 			"tools: systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep\n",
 			"id grammar: ^[0-9]{4,18}-[0-9a-f]{7,40}$\n",
+			"helper: after a healthy switch, one notice when /usr/local/sbin/ah-fetch differs from /opt/authority-host/current/share/ah-fetch or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: DEPLOY.md, \"" + ahfGuideStep + "\")\n",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("--self-test does not print %q:\n%s", want, text)
@@ -1009,6 +1013,93 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("exit %d\n%s", code, out2)
 		}
 		g.clean()
+	})
+
+	t.Run("HelperNoticeAfterSwitch", func(t *testing.T) {
+		// The heading the notice names is DEPLOY.md's own.
+		guide, err := os.ReadFile(filepath.Join(root(t), "deploy/authority-host/DEPLOY.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`(?m)^### ` + regexp.QuoteMeta(ahfGuideStep) + `$`).Match(guide) {
+			t.Errorf("DEPLOY.md has no heading %q, which the notice names", ahfGuideStep)
+		}
+		helper, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			name      string
+			installed string // "" is the helper's own bytes
+			copy      string // "-" is no copy in the live release
+			current   bool   // whether current links to a release
+			switchRC  string
+			notice    string // "" is no notice
+		}{
+			{"differs", "", "copy", true, "0", "differs from the live release's copy "},
+			{"missing copy", "", "-", true, "0", "cannot be compared: the live release has no copy at "},
+			{"no current", "", "-", false, "0", "cannot be compared: the live release has no copy at "},
+			{"equal", "copy", "copy", true, "0", ""},
+			{"failed switch", "", "copy", true, "1", ""},
+		} {
+			f := newAhf(t)
+			installed := filepath.Join(f.root, "usr/local/sbin/ah-fetch")
+			copyPath := filepath.Join(f.root, "opt/authority-host/current/share/ah-fetch")
+			// The release's copy records it when it is ever run.
+			copyData := "#!/bin/sh\necho RAN-COPY >>'" + f.calls + "'\n"
+			instData := string(helper)
+			if c.installed == "copy" {
+				instData = copyData
+			}
+			ahfWrite(t, installed, instData, 0o755)
+			old := time.Now().Add(-time.Hour).Truncate(time.Second)
+			if err := os.Chtimes(installed, old, old); err != nil {
+				t.Fatal(err)
+			}
+			if c.current {
+				rel := filepath.Join(f.root, "opt/authority-host/releases/0016-aaaaaaa")
+				if err := os.MkdirAll(rel, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if c.copy != "-" {
+					ahfWrite(t, filepath.Join(rel, "share/ah-fetch"), copyData, 0o644)
+				}
+				if err := os.Symlink("releases/0016-aaaaaaa", filepath.Join(f.root, "opt/authority-host/current")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.ctlSet("switch-rc", c.switchRC)
+			out, code := f.run("yes\n", ahfID)
+			if want := map[string]int{"0": 0, "1": 1}[c.switchRC]; code != want {
+				t.Errorf("%s: exit %d, want %d\n%s", c.name, code, want, out)
+			}
+			ahfVisible(t, out)
+			n := strings.Count(out, "notice:")
+			if c.notice == "" && n != 0 {
+				t.Errorf("%s: a notice was printed:\n%s", c.name, out)
+			}
+			if c.notice != "" {
+				want := "notice: the installed helper " + installed + " " + c.notice + copyPath +
+					"; a pull never replaces it: read the diff and install it by hand, as DEPLOY.md, \"" + ahfGuideStep + "\" says\n"
+				if n != 1 || !strings.Contains(out, want) {
+					t.Errorf("%s: want one notice %q:\n%s", c.name, want, out)
+				}
+			}
+			// The installed helper is never written, the copy never run.
+			fi, err := os.Lstat(installed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, _ := os.ReadFile(installed); string(data) != instData || fi.Mode() != 0o755 || !fi.ModTime().Equal(old) {
+				t.Errorf("%s: the installed helper was written: mode %v, time %v", c.name, fi.Mode(), fi.ModTime())
+			}
+			if c.copy != "-" {
+				if data, _ := os.ReadFile(copyPath); string(data) != copyData {
+					t.Errorf("%s: the release's copy was changed", c.name)
+				}
+			}
+			f.never("RAN-COPY")
+		}
 	})
 
 	t.Run("LocalFileGetsEveryCheck", func(t *testing.T) {
