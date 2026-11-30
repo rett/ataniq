@@ -608,7 +608,8 @@ logs the `ack`, and never echoes or writes to its log what you typed.
   signature covers). Compare the digest with the one the builder sent you, and
   the `commit` with the tag on the code host, on any device that is not an AI
   host (all 40 hex digits); a digest that differs from the builder's message
-  means stop: type nothing at the passphrase, and `--drop ID`;
+  means stop: type nothing at the passphrase, press Ctrl-C instead, which
+  ends the run and removes the stage;
 - the changes against the live release, each classed as expected or
   unexpected (see [the stage verb](README.md#the-stage-verb)), and the summary
   line `no unexpected change`, or `N unexpected changes: read each one before
@@ -617,13 +618,13 @@ logs the `ack`, and never echoes or writes to its log what you typed.
   run as root, so a changed text file weighs as much as a changed program. A
   changed program of `bin/` is shown only as changed: it is expected only when
   you ran with `--second-builder-digest HEX`, the digest a second builder
-  printed, and the stage found that the archive has that very digest. Do not wait for a second builder when the stage
-  says `no unexpected change`; when it reports an unexpected change, sign only
-  when each one is explained, and strongly consider the second builder's digest
-  first. A change you were not told of is a reason to stop.
+  printed, and the stage found that the archive has that very digest. Do not
+  wait for a second builder when the stage says `no unexpected change`; when
+  it reports an unexpected change, sign only when each one is explained, and
+  strongly consider the second builder's digest first. A change you were not
+  told of is a reason to stop.
 
-The passphrase prompt can be answered with Ctrl-C: nothing is signed and the
-stage is kept (see "A kept stage" below).
+Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is signed, and the stage folder, the fetched archive and the work folder are removed, so nothing is kept for `--resume` (the log line ends `interrupted`). To go on later, pull again with `sudo ah-fetch ID`. A stage is kept only when `ssh-keygen` itself fails (a wrong passphrase), the signature or the dry run fails, or you answer the question with anything but `yes` (see "A kept stage" below).
 
 #### The options of `ah-fetch`
 
@@ -1106,7 +1107,7 @@ state; read the message, fix the cause, run the step again.
 | `ah-fetch`, fetch | `the fetch left no regular file ID.tar`, `the archive is larger than N bytes`, `cannot copy the archive` | Nothing was staged. The export is wrong or too large: tell the builder |
 | `ah-fetch`, stage | `ah-switch stage refused the release (exit N): nothing was signed`, above it `stage: FAILED: CODE: ...` and `result: not staged; nothing is kept` | The stage removed its copy and nothing was signed. The code says why, as in [the stage verb](README.md#the-stage-verb): `archive-invalid`, `bad-entry`, `bad-name`, `empty-folder` or `bad-mode` (the archive is not what `ah-release build` writes: compare its digest, rebuild and export again); `sums-mismatch`, `file-not-listed`, `file-missing`, `sums-malformed`, `manifest-mismatch` or `manifest-invalid` (the release's own content is wrong); `signature-brought` (a `SHA256SUMS.sig` came with it: a signature is never exported); `not-printable` (a control byte in `MANIFEST` or `SHA256SUMS`: treat the AI host as hostile); `counter-not-above` (a higher counter needs a new build); `counter-jump` (a counter more than 8 above the highest ever attempted: if the jump is meant, run again with `--counter-jump N` naming that counter); `compare-failed` (the comparison with the live release could not be made whole or shown whole, or the live release no longer verifies: fix the host's cause); `unit-env-missing` (a variable a unit needs is not set in a file on the host, see the rows below). Tell the builder; do not sign anything |
 | `ah-fetch`, stage | `ah-switch stage did not leave exactly one stage of ID` | Nothing was signed. Look in `/var/lib/authority-host/stage` and remove what is there with `ah-fetch --drop ID` |
-| `ah-fetch`, stage | `N unexpected changes: read each one before signing`; the digest differs from the builder's message; a change the builder did not announce (`bin/` changed when it was said to be unchanged) | Stop: type nothing at the passphrase prompt (Ctrl-C), then `ah-fetch --drop ID`. Ask the builder for the reason, and for a second builder's digest, before signing |
+| `ah-fetch`, stage | `N unexpected changes: read each one before signing`; the digest differs from the builder's message; a change the builder did not announce (`bin/` changed when it was said to be unchanged) | Stop: type nothing at the passphrase prompt, press Ctrl-C: the run ends and removes the stage, the archive and its work folder, so nothing is kept. Ask the builder for the reason, and for a second builder's digest, before signing |
 | `ah-fetch`, sign | `Enter passphrase`, then `incorrect passphrase`, and `nothing was signed; the stage is kept: ah-fetch --resume ID signs it, ah-fetch --drop ID removes it` | Nothing was signed. `ah-fetch --resume ID` asks again. A forgotten passphrase is a rotation of the key (see "The signing key", step 5) |
 | `ah-fetch`, sign | `the signature does not verify against SIGNERS for release-signer: it was removed and the stage is kept` | The signers file lacks the key's line, the line has no `namespaces="authority-host-release"`, or its principal is not `release-signer`. Fix the file as root, then `ah-fetch --resume ID` |
 | `ah-fetch`, dry run | `the dry run failed (ah-switch exit N): nothing changed; the signed stage is kept for ah-fetch --resume ID`: `refused: an outcome is owed` | Run `ah-switch status`, type the `ack` it prints (see step 5), then `ah-fetch --resume ID` |

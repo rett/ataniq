@@ -171,6 +171,11 @@ CTL='@CTL@'
 case $2 in
   sign)
     env >"$CTL/keygen.env"
+    # sign-wait: the passphrase prompt, waiting for the owner.
+    if [ -f "$CTL/sign-wait" ]; then
+      : >"$CTL/sign-ready"; i=0
+      while [ -f "$CTL/sign-wait" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+    fi
     if [ -f "$CTL/sign-fail" ]; then echo "incorrect passphrase supplied to decrypt private key" >&2; exit 255; fi
     for last; do :; done
     printf 'SIG %s\n' "$(sha256sum <"$last" | cut -c1-64)" >"$last.sig"; exit 0 ;;
@@ -985,6 +990,56 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Error("the signed stage is not kept")
 		}
 		ahfVisible(t, out)
+	})
+
+	t.Run("InterruptAtPassphraseRemovesStage", func(t *testing.T) {
+		// Ctrl-C at the passphrase prompt: the terminal sends SIGINT to the
+		// foreground group, ssh-keygen and the helper. The run ends (130),
+		// nothing is signed or switched, and nothing is kept: the stage, the
+		// archive and the work folder are removed, as DEPLOY.md says.
+		f := newAhf(t)
+		f.ctlSet("sign-wait", "")
+		cmd := f.command("yes\n", ahfID)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		ready := filepath.Join(f.ctl, "sign-ready")
+		for i := 0; i < 300 && !f.exists(ready); i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !f.exists(ready) {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("the passphrase prompt was not reached\n%s", out.String())
+		}
+		if len(f.stageDirs()) != 1 {
+			t.Fatalf("no stage at the prompt: %v", f.stageDirs())
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+				t.Errorf("want exit 130, got %v\n%s", err, out.String())
+			}
+		case <-time.After(20 * time.Second):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			t.Fatalf("the helper did not end\n%s", out.String())
+		}
+		f.never("ah-switch [--dry]", "ah-switch [--from]", "ssh-keygen [-Y] [verify]")
+		if f.kept() {
+			t.Error("an interrupted run kept the stage")
+		}
+		f.clean()
+		if !strings.Contains(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner interrupted\n") {
+			t.Errorf("log: %q", f.log())
+		}
+		ahfVisible(t, out.String())
 	})
 
 	t.Run("NoSwitchWithoutYes", func(t *testing.T) {

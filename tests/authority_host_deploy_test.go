@@ -775,6 +775,17 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 			t.Errorf("DEPLOY.md step 4 does not say %q", want)
 		}
 	}
+	// Ctrl-C at the passphrase prompt ends the run and removes the stage, as
+	// the helper does (TestAuthorityHostFetch, InterruptAtPassphraseRemovesStage):
+	// the manual says so once and nowhere says that Ctrl-C keeps it.
+	if n := strings.Count(flat, "Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is signed, and the stage folder, the fetched archive and the work folder are removed, so nothing is kept for --resume"); n != 1 {
+		t.Errorf("DEPLOY.md says %d times that Ctrl-C at the passphrase prompt ends the run and removes the stage, want once", n)
+	}
+	for _, bad := range []string{"Ctrl-C: nothing is signed and the stage is kept", "(Ctrl-C), then ah-fetch --drop ID"} {
+		if strings.Contains(flat, bad) {
+			t.Errorf("DEPLOY.md still says %q: Ctrl-C removes the stage", bad)
+		}
+	}
 	// The failure rows of the helper's own messages.
 	for _, want := range []string{
 		"ah-fetch --resume ID", "ah-fetch --drop ID", "ah-fetch --clean", "ah-fetch --local FILE.tar ID",

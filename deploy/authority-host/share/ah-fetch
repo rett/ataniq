@@ -75,6 +75,9 @@
 #     check of stage, against the live release of now), and reuses the kept
 #     stage's signature only when it verifies on the new stage. --local takes
 #     an absolute path of a regular file, not a link, and skips the fetch only.
+#     An interrupt before the switch (Ctrl-C at the passphrase prompt) is not
+#     a refusal: the run ends (130) and removes the stage, the archive and
+#     its work folder; nothing is kept.
 #
 # Test mode: --root DIR puts every host path below DIR and takes its tools
 # from DIR/usr/bin (the tests' stubs); it is refused as root.
