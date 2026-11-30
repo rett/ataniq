@@ -5,6 +5,7 @@ package netproof
 import (
 	"errors"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,40 +19,43 @@ const (
 
 var testAddr = netip.MustParseAddr("192.0.2.4")
 
-// goodShow is the systemctl show output of a unit that passes, in the order
-// systemctl prints it.
+// goodShow is the systemctl show output of a unit that passes, as systemd
+// 262 prints it for a running service (read on a real host): no BPFProgram
+// line, as its list is empty, and RestrictNetworkInterfaces=~, unset.
 func goodShow() map[string]string {
 	return map[string]string{
 		"Id":                        testUnit,
-		"InvocationID":              testInv,
-		"MainPID":                   "4242",
-		"ControlGroup":              testCg,
 		"Slice":                     "system.slice",
+		"ControlGroup":              testCg,
 		"IPAccounting":              "no",
+		"IPAddressAllow":            "192.0.2.4/32",
+		"IPAddressDeny":             "0.0.0.0/0 ::/0",
 		"IPIngressFilterPath":       "",
 		"IPEgressFilterPath":        "",
-		"BPFProgram":                "",
-		"IPAddressDeny":             "0.0.0.0/0 ::/0",
-		"IPAddressAllow":            "192.0.2.4/32",
-		"RestrictNetworkInterfaces": "",
+		"RestrictNetworkInterfaces": "~",
+		"InvocationID":              testInv,
+		"MainPID":                   "4242",
 	}
 }
 
-// goodSlice is the systemctl show output of a parent slice that passes.
+// goodSlice is the systemctl show output of a parent slice that passes, as
+// systemd 262 prints it: no BPFProgram line.
 func goodSlice(id, parent string) map[string]string {
 	return map[string]string{
 		"Id":                  id,
 		"Slice":               parent,
 		"IPAccounting":        "no",
+		"IPAddressAllow":      "",
+		"IPAddressDeny":       "",
 		"IPIngressFilterPath": "",
 		"IPEgressFilterPath":  "",
-		"BPFProgram":          "",
-		"IPAddressDeny":       "",
-		"IPAddressAllow":      "",
 	}
 }
 
-var sliceOrder = strings.Split(SliceProperties, ",")
+// sliceOrder and showOrder are the order in which systemctl prints the
+// properties (not the order of the --property= list); BPFProgram, which a
+// test may set, has no line in the real output, so its place is a guess.
+var sliceOrder = strings.Split("Id,Slice,IPAccounting,IPAddressAllow,IPAddressDeny,IPIngressFilterPath,IPEgressFilterPath,BPFProgram", ",")
 
 func renderSlice(p map[string]string) string {
 	var b strings.Builder
@@ -71,7 +75,24 @@ func goodSlices() map[string]string {
 	}
 }
 
-var showOrder = strings.Split(ShowProperties, ",")
+var showOrder = strings.Split("Id,Slice,ControlGroup,IPAccounting,IPAddressAllow,IPAddressDeny,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,RestrictNetworkInterfaces,InvocationID,MainPID", ",")
+
+// TestNetproofOrdersHoldEveryProperty: the print orders of the fixtures name
+// every property the proof asks for, once.
+func TestNetproofOrdersHoldEveryProperty(t *testing.T) {
+	for _, tc := range []struct {
+		order []string
+		list  string
+	}{{showOrder, ShowProperties}, {sliceOrder, SliceProperties}} {
+		got := append([]string(nil), tc.order...)
+		want := strings.Split(tc.list, ",")
+		sort.Strings(got)
+		sort.Strings(want)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("order %q is not the properties %q", tc.order, tc.list)
+		}
+	}
+}
 
 func render(p map[string]string) string {
 	var b strings.Builder
@@ -266,6 +287,9 @@ func TestNetproofProveRefusesSettings(t *testing.T) {
 		{"another unit", func(p map[string]string) { p["Id"] = "other.service" }, "", "names the unit"},
 		{"interfaces restricted", func(p map[string]string) { p["RestrictNetworkInterfaces"] = "eth0" }, "", "RestrictNetworkInterfaces"},
 		{"interfaces denied", func(p map[string]string) { p["RestrictNetworkInterfaces"] = "~lo" }, "", "RestrictNetworkInterfaces"},
+		{"interfaces denied with a space", func(p map[string]string) { p["RestrictNetworkInterfaces"] = "~ lo" }, "", "RestrictNetworkInterfaces"},
+		{"interfaces two tildes", func(p map[string]string) { p["RestrictNetworkInterfaces"] = "~~" }, "", "RestrictNetworkInterfaces"},
+		{"interfaces a space", func(p map[string]string) { p["RestrictNetworkInterfaces"] = " " }, "", "RestrictNetworkInterfaces"},
 		{"no slice", func(p map[string]string) { p["Slice"] = "" }, "", "not a plain slice name"},
 		{"slice not a slice", func(p map[string]string) { p["Slice"] = "system.service" }, "", "not a plain slice name"},
 		{"slice escaped", func(p map[string]string) { p["Slice"] = "system-a\\x2db.slice" }, "", "not a plain slice name"},
@@ -273,9 +297,13 @@ func TestNetproofProveRefusesSettings(t *testing.T) {
 		{"control group not below the slice", func(p map[string]string) { p["ControlGroup"] = "/user.slice/" + testUnit }, "", "the path of the unit's slices"},
 		{"control group of another unit", func(p map[string]string) { p["ControlGroup"] = "/system.slice/other.service" }, "", "the path of the unit's slices"},
 		{"missing key", func(p map[string]string) { delete(p, "IPAccounting") }, "", "missing show property"},
-		{"no BPFProgram line", func(p map[string]string) { delete(p, "BPFProgram") }, "", "missing show property"},
+		{"missing filter path", func(p map[string]string) { delete(p, "IPEgressFilterPath") }, "", "missing show property"},
 		{"unknown key", nil, render(goodShow()) + "IPAddressAllowExtra=x\n", "unexpected show property"},
 		{"repeated key", nil, render(goodShow()) + "IPAddressAllow=192.0.2.4/32\n", "duplicate show property"},
+		{"repeated empty BPFProgram", nil, render(goodShow()) + "BPFProgram=\nBPFProgram=\n", "duplicate show property"},
+		{"BPFProgram after an empty one", nil, render(goodShow()) + "BPFProgram=\nBPFProgram=egress:/sys/fs/bpf/z\n", "duplicate show property"},
+		{"repeated interfaces", nil, render(goodShow()) + "RestrictNetworkInterfaces=~\n", "duplicate show property"},
+		{"BPFProgram with a comma key", nil, render(goodShow()) + "BPFProgram,IPAccounting=x\n", "unexpected show property"},
 		{"key with a comma", nil, render(goodShow()) + "IPAddressDeny,IPAddressAllow=x\n", "unexpected show property"},
 		{"blank line", nil, render(goodShow()) + "\n", "malformed show output"},
 		{"line without =", nil, render(goodShow()) + "IPAccounting\n", "malformed show output"},
@@ -427,7 +455,8 @@ func TestNetproofProveRefusesParentSlices(t *testing.T) {
 		{"a parent of the root", RootSlice, set("Slice", "system.slice"), "", "names the parent"},
 		{"parent name not plain", "system.slice", set("Slice", "a b.slice"), "", "not a plain slice name"},
 		{"missing key", "system.slice", func(p map[string]string) { delete(p, "IPAddressDeny") }, "", "missing show property"},
-		{"no BPFProgram line", RootSlice, func(p map[string]string) { delete(p, "BPFProgram") }, "", "missing show property"},
+		{"repeated empty BPFProgram", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "BPFProgram=\nBPFProgram=\n", "duplicate show property"},
+		{"interfaces line on a slice", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "RestrictNetworkInterfaces=~\n", "unexpected show property"},
 		{"unit key", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "MainPID=1\n", "unexpected show property"},
 		{"repeated key", RootSlice, nil, renderSlice(goodSlice(RootSlice, "")) + "Slice=\n", "duplicate show property"},
 		{"key with a comma", RootSlice, nil, renderSlice(goodSlice(RootSlice, "")) + "Id,Slice=x\n", "unexpected show property"},
@@ -525,5 +554,77 @@ func TestNetproofFieldEscapes(t *testing.T) {
 		if got := field(in); got != want {
 			t.Errorf("field(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The real output of systemctl --system show --property=ShowProperties of a
+// running fetch unit, and of --property=SliceProperties of its slices, in
+// the shape systemd 262 prints (read on a real host): no BPFProgram line,
+// RestrictNetworkInterfaces=~ for the service, and neither of those for a
+// slice.
+const (
+	realUnitShow = "Id=" + testUnit + "\n" +
+		"Slice=system.slice\n" +
+		"ControlGroup=" + testCg + "\n" +
+		"IPAccounting=no\n" +
+		"IPAddressAllow=192.0.2.4/32\n" +
+		"IPAddressDeny=0.0.0.0/0 ::/0\n" +
+		"IPIngressFilterPath=\n" +
+		"IPEgressFilterPath=\n" +
+		"RestrictNetworkInterfaces=~\n" +
+		"InvocationID=" + testInv + "\n" +
+		"MainPID=4242\n"
+	realSystemSlice = "Id=system.slice\n" +
+		"Slice=-.slice\n" +
+		"IPAccounting=no\n" +
+		"IPAddressAllow=\n" +
+		"IPAddressDeny=\n" +
+		"IPIngressFilterPath=\n" +
+		"IPEgressFilterPath=\n"
+	realRootSlice = "Id=-.slice\n" +
+		"Slice=\n" +
+		"IPAccounting=no\n" +
+		"IPAddressAllow=\n" +
+		"IPAddressDeny=\n" +
+		"IPIngressFilterPath=\n" +
+		"IPEgressFilterPath=\n"
+)
+
+// TestNetproofProveRealShape: the output real systemd prints for a fetch
+// unit that is what it must be passes the proof, and so do the other forms
+// of an unset value: an empty BPFProgram line, an empty or missing
+// RestrictNetworkInterfaces line, and an empty BPFProgram line of a slice.
+func TestNetproofProveRealShape(t *testing.T) {
+	src := newSource()
+	src.shows = []string{realUnitShow}
+	src.slices = map[string]string{"system.slice": realSystemSlice, RootSlice: realRootSlice}
+	if got := render(goodShow()); got != realUnitShow {
+		t.Errorf("the unit fixture is not the real shape:\n%s\nwant\n%s", got, realUnitShow)
+	}
+	if got := renderSlice(goodSlice("system.slice", RootSlice)); got != realSystemSlice {
+		t.Errorf("the slice fixture is not the real shape:\n%s\nwant\n%s", got, realSystemSlice)
+	}
+	if _, err := Prove(src, testUnit, testAddr); err != nil {
+		t.Fatalf("the real shape is refused: %v", err)
+	}
+	for name, edit := range map[string]func(map[string]string){
+		"empty BPFProgram line":           func(p map[string]string) { p["BPFProgram"] = "" },
+		"empty RestrictNetworkInterfaces": func(p map[string]string) { p["RestrictNetworkInterfaces"] = "" },
+		"no RestrictNetworkInterfaces":    func(p map[string]string) { delete(p, "RestrictNetworkInterfaces") },
+	} {
+		src := newSource()
+		p := goodShow()
+		edit(p)
+		src.shows = []string{render(p)}
+		if _, err := Prove(src, testUnit, testAddr); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	src = newSource()
+	p := goodSlice(RootSlice, "")
+	p["BPFProgram"] = ""
+	src.slices[RootSlice] = renderSlice(p)
+	if _, err := Prove(src, testUnit, testAddr); err != nil {
+		t.Errorf("an empty BPFProgram line of a slice: %v", err)
 	}
 }

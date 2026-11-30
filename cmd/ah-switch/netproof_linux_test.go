@@ -17,7 +17,10 @@ const (
 )
 
 // fakeHost is a running host for netproof: a unit that passes the proof,
-// unless edited, and a record of every read.
+// unless edited, and a record of every read. Its output has the shape
+// systemd 262 prints (read on a real host): no BPFProgram line, as the list
+// is empty, RestrictNetworkInterfaces=~ for the service, and neither for a
+// slice; a property is printed only when its map holds it.
 type fakeHost struct {
 	unit  map[string]string
 	slice map[string]map[string]string
@@ -27,11 +30,11 @@ type fakeHost struct {
 func newFakeHost() *fakeHost {
 	return &fakeHost{
 		unit: map[string]string{
-			"Id": npUnit, "InvocationID": "0e1ffb1883f54e7d8ccef49ef5887b40", "MainPID": "4242",
-			"ControlGroup": npCg, "Slice": "system.slice", "IPAccounting": "no",
+			"Id": npUnit, "Slice": "system.slice", "ControlGroup": npCg, "IPAccounting": "no",
+			"IPAddressAllow": "192.0.2.4/32", "IPAddressDeny": "0.0.0.0/0 ::/0",
 			"IPIngressFilterPath": "", "IPEgressFilterPath": "",
-			"IPAddressDeny": "0.0.0.0/0 ::/0", "IPAddressAllow": "192.0.2.4/32",
-			"RestrictNetworkInterfaces": "",
+			"RestrictNetworkInterfaces": "~",
+			"InvocationID":              "0e1ffb1883f54e7d8ccef49ef5887b40", "MainPID": "4242",
 		},
 		slice: map[string]map[string]string{
 			"system.slice":     {"Id": "system.slice", "Slice": netproof.RootSlice},
@@ -40,17 +43,27 @@ func newFakeHost() *fakeHost {
 	}
 }
 
-func renderProps(list string, p map[string]string) string {
+// The order in which systemctl prints the properties of a unit and of a
+// slice; BPFProgram, which a test may set, has no line in the real output.
+const (
+	npUnitOrder  = "Id,Slice,ControlGroup,IPAccounting,IPAddressAllow,IPAddressDeny,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,RestrictNetworkInterfaces,InvocationID,MainPID"
+	npSliceOrder = "Id,Slice,IPAccounting,IPAddressAllow,IPAddressDeny,IPIngressFilterPath,IPEgressFilterPath,BPFProgram"
+)
+
+// renderProps prints each property of order that p holds, in that order.
+func renderProps(order string, p map[string]string) string {
 	var b strings.Builder
-	for _, k := range strings.Split(list, ",") {
-		b.WriteString(k + "=" + p[k] + "\n")
+	for _, k := range strings.Split(order, ",") {
+		if v, ok := p[k]; ok {
+			b.WriteString(k + "=" + v + "\n")
+		}
 	}
 	return b.String()
 }
 
 func (h *fakeHost) Show(unit string) (string, error) {
 	h.reads = append(h.reads, "show "+unit)
-	return renderProps(netproof.ShowProperties, h.unit), nil
+	return renderProps(npUnitOrder, h.unit), nil
 }
 
 func (h *fakeHost) ShowSlice(slice string) (string, error) {
@@ -59,11 +72,11 @@ func (h *fakeHost) ShowSlice(slice string) (string, error) {
 	if !ok {
 		return "", errors.New("no such slice")
 	}
-	full := map[string]string{"IPAccounting": "no"}
+	full := map[string]string{"IPAccounting": "no", "IPAddressAllow": "", "IPAddressDeny": "", "IPIngressFilterPath": "", "IPEgressFilterPath": ""}
 	for k, v := range p {
 		full[k] = v
 	}
-	return renderProps(netproof.SliceProperties, full), nil
+	return renderProps(npSliceOrder, full), nil
 }
 
 func (h *fakeHost) ProcCgroup(pid int) (string, error) {
@@ -139,6 +152,14 @@ func TestNetproofUsage(t *testing.T) {
 // BPF program, the unit's RestrictNetworkInterfaces or BPFProgram, or a bad
 // unit name) exits 1 with the refusal escaped and no report.
 func TestNetproofVerb(t *testing.T) {
+	// The fake host prints what systemd 262 prints of a good unit and its
+	// slices: no BPFProgram line, and RestrictNetworkInterfaces=~.
+	shape := newFakeHost()
+	unitOut, _ := shape.Show(npUnit)
+	sliceOut, _ := shape.ShowSlice("system.slice")
+	if strings.Contains(unitOut+sliceOut, "BPFProgram") || !strings.Contains(unitOut, "\nRestrictNetworkInterfaces=~\n") || strings.Contains(sliceOut, "RestrictNetworkInterfaces") {
+		t.Fatalf("the fake host is not the real shape:\n%s\n%s", unitOut, sliceOut)
+	}
 	h := newFakeHost()
 	useFakeHost(t, h, 0)
 	code, out, errOut := call("netproof", npUnit, "--allow", "192.0.2.4")
@@ -166,6 +187,7 @@ func TestNetproofVerb(t *testing.T) {
 		{"parent slice allow list", npUnit, "sets IPAddressAllow", func(h *fakeHost) { h.slice["system.slice"]["IPAddressAllow"] = "0.0.0.0/0" }},
 		{"root slice accounting", npUnit, "IPAccounting yes", func(h *fakeHost) { h.slice[netproof.RootSlice]["IPAccounting"] = "yes" }},
 		{"interfaces restricted", npUnit, "RestrictNetworkInterfaces", func(h *fakeHost) { h.unit["RestrictNetworkInterfaces"] = "eth0" }},
+		{"interfaces denied", npUnit, "RestrictNetworkInterfaces is ~eth0, not unset", func(h *fakeHost) { h.unit["RestrictNetworkInterfaces"] = "~eth0" }},
 		{"a BPF program of the unit", npUnit, "BPFProgram is egress:/sys/fs/bpf/z, not empty", func(h *fakeHost) { h.unit["BPFProgram"] = "egress:/sys/fs/bpf/z" }},
 		{"a BPF program of a parent slice", npUnit, "sets BPFProgram", func(h *fakeHost) { h.slice["system.slice"]["BPFProgram"] = "ingress:/sys/fs/bpf/x" }},
 		{"planted name", npUnit, "names the unit", func(h *fakeHost) { h.unit["Id"] = "x\x1b[2J.service" }},

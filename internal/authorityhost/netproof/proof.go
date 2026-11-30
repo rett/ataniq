@@ -11,7 +11,7 @@
 // pinned programs of any cgroup type, cgroup_skb ingress and egress
 // included); IPAddressDeny equal to any (systemctl prints it as the
 // set 0.0.0.0/0 ::/0); IPAddressAllow equal, as a whole set, to the one given
-// address with its full prefix; an empty RestrictNetworkInterfaces, so systemd
+// address with its full prefix; an unset RestrictNetworkInterfaces, so systemd
 // attaches no interface filter (a cgroup_skb program too, which would count as
 // an address filter); a running main process whose cgroup, read from
 // /proc/MAINPID/cgroup, is the unit's ControlGroup. It walks the unit's
@@ -62,13 +62,26 @@ import (
 var ErrRefused = errors.New("netproof refused")
 
 // ShowProperties is the list of properties the proof asks systemctl show for,
-// as one --property= argument. The output must hold exactly these, once each.
+// as one --property= argument. The output must hold exactly these, once each,
+// but for those of showOptional, which it may leave out.
 const ShowProperties = "Id,InvocationID,MainPID,ControlGroup,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow,RestrictNetworkInterfaces"
 
 // SliceProperties is the list of properties the proof asks systemctl show
 // for of each parent slice, as one --property= argument. The output must
-// hold exactly these, once each.
+// hold exactly these, once each, but for those of sliceOptional, which it
+// may leave out.
 const SliceProperties = "Id,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow"
+
+// The properties systemctl show may leave out, as systemd 262 prints them
+// (read on a real host): it prints no BPFProgram line when the list is
+// empty, of a unit or a slice, and a service whose RestrictNetworkInterfaces
+// is unset prints it as "~" (a line that a later version might also leave
+// out). A line left out is read as empty; one that is there is checked like
+// any other, and still at most once.
+var (
+	showOptional  = []string{"BPFProgram", "RestrictNetworkInterfaces"}
+	sliceOptional = []string{"BPFProgram"}
+)
 
 // RootSlice is the slice at the top of every unit's slices.
 const RootSlice = "-.slice"
@@ -282,12 +295,9 @@ func parentSlices(src Source, slice, when string) ([]string, error) {
 // checkSlice parses the systemctl show output of one slice as a whole,
 // checks it, and returns the slice's parent ("" for none).
 func checkSlice(out, slice, when string) (string, error) {
-	p, err := systemd.ParseProperties(out, SliceProperties, MaxShow)
+	p, err := parseShow(out, SliceProperties, sliceOptional)
 	if err != nil {
 		return "", refuse("systemctl show of the slice %s %s: %v", field(slice), when, err)
-	}
-	if len(p) != strings.Count(SliceProperties, ",")+1 {
-		return "", refuse("systemctl show of the slice %s %s: unexpected show property", field(slice), when)
 	}
 	if p["Id"] != slice {
 		return "", refuse("systemctl show of the slice %s %s names %s", field(slice), when, field(p["Id"]))
@@ -305,20 +315,18 @@ func checkSlice(out, slice, when string) (string, error) {
 
 // checkShow parses the systemctl show output as a whole and checks it.
 func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error) {
-	p, err := systemd.ParseProperties(out, ShowProperties, MaxShow)
+	p, err := parseShow(out, ShowProperties, showOptional)
 	if err != nil {
 		return unit{}, refuse("systemctl show %s: %v", when, err)
-	}
-	// ParseProperties matches a key against the list as text, so a key that
-	// holds a comma could pass beside the real ones; the count closes that.
-	if len(p) != strings.Count(ShowProperties, ",")+1 {
-		return unit{}, refuse("systemctl show %s: unexpected show property", when)
 	}
 	if p["Id"] != unitID {
 		return unit{}, refuse("systemctl show %s names the unit %s, not %s", when, field(p["Id"]), field(unitID))
 	}
-	if v := p["RestrictNetworkInterfaces"]; v != "" {
-		return unit{}, refuse("RestrictNetworkInterfaces is %s, not empty: its interface filter would count as an address filter", field(v))
+	// Unset is a line left out, an empty value or "~" (an empty deny
+	// list), as systemctl prints an unset one; anything else names
+	// interfaces.
+	if v := p["RestrictNetworkInterfaces"]; v != "" && v != "~" {
+		return unit{}, refuse("RestrictNetworkInterfaces is %s, not unset: its interface filter would count as an address filter", field(v))
 	}
 	if v := p["IPAccounting"]; v != "no" {
 		return unit{}, refuse("IPAccounting is %s, not no: accounting programs would count as filters", field(v))
@@ -349,6 +357,34 @@ func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error)
 		return unit{}, refuse("the ControlGroup %s is not a plain cgroup path", field(cg))
 	}
 	return unit{invocation: inv, pid: pid, cgroup: cg, slice: p["Slice"]}, nil
+}
+
+// parseShow parses the systemctl show output out as a whole: one key=value
+// line for each property of list, once, and nothing else, but that a
+// property of optional may be left out, which reads as empty (see
+// showOptional). Every other refusal is ParseProperties's: a repeated key,
+// a key not asked for, a line without =, a blank line, output over MaxShow.
+func parseShow(out, list string, optional []string) (map[string]string, error) {
+	left := map[string]bool{}
+	for _, key := range optional {
+		left[key] = !strings.HasPrefix(out, key+"=") && !strings.Contains(out, "\n"+key+"=")
+	}
+	var keys []string
+	for _, key := range strings.Split(list, ",") {
+		if !left[key] {
+			keys = append(keys, key)
+		}
+	}
+	p, err := systemd.ParseProperties(out, strings.Join(keys, ","), MaxShow)
+	if err != nil {
+		return nil, err
+	}
+	// ParseProperties matches a key against the list as text, so a key that
+	// holds a comma could pass beside the real ones; the count closes that.
+	if len(p) != len(keys) {
+		return nil, errors.New("unexpected show property")
+	}
+	return p, nil
 }
 
 // prefixSet parses a list of address prefixes as systemctl show prints it:
