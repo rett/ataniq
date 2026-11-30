@@ -35,7 +35,7 @@ is what the builder says it built; it does not prove that the release is what
 the commit builds. What is independent of the AI host is the comparison with
 the live release that the stage prints (what changed, every change classed as
 expected or unexpected), the owner's reading of each unexpected change, and a
-second builder's archive digest (see step 3, "Before the first root run", and
+second builder's digests (see step 2, "Before the first root run", and
 step 4). The signature says that the holder of the signing key and its
 passphrase, in a root session on the authority host, approved exactly these
 sums; it does not say that the binaries are good, and root on the authority
@@ -47,7 +47,7 @@ it wherever it applies: The bootstrap is trust on first use: the files it instal
 ## What you need first
 
 - On the AI host: a way to build (Git, Make, `sh`, the repository's toolchain,
-  `make doctor` passes), `ah-release` (see step 2) and `sshd`. Root there, for
+  `make doctor` passes), `ah-release` (see step 3) and `sshd`. Root there, for
   "The export folder on the AI host", once.
 - On the authority host: root, your own way in, and `sudo` for your own
   account (it asks for your password). The pull runs in your own session, as
@@ -115,7 +115,7 @@ sees nothing of the host but the export folder.
    firewall for this: the release pins the digest of its `nft list ruleset`,
    and the switch's check after the reload and every boot compare it, so a
    rule changed by hand fails the next switch at `postcheck` (collect a new
-   baseline and build a release with it first, see step 2).
+   baseline and build a release with it first, see step 3).
 
 4. Read the AI host's host key fingerprint, to compare it by eye in "The fetch
    key" below:
@@ -127,17 +127,23 @@ sees nothing of the host but the export folder.
 What a stolen fetch key can do is read what is in the export folder and
 nothing else; the authority host's safety rests on its own checks, never on
 the AI host behaving. The archive is placed at `/srv/ah-releases/releases/ID.tar`
-(step 2), and a first install's three files in `/srv/ah-releases/bootstrap/`
-(step 3).
+(step 3), and a first install's three files in `/srv/ah-releases/bootstrap/`
+(step 2).
 
 ## The fetch key, the known host and fetch.conf
 
-Do this once, in your root session on the authority host (`sudo -i`). The
-helper reads all three from `/etc/authority-host`; the key and the known-hosts
-file are credentials of the fetch unit, never read by anything else.
+Do this once on the authority host. Two accounts take part and neither is
+mixed up with the other: **root** makes the fetch key, which the pull's
+transient unit reads as a credential, and installs files; **your own
+unprivileged account** (a login of the owner's, not root) is the only one that
+ever runs an `sftp` or `ssh-keyscan` of your own against the AI host, because
+that client talks to a host that must not be trusted: no `sftp` client of a
+hand step runs as root. Where a step below needs a folder of your own it says
+`OWNER-HOME`, the home of that account.
 
-1. **The fetch key**, with no passphrase (it opens the read-only export and
-   nothing else), root-owned and unreadable by others:
+1. **The fetch key**, in your root session (`sudo -i`), with no passphrase (it
+   opens the read-only export and nothing else), root-owned and unreadable by
+   others:
 
    ```
    install -d -m 0755 -o root -g root /etc/authority-host/fetch
@@ -145,34 +151,52 @@ file are credentials of the fetch unit, never read by anything else.
    cat /etc/authority-host/fetch/fetch-key.pub
    ```
 
-   Put `restrict,from="AUTH-ADDR" ` before the printed public line, as the one
-   line of the AI host's `/etc/ssh/ah-releases.keys`. A public key may be
-   copied through the terminal.
+   Put `restrict,from="AUTH-ADDR" ` before the printed public line, as a line of
+   the AI host's `/etc/ssh/ah-releases.keys`. A public key may be copied
+   through the terminal.
 
-2. **The known host.** The authority host reads the AI host's key itself, so
-   nothing pasted decides who it trusts:
+2. **Your own key for the first install and for the proof**, as your own
+   account (not root), with no passphrase: it opens the same read-only export,
+   from the same address, and nothing else.
 
    ```
-   ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > /root/ai-host.key
-   wc -l < /root/ai-host.key
-   grep -cvE '^[][A-Za-z0-9.:,-]+ ssh-ed25519 [A-Za-z0-9+/=]+$' /root/ai-host.key
-   ssh-keygen -lf /root/ai-host.key
+   ssh-keygen -t ed25519 -N "" -C ah-bootstrap -f "$HOME/.ssh/ah-bootstrap"
+   cat "$HOME/.ssh/ah-bootstrap.pub"
+   ```
+
+   Add `restrict,from="AUTH-ADDR" ` before that public line, as a second line of
+   `/etc/ssh/ah-releases.keys` on the AI host. When the first install of step 2
+   is done, remove its line there and the two files here.
+
+3. **The known host.** Your own account reads the AI host's key, so nothing
+   pasted decides who is trusted and no root process talks to it:
+
+   ```
+   ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > "$HOME/ah-ai-host.key"
+   wc -l < "$HOME/ah-ai-host.key"
+   grep -cvE '^[][A-Za-z0-9.:,-]+ ssh-ed25519 [A-Za-z0-9+/=]+$' "$HOME/ah-ai-host.key"
+   ssh-keygen -lf "$HOME/ah-ai-host.key"
    ```
 
    Add `-p PORT` to `ssh-keyscan` when the AI host's sshd port is not 22. The
    first command prints `1` and the second `0`; compare the fingerprint of the
-   third by eye with the one you read on the AI host. Only when they are equal
-   install the file, as root's own:
+   third by eye with the one you read on the AI host. Only when they are equal,
+   root copies the file into a folder only root can write, reads the
+   fingerprint of that copy again (your account could have changed the file
+   meanwhile) and installs it:
 
    ```
-   install -m 0644 -o root -g root /root/ai-host.key /etc/authority-host/fetch/known_hosts
-   rm /root/ai-host.key
+   install -d -m 0700 -o root -g root /root/ah-known
+   cp OWNER-HOME/ah-ai-host.key /root/ah-known/ai-host.key
+   ssh-keygen -lf /root/ah-known/ai-host.key
+   install -m 0644 -o root -g root /root/ah-known/ai-host.key /etc/authority-host/fetch/known_hosts
+   rm -r /root/ah-known
    ```
 
    Never accept a host key unchecked, and never paste a fingerprint or a key
    that the AI host produced at run time into this shell.
 
-3. **`/etc/authority-host/fetch.conf`**, root-owned and not writable by group
+4. **`/etc/authority-host/fetch.conf`**, root-owned and not writable by group
    or others, a regular file and not a link. `ah-fetch` reads it line by line
    as `KEY=VALUE`, never sources it, and checks each value; a blank line and a
    line that starts with `#` are skipped, and any other line refuses the run.
@@ -197,14 +221,14 @@ file are credentials of the fetch unit, never read by anything else.
    A path value is a plain absolute path of letters, digits, `.`, `_` and `-`.
    Only `AI_HOST` has no default, so a file with that one line is enough.
 
-4. **Prove it.** The account must see only the export folder, must not
-   write, and must be refused from any other address. From the authority host,
-   with the options of the helper's own connection (`ah-fetch --self-test`
-   prints them), each line in a run of its own; add `-P PORT` after the
+5. **Prove it.** The account must see only the export folder, must not
+   write, and must be refused from any other address. As your own account, with
+   the options of the helper's own connection (`ah-fetch --self-test` prints
+   them) and your key, each line in a run of its own; add `-P PORT` after the
    program name when the port is not 22:
 
    ```
-   SFTP_OPTS='-F /dev/null -i /etc/authority-host/fetch/fetch-key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/authority-host/fetch/known_hosts'
+   SFTP_OPTS="-F /dev/null -i $HOME/.ssh/ah-bootstrap -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$HOME/ah-ai-host.key"
    echo 'ls /' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
    echo 'ls /etc' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
    echo 'put /etc/hostname /releases/probe' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
@@ -214,7 +238,8 @@ file are credentials of the fetch unit, never read by anything else.
    and the third must fail, and no file `probe` may appear in the export
    folder. From any other host the same key must be refused (`Permission
    denied (publickey)`). Run these before the first pull and after any change
-   to the AI host's sshd block.
+   to the AI host's sshd block. The fetch key itself is first used by the first
+   pull.
 
 ## The signing key
 
@@ -318,102 +343,38 @@ sha256sum build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bo
 ```
 
 Keep the three `sha256sum` lines (the switch binary, the bootstrap script and
-the pull helper): you type those hashes on the host in step 3. Do not copy them
+the pull helper): you type those hashes on the host in step 2. Do not copy them
 from the host. The helper is a script you can read before you install it.
 
-### 2. Build the release
-
-`ah-release build` makes the release folder, named for its id
-(`COUNTER-COMMIT`, for example `0007-ab12cd3`): the `MANIFEST`, `SHA256SUMS`,
-the `bin/`, `etc/` and `share/` of [the layout](README.md#layout) (never a
-signature: the owner signs on the authority host, in step 4), and beside it
-the release archive `ID.tar`, one canonical file of that folder (see [the
-release archive](README.md#the-release-archive)). It prints
-`archive ID.tar (N bytes) sha256 HEX`: that digest is the one value a second
-builder of the same inputs must reproduce (see step 3, "Before the first root
-run"). Run `ah-release build --help` for its inputs (the binaries from step 1,
-the counter, where to write). The counter must be above every counter the host
-has seen. Then check it:
-
-```
-ah-release check --no-noaicheck DIR/ID
-```
-
-`--no-noaicheck` is how the AI host checks a release: it reads the folder back
-(sums, manifest, shape, the coverage of the lists) without running the
-release's own no-AI check, which would look at this machine, not at the
-authority host, and report its agent tools. Run the no-AI check where it is
-meant to pass: on the authority host, where the switch runs it itself on the
-verified copy of the release before anything changes (see step 4), or here
-with `--root` pointing at a copy of the host's tree.
-
-Then export the archive, and only the archive: copy `DIR/ID.tar` to
-`/srv/ah-releases/releases/ID.tar` (the folder of "The export folder on the AI
-host") and print what you will compare:
-
-```
-cp DIR/ID.tar /srv/ah-releases/releases/ID.tar
-sha256sum /srv/ah-releases/releases/ID.tar
-```
-
-Send the owner the ID, the full commit and the tag it was built from, and that
-archive digest. The AI host signs nothing and holds no signature, and
-`SHA256SUMS.sig` is never exported: the stage refuses a release that arrives
-with one (`signature-brought`).
-
-If the release is to pass the no-AI check under `--require-policy`, fill the
-allowlists of the source tree from the host's baseline first, with
-`ah-release baseline` (see [Filling the
-allowlists](README.md#filling-the-allowlists)): collect four files on the host
-(`HIT unit` names, `ss -H -ltn` ports, `pacman -Qq`, `nft list ruleset`; the
-unit names come from running the unfilled release's own checker as root, so
-verify a root-owned copy of that release first, as the README says there), run
-`ah-release baseline --src deploy/authority-host ... --out DIR` and build with
-`--src DIR`. `baseline` enrolls any firewall listing, but it prints a `WARNING:
-no-default-deny HOOK` line (and writes the same words into the header of
-`share/nft.digest`) for each of the hooks `input`, `output` and `forward` that has
-no active base chain of type `filter` with `policy drop` (a chain in a table that
-is not dormant, covering IPv4 and IPv6); read them before you build.
-`--require-default-deny` makes it refuse such a listing instead. It reads only
-the first rule of such a chain: a first rule that is an unconditional `accept`
-makes the chain not count, while later accepts and jumps are not read, so a
-chain with a drop policy whose rules accept everything in another way still
-counts. The warning therefore says that a base chain drops by policy, never
-that its rules drop anything: read the rules yourself. The host's firewall is
-the owner's: the baseline pins the rules as they are and does not judge them.
-
-The baseline records what listens while you collect it, and step 3 leaves
-caddy stopped, so on a fresh host `ports.txt` holds the ssh port and not the
-front end's. The switch restarts caddy and then runs the no-AI check of phase
-`post`, which reports every listening port that `ports.allow` does not name:
-the first switch would end `failed` on its own service. So read `ports.txt`
-and add the line 80 to ports.txt (the port of the shipped Caddyfile's `:80`
-site; use the ports your own Caddyfile serves) before you run `ah-release
-baseline`, and check that it is in `share/ports.allow` of the release you
-build.
-
-### 3. Set the host up, once: bootstrap, dry then apply
+### 2. Set the host up, once: bootstrap, dry then apply
 
 The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet.
 
-Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. (A first install of the boot unit, `bootstrap/ah-switch-boot.service`, follows the same way, see [Boot requalification](README.md#boot-requalification).) On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
+Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. They come before any release: the switch's state folder, which the bootstrap makes, and the installed `ah-switch` with its `stage` verb must exist before anything runs `ah-switch stage` (the baseline of step 3 and every pull). (A first install of the boot unit, `bootstrap/ah-switch-boot.service`, follows the same way, see [Boot requalification](README.md#boot-requalification).) On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
 
 ```
 cp build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bootstrap.sh deploy/authority-host/share/ah-fetch /srv/ah-releases/bootstrap/
 ```
 
-**Before the first root run**, compare a second builder's archive digest with the one your build printed: this is a strong recommendation, and it does not block. A host without a second builder goes on, on the trust above. The second builder is the other AI host, or a throwaway machine that runs no agent (the authority host cannot be one: `go` is a forbidden package there). It takes a clean checkout of the tag, the pinned toolchain of `.go-version`, the build flags of step 1 and the same arguments of `ah-release build` (counter, commit, Go version, built-on class, package snapshot and the same filled source), and prints its `archive ID.tar (N bytes) sha256 HEX` line. The archive holds no clock, owner or time, so equal inputs should write equal bytes. If the release was built with the binaries of step 1, its `bin/ah-switch` and `share/ah-fetch` are the files installed here, and one equal digest vouches for both; compare the three `sha256sum` lines of step 1 against the second builder's as well. Equal digests protect against a compromise of the one AI host. They do not protect against a fault in the source, or one the two builders share (the same agent, toolchain proxy or module cache). Different digests: do not run anything yet, and find out why.
+**Before the first root run**, compare a second builder's digests with the ones your build printed: this is a strong recommendation, and it does not block. A host without a second builder goes on, on the trust above. The second builder is the other AI host, or a throwaway machine that runs no agent (the authority host cannot be one: `go` is a forbidden package there). It takes a clean checkout of the tag, the pinned toolchain of `.go-version` and the build flags of step 1, builds the same two programs, and prints `sha256sum` of `ah-switch`, `host-bootstrap.sh` and `ah-fetch`: each must equal the value you kept. The same comparison, with the `archive ID.tar (N bytes) sha256 HEX` line of `ah-release build` (the same arguments: counter, commit, Go version, built-on class, package snapshot and the same filled source), stands before the first pull in step 4; the archive holds no clock, owner or time, so equal inputs should write equal bytes. Equal digests protect against a compromise of the one AI host. They do not protect against a fault in the source, or one the two builders share (the same agent, toolchain proxy or module cache). Different digests: do not run anything yet, and find out why.
 
-Then, on the host, as root, make a new folder only root can write, fetch the three files into it with the key and known-hosts file of "The fetch key, the known host and fetch.conf" (the same options as in its proof; add `-P PORT` when the port is not 22), and judge and run only those copies. Nothing the AI host produced at run time is pasted into this shell:
+Fetch the three files as your own unprivileged account, never as root, with your key and the known-hosts file of "The fetch key, the known host and fetch.conf" (add `-P PORT` when the port is not 22), into a folder of yours. Nothing the AI host produced at run time is pasted into any shell:
+
+```
+mkdir -m 0700 "$HOME/ah-bootstrap-in"
+SFTP_OPTS="-F /dev/null -i $HOME/.ssh/ah-bootstrap -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$HOME/ah-ai-host.key"
+printf 'get /bootstrap/host-bootstrap.sh %s/ah-bootstrap-in/host-bootstrap.sh\nget /bootstrap/ah-switch %s/ah-bootstrap-in/ah-switch\nget /bootstrap/ah-fetch %s/ah-bootstrap-in/ah-fetch\n' "$HOME" "$HOME" "$HOME" | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+```
+
+Then, as root, copy the three files into a new folder only root can write, hash the copies, and judge and run only those copies. The folder you fetched into belongs to your account, which can change a file in it at any moment, so nothing in it is read, hashed or run in place:
 
 ```
 mkdir -m 0700 /root/ah-bootstrap
-SFTP_OPTS='-F /dev/null -i /etc/authority-host/fetch/fetch-key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/authority-host/fetch/known_hosts'
-printf 'get /bootstrap/host-bootstrap.sh /root/ah-bootstrap/host-bootstrap.sh\nget /bootstrap/ah-switch /root/ah-bootstrap/ah-switch\nget /bootstrap/ah-fetch /root/ah-bootstrap/ah-fetch\n' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+cp OWNER-HOME/ah-bootstrap-in/host-bootstrap.sh OWNER-HOME/ah-bootstrap-in/ah-switch OWNER-HOME/ah-bootstrap-in/ah-fetch /root/ah-bootstrap/
 sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch
 ```
 
-Compare the three hashes with the lines you kept in step 1, typed by hand: they must be equal, and then the copies are the files you built. Read `/root/ah-bootstrap/host-bootstrap.sh` and `/root/ah-bootstrap/ah-fetch` (the copies). From here on run only the copies, even for `--dry`:
+Compare each of the three hashes with the lines you kept in step 1 and with the second builder's value, typed by hand: they must be equal, and then the copies are the files you built. Read `/root/ah-bootstrap/host-bootstrap.sh` and `/root/ah-bootstrap/ah-fetch` (the copies). From here on run only the copies, even for `--dry`:
 
 ```
 sh /root/ah-bootstrap/host-bootstrap.sh --dry   --switch-bin /root/ah-bootstrap/ah-switch --switch-sha256 HASH_FROM_STEP_1 --link-caddy
@@ -488,16 +449,91 @@ release-signer`, and each hash must equal its line. That proves it is the file
 you signed for, not that it is harmless: read the diff, and install the switch
 only when a change of it is expected.
 
+### 3. Build the release
+
+`ah-release build` makes the release folder, named for its id
+(`COUNTER-COMMIT`, for example `0007-ab12cd3`): the `MANIFEST`, `SHA256SUMS`,
+the `bin/`, `etc/` and `share/` of [the layout](README.md#layout) (never a
+signature: the owner signs on the authority host, in step 4), and beside it
+the release archive `ID.tar`, one canonical file of that folder (see [the
+release archive](README.md#the-release-archive)). It prints
+`archive ID.tar (N bytes) sha256 HEX`: that digest is the one value a second
+builder of the same inputs must reproduce (see step 2, "Before the first root
+run"). Run `ah-release build --help` for its inputs (the binaries from step 1,
+the counter, where to write). The counter must be above every counter the host
+has seen. Then check it:
+
+```
+ah-release check --no-noaicheck DIR/ID
+```
+
+`--no-noaicheck` is how the AI host checks a release: it reads the folder back
+(sums, manifest, shape, the coverage of the lists) without running the
+release's own no-AI check, which would look at this machine, not at the
+authority host, and report its agent tools. Run the no-AI check where it is
+meant to pass: on the authority host, where the switch runs it itself on the
+verified copy of the release before anything changes (see step 4), or here
+with `--root` pointing at a copy of the host's tree.
+
+Then export the archive, and only the archive: copy `DIR/ID.tar` to
+`/srv/ah-releases/releases/ID.tar` (the folder of "The export folder on the AI
+host") and print what you will compare:
+
+```
+cp DIR/ID.tar /srv/ah-releases/releases/ID.tar
+sha256sum /srv/ah-releases/releases/ID.tar
+```
+
+Send the owner the ID, the full commit and the tag it was built from, and that
+archive digest. The AI host signs nothing and holds no signature, and
+`SHA256SUMS.sig` is never exported: the stage refuses a release that arrives
+with one (`signature-brought`).
+
+If the release is to pass the no-AI check under `--require-policy`, fill the
+allowlists of the source tree from the host's baseline first, with
+`ah-release baseline` (see [Filling the
+allowlists](README.md#filling-the-allowlists)): collect four files on the host
+(`HIT unit` names, `ss -H -ltn` ports, `pacman -Qq`, `nft list ruleset`; the
+unit names come from running the unfilled release's own checker as root, so
+verify a root-owned copy of that release first, as the README says there), run
+`ah-release baseline --src deploy/authority-host ... --out DIR` and build with
+`--src DIR`. `baseline` enrolls any firewall listing, but it prints a `WARNING:
+no-default-deny HOOK` line (and writes the same words into the header of
+`share/nft.digest`) for each of the hooks `input`, `output` and `forward` that has
+no active base chain of type `filter` with `policy drop` (a chain in a table that
+is not dormant, covering IPv4 and IPv6); read them before you build.
+`--require-default-deny` makes it refuse such a listing instead. It reads only
+the first rule of such a chain: a first rule that is an unconditional `accept`
+makes the chain not count, while later accepts and jumps are not read, so a
+chain with a drop policy whose rules accept everything in another way still
+counts. The warning therefore says that a base chain drops by policy, never
+that its rules drop anything: read the rules yourself. The host's firewall is
+the owner's: the baseline pins the rules as they are and does not judge them.
+
+The baseline records what listens while you collect it, and step 2 leaves
+caddy stopped, so on a fresh host `ports.txt` holds the ssh port and not the
+front end's. The switch restarts caddy and then runs the no-AI check of phase
+`post`, which reports every listening port that `ports.allow` does not name:
+the first switch would end `failed` on its own service. So read `ports.txt`
+and add the line 80 to ports.txt (the port of the shipped Caddyfile's `:80`
+site; use the ports your own Caddyfile serves) before you run `ah-release
+baseline`, and check that it is in `share/ports.allow` of the release you
+build.
+
 ### 4. Pull: `sudo ah-fetch ID`
 
 Before the first pull read the release's `share/reload.list` and
 `share/health.cmd` (in the release folder on the AI host): they say whether the
 switch reloads caddy and whether its health check needs caddy to be serving the
-release's own Caddyfile. The shipped ones need the Caddyfile link of step 3 to
+release's own Caddyfile. The shipped ones need the Caddyfile link of step 2 to
 be in place before this step; if your release's lists differ, make the order
 satisfy them. Read its `share/ports.allow` too: it must name every port the
 release's services listen on (the shipped front end: 80), because the switch's
 check after the reload refuses a listener it does not name.
+
+Before the first pull, compare a second builder's archive digest with the one
+the build printed (see step 2, "Before the first root run": a strong
+recommendation, and it does not block).
 
 Log in to the authority host with your own account, as always (the console, or
 ssh typed from your keyboard device straight to the authority host, never from
@@ -728,7 +764,7 @@ repository: the placeholders below are `seat.example` for the seat's name and
    ```
 
 2. **Make the release.** Lay the seat's part over a copy of this folder,
-   fill the allowlists as in step 2 (`ah-release baseline --src SRC ... --out
+   fill the allowlists as in step 3 (`ah-release baseline --src SRC ... --out
    FILLED`), and build without `--components static`, with the binary and
    the package snapshot the host records (`ah-switch status` shows it; the
    release then needs no package step):
@@ -850,7 +886,7 @@ units name, on the host: the stage runs it on its copy, and when a variable of
 the unit's `ExecStart=` line is not set, the stage fails with
 `unit-env-missing` and nothing is signed or stopped (the switch's own `step 1/9
 verify` repeats it; see "When a step fails"). The switch installed on the host
-(`/usr/local/sbin/ah-switch`, step 3) is the one that runs: if it is older than
+(`/usr/local/sbin/ah-switch`, step 2) is the one that runs: if it is older than
 the change that added the check it does not look, so make the edit first
 whatever its version.
 

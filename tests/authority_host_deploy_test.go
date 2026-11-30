@@ -36,7 +36,7 @@ const (
 	// the one that puts a second builder's archive digest right before the
 	// first root run, as a strong recommendation that does not block.
 	ahTrustSentence         = "The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet."
-	ahSecondBuilderSentence = "compare a second builder's archive digest with the one your build printed: this is a strong recommendation, and it does not block."
+	ahSecondBuilderSentence = "compare a second builder's digests with the ones your build printed: this is a strong recommendation, and it does not block."
 )
 
 // ahFlat joins the lines of a Markdown text into one and drops the code marks.
@@ -128,7 +128,7 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 	}
 	// The first deploy: the shipped release restarts caddy in the switch and
 	// needs /healthz from it, so the Caddyfile link comes before the first
-	// switch (step 3, not after step 4), and the reported outcome is
+	// switch (step 2, not after step 4), and the reported outcome is
 	// acknowledged from the owner's session before a later different switch
 	// or rollback, which the switch refuses while an outcome is owed.
 	section := func(from, to string) string {
@@ -139,8 +139,8 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 		}
 		return flat[i:j]
 	}
-	if !strings.Contains(section("### 3.", "### 4."), "Link the Caddyfile before the first switch") {
-		t.Error("DEPLOY.md step 3 does not put the Caddyfile link before the first switch")
+	if !strings.Contains(section("### 2.", "### 3."), "Link the Caddyfile before the first switch") {
+		t.Error("DEPLOY.md step 2 does not put the Caddyfile link before the first switch")
 	}
 	if strings.Contains(flat, "Do not use it before the first switch") || strings.Contains(flat, "link it now") {
 		t.Error("DEPLOY.md still has the Caddyfile linked after the first switch")
@@ -279,17 +279,17 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 	if !strings.Contains(step1, "sha256sum build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bootstrap.sh deploy/authority-host/share/ah-fetch") {
 		t.Error("DEPLOY.md step 1 does not record a hash of the bootstrap script and the pull helper as well as of the switch")
 	}
-	step3 := section("### 3.", "### 4.")
-	mk := strings.Index(step3, "mkdir -m 0700 /root/ah-bootstrap")
-	cp := strings.Index(step3, "get /bootstrap/host-bootstrap.sh /root/ah-bootstrap/host-bootstrap.sh")
-	sum := strings.Index(step3, "sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch")
-	dry := strings.Index(step3, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
+	step2 := section("### 2.", "### 3.")
+	mk := strings.Index(step2, "mkdir -m 0700 /root/ah-bootstrap")
+	cp := strings.Index(step2, "cp OWNER-HOME/ah-bootstrap-in/host-bootstrap.sh")
+	sum := strings.Index(step2, "sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch")
+	dry := strings.Index(step2, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
 	if mk < 0 || cp < mk || sum < cp || dry < sum {
-		t.Errorf("DEPLOY.md step 3 does not fetch into a new root-only folder, hash the copies, then run them (positions %d %d %d %d)", mk, cp, sum, dry)
+		t.Errorf("DEPLOY.md step 2 does not fetch into a new root-only folder, hash the copies, then run them (positions %d %d %d %d)", mk, cp, sum, dry)
 	}
 	for _, bad := range []string{"read the script, copy both files", "sh /root/host-bootstrap.sh", "--switch-bin /root/ah-switch", "/incoming/"} {
-		if strings.Contains(step3, bad) {
-			t.Errorf("DEPLOY.md step 3 still has %q", bad)
+		if strings.Contains(step2, bad) {
+			t.Errorf("DEPLOY.md step 2 still has %q", bad)
 		}
 	}
 	readme, err := os.ReadFile(filepath.Join(root(t), "deploy/authority-host/README.md"))
@@ -321,8 +321,8 @@ func testAuthorityHostFirstDeploy(t *testing.T, data string, section func(from, 
 	if err != nil || !strings.Contains(string(caddyfile), "\n:80 {") {
 		t.Fatalf("the shipped Caddyfile no longer serves :80 (%v): revisit the first-deploy ports", err)
 	}
-	if !strings.Contains(section("### 2.", "### 3."), "add the line 80 to ports.txt") {
-		t.Error("DEPLOY.md step 2 does not add port 80 to the collected ports before the baseline")
+	if !strings.Contains(section("### 3.", "### 4."), "add the line 80 to ports.txt") {
+		t.Error("DEPLOY.md step 3 does not add port 80 to the collected ports before the baseline")
 	}
 	for _, flag := range []string{"--dry", "--apply"} {
 		found := false
@@ -670,8 +670,10 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"/etc/authority-host/fetch/fetch-key",
 		"/etc/authority-host/fetch/known_hosts",
 		"/etc/authority-host/fetch.conf",
-		"ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > /root/ai-host.key",
-		"ssh-keygen -lf /root/ai-host.key",
+		"ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > \"$HOME/ah-ai-host.key\"",
+		"ssh-keygen -lf \"$HOME/ah-ai-host.key\"",
+		"no sftp client of a hand step runs as root",
+		"cp OWNER-HOME/ah-ai-host.key /root/ah-known/ai-host.key",
 		"compare the fingerprint of the third by eye",
 		"never paste a fingerprint or a key that the AI host produced at run time into this shell",
 	} {
@@ -695,25 +697,46 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 			t.Errorf("DEPLOY.md, the signing key, does not say %q", want)
 		}
 	}
-	step3 := section("### 3.", "### 4.")
+	step2 := section("### 2.", "### 3.")
 	step4 := section("### 4.", "### 5.")
 	// Trust on first use is said in one fixed sentence, wherever it applies.
 	if n, m := strings.Count(flat, "trust on first use"), strings.Count(flat, ahTrustSentence); n != m || m < 2 {
 		t.Errorf("DEPLOY.md says \"trust on first use\" %d times and the fixed sentence %d times: every mention is the one sentence %q, at least in the introduction and in step 3", n, m, ahTrustSentence)
 	}
-	if !strings.Contains(step3, ahTrustSentence) {
-		t.Error("DEPLOY.md step 3 does not say that the bootstrap is trust on first use, in the fixed sentence")
+	if !strings.Contains(step2, ahTrustSentence) {
+		t.Error("DEPLOY.md step 2 does not say that the bootstrap is trust on first use, in the fixed sentence")
 	}
 	// The second builder's archive digest stands right before the first root
 	// run, as a strong recommendation, and it does not block.
 	if n := strings.Count(flat, ahSecondBuilderSentence); n != 1 {
 		t.Errorf("DEPLOY.md has the second builder's sentence %d times, want once: %q", n, ahSecondBuilderSentence)
 	}
-	second := strings.Index(step3, ahSecondBuilderSentence)
-	fetchRoot := strings.Index(step3, "mkdir -m 0700 /root/ah-bootstrap")
-	runCopy := strings.Index(step3, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
+	second := strings.Index(step2, ahSecondBuilderSentence)
+	fetchRoot := strings.Index(step2, "mkdir -m 0700 /root/ah-bootstrap")
+	runCopy := strings.Index(step2, "sh /root/ah-bootstrap/host-bootstrap.sh --dry")
 	if second < 0 || fetchRoot < second || runCopy < fetchRoot {
-		t.Errorf("DEPLOY.md step 3 does not put the second builder's comparison before the first root run (positions %d %d %d)", second, fetchRoot, runCopy)
+		t.Errorf("DEPLOY.md step 2 does not put the second builder's comparison before the first root run (positions %d %d %d)", second, fetchRoot, runCopy)
+	}
+	// The sftp client of the first install is the owner's own, never root's:
+	// the files are fetched into his folder, then root copies, hashes and runs.
+	fetchOwn := strings.Index(step2, "sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR")
+	rootCopy := strings.Index(step2, "cp OWNER-HOME/ah-bootstrap-in/host-bootstrap.sh")
+	if fetchOwn < 0 || second > fetchOwn || fetchOwn > rootCopy || rootCopy > runCopy {
+		t.Errorf("DEPLOY.md step 2 does not fetch as the owner, then copy as root, before it runs a copy (positions %d %d %d %d)", second, fetchOwn, rootCopy, runCopy)
+	}
+	if !strings.Contains(step2, "Fetch the three files as your own unprivileged account, never as root") || strings.Contains(step2, "/etc/authority-host/fetch/fetch-key") {
+		t.Error("DEPLOY.md step 2 lets root's fetch key or root's sftp fetch the first install")
+	}
+	// The order a first deploy needs: the bootstrap and the switch's state
+	// folder before any step that runs ah-switch stage.
+	order := []string{"### 1. Build the binaries", "### 2. Set the host up, once", "### 3. Build the release", "### 4. Pull:"}
+	last := -1
+	for _, h := range order {
+		i := strings.Index(flat, h)
+		if i < 0 || i < last {
+			t.Errorf("DEPLOY.md's steps are not in the order a first deploy needs: %q is missing or out of order", h)
+		}
+		last = i
 	}
 	for _, bad := range []string{"must compare a second builder", "required: a second builder", "refuses without a second builder"} {
 		if strings.Contains(flat, bad) {
@@ -730,8 +753,8 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"install -m 0755 -o root -g root bin/ah-switch /usr/local/sbin/ah-switch",
 		"The helper is never replaced by a pull",
 	} {
-		if !strings.Contains(step3, want) {
-			t.Errorf("DEPLOY.md step 3 does not say %q", want)
+		if !strings.Contains(step2, want) {
+			t.Errorf("DEPLOY.md step 2 does not say %q", want)
 		}
 	}
 	// What the owner types, in the order the helper asks for it.

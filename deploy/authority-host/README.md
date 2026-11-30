@@ -209,7 +209,7 @@ ah-fetch <id>                                   # as the owner, on the host, in 
 The helper is a thin POSIX `sh` script: every check of the fetched bytes is the
 installed switch's. It is installed by hand, once, as `/usr/local/sbin/ah-fetch`,
 and later only from a verified live release, like the switch itself (see
-[DEPLOY.md](DEPLOY.md), step 3). It reads `/etc/authority-host/fetch.conf`
+[DEPLOY.md](DEPLOY.md), step 2). It reads `/etc/authority-host/fetch.conf`
 (`AI_HOST`, `AI_PORT`, `EXPORT`, `SIGN_KEY` and `SIGNERS`), keeps a stage that
 was not switched to for `ah-fetch --resume ID`, and fails closed: a step that
 cannot be finished stops the run before the passphrase prompt. The first
@@ -1312,13 +1312,14 @@ missing`, which the owner acknowledges before that switch):
 1. On the build host record its hash with the others of DEPLOY.md step 1
    (`sha256sum deploy/authority-host/bootstrap/ah-switch-boot.service`)
    and copy it into the export's `bootstrap` folder with the bootstrap files
-   (`/srv/ah-releases/bootstrap/`). On the host, as root, fetch it into the
-   root-only folder of DEPLOY.md step 3 with the same `sftp` options,
-   compare the hash of that copy with the one from the build host, and
-   install the copy:
+   (`/srv/ah-releases/bootstrap/`). On the host, fetch it as your own
+   unprivileged account, never as root, into `OWNER-HOME/ah-bootstrap-in/`
+   with the same `sftp` options as DEPLOY.md step 2; then, as root, copy it
+   into the root-only folder of that step, compare the hash of that copy with
+   the one from the build host (and a second builder's), and install the copy:
 
    ```
-   echo 'get /bootstrap/ah-switch-boot.service /root/ah-bootstrap/ah-switch-boot.service' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+   cp OWNER-HOME/ah-bootstrap-in/ah-switch-boot.service /root/ah-bootstrap/
    sha256sum /root/ah-bootstrap/ah-switch-boot.service
    install -o root -g root -m 0644 /root/ah-bootstrap/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service
    ```
@@ -2617,10 +2618,12 @@ copied to the build host by any way the owner trusts):
   allowlists still empty, from the release built from the unfilled tree, and
   take the `HIT unit` names. No switch has imported and verified that
   release yet, so RELEASE is a root-owned copy you verify first, never a
-  folder an AI host or another account wrote: as root, after the bootstrap
-  (DEPLOY.md step 3), fetch the unfilled release's archive into a new folder
-  only root can write (`mkdir -m 0700 /root/ah-baseline`, with the `sftp`
-  options of DEPLOY.md step 3) and run `ah-switch stage ID --from
+  folder an AI host or another account wrote: after the bootstrap (DEPLOY.md
+  step 2, which comes first because `ah-switch stage` needs the installed
+  switch and its state folder), fetch the unfilled release's archive as your
+  own unprivileged account, never as root, then, as root, copy it into a new
+  folder only root can write (`mkdir -m 0700 /root/ah-baseline`) and run
+  `ah-switch stage ID --from
   /root/ah-baseline/ID.tar`: RELEASE is the stage folder it names, a copy
   made and checked by the switch's own import (the stage records nothing, so
   the unfilled release's counter is not spent, but it must pass the stage's
