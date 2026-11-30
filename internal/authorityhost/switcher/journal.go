@@ -271,6 +271,4 @@ const (
 	CrashBootKept      = "boot-kept"      // current did not pass; the inhibit holds the failure; the host's stop list not run, nothing owed yet
 	CrashBootFailed    = "boot-failed"    // the host's stop list ran; nothing owed yet
 	CrashBootOwed      = "boot-owed"      // owed.json holds the failure; the result line not printed yet
-	// An incomplete no-AI check at boot (see bootIncomplete).
-	CrashBootIncomplete = "boot-incomplete" // owed.json holds the incomplete outcome; the inhibit still there
 )

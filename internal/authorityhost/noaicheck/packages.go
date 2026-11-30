@@ -39,7 +39,7 @@ const (
 //
 // The database is the evidence of every one of these, and forbidden
 // packages are checked whether or not the allowlist is enforced, so a
-// database the check cannot use is never a pass, and no waiver covers it:
+// database the check cannot use is never a pass:
 // a missing database is "incomplete packages missing", one that lists no
 // package at all (no installed host has none) "incomplete packages db",
 // and an entry whose desc names no package "incomplete <entry> no-name".

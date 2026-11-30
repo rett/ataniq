@@ -27,7 +27,7 @@ const (
 	// PathCaddyImportDepth is the name of the incomplete hit for a chain
 	// of imports stopped by maxImportDepth: "HIT incomplete
 	// caddy-import-depth <file>", the file at the bound. The files it
-	// imports are never read, so it is never waived.
+	// imports are never read.
 	PathCaddyImportDepth = "caddy-import-depth"
 )
 
@@ -92,11 +92,8 @@ func (s *importScan) followImports(shown, data, hostDir string, depth int) {
 // file reads the imported file rel of the root, once, and scans it. Its
 // hits name the path it was imported by (rel), never the path it resolves
 // to, and a file it imports beside itself is named from rel's folder, as
-// spelled (see dirOf and join), so that a link on the way to the importing
-// file stays on the way to the imported one; the read log keeps the name on
-// every access, which is all a waiver asks (see Checker.waived). A file imported
-// again, by the same name or another, is not read, reported or followed
-// again: the log knows it has two names, and nothing waives it.
+// spelled (see dirOf and join). A file imported again, by the same name or
+// another, is not read, reported or followed again.
 func (s *importScan) file(rel string, depth int) {
 	c := s.c
 	p, err := c.t.resolve(rel)
@@ -106,7 +103,6 @@ func (s *importScan) file(rel string, depth int) {
 	at := show(rel)
 	var text string
 	if err == nil {
-		c.t.reads.reached(c.t.key(rel), c.t.key(p))
 		if !c.t.b.entry() || s.done[p] {
 			return
 		}

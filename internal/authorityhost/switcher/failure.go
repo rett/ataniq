@@ -71,11 +71,6 @@ const (
 type failure struct {
 	code   string
 	detail string
-	// incompleteOnly: the no-AI check exited noaicheck.ExitNoticeOnly, hits
-	// of which none is a finding (notices and notes). Only boot, which owes
-	// the notices, fails with it, and tells it from a finding (see Boot);
-	// every other command passes such a check (see postCheck).
-	incompleteOnly bool
 }
 
 func (f *failure) Error() string {
@@ -89,13 +84,6 @@ func (f *failure) Error() string {
 // (a name, a path, a word of a list) must be passed through q.
 func failf(code, format string, args ...any) error {
 	return &failure{code: code, detail: fmt.Sprintf(format, args...)}
-}
-
-// incompleteOnly reports whether err is a no-AI check that exited
-// noaicheck.ExitNoticeOnly: hits, none of them a finding.
-func incompleteOnly(err error) bool {
-	var f *failure
-	return errors.As(err, &f) && f.incompleteOnly
 }
 
 // codeOf returns the code and the detail of err: those of a failure, or for

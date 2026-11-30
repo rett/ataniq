@@ -113,10 +113,8 @@ xdg:
 				unusable := false
 				ok := c.sourcePaths(w, h, func(d string) bool {
 					// A folder the glob matcher cannot read (see envFileGlob),
-					// or one the shell would split in a source, is not kept: a source below it would be the incomplete
-					// result of the file that sources it, a root file the
-					// owner may have waived, when it is the result of the
-					// file that gave the value.
+					// or one the shell would split in a source, is not kept: it is the incomplete
+					// result of the file that gave the value.
 					if unusableFolder(d) {
 						unusable = true
 						return !b.out()
@@ -157,10 +155,9 @@ more:
 
 	// first is the file read under a resolved path, per parse (see
 	// parseKey) and per home its name is in: a file reached by another name
-	// in the same home is not read, queued or sourced again, and the log
-	// knows it has two names (see readLog.reached), so nothing waives it. One
-	// reached through the other spelling of a home is read again, its
-	// sources named from that spelling, so they have two names too.
+	// in the same home is not read, queued or sourced again. One reached
+	// through the other spelling of a home is read again, its sources named
+	// from that spelling.
 	first := map[string]*startupFile{}
 	var queue []envFile
 	read := func(f envFile, sourced bool) {
@@ -232,10 +229,6 @@ func (c *Checker) loadStartup(f envFile) (string, *envParse, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	// The hits of the file name the path it was reached by, as spelled; the
-	// read is logged at the resolved path. Every access says so, the ones
-	// served from the parse cache as well (see readLog.reached).
-	c.t.reads.reached(c.t.key(f.rel), c.t.key(p))
 	// Both scans key their parses with parseKey, so that a parse is never
 	// shared across syntaxes or dialects.
 	key := parseKey(f.syntax, f.fish, p)

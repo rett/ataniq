@@ -13,6 +13,17 @@ import (
 // was read are kept for each syntax, so the key a file holds is found by the
 // scan that reads it as environment whichever scan came first.
 
+// unresolvableSource is a profile line whose source the check cannot
+// resolve.
+const unresolvableSource = ". \"$(cmd)/x.sh\"\n"
+
+// newChecker is a checker over f with testLists and one neutral agent name.
+func newChecker(f *fixture) *Checker {
+	l := testLists()
+	l.AINames = []string{"agentx"}
+	return f.checker(l)
+}
+
 // heredocKey is a profile in which the shell sees a here-document, and no
 // setting, and an environment file in which systemd sees a setting.
 const heredocKey = ": <<'E'\nSEAT_API_KEY=sk\nE\n"
@@ -23,9 +34,9 @@ const heredocKey = ": <<'E'\nSEAT_API_KEY=sk\nE\n"
 // returns each report.
 func bothOrders(t *testing.T, build func(t *testing.T) *fixture) (startupFirst, envFirst Report) {
 	t.Helper()
-	c := newWaiverChecker(build(t))
+	c := newChecker(build(t))
 	within(t, func() { startupFirst = c.RunAll(nil) })
-	c = newWaiverChecker(build(t))
+	c = newChecker(build(t))
 	within(t, func() {
 		s := c.newEnvScan()
 		c.scanUnitFiles(s.unit)
@@ -99,7 +110,7 @@ func TestEnvScanMarksAreKeptForEachSyntax(t *testing.T) {
 			f := cleanFixture(t)
 			f.file("etc/app/a.conf", "[Manager]\nEnvironmentFile=/etc/app/b.env\n")
 			f.file("etc/app/b.env", "SEAT_API_KEY=sk\n")
-			c := newWaiverChecker(f)
+			c := newChecker(f)
 			s := c.newEnvScan()
 			for _, syn := range order {
 				s.scan("etc/app/a.conf", syn)
@@ -150,7 +161,7 @@ func TestStartupFileReadInTwoSyntaxes(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := newWaiverChecker(tc.build(t)).RunAll(nil)
+			r := newChecker(tc.build(t)).RunAll(nil)
 			for _, h := range tc.want {
 				if !slices.Contains(r.Hits, h) {
 					t.Errorf("no hit %+v in %v", h, r.Hits)
@@ -174,7 +185,7 @@ func TestStartupFileReadAsEnvironmentThenAsShell(t *testing.T) {
 	f := cleanFixture(t)
 	f.file("home/user/.profile", ". ~/.config/environment.d/k.conf\n")
 	f.file("home/user/.config/environment.d/k.conf", "A=1 SEAT_API_KEY=2\n")
-	r := newWaiverChecker(f).RunAll(nil)
+	r := newChecker(f).RunAll(nil)
 	want := Hit{Kind: KindEnv, Path: "/home/user/.config/environment.d/k.conf", Detail: "SEAT_API_KEY"}
 	if !slices.Contains(r.Hits, want) {
 		t.Errorf("no hit %+v in %v", want, r.Hits)
@@ -270,7 +281,7 @@ func TestFishDialectIsCarriedFromTheStartupEntry(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := newWaiverChecker(tc.build(t)).RunAll(nil)
+			r := newChecker(tc.build(t)).RunAll(nil)
 			for _, h := range tc.want {
 				if !slices.Contains(r.Hits, h) {
 					t.Errorf("no hit %+v in %v", h, r.Hits)
@@ -285,23 +296,5 @@ func TestFishDialectIsCarriedFromTheStartupEntry(t *testing.T) {
 				t.Errorf("exit %d", r.ExitStatus())
 			}
 		})
-	}
-}
-
-// A unit file read through the link that enables it is reached through a
-// link: a line for it is refused, as for any file reached so.
-func TestWaiverRefusedForAUnitFileReachedThroughItsEnablingLink(t *testing.T) {
-	const unit = "[Service]\nEnvironmentFile=%z/x\n"
-	f := cleanFixture(t)
-	f.file("usr/lib/systemd/system/app.service", unit)
-	f.link("etc/systemd/system/multi-user.target.wants/app.service", "/usr/lib/systemd/system/app.service")
-	f.file(WaiverFolder+"/"+WaiverName, "env-syntax /usr/lib/systemd/system/app.service "+sum(unit)+"\n")
-	r := newWaiverChecker(f).RunAll(nil)
-	hit := Hit{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/usr/lib/systemd/system/app.service"}
-	if !slices.Contains(r.Hits, hit) {
-		t.Fatalf("no hit: %v", r.Hits)
-	}
-	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/usr/lib/systemd/system/app.service")) {
-		t.Errorf("class %q, notes %v", got, r.Notes)
 	}
 }
