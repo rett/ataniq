@@ -27,6 +27,8 @@ const (
 	CodeManifestMismatch   = "manifest-mismatch"  // MANIFEST does not describe the folder
 	CodeSignatureMissing   = "signature-missing"  // signed mode and no SHA256SUMS.sig
 	CodeSignatureBad       = "signature-bad"      // the signature does not verify
+	CodeSignatureBrought   = "signature-brought"  // stage: the incoming folder holds a SHA256SUMS.sig, which is made on the authority host after the stage, never brought
+	CodeNotPrintable       = "not-printable"      // stage: MANIFEST or SHA256SUMS holds a byte that is not printable ASCII
 	CodeListMissing        = "list-missing"       // a required command list is missing
 	CodeListInvalid        = "list-invalid"       // a command list does not parse
 	CodeReadFailed         = "read-failed"        // a file could not be read
@@ -38,6 +40,7 @@ const (
 	CodeFileTooLarge       = "file-too-large"     // a file of a release is larger than the limit
 	CodeTimeBudget         = "time-budget"        // the import and the hashing took longer than the limit
 	CodeCounterNotAbove    = "counter-not-above"  // the counter is not above the highest
+	CodeCounterJump        = "counter-jump"       // the counter is more than MaxCounterStep above the highest, and --counter-jump does not name it
 	CodeCounterInvalid     = "counter-invalid"    // highest-counter does not hold a counter
 	CodeCounterMissing     = "counter-missing"    // highest-counter is missing on a host that has a current release
 	CodeInterrupted        = "interrupted"        // a switch was interrupted and has been put back

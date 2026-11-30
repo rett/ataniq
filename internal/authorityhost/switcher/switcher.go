@@ -101,6 +101,10 @@ type Config struct {
 	Err       io.Writer  // refusals of the arguments and of the lock; default Out
 	Now       func() time.Time
 	Sleep     func(time.Duration)
+
+	// CounterJump, when not 0, is the one counter more than MaxCounterStep
+	// above the highest that this command may use (--counter-jump N).
+	CounterJump uint64
 }
 
 // Switcher runs switches with one Config.
@@ -135,6 +139,9 @@ type Switcher struct {
 	// crashAt, when set, is called at each point of crash; an error stops
 	// the switch there as a crash would.
 	crashAt func(point string) error
+	// staging: this command is a stage (see Stage), which prints its
+	// lines as its own, not as steps of a switch.
+	staging bool
 }
 
 // New returns a Switcher, filling in the defaults of cfg.
@@ -190,6 +197,12 @@ func (s *Switcher) errorf(format string, args ...any) {
 }
 
 func (s *Switcher) step(n int, format string, args ...any) {
+	if s.staging {
+		// A stage has no steps of a switch: what the shared checks print
+		// is said as the stage's.
+		s.printf("stage: %s", fmt.Sprintf(format, args...))
+		return
+	}
 	s.printf("step %d/9 %s: %s", n, stepNames[n], fmt.Sprintf(format, args...))
 }
 
@@ -268,14 +281,21 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 			s.errorf("--rollback-to takes no --from")
 			return ExitUsage
 		}
+		if s.cfg.CounterJump != 0 {
+			s.errorf("--rollback-to takes no --counter-jump")
+			return ExitUsage
+		}
 		if arg != "previous" {
 			if _, err := ParseID(arg); err != nil {
 				s.errorf("--rollback-to takes previous")
 				return ExitUsage
 			}
 		}
-	} else if _, err := ParseID(arg); err != nil {
+	} else if id, err := ParseID(arg); err != nil {
 		s.errorf("%v", err)
+		return ExitUsage
+	} else if msg := checkCounterJump(s.cfg.CounterJump, id); msg != "" {
+		s.errorf("%s", msg)
 		return ExitUsage
 	}
 
@@ -409,15 +429,14 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 		// Only a dry run without a state folder gets here.
 		return s.fail(a, 2, failf(CodeCounterMissing, "%s is missing although current points at %s; run ah-switch recover --counter N", HighestFile, a.rec.PreviousID))
 	}
-	switch {
-	case rollback:
+	if rollback {
 		s.step(2, "rollback to previous: the counter rule does not apply; the highest counter stays %d", highest)
-	case id.Counter <= highest:
-		return s.fail(a, 2, failf(CodeCounterNotAbove, "counter %d is not above the highest ever attempted, %d", id.Counter, highest))
-	case id.Counter <= ev.counter:
-		return s.fail(a, 2, failf(CodeCounterNotAbove, "counter %d is not above %d, the counter of %s; build a release with a higher counter", id.Counter, ev.counter, ev.source))
-	default:
-		s.step(2, "counter %d is above the highest ever attempted, %d, and above every counter this host shows", id.Counter, highest)
+	} else {
+		line, err := counterAllowed(id, highest, ev, s.cfg.CounterJump)
+		if err != nil {
+			return s.fail(a, 2, err)
+		}
+		s.step(2, "%s", line)
 	}
 
 	// The no-AI check: an override is checked as protected code and bound
@@ -1005,15 +1024,21 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 		return nil, s.fail(a, 0, err), true
 	}
 	tmpDir := filepath.Join(s.base(), "releases", tmp)
-	files, err := s.importTree(src, tmp)
+	dst, err := s.relRoot.OpenRoot(tmp)
 	if err != nil {
-		s.dropImport(tmp)
+		s.dropImport(s.relRoot, tmp)
+		return nil, s.fail(a, 0, err), true
+	}
+	defer dst.Close()
+	files, err := s.importTree(src, dst)
+	if err != nil {
+		s.dropImport(s.relRoot, tmp)
 		return nil, s.fail(a, 0, err), true
 	}
 	s.step(0, "%d files of %s copied into releases/%s", files, q(s.cfg.From), tmp)
 	rel, err := openRelease(id, s.relRoot, tmp, tmpDir, s.entryTrusted, s.budget)
 	if err != nil {
-		s.dropImport(tmp)
+		s.dropImport(s.relRoot, tmp)
 		return nil, s.fail(a, 1, err), true
 	}
 	rel.path, rel.dir = tmpDir, relDir
@@ -1023,10 +1048,10 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 	}
 	if err != nil {
 		rel.Close()
-		s.dropImport(tmp)
+		s.dropImport(s.relRoot, tmp)
 		return nil, s.fail(a, 1, err), true
 	}
-	err = s.sealTree(tmp)
+	err = s.sealTree(dst)
 	if err == nil {
 		err = s.writeProvenance(rel)
 	}
@@ -1042,7 +1067,7 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 	}
 	if err != nil {
 		rel.Close()
-		s.dropImport(tmp)
+		s.dropImport(s.relRoot, tmp)
 		return nil, s.fail(a, 0, err), true
 	}
 	rel.path = relDir
@@ -1050,13 +1075,27 @@ func (s *Switcher) openForSwitch(ctx context.Context, a *attempt, id ReleaseID, 
 	return rel, 0, false
 }
 
-// checkRelease checks what step 1 checks after the sums: the signature, the
-// manifest and the command lists, keeping the parsed values in rel.
+// checkRelease checks what step 1 checks after the sums: the signature
+// (verifySignature), then the manifest and the command lists (checkContent),
+// keeping the parsed values in rel.
 func (s *Switcher) checkRelease(ctx context.Context, rel *release) error {
 	s.step(1, "releases/%s: %d files match %s", rel.id.Name, rel.files, SumsFile)
 	if err := s.verifySignature(ctx, rel); err != nil {
 		return err
 	}
+	if err := s.checkContent(rel); err != nil {
+		return err
+	}
+	m := rel.manifest
+	s.step(1, "MANIFEST: commit %s, built on %s, %s, package snapshot %s", q(m.Commit), q(m.BuiltOn), q(m.GoVersion), q(m.PackageSnapshot))
+	return nil
+}
+
+// checkContent checks what a verified release holds, apart from its
+// signature: the MANIFEST, which must describe the release's id, and the
+// four command lists and where their programs lie (see checkPrograms). It
+// keeps the parsed values in rel, prints nothing and runs nothing.
+func (s *Switcher) checkContent(rel *release) error {
 	data, err := rel.readSmall(ManifestFile)
 	if err != nil {
 		return err
@@ -1075,7 +1114,6 @@ func (s *Switcher) checkRelease(ctx context.Context, rel *release) error {
 		return err
 	}
 	rel.manifest = manifest
-	s.step(1, "MANIFEST: commit %s, built on %s, %s, package snapshot %s", q(manifest.Commit), q(manifest.BuiltOn), q(manifest.GoVersion), q(manifest.PackageSnapshot))
 	return nil
 }
 

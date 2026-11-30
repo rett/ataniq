@@ -85,6 +85,131 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// TestCounterJumpUsage: --counter-jump is for a switch to a release (and
+// names its counter); every other use is a usage error, with nothing
+// written.
+func TestCounterJumpUsage(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{
+		{"--root", root, "--allow-exec", "--counter-jump", "0", "0001-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "x", "0001-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "-3", "0001-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "40", "0041-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "3", "--rollback-to", "previous"},
+		{"--root", root, "--counter-jump", "3", "status"},
+		{"--root", root, "--counter-jump", "3", "boot"},
+		{"--root", root, "--allow-exec", "--counter-jump", "3", "recover", "--counter", "3"},
+		{"--root", root, "--counter-jump", "3", "inhibit-clear", "--asked", "x"},
+		{"--root", root, "--counter-jump", "3", "ack", "--txn", "x", "--asked", "x"},
+	} {
+		code, _, errOut := call(args...)
+		if code != switcher.ExitUsage || !strings.Contains(errOut, "ah-switch: ") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("a usage error wrote into the root: %v, %v", entries, err)
+	}
+	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "[--counter-jump N] ID") || !strings.Contains(out, "-counter-jump") {
+		t.Errorf("--help: exit %d, %q", code, out)
+	}
+}
+
+// TestStageUsage: what stage refuses before it does anything, with nothing
+// written in the root and no raw control byte passed on.
+func TestStageUsage(t *testing.T) {
+	root := t.TempDir()
+	in := filepath.Join(t.TempDir(), "0001-aaaaaaa")
+	for _, args := range [][]string{
+		{"--root", root, "stage"},
+		{"--root", root, "stage", "0001-aaaaaaa"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", ""},
+		{"--root", root, "stage", "0001-aaaaaaa", "0002-bbbbbbb", "--from", in},
+		{"--root", root, "stage", "1-aaaaaaa", "--from", in},
+		{"--root", root, "stage", "0001-aaaaaaa\x1b[2J", "--from", in},
+		{"--root", root, "--dry", "stage", "0001-aaaaaaa", "--from", in},
+		{"--root", root, "--allow-exec", "stage", "0001-aaaaaaa", "--from", in},
+		{"--root", root, "--mode", "signed", "stage", "0001-aaaaaaa", "--from", in},
+		{"--root", root, "--noaicheck", "/usr/bin/true", "stage", "0001-aaaaaaa", "--from", in},
+		{"--root", root, "--rollback-to", "previous", "stage", "0001-aaaaaaa", "--from", in},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter", "3"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--asked", "x"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter-jump", "0"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter-jump", "9"},
+		{"--root", "", "stage", "0001-aaaaaaa", "--from", in},
+	} {
+		code, out, errOut := call(args...)
+		if code != switcher.ExitUsage || !strings.Contains(errOut, "ah-switch: ") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+		if strings.ContainsAny(out+errOut, "\x1b") {
+			t.Errorf("%q: a control byte was passed on: %q", args, errOut)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("a usage error wrote into the root: %v, %v", entries, err)
+	}
+	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR [--counter-jump N]") {
+		t.Errorf("--help: exit %d, %q", code, out)
+	}
+}
+
+// TestStageFrom: in --root test mode, without --allow-exec, stage copies a
+// release from a relative --from into the stage folder below the root,
+// prints its summary and digest and exits 0; it makes nothing in releases/
+// and no state file, and a later switch from the staged copy switches.
+// A refused stage exits 1 and keeps nothing.
+func TestStageFrom(t *testing.T) {
+	root := t.TempDir()
+	t.Cleanup(func() { makeWritableAll(root) })
+	os.MkdirAll(filepath.Join(root, switcher.BaseDir, "releases"), 0o755)
+	os.MkdirAll(filepath.Join(root, switcher.StateDir), 0o755)
+	health := filepath.Join(t.TempDir(), "health")
+	write(t, health, "#!/bin/sh\nexit 0\n", 0o755)
+	hostStops(t, root, health)
+	incoming := t.TempDir()
+	releaseIn(t, filepath.Join(incoming, "0001-aaaaaaa"), "0001-aaaaaaa", 1, health)
+	t.Chdir(incoming)
+
+	// A refused stage first: the typed id is not the MANIFEST's.
+	code, out, errOut := call("--root", root, "stage", "0001-bbbbbbb", "--from", "0001-aaaaaaa")
+	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: manifest-mismatch") {
+		t.Fatalf("id mismatch: exit %d\n%s%s", code, out, errOut)
+	}
+	stage := filepath.Join(root, switcher.StateDir, switcher.StageDir)
+	if ents, err := os.ReadDir(stage); err != nil || len(ents) != 0 {
+		t.Fatalf("a refused stage kept %v (%v)", ents, err)
+	}
+
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", "0001-aaaaaaa")
+	if code != switcher.ExitOK {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+	sums, _ := os.ReadFile(filepath.Join(incoming, "0001-aaaaaaa", "SHA256SUMS"))
+	digest := sha256.Sum256(sums)
+	if !strings.Contains(out, "  digest:           sha256 "+hex.EncodeToString(digest[:])+" of SHA256SUMS") || !strings.Contains(out, "result: staged in "+stage+"/0001-aaaaaaa.") {
+		t.Errorf("output:\n%s", out)
+	}
+	ents, err := os.ReadDir(stage)
+	if err != nil || len(ents) != 1 {
+		t.Fatalf("stages %v (%v)", ents, err)
+	}
+	state, _ := os.ReadDir(filepath.Join(root, switcher.StateDir))
+	if len(state) != 1 || state[0].Name() != switcher.StageDir {
+		t.Errorf("the state folder holds %v", state)
+	}
+	if rels, _ := os.ReadDir(filepath.Join(root, switcher.BaseDir, "releases")); len(rels) != 0 {
+		t.Errorf("releases/ holds %v", rels)
+	}
+	fakeNFT(t)
+	staged := filepath.Join(stage, ents[0].Name())
+	if code, out, errOut := call("--root", root, "--allow-exec", "--from", staged, "0001-aaaaaaa"); code != switcher.ExitOK {
+		t.Fatalf("switch from the stage: exit %d\n%s%s", code, out, errOut)
+	}
+}
+
 func TestStatusOfEmptyRoot(t *testing.T) {
 	code, out, errOut := call("status", "--root", t.TempDir())
 	if code != switcher.ExitOK || !strings.Contains(out, "current: none") {
@@ -527,7 +652,9 @@ func TestSeatUnitEnvRefusedInRootMode(t *testing.T) {
 	}
 
 	write(t, env, "SEAT_GATE=203.0.113.20:7443\nSEAT_GATE_ARGS=\"--gate 203.0.113.20:7443 --gate-pin-file /etc/authority-host/seat/gate.pin\"\n", 0o600)
-	code, out, errOut := call("--root", root, "--allow-exec", "--from", in, "0015-aaaaaaa")
+	// Counter 15 on a host that never switched is a jump of more than 8,
+	// which the owner names.
+	code, out, errOut := call("--root", root, "--allow-exec", "--from", in, "--counter-jump", "15", "0015-aaaaaaa")
 	if code != switcher.ExitOK {
 		t.Fatalf("after SEAT_GATE_ARGS was added: exit %d\n%s%s", code, out, errOut)
 	}
