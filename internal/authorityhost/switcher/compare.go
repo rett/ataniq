@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -160,7 +161,7 @@ func (c *comparison) verdict() error {
 	if n > 1 {
 		more = fmt.Sprintf(" (%d unexpected changes in all, each listed above)", n)
 	}
-	return failf(CodeCompareFailed, "%s is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit of etc/systemd/ that differs only by the release id), so nothing may be signed without a matching second build%s: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it", c.firstUnexpected().what(), more)
+	return failf(CodeCompareFailed, "%s is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit or drop-in of etc/systemd/system/ that differs only by the release id), so nothing may be signed without a matching second build%s: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it", c.firstUnexpected().what(), more)
 }
 
 // showComparison prints the lines of c, each written and flushed (see
@@ -245,9 +246,11 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //   - Expected by the fixed rules: MANIFEST when only its id, counter and
 //     commit lines differ (the old ones naming the live release, the new
 //     ones the stage: a commit line that starts with the short commit of
-//     the release id); and a file of etc/systemd/ that is byte-equal to the
-//     live one once every live release id in it is replaced by the stage's
-//     id.
+//     the release id); and a unit file etc/systemd/system/NAME.TYPE or a
+//     drop-in etc/systemd/system/NAME.TYPE.d/FILE.conf (see unitFile) that
+//     is byte-equal to the live one once every live release id in it is
+//     replaced by the stage's id. Any other file of etc/systemd/, the
+//     manager's configuration included, has no fixed rule.
 //   - Expected by a matching second build: when secondBuilder says that the
 //     archive's SHA-256 is the second builder's, every change: the archive
 //     is then byte for byte what the tagged source builds, so its programs,
@@ -381,7 +384,7 @@ func (c *comparer) both(p string, ln, nn node, liveSum, newSum string) (change, 
 	switch {
 	case p == ManifestFile:
 		expected, why, err = c.manifestExpected(liveSum, newSum)
-	case strings.HasPrefix(p, "etc/systemd/"):
+	case unitFile.MatchString(p):
 		expected, why, err = c.unitExpected(p, liveSum, newSum)
 	}
 	if err != nil {
@@ -481,8 +484,18 @@ func manifestLine(line string) (string, string) {
 	return strings.TrimSpace(key), strings.TrimSpace(value)
 }
 
-// unitExpected reports whether the file p of etc/systemd/ of the stage is the
-// live one with every live release id in it replaced by the stage's id.
+// unitFile matches the paths the unit rule (unitExpected) may class: a unit
+// file etc/systemd/system/NAME.TYPE, TYPE one of systemd's unit types, and
+// a drop-in of one, etc/systemd/system/NAME.TYPE.d/FILE.conf. No other path
+// under etc/systemd/ is a unit: the manager's own configuration
+// (etc/systemd/system.conf.d/, say), a type-wide drop-in folder (service.d)
+// and anything deeper are changes like any other, which only a matching
+// second build explains.
+var unitFile = regexp.MustCompile(`^etc/systemd/system/[a-zA-Z0-9_.@:+-]+\.(service|socket|timer|path|mount|automount|swap|target|slice|scope)(\.d/[a-zA-Z0-9_.@:+-]+\.conf)?$`)
+
+// unitExpected reports whether the unit file or drop-in p (see unitFile) of
+// the stage is the live one with every live release id in it replaced by
+// the stage's id.
 func (c *comparer) unitExpected(p, liveSum, newSum string) (bool, string, error) {
 	old, oldBig, err := c.readFile(c.live, p, liveSum, maxSmallFile)
 	if err != nil {

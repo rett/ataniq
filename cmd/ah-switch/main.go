@@ -14,11 +14,12 @@
 // archive's SHA-256; it runs, signs and switches nothing, and never makes
 // the state folder, a journal or an import record. A change is expected
 // only by the fixed rules (the id, counter and commit lines of MANIFEST
-// naming the two releases, a unit of etc/systemd/ that differs only by the
-// release id) or by a matching second build: --second-builder-digest HEX,
-// for a stage from an archive only, is the SHA-256 a second builder printed
-// for the archive (64 lowercase hex digits); the stage compares it with the
-// archive's own and fails (builder-digest-mismatch) when they differ, and
+// naming the two releases, a unit file etc/systemd/system/NAME.TYPE or its
+// drop-in NAME.TYPE.d/FILE.conf that differs only by the release id; no
+// other file of etc/systemd/) or by a matching second build:
+// --second-builder-digest HEX, for a stage from an archive only, is the
+// SHA-256 a second builder printed for the archive (64 lowercase hex
+// digits); the stage compares it with the archive's own and fails (builder-digest-mismatch) when they differ, and
 // when they are equal every change is expected (the archive is what the
 // tagged source builds). Any other added, changed or removed path, in any
 // folder, fails the stage (compare-failed, naming the path): it needs a

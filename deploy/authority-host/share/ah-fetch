@@ -91,8 +91,9 @@
 #     moves root's copy to /var/lib/ah-fetch/ID.tar (root's alone), prints
 #     that path and the archive's SHA-256, and stops: it stages, signs and
 #     switches nothing. --drop ID removes the archive. An archive of ID
-#     already in /var/lib/ah-fetch with no marker (an earlier --fetch-only)
-#     is never replaced: every run but --resume refuses until --drop ID.
+#     already in /var/lib/ah-fetch with no marker (from an earlier
+#     --fetch-only, or a run that could not write its marker) is never
+#     replaced: every run but --resume refuses until --drop ID.
 #
 # Test mode: --root DIR puts every host path below DIR and takes its tools
 # from DIR/usr/bin (the tests' stubs); it is refused as root.
@@ -299,7 +300,7 @@ if [ "$MODE" = resume ]; then
 elif [ -e "$KEPT" ] || [ -n "$(find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" 2>/dev/null)" ]; then
   stop "a stage of $ID is kept or left: ah-fetch --resume $ID goes on with a kept one, ah-fetch --drop $ID removes it"
 elif [ -e "$STATE/$ID.tar" ] || [ -L "$STATE/$ID.tar" ]; then
-  stop "$STATE/$ID.tar is there already, with no marker (an earlier --fetch-only): nothing replaces it; ah-fetch --drop $ID removes it"
+  stop "$STATE/$ID.tar is there already, with no marker (from an earlier --fetch-only or an interrupted run): nothing replaces it; ah-fetch --drop $ID removes it"
 fi
 root_only "$KEY" f /077 || stop "the signing key $SIGN_KEY must be a regular file, root-owned, with no access for group or others"
 root_only "$SIGNF" f /022 || stop "the signers file $SIGNERS must be a regular file, root-owned, not writable by group or others"

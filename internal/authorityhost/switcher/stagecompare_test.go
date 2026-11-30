@@ -47,7 +47,7 @@ func TestStageComparison(t *testing.T) {
 		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
 		"  unexpected  changed bin/app",
 		"stage: changed bin/app is not explained by the fixed rules: it needs a matching second build",
-		"stage: FAILED: " + CodeCompareFailed + ": changed bin/app is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit of etc/systemd/ that differs only by the release id), so nothing may be signed without a matching second build: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it",
+		"stage: FAILED: " + CodeCompareFailed + ": changed bin/app is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit or drop-in of etc/systemd/system/ that differs only by the release id), so nothing may be signed without a matching second build: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it",
 		"result: not staged; nothing is kept, and nothing was run, signed or switched",
 	}
 	last := -1
@@ -177,15 +177,20 @@ func TestStageComparisonFails(t *testing.T) {
 		}
 	})
 	t.Run("comparison not shown", func(t *testing.T) {
+		// The release differs only by the fixed rules, so the stage would
+		// pass if it ignored the line it could not write: its failure is
+		// the write's.
 		e := active(t)
 		in := e.incoming(rel3, "2026-11-01")
-		w := &failingWriter{fail: "  unexpected  changed bin/app"}
+		e.sameApp(in, rel2)
+		w := &failingWriter{fail: "  expected    changed MANIFEST"}
 		code := e.switcher(func(c *Config) { c.AllowExec, c.From, c.Out = false, in, w }).Stage(rel3)
 		if code != ExitFailed {
 			t.Fatalf("exit %d\n%s", code, w.String())
 		}
-		if !strings.Contains(w.String(), "stage: FAILED: "+CodeCompareFailed+": ") || strings.Contains(w.String(), "digest:") {
-			t.Errorf("output:\n%s", w.String())
+		want := "stage: FAILED: " + CodeCompareFailed + ": the comparison with the live release is incomplete, so nothing may be signed: " + CodeIOError + ": a line of the comparison could not be written: \"the terminal is gone\""
+		if lineIndex(w.String(), want) < 0 || strings.Contains(w.String(), "digest:") || strings.Contains(w.String(), "not one of the fixed changes") {
+			t.Errorf("the output lacks %q:\n%s", want, w.String())
 		}
 		if got := e.stages(); len(got) != 0 {
 			t.Errorf("stages %v", got)
@@ -194,13 +199,26 @@ func TestStageComparisonFails(t *testing.T) {
 }
 
 // TestStageUnexpectedChange: an added, changed or removed file in bin/,
-// share/, etc/ or another top folder, which no fixed rule explains, fails
-// a stage from the release archive without a second builder's digest with
+// share/, etc/, etc/systemd/ (a unit that differs beyond the release id;
+// the manager's configuration, even when it differs only by the release
+// id) or another top folder, which no fixed rule explains, fails a stage
+// from the release archive without a second builder's digest with
 // compare-failed naming it, after the list and before the summary: no
 // digest is printed and no copy is kept. With the archive's own digest the
 // same archive stages, every change expected.
 func TestStageUnexpectedChange(t *testing.T) {
-	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "lib/hook.sh"} {
+	// content is the text of path in the release id, old in the live
+	// release: the manager's configuration differs only by the release id.
+	content := func(path, id string, old bool) string {
+		switch {
+		case path == "etc/systemd/system.conf.d/50-release.conf":
+			return "[Manager]\nDefaultEnvironment=PINNED=bytes-xyz-" + id + "\n"
+		case old:
+			return "old-bytes-xyz\n"
+		}
+		return "new-bytes-xyz\n"
+	}
+	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "etc/systemd/system/extra.service", "etc/systemd/system.conf.d/50-release.conf", "lib/hook.sh"} {
 		for _, kind := range []string{changeAdded, changeChanged, changeRemoved} {
 			t.Run(kind+" "+path, func(t *testing.T) {
 				perm := os.FileMode(0o644)
@@ -210,7 +228,7 @@ func TestStageUnexpectedChange(t *testing.T) {
 				e := newEnv(t)
 				live := e.release(rel1, "2026-11-01")
 				if kind != changeAdded {
-					e.write(filepath.Join(live, path), "old-bytes-xyz\n", perm)
+					e.write(filepath.Join(live, path), content(path, rel1, true), perm)
 					e.sums(live)
 				}
 				if code := e.switchTo(rel1); code != ExitOK {
@@ -218,7 +236,7 @@ func TestStageUnexpectedChange(t *testing.T) {
 				}
 				in := e.incoming(rel2, "2026-11-01")
 				if kind != changeRemoved {
-					e.write(filepath.Join(in, path), "new-bytes-xyz\n", perm)
+					e.write(filepath.Join(in, path), content(path, rel2, false), perm)
 				}
 				e.sameApp(in, rel1)
 				archive, data := e.archiveOf(in)
@@ -230,9 +248,16 @@ func TestStageUnexpectedChange(t *testing.T) {
 					t.Errorf("the change is not listed as unexpected:\n%s", e.last)
 				}
 				what := kind + " " + path
-				if path == "lib/hook.sh" && kind != changeChanged {
-					// The folder lib comes and goes with it, and comes first.
-					what = kind + " folder lib"
+				if kind != changeChanged {
+					// A folder that comes and goes with it comes first.
+					switch path {
+					case "lib/hook.sh":
+						what = kind + " folder lib"
+					case "etc/systemd/system/extra.service":
+						what = kind + " folder etc/systemd/system"
+					case "etc/systemd/system.conf.d/50-release.conf":
+						what = kind + " folder etc/systemd/system.conf.d"
+					}
 				}
 				if !strings.Contains(e.last, "stage: FAILED: "+CodeCompareFailed+": "+what+" is not one of the fixed changes") || !strings.Contains(e.last, "without a matching second build") {
 					t.Errorf("output:\n%s", e.last)
