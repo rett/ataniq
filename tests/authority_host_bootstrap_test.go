@@ -1,11 +1,10 @@
 package tests
 
 // This file checks the authority host's bootstrap script and, in the same
-// test, its deploy driver (authority_host_deploy_test.go). Nothing here
+// test, the manual of the pull (authority_host_deploy_test.go). Nothing here
 // touches a real host: the bootstrap runs against a scratch folder through
-// ROOT_PREFIX (every absolute path of the script lies below it), the deploy
-// driver gets a PATH whose ssh, rsync and ah-release record being called and
-// do nothing else, and no test needs root, a network or a service.
+// ROOT_PREFIX (every absolute path of the script lies below it), and no test
+// needs root, a network or a service.
 
 import (
 	"crypto/sha256"
@@ -21,12 +20,10 @@ import (
 
 const (
 	ahBootstrapScript = "deploy/authority-host/bootstrap/host-bootstrap.sh"
-	ahDeployScript    = "deploy/authority-host/deploy.sh"
 )
 
 func TestAuthorityHostDeployScripts(t *testing.T) {
 	t.Run("bootstrap", testAuthorityHostBootstrap)
-	t.Run("deploy", testAuthorityHostDeploy)
 	t.Run("manual", testAuthorityHostDeployDoc)
 }
 

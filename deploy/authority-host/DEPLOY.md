@@ -1,278 +1,365 @@
-# Deploying the authority host by hand
+# Deploying the authority host by pull
 
 This is the manual sequence for the first deploys of the authority host and for
-every later one: set the host up once (`bootstrap/host-bootstrap.sh`), then put
-each release on it (`deploy.sh`). The layout, the switch and its policy are
-described in [the README](README.md); this page only says what to run, in what
-order, and what to do when a step fails. Nothing here is automatic: every step
-is run by the owner, or with the owner's word, and every script shows what it
-will do first (`--dry`).
+every later one. A release is not pushed to the host: the owner pulls it, in
+his own session on the host. The AI host that builds a release only exports
+one archive, `ID.tar`, from a read-only folder. On the authority host the
+owner runs `sudo ah-fetch ID`, which fetches the archive, has the installed
+switch check it, asks for the owner's passphrase, signs the release's sums
+with the key that lives on the authority host and switches to it. Set the host
+up once (`bootstrap/host-bootstrap.sh`), then pull each release. The layout,
+the switch and its policy are described in [the README](README.md); this page
+only says what to run, in what order, and what to do when a step fails. Nothing
+here is automatic: every step is run by the owner, or with the owner's word,
+and the scripts show what they will do first (`--dry`, `--self-test`).
 
-The host is never named in a file. The deploy driver's connection reads no
-ssh configuration of the development host (`-F /dev/null`, see "The deploy
-key"), so everything it needs comes from your own shell's environment, never
-from this repository, and it prints only `the authority host`:
+The host is never named in a file. The placeholders below are the ones the
+guides use:
 
-```
-export AUTHORITY_HOST_SSH=USER@HOST                           # your value: a host name or an address, not an ssh alias
-export AUTHORITY_HOST_KNOWN_HOSTS=/ABSOLUTE/PATH/known_hosts  # a file you keep, with the authority host's key
-export AUTHORITY_HOST_PORT=22                                 # only when the port is not 22
-```
+- `AI-HOST-ADDR` is the address of the AI host that builds releases, as the
+  authority host reaches it, and `AUTH-ADDR` the authority host's address, as
+  the AI host sees it. The AI host's address is an address, never a name: the
+  fetch unit's network rule is that address.
+- `NAME` is the owner's everyday user on the AI host.
+- `ID` is a release's id, `COUNTER-COMMIT`, for example `0007-ab12cd3`.
 
-Put the authority host's key in that known-hosts file from a source you
-trust: read its fingerprint on the host itself, from your root session
-(`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), and compare it with the
-line you add. The driver accepts no other host key (`StrictHostKeyChecking
-yes`, and no other known-hosts file).
+No key of a deploy or release role lives on the owner's laptop or on any AI
+host, and no account on the authority host takes a login from an AI host: the
+authority host opens the one connection of a pull, to the AI host, with a key
+that can only read the export folder, and port 22 of the authority host stays
+closed to the AI hosts. See [outward keys](../../docs/outward-keys.md).
+
+**What a pull proves.** The archive and the digest the build prints both come
+from the AI host, so if they are equal the transfer was intact and the archive
+is what the builder says it built; it does not prove that the release is what
+the commit builds. What is independent of the AI host is the comparison with
+the live release that the stage prints (what changed, every change classed as
+expected or unexpected), the owner's reading of each unexpected change, and a
+second builder's archive digest (see step 3, "Before the first root run", and
+step 4). The signature says that the holder of the signing key and its
+passphrase, in a root session on the authority host, approved exactly these
+sums; it does not say that the binaries are good, and root on the authority
+host can rewrite `allowed_signers`, so it adds nothing against root there.
+
+The first install is the exception to all of this, and the same sentence says
+it wherever it applies: The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet.
 
 ## What you need first
 
-- On the development host: Git, Make, `sh`, `rsync`, `ssh`, the repository's
-  toolchain (`make doctor` passes) and a way to run `ah-release` (see step 2).
-- On the authority host: the deploying user can log in with the owner's deploy
-  key from the laptop's agent, forwarded to the development host for the
-  session (see "The deploy key" below), never with a key file and never with a
-  password (`ssh -o BatchMode=yes` never asks), has a folder it owns for
-  incoming releases (default `~/incoming`, outside `/opt/authority-host`; make it
-  once with `mkdir -m 0700 ~/incoming`) and may run the switch form of
-  `sudo /usr/local/sbin/ah-switch`, and nothing else of it (see "Who may
-  switch" below).
-- Root on the authority host, your own way in, for the bootstrap and for
-  anything the switch asks the owner to do.
+- On the AI host: a way to build (Git, Make, `sh`, the repository's toolchain,
+  `make doctor` passes), `ah-release` (see step 2) and `sshd`. Root there, for
+  "The export folder on the AI host", once.
+- On the authority host: root, your own way in, and `sudo` for your own
+  account (it asks for your password). The pull runs in your own session, as
+  root, inside `tmux`, so that a lost connection does not end it. systemd 257 or
+  newer (`systemctl --version`), `sftp`, `ssh-keygen` and `ssh-keyscan`
+  (openssh), `sha256sum`, `flock` and the other tools `ah-fetch --self-test`
+  lists. No account is needed to deploy: there is no deploying user and no
+  sudo rule for the switch (see "Owner-only items").
+- The two hosts reach each other one way only: the authority host connects to
+  the AI host's sshd port, and nothing connects to the authority host.
 
-## The deploy key
+## The export folder on the AI host
 
-The deploy key never lives on the development host (the AI host). It stays on
-the owner's laptop, in the laptop's ssh-agent, which asks on the laptop before
-each use; the agent is forwarded to the development host only for a deploy
-session. `deploy.sh` logs in with the agent's key only. `deploy.sh --self-test`
-prints its exact ssh options (here without `AUTHORITY_HOST_KNOWN_HOSTS`, which
-it shows as `/KNOWN-HOSTS-FILE`):
+Do this once, in your root session on the AI host. The account `ah-releases`
+holds the authority host's read-only public key. It has no password and no
+shell and cannot run a command: sshd gives it OpenSSH's built-in `internal-sftp
+-R` (read-only) in a chroot, so no program of ours is on the login path and it
+sees nothing of the host but the export folder.
 
-```
--F /dev/null -o BatchMode=yes -o IdentityFile=none -o IdentitiesOnly=no -o IdentityAgent=SSH_AUTH_SOCK -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o GSSAPIAuthentication=no -o HostbasedAuthentication=no -o PKCS11Provider=none -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/KNOWN-HOSTS-FILE
-```
-
-and `-o Port=N` after them when `AUTHORITY_HOST_PORT` is set. No ssh
-configuration file is read at all (`-F /dev/null`: no `IdentityFile`,
-`IdentityAgent`, `ProxyJump`, `Match` or alias of yours or of the system's
-applies); no key file; only the agent of `SSH_AUTH_SOCK`, the one the driver
-checked; public-key authentication only (no password, keyboard-interactive,
-Kerberos, host-based login or token library); a direct connection with no
-proxy; no shared connection, so every step is a new login and a new
-confirmation; the agent goes no further than the development host; and only
-the host key of your known-hosts file. It refuses to start when
-`AUTHORITY_HOST_KNOWN_HOSTS` is not a regular file, or when `SSH_AUTH_SOCK` is
-unset or its agent holds no key. No private key for the authority host, the
-git remote or signing is kept on the development host; push and signing keys
-follow the same rules (see [outward keys](../../docs/outward-keys.md)).
-
-Placeholders: `AI-HOST` is the development host and `USER@AUTHORITY-HOST` the
-deploying user on the authority host, each named as the laptop's `known_hosts`
-names it; `192.0.2.10` is the development host's address as the authority host
-sees it; `DEPLOY-KEY` is the key's file on the laptop.
-
-1. **On the laptop, make the key (or keep the one you have there)**, with a
-   passphrase. It is never copied to another host.
+1. The account and the folders. The chroot's top folder must be root's;
+   `releases/` and `bootstrap/` belong to `NAME`, so the builder can export
+   and `ah-releases` can only read:
 
    ```
-   ssh-keygen -t ed25519 -f DEPLOY-KEY -C deploy-key
+   useradd --system --no-create-home --home-dir /srv/ah-releases --shell /usr/sbin/nologin ah-releases
+   passwd -l ah-releases
+   install -d -m 0755 -o root -g root /srv/ah-releases
+   install -d -m 0755 -o NAME -g NAME /srv/ah-releases/releases /srv/ah-releases/bootstrap
    ```
 
-2. **Load it for the session**, with a confirmation for each use (`-c`), usable
-   only from the laptop to the development host and from there to the
-   authority host (`-h`), for 30 minutes (`-t`):
+2. The sshd block, in `/etc/ssh/sshd_config.d/ah-releases.conf`:
 
    ```
-   ssh-add -c -t 30m -h AI-HOST -h 'AI-HOST>USER@AUTHORITY-HOST' DEPLOY-KEY
+   Match User ah-releases
+       AuthenticationMethods publickey
+       AuthorizedKeysFile /etc/ssh/ah-releases.keys
+       ChrootDirectory /srv/ah-releases
+       ForceCommand internal-sftp -R
+       AllowTcpForwarding no
+       AllowStreamLocalForwarding no
+       AllowAgentForwarding no
+       X11Forwarding no
+       PermitTTY no
+       PermitTunnel no
+       PermitUserRC no
    ```
 
-   `-c` needs an askpass program on the laptop (`SSH_ASKPASS`); without one
-   every use is refused. `-h` looks both hosts up in the laptop's
-   `known_hosts`, so both must be there. A destination constraint (`-h`)
-   needs OpenSSH 8.9 or newer at both ends of every hop, client and server:
-   the laptop's `ssh` and `ssh-agent`, the development host's `sshd` (which
-   receives the forwarded agent) and its `ssh` (which tells the agent which
-   host it logs in to), and the authority host's `sshd` (which proves to the
-   agent which host it is). Check each with `ssh -V`, and on the hosts with
-   `sshd -V` (or the package version) from a root session; with an older one
-   anywhere the agent refuses the key, or the constraint is not enforced
-   there, so do not deploy until all of them are 8.9 or newer. The agent
-   refuses the key on any other hop. Forward only an agent whose
-   keys all carry `-h` (the signing key aside, see [outward
-   keys](../../docs/outward-keys.md)): a key added without it is usable from the
-   development host to anywhere. A second agent on the laptop for these
-   sessions keeps the everyday keys out of it:
+   `/etc/ssh/ah-releases.keys` is root:root 0644, so that `NAME`, and an agent
+   running as `NAME`, cannot add a key. Make it empty now, then `sshd -t` and
+   `systemctl reload sshd`:
 
    ```
-   ssh-agent -a ~/.ssh/outward-agent.sock
-   SSH_AUTH_SOCK=~/.ssh/outward-agent.sock ssh-add -c -t 30m -h AI-HOST -h 'AI-HOST>USER@AUTHORITY-HOST' DEPLOY-KEY
+   install -m 0644 -o root -g root /dev/null /etc/ssh/ah-releases.keys
    ```
 
-3. **Forward it for the deploy session only**, never for an everyday one, on
-   a connection of its own:
+   Its one line, added in "The fetch key" below, is
+   `restrict,from="AUTH-ADDR" ssh-ed25519 AAAA...PUBLIC-KEY ah-fetch`.
+
+3. The firewall: admit TCP to the AI host's sshd port from `AUTH-ADDR`, and
+   nothing else for that address. Nothing on the AI host connects to the
+   authority host: port 22 of the authority host stays closed to the AI hosts,
+   and the authority host's firewall must keep accepting the replies to its own
+   connection (`ct state established,related accept` before any rule that
+   drops the AI hosts' addresses). Do not change the authority host's
+   firewall for this: the release pins the digest of its `nft list ruleset`,
+   and the switch's check after the reload and every boot compare it, so a
+   rule changed by hand fails the next switch at `postcheck` (collect a new
+   baseline and build a release with it first, see step 2).
+
+4. Read the AI host's host key fingerprint, to compare it by eye in "The fetch
+   key" below:
 
    ```
-   ssh -o ControlMaster=no -o ControlPath=none -o ForwardAgent=~/.ssh/outward-agent.sock AI-HOST
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
 
-   `ControlMaster=no` and `ControlPath=none` keep this login off any shared
-   connection of your ssh configuration: a login that reuses an existing
-   master connection gets that master's forwarded agent (often none, or the
-   everyday one), not the one named here. With a single agent that holds
-   nothing but such keys, `ssh -o ControlMaster=no -o ControlPath=none -A
-   AI-HOST` does the same. For an alias, set these on an alias of its own
-   that you use only for deploy, push and release sessions, never on the
-   everyday one:
+What a stolen fetch key can do is read what is in the export folder and
+nothing else; the authority host's safety rests on its own checks, never on
+the AI host behaving. The archive is placed at `/srv/ah-releases/releases/ID.tar`
+(step 2), and a first install's three files in `/srv/ah-releases/bootstrap/`
+(step 3).
+
+## The fetch key, the known host and fetch.conf
+
+Do this once, in your root session on the authority host (`sudo -i`). The
+helper reads all three from `/etc/authority-host`; the key and the known-hosts
+file are credentials of the fetch unit, never read by anything else.
+
+1. **The fetch key**, with no passphrase (it opens the read-only export and
+   nothing else), root-owned and unreadable by others:
 
    ```
-   Host ai-outward
-       HostName AI-HOST
-       ForwardAgent ~/.ssh/outward-agent.sock
-       ControlMaster no
-       ControlPath none
+   install -d -m 0755 -o root -g root /etc/authority-host/fetch
+   ssh-keygen -t ed25519 -N "" -C ah-fetch -f /etc/authority-host/fetch/fetch-key
+   cat /etc/authority-host/fetch/fetch-key.pub
    ```
 
-   In that session `ssh-add -l` lists the key; `deploy.sh` runs there.
+   Put `restrict,from="AUTH-ADDR" ` before the printed public line, as the one
+   line of the AI host's `/etc/ssh/ah-releases.keys`. A public key may be
+   copied through the terminal.
 
-   **Which confirmations to accept.** While the agent is forwarded, any
-   process of the deploying account on the development host can ask it to
-   sign, every agent session included; within the `-h` limits that is a
-   login, and the signing key, which has no `-h`, signs anything. So accept a
-   confirmation only right after you started the step that causes it, one for
-   each login it makes: the `--dry` run's `rsync -n`, then `--go`'s copy and
-   its switch (see "Deploy: dry, then go"), a `git push`, or a signature you
-   asked for. Refuse any other prompt, and any prompt beyond that count, and
-   treat it as an incident: something on the development host is using the
-   forwarded agent; stop, close the session and find out what asked before
-   the next one. When the step is done, tear the forwarding down at once
-   instead of waiting for `-t`: on the laptop remove every key from the
-   outward agent,
+2. **The known host.** The authority host reads the AI host's key itself, so
+   nothing pasted decides who it trusts:
 
    ```
-   SSH_AUTH_SOCK=~/.ssh/outward-agent.sock ssh-add -D
+   ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > /root/ai-host.key
+   wc -l < /root/ai-host.key
+   grep -cvE '^[][A-Za-z0-9.:,-]+ ssh-ed25519 [A-Za-z0-9+/=]+$' /root/ai-host.key
+   ssh-keygen -lf /root/ai-host.key
    ```
 
-   and close the forwarded login (`exit`).
-
-4. **On the authority host**, from your root session, the deploying user's
-   `~/.ssh/authorized_keys` holds this key's line, and no key whose private
-   part is on the development host:
-
-   ```
-   restrict,from="192.0.2.10" ssh-ed25519 AAAA...PUBLIC-KEY deploy-key
-   ```
-
-   `restrict` turns off forwarding of ports, of the agent and of X11, the
-   terminal and `~/.ssh/rc`; `from=` takes the key only from the development
-   host's address. There is no forced command (`command=`): the copy is
-   `rsync --server` with flags that the sending rsync's version chooses, which
-   a small fixed command cannot check (`rrsync`, which can, is a Python
-   program), and the switch would need a second dispatcher in front of `sudo`:
-   both would be code on the login path that no release verifies. The boundary
-   is `restrict` and `from=` here, the confirmation on the laptop for each use,
-   and the sudo rule of "Who may switch" below: `sudo -l -U DEPLOYUSER` lists
-   the one `ah-switch` form and nothing else. A confirmed use can still run
-   any command as the deploying user, so that account owns nothing else and
-   has no other sudo rule.
-
-5. **Prove it**, once it is set up and after any change to it:
-
-   - In the forwarded session, run `sh deploy/authority-host/deploy.sh --dry
-     --release DIR/ID` and refuse the confirmation on the laptop (or let it
-     time out): it ends `rsync -n failed` and nothing is copied. Run it again
-     and accept: it passes. If no confirmation popped, the key is not loaded
-     with `-c`: remove it (`ssh-add -d DEPLOY-KEY` on the laptop), load it as
-     in step 2, and deploy nothing until it pops.
-   - In a session without the agent, `deploy.sh --dry` refuses (`SSH_AUTH_SOCK
-     is not set`). Then test each identity under review, one at a time, on
-     the very connection the driver makes: the same destination
-     (`AUTHORITY_HOST_SSH`), port, known-hosts file and direct connection, no
-     ssh configuration file (which could change the destination, the port or
-     add a proxy), no agent, and only the one key file `KEY` offered. The
-     identities under review are every private key file on the development
-     host (each file of `~/.ssh` that holds one, and any other place a key
-     may be kept) and the old deploy key wherever a copy may remain. Run this
-     once for each, with `KEY` its path:
-
-     ```
-     env -u SSH_AUTH_SOCK ssh -F /dev/null -o BatchMode=yes -o IdentityFile=KEY -o IdentitiesOnly=yes -o IdentityAgent=none -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o GSSAPIAuthentication=no -o HostbasedAuthentication=no -o PKCS11Provider=none -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$AUTHORITY_HOST_KNOWN_HOSTS" -o Port="${AUTHORITY_HOST_PORT:-22}" "$AUTHORITY_HOST_SSH" true
-     ```
-
-     Each must fail with `Permission denied (publickey)`. A key file with a
-     passphrase cannot be used in batch mode, so its failure alone proves
-     nothing: add `-v` and look for `Server accepts key`, which means the
-     authority host would take that key; its line must then go from
-     `authorized_keys`. The command makes a connection of its own, so that
-     no shared connection, which may carry a forwarded agent, logs in for it.
-
-   - From your root session on the authority host, `ssh-keygen -lf
-     /home/DEPLOYUSER/.ssh/authorized_keys` lists only fingerprints that
-     `ssh-keygen -lf DEPLOY-KEY` prints on the laptop.
-
-6. **Later, a FIDO2 key** (`ed25519-sk`): only the confirmation becomes a touch.
-   The file on the laptop is then a handle; the private key stays on the
-   security key, which signs only when touched, so `-c` is no longer needed:
+   Add `-p PORT` to `ssh-keyscan` when the AI host's sshd port is not 22. The
+   first command prints `1` and the second `0`; compare the fingerprint of the
+   third by eye with the one you read on the AI host. Only when they are equal
+   install the file, as root's own:
 
    ```
-   ssh-keygen -t ed25519-sk -f DEPLOY-KEY-SK -C deploy-key
-   ssh-add -t 30m -h AI-HOST -h 'AI-HOST>USER@AUTHORITY-HOST' DEPLOY-KEY-SK
+   install -m 0644 -o root -g root /root/ai-host.key /etc/authority-host/fetch/known_hosts
+   rm /root/ai-host.key
    ```
 
-   The line on the authority host becomes this one, never with
-   `no-touch-required`:
+   Never accept a host key unchecked, and never paste a fingerprint or a key
+   that the AI host produced at run time into this shell.
+
+3. **`/etc/authority-host/fetch.conf`**, root-owned and not writable by group
+   or others, a regular file and not a link. `ah-fetch` reads it line by line
+   as `KEY=VALUE`, never sources it, and checks each value; a blank line and a
+   line that starts with `#` are skipped, and any other line refuses the run.
 
    ```
-   restrict,from="192.0.2.10" sk-ssh-ed25519@openssh.com AAAA...PUBLIC-KEY deploy-key
+   AI_HOST=AI-HOST-ADDR
+   AI_PORT=22
+   EXPORT=/releases
+   SIGN_KEY=/root/ataniq-signing/owner_ed25519
+   SIGNERS=/etc/authority-host/allowed_signers
    ```
 
-   A FIDO2 key follows its own minimum: OpenSSH 8.2 or newer on the laptop
-   (with its FIDO library, for `ed25519-sk`) and on the authority host's
-   `sshd` (which must accept the `sk-ssh-ed25519@openssh.com` key type). It
-   does not lower the minimum of step 2: with `-h`, every hop still needs
-   OpenSSH 8.9 or newer, client and server. Nothing else changes:
-   `deploy.sh`, the forwarding, the confirmations to accept and the proof
-   stay the same, and a deploy without the touch fails.
+   - `AI_HOST` is required: the AI host's IPv4 or IPv6 address, never a name.
+     The fetch unit's network rule lets through only this address.
+   - `AI_PORT` is the AI host's sshd port, 1 to 65535 (default 22).
+   - `EXPORT` is the folder of the archives in the chroot (default
+     `/releases`); `ah-fetch` gets `EXPORT/ID.tar`.
+   - `SIGN_KEY` is the signing key (default
+     `/root/ataniq-signing/owner_ed25519`), `SIGNERS` the allowed signers
+     file (default `/etc/authority-host/allowed_signers`).
+
+   A path value is a plain absolute path of letters, digits, `.`, `_` and `-`.
+   Only `AI_HOST` has no default, so a file with that one line is enough.
+
+4. **Prove it.** The account must see only the export folder, must not
+   write, and must be refused from any other address. From the authority host,
+   with the options of the helper's own connection (`ah-fetch --self-test`
+   prints them), each line in a run of its own; add `-P PORT` after the
+   program name when the port is not 22:
+
+   ```
+   SFTP_OPTS='-F /dev/null -i /etc/authority-host/fetch/fetch-key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/authority-host/fetch/known_hosts'
+   echo 'ls /' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+   echo 'ls /etc' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+   echo 'put /etc/hostname /releases/probe' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+   ```
+
+   The first lists `bootstrap` and `releases` and nothing else, the second
+   and the third must fail, and no file `probe` may appear in the export
+   folder. From any other host the same key must be refused (`Permission
+   denied (publickey)`). Run these before the first pull and after any change
+   to the AI host's sshd block.
+
+## The signing key
+
+The release signing key lives on the authority host, in a root-only folder,
+and nowhere else: no copy on the laptop or on an AI host. It is the
+`release-signer` of the switch policy (`min_mode` signed, signers file
+`/etc/authority-host/allowed_signers`, namespace `authority-host-release`, see
+[the switch policy](README.md#the-switch-policy)). A hardware key may replace
+it later.
+
+1. **Generate it**, in your root session. `ssh-keygen` asks for the passphrase
+   twice: you choose it and type it, and it is written nowhere, never on an
+   AI host and never in a message:
+
+   ```
+   install -d -m 0700 -o root -g root /root/ataniq-signing
+   ssh-keygen -t ed25519 -a 100 -C release-signer -f /root/ataniq-signing/owner_ed25519
+   chmod 0400 /root/ataniq-signing/owner_ed25519
+   ```
+
+   Only root reads the private key. No sudo rule names `ssh-keygen` or the
+   key. The helper refuses a key that is not a regular file of root's with no
+   access for group or others.
+
+2. **The signers file.** Write a new file and rename it over the old one. It
+   stays root:root 0644 with no group or other write anywhere above it, or the
+   switch refuses it. The line restricts the key to its namespace:
+
+   ```
+   release-signer namespaces="authority-host-release" ssh-ed25519 AAAA...PUBLIC-KEY release-signer
+   ```
+
+   Take the key type and the key (the first two words) from
+   `/root/ataniq-signing/owner_ed25519.pub`, write the file as
+   `/etc/authority-host/allowed_signers.new` (`install -m 0644 -o root -g root`),
+   then `mv` it over `allowed_signers` and list it with
+   `ssh-keygen -lf /etc/authority-host/allowed_signers`.
+
+3. **Test it** before the first pull: sign a scratch file of a few known bytes
+   and verify it with the switch's own command:
+
+   ```
+   ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release SCRATCH
+   ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s SCRATCH.sig < SCRATCH
+   ```
+
+   The second must say `Good "authority-host-release" signature for release-signer`.
+   Then delete the scratch file and its `.sig`.
+
+4. **Two facts about the first signed switch.** A signed switch policy with
+   an unsigned live release fails at the next boot: `ah-switch boot`
+   qualifies `current` with the policy's trust, an unsigned release fails it
+   (`signature-missing`), the host's stop list runs and decisions stay
+   inhibited, and a signature cannot be added to an imported release
+   afterwards. So write the signed switch policy only when the live release is
+   signed (the first pull of a release signed by this key makes it so), and do
+   not reboot before then. And the policy also governs the return to the old
+   release and `--rollback-to previous`: an unsigned `previous` cannot be gone
+   back to, so a failure of the first signed switch ends `failed` (decisions
+   inhibited, stop lists run), not `rolled-back`. From the second signed
+   switch on, the fallback works again.
+
+5. **Backup, rotation and loss.** Keep no copy anywhere: a loss is a
+   rotation, and a rotation is cheap, because the verifier is on the same
+   host and root can re-pin it. If `/etc` is in the host's snapshots, old
+   snapshots hold the encrypted key until they expire. To rotate (a lost key,
+   a forgotten passphrase, a hardware key): make the new key under a new name;
+   add its line to `allowed_signers` beside the old one for the same
+   principal; pull and switch the next release, signed with the new key; and
+   remove the old line only when neither `current` nor `previous` needs it
+   (boot requalifies `current` and a rollback verifies `previous`; removing a
+   line that `current` needs makes the next boot inhibit decisions). If a key
+   was exposed rather than lost, remove its line at once, pull a newly signed
+   release before the host reboots, and accept that rollback is gone until two
+   releases carry the new key.
+
+6. **A signing key kept elsewhere before.** If `ssh-keygen -lf
+   /etc/authority-host/allowed_signers` lists a key that was made on another
+   machine, its line leaves only when `previous` does not need it (rotation
+   above): when `/opt/authority-host/previous/SHA256SUMS.sig` does not exist,
+   or when a second release signed by the new key is live. Then write
+   `allowed_signers` with only the new line, run the verify command of step 3
+   on `/opt/authority-host/current/SHA256SUMS` (it must say `Good`), and check
+   that a file the old key signed now fails with `Could not verify signature`.
+   Keep the old key's **public** half with any record it signed, so the record
+   stays checkable.
 
 ## The first deploy
 
 ### 1. Build the binaries, static
 
 Both programs that run on the host are built without cgo, so they depend on
-nothing installed there. From the repository root on the development host:
+nothing installed there. From the repository root on the AI host:
 
 ```
 mkdir -p build/authority-host
 CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o build/authority-host/ah-switch ./cmd/ah-switch
 CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o build/authority-host/ah-noaicheck ./cmd/ah-noaicheck
 ldd build/authority-host/ah-switch      # "not a dynamic executable"
-sha256sum build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bootstrap.sh
+sha256sum build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bootstrap.sh deploy/authority-host/share/ah-fetch
 ```
 
-Keep the two `sha256sum` lines (the switch binary and the bootstrap script): you
-type those hashes on the host in step 3. Do not copy them from the host.
+Keep the three `sha256sum` lines (the switch binary, the bootstrap script and
+the pull helper): you type those hashes on the host in step 3. Do not copy them
+from the host. The helper is a script you can read before you install it.
 
 ### 2. Build the release
 
 `ah-release build` makes the release folder, named for its id
 (`COUNTER-COMMIT`, for example `0007-ab12cd3`): the `MANIFEST`, `SHA256SUMS`,
-the `bin/`, `etc/` and `share/` of [the layout](README.md#layout), and, in
-signed mode, `SHA256SUMS.sig`. Run `ah-release build --help` for its inputs (the
-binaries from step 1, the counter, where to write). The counter must be above
-every counter the host has seen. Then check it:
+the `bin/`, `etc/` and `share/` of [the layout](README.md#layout) (never a
+signature: the owner signs on the authority host, in step 4), and beside it
+the release archive `ID.tar`, one canonical file of that folder (see [the
+release archive](README.md#the-release-archive)). It prints
+`archive ID.tar (N bytes) sha256 HEX`: that digest is the one value a second
+builder of the same inputs must reproduce (see step 3, "Before the first root
+run"). Run `ah-release build --help` for its inputs (the binaries from step 1,
+the counter, where to write). The counter must be above every counter the host
+has seen. Then check it:
 
 ```
 ah-release check --no-noaicheck DIR/ID
 ```
 
-`--no-noaicheck` is how the development host checks a release: it reads the
-folder back (sums, manifest, shape, the coverage of the lists) without running
-the release's own no-AI check, which would look at this machine, not at the
+`--no-noaicheck` is how the AI host checks a release: it reads the folder back
+(sums, manifest, shape, the coverage of the lists) without running the
+release's own no-AI check, which would look at this machine, not at the
 authority host, and report its agent tools. Run the no-AI check where it is
 meant to pass: on the authority host, where the switch runs it itself on the
 verified copy of the release before anything changes (see step 4), or here
-with `--root` pointing at a copy of the host's tree. `deploy.sh` runs the same
-`ah-release check --no-noaicheck` again before it copies anything.
+with `--root` pointing at a copy of the host's tree.
+
+Then export the archive, and only the archive: copy `DIR/ID.tar` to
+`/srv/ah-releases/releases/ID.tar` (the folder of "The export folder on the AI
+host") and print what you will compare:
+
+```
+cp DIR/ID.tar /srv/ah-releases/releases/ID.tar
+sha256sum /srv/ah-releases/releases/ID.tar
+```
+
+Send the owner the ID, the full commit and the tag it was built from, and that
+archive digest. The AI host signs nothing and holds no signature, and
+`SHA256SUMS.sig` is never exported: the stage refuses a release that arrives
+with one (`signature-brought`).
 
 If the release is to pass the no-AI check under `--require-policy`, fill the
 allowlists of the source tree from the host's baseline first, with
@@ -307,33 +394,26 @@ build.
 
 ### 3. Set the host up, once: bootstrap, dry then apply
 
-Copy the script and the switch binary to the authority host (any way you trust;
-this one uses the forwarded deploy key with the options of `deploy.sh`, see "The
-deploy key"), from the development host:
+The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet.
+
+Three files reach the authority host by hand, once: the bootstrap script, the switch binary and the pull helper `ah-fetch`. (A first install of the boot unit, `bootstrap/ah-switch-boot.service`, follows the same way, see [Boot requalification](README.md#boot-requalification).) On the AI host, copy them into the export's `bootstrap` folder, from the repository root, and keep the three `sha256sum` lines of step 1:
 
 ```
-rsync -a -e "ssh -F /dev/null -o BatchMode=yes -o IdentityFile=none -o IdentitiesOnly=no -o IdentityAgent=SSH_AUTH_SOCK -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o GSSAPIAuthentication=no -o HostbasedAuthentication=no -o PKCS11Provider=none -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$AUTHORITY_HOST_KNOWN_HOSTS" \
-  deploy/authority-host/bootstrap/host-bootstrap.sh build/authority-host/ah-switch "$AUTHORITY_HOST_SSH":incoming/
+cp build/authority-host/ah-switch deploy/authority-host/bootstrap/host-bootstrap.sh deploy/authority-host/share/ah-fetch /srv/ah-releases/bootstrap/
 ```
 
-(add `-o Port=$AUTHORITY_HOST_PORT` inside the quotes when the port is not
-22).
+**Before the first root run**, compare a second builder's archive digest with the one your build printed: this is a strong recommendation, and it does not block. A host without a second builder goes on, on the trust above. The second builder is the other AI host, or a throwaway machine that runs no agent (the authority host cannot be one: `go` is a forbidden package there). It takes a clean checkout of the tag, the pinned toolchain of `.go-version`, the build flags of step 1 and the same arguments of `ah-release build` (counter, commit, Go version, built-on class, package snapshot and the same filled source), and prints its `archive ID.tar (N bytes) sha256 HEX` line. The archive holds no clock, owner or time, so equal inputs should write equal bytes. If the release was built with the binaries of step 1, its `bin/ah-switch` and `share/ah-fetch` are the files installed here, and one equal digest vouches for both; compare the three `sha256sum` lines of step 1 against the second builder's as well. Equal digests protect against a compromise of the one AI host. They do not protect against a fault in the source, or one the two builders share (the same agent, toolchain proxy or module cache). Different digests: do not run anything yet, and find out why.
 
-Then, on the host, as root, copy both files into a new folder only root can
-write, and judge and run only those copies. The incoming folder belongs to the
-deploying user, who can change a file in it at any moment, so nothing in it is
-read, hashed or run in place:
+Then, on the host, as root, make a new folder only root can write, fetch the three files into it with the key and known-hosts file of "The fetch key, the known host and fetch.conf" (the same options as in its proof; add `-P PORT` when the port is not 22), and judge and run only those copies. Nothing the AI host produced at run time is pasted into this shell:
 
 ```
 mkdir -m 0700 /root/ah-bootstrap
-cp /home/DEPLOYUSER/incoming/host-bootstrap.sh /home/DEPLOYUSER/incoming/ah-switch /root/ah-bootstrap/
-sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch
+SFTP_OPTS='-F /dev/null -i /etc/authority-host/fetch/fetch-key -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/authority-host/fetch/known_hosts'
+printf 'get /bootstrap/host-bootstrap.sh /root/ah-bootstrap/host-bootstrap.sh\nget /bootstrap/ah-switch /root/ah-bootstrap/ah-switch\nget /bootstrap/ah-fetch /root/ah-bootstrap/ah-fetch\n' | sftp $SFTP_OPTS -b - ah-releases@AI-HOST-ADDR
+sha256sum /root/ah-bootstrap/host-bootstrap.sh /root/ah-bootstrap/ah-switch /root/ah-bootstrap/ah-fetch
 ```
 
-Compare the two hashes with the lines you kept in step 1, typed by hand: they
-must be equal, and then the copies are the files you built. Read
-`/root/ah-bootstrap/host-bootstrap.sh` (the copy, not the incoming file). From
-here on run only the copies, even for `--dry`:
+Compare the three hashes with the lines you kept in step 1, typed by hand: they must be equal, and then the copies are the files you built. Read `/root/ah-bootstrap/host-bootstrap.sh` and `/root/ah-bootstrap/ah-fetch` (the copies). From here on run only the copies, even for `--dry`:
 
 ```
 sh /root/ah-bootstrap/host-bootstrap.sh --dry   --switch-bin /root/ah-bootstrap/ah-switch --switch-sha256 HASH_FROM_STEP_1 --link-caddy
@@ -374,62 +454,171 @@ without a readable configuration. The script never starts, restarts, reloads or
 enables a service. It is safe to run again: what is already right is left as it
 is.
 
-### 4. Deploy: dry, then go
-
-Before the first deploy read the release's `share/reload.list` and
-`share/health.cmd`: they say whether the switch reloads caddy and whether its
-health check needs caddy to be serving the release's own Caddyfile. The shipped
-ones need the Caddyfile link of step 3 to be in place before this step; if your
-release's lists differ, make the order satisfy them. Read its `share/ports.allow`
-too: it must name every port the release's services listen on (the shipped
-front end: 80), because the switch's check after the reload refuses a listener
-it does not name.
-
-On the development host:
+Install the pull helper by hand, as root, from the copy you compared, and read
+what it will do without running anything:
 
 ```
-sh deploy/authority-host/deploy.sh --dry --release DIR/ID
-sh deploy/authority-host/deploy.sh --go  --release DIR/ID --confirm ID
+install -m 0755 -o root -g root /root/ah-bootstrap/ah-fetch /usr/local/sbin/ah-fetch
+sh /usr/local/sbin/ah-fetch --self-test
 ```
 
-`--dry` checks the release with `ah-release check --no-noaicheck`, runs
-`rsync -n` (a list of what would be copied; nothing is copied) and prints the
-exact ssh command that `--go` runs afterwards. `--dry` contacts the host,
-read-only (ssh and `rsync -n`). `rsync -n` starts a remote rsync to read the
-incoming folder, so the host must be reachable; the remote rsync reads the
-destination, no files are copied and the switch is not run. To see the plan without touching the network, `--self-test`
-starts nothing: it computes and prints the same commands (it does not need
-`AUTHORITY_HOST_SSH`, and runs neither `ah-release`, `rsync` nor `ssh`).
+`--self-test` prints the fetch unit's exact line, the commands it will run and
+the tool list, and runs, reads and writes nothing. The helper is never replaced by a pull: it,
+like the switch, changes only by hand.
+
+**Later: the helper and the switch from a verified release.** Every release
+carries the helper as `share/ah-fetch` and the switch as `bin/ah-switch`, both
+listed in `SHA256SUMS`, so once a release is live and signed they are
+installed from `current`, never from the AI host again. In your root session,
+verify `current`, compare each file with its line, read what changed, and
+install:
 
 ```
-sudo /usr/local/sbin/ah-switch --from "$HOME/incoming/ID" ID
+ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s /opt/authority-host/current/SHA256SUMS.sig < /opt/authority-host/current/SHA256SUMS
+cd /opt/authority-host/current
+grep -F -e '  share/ah-fetch' -e '  bin/ah-switch' SHA256SUMS
+sha256sum share/ah-fetch bin/ah-switch
+diff -u /usr/local/sbin/ah-fetch share/ah-fetch | cat -v
+install -m 0755 -o root -g root share/ah-fetch /usr/local/sbin/ah-fetch
+install -m 0755 -o root -g root bin/ah-switch /usr/local/sbin/ah-switch
 ```
 
-`--go` repeats the check, copies the release to the host's incoming folder with
-`rsync -a --delete --itemize-changes` (what it prints is rsync's list of
-changes), runs that command over ssh with the options of "The deploy key" and
-streams its output. Each of the two is a login with the deploy key, so `--go`
-asks for two confirmations on the laptop, and `--dry` for one; `--dry` ends
-with a reminder to stop if none popped.
-It is refused unless `--confirm` is the release id, so a pasted command cannot
-deploy another release. `--incoming-base PATH` changes where on the host the
-release goes, `--ah-release FILE` names the release tool, and `--skip-check`
-skips `ah-release check` with a warning (use it only when you checked the
-release another way). A failing step stops the later ones: when the copy
-fails nothing is switched.
+The verify must say `Good "authority-host-release" signature for
+release-signer`, and each hash must equal its line. That proves it is the file
+you signed for, not that it is harmless: read the diff, and install the switch
+only when a change of it is expected.
 
-The driver never runs a file of the incoming folder: that folder belongs to
-the deploying user, and a program in it would run as root before anyone had
-verified it. The no-AI check is run by the switch itself: after it has
-imported and verified the release (sums, and the signature in signed mode) into
-the root-owned `releases/ID`, and before anything changes, it runs that copy's
-no-AI check, phase `pre`, with `--require-policy`, and refuses the switch when
-it finds anything (see [the switch's steps](README.md#steps)). `--require-policy`
-turns an empty allowlist into a hit, so fill the allowlists first (see [Filling
-the allowlists](README.md#filling-the-allowlists)). The switch never prints the
-check's `HIT` lines, in either phase: a refusal shows only `step 4/9 noaicheck:
-FAILED: noaicheck-failed: exit status N (run it by hand to see its hits)`. The
-hits are read by running the checker yourself (see "When a step fails").
+### 4. Pull: `sudo ah-fetch ID`
+
+Before the first pull read the release's `share/reload.list` and
+`share/health.cmd` (in the release folder on the AI host): they say whether the
+switch reloads caddy and whether its health check needs caddy to be serving the
+release's own Caddyfile. The shipped ones need the Caddyfile link of step 3 to
+be in place before this step; if your release's lists differ, make the order
+satisfy them. Read its `share/ports.allow` too: it must name every port the
+release's services listen on (the shipped front end: 80), because the switch's
+check after the reload refuses a listener it does not name.
+
+Log in to the authority host with your own account, as always (the console, or
+ssh typed from your keyboard device straight to the authority host, never from
+a shell on an AI host), start `tmux`, and type the ID by hand, never pasted from
+a message:
+
+```
+tmux
+sudo ah-fetch ID
+```
+
+`sudo` asks for your password. Everything below runs as root, in that one
+terminal, and shows the AI host's words and the switch's output made visible
+(control bytes are shown, never sent to the terminal). The helper:
+
+1. refuses unless it runs as root with a terminal, checks `ID` against the
+   switch's own grammar, takes a single-run lock, reads `fetch.conf`, needs
+   systemd 257 or newer, and refuses when `releases/ID` exists or a stage of
+   `ID` is kept or left;
+2. fetches `EXPORT/ID.tar` with `sftp` in a transient systemd unit (a dynamic
+   user with no capability and no terminal, a read-only system, address filters
+   that let through only `AI_HOST`, limits of memory, tasks, file size and 600
+   seconds), into a bounded tmpfs at `/run/ah-fetch/in`. The unit checks its
+   own sandbox first, then waits at a gate. The helper opens the gate only when
+   `ah-switch netproof UNIT --allow AI_HOST` exits 0, the kernel's proof that
+   the address filters are attached; otherwise it stops the unit and the run and
+   `sftp` never starts;
+3. copies the archive into its own work folder, once the unit is gone, and runs
+   `ah-switch stage ID --from ARCHIVE`: the switch's own code reads the
+   archive, extracts it into a new root-owned folder of
+   `/var/lib/authority-host/stage`, checks only that copy and prints its
+   summary and the comparison with the live release (see [the stage
+   verb](README.md#the-stage-verb)). Any failure stops the run here, before
+   anything is signed;
+4. signs `STAGE/SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment
+   and verifies the signature against `SIGNERS` for `release-signer`;
+5. shows `ah-switch --dry --from STAGE ID`, asks for a yes, runs `ah-switch
+   --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
+   (a lost connection cannot stop a transaction half way), then prints
+   `ah-switch status`.
+
+**What you type**: the command with the ID; the passphrase of the signing key
+when `ssh-keygen` asks for it, which is your consent to this release, so type it
+only after you read the stage's output; `yes` when it asks `switch to ID now?`
+(anything else keeps the signed stage); and, after the switch, the `ack`,
+yourself, in your own words (see step 5). The helper never prints, types or
+logs the `ack`, and never echoes or writes to its log what you typed.
+
+**What you read before the passphrase.** In the stage's output:
+
+- the summary: `id`, `counter` (above the highest ever attempted), `commit`,
+  `built on`, `go version`, `package snapshot`, the services and the number of
+  commands, and `digest:`, the SHA-256 of the archive, `the one a second build
+  is compared with` (`sums digest:` is that of `SHA256SUMS`, the bytes the
+  signature covers). Compare the digest with the one the builder sent you, and
+  the `commit` with the tag on the code host, on any device that is not an AI
+  host (all 40 hex digits); a digest that differs from the builder's message
+  means stop: type nothing at the passphrase, and `--drop ID`;
+- the changes against the live release, each classed as expected or
+  unexpected (see [the stage verb](README.md#the-stage-verb)), and the summary
+  line `no unexpected change`, or `N unexpected changes: read each one before
+  signing`. Read each unexpected change, and the escaped diff the stage shows
+  for a text file: the command lists in `share/`, the units and `share/ah-fetch`
+  run as root, so a changed text file weighs as much as a changed program. A
+  changed program of `bin/` is shown only as changed: it is expected only when
+  the archive's digest matched a second builder's and you ran with
+  `--second-builder-match`. Do not wait for a second builder when the stage
+  says `no unexpected change`; when it reports an unexpected change, sign only
+  when each one is explained, and strongly consider the second builder's digest
+  first. A change you were not told of is a reason to stop.
+
+The passphrase prompt can be answered with Ctrl-C: nothing is signed and the
+stage is kept (see "A kept stage" below).
+
+#### The options of `ah-fetch`
+
+```
+sudo ah-fetch [--counter-jump N] [--second-builder-match] ID
+sudo ah-fetch [--counter-jump N] [--second-builder-match] --local FILE.tar ID
+sudo ah-fetch --resume ID
+sudo ah-fetch --drop ID
+sudo ah-fetch --clean
+sh ah-fetch --self-test
+```
+
+| Option | What it does |
+| --- | --- |
+| `--local FILE.tar` | Skips the fetch only. `FILE.tar` is an absolute path of a regular file, not a link: the archive you brought yourself (removable media, or copied with your own login from your keyboard device) when the pull cannot connect (the AI host's sshd is down, a firewall change is needed first, you are on another network). The stage, the signature and the switch are the same, and every check runs |
+| `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-match` from the marker; it takes none of its own |
+| `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
+| `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
+| `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. A switch refuses the same jump without the flag |
+| `--second-builder-match` | You say that this archive's digest matched a second builder's. The stage then treats a changed program of `bin/` as expected. Only for a pull or `--local`, and only for an archive. Pass it only when you did compare |
+| `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
+
+**A kept stage.** A stage that was not switched to (you did not type `yes`,
+the passphrase failed, the signature or the dry run failed) is kept on purpose:
+its folder under `/var/lib/authority-host/stage`, the archive
+`/var/lib/ah-fetch/ID.tar` and a root-only marker `ID.kept`, which holds the
+archive's SHA-256, the stage's name and the flags. A new run for that `ID` is
+refused until you `--resume` it or `--drop` it. A stage with no marker (a run
+that was killed) is left, never used again, and is removed by `--drop ID` or
+`--clean`. Every run appends one line to `/var/lib/ah-fetch/log` (root only):
+the time, the ID, the archive's SHA-256, your sudo user and the result.
+
+**The switch itself.** The helper never runs a file of the archive: the
+switch copies the stage, which only root can write, into its own fresh
+`releases/.import-ID-RANDOM`, as new root-owned files, verifies that copy (the
+signature included), seals it read-only, writes the import record and renames
+the copy to `releases/ID` (see [the stage
+verb](README.md#the-stage-verb) and [the import](README.md#putting-a-release-on-the-host)).
+So what you signed is what is imported, the same bytes, on every boot and
+rollback. The switch runs the release's no-AI check, phase `pre`, with
+`--require-policy`, on that verified copy before anything changes, and refuses
+the switch when it finds anything (see [the switch's steps](README.md#steps)).
+`--require-policy` turns an empty allowlist into a hit, so fill the allowlists
+first (see [Filling the allowlists](README.md#filling-the-allowlists)). The
+switch never prints the check's `HIT` lines, in either phase: a refusal shows
+only `step 4/9 noaicheck: FAILED: noaicheck-failed: exit status N (run it by
+hand to see its hits)`. The hits are read by running the checker yourself (see
+"When a step fails").
 
 The switch imports the release into `/opt/authority-host/releases/ID` as new,
 read-only, root-owned files, runs its checks, no-AI check, validators and reloads
@@ -456,8 +645,8 @@ curl -fsS http://127.0.0.1/healthz      # the address and port your Caddyfile se
 last outcome from `deploy.json` as `ok`. The release's `share/health.cmd`
 checks the same things the switch checked; read it to see what "healthy" means.
 
-Then acknowledge the outcome, from your own root session on the host (the
-deploying user cannot run this, see "Who may switch"). Every switch owes its
+Then acknowledge the outcome, from your own root session on the host: `ah-fetch`
+prints the status and never types the `ack`. Every switch owes its
 outcome until you do, and while an outcome is owed the switch refuses a switch
 to another release or a rollback (it prints the outcomes owed and does nothing
 else). Running the same request again only reports the outcome and leaves it
@@ -509,8 +698,8 @@ sudo /usr/local/sbin/ah-switch --dry --rollback-to previous
 sudo /usr/local/sbin/ah-switch --rollback-to previous
 ```
 
-It accepts that release's id too and refuses any other. A rollback does not need
-the incoming folder. A rollback skips the rule that a counter must be higher,
+It accepts that release's id too and refuses any other. A rollback needs no pull.
+A rollback skips the rule that a counter must be higher,
 but the release it goes back to is checked and qualified again like any other.
 
 The departure check keeps decisions inhibited until systemd confirms the old
@@ -600,7 +789,7 @@ repository: the placeholders below are `seat.example` for the seat's name and
    host's Caddy needs nothing (see [the README](README.md#setting-the-host-up-for-it-once-by-hand),
    step 7).
 
-4. **Deploy: dry, then go**, as in step 4. The switch runs the release's
+4. **Pull**, as in step 4. The switch runs the release's
    no-AI check (it reads `seat.env`, and `site.caddy`, which the
    Caddyfile imports), its validators (`caddy validate`, which
    reads `site.caddy`, `systemd-analyze verify` of the unit and `test -L` of
@@ -656,13 +845,14 @@ use one `--gate-entry` per gate instead:
 SEAT_GATE_ARGS="--gate-entry first,ADDR:PORT,/etc/authority-host/seat/gate.pin"
 ```
 
-Then run the switch dry (`ah-switch --dry ...`) before the real one. A switch
-built from the change that added the unit environment check (README, step 1 of
-"Steps") reads the file for you and, when a variable of the unit's `ExecStart=`
-line is not set, ends at `step 1/9 verify: FAILED: unit-env-missing` with
-nothing stopped (see "When a step fails"). The switch installed on the host
+Then pull as in step 4. The switch's unit environment check reads the files the
+units name, on the host: the stage runs it on its copy, and when a variable of
+the unit's `ExecStart=` line is not set, the stage fails with
+`unit-env-missing` and nothing is signed or stopped (the switch's own `step 1/9
+verify` repeats it; see "When a step fails"). The switch installed on the host
 (`/usr/local/sbin/ah-switch`, step 3) is the one that runs: if it is older than
-that change it does not look, so make the edit first whatever its version.
+the change that added the check it does not look, so make the edit first
+whatever its version.
 
 ## Deploying the notifier
 
@@ -732,7 +922,7 @@ notices for a single gate, use the `--gate` form in step 3. Even one
    Configure the firewall to allow the user `seat-notify` outbound access
    only to the resolver and to TCP port 443 of the push range.
 
-4. **Deploy: dry, then go**, as in step 4. The switch runs the release's
+4. **Pull**, as in step 4. The switch runs the release's
    no-AI check (it reads `seat.env` and `seat-notify.env`), its validators
    (`systemd-analyze verify` and `test -L` of both units), moves `current`,
    and its reload list restarts the notifier, then the seat and Caddy while
@@ -770,13 +960,16 @@ These are written by the owner, on the host, never by a script of this folder
 and never in this repository:
 
 - **The signers file and the switch policy.** Signed mode needs an allowed
-  signers file (for example `/etc/authority-host/allowed_signers`) and
+  signers file (`/etc/authority-host/allowed_signers`) and
   `/etc/authority-host/switch-policy.json` with `min_mode`, `allowed_signers` and
   `principal`, both root-owned and not writable by group or others, with every
   folder above them. See [the switch policy](README.md#the-switch-policy). The
-  release is then signed with the owner's key, which stays off both hosts that
-  build and deploy: `ssh-keygen -Y sign -f KEY -n authority-host-release SHA256SUMS`.
-  Without the policy every switch is in manual mode and accepts an unsigned release.
+  release is signed on the authority host, by `ah-fetch`, with the key that
+  lives there (see "The signing key"): `ssh-keygen -Y sign -f
+  /root/ataniq-signing/owner_ed25519 -n authority-host-release SHA256SUMS`.
+  No release key lives on the laptop or on an AI host. Without the policy every
+  switch is in manual mode and accepts an unsigned release; write it only when
+  the live release is signed ("The signing key", step 4).
 - **The host's stop list.** `/etc/authority-host/stop.list` is the owner's own;
   the bootstrap installs the single line `/usr/bin/true` only when the file is
   missing, and never changes a list that exists. Put the real stop commands in it
@@ -800,38 +993,41 @@ and never in this repository:
   nobody types it for the owner, and the owner copies the `--txn` value from
   `ah-switch status` after reading the outcome, never from a script. See [the decision inhibit](README.md#the-decision-inhibit) and
   [the journal and recover](README.md#the-journal-and-recover).
-- **Who may switch.** The driver needs `sudo /usr/local/sbin/ah-switch --from
-  INCOMING/ID ID` without a password for the deploying user (`BatchMode`, no
-  terminal), and only that form. The switch does not check who calls it, and
-  it also has the owner's verbs: `inhibit-clear`, `ack`, `recover` with its
-  options, `--rollback-to`, and a caller-chosen checker (`--noaicheck`, which
-  the switch refuses when `SUDO_UID` or `SUDO_USER` is set, so the owner needs a
-  real root login for it, not a root shell started with `sudo`) or alternate
-  root (`--root`). A rule for the whole program would hand all of
-  them to the deploy key, whose every use is made from the development host.
-  So give the deploying user this rule and no other for the switch, in a file of
-  `/etc/sudoers.d` (made with `visudo -f`), with the user's name and home
-  folder in place of `DEPLOYUSER` and `/home/DEPLOYUSER/incoming` (sudo 1.9.10
-  or newer, for the regular expression that limits the arguments):
+- **The switch's verbs.** They are the owner's alone: there is no deploying
+  user and no sudo rule for the switch, and every `ah-switch` verb runs
+  in the owner's own session on the host, either through `sudo ah-fetch` (the
+  stage, the dry run and the switch) or from his root session (`status`,
+  `ack`, `inhibit-clear`, `recover`, `--rollback-to`). A caller-chosen checker
+  (`--noaicheck`) is refused by the switch when `SUDO_UID` or `SUDO_USER` is
+  set, so that verb needs a real root login, not a root shell started with
+  `sudo`. A `--root` other than `/` is for tests. The switch runs what a release
+  contains as root, so in manual mode whoever can put a folder where the switch
+  reads it holds root on the host: move to signed mode before the host is relied
+  on.
 
-  ```
-  DEPLOYUSER ALL=(root) NOPASSWD: /usr/local/sbin/ah-switch ^--from /home/DEPLOYUSER/incoming/[0-9]{4}[0-9]*-[0-9a-f]{7}[0-9a-f]* [0-9]{4}[0-9]*-[0-9a-f]{7}[0-9a-f]*$
-  ```
+## Removing the deploying account of an older host
 
-  Check it from your own root session with `sudo -l -U DEPLOYUSER`: it must
-  list that one line for the switch, and no other rule that lets the account
-  run `ah-switch` or become root. `inhibit-clear`, `ack` and `recover` run
-  only from the owner's own root session, never through this rule and never
-  over the deploy key; `status`, `--dry` and `--rollback-to` are run there
-  too. Any broader rule for the same account defeats the separation, for
-  example a blanket `NOPASSWD: ALL`, which some desktop distributions install
-  for the first user: the deploying account must not have one (or be in a
-  group that has one). The rule does not make the switch safe on its own: the
-  switch runs what a release contains as root, so in manual mode whoever can
-  put a folder in the incoming folder holds root on the host. Move to signed
-  mode before the host is relied on. Without the rule `--go` copies the
-  release and then fails at the ssh step; run the printed command yourself, in
-  a terminal on the host, instead.
+A host that was deployed by push has a deploying account, a sudo rule for it and
+an incoming folder; none is used any more, and the account's key is a way in
+that nothing needs. Remove them once, from your own root session, with the
+account's real name in place of `OLD-DEPLOY-USER` (`getent passwd OLD-DEPLOY-USER`
+says whether it exists). Look inside its home and incoming folder before you
+remove them.
+
+1. Note what the account has: `getent passwd OLD-DEPLOY-USER`, its
+   `~/.ssh/authorized_keys` (`ssh-keygen -lf` lists the fingerprints) and the
+   files in `/etc/sudoers.d` that name it or `ah-switch`.
+2. Remove its sudo rule: delete the file of `/etc/sudoers.d` that holds it (a
+   file made with `visudo -f`), then check the whole configuration with
+   `visudo -c`.
+3. Remove the account and its home, with its `authorized_keys` and incoming
+   folder: `userdel OLD-DEPLOY-USER`, then the home folder, after the look you
+   took.
+4. Prove it: `getent passwd OLD-DEPLOY-USER` prints nothing, and
+   `grep -rl ah-switch /etc/sudoers /etc/sudoers.d` prints nothing.
+5. On the AI host, remove the old deploy key's private file wherever a copy may
+   remain, and the old forwarded-agent setup of the laptop (the outward agent's
+   deploy key). Nothing there deploys any more.
 
 ## When a step fails
 
@@ -840,22 +1036,38 @@ state; read the message, fix the cause, run the step again.
 
 | Step | What happened | What to do |
 | --- | --- | --- |
-| Build | The binary is not static, or `ldd` lists libraries | Build with `CGO_ENABLED=0`; do not deploy it |
-| `ah-release check` | The release does not check | Nothing was copied. Rebuild the release; do not use `--skip-check` to get past a failure |
+| Build | The binary is not static, or `ldd` lists libraries | Build with `CGO_ENABLED=0`; do not export it |
+| `ah-release check` | The release does not check | Nothing was exported. Rebuild the release; there is no way to skip the check |
 | Bootstrap | `refused: ... writable by its group or by others`, `is a symbolic link` or `not owned by root` | Nothing was changed. Fix that folder (it must be a real folder, root-owned, mode without group or other write) and run the dry run again |
 | Bootstrap | `refused: sha256 of the switch binary is ... not ...` | Nothing was changed. The file on the host is not the one you built; copy it again and compare, do not paste the host's hash |
 | Bootstrap | `Caddyfile.pre-authority-host exists and is never overwritten`, or the Caddyfile is a link to elsewhere | Nothing was changed. Move the old backup (or link) away by hand, then run again |
-| `deploy.sh` | `AUTHORITY_HOST_SSH is not set`, `must be USER@HOST`, a bad release id or a bad `--incoming-base` | Nothing was run. Set the variable to `USER@HOST` (an ssh alias does not work: the driver reads no ssh configuration), or name a release folder `COUNTER-COMMIT` and a safe incoming folder |
-| `deploy.sh` | `AUTHORITY_HOST_KNOWN_HOSTS is not set` or `must name a regular file`, or `AUTHORITY_HOST_PORT must be a port number` | Nothing was run. Point the variable at your known-hosts file (an absolute path, not a link) and set the port only when it is not 22 |
-| `deploy.sh --dry` | `Host key verification failed.` | Nothing was copied. Your known-hosts file has no key, or another key, for the authority host. Do not accept a key you have not checked: read the fingerprint on the host itself, from your root session, compare, then add the line |
-| `deploy.sh` | `SSH_AUTH_SOCK is not set`, `the agent of SSH_AUTH_SOCK holds no key` or `cannot reach the agent` | Nothing was run but `ssh-add -l`. Forward the laptop's agent for this session and load the key there, as in "The deploy key"; never put a key file on the development host instead |
-| `deploy.sh --dry` | `rsync -n failed` | Nothing was copied. If the laptop asked and you refused, or it timed out, this is the confirmation working. Otherwise check that the incoming folder exists on the host and belongs to the deploying user, and that the key is in the forwarded agent (`ssh-add -l`) and allowed on this hop (`-h`, see "The deploy key") |
-| `deploy.sh --go` | rsync failed | The switch was not run. The partial copy is only in the incoming folder; run `--go` again (rsync resumes) |
-| `deploy.sh --go` | the switch step failed (the output above it is the switch's) | The release is in the incoming folder, possibly already imported. Read the switch's `status` and its outcome, then see below |
-| Switch | `step 4/9 noaicheck: FAILED: noaicheck-failed: exit status N (run it by hand to see its hits)`: the no-AI check found something before activation (`HIT` lines that only the checker prints, step `noaicheck`, phase `pre`) | The switch prints no `HIT` line, here or in phase `post`, and `ah-release check` prints only codes: when the checker finds a hit it exits 1, so the builder prints both `noaicheck-exit` and `noaicheck-hit` (and `noaicheck-hit` alone only for a checker that prints a hit and exits 0); the `HIT` lines themselves exist only when you run the checker. The release is imported by now (`releases/ID`), so, from a real root login, run `/opt/authority-host/releases/ID/bin/ah-noaicheck --phase pre --root / --release /opt/authority-host/releases/ID --require-policy` (the switch's own arguments) and read its `HIT` lines (`HIT policy ... empty` means an allowlist was not filled; the README's [no-AI check](README.md#the-no-ai-check) lists the kinds). If the result line says `result: failed at noaicheck; current unchanged (...)` and does not say the decision services are stopped, nothing was changed: fix the host or the release and deploy again (a release that must change is a new build with a higher counter, see the `release-exists` row). If it says they are stopped, the release's package step ran before the check: take the failed rows below |
-| `deploy.sh --go` | the same release again: `step 0/9 import: FAILED: release-exists: releases/ID exists; --from imports only a new release (switch to it without --from)` | An earlier `--go` imported that release and stopped later, and the import is kept; this run imported nothing and moved nothing (rsync ran again, the switch refused at the import). It does rewrite the record: `ah-switch status` now shows this refusal as the last switch (`failed step: import`, `error: release-exists`) in place of how the earlier attempt ended, so read that from the output of the earlier `--go`; the `decisions:` line and any owed outcome in `status` still describe the host. If the earlier attempt's outcome is still owed (not acknowledged), the same request prints `settled: this switch to ID has been settled already; it is not done again` instead, and the outcome stays owed until you acknowledge it. Never `--go` the same id a second time. If the earlier attempt was refused before anything began (`result: failed at ... current unchanged`, such as the no-AI check of phase `pre`, a validator or a static release refused at packages) and the cause was on the host and is fixed, switch to the imported release from your own root session, without `--from` (`ah-switch ID`; the deploy key's sudo rule does not allow that form). Otherwise (the cause is in the release, or the switch step ran and used its counter, as after a `rolled-back` result, or the host was changed and the decision services stopped, as after a `failed` or `failed-recovery` one: take those rows below first) build a new release with a higher counter and deploy that |
-| Switch | `phase post: ... (run it by hand to see its hits)`, `failed_step: postcheck` | The release was already activated and caddy restarted: this is not "nothing was changed", and the switch does not print the hits. The result depends on what there was to go back to. On the first switch there is no old release, so the result is `failed`: `current` is still the new release, the stop lists ran and decisions stay inhibited. On a later switch the old release is put back and qualified again (reload, health check and its own no-AI check of phase `post`): if that passes, the result is `rolled-back` (`health after going back: ok`, decisions not inhibited); if the fallback also fails, the result is `failed-recovery`, no release is known healthy, the decision services are stopped and decisions stay inhibited, and you acknowledge the owed outcome before any other switch (take the `failed-recovery` row below). Read which one `status` shows before you act. Do not run `--go` for the same id again: its counter is used and a new import of an existing id is refused. From your root session: `ah-switch status` (result, failed step, inhibit); verify the installed copy (`cd /opt/authority-host/releases/ID && sha256sum -c SHA256SUMS`); save the firewall with `nft list ruleset` into a file only root can read (`/root/nft-now.txt`), then, from a real root login, run `/opt/authority-host/releases/ID/bin/ah-noaicheck --phase post --root / --release /opt/authority-host/releases/ID --require-policy --nft-listing /root/nft-now.txt` to read the `HIT` lines (a `HIT port` means `ports.allow` lacks a listener the host now has). Fix the lists, acknowledge the owed outcome as in step 5 (a switch to another release is refused until you do), then build a release with a higher counter and deploy it: a healthy switch removes the inhibit (see [the decision inhibit](README.md#the-decision-inhibit) and [the failure cases](README.md#failure-cases)) |
-| Switch | `result: rolled-back at STEP; current -> OLD; health after going back: ok`: a reload, the health check or the check of phase `post` failed, and the old release was put back and qualified again | The old release is live and was qualified again (reload, health check and no-AI check of phase `post`), and decisions are no longer inhibited. `status` shows the last switch as `rolled-back`, `health after going back: ok` and `decisions: not inhibited`. Read why (`failed step`, `error`, `detail`), acknowledge the outcome as in step 5, fix the release and deploy a new one with a higher counter: the counter of the failed one is used |
+| `ah-fetch`, before anything | `run it as root, with a terminal`, `bad release id: it must match ^[0-9]{4,18}-[0-9a-f]{7,40}$, the switch's own grammar`, `missing tool: NAME`, `/etc/authority-host/fetch.conf must be a root-owned file, not a link, not writable by group or others`, `fetch.conf line N: not AI_HOST, AI_PORT, EXPORT, SIGN_KEY or SIGNERS with a valid value`, `no AI_HOST in ...`, `the fetch unit needs systemd 257 or newer` | Nothing was fetched or made. Fix what it names and run again (`AI_HOST` is an address, never a name) |
+| `ah-fetch`, before anything | `another ah-fetch is running: wait until it has ended` | Wait for it. Nothing was done |
+| `ah-fetch`, before anything | `releases/ID exists: nothing to pull` | The release is already imported. `ah-switch status` says what is live and what is owed; never pull the same ID twice (see the switch rows below) |
+| `ah-fetch`, before anything | `a stage of ID is kept or left: ah-fetch --resume ID goes on with a kept one, ah-fetch --drop ID removes it` | An earlier run kept this stage on purpose, or was killed. `--resume ID` goes on, `--drop ID` removes it, `--clean` removes every one |
+| `ah-fetch`, before anything | `the signing key SIGN_KEY must be a regular file, root-owned, with no access for group or others`, `the signers file SIGNERS must be a regular file, root-owned, not writable by group or others`, `no installed switch at /usr/local/sbin/ah-switch`, `the fetch key ... and ... must be root's regular files` | Nothing was started. Fix the file it names (see "The fetch key, the known host and fetch.conf" and "The signing key") |
+| `ah-fetch`, fetch | `cannot mount the fetch folder /run/ah-fetch/in`, or `could not unmount` | An earlier run did not end cleanly. Check that no `ah-fetch` runs, `umount /run/ah-fetch/in`, run again |
+| `ah-fetch`, fetch | `the fetch unit failed its own check of its sandbox, ended, or did not start its gate in time: sftp never started`, with the unit's own words under `the unit's own check of its sandbox said` | Nothing was fetched and the unit is gone. The unit checks seccomp, no new privileges, no capability, its own `/proc` and that a connect outside the allow rule is refused, before the gate. Do not go on until the words say why; if it persists, bring the archive with `--local` |
+| `ah-fetch`, fetch | `ah-switch netproof gave no proof that the fetch unit reaches only ADDR: the gate's byte was not sent, sftp never started`, after a `netproof: REFUSED:` report | Nothing was fetched. The kernel did not show the address filters attached as the helper set them, so the helper stopped the unit. Read the report; if it persists, use `--local` |
+| `ah-fetch`, fetch | `the fetch failed (exit N): nothing was staged`, after `the fetch's output, the AI host's words, made visible` | Read the words: they are the AI host's and `sftp`'s, not the helper's, and the helper guesses nothing. `Connection refused` or a timeout: the AI host's sshd is down, its firewall does not admit `AUTH-ADDR`, or the authority host drops the replies. `Host key verification failed.`: the known-hosts file lacks the AI host's key or it changed; read the fingerprint on the AI host in a root session there, compare, and only then fix the file, never accept a key unchecked. `Permission denied (publickey)`: the key line is missing from `/etc/ssh/ah-releases.keys`, or `from=` does not match `AUTH-ADDR`. No such file: the archive is not in the export folder, ask the builder to export it |
+| `ah-fetch`, fetch | `the fetch left no regular file ID.tar`, `the archive is larger than N bytes`, `cannot copy the archive` | Nothing was staged. The export is wrong or too large: tell the builder |
+| `ah-fetch`, stage | `ah-switch stage refused the release (exit N): nothing was signed`, above it `stage: FAILED: CODE: ...` and `result: not staged; nothing is kept` | The stage removed its copy and nothing was signed. The code says why, as in [the stage verb](README.md#the-stage-verb): `archive-invalid`, `bad-entry`, `bad-name`, `empty-folder` or `bad-mode` (the archive is not what `ah-release build` writes: compare its digest, rebuild and export again); `sums-mismatch`, `file-not-listed`, `file-missing`, `sums-malformed`, `manifest-mismatch` or `manifest-invalid` (the release's own content is wrong); `signature-brought` (a `SHA256SUMS.sig` came with it: a signature is never exported); `not-printable` (a control byte in `MANIFEST` or `SHA256SUMS`: treat the AI host as hostile); `counter-not-above` (a higher counter needs a new build); `counter-jump` (a counter more than 8 above the highest ever attempted: if the jump is meant, run again with `--counter-jump N` naming that counter); `compare-failed` (the comparison with the live release could not be made whole or shown whole, or the live release no longer verifies: fix the host's cause); `unit-env-missing` (a variable a unit needs is not set in a file on the host, see the rows below). Tell the builder; do not sign anything |
+| `ah-fetch`, stage | `ah-switch stage did not leave exactly one stage of ID` | Nothing was signed. Look in `/var/lib/authority-host/stage` and remove what is there with `ah-fetch --drop ID` |
+| `ah-fetch`, stage | `N unexpected changes: read each one before signing`; the digest differs from the builder's message; a change the builder did not announce (`bin/` changed when it was said to be unchanged) | Stop: type nothing at the passphrase prompt (Ctrl-C), then `ah-fetch --drop ID`. Ask the builder for the reason, and for a second builder's digest, before signing |
+| `ah-fetch`, sign | `Enter passphrase`, then `incorrect passphrase`, and `nothing was signed; the stage is kept: ah-fetch --resume ID signs it, ah-fetch --drop ID removes it` | Nothing was signed. `ah-fetch --resume ID` asks again. A forgotten passphrase is a rotation of the key (see "The signing key", step 5) |
+| `ah-fetch`, sign | `the signature does not verify against SIGNERS for release-signer: it was removed and the stage is kept` | The signers file lacks the key's line, the line has no `namespaces="authority-host-release"`, or its principal is not `release-signer`. Fix the file as root, then `ah-fetch --resume ID` |
+| `ah-fetch`, dry run | `the dry run failed (ah-switch exit N): nothing changed; the signed stage is kept for ah-fetch --resume ID`: `refused: an outcome is owed` | Run `ah-switch status`, type the `ack` it prints (see step 5), then `ah-fetch --resume ID` |
+| `ah-fetch`, dry run | The same, with `step 1/9 verify: FAILED: unit-env-missing ...` or another dry failure | Nothing changed. If the fault is in a file of the host that the message names, fix it and `ah-fetch --resume ID`. If it is in the release, `ah-fetch --drop ID` and ask for a new build |
+| `ah-fetch`, yes | `not switched: the signed stage is kept for ah-fetch --resume ID` | You typed something other than `yes`. `--resume ID` asks again, `--drop ID` removes the stage |
+| `ah-fetch --resume` | `no kept stage of ID: its marker and archive ... are missing or not root's alone`, `the kept archive changed since it was kept: its SHA-256 is not the one in its marker`, `... is not a marker this helper wrote` | The kept archive is not to be trusted. `ah-fetch --drop ID` and pull again |
+| `ah-fetch`, switch | `the switch failed (ah-switch exit N): read its output and the status above` | The switch's own rows below. The first signed switch cannot roll back when `previous` is unsigned (see "The signing key", step 4), so a failure there ends `failed`, not `rolled-back` |
+| `ah-fetch`, a lost connection during the switch | The terminal is gone; `tmux attach` shows the run, or nothing | The switch was not stopped by the hangup. Run `ah-switch status` first. Never pull the same ID again: if the import was done, `releases/ID exists`. Then follow the rows below |
+| `ah-fetch`, a killed run | A work folder, a stage with no marker, or the mount `/run/ah-fetch/in` left behind | Check that no `ah-fetch` runs, `umount /run/ah-fetch/in` if it is mounted, and run `ah-fetch --clean` |
+| Pull not possible | `Connection refused` or a timeout that will last (a firewall change is needed, the AI host is down) | Bring the archive yourself and run `ah-fetch --local FILE.tar ID` |
+| Switch | `step 4/9 noaicheck: FAILED: noaicheck-failed: exit status N (run it by hand to see its hits)`: the no-AI check found something before activation (`HIT` lines that only the checker prints, step `noaicheck`, phase `pre`) | The switch prints no `HIT` line, here or in phase `post`, and `ah-release check` prints only codes: when the checker finds a hit it exits 1, so the builder prints both `noaicheck-exit` and `noaicheck-hit` (and `noaicheck-hit` alone only for a checker that prints a hit and exits 0); the `HIT` lines themselves exist only when you run the checker. The release is imported by now (`releases/ID`), so, from a real root login, run `/opt/authority-host/releases/ID/bin/ah-noaicheck --phase pre --root / --release /opt/authority-host/releases/ID --require-policy` (the switch's own arguments) and read its `HIT` lines (`HIT policy ... empty` means an allowlist was not filled; the README's [no-AI check](README.md#the-no-ai-check) lists the kinds). If the result line says `result: failed at noaicheck; current unchanged (...)` and does not say the decision services are stopped, nothing was changed: fix the host or the release and pull again (a release that must change is a new build with a higher counter, see the `release-exists` row). If it says they are stopped, the release's package step ran before the check: take the failed rows below |
+| Switch | the same release again: `ah-fetch` says `releases/ID exists: nothing to pull`, and a switch run by hand with `--from` says `step 0/9 import: FAILED: release-exists: releases/ID exists; --from imports only a new release (switch to it without --from)` | An earlier pull imported that release and stopped later, and the import is kept; nothing was imported or moved now. A switch run by hand rewrites the record: `ah-switch status` then shows its refusal as the last switch (`failed step: import`, `error: release-exists`) in place of how the earlier attempt ended, so read that from the output of the earlier pull; the `decisions:` line and any owed outcome in `status` still describe the host. If the earlier attempt's outcome is still owed (not acknowledged), the same request prints `settled: this switch to ID has been settled already; it is not done again` instead, and the outcome stays owed until you acknowledge it. Never pull the same id a second time. If the earlier attempt was refused before anything began (`result: failed at ... current unchanged`, such as the no-AI check of phase `pre`, a validator or a static release refused at packages) and the cause was on the host and is fixed, switch to the imported release from your own root session, without `--from` (`ah-switch ID`). Otherwise (the cause is in the release, or the switch step ran and used its counter, as after a `rolled-back` result, or the host was changed and the decision services stopped, as after a `failed` or `failed-recovery` one: take those rows below first) build a new release with a higher counter and pull that |
+| Switch | `phase post: ... (run it by hand to see its hits)`, `failed_step: postcheck` | The release was already activated and caddy restarted: this is not "nothing was changed", and the switch does not print the hits. The result depends on what there was to go back to. On the first switch there is no old release, so the result is `failed`: `current` is still the new release, the stop lists ran and decisions stay inhibited. On a later switch the old release is put back and qualified again (reload, health check and its own no-AI check of phase `post`): if that passes, the result is `rolled-back` (`health after going back: ok`, decisions not inhibited); if the fallback also fails, the result is `failed-recovery`, no release is known healthy, the decision services are stopped and decisions stay inhibited, and you acknowledge the owed outcome before any other switch (take the `failed-recovery` row below). Read which one `status` shows before you act. Do not pull the same id again: its counter is used and a new import of an existing id is refused. From your root session: `ah-switch status` (result, failed step, inhibit); verify the installed copy (`cd /opt/authority-host/releases/ID && sha256sum -c SHA256SUMS`); save the firewall with `nft list ruleset` into a file only root can read (`/root/nft-now.txt`), then, from a real root login, run `/opt/authority-host/releases/ID/bin/ah-noaicheck --phase post --root / --release /opt/authority-host/releases/ID --require-policy --nft-listing /root/nft-now.txt` to read the `HIT` lines (a `HIT port` means `ports.allow` lacks a listener the host now has). Fix the lists, acknowledge the owed outcome as in step 5 (a switch to another release is refused until you do), then build a release with a higher counter and pull it: a healthy switch removes the inhibit (see [the decision inhibit](README.md#the-decision-inhibit) and [the failure cases](README.md#failure-cases)) |
+| Switch | `result: rolled-back at STEP; current -> OLD; health after going back: ok`: a reload, the health check or the check of phase `post` failed, and the old release was put back and qualified again | The old release is live and was qualified again (reload, health check and no-AI check of phase `post`), and decisions are no longer inhibited. `status` shows the last switch as `rolled-back`, `health after going back: ok` and `decisions: not inhibited`. Read why (`failed step`, `error`, `detail`), acknowledge the outcome as in step 5, fix the release and pull a new one with a higher counter: the counter of the failed one is used |
 | Switch | `result: failed-recovery at STEP; current -> ID; health after going back: failed; the decision services are stopped`: going back did not work either (or the old release could not be used, then the `health after going back` part may be missing) | Not rolled back: no release is known healthy. The host's stop list and the releases' ran, the decision services are stopped and decisions stay inhibited (across a reboot). `status` shows the last switch as `failed-recovery`, with `decision services: stopped`, `health after going back: failed` and `decisions: inhibited`. The console is needed: from your own root session read the `back:` and `stop:` lines of the output and `detail` in `status`, look at what `current` points at and at the services by hand, and repair the host. Then acknowledge the owed outcome first (`ack`, as in step 5): a switch to any other release, one with a higher counter included, is refused while it is owed. After that the host is qualified again by a healthy switch (a new release with a higher counter, which removes the inhibit), or by your word, `inhibit-clear --asked WORDS` after you looked at the host. See [the failure cases](README.md#failure-cases), [the decision inhibit](README.md#the-decision-inhibit) and [the journal and recover](README.md#the-journal-and-recover) |
 | Switch | `result: failed at STEP; current -> ID; the decision services are stopped`, with no `health after going back` part: a first switch (no old release to go back to), or a failure after the package step changed the host | As `failed-recovery`: the decision services are stopped and decisions stay inhibited, and on a first switch `current` stays the new release. Repair the host, acknowledge the owed outcome first (`ack`, as in step 5: a switch to another release is refused while it is owed), then a healthy switch of a higher counter, or `inhibit-clear`; `status` shows `failed` and `decision services: stopped` |
 | Switch | `refused: an outcome is owed` | Nothing was done. Read the outcomes it printed and `status`, then run the `ah-switch ack --txn ID[,ID...] --asked WORDS` that `status` prints (the `--txn` copied from it, exactly the ids owed) from your own root session, and run the request again |
@@ -864,12 +1076,14 @@ state; read the message, fix the cause, run the step again.
 | Switch (seat release) | `step 4/9 noaicheck: FAILED` and, run by hand, `HIT incomplete caddy-import /etc/authority-host/seat/site.caddy`, or `HIT env` or `HIT proxy ... outbound-target` naming that file | Nothing was changed. The owner's site file is missing (write it, see "Deploying the seat app", step 3), names a variable like a provider key, or proxies to something that is not this host: the file is to hold the site address and `import seat` only. Fix it and switch to the imported release again from your root session, without `--from` |
 | Switch (seat release) | `step 5/9 validate: FAILED: validator-failed: validator 1 of 3, ...` (`caddy validate`) | Nothing was changed. Usually `/etc/authority-host/seat/site.caddy` is wrong (the no-AI check reads it first and says when it is missing); fix it and switch to the imported release again without `--from` |
 | Switch (seat release) | `step 5/9 validate: FAILED: validator-failed: validator 3 of 3, ...` (`test -L /etc/systemd/system/ataniq-seat.service`) | Nothing was changed. The unit's link (step 3 of "Deploying the seat app") is missing or is not a link: make it with `ln -s /opt/authority-host/current/etc/systemd/system/ataniq-seat.service /etc/systemd/system/ataniq-seat.service` and switch to the imported release again without `--from`. Without the check, the reload's `systemctl restart ataniq-seat.service` would fail with `Unit not found` after `current` moved |
-| Switch (seat release) | the health check fails on the seat's socket (`curl ... --unix-socket /run/seat/http.sock ...`) | The release was activated: the result is `rolled-back` or `failed`, as in the rows above. Read `journalctl -u ataniq-seat.service`: a missing key (`--identity`), origin or pin file, or a gate address the drop-in does not allow, stops the seat at its start. Fix it, acknowledge, and deploy a release with a higher counter |
+| Switch (seat release) | the health check fails on the seat's socket (`curl ... --unix-socket /run/seat/http.sock ...`) | The release was activated: the result is `rolled-back` or `failed`, as in the rows above. Read `journalctl -u ataniq-seat.service`: a missing key (`--identity`), origin or pin file, or a gate address the drop-in does not allow, stops the seat at its start. Fix it, acknowledge, and pull a release with a higher counter |
 | Switch (release with the notifier) | `step 4/9 noaicheck: FAILED` and, run by hand, `HIT incomplete env-file /etc/authority-host/seat-notify/seat-notify.env` | Nothing was changed. The notifier's environment file is missing: write it (see "Deploying the notifier", step 3) and switch to the imported release again from your root session, without `--from` |
 | Switch (release with the notifier) | `step 5/9 validate: FAILED: validator-failed: validator 5 of 5, ...` (`test -L /etc/systemd/system/ataniq-seat-notify.service`) | Nothing was changed. The notifier's unit link is missing or is not a link: make it with `ln -s /opt/authority-host/current/etc/systemd/system/ataniq-seat-notify.service /etc/systemd/system/ataniq-seat-notify.service` and switch to the imported release again without `--from`. The seat's own link is validator 4 of 5 |
 | After a switch (release with the notifier) | The switch ended `ok`, but `systemctl status ataniq-seat-notify.service` says `activating (auto-restart)`, there is no `/run/seat-notify/notify.sock`, or `send-test` says the notifier is not reachable | The switch did not see it and did not go back: with `Type=simple` the restart in the reload list succeeds once the process is forked, the health check is the seat's, and `Restart=on-failure` restarts the notifier every 5 seconds without end. Read `journalctl -u ataniq-seat-notify.service`: a missing or unsafe key (`--vapid-key`), a subscriptions file that is not as the command writes it (`--subscriptions`; also one that holds a host `--push-hosts` no longer allows), a user `--seat-user` the host does not know, or a subject that is not a `mailto:` or `https:` value stops it at its start. Fix the file and `systemctl restart ataniq-seat-notify.service`; no new release is needed unless the fix is in the release. Until then there are no notices and nothing else is affected |
 | Switch | exit 3 | Another switch holds the lock; wait for it, then run again. Nothing was done |
 | Switch | exit 2 | Bad arguments or a root other than `/` without `--allow-exec`; nothing was done |
+| Reboot | `ah-switch boot` fails and decisions stay inhibited | The live release is unsigned, or its signer's line was removed from `allowed_signers` (see "The signing key", steps 4 and 5). Pull a newly signed release, or put the line back |
+| Firewall | The switch fails at `postcheck` with a `HIT nft` when run by hand | The authority host's ruleset changed. Build a release from a new baseline (see "The export folder on the AI host", step 3) |
 | Any | You are not sure what the host holds | `sudo /usr/local/sbin/ah-switch status` changes nothing and says what is live, what is owed and what is to resume |
 
 A release that was imported stays in `releases/` when a later step fails: switch
