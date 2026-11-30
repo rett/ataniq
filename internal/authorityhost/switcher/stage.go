@@ -42,20 +42,23 @@ const maxSummaryUnits = 8
 // the digest a second build is compared with.
 //
 // Before the summary it compares the checked copy with the live release
-// (compareWithCurrent) and prints every change, expected or not, and the
-// diffs of the unexpected ones (showComparison). A changed program of bin/
-// is expected only when cfg.SecondBuilderDigest (--second-builder-digest
+// (compareWithCurrent) and prints every change with its class, expected or
+// unexpected, and never the content of a file (showComparison). A change is
+// expected only by the fixed rules (the id, counter and commit lines of
+// MANIFEST naming the two releases, a unit of etc/systemd/ that differs only
+// by the release id) or when cfg.SecondBuilderDigest (--second-builder-digest
 // HEX), which a stage from an archive alone takes, is the SHA-256 of the
 // archive the stage read: the stage compares the two itself, as soon as the
 // archive is read, and fails with CodeBuilderDigestMismatch when they
-// differ. With a match every change is expected and shown without a diff
-// (the archive is what the tagged source builds); the summary says which
-// applied. A comparison that cannot be made whole or shown whole fails the
-// stage like any other step, before anything is signed. With no live
-// release (no current) there is nothing to show a change against, so a
-// first release is staged only with a digest, which must match; without one
-// the stage fails with CodeFirstReleaseNeedsBuilder before it copies
-// anything.
+// differ. With a match every change is expected (the archive is what the
+// tagged source builds); the summary says which applied. Any other added,
+// changed or removed path, in any folder, fails the stage with
+// CodeCompareFailed, naming the path: it needs a matching second build. A
+// comparison that cannot be made whole fails the stage the same way, before
+// anything is signed. With no live release (no current) no fixed rule
+// explains any path, so a first release is staged only with a digest, which
+// must match; without one the stage fails with CodeFirstReleaseNeedsBuilder
+// before it copies anything.
 //
 // It takes the switch lock shared and opens releases/ to read it only. It
 // never creates the state folder, a lock file, a journal, deploy.json or an
@@ -248,7 +251,7 @@ func (s *Switcher) Stage(arg string) int {
 		return s.stageFailed(err)
 	}
 	// The comparison with the live release, on the sealed copy: every
-	// change listed, or the stage fails.
+	// change listed, and the stage fails unless each one is expected.
 	// The digest was compared when the archive was read: a stage that is
 	// here with one has a match.
 	matched := read != nil && s.cfg.SecondBuilderDigest != "" && read.sum == s.cfg.SecondBuilderDigest
@@ -421,7 +424,7 @@ func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, 
 		}
 		quoted := make([]string, len(shown))
 		for i, u := range shown {
-			quoted[i] = q(u)
+			quoted[i] = qWhole(u)
 		}
 		units = strings.Join(quoted, ", ") + more
 	}

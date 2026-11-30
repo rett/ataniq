@@ -127,6 +127,7 @@ func setField(t *testing.T, data []byte, p string, start, end int, v string) []b
 func TestStageArchive(t *testing.T) {
 	e := active(t)
 	in := e.incoming(rel3, "2026-11-01")
+	e.sameApp(in, rel2)
 	archive, data := e.archiveOf(in)
 	before := e.outside()
 	if code := e.stage(rel3, in); code != ExitOK {
@@ -229,7 +230,9 @@ func TestStageArchiveOfGoTar(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := active(t)
-			p := write(e, e.incoming(rel3, "2026-11-01"), tc.format, tc.slash)
+			in := e.incoming(rel3, "2026-11-01")
+			e.sameApp(in, rel2)
+			p := write(e, in, tc.format, tc.slash)
 			code := e.stage(rel3, p)
 			if tc.code == "" {
 				if code != ExitOK {
@@ -527,6 +530,7 @@ func TestStageModeRules(t *testing.T) {
 	// Empty bin, etc and share are allowed.
 	e := active(t)
 	in := e.incoming(rel3, "2026-11-01")
+	e.sameApp(in, rel2)
 	os.Mkdir(filepath.Join(in, "share"), 0o755) // there already
 	if code := e.stage(rel3, in); code != ExitOK {
 		t.Errorf("exit %d", code)

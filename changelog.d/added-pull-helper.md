@@ -13,7 +13,8 @@
   0. Root copies the archive, runs `ah-switch stage ID --from ARCHIVE`
   (passing `--counter-jump N` and `--second-builder-digest HEX`, the
   archive's SHA-256 a second builder printed, whose shape it checks and
-  which the stage compares with the archive), signs
+  which the stage compares with the archive; every pull carries it unless
+  the release's only changes are the fixed ones), signs
   `SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment (the
   passphrase is the owner's consent), verifies it against
   `allowed_signers`, shows `ah-switch --dry`, asks for a yes and switches
@@ -29,7 +30,10 @@
   stages, `--local FILE.tar` skips the fetch only, `--fetch-only ID` (for a
   baseline) runs the same gated fetch, keeps root's copy as
   `/var/lib/ah-fetch/ID.tar` and prints its path and SHA-256 without staging
-  or signing anything, and `--self-test`
+  or signing anything, with a hint whose stage command carries
+  `--second-builder-digest HEX` (an archive of the ID already kept there
+  with no marker is never replaced: every run of the ID but `--resume` is
+  refused until `--drop ID` removes it), and `--self-test`
   prints the pinned unit line and the tool list and runs nothing. After a
   healthy switch it prints one notice line when the installed helper
   differs from the live release's `share/ah-fetch`, or the release has

@@ -3,7 +3,7 @@
   user, its sudo rule and "Who may switch") are removed: no account takes a
   login from an AI host and no sudo rule names the switch. A release is now
   pulled by the owner, in his own session on the authority host, with
-  `sudo ah-fetch ID` (see `deploy/authority-host/DEPLOY.md`, rewritten for the
+  `sudo ah-fetch --second-builder-digest HEX ID` (see `deploy/authority-host/DEPLOY.md`, rewritten for the
   pull: the read-only export folder on the AI host, the fetch key,
   `known_hosts` and `/etc/authority-host/fetch.conf`, the signing key and
   `allowed_signers`, the one-time hand install of `ah-fetch` and the switch,
@@ -24,10 +24,16 @@
   carries it, listed in `SHA256SUMS` and covered by the owner's signature;
   the guides install it from the verified live release (its line checked,
   read through `cat -v`), and no step fetches it from the AI host by hand.
-  DEPLOY.md says plainly that a first pull (no live release) needs a
-  matching `--second-builder-digest`, with the failure rows of
-  `first-release-needs-builder` and of a `compare-failed` file that cannot
-  be shown as text, and says once that a matching digest proves the release
-  is what the tagged source builds, not what that source does; the pull
-  qualification's first pull passes the digest of a second build of the
-  same inputs.
+  DEPLOY.md and the README say plainly that every pull needs
+  `--second-builder-digest HEX` from an independent rebuild of the tag (the
+  second builder rebuilds the tag and prints the archive's digest) unless
+  the only changes are the fixed ones, and that a first pull (no live
+  release) always needs it; the baseline's stage on a new host carries it
+  wherever it appears, and its digest is the second builder's, never one the
+  AI host sent. No guide asks the owner to read a diff before signing: the
+  stage shows none. The failure rows of `first-release-needs-builder` and of
+  a `compare-failed` change that needs a second build say to pull again with
+  the second builder's digest, and the guide says once that a matching
+  digest proves the release is what the tagged source builds, not what that
+  source does; the pull qualification's first pull passes the digest of a
+  second build of the same inputs.
