@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -210,5 +211,64 @@ func TestNetproofVerb(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNetproofRefusalLine pins the first line of a refusal: "netproof:
+// REFUSED: " once, followed directly by the reason, without the "netproof
+// refused: " that the proof's ErrRefused puts before every reason. The
+// cases are the negative controls of qualification/pull-deploy/qualify.sh
+// step 2, whose judges match the start of this line; a real host printed
+// the prefix twice and failed them.
+func TestNetproofRefusalLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, first string
+		edit        func(*fakeHost)
+	}{
+		{"no IPAddress lines", `netproof: REFUSED: IPAddressDeny is "", not any (0.0.0.0/0 ::/0)`,
+			func(h *fakeHost) { h.unit["IPAddressDeny"], h.unit["IPAddressAllow"] = "", "" }},
+		{"IPAccounting only", "netproof: REFUSED: IPAccounting is yes, not no: accounting programs would count as filters",
+			func(h *fakeHost) { h.unit["IPAccounting"] = "yes" }},
+		{"a parent slice with an allow list", "netproof: REFUSED: the parent slice system.slice sets IPAddressAllow to 192.0.2.20/32: a parent slice may set no address setting and no BPF program",
+			func(h *fakeHost) { h.slice["system.slice"]["IPAddressAllow"] = "192.0.2.20/32" }},
+		{"RestrictNetworkInterfaces", "netproof: REFUSED: RestrictNetworkInterfaces is lo, not unset: its interface filter would count as an address filter",
+			func(h *fakeHost) { h.unit["RestrictNetworkInterfaces"] = "lo" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFakeHost()
+			tc.edit(h)
+			useFakeHost(t, h, 0)
+			code, out, errOut := call("netproof", npUnit, "--allow", "192.0.2.4")
+			first, _, _ := strings.Cut(out, "\n")
+			if code != switcher.ExitFailed || errOut != "" || first != tc.first {
+				t.Errorf("exit %d, stderr %q, first line\n%q, want\n%q", code, errOut, first, tc.first)
+			}
+			if strings.Count(out, "REFUSED") != 1 || strings.Contains(out, netproof.ErrRefused.Error()) {
+				t.Errorf("the refusal is named more than once:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestRefusalReason: the reason of a refusal loses the proof's own prefix,
+// and is still a refusal for errors.Is; an error that is not a refusal, or
+// a refusal with nothing after the prefix, keeps its whole text.
+func TestRefusalReason(t *testing.T) {
+	refusal := fmt.Errorf("%w: IPAccounting is yes, not no", netproof.ErrRefused)
+	if !errors.Is(refusal, netproof.ErrRefused) || refusalReason(refusal) != "IPAccounting is yes, not no" {
+		t.Errorf("refusal: %q", refusalReason(refusal))
+	}
+	wrapped := fmt.Errorf("%w: the ingress query: EPERM: %w", netproof.ErrRefused, errors.New("operation not permitted"))
+	if got := refusalReason(wrapped); got != "the ingress query: EPERM: operation not permitted" {
+		t.Errorf("wrapped refusal: %q", got)
+	}
+	for _, err := range []error{
+		errors.New("netproof refused: not a refusal by its type"),
+		errors.New("some other failure"),
+		fmt.Errorf("%w", netproof.ErrRefused),
+	} {
+		if got := refusalReason(err); got != err.Error() {
+			t.Errorf("%q: %q, want the whole text", err, got)
+		}
 	}
 }
