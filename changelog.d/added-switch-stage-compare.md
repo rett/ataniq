@@ -4,9 +4,14 @@
   unexpected, and no content of a file is ever shown. Expected by the fixed
   rules are a `MANIFEST` whose `id`, `counter` and `commit` lines alone
   differ, each naming its release (a `commit` value that starts with the
-  short commit of the release ID), and a unit of `etc/systemd/` that is
-  byte-equal to the live one once the live release ID is replaced by the
-  new one. `--second-builder-digest HEX`, for a stage from a release
+  short commit of the release ID), and a unit file
+  `etc/systemd/system/NAME.TYPE` (`TYPE` one of `service`, `socket`,
+  `timer`, `path`, `mount`, `automount`, `swap`, `target`, `slice` and
+  `scope`) or its drop-in `etc/systemd/system/NAME.TYPE.d/FILE.conf` that
+  is byte-equal to the live one once the live release ID is replaced by the
+  new one. No other file of `etc/systemd/` has a fixed rule: the systemd
+  manager's own configuration (`etc/systemd/system.conf.d/`, say) needs a
+  matching second build like any other change. `--second-builder-digest HEX`, for a stage from a release
   archive only, takes the SHA-256 a second builder printed for the archive
   (64 lowercase hex digits); the stage compares it with the archive's own
   as soon as it has read the archive and fails with

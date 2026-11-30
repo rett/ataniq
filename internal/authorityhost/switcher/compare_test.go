@@ -39,9 +39,9 @@ func newCompareFixture(t *testing.T) *compareFixture {
 	e := newEnv(t)
 	f := &compareFixture{e: e, live: e.release(rel1, "snap"), stage: e.incoming(rel2, "snap")}
 	f.setLive(ManifestFile, liveManifest, 0o644)
-	f.setLive("etc/systemd/app.service", unitOf(rel1), 0o644)
+	f.setLive("etc/systemd/system/app.service", unitOf(rel1), 0o644)
 	f.setStage(ManifestFile, stageManifest(), 0o644)
-	f.setStage("etc/systemd/app.service", unitOf(rel2), 0o644)
+	f.setStage("etc/systemd/system/app.service", unitOf(rel2), 0o644)
 	f.setStage("bin/app", "app of "+rel1+"\n", 0o755)
 	if err := os.Symlink("releases/"+rel1, filepath.Join(e.root, BaseDir, "current")); err != nil {
 		t.Fatal(err)
@@ -241,13 +241,13 @@ func lastLine(c *comparison) string {
 func TestCompareFixedRulesAlone(t *testing.T) {
 	f := newCompareFixture(t)
 	f.setStage(ManifestFile, strings.Replace(stageManifest(), "commit: aaaaaaa0123456789", "commit: bbbbbbb0123456789", 1), 0o644)
-	f.setLive("etc/systemd/other.service", "[Unit]\nDescription=other of "+rel1+"\n", 0o644)
-	f.setStage("etc/systemd/other.service", "[Unit]\nDescription=other of "+rel2+"\n", 0o644)
+	f.setLive("etc/systemd/system/other.service", "[Unit]\nDescription=other of "+rel1+"\n", 0o644)
+	f.setStage("etc/systemd/system/other.service", "[Unit]\nDescription=other of "+rel2+"\n", 0o644)
 	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:           true,
-		"changed etc/systemd/app.service":   true,
-		"changed etc/systemd/other.service": true,
+		"changed " + ManifestFile:                  true,
+		"changed etc/systemd/system/app.service":   true,
+		"changed etc/systemd/system/other.service": true,
 	})
 	if err := c.verdict(); err != nil {
 		t.Errorf("verdict: %v", err)
@@ -272,14 +272,14 @@ func TestCompareExpectedClasses(t *testing.T) {
 		t.Fatalf("ids %q %q", c.liveID, c.newID)
 	}
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:         true,
-		"changed etc/systemd/app.service": true,
-		"changed bin/app":                 false,
+		"changed " + ManifestFile:                true,
+		"changed etc/systemd/system/app.service": true,
+		"changed bin/app":                        false,
 	})
 	if ch := c.find(ManifestFile, false); ch.why != "only its id, counter and commit lines differ" {
 		t.Errorf("MANIFEST: %+v", ch)
 	}
-	if ch := c.find("etc/systemd/app.service", false); ch.why != "only the release id differs" {
+	if ch := c.find("etc/systemd/system/app.service", false); ch.why != "only the release id differs" {
 		t.Errorf("unit: %+v", ch)
 	}
 	if ch := c.find("bin/app", false); ch.why != "" {
@@ -291,7 +291,7 @@ func TestCompareExpectedClasses(t *testing.T) {
 	want := []string{
 		"stage: changes of " + rel2 + " against the live release " + rel1 + ": 2 expected, 1 unexpected",
 		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
-		"  expected    changed etc/systemd/app.service: only the release id differs",
+		"  expected    changed etc/systemd/system/app.service: only the release id differs",
 		"  unexpected  changed bin/app",
 		"stage: changed bin/app is not explained by the fixed rules: it needs a matching second build",
 	}
@@ -303,11 +303,12 @@ func TestCompareExpectedClasses(t *testing.T) {
 
 // TestCompareUnexpectedEverywhere: an added, changed or removed file in
 // bin/, share/, etc/, etc/systemd/ (a unit that differs beyond the release
-// id, or is added or removed) or another top folder is unexpected without a
-// matching second build, and the verdict fails naming it; with one every
-// change is expected and the verdict is nil.
+// id, or is added or removed; the manager's configuration) or another top
+// folder is unexpected without a matching second build, and the verdict
+// fails naming it; with one every change is expected and the verdict is
+// nil.
 func TestCompareUnexpectedEverywhere(t *testing.T) {
-	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "etc/systemd/extra.service", "lib/hook.sh"} {
+	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "etc/systemd/system/extra.service", "etc/systemd/system.conf.d/50-release.conf", "lib/hook.sh"} {
 		for _, kind := range []string{changeAdded, changeChanged, changeRemoved} {
 			t.Run(kind+" "+path, func(t *testing.T) {
 				f := newCompareFixture(t)
@@ -369,9 +370,9 @@ func TestCompareBinWithSecondBuilder(t *testing.T) {
 	f.changeApp()
 	c := f.mustCompare(true)
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:         true,
-		"changed etc/systemd/app.service": true,
-		"changed bin/app":                 true,
+		"changed " + ManifestFile:                true,
+		"changed etc/systemd/system/app.service": true,
+		"changed bin/app":                        true,
 	})
 	if ch := c.find("bin/app", false); ch.why != "the archive's sha256 is the second builder's" {
 		t.Errorf("bin/app: %+v", ch)
@@ -388,22 +389,22 @@ func TestCompareBinWithSecondBuilder(t *testing.T) {
 	f.setStage("share/notes.txt", "new\n", 0o644)
 	f.setStage(HealthCmd, "health-probe http://127.0.0.1/healthz\n", 0o755)
 	f.setStage(ManifestFile, strings.Replace(stageManifest(), "package_snapshot: snap", "package_snapshot: other", 1), 0o644)
-	f.setStage("etc/systemd/app.service", unitOf(rel2)+"User=root\n", 0o644)
+	f.setStage("etc/systemd/system/app.service", unitOf(rel2)+"User=root\n", 0o644)
 	f.setLive("share/thing/inner", "in\n", 0o644)
 	f.setStage("share/thing", "now a file\n", 0o644)
 	all := map[string]bool{
-		"changed " + ManifestFile:         true,
-		"changed etc/systemd/app.service": true,
-		"changed bin/app":                 true,
-		"added bin/new-tool":              true,
-		"removed " + PackageStepProgram:   true,
-		"added etc/added.conf":            true,
-		"removed " + StopList:             true,
-		"changed share/notes.txt":         true,
-		"mode changed " + HealthCmd:       true,
-		"removed folder share/thing":      true,
-		"removed share/thing/inner":       true,
-		"added share/thing":               true,
+		"changed " + ManifestFile:                true,
+		"changed etc/systemd/system/app.service": true,
+		"changed bin/app":                        true,
+		"added bin/new-tool":                     true,
+		"removed " + PackageStepProgram:          true,
+		"added etc/added.conf":                   true,
+		"removed " + StopList:                    true,
+		"changed share/notes.txt":                true,
+		"mode changed " + HealthCmd:              true,
+		"removed folder share/thing":             true,
+		"removed share/thing/inner":              true,
+		"added share/thing":                      true,
 	}
 	c = f.mustCompare(true)
 	wantChanges(t, c, all)
@@ -465,16 +466,16 @@ func TestCompareLargeFileNotRead(t *testing.T) {
 func TestCompareModeOnly(t *testing.T) {
 	f := newCompareFixture(t)
 	f.setStage(HealthCmd, "health-probe http://127.0.0.1/healthz\n", 0o755)
-	f.setStage("etc/systemd/app.service", unitOf(rel2), 0o755)
+	f.setStage("etc/systemd/system/app.service", unitOf(rel2), 0o755)
 	f.setStage(NoAICheckProgram, "#!/bin/sh\nexit 0\n", 0o644)
 	f.setStage(ReloadList, "reload-units\nreload-more\n", 0o755)
 	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:          true,
-		"mode changed " + HealthCmd:        false,
-		"mode changed " + NoAICheckProgram: false,
-		"changed etc/systemd/app.service":  false,
-		"changed " + ReloadList:            false,
+		"changed " + ManifestFile:                true,
+		"mode changed " + HealthCmd:              false,
+		"mode changed " + NoAICheckProgram:       false,
+		"changed etc/systemd/system/app.service": false,
+		"changed " + ReloadList:                  false,
 	})
 	if ch := c.find(HealthCmd, false); ch.mode != "not executable -> executable" || ch.describe() != "mode changed "+HealthCmd+": not executable -> executable" {
 		t.Errorf("health: %+v", ch)
@@ -482,7 +483,7 @@ func TestCompareModeOnly(t *testing.T) {
 	if ch := c.find(NoAICheckProgram, false); ch.mode != "executable -> not executable" {
 		t.Errorf("noaicheck: %+v", ch)
 	}
-	if ch := c.find("etc/systemd/app.service", false); ch.mode == "" || ch.why != "" {
+	if ch := c.find("etc/systemd/system/app.service", false); ch.mode == "" || ch.why != "" {
 		t.Errorf("unit: %+v", ch)
 	}
 	if ch := c.find(ReloadList, false); ch.describe() != "changed share/reload.list: and its mode, not executable -> executable" {
@@ -504,15 +505,15 @@ func TestCompareAddedAndRemoved(t *testing.T) {
 	f.setLive("share/old/notes.txt", "old\n", 0o644)
 	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:         true,
-		"changed etc/systemd/app.service": true,
-		"added etc/added.conf":            false,
-		"added folder lib":                false,
-		"added lib/extra":                 false,
-		"added folder share/empty":        false,
-		"removed " + StopList:             false,
-		"removed folder share/old":        false,
-		"removed share/old/notes.txt":     false,
+		"changed " + ManifestFile:                true,
+		"changed etc/systemd/system/app.service": true,
+		"added etc/added.conf":                   false,
+		"added folder lib":                       false,
+		"added lib/extra":                        false,
+		"added folder share/empty":               false,
+		"removed " + StopList:                    false,
+		"removed folder share/old":               false,
+		"removed share/old/notes.txt":            false,
 	})
 	wantNeedsBuilder(t, c.verdict(), "added etc/added.conf")
 }
@@ -525,11 +526,11 @@ func TestCompareFolderBecomesFile(t *testing.T) {
 	f.setStage("share/thing", "now a file\n", 0o644)
 	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:         true,
-		"changed etc/systemd/app.service": true,
-		"removed folder share/thing":      false,
-		"added share/thing":               false,
-		"removed share/thing/inner":       false,
+		"changed " + ManifestFile:                true,
+		"changed etc/systemd/system/app.service": true,
+		"removed folder share/thing":             false,
+		"added share/thing":                      false,
+		"removed share/thing/inner":              false,
 	})
 	wantNeedsBuilder(t, c.verdict(), "removed folder share/thing")
 }
@@ -539,16 +540,103 @@ func TestCompareFolderBecomesFile(t *testing.T) {
 // live release where the new one names the stage's.
 func TestCompareUnitDiffersBeyondID(t *testing.T) {
 	f := newCompareFixture(t)
-	f.setStage("etc/systemd/app.service", unitOf(rel2)+"User=root\n", 0o644)
-	f.setStage("etc/systemd/other.service", "[Service]\nExecStart=/opt/authority-host/releases/"+rel2+"/bin/app\n", 0o644)
-	f.setLive("etc/systemd/other.service", "[Service]\nExecStart=/opt/authority-host/releases/0000-0000000/bin/app\n", 0o644)
+	f.setStage("etc/systemd/system/app.service", unitOf(rel2)+"User=root\n", 0o644)
+	f.setStage("etc/systemd/system/other.service", "[Service]\nExecStart=/opt/authority-host/releases/"+rel2+"/bin/app\n", 0o644)
+	f.setLive("etc/systemd/system/other.service", "[Service]\nExecStart=/opt/authority-host/releases/0000-0000000/bin/app\n", 0o644)
 	c := f.mustCompare(false)
 	wantChanges(t, c, map[string]bool{
-		"changed " + ManifestFile:           true,
-		"changed etc/systemd/app.service":   false,
-		"changed etc/systemd/other.service": false,
+		"changed " + ManifestFile:                  true,
+		"changed etc/systemd/system/app.service":   false,
+		"changed etc/systemd/system/other.service": false,
 	})
-	wantNeedsBuilder(t, c.verdict(), "changed etc/systemd/app.service")
+	wantNeedsBuilder(t, c.verdict(), "changed etc/systemd/system/app.service")
+}
+
+// TestCompareManagerConfigNeedsBuilder: the systemd manager's own
+// configuration is no unit, so the unit rule never classes it: a drop-in of
+// etc/systemd/system.conf.d/ that pins the live release id, changed by an
+// exact substitution of the id, needs a matching second build.
+func TestCompareManagerConfigNeedsBuilder(t *testing.T) {
+	f := newCompareFixture(t)
+	const path = "etc/systemd/system.conf.d/50-release.conf"
+	const setting = "[Manager]\nDefaultEnvironment=PINNED_RELEASE="
+	f.setLive(path, setting+rel1+"\n", 0o644)
+	f.setStage(path, setting+rel2+"\n", 0o644)
+	wantNeedsBuilder(t, f.mustCompare(false).verdict(), "changed "+path)
+}
+
+// TestCompareUnitRulePaths: the unit rule classes only a unit file
+// etc/systemd/system/NAME.TYPE, TYPE a unit type, and its drop-in
+// etc/systemd/system/NAME.TYPE.d/FILE.conf. Each of those, changed only by
+// the release id, is expected without a second build. Every other path under
+// etc/systemd/ (the manager's configuration, a unit outside system/, a
+// type-wide or nested drop-in, a link folder, an unknown type, a drop-in
+// that is not .conf), changed by the same exact substitution, is
+// unexpected without a matching second build and expected with one.
+func TestCompareUnitRulePaths(t *testing.T) {
+	text := func(id string) string {
+		return "[Service]\nEnvironment=RELEASE=/opt/authority-host/releases/" + id + "\n"
+	}
+	for _, path := range []string{
+		"etc/systemd/system/app.service",
+		"etc/systemd/system/app.service.d/10-release.conf",
+		"etc/systemd/system/app@.service",
+		"etc/systemd/system/app@.service.d/10-release.conf",
+		"etc/systemd/system/app.socket",
+		"etc/systemd/system/app.timer",
+		"etc/systemd/system/app.path",
+		"etc/systemd/system/srv-data.mount",
+		"etc/systemd/system/srv-data.automount",
+		"etc/systemd/system/swapfile.swap",
+		"etc/systemd/system/app.target",
+		"etc/systemd/system/app.slice",
+		"etc/systemd/system/app.scope.d/10-release.conf",
+	} {
+		t.Run("unit "+path, func(t *testing.T) {
+			f := newCompareFixture(t)
+			f.setLive(path, text(rel1), 0o644)
+			f.setStage(path, text(rel2), 0o644)
+			c := f.mustCompare(false)
+			if ch := c.find(path, false); ch == nil || !ch.expected || ch.why != "only the release id differs" {
+				t.Fatalf("%s: %+v", path, ch)
+			}
+			if err := c.verdict(); err != nil {
+				t.Errorf("verdict: %v", err)
+			}
+		})
+	}
+	for _, path := range []string{
+		"etc/systemd/system.conf",
+		"etc/systemd/system.conf.d/50-release.conf",
+		"etc/systemd/user.conf.d/50-release.conf",
+		"etc/systemd/journald.conf.d/50-release.conf",
+		"etc/systemd/app.service",
+		"etc/systemd/system/service.d/10-release.conf",
+		"etc/systemd/system/app.service.d/sub/10-release.conf",
+		"etc/systemd/system/app.service.d/10-release.txt",
+		"etc/systemd/system/multi-user.target.wants/app.service",
+		"etc/systemd/system/app.unknown",
+		"etc/systemd/system/app",
+		"etc/systemd/network/10-release.network",
+	} {
+		t.Run("not a unit "+path, func(t *testing.T) {
+			f := newCompareFixture(t)
+			f.setLive(path, text(rel1), 0o644)
+			f.setStage(path, text(rel2), 0o644)
+			c := f.mustCompare(false)
+			if ch := c.find(path, false); ch == nil || ch.expected || ch.why != "" {
+				t.Fatalf("%s: %+v", path, ch)
+			}
+			wantNeedsBuilder(t, c.verdict(), "changed "+path)
+			c = f.mustCompare(true)
+			if ch := c.find(path, false); ch == nil || !ch.expected || ch.why != explainedWhy {
+				t.Errorf("with a matching second build: %+v", ch)
+			}
+			if err := c.verdict(); err != nil {
+				t.Errorf("verdict with a matching second build: %v", err)
+			}
+		})
+	}
 }
 
 // TestCompareUnitTooLarge: a unit over maxSmallFile is not read, so it is
@@ -556,13 +644,13 @@ func TestCompareUnitDiffersBeyondID(t *testing.T) {
 func TestCompareUnitTooLarge(t *testing.T) {
 	f := newCompareFixture(t)
 	pad := "# " + strings.Repeat("x", maxSmallFile) + "\n"
-	f.setLive("etc/systemd/app.service", unitOf(rel1)+pad, 0o644)
-	f.setStage("etc/systemd/app.service", unitOf(rel2)+pad, 0o644)
+	f.setLive("etc/systemd/system/app.service", unitOf(rel1)+pad, 0o644)
+	f.setStage("etc/systemd/system/app.service", unitOf(rel2)+pad, 0o644)
 	c := f.mustCompare(false)
-	if ch := c.find("etc/systemd/app.service", false); ch == nil || ch.expected || ch.why != "larger than "+strconv.Itoa(maxSmallFile)+" bytes: not compared" {
+	if ch := c.find("etc/systemd/system/app.service", false); ch == nil || ch.expected || ch.why != "larger than "+strconv.Itoa(maxSmallFile)+" bytes: not compared" {
 		t.Errorf("unit: %+v", ch)
 	}
-	wantNeedsBuilder(t, c.verdict(), "changed etc/systemd/app.service")
+	wantNeedsBuilder(t, c.verdict(), "changed etc/systemd/system/app.service")
 }
 
 // TestCompareManifestBeyondIDCounter: a MANIFEST that differs in any line
@@ -666,7 +754,7 @@ func TestCompareNeverShowsContent(t *testing.T) {
 // tree that no longer holds what its sums list, fails the comparison: there
 // is no list.
 func TestCompareReadFailure(t *testing.T) {
-	unit := "etc/systemd/app.service"
+	unit := "etc/systemd/system/app.service"
 	t.Run("unreadable", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root reads a file of mode 0")
@@ -918,9 +1006,9 @@ func TestCompareLosesNoChange(t *testing.T) {
 	f := newCompareFixture(t)
 	f.changeApp()
 	want := map[string]bool{
-		"changed " + ManifestFile:         true,
-		"changed etc/systemd/app.service": true,
-		"changed bin/app":                 false,
+		"changed " + ManifestFile:                true,
+		"changed etc/systemd/system/app.service": true,
+		"changed bin/app":                        false,
 	}
 	for i := 0; i < 50; i++ {
 		n := strconv.Itoa(100 + i)
@@ -940,9 +1028,9 @@ func TestCompareLosesNoChange(t *testing.T) {
 			f.setStage("etc/mode/"+n, "same\n", 0o755)
 			want["mode changed etc/mode/"+n] = false
 		case 4:
-			f.setLive("etc/systemd/u"+n+".service", unitOf(rel1), 0o644)
-			f.setStage("etc/systemd/u"+n+".service", unitOf(rel2), 0o644)
-			want["changed etc/systemd/u"+n+".service"] = true
+			f.setLive("etc/systemd/system/u"+n+".service", unitOf(rel1), 0o644)
+			f.setStage("etc/systemd/system/u"+n+".service", unitOf(rel2), 0o644)
+			want["changed etc/systemd/system/u"+n+".service"] = true
 		}
 	}
 	want["added folder share/add"] = false

@@ -551,10 +551,11 @@ check after the reload refuses a listener it does not name.
 
 **Every pull needs a second build.** The stage expects only the fixed changes
 between the live release and the new one: the `id`, `counter` and `commit`
-lines of `MANIFEST`, and a unit of `etc/systemd/` that is byte for byte the
-live one once the live release ID is replaced by the new one. Any other
-change, in any folder (a program of `bin/`, a script or command list of
-`share/`, a unit that differs beyond the ID, a file added or removed: in
+lines of `MANIFEST`, and a unit file of `etc/systemd/system/` or its drop-in
+(`NAME.TYPE.d/FILE.conf`) that is byte for byte the live one once the live
+release ID is replaced by the new one. Any other change, in any folder (a
+program of `bin/`, a script or command list of `share/`, a unit that differs
+beyond the ID, any other file of `etc/systemd/`, a file added or removed: in
 practice every release), and every release on a host with no live release
 (no `current`: the first pull, and the stage of the baseline in step 3) is
 refused (`compare-failed`, or `first-release-needs-builder`) unless you give
