@@ -1459,15 +1459,27 @@ func TestAuthorityHostFetch(t *testing.T) {
 		// replaced: a second --fetch-only, a pull and --local are refused
 		// before anything is fetched or staged, and say how to drop it.
 		units := len(f.called("systemd-run ["))
+		noMarker := kept + " is there already, with no marker (from an earlier --fetch-only or an interrupted run): nothing replaces it; ah-fetch --drop " + ahfID + " removes it"
 		for _, args := range [][]string{{"--fetch-only", ahfID}, {ahfID}, {"--local", f.local, ahfID}} {
 			out, code := f.run("yes\n", args...)
-			f.refused(out, code, 1, kept+" is there already, with no marker (an earlier --fetch-only): nothing replaces it; ah-fetch --drop "+ahfID+" removes it")
+			f.refused(out, code, 1, noMarker)
 		}
 		if data, err := os.ReadFile(kept); err != nil || string(data) != ahfArchive || len(f.called("systemd-run [")) != units {
 			t.Errorf("the archive was replaced or a fetch ran: %q %v", data, err)
 		}
 		f.never("ah-switch [stage]")
 		// --drop removes the archive.
+		if out, code := f.run("", "--drop", ahfID); code != 0 || f.exists(kept) {
+			t.Errorf("drop: exit %d\n%s", code, out)
+		}
+		// An archive left with no marker by a run that moved it but could
+		// not write its marker is refused the same way, and dropped.
+		if err := os.WriteFile(kept, []byte(ahfArchive), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, code = f.run("yes\n", ahfID)
+		f.refused(out, code, 1, noMarker)
+		f.never("ah-switch [stage]")
 		if out, code := f.run("", "--drop", ahfID); code != 0 || f.exists(kept) {
 			t.Errorf("drop: exit %d\n%s", code, out)
 		}
