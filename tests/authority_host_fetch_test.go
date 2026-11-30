@@ -117,9 +117,17 @@ printf 'sftp-cred key=%s known=%s\n' "$(cat "$CREDENTIALS_DIRECTORY/fetch-key")"
 if [ -f "$CTL/sftp-rc" ]; then cat "$CTL/sftp-msg" >&2; exit "$(cat "$CTL/sftp-rc")"; fi
 cat "$CTL/export/${src##*/}" >"$dest"
 `
+	// The stub of the switch records its argv and keeps the switch's counter
+	// rule: with ctl/jump the release's counter is a jump, and stage, the dry
+	// run and the switch each refuse it unless --counter-jump names it.
 	ahfStubSwitch = `#!/bin/sh
 CTL='@CTL@'
 ` + ahfRec + `rec ah-switch "$@"
+j='' prev=''
+for a; do [ "$prev" != --counter-jump ] || j=$a; prev=$a; done
+case $1 in stage | --dry | --from)
+  [ ! -f "$CTL/jump" ] || [ "$j" = "$(cat "$CTL/jump")" ] || { printf '%s: FAILED: counter-jump\n' "$1"; exit 1; } ;;
+esac
 case $1 in
   netproof)
     if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
@@ -403,6 +411,24 @@ func ahfVisible(t *testing.T, out string) {
 	}
 }
 
+// ahfSwitchArgv checks the exact argv of the dry run and the switch of the
+// last run: both from the stage folder, with --counter-jump N when jump is
+// N, and the ID last.
+func ahfSwitchArgv(t *testing.T, f *ahfFix, stage, jump string) {
+	t.Helper()
+	args := "[--from] [" + stage + "]"
+	if jump != "" {
+		args += " [--counter-jump] [" + jump + "]"
+	}
+	args += " [" + ahfID + "]"
+	if got := f.called("ah-switch [--dry]"); len(got) != 1 || got[0] != "ah-switch [--dry] "+args {
+		t.Errorf("dry run: %v, want ah-switch [--dry] %s", got, args)
+	}
+	if got := f.called("ah-switch [--from]"); len(got) != 1 || got[0] != "ah-switch "+args {
+		t.Errorf("switch: %v, want ah-switch %s", got, args)
+	}
+}
+
 func ahfSum(data string) string {
 	s := sha256.Sum256([]byte(data))
 	return hex.EncodeToString(s[:])
@@ -439,6 +465,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"verify: ssh-keygen -Y verify -f SIGNERS -I release-signer -n authority-host-release -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS",
 			"tools: systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep\n",
 			"id grammar: ^[0-9]{4,18}-[0-9a-f]{7,40}$\n",
+			"switch: /usr/local/sbin/ah-switch --dry --from STAGE [--counter-jump N] ID, a yes, /usr/local/sbin/ah-switch --from STAGE [--counter-jump N] ID, /usr/local/sbin/ah-switch status\n",
 			"helper: after a healthy switch, one notice when /usr/local/sbin/ah-fetch differs from /opt/authority-host/current/share/ah-fetch or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: DEPLOY.md, \"" + ahfGuideStep + "\")\n",
 		} {
 			if !strings.Contains(text, want) {
@@ -791,6 +818,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 
 	t.Run("StageGetsRootCopyAndFlags", func(t *testing.T) {
 		f := newAhf(t)
+		// The release's counter is a jump: the stub refuses stage, the dry
+		// run and the switch unless each names it.
+		f.ctlSet("jump", "40")
 		if out, code := f.run("yes\n", "--counter-jump", "40", "--second-builder-match", ahfID); code != 0 {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
@@ -799,6 +829,18 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if len(stage) != 1 || !re.MatchString(stage[0]) {
 			t.Errorf("stage: %v", stage)
 		}
+		ahfSwitchArgv(t, f, filepath.Join(f.stages, ahfID+".0000000000000001"), "40")
+		// Without a jump, neither the dry run nor the switch gets one.
+		g := newAhf(t)
+		if out, code := g.run("yes\n", ahfID); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		stage = g.called("ah-switch [stage]")
+		re = regexp.MustCompile(`^ah-switch \[stage\] \[` + ahfID + `\] \[--from\] \[` + regexp.QuoteMeta(g.state) + `/work\.[A-Za-z0-9]{8}/` + ahfID + `\.tar\]$`)
+		if len(stage) != 1 || !re.MatchString(stage[0]) {
+			t.Errorf("stage: %v", stage)
+		}
+		ahfSwitchArgv(t, g, filepath.Join(g.stages, ahfID+".0000000000000001"), "")
 		if got := f.called("stage-input"); len(got) != 1 || got[0] != "stage-input sha="+ahfSum(ahfArchive) {
 			t.Errorf("stage read other bytes: %v", got)
 		}
@@ -1135,6 +1177,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 
 	t.Run("ResumeRunsStageAgain", func(t *testing.T) {
 		f := newAhf(t)
+		f.ctlSet("jump", "40")
 		if out, code := f.run("no\n", "--counter-jump", "40", ahfID); code != 1 || !f.kept() {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
@@ -1153,8 +1196,16 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Fatalf("resume: exit %d\n%s", code, out)
 		}
 		stages := f.called("ah-switch [stage]")
-		if len(stages) != 2 || !strings.Contains(stages[1], "[--from] ["+f.state+"/"+ahfID+".tar] [--counter-jump] [40]") {
+		if len(stages) != 2 || stages[1] != "ah-switch [stage] ["+ahfID+"] [--from] ["+f.state+"/"+ahfID+".tar] [--counter-jump] [40]" {
 			t.Errorf("resume did not stage again with the kept flags: %v", stages)
+		}
+		// The kept jump reaches the dry run and the switch of the resume too.
+		resumed := filepath.Join(f.stages, ahfID+".0000000000000002")
+		if dry := f.called("ah-switch [--dry]"); len(dry) != 2 || dry[1] != "ah-switch [--dry] [--from] ["+resumed+"] [--counter-jump] [40] ["+ahfID+"]" {
+			t.Errorf("the resume's dry run: %v", dry)
+		}
+		if sw := f.called("ah-switch [--from]"); len(sw) != 1 || sw[0] != "ah-switch [--from] ["+resumed+"] [--counter-jump] [40] ["+ahfID+"]" {
+			t.Errorf("the resume's switch: %v", sw)
 		}
 		if got := f.called("ssh-keygen [-Y] [sign]"); len(got) != 1 {
 			t.Errorf("the kept signature was not reused: %v", got)

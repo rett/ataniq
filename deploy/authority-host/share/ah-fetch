@@ -54,9 +54,11 @@
 #  5. It signs the stage's SHA256SUMS with a cleared environment: the
 #     passphrase prompt of ssh-keygen is the owner's consent. Then it verifies
 #     the signature against SIGNERS for release-signer.
-#  6. It shows `ah-switch --dry --from STAGE ID`, asks for a yes, and runs
-#     `ah-switch --from STAGE ID` with hangup, interrupt and terminate ignored,
-#     then prints `ah-switch status`. The owner types the ack himself; the
+#  6. It shows `ah-switch --dry --from STAGE [--counter-jump N] ID`, asks for
+#     a yes, and runs `ah-switch --from STAGE [--counter-jump N] ID` with
+#     hangup, interrupt and terminate ignored, then prints `ah-switch status`:
+#     the switch applies the stage's counter rule again, so the owner's jump
+#     is passed to both. The owner types the ack himself; the
 #     helper never prints, types or logs it, and never echoes or logs what was
 #     typed. After a healthy switch it prints one notice line when the
 #     installed helper differs from the live release's share/ah-fetch, or the
@@ -159,7 +161,7 @@ if [ "$MODE" = selftest ]; then
     "batch (a credential): get EXPORT/ID.tar $IN/ID.tar; fetch folder: tmpfs $IN of $FETCH_MAX bytes, in the root-only $RUNDIR" \
     "gate: $SWITCH netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd $MIN_SYSTEMD or newer" "stage: $SWITCH stage ID --from ARCHIVE [--counter-jump N] [--second-builder-match]" \
     "sign: env -i PATH=$PATH LC_ALL=C ssh-keygen -Y sign -f SIGN_KEY -n $SIGN_NS STAGE/SHA256SUMS" "verify: ssh-keygen -Y verify -f SIGNERS -I $SIGN_ID -n $SIGN_NS -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS" \
-    "switch: $SWITCH --dry --from STAGE ID, a yes, $SWITCH --from STAGE ID, $SWITCH status" \
+    "switch: $SWITCH --dry --from STAGE [--counter-jump N] ID, a yes, $SWITCH --from STAGE [--counter-jump N] ID, $SWITCH status" \
     "helper: after a healthy switch, one notice when $HELPER differs from $HCOPY or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: $GUIDE)" \
     "id grammar: $ID_RE" "tools: $TOOLS"
   exit 0
@@ -338,16 +340,20 @@ if [ ! -f "$STAGE/SHA256SUMS.sig" ]; then
     { rm -f -- "$STAGE/SHA256SUMS.sig"; keep; stop "nothing was signed; the stage is kept: ah-fetch --resume $ID signs it, ah-fetch --drop $ID removes it" kept; }
 fi
 verify || { rm -f -- "$STAGE/SHA256SUMS.sig"; keep; stop "the signature does not verify against $SIGNERS for $SIGN_ID: it was removed and the stage is kept for ah-fetch --resume $ID" kept; }
-say "signature verified against $SIGNERS for $SIGN_ID" "dry run: ah-switch --dry --from $STAGE $ID"
-run_vis "$SWITCH" --dry --from "$STAGE" "$ID" ||
+# The switch checks the counter rule again: the jump the owner named goes to
+# the dry run and the switch as it went to the stage.
+set -- --from "$STAGE"
+[ "${JUMP:-0}" = 0 ] || set -- "$@" --counter-jump "$JUMP"
+say "signature verified against $SIGNERS for $SIGN_ID" "dry run: ah-switch --dry $* $ID"
+run_vis "$SWITCH" --dry "$@" "$ID" ||
   { _r=$?; keep; stop "the dry run failed (ah-switch exit $_r): nothing changed; the signed stage is kept for ah-fetch --resume $ID" kept; }
 printf 'switch to %s now? type yes (anything else keeps the signed stage for ah-fetch --resume %s): ' "$ID" "$ID"
 IFS= read -r _a || _a=''
 [ "$_a" = yes ] || { _a=''; keep; stop "not switched: the signed stage is kept for ah-fetch --resume $ID (or ah-fetch --drop $ID)" kept; }
 trap '' HUP INT TERM
 RESULT=switch-failed
-say "switching: ah-switch --from $STAGE $ID (hangup, interrupt and terminate are ignored until it ends)"
-run_vis "$SWITCH" --from "$STAGE" "$ID"
+say "switching: ah-switch $* $ID (hangup, interrupt and terminate are ignored until it ends)"
+run_vis "$SWITCH" "$@" "$ID"
 _r=$?
 rm -f -- "$STATE/$ID.tar" "$KEPT"
 say "ah-switch status:"

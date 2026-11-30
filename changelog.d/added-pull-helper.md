@@ -15,7 +15,9 @@
   `SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment (the
   passphrase is the owner's consent), verifies it against
   `allowed_signers`, shows `ah-switch --dry`, asks for a yes and switches
-  with hangup, interrupt and terminate ignored, then prints
+  with hangup, interrupt and terminate ignored (the dry run and the switch
+  get the same `--counter-jump N` as the stage, since the switch applies
+  the counter rule again), then prints
   `ah-switch status`; the owner types the ack. Every output from the AI
   host or the switch is shown made visible, nothing typed is echoed or
   logged, and any failure stops before the signing prompt. A stage not

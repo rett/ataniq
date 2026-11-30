@@ -576,7 +576,9 @@ terminal, and shows the AI host's words and the switch's output made visible
 5. shows `ah-switch --dry --from STAGE ID`, asks for a yes, runs `ah-switch
    --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
    (a lost connection cannot stop a transaction half way), then prints
-   `ah-switch status`;
+   `ah-switch status`; with `--counter-jump N` both carry it, `--dry --from
+   STAGE --counter-jump N ID` and `--from STAGE --counter-jump N ID`, because
+   the switch applies the stage's counter rule again;
 6. after a healthy switch, compares the installed `/usr/local/sbin/ah-fetch`
    with the live release's copy, `/opt/authority-host/current/share/ah-fetch`,
    and, when they differ or the release has no copy, prints one line that
@@ -638,7 +640,7 @@ sh ah-fetch --self-test
 | `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-match` from the marker; it takes none of its own |
 | `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
-| `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. A switch refuses the same jump without the flag |
+| `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. The switch refuses the same jump without the flag, so the helper passes `--counter-jump N` to the stage, the dry run and the switch alike, and `--resume` passes the one its marker keeps |
 | `--second-builder-match` | You say that this archive's digest matched a second builder's. The stage then treats a changed program of `bin/` as expected. Only for a pull or `--local`, and only for an archive. Pass it only when you did compare |
 | `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
 
