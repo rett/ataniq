@@ -328,6 +328,10 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 			t.Errorf("README.md baseline does not say %q", want)
 		}
 	}
+	// The signed stage of the baseline is dropped once its checker ran.
+	if drop := strings.LastIndex(fill, "Once units.txt is written, drop the signed stage and its archive, sudo ah-fetch --drop ID"); drop < run {
+		t.Errorf("README.md baseline does not drop the signed stage after its checker ran (positions %d %d)", run, drop)
+	}
 	if !strings.Contains(section("### 3.", "### 4."), "fetch that release with sudo ah-fetch --fetch-only ID, the gated fetch of a pull that stops at a root-owned archive") {
 		t.Error("DEPLOY.md step 3 does not fetch the baseline's release with ah-fetch --fetch-only")
 	}
@@ -1147,6 +1151,17 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 	for _, want := range []string{
 		"Ctrl-C at the passphrase prompt ends the run and removes the stage",
 		"Ctrl-C at the question `switch to ID now?` does the same, though the stage is signed by then",
+		// On --resume a Ctrl-C keeps nothing either (TestAuthorityHostFetch,
+		// InterruptOnResumeKeepsNothing), so the new pull is not refused.
+		"On `sudo ah-fetch --resume ID`, Ctrl-C at either prompt removes the kept stage, its archive `/var/lib/ah-fetch/ID.tar` and its marker `ID.kept` as well",
+		// An empty value of a flag is refused, and the digest's row says
+		// what a match does now: every change expected, no diff (not only a
+		// program of bin/), and a first release needs one.
+		"the helper refuses any other shape, an empty value included, exit 2",
+		"when it is, every change is expected and the stage shows no diff",
+		"On a host with no live release the stage refuses a release without it (`first-release-needs-builder`)",
+		// The row of unit-env-missing names the specifier case.
+		"an `EnvironmentFile=` path holds a specifier the switch does not resolve",
 		"the signed stage, the fetched archive and the work folder are removed, and nothing is switched",
 		"every change is explained by a matching second build",
 		"`stage: FAILED: builder-digest-mismatch: ...`",
@@ -1186,6 +1201,9 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		if !strings.Contains(flatReadme, want) {
 			t.Errorf("README.md does not say %q", want)
 		}
+	}
+	if strings.Contains(guide, "when it is, a changed program of `bin/` is expected") {
+		t.Error("DEPLOY.md's row of --second-builder-digest still says a match makes only a changed program expected")
 	}
 	// What a matching digest proves is said once: the build, not the source.
 	const proves = "A matching digest proves that the release is what the tagged source builds, not what that source does"

@@ -2698,6 +2698,9 @@ copied to the build host by any way the owner trusts):
   the last part. Every other line it prints (a `HIT` of another kind, such as
   an agent tool, or `HIT incomplete`) is a finding to fix, never to put in a
   list. A template (`getty@.service`) may be written in place of an instance.
+  Once `units.txt` is written, drop the signed stage and its archive, `sudo
+  ah-fetch --drop ID`: the stage is not a release, nothing is to switch to
+  it, and a signed copy of the unfilled release should not stay on the host.
 - **Ports.** `ss -H -ltn | awk '{n=split($4,a,":"); print a[n]}' | sort -un > ports.txt`:
   the local port of each listening TCP socket, one decimal number per line.
   When the baseline is taken with Caddy stopped (as on a fresh host, before

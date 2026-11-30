@@ -33,4 +33,7 @@
   prints the pinned unit line and the tool list and runs nothing. After a
   healthy switch it prints one notice line when the installed helper
   differs from the live release's `share/ah-fetch`, or the release has
-  none, and never copies, replaces or runs that copy.
+  none, and never copies, replaces or runs that copy. An empty
+  `--counter-jump` or `--second-builder-digest` is a usage error, and a
+  Ctrl-C at a prompt of `--resume` removes the kept stage, its archive and
+  its marker, so that a new pull of the release is not refused.

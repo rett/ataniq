@@ -868,6 +868,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 			{"--second-builder-match", ahfID}, {"--second-builder-digest", strings.ToUpper(sbd), ahfID}, {"--second-builder-digest", sbd[:63], ahfID},
 			{"--second-builder-digest", sbd + "0", ahfID}, {"--second-builder-digest", sbd + "\n" + sbd, ahfID}, {"--second-builder-digest", ahfID},
 			{"--drop", "--second-builder-digest", sbd, ahfID}, {"--resume", "--second-builder-digest", sbd, ahfID},
+			// An empty value is refused, never read as a pull without the flag.
+			{"--second-builder-digest", "", ahfID}, {"--counter-jump", "", ahfID}, {"--second-builder-digest", "", "--local", f.local, ahfID},
 		} {
 			out, code := f.run("yes\n", args...)
 			f.refused(out, code, 2, "")
@@ -1099,6 +1101,92 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("log: %q", f.log())
 		}
 		ahfVisible(t, out.String())
+	})
+
+	t.Run("InterruptOnResumeKeepsNothing", func(t *testing.T) {
+		// Ctrl-C at either prompt of --resume: the run ends (130) and keeps
+		// nothing, the kept archive and marker included, so the new pull that
+		// DEPLOY.md prescribes after a Ctrl-C is not refused.
+		for _, c := range []struct{ name, keepCtl, waitCtl, ready string }{
+			// A wrong passphrase kept an unsigned stage: the resume asks again.
+			{"passphrase", "sign-fail", "sign-wait", "sign-ready"},
+			// A no kept the signed stage: the resume asks the question again.
+			{"question", "", "", ""},
+		} {
+			f := newAhf(t)
+			if c.keepCtl != "" {
+				f.ctlSet(c.keepCtl, "")
+			}
+			if _, code := f.run("no\n", ahfID); code != 1 || !f.kept() {
+				t.Fatalf("%s: not kept", c.name)
+			}
+			if c.keepCtl != "" {
+				if err := os.Remove(filepath.Join(f.ctl, c.keepCtl)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.waitCtl != "" {
+				f.ctlSet(c.waitCtl, "")
+			}
+			cmd := f.command("", "--resume", ahfID)
+			cmd.Stdin = nil
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			var out lockedBuf
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			reached := func() bool {
+				if c.ready != "" {
+					return f.exists(filepath.Join(f.ctl, c.ready))
+				}
+				return strings.Contains(out.String(), "switch to "+ahfID+" now?")
+			}
+			for i := 0; i < 300 && !reached(); i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if !reached() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				t.Fatalf("%s: the prompt was not reached\n%s", c.name, out.String())
+			}
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+					t.Errorf("%s: want exit 130, got %v\n%s", c.name, err, out.String())
+				}
+			case <-time.After(20 * time.Second):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				t.Fatalf("%s: the helper did not end\n%s", c.name, out.String())
+			}
+			_ = in.Close()
+			f.never("ah-switch [--from]")
+			if f.exists(filepath.Join(f.state, ahfID+".kept")) || f.exists(filepath.Join(f.state, ahfID+".tar")) {
+				t.Errorf("%s: an interrupted resume kept the marker or the archive", c.name)
+			}
+			f.clean()
+			if !strings.HasSuffix(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner interrupted\n") {
+				t.Errorf("%s: log: %q", c.name, f.log())
+			}
+			ahfVisible(t, out.String())
+			// The new pull is not refused.
+			if c.waitCtl != "" {
+				if err := os.Remove(filepath.Join(f.ctl, c.waitCtl)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, code := f.run("yes\n", ahfID); code != 0 {
+				t.Errorf("%s: the pull after the interrupted resume: exit %d\n%s", c.name, code, out)
+			}
+		}
 	})
 
 	t.Run("NoSwitchWithoutYes", func(t *testing.T) {

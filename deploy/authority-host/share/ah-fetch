@@ -79,7 +79,10 @@
 #     an absolute path of a regular file, not a link, and skips the fetch only.
 #     An interrupt before the switch (Ctrl-C at the passphrase prompt) is not
 #     a refusal: the run ends (130) and removes the stage, the archive and
-#     its work folder; nothing is kept.
+#     its work folder; nothing is kept. On --resume it removes the kept
+#     archive and marker too, so that a new pull of ID is not refused.
+#     --counter-jump and --second-builder-digest with an empty value are
+#     usage errors (2), never a pull without them.
 #  8. --fetch-only ID, for a baseline (README.md, "Filling the allowlists"),
 #     runs steps 1 to 3 as a pull does, the gate and netproof included, then
 #     moves root's copy to /var/lib/ah-fetch/ID.tar (root's alone), prints
@@ -117,8 +120,8 @@ while [ $# -gt 0 ]; do
     --root) [ $# -ge 2 ] || usage; R=$2; shift ;;
     --local) [ $# -ge 2 ] && [ "$MODE" = pull ] || usage; MODE=local SRC=$2; shift ;;
     --fetch-only | --resume | --drop | --clean) [ "$MODE" = pull ] || usage; MODE=${1#--} ;;
-    --counter-jump) [ $# -ge 2 ] || usage; JUMP=$2; shift ;;
-    --second-builder-digest) [ $# -ge 2 ] || usage; SBD=$2; shift ;;
+    --counter-jump) [ $# -ge 2 ] && [ -n "$2" ] || usage; JUMP=$2; shift ;;
+    --second-builder-digest) [ $# -ge 2 ] && [ -n "$2" ] || usage; SBD=$2; shift ;;
     -*) usage ;;
     *) [ "$HAS_ID" = 0 ] || usage; ID=$1 HAS_ID=1 ;;
   esac
@@ -254,6 +257,8 @@ finish() {
   [ "$MOUNTED" = 0 ] || umount "$IN" || say "ah-fetch: could not unmount $IN: umount it by hand"
   [ "$KEEP" = 1 ] || [ -z "$STAGE" ] || rm -rf -- "$STAGE"
   [ -z "$WORK" ] || rm -rf -- "$WORK"
+  # An interrupted --resume keeps nothing either, so a new pull is not refused.
+  [ "$RESULT" != interrupted ] || [ "$MODE" != resume ] || { rm -f -- "$STATE/$ID.tar" "$STATE/$ID.kept"; find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" -exec rm -rf -- {} + 2>/dev/null; }
   case ${SUDO_USER:-} in [a-z_]*[!a-z0-9_-]* | [!a-z_]* | '') _u=unknown ;; *) _u=$SUDO_USER ;; esac
   printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT" >>"$STATE/log" 2>/dev/null
   exit "$_rc"
