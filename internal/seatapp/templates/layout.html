@@ -15,7 +15,8 @@
 <p class="brand">Authority seat{{if mount}} · {{text instance maxName}} · <a href="/">All instances</a>{{end}}</p>
 {{with .Nav}}{{template "nav" .}}
 {{end}}</header>
-<main{{if .Nav}} id="content"{{end}}>
+{{with .Nav}}{{with .Banner}}{{template "control-banner" .}}
+{{end}}{{end}}<main{{if .Nav}} id="content"{{end}}>
 {{template "content" .}}
 </main>
 </body>

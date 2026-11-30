@@ -61,7 +61,11 @@
 // does not wait. The hold ends with [Store.Close], or with the process.
 //
 // A store written by a newer version of this package is refused with
-// [ErrNewerSchema].
+// [ErrNewerSchema]. The schema number is 3 since a count may name the
+// principal of its request: [Open] takes a store of number 2, checks it whole
+// and writes number 3, so a build that reads up to 2 refuses the store with
+// [ErrNewerSchema] and cannot serve a card of a principal as no one's. The
+// layout is the same, and a store is not taken back to 2.
 //
 // # What Open checks
 //
@@ -169,7 +173,12 @@
 //     a day that reached the limit, one for an alert of another kind.
 //   - For every request the caller journals whether it would have met the
 //     terms of the first standing approval ([Store.AppendCount]);
-//     [Store.Counts] and [Store.CountTotals] read it back.
+//     [Store.Counts] and [Store.CountTotals] read it back. The count also
+//     names the enrolled control principal the request belongs to, when it
+//     belongs to one ([Count].Principal): the count of a pending id is how
+//     the owner channel's service knows, after a restart, whose card it is.
+//     A request of the scratch owner channel belongs to none, and its count is
+//     written as it always was.
 //
 // A day is a calendar day in the location of the time the caller hands in.
 // The journal stores moments, not dates.

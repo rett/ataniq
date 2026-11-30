@@ -56,6 +56,64 @@
 // permission gives "forbidden". The handler rechecks authorization when
 // committing an effect.
 //
+// # Connection identity and receipts
+//
+// [ManagedServer.ServeConn] draws a [ConnID] of 128 random bits for each
+// stream it admits. Every handler call sees it with [ConnFromContext], next
+// to the principal, so that state can be held per connection. The ID is never
+// written to the peer; the peer is told only [ConnID.Short]. A connection
+// belongs to the principal that its first proof named: a later proof for
+// another principal is "forbidden".
+// [ManagedOptions].OnClose runs exactly once for each connection that proved a
+// principal, with the principal, the ID and a [CloseReason], when the stream
+// ends for any reason; it is how the caller closes what the connection held.
+//
+// The server checks the capabilities again after a handler returns, and turns
+// a change into "forbidden". A handler whose effect is already admitted
+// returns [Admitted] (a receipt naming the command and its admission) instead:
+// the server then checks only the principal and the connection, and releases
+// the receipt, so that an effect that happened is not reported as a refusal.
+// Any other result keeps the full recheck.
+//
+// # Desk stream kinds
+//
+// A [ManagedServer] with a [ManagedOptions].Gate serves two kinds of stream.
+// The first line of every stream must be a [FrameOpen] frame, with the
+// "frame", "request_id" and "kind" members and the protocol name of version 2,
+// and the kind is "control" or "view-stream"; anything else is "forbidden" and
+// the stream is closed. The answer to an accepted frame is a response with an
+// [OpenResult]. A control stream asks [ControlGate.OpenControl]: the gate
+// decides whether it may open (a second one of a principal is the gate's to
+// refuse) and what follows from it; the server only closes a refused stream.
+// A control stream then serves the requests of version 2 as before. A view
+// stream carries "token", asks [ControlGate.ResolveView] for the parent
+// control stream and the one target, and opens only when that parent is a
+// live control stream of the same principal. It accepts no request (a line
+// from the peer ends it with "forbidden"), carries only the frames that the
+// [ManagedOptions].ServeView callback sends with [ViewStream.Send], and ends
+// when its parent ends, with [CloseParent]. A stream that the gate refuses
+// gets no OnClose call. A view stream that opened gets its own, with its own
+// ID and [CloseParent] when its parent ended first, and OnClose is told the
+// kind ([KindControl] or [KindViewStream]), so that a caller closes a control
+// window only for a control stream. Without a gate no kind exists, the kind
+// is empty and the stream is the plain one of version 2.
+//
+// # Liveness
+//
+// On a control stream the server sends a [FrameLiveness] frame every
+// [ManagedOptions].LivenessInterval (10 seconds by default), numbered from 1,
+// and the peer must echo it with the same "seq" within
+// [ManagedOptions].LivenessTimeout (5 seconds by default). Otherwise the server
+// closes the stream, and OnClose gets [CloseLiveness]. The echo is not a
+// request: it is not answered, not counted and does not move the idle
+// deadline, so a peer that only echoes still ends by the idle timeout. An echo
+// of a frame the server did not send counts for nothing. A reader of its own
+// takes every line off a control stream, so the echoes are handled while a
+// request is: only a peer that stops echoing is closed, never one that waits
+// for a slow handler. (A peer with more than sixteen requests in flight waits
+// on the stream, and its echoes with them.) This covers a broker that is alive
+// but stuck; view streams are not pinged.
+//
 // A handler offering [OpDirectoryList] advertises it on one directory target.
 // Send that target with "directory.list" to read a [DirectoryListResult].
 // Each row carries the assigned lead's target ID, also present in hello.
@@ -68,6 +126,43 @@
 // sends version 2 only, with the limits and error mapping of [Client], and it
 // reads a "unsupported-protocol" answer from a server without version 2 as
 // that refusal, never retrying with version 1.
+//
+// # Attach tickets
+//
+// A handler wrapped by [Attach.Wrap] serves [OpAttachIssue] and [OpAttachOpen]
+// for a target whose capabilities list them. A desk opens one stream per attach
+// attempt, asks for a ticket with params {"v":1,"launch","mode"} and redeems
+// it on that same stream with {"v":1,"redemption","token","launch","mode"}.
+// The decoders are strict: exactly those members, spelled exactly, once each.
+// Only the "viewer" mode is issued; "writer" is "forbidden" and never reaches
+// the backend. The ticket is the issuer's private [Ticket]: principal,
+// device, session, enrollment and policy revisions, target, the full launch
+// ID, the mode, the [ConnHash] of the issuing stream and the expiry, with
+// only the hash of the token. A ticket redeemed on another stream, by another
+// principal, with a changed channel, or for another launch or mode is
+// "forbidden" and spends nothing. An unredeemed ticket ends after 30 seconds
+// ([DefaultTicketTTL], on the clock of [AttachOptions]) or with its stream
+// ([Attach.ConnClosed]); a redeemed one keeps the launch's single slot until
+// [Attach.Drain]. The first owner device to ask reserves the slot, another
+// asker is "attach-busy", and a principal below the owner is "forbidden".
+//
+// The server's recheck after a handler returns does not turn what happened
+// into a refusal. A redemption that started (the ticket is spent and
+// [AttachOptions].Redeem accepted) is answered with its acknowledgement even
+// if the capability for attach.open changed in the same call, as an
+// [Admitted] result is. A reservation whose token cannot be delivered, because
+// the principal, the capability or the stream changed while the call ran, is
+// released at once: the peer never saw the token, so it holds no slot.
+//
+// The lost reply that remains is a redemption that started on a stream whose
+// principal changed, or that ended, before the acknowledgement was written:
+// the peer is answered "forbidden" or never answered, yet the holder side was
+// told. The ticket stays spent and the slot held, as for any redemption in
+// progress, until [Attach.Drain]. The holder side, not this package,
+// reconciles it: it must drain on the end of the viewer it started, and a
+// holder that is told of a stream's end ([Attach.ConnClosed], which keeps a
+// spent ticket) or of a revocation ([Attach.Revoke], which returns the spent
+// redemptions that match) must fence and drain those redemptions itself.
 //
 // # Wire
 //

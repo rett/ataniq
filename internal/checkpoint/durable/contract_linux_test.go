@@ -83,6 +83,22 @@ func TestWitnessContract(t *testing.T) {
 		return harness(t, c, w)
 	})
 }
+func TestReclaim(t *testing.T)           { checkpointtest.RunReclaim(t, newHarness) }
+func TestYield(t *testing.T)             { checkpointtest.RunYield(t, newHarness) }
+func TestAdvanceHold(t *testing.T)       { checkpointtest.RunAdvanceHold(t, newHarness) }
+func TestOldHomeNewWitness(t *testing.T) { checkpointtest.RunOldHomeNewWitness(t, newHarness) }
+func TestOwnerControl(t *testing.T) {
+	checkpointtest.RunOwnerControl(t, newHarness)
+	checkpointtest.RunOwnerControlRestart(t, newHarness)
+}
+
+func newHarness(t *testing.T, k ed25519.PrivateKey) checkpointtest.Harness {
+	c := config(t, k)
+	w, err := Create(c)
+	must(t, err)
+	return harness(t, c, w)
+}
+
 func harness(t *testing.T, c Config, w *Witness) checkpointtest.Harness {
 	t.Helper()
 	t.Cleanup(func() { must(t, w.Close()) })
@@ -110,7 +126,10 @@ func harness(t *testing.T, c Config, w *Witness) checkpointtest.Harness {
 			}
 			w.limit = limit
 		},
-		RawSubmit: w.RawSubmit,
+		RawSubmit:      w.RawSubmit,
+		SetClock:       w.SetClock,
+		SetNoticeReady: w.SetNoticeReady,
+		Slots:          w.Administration().(cp.SlotAdministration),
 		Connect: func(slot cp.Slot, h, s ed25519.PrivateKey, p ed25519.PublicKey) (cp.Client, error) {
 			handle, err := w.Connect(slot, h, s, p)
 			if err != nil {

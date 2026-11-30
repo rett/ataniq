@@ -580,6 +580,16 @@ func (l Lead) availability(c Control) Availability {
 	switch {
 	case l.Offline || l.unreadable():
 		return Availability{Reason: "offline"}
+	case l.HomeID != "":
+		// A directory row of a managed home is for display. Every control
+		// is a scratch command addressed by role, and a role names no row of
+		// a home, so none is offered, whatever the backend's map says. The
+		// map's reason is the one the row shows when it names one the
+		// backend knows: it says what the row's capabilities allow.
+		if offer, ok := l.Actions[c]; ok && directoryReasons[offer.Reason] {
+			return Availability{Reason: offer.Reason}
+		}
+		return Availability{Reason: ReasonDirectoryRow}
 	case c.Op == OpInject && !l.Inject:
 		return Availability{Reason: "messages-off"}
 	case l.Actions == nil:
@@ -602,11 +612,9 @@ func (m *Model) admit(op Op, writer bool) (Lead, bool) {
 	if !ok {
 		return Lead{}, false
 	}
-	if l.HomeID != "" {
-		m.note = "No scratch commands for this directory row."
-		return Lead{}, false
-	}
-	if a := l.availability(Control{Op: op, Writer: writer}); !a.Offered {
+	// A directory row offers nothing (see availability), so it is refused
+	// here with the words of its own reason, before any backend call.
+	if a := l.availability(Control{Op: op, Writer: writer}); !a.Offered || l.HomeID != "" {
 		m.note = reasonText(a.Reason)
 		return Lead{}, false
 	}

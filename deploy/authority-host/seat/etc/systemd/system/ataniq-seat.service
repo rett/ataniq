@@ -45,6 +45,11 @@ Group=seat
 # exist on the host before this unit starts (the README's setup makes it); the
 # notifier is in no group of the seat's, so it cannot reach /run/seat.
 SupplementaryGroups=seat-notify
+# Before it stops anything, ah-switch reads each $NAME of the ExecStart line
+# below and refuses a switch to a release whose seat.env sets one of them to
+# nothing or not at all (README, "The seat app"). SEAT_NOTIFY_ARGS is the
+# optional one: it may be empty or absent.
+# ah-switch-optional-env: SEAT_NOTIFY_ARGS
 EnvironmentFile=/etc/authority-host/seat/seat.env
 ExecStart={release}/bin/ataniq-seat --origin-file /etc/authority-host/seat/origin --socket /run/seat/http.sock --socket-mode 0660 --client-addr-header X-Seat-Client-Addr --identity /var/lib/seat/identity --decision-guard /var/lib/authority-host $SEAT_GATE_ARGS $SEAT_NOTIFY_ARGS
 Restart=on-failure

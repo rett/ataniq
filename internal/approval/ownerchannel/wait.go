@@ -106,17 +106,57 @@ type realWaitTimer struct{ t *time.Timer }
 func (r realWaitTimer) C() <-chan time.Time { return r.t.C }
 func (r realWaitTimer) Stop() bool          { return r.t.Stop() }
 
-// waitSnap is one look at the pending set.
+// waitSnap is one look at the pending set. The look is of every pending card,
+// each with its principal, and is shared by every wait of the service; what a
+// wait answers is [waitSnap.view] of it, the cards of its own principal.
 type waitSnap struct {
-	ok     bool
+	ok bool
+	// rows are the pending cards the look found, each with its principal
+	// and the time the door ends it. A row is never seen by a wait of
+	// another principal: not as a card, not in the count of the set and not
+	// in the version, which is the version of the principal's own set.
+	rows []waitRow
+	// looked is the service's time when the look was made: a card's end is
+	// the earliest only when it was after it then, so that a card that ended
+	// since the look is still the one a wait wakes for.
+	looked time.Time
+	// result and expiry are the view's: the principal's own set, and the
+	// earliest end of one of its pending cards after the look, or zero.
 	result ownerwire.SeatWaitResult
-	// expiry is the earliest end of a pending card after the look, or zero.
 	expiry time.Time
 	// seq is the poke count when the look began: a poke after it may be a
 	// change the look did not see.
 	seq uint64
 	// taken is when the look began, on the wait clock.
 	taken time.Time
+}
+
+// waitRow is one pending card of a look.
+type waitRow struct {
+	card      ownerwire.SeatWaitCard
+	principal string
+	// expires is the end of the card, the zero time when the door's time is
+	// not one a record holds.
+	expires time.Time
+}
+
+// view returns the look as a principal sees it: the result of its cards and
+// the earliest end of one of them. The rows are the look's; the result is made
+// anew and shares nothing with them.
+func (w waitSnap) view(principal string) waitSnap {
+	var cards []ownerwire.SeatWaitCard
+	var expiry time.Time
+	for _, r := range w.rows {
+		if r.principal != principal {
+			continue
+		}
+		cards = append(cards, r.card)
+		if t := r.expires; !t.IsZero() && t.After(w.looked) && (expiry.IsZero() || t.Before(expiry)) {
+			expiry = t
+		}
+	}
+	w.result, w.expiry = waitResultOf(cards), expiry
+	return w
 }
 
 // waitState is the service's wait bookkeeping. mu guards every field but
@@ -190,8 +230,20 @@ func (w *waitState) wakeChan() (<-chan struct{}, uint64) {
 // before they look at anything. A call that ends, by an answer or by its
 // context, leaves no goroutine and no timer.
 func (s *Service) WaitPending(ctx context.Context, since string) (ownerwire.SeatWaitResult, error) {
+	return s.WaitPendingAs(ctx, "", since)
+}
+
+// WaitPendingAs is [Service.WaitPending] for a connection of a principal: the
+// set it waits on, counts, lists and versions is the principal's own, so a
+// card of another principal that is made, decided or ended wakes no wait of
+// this one and changes nothing it answers. The empty principal is the
+// scratch owner channel's, which waits on the legacy cards.
+func (s *Service) WaitPendingAs(ctx context.Context, principal, since string) (ownerwire.SeatWaitResult, error) {
+	if err := checkPrincipal(principal); err != nil {
+		return ownerwire.SeatWaitResult{}, err
+	}
 	return s.held(ctx, func(ctx context.Context) (ownerwire.SeatWaitResult, error) {
-		return s.waitPending(ctx, since)
+		return s.waitPending(ctx, principal, since)
 	})
 }
 
@@ -225,9 +277,9 @@ func (s *Service) held(ctx context.Context, f func(context.Context) (ownerwire.S
 	return res, err
 }
 
-func (s *Service) waitPending(ctx context.Context, since string) (ownerwire.SeatWaitResult, error) {
+func (s *Service) waitPending(ctx context.Context, principal, since string) (ownerwire.SeatWaitResult, error) {
 	w := &s.wait
-	snap, _, err := s.lookNow(ctx, nil)
+	snap, _, err := s.lookNow(ctx, principal, nil)
 	if err != nil {
 		return ownerwire.SeatWaitResult{}, err
 	}
@@ -252,7 +304,7 @@ func (s *Service) waitPending(ctx context.Context, since string) (ownerwire.Seat
 			// A poke came after the look began: look again, as the floor
 			// allows. A hold that ends while the floor is waited out
 			// answers what was last seen.
-			next, ended, err := s.lookNow(ctx, end.C())
+			next, ended, err := s.lookNow(ctx, principal, end.C())
 			if err != nil {
 				return ownerwire.SeatWaitResult{}, err
 			}
@@ -293,7 +345,7 @@ func (s *Service) waitPending(ctx context.Context, since string) (ownerwire.Seat
 			stopExpiry()
 			// The hold ended: look once more, so that a change made at the
 			// door and not yet noticed is not kept for the next hold.
-			last, _, err := s.lookNow(ctx, nil)
+			last, _, err := s.lookNow(ctx, principal, nil)
 			if err != nil {
 				return ownerwire.SeatWaitResult{}, err
 			}
@@ -313,8 +365,8 @@ func (s *Service) waitPending(ctx context.Context, since string) (ownerwire.Seat
 // that come while it waits or looks take its look and do not look again.
 // give, when it fires while the token or the floor is waited for, ends the
 // wait: the answer is then (zero, true, nil).
-func (s *Service) lookNow(ctx context.Context, give <-chan time.Time) (waitSnap, bool, error) {
-	return s.lookFor(ctx, give, true)
+func (s *Service) lookNow(ctx context.Context, principal string, give <-chan time.Time) (waitSnap, bool, error) {
+	return s.lookFor(ctx, principal, give, true)
 }
 
 // lookFor is lookNow, with the look's handling of an uncertain journal: with
@@ -322,7 +374,18 @@ func (s *Service) lookNow(ctx context.Context, give <-chan time.Time) (waitSnap,
 // reconciled, which may redeliver decisions and settle uses); without it, the
 // look answers [ErrWaitRecovery] and recovers nothing. The plain wait looks
 // with fix, as it always did; the extended wait without it.
-func (s *Service) lookFor(ctx context.Context, give <-chan time.Time, fix bool) (waitSnap, bool, error) {
+func (s *Service) lookFor(ctx context.Context, principal string, give <-chan time.Time, fix bool) (waitSnap, bool, error) {
+	snap, ended, err := s.lookShared(ctx, give, fix)
+	if err != nil || ended {
+		return waitSnap{}, ended, err
+	}
+	return snap.view(principal), false, nil
+}
+
+// lookShared is lookFor's look, the one every principal shares: the cache, the
+// floor and the token are the service's, and its answer is of every pending
+// card.
+func (s *Service) lookShared(ctx context.Context, give <-chan time.Time, fix bool) (waitSnap, bool, error) {
 	w := &s.wait
 	clk := w.clock()
 	fresh := func(c waitSnap, seq uint64, now time.Time) bool {
@@ -410,8 +473,7 @@ func (s *Service) takeWaitSnap(ctx context.Context, fix bool) (waitSnap, error) 
 	}
 	held := make(map[string]bool)
 	seen := make(map[string]bool)
-	var all []ownerwire.SeatWaitCard
-	var expiry time.Time
+	var rows []waitRow
 	for _, e := range entries {
 		if e.State != record.StatePending {
 			continue
@@ -430,14 +492,20 @@ func (s *Service) takeWaitSnap(ctx context.Context, fix bool) (waitSnap, error) 
 				held[c.ID] = true
 			}
 		}
-		all = append(all, ownerwire.SeatWaitCard{
-			ID: p.ID, Kind: ownerwire.CardKindApproval, BindingSHA256: p.BindingSHA256, Held: held[p.ID],
-		})
-		if t, err := record.ParseTime(e.ExpiresAt); err == nil && t.After(now) && (expiry.IsZero() || t.Before(expiry)) {
-			expiry = t
+		// A card whose principal the service cannot say is in no one's set.
+		principal, known := s.principalOfCard(p)
+		if !known {
+			continue
 		}
+		row := waitRow{principal: principal, card: ownerwire.SeatWaitCard{
+			ID: p.ID, Kind: ownerwire.CardKindApproval, BindingSHA256: p.BindingSHA256, Held: held[p.ID],
+		}}
+		if t, err := record.ParseTime(e.ExpiresAt); err == nil {
+			row.expires = t
+		}
+		rows = append(rows, row)
 	}
-	return waitSnap{result: waitResultOf(all), expiry: expiry}, nil
+	return waitSnap{rows: rows, looked: now}, nil
 }
 
 // waitResultOf makes the result of a pending set. The version covers the

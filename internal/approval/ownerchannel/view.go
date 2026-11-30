@@ -43,6 +43,20 @@ const maxRecent = ownerwire.MaxRecent
 // end first, are the ones shown; the listing's NotListed says how many
 // were left out.
 func (s *Service) List(ctx context.Context) (ownerwire.Listing, error) {
+	return s.ListAs(ctx, "")
+}
+
+// ListAs is [Service.List] for a connection of a principal: its rows, its
+// recent decisions and its count are those of the cards and requests of that
+// principal, and nothing of another's is in them, not a row, not a number
+// and not the count of the rows left out. The empty principal is the scratch
+// owner channel, which lists the legacy cards only. The "since he last looked"
+// mark is the owner's own, one for the whole host, and is the same for every
+// principal.
+func (s *Service) ListAs(ctx context.Context, principal string) (ownerwire.Listing, error) {
+	if err := checkPrincipal(principal); err != nil {
+		return ownerwire.Listing{}, err
+	}
 	ctx, done, err := s.begin(ctx)
 	if err != nil {
 		return ownerwire.Listing{}, err
@@ -71,6 +85,9 @@ func (s *Service) List(ctx context.Context) (ownerwire.Listing, error) {
 		p, err := s.pendingFor(ctx, e)
 		if err != nil {
 			return ownerwire.Listing{}, wrapDoor(err)
+		}
+		if !s.cardOf(p, principal) {
+			continue
 		}
 		rows = append(rows, row{p, e})
 		if project := p.Binding.Project; !seen[project] {
@@ -119,7 +136,7 @@ func (s *Service) List(ctx context.Context) (ownerwire.Listing, error) {
 		out.Recent = append(out.Recent, r.item)
 	}
 	s.mu.Lock()
-	out.Count.Requests, out.Count.WouldMeet = s.idx.totals()
+	out.Count.Requests, out.Count.WouldMeet = s.idx.totals(principal)
 	s.mu.Unlock()
 	if at, err := s.journalIn(ctx).LookedAt(); err != nil {
 		return ownerwire.Listing{}, s.jfix(ctx, err)
@@ -251,12 +268,23 @@ const maxOpened = 8
 // card is remembered for that purpose, in memory: after a restart there is
 // no earlier card until he opens one again.
 func (s *Service) Show(ctx context.Context, id string) (ownerwire.ShowResult, error) {
+	return s.ShowAs(ctx, "", id)
+}
+
+// ShowAs is [Service.Show] for a connection of a principal. A card that is
+// not the principal's is refused exactly as a card that is not there, and the
+// earlier card it offers is one this principal opened: what one principal
+// opened is never another's earlier card.
+func (s *Service) ShowAs(ctx context.Context, principal, id string) (ownerwire.ShowResult, error) {
+	if err := checkPrincipal(principal); err != nil {
+		return ownerwire.ShowResult{}, err
+	}
 	ctx, done, err := s.begin(ctx)
 	if err != nil {
 		return ownerwire.ShowResult{}, err
 	}
 	defer done()
-	shown, p, err := s.lookup(ctx, id)
+	shown, p, err := s.lookupAs(ctx, principal, id)
 	if err != nil {
 		if isRefusal(err) {
 			return ownerwire.ShowResult{}, err
@@ -294,7 +322,7 @@ func (s *Service) Show(ctx context.Context, id string) (ownerwire.ShowResult, er
 	}
 
 	now := s.now()
-	key := p.Binding.Verb + "\x00" + strings.Join(p.Binding.Argv, "\x00")
+	key := principal + "\x01" + p.Binding.Verb + "\x00" + strings.Join(p.Binding.Argv, "\x00")
 	var earlier *openedCard
 	s.mu.Lock()
 	list := s.opened[key]
@@ -342,8 +370,8 @@ const maxCachedPages = 4
 
 // reviewOf finds the review a page request names: the pending record's
 // summary, and a refusal when the digest is not the one the record has.
-func (s *Service) reviewOf(ctx context.Context, id, digest string) (record.Pending, *record.Summary, error) {
-	_, p, err := s.lookup(ctx, id)
+func (s *Service) reviewOf(ctx context.Context, principal, id, digest string) (record.Pending, *record.Summary, error) {
+	_, p, err := s.lookupAs(ctx, principal, id)
 	if err != nil {
 		if isRefusal(err) {
 			return record.Pending{}, nil, err
@@ -386,12 +414,23 @@ func (s *Service) keep(c cachedPages) {
 // refused review-changed, and so is one whose review the intake now
 // computes with another digest.
 func (s *Service) Paths(ctx context.Context, params ownerwire.PageParams) (ownerwire.PathsPage, error) {
+	return s.PathsAs(ctx, "", params)
+}
+
+// PathsAs is [Service.Paths] for a connection of a principal: the card is
+// looked up as [Service.ShowAs] does, before the review's digest is asked
+// about, so that a card that is not the principal's is refused as one that is
+// not there.
+func (s *Service) PathsAs(ctx context.Context, principal string, params ownerwire.PageParams) (ownerwire.PathsPage, error) {
+	if err := checkPrincipal(principal); err != nil {
+		return ownerwire.PathsPage{}, err
+	}
 	ctx, done, err := s.begin(ctx)
 	if err != nil {
 		return ownerwire.PathsPage{}, err
 	}
 	defer done()
-	p, sum, err := s.reviewOf(ctx, params.ID, params.ReviewDigest)
+	p, sum, err := s.reviewOf(ctx, principal, params.ID, params.ReviewDigest)
 	if err != nil {
 		return ownerwire.PathsPage{}, err
 	}
@@ -425,12 +464,21 @@ func (s *Service) Paths(ctx context.Context, params ownerwire.PageParams) (owner
 // Patch returns one page of the patch of a review as raw lines
 // (owner.patch), under the same rules as [Service.Paths].
 func (s *Service) Patch(ctx context.Context, params ownerwire.PageParams) (ownerwire.PatchPage, error) {
+	return s.PatchAs(ctx, "", params)
+}
+
+// PatchAs is [Service.Patch] for a connection of a principal, under the rules
+// of [Service.PathsAs].
+func (s *Service) PatchAs(ctx context.Context, principal string, params ownerwire.PageParams) (ownerwire.PatchPage, error) {
+	if err := checkPrincipal(principal); err != nil {
+		return ownerwire.PatchPage{}, err
+	}
 	ctx, done, err := s.begin(ctx)
 	if err != nil {
 		return ownerwire.PatchPage{}, err
 	}
 	defer done()
-	p, sum, err := s.reviewOf(ctx, params.ID, params.ReviewDigest)
+	p, sum, err := s.reviewOf(ctx, principal, params.ID, params.ReviewDigest)
 	if err != nil {
 		return ownerwire.PatchPage{}, err
 	}
@@ -478,6 +526,9 @@ func (s *Service) Dispose(ctx context.Context, src Source, id string, state reco
 	if !presence.ValidSurface(src.Surface) || !presence.ValidSession(src.Session) {
 		return ownerwire.DecideResult{}, refuse(record.CodeDecisionInvalid, "the surface or the session is not well formed")
 	}
+	if err := checkPrincipal(src.Principal); err != nil {
+		return ownerwire.DecideResult{}, err
+	}
 	s.dmu.Lock()
 	defer s.dmu.Unlock()
 	now := s.now()
@@ -490,7 +541,7 @@ func (s *Service) Dispose(ctx context.Context, src Source, id string, state reco
 	if state != record.StateApplied && state != record.StateNotApplied {
 		return ownerwire.DecideResult{}, refuse(record.CodeDecisionInvalid, "an unknown outcome is disposed of as applied or not-applied")
 	}
-	shown, p, err := s.lookup(ctx, id)
+	shown, p, err := s.lookupAs(ctx, src.Principal, id)
 	if err != nil {
 		if isRefusal(err) {
 			return ownerwire.DecideResult{}, err

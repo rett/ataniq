@@ -41,6 +41,15 @@ type fakeRunner struct {
 	// is the command's failure (a model of what the command acts on).
 	gate      func(argv []string) error
 	unitState func(name string) (Output, error)
+	// realPost, when set, answers the post-activation no-AI check
+	// (--phase post) instead of the fakes below: it is the real checker,
+	// run in this process (see env.realNoAI), so its exit status is the
+	// one ah-noaicheck would exit with.
+	realPost func(argv []string) (Output, error)
+	// lastReport is the text the real check printed the last time, and
+	// reports every text it printed, in order.
+	lastReport string
+	reports    []string
 }
 
 const fakeRuleset = "table inet filter {\n}\n"
@@ -78,6 +87,9 @@ func (f *fakeRunner) Run(ctx context.Context, c Command) (Output, error) {
 		}
 	}
 	name := filepath.Base(c.Argv[0])
+	if f.realPost != nil && len(c.Argv) > 2 && c.Argv[1] == "--phase" && c.Argv[2] == CheckPhasePost {
+		return f.realPost(c.Argv)
+	}
 	if f.failPost != "" && len(c.Argv) > 6 && c.Argv[1] == "--phase" && c.Argv[2] == CheckPhasePost && c.Argv[6] == f.failPost {
 		return Output{Stderr: []byte(name + " said no")}, fmt.Errorf("%s: exit status 1", name)
 	}
@@ -193,6 +205,10 @@ type env struct {
 	// every outcome that command left owed, as one who saw its output
 	// would (see ackSeen).
 	keepOwed bool
+	// noAIEntries, when set, is how many entries the real no-AI check of
+	// realNoAI may list before its budget is spent (see
+	// noaicheck.Checker.LimitEntries).
+	noAIEntries int64
 }
 
 func newEnv(t *testing.T) *env {

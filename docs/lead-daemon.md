@@ -66,7 +66,7 @@ imports the injection library's message rules.
 
 | Package or command | What it is | What the daemon does with it today |
 | --- | --- | --- |
-| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `run`, `status`, `version`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
+| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run`, `status`, `version`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
 | [`internal/leaddaemon`](../internal/leaddaemon/doc.go) | Start-up order, shutdown, exit codes, the status handler and the status client. | All of it. |
 | [`internal/clientapi`](../internal/clientapi/doc.go) | The client protocol `ataniq.client/1`: socket, server, client. | Serves `hello` and `status`. |
 | [`internal/leadregistry`](../internal/leadregistry/doc.go) | The durable journal of lead roles. | Opens it and reads it. The reconcile at start writes what it finds about a role; nothing defines a role or launches one. |
@@ -106,6 +106,7 @@ The command is Linux only. On another platform it prints that and exits 1.
 ```text
 ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
 ataniqd project-home --state-dir DIR --home self|AUTHORITY PROJECT
+ataniqd identity export [--state-dir DIR]
 ataniqd run [--state-dir DIR] [--runtime-dir DIR] [--owner-channel [--seat-gate ADDR]]
 ataniqd status [--socket PATH] [--json]
 ataniqd version
@@ -120,6 +121,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
+| `identity export --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The initialized state folder whose identity is printed. |
 | `run --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The state folder. |
 | `run --runtime-dir DIR` | `$XDG_RUNTIME_DIR/ataniq` | The folder that holds `daemon.sock`. |
 | `run --owner-channel` | off | Tagged build only (tag `ataniq_ownerchannel`): serve the owner connection. See [the owner channel](#the-owner-channel-tagged-build-only). |
@@ -237,6 +239,26 @@ completed. It writes no log file.
 | 21 | `status`: the daemon refused this user. |
 | 22 | `status`: an answer that is not valid, or an error the daemon answered. |
 
+### What `identity export` prints
+
+`ataniqd identity export [--state-dir DIR]` prints the public identity of the
+daemon's state root as one line of JSON, and nothing else, so that a home can
+pin this daemon (see [instance identity](federation.md#instance-identity)):
+
+```text
+{"version":1,"authority":"<64 hex digits>","incarnation":"<32 hex digits>","store":"ataniqd","public_key":"<64 hex digits>"}
+```
+
+`public_key` is the 32 raw bytes of the Ed25519 instance public key as
+lowercase hexadecimal digits, and `authority` is the SHA-256 of
+`ataniq-instance-authority/1` followed by those bytes, so a reader can check
+the one against the other. `store` is the fixed text `ataniqd`. The command
+prints no private byte: it never prints the seed, the key file or the label. It
+changes nothing, takes no lock and works whether or not the daemon
+runs. Run it as the daemon user, never as root (exit 10); the state root
+must be initialized (exit 11 for a missing or damaged identity, with one line
+on standard error and nothing on standard output). Usage errors exit 2.
+
 ### What `status` prints
 
 `ataniqd status` calls `hello` and then `status`, and prints one line for the
@@ -325,6 +347,18 @@ standard error, the STAND-IN banner:
 ```text
 ataniqd: owner channel: STAND-IN door, scratch state: no real approval
 ```
+
+**The desk's decision route is open.** `leaddaemon.OwnerChannel` has a setting,
+`SeatOnly`, that closes the desk's route to a decision: `owner.decide` is then
+refused to every connection, the decider's included, with the code `seat-only`
+and the text "decide on the seat", and the reads, the pairing and the key
+operations stay as they are. No shipped command sets it yet: `ataniqd` never
+sets it, so it is false. Until it does, an owner-channel daemon still accepts
+`owner.decide` from the connection that holds the decider's place. That is any
+process of the same user that wins the place, and an older console, which does
+decide at the desk. The console of this release started with `--daemon` sends no
+`owner.decide` (see [the console guide](terminal-console.md#the-owner-channel-tagged-daemon-only)),
+but that is the console's own behavior, and the daemon does not enforce it.
 
 ### The seat gate
 

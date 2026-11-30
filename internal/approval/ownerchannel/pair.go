@@ -88,10 +88,17 @@ type pairing struct {
 	// authenticator claimed. It is nil for a credential presented without
 	// one, and whenever id is "".
 	claim *credkind.Credential
+	// principal is the principal of the seat that presented the pending
+	// credential, "" for the scratch owner channel's. The owner's confirm at
+	// the desk is what binds the credential to it: it is the attended step,
+	// and the desk shows the credential's words, never a principal a seat
+	// named in what it sent.
+	principal string
 }
 
-// drop forgets the pending credential: its display id and its claim.
-func (p *pairing) drop() { p.id, p.claim = "", nil }
+// drop forgets the pending credential: its display id, its claim and the
+// principal it was presented for.
+func (p *pairing) drop() { p.id, p.claim, p.principal = "", nil, "" }
 
 func (s *Service) initPairing() {
 	s.pr.p = seatpair.NewPairing(s.cfg.PairRand, func() time.Time { return s.pr.at })
@@ -297,6 +304,9 @@ func (s *Service) PairPresent(ctx context.Context, src Source, p ownerwire.SeatP
 	if !presence.ValidSession(src.Session) {
 		return ownerwire.SeatPairResult{}, refuse(record.CodeRecordInvalid, "the session is not well formed")
 	}
+	if err := checkPrincipal(src.Principal); err != nil {
+		return ownerwire.SeatPairResult{}, err
+	}
 	if _, err := ownerwire.EncodeSeatPairParams(p); err != nil {
 		return ownerwire.SeatPairResult{}, refuse(record.CodeRecordInvalid, "the parameters are not valid for this operation")
 	}
@@ -355,7 +365,7 @@ func (s *Service) PairPresent(ctx context.Context, src Source, p ownerwire.SeatP
 			return ownerwire.SeatPairResult{}, ErrCredentialInvalid
 		}
 	}
-	s.pr.id, s.pr.claim = id, claim
+	s.pr.id, s.pr.claim, s.pr.principal = id, claim, src.Principal
 	s.pr.ends = now.Add(seatpair.PendingLifetime)
 	return ownerwire.SeatPairResult{Words: append([]string(nil), fp[:]...)}, nil
 }
@@ -409,12 +419,12 @@ func (s *Service) PairConfirm(ctx context.Context, src Source, p ownerwire.PairP
 	default:
 		return ownerwire.KeyItem{}, fmt.Errorf("ownerchannel: the pairing could not be confirmed: %w", err)
 	}
-	claim := s.pr.claim
+	claim, principal := s.pr.claim, s.pr.principal
 	s.pr.live = false
 	s.pr.drop()
 	key := ownerjournal.NewKey{
 		CredentialID: cred.ID, PublicKey: cred.SPKI, Kind: cred.Kind, PairedAt: cred.PairedAt.Round(0),
-		Words: cred.Fingerprint().String(),
+		Words: cred.Fingerprint().String(), Principal: principal,
 	}
 	// The claim is the confirmed credential's: PairPresent kept it with the
 	// credential it made pending, and the pending id named that one.
@@ -424,7 +434,7 @@ func (s *Service) PairConfirm(ctx context.Context, src Source, p ownerwire.PairP
 	}
 	stored, err := ks.AddKey(key)
 	if err != nil {
-		s.notice("a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
+		s.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
 		return ownerwire.KeyItem{}, keysErr(err)
 	}
 	return keyItem(stored), nil

@@ -184,24 +184,43 @@ func ProveEnrollment(key ed25519.PrivateKey, e Enrollment) ([]byte, error) {
 
 type mutationRecord struct {
 	recordHeader
-	ID                string      `json:"id"`
-	Expected          stateRecord `json:"expected"`
-	SessionPublicKey  string      `json:"session_public_key,omitempty"`
-	Next              *headRecord `json:"next,omitempty"`
-	DispositionDigest string      `json:"disposition_digest,omitempty"`
+	ID                string         `json:"id"`
+	Expected          stateRecord    `json:"expected"`
+	SessionPublicKey  string         `json:"session_public_key,omitempty"`
+	Next              *headRecord    `json:"next,omitempty"`
+	DispositionDigest string         `json:"disposition_digest,omitempty"`
+	BootID            string         `json:"boot_id,omitempty"`
+	Launch            *launchRecord  `json:"launch_head,omitempty"`
+	Reclaim           *reclaimRecord `json:"reclaim,omitempty"`
 }
 
 func mutationBody(op, keyID string, m Mutation, session []byte, next *assignment.Checkpoint, disposition string) ([]byte, error) {
+	return mutationBodyX(op, keyID, m, session, next, disposition, extras{})
+}
+
+func mutationBodyX(op, keyID string, m Mutation, session []byte, next *assignment.Checkpoint, disposition string, x extras) ([]byte, error) {
 	if m.ID == (ID{}) || !validState(m.Expected) {
 		return nil, &Reason{Kind: InvalidRequest}
 	}
 	r := mutationRecord{recordHeader: recordHeader{1, op, m.Expected.Slot.Witness, keyID}, ID: idString(m.ID), Expected: recordState(m.Expected)}
+	if err := x.check(op, session); err != nil {
+		return nil, err
+	}
 	switch op {
-	case "claim":
+	case "claim", "reclaim":
 		if len(session) != ed25519.PublicKeySize {
 			return nil, &Reason{Kind: InvalidRequest}
 		}
 		r.SessionPublicKey = base64.RawURLEncoding.EncodeToString(session)
+		if x.launch != nil {
+			r.BootID, r.Launch = x.boot, x.launch.record()
+		}
+		if q := x.reclaim; q != nil {
+			r.Reclaim = &reclaimRecord{q.Counter, q.BootID, q.Class, processRecord(q.Process),
+				localRecord{q.Local.RootDigest, q.Local.Stage, *q.Local.Launch.record()}}
+		}
+	case "yield":
+		r.Launch = x.launch.record()
 	case "advance":
 		if next == nil || !textOK(next.Authority) || !textOK(next.Incarnation) || !textOK(next.Store) || !textOK(next.LedgerID) || !digestOK(next.Digest) {
 			return nil, &Reason{Kind: InvalidRequest}
@@ -243,6 +262,9 @@ type ackRecord struct {
 	ID            string      `json:"id"`
 	RequestDigest string      `json:"request_digest"`
 	Result        stateRecord `json:"result"`
+	// LeaseSeconds is L. Only the receipts of the new claim form and of a
+	// reclaim carry it, so every older receipt keeps its exact bytes.
+	LeaseSeconds uint64 `json:"lease_seconds,string,omitempty"`
 }
 type readRecord struct {
 	recordHeader
@@ -279,6 +301,7 @@ type Acknowledgement struct {
 	ID                               ID
 	RequestDigest, PredecessorDigest string
 	State                            State
+	LeaseSeconds                     uint64 // zero unless the receipt carries L
 }
 
 func VerifyReceipt(pin ed25519.PublicKey, r Receipt) (Acknowledgement, error) {
@@ -295,7 +318,7 @@ func verifyReceipt(pin ed25519.PublicKey, keyID string, r Receipt) (Acknowledgem
 		return Acknowledgement{}, &Reason{Kind: InvalidRequest}
 	}
 	switch a.Operation {
-	case "enroll", "claim", "advance", "release", "retire":
+	case "enroll", "claim", "advance", "release", "retire", "yield", "reclaim":
 	default:
 		return Acknowledgement{}, &Reason{Kind: InvalidRequest}
 	}
@@ -318,7 +341,7 @@ func verifyReceipt(pin ed25519.PublicKey, keyID string, r Receipt) (Acknowledgem
 	if !validState(state) {
 		return Acknowledgement{}, &Reason{Kind: InvalidRequest}
 	}
-	return Acknowledgement{a.Operation, id, a.RequestDigest, prior, state}, nil
+	return Acknowledgement{a.Operation, id, a.RequestDigest, prior, state, a.LeaseSeconds}, nil
 }
 
 // VerifyView authenticates the challenge, state and optional historical

@@ -1,0 +1,379 @@
+package deskcontrol
+
+import (
+	"encoding/hex"
+	"io"
+	"slices"
+	"sync"
+	"time"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/clientapi"
+)
+
+// Window is a control window as the package holds it. The slices of a
+// Window returned by a method are copies.
+type Window struct {
+	Principal Principal
+	// Conn is the control connection the window belongs to.
+	Conn ConnID
+	// Epoch is the window epoch.
+	Epoch uint64
+	// Targets are the targets of the window, each at its launch ID, in the
+	// order the request named them.
+	Targets []TargetRef
+	// Ops are the operations the window allows.
+	Ops              []Op
+	OpenedAt         time.Time
+	IdleDeadline     time.Time
+	AbsoluteDeadline time.Time
+	// Effects counts the operations that had an effect on a lead.
+	Effects int
+}
+
+// RequestInfo is a request that waits for a decision, with what a card is
+// built from.
+type RequestInfo struct {
+	ID        RequestID
+	Kind      RequestKind
+	Principal Principal
+	Conn      ConnID
+	// ConnHash is [HashConn] of Conn.
+	ConnHash string
+	// ConnOpened is when the control connection opened.
+	ConnOpened time.Time
+	Nonce      string
+	// Code is the short code of the card. It is for the card and the
+	// console's frame only; it is in no [Event].
+	Code    string
+	Targets []TargetRef
+	Ops     []Op
+	// Epoch is the window epoch a renewal is bound to; zero for a window.
+	Epoch     uint64
+	Requested time.Time
+	ExpiresAt time.Time
+}
+
+// Closed says when the last window of a principal closed, and why.
+type Closed struct {
+	At     time.Time
+	Reason CloseReason
+}
+
+// State is what the package holds of one principal, for a card or a banner.
+type State struct {
+	Locked   bool
+	LockedBy string
+	BrakeOff bool
+	// Conn is the live control connection, valid when HasConn.
+	Conn       ConnID
+	HasConn    bool
+	ConnOpened time.Time
+	// Views is the number of view streams that opened under the connection.
+	Views      int
+	Window     *Window
+	Pending    *RequestInfo
+	LastClosed *Closed
+}
+
+// Desk is the control state of the managed desk's principals. The zero Desk
+// is not usable; make one with [New]. A Desk is safe for concurrent use, and
+// every call is serialized by one mutex.
+type Desk struct {
+	now     func() time.Time
+	rand    io.Reader
+	dir     Directory
+	sends   Sends
+	sink    func(Event)
+	endConn func(Principal, ConnID)
+	ops     []Op
+	lim     Limits
+	coder   *controlcard.Coder
+
+	mu    sync.Mutex
+	pr    map[Principal]*principal
+	after []func()
+	seq   uint64
+}
+
+type principal struct {
+	p        Principal
+	locked   bool
+	lockedBy string
+	brakeOff bool
+
+	conn *controlConn
+	// epoch is the last window epoch drawn for the principal. It only rises.
+	epoch   uint64
+	window  *window
+	pending *request
+	last    *Closed
+
+	requests  []time.Time // window requests, for the hourly cap
+	brakes    []time.Time // brake stops, for the hourly cap
+	brakeLast map[Target]time.Time
+}
+
+type controlConn struct {
+	id     ConnID
+	opened time.Time
+	// views are the view streams that opened, by their own ID.
+	views map[ConnID]struct{}
+	// tokens are the view tokens issued and not yet used.
+	tokens map[string]Target
+}
+
+type window struct {
+	conn     ConnID
+	epoch    uint64
+	targets  []TargetRef
+	ops      []Op
+	opened   time.Time
+	idle     time.Time
+	absolute time.Time
+	effects  int
+}
+
+type request struct {
+	id        RequestID
+	kind      RequestKind
+	conn      ConnID
+	nonce     string
+	code      string
+	targets   []TargetRef
+	ops       []Op
+	epoch     uint64
+	requested time.Time
+	expires   time.Time
+}
+
+// New makes a Desk. It fails when a required field of cfg is missing or a
+// limit is negative.
+func New(cfg Config) (*Desk, error) {
+	switch {
+	case cfg.Now == nil:
+		return nil, errNilClock
+	case cfg.Rand == nil:
+		return nil, errNilRandom
+	case cfg.Directory == nil:
+		return nil, errNilDirectory
+	case cfg.EndConn == nil:
+		return nil, errNilEndConn
+	}
+	lim, err := cfg.Limits.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	ops := slices.Clone(cfg.Ops)
+	if len(ops) == 0 {
+		ops = []Op{OpStop, OpStart}
+	}
+	return &Desk{
+		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
+		endConn: cfg.EndConn, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
+		pr: map[Principal]*principal{},
+	}, nil
+}
+
+// lock takes the mutex.
+func (d *Desk) lock() { d.mu.Lock() }
+
+// unlock releases the mutex and then runs what the call queued: the events,
+// the holds and the connection ends, in the order they were queued.
+func (d *Desk) unlock() {
+	posted := d.after
+	d.after = nil
+	d.mu.Unlock()
+	for _, f := range posted {
+		f()
+	}
+}
+
+// post queues f to run after the lock is released.
+func (d *Desk) post(f func()) { d.after = append(d.after, f) }
+
+// emit queues an event.
+func (d *Desk) emit(ev Event) {
+	d.seq++
+	ev.Seq = d.seq
+	if d.sink == nil {
+		return
+	}
+	ev.At = d.now()
+	sink := d.sink
+	d.post(func() { sink(ev) })
+}
+
+// hold queues a hold of the sends of one epoch.
+func (d *Desk) hold(p Principal, epoch uint64, t Target, why HoldReason) {
+	if d.sends == nil {
+		return
+	}
+	s := d.sends
+	d.post(func() { s.Hold(p, epoch, t, why) })
+}
+
+// endConns queues the end of connections.
+func (d *Desk) endConns(p Principal, ids []ConnID) {
+	end := d.endConn
+	for _, id := range ids {
+		d.post(func() { end(p, id) })
+	}
+}
+
+// state returns the record of p, made when absent.
+func (d *Desk) state(p Principal) *principal {
+	ps := d.pr[p]
+	if ps == nil {
+		ps = &principal{p: p, brakeLast: map[Target]time.Time{}}
+		d.pr[p] = ps
+	}
+	return ps
+}
+
+// random returns n random bytes as hex.
+func (d *Desk) random(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := io.ReadFull(d.rand, b); err != nil {
+		return "", ErrRandomness
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// expire closes what has passed its deadline. It runs at the start of every
+// call that reads or changes a principal, so a deadline is kept even when no
+// timer ran.
+func (d *Desk) expire(ps *principal) {
+	now := d.now()
+	if ps.pending != nil && !now.Before(ps.pending.expires) {
+		d.withdraw(ps, "expired")
+	}
+	if w := ps.window; w != nil {
+		switch {
+		case !now.Before(w.absolute):
+			d.closeWindow(ps, CloseAbsolute)
+		case !now.Before(w.idle):
+			d.closeWindow(ps, CloseIdle)
+		}
+	}
+}
+
+// closeWindow closes the window of ps, if one is open, and withdraws the
+// request that waits on it (a renewal; a window request has no window to
+// outlive). The epoch advances first. The queued sends of the epoch become
+// held, for connection-ended with that reason and for window-closed
+// otherwise.
+func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
+	w := ps.window
+	if w == nil {
+		return false
+	}
+	ps.window = nil
+	ps.epoch++
+	ps.last = &Closed{At: d.now(), Reason: why}
+	if ps.pending != nil && ps.pending.kind == KindRenew {
+		d.withdraw(ps, string(why))
+	}
+	held := HoldWindowClosed
+	if why == CloseConnection {
+		held = HoldConnectionEnded
+	}
+	d.hold(ps.p, w.epoch, "", held)
+	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
+	return true
+}
+
+// withdraw drops the pending request of ps, if any.
+func (d *Desk) withdraw(ps *principal, why string) {
+	r := ps.pending
+	if r == nil {
+		return
+	}
+	ps.pending = nil
+	d.emit(Event{Kind: EventWithdrawn, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Reason: why})
+}
+
+// snapshot copies the window of ps.
+func (d *Desk) snapshot(ps *principal) *Window {
+	w := ps.window
+	if w == nil {
+		return nil
+	}
+	return &Window{
+		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects,
+	}
+}
+
+// info copies a pending request of ps.
+func (d *Desk) info(ps *principal, r *request) *RequestInfo {
+	var opened time.Time
+	if ps.conn != nil {
+		opened = ps.conn.opened
+	}
+	return &RequestInfo{
+		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
+		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
+		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires,
+	}
+}
+
+// State returns what the package holds of p. A principal it never heard of
+// has the zero State.
+func (d *Desk) State(p Principal) State {
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil {
+		return State{}
+	}
+	d.expire(ps)
+	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, Window: d.snapshot(ps)}
+	if ps.conn != nil {
+		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
+	}
+	if ps.pending != nil {
+		st.Pending = d.info(ps, ps.pending)
+	}
+	if ps.last != nil {
+		c := *ps.last
+		st.LastClosed = &c
+	}
+	return st
+}
+
+// Sweep closes every window and withdraws every request that is past its
+// deadline. The daemon calls it when [Desk.NextWake] comes.
+func (d *Desk) Sweep() {
+	d.lock()
+	defer d.unlock()
+	for _, ps := range d.pr {
+		d.expire(ps)
+	}
+}
+
+// NextWake returns the earliest deadline of any window or request, and false
+// when there is none. It is when the daemon next calls [Desk.Sweep].
+func (d *Desk) NextWake() (time.Time, bool) {
+	d.lock()
+	defer d.unlock()
+	var next time.Time
+	found := false
+	note := func(t time.Time) {
+		if !found || t.Before(next) {
+			next, found = t, true
+		}
+	}
+	for _, ps := range d.pr {
+		if w := ps.window; w != nil {
+			note(w.idle)
+			note(w.absolute)
+		}
+		if ps.pending != nil {
+			note(ps.pending.expires)
+		}
+	}
+	return next, found
+}
+
+var _ clientapi.ControlGate = (*Desk)(nil)

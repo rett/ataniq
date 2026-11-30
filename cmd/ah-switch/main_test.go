@@ -458,3 +458,77 @@ func TestBoot(t *testing.T) {
 		t.Errorf("decisions are not inhibited after boot found current missing: %v", err)
 	}
 }
+
+// resum rewrites SHA256SUMS of the release folder dir over its files as they
+// are now.
+func resum(t *testing.T, dir string) {
+	t.Helper()
+	var lines []string
+	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		if rel == "SHA256SUMS" {
+			return nil
+		}
+		data, _ := os.ReadFile(path)
+		sum := sha256.Sum256(data)
+		lines = append(lines, hex.EncodeToString(sum[:])+"  "+rel)
+		return nil
+	})
+	sort.Strings(lines)
+	write(t, filepath.Join(dir, "SHA256SUMS"), strings.Join(lines, "\n")+"\n", 0o644)
+}
+
+// TestSeatUnitEnvRefusedInRootMode: in --root test mode the switch reads the
+// environment file below the root. A seat.env of the old kind (SEAT_GATE
+// only) fails the shipped seat unit, which takes SEAT_GATE_ARGS, at step 1,
+// with nothing run, imported or moved, in a dry run and in a real one; once
+// SEAT_GATE_ARGS is added the same command switches.
+func TestSeatUnitEnvRefusedInRootMode(t *testing.T) {
+	root := t.TempDir()
+	t.Cleanup(func() { makeWritableAll(root) })
+	health := filepath.Join(t.TempDir(), "health")
+	write(t, health, "#!/bin/sh\nexit 0\n", 0o755)
+	hostStops(t, root, health)
+	os.MkdirAll(filepath.Join(root, switcher.BaseDir, "releases"), 0o755)
+	unit, err := os.ReadFile("../../deploy/authority-host/seat/etc/systemd/system/ataniq-seat.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(t.TempDir(), "0015-aaaaaaa")
+	releaseIn(t, in, "0015-aaaaaaa", 15, health)
+	write(t, filepath.Join(in, "etc/systemd/system/ataniq-seat.service"), string(unit), 0o644)
+	resum(t, in)
+	env := filepath.Join(root, "etc/authority-host/seat/seat.env")
+	write(t, env, "SEAT_GATE=203.0.113.20:7443\n", 0o600)
+	fakeNFT(t)
+
+	for _, args := range [][]string{
+		{"--root", root, "--dry", "--from", in, "0015-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--from", in, "0015-aaaaaaa"},
+	} {
+		code, out, errOut := call(args...)
+		if code != switcher.ExitFailed {
+			t.Fatalf("%v: exit %d\n%s%s", args, code, out, errOut)
+		}
+		for _, want := range []string{"step 1/9 verify: FAILED: unit-env-missing", "ataniq-seat.service", "$SEAT_GATE_ARGS", "/etc/authority-host/seat/seat.env"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%v: output lacks %q:\n%s", args, want, out)
+			}
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, switcher.BaseDir, "releases", "0015-aaaaaaa")); err == nil {
+		t.Errorf("the refused release was imported")
+	}
+	if _, err := os.Lstat(filepath.Join(root, switcher.BaseDir, "current")); err == nil {
+		t.Errorf("current exists after a refused switch")
+	}
+
+	write(t, env, "SEAT_GATE=203.0.113.20:7443\nSEAT_GATE_ARGS=\"--gate 203.0.113.20:7443 --gate-pin-file /etc/authority-host/seat/gate.pin\"\n", 0o600)
+	code, out, errOut := call("--root", root, "--allow-exec", "--from", in, "0015-aaaaaaa")
+	if code != switcher.ExitOK {
+		t.Fatalf("after SEAT_GATE_ARGS was added: exit %d\n%s%s", code, out, errOut)
+	}
+}

@@ -1,0 +1,22 @@
+// Package deskgrid is what the desk broker and its renderers say to each
+// other, and what the broker does with it before anything reaches the screen.
+//
+// A desk renderer reads lead output, which is hostile text, and may be taken
+// over. The broker, which holds the control connection, therefore never parses
+// that output and never trusts the renderer's picture of it. Three pipes join
+// them: framed lead bytes go to the renderer ([WriteFrame], [ReadFrame]), a
+// grid of cells comes back ([EncodeGrid], [DecodeGrid]), and the renderer's
+// stderr is a bounded log. The grid carries no escape sequence and no width:
+// a cell is one printable rune, two colours and a set of attributes, each
+// checked on decoding, and a grid that breaks a rule is refused as a whole.
+//
+// The broker lays a grid out itself ([Draw]): it measures every rune with its
+// own table, clips the picture to the pane it gave that renderer (not to the
+// terminal), moves the cursor explicitly to the start of each row, and writes
+// only the few sequences it builds from validated numbers. A renderer that
+// lies about widths or sizes can spoil its own pane and nothing outside it.
+// Text that comes from the daemon in other frames, and that a lead may have
+// written, passes through [FilterText] before it is drawn.
+//
+// The package has no file, process or network access.
+package deskgrid

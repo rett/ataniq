@@ -107,7 +107,8 @@ func parseRead(b []byte, wid, op string) (cp.ReadRequest, uint64, error) {
 // happened after commit. Its diagnostic never goes on the wire.
 var categories = []error{cp.ErrNotApplied, cp.ErrRefused, cp.ErrStale, cp.ErrRetired, cp.ErrCapacity, cp.ErrUnavailable, cp.ErrUnknownOutcome}
 var reasons = []cp.ReasonKind{cp.InvalidRequest, cp.Unauthorized, cp.HomeMismatch, cp.KeyRoleConflict, cp.NotEnrolled, cp.MutationConflict,
-	cp.Superseded, cp.PredecessorMismatch, cp.SessionConflict, cp.EnrollmentConflict, cp.CounterExhausted, cp.InvalidSuccessor}
+	cp.Superseded, cp.PredecessorMismatch, cp.SessionConflict, cp.EnrollmentConflict, cp.CounterExhausted, cp.InvalidSuccessor,
+	cp.PolicyOff, cp.LeaseLive, cp.CapReached, cp.ClassMismatch, cp.LaunchHeadBehind, cp.HoldUnacknowledged, cp.NoticeNotReady, cp.ReclaimsChanged}
 
 func errorCode(err error) string {
 	if errors.Is(err, cp.ErrUnknownOutcome) {
@@ -146,4 +147,6 @@ var operation = [...]string{
 	frame.Settle: "settle", frame.OwnerSettle: "settle", frame.Connect: "connect", frame.Read: "read", frame.PendingRead: "pending_read", frame.OwnerRead: "read",
 	frame.Claim: "claim", frame.Advance: "advance", frame.Enroll: "enroll",
 	frame.Release: "release", frame.Retire: "retire",
+	frame.SessionRead: cp.OpSessionRead, frame.Yield: "yield", frame.Reclaim: "reclaim",
+	frame.OwnerPolicy: "policy-set", frame.OwnerReclaimAck: "reclaim-ack", frame.OwnerSlotStatus: cp.OpSlotStatus,
 }

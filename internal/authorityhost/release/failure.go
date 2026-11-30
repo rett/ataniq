@@ -101,7 +101,7 @@ var reasons = map[string]string{
 	CodeOut:        "the output folder is not usable",
 	CodeSrc:        "the source folder lacks etc/ or share/",
 
-	CodeBaselineArgs:  "baseline needs --src, --units, --ports, --packages and --nft",
+	CodeBaselineArgs:  "baseline needs --src, --units, --ports and --nft (--packages is optional: the package allowlist is empty by rule)",
 	CodeStamp:         "the stamp is not 1 to 128 bytes of letters, digits, spaces and ._:+-",
 	CodeInputNotFile:  "an input file is not a regular file that can be read",
 	CodeInputTooLarge: "an input file is over 2 MiB",

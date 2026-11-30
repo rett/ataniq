@@ -1,0 +1,266 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"image/color"
+	"io"
+	"os"
+	"strconv"
+	"unicode/utf8"
+
+	"ataniq/internal/sandboxfilter"
+	"ataniq/internal/terminalconsole/deskgrid"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/vt"
+	"golang.org/x/sys/unix"
+)
+
+// Exit codes of a renderer. The broker tells a missing confinement from any
+// other failure by them; nothing a renderer writes is shown as text.
+const (
+	renderOK         = 0
+	renderFailed     = 1
+	renderNoConfine  = 3
+	renderBadDescrip = 4
+)
+
+// minLandlockABI is the Landlock ABI the build requires. The renderer asks
+// for every file right the kernel knows and grants none, and ABI 1 already
+// handles open, read, write, execute and every create, remove and link right;
+// the AI host's kernel is checked by the account kit.
+const minLandlockABI = 1
+
+// renderDeps are the renderer's steps that touch the process, so that a test
+// can show it does not read a byte when one of them refuses.
+type renderDeps struct {
+	// checkFDs refuses a start whose descriptors are not exactly the three it
+	// was given: lead bytes in, grid out, log out.
+	checkFDs func() error
+	// confine makes the process unable to open anything or start anything.
+	confine func() error
+}
+
+// renderMain is the renderer of a process: the broker's own binary, re-executed
+// with the argument render and its three pipes.
+func renderMain() int {
+	return runRenderer(os.Stdin, os.Stdout, os.Stderr, renderDeps{checkFDs: checkDescriptors, confine: confine})
+}
+
+// checkDescriptors refuses a process that holds any descriptor but 0, 1 and 2,
+// or whose three are not pipes. A broker opens everything close-on-exec and
+// starts a renderer with exactly three; a renderer that finds more refuses
+// rather than run with a socket or a file it was not meant to have. The
+// folder listing's own descriptor is not counted.
+func checkDescriptors() error {
+	// The raw calls keep the listing from starting the runtime's poller, which
+	// would hold descriptors of its own.
+	own, err := unix.Open("/proc/self/fd", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	var names []string
+	buf := make([]byte, 4096)
+	for {
+		n, err := unix.ReadDirent(own, buf)
+		if err != nil {
+			unix.Close(own)
+			return err
+		}
+		if n <= 0 {
+			break
+		}
+		_, _, names = unix.ParseDirent(buf[:n], -1, names)
+	}
+	unix.Close(own)
+	for _, name := range names {
+		if name == "." || name == ".." {
+			continue
+		}
+		n, err := strconv.Atoi(name)
+		if err != nil {
+			return fmt.Errorf("descriptor %q", name)
+		}
+		if n > 2 && n != own {
+			return fmt.Errorf("descriptor %d is open", n)
+		}
+	}
+	for fd := 0; fd <= 2; fd++ {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return fmt.Errorf("descriptor %d: %v", fd, err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFIFO {
+			return fmt.Errorf("descriptor %d is not a pipe", fd)
+		}
+	}
+	return nil
+}
+
+// confine is the renderer's confinement, in this order: the process becomes
+// non-dumpable, Landlock takes away the file system, and the seccomp allow
+// list takes everything else. It is the only code that does this; a renderer
+// that cannot do all of it does not run: there is no fallback to seccomp alone.
+// The seccomp program is built for this process's own ID and refuses prctl, so
+// the dumpable flag is set first.
+func confine() error {
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return fmt.Errorf("dumpable: %w", err)
+	}
+	if _, err := sandboxfilter.RestrictFiles(minLandlockABI); err != nil {
+		return fmt.Errorf("landlock: %w", err)
+	}
+	program, err := sandboxfilter.RendererProgram(os.Getpid())
+	if err != nil {
+		return err
+	}
+	return sandboxfilter.Install(program)
+}
+
+// runRenderer reads frames from in, keeps one terminal picture, and writes a
+// grid to out after each frame. Its confinement is installed before it reads
+// the first byte; if it cannot be, nothing is read and the exit code says so.
+// The log gets short fixed messages only: it is bounded by the broker and never
+// shown as text. It returns the exit code.
+func runRenderer(in io.Reader, out, logw io.Writer, d renderDeps) int {
+	logf := func(format string, args ...any) { fmt.Fprintf(logw, "render: "+format+"\n", args...) }
+	if err := d.checkFDs(); err != nil {
+		logf("descriptors: %v", err)
+		return renderBadDescrip
+	}
+	// The picture exists, with the goroutine that drains its replies, before
+	// the confinement: both only allocate and schedule.
+	p := newPicture(24, 80)
+	defer func() { p.close() }()
+	if err := d.confine(); err != nil {
+		logf("confinement missing: %v", err)
+		return renderNoConfine
+	}
+	for {
+		f, err := deskgrid.ReadFrame(in)
+		if errors.Is(err, io.EOF) {
+			return renderOK
+		}
+		if err != nil {
+			logf("frame: %v", err)
+			return renderFailed
+		}
+		switch f.Kind {
+		case deskgrid.KindBytes:
+			p.write(f.Payload)
+		case deskgrid.KindResize:
+			rows, cols, _ := deskgrid.ParseResize(f.Payload)
+			p.resize(rows, cols)
+		case deskgrid.KindReset:
+			p.reset()
+		}
+		if err := deskgrid.EncodeGrid(out, p.grid()); err != nil {
+			logf("grid: %v", err)
+			return renderFailed
+		}
+	}
+}
+
+// picture is the renderer's one terminal.
+type picture struct {
+	rows, cols int
+	emu        *vt.Emulator
+}
+
+func newPicture(rows, cols int) *picture {
+	p := &picture{rows: rows, cols: cols}
+	p.start()
+	return p
+}
+
+// start makes the emulator and drains what it answers to a query in the lead's
+// output: the answers go nowhere.
+func (p *picture) start() {
+	e := vt.NewEmulator(p.cols, p.rows)
+	p.emu = e
+	go io.Copy(io.Discard, e)
+}
+
+func (p *picture) close() { p.emu.Close() }
+
+func (p *picture) write(b []byte) { p.emu.Write(b) }
+
+func (p *picture) resize(rows, cols int) {
+	p.rows, p.cols = rows, cols
+	p.emu.Resize(cols, rows)
+}
+
+func (p *picture) reset() {
+	p.emu.Close()
+	p.start()
+}
+
+// grid reads the screen as a grid the broker will accept: one printable rune a
+// cell, the first rune of a cell's cluster (a rune that may not be shown is
+// the replacement character), the cell a wide rune covers left out, colours
+// from the closed set and the attributes the format has. Nothing is sent that
+// the lead could use to move the cursor, set a title, a link or a clipboard.
+func (p *picture) grid() *deskgrid.Grid {
+	g := &deskgrid.Grid{Rows: make([][]deskgrid.Cell, 0, p.rows)}
+	for y := range p.rows {
+		row := make([]deskgrid.Cell, 0, p.cols)
+		skip := false
+		for x := range p.cols {
+			c := p.emu.CellAt(x, y)
+			if skip {
+				skip = false
+				if c == nil || c.Content == "" {
+					continue
+				}
+			}
+			cell := deskgrid.Cell{Rune: ' '}
+			if c != nil {
+				if r, _ := utf8.DecodeRuneInString(c.Content); c.Content != "" {
+					cell.Rune = deskgrid.FilterRune(r)
+				}
+				cell.FG, cell.BG = convertColor(c.Style.Fg), convertColor(c.Style.Bg)
+				cell.Attrs = convertAttrs(c.Style)
+				skip = c.Width == 2
+			}
+			row = append(row, cell)
+		}
+		g.Rows = append(g.Rows, row)
+	}
+	return g
+}
+
+func convertColor(c color.Color) deskgrid.Color {
+	switch c := c.(type) {
+	case nil:
+		return deskgrid.Default
+	case ansi.BasicColor:
+		return deskgrid.Indexed(uint8(c))
+	case ansi.IndexedColor:
+		return deskgrid.Indexed(uint8(c))
+	case color.RGBA:
+		return deskgrid.RGB(c.R, c.G, c.B)
+	}
+	r, g, b, _ := c.RGBA()
+	return deskgrid.RGB(uint8(r>>8), uint8(g>>8), uint8(b>>8))
+}
+
+func convertAttrs(s uv.Style) deskgrid.Attrs {
+	var a deskgrid.Attrs
+	for _, m := range [...]struct {
+		from uint8
+		to   deskgrid.Attrs
+	}{
+		{uv.AttrBold, deskgrid.Bold}, {uv.AttrFaint, deskgrid.Faint}, {uv.AttrItalic, deskgrid.Italic},
+		{uv.AttrBlink, deskgrid.Blink}, {uv.AttrReverse, deskgrid.Reverse}, {uv.AttrStrikethrough, deskgrid.Strike},
+	} {
+		if s.Attrs&m.from != 0 {
+			a |= m.to
+		}
+	}
+	if s.Underline != 0 {
+		a |= deskgrid.Underline
+	}
+	return a
+}

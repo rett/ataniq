@@ -435,17 +435,32 @@ func (s *server) lingerClose(conn net.Conn) {
 
 func (s *server) serveConn(ctx context.Context, conn net.Conn) {
 	br := bufio.NewReaderSize(conn, 4096)
+	cs := connStateFrom(ctx)
+	if cs != nil && cs.m.gate != nil {
+		kind, ok := s.admitDesk(ctx, conn, br, cs)
+		if !ok {
+			return
+		}
+		if kind == KindViewStream {
+			s.serveViewStream(ctx, conn, br, cs)
+			return
+		}
+	}
+	if cs != nil && cs.m.gate != nil {
+		cs.wg.Add(1)
+		go s.runLiveness(ctx, cs)
+		s.serveControl(ctx, conn, br, cs)
+		return
+	}
 	var buf []byte
+	// The idle deadline counts from the end of the previous response.
+	conn.SetReadDeadline(time.Now().Add(s.idle))
 	for {
-		conn.SetReadDeadline(time.Now().Add(s.idle))
 		var tooLarge bool
 		var err error
 		buf, tooLarge, err = readLine(br, buf[:0], MaxRequestBytes)
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() && ctx.Err() == nil {
-				s.counters.idleTimeouts.Add(1)
-			}
+			s.noteReadError(ctx, cs, err)
 			return
 		}
 		if tooLarge {
@@ -456,10 +471,17 @@ func (s *server) serveConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		resp := s.respond(ctx, conn, buf)
-		conn.SetWriteDeadline(time.Now().Add(s.write))
-		if _, err := conn.Write(resp); err != nil {
-			return
+		if cs != nil {
+			if cs.write(resp) != nil {
+				return
+			}
+		} else {
+			conn.SetWriteDeadline(time.Now().Add(s.write))
+			if _, err := conn.Write(resp); err != nil {
+				return
+			}
 		}
+		conn.SetReadDeadline(time.Now().Add(s.idle))
 	}
 }
 

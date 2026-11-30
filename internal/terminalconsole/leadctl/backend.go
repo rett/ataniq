@@ -164,6 +164,36 @@ func (c Control) NotOfferedReason() string {
 // hint then shows the reason in place of the key.
 const ReasonWriterOff = "writer-off"
 
+// The reasons of a directory row's controls. A row of a managed home (HomeID
+// set) is for display on this role-addressed backend: no control of it is ever
+// offered, and the backend's map only chooses which of these words say why. A
+// reason that is not one of them is replaced by ReasonDirectoryRow.
+const (
+	// ReasonReadOnlyDesk: the desk's principal can only look.
+	ReasonReadOnlyDesk = "read-only-desk"
+	// ReasonNoControlWindow: control can be asked for, and is decided on the
+	// seat.
+	ReasonNoControlWindow = "no-control-window"
+	// ReasonControlUnbuilt: the home offers the operation and this console
+	// does not carry it out.
+	ReasonControlUnbuilt = "control-unbuilt"
+	// ReasonViewerUnbuilt: the home offers a view and this console has no
+	// pane for it yet.
+	ReasonViewerUnbuilt = "viewer-unbuilt"
+	// ReasonNoManagedWriter: a managed lead has no writer attach.
+	ReasonNoManagedWriter = "no-managed-writer"
+	// ReasonDefineAtHome: a managed lead is defined at its home.
+	ReasonDefineAtHome = "define-at-home"
+	// ReasonDirectoryRow: any other control of a directory row.
+	ReasonDirectoryRow = "directory-row"
+)
+
+// directoryReasons is the set of those reasons.
+var directoryReasons = map[string]bool{
+	ReasonReadOnlyDesk: true, ReasonNoControlWindow: true, ReasonControlUnbuilt: true, ReasonViewerUnbuilt: true,
+	ReasonNoManagedWriter: true, ReasonDefineAtHome: true, ReasonDirectoryRow: true,
+}
+
 // OfferAll returns a new offer map in which every control of the view is
 // offered, for a backend that does not negotiate.
 func OfferAll() map[Control]Availability {

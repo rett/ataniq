@@ -385,6 +385,14 @@ Patches, applied in this order to the files of the module as released:
      so that an attach or a resize waits for one slice and not for the whole
      chunk (up to 64 KiB of a read), but the session's output still takes the
      time above.
+16. `vt: make the closed flag atomic` (`emulator.go`, `closed_test.go`).
+   `Emulator.Close` set `closed` while another goroutine was in `Read` (the
+   session pane's renderer drains the emulator's replies with
+   `io.Copy(io.Discard, emulator)` and closes it on a reset and on exit), which
+   is a data race that `go test -race` reports. `closed` is now an
+   `atomic.Bool`; `Read`, `Write` and `Close` behave as before (a second
+   `Close` still returns nil). The fields of the state inventory are unchanged:
+   `closed` stays "not carried".
 
 The patches were not part of v0.1.0 (the version copied); later releases were
 not checked when this copy was made.

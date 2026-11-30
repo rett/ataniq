@@ -429,6 +429,95 @@ are stopped and decisions stay inhibited, see step 4).
    policy (the principal is never discovered from the signature, so another
    identity of a shared signers file cannot authorize a release). Then
    `MANIFEST` must match the id and the command lists must parse.
+   Last, in a switch forward, comes the unit environment check: for each
+   service unit of the release, the switch reads the variables its
+   `ExecStart=` (and `ExecStartPre=`, `ExecStartPost=`, `ExecReload=`,
+   `ExecStop=`, `ExecStopPost=` and `ExecCondition=`) lines refer to
+   (see the rules below for what systemd expands), and the `Environment=`
+   lines, `PassEnvironment=` names and `EnvironmentFile=` files the unit and its drop-ins (the
+   release's and the host's own, see the rules below) name, read as they
+   are on the host, below `--root`. systemd expands a variable
+   nothing sets to nothing and starts the program all the same, so a host
+   whose `seat.env` predates its unit (it still holds `SEAT_GATE` where the
+   unit takes `SEAT_GATE_ARGS`) would fail only when the program exits
+   with a usage error, after the switch has stopped the services. The
+   check refuses that before anything is stopped or moved: `step 1/9 verify:
+   FAILED: unit-env-missing: unit ataniq-seat.service: ExecStart refers to
+   $SEAT_GATE_ARGS, which nothing sets: ...`, naming the unit, the variable
+   and the file to fix. With `--from` the refused release is not imported,
+   so the same command runs again once the file is fixed, and a dry run
+   refuses the same way. The rules:
+   - A variable is set when an `Environment=` line, a `PassEnvironment=`
+     name or a line of an environment file gives it a value; the files are
+     read in the order listed, a later one overriding an earlier one and
+     all of them overriding `Environment=`, which overrides the
+     `PassEnvironment=` names, as systemd does. An empty `Environment=`,
+     `PassEnvironment=` or `EnvironmentFile=` line drops what came before it
+     in its own list only: an empty `Environment=` keeps the
+     `PassEnvironment=` names, and an empty `PassEnvironment=` keeps what
+     `Environment=` gave.
+     The check reads names and whether a value is empty, never a value, and
+     prints no value.
+   - The host's drop-ins are those systemd applies to the unit: the `*.conf`
+     files of `UNIT.d`, of the prefix folders (`ataniq-.service.d` for
+     `ataniq-seat.service`) and of the type's `service.d`, each in
+     `/etc/systemd/system`, `/run/systemd/system`,
+     `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system` and
+     `/lib/systemd/system`. A file of the same name in an earlier folder
+     (the unit's own before the prefix and the type, `/etc` before `/run`
+     before `/usr`) hides the later one, and a file of the host replaces a
+     release drop-in of the same name; the files are applied in the order of
+     their names.
+   - The check does not read the environment of the manager itself:
+     `DefaultEnvironment=` of `system.conf` and its drop-ins and what
+     `systemctl set-environment` set are state of the running manager. A
+     variable that only they give is refused, and the refusal says in its
+     "where looked" part that the environment of the manager is not read: give
+     the variable in an environment file or an `Environment=` line of a drop-in
+     instead.
+   - A symbolic link on the way to an environment file or a drop-in is
+     followed as systemd follows it, one component at a time inside `--root`:
+     an absolute target starts again at the root, and `..` stops at it. A
+     drop-in linked to `/dev/null` is masked: it sets nothing and hides a
+     drop-in of the release with the same name, and an `EnvironmentFile=`
+     that ends at `/dev/null` is an empty file. A link whose target climbs
+     above the root (only possible with `--root`), or a loop of links, is
+     refused as unreadable, naming the path.
+   - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
+     as one that is missing is: the program gets nothing either way. A unit
+     declares a variable it takes optionally with a comment line of its
+     own, which systemd ignores: `# ah-switch-optional-env: NAME [NAME ...]`.
+     An optional variable may be empty and may be absent, since systemd
+     expands both to nothing. The seat's unit declares `SEAT_NOTIFY_ARGS`
+     so, which is why the owner leaves it empty or absent with named gate
+     entries.
+   - An `EnvironmentFile=` whose path begins with `-` is optional: when it
+     is missing, or cannot be resolved or read for any reason (a folder, a
+     relative path, a link that leaves the root, a permission), it sets
+     nothing and is not refused by itself, as systemd ignores it. A required
+     one that is missing sets nothing too, and the message names it; a
+     required one that cannot be read is refused as unreadable. A glob may
+     stand in any component of the path (`/etc/app*/x.env`) and is matched
+     on the host; a wildcard does not match a name that begins with a dot,
+     nor a folder. A path with a specifier other than `%%` cannot be
+     resolved: the check says so and refuses no variable of that unit.
+   - An environment file is read as systemd reads it: blank lines and lines
+     starting with `#` or `;` are skipped, a line is `NAME=VALUE`, and a
+     value may be quoted (across lines) with `'` or `"` when the quote
+     stands at its start or right after a closing quote. A quote further in
+     (`NOTE=owner's host`) is an ordinary byte and hides no line below it.
+   - Only what systemd expands is counted. The line is split into words
+     first: `$NAME` counts when it is the whole word (quotes removed), and
+     `${NAME}` anywhere in a word. `--opt=$NAME` is not expanded by systemd,
+     and a command run through a shell (`/bin/sh -c 'exec app $NAME'`) is one
+     word the shell expands itself, so neither is counted. A line whose
+     executable has the prefix `:` is not expanded at all and is skipped.
+   - The variables systemd sets for a service itself (`$MAINPID`, `$HOME`,
+     `$USER`, `$INVOCATION_ID`, `$RUNTIME_DIRECTORY` and the like) need no
+     source, and `$$` is a literal dollar sign.
+   - A rollback is never refused for it: the old release goes back to a host
+     that may have moved on, so what the check finds is printed as
+     `unit environment: WARNING: ...` and the rollback goes on.
 2. **counter**: the counter must be above the highest ever attempted
    (`highest-counter`) and above every counter the host shows besides it:
    the releases `current` and `previous` point at, the counter of the last
@@ -892,8 +981,30 @@ Before it, a requalification ran only while a journal was open.
   its own record, which it reads back first: `result: ok; current -> ID,
   qualified since the boot`, exit 0. Every boot does all of it again; a
   qualification is never carried over from an earlier boot.
+- Any finding stops decisions at boot. The no-AI check is the last step of
+  the qualification, and it must exit 0 (see "The classification" under "The
+  no-AI check"). A finding is what the check found (an agent binary,
+  installer or runtime, credential path, provider-key variable in a profile,
+  a unit or an environment file, running agent process, forbidden package,
+  or an enabled unit, listening port, firewall difference or outbound proxy
+  target that the release's lists do not allow) and **every incomplete
+  result**: a check that did not finish or could not see a place (the budget
+  of entries, bytes, time, memory or nesting spent, a walk stopped by its
+  depth, an input that is not a regular file, a process list it cannot use,
+  a file or folder it could not read, parse or resolve, a profile that
+  sources a file by a path it cannot resolve, in a function body too, a
+  policy of the release left unset, a pinned digest without a listing),
+  wherever the place lies. A hit of a kind or name the check does not know
+  is a finding too. **There are no waivers**: the owner fixes the cause of a
+  finding, and the check is a tripwire (see "The classification"). The one
+  thing that is no finding is an installed package that is not in a filled
+  `packages.allow` (a note; the list is empty by rule, so this only arises
+  when it is filled all the same): the check exits 0 and boot qualifies
+  `current` as it does for a clean host. A forward switch, a rollback and a
+  settling fail on a finding exactly as boot does, and pass a note.
 - When any of it fails (a release that no longer verifies and a switch
-  policy that cannot be used included), the inhibit is first rewritten
+  policy that cannot be used included, and a no-AI check that exits with a
+  finding or with any status but 0), the inhibit is first rewritten
   with the failure (`reason` starting `boot: after the boot,`), before
   anything else of it is done; then the host's stop list runs, since the
   reload may have started a service; then the failure is added to
@@ -1270,7 +1381,8 @@ parses; the key is no longer written or used. A dry run writes nothing.
 `package-step-failed`, `package-step-interrupted`, `package-state-unknown`,
 `nft-listing-failed`, `noaicheck-failed`, `validator-failed`, `link-failed`,
 `reload-failed`, `health-failed`, `record-failed`, `stop-list-missing`,
-`stop-list-refused`, `stop-failed`, `provenance-missing`, `provenance-mismatch` or `interrupted`
+`stop-list-refused`, `stop-failed`, `provenance-missing`, `provenance-mismatch`,
+`unit-env-missing` or `interrupted`
 (the full list is in `internal/authorityhost/switcher/failure.go`). `detail`
 adds fixed words and identifiers: a name that holds anything but printable
 ASCII, or a space, is quoted with Go's escapes and every identifier is cut
@@ -1437,22 +1549,27 @@ ah-noaicheck nft-digest FILE
 
 It prints one line per hit, `HIT <kind> <path-or-name> [detail]`, a
 `NOTE` line for what is not a hit (a policy that is not enforced, a
-masked unit, a deferred source), `RUN complete` or
-`RUN incomplete`, and a final `ok` or `FAILED n hit(s)`; `--json` writes
-the same as one JSON object (with `"complete"` and `"phase"`). A field
+masked unit), `RUN complete` or
+`RUN incomplete`, and a final `ok` with no finding or `FAILED n hit(s)` (n
+findings); `--json` writes the same as one JSON object (with `"complete"` and
+`"phase"`, a `class` for each hit, and a `result` of `ok` or `failed`). A field
 that holds anything but printable ASCII is quoted with Go's escapes, so a
 planted file name cannot forge a line. An error message writes every
 path or word that came from the caller (a `--root`, `--release` or
 `--nft-listing` path, a flag as typed) the same way, cut to 512 bytes. It
-never prints a file's content or a variable's value. Exit status: 0
-clean, 1 any hit, 2 a usage error or a read error it cannot continue past
-(a missing or invalid list, a root, listing or release folder it cannot
-open). The program that runs it never shows these lines: `ah-switch` prints
-only that the check failed (`noaicheck-failed`, with `run it by hand to see
-its hits`) and `ah-release check` only a code (`noaicheck-hit`,
-`noaicheck-exit`), so the hits of a refused release are read by running the
-check by hand with the arguments the failing step used (see "Steps", step 4,
-and "Checking a built release").
+never prints a file's content or a variable's value. Every hit is marked:
+`HIT` for a finding, `NOTE` for an unlisted package. Exit status: 0 clean
+(notes allowed); 1 any finding, every incomplete result included (see "The
+classification"); 2 a usage error or a read error it cannot continue past (a
+missing or invalid list, a root, listing or release folder it cannot open).
+There is no other status. A switch, a rollback, `ah-switch boot` and
+`ah-release check` fail on anything but 0 (see "Boot requalification"). The
+program that runs it never shows these lines:
+`ah-switch` prints only that the check failed (`noaicheck-failed`, with `run
+it by hand to see its hits`) and `ah-release check` only a code
+(`noaicheck-hit`, `noaicheck-exit`), so the hits of a refused release are
+read by running the check by hand with the arguments the failing step used
+(see "Steps", step 4, and "Checking a built release").
 
 Every file it opens by name (the lists in `share/`, the `--nft-listing`
 FILE and the `nft-digest` FILE) must be a regular file. Its type is
@@ -1465,6 +1582,75 @@ is never read and never waited on: the run prints
 exits 1 at once. `-` (stdin) stays the streaming interface of a listing.
 The root and release folders are opened as folders only, so a FIFO in
 their place is a read error, not a wait.
+
+### The classification
+
+Every hit is a finding, and the exit status is 1, unless it is a **note**:
+an installed package that is not in a filled `packages.allow` (`NOTE package
+NAME not-allowed`). There is nothing else: no waiver, no notice, no other
+exit status. The owner fixes the cause of a finding.
+
+A finding is what the check found (`binary`, `tool`, `credential`, `env`,
+`process`, `unit`, `port`, `nft`, `proxy` and a forbidden `package`) and
+**every incomplete result**: `HIT incomplete budget` (entries, bytes, time,
+memory, nesting), a walk's `depth`, `HIT incomplete input NAME`, `HIT
+incomplete proc ...`, `proc-access` and `proc-identity`; `HIT unreadable`,
+`HIT unit-link`, `HIT policy`; `HIT incomplete env-source`, `env-syntax`,
+`env-file`, `env-xdg`, `path`, `release-syntax`, `caddy-import`, `caddy-import-depth`
+(an import chain stopped at 8 levels), `packages`, `nft listing-missing`,
+and an entry whose `type`, `no-name` or `header` cannot be found. A source in a function body in a startup file that the
+check cannot resolve is `HIT incomplete env-source FILE` too. A hit of a kind
+or a name the check does not know is a finding: unknown inhibits. Where a
+file lies, and who owns it, makes no incomplete result a lesser one: a shell
+startup file is read in some user's context and can route around any rule that
+depends on where it lives.
+
+The check is a **tripwire** for the owner's own mistakes and for drift. It does
+not stop a local account that wants to hide a tool. What it guarantees is that
+a direct AI finding always stops decisions at boot and fails a switch, and
+that anything the check does not know is a finding.
+
+### After a package update, before a reboot
+
+A package update can add or change a profile snippet or a unit that the check
+cannot read (a `source` of a path built at run time, say), and the boot check
+fails closed: the next boot would stop decisions. So run the boot check dry
+after the update and before the reboot. It is the check the boot unit runs (the
+last step of `ah-switch boot`, see "Boot requalification": the release's own
+`bin/ah-noaicheck`, phase `post`, with a new listing of the firewall), run by
+hand, as root, and it changes nothing:
+
+```
+rel=$(readlink -f /opt/authority-host/current)
+d=$(mktemp -d /root/boot-check.XXXXXX)
+nft list ruleset > "$d/nft-ruleset"
+"$rel/bin/ah-noaicheck" --phase post --root / --release "$rel" --require-policy --nft-listing "$d/nft-ruleset"; echo "exit status $?"
+rm -r "$d"
+```
+
+It prints one line per hit and the exit status:
+
+- `0`: reboot. A `NOTE` line (an unlisted package) is no finding.
+- `1`: a `HIT` stops the boot's decisions. Read each `HIT` line, and do not
+  reboot until the check exits 0. **Fix the cause of every finding**; nothing
+  accepts one. What to do with a line:
+  - a real finding (an agent binary, a credential path, a provider-key variable,
+    a package from the forbidden list): remove it, then find out how it got
+    there.
+  - `HIT incomplete env-source`, `env-syntax`, `path` or `release-syntax`, or
+    `HIT unreadable ...`: the check could not read or resolve what the file
+    names. Change the file (a plain `PATH` or a literal path in place of a
+    built one, an `eval` or a glob option taken out, a file made readable), or
+    remove it, and run the check again. A package whose profile cannot be read
+    by the check is not installed on this host.
+  - `HIT incomplete budget`, `depth`, `input`, `proc`, `env-file`, `env-xdg`,
+    `caddy-import`, `caddy-import-depth`, `packages`, `nft`, a `HIT policy`:
+    fix what it names (a tree too wide or deep, a missing file or listing) and
+    run the check again.
+- `2`: a usage error or an unreadable root, listing or release; fix the command.
+
+This run covers the check only, not the reload list and the health check that
+`ah-switch boot` runs before it.
 
 ### Phases
 
@@ -1480,9 +1666,10 @@ their place is a read error, not a wait.
   step moves the host to the candidate's package set, so a package the
   old host has and the candidate drops is not a hit there. A package of
   `forbidden-packages.list` is, and a package database the check cannot
-  use is still incomplete; `post` and `full` check the allowlist, and
-  with `--require-policy` an empty `packages.allow` is a hit in every
-  phase. The release's own files are those of the folder `--release`
+  use is still incomplete; `post` and `full` check the allowlist when it
+  is filled. An empty `packages.allow` is the rule: it is only `NOTE
+  packages not enforced`, in every phase and also with `--require-policy`.
+  The release's own files are those of the folder `--release`
   names:
   - a symlink anywhere in the candidate tree is `HIT incomplete PATH release-symlink`.
   - every file beneath its `etc/systemd` is read as a unit or drop-in,
@@ -1545,9 +1732,9 @@ their place is a read error, not a wait.
     `HIT proxy <file> outbound-target`, never the target's text. Its own
     imports are followed in turn, down to 8 levels. An imported file that
     is not there is `HIT incomplete caddy-import <path>`, a placeholder
-    or a relative path with a separator in an `import`, or a file past 8
-    levels, is incomplete too (`release-syntax <file>`, `caddy-import
-    <file>`), and one that cannot be read is `HIT unreadable`: the
+    or a relative path with a separator in an `import`, is incomplete too
+    (`release-syntax <file>`), a file past 8 levels is `HIT incomplete
+    caddy-import-depth <file>`, and one that cannot be read is `HIT unreadable`: the
     import is a pass only when the file was read. The release's own files
     are not given the upstream scan.
 
@@ -1564,13 +1751,14 @@ their place is a read error, not a wait.
 
 `--require-policy` turns each policy the release leaves unset into a hit,
 `HIT policy <list> empty` or `HIT policy nft.digest missing`: an empty
-`units.allow`, `packages.allow` or `ports.allow`, and a release without
-`share/nft.digest`. It applies in every phase, `pre` included, though
-`pre` does not check the ports or the digest: the release must carry
-them. Without it (a check by hand) an empty `packages.allow` and a
-missing `nft.digest` are `NOTE` lines instead, and the run is
+`units.allow` or `ports.allow`, and a release without `share/nft.digest`
+(an empty `packages.allow` is not one: it stays empty by rule). It applies
+in every phase, `pre` included, though `pre` does not check the ports or
+the digest: the release must carry them. Without it (a check by hand) a
+missing `nft.digest` is a `NOTE` line instead, and the run is
 `RUN incomplete`: it exits 0 when nothing else is found, but it did not
-enforce those policies.
+enforce that policy. An empty `packages.allow` is a `NOTE` in every case
+and does not make the run incomplete.
 
 What is complete and what is not, plainly:
 
@@ -1578,14 +1766,15 @@ What is complete and what is not, plainly:
   covers, listed below, to the end, with every policy of the release
   enforced, and no hit says otherwise.
 - Incomplete, and a failure: anything the check had to cover but could
-  not is a hit, so the run exits 1 and says `RUN incomplete`. That is
-  every hit that is not a finding: `HIT incomplete ...`,
+  not is a hit, so the run says `RUN incomplete`, and exits 1: every such
+  hit is a finding (see "The classification"). These are `HIT incomplete ...`,
   `HIT unreadable ...`, `HIT unit-link ...` and `HIT policy ...`. A run
   never prints one of them together with `RUN complete`. Nothing is
   skipped silently.
 - Incomplete, not a failure: only a check by hand without
   `--require-policy`, where an unenforced policy is a `NOTE` and the run
-  is `RUN incomplete` but exits 0.
+  is `RUN incomplete` but exits 0. An empty `packages.allow` is not an
+  unenforced policy.
 
 The `HIT incomplete` lines:
 
@@ -1597,7 +1786,9 @@ The `HIT incomplete` lines:
 | `HIT incomplete env-syntax <file>` | a file whose syntax the check cannot parse, or an `EnvironmentFile=` it cannot resolve |
 | `HIT incomplete env-source <file>` | a profile sources a file by a path the check cannot resolve |
 | `HIT incomplete release-syntax <file>` | a front-end configuration file of the candidate release (`pre`, `post`) or a file it imports holds a placeholder the check cannot read, is Caddy JSON that does not parse, or has an `import` whose path the check cannot follow (a placeholder, a relative path with a separator) |
-| `HIT incomplete caddy-import <path>` | a file a Caddyfile of the candidate release imports (`pre`, `post`) that is not there, or an import nested deeper than 8 levels (the importing file is named) |
+| `HIT incomplete caddy-import <path>` | a file a Caddyfile of the candidate release imports (`pre`, `post`) that is not there |
+| `HIT incomplete caddy-import-depth <file>` | an import nested deeper than 8 levels (the file at the bound is named; the files beyond it are never read) |
+| `HIT incomplete env-xdg <file>` | a startup file sets `XDG_CONFIG_HOME` to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved; whether the folders below it were scanned depends on other files, not on the bytes of this one; a value with `*`, `?`, `[`, a space, a tab or a newline in it is one the check cannot resolve a source below, and the file that gives it gets the hit, never a root file that sources below it |
 | `HIT incomplete env-file <path>` | a required `EnvironmentFile=` (no leading `-`) that is not there, or a required glob that matches nothing |
 | `HIT incomplete path <file>` | a PATH setting whose folder the check cannot resolve |
 | `HIT incomplete proc <why>` | no usable `/proc`: missing, unreadable, without processes, or listing processes of which not one name or executable could be read (`no-identity`) |
@@ -1640,7 +1831,7 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   - in any `node_modules/.bin` there, in `/usr/lib/node_modules` or in a
     home;
   - in every home (the homes of `/etc/passwd`, `/root` and every folder in
-    `/home`; a home in `/proc`, `/sys` or `/dev` is not walked): in any
+    `/home`, each spelling of a folder once; a home in `/proc`, `/sys` or `/dev` is not walked): in any
     folder named `bin` at most three levels below it (`bin`, `.local/bin`,
     `.cargo/bin`, `go/bin`, `src/tool/bin` ...), also when `bin`,
     `.local/bin`, `.cargo/bin` or `go/bin` is a link to elsewhere, anywhere
@@ -1736,27 +1927,35 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   `$XDG_CONFIG_HOME` (in its usual forms), resolved in the home of the
   sourcing file or in every home for a system file, or is the variable of
   an earlier `for NAME in WORDS` loop (`/etc/profile`'s loop over
-  `/etc/profile.d/*.sh`); a glob in its last component is matched.
+  `/etc/profile.d/*.sh`); a glob in its last component is matched as the
+  shell matches it with no glob option set: a name that begins with a dot is
+  matched only by a pattern that begins with an explicit dot (`.*.conf`), never
+  by `*`, `?` or a bracket (a profile that sets an option, `GLOBIGNORE` or a
+  qualifier that changes that is `HIT incomplete env-syntax`, see below).
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
   path; the home's fish and `environment.d` files are read below that
   folder too. A value the check cannot resolve, or one a sourced file
-  gives (too late: the sources are resolved first), is
-  `HIT incomplete env-source <file>` for the file that gives it. Any other
+  gives (too late: the sources are resolved first), or one with `*`, `?`, `[`, a space, a tab or a newline
+  in it (a source below it cannot be matched), is
+  `HIT incomplete env-xdg <file>` for the file that gives it: whether the
+  folders below that variable were scanned depends on other files, not on the
+  bytes of the one that sets it. A root file that sources below such a folder
+  is not blamed for it. Any other
   source at the top level or in a top-level loop (a relative path,
   another variable, a command substitution, an array) is
   `HIT incomplete env-source <file>`. A source in a function body runs
   only when the function is called, not at login: one the check can
-  resolve is read, and one it cannot is the line
-  `NOTE deferred-source <file>`, which is not a hit and leaves the run
-  complete.
+  resolve is read, and one it cannot is `HIT incomplete env-source
+  <file>` too.
 
   A unit or manager file is read by its `Environment=`,
   `DefaultEnvironment=`, `ManagerEnvironment=` and `PassEnvironment=`
   keys (systemd's quoting) and `EnvironmentFile=` (quoted or not, a
   leading `-` for an optional file, the specifiers above, a glob in the
-  last component matched within the root). A required file that is not
+  last component matched within the root, a name that begins with a dot only
+  by a pattern that begins with an explicit dot). A required file that is not
   there, or a required glob that matches nothing, is
   `HIT incomplete env-file <path>`: systemd would not start the unit,
   and the check cannot know what the file would set once it is there.
@@ -1765,7 +1964,14 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   word. What the check cannot parse (an unclosed quote or substitution, a
   here-document that never ends, an `export` whose name is an expansion,
   another specifier, a line that is not `KEY=VALUE`) is
-  `HIT incomplete env-syntax <file>`.
+  `HIT incomplete env-syntax <file>`; so is a profile that changes what a
+  glob matches or runs a command the check does not read: `shopt`, `setopt`,
+  `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
+  `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
+  `failglob`) or an expansion, an assignment to `GLOBIGNORE`, a `(` right
+  after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
+  `eval` with an argument. The check matches a glob as the shell does with
+  none of these set, so a profile that sets one is not read as it would run.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a
@@ -1797,11 +2003,13 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
 - `unit-link`: a unit link, or a linked dependency or drop-in folder,
   that loops (`loop`) or whose target climbs above the root (`escape`).
 - `package`: an installed package (the pacman database) named in
-  `forbidden-packages.list`, or, once `packages.allow` is filled, any
-  package not in it (in `post` and `full`; `pre` checks only the
-  forbidden list, see "Phases"). While it is empty the check prints
-  `NOTE packages not enforced` instead. The database is the evidence for
-  both, and forbidden packages are checked either way, so a database the
+  `forbidden-packages.list`. The allowlist `packages.allow` stays empty
+  by rule, so the check prints `NOTE packages not enforced` and any other
+  package is only that note. If it is filled all the same, a package not
+  in it is printed as `NOTE package NAME not-allowed` in `post` and `full`,
+  a note that is no finding (exit 0); a forbidden
+  package is always a hit and a finding. The database is the evidence for both, and forbidden packages
+  are checked either way, so a database the
   check cannot use is incomplete, never a pass and never a finding: no
   database is `HIT incomplete packages missing`, one that lists no
   package `HIT incomplete packages db`, and an entry without a name
@@ -1835,6 +2043,23 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
 - `incomplete`: a check could not cover all it must, so the run proves
   nothing there (see the table above). Never a pass.
 
+The order is part of the check. The direct AI tests run first, each to
+completion and on a budget of its own, before any open-ended walk: the
+release's own units (phases `pre` and `post`), the running processes, the
+installed packages (the forbidden ones), the startup files, the credential
+paths of each home, the agent and installer names in every folder of the PATH
+inventory (the system's bin folders among them) and in each home's bin
+folders, the environment files and the enabled units. The test for a binary is
+a lookup: in each of those folders the check asks for each name by name and
+never lists the folder, so a folder with millions of entries costs a few
+lookups. Only then the open-ended walks (`/usr/local`, `/opt`, the
+`node_modules` folders, the subfolders of the system's bin folders, each
+home's tool manager folders and every home as a whole), the listening ports
+and the firewall digest. A tree that is nested or wide enough to spend the
+run's budget cannot make the check skip a running agent, a forbidden package
+or a planted binary: it adds `HIT incomplete budget LIMIT` to the hits, and
+the report still lists what the direct tests found.
+
 The lists in `share/`, one entry per line, `#` comments and blank lines
 ignored; a line with a path separator (except between the components of a
 home path in `ai-names.list`), a control byte or an inner space is refused:
@@ -1842,23 +2067,29 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
 - `ai-names.list`: executable names and home credential paths of known
   agent tools.
 - `forbidden-packages.list`: packages the host never needs.
-- `packages.allow`, `units.allow`, `ports.allow`: the allowlists, empty in
-  the repository; the lead fills them from the host's baseline at deploy
-  time. An empty `units.allow` or `ports.allow` allows nothing; with
-  `--require-policy` any of the three empty is a hit.
+- `units.allow`, `ports.allow`: the allowlists, empty in the repository; the
+  owner fills them from the host's baseline at deploy time. An empty one
+  allows nothing; with `--require-policy` either empty is a hit.
+- `packages.allow`: empty on purpose, and never filled from a baseline: the
+  owner's rule is that the authority host has no package allowlist, so an
+  unlisted package is a note, and `forbidden-packages.list` is the package
+  control. An empty list never makes a check fail, `--require-policy`
+  included.
 - `nft.digest`: the pinned firewall digest; optional for a check by hand,
   required with `--require-policy`.
 
 ### Limits
 
-- It is detection, not prevention. The prevention is that nobody logs in,
-  the egress filter and the package allowlist.
-- A renamed binary is not caught by name; the package allowlist and the
-  egress filter cover that. Names are matched exactly, and the lists need
-  upkeep as tools appear.
-- A tool outside the places above (say in `/srv`, outside every PATH
-  folder and every home) is not caught by name; it is left to the package
-  allowlist and the egress filter.
+- It is detection, not prevention. The prevention is that nobody logs in and
+  the egress filter; the package allowlist is empty by rule and is no
+  control.
+- A renamed binary is not caught by name. Names are matched exactly, and the
+  lists need upkeep as tools appear. What remains for it is
+  `forbidden-packages.list` (a package that installs it) and the egress
+  filter.
+- A tool outside the places above (say in `/srv`, outside every PATH folder
+  and every home) is not caught by name; what remains is
+  `forbidden-packages.list` and the egress filter.
 - The PATH inventory is read from the startup files and the files they
   source, by their PATH settings: a folder a program puts on PATH at run
   time is not in it.
@@ -1867,18 +2098,17 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
   checked.
 - Enabled units are those linked in the folders of enablement above; the
   dependencies vendor units in `/usr/lib/systemd` declare, and those a
-  generator writes, are left to the package allowlist (their unit files
-  are still read for variables).
+  generator writes, are not listed (their unit files are still read for
+  variables); what remains for them is `forbidden-packages.list` and the
+  egress filter.
 - A specifier in `EnvironmentFile=` other than `%h`, `%t` and `%%` is
   `HIT incomplete env-syntax`, and so is one in a user unit for a home
   without a known user id.
-- A profile that sources files by a run-time variable at its top level
-  is `HIT incomplete env-source` on every run. The packaged
-  bash-completion library is one: its loader's source in a function is
-  only `NOTE deferred-source`, but its array-driven startup loop stays
-  incomplete, so the host does not install it. This is accepted: the
-  library is outside the host's package baseline, and a host that has
-  it fails the check, never passes it.
+- A profile that sources files by a run-time variable, at its top level or
+  in a function body, is `HIT incomplete env-source` on every run. The
+  packaged bash-completion library is one, so the host does not install it.
+  This is accepted: the library is outside the host's package baseline, and a
+  host that has it fails the check, never passes it.
 - The enabled-unit check (`unit`) takes an entry of a dependency folder
   as masked when the file its link leads to is a mask (a link to
   `/dev/null` or an empty file), even when a folder of higher
@@ -1891,6 +2121,12 @@ home path in `ai-names.list`), a control byte or an inner space is refused:
 - Run by hand as an ordinary user it cannot read other users' processes
   or folders; it says so (`HIT incomplete proc-access`, `HIT unreadable`)
   rather than pass.
+- An incomplete result is a finding wherever it is, and nothing accepts one.
+- The check is a **tripwire** for the owner's own mistakes and for drift. It
+  does not stop a local account that wants to hide a tool. What it guarantees
+  is that a direct AI finding always stops decisions at boot and fails a
+  switch, and that anything the check does not know is a finding. A local
+  account that makes the check fail is accepted: the check fails closed.
 
 ## The release builder
 
@@ -2146,24 +2382,33 @@ It checks, in this order, all of them (a pass is no finding):
    host it runs on, so on a build host that has agent tools of its own it
    reports them: run `check` where the no-AI check is meant to pass, or
    give a `--root`); `--require-policy` is given on to it too, which
-   turns an empty allowlist or a missing `share/nft.digest` into a hit:
-   `share/*.allow` ship empty from this tree and are filled from the
-   host's baseline at deploy time, so it is for a release that has been
-   filled. `--no-noaicheck` skips this step (for tests).
+   turns an empty `units.allow` or `ports.allow` or a missing
+   `share/nft.digest` into a hit (an empty `packages.allow` is not one):
+   `units.allow`, `ports.allow` and `nft.digest` are filled from the host's
+   baseline at deploy time, so it is for a release that has been filled
+   (see "Filling the allowlists"). `--no-noaicheck` skips this step
+   (for tests).
 
 ### Filling the allowlists
 
-`share/units.allow`, `ports.allow` and `packages.allow` and `nft.digest`
-ship empty (or missing) from this tree, so a release built from it fails its
-own no-AI check under `--require-policy` until they hold the host's baseline.
+`share/units.allow`, `ports.allow` and `nft.digest` ship empty (or missing)
+from this tree, so a release built from it fails its own no-AI check under
+`--require-policy` until they hold the host's baseline.
+`share/packages.allow` ships empty and stays so: it is not a policy the
+check needs filled.
 The owner collects the baseline **on the host**, from a host that is known to
 be as it should be (everything listed becomes allowed, so read each list
 before it is used), and `ah-release baseline` makes a filled copy of this
-tree from the four files:
+tree from the three files:
 
 ```
-ah-release baseline --src deploy/authority-host --units FILE --ports FILE --packages FILE --nft FILE [--out DIR] [--stamp TEXT] [--require-default-deny]
+ah-release baseline --src deploy/authority-host --units FILE --ports FILE [--packages FILE] --nft FILE [--out DIR] [--stamp TEXT] [--require-default-deny]
 ```
+
+`--packages` is optional: the package allowlist is empty by rule, and left
+out the source's own, empty, `share/packages.allow` is kept. A `--packages`
+file (the output of `pacman -Qq`) with no entry is accepted too and writes an
+empty list; with entries it fills the list, for an owner who chooses to.
 
 The collection, as root where the command needs it (the files are plain text,
 copied to the build host by any way the owner trusts):
@@ -2203,7 +2448,8 @@ copied to the build host by any way the owner trusts):
   listener, port 80 for the shipped Caddyfile (or the ports your own
   Caddyfile serves), before `baseline` runs, or the switch's check after the
   reload reports it.
-- **Packages.** `pacman -Qq > packages.txt`.
+- **Packages.** Not collected: the list stays empty. (`--packages FILE`, the
+  output of `pacman -Qq`, still fills it for an owner who chooses to.)
 - **Firewall.** `sudo nft list ruleset > nft.txt`.
 
 `baseline` reads each file whole, refusing one that is not a regular file (a
@@ -2214,8 +2460,9 @@ package name is letters, digits and `@._+-` (a line with a version, a
 repository or a second word is refused), and no line is over 4 KiB or holds
 a control byte, a tab or a non-ASCII byte. Blank lines and lines starting
 with `#` are left out; a duplicate is dropped without a word; an input that
-leaves nothing is refused (`input-empty`), the listing of `nft` too when
-nothing but blank lines is in it. The entries are written sorted (ports by
+leaves nothing is refused (`input-empty`), except the package list, which
+may be empty, and the listing of `nft` too when nothing but blank lines is
+in it. The entries are written sorted (ports by
 number). `nft.digest` is the digest `ah-noaicheck nft-digest nft.txt`
 prints: the same function, so the counters and expiries of a listing do not
 change it.
@@ -2260,10 +2507,11 @@ once the host's rules are final.
 The result is a new folder, `--out` (it must not exist, and may not be or lie
 in `--src`; it is made beside its place and renamed into it) or, without
 `--out`, a new folder of the temporary folder; it holds the `etc/` and
-`share/` of `--src` with the four files replaced, and is given to
+`share/` of `--src` with the three files replaced (four when `--packages` is
+given), and is given to
 `ah-release build --src`. Nothing is written into `--src`. Each file starts
 with a header that says what it was taken from (the check's `HIT unit` lines,
-`ss -H -ltn`, `pacman -Qq`, `nft list ruleset`) and, with `--stamp TEXT` (1 to
+`ss -H -ltn`, `nft list ruleset`, and `pacman -Qq` when `--packages` is given) and, with `--stamp TEXT` (1 to
 128 bytes of letters, digits, spaces and `._:+-`, a date for instance), when;
 the headers hold no host name and no time of the builder's own, so the same
 inputs make the same bytes. Exit status: 0 ok (`filled baseline in <folder>`,
@@ -2297,8 +2545,9 @@ and its lists.
   allows.
 - `share/ai-names.list`, `forbidden-packages.list`, `packages.allow`,
   `ports.allow` and `units.allow` are the no-AI check's lists, as before;
-  the allowlists are filled from the host's baseline at deploy time, with
-  `ah-release baseline` (see "Filling the allowlists").
+  `units.allow` and `ports.allow` are filled from the host's baseline at
+  deploy time, with `ah-release baseline` (see "Filling the allowlists");
+  `packages.allow` stays empty by rule.
 
 `ah-release build --src deploy/authority-host --components static ...`
 followed by `ah-release check` passes on this tree; a test builds it with
@@ -2574,6 +2823,26 @@ Keep `site.caddy` to the site address and `import seat`: the check reads it
 at every switch, but Caddy reads it again at every restart, a boot
 included, so a change made after the switch is not checked until the next
 one.
+
+### Upgrading from `SEAT_GATE`
+
+The seat's unit took `$SEAT_GATE` before 0.0.14 and takes `$SEAT_GATE_ARGS`
+since. On a host whose `seat.env` has only the old line, add this one, with the
+address and port of the old `SEAT_GATE` and the pin file the seat already
+uses, before the switch (keep the old line for a rollback to an older unit):
+
+```ini
+SEAT_GATE_ARGS="--gate ADDR:PORT --gate-pin-file /etc/authority-host/seat/gate.pin"
+```
+
+The single `--gate` form keeps the notices a notifier sends (keep the
+`SEAT_NOTIFY_ARGS` line). For named gates, which turn the notices off,
+use `SEAT_GATE_ARGS="--gate-entry NAME,ADDR:PORT,PIN_FILE"` and leave
+`SEAT_NOTIFY_ARGS` empty or absent. Without the line the new seat starts
+with no gate and exits at once; a switch with the unit environment check
+(step 1 of "Steps") refuses before it stops anything, and a switch without
+it stops the services first and then fails its health check. The order and
+the failure row are in [DEPLOY.md](DEPLOY.md#upgrading-a-seat-that-has-seat_gate-releases-built-from-0014-on).
 
 ### Enabling it
 

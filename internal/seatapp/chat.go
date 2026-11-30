@@ -201,7 +201,7 @@ func (a *app) chatPage(w http.ResponseWriter, r *http.Request, s Session) {
 	// link was replaced between the two) is not this page's: the page is
 	// not live. The read below must come from the directory's connection.
 	lw = lw.boundTo(list.Connection)
-	data := leadsData{pageData: pageData{Title: pageTitles["leads"], Nav: &navView{Current: navLeads, Leads: true, Projects: a.projectsOffered.Load()}}, Watch: lw}
+	data := leadsData{pageData: pageData{Title: pageTitles["leads"], Nav: a.newNav(navLeads, a.projectsOffered.Load(), true)}, Watch: lw}
 	if list.StandIn {
 		data.Sample = &chatTrial
 	}

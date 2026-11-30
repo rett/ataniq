@@ -233,6 +233,10 @@ type app struct {
 	// sessions (see genesis.go).
 	geneses *limiter
 	chats   *limiter
+	// controls bounds the acts of each credential's sessions on a desk, and
+	// ctl keeps the state the banner shows (see control.go).
+	controls *limiter
+	ctl      controlMemory
 	// glog is the rate limit of the journal line for that limit (see
 	// genesisAllow).
 	glog struct {
@@ -321,7 +325,7 @@ func newApp(cfg Config) (*app, http.Handler, error) {
 	a := &app{cfg: cfg, pair: newPairing(cfg), login: newLogins(cfg), sess: newSessions(cfg.Now),
 		reads: newLimiter(readRequests, readWindow), decides: newLimiter(decideRequests, decideWindow),
 		watches: newLimiter(watchRequests, watchWindow), watchHold: watchHold, host: hostHeader,
-		pushes: newLimiter(pushRequests, pushWindow), chats: newLimiter(30, time.Minute), geneses: newLimiter(genesisRequests, genesisWindow),
+		pushes: newLimiter(pushRequests, pushWindow), chats: newLimiter(30, time.Minute), controls: newLimiter(controlRequests, controlWindow), geneses: newLimiter(genesisRequests, genesisWindow),
 		streams: newStreamSlots(), fg: newForeground(), streamOpens: newLimiter(streamOpens, streamOpenWindow),
 		streamLife: streamLife, streamBeat: streamBeat, streamGap: streamGap, streamWrite: streamWrite}
 	a.push, _ = cfg.Notifier.(PushPort)
@@ -393,6 +397,13 @@ func (a *app) routes() []route {
 		{"GET /leads", a.redirect("/leads/")},
 		{"GET /leads/{$}", a.authed(a.chatPage)},
 		{"GET /leads/{kind}/{key}", a.authed(a.chatPage)},
+		// The desk's control cards (see control.go): the desk page, and the
+		// seat's own acts on a desk, each a plain form's post. Without a
+		// Control port that is offered, the page answers "not offered" and
+		// a post goes back to it.
+		{"GET /control/{$}", a.authed(a.controlPage)},
+		{"GET /control", a.redirect("/control/")},
+		{"POST /control/act", a.form(a.controlAct)},
 		{"GET /projects/{$}", a.authed(a.projectList)},
 		{"GET /projects", a.redirect(projectsPath)},
 		{"POST /projects/new", a.form(a.projectStart)},

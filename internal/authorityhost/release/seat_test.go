@@ -126,11 +126,22 @@ func TestSeatReleaseBuildsAndChecks(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, switcher.BaseDir, "releases"), 0o755)
 	writeTestFile(t, filepath.Join(root, switcher.PolicyDir, switcher.HostStopList), "systemctl stop ataniq-seat.service\n", 0o644)
+	hostEnvFiles(t, root)
 	var log bytes.Buffer
 	s := switcher.New(switcher.Config{Root: root, Dry: true, From: dir, Out: &log})
 	if code := s.Switch(t.Context(), "0007-0123456"); code != switcher.ExitOK {
 		t.Fatalf("the switch refuses the seat release: exit %d\n%s", code, log.String())
 	}
+}
+
+// hostEnvFiles writes into root the owner's environment files the shipped
+// seat and notifier units name: the seat's from the shipped example, as an
+// owner makes it, and the notifier's contact. The switch's unit environment
+// check refuses a release whose units refer to a variable these do not set.
+func hostEnvFiles(t *testing.T, root string) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(root, "etc/authority-host/seat/seat.env"), string(mustRead(t, filepath.Join(baseTree, "seat.env.example"))), 0o600)
+	writeTestFile(t, filepath.Join(root, "etc/authority-host/seat-notify/seat-notify.env"), "NOTIFY_SUBJECT=mailto:owner@example.org\n", 0o600)
 }
 
 func mustRead(t *testing.T, p string) []byte {

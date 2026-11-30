@@ -341,7 +341,7 @@ func TestANewerSchemaIsRefused(t *testing.T) {
 	s := mustOpen(t, path)
 	fill(t, s, 2)
 	mustClose(t, s)
-	rawExec(t, path, "PRAGMA user_version=3")
+	rawExec(t, path, "PRAGMA user_version=4")
 	before := readFile(t, path)
 	if got, err := Open(path); !errors.Is(err, ErrNewerSchema) {
 		if err == nil {
@@ -356,6 +356,110 @@ func TestANewerSchemaIsRefused(t *testing.T) {
 	rawExec(t, path, "PRAGMA user_version=0")
 	if _, err := Open(path); !errors.Is(err, ErrDamaged) {
 		t.Fatalf("Open with schema 0: %v, want %v", err, ErrDamaged)
+	}
+}
+
+// userVersion reads the schema number from the file's header with SQLite
+// directly.
+func userVersion(t *testing.T, path string) int64 {
+	t.Helper()
+	db := rawDB(t, path)
+	var v int64
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// A store at the schema of this build is refused by a build that reads up to
+// the schema before it: a count that names a principal is not read as one by
+// that build's index, so it must not open the journal at all.
+func TestAStoreOfThisSchemaIsRefusedByTheBuildBeforeIt(t *testing.T) {
+	if schemaVersion != 3 || upgradableSchema != 2 {
+		t.Fatalf("the schema is %d, upgradable from %d: this test names 3 and 2", schemaVersion, upgradableSchema)
+	}
+	path := newPath(t)
+	s := mustOpen(t, path)
+	if err := s.AppendCount(Count{Project: "project-a", At: base, PendingID: "ap-20261120-0002", Met: true, RequestID: "rq-1", Principal: "desk-one"}); err != nil {
+		t.Fatal(err)
+	}
+	mustClose(t, s)
+	version := userVersion(t, path)
+	if version != schemaVersion {
+		t.Fatalf("a new store's schema is %d, want %d", version, schemaVersion)
+	}
+	// The check of the build before this one, which reads up to 2.
+	if _, err := schemaStep(version, 2); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("a build that reads up to 2 on a store of schema %d: %v, want %v", version, err, ErrNewerSchema)
+	}
+	// This build takes it, and another of a later number does not.
+	if up, err := schemaStep(version, schemaVersion); up || err != nil {
+		t.Fatalf("this build on its own schema: upgrade %v, %v", up, err)
+	}
+	if _, err := schemaStep(version, schemaVersion-1); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("one build back: %v", err)
+	}
+}
+
+// A store of the earlier schema, which is the same layout, is taken in and
+// upgraded on open, once it has been checked whole, and keeps its entries and
+// its chain.
+func TestAStoreOfTheEarlierSchemaIsUpgradedOnOpen(t *testing.T) {
+	path := newPath(t)
+	s := mustOpen(t, path)
+	fill(t, s, 3)
+	if err := s.AppendCount(Count{Project: "project-a", At: base.Add(time.Minute), PendingID: "ap-20261120-0002", Met: true, RequestID: "rq-1"}); err != nil {
+		t.Fatal(err)
+	}
+	before := mustEntries(t, s)
+	mustClose(t, s)
+	rawExec(t, path, "PRAGMA user_version=2")
+	if got := userVersion(t, path); got != 2 {
+		t.Fatalf("the test's store is at %d, want 2", got)
+	}
+
+	s = mustOpen(t, path)
+	if got := mustEntries(t, s); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the entries changed with the upgrade:\n%+v\nwas\n%+v", got, before)
+	}
+	// The upgraded store takes a count of a principal.
+	if err := s.AppendCount(Count{Project: "project-a", At: base.Add(2 * time.Minute), PendingID: "ap-20261120-0003", Met: true, RequestID: "rq-2", Principal: "desk-one"}); err != nil {
+		t.Fatal(err)
+	}
+	mustClose(t, s)
+	if got := userVersion(t, path); got != schemaVersion {
+		t.Fatalf("the store is at schema %d after Open, want %d", got, schemaVersion)
+	}
+	// And it is now refused by a build that reads up to 2.
+	if _, err := schemaStep(userVersion(t, path), 2); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("a build that reads up to 2 on the upgraded store: %v, want %v", err, ErrNewerSchema)
+	}
+	mustClose(t, mustOpen(t, path))
+}
+
+// A store of the earlier schema that is not whole is refused and not
+// upgraded: nothing is written to a file that is not known to be a store.
+func TestAStoreOfTheEarlierSchemaThatIsDamagedIsNotUpgraded(t *testing.T) {
+	path := newPath(t)
+	s := mustOpen(t, path)
+	fill(t, s, 3)
+	mustClose(t, s)
+	rawExec(t, path, "PRAGMA user_version=2", "DROP TRIGGER entries_no_update")
+	before := readFile(t, path)
+	if got, err := Open(path); !errors.Is(err, ErrDamaged) {
+		if err == nil {
+			got.Close()
+		}
+		t.Fatalf("Open: %v, want %v", err, ErrDamaged)
+	}
+	if !bytes.Equal(before, readFile(t, path)) {
+		t.Fatal("the refused Open changed the file")
+	}
+	if got := userVersion(t, path); got != 2 {
+		t.Fatalf("the refused store is at schema %d, want 2", got)
 	}
 }
 

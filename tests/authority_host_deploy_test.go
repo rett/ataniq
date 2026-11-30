@@ -953,6 +953,82 @@ func testAuthorityHostDeployDoc(t *testing.T) {
 	if !strings.Contains(ahFlat(string(readme)), "until then a retry only reports") {
 		t.Error("README.md does not say that a retry only reports the owed outcome until the ack")
 	}
+	// The no-AI check's package allowlist, exit statuses, the boot rule and the
+	// owner's waiver, as the README says them.
+	rf := ahFlat(string(readme))
+	for _, want := range []string{
+		"share/packages.allow ships empty and stays so: it is not a policy the check needs filled.",
+		"packages.allow: empty on purpose, and never filled from a baseline: the owner's rule is that the authority host has no package allowlist, so an unlisted package is a note, and forbidden-packages.list is the package control. An empty list never makes a check fail, --require-policy included.",
+		"An empty packages.allow is the rule: it is only NOTE packages not enforced, in every phase and also with --require-policy.",
+		"(an empty packages.allow is not one: it stays empty by rule)",
+		"An empty packages.allow is a NOTE in every case and does not make the run incomplete.",
+		"An empty packages.allow is not an unenforced policy.",
+		"--packages is optional: the package allowlist is empty by rule",
+		"**Packages.** Not collected: the list stays empty.",
+		"The allowlist packages.allow stays empty by rule, so the check prints NOTE packages not enforced and any other package is only that note.",
+		"The prevention is that nobody logs in and the egress filter; the package allowlist is empty by rule and is no control.",
+		"What remains for it is forbidden-packages.list (a package that installs it) and the egress filter.",
+	} {
+		if !strings.Contains(rf, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
+	// No statement says that the package allowlist is a control, is filled from
+	// the baseline, or that an empty one is a hit.
+	for _, gone := range []string{
+		"the package allowlist cover", "left to the package allowlist", "with --require-policy any of the three empty is a hit",
+		"an empty packages.allow is a hit", "units.allow, packages.allow or ports.allow", "from the four files", "with the four files replaced",
+		// The location rule is withdrawn: a deferred source and a root-only place
+		// are findings like any other incomplete result.
+		"stops a boot's decisions only when a non-root actor could have caused it",
+		"a place whose every file and folder is owned by root",
+		"which a non-root actor could have caused", "the line NOTE deferred-source <file>, which is not a hit",
+		// There are no waivers and no notices: the owner's ruling of 2026-11-29.
+		"Waiving an incomplete result", "noaicheck-waivers", "NOTICE incomplete", "NOTICE kind",
+		"3 hits, and none of them a finding", "a status of 3 is a notice", "Exit status 3 (notices and notes only)",
+		"ok with n notice(s)", "reported only notices", "incomplete: true", "unless the owner waived", "the owner's waiver",
+		"waivable", "waiver of a root-owned", "NOTE waiver not applied",
+	} {
+		if strings.Contains(rf, gone) {
+			t.Errorf("README.md still says %q", gone)
+		}
+	}
+	// The no-AI check's exit statuses and the boot rule: any finding stops
+	// decisions at boot and fails a switch, every incomplete result is a
+	// finding, and nothing waives one.
+	for _, want := range []string{
+		"Exit status: 0 clean (notes allowed); 1 any finding, every incomplete result included",
+		"There is no other status.",
+		"fail on anything but 0",
+		"#### Boot requalification",
+		"Any finding stops decisions at boot.",
+		"every incomplete result",
+		"There are no waivers**: the owner fixes the cause of a finding",
+		"The one thing that is no finding is an installed package that is not in a filled packages.allow",
+		"A forward switch, a rollback and a settling fail on a finding exactly as boot does, and pass a note.",
+		"There is nothing else: no waiver, no notice, no other exit status.",
+		"Every hit is a finding, and the exit status is 1, unless it is a **note**",
+		"A source in a function body in a startup file that the check cannot resolve is HIT incomplete env-source FILE too.",
+		"Where a file lies, and who owns it, makes no incomplete result a lesser one",
+		"The order is part of the check. The direct AI tests run first, each to completion and on a budget of its own, before any open-ended walk",
+		"The test for a binary is a lookup: in each of those folders the check asks for each name by name and never lists the folder",
+		"it adds HIT incomplete budget LIMIT to the hits, and the report still lists what the direct tests found.",
+		"HIT incomplete caddy-import-depth <file>",
+		"HIT incomplete env-xdg <file> for the file that gives it",
+		"a value with *, ?, [, a space, a tab or a newline in it is one the check cannot resolve a source below, and the file that gives it gets the hit, never a root file that sources below it",
+		"An incomplete result is a finding wherever it is, and nothing accepts one.",
+		"The check is a **tripwire** for the owner's own mistakes and for drift. It does not stop a local account that wants to hide a tool.",
+		"### After a package update, before a reboot",
+		"run the boot check dry after the update and before the reboot",
+		"--phase post --root / --release \"$rel\" --require-policy --nft-listing \"$d/nft-ruleset\"",
+		"0: reboot.",
+		"Fix the cause of every finding",
+		"do not reboot until the check exits 0",
+	} {
+		if !strings.Contains(rf, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.Contains(line, "AUTHORITY_HOST_SSH=") && !strings.Contains(line, "USER@HOST") {
 			t.Errorf("DEPLOY.md sets the host variable to a value: %s", line)

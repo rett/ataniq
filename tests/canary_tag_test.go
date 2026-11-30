@@ -11,7 +11,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"maps"
 	"os"
@@ -21,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -557,6 +561,231 @@ func checkCanaryModules(untagged, tagged string) []string {
 	var problems []string
 	for _, module := range extra {
 		problems = append(problems, fmt.Sprintf("module %s is used only with the tag", module))
+	}
+	return problems
+}
+
+// canaryLibraryOnly returns the packages, as paths below the module, that no
+// build without the tag may import by any path: the library packages of
+// canaryForbiddenDeps and the ones of canaryWholePaths, which have no file
+// outside the tag. The two lists name the same packages
+// (TestCanaryTagForbiddenListsAgree), so a package added to one cannot be left
+// out of the checks that read the other.
+func canaryLibraryOnly() []string {
+	var out []string
+	for _, p := range canaryForbiddenDeps {
+		out = append(out, strings.TrimSuffix(p, "/"))
+	}
+	for _, p := range canaryWholePaths {
+		if p = strings.TrimSuffix(p, "/"); !strings.HasPrefix(p, "cmd/") && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// namesCanaryOnly reports whether the import path is, or is below, one of the
+// packages of canaryLibraryOnly.
+func namesCanaryOnly(module, importPath string) bool {
+	for _, p := range canaryLibraryOnly() {
+		if pathIsOrUnder(importPath, module+"/"+p) {
+			return true
+		}
+	}
+	return false
+}
+
+// canaryWaiverIdents are the names that carry the canary slice's waiver of
+// assertion 10 (no qualification record): the text constant of canaryroot,
+// which the start sequence, the start event, the daemon's declaration and the
+// holder's state file take it from. canaryWaiverText is the same text written
+// out, in lower case, so that a copy of the constant is found as well as a use
+// of it. A file that holds either is part of the waiver and must need the tag.
+var canaryWaiverIdents = []string{"WaiverText"}
+
+const canaryWaiverText = "assertion 10 waived"
+
+// checkCanaryUntaggedSource is check (6), the source half of the guard on what
+// a build without the tag may hold. It reads every Go file that the go command
+// builds without the tag (its applied constraints are met with every other tag
+// set, as buildsWithoutTag reads them, so a file that needs only the owner
+// channel's tag is read too) in every folder ./... reaches, and refuses:
+//
+//   - an import of a package of canaryLibraryOnly, in any file, tests included.
+//     Check (3) reads the dependencies of the commands, and a library that no
+//     command reaches would pass it; this reads every file.
+//   - a go:linkname line that names such a package: the symbol is reached with
+//     no import.
+//   - in a production file (not a _test.go file), the use or a copy of the
+//     waiver: an identifier of canaryWaiverIdents or a string that holds
+//     canaryWaiverText. The waiver is canary slice only, so code that applies
+//     it, or states it, in the untagged build is an extraction of a launcher
+//     that drags the waiver along. A test file may name it, to hold that it is
+//     absent.
+//
+// The limits of a source check: a waiver written with another name and another
+// text, a text assembled at run time, and a package reached only through a
+// module that is not this one are not seen. Folders that ./... skips are not
+// read, as in check (1).
+func checkCanaryUntaggedSource(fsys fs.FS, module string) []string {
+	var problems []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != "." && skipCanaryDir(fsys, p, d.Name()) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || inGoSkippedDir(p) {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		if _, applied, _, _ := headerConstraintsGo(string(data)); !buildsWithoutTag(applied) {
+			return nil
+		}
+		problems = append(problems, canaryUntaggedFileProblems(p, data, module)...)
+		return nil
+	})
+	if err != nil {
+		problems = append(problems, "walking the tree: "+err.Error())
+	}
+	return problems
+}
+
+// canaryUntaggedFileProblems reads one file that a build without the tag
+// compiles, for checkCanaryUntaggedSource.
+func canaryUntaggedFileProblems(p string, data []byte, module string) []string {
+	file, err := parser.ParseFile(token.NewFileSet(), p, data, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: not read, so not checked: %v", p, err)}
+	}
+	var problems []string
+	for _, imp := range file.Imports {
+		ip, err := strconv.Unquote(imp.Path.Value)
+		if err == nil && namesCanaryOnly(module, ip) {
+			problems = append(problems, fmt.Sprintf("%s: imports %s, which needs %s, in a build without it", p, ip, canaryTag))
+		}
+	}
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			if strings.HasPrefix(c.Text, "//go:linkname ") && slices.ContainsFunc(canaryLibraryOnly(), func(only string) bool {
+				return strings.Contains(c.Text, module+"/"+only)
+			}) {
+				problems = append(problems, fmt.Sprintf("%s: a go:linkname reaches a package that needs %s: %s", p, canaryTag, c.Text))
+			}
+		}
+	}
+	if strings.HasSuffix(p, "_test.go") {
+		return problems
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			if slices.Contains(canaryWaiverIdents, n.Name) {
+				problems = append(problems, fmt.Sprintf("%s: the waiver of the canary slice (%s) is used in a build without %s", p, n.Name, canaryTag))
+			}
+		case *ast.BasicLit:
+			if n.Kind != token.STRING {
+				break
+			}
+			if s, err := strconv.Unquote(n.Value); err == nil && strings.Contains(strings.ToLower(s), canaryWaiverText) {
+				problems = append(problems, fmt.Sprintf("%s: the text of the canary slice's waiver is in a build without %s", p, canaryTag))
+			}
+		}
+		return true
+	})
+	return problems
+}
+
+// canaryGraphFormat is the listing of check (7): an import path, "|", and the
+// packages it imports directly, separated by tabs (an import of a test variant
+// is written "path [pkg.test]", with a space in it).
+const canaryGraphFormat = "{{.ImportPath}}|{{join .Imports \"\t\"}}"
+
+// graphName drops the " [pkg.test]" that a test variant of a package carries.
+func graphName(s string) string {
+	name, _, _ := strings.Cut(s, " [")
+	return name
+}
+
+// checkCanaryImportGraph is check (7): in the listing of every package and its
+// dependencies, tests included, built without the tag (canaryGraphFormat), no
+// package of the module imports a package of canaryLibraryOnly. It reads the
+// whole graph, not the commands' (check 3): a library that no command reaches,
+// a test file and an import in the middle of a chain are all caught. Each
+// problem names the shortest chain from a command to the importing package, or
+// says that no command reaches it.
+func checkCanaryImportGraph(module, listing string) []string {
+	imports := map[string][]string{}
+	var pkgs []string
+	var problems []string
+	for _, line := range strings.Split(listing, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		name, rest, ok := strings.Cut(line, "|")
+		if !ok {
+			problems = append(problems, fmt.Sprintf("unreadable listing line %q", line))
+			continue
+		}
+		name = graphName(name)
+		if _, seen := imports[name]; !seen {
+			pkgs = append(pkgs, name)
+			imports[name] = nil
+		}
+		for _, imp := range strings.Split(rest, "\t") {
+			if imp = graphName(strings.TrimSpace(imp)); imp != "" && !slices.Contains(imports[name], imp) {
+				imports[name] = append(imports[name], imp)
+			}
+		}
+	}
+	sort.Strings(pkgs)
+	// The shortest chains from the commands: breadth first, in name order.
+	parent := map[string]string{}
+	var queue []string
+	for _, pkg := range pkgs {
+		if strings.HasPrefix(pkg, module+"/cmd/") && !strings.HasSuffix(pkg, ".test") {
+			parent[pkg] = ""
+			queue = append(queue, pkg)
+		}
+	}
+	for len(queue) > 0 {
+		pkg := queue[0]
+		queue = queue[1:]
+		next := slices.Clone(imports[pkg])
+		sort.Strings(next)
+		for _, imp := range next {
+			if _, seen := parent[imp]; !seen {
+				parent[imp] = pkg
+				queue = append(queue, imp)
+			}
+		}
+	}
+	for _, pkg := range pkgs {
+		if !pathIsOrUnder(pkg, module) || namesCanaryOnly(module, pkg) {
+			continue
+		}
+		next := slices.Clone(imports[pkg])
+		sort.Strings(next)
+		for _, imp := range next {
+			if !namesCanaryOnly(module, imp) {
+				continue
+			}
+			chain, where := []string{pkg, imp}, "no command reaches it"
+			if _, ok := parent[pkg]; ok {
+				chain, where = []string{imp}, "reached from a command"
+				for at := pkg; at != ""; at = parent[at] {
+					chain = append([]string{at}, chain...)
+				}
+			}
+			problems = append(problems, fmt.Sprintf("%s imports %s, which needs %s (%s): %s", pkg, imp, canaryTag, where, strings.Join(chain, " -> ")))
+		}
 	}
 	return problems
 }
@@ -1115,7 +1344,7 @@ func reportCanaryProblems(t *testing.T, problems []string) {
 	}
 }
 
-// TestCanaryTag holds the five checks of the build tag on the repository.
+// TestCanaryTag holds the seven checks of the build tag on the repository.
 func TestCanaryTag(t *testing.T) {
 	dir := root(t)
 	repo := os.DirFS(dir)
@@ -1160,6 +1389,17 @@ func TestCanaryTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, checkCanaryWorkflow(files))
+	})
+
+	t.Run("6_untagged_source", func(t *testing.T) {
+		module := strings.TrimSpace(canaryGoList(t, false, nil, "-m"))
+		reportCanaryProblems(t, checkCanaryUntaggedSource(repo, module))
+	})
+
+	t.Run("7_untagged_import_graph", func(t *testing.T) {
+		module := strings.TrimSpace(canaryGoList(t, false, nil, "-m"))
+		listing := canaryGoList(t, false, []string{"-e", "-deps", "-test", "-f", canaryGraphFormat}, "./...")
+		reportCanaryProblems(t, checkCanaryImportGraph(module, listing))
 	})
 }
 
@@ -2115,5 +2355,297 @@ func TestCanaryTagMakeTargetDeclaration(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^test-canary: doctor$`).MatchString(text) {
 		t.Error("test-canary does not depend on doctor")
+	}
+}
+
+// canaryOnlyListsAgree: check (3) reads canaryForbiddenDeps and checks (1), (6)
+// and (7) read canaryWholePaths, so every wholly tagged library package is in
+// both, and every forbidden package is a wholly tagged one. A package that is
+// in one list only would be guarded by some of the checks and not the others.
+func TestCanaryTagForbiddenListsAgree(t *testing.T) {
+	var whole []string
+	for _, p := range canaryWholePaths {
+		if !strings.HasPrefix(p, "cmd/") {
+			whole = append(whole, strings.TrimSuffix(p, "/"))
+		}
+	}
+	forbidden := slices.Clone(canaryForbiddenDeps)
+	sort.Strings(whole)
+	sort.Strings(forbidden)
+	if !slices.Equal(whole, forbidden) {
+		t.Errorf("canaryWholePaths (libraries) is %v and canaryForbiddenDeps is %v: they must name the same packages", whole, forbidden)
+	}
+	if got := canaryLibraryOnly(); len(got) != len(forbidden) {
+		t.Errorf("canaryLibraryOnly is %v, want the packages of canaryForbiddenDeps", got)
+	}
+}
+
+// goText is the text of a Go file: its constraint lines, a package clause and a body.
+func goText(header, body string) *fstest.MapFile {
+	if header != "" {
+		header += "\n\n"
+	}
+	return &fstest.MapFile{Data: []byte(header + "package x\n\n" + body)}
+}
+
+func TestCanaryTagUntaggedSourceCheck(t *testing.T) {
+	const m = "example.test/m"
+	imp := func(pkg string) string { return "import _ \"" + m + "/" + pkg + "\"\n" }
+	const hdrOwner = "//go:build linux && ataniq_ownerchannel"
+	const hdrNotCanary = "//go:build !ataniq_canary"
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		bad   []string // paths named by the problems, one per problem
+	}{
+		{"an empty tree", fstest.MapFS{}, nil},
+		{"ordinary code", fstest.MapFS{
+			"internal/lib/a.go": goText(hdrPlain, imp("internal/leadrole")+"const Name = \"waiver\"\n"),
+		}, nil},
+		{"a tagged file may import and name everything", fstest.MapFS{
+			"internal/leaddaemon/a.go": goText(hdrTagged, imp("internal/leadcanary")+imp("internal/leadholder/canaryroot")+"var _ = canaryroot.WaiverText\nconst T = \"assertion 10 waived: x\"\n"),
+		}, nil},
+		{"a file that is not built without the tag, by a plus build line", fstest.MapFS{
+			"internal/leaddaemon/a.go": goText(hdrPlusTagged+"\n\n"+hdrTagged, imp("internal/leadcanary")),
+		}, nil},
+		{"an untagged file imports each of the packages", fstest.MapFS{
+			"internal/a/a.go": goText("", imp("internal/leadcanary")),
+			"internal/b/b.go": goText("", imp("internal/leadholder/sandboxstart")),
+			"internal/c/c.go": goText("", imp("internal/leadholder/injectbridge")),
+			"internal/d/d.go": goText("", imp("internal/leadholder/screenrec")),
+			"internal/e/e.go": goText("", imp("internal/leadholder/canaryroot")),
+			"internal/f/f.go": goText("", imp("internal/leadcontrol")),
+			"internal/g/g.go": goText("", imp("internal/leadchat")),
+		}, []string{"internal/a/a.go", "internal/b/b.go", "internal/c/c.go", "internal/d/d.go", "internal/e/e.go", "internal/f/f.go", "internal/g/g.go"}},
+		{"an untagged file imports a package below one", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, imp("internal/leadcanary/provision")),
+		}, []string{"internal/a/a.go"}},
+		{"a similar name is another package", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, imp("internal/leadcanaryx")+imp("internal/leadholder/sandboxstarter")),
+		}, nil},
+		{"a named, aliased and blank import are all read", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, "import (\n\tc \""+m+"/internal/leadcanary\"\n\t. \""+m+"/internal/leadchat\"\n)\n\nvar _ = c.X\n"),
+		}, []string{"internal/a/a.go", "internal/a/a.go"}},
+		{"an untagged test file imports one", fstest.MapFS{
+			"internal/a/a_test.go": goText(hdrPlain, imp("internal/leadcanary")),
+		}, []string{"internal/a/a_test.go"}},
+		{"a file for the owner channel's tag alone is built without the canary tag", fstest.MapFS{
+			"internal/a/a.go": goText(hdrOwner, imp("internal/leadcanary")),
+			"internal/b/b.go": goText(hdrNotCanary, imp("internal/leadcanary")),
+		}, []string{"internal/a/a.go", "internal/b/b.go"}},
+		{"a linkname to a package", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadcanary.F\nfunc f()\n"),
+			"internal/b/b.go": goText(hdrPlain, "import _ \"unsafe\"\n\n//go:linkname g "+m+"/internal/leadrole.G\nfunc g()\n"),
+		}, []string{"internal/a/a.go"}},
+		{"the waiver's constant", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, "var s = x.WaiverText\n"),
+			"internal/b/b.go": goText(hdrPlain, "const WaiverText = \"\"\n"),
+		}, []string{"internal/a/a.go", "internal/b/b.go"}},
+		{"a copy of the waiver's text", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, "const s = \"assertion 10 waived: canary slice, no qualification record\"\n"),
+			"internal/b/b.go": goText(hdrPlain, "const s = `Assertion 10 Waived`\n"),
+			"internal/c/c.go": goText(hdrPlain, "const s = \"assertion 10\"\n"),
+		}, []string{"internal/a/a.go", "internal/b/b.go"}},
+		{"the waiver in a comment is not code", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, "// WaiverText says assertion 10 waived.\nconst s = 1\n"),
+		}, nil},
+		{"a test file may name the waiver", fstest.MapFS{
+			"internal/a/a_test.go": goText(hdrPlain, "var s = x.WaiverText\nconst t = \"assertion 10 waived\"\n"),
+		}, nil},
+		{"a field named waiver is data", fstest.MapFS{
+			"internal/a/a.go": goText(hdrPlain, "type T struct{ Waiver string }\n"),
+		}, nil},
+		{"folders that ./... skips are not read", fstest.MapFS{
+			"internal/a/testdata/a.go": goText("", imp("internal/leadcanary")),
+			"internal/a/_x/a.go":       goText("", imp("internal/leadcanary")),
+			".tool/w/go.mod":           {Data: []byte("module m\n")},
+			".tool/w/a.go":             goText("", imp("internal/leadcanary")),
+		}, nil},
+		{"a file that does not parse is refused, not skipped", fstest.MapFS{
+			"internal/a/a.go": {Data: []byte("package x\n\nfunc (\n")},
+		}, []string{"internal/a/a.go"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := checkCanaryUntaggedSource(tc.files, m)
+			var paths []string
+			for _, p := range got {
+				paths = append(paths, strings.SplitN(p, ":", 2)[0])
+			}
+			sort.Strings(paths)
+			want := slices.Clone(tc.bad)
+			sort.Strings(want)
+			if !slices.Equal(paths, want) {
+				t.Fatalf("problems for %v, want %v: %v", paths, want, got)
+			}
+		})
+	}
+}
+
+func TestCanaryTagImportGraphCheck(t *testing.T) {
+	const m = "example.test/m"
+	line := func(pkg string, imports ...string) string {
+		return pkg + "|" + strings.Join(imports, "\t") + "\n"
+	}
+	for _, tc := range []struct {
+		name    string
+		listing string
+		want    []string
+	}{
+		{"nothing", "", nil},
+		{"ordinary packages", line(m+"/cmd/a", "fmt", m+"/internal/x") + line(m+"/internal/x", "os") + line("fmt"), nil},
+		{"the wholly tagged packages import each other", line(m+"/cmd/a", m+"/internal/x") + line(m+"/internal/x") +
+			line(m+"/internal/leadcanary", m+"/internal/leadholder/canaryroot") + line(m+"/internal/leadholder/canaryroot"), nil},
+		{"a command imports one", line(m+"/cmd/a", m+"/internal/leadcanary"), []string{
+			m + "/cmd/a imports " + m + "/internal/leadcanary, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/leadcanary"}},
+		{"a library imports one, a command reaches the library", line(m+"/cmd/a", m+"/internal/x") + line(m+"/internal/x", m+"/internal/leadholder/sandboxstart"), []string{
+			m + "/internal/x imports " + m + "/internal/leadholder/sandboxstart, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/leadholder/sandboxstart"}},
+		{"through a middle package, by the shortest chain", line(m+"/cmd/a", m+"/internal/x", m+"/internal/y") + line(m+"/cmd/b", m+"/internal/y") +
+			line(m+"/internal/x", m+"/internal/z") + line(m+"/internal/y", m+"/internal/z") + line(m+"/internal/z", m+"/internal/leadchat"), []string{
+			m + "/internal/z imports " + m + "/internal/leadchat, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/z -> " + m + "/internal/leadchat"}},
+		{"a library that no command reaches", line(m+"/cmd/a", "fmt") + line(m+"/internal/orphan", m+"/internal/leadcontrol"), []string{
+			m + "/internal/orphan imports " + m + "/internal/leadcontrol, which needs ataniq_canary (no command reaches it): " + m + "/internal/orphan -> " + m + "/internal/leadcontrol"}},
+		{"a test variant", line(m+"/cmd/a", m+"/internal/x") + line(m+"/internal/x", "os") +
+			line(m+"/internal/x [x.test]", "os", m+"/internal/leadcanary/provision", "testing"), []string{
+			m + "/internal/x imports " + m + "/internal/leadcanary/provision, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/leadcanary/provision"}},
+		{"a test variant of a dependency is the same package", line(m+"/cmd/a", m+"/internal/x") +
+			line(m+"/internal/x [m.test]", m+"/internal/y [m.test]") + line(m+"/internal/y [m.test]", m+"/internal/leadcanary"), []string{
+			m + "/internal/y imports " + m + "/internal/leadcanary, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/y -> " + m + "/internal/leadcanary"}},
+		{"a package of another module is not read", line("other.test/p", m+"/internal/leadcanary"), nil},
+		{"a similar name", line(m+"/cmd/a", m+"/internal/leadcanaryx", m+"/internal/leadholder/sandboxstarter"), nil},
+		{"one problem for each import", line(m+"/internal/x", m+"/internal/leadchat", m+"/internal/leadcontrol"), []string{
+			m + "/internal/x imports " + m + "/internal/leadchat, which needs ataniq_canary (no command reaches it): " + m + "/internal/x -> " + m + "/internal/leadchat",
+			m + "/internal/x imports " + m + "/internal/leadcontrol, which needs ataniq_canary (no command reaches it): " + m + "/internal/x -> " + m + "/internal/leadcontrol"}},
+		{"an unreadable line", "garbage\n", []string{`unreadable listing line "garbage"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkCanaryImportGraph(m, tc.listing); !slices.Equal(got, tc.want) {
+				t.Fatalf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// goListIn runs go list in a folder that holds a module of its own, with the
+// same offline environment as the listings of the repository, and without a
+// tag. Unlike goListOnce it is not kept: the tree is a sample.
+func goListIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(canaryGoTool(t), append([]string{"list"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = canaryGoEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return string(out)
+}
+
+// seededModule is the sample module of TestCanaryTagSeededForbiddenDependency:
+// three wholly tagged packages (the files that the checks name by path), a
+// command and a library it imports, and a library no command imports. Each case
+// adds the files of its seed.
+func seededModule() map[string]string {
+	return map[string]string{
+		"go.mod":                   "module example.test/m\n\ngo 1.21\n",
+		"internal/leadcanary/a.go": "//go:build ataniq_canary\n\npackage leadcanary\n\nconst Name = \"canary\"\n",
+		"internal/leadholder/canaryroot/a.go": "//go:build ataniq_canary\n\npackage canaryroot\n\n" +
+			"const WaiverText = \"assertion 10 waived: canary slice, no qualification record\"\n",
+		"internal/leadholder/sandboxstart/a.go": "//go:build ataniq_canary\n\npackage sandboxstart\n\nfunc Run() {}\n",
+		"cmd/app/main.go":                       "package main\n\nimport \"example.test/m/internal/lib\"\n\nfunc main() { lib.F() }\n",
+		"internal/lib/lib.go":                   "package lib\n\nfunc F() {}\n",
+		"internal/orphan/orphan.go":             "package orphan\n\nfunc G() {}\n",
+	}
+}
+
+// The guard is run on real sample modules, with the real go list: a dependency
+// of the untagged build on tagged code, by every path that can be built, is
+// refused, and the same code behind the tag is not.
+func TestCanaryTagSeededForbiddenDependency(t *testing.T) {
+	const m = "example.test/m"
+	const unreached = "no command reaches it"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		// The problems of each check, as substrings of its lines, and whether
+		// check (3), which reads the commands only, sees the seed.
+		source, graph []string
+		cmdSees       bool
+	}{
+		{"no seed", nil, nil, nil, false},
+		{"the same imports behind the tag", map[string]string{
+			"internal/lib/tagged.go": "//go:build ataniq_canary\n\npackage lib\n\nimport _ \"example.test/m/internal/leadcanary\"\nimport _ \"example.test/m/internal/leadholder/canaryroot\"\n\nconst W = canaryroot.WaiverText\n",
+		}, nil, nil, false},
+		{"a library imports tagged code, and a command imports the library", map[string]string{
+			"internal/lib/seed.go": "package lib\n\nimport _ \"example.test/m/internal/leadholder/sandboxstart\"\n",
+		}, []string{"internal/lib/seed.go: imports example.test/m/internal/leadholder/sandboxstart"},
+			[]string{"(reached from a command): example.test/m/cmd/app -> example.test/m/internal/lib -> example.test/m/internal/leadholder/sandboxstart"}, true},
+		{"through a package in the middle", map[string]string{
+			"internal/mid/mid.go":  "package mid\n\nimport _ \"example.test/m/internal/leadcanary\"\n",
+			"internal/lib/seed.go": "package lib\n\nimport _ \"example.test/m/internal/mid\"\n",
+		}, []string{"internal/mid/mid.go: imports example.test/m/internal/leadcanary"},
+			[]string{"(reached from a command): example.test/m/cmd/app -> example.test/m/internal/lib -> example.test/m/internal/mid -> example.test/m/internal/leadcanary"}, true},
+		{"a library that no command imports, which check (3) does not see", map[string]string{
+			"internal/orphan/seed.go": "package orphan\n\nimport _ \"example.test/m/internal/leadcanary\"\n",
+		}, []string{"internal/orphan/seed.go: imports example.test/m/internal/leadcanary"},
+			[]string{"(" + unreached + "): example.test/m/internal/orphan -> example.test/m/internal/leadcanary"}, false},
+		{"an untagged test file", map[string]string{
+			"internal/lib/seed_test.go": "package lib\n\nimport _ \"example.test/m/internal/leadcanary\"\n",
+		}, []string{"internal/lib/seed_test.go: imports example.test/m/internal/leadcanary"},
+			[]string{"example.test/m/internal/lib imports example.test/m/internal/leadcanary"}, false},
+		{"the waiver's constant from the root check", map[string]string{
+			"internal/lib/seed.go": "package lib\n\nimport \"example.test/m/internal/leadholder/canaryroot\"\n\nvar Waiver = canaryroot.WaiverText\n",
+		}, []string{"internal/lib/seed.go: imports example.test/m/internal/leadholder/canaryroot", "internal/lib/seed.go: the waiver of the canary slice (WaiverText)"},
+			[]string{"example.test/m/internal/lib imports example.test/m/internal/leadholder/canaryroot"}, true},
+		{"a copy of the waiver, which imports nothing", map[string]string{
+			"internal/lib/seed.go": "package lib\n\nvar Waiver = \"assertion 10 waived: canary slice, no qualification record\"\n",
+		}, []string{"internal/lib/seed.go: the text of the canary slice's waiver"}, nil, false},
+		{"a file that only the owner channel's tag builds", map[string]string{
+			"internal/lib/seed.go": "//go:build ataniq_ownerchannel\n\npackage lib\n\nimport _ \"example.test/m/internal/leadchat\"\n",
+		}, []string{"internal/lib/seed.go: imports example.test/m/internal/leadchat"}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := seededModule()
+			maps.Copy(files, tc.files)
+			for name, content := range files {
+				full := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sourceGot := checkCanaryUntaggedSource(os.DirFS(dir), m)
+			graphListing := goListIn(t, dir, "-e", "-deps", "-test", "-f", canaryGraphFormat, "./...")
+			graphGot := checkCanaryImportGraph(m, graphListing)
+			cmdListing := goListIn(t, dir, "-e", "-f", canaryDepsFormat, "./cmd/...")
+			cmdGot := checkCanaryCmdDeps(m, cmdListing)
+
+			holds := func(name string, got, want []string) {
+				t.Helper()
+				if len(want) == 0 && len(got) != 0 {
+					t.Errorf("%s: problems for no seed: %v", name, got)
+				}
+				for _, w := range want {
+					if !slices.ContainsFunc(got, func(g string) bool { return strings.Contains(g, w) }) {
+						t.Errorf("%s: no problem names %q: %v", name, w, got)
+					}
+				}
+			}
+			holds("source check", sourceGot, tc.source)
+			holds("import graph check", graphGot, tc.graph)
+			if (len(cmdGot) > 0) != tc.cmdSees {
+				t.Errorf("check (3) found %v, and sees the seed: %v", cmdGot, tc.cmdSees)
+			}
+			// A seed is refused by at least one of the two checks of the
+			// untagged tree, and the sample with none is refused by neither.
+			seeded := len(tc.source) > 0 || len(tc.graph) > 0
+			if seeded != (len(sourceGot) > 0 || len(graphGot) > 0) {
+				t.Errorf("seeded %v, but the problems are source %v and graph %v", seeded, sourceGot, graphGot)
+			}
+		})
 	}
 }

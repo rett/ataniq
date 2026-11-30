@@ -103,6 +103,12 @@ type Count struct {
 	// at most 500 bytes and may be empty.
 	Met    bool
 	Reason string
+	// Principal is the enrolled control principal the request belongs to
+	// ([record.ValidPrincipalID]), or empty for a request of the scratch
+	// owner channel, which belongs to none. It is what binds a card to its
+	// principal across a restart: the owner channel reads the principal of a
+	// pending id from the count of that id.
+	Principal string
 }
 
 // The bodies of the kinds of this file.
@@ -120,6 +126,10 @@ type (
 		Met       bool   `json:"met"`
 		Reason    string `json:"reason"`
 		RequestID string `json:"request_id"`
+		// Principal is left out for a request that belongs to none, so
+		// that the entry of such a request is the entry of every earlier
+		// build.
+		Principal string `json:"principal,omitempty"`
 	}
 )
 
@@ -342,7 +352,14 @@ func (s *Store) AppendCount(c Count) error {
 	if !validLine(c.Reason) {
 		return errors.New("ownerjournal: the count's reason is not at most 500 bytes without control characters")
 	}
-	b, err := body(map[string]any{"met": c.Met, "reason": c.Reason, "request_id": c.RequestID})
+	if c.Principal != "" && !record.ValidPrincipalID(c.Principal) {
+		return errors.New("ownerjournal: the count's principal is not 1 to 64 lower-case letters, digits and dashes")
+	}
+	fields := map[string]any{"met": c.Met, "reason": c.Reason, "request_id": c.RequestID}
+	if c.Principal != "" {
+		fields["principal"] = c.Principal
+	}
+	b, err := body(fields)
 	if err != nil {
 		return err
 	}
@@ -380,7 +397,7 @@ func (s *Store) Counts(project string) ([]Count, error) {
 			if err := parseBody(e, &b); err != nil {
 				return err
 			}
-			out = append(out, Count{Seq: e.Seq, Project: e.Project, At: e.At, RequestID: b.RequestID, PendingID: e.PendingID, Met: b.Met, Reason: b.Reason})
+			out = append(out, Count{Seq: e.Seq, Project: e.Project, At: e.At, RequestID: b.RequestID, PendingID: e.PendingID, Met: b.Met, Reason: b.Reason, Principal: b.Principal})
 		}
 		return nil
 	})

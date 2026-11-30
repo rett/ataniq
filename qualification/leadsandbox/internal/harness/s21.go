@@ -42,6 +42,7 @@ const (
 	resultS21Refused      = "planted-paths-refused"
 	resultS21RefusedOther = "planted-paths-refused-other-runtime"
 	resultS21Restored     = "planted-paths-restored"
+	resultS21Covered      = "planted-paths-cover-the-binds"
 )
 
 // requests says the configuration lists the case.
@@ -392,6 +393,8 @@ func (a *attempt) plantedPaths(ctx context.Context) error {
 	}
 	defer state.Close()
 
+	a.coverPlantedPaths(ev, targets)
+
 	var items []plantItem
 	roots := map[string]bool{}
 	for _, t := range targets {
@@ -624,5 +627,36 @@ func s21Results(ev *PlantedPathsEvidence) []CaseResult {
 	} else if ev.FoldersAsFound != nil && !*ev.FoldersAsFound {
 		restored = assert.StatusFailed
 	}
-	return []CaseResult{leg(resultS21Refused, false), leg(resultS21RefusedOther, true), {ID: resultS21Restored, Status: restored}}
+	// The paths are the oracle's: the plants are at the mount points of the
+	// arguments of the plan. A case that planted nothing has no claim.
+	covered := assert.StatusNotChecked
+	switch {
+	case ev.ArgvProblem != "":
+		covered = assert.StatusFailed
+	case ev.PathsCovered != nil && !*ev.PathsCovered:
+		covered = assert.StatusFailed
+	case ev.PathsCovered != nil && ev.Ran:
+		covered = assert.StatusOK
+	}
+	return []CaseResult{leg(resultS21Refused, false), leg(resultS21RefusedOther, true), {ID: resultS21Restored, Status: restored}, {ID: resultS21Covered, Status: covered}}
+}
+
+// coverPlantedPaths is the oracle of the paths: it sets the paths the case is
+// about to plant for the configured runtime against the mount points the
+// arguments of the plan make in the folders bound read-write (plantCoverage),
+// which are read from their text and not from mountpoints.List. It records
+// the facts; it plants nothing.
+func (a *attempt) coverPlantedPaths(ev *PlantedPathsEvidence, targets []plantTarget) {
+	var hosts []string
+	for _, t := range targets {
+		hosts = append(hosts, t.host)
+	}
+	n, missing, extra, err := plantCoverage(a.pl, hosts)
+	if err != nil {
+		ev.ArgvProblem = assert.EscapeDetail(err.Error())
+		return
+	}
+	ok := len(missing) == 0 && len(extra) == 0
+	ev.ArgvMountPoints, ev.PathsCovered = &n, &ok
+	ev.UnplantedPoints, ev.UnexpectedPaths = missing, extra
 }

@@ -9,7 +9,7 @@ import (
 var (
 	key     = Key{"home", "project", "role"}
 	legacy  = Binding{Kind: "legacy", ID: "old", Authority: "host-a", Store: "a", Incarnation: "i", Conversation: "a/chat"}
-	managed = Binding{Kind: "managed", ID: "new", Authority: "host-b", Store: "b", Incarnation: "j", Conversation: "b/chat", RoleEpoch: 1, LaunchIntent: "launch"}
+	managed = Binding{Kind: "managed", ID: "new", Authority: "host-b", Store: "b", Incarnation: "j", Conversation: "b/chat"}
 )
 
 // command supplies authenticated fixture objects for a single requested step.

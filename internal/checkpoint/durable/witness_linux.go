@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"ataniq/internal/assignment"
@@ -75,11 +76,18 @@ type item struct {
 type accepted struct {
 	digest  string
 	receipt cp.Receipt
+	// session is the key that signed a yield. No session remains once the
+	// yield commits, and an exact retry still verifies against this key.
+	session ed25519.PublicKey
+	// control marks the receipt of an owner control operation, which belongs to
+	// the control chain and not to the slot's state chain.
+	control bool
 }
 type enrollment struct {
 	state         cp.State
 	home, session ed25519.PublicKey
 	claimed       map[string]bool
+	ctl           *cp.Control // rebuilt by replay, except for the lease clock
 }
 
 // Witness owns the files and the serialized transaction and replay indexes.
@@ -108,6 +116,9 @@ type Witness struct {
 	syncFile                        func(*os.File) error
 	armed                           bool
 	recovery                        cp.Inhibition
+	now                             func() time.Time // the witness's clock for session leases
+	started                         time.Time        // a lease that has seen nothing this run starts here
+	noticeReady                     bool
 }
 
 // Create exclusively initializes both files. A failed creation leaves its
@@ -183,6 +194,8 @@ func start(c Config, mode startMode, fault func(string) error) (*Witness, error)
 		slots:       make(map[cp.Slot]*enrollment),
 		history:     make(map[item]accepted),
 		grants:      make(map[cp.Slot]bool),
+		now:         time.Now,
+		started:     time.Now(),
 	}
 	if w.limit == 0 {
 		w.limit = maxReceipts
@@ -270,6 +283,27 @@ func (w *Witness) Close() error {
 	return err
 }
 func (w *Witness) WitnessEpoch() uint64 { return w.identity.Epoch }
+
+// SetClock replaces the witness's clock and restarts its leases from it, as a
+// witness start does. The default is the system clock. Call it before serving.
+func (w *Witness) SetClock(now func() time.Time) {
+	if w.enter(context.Background()) != nil {
+		return
+	}
+	defer w.unlock()
+	w.now, w.started = now, now()
+}
+
+// SetNoticeReady states whether the pushed notice path is configured and
+// tested. Automatic reclaim cannot be turned on until it is. The value is not
+// persisted: it describes this run.
+func (w *Witness) SetNoticeReady(ready bool) {
+	if w.enter(context.Background()) != nil {
+		return
+	}
+	defer w.unlock()
+	w.noticeReady = ready
+}
 func (w *Witness) SignDisposition(ctx context.Context, digest [32]byte, result string) ([]byte, error) {
 	if err := w.enter(ctx); err != nil {
 		return nil, err
@@ -353,7 +387,10 @@ func (w *Witness) HasReceipt(ctx context.Context, slot cp.Slot, id cp.ID) (bool,
 		return false, err
 	}
 	defer w.unlock()
-	return w.history[item{slot, id}].receipt.Body != nil, nil
+	// A read shows receipts of the slot's State chain only, so the owner's
+	// control receipts are not in this index.
+	saved := w.history[item{slot, id}]
+	return saved.receipt.Body != nil && !saved.control, nil
 }
 func clone(r cp.Receipt) cp.Receipt {
 	return cp.Receipt{Body: slices.Clone(r.Body), Signature: slices.Clone(r.Signature)}
