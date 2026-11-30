@@ -52,10 +52,9 @@ type change struct {
 	// mode is "not executable -> executable" (or the other way) when the
 	// execute bits of a file both releases hold differ.
 	mode string
-	// diff is the unified diff of an unexpected text file of etc/,
-	// share/ or MANIFEST against the live copy, each line escaped by
-	// EscapeLine, whole: within maxDiffLines and maxDiffBytes, or the
-	// comparison fails.
+	// diff is the unified diff of an unexpected file outside bin/
+	// against the live copy, each line escaped by EscapeLine, whole:
+	// within maxDiffLines and maxDiffBytes, or the comparison fails.
 	diff []string
 }
 
@@ -254,11 +253,12 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //     folder that is added, removed or
 //     changed, a change of the execute bits alone (the only mode the import
 //     keeps), and any other change of MANIFEST. A file of bin/ is never
-//     shown, only said to be changed. An unexpected text file of etc/,
-//     share/ or MANIFEST (printable ASCII, tab and newline only) gets a
-//     unified diff against the live copy, whole, or the comparison fails
-//     (see attachDiff); a file with any other byte is said to hold bytes
-//     that are not shown.
+//     shown, only said to be changed. Every other unexpected file
+//     (MANIFEST, etc/, share/ or any other path) gets a unified diff
+//     against the live copy, whole, or the comparison fails (see
+//     attachDiff): an added or changed file that is not text (printable
+//     ASCII, tab and newline only) in either copy fails it; a removed one
+//     is said to hold bytes that are not shown.
 //
 // SHA256SUMS and SHA256SUMS.sig are the release's metadata, not compared.
 // The sums of each release are its verified ones; each tree is walked again
@@ -520,16 +520,19 @@ func (c *comparer) unitExpected(p, liveSum, newSum string) (bool, string, error)
 }
 
 // attachDiff gives the unexpected change ch of a file its diff against the
-// live copy, when the file is shown: a text file of etc/, share/ or
-// MANIFEST. Either copy holding a byte other than printable ASCII, tab and
-// newline is said to hold bytes that are not shown. The diff is shown whole
-// or not at all: a copy larger than maxShownFile, a diff over maxDiffCells,
-// a line of it longer than maxLine once escaped, a diff over maxDiffLines or
-// maxDiffBytes, or one that would take the comparison past
-// maxShownDiffLines fails the comparison (notShownWhole).
+// live copy: every file but a program of bin/, which is only said to be
+// changed (MANIFEST, etc/, share/ and any other path alike). The diff is
+// shown whole or not at all: a copy larger than maxShownFile, an added or
+// changed file whose old or new copy holds a byte other than printable
+// ASCII, tab and newline (so it cannot be shown as text), a diff over
+// maxDiffCells, a line of it longer than maxLine once escaped, a diff over
+// maxDiffLines or maxDiffBytes, or one that would take the comparison past
+// maxShownDiffLines fails the comparison (notShownWhole). Only a removed
+// file with such a byte is listed without a diff, said to hold bytes that
+// are not shown: what it held leaves the host, and nothing of it is run.
 func (c *comparer) attachDiff(ch *change, liveSum, newSum string) error {
 	p := ch.path
-	if !(p == ManifestFile || strings.HasPrefix(p, "etc/") || strings.HasPrefix(p, "share/")) {
+	if strings.HasPrefix(p, "bin/") {
 		return nil
 	}
 	var old, cur []byte
@@ -558,9 +561,13 @@ func (c *comparer) attachDiff(ch *change, liveSum, newSum string) error {
 	switch {
 	case big:
 		return notShownWhole(p, fmt.Sprintf("is not made: a copy is larger than %d bytes, the most a comparison shows of a file", maxShownFile))
-	case !textOnly(old) || !textOnly(cur):
+	case ch.kind == changeRemoved && !textOnly(old):
 		note("holds bytes that are not shown")
 		return nil
+	case !textOnly(old):
+		return notShownWhole(p, "cannot be made: the file cannot be shown as text, "+notText("live", old))
+	case !textOnly(cur):
+		return notShownWhole(p, "cannot be made: the file cannot be shown as text, "+notText("new", cur))
 	}
 	diff, long, ok := unifiedDiff(p, splitLines(old), splitLines(cur))
 	if !ok {
@@ -584,6 +591,22 @@ func (c *comparer) attachDiff(ch *change, liveSum, newSum string) error {
 	ch.diff = diff
 	c.shown += len(diff)
 	return nil
+}
+
+// notText says where data, the copy which (live or new), first holds a
+// byte other than printable ASCII, tab and newline, and that only a
+// program of bin/ may change without a diff.
+func notText(which string, data []byte) string {
+	line := 1
+	for _, b := range data {
+		switch {
+		case b == '\n':
+			line++
+		case (b < ' ' || b > '~') && b != '\t':
+			return fmt.Sprintf("its %s copy holds the byte 0x%02x on line %d (only printable ASCII, tab and newline are shown, and only a program of bin/ may change without a diff)", which, b, line)
+		}
+	}
+	return "its " + which + " copy holds only text"
 }
 
 // textOnly reports whether data holds only printable ASCII, tabs and

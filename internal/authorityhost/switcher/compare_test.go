@@ -380,8 +380,8 @@ func TestCompareModeOnly(t *testing.T) {
 }
 
 // TestCompareAddedAndRemoved: every added and removed file and folder is an
-// unexpected change, and a text file of etc/ or share/ is shown whole as a
-// diff against nothing.
+// unexpected change, and a text file outside bin/ (etc/, share/ or lib/) is
+// shown whole as a diff against nothing.
 func TestCompareAddedAndRemoved(t *testing.T) {
 	f := newCompareFixture(t)
 	f.setStage("etc/added.conf", "a = 1\n", 0o644)
@@ -409,8 +409,8 @@ func TestCompareAddedAndRemoved(t *testing.T) {
 	if ch := c.find(StopList, false); strings.Join(ch.diff, "\n") != "--- live/share/stop.list\n+++ new/share/stop.list\n@@ -1,1 +0,0 @@\n-stop-app" {
 		t.Errorf("removed diff %q", ch.diff)
 	}
-	if ch := c.find("lib/extra", false); ch.diff != nil {
-		t.Errorf("a file outside etc/ and share/ is shown: %q", ch.diff)
+	if ch := c.find("lib/extra", false); strings.Join(ch.diff, "\n") != "--- live/lib/extra\n+++ new/lib/extra\n@@ -0,0 +1,1 @@\n+x" {
+		t.Errorf("a file outside etc/ and share/ is not shown: %q", ch.diff)
 	}
 }
 
@@ -546,28 +546,80 @@ func TestCompareDiffEscapesControlBytes(t *testing.T) {
 	}
 }
 
-// TestCompareControlBytesNotShown: a file of etc/ or share/ with any byte
-// but printable ASCII, tab and newline, in either copy, is listed as
-// changed and holding bytes that are not shown, and nothing of it is shown.
-func TestCompareControlBytesNotShown(t *testing.T) {
-	f := newCompareFixture(t)
-	f.setStage("etc/banner", "hello \x1b]0;owned\x07 world\n", 0o644)
-	f.setLive("etc/banner", "hello world\n", 0o644)
-	f.setLive("share/msg", "caf\xc3\xa9\n", 0o644)
-	f.setStage("share/msg", "cafe\n", 0o644)
-	f.setStage("share/crlf", "line\r\n", 0o644)
-	c := f.mustCompare(false)
-	noRawBytes(t, c)
-	for _, p := range []string{"etc/banner", "share/msg", "share/crlf"} {
-		ch := c.find(p, false)
-		if ch == nil || ch.expected || ch.diff != nil || !strings.HasSuffix(ch.describe(), ": holds bytes that are not shown") {
-			t.Errorf("%s: %+v", p, ch)
-		}
+// TestCompareNotTextFails: an added or changed file outside bin/ whose
+// old or new copy holds any byte but printable ASCII, tab and newline (a
+// carriage return of a command list, a terminal's escape, a byte above
+// 0x7e, a NUL; in etc/, share/ or any other path) cannot be shown as text,
+// so the comparison fails with compare-failed naming the path, the copy,
+// the byte and its line, and gives no list. With the second builder's
+// matching digest every change is expected and nothing fails; a program of
+// bin/ is listed without a diff either way; and a removed file with such a
+// byte is listed as holding bytes that are not shown.
+func TestCompareNotTextFails(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		live, cur  string // "" when that release does not hold the file
+		want       string
+	}{
+		{"a command list with carriage returns", ReloadList, "/usr/bin/true\n", "/usr/bin/true\r\n/usr/bin/planted\r\n", "its new copy holds the byte 0x0d on line 1"},
+		{"a terminal's escape", "etc/banner", "hello world\n", "hello \x1b]0;owned\x07 world\n", "its new copy holds the byte 0x1b on line 1"},
+		{"a byte above 0x7e in the live copy", "share/msg", "plain\ncaf\xc3\xa9\n", "cafe\n", "its live copy holds the byte 0xc3 on line 2"},
+		{"an added file with a carriage return", "share/crlf", "", "line\r\n", "its new copy holds the byte 0x0d on line 1"},
+		{"an added file of another top folder", "lib/hook.sh", "", "#!/bin/sh\n\x00planted\n", "its new copy holds the byte 0x00 on line 2"},
+		{"a changed file of another top folder", "lib/data", "a\n", "a\n\x80\n", "its new copy holds the byte 0x80 on line 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCompareFixture(t)
+			if tc.live != "" {
+				f.setLive(tc.path, tc.live, 0o644)
+			}
+			f.setStage(tc.path, tc.cur, 0o644)
+			c, err := f.compare(false)
+			if c != nil {
+				t.Fatalf("a list: %v", c.lines())
+			}
+			wantNotShownWhole(t, err, tc.path, "cannot be made: the file cannot be shown as text, "+tc.want, "only a program of bin/ may change without a diff")
+			for _, never := range []string{"owned", "planted", "caf"} {
+				if strings.Contains(err.Error(), never) {
+					t.Errorf("a byte of the file is shown: %v", err)
+				}
+			}
+
+			c = f.mustCompare(true)
+			noRawBytes(t, c)
+			if ch := c.find(tc.path, false); ch == nil || !ch.expected || ch.diff != nil {
+				t.Errorf("with a matching build: %+v", ch)
+			}
+		})
 	}
-	for _, l := range c.lines() {
-		if strings.Contains(l, "owned") || strings.Contains(l, "caf") {
-			t.Errorf("a byte of a file not shown is shown: %q", l)
+	t.Run("a program and a removed file", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage("bin/app", "\x7fELF\x00\x01 of "+rel2, 0o755)
+		f.setLive("share/old.bin", "\x00\x01\x02\n", 0o644)
+		c := f.mustCompare(false)
+		noRawBytes(t, c)
+		if ch := c.find("bin/app", false); ch == nil || ch.expected || ch.diff != nil || ch.why != "a program: not shown" {
+			t.Errorf("bin/app: %+v", ch)
 		}
+		if ch := c.find("share/old.bin", false); ch == nil || ch.expected || ch.kind != changeRemoved || ch.diff != nil || !strings.HasSuffix(ch.describe(), ": holds bytes that are not shown") {
+			t.Errorf("share/old.bin: %+v", ch)
+		}
+	})
+}
+
+// TestCompareOtherTopFolderShown: an unexpected text file outside bin/,
+// etc/, share/ and MANIFEST is shown as a diff like one of share/.
+func TestCompareOtherTopFolderShown(t *testing.T) {
+	f := newCompareFixture(t)
+	f.setStage("lib/hook.sh", "#!/bin/sh\n/usr/bin/planted --now\n", 0o644)
+	c := f.mustCompare(false)
+	ch := c.find("lib/hook.sh", false)
+	want := "--- live/lib/hook.sh\n+++ new/lib/hook.sh\n@@ -0,0 +1,2 @@\n+#!/bin/sh\n+/usr/bin/planted --now"
+	if ch == nil || ch.expected || strings.Join(ch.diff, "\n") != want {
+		t.Fatalf("lib/hook.sh: %+v", ch)
+	}
+	if c.find("lib", true) == nil {
+		t.Errorf("the added folder lib is not listed")
 	}
 }
 

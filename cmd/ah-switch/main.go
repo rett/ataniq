@@ -9,8 +9,9 @@
 // copy (names, modes, sums, no signature brought with it, MANIFEST against
 // the typed ID, the command lists, the units' environment, the counter),
 // compares it with the live release (every change listed as expected or
-// unexpected, with the escaped diff of each unexpected text file; a
-// comparison that cannot be made whole fails the stage), and prints a
+// unexpected, with the escaped diff of each unexpected file but a program
+// of bin/; a comparison that cannot be made whole, or a file that cannot be
+// shown as text, fails the stage), and prints a
 // summary and the SHA-256 of its SHA256SUMS, and for an archive the
 // archive's SHA-256; it runs, signs and switches nothing, and never makes
 // the state folder, a journal or an import record. --second-builder-digest
