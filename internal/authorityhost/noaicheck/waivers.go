@@ -223,13 +223,14 @@ func (c *Checker) waivers() *waiverSet {
 // report). It is not when the path was read with different bytes, or failed
 // once, or when the file was not read at all.
 //
-// The narrow rule: the path of the hit, exactly as the check reached it, is
-// under /etc or /usr; no component of it is a link, and the check passed
-// through no link to reach it (a link in the path, a folder link at the start
-// of the walk or glob that found it: see readLog.reached); the file was not
-// reached by two names; and every component of the path, from the root down,
-// and the file the check read are owned by the trusted user (root) and not
-// writable by group or others. Nothing is followed, aliased or judged name by
+// The narrow rule: the path of the hit is the exact spelling the check
+// followed to read the file (see Hit.Waivable: absolute, no '.', '..' or empty
+// part) and is under /etc or /usr; an lstat walk of exactly that spelling
+// finds no link (every path the check builds from another is built from its
+// parent's spelling, so a link of the parent is on the walk); the file was
+// not reached by two names; and every component of the path, from the root
+// down, and the file the check read are owned by the trusted user (root) and
+// not writable by group or others. Nothing is followed, aliased or judged name by
 // name: a file reached through a link, or by two names, is not waived, and
 // the owner fixes the file. why says in one sentence why a line that names
 // the hit was refused (a Why constant); it is "" when the hit is waived or

@@ -502,7 +502,7 @@ func TestSourcePaths(t *testing.T) {
 		ok   bool
 	}{
 		{"/etc/x", false, "", []string{"etc/x"}, true},
-		{"/etc/../etc/x", false, "", []string{"etc/x"}, true},
+		{"/etc/../etc/x", false, "", []string{"etc/../etc/x"}, true}, // as spelled, never cleaned
 		{"relative", false, "", nil, false},
 		{"$HOME/x", false, "", nil, false}, // a literal "$HOME" folder name is relative
 		{"~/x", false, "home/user", []string{"home/user/x"}, true},

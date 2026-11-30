@@ -11,11 +11,15 @@
   with `sha256sum`. Blank lines and `#` comment lines are allowed and nothing
   else is. A hit that matches a line is reported as a notice (`NOTICE`, exit
   3 when nothing else is a finding), not as a finding (`HIT`, exit 1), only
-  by the narrow rule: the path of the hit, exactly as the check reached it, is
-  under `/etc` or `/usr`; no part of it is a link and the check passed
-  through no link to reach it (not a link in the path, not a folder link at
-  the start of the walk or glob that found it); the file was reached by one
-  name; every folder from the root down and the file are owned by root and not
+  by the narrow rule: the path of the hit is the exact spelling the check
+  followed to read the file (never a cleaned or resolved one: absolute, with no
+  `.`, `..` or empty part, under `/etc` or `/usr`; a `..` after a link is read
+  as the kernel reads it, and a path the check builds from another, a source
+  name, a home's startup files, a relative Caddy import, a glob or a walk, is
+  built from its parent's spelling); no part of that spelling is a link (an
+  lstat walk of exactly it finds none, a configured home or a startup or
+  import folder that is a link included); the file was reached by one name;
+  every folder from the root down and the file are owned by root and not
   writable by group or others; the file was read by the check and the hit is
   the one that read gave (a hit at the same path from a walk, a folder's open
   or the release tree is not waived and marks the path, so that no line waives

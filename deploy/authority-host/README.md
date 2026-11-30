@@ -1734,13 +1734,20 @@ hash and is never waivable.
 
 **The rule is narrow.** A line waives a hit only when all of these hold:
 
-- the path of the hit, **exactly as the check reached it**, is under `/etc` or
-  `/usr`;
-- no part of that path is a symbolic link, and the check passed through no link
-  to reach it: not as the file, not as a folder of its path, and not as a
-  folder link at the start of the walk or glob that found it (a startup folder
-  or an `EnvironmentFile=` glob that is itself a link names its files by the
-  resolved folder, and none of them is waived);
+- the path of the hit is **the exact spelling the check followed to read the
+  file**, never a cleaned or resolved one: it is absolute, has no `.`, `..` or
+  empty part (no `//`, no trailing `/`), and is under `/etc` or `/usr`. The
+  check reads a `..` after a link as the kernel does, out of the folder the
+  link names, and names the file by that spelling; a waiver line is a clean
+  path and cannot name it. Every path the check builds from another (a
+  source name, a home's startup files, a relative Caddy import, a glob or a
+  walk below a folder) is built from the spelling of its parent, a home as it
+  is configured in `/etc/passwd`, never from a resolved folder;
+- no part of that spelling is a symbolic link (an lstat walk of exactly that
+  path, from the root down, finds none): not as the file, and not as a folder
+  of its path, a startup folder, an import's folder or a home that is itself a
+  link included (its files keep the link in their names, and none of them is
+  waived);
 - the file was reached by **one name** (the same file reached again by another
   name, say a user's startup link to a file a trusted path names, is not waived
   under either name);
@@ -1756,8 +1763,10 @@ not root's stays a finding, and the report says why in a note: `NOTE waiver not
 applied, REASON: PATH`, where REASON is `the file is not under /etc or /usr`,
 `a link is on the way to the file`, `the file is reached by two names` or `the
 file or a folder above it is not owned by root, or is writable by group or
-others`. A hit names the path its file was reached by, so a line for a link's
-target does not waive the link's hit (the hit does not name the target). The
+others`. A hit names the path its file was reached by, as spelled, so a line
+for a link's target does not waive the link's hit (the hit does not name the
+target), and a hit whose spelling is unclean (`/etc/./x`, `/etc/a/../x`) has
+no line that names it. The
 owner fixes the file, not the waiver: he removes the profile in the home, makes
 the link a plain file, or names the file by its own path, and writes the line
 for that path. A legitimate file that a distribution reaches only through a link

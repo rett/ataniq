@@ -81,20 +81,20 @@ func TestImportWaiverIsRefusedThroughALink(t *testing.T) {
 	}
 }
 
-// An import through a folder link is refused too, with the path the glob
-// gave (the resolved folder's), though the line names exactly that path.
+// An import through a folder link is refused too: the hit names the path the
+// glob was asked for, whichever of the two paths a line names.
 func TestImportWaiverIsRefusedThroughAFolderLink(t *testing.T) {
 	f := cleanFixture(t)
 	f.file(importer, "import /etc/sites/*.caddy\n")
 	f.file("usr/share/sites/a.caddy", badSite)
 	f.link("etc/sites", "/usr/share/sites")
-	f.file(WaiverFolder+"/"+WaiverName, "release-syntax /usr/share/sites/a.caddy "+sum(badSite)+"\n")
+	f.file(WaiverFolder+"/"+WaiverName, "release-syntax /usr/share/sites/a.caddy "+sum(badSite)+"\nrelease-syntax /etc/sites/a.caddy "+sum(badSite)+"\n")
 	r := releaseReport(t, f)
-	hit := Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/usr/share/sites/a.caddy"}
+	hit := Hit{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/etc/sites/a.caddy"}
 	if !slices.Contains(r.Hits, hit) {
 		t.Fatalf("no hit: %v", r.Hits)
 	}
-	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/usr/share/sites/a.caddy")) {
+	if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyLink, "/etc/sites/a.caddy")) {
 		t.Errorf("class %q, notes %v", got, r.Notes)
 	}
 }

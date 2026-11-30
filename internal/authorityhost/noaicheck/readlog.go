@@ -55,16 +55,17 @@ type hitKey struct{ reason, detail string }
 // is waived at it. A file under proc/ is never kept.
 //
 // The log also keeps how each file was reached, for the waiver's narrow rule
-// (see Checker.waived): a file is waived only when it was reached by one name
-// and no link was on the way. The read is logged under the resolved path of
-// the file; reached notes each name it was reached by, and says whether a link
-// was on the way (a link in the path, or a folder link at the start of the walk
-// or glob that found it). A name reached through a link, and a file reached by
-// two names, are never waived.
+// (see Checker.waived): a file is waived only when it was reached by one name.
+// The read is logged under the resolved path of the file; reached notes each
+// name it was reached by (the spelling the check followed, see rooted and
+// join). A link on that spelling is seen by the lstat walk of the hit's path
+// when the report is made; markLinked is for the one name the check builds
+// from a link's target (a unit file's), which the walk cannot see. A file
+// reached by two names, and a name marked, are never waived.
 type readLog struct {
 	m      map[string]*readRec
 	named  map[string]*reach // the names each resolved path was reached by
-	linked map[string]bool   // the names a link was on the way to
+	linked map[string]bool   // the names marked as reached through a link
 	// lost says the log could not keep every name (it holds no more): a
 	// waiver can then no longer be shown safe, and none is given.
 	lost bool
@@ -81,14 +82,11 @@ func newReadLog() *readLog {
 }
 
 // reached records that the file logged under target (its resolved path) was
-// reached by the name, as a hit shows it; linked says a link was on the way.
-// It is called on every access, those served from the parse cache too.
-func (l *readLog) reached(name, target string, linked bool) {
+// reached by the name, as a hit shows it. It is called on every access, those
+// served from the parse cache too.
+func (l *readLog) reached(name, target string) {
 	if l == nil || strings.HasPrefix(target, "/proc/") {
 		return
-	}
-	if linked {
-		l.markLinked(name)
 	}
 	r, ok := l.named[target]
 	switch {
@@ -101,7 +99,7 @@ func (l *readLog) reached(name, target string, linked bool) {
 	}
 }
 
-// markLinked records that a link was on the way to the name.
+// markLinked records that the name was built from the target of a link.
 func (l *readLog) markLinked(name string) {
 	if l == nil || strings.HasPrefix(name, "/proc/") || l.linked[name] {
 		return

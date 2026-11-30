@@ -141,7 +141,6 @@ func (c *Checker) CheckEnv() {
 		}
 		c.walk(d.rel, 1, func(e *wentry) bool {
 			if e.isRegular() || e.isLink() {
-				c.markWalked(e)
 				s.scan(e.rel, d.syntax)
 			}
 			return false
@@ -193,7 +192,7 @@ func (s *envScan) scan(rel string, syn envSyntax) {
 		return
 	}
 	s.done[parseKey(syn, false, p)] = true
-	s.envFiles(show(clean(rel)), r.files, manager{})
+	s.envFiles(show(rel), r.files, manager{})
 }
 
 // unit reads the files systemd reads for one unit in the manager m, in
@@ -215,7 +214,7 @@ func (s *envScan) unit(files []string, m manager) {
 		if r == nil {
 			continue
 		}
-		refs = appendUnitRefs(refs, show(clean(f)), r)
+		refs = appendUnitRefs(refs, show(f), r)
 	}
 	for _, x := range refs {
 		s.envFiles(x.unit, []envRef{x.envRef}, m)
@@ -263,13 +262,13 @@ func parseKey(syn envSyntax, fish bool, p string) string {
 // provider-key names are reported, and its syntax trouble too, for each name
 // the file is reached by (the first read, and a later access by another
 // name served from the cache). The hits name the path the file was reached
-// by; the read log keeps each name and whether a link was on the way, on
+// by (rel as spelled, see rooted and join); the read log keeps each name on
 // every access, which is all a waiver asks (see Checker.waived). A file that
 // cannot be read is reported and nil; so is a masked file (a link to
 // /dev/null), which is empty.
 func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	c := s.c
-	p, linked, err := c.t.resolveLinked(rel)
+	p, err := c.t.resolve(rel)
 	if err != nil {
 		c.unreadable(rel, err)
 		return "", nil
@@ -277,8 +276,8 @@ func (s *envScan) parse(rel string, syn envSyntax) (string, *envParse) {
 	if p == "dev/null" {
 		return p, nil
 	}
-	at := show(clean(rel))
-	c.t.reads.reached(c.t.key(clean(rel)), c.t.key(p), linked)
+	at := show(rel)
+	c.t.reads.reached(c.t.key(rel), c.t.key(p))
 	// Both scans key their parses with parseKey, so that a parse is never shared across syntaxes.
 	key := parseKey(syn, false, p)
 	if r := c.parsed[key]; r != nil {
@@ -331,12 +330,12 @@ func (s *envScan) envFiles(unit string, files []envRef, m manager) {
 			continue
 		}
 		n := 0
-		globbed := c.envFileGlob(f, func(rel string) { n++; s.push(rel, syntaxEnvFile) })
+		globbed := c.envFileGlob(rooted(f), func(rel string) { n++; s.push(rel, syntaxEnvFile) })
 		switch {
 		case !globbed:
 			c.hit(KindIncomplete, PathEnvSyntax, unit)
 		case !ref.optional && (n == 0 || c.missing(f)):
-			c.hit(KindIncomplete, PathEnvFile, show(clean(f)))
+			c.hit(KindIncomplete, PathEnvFile, show(rooted(f)))
 		}
 		c.t.b.release(held)
 	}
@@ -402,13 +401,16 @@ func (c *Checker) expand(p string, m manager) (string, int64, error) {
 	return b.String(), n, nil
 }
 
-// envFileGlob passes the path of an EnvironmentFile= to found, or, when
-// its last component is a glob, every entry of its folder that matches.
-// A glob in a folder's name, or a pattern that is not valid, cannot be
+// envFileGlob passes the path rel (relative to the root, as spelled: see
+// rooted) of a file a unit, a profile or a Caddyfile names to found, or, when
+// its last component is a glob, every entry of its folder that matches, each
+// named from the folder's spelling (see join). A glob in a folder's name, or a pattern that is not valid, cannot be
 // resolved: false.
-func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
-	rel := clean(p)
-	dir, base := path.Split(rel)
+func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
+	dir, base := dirOf(rel), rel
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		base = rel[i+1:]
+	}
 	if strings.ContainsAny(dir, "*?[") {
 		return false
 	}
@@ -420,8 +422,7 @@ func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
 		return false
 	}
 	c.walk(dir, 1, func(e *wentry) bool {
-		if ok, _ := path.Match(base, e.name); ok && !strings.HasPrefix(e.name, ".") {
-			c.markWalked(e)
+		if globMatch(base, e.name) {
 			found(e.rel)
 		}
 		return false
@@ -429,24 +430,25 @@ func (c *Checker) envFileGlob(p string, found func(rel string)) bool {
 	return true
 }
 
-// markWalked notes, for a file a walk found (a glob's match, a folder's
-// entry), that a link was on the way to it when the walk's start was reached
-// through one: the entry's path is then the resolved start's, and not the
-// path the walk was asked for (see wentry.linked).
-func (c *Checker) markWalked(e *wentry) {
-	if e.linked {
-		c.t.reads.markLinked(c.t.key(clean(e.rel)))
+// globMatch reports whether the entry name matches the glob pattern as the
+// shell and systemd match it: a name that starts with a '.' matches only a
+// pattern that starts with an explicit '.', never a wildcard or a bracket.
+func globMatch(pattern, name string) bool {
+	if strings.HasPrefix(name, ".") && !strings.HasPrefix(pattern, ".") && !strings.HasPrefix(pattern, `\.`) {
+		return false
 	}
+	ok, _ := path.Match(pattern, name)
+	return ok
 }
 
-// homeOf returns the home folder p is in, or "" when it is in none: a
-// file a home's profile sources from that home is resolved for that home
-// alone, any other for every home.
+// homeOf returns the home folder (as configured) that the resolved path p is
+// in, or "" when it is in none: a file a home's profile sources from that
+// home is resolved for that home alone, any other for every home.
 func (c *Checker) homeOf(p string) string {
-	best := ""
-	for _, h := range c.homeFolders() {
-		if (p == h || strings.HasPrefix(p, h+"/")) && len(h) > len(best) {
-			best = h
+	best, n := "", 0
+	for i, h := range c.homeFolders() {
+		if r := c.homeRes[i]; (p == r || strings.HasPrefix(p, r+"/")) && len(r) > n {
+			best, n = h, len(r)
 		}
 	}
 	return best
@@ -468,8 +470,8 @@ var homeForms = []struct{ form, sub string }{
 	{"$HOME", ""},
 }
 
-// sourcePaths passes to yield, one at a time, the paths, clean and
-// relative to the root, that the path word w of a "." or "source" command
+// sourcePaths passes to yield, one at a time, the paths, as spelled and
+// relative to the root (see rooted and join), that the path word w of a "." or "source" command
 // (or a PATH element, or a value of XDG_CONFIG_HOME) stands for, and
 // returns whether it could resolve it. The paths are streamed, never
 // gathered: each is charged against the run's budget (an entry) before it
@@ -510,7 +512,7 @@ func (c *Checker) sourcePaths(w srcWord, home string, yield func(rel string) boo
 			return false
 		}
 		if b.entry() {
-			yield(clean(lit))
+			yield(rooted(lit))
 		}
 		return true
 	}
@@ -522,12 +524,16 @@ func (c *Checker) sourcePaths(w srcWord, home string, yield func(rel string) boo
 		homes = c.homeFolders()
 	}
 	for _, h := range homes {
-		if !b.entry() || !yield(clean(path.Join(h, sub, rest))) {
+		dir := h
+		if sub != "" {
+			dir = join(h, sub)
+		}
+		if !b.entry() || !yield(dir+rest) {
 			return true
 		}
 		if sub == ".config" && c.su != nil && c.su.ready {
 			for _, d := range c.su.xdg[h] {
-				if !b.entry() || !yield(clean(path.Join(d, rest))) {
+				if !b.entry() || !yield(d+rest) {
 					return true
 				}
 			}
