@@ -18,8 +18,9 @@
 # --self-test, never with --run. --dry prints every step with its exact
 # command and starts nothing: it runs no program and reads and writes no
 # file. --self-test computes and prints the units, commands and files the
-# steps use, and runs nothing either. A value --dry cannot know is printed as
-# a name in capitals (RUNID, KEY-OF-FILE).
+# steps use, and the run's tally and verdict of 5a on sample results, and
+# runs nothing either. A value --dry cannot know is printed as a name in
+# capitals (RUNID, KEY-OF-FILE).
 #
 # --bins DIR holds the static ah-switch, ah-noaicheck and ah-release of the
 # commit under test. --src DIR is a copy of deploy/authority-host of the same
@@ -52,12 +53,18 @@
 #     key's passphrase and the yes; the script says what to type when.
 #  6. bpftool's view of the step 1 unit's cgroup, recorded beside the Go
 #     result once when bpftool is installed: recorded, not checked.
+# A check whose setup fails before its judge runs (a unit that does not
+# start, a slice that is not made, a step that stops early) is a FAIL with
+# its reason, never a skip. The final tally counts the checks that reported
+# against the planned ones (1a to 5c, 16 checks) and fails unless each
+# reported PASS or FAIL exactly once.
 # It removes everything it made (units, the slice, the user, the interface,
 # sshd, the layout and the folders, the results folder apart) on exit and on
 # a hangup, interrupt or terminate, and says what it could not remove.
 #
-# Exit status: 0 every check passed, 1 a check failed, 2 usage or refused
-# before anything was made. POSIX sh only.
+# Exit status: 0 every planned check reported and passed, 1 a check failed
+# or did not report, 2 usage or refused before anything was made. POSIX sh
+# only.
 
 export LC_ALL=C
 unset CDPATH ENV BASH_ENV ROOT_PREFIX
@@ -80,6 +87,9 @@ TOOLS='systemd-run systemctl setsid setpriv ip ss useradd usermod userdel groupd
 R='' TOOL_DIR=/usr/bin EXPORT_USER=ah-releases
 RUNDIR=/run/ah-fetch IN=/run/ah-fetch/in KEYF=/etc/authority-host/fetch/fetch-key KNOWN=/etc/authority-host/fetch/known_hosts
 FETCH_MAX=536870912 FETCH_TIME=600 GATE_WAIT=60
+# The checks a run reports, in order: the tally fails unless each of them
+# reported PASS or FAIL exactly once.
+PLANNED='1a 1b 1c 2a 2b 2c 2d 3a 3b 4a 4b 4c 4d 5a 5b 5c'
 # shellcheck disable=SC2016
 SFTP_OPTS='-F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no'
 
@@ -116,7 +126,7 @@ UPRE=ah-qualify-$RUNID SSHD_UNIT=ah-qualify-$RUNID-sshd
 SLICE=ahqualify$RUNID.slice
 SLICE_FILE=/run/systemd/system/$SLICE
 EXPORT_DIR=$WORK/export
-LOG=/dev/null FAILS=0 CHECKS=0 UNITS='' UPID='' UNAME='' UW='' MADE=0 GOT_SIG=0
+LOG=/dev/null FAILS=0 CHECKS=0 REPORTED='' UNITS='' UPID='' UNAME='' UW='' MADE=0 GOT_SIG=0
 
 # cmdline ARG...: one line of ARGs, each quoted as the helper's --self-test
 # quotes it (and an empty one, or one with a character a shell would expand).
@@ -253,10 +263,53 @@ step() { say "" "step $1: $2"; [ "$DRY" = 1 ] || say "" "step $1: $2" >>"$LOG"; 
 # summary.txt; in a dry run, the criterion.
 judge() {
   if [ "$DRY" = 1 ]; then say "    check $1: $2" "      PASS when: $3" "      evidence: $4"; return 0; fi
-  CHECKS=$((CHECKS + 1))
+  CHECKS=$((CHECKS + 1)) REPORTED="$REPORTED $1"
   if [ "$5" = yes ]; then _l="PASS $1: $2"; else _l="FAIL $1: $2 (PASS when: $3)"; FAILS=$((FAILS + 1)); fi
   say "$_l  [evidence: $4]"
   say "$_l  [evidence: $4]" >>"$RESULTS/summary.txt"
+}
+# unjudged ID REASON: a check whose setup failed before its judge ran is a
+# FAIL with REASON, never a skip.
+unjudged() { judge "$1" "not judged: $2" "its setup succeeds and its own judge runs" commands.log no; }
+# unreported STEP: the planned checks of STEP (every one, with STEP empty)
+# that have not reported, on one line. Builtins only.
+unreported() {
+  _o=''
+  for _c in $PLANNED; do
+    case $_c in "$1"*) case " $REPORTED " in *" $_c "*) ;; *) _o="$_o $_c" ;; esac ;; esac
+  done
+  printf '%s' "${_o# }"
+}
+# stopped STEP REASON: each check of STEP that has not reported is unjudged.
+stopped() { for _s in $(unreported "$1"); do unjudged "$_s" "$2"; done; }
+# tally: the run's verdict, one line or two; status 0 only when each planned
+# check reported exactly once and none failed. Builtins only.
+tally() {
+  _n=0 _miss='' _dup='' _odd=''
+  for _c in $PLANNED; do
+    _n=$((_n + 1)) _k=0
+    for _r in $REPORTED; do [ "$_r" != "$_c" ] || _k=$((_k + 1)); done
+    case $_k in 0) _miss="$_miss $_c" ;; 1) ;; *) _dup="$_dup $_c" ;; esac
+  done
+  for _r in $REPORTED; do case " $PLANNED " in *" $_r "*) ;; *) _odd="$_odd $_r" ;; esac; done
+  say "qualification: $((CHECKS - FAILS)) of $CHECKS checks passed, $_n planned"
+  if [ "$CHECKS" != "$_n" ] || [ -n "$_miss$_dup$_odd" ]; then
+    say "FAIL tally: each of the $_n planned checks must report PASS or FAIL once (not reported:${_miss:- none}; twice:${_dup:- none}; not planned:${_odd:- none})"
+    return 1
+  fi
+  [ "$FAILS" = 0 ]
+}
+# baseline_ok STATUS: yes when the checker of 5a ended normally, with its
+# clean status 0 or its findings status 1, and each HIT line of its output
+# (on input) is of a kind the unfilled release's empty allowlists make; no
+# otherwise. After any other status (an error, a crash, a signal) its output
+# is not read. Builtins only.
+baseline_ok() {
+  case $1 in 0 | 1) ;; *) echo no; return 0 ;; esac
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    case $_l in 'HIT unit '* | 'HIT policy '* | 'HIT port '* | 'HIT nft '* | 'HIT incomplete nft '*) ;; 'HIT '*) echo no; return 0 ;; esac
+  done
+  echo yes
 }
 
 # start_unit VARIANT NAME: the unit's folder with its batch, the gate's FIFO
@@ -439,9 +492,10 @@ step1() {
   end_unit
 }
 
-# control ID VARIANT WHAT REFUSAL: one negative control of step 2.
+# control ID VARIANT WHAT REFUSAL: one negative control of step 2. A unit
+# that does not start is the control's FAIL; the next control still runs.
 control() {
-  start_unit "$2" "$2" || return 1
+  start_unit "$2" "$2" || { unjudged "$1" "$3: its unit could not start (see commands.log)"; return 0; }
   wait_gate no
   _wr=$?
   netproof "$RESULTS/$1-netproof.txt"
@@ -455,8 +509,11 @@ step2() {
   step 2 "negative controls: units the proof must refuse"
   control 2a noip "a unit without IPAddress lines (no filter attached, a count of 0)" 'IPAddressDeny is '
   control 2b acct "a unit with IPAccounting=yes only (its programs are accounting, not a filter)" 'IPAccounting is yes'
-  wfile "$SLICE_FILE" 0644 "[Slice]${NL}IPAddressAllow=$OTHER" && x systemctl daemon-reload
-  control 2c slice "a unit under a parent slice with its own IPAddressAllow" "the parent slice $SLICE sets IPAddressAllow"
+  if wfile "$SLICE_FILE" 0644 "[Slice]${NL}IPAddressAllow=$OTHER" && x systemctl daemon-reload; then
+    control 2c slice "a unit under a parent slice with its own IPAddressAllow" "the parent slice $SLICE sets IPAddressAllow"
+  else
+    unjudged 2c "a unit under a parent slice with its own IPAddressAllow: the slice $SLICE could not be made (see commands.log)"
+  fi
   control 2d rni "a unit with RestrictNetworkInterfaces=lo" 'RestrictNetworkInterfaces is '
 }
 
@@ -528,6 +585,7 @@ step5() {
   say "    (the allowlists are filled from this machine's baseline, as the guide's Filling the allowlists says)"
   build_rel "$RESULTS/5a-build-unfilled.txt" "$WORK/unfilled" "$_s" || return 1
   xo "$RESULTS/5b-noaicheck-unfilled.txt" "$_u/bin/ah-noaicheck" --phase pre --require-policy
+  _nr=$?
   # shellcheck disable=SC2016
   do_sh "$_b/units.txt" "sed -n 's/^HIT unit //p' $RESULTS/5b-noaicheck-unfilled.txt | sed 's|.*/||' | sort -u >$_b/units.txt" \
     sh -c 'sed -n "s/^HIT unit //p" "$1" | sed "s|.*/||" | sort -u' sh "$RESULTS/5b-noaicheck-unfilled.txt"
@@ -536,8 +594,8 @@ step5() {
     sh -c 'ss -H -ltn | awk '\''{n=split($4,a,":"); print a[n]}'\'' | sort -un'
   do_sh "$_b/nft.txt" "nft list ruleset >$_b/nft.txt" nft list ruleset
   _ok=no
-  [ "$DRY" = 0 ] && ! grep '^HIT ' "$RESULTS/5b-noaicheck-unfilled.txt" | grep -Evq '^HIT (unit|policy|port|nft) |^HIT incomplete nft ' && _ok=yes
-  judge 5a "the unfilled release's own check finds nothing on this machine but its baseline" "every HIT line of 5b is of kind unit, policy, port or nft (the empty allowlists); any other is a finding on this machine to fix first" "5b-noaicheck-unfilled.txt" "$_ok"
+  [ "$DRY" = 0 ] && [ "$(baseline_ok "$_nr" 2>/dev/null <"$RESULTS/5b-noaicheck-unfilled.txt")" = yes ] && _ok=yes
+  judge 5a "the unfilled release's own check finds nothing on this machine but its baseline" "ah-noaicheck exits 0 (clean) or 1 (findings), never with an error, a crash or a signal, and every HIT line of 5b is of kind unit, policy, port or nft (the empty allowlists); any other is a finding on this machine to fix first" "5b-noaicheck-unfilled.txt, commands.log" "$_ok"
   [ "$_ok" = yes ] || [ "$DRY" = 1 ] || return 1
   xo "$RESULTS/5c-baseline.txt" "$BINS/ah-release" baseline --src "$_s" --units "$_b/units.txt" --ports "$_b/ports.txt" --nft "$_b/nft.txt" --out "$WORK/filled" --stamp qualification || return 1
   build_rel "$RESULTS/5d-build.txt" "$WORK/build" "$WORK/filled" || return 1
@@ -631,6 +689,30 @@ if [ "$MODE" = self-test ]; then
   say "sshd_config:"
   indent "$(sshd_config)"
   say "cleanup: the units $UPRE-* and $SSHD_UNIT, the slice, the user $EXPORT_USER, the link $IFACE, $LAYOUT and $WORK; never $RESULTS"
+  # The run's own verdict functions on sample results: builtins only.
+  # st_tally CASE FAILS ID...: the tally of a run that reported each ID.
+  st_tally() {
+    _sn=$1 _sf=$2
+    shift 2
+    REPORTED=" $*" CHECKS=$# FAILS=$_sf
+    _st=$(tally)
+    say "tally $_sn: exit $?: ${_st##*"$NL"}"
+    REPORTED='' CHECKS=0 FAILS=0
+  }
+  _no2a=''
+  for _c in $PLANNED; do [ "$_c" = 2a ] || _no2a="$_no2a $_c"; done
+  _to4c='1a 1b 1c 2a 2b 2c 2d 3a 3b 4a 4b 4c'
+  say "planned: $PLANNED"
+  # shellcheck disable=SC2086
+  { st_tally all-pass 0 $PLANNED; st_tally one-fail 1 $PLANNED; st_tally 2a-unreported 0 $_no2a; st_tally 2a-twice 0 $PLANNED 2a; st_tally 9z-for-2a 0 $_no2a 9z; }
+  say "stopped 4 after 4c: unjudged $(REPORTED=" $_to4c" && unreported 4)" "stopped after 4c: unjudged $(REPORTED=" $_to4c" && unreported '')" \
+    "stopped 2 without 2a: unjudged $(REPORTED=" $_no2a" && unreported 2)" \
+    "baseline exit 0, no HIT: $(printf '%s\n' 'RUN complete' ok | baseline_ok 0)" \
+    "baseline exit 1, HIT unit, policy, port, nft and incomplete nft: $(printf '%s\n' 'HIT unit sshd.service' 'HIT policy packages unset' 'HIT port tcp:0.0.0.0:22' 'HIT nft ruleset digest-differs' 'HIT incomplete nft listing-missing' 'FAILED 5 hit(s)' | baseline_ok 1)" \
+    "baseline exit 1, HIT of another kind: $(printf '%s\n' 'HIT unit sshd.service' 'HIT binary /usr/local/bin/agent' 'FAILED 2 hit(s)' | baseline_ok 1)" \
+    "baseline exit 2, an error: $(printf '%s\n' 'ah-noaicheck: cannot read the release' | baseline_ok 2)" \
+    "baseline exit 2, HIT unit only: $(printf '%s\n' 'HIT unit sshd.service' | baseline_ok 2)" \
+    "baseline exit 139, a crash, no HIT: $(printf '%s\n' 'RUN complete' | baseline_ok 139)"
   exit 0
 fi
 
@@ -646,19 +728,28 @@ if [ "$DRY" = 0 ]; then
   LOG=$RESULTS/commands.log
   : >"$LOG"
 fi
+# verdict: the tally, on the terminal and in summary.txt; exits 0 only when
+# it passes.
+verdict() {
+  _t=$(tally)
+  _tr=$?
+  say "" "$_t" | tee -a "$RESULTS/summary.txt"
+  [ "$_tr" = 0 ] || exit 1
+  exit 0
+}
 if ! setup; then
   say "FAIL 0: the setup failed (see $RESULTS/commands.log)"
-  [ "$DRY" = 1 ] || { say "FAIL 0: setup" >>"$RESULTS/summary.txt"; exit 1; }
+  [ "$DRY" = 1 ] || { say "FAIL 0: setup" >>"$RESULTS/summary.txt"; stopped '' "the setup failed (see commands.log)"; verdict; }
 fi
-step1 || judge 1 "step 1 could not start its unit" "the unit starts" commands.log no
-step2 || judge 2 "step 2 could not start a unit" "the units start" commands.log no
-step3 || judge 3 "step 3 could not start its unit" "the unit starts" commands.log no
-step4 || judge 4 "step 4 could not start a unit" "the units start" commands.log no
+step1 || stopped 1 "step 1 stopped before it: its unit could not start (see commands.log)"
+step2 || stopped 2 "step 2 stopped before it (see commands.log)"
+step3 || stopped 3 "step 3 stopped before it: its unit could not start (see commands.log)"
+step4 || stopped 4 "step 4 stopped before it: a unit could not start (see commands.log)"
 if [ "$FAILS" = 0 ]; then
-  step5 || judge 5 "step 5 stopped before the pull's end" "every command of the step succeeds" commands.log no
+  step5 || stopped 5 "step 5 stopped before it (see commands.log)"
 else
   say "" "step 5 is not run: an earlier check failed"
-  judge 5 "the full pull" "steps 1 to 4 pass first" summary.txt no
+  stopped 5 "step 5 is not run: steps 1 to 4 pass first"
 fi
 if [ "$DRY" = 1 ]; then
   step cleanup "on exit, and on a hangup, interrupt or terminate"
@@ -666,8 +757,9 @@ if [ "$DRY" = 1 ]; then
     "    run: umount $IN when it is mounted; userdel $EXPORT_USER; groupdel $EXPORT_USER; ip link del $IFACE" \
     "    run: rm -rf --one-file-system each of $LAYOUT $WORK" \
     "    then says what it could not remove; $RESULTS stays"
+  step tally "the verdict, on the terminal and in $RESULTS/summary.txt"
+  say "    planned: $PLANNED" \
+    "    PASS only when each planned check reported PASS exactly once; a check whose setup failed before its judge is a FAIL with its reason, and one that did not report at all fails the tally"
   exit 0
 fi
-say "" "qualification: $((CHECKS - FAILS)) of $CHECKS checks passed" | tee -a "$RESULTS/summary.txt"
-[ "$FAILS" = 0 ] || exit 1
-exit 0
+verdict

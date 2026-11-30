@@ -3125,8 +3125,8 @@ the failure row are in [DEPLOY.md](DEPLOY.md#upgrading-a-seat-that-has-seat_gate
 
 ### Enabling it
 
-There is nothing to enable: a switch to the seat's release
-(a pull, `ah-fetch ID`, as in [DEPLOY.md](DEPLOY.md)) verifies
+There is nothing to enable: a switch to the seat's release (a pull,
+`ah-fetch --second-builder-digest HEX ID`, as in [DEPLOY.md](DEPLOY.md)) verifies
 it, runs its validators, moves `current`, and its reload list restarts the
 seat and Caddy while decisions are inhibited; the health check needs both
 the front end and the seat on its socket, and the inhibit goes only when
@@ -3385,8 +3385,8 @@ repository.
 
 ### Enabling it
 
-There is nothing to enable: a switch to a release that has the notifier
-(a pull, `ah-fetch ID`, as in [DEPLOY.md](DEPLOY.md)) verifies
+There is nothing to enable: a switch to a release that has the notifier (a pull,
+`ah-fetch --second-builder-digest HEX ID`, as in [DEPLOY.md](DEPLOY.md)) verifies
 it, runs its validators, moves `current`, and its reload list restarts the
 notifier, then the seat and Caddy, while decisions are inhibited. The
 health check does not look at the notifier: it decides nothing, so a notifier

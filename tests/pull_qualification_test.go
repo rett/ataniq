@@ -400,6 +400,136 @@ func TestPullQualifCommands(t *testing.T) {
 	}
 }
 
+// pqFunc returns the body of the shell function name in the script.
+func pqFunc(t *testing.T, script, name string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?ms)^` + regexp.QuoteMeta(name) + `\(\) \{\n(.*?)^\}\n`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatalf("qualify.sh has no function %s", name)
+	}
+	return m[1]
+}
+
+// The tally: the planned checks are the checks the run judges, and the
+// run's own tally, on the sample results --self-test runs it on, passes only
+// when each planned check reported exactly once and none failed. A check
+// whose setup fails before its judge is a FAIL with its reason: a control
+// whose unit does not start, a slice that is not made, a step that stops.
+func TestPullQualifTally(t *testing.T) {
+	st := pqOut(t, "--self-test")
+	dry := pqOut(t, "--dry")
+	planned := strings.Fields(pqLine(t, st, "planned: "))
+	var checks []string
+	for _, m := range regexp.MustCompile(`(?m)^    check ([0-9][a-z]):`).FindAllStringSubmatch(dry, -1) {
+		checks = append(checks, m[1])
+	}
+	if strings.Join(planned, " ") != strings.Join(checks, " ") || len(planned) != 16 {
+		t.Errorf("the planned checks %v are not the 16 checks --dry prints, in order: %v", planned, checks)
+	}
+	if got := pqLine(t, dry, "    planned: "); got != strings.Join(planned, " ") {
+		t.Errorf("--dry's tally names %q, not the planned checks", got)
+	}
+	notReported := func(miss, twice, odd string) string {
+		return "exit 1: FAIL tally: each of the 16 planned checks must report PASS or FAIL once (not reported: " + miss + "; twice: " + twice + "; not planned: " + odd + ")"
+	}
+	for c, want := range map[string]string{
+		"all-pass":      "exit 0: qualification: 16 of 16 checks passed, 16 planned",
+		"one-fail":      "exit 1: qualification: 15 of 16 checks passed, 16 planned",
+		"2a-unreported": notReported("2a", "none", "none"),
+		"2a-twice":      notReported("none", "2a", "none"),
+		"9z-for-2a":     notReported("2a", "none", "9z"),
+	} {
+		if got := pqLine(t, st, "tally "+c+": "); got != want {
+			t.Errorf("tally %s: %s, want %s", c, got, want)
+		}
+	}
+	for prefix, want := range map[string]string{
+		"stopped 4 after 4c: unjudged ":   "4d",
+		"stopped after 4c: unjudged ":     "4d 5a 5b 5c",
+		"stopped 2 without 2a: unjudged ": "2a",
+	} {
+		if got := pqLine(t, st, prefix); got != want {
+			t.Errorf("%s%s, want %s", prefix, got, want)
+		}
+	}
+	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
+	// A control whose unit does not start is its FAIL, and the next control
+	// still runs; the slice of 2c not made is 2c's FAIL.
+	control := pqFunc(t, script, "control")
+	if !strings.Contains(control, `start_unit "$2" "$2" || { unjudged "$1" "$3: its unit could not start (see commands.log)"; return 0; }`) || strings.Contains(control, "return 1") {
+		t.Errorf("a control whose unit does not start is not its FAIL:\n%s", control)
+	}
+	step2 := pqFunc(t, script, "step2")
+	if !regexp.MustCompile(`(?s)if wfile "\$SLICE_FILE" [^\n]*&& x systemctl daemon-reload; then\n\s+control 2c slice [^\n]*\n\s+else\n\s+unjudged 2c "`).MatchString(step2) {
+		t.Errorf("step 2 does not fail 2c when its slice is not made:\n%s", step2)
+	}
+	if n := strings.Count(step2, "control 2"); n != 4 {
+		t.Errorf("step 2 runs %d controls, want 4", n)
+	}
+	judge := pqFunc(t, script, "judge")
+	if !strings.Contains(judge, `REPORTED="$REPORTED $1"`) {
+		t.Error("judge does not record the check that reported")
+	}
+	// Every step that stops fails its checks that did not report; no step
+	// reports a check of its own outside the plan; the run ends in the tally.
+	for _, want := range []string{
+		`step1 || stopped 1 "`, `step2 || stopped 2 "`, `step3 || stopped 3 "`, `step4 || stopped 4 "`, `step5 || stopped 5 "`,
+		`stopped 5 "step 5 is not run: steps 1 to 4 pass first"`, `stopped '' "the setup failed (see commands.log)"; verdict; }`,
+		"\nverdict\n",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("qualify.sh does not say %q", want)
+		}
+	}
+	if !strings.HasSuffix(script, "\nverdict\n") {
+		t.Error("qualify.sh does not end in its verdict")
+	}
+	if m := regexp.MustCompile(`(?m)\bjudge [0-9] `).FindString(script); m != "" {
+		t.Errorf("qualify.sh judges a check outside the plan: %s", m)
+	}
+	verdict := pqFunc(t, script, "verdict")
+	if !strings.Contains(verdict, "_t=$(tally)\n  _tr=$?\n") || !strings.Contains(verdict, `[ "$_tr" = 0 ] || exit 1`) {
+		t.Errorf("the verdict is not the tally's:\n%s", verdict)
+	}
+}
+
+// 5a judges the HIT lines of the baseline checker only after its normal
+// exit: 0 (clean) or 1 (findings), the statuses ah-noaicheck documents; any
+// other status (an error, a crash, a signal) fails 5a.
+func TestPullQualifBaselineVerdict(t *testing.T) {
+	st := pqOut(t, "--self-test")
+	for prefix, want := range map[string]string{
+		"baseline exit 0, no HIT: ":                                         "yes",
+		"baseline exit 1, HIT unit, policy, port, nft and incomplete nft: ": "yes",
+		"baseline exit 1, HIT of another kind: ":                            "no",
+		"baseline exit 2, an error: ":                                       "no",
+		"baseline exit 2, HIT unit only: ":                                  "no",
+		"baseline exit 139, a crash, no HIT: ":                              "no",
+	} {
+		if got := pqLine(t, st, prefix); got != want {
+			t.Errorf("%s%s, want %s", prefix, got, want)
+		}
+	}
+	noai := string(mustRead(t, filepath.Join(root(t), "internal/authorityhost/noaicheck/classify.go")))
+	for _, want := range []string{"ExitClean = 0\n", "ExitAIFinding = 1\n"} {
+		if !strings.Contains(noai, want) {
+			t.Errorf("ah-noaicheck's statuses changed: %s is gone, which 5a takes as a normal exit", strings.TrimSpace(want))
+		}
+	}
+	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
+	if !strings.Contains(pqFunc(t, script, "baseline_ok"), "case $1 in 0 | 1) ;; *) echo no; return 0 ;; esac\n") {
+		t.Error("baseline_ok does not refuse every status but 0 and 1 before it reads a line")
+	}
+	step5 := pqFunc(t, script, "step5")
+	if !strings.Contains(step5, "--phase pre --require-policy\n  _nr=$?\n") ||
+		!strings.Contains(step5, `[ "$DRY" = 0 ] && [ "$(baseline_ok "$_nr" 2>/dev/null <"$RESULTS/5b-noaicheck-unfilled.txt")" = yes ] && _ok=yes`) {
+		t.Errorf("5a does not judge with the checker's own exit status:\n%s", step5)
+	}
+	if strings.Contains(step5, "grep '^HIT '") {
+		t.Error("5a still reads the HIT lines without the checker's status")
+	}
+}
+
 // pqFlat is text with comment marks and line breaks folded into spaces.
 func pqFlat(s string) string {
 	s = strings.ReplaceAll(s, "\n# ", " ")

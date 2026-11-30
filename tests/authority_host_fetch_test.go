@@ -506,20 +506,46 @@ func TestAuthorityHostFetch(t *testing.T) {
 	})
 
 	t.Run("TestModeIsRefusedAsRoot", func(t *testing.T) {
-		if os.Geteuid() != 0 {
-			data, err := os.ReadFile(script)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(data), `[ -z "$R" ] || [ "$ME" != 0 ] || die "--root is a test mode and is refused as root"`) {
-				t.Error("the helper does not refuse its test mode as root")
+		data, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The refusal asks the host's own /usr/bin/id, real and effective
+		// uid, and fails closed on an answer that is not a number above 0.
+		// It comes right after the self-test (which runs no program, see
+		// SelfTestRunsNothing) and before the first program taken from DIR,
+		// the id of ME.
+		text := string(data)
+		check := `[ -z "$R" ] || case $(/usr/bin/id -ru 2>/dev/null):$(/usr/bin/id -u 2>/dev/null) in [1-9]*:[1-9]*) ;; *) die "--root is a test mode and is refused as root" ;; esac` + "\nME=$(id -u)\n"
+		at := strings.Index(text, check)
+		selfTestEnd := strings.Index(text, "\n  exit 0\nfi\n\n")
+		if at < 0 || selfTestEnd < 0 || strings.Count(text, "refused as root\"") != 1 || strings.Contains(text[selfTestEnd+len("\n  exit 0\nfi\n\n"):at], "\n[") {
+			t.Error("the helper does not refuse its test mode as root, with the host's /usr/bin/id, right after its self-test and before its first program from DIR")
+		}
+		if strings.Index(text, "$(id ") < at {
+			t.Error("the helper takes id from PATH before its root check")
+		}
+		// DIR's own id is never asked whether the test mode runs as root: a
+		// stub there that names another uid changes nothing.
+		f := newAhf(t)
+		idStub := filepath.Join(f.root, "usr/bin/id")
+		if err := os.Remove(idStub); err != nil {
+			t.Fatal(err)
+		}
+		lie := "0"
+		if os.Geteuid() == 0 {
+			lie = "1000"
+		}
+		ahfWrite(t, idStub, "#!/bin/sh\nprintf 'id-from-dir %s\\n' \"$*\" >>'"+f.calls+"'\necho "+lie+"\n", 0o755)
+		out, code := f.run("", "bad-id")
+		if os.Geteuid() == 0 {
+			if code != 2 || !strings.Contains(out, "refused as root") || len(f.callLines()) != 0 {
+				t.Errorf("as root, with DIR's id saying %s: exit %d, calls %v\n%s", lie, code, f.callLines(), out)
 			}
 			return
 		}
-		f := newAhf(t)
-		out, code := f.run("", ahfID)
-		if code != 2 || !strings.Contains(out, "refused as root") {
-			t.Errorf("exit %d\n%s", code, out)
+		if code != 2 || strings.Contains(out, "refused as root") || !strings.Contains(out, "bad release id") {
+			t.Errorf("not root, with DIR's id saying 0: exit %d, want the refusal of the id, not of root\n%s", code, out)
 		}
 	})
 
