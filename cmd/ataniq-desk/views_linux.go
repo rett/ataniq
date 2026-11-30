@@ -119,9 +119,10 @@ type View struct {
 
 // startView starts one renderer: the executable with exactly three descriptors
 // (stdin, stdout and stderr, each a pipe made for it), an empty environment
-// and "/" as its folder. Every descriptor of the broker is close-on-exec (main
-// marks the inherited ones so, see closeInheritedOnExec), so the renderer
-// inherits no others, and the renderer checks that itself.
+// and "/" as its folder. The broker marks the descriptors it inherited above
+// stderr close-on-exec at startup (closeInheritedOnExec) and opens its own
+// close-on-exec, so the renderer inherits no others, and the renderer checks
+// that it received only its three pipes.
 func startView(exe string, args []string, rows, cols int) (*View, error) {
 	cmd, in, out, logr, err := spawn(exe, args)
 	if err != nil {

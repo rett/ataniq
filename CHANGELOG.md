@@ -248,8 +248,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   close-on-exec when it starts as a broker, before it starts any renderer.
   A descriptor its starter left open without the flag (an sshd, a login
   manager or a CI runner can) was passed on to each renderer, which refused
-  to start, so no lead's view opened. The renderer still refuses any
-  descriptor but its three pipes.
+  to start; the desk's tests failed on such a runner. The renderer still
+  refuses any descriptor but its three pipes.
 
 ## [0.0.15] - 2026-11-28
 
