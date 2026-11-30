@@ -122,12 +122,18 @@ func TestWaiverLargeFileIsHashedFromItsRead(t *testing.T) {
 	if !found {
 		t.Fatalf("no %+v in %v", hit, r.Hits)
 	}
+	if r.ExitStatus() != ExitNoticeOnly {
+		t.Errorf("exit %d, want a notice only; hits %v", r.ExitStatus(), r.Hits)
+	}
 	// Another content, same size: a finding.
 	f.file(WaiverFolder+"/"+WaiverName, "unreadable /etc/profile.d/big.sh "+sum(strings.Repeat("b", maxEnvFile)+"\n")+"\n")
 	c = newWaiverChecker(f)
 	within(t, func() { r = c.RunAll(nil) })
-	if r.ClassOf(hit) != ClassFinding {
-		t.Errorf("another content: %q", r.ClassOf(hit))
+	if !slices.Contains(r.Hits, hit) {
+		t.Fatalf("another content: no %+v in %v", hit, r.Hits)
+	}
+	if r.ClassOf(hit) != ClassFinding || r.ExitStatus() != ExitAIFinding {
+		t.Errorf("another content: class %q, exit %d", r.ClassOf(hit), r.ExitStatus())
 	}
 }
 
@@ -346,6 +352,7 @@ func TestWaiverOfATooLargeFileIsHonoured(t *testing.T) {
 // by a folder the open walks cannot enter (swapped in between the direct
 // tests and the walks), leaves the walk's "unreadable" hit a finding.
 func TestWaiverUnreadableIsNotReusable(t *testing.T) {
+	skipIfRoot(t) // root's walk enters the folder whatever its mode
 	f, _ := bigFixture(t)
 	c := newWaiverChecker(f)
 	const swapped = "usr/local/etc/big.sh"
@@ -376,6 +383,9 @@ func TestWaiverUnreadableIsNotReusable(t *testing.T) {
 	}
 	if !walked {
 		t.Errorf("no unreadable hit of the walk at the path: %v", r.Hits)
+	}
+	if !slices.Contains(r.Hits, bigHit) {
+		t.Fatalf("no hit of the read after the swap: %v", r.Hits)
 	}
 	if got := r.ClassOf(bigHit); got != ClassFinding {
 		t.Errorf("the hit the read gave is %q after the swap", got)
