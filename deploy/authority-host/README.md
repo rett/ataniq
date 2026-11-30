@@ -2150,7 +2150,9 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   `$XDG_CONFIG_HOME` (in its usual forms), resolved in the home of the
   sourcing file or in every home for a system file, or is the variable of
   an earlier `for NAME in WORDS` loop (`/etc/profile`'s loop over
-  `/etc/profile.d/*.sh`); a glob in its last component is matched.
+  `/etc/profile.d/*.sh`); a glob in its last component is matched as the
+  shell matches it: a name that begins with a dot is matched only by a pattern
+  that begins with an explicit dot (`.*.conf`), never by `*`, `?` or a bracket.
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2171,7 +2173,8 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   `DefaultEnvironment=`, `ManagerEnvironment=` and `PassEnvironment=`
   keys (systemd's quoting) and `EnvironmentFile=` (quoted or not, a
   leading `-` for an optional file, the specifiers above, a glob in the
-  last component matched within the root). A required file that is not
+  last component matched within the root, a name that begins with a dot only
+  by a pattern that begins with an explicit dot). A required file that is not
   there, or a required glob that matches nothing, is
   `HIT incomplete env-file <path>`: systemd would not start the unit,
   and the check cannot know what the file would set once it is there.
