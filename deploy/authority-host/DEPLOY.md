@@ -498,7 +498,8 @@ allowlists of the source tree from the host's baseline first, with
 allowlists](README.md#filling-the-allowlists)): collect four files on the host
 (`HIT unit` names, `ss -H -ltn` ports, `pacman -Qq`, `nft list ruleset`; the
 unit names come from running the unfilled release's own checker as root, so
-verify a root-owned copy of that release first, as the README says there), run
+verify a root-owned copy of that release, and sign it and verify your
+signature, before it runs, as the README says there), run
 `ah-release baseline --src deploy/authority-host ... --out DIR` and build with
 `--src DIR`. `baseline` enrolls any firewall listing, but it prints a `WARNING:
 no-default-deny HOOK` line (and writes the same words into the header of

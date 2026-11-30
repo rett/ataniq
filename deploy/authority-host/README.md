@@ -2634,8 +2634,22 @@ copied to the build host by any way the owner trusts):
   hash of `SHA256SUMS` you took from the build host by hand, and then, in
   RELEASE, `sha256sum -c SHA256SUMS` must pass, `find . ! -type d ! -type f`
   must print nothing, and `find . -type f ! -name SHA256SUMS ! -name
-  SHA256SUMS.sig | wc -l` must equal `wc -l < SHA256SUMS`. Only then run
-  that copy's checker:
+  SHA256SUMS.sig | wc -l` must equal `wc -l < SHA256SUMS`. The checker
+  runs as root, so it runs only after your signature verifies, as for a
+  pull: sign the stage's `SHA256SUMS` with your release key (the passphrase
+  is your consent to running this copy's programs) and verify that
+  signature against the installed signers file, as `release-signer` in the
+  namespace `authority-host-release`:
+
+  ```
+  ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release RELEASE/SHA256SUMS
+  ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s RELEASE/SHA256SUMS.sig < RELEASE/SHA256SUMS
+  ```
+
+  The verify must say `Good "authority-host-release" signature for
+  release-signer`. If it does not, stop: run nothing of RELEASE, and remove
+  the stage with `ah-fetch --drop ID`. Only then run the checker from that
+  same root-owned stage, RELEASE, never from another copy:
 
   ```
   sudo RELEASE/bin/ah-noaicheck --phase pre --require-policy \

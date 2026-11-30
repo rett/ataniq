@@ -309,6 +309,21 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 	if !strings.Contains(fill, "mkdir -m 0700 /root/ah-baseline") || hash < 0 || verify < hash || run < verify {
 		t.Errorf("README.md baseline does not verify a root-owned copy of the release before running its checker (positions %d %d %d)", hash, verify, run)
 	}
+	// The checker runs as root, so the owner's signature on the stage's sums
+	// verifies first (claim C1 of the pull): sign with the owner's key,
+	// verify against allowed_signers as release-signer in the release
+	// namespace, stop on failure, and only then run the checker of that same
+	// stage, once.
+	sign := strings.Index(fill, "ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release RELEASE/SHA256SUMS")
+	sigOK := strings.Index(fill, "ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s RELEASE/SHA256SUMS.sig < RELEASE/SHA256SUMS")
+	good := strings.Index(fill, `The verify must say Good "authority-host-release" signature for release-signer. If it does not, stop: run nothing of RELEASE`)
+	same := strings.Index(fill, "Only then run the checker from that same root-owned stage, RELEASE")
+	if sign < verify || sigOK < sign || good < sigOK || same < good || run < same {
+		t.Errorf("README.md baseline does not sign and verify the stage's sums, stop on failure, then run the checker of that stage (positions %d %d %d %d %d %d)", verify, sign, sigOK, good, same, run)
+	}
+	if n := strings.Count(fill, "RELEASE/bin/"); n != 1 {
+		t.Errorf("README.md baseline names a program of RELEASE %d times, want only the one checker run after the signature", n)
+	}
 }
 
 // testAuthorityHostFirstDeploy checks the first-deploy procedure against what
