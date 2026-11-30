@@ -83,6 +83,7 @@ var stageName = regexp.MustCompile(`^` + regexp.QuoteMeta(rel3) + `\.[0-9a-f]{16
 func TestStage(t *testing.T) {
 	e := active(t)
 	in := e.incoming(rel3, "2026-11-01")
+	e.sameApp(in, rel2)
 	// Modes the copy must not carry over.
 	os.Chmod(filepath.Join(in, "bin/app"), 0o4710)
 	os.Chmod(filepath.Join(in, "etc"), 0o777)
@@ -179,6 +180,7 @@ func TestStage(t *testing.T) {
 	}
 	// A second stage is a new folder, and the first is not touched.
 	in4 := e.incoming("0004-ddddddd", "2026-11-01")
+	e.sameApp(in4, rel2)
 	if code := e.stage("0004-ddddddd", in4); code != ExitOK {
 		t.Fatalf("second stage: exit %d", code)
 	}
@@ -414,6 +416,7 @@ func TestStageCounterJump(t *testing.T) {
 	const jump = "0011-abcdef0"
 	e := active(t)
 	in := e.incoming(jump, "2026-11-01")
+	e.sameApp(in, rel2)
 	if code := e.stage(jump, in); code != ExitFailed || !strings.Contains(e.last, "run again with --counter-jump 11") {
 		t.Fatalf("exit %d\n%s", code, e.last)
 	}
@@ -457,7 +460,7 @@ func TestStageFirstRelease(t *testing.T) {
 	before := e.outside()
 	for _, from := range []string{in, archive} {
 		code := e.stage("0005-eeeeeee", from)
-		want := "stage: FAILED: " + CodeFirstReleaseNeedsBuilder + ": there is no live release (no current) to compare 0005-eeeeeee with, so no change of it can be shown: a first release is only checked by a matching second build; give --second-builder-digest HEX"
+		want := "stage: FAILED: " + CodeFirstReleaseNeedsBuilder + ": there is no live release (no current) to compare 0005-eeeeeee with, so no change of it is explained by the fixed rules: a first release is only checked by a matching second build; give --second-builder-digest HEX"
 		if code != ExitFailed || !strings.Contains(e.last, want) {
 			t.Errorf("a first release from %s without a digest: exit %d\n%s", from, code, e.last)
 		}
@@ -537,6 +540,7 @@ func (w *failingWriter) Write(p []byte) (int, error) {
 func TestStageSummaryNotShown(t *testing.T) {
 	e := active(t)
 	in := e.incoming(rel3, "2026-11-01")
+	e.sameApp(in, rel2)
 	w := &failingWriter{fail: "  digest:"}
 	code := e.switcher(func(c *Config) { c.AllowExec, c.From, c.Out = false, in, w }).Stage(rel3)
 	if code != ExitFailed {

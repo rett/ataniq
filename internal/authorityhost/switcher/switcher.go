@@ -112,8 +112,9 @@ type Config struct {
 	// SHA-256 of the archive it read and fails with
 	// CodeBuilderDigestMismatch when they differ; only when they are equal
 	// does the comparison with the live release count every change as
-	// expected (the archive is what the tagged source builds), with no
-	// diff shown or needed.
+	// expected (the archive is what the tagged source builds). Without a
+	// match only the fixed changes are expected, and any other change
+	// fails the stage.
 	SecondBuilderDigest string
 }
 

@@ -18,27 +18,37 @@ func lineIndex(out, want string) int {
 	return -1
 }
 
-// TestStageComparison: a stage that passes its checks prints the
-// comparison of its copy with the live release before the summary and its
-// digests: MANIFEST, whose id, counter and commit lines name the two
-// releases, is expected, and the changed program is unexpected and not
-// shown. From an archive with --second-builder-digest of the archive's own
-// SHA-256 the changed program is expected, and there is no unexpected
-// change.
+// sameApp makes the program of the incoming release in the live release
+// live's own bytes, so that the two differ only by the fixed rules.
+func (e *env) sameApp(in, live string) {
+	e.t.Helper()
+	e.write(filepath.Join(in, "bin/app"), "app of "+live+"\n", 0o755)
+	e.sums(in)
+}
+
+// TestStageComparison: a stage prints the comparison of its copy with the
+// live release, each change with its class, and never the content of a
+// file. A changed program is unexpected: the stage from the folder fails
+// with compare-failed naming it, after the list, before the summary, and
+// keeps no copy. The same release from its archive with
+// --second-builder-digest of the archive's own SHA-256 stages: every change
+// is expected. With the live program's bytes the folder stages without a
+// second build: MANIFEST is expected by the fixed rules.
 func TestStageComparison(t *testing.T) {
 	e := active(t)
 	in := e.incoming(rel3, "2026-11-01")
 	archive, data := e.archiveOf(in)
 	before := e.outside()
-	if code := e.stage(rel3, in); code != ExitOK {
+	if code := e.stage(rel3, in); code != ExitFailed {
 		t.Fatalf("stage from the folder: exit %d", code)
 	}
-	head := "stage: changes of " + rel3 + " against the live release " + rel2 + ": 1 expected, 1 unexpected"
 	order := []string{
-		head,
+		"stage: changes of " + rel3 + " against the live release " + rel2 + ": 1 expected, 1 unexpected",
 		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
-		"  unexpected  changed bin/app: a program: not shown",
-		"stage: 1 unexpected changes: read each one before signing",
+		"  unexpected  changed bin/app",
+		"stage: changed bin/app is not explained by the fixed rules: it needs a matching second build",
+		"stage: FAILED: " + CodeCompareFailed + ": changed bin/app is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit of etc/systemd/ that differs only by the release id), so nothing may be signed without a matching second build: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it",
+		"result: not staged; nothing is kept, and nothing was run, signed or switched",
 	}
 	last := -1
 	for _, want := range order {
@@ -48,11 +58,13 @@ func TestStageComparison(t *testing.T) {
 		}
 		last = i
 	}
-	if i := lineIndex(e.last, "stage: summary of "+rel3+", as copied into "+filepath.Join(e.stageParent(), e.stages()[0])); i <= last {
-		t.Errorf("the summary does not follow the comparison:\n%s", e.last)
+	for _, never := range []string{"stage: summary of", "digest:", "result: staged", "app of"} {
+		if strings.Contains(e.last, never) {
+			t.Errorf("a failed comparison printed %q:\n%s", never, e.last)
+		}
 	}
-	if lineIndex(e.last, "  changes:          1 expected, 1 unexpected against the live release "+rel2) <= last {
-		t.Errorf("the summary does not count the changes:\n%s", e.last)
+	if got := e.stages(); len(got) != 0 {
+		t.Errorf("stages %v", got)
 	}
 
 	if code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
@@ -63,12 +75,34 @@ func TestStageComparison(t *testing.T) {
 		"stage: changes of " + rel3 + " against the live release " + rel2 + ": 2 expected, 0 unexpected",
 		"  expected    changed bin/app: the archive's sha256 is the second builder's",
 		"stage: every change is explained by a matching second build",
-		"  changes:          every change is explained by a matching second build (2 changes, none shown as a diff)",
+		"  changes:          every change is explained by a matching second build (2 changes)",
 		"  digest:           sha256 " + sha256Hex(data) + " of the archive, " + strconv.Itoa(len(data)) + " bytes, the second builder's, as --second-builder-digest gives it",
 	} {
 		if lineIndex(e.last, want) < 0 {
 			t.Errorf("the output lacks %q:\n%s", want, e.last)
 		}
+	}
+
+	e.sameApp(in, rel2)
+	if code := e.stage(rel3, in); code != ExitOK {
+		t.Fatalf("stage of the fixed changes alone: exit %d\n%s", code, e.last)
+	}
+	order = []string{
+		"stage: changes of " + rel3 + " against the live release " + rel2 + ": 1 expected, 0 unexpected",
+		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
+		"stage: every change is explained by the fixed rules",
+		"  changes:          every change is explained by the fixed rules (1 changes against the live release " + rel2 + ")",
+	}
+	last = -1
+	for _, want := range order {
+		i := lineIndex(e.last, want)
+		if i <= last {
+			t.Errorf("the line %q is missing or out of order:\n%s", want, e.last)
+		}
+		last = i
+	}
+	if !strings.Contains(e.last, "\nresult: staged in "+e.stageParent()+"/"+rel3+".") {
+		t.Errorf("not staged:\n%s", e.last)
 	}
 	if e.outside() != before {
 		t.Errorf("stage changed something outside its stage folder")
@@ -159,70 +193,67 @@ func TestStageComparisonFails(t *testing.T) {
 	})
 }
 
-// TestStageComparisonCut: a diff that cannot be shown whole (here a shipped
-// text file replaced by as many different lines, past the comparison's
-// cells) fails the stage with compare-failed, naming the path and the
-// bound, before the summary: no digest is printed and no copy is kept. The
-// same release from its archive fails the same way without the second
-// builder's digest, and with it stages: the file is expected, shown
-// without a diff, and the summary says every change is explained.
-func TestStageComparisonCut(t *testing.T) {
-	e := active(t)
-	var live, staged strings.Builder
-	for i := 0; i < 1100; i++ {
-		live.WriteString("a" + strconv.Itoa(i) + "\n")
-		staged.WriteString("b" + strconv.Itoa(i) + "\n")
-	}
-	e.release("0004-ddddddd", "2026-11-01")
-	e.write(filepath.Join(e.relDir("0004-ddddddd"), "share/ah-fetch"), live.String(), 0o644)
-	e.sums(e.relDir("0004-ddddddd"))
-	if code := e.switchTo("0004-ddddddd"); code != ExitOK {
-		t.Fatalf("switch: exit %d\n%s", code, e.last)
-	}
-	in := e.incoming("0005-eeeeeee", "2026-11-01")
-	e.write(filepath.Join(in, "share/ah-fetch"), staged.String(), 0o644)
-	e.sums(in)
-	before := e.outside()
-	if code := e.stage("0005-eeeeeee", in); code != ExitFailed {
-		t.Fatalf("exit %d", code)
-	}
-	want := "stage: FAILED: " + CodeCompareFailed + ": the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of share/ah-fetch is not made: the lines that differ need more than " + strconv.Itoa(maxDiffCells) + " cells to compare"
-	if !strings.Contains(e.last, want) {
-		t.Errorf("the output lacks %q:\n%s", want, e.last)
-	}
-	for _, never := range []string{"stage: summary of", "digest:", "result: staged", "too large to show"} {
-		if strings.Contains(e.last, never) {
-			t.Errorf("a cut comparison printed %q:\n%s", never, e.last)
-		}
-	}
-	if got := e.stages(); len(got) != 0 {
-		t.Errorf("stages %v", got)
-	}
-	if e.outside() != before {
-		t.Errorf("stage changed something outside its stage folder")
-	}
+// TestStageUnexpectedChange: an added, changed or removed file in bin/,
+// share/, etc/ or another top folder, which no fixed rule explains, fails
+// a stage from the release archive without a second builder's digest with
+// compare-failed naming it, after the list and before the summary: no
+// digest is printed and no copy is kept. With the archive's own digest the
+// same archive stages, every change expected.
+func TestStageUnexpectedChange(t *testing.T) {
+	for _, path := range []string{"bin/tool", "share/notes.txt", "etc/app.conf", "lib/hook.sh"} {
+		for _, kind := range []string{changeAdded, changeChanged, changeRemoved} {
+			t.Run(kind+" "+path, func(t *testing.T) {
+				perm := os.FileMode(0o644)
+				if strings.HasPrefix(path, "bin/") {
+					perm = 0o755
+				}
+				e := newEnv(t)
+				live := e.release(rel1, "2026-11-01")
+				if kind != changeAdded {
+					e.write(filepath.Join(live, path), "old-bytes-xyz\n", perm)
+					e.sums(live)
+				}
+				if code := e.switchTo(rel1); code != ExitOK {
+					t.Fatalf("switch: exit %d\n%s", code, e.last)
+				}
+				in := e.incoming(rel2, "2026-11-01")
+				if kind != changeRemoved {
+					e.write(filepath.Join(in, path), "new-bytes-xyz\n", perm)
+				}
+				e.sameApp(in, rel1)
+				archive, data := e.archiveOf(in)
+				before := e.outside()
+				if code := e.stage(rel2, archive); code != ExitFailed {
+					t.Fatalf("exit %d\n%s", code, e.last)
+				}
+				if !strings.Contains(e.last, "\n  unexpected  "+kind+" "+path) {
+					t.Errorf("the change is not listed as unexpected:\n%s", e.last)
+				}
+				what := kind + " " + path
+				if path == "lib/hook.sh" && kind != changeChanged {
+					// The folder lib comes and goes with it, and comes first.
+					what = kind + " folder lib"
+				}
+				if !strings.Contains(e.last, "stage: FAILED: "+CodeCompareFailed+": "+what+" is not one of the fixed changes") || !strings.Contains(e.last, "without a matching second build") {
+					t.Errorf("output:\n%s", e.last)
+				}
+				for _, never := range []string{"stage: summary of", "digest:", "result: staged", "bytes-xyz"} {
+					if strings.Contains(e.last, never) {
+						t.Errorf("a failed comparison printed %q:\n%s", never, e.last)
+					}
+				}
+				if got := e.stages(); len(got) != 0 || e.outside() != before {
+					t.Errorf("stages %v, or the root changed", got)
+				}
 
-	archive, data := e.archiveOf(in)
-	if code := e.stage("0005-eeeeeee", archive); code != ExitFailed || !strings.Contains(e.last, "stage: FAILED: "+CodeCompareFailed+": ") {
-		t.Fatalf("the archive without a second build: exit %d\n%s", code, e.last)
-	}
-	if code := e.stage("0005-eeeeeee", archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
-		t.Fatalf("the archive with the second builder's digest: exit %d\n%s", code, e.last)
-	}
-	for _, want := range []string{
-		"  expected    changed share/ah-fetch: the archive's sha256 is the second builder's",
-		"stage: every change is explained by a matching second build",
-		"  changes:          every change is explained by a matching second build (",
-	} {
-		if !strings.Contains(e.last, want) {
-			t.Errorf("the output lacks %q:\n%s", want, e.last)
+				if code := e.stage(rel2, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
+					t.Fatalf("with the second builder's digest: exit %d\n%s", code, e.last)
+				}
+				if !strings.Contains(e.last, "\n  expected    "+kind+" "+path+": ") || lineIndex(e.last, "stage: every change is explained by a matching second build") < 0 {
+					t.Errorf("output:\n%s", e.last)
+				}
+			})
 		}
-	}
-	if strings.Contains(e.last, "--- live/share/ah-fetch") || strings.Contains(e.last, "a0\n") || strings.Contains(e.last, "unexpected  ") {
-		t.Errorf("an explained change was shown as a diff or unexpected:\n%s", e.last)
-	}
-	if got := e.stages(); len(got) != 1 {
-		t.Errorf("stages %v", got)
 	}
 }
 
@@ -257,20 +288,21 @@ func TestStageSecondBuilderDigestMismatch(t *testing.T) {
 }
 
 // TestStageCommandListNotText: a changed command list with carriage
-// returns parses as a list (each line is trimmed), but cannot be shown as
-// text: the stage fails with compare-failed naming it, before the summary,
-// and keeps no copy. From its archive with the second builder's matching
-// digest it stages, the change expected.
+// returns parses as a list (each line is trimmed), and is an unexpected
+// change like any other: the stage fails with compare-failed naming it,
+// before the summary, shows none of its bytes and keeps no copy. From its
+// archive with the second builder's matching digest it stages, the change
+// expected.
 func TestStageCommandListNotText(t *testing.T) {
 	e := active(t)
 	in := e.incoming(rel3, "2026-11-01")
 	e.write(filepath.Join(in, ReloadList), "reload-units\r\nreload-more\r\n", 0o644)
-	e.sums(in)
+	e.sameApp(in, rel2)
 	before := e.outside()
 	if code := e.stage(rel3, in); code != ExitFailed {
 		t.Fatalf("exit %d", code)
 	}
-	want := "stage: FAILED: " + CodeCompareFailed + ": the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of " + ReloadList + " cannot be made: the file cannot be shown as text, its new copy holds the byte 0x0d on line 1"
+	want := "stage: FAILED: " + CodeCompareFailed + ": changed " + ReloadList + " is not one of the fixed changes"
 	if !strings.Contains(e.last, want) {
 		t.Errorf("the output lacks %q:\n%s", want, e.last)
 	}

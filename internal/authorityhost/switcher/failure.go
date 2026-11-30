@@ -71,7 +71,7 @@ const (
 	CodeEmptyFolder        = "empty-folder"        // a folder of a release other than bin, etc and share holds nothing
 	CodeArchiveInvalid     = "archive-invalid"     // a release archive is not in the canonical form ah-release build writes
 	CodeBadMode            = "bad-mode"            // a file of a release outside bin/ has an execute bit
-	CodeCompareFailed      = "compare-failed"      // stage: the comparison with the live release could not be made whole (a read, a bound or a write failed), so nothing may be signed
+	CodeCompareFailed      = "compare-failed"      // stage: the comparison with the live release could not be made whole (a read, a bound or a write failed), or a change is neither one of the fixed changes nor explained by a matching second build, so nothing may be signed
 )
 
 // CodeBuilderDigestMismatch: a stage's archive does not have the SHA-256
@@ -141,9 +141,10 @@ func q(s string) string {
 
 // qWhole is q without its bound: s whole, quoted with Go's escapes when it
 // holds anything but printable ASCII other than a space, a quote or a
-// backslash. It is for a path of a release in a comparison, which must be
-// shown whole (the path rules bound one to MaxPath bytes): two paths that
-// differ only past maxField must never read as one.
+// backslash. It is for a path of a release in a comparison and a service
+// name in a stage's summary, which must be shown whole (the path rules bound
+// one to MaxPath bytes): two paths that differ only past maxField must never
+// read as one.
 func qWhole(s string) string {
 	quote := s == ""
 	for i := 0; i < len(s) && !quote; i++ {
@@ -173,17 +174,11 @@ const maxLine = 512
 // at maxLine bytes ("..." follows when it is cut). Spaces and quotes stay,
 // so a sentence reads as one.
 func EscapeLine(s string) string {
-	line, _ := escapeLine(s)
-	return line
-}
-
-// escapeLine is EscapeLine, and whether it cut s.
-func escapeLine(s string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		if b.Len() >= maxLine {
 			b.WriteString("...")
-			return b.String(), true
+			break
 		}
 		if c := s[i]; c < ' ' || c >= 0x7f || c == '\\' {
 			fmt.Fprintf(&b, "\\x%02x", c)
@@ -191,7 +186,7 @@ func escapeLine(s string) (string, bool) {
 			b.WriteByte(c)
 		}
 	}
-	return b.String(), false
+	return b.String()
 }
 
 // qargv quotes each word of a command for output, at most maxArgvText bytes

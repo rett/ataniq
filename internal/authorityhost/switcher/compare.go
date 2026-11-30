@@ -13,25 +13,6 @@ import (
 	"strings"
 )
 
-// The bounds of what a comparison shows. A diff that would pass one of
-// them cannot be shown whole, and the comparison fails (compare-failed,
-// naming the path and the bound) before anything is signed: nothing is cut
-// or left out of what the owner reads.
-const (
-	// maxShownFile: a text file larger than this is not shown as a diff.
-	maxShownFile = 256 << 10
-	// maxDiffCells bounds the table of one diff (the lines of the two
-	// files that differ, multiplied).
-	maxDiffCells = 1 << 20
-	// maxDiffLines and maxDiffBytes bound the diff of one file.
-	maxDiffLines = 200
-	maxDiffBytes = 32 << 10
-	// maxShownDiffLines bounds the diff lines of one comparison.
-	maxShownDiffLines = 2000
-	// diffContext is the unchanged lines shown around a change.
-	diffContext = 3
-)
-
 // The kinds of a change.
 const (
 	changeAdded   = "added"
@@ -46,20 +27,18 @@ type change struct {
 	kind     string // changeAdded, changeRemoved, changeChanged or changeMode
 	folder   bool   // a folder, not a file
 	expected bool
-	// why says why an expected change is expected, or what of an
-	// unexpected one is not shown.
+	// why says why an expected change is expected, or adds a note to an
+	// unexpected one ("executable", a unit too large to compare).
 	why string
 	// mode is "not executable -> executable" (or the other way) when the
 	// execute bits of a file both releases hold differ.
 	mode string
-	// diff is the unified diff of an unexpected file outside bin/
-	// against the live copy, each line escaped by EscapeLine, whole:
-	// within maxDiffLines and maxDiffBytes, or the comparison fails.
-	diff []string
 }
 
 // comparison is the complete list of the changes of a stage against the
-// live release, in path order.
+// live release, in path order. No content of a file is ever shown: a change
+// is expected by the fixed rules or by a matching second build, or the
+// stage fails (see verdict).
 type comparison struct {
 	newID   string
 	liveID  string // "" when there is no live release (no current)
@@ -73,13 +52,14 @@ type comparison struct {
 // matching digest makes expected.
 const explainedWhy = "the archive's sha256 is the second builder's"
 
-// counts is the comparison in one line of numbers, for the summary.
+// counts is the comparison in one line, for the summary of a stage that
+// passed (every change expected).
 func (c *comparison) counts() string {
 	n := len(c.changes)
 	if c.explained {
-		return fmt.Sprintf("every change is explained by a matching second build (%d changes, none shown as a diff)", n)
+		return fmt.Sprintf("every change is explained by a matching second build (%d changes)", n)
 	}
-	return fmt.Sprintf("%d expected, %d unexpected against the live release %s", n-c.unexpected(), c.unexpected(), c.liveID)
+	return fmt.Sprintf("every change is explained by the fixed rules (%d changes against the live release %s)", n, c.liveID)
 }
 
 // unexpected is the number of unexpected changes.
@@ -93,10 +73,21 @@ func (c *comparison) unexpected() int {
 	return n
 }
 
+// firstUnexpected is the first unexpected change in path order, or nil.
+func (c *comparison) firstUnexpected() *change {
+	for i := range c.changes {
+		if !c.changes[i].expected {
+			return &c.changes[i]
+		}
+	}
+	return nil
+}
+
 // lines is the comparison as the owner reads it, every path quoted whole by
-// qWhole, never cut, and every diff line escaped: a head line, one line for each
-// change (expected ones first), the diffs of the unexpected ones, and one
-// summary line.
+// qWhole, never cut: a head line, one line for each change with its class
+// (expected ones first), and a last line that says either that every change
+// is explained (by the fixed rules or a matching second build) or which
+// change needs a matching second build.
 func (c *comparison) lines() []string {
 	var out []string
 	// A comparison with no live release is made only with a matching second
@@ -116,28 +107,32 @@ func (c *comparison) lines() []string {
 				class = "expected"
 			}
 			out = append(out, fmt.Sprintf("  %-10s  %s", class, ch.describe()))
-			for _, l := range ch.diff {
-				out = append(out, "      "+l)
-			}
 		}
 	}
-	if n := c.unexpected(); c.explained && n == 0 {
+	switch n := c.unexpected(); {
+	case n == 0 && c.explained:
 		out = append(out, "stage: every change is explained by a matching second build")
-	} else if n == 0 {
-		out = append(out, "stage: no unexpected change")
-	} else {
-		out = append(out, fmt.Sprintf("stage: %d unexpected changes: read each one before signing", n))
+	case n == 0:
+		out = append(out, "stage: every change is explained by the fixed rules")
+	case n == 1:
+		out = append(out, fmt.Sprintf("stage: %s is not explained by the fixed rules: it needs a matching second build", c.firstUnexpected().what()))
+	default:
+		out = append(out, fmt.Sprintf("stage: %d changes are not explained by the fixed rules, the first %s: they need a matching second build", n, c.firstUnexpected().what()))
 	}
 	return out
 }
 
-// describe is the line of one change, without its diff; its path is shown
-// whole (qWhole), never cut.
-func (ch change) describe() string {
-	what := ch.kind + " " + qWhole(ch.path)
+// what is the kind and the path of a change, the path whole (qWhole).
+func (ch change) what() string {
 	if ch.folder {
-		what = ch.kind + " folder " + qWhole(ch.path)
+		return ch.kind + " folder " + qWhole(ch.path)
 	}
+	return ch.kind + " " + qWhole(ch.path)
+}
+
+// describe is the line of one change; its path is shown whole (qWhole),
+// never cut.
+func (ch change) describe() string {
 	var notes []string
 	if ch.mode != "" && ch.kind != changeMode {
 		notes = append(notes, "and its mode, "+ch.mode)
@@ -148,24 +143,40 @@ func (ch change) describe() string {
 		notes = append(notes, ch.why)
 	}
 	if len(notes) == 0 {
-		return what
+		return ch.what()
 	}
-	return what + ": " + strings.Join(notes, "; ")
+	return ch.what() + ": " + strings.Join(notes, "; ")
+}
+
+// verdict is nil when every change of c is expected, and otherwise the
+// compare-failed that names the first unexpected change: only a matching
+// second build explains it, so nothing may be signed without one.
+func (c *comparison) verdict() error {
+	n := c.unexpected()
+	if n == 0 {
+		return nil
+	}
+	more := ""
+	if n > 1 {
+		more = fmt.Sprintf(" (%d unexpected changes in all, each listed above)", n)
+	}
+	return failf(CodeCompareFailed, "%s is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit of etc/systemd/ that differs only by the release id), so nothing may be signed without a matching second build%s: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it", c.firstUnexpected().what(), more)
 }
 
 // showComparison prints the lines of c, each written and flushed (see
-// emit): a line that cannot be written is an incomplete comparison.
+// emit): a line that cannot be written is an incomplete comparison. It then
+// returns c's verdict: an unexpected change fails the stage.
 func (s *Switcher) showComparison(c *comparison) error {
 	for _, l := range c.lines() {
 		if err := s.emit("%s", l); err != nil {
 			return compareFailed(failf(CodeIOError, "a line of the comparison could not be written: %s", q(err.Error())))
 		}
 	}
-	return nil
+	return c.verdict()
 }
 
 // compareFailed is the error of a comparison that could not be made whole.
-// An error that already is one (see notShownWhole) is returned as it is.
+// An error that already is one is returned as it is.
 func compareFailed(err error) error {
 	if code, _ := codeOf(err); code == CodeCompareFailed {
 		return err
@@ -173,17 +184,10 @@ func compareFailed(err error) error {
 	return failf(CodeCompareFailed, "the comparison with the live release is incomplete, so nothing may be signed: %s", describe(err))
 }
 
-// notShownWhole is the error of a diff of the file p that would pass one of
-// the comparison's bounds, which bound names: the comparison cannot be
-// shown whole, so it fails.
-func notShownWhole(p, bound string) error {
-	return failf(CodeCompareFailed, "the comparison with the live release cannot be shown whole, so nothing may be signed: the diff of %s %s", qWhole(p), bound)
-}
-
 // firstReleaseNeedsBuilder is the failure of a stage of the release id on a
 // host with no live release and no matching second build.
 func firstReleaseNeedsBuilder(id string) error {
-	return failf(CodeFirstReleaseNeedsBuilder, "there is no live release (no current) to compare %s with, so no change of it can be shown: a first release is only checked by a matching second build; give --second-builder-digest HEX, the SHA-256 a second builder printed for the release archive", q(id))
+	return failf(CodeFirstReleaseNeedsBuilder, "there is no live release (no current) to compare %s with, so no change of it is explained by the fixed rules: a first release is only checked by a matching second build; give --second-builder-digest HEX, the SHA-256 a second builder printed for the release archive", q(id))
 }
 
 // compareWithCurrent compares the stage staged (as Stage holds it after its
@@ -191,10 +195,10 @@ func firstReleaseNeedsBuilder(id string) error {
 // points at, which it opens to read only, as the switch opens a stored
 // release (openRelease below releases/, every entry trusted by entryTrusted,
 // every file hashed against its own SHA256SUMS), and closes again. No
-// current is a first release: every path of the stage is new, and there is
-// nothing to show a diff against, so it is compared only with a matching
-// second build (secondBuilder), which makes every path expected; without one
-// it fails with CodeFirstReleaseNeedsBuilder. A current link that cannot be
+// current is a first release: every path of the stage is new, and no fixed
+// rule explains any of it, so it is compared only with a matching second
+// build (secondBuilder), which makes every path expected; without one it
+// fails with CodeFirstReleaseNeedsBuilder. A current link that cannot be
 // read, or whose release cannot be opened or verified, is an error, never a
 // first release.
 //
@@ -238,34 +242,28 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 // live (nil: there is none, which only a matching second build may compare)
 // and the stage staged, each classed:
 //
-//   - Expected: MANIFEST when only its id, counter and commit lines differ
-//     (the old ones naming the live release, the new ones the stage: a
-//     commit line that starts with the short commit of the release id); a
-//     file of
-//     etc/systemd/ that is byte-equal to the live one once every live
-//     release id in it is replaced by the stage's id; and, when
-//     secondBuilder says that the archive's SHA-256 is the second
-//     builder's, every change: the archive is then byte for byte what
-//     the tagged source builds, so its programs, scripts, units and
-//     MANIFEST are explained by the source. An expected change needs no
-//     diff and is shown none, so no bound of a diff can fail such a
-//     comparison.
-//   - Unexpected, without a matching second build: every other file or
-//     folder that is added, removed or
-//     changed, a change of the execute bits alone (the only mode the import
-//     keeps), and any other change of MANIFEST. A file of bin/ is never
-//     shown, only said to be changed. Every other unexpected file
-//     (MANIFEST, etc/, share/ or any other path) gets a unified diff
-//     against the live copy, whole, or the comparison fails (see
-//     attachDiff): an added or changed file that is not text (printable
-//     ASCII, tab and newline only) in either copy fails it; a removed one
-//     is said to hold bytes that are not shown.
+//   - Expected by the fixed rules: MANIFEST when only its id, counter and
+//     commit lines differ (the old ones naming the live release, the new
+//     ones the stage: a commit line that starts with the short commit of
+//     the release id); and a file of etc/systemd/ that is byte-equal to the
+//     live one once every live release id in it is replaced by the stage's
+//     id.
+//   - Expected by a matching second build: when secondBuilder says that the
+//     archive's SHA-256 is the second builder's, every change: the archive
+//     is then byte for byte what the tagged source builds, so its programs,
+//     scripts, units and MANIFEST are explained by the source.
+//   - Unexpected otherwise: every other file or folder that is added,
+//     removed or changed, in any folder (bin/, etc/, share/ or any other), a
+//     change of the execute bits alone (the only mode the import keeps), and
+//     any other change of MANIFEST or of a unit. No content of a file is
+//     shown; an unexpected change fails the stage (see verdict).
 //
 // SHA256SUMS and SHA256SUMS.sig are the release's metadata, not compared.
 // The sums of each release are its verified ones; each tree is walked again
-// and must hold exactly the files its sums list, and every file read is
-// hashed and must match its sum, so what is classed and shown is what is
-// signed. Every read, bound (b) or write failure is an error (see
+// and must hold exactly the files its sums list, and every file read (the
+// MANIFESTs and units the fixed rules compare, each bounded by
+// maxSmallFile) is hashed and must match its sum, so what is classed is what
+// is signed. Every read, bound (b) or write failure is an error (see
 // compareFailed), never a partial list.
 func compareReleases(staged, live *release, secondBuilder bool, b *budget) (*comparison, error) {
 	c := &comparer{staged: staged, live: live, secondBuilder: secondBuilder, b: b, read: tally{b: b}}
@@ -282,7 +280,6 @@ type comparer struct {
 	secondBuilder bool
 	b             *budget
 	read          tally // the bytes the comparison read
-	shown         int   // the diff lines given so far
 }
 
 // node is a file or folder of a release, as a comparison sees it.
@@ -334,11 +331,6 @@ func (c *comparer) run() (*comparison, error) {
 			// removed, the other added.
 			gone := change{path: p, kind: changeRemoved, folder: ln.folder}
 			c.explain(&gone)
-			if !gone.folder && !gone.expected {
-				if err := c.attachDiff(&gone, liveSums[p], ""); err != nil {
-					return nil, err
-				}
-			}
 			cmp.changes = append(cmp.changes, gone)
 			ch, differs = change{path: p, kind: changeAdded, folder: nn.folder}, true
 			if !nn.folder && nn.exec {
@@ -364,11 +356,6 @@ func (c *comparer) run() (*comparison, error) {
 			continue
 		}
 		c.explain(&ch)
-		if !ch.expected && !ch.folder && ch.kind != changeMode {
-			if err := c.attachDiff(&ch, liveSums[p], newSums[p]); err != nil {
-				return nil, err
-			}
-		}
 		cmp.changes = append(cmp.changes, ch)
 	}
 	return cmp, nil
@@ -396,17 +383,11 @@ func (c *comparer) both(p string, ln, nn node, liveSum, newSum string) (change, 
 		expected, why, err = c.manifestExpected(liveSum, newSum)
 	case strings.HasPrefix(p, "etc/systemd/"):
 		expected, why, err = c.unitExpected(p, liveSum, newSum)
-	case strings.HasPrefix(p, "bin/"):
-		if c.secondBuilder {
-			expected, why = true, explainedWhy
-		} else {
-			why = "a program: not shown"
-		}
 	}
 	if err != nil {
 		return change{}, false, err
 	}
-	// A change of mode is never expected.
+	// A change of mode is never expected by the fixed rules.
 	ch.expected = expected && ch.mode == ""
 	if expected && !ch.expected {
 		why = ""
@@ -520,107 +501,6 @@ func (c *comparer) unitExpected(p, liveSum, newSum string) (bool, string, error)
 	return false, "", nil
 }
 
-// attachDiff gives the unexpected change ch of a file its diff against the
-// live copy: every file but a program of bin/, which is only said to be
-// changed (MANIFEST, etc/, share/ and any other path alike). The diff is
-// shown whole or not at all: a copy larger than maxShownFile, an added or
-// changed file whose old or new copy holds a byte other than printable
-// ASCII, tab and newline (so it cannot be shown as text), a diff over
-// maxDiffCells, a line of it longer than maxLine once escaped, a diff over
-// maxDiffLines or maxDiffBytes, or one that would take the comparison past
-// maxShownDiffLines fails the comparison (notShownWhole). Only a removed
-// file with such a byte is listed without a diff, said to hold bytes that
-// are not shown: what it held leaves the host, and nothing of it is run.
-func (c *comparer) attachDiff(ch *change, liveSum, newSum string) error {
-	p := ch.path
-	if strings.HasPrefix(p, "bin/") {
-		return nil
-	}
-	var old, cur []byte
-	var big bool
-	if ch.kind != changeAdded {
-		data, tooBig, err := c.readFile(c.live, p, liveSum, maxShownFile)
-		if err != nil {
-			return err
-		}
-		old, big = data, tooBig
-	}
-	if ch.kind != changeRemoved && !big {
-		data, tooBig, err := c.readFile(c.staged, p, newSum, maxShownFile)
-		if err != nil {
-			return err
-		}
-		cur, big = data, tooBig
-	}
-	note := func(s string) {
-		if ch.why == "" {
-			ch.why = s
-		} else {
-			ch.why += "; " + s
-		}
-	}
-	switch {
-	case big:
-		return notShownWhole(p, fmt.Sprintf("is not made: a copy is larger than %d bytes, the most a comparison shows of a file", maxShownFile))
-	case ch.kind == changeRemoved && !textOnly(old):
-		note("holds bytes that are not shown")
-		return nil
-	case !textOnly(old):
-		return notShownWhole(p, "cannot be made: the file cannot be shown as text, "+notText("live", old))
-	case !textOnly(cur):
-		return notShownWhole(p, "cannot be made: the file cannot be shown as text, "+notText("new", cur))
-	}
-	diff, long, ok := unifiedDiff(p, splitLines(old), splitLines(cur))
-	if !ok {
-		return notShownWhole(p, fmt.Sprintf("is not made: the lines that differ need more than %d cells to compare", maxDiffCells))
-	}
-	if long > 0 {
-		return notShownWhole(p, fmt.Sprintf("holds %d lines longer than the %d bytes a diff line shows", long, maxLine))
-	}
-	size := 0
-	for _, l := range diff {
-		size += len(l)
-	}
-	switch {
-	case len(diff) > maxDiffLines:
-		return notShownWhole(p, fmt.Sprintf("is %d lines, more than the %d of one file's diff", len(diff), maxDiffLines))
-	case size > maxDiffBytes:
-		return notShownWhole(p, fmt.Sprintf("is %d bytes, more than the %d of one file's diff", size, maxDiffBytes))
-	case c.shown+len(diff) > maxShownDiffLines:
-		return notShownWhole(p, fmt.Sprintf("is %d lines, past the %d diff lines of one comparison (%d shown before it)", len(diff), maxShownDiffLines, c.shown))
-	}
-	ch.diff = diff
-	c.shown += len(diff)
-	return nil
-}
-
-// notText says where data, the copy which (live or new), first holds a
-// byte other than printable ASCII, tab and newline, and that only a
-// program of bin/ may change without a diff.
-func notText(which string, data []byte) string {
-	line := 1
-	for _, b := range data {
-		switch {
-		case b == '\n':
-			line++
-		case (b < ' ' || b > '~') && b != '\t':
-			return fmt.Sprintf("its %s copy holds the byte 0x%02x on line %d (only printable ASCII, tab and newline are shown, and only a program of bin/ may change without a diff)", which, b, line)
-		}
-	}
-	return "its " + which + " copy holds only text"
-}
-
-// textOnly reports whether data holds only printable ASCII, tabs and
-// newlines.
-func textOnly(data []byte) bool {
-	for _, b := range data {
-		if (b < ' ' || b > '~') && b != '\t' && b != '\n' {
-			return false
-		}
-	}
-	return true
-}
-
 // scan walks the release r again: every entry must be a folder or a regular
 // file with one link, counted against the budget, and the files must be
 // exactly those its verified sums list (SHA256SUMS and SHA256SUMS.sig
@@ -704,150 +584,4 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// splitLines splits data into lines, each with its newline; the last one
-// has none when data does not end with one.
-func splitLines(data []byte) []string {
-	var lines []string
-	for len(data) > 0 {
-		i := bytes.IndexByte(data, '\n')
-		if i < 0 {
-			lines = append(lines, string(data))
-			break
-		}
-		lines = append(lines, string(data[:i+1]))
-		data = data[i+1:]
-	}
-	return lines
-}
-
-// diffOp is one line of a diff: ' ' kept, '-' only in the old file, '+'
-// only in the new one.
-type diffOp struct {
-	op   byte
-	line string
-}
-
-// diffOps is a shortest edit of a into b (the longest common subsequence of
-// the lines between their common head and tail); false when the lines that
-// differ are too many for maxDiffCells.
-func diffOps(a, b []string) ([]diffOp, bool) {
-	head := 0
-	for head < len(a) && head < len(b) && a[head] == b[head] {
-		head++
-	}
-	tail := 0
-	for tail < len(a)-head && tail < len(b)-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
-		tail++
-	}
-	ma, mb := a[head:len(a)-tail], b[head:len(b)-tail]
-	n, m := len(ma), len(mb)
-	if n > 0 && m > 0 && (n+1)*(m+1) > maxDiffCells {
-		return nil, false
-	}
-	ops := make([]diffOp, 0, len(a)+len(b))
-	for _, l := range a[:head] {
-		ops = append(ops, diffOp{' ', l})
-	}
-	// lcs[i*(m+1)+j] is the length of the longest common subsequence of
-	// ma[i:] and mb[j:].
-	lcs := make([]int32, (n+1)*(m+1))
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if ma[i] == mb[j] {
-				lcs[i*(m+1)+j] = lcs[(i+1)*(m+1)+j+1] + 1
-			} else {
-				lcs[i*(m+1)+j] = max(lcs[(i+1)*(m+1)+j], lcs[i*(m+1)+j+1])
-			}
-		}
-	}
-	i, j := 0, 0
-	for i < n || j < m {
-		switch {
-		case i < n && j < m && ma[i] == mb[j]:
-			ops = append(ops, diffOp{' ', ma[i]})
-			i++
-			j++
-		case i < n && (j == m || lcs[(i+1)*(m+1)+j] >= lcs[i*(m+1)+j+1]):
-			ops = append(ops, diffOp{'-', ma[i]})
-			i++
-		default:
-			ops = append(ops, diffOp{'+', mb[j]})
-			j++
-		}
-	}
-	for _, l := range a[len(a)-tail:] {
-		ops = append(ops, diffOp{' ', l})
-	}
-	return ops, true
-}
-
-// unifiedDiff is the unified diff of a and b, the lines of the live and the
-// new copy of path, with diffContext lines around each change: headers
-// naming live/PATH and new/PATH, the path whole (qWhole), hunks, and each
-// line escaped by EscapeLine (a tab, a backslash and any byte that is not
-// printable ASCII is written as \xNN), and the number of those lines that
-// EscapeLine cut at maxLine.
-// false when the files are too large to compare (see diffOps).
-func unifiedDiff(path string, a, b []string) ([]string, int, bool) {
-	ops, ok := diffOps(a, b)
-	if !ok {
-		return nil, 0, false
-	}
-	cut := 0
-	out := []string{"--- live/" + qWhole(path), "+++ new/" + qWhole(path)}
-	// aLine and bLine are the lines of a and b before ops[k].
-	aLine := make([]int, len(ops)+1)
-	bLine := make([]int, len(ops)+1)
-	for k, o := range ops {
-		aLine[k+1], bLine[k+1] = aLine[k], bLine[k]
-		if o.op != '+' {
-			aLine[k+1]++
-		}
-		if o.op != '-' {
-			bLine[k+1]++
-		}
-	}
-	for k := 0; k < len(ops); {
-		if ops[k].op == ' ' {
-			k++
-			continue
-		}
-		// A hunk: from diffContext lines before this change to
-		// diffContext lines after the last change that is no more than
-		// twice that apart from the one before it.
-		start := max(0, k-diffContext)
-		end := k
-		for e := k; e < len(ops); e++ {
-			if ops[e].op != ' ' {
-				end = e
-			} else if e-end > 2*diffContext {
-				break
-			}
-		}
-		end = min(len(ops), end+1+diffContext)
-		aLen, bLen := aLine[end]-aLine[start], bLine[end]-bLine[start]
-		aStart, bStart := aLine[start], bLine[start]
-		if aLen > 0 {
-			aStart++
-		}
-		if bLen > 0 {
-			bStart++
-		}
-		out = append(out, fmt.Sprintf("@@ -%d,%d +%d,%d @@", aStart, aLen, bStart, bLen))
-		for _, o := range ops[start:end] {
-			text, nl := strings.CutSuffix(o.line, "\n")
-			line, long := escapeLine(string(o.op) + text)
-			if long {
-				cut++
-			}
-			out = append(out, line)
-			if !nl {
-				out = append(out, `\ No newline at end of file`)
-			}
-		}
-		k = end
-	}
-	return out, cut, true
 }
