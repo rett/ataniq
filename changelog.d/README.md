@@ -12,6 +12,14 @@ there; correcting one of them is an edit of `CHANGELOG.md`.
 - The content is the entry as it appears in `CHANGELOG.md`: a list item
   starting with `- `, wrapped at about 80 columns with continuation lines
   indented by two spaces. No blank line and no heading.
+- No line starts with `<` after its leading spaces, in a fragment or in
+  `CHANGELOG.md`: the project's site renders `CHANGELOG.md` with Kramdown,
+  which reads such a line as the start of a raw HTML block and shows the rest
+  as plain text, so the site build refuses it. Wrap the line so that another
+  word comes first, for example by keeping a code span such as `<file>` on
+  the line of the text before it. The fold refuses such a fragment, and
+  `make changelog-check` fails on such a line of `CHANGELOG.md`, naming
+  `CHANGELOG.md:N`.
 - `qargi release start VERSION` dates the changelog in the release branch's
   first commit, leaving a new empty `## [Unreleased]` above `## [VERSION] -
   DATE`. When the release's entries are all fragments, `[Unreleased]` is empty
