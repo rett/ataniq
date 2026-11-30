@@ -58,7 +58,14 @@ func newPq(t *testing.T) *pqFix {
 	}
 	names := append(pqTools(t), pqExtraStubs...)
 	for _, name := range names {
-		body := "#!/bin/sh\nprintf '%s\\n' \"" + name + " $*\" >>'" + f.logf + "'\nexit 0\n"
+		body := "#!/bin/sh\nprintf '%s\\n' \"" + name + " $*\" >>'" + f.logf + "'\n"
+		if name == "nft" {
+			// A stubbed nft prints a ruleset, as a machine that has one does,
+			// so a test that goes past the preflight's ruleset check is
+			// not stopped by it.
+			body += "printf '%s\\n' 'table inet filter {'  '}'\n"
+		}
+		body += "exit 0\n"
 		if err := os.WriteFile(filepath.Join(f.stubs, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -707,5 +714,63 @@ func TestPullQualifAgentRule(t *testing.T) {
 		if !strings.Contains(readme, want) {
 			t.Errorf("the README does not say: %s", want)
 		}
+	}
+}
+
+// The preflight refuses a machine whose nftables ruleset is empty, with a
+// message that points at the guide's scratch-machine section: an empty one
+// stops step 5 at the baseline (input-empty), after the run has made its
+// layout. The check is a function of its own, run here on a stubbed nft that
+// prints nothing, fails, or prints a ruleset, and the preflight calls it
+// before the checks of what the machine holds.
+func TestPullQualifPreflightRefusesEmptyRuleset(t *testing.T) {
+	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
+	head, _, ok := strings.Cut(script, "\nif [ \"$MODE\" = self-test ]; then\n")
+	if !ok {
+		t.Fatal("qualify.sh has no self-test branch")
+	}
+	for _, c := range []struct {
+		name, nft string
+		refused   bool
+	}{
+		{"prints nothing", "exit 0", true},
+		{"fails", "echo 'Error: Operation not permitted' >&2; exit 1", true},
+		{"blank lines only", "printf '\\n\\n'", true},
+		{"a ruleset", "printf '%s\\n' 'table inet filter {' '}'", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ahfWrite(t, filepath.Join(dir, "nft"), "#!/bin/sh\n"+c.nft+"\n", 0o755)
+			hf := filepath.Join(dir, "harness.sh")
+			ahfWrite(t, hf, head+"\nneed_ruleset\necho passed\n", 0o600)
+			cmd := exec.Command("/bin/sh", hf, "--self-test")
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "LC_ALL=C"}
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if exit, isExit := err.(*exec.ExitError); isExit {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if c.refused {
+				if code != 2 || strings.Contains(string(out), "passed") || !strings.Contains(string(out), "nft list ruleset prints nothing") ||
+					!strings.Contains(string(out), `"The scratch machine" in qualification/pull-deploy/README.md`) {
+					t.Errorf("an empty ruleset: exit %d, want 2 with the message that points at the guide:\n%s", code, out)
+				}
+			} else if code != 0 || !strings.Contains(string(out), "passed") {
+				t.Errorf("a ruleset: exit %d, want 0:\n%s", code, out)
+			}
+		})
+	}
+	pre := pqFunc(t, script, "preflight")
+	i, j := strings.Index(pre, "\n  need_ruleset\n"), strings.Index(pre, "  for _p in $LAYOUT")
+	if i < 0 || j < 0 || i > j {
+		t.Error("the preflight does not call need_ruleset before it checks what the machine holds")
+	}
+	if !strings.Contains(pre, "an nftables ruleset that is not empty") {
+		t.Error("the preflight's --dry text does not name the ruleset check")
+	}
+	if !strings.Contains(pqFlat(string(mustRead(t, filepath.Join(root(t), pqReadme)))), "an empty ruleset stops step 5 at the baseline") {
+		t.Error("the guide does not say that an empty ruleset stops step 5 at the baseline")
 	}
 }

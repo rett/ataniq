@@ -405,12 +405,20 @@ conns() { if [ "$DRY" = 1 ]; then echo 0; else tr -d '\r' 2>/dev/null <"$RESULTS
 # netproof FILE: the verb, as the helper runs it, on the current unit.
 netproof() { xo "$1" "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW"; }
 
+# need_ruleset: the machine holds an nftables ruleset, as an authority host
+# does (the release pins its digest): an empty one stops step 5 at the
+# baseline (input-empty: an input file holds no entry: nft).
+need_ruleset() {
+  nft list ruleset 2>/dev/null | grep -q . ||
+    die "nft list ruleset prints nothing: load a default-deny ruleset first, as an authority host has one; see \"The scratch machine\" in qualification/pull-deploy/README.md"
+}
+
 preflight() {
   step 0 "preflight: refuse unless this is a fresh throwaway machine; nothing is made"
   if [ "$DRY" = 1 ]; then
     say "    refuses unless: root; a terminal on input and output; --bins with ah-switch, ah-noaicheck and ah-release, --src with" \
       "      share/ah-fetch and bootstrap/host-bootstrap.sh; systemctl --version $MIN_SYSTEMD or newer; cgroup2 at /sys/fs/cgroup; the tools" \
-      "      $TOOLS," "      $SSHD and $NOLOGIN; nothing of $LAYOUT, $WORK, $RESULTS," \
+      "      $TOOLS," "      $SSHD and $NOLOGIN; an nftables ruleset that is not empty; nothing of $LAYOUT, $WORK, $RESULTS," \
       "      $SLICE_FILE or the user $EXPORT_USER there; no link $IFACE, no address $ALLOW or $OTHER, nothing listening on port $QPORT"
     say "    run: sh $SRC/share/ah-fetch --self-test, whose fetch line must be the helper line this script prints in --self-test"
     say "    asks you to type scratch: this machine is a throwaway one, and its authority-host layout is made and removed"
@@ -428,6 +436,7 @@ preflight() {
   _sv=$(systemctl --version 2>/dev/null | head -n 1 | sed -n 's/^systemd \([0-9]\{1,6\}\)\( .*\)\{0,1\}$/\1/p')
   { [ -n "$_sv" ] && [ "$_sv" -ge "$MIN_SYSTEMD" ]; } || die "this needs systemd $MIN_SYSTEMD or newer, as the helper does"
   [ "$(stat -f -c %T /sys/fs/cgroup 2>/dev/null)" = cgroup2fs ] || die "/sys/fs/cgroup is not cgroup2"
+  need_ruleset
   for _p in $LAYOUT "$WORK" "$RESULTS" "$SLICE_FILE"; do
     { [ ! -e "$_p" ] && [ ! -L "$_p" ]; } || die "$_p exists: this runs only on a fresh throwaway machine, never on the authority host"
   done
@@ -518,7 +527,7 @@ control() {
 }
 step2() {
   step 2 "negative controls: units the proof must refuse"
-  control 2a noip "a unit without IPAddress lines (no filter attached, a count of 0)" 'IPAddressDeny is '
+  control 2a noip "a unit without IPAddress lines (IPAddressDeny is empty: netproof refuses it on its settings, before any kernel query)" 'IPAddressDeny is '
   control 2b acct "a unit with IPAccounting=yes only (its programs are accounting, not a filter)" 'IPAccounting is yes'
   if wfile "$SLICE_FILE" 0644 "[Slice]${NL}IPAddressAllow=$OTHER" && x systemctl daemon-reload; then
     control 2c slice "a unit under a parent slice with its own IPAddressAllow" "the parent slice $SLICE sets IPAddressAllow"
