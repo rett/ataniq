@@ -570,13 +570,31 @@ func TestCF02(t *testing.T) {
 		}
 		// Over all the readings above, the desk asked each home for its hello
 		// and its directory and for nothing else, whatever the home lists.
-		ops := hs.wire.seen()
-		for _, op := range ops {
-			if op != clientapi.OpHello && op != clientapi.OpDirectoryList {
-				t.Fatalf("the desk sent %q", op)
+		// The console may still be refreshing (a home's hello answered, its
+		// directory not yet asked), so poll until every hello has its directory
+		// request, with a bounded deadline, and judge every op seen on each look.
+		var ops []string
+		var hellos, lists int
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			ops = hs.wire.seen()
+			hellos, lists = 0, 0
+			for _, op := range ops {
+				switch op {
+				case clientapi.OpHello:
+					hellos++
+				case clientapi.OpDirectoryList:
+					lists++
+				default:
+					t.Fatalf("the desk sent %q", op)
+				}
 			}
+			if (hellos == lists && hellos > 0) || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		if len(ops) == 0 || len(ops)%2 != 0 {
+		if hellos == 0 || hellos != lists {
 			t.Fatalf("requests %v", ops)
 		}
 	})
