@@ -766,7 +766,7 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"yes when it asks switch to ID now?",
 		"the ack, yourself, in your own words",
 		"never prints, types or logs the ack",
-		"A changed program of bin/ is shown only as changed: it is expected only when the archive's digest matched a second builder's and you ran with --second-builder-match",
+		"A changed program of bin/ is shown only as changed: it is expected only when you ran with --second-builder-digest HEX, the digest a second builder printed, and the stage found that the archive has that very digest",
 		"no unexpected change",
 		"N unexpected changes: read each one before signing",
 		"a digest that differs from the builder's message means stop",
@@ -839,7 +839,7 @@ func TestAuthorityHostGuideAgreesWithFetch(t *testing.T) {
 	for _, m := range ahFetchConfigKey.FindAllStringSubmatch(string(src), -1) {
 		takenKeys[m[1]] = true
 	}
-	for _, want := range []string{"--self-test", "--local", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-match"} {
+	for _, want := range []string{"--self-test", "--local", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-digest"} {
 		if !takenFlags[want] {
 			t.Errorf("the helper's option loop does not take %s: the test no longer reads it (%v)", want, ahSortedKeys(takenFlags))
 		}

@@ -536,7 +536,9 @@ check after the reload refuses a listener it does not name.
 
 Before the first pull, compare a second builder's archive digest with the one
 the build printed (see step 2, "Before the first root run": a strong
-recommendation, and it does not block).
+recommendation, and it does not block). When you have one, give it to the
+helper as `--second-builder-digest HEX`, typed from the second builder's own
+output: the stage then checks it against the archive it fetched.
 
 Log in to the authority host with your own account, as always (the console, or
 ssh typed from your keyboard device straight to the authority host, never from
@@ -614,8 +616,8 @@ logs the `ack`, and never echoes or writes to its log what you typed.
   for a text file: the command lists in `share/`, the units and `share/ah-fetch`
   run as root, so a changed text file weighs as much as a changed program. A
   changed program of `bin/` is shown only as changed: it is expected only when
-  the archive's digest matched a second builder's and you ran with
-  `--second-builder-match`. Do not wait for a second builder when the stage
+  you ran with `--second-builder-digest HEX`, the digest a second builder
+  printed, and the stage found that the archive has that very digest. Do not wait for a second builder when the stage
   says `no unexpected change`; when it reports an unexpected change, sign only
   when each one is explained, and strongly consider the second builder's digest
   first. A change you were not told of is a reason to stop.
@@ -626,8 +628,8 @@ stage is kept (see "A kept stage" below).
 #### The options of `ah-fetch`
 
 ```
-sudo ah-fetch [--counter-jump N] [--second-builder-match] ID
-sudo ah-fetch [--counter-jump N] [--second-builder-match] --local FILE.tar ID
+sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID
+sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] --local FILE.tar ID
 sudo ah-fetch --resume ID
 sudo ah-fetch --drop ID
 sudo ah-fetch --clean
@@ -637,11 +639,11 @@ sh ah-fetch --self-test
 | Option | What it does |
 | --- | --- |
 | `--local FILE.tar` | Skips the fetch only. `FILE.tar` is an absolute path of a regular file, not a link: the archive you brought yourself (removable media, or copied with your own login from your keyboard device) when the pull cannot connect (the AI host's sshd is down, a firewall change is needed first, you are on another network). The stage, the signature and the switch are the same, and every check runs |
-| `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-match` from the marker; it takes none of its own |
+| `--resume` | Goes on with the stage kept for `ID` (see below). It refuses unless the kept archive still has the SHA-256 of its marker, stages it again with every check against the live release of now, and reuses the kept signature only when it verifies on the new stage. It takes `--counter-jump` and `--second-builder-digest` from the marker; it takes none of its own |
 | `--drop` | Removes what is kept or left for `ID`: its stage folders, `/var/lib/ah-fetch/ID.tar`, `ID.kept` and every left work folder of the helper |
 | `--clean` | Takes no ID. Removes every kept or left stage, with its archive and marker, and every left work folder. Nothing but `--drop` and `--clean` removes a kept stage |
 | `--counter-jump N` | `N` is the release's own counter. A counter is used for good, and one more than 8 above the highest ever attempted is refused (`counter-jump`) unless you name that exact counter here: a huge counter chosen by a compromised builder would lock out every later release. A release's counter is normally one above the last. The switch refuses the same jump without the flag, so the helper passes `--counter-jump N` to the stage, the dry run and the switch alike, and `--resume` passes the one its marker keeps |
-| `--second-builder-match` | You say that this archive's digest matched a second builder's. The stage then treats a changed program of `bin/` as expected. Only for a pull or `--local`, and only for an archive. Pass it only when you did compare |
+| `--second-builder-digest HEX` | `HEX` is the archive's SHA-256 as a second builder printed it, typed by hand from the second builder's own output: 64 lowercase hex digits (the helper refuses any other shape, exit 2). The helper passes it to the stage, which compares it with the archive it read: when the archive's digest is not `HEX` the stage refuses and nothing is signed; when it is, a changed program of `bin/` is expected. Only for a pull or `--local`, and only for an archive. The marker of a kept stage keeps it for `--resume` |
 | `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
 
 **A kept stage.** A stage that was not switched to (you did not type `yes`,

@@ -11,7 +11,9 @@
   unit checks its own sandbox, then waits at a gate for one byte that the
   helper sends only when `ah-switch netproof UNIT --allow AI_HOST` exits
   0. Root copies the archive, runs `ah-switch stage ID --from ARCHIVE`
-  (passing `--counter-jump N` and `--second-builder-match`), signs
+  (passing `--counter-jump N` and `--second-builder-digest HEX`, the
+  archive's SHA-256 a second builder printed, whose shape it checks and
+  which the stage compares with the archive), signs
   `SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment (the
   passphrase is the owner's consent), verifies it against
   `allowed_signers`, shows `ah-switch --dry`, asks for a yes and switches

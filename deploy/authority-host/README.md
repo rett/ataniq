@@ -277,7 +277,7 @@ read is a failure (`file-changed`).
 ### The stage verb
 
 ```
-ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]
+ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-digest HEX]
 ```
 
 `stage` is the first step of a pull: it makes a root-owned, checked copy of a
@@ -286,7 +286,7 @@ is an absolute path of an incoming folder, copied with the switch's own
 import, or of a release archive, a regular file in the canonical form of "The
 release archive", which is read in Go and extracted with the same rules for
 new files. ID is the release's id and is typed by the owner. `stage` takes only
-`--root`, `--from`, `--counter-jump` and `--second-builder-match`; `--dry`,
+`--root`, `--from`, `--counter-jump` and `--second-builder-digest`; `--dry`,
 `--mode`, `--noaicheck` and `--allow-exec` are usage errors (exit 2).
 
 - **The stage folder.** The copy is a new folder `<id>.<16 hex digits>` of
@@ -324,8 +324,8 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   two classes. *Expected*: a `MANIFEST` whose `id`, `counter` and `commit` lines
   alone differ, each naming its release (the `commit` value starts with the
   short commit of the release ID); a unit of `etc/systemd/` that differs only by
-  the release ID; and, with `--second-builder-match`, a changed program of
-  `bin/`. *Unexpected*: every other change, a mode-only change and a meaningful
+  the release ID; and, with `--second-builder-digest HEX`, a changed program
+  of `bin/`. *Unexpected*: every other change, a mode-only change and a meaningful
   change of `MANIFEST` included; with no live release every path is new and
   unexpected. For each unexpected text file of `etc/`, `share/` or `MANIFEST`
   the stage shows an escaped diff against the live copy, bounded in size; a
@@ -335,9 +335,12 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   cannot be made whole or shown whole (a read, a bound, a file that no longer
   matches its sums, a live release that does not verify, a line that cannot be
   written) fails the stage with `compare-failed`, before anything is signed.
-  `--second-builder-match` is for a stage from a release archive only (any
-  other `--from` is a usage error): it says that the archive's digest matched
-  a second builder's.
+  `--second-builder-digest HEX` is for a stage from a release archive only
+  (any other `--from` is a usage error): `HEX` is the archive's SHA-256 as a
+  second builder printed it, 64 lowercase hex digits, and the stage compares
+  it with the digest of the archive it read. An archive whose digest is not
+  `HEX` is refused, before anything is signed; only an equal one makes a
+  changed program of `bin/` expected.
 - **The summary and the digests.** One screen, every value quoted: the id, the
   counter, the commit, the build host's class, the Go version, the package
   snapshot, the components, the number of files, the services and the number
@@ -469,7 +472,7 @@ transaction began with; see "The journal and recover").
 ```
 ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
 ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] --rollback-to previous
-ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]
+ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-digest HEX]
 ah-switch netproof UNIT --allow ADDR
 ah-switch [--root DIR] status
 ah-switch [--root DIR [--allow-exec]] boot
@@ -504,9 +507,9 @@ ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
   `--rollback-to`, `status`, `boot`, `recover`, `inhibit-clear` or `ack`, is a
   usage error.
 - `stage ID --from INCOMING_DIR|ARCHIVE.tar` makes a checked, root-owned copy
-  of a release in the stage folder and shows it, and `--second-builder-match`
-  says that the archive's digest matched a second builder's (see "The stage
-  verb"). `netproof UNIT --allow ADDR` proves a fetch unit's network (see "The
+  of a release in the stage folder and shows it, and `--second-builder-digest
+  HEX` gives it a second builder's digest of the archive, which it compares
+  with the archive's own (see "The stage verb"). `netproof UNIT --allow ADDR` proves a fetch unit's network (see "The
   fetch proof: netproof"). Neither runs, signs or switches anything of a
   release.
 - `--noaicheck PATH` runs another no-AI check program instead of the

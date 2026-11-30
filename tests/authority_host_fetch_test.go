@@ -821,11 +821,14 @@ func TestAuthorityHostFetch(t *testing.T) {
 		// The release's counter is a jump: the stub refuses stage, the dry
 		// run and the switch unless each names it.
 		f.ctlSet("jump", "40")
-		if out, code := f.run("yes\n", "--counter-jump", "40", "--second-builder-match", ahfID); code != 0 {
+		// The second builder's digest goes to the stage as the owner typed it:
+		// the helper checks its shape, the stage compares it with the archive.
+		sbd := ahfSum(ahfArchive)
+		if out, code := f.run("yes\n", "--counter-jump", "40", "--second-builder-digest", sbd, ahfID); code != 0 {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		stage := f.called("ah-switch [stage]")
-		re := regexp.MustCompile(`^ah-switch \[stage\] \[` + ahfID + `\] \[--from\] \[` + regexp.QuoteMeta(f.state) + `/work\.[A-Za-z0-9]{8}/` + ahfID + `\.tar\] \[--counter-jump\] \[40\] \[--second-builder-match\]$`)
+		re := regexp.MustCompile(`^ah-switch \[stage\] \[` + ahfID + `\] \[--from\] \[` + regexp.QuoteMeta(f.state) + `/work\.[A-Za-z0-9]{8}/` + ahfID + `\.tar\] \[--counter-jump\] \[40\] \[--second-builder-digest\] \[` + sbd + `\]$`)
 		if len(stage) != 1 || !re.MatchString(stage[0]) {
 			t.Errorf("stage: %v", stage)
 		}
@@ -850,9 +853,17 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if !strings.Contains(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner switched\n") {
 			t.Errorf("log: %q", f.log())
 		}
-		for _, args := range [][]string{{"--counter-jump", "x", ahfID}, {"--counter-jump", "040", ahfID}, {"--resume", "--counter-jump", "40", ahfID}, {"--drop", "--second-builder-match", ahfID}} {
+		for _, args := range [][]string{
+			{"--counter-jump", "x", ahfID}, {"--counter-jump", "040", ahfID}, {"--counter-jump", "40\n41", ahfID}, {"--resume", "--counter-jump", "40", ahfID},
+			{"--second-builder-match", ahfID}, {"--second-builder-digest", strings.ToUpper(sbd), ahfID}, {"--second-builder-digest", sbd[:63], ahfID},
+			{"--second-builder-digest", sbd + "0", ahfID}, {"--second-builder-digest", sbd + "\n" + sbd, ahfID}, {"--second-builder-digest", ahfID},
+			{"--drop", "--second-builder-digest", sbd, ahfID}, {"--resume", "--second-builder-digest", sbd, ahfID},
+		} {
 			out, code := f.run("yes\n", args...)
 			f.refused(out, code, 2, "")
+		}
+		if n := len(f.called("ah-switch [stage]")); n != 1 {
+			t.Errorf("a refused flag reached the stage: %d stages", n)
 		}
 	})
 
@@ -1178,11 +1189,12 @@ func TestAuthorityHostFetch(t *testing.T) {
 	t.Run("ResumeRunsStageAgain", func(t *testing.T) {
 		f := newAhf(t)
 		f.ctlSet("jump", "40")
-		if out, code := f.run("no\n", "--counter-jump", "40", ahfID); code != 1 || !f.kept() {
+		sbd := ahfSum(ahfArchive)
+		if out, code := f.run("no\n", "--counter-jump", "40", "--second-builder-digest", sbd, ahfID); code != 1 || !f.kept() {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		marker, _ := os.ReadFile(filepath.Join(f.state, ahfID+".kept"))
-		if !regexp.MustCompile(`^` + ahfSum(ahfArchive) + ` ` + ahfID + `\.[0-9a-f]{16} 40 0\n$`).Match(marker) {
+		if !regexp.MustCompile(`^` + ahfSum(ahfArchive) + ` ` + ahfID + `\.[0-9a-f]{16} 40 ` + sbd + `\n$`).Match(marker) {
 			t.Errorf("marker %q", marker)
 		}
 		if info, err := os.Stat(filepath.Join(f.state, ahfID+".tar")); err != nil || info.Mode().Perm()&0o077 != 0 {
@@ -1196,7 +1208,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Fatalf("resume: exit %d\n%s", code, out)
 		}
 		stages := f.called("ah-switch [stage]")
-		if len(stages) != 2 || stages[1] != "ah-switch [stage] ["+ahfID+"] [--from] ["+f.state+"/"+ahfID+".tar] [--counter-jump] [40]" {
+		if len(stages) != 2 || stages[1] != "ah-switch [stage] ["+ahfID+"] [--from] ["+f.state+"/"+ahfID+".tar] [--counter-jump] [40] [--second-builder-digest] ["+sbd+"]" {
 			t.Errorf("resume did not stage again with the kept flags: %v", stages)
 		}
 		// The kept jump reaches the dry run and the switch of the resume too.
@@ -1223,16 +1235,25 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if _, code := g.run("no\n", ahfID); code != 1 || !g.kept() {
 			t.Fatal("not kept")
 		}
+		// Without the flags the marker holds 0 and -.
+		gm, _ := os.ReadFile(filepath.Join(g.state, ahfID+".kept"))
+		if !regexp.MustCompile(`^` + ahfSum(ahfArchive) + ` ` + ahfID + `\.[0-9a-f]{16} 0 -\n$`).Match(gm) {
+			t.Errorf("marker without flags %q", gm)
+		}
 		ahfWrite(t, filepath.Join(g.state, ahfID+".tar"), ahfArchive+"more", 0o600)
 		out, code = g.run("yes\n", "--resume", ahfID)
 		g.refused(out, code, 1, "the kept archive changed since it was kept")
 		if len(g.called("ah-switch [stage]")) != 1 {
 			t.Errorf("a changed archive was staged: %v", g.callLines())
 		}
-		// A marker that is not the helper's, or none.
-		ahfWrite(t, filepath.Join(g.state, ahfID+".kept"), "x\n", 0o600)
-		out, code = g.run("yes\n", "--resume", ahfID)
-		g.refused(out, code, 1, "is not a marker this helper wrote")
+		// A marker that is not the helper's (the old flag field 0 or 1
+		// included), or none.
+		ahfWrite(t, filepath.Join(g.state, ahfID+".tar"), ahfArchive, 0o600)
+		for _, m := range []string{"x\n", strings.Replace(string(gm), " 0 -\n", " 0 0\n", 1), strings.Replace(string(gm), " -\n", " "+strings.ToUpper(sbd)+"\n", 1)} {
+			ahfWrite(t, filepath.Join(g.state, ahfID+".kept"), m, 0o600)
+			out, code = g.run("yes\n", "--resume", ahfID)
+			g.refused(out, code, 1, "is not a marker this helper wrote")
+		}
 		h := newAhf(t)
 		out, code = h.run("yes\n", "--resume", ahfID)
 		h.refused(out, code, 1, "no kept stage of "+ahfID)

@@ -310,7 +310,7 @@ func TestPullQualifCommands(t *testing.T) {
 	// ah-fetch: installed where the helper's switch is, run with the one ID,
 	// as the helper's header says, and the ID is of the helper's grammar.
 	helper := string(mustRead(t, filepath.Join(root(t), pqHelper)))
-	if !strings.Contains(helper, "#   sudo ah-fetch [--counter-jump N] [--second-builder-match] ID\n") {
+	if !strings.Contains(helper, "#   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID\n") {
 		t.Error("the helper's header does not name ah-fetch ID")
 	}
 	if got := pqLine(t, st, "fetch: "); got != pqFetch+" "+pqID {
