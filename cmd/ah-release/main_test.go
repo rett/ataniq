@@ -295,6 +295,28 @@ func TestCheckFailsWithFixedLines(t *testing.T) {
 	}
 }
 
+// TestCheckModeRules: check reports the rules the switch's import and
+// ah-switch stage hold: an execute bit outside bin/ and an empty folder
+// other than bin, etc and share, each named.
+func TestCheckModeRules(t *testing.T) {
+	dir := builtRelease(t, nil)
+	if err := os.Chmod(filepath.Join(dir, "share/health.cmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "share/empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, errOut := call("check", "--no-noaicheck", dir)
+	if code != 1 || errOut != "" {
+		t.Fatalf("exit %d, %q, %q", code, stdout, errOut)
+	}
+	want := "FAIL: empty-folder a folder other than bin, etc and share is empty: share/empty\n" +
+		"FAIL: exec-outside-bin has an execute bit outside bin/, which the switch refuses (bad-mode): share/health.cmd\n"
+	if stdout != want {
+		t.Errorf("stdout\n%s\nwant\n%s", stdout, want)
+	}
+}
+
 func TestCheckPrintsAtMostFiftyLines(t *testing.T) {
 	dir := builtRelease(t, nil)
 	for i := 0; i < 80; i++ {
