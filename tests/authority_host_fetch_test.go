@@ -475,6 +475,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			"tools: systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep\n",
 			"id grammar: ^[0-9]{4,18}-[0-9a-f]{7,40}$\n",
 			"switch: /usr/local/sbin/ah-switch --dry --from STAGE [--counter-jump N] ID, a yes, /usr/local/sbin/ah-switch --from STAGE [--counter-jump N] ID, /usr/local/sbin/ah-switch status\n",
+			"fetch-only: the fetch and its gate as above, then root's copy kept as /var/lib/ah-fetch/ID.tar and its path and SHA-256 printed; nothing staged, signed or switched\n",
 			"helper: after a healthy switch, one notice when /usr/local/sbin/ah-fetch differs from /opt/authority-host/current/share/ah-fetch or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: DEPLOY.md, \"" + ahfGuideStep + "\")\n",
 		} {
 			if !strings.Contains(text, want) {
@@ -867,6 +868,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 			{"--second-builder-match", ahfID}, {"--second-builder-digest", strings.ToUpper(sbd), ahfID}, {"--second-builder-digest", sbd[:63], ahfID},
 			{"--second-builder-digest", sbd + "0", ahfID}, {"--second-builder-digest", sbd + "\n" + sbd, ahfID}, {"--second-builder-digest", ahfID},
 			{"--drop", "--second-builder-digest", sbd, ahfID}, {"--resume", "--second-builder-digest", sbd, ahfID},
+			// An empty value is refused, never read as a pull without the flag.
+			{"--second-builder-digest", "", ahfID}, {"--counter-jump", "", ahfID}, {"--second-builder-digest", "", "--local", f.local, ahfID},
 		} {
 			out, code := f.run("yes\n", args...)
 			f.refused(out, code, 2, "")
@@ -1100,6 +1103,92 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfVisible(t, out.String())
 	})
 
+	t.Run("InterruptOnResumeKeepsNothing", func(t *testing.T) {
+		// Ctrl-C at either prompt of --resume: the run ends (130) and keeps
+		// nothing, the kept archive and marker included, so the new pull that
+		// DEPLOY.md prescribes after a Ctrl-C is not refused.
+		for _, c := range []struct{ name, keepCtl, waitCtl, ready string }{
+			// A wrong passphrase kept an unsigned stage: the resume asks again.
+			{"passphrase", "sign-fail", "sign-wait", "sign-ready"},
+			// A no kept the signed stage: the resume asks the question again.
+			{"question", "", "", ""},
+		} {
+			f := newAhf(t)
+			if c.keepCtl != "" {
+				f.ctlSet(c.keepCtl, "")
+			}
+			if _, code := f.run("no\n", ahfID); code != 1 || !f.kept() {
+				t.Fatalf("%s: not kept", c.name)
+			}
+			if c.keepCtl != "" {
+				if err := os.Remove(filepath.Join(f.ctl, c.keepCtl)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.waitCtl != "" {
+				f.ctlSet(c.waitCtl, "")
+			}
+			cmd := f.command("", "--resume", ahfID)
+			cmd.Stdin = nil
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			var out lockedBuf
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			reached := func() bool {
+				if c.ready != "" {
+					return f.exists(filepath.Join(f.ctl, c.ready))
+				}
+				return strings.Contains(out.String(), "switch to "+ahfID+" now?")
+			}
+			for i := 0; i < 300 && !reached(); i++ {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if !reached() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				t.Fatalf("%s: the prompt was not reached\n%s", c.name, out.String())
+			}
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+					t.Errorf("%s: want exit 130, got %v\n%s", c.name, err, out.String())
+				}
+			case <-time.After(20 * time.Second):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				t.Fatalf("%s: the helper did not end\n%s", c.name, out.String())
+			}
+			_ = in.Close()
+			f.never("ah-switch [--from]")
+			if f.exists(filepath.Join(f.state, ahfID+".kept")) || f.exists(filepath.Join(f.state, ahfID+".tar")) {
+				t.Errorf("%s: an interrupted resume kept the marker or the archive", c.name)
+			}
+			f.clean()
+			if !strings.HasSuffix(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner interrupted\n") {
+				t.Errorf("%s: log: %q", c.name, f.log())
+			}
+			ahfVisible(t, out.String())
+			// The new pull is not refused.
+			if c.waitCtl != "" {
+				if err := os.Remove(filepath.Join(f.ctl, c.waitCtl)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, code := f.run("yes\n", ahfID); code != 0 {
+				t.Errorf("%s: the pull after the interrupted resume: exit %d\n%s", c.name, code, out)
+			}
+		}
+	})
+
 	t.Run("NoSwitchWithoutYes", func(t *testing.T) {
 		for _, answer := range []string{"no\n", "YES\n", "yes \n", " yes\n", ahfID + "\n", ""} {
 			f := newAhf(t)
@@ -1319,6 +1408,71 @@ func TestAuthorityHostFetch(t *testing.T) {
 			g.refused(out, code, 2, "--local FILE.tar")
 		}
 		g.never("ah-switch")
+	})
+
+	t.Run("FetchOnlyKeepsRootsArchive", func(t *testing.T) {
+		// --fetch-only, for a baseline: the same gated fetch as a pull (the
+		// unit's own check, netproof, then the gate's byte), then root's copy
+		// is kept as STATE/ID.tar, root's alone, and its path and SHA-256 are
+		// printed. Nothing is staged, signed or switched.
+		f := newAhf(t)
+		out, code := f.run("", "--fetch-only", ahfID)
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		kept := filepath.Join(f.state, ahfID+".tar")
+		if !strings.Contains(out, "fetched: "+kept+" (root's alone) sha256 "+ahfSum(ahfArchive)+"\n") {
+			t.Errorf("the archive's path and digest are not printed:\n%s", out)
+		}
+		if data, err := os.ReadFile(kept); err != nil || string(data) != ahfArchive {
+			t.Errorf("the kept archive: %q %v", data, err)
+		}
+		if info, err := os.Lstat(kept); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("the kept archive is not root's alone: %v %v", info, err)
+		}
+		unit, proof, sftp := f.index("systemd-run ["), f.index("ah-switch [netproof]"), f.index("sftp [")
+		if unit < 0 || proof < unit || sftp < proof {
+			t.Errorf("the fetch did not run in the unit, after its proof (positions %d %d %d): %v", unit, proof, sftp, f.callLines())
+		}
+		if f.index("umount") < 0 {
+			t.Errorf("the fetch folder was not unmounted: %v", f.callLines())
+		}
+		f.never("ah-switch [stage]", "stage-input", "ssh-keygen", "ah-switch [--dry]", "ah-switch [--from]")
+		if dirs := f.stageDirs(); len(dirs) != 0 {
+			t.Errorf("a stage was made: %v", dirs)
+		}
+		entries, _ := os.ReadDir(f.state)
+		for _, e := range entries {
+			if e.Name() != "log" && e.Name() != ahfID+".tar" {
+				t.Errorf("left in the state folder: %s", e.Name())
+			}
+		}
+		if !strings.Contains(f.log(), " "+ahfID+" "+ahfSum(ahfArchive)+" owner fetched\n") {
+			t.Errorf("log: %q", f.log())
+		}
+		ahfVisible(t, out)
+		// --drop removes the archive.
+		if out, code := f.run("", "--drop", ahfID); code != 0 || f.exists(kept) {
+			t.Errorf("drop: exit %d\n%s", code, out)
+		}
+		f.clean()
+		// No flag of a stage and no --local with it, and an ID is needed.
+		for _, args := range [][]string{
+			{"--fetch-only", "--counter-jump", "40", ahfID}, {"--fetch-only", "--second-builder-digest", ahfSum(ahfArchive), ahfID},
+			{"--fetch-only", "--local", f.local, ahfID}, {"--local", f.local, "--fetch-only", ahfID}, {"--fetch-only"}, {"--fetch-only", "--resume", ahfID},
+		} {
+			out, code := f.run("", args...)
+			f.refused(out, code, 2, "")
+		}
+		f.never("ah-switch [stage]")
+		// The gate stays closed when netproof gives no proof: no sftp, no
+		// archive kept.
+		g := newAhf(t)
+		g.ctlSet("netproof-fail", "")
+		out, code = g.run("", "--fetch-only", ahfID)
+		g.refused(out, code, 1, "ah-switch netproof gave no proof")
+		g.never("sftp [", "ah-switch [stage]")
+		g.clean()
 	})
 
 	t.Run("ResumeRunsStageAgain", func(t *testing.T) {

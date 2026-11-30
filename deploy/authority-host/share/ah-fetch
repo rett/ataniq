@@ -5,6 +5,8 @@
 #
 #   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID
 #   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] --local FILE.tar ID
+#   sudo ah-fetch --fetch-only ID  fetch only, for a baseline: keep the archive
+#                                  root's alone, print its path and SHA-256
 #   sudo ah-fetch --resume ID      go on with the stage kept for ID
 #   sudo ah-fetch --drop ID        remove what is kept for ID
 #   sudo ah-fetch --clean          remove every kept or left stage
@@ -77,7 +79,15 @@
 #     an absolute path of a regular file, not a link, and skips the fetch only.
 #     An interrupt before the switch (Ctrl-C at the passphrase prompt) is not
 #     a refusal: the run ends (130) and removes the stage, the archive and
-#     its work folder; nothing is kept.
+#     its work folder; nothing is kept. On --resume it removes the kept
+#     archive and marker too, so that a new pull of ID is not refused.
+#     --counter-jump and --second-builder-digest with an empty value are
+#     usage errors (2), never a pull without them.
+#  8. --fetch-only ID, for a baseline (README.md, "Filling the allowlists"),
+#     runs steps 1 to 3 as a pull does, the gate and netproof included, then
+#     moves root's copy to /var/lib/ah-fetch/ID.tar (root's alone), prints
+#     that path and the archive's SHA-256, and stops: it stages, signs and
+#     switches nothing. --drop ID removes the archive.
 #
 # Test mode: --root DIR puts every host path below DIR and takes its tools
 # from DIR/usr/bin (the tests' stubs); it is refused as root.
@@ -98,7 +108,7 @@ TOOLS='systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount m
 
 say() { printf '%s\n' "$@" 2>/dev/null || :; }
 die() { printf 'ah-fetch: %s\n' "$*" >&2; exit 2; }
-usage() { die "usage: ah-fetch [--counter-jump N] [--second-builder-digest HEX] [--local FILE.tar] ID | --resume ID | --drop ID | --clean | --self-test"; }
+usage() { die "usage: ah-fetch [--counter-jump N] [--second-builder-digest HEX] [--local FILE.tar] ID | --fetch-only ID | --resume ID | --drop ID | --clean | --self-test"; }
 # vis shows its input with control bytes made visible; when the terminal is
 # gone it reads on, so that a writer never gets a broken pipe from it.
 vis() { cat -v 2>/dev/null; cat >/dev/null; }
@@ -109,9 +119,9 @@ while [ $# -gt 0 ]; do
     --self-test) MODE=selftest ;;
     --root) [ $# -ge 2 ] || usage; R=$2; shift ;;
     --local) [ $# -ge 2 ] && [ "$MODE" = pull ] || usage; MODE=local SRC=$2; shift ;;
-    --resume | --drop | --clean) [ "$MODE" = pull ] || usage; MODE=${1#--} ;;
-    --counter-jump) [ $# -ge 2 ] || usage; JUMP=$2; shift ;;
-    --second-builder-digest) [ $# -ge 2 ] || usage; SBD=$2; shift ;;
+    --fetch-only | --resume | --drop | --clean) [ "$MODE" = pull ] || usage; MODE=${1#--} ;;
+    --counter-jump) [ $# -ge 2 ] && [ -n "$2" ] || usage; JUMP=$2; shift ;;
+    --second-builder-digest) [ $# -ge 2 ] && [ -n "$2" ] || usage; SBD=$2; shift ;;
     -*) usage ;;
     *) [ "$HAS_ID" = 0 ] || usage; ID=$1 HAS_ID=1 ;;
   esac
@@ -168,6 +178,7 @@ if [ "$MODE" = selftest ]; then
     "gate: $SWITCH netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd $MIN_SYSTEMD or newer" "stage: $SWITCH stage ID --from ARCHIVE [--counter-jump N] [--second-builder-digest HEX]" \
     "sign: env -i PATH=$PATH LC_ALL=C ssh-keygen -Y sign -f SIGN_KEY -n $SIGN_NS STAGE/SHA256SUMS" "verify: ssh-keygen -Y verify -f SIGNERS -I $SIGN_ID -n $SIGN_NS -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS" \
     "switch: $SWITCH --dry --from STAGE [--counter-jump N] ID, a yes, $SWITCH --from STAGE [--counter-jump N] ID, $SWITCH status" \
+    "fetch-only: the fetch and its gate as above, then root's copy kept as $STATE/ID.tar and its path and SHA-256 printed; nothing staged, signed or switched" \
     "helper: after a healthy switch, one notice when $HELPER differs from $HCOPY or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: $GUIDE)" \
     "id grammar: $ID_RE" "tools: $TOOLS"
   exit 0
@@ -211,7 +222,7 @@ if [ -e "$CONF" ] || [ -L "$CONF" ]; then
     esac || die "fetch.conf line $_n: not AI_HOST, AI_PORT, EXPORT, SIGN_KEY or SIGNERS with a valid value"
   done <"$CONF"
 fi
-if [ "$MODE" = pull ]; then
+if [ "$MODE" = pull ] || [ "$MODE" = fetch-only ]; then
   [ -n "$AI_ADDR" ] || die "no AI_HOST in $CONF: write AI_HOST=ADDRESS there (an address, never a name)"
   _sv=$(systemctl --version 2>/dev/null | head -n 1 | sed -n 's/^systemd \([0-9]\{1,6\}\)\( .*\)\{0,1\}$/\1/p')
   { [ -n "$_sv" ] && [ "$_sv" -ge "$MIN_SYSTEMD" ]; } || die "the fetch unit needs systemd $MIN_SYSTEMD or newer (systemctl --version): nothing was started"
@@ -246,6 +257,8 @@ finish() {
   [ "$MOUNTED" = 0 ] || umount "$IN" || say "ah-fetch: could not unmount $IN: umount it by hand"
   [ "$KEEP" = 1 ] || [ -z "$STAGE" ] || rm -rf -- "$STAGE"
   [ -z "$WORK" ] || rm -rf -- "$WORK"
+  # An interrupted --resume keeps nothing either, so a new pull is not refused.
+  [ "$RESULT" != interrupted ] || [ "$MODE" != resume ] || { rm -f -- "$STATE/$ID.tar" "$STATE/$ID.kept"; find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" -exec rm -rf -- {} + 2>/dev/null; }
   case ${SUDO_USER:-} in [a-z_]*[!a-z0-9_-]* | [!a-z_]* | '') _u=unknown ;; *) _u=$SUDO_USER ;; esac
   printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT" >>"$STATE/log" 2>/dev/null
   exit "$_rc"
@@ -335,6 +348,12 @@ else
   [ "$(wc -c <"$ARC")" -le "$COPY_MAX" ] || stop "the archive is larger than $COPY_MAX bytes"
   [ "$MOUNTED" = 0 ] || { umount "$IN" && MOUNTED=0; } || stop "cannot unmount the fetch folder $IN"
   DIG=$(sha256sum <"$ARC" | cut -c1-64)
+fi
+if [ "$MODE" = fetch-only ]; then
+  mv -- "$ARC" "$STATE/$ID.tar" || stop "cannot keep the archive in $STATE" fetch-failed
+  RESULT=fetched
+  say "fetched: $STATE/$ID.tar (root's alone) sha256 $DIG" "nothing was staged, signed or switched: ah-switch stage $ID --from $STATE/$ID.tar stages it, ah-fetch --drop $ID removes it"
+  exit 0
 fi
 
 set -- stage "$ID" --from "$ARC"

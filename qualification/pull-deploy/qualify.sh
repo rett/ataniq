@@ -519,7 +519,7 @@ step4() {
 step5() {
   step 5 "one full pull: build the test release, export it, and pull it with ah-fetch through a healthy switch"
   _s=$WORK/src _u=$WORK/unfilled/$REL_ID _b=$WORK/baseline
-  x mkdir -m 0700 "$_s" "$_s/etc" "$_s/share" "$WORK/unfilled" "$WORK/build" || return 1
+  x mkdir -m 0700 "$_s" "$_s/etc" "$_s/share" "$WORK/unfilled" "$WORK/build" "$WORK/build-second" || return 1
   for _l in ai-names.list forbidden-packages.list packages.allow ports.allow units.allow; do x cp "$SRC/share/$_l" "$_s/share/$_l" || return 1; done
   wfile "$_s/share/validators.list" 0600 "# The test release ships no file under etc/: nothing to validate." &&
     wfile "$_s/share/reload.list" 0600 "# The test release runs no service: nothing to reload." &&
@@ -541,6 +541,12 @@ step5() {
   [ "$_ok" = yes ] || [ "$DRY" = 1 ] || return 1
   xo "$RESULTS/5c-baseline.txt" "$BINS/ah-release" baseline --src "$_s" --units "$_b/units.txt" --ports "$_b/ports.txt" --nft "$_b/nft.txt" --out "$WORK/filled" --stamp qualification || return 1
   build_rel "$RESULTS/5d-build.txt" "$WORK/build" "$WORK/filled" || return 1
+  # A first pull (no current) needs a matching second build. The same inputs
+  # built again here stand in for the second builder: that proves the build
+  # repeats, not that another machine agrees, which is enough for this run.
+  build_rel "$RESULTS/5d-build-second.txt" "$WORK/build-second" "$WORK/filled" || return 1
+  _d=SHA256-OF-THE-SECOND-BUILD
+  [ "$DRY" = 1 ] || _d=$(sha256sum <"$WORK/build-second/$REL_ID.tar" | cut -c 1-64)
   xo "$RESULTS/5e-check.txt" "$BINS/ah-release" check --require-policy "$WORK/build/$REL_ID"
   _r=$?
   _ok=no
@@ -559,7 +565,7 @@ step5() {
     "      switch to $REL_ID now? type yes ...: yes" \
     "    It ends asking for the ack of ah-switch status: do not type it; the qualification ends here."
   [ "$DRY" = 1 ] || trap 'GOT_SIG=1' HUP INT TERM
-  xt "$FETCH" "$REL_ID"
+  xt "$FETCH" --second-builder-digest "$_d" "$REL_ID"
   _r=$?
   [ "$DRY" = 1 ] || trap 'exit 130' HUP INT TERM
   [ "$GOT_SIG" = 0 ] || exit 130
@@ -617,7 +623,7 @@ if [ "$MODE" = self-test ]; then
   say "netproof: $(cmdline "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW")" \
     "netproof-nobody: $(cmdline setpriv --reuid=nobody --regid=nobody --clear-groups "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW")" \
     "netproof-nocaps: $(cmdline setpriv --inh-caps=-all --bounding-set=-all "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW")" \
-    "fetch: $(cmdline "$FETCH" "$REL_ID")" "build: $(build_rel - "$WORK/build" "$WORK/filled")" "slice $SLICE_FILE: [Slice] IPAddressAllow=$OTHER"
+    "fetch: $(cmdline "$FETCH" --second-builder-digest SHA256-OF-THE-SECOND-BUILD "$REL_ID")" "build: $(build_rel - "$WORK/build" "$WORK/filled")" "slice $SLICE_FILE: [Slice] IPAddressAllow=$OTHER"
   say "fetch.conf:"
   indent "$(fetch_conf)"
   say "switch-policy.json:"

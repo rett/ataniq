@@ -313,8 +313,11 @@ func TestPullQualifCommands(t *testing.T) {
 	if !strings.Contains(helper, "#   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID\n") {
 		t.Error("the helper's header does not name ah-fetch ID")
 	}
-	if got := pqLine(t, st, "fetch: "); got != pqFetch+" "+pqID {
-		t.Errorf("fetch: %s, want %s %s", got, pqFetch, pqID)
+	// The first pull of the run has no current, so it needs a matching
+	// second build: the run builds the same inputs twice and gives the
+	// second archive's digest.
+	if got := pqLine(t, st, "fetch: "); got != pqFetch+" --second-builder-digest SHA256-OF-THE-SECOND-BUILD "+pqID {
+		t.Errorf("fetch: %s, want %s --second-builder-digest SHA256-OF-THE-SECOND-BUILD %s", got, pqFetch, pqID)
 	}
 	if filepath.Dir(pqFetch) != filepath.Dir(sw) {
 		t.Errorf("ah-fetch at %s is not beside the switch %s", pqFetch, sw)
@@ -323,10 +326,24 @@ func TestPullQualifCommands(t *testing.T) {
 	if !grammar.MatchString(pqID) {
 		t.Errorf("the release ID %s is not of the helper's grammar", pqID)
 	}
-	for _, want := range []string{"    run at your terminal: " + pqFetch + " " + pqID + "\n", "    run: install -m 0755 -o root -g root /srv/pq/authority-host/share/ah-fetch " + pqFetch + "\n"} {
+	for _, want := range []string{"    run at your terminal: " + pqFetch + " --second-builder-digest SHA256-OF-THE-SECOND-BUILD " + pqID + "\n", "    run: install -m 0755 -o root -g root /srv/pq/authority-host/share/ah-fetch " + pqFetch + "\n"} {
 		if !strings.Contains(dry, want) {
 			t.Errorf("--dry does not print %q", want)
 		}
+	}
+	// The second build that stands in for the second builder is the filled
+	// release's build again, with the same arguments but its own folder, and
+	// it comes before the pull.
+	var builds []string
+	for line := range strings.Lines(dry) {
+		if strings.Contains(line, "/bin/ah-release build ") && strings.Contains(line, "--src /var/lib/ah-qualify/filled ") {
+			builds = append(builds, strings.TrimSpace(line))
+		}
+	}
+	if len(builds) != 2 || strings.Replace(builds[0], "--out /var/lib/ah-qualify/build ", "--out /var/lib/ah-qualify/build-second ", 1) != strings.Replace(builds[1], "5d-build-second.txt", "5d-build.txt", 1) {
+		t.Errorf("--dry does not build the filled release twice with the same inputs: %q", builds)
+	} else if strings.Index(dry, builds[1]) > strings.Index(dry, "run at your terminal: "+pqFetch) {
+		t.Error("--dry runs the second build after the pull")
 	}
 	// fetch.conf holds only keys the helper reads, with the right values.
 	conf := regexp.MustCompile(`(?s)fetch\.conf:\n((?:        [^\n]*\n)+)`).FindStringSubmatch(st)

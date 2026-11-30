@@ -326,10 +326,17 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   short commit of the release ID); a unit of `etc/systemd/` that differs only by
   the release ID; and, with a matching `--second-builder-digest HEX`, every
   change. *Unexpected*: every other change, a mode-only change and a meaningful
-  change of `MANIFEST` included; with no live release every path is new and
-  unexpected. For each unexpected text file of `etc/`, `share/` or `MANIFEST`
-  the stage shows an escaped diff against the live copy, bounded in size; a
-  program is never shown, only said to be changed. The head line says how many
+  change of `MANIFEST` included. With no live release (no `current`) there is
+  nothing to compare with: the stage refuses the release with
+  `first-release-needs-builder` unless a matching `--second-builder-digest
+  HEX` is given, so a first release is checked only by a matching second
+  build. For each unexpected file outside `bin/` the stage shows an escaped
+  diff against the live copy, bounded in size; a file outside `bin/` whose
+  old or new content holds a byte other than printable ASCII, tab and newline
+  (a carriage return, a control byte) cannot be shown as text and fails the
+  stage with `compare-failed`; a program of `bin/` is never shown, only said
+  to be changed. Every path, in the list and in the diff's headers, is
+  printed whole, escaped, never cut. The head line says how many
   were expected and unexpected, and the last says `no unexpected change` or
   `N unexpected changes: read each one before signing`. A comparison that
   cannot be made whole or shown whole (a read, a bound, a file that no longer
@@ -365,7 +372,8 @@ The failure codes of a stage and of the archive:
 | `counter-jump` | The counter is more than 8 above the highest ever attempted and `--counter-jump` does not name it: if the jump is meant, run again with `--counter-jump N` |
 | `signature-brought` | The incoming folder or archive holds a `SHA256SUMS.sig`: a release is signed on this host, after its stage |
 | `not-printable` | `MANIFEST` or `SHA256SUMS` holds a byte that is not printable ASCII or a newline; the message names the file, the line and the byte |
-| `compare-failed` | The comparison with the live release could not be made whole or shown whole; nothing may be signed |
+| `compare-failed` | The comparison with the live release could not be made whole or shown whole (a bound, or a file outside `bin/` that cannot be shown as text); nothing may be signed |
+| `first-release-needs-builder` | The host has no live release to compare with, and no matching `--second-builder-digest` was given: a first release is checked only by a matching second build |
 | `bad-mode` | A file outside `bin/` has an execute bit |
 | `empty-folder` | A folder other than `bin`, `etc` and `share` holds nothing |
 | `archive-invalid` | The release archive is not in the canonical form `ah-release build` writes (a header, type, field, order, padding or end that differs), or what was parsed, written again, does not have the archive's length and SHA-256 |
@@ -1290,7 +1298,9 @@ Before it, a requalification ran only while a journal was open.
   removes any.
 
 The unit that runs it at every boot is shipped as
-`deploy/authority-host/bootstrap/ah-switch-boot.service`: a oneshot that
+`deploy/authority-host/share/ah-switch-boot.service`, so every release
+carries it as `share/ah-switch-boot.service`, listed in its `SHA256SUMS`
+and covered by the owner's signature: a oneshot that
 stays active (`RemainAfterExit=yes`) and runs
 `/usr/local/sbin/ah-switch boot` as root, ordered after
 `local-fs.target`, `network.target`, `nftables.service` and
@@ -1316,20 +1326,28 @@ deployed it fails with exit 4; enabled after an import and before the
 first switch, it fails with exit 1 and owes a failure, `current is
 missing`, which the owner acknowledges before that switch):
 
-1. On the build host record its hash with the others of DEPLOY.md step 1
-   (`sha256sum deploy/authority-host/bootstrap/ah-switch-boot.service`)
-   and copy it into the export's `bootstrap` folder with the bootstrap files
-   (`/srv/ah-releases/bootstrap/`). On the host, fetch it as your own
-   unprivileged account, never as root, into `OWNER-HOME/ah-bootstrap-in/`
-   with the same `sftp` options as DEPLOY.md step 2; then, as root, copy it
-   into the root-only folder of that step, compare the hash of that copy with
-   the one from the build host (and a second builder's), and install the copy:
+1. Install it from the verified live release, never from the AI host: no
+   step fetches the unit by hand. In your root session, verify the
+   signature of `current`, check the unit's line in its `SHA256SUMS`, read
+   the unit through `cat -v` (so that no raw byte of it reaches your root
+   terminal) and install that copy:
 
    ```
-   cp OWNER-HOME/ah-bootstrap-in/ah-switch-boot.service /root/ah-bootstrap/
-   sha256sum /root/ah-bootstrap/ah-switch-boot.service
-   install -o root -g root -m 0644 /root/ah-bootstrap/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service
+   ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s /opt/authority-host/current/SHA256SUMS.sig < /opt/authority-host/current/SHA256SUMS
+   cd /opt/authority-host/current
+   grep -F '  share/ah-switch-boot.service' SHA256SUMS
+   sha256sum share/ah-switch-boot.service
+   cat -v share/ah-switch-boot.service | less
+   install -o root -g root -m 0644 share/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service
    ```
+
+   The verify must say `Good "authority-host-release" signature for
+   release-signer`, and the hash must equal its line: then the unit is the
+   file you signed for. A live release with no such line was built before
+   the unit was shipped in `share/`: pull a newer release first. A later
+   release that changes the unit shows the change in its stage's comparison
+   before you sign it; install the new copy the same way, then `systemctl
+   daemon-reload`.
 
 2. Before enabling it, add the line `ah-switch-boot.service` to
    `units.allow` in the release source and switch to a release built with
@@ -2392,8 +2410,9 @@ ah-release build --out DIR --counter N --commit SHA --go-version V --built-on CL
 - `--src` is the deployment source folder: its `etc/` is copied to
   `etc/` and its `share/` to `share/`, which must hold the four command
   lists and the lists of the no-AI check. Nothing else of it is copied (not
-  `bootstrap/` or this file; `share/ah-fetch` is in `share/`, so every release
-  carries the pull helper). The files are copied as they
+  `bootstrap/` or this file; `share/ah-fetch` and
+  `share/ah-switch-boot.service` are in `share/`, so every release carries
+  the pull helper and the boot unit). The files are copied as they
   are, but for one change: in every file under `etc/systemd` (units and
   drop-ins), each `{release}` becomes the release's own folder on the host,
   `/opt/authority-host/releases/<id>`, as `{release}` in the command lists
@@ -2627,11 +2646,25 @@ copied to the build host by any way the owner trusts):
   release yet, so RELEASE is a root-owned copy you verify first, never a
   folder an AI host or another account wrote: after the bootstrap (DEPLOY.md
   step 2, which comes first because `ah-switch stage` needs the installed
-  switch and its state folder), fetch the unfilled release's archive as your
-  own unprivileged account, never as root, then, as root, copy it into a new
-  folder only root can write (`mkdir -m 0700 /root/ah-baseline`) and run
-  `ah-switch stage ID --from
-  /root/ah-baseline/ID.tar`: RELEASE is the stage folder it names, a copy
+  switch and its state folder), fetch the unfilled release's archive with
+  the helper, never with your own `sftp`:
+
+  ```
+  sudo ah-fetch --fetch-only ID
+  ```
+
+  It is the same fetch as a pull's (the fetch unit, its own check of its
+  sandbox, and the gate opened only after `ah-switch netproof` proves the
+  address filters), and it stops there: it keeps root's copy as
+  `/var/lib/ah-fetch/ID.tar`, root's alone, prints `fetched:
+  /var/lib/ah-fetch/ID.tar (root's alone) sha256 HEX`, and stages, signs and
+  switches nothing. Compare that `HEX` with the archive digest the builder
+  sent you, then, as root, run `ah-switch stage ID --from
+  /var/lib/ah-fetch/ID.tar --second-builder-digest HEX`, `HEX` typed from a
+  second builder's own output (on a host with no live release, as before
+  the first pull, the stage refuses without it: `first-release-needs-builder`;
+  on a host with one you may leave it out and read the comparison):
+  RELEASE is the stage folder it names, a copy
   made and checked by the switch's own import (the stage records nothing, so
   the unfilled release's counter is not spent, but it must pass the stage's
   counter rule). Compare `sha256sum RELEASE/SHA256SUMS` with the
@@ -2665,6 +2698,9 @@ copied to the build host by any way the owner trusts):
   the last part. Every other line it prints (a `HIT` of another kind, such as
   an agent tool, or `HIT incomplete`) is a finding to fix, never to put in a
   list. A template (`getty@.service`) may be written in place of an instance.
+  Once `units.txt` is written, drop the signed stage and its archive, `sudo
+  ah-fetch --drop ID`: the stage is not a release, nothing is to switch to
+  it, and a signed copy of the unfilled release should not stay on the host.
 - **Ports.** `ss -H -ltn | awk '{n=split($4,a,":"); print a[n]}' | sort -un > ports.txt`:
   the local port of each listening TCP socket, one decimal number per line.
   When the baseline is taken with Caddy stopped (as on a fresh host, before

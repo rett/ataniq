@@ -19,3 +19,15 @@
   `ah-fetch` disagree about an option or a `fetch.conf` key. An older host
   removes its deploying account by the new section "Removing the deploying
   account of an older host".
+  The boot unit moved from `bootstrap/` to
+  `deploy/authority-host/share/ah-switch-boot.service`, so every release
+  carries it, listed in `SHA256SUMS` and covered by the owner's signature;
+  the guides install it from the verified live release (its line checked,
+  read through `cat -v`), and no step fetches it from the AI host by hand.
+  DEPLOY.md says plainly that a first pull (no live release) needs a
+  matching `--second-builder-digest`, with the failure rows of
+  `first-release-needs-builder` and of a `compare-failed` file that cannot
+  be shown as text, and says once that a matching digest proves the release
+  is what the tagged source builds, not what that source does; the pull
+  qualification's first pull passes the digest of a second build of the
+  same inputs.

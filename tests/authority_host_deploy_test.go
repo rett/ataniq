@@ -38,8 +38,9 @@ const (
 	ahTrustSentence         = "The bootstrap is trust on first use: the files it installs come from the AI host, and nothing independent of the AI host has vouched for them yet."
 	ahSecondBuilderSentence = "compare a second builder's digests with the ones your build printed: this is a strong recommendation, and it does not block."
 	// ahOutsideSentence follows the trust sentence in step 2, once: the first
-	// install is outside what the pull guarantees.
-	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the first sudo ah-fetch ID, run by the switch and the helper this step installs."
+	// install is outside what the pull guarantees, and the guarantees start
+	// with the helper's first fetch, the baseline's included.
+	ahOutsideSentence = "The first install is therefore outside the pull's guarantees: root reads and runs these files before any signature of yours exists, so nothing the pull promises about fetched bytes holds for them, and those promises start with the helper's first fetch (sudo ah-fetch --fetch-only ID for the baseline of step 3, or sudo ah-fetch ID), run by the switch and the helper this step installs: after this step nothing is fetched from the AI host but through the helper."
 )
 
 // ahFlat joins the lines of a Markdown text into one and drops the code marks.
@@ -306,11 +307,36 @@ func testAuthorityHostRootCopies(t *testing.T, section func(from, to string) str
 		t.Fatal("README.md lacks the section Filling the allowlists")
 	}
 	fill := rf[i:j]
+	// The unfilled release comes through the helper's gated fetch, which
+	// keeps a root-owned archive, and that archive is staged: never the
+	// owner's own sftp (claim C3 holds for the baseline too).
+	fetchOnly := strings.Index(fill, "sudo ah-fetch --fetch-only ID")
+	stage := strings.Index(fill, "ah-switch stage ID --from /var/lib/ah-fetch/ID.tar")
 	hash := strings.Index(fill, "sha256sum RELEASE/SHA256SUMS")
 	verify := strings.Index(fill, "sha256sum -c SHA256SUMS")
 	run := strings.Index(fill, "sudo RELEASE/bin/ah-noaicheck")
-	if !strings.Contains(fill, "mkdir -m 0700 /root/ah-baseline") || hash < 0 || verify < hash || run < verify {
-		t.Errorf("README.md baseline does not verify a root-owned copy of the release before running its checker (positions %d %d %d)", hash, verify, run)
+	if fetchOnly < 0 || stage < fetchOnly || hash < stage || verify < hash || run < verify {
+		t.Errorf("README.md baseline does not fetch with ah-fetch --fetch-only, stage that archive and verify the stage before running its checker (positions %d %d %d %d %d)", fetchOnly, stage, hash, verify, run)
+	}
+	for _, bad := range []string{"as your own unprivileged account", "/root/ah-baseline", "own unprivileged account, never as root, then, as root, copy it"} {
+		if strings.Contains(fill, bad) {
+			t.Errorf("README.md baseline still has %q: the archive comes through ah-fetch --fetch-only", bad)
+		}
+	}
+	for _, want := range []string{"never with your own sftp", "it keeps root's copy as /var/lib/ah-fetch/ID.tar, root's alone"} {
+		if !strings.Contains(fill, want) {
+			t.Errorf("README.md baseline does not say %q", want)
+		}
+	}
+	// The signed stage of the baseline is dropped once its checker ran.
+	if drop := strings.LastIndex(fill, "Once units.txt is written, drop the signed stage and its archive, sudo ah-fetch --drop ID"); drop < run {
+		t.Errorf("README.md baseline does not drop the signed stage after its checker ran (positions %d %d)", run, drop)
+	}
+	if !strings.Contains(section("### 3.", "### 4."), "fetch that release with sudo ah-fetch --fetch-only ID, the gated fetch of a pull that stops at a root-owned archive") {
+		t.Error("DEPLOY.md step 3 does not fetch the baseline's release with ah-fetch --fetch-only")
+	}
+	if !strings.Contains(section("## When a step fails", "A release that was imported stays"), "its unfilled release comes through sudo ah-fetch --fetch-only ID, never through your own sftp") {
+		t.Error("DEPLOY.md's firewall row does not fetch the new baseline's release with ah-fetch --fetch-only")
 	}
 	// The checker runs as root, so the owner's signature on the stage's sums
 	// verifies first (claim C1 of the pull): sign with the owner's key,
@@ -529,8 +555,10 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 	ahPlaceholdersOnly(t, "docs/outward-keys.md", string(data))
 }
 
-// ahBootUnit is the unit that runs ah-switch boot at every boot.
-const ahBootUnit = "deploy/authority-host/bootstrap/ah-switch-boot.service"
+// ahBootUnit is the unit that runs ah-switch boot at every boot. It is in
+// share/, so every release carries it, listed in SHA256SUMS and covered by
+// the owner's signature.
+const ahBootUnit = "deploy/authority-host/share/ah-switch-boot.service"
 
 // ahUnitKeys reads a systemd unit file into its sections' keys, each with
 // its values in order. Comments and blank lines are skipped.
@@ -564,7 +592,9 @@ func ahUnitKeys(t *testing.T, text string) map[string][]string {
 // (the front end, the firewall, the network), and no service is ordered
 // after it, since the reload list it runs starts the decision services
 // (an ordering would deadlock that reload). The manual says how the owner
-// installs and enables it, and no script installs or enables it.
+// installs and enables it: from the verified live release, its line in
+// SHA256SUMS checked and the copy read through cat -v first, never fetched
+// from the AI host by hand. No script installs or enables it.
 func TestAuthorityHostBootUnit(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(root(t), ahBootUnit))
 	if err != nil {
@@ -639,7 +669,8 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 	boot := flat[i:j]
 	for _, want := range []string{
 		ahBootUnit,
-		"install -o root -g root -m 0644 /root/ah-bootstrap/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service",
+		"every release carries it as share/ah-switch-boot.service, listed in its SHA256SUMS and covered by the owner's signature",
+		"install -o root -g root -m 0644 share/ah-switch-boot.service /etc/systemd/system/ah-switch-boot.service",
 		"systemctl enable ah-switch-boot.service",
 		"ah-switch-boot.service to units.allow",
 		"no decision-capable service is enabled to start on its own",
@@ -649,11 +680,45 @@ func TestAuthorityHostBootUnit(t *testing.T) {
 			t.Errorf("README.md, Boot requalification, does not say %q", want)
 		}
 	}
-	sum := strings.Index(boot, "sha256sum /root/ah-bootstrap/ah-switch-boot.service")
-	inst := strings.Index(boot, "install -o root")
-	enable := strings.Index(boot, "systemctl enable")
-	if sum < 0 || inst < sum || enable < inst {
-		t.Errorf("README.md does not hash the root-owned copy of the unit before it is installed and enabled (positions %d %d %d)", sum, inst, enable)
+	// The unit comes from the verified live release: the signature of
+	// current, the unit's line in its SHA256SUMS and its hash, a read through
+	// cat -v, then the install and the enable, in that order.
+	order := []string{
+		"ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I release-signer -n authority-host-release -s /opt/authority-host/current/SHA256SUMS.sig < /opt/authority-host/current/SHA256SUMS",
+		"cd /opt/authority-host/current",
+		"grep -F ' share/ah-switch-boot.service' SHA256SUMS",
+		"sha256sum share/ah-switch-boot.service",
+		"cat -v share/ah-switch-boot.service | less",
+		"install -o root -g root -m 0644 share/ah-switch-boot.service",
+		"systemctl enable ah-switch-boot.service",
+	}
+	last := -1
+	for _, step := range order {
+		i := strings.Index(boot, step)
+		if i < 0 || i < last {
+			t.Errorf("README.md, Boot requalification, does not have %q in its place: verify current, check the line, read through cat -v, install, enable", step)
+		}
+		last = i
+	}
+	// No step fetches the unit from the AI host by hand, or installs a copy
+	// that did not come from the verified live release.
+	guide, err := os.ReadFile(filepath.Join(root(t), "deploy/authority-host/DEPLOY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"README.md": string(readme), "DEPLOY.md": string(guide)} {
+		flatText := ahFlat(text)
+		for _, bad := range []string{
+			"ah-bootstrap-in/ah-switch-boot.service", "/root/ah-bootstrap/ah-switch-boot.service", "bootstrap/ah-switch-boot.service",
+			"sha256sum deploy/authority-host/share/ah-switch-boot.service",
+		} {
+			if strings.Contains(flatText, bad) {
+				t.Errorf("%s still has %q: the boot unit is installed only from the verified live release", name, bad)
+			}
+		}
+	}
+	if !strings.Contains(ahFlat(string(guide)), "The boot unit is not one of them: every release carries it as share/ah-switch-boot.service, listed in SHA256SUMS and covered by your signature, and it is installed from the verified live release") {
+		t.Error("DEPLOY.md step 2 does not say that the boot unit comes with every release and is installed from the verified live release")
 	}
 }
 
@@ -773,9 +838,24 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		}
 		last = i
 	}
+	// The bootstrap's comparison does not block; only the first pull needs a
+	// matching second build, because the stage refuses a first release
+	// without one (first-release-needs-builder), and step 4 says so plainly.
 	for _, bad := range []string{"must compare a second builder", "required: a second builder", "refuses without a second builder"} {
 		if strings.Contains(flat, bad) {
-			t.Errorf("DEPLOY.md makes the second builder a gate: %q", bad)
+			t.Errorf("DEPLOY.md makes the second builder a gate of the bootstrap: %q", bad)
+		}
+	}
+	if !strings.Contains(step2, "A host without a second builder goes on with the bootstrap, on the trust above; its first pull, though, needs one (step 4).") {
+		t.Error("DEPLOY.md step 2 does not say that the first pull needs a second builder")
+	}
+	for _, want := range []string{
+		"The first pull needs a second build.",
+		"the stage refuses it with first-release-needs-builder unless you give --second-builder-digest HEX and the archive has that very digest: a first release is checked only by a matching second build",
+		"sudo ah-fetch --second-builder-digest HEX ID",
+	} {
+		if !strings.Contains(step4, want) {
+			t.Errorf("DEPLOY.md step 4 does not say %q", want)
 		}
 	}
 	// The one-time hand install of the helper, and its later install from a
@@ -885,7 +965,7 @@ func TestAuthorityHostGuideAgreesWithFetch(t *testing.T) {
 	for _, m := range ahFetchConfigKey.FindAllStringSubmatch(string(src), -1) {
 		takenKeys[m[1]] = true
 	}
-	for _, want := range []string{"--self-test", "--local", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-digest"} {
+	for _, want := range []string{"--self-test", "--local", "--fetch-only", "--resume", "--drop", "--clean", "--counter-jump", "--second-builder-digest"} {
 		if !takenFlags[want] {
 			t.Errorf("the helper's option loop does not take %s: the test no longer reads it (%v)", want, ahSortedKeys(takenFlags))
 		}
@@ -1071,6 +1151,17 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 	for _, want := range []string{
 		"Ctrl-C at the passphrase prompt ends the run and removes the stage",
 		"Ctrl-C at the question `switch to ID now?` does the same, though the stage is signed by then",
+		// On --resume a Ctrl-C keeps nothing either (TestAuthorityHostFetch,
+		// InterruptOnResumeKeepsNothing), so the new pull is not refused.
+		"On `sudo ah-fetch --resume ID`, Ctrl-C at either prompt removes the kept stage, its archive `/var/lib/ah-fetch/ID.tar` and its marker `ID.kept` as well",
+		// An empty value of a flag is refused, and the digest's row says
+		// what a match does now: every change expected, no diff (not only a
+		// program of bin/), and a first release needs one.
+		"the helper refuses any other shape, an empty value included, exit 2",
+		"when it is, every change is expected and the stage shows no diff",
+		"On a host with no live release the stage refuses a release without it (`first-release-needs-builder`)",
+		// The row of unit-env-missing names the specifier case.
+		"an `EnvironmentFile=` path holds a specifier the switch does not resolve",
 		"the signed stage, the fetched archive and the work folder are removed, and nothing is switched",
 		"every change is explained by a matching second build",
 		"`stage: FAILED: builder-digest-mismatch: ...`",
@@ -1087,5 +1178,36 @@ func TestAuthorityHostGuidePinsStageAndInterrupt(t *testing.T) {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README.md lacks %q", want)
 		}
+	}
+	// A first release needs a matching second build; a file outside bin/
+	// that is not plain text fails the comparison; a path is never cut.
+	for _, want := range []string{
+		"| `ah-fetch`, stage | `stage: FAILED: first-release-needs-builder: ...` |",
+		"`stage: FAILED: compare-failed: ...` naming a path that `cannot be shown as text`",
+		"`first-release-needs-builder` (the host has no live release: see its row below)",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("DEPLOY.md lacks %q", want)
+		}
+	}
+	flatReadme := ahFlat(readme)
+	for _, want := range []string{
+		"the stage refuses the release with first-release-needs-builder unless a matching --second-builder-digest HEX is given, so a first release is checked only by a matching second build",
+		"cannot be shown as text and fails the stage with compare-failed",
+		"is printed whole, escaped, never cut",
+		"| first-release-needs-builder |",
+		"ah-switch stage ID --from /var/lib/ah-fetch/ID.tar --second-builder-digest HEX",
+	} {
+		if !strings.Contains(flatReadme, want) {
+			t.Errorf("README.md does not say %q", want)
+		}
+	}
+	if strings.Contains(guide, "when it is, a changed program of `bin/` is expected") {
+		t.Error("DEPLOY.md's row of --second-builder-digest still says a match makes only a changed program expected")
+	}
+	// What a matching digest proves is said once: the build, not the source.
+	const proves = "A matching digest proves that the release is what the tagged source builds, not what that source does"
+	if n := strings.Count(ahFlat(guide), proves); n != 1 {
+		t.Errorf("DEPLOY.md says %d times %q, want once", n, proves)
 	}
 }

@@ -2,7 +2,11 @@
 # refused until the host has been qualified since that boot (see
 # deploy/authority-host/README.md, "Boot requalification").
 #
-# Shipped only: no script installs or enables it. The owner installs it as
+# Every release carries it as share/ah-switch-boot.service, so it is listed
+# in the release's SHA256SUMS and covered by the owner's signature; it is
+# never fetched from the AI host by hand. No script installs or enables it:
+# the owner reads the verified live release's copy,
+# /opt/authority-host/current/share/ah-switch-boot.service, installs it as
 # /etc/systemd/system/ah-switch-boot.service (root:root, mode 0644) and
 # enables it by hand. It runs the switch host-bootstrap.sh installed.
 #
