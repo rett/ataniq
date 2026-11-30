@@ -1,6 +1,9 @@
 package noaicheck
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // A glob matches a name that starts with a '.' only when its pattern starts
 // with an explicit '.': the rule of the invoking shell and of systemd's
@@ -80,6 +83,55 @@ func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
 			}
 			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
 				t.Errorf("hits %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A profile that changes what a glob matches is
+// not read as the shell would read it: the check reports "incomplete
+// env-syntax" for it, and a provider assignment in the file such a glob
+// reads, which the check does not see, cannot pass as a read glob.
+func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		profile string
+		want    bool
+	}{
+		"shopt dotglob":             {"shopt -s dotglob\n. ~/d/*\n", true},
+		"shopt extglob":             {"shopt -s extglob\n. ~/d/!(x)\n", true},
+		"shopt nocaseglob":          {"shopt -s nocaseglob\n. ~/e/*.sh\n", true},
+		"shopt with an expansion":   {"shopt -s $opt\n. ~/d/*\n", true},
+		"GLOBIGNORE":                {"GLOBIGNORE=x\n. ~/d/*\n", true},
+		"exported GLOBIGNORE":       {"export GLOBIGNORE=x\n. ~/d/*\n", true},
+		"zsh setopt globdots":       {"setopt globdots\n. ~/d/*\n", true},
+		"zsh setopt GLOB_DOTS":      {"setopt GLOB_DOTS\n. ~/d/*\n", true},
+		"zsh set -o globdots":       {"set -o globdots\n. ~/d/*\n", true},
+		"zsh extendedglob":          {"setopt extendedglob\n. ~/d/^x\n", true},
+		"zsh glob qualifier":        {". ~/d/*(D)\n", true},
+		"shopt nullglob":            {"shopt -s nullglob\n. ~/d/*\n", false},
+		"setopt nullglob":           {"setopt nullglob\n. ~/d/*\n", false},
+		"another shell option":      {"shopt -s histappend\nset -e\nset -- \"$@\"\n. ~/d/*\n", false},
+		"a plain glob":              {". ~/d/*\n", false},
+		"another variable":          {"GLOBAL=x\n. ~/d/*\n", false},
+		"a parenthesis after a gap": {". ~/d/* (echo x)\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanFixture(t)
+			f.file("home/user/.bashrc", tc.profile)
+			f.file("home/user/d/.k", "export SEAT_API_KEY=x\n")
+			f.file("home/user/e/l.SH", "export SEAT_API_KEY=x\n")
+			c := f.checker(testLists())
+			within(t, c.CheckEnv)
+			r := c.Report()
+			want := Hit{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/home/user/.bashrc"}
+			if got := slices.Contains(r.Hits, want); got != tc.want {
+				t.Errorf("hit %+v present %v, want %v: %v", want, got, tc.want, r.Hits)
+			}
+			if tc.want && r.ExitStatus() != ExitAIFinding {
+				t.Errorf("exit %d, hits %v", r.ExitStatus(), r.Hits)
+			}
+			if !tc.want && len(r.Hits) != 0 {
+				t.Errorf("hits %v", r.Hits)
 			}
 		})
 	}

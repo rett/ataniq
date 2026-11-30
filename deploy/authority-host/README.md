@@ -2153,8 +2153,10 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   sourcing file or in every home for a system file, or is the variable of
   an earlier `for NAME in WORDS` loop (`/etc/profile`'s loop over
   `/etc/profile.d/*.sh`); a glob in its last component is matched as the
-  shell matches it: a name that begins with a dot is matched only by a pattern
-  that begins with an explicit dot (`.*.conf`), never by `*`, `?` or a bracket.
+  shell matches it with no glob option set: a name that begins with a dot is
+  matched only by a pattern that begins with an explicit dot (`.*.conf`), never
+  by `*`, `?` or a bracket (a profile that sets an option, `GLOBIGNORE` or a
+  qualifier that changes that is `HIT incomplete env-syntax`, see below).
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2185,7 +2187,13 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   word. What the check cannot parse (an unclosed quote or substitution, a
   here-document that never ends, an `export` whose name is an expansion,
   another specifier, a line that is not `KEY=VALUE`) is
-  `HIT incomplete env-syntax <file>`.
+  `HIT incomplete env-syntax <file>`; so is a profile that changes what a
+  glob matches: `shopt`, `setopt`,
+  `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
+  `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
+  `failglob`) or an expansion, an assignment to `GLOBIGNORE`, a `(` right
+  after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`). The check matches a glob as the shell does with
+  none of these set, so a profile that sets one is not read as it would run.
 - `process`: a running process whose name or executable is named like an
   executable of `ai-names.list`. A process that ends while it is read (its
   `/proc` folder is gone) and a kernel thread are passed over. Only a
