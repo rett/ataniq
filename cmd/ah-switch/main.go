@@ -2,7 +2,7 @@
 // release folder under /opt/authority-host/releases, rolls back to the previous
 // one, or shows the state. See deploy/authority-host/README.md.
 //
-//	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] ID
+//	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] --rollback-to previous
 //	ah-switch [--root DIR] status
 //	ah-switch [--root DIR [--allow-exec]] boot
@@ -12,6 +12,9 @@
 //	ah-switch [--root DIR [--allow-exec]] [--dry] recover --discard-journal TXN
 //	ah-switch [--root DIR] [--dry] inhibit-clear --asked WORDS
 //	ah-switch [--root DIR] [--dry] ack --txn ID[,ID...] --asked WORDS
+//
+// A release whose counter is more than 8 above the highest counter ever
+// attempted is switched to only with --counter-jump N, N that very counter.
 //
 // Exit codes: 0 ok, 1 failed (the outcome is recorded), 2 usage, 3 locked,
 // 4 boot found nothing ever deployed.
@@ -34,7 +37,7 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `usage: ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] ID
+const usage = `usage: ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
        ah-switch [--root DIR [--allow-exec]] [--dry] [--mode ...] [--noaicheck PATH] --rollback-to previous
        ah-switch [--root DIR] status
        ah-switch [--root DIR [--allow-exec]] boot
@@ -57,6 +60,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	rollback := fs.String("rollback-to", "", "previous: go back to the release previous points at")
 	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first")
 	counter := fs.Uint64("counter", 0, "recover: the highest counter this host ever switched to")
+	counterJump := fs.Uint64("counter-jump", 0, "a switch: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
 	stopped := fs.Bool("services-stopped", false, "recover: the decision services are stopped (settles a switch whose stop commands failed)")
 	pkgState := fs.String("package-state", "", "recover: the package snapshot the host is at, after a package step that did not finish")
 	discard := fs.String("discard-journal", "", "recover: set aside the journal of this transaction (as status shows it), which does not match the host")
@@ -105,7 +109,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if len(pos) == 1 && pos[0] == "status" && !set["rollback-to"] {
-		for _, name := range []string{"dry", "mode", "noaicheck", "from", "allow-exec", "counter", "services-stopped", "package-state", "discard-journal", "asked", "txn"} {
+		for _, name := range []string{"dry", "mode", "noaicheck", "from", "allow-exec", "counter", "counter-jump", "services-stopped", "package-state", "discard-journal", "asked", "txn"} {
 			if set[name] {
 				return bad("status takes only --root")
 			}
@@ -113,7 +117,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return switcher.New(switcher.Config{Root: rootAbs, Out: stdout, Err: stderr}).Status()
 	}
 	if len(pos) == 1 && pos[0] == "boot" && !set["rollback-to"] {
-		for _, name := range []string{"dry", "mode", "noaicheck", "from", "counter", "services-stopped", "package-state", "discard-journal", "asked", "txn"} {
+		for _, name := range []string{"dry", "mode", "noaicheck", "from", "counter", "counter-jump", "services-stopped", "package-state", "discard-journal", "asked", "txn"} {
 			if set[name] {
 				return bad("boot takes only --root and --allow-exec")
 			}
@@ -121,7 +125,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return switcher.New(switcher.Config{Root: rootAbs, AllowExec: *allowExec, Out: stdout, Err: stderr}).Boot(context.Background())
 	}
 	if len(pos) == 1 && pos[0] == "inhibit-clear" && !set["rollback-to"] {
-		for _, name := range []string{"mode", "noaicheck", "from", "allow-exec", "counter", "services-stopped", "package-state", "discard-journal", "txn"} {
+		for _, name := range []string{"mode", "noaicheck", "from", "allow-exec", "counter", "counter-jump", "services-stopped", "package-state", "discard-journal", "txn"} {
 			if set[name] {
 				return bad("inhibit-clear takes only --root, --dry and --asked WORDS")
 			}
@@ -132,7 +136,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return switcher.New(switcher.Config{Root: rootAbs, Dry: *dry, Out: stdout, Err: stderr}).InhibitClear(context.Background(), *asked)
 	}
 	if len(pos) == 1 && pos[0] == "ack" && !set["rollback-to"] {
-		for _, name := range []string{"mode", "noaicheck", "from", "allow-exec", "counter", "services-stopped", "package-state", "discard-journal"} {
+		for _, name := range []string{"mode", "noaicheck", "from", "allow-exec", "counter", "counter-jump", "services-stopped", "package-state", "discard-journal"} {
 			if set[name] {
 				return bad("ack takes only --root, --dry, --txn ID[,ID...] and --asked WORDS")
 			}
@@ -152,7 +156,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bad("--txn is only for ack")
 	}
 	if len(pos) == 1 && pos[0] == "recover" && !set["rollback-to"] {
-		for _, name := range []string{"mode", "noaicheck", "from"} {
+		for _, name := range []string{"mode", "noaicheck", "from", "counter-jump"} {
 			if set[name] {
 				return bad("recover takes only --root, --allow-exec, --dry and one of --counter N, --package-state SNAPSHOT, --services-stopped and --discard-journal TXN")
 			}
@@ -189,6 +193,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bad("--rollback-to takes no release id")
 	case set["rollback-to"] && set["from"]:
 		return bad("--rollback-to takes no --from")
+	case set["rollback-to"] && set["counter-jump"]:
+		return bad("--rollback-to takes no --counter-jump")
+	case set["counter-jump"] && *counterJump == 0:
+		return bad("--counter-jump needs the release's counter")
 	case set["from"] && *from == "":
 		return bad("--from needs a folder")
 	case !set["rollback-to"] && len(pos) != 1:
@@ -219,6 +227,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		From:      fromAbs,
 		Out:       stdout,
 		Err:       stderr,
+
+		CounterJump: *counterJump,
 	})
 	ctx := context.Background()
 	if set["rollback-to"] {

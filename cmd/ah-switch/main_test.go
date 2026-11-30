@@ -85,6 +85,37 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// TestCounterJumpUsage: --counter-jump is for a switch to a release (and
+// names its counter); every other use is a usage error, with nothing
+// written.
+func TestCounterJumpUsage(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{
+		{"--root", root, "--allow-exec", "--counter-jump", "0", "0001-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "x", "0001-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "-3", "0001-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "40", "0041-aaaaaaa"},
+		{"--root", root, "--allow-exec", "--counter-jump", "3", "--rollback-to", "previous"},
+		{"--root", root, "--counter-jump", "3", "status"},
+		{"--root", root, "--counter-jump", "3", "boot"},
+		{"--root", root, "--allow-exec", "--counter-jump", "3", "recover", "--counter", "3"},
+		{"--root", root, "--counter-jump", "3", "inhibit-clear", "--asked", "x"},
+		{"--root", root, "--counter-jump", "3", "ack", "--txn", "x", "--asked", "x"},
+	} {
+		code, _, errOut := call(args...)
+		if code != switcher.ExitUsage || !strings.Contains(errOut, "ah-switch: ") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errOut)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("a usage error wrote into the root: %v, %v", entries, err)
+	}
+	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "[--counter-jump N] ID") || !strings.Contains(out, "-counter-jump") {
+		t.Errorf("--help: exit %d, %q", code, out)
+	}
+}
+
 func TestStatusOfEmptyRoot(t *testing.T) {
 	code, out, errOut := call("status", "--root", t.TempDir())
 	if code != switcher.ExitOK || !strings.Contains(out, "current: none") {
@@ -527,7 +558,9 @@ func TestSeatUnitEnvRefusedInRootMode(t *testing.T) {
 	}
 
 	write(t, env, "SEAT_GATE=203.0.113.20:7443\nSEAT_GATE_ARGS=\"--gate 203.0.113.20:7443 --gate-pin-file /etc/authority-host/seat/gate.pin\"\n", 0o600)
-	code, out, errOut := call("--root", root, "--allow-exec", "--from", in, "0015-aaaaaaa")
+	// Counter 15 on a host that never switched is a jump of more than 8,
+	// which the owner names.
+	code, out, errOut := call("--root", root, "--allow-exec", "--from", in, "--counter-jump", "15", "0015-aaaaaaa")
 	if code != switcher.ExitOK {
 		t.Fatalf("after SEAT_GATE_ARGS was added: exit %d\n%s%s", code, out, errOut)
 	}

@@ -38,6 +38,7 @@ const (
 	CodeFileTooLarge       = "file-too-large"     // a file of a release is larger than the limit
 	CodeTimeBudget         = "time-budget"        // the import and the hashing took longer than the limit
 	CodeCounterNotAbove    = "counter-not-above"  // the counter is not above the highest
+	CodeCounterJump        = "counter-jump"       // the counter is more than MaxCounterStep above the highest, and --counter-jump does not name it
 	CodeCounterInvalid     = "counter-invalid"    // highest-counter does not hold a counter
 	CodeCounterMissing     = "counter-missing"    // highest-counter is missing on a host that has a current release
 	CodeInterrupted        = "interrupted"        // a switch was interrupted and has been put back

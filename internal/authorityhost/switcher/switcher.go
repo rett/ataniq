@@ -101,6 +101,10 @@ type Config struct {
 	Err       io.Writer  // refusals of the arguments and of the lock; default Out
 	Now       func() time.Time
 	Sleep     func(time.Duration)
+
+	// CounterJump, when not 0, is the one counter more than MaxCounterStep
+	// above the highest that this command may use (--counter-jump N).
+	CounterJump uint64
 }
 
 // Switcher runs switches with one Config.
@@ -268,14 +272,21 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 			s.errorf("--rollback-to takes no --from")
 			return ExitUsage
 		}
+		if s.cfg.CounterJump != 0 {
+			s.errorf("--rollback-to takes no --counter-jump")
+			return ExitUsage
+		}
 		if arg != "previous" {
 			if _, err := ParseID(arg); err != nil {
 				s.errorf("--rollback-to takes previous")
 				return ExitUsage
 			}
 		}
-	} else if _, err := ParseID(arg); err != nil {
+	} else if id, err := ParseID(arg); err != nil {
 		s.errorf("%v", err)
+		return ExitUsage
+	} else if msg := checkCounterJump(s.cfg.CounterJump, id); msg != "" {
+		s.errorf("%s", msg)
 		return ExitUsage
 	}
 
@@ -412,7 +423,7 @@ func (s *Switcher) run(ctx context.Context, arg string, rollback bool) int {
 	if rollback {
 		s.step(2, "rollback to previous: the counter rule does not apply; the highest counter stays %d", highest)
 	} else {
-		line, err := counterAllowed(id, highest, ev)
+		line, err := counterAllowed(id, highest, ev, s.cfg.CounterJump)
 		if err != nil {
 			return s.fail(a, 2, err)
 		}
