@@ -902,7 +902,7 @@ func TestCompareDiffBounds(t *testing.T) {
 		wantNotShownWhole(t, err, "share/tabs.txt", "longer than the "+strconv.Itoa(maxLine)+" bytes")
 	})
 	t.Run("the cells of a diff", func(t *testing.T) {
-		// Codex's case: a shipped helper replaced by as many lines, none
+		// The sign-off review's case: a shipped helper replaced by as many lines, none
 		// in common, short enough to pass the file bound.
 		f := newCompareFixture(t)
 		var live, staged strings.Builder
