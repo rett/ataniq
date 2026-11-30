@@ -229,10 +229,22 @@ func TestWaiverRefusedWhenAFolderOrTheFileIsNotRoots(t *testing.T) {
 		f.file("usr/share/x/real.sh", unresolvableSource)
 		f.file(WaiverFolder+"/"+WaiverName, "env-source /usr/share/x/real.sh "+h+"\n")
 		c := f.checker(waiverLists())
+		// The waiver file is read as its owner's, once; then the trusted
+		// user is another one, so that only the owner of the files the line
+		// names is in question (a trusted user that is another one from the
+		// start would make the waiver file untrusted, and nothing be waived
+		// for that reason).
+		c.TrustedUID = uint32(os.Getuid())
+		if w := c.waivers(); w.problem != "" || len(w.list) != 1 {
+			t.Fatalf("the waiver file is not read: %+v", w)
+		}
 		c.TrustedUID = uint32(os.Getuid()) + 1
 		var r Report
 		within(t, func() { r = c.RunAll(nil) })
-		if got := r.ClassOf(hit); got != ClassFinding {
+		if hasWaiverHit(r, "") {
+			t.Fatalf("the waiver file was refused: %v", r.Hits)
+		}
+		if got := r.ClassOf(hit); got != ClassFinding || !contains(r.Notes, refusal(WhyNotRoots, "/usr/share/x/real.sh")) {
 			t.Errorf("class %q, notes %v", got, r.Notes)
 		}
 	})

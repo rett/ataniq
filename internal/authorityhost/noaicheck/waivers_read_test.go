@@ -3,6 +3,7 @@ package noaicheck
 import (
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -212,7 +213,11 @@ func TestWaiverCaddyImportDepthIsNeverWaived(t *testing.T) {
 	const atBound = "/etc/c/7.caddy"
 	depthHit := Hit{Kind: KindIncomplete, Path: PathCaddyImportDepth, Detail: atBound}
 	pin := sum("import /etc/c/8.caddy\n")
-	for _, reason := range []string{"caddy-import-depth", "caddy-import", "env-source", "release-syntax"} {
+	// The two reasons a line may name are read as a good waiver file; the
+	// two of the depth hit and of a missing import are not a reason a line
+	// can name, so the grammar refuses the file. Either way the depth hit
+	// is there and is a finding.
+	for reason, usable := range map[string]bool{"caddy-import-depth": false, "caddy-import": false, "env-source": true, "release-syntax": true} {
 		f.file(WaiverFolder+"/"+WaiverName, reason+" "+atBound+" "+pin+"\n")
 		c := newWaiverChecker(f)
 		within(t, func() {
@@ -221,6 +226,12 @@ func TestWaiverCaddyImportDepthIsNeverWaived(t *testing.T) {
 			}
 		})
 		r := c.Report()
+		if !slices.Contains(r.Hits, depthHit) {
+			t.Fatalf("%s: no depth hit; hits %v", reason, r.Hits)
+		}
+		if got := hasWaiverHit(r, DetailMalformed); got == usable {
+			t.Errorf("%s: waiver file malformed %v, want %v; hits %v", reason, got, !usable, r.Hits)
+		}
 		if got := r.ClassOf(depthHit); got != ClassFinding {
 			t.Errorf("%s: %+v is %q; hits %v", reason, depthHit, got, r.Hits)
 		}
@@ -299,42 +310,75 @@ func TestWaiverHitMustBeTheOneTheReadGave(t *testing.T) {
 	})
 }
 
+// bigFixture is a host whose profile sources /usr/local/etc/big.sh, a file
+// too large to read that lies under /usr (an eligible path, in a tree the
+// open-ended walks enter), with a line that waives it at its hash: the
+// unreadable hit of the read is waived.
+func bigFixture(t *testing.T) (f *fixture, big string) {
+	t.Helper()
+	big = strings.Repeat("a", maxEnvFile) + "\n"
+	f = cleanFixture(t)
+	f.file("etc/profile", ". /usr/local/etc/big.sh\n")
+	f.file("usr/local/etc/big.sh", big)
+	f.file(WaiverFolder+"/"+WaiverName, "unreadable /usr/local/etc/big.sh "+sum(big)+"\n")
+	return f, big
+}
+
+// bigHit is the hit of the read of that file.
+var bigHit = Hit{Kind: KindUnreadable, Path: "/usr/local/etc/big.sh", Detail: "file too large"}
+
+// The control of the two tests below: with nothing swapped in, the hit the
+// read gave is waived at the hash, so what they show is the swap's.
+func TestWaiverOfATooLargeFileIsHonoured(t *testing.T) {
+	f, _ := bigFixture(t)
+	var r Report
+	within(t, func() { r = newWaiverChecker(f).RunAll(nil) })
+	if !slices.Contains(r.Hits, bigHit) {
+		t.Fatalf("no hit for the large file: %v", r.Hits)
+	}
+	if got := r.ClassOf(bigHit); got != ClassNotice {
+		t.Errorf("class %q, notes %v", got, r.Notes)
+	}
+}
+
 // A line waives the hit that the logged read of its file gave and no other
 // hit at the same path: a too-large file waived at its hash, then replaced
 // by a folder the open walks cannot enter (swapped in between the direct
 // tests and the walks), leaves the walk's "unreadable" hit a finding.
 func TestWaiverUnreadableIsNotReusable(t *testing.T) {
-	const bashrc = "home/user/.bashrc"
-	big := strings.Repeat("a", maxEnvFile) + "\n"
-	f := cleanFixture(t)
-	f.file(bashrc, big)
-	f.file(WaiverFolder+"/"+WaiverName, "unreadable /"+bashrc+" "+sum(big)+"\n")
+	f, _ := bigFixture(t)
 	c := newWaiverChecker(f)
+	const swapped = "usr/local/etc/big.sh"
 	testHookOpenWalks = func(c *Checker) {
-		os.Remove(f.abs(bashrc))
-		f.exe(bashrc + "/bin/agentx")
-		os.Chmod(f.abs(bashrc), 0)
+		os.Remove(f.abs(swapped))
+		f.exe(swapped + "/bin/agentx")
+		os.Chmod(f.abs(swapped), 0)
 	}
 	defer func() {
 		testHookOpenWalks = nil
-		os.Chmod(f.abs(bashrc), 0o755)
+		os.Chmod(f.abs(swapped), 0o755)
 	}()
 	var r Report
 	within(t, func() { r = c.RunAll(nil) })
 	if r.ExitStatus() != ExitAIFinding {
 		t.Fatalf("exit %d, want a finding; hits %v", r.ExitStatus(), r.Hits)
 	}
-	var seen bool
+	var walked bool
 	for _, h := range r.Hits {
-		if h.Kind == KindUnreadable && h.Path == "/"+bashrc {
-			seen = true
+		if h.Kind == KindUnreadable && h.Path == "/"+swapped {
+			if h != bigHit {
+				walked = true
+			}
 			if r.ClassOf(h) != ClassFinding {
 				t.Errorf("%+v is %q", h, r.ClassOf(h))
 			}
 		}
 	}
-	if !seen {
-		t.Errorf("no unreadable hit at the path: %v", r.Hits)
+	if !walked {
+		t.Errorf("no unreadable hit of the walk at the path: %v", r.Hits)
+	}
+	if got := r.ClassOf(bigHit); got != ClassFinding {
+		t.Errorf("the hit the read gave is %q after the swap", got)
 	}
 }
 
@@ -344,18 +388,15 @@ func TestWaiverUnreadableIsNotReusable(t *testing.T) {
 // The planted file under it is never seen, so the waiver must not turn the
 // hit into a notice.
 func TestWaiverEFBIGWalkIsNotTheRead(t *testing.T) {
-	const bashrc = "home/user/.bashrc"
+	const swapped = "usr/local/etc/big.sh"
 	if describe(&fs.PathError{Err: syscall.EFBIG}) != describe(errTooLarge) {
 		t.Fatal("the two errors no longer have the same words: the test pins nothing")
 	}
-	big := strings.Repeat("a", maxEnvFile) + "\n"
-	f := cleanFixture(t)
-	f.file(bashrc, big)
-	f.file(WaiverFolder+"/"+WaiverName, "unreadable /"+bashrc+" "+sum(big)+"\n")
+	f, _ := bigFixture(t)
 	c := newWaiverChecker(f)
 	testHookOpenWalks = func(c *Checker) {
-		os.Remove(f.abs(bashrc))
-		c.unreadable(bashrc, &fs.PathError{Op: "open", Path: "/" + bashrc, Err: syscall.EFBIG})
+		os.Remove(f.abs(swapped))
+		c.unreadable(swapped, &fs.PathError{Op: "open", Path: "/" + swapped, Err: syscall.EFBIG})
 	}
 	defer func() { testHookOpenWalks = nil }()
 	var r Report
@@ -363,8 +404,10 @@ func TestWaiverEFBIGWalkIsNotTheRead(t *testing.T) {
 	if r.ExitStatus() != ExitAIFinding {
 		t.Errorf("exit %d, want a finding; hits %v", r.ExitStatus(), r.Hits)
 	}
-	h := Hit{Kind: KindUnreadable, Path: "/" + bashrc, Detail: "file too large"}
-	if got := r.ClassOf(h); got != ClassFinding {
-		t.Errorf("%+v is %q", h, got)
+	if !slices.Contains(r.Hits, bigHit) {
+		t.Fatalf("no hit for the large file: %v", r.Hits)
+	}
+	if got := r.ClassOf(bigHit); got != ClassFinding {
+		t.Errorf("%+v is %q", bigHit, got)
 	}
 }
