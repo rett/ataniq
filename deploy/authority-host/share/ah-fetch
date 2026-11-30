@@ -55,7 +55,10 @@
 #     non-zero exit stops the run before anything is signed. HEX is the
 #     archive's SHA-256 as a second builder printed it, 64 lowercase hex
 #     digits; the helper checks only its shape, the stage compares it with
-#     the archive.
+#     the archive. Without a matching HEX the stage refuses every change but
+#     the fixed ones (MANIFEST's id, counter and commit lines, a unit that
+#     differs only by the release id), so in practice every pull carries the
+#     digest of an independent rebuild of the tag.
 #  5. It signs the stage's SHA256SUMS with a cleared environment: the
 #     passphrase prompt of ssh-keygen is the owner's consent. Then it verifies
 #     the signature against SIGNERS for release-signer.
@@ -87,7 +90,9 @@
 #     runs steps 1 to 3 as a pull does, the gate and netproof included, then
 #     moves root's copy to /var/lib/ah-fetch/ID.tar (root's alone), prints
 #     that path and the archive's SHA-256, and stops: it stages, signs and
-#     switches nothing. --drop ID removes the archive.
+#     switches nothing. --drop ID removes the archive. An archive of ID
+#     already in /var/lib/ah-fetch with no marker (an earlier --fetch-only)
+#     is never replaced: every run but --resume refuses until --drop ID.
 #
 # Test mode: --root DIR puts every host path below DIR and takes its tools
 # from DIR/usr/bin (the tests' stubs); it is refused as root.
@@ -293,6 +298,8 @@ if [ "$MODE" = resume ]; then
   { root_only "$KEPT" f /077 && root_only "$STATE/$ID.tar" f /077; } || stop "no kept stage of $ID: its marker and archive in $STATE are missing or not root's alone"
 elif [ -e "$KEPT" ] || [ -n "$(find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" 2>/dev/null)" ]; then
   stop "a stage of $ID is kept or left: ah-fetch --resume $ID goes on with a kept one, ah-fetch --drop $ID removes it"
+elif [ -e "$STATE/$ID.tar" ] || [ -L "$STATE/$ID.tar" ]; then
+  stop "$STATE/$ID.tar is there already, with no marker (an earlier --fetch-only): nothing replaces it; ah-fetch --drop $ID removes it"
 fi
 root_only "$KEY" f /077 || stop "the signing key $SIGN_KEY must be a regular file, root-owned, with no access for group or others"
 root_only "$SIGNF" f /022 || stop "the signers file $SIGNERS must be a regular file, root-owned, not writable by group or others"
@@ -352,7 +359,7 @@ fi
 if [ "$MODE" = fetch-only ]; then
   mv -- "$ARC" "$STATE/$ID.tar" || stop "cannot keep the archive in $STATE" fetch-failed
   RESULT=fetched
-  say "fetched: $STATE/$ID.tar (root's alone) sha256 $DIG" "nothing was staged, signed or switched: ah-switch stage $ID --from $STATE/$ID.tar stages it, ah-fetch --drop $ID removes it"
+  say "fetched: $STATE/$ID.tar (root's alone) sha256 $DIG" "nothing was staged, signed or switched: ah-switch stage $ID --from $STATE/$ID.tar --second-builder-digest HEX stages it (HEX: the archive's SHA-256 an independent rebuild of the tag printed), ah-fetch --drop $ID removes it"
   exit 0
 fi
 

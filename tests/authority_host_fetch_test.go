@@ -1451,6 +1451,22 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("log: %q", f.log())
 		}
 		ahfVisible(t, out)
+		// The hint names the digest a stage of it needs.
+		if !strings.Contains(out, "ah-switch stage "+ahfID+" --from "+kept+" --second-builder-digest HEX stages it") {
+			t.Errorf("the hint does not give the stage's digest:\n%s", out)
+		}
+		// An archive of the ID already there, with no marker, is never
+		// replaced: a second --fetch-only, a pull and --local are refused
+		// before anything is fetched or staged, and say how to drop it.
+		units := len(f.called("systemd-run ["))
+		for _, args := range [][]string{{"--fetch-only", ahfID}, {ahfID}, {"--local", f.local, ahfID}} {
+			out, code := f.run("yes\n", args...)
+			f.refused(out, code, 1, kept+" is there already, with no marker (an earlier --fetch-only): nothing replaces it; ah-fetch --drop "+ahfID+" removes it")
+		}
+		if data, err := os.ReadFile(kept); err != nil || string(data) != ahfArchive || len(f.called("systemd-run [")) != units {
+			t.Errorf("the archive was replaced or a fetch ran: %q %v", data, err)
+		}
+		f.never("ah-switch [stage]")
 		// --drop removes the archive.
 		if out, code := f.run("", "--drop", ahfID); code != 0 || f.exists(kept) {
 			t.Errorf("drop: exit %d\n%s", code, out)
