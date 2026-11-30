@@ -565,32 +565,24 @@ func TestCompareManagerConfigNeedsBuilder(t *testing.T) {
 	wantNeedsBuilder(t, f.mustCompare(false).verdict(), "changed "+path)
 }
 
-// TestCompareUnitRulePaths: the unit rule classes only a unit file
-// etc/systemd/system/NAME.TYPE, TYPE a unit type, and its drop-in
-// etc/systemd/system/NAME.TYPE.d/FILE.conf. Each of those, changed only by
-// the release id, is expected without a second build. Every other path under
-// etc/systemd/ (the manager's configuration, a unit outside system/, a
-// type-wide or nested drop-in, a link folder, an unknown type, a drop-in
-// that is not .conf), changed by the same exact substitution, is
-// unexpected without a matching second build and expected with one.
+// TestCompareUnitRulePaths: the unit rule classes only a plain service unit
+// etc/systemd/system/NAME.service, NAME a valid plain systemd unit name.
+// Each of those, changed only by the release id, is expected without a
+// second build. Every other path under etc/systemd/ (any drop-in: a unit's,
+// a template's, a prefix drop-in, a type-wide one; a template or an
+// instance; a name systemd refuses; every other unit type; the manager's
+// configuration; a unit outside system/; a link folder), changed by the
+// same exact substitution, is unexpected without a matching second build
+// and expected with one.
 func TestCompareUnitRulePaths(t *testing.T) {
 	text := func(id string) string {
 		return "[Service]\nEnvironment=RELEASE=/opt/authority-host/releases/" + id + "\n"
 	}
 	for _, path := range []string{
 		"etc/systemd/system/app.service",
-		"etc/systemd/system/app.service.d/10-release.conf",
-		"etc/systemd/system/app@.service",
-		"etc/systemd/system/app@.service.d/10-release.conf",
-		"etc/systemd/system/app.socket",
-		"etc/systemd/system/app.timer",
-		"etc/systemd/system/app.path",
-		"etc/systemd/system/srv-data.mount",
-		"etc/systemd/system/srv-data.automount",
-		"etc/systemd/system/swapfile.swap",
-		"etc/systemd/system/app.target",
-		"etc/systemd/system/app.slice",
-		"etc/systemd/system/app.scope.d/10-release.conf",
+		"etc/systemd/system/srv-data.service",
+		"etc/systemd/system/app_2.x.service",
+		"etc/systemd/system/a-.service",
 	} {
 		t.Run("unit "+path, func(t *testing.T) {
 			f := newCompareFixture(t)
@@ -606,20 +598,45 @@ func TestCompareUnitRulePaths(t *testing.T) {
 		})
 	}
 	for _, path := range []string{
+		// Drop-ins, of every kind.
+		"etc/systemd/system/app.service.d/10-release.conf",
+		"etc/systemd/system/a-.service.d/x.conf",
+		"etc/systemd/system/user@.service.d/x.conf",
+		"etc/systemd/system/app@.service.d/10-release.conf",
+		"etc/systemd/system/roll+pin@.target.d/10-release.conf",
+		"etc/systemd/system/app.scope.d/10-release.conf",
+		"etc/systemd/system/service.d/10-release.conf",
+		"etc/systemd/system/app.service.d/sub/10-release.conf",
+		"etc/systemd/system/app.service.d/10-release.txt",
+		// Templates, instances and names systemd refuses.
+		"etc/systemd/system/app@.service",
+		"etc/systemd/system/app@one.service",
+		"etc/systemd/system/roll+pin.service",
+		"etc/systemd/system/.app.service",
+		"etc/systemd/system/-app.service",
+		// Every other unit type.
+		"etc/systemd/system/app.socket",
+		"etc/systemd/system/app.timer",
+		"etc/systemd/system/app.path",
+		"etc/systemd/system/srv-data.mount",
+		"etc/systemd/system/srv-data.automount",
+		"etc/systemd/system/swapfile.swap",
+		"etc/systemd/system/app.target",
+		"etc/systemd/system/app.slice",
+		"etc/systemd/system/app.scope",
+		"etc/systemd/system/dev-sda.device",
+		// Not units at all.
 		"etc/systemd/system.conf",
 		"etc/systemd/system.conf.d/50-release.conf",
 		"etc/systemd/user.conf.d/50-release.conf",
 		"etc/systemd/journald.conf.d/50-release.conf",
 		"etc/systemd/app.service",
-		"etc/systemd/system/service.d/10-release.conf",
-		"etc/systemd/system/app.service.d/sub/10-release.conf",
-		"etc/systemd/system/app.service.d/10-release.txt",
 		"etc/systemd/system/multi-user.target.wants/app.service",
 		"etc/systemd/system/app.unknown",
 		"etc/systemd/system/app",
 		"etc/systemd/network/10-release.network",
 	} {
-		t.Run("not a unit "+path, func(t *testing.T) {
+		t.Run("not a plain service "+path, func(t *testing.T) {
 			f := newCompareFixture(t)
 			f.setLive(path, text(rel1), 0o644)
 			f.setStage(path, text(rel2), 0o644)
@@ -636,6 +653,41 @@ func TestCompareUnitRulePaths(t *testing.T) {
 				t.Errorf("verdict with a matching second build: %v", err)
 			}
 		})
+	}
+}
+
+// TestUnitRulePath: the unit rule's paths, by name alone, including the
+// bytes and lengths no release path can hold: a colon is a unit name's, and
+// NAME.service may be 255 bytes, never 256.
+func TestUnitRulePath(t *testing.T) {
+	stem := func(n int) string { return strings.Repeat("a", n-len(".service")) }
+	for p, want := range map[string]bool{
+		unitDir + "app.service":                    true,
+		unitDir + "a:b.service":                    true,
+		unitDir + "_x.service":                     true,
+		unitDir + "9.service":                      true,
+		unitDir + stem(maxUnitName) + ".service":   true,
+		unitDir + stem(maxUnitName+1) + ".service": false,
+		unitDir + ".service":                       false,
+		unitDir + ".x.service":                     false,
+		unitDir + "-x.service":                     false,
+		unitDir + "a@.service":                     false,
+		unitDir + "a@b.service":                    false,
+		unitDir + "a+b.service":                    false,
+		unitDir + "a b.service":                    false,
+		unitDir + "a\\x2d.service":                 false,
+		unitDir + "a.service.d/x.conf":             false,
+		unitDir + "a/b.service":                    false,
+		unitDir + "a.Service":                      false,
+		unitDir + "a.service.":                     false,
+		unitDir + "a.target":                       false,
+		"etc/systemd/user/a.service":               false,
+		"x/" + unitDir + "a.service":               false,
+		"a.service":                                false,
+	} {
+		if got := unitRulePath(p); got != want {
+			t.Errorf("unitRulePath(%q) = %v, want %v", p, got, want)
+		}
 	}
 }
 

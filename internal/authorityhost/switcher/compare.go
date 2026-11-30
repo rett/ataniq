@@ -161,7 +161,7 @@ func (c *comparison) verdict() error {
 	if n > 1 {
 		more = fmt.Sprintf(" (%d unexpected changes in all, each listed above)", n)
 	}
-	return failf(CodeCompareFailed, "%s is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a unit or drop-in of etc/systemd/system/ that differs only by the release id), so nothing may be signed without a matching second build%s: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it", c.firstUnexpected().what(), more)
+	return failf(CodeCompareFailed, "%s is not one of the fixed changes (the id, counter and commit lines of MANIFEST, a plain service unit etc/systemd/system/NAME.service that differs only by the release id), so nothing may be signed without a matching second build%s: stage the release archive with --second-builder-digest HEX, the SHA-256 an independent rebuild of the tag printed for it", c.firstUnexpected().what(), more)
 }
 
 // showComparison prints the lines of c, each written and flushed (see
@@ -246,11 +246,12 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //   - Expected by the fixed rules: MANIFEST when only its id, counter and
 //     commit lines differ (the old ones naming the live release, the new
 //     ones the stage: a commit line that starts with the short commit of
-//     the release id); and a unit file etc/systemd/system/NAME.TYPE or a
-//     drop-in etc/systemd/system/NAME.TYPE.d/FILE.conf (see unitFile) that
-//     is byte-equal to the live one once every live release id in it is
-//     replaced by the stage's id. Any other file of etc/systemd/, the
-//     manager's configuration included, has no fixed rule.
+//     the release id); and a plain service unit
+//     etc/systemd/system/NAME.service (see unitRulePath) that is byte-equal
+//     to the live one once every live release id in it is replaced by the
+//     stage's id. Any other file of etc/systemd/ (a drop-in, a template or
+//     an instance, a unit of another type, the manager's configuration) has
+//     no fixed rule.
 //   - Expected by a matching second build: when secondBuilder says that the
 //     archive's SHA-256 is the second builder's, every change: the archive
 //     is then byte for byte what the tagged source builds, so its programs,
@@ -384,7 +385,7 @@ func (c *comparer) both(p string, ln, nn node, liveSum, newSum string) (change, 
 	switch {
 	case p == ManifestFile:
 		expected, why, err = c.manifestExpected(liveSum, newSum)
-	case unitFile.MatchString(p):
+	case unitRulePath(p):
 		expected, why, err = c.unitExpected(p, liveSum, newSum)
 	}
 	if err != nil {
@@ -484,17 +485,40 @@ func manifestLine(line string) (string, string) {
 	return strings.TrimSpace(key), strings.TrimSpace(value)
 }
 
-// unitFile matches the paths the unit rule (unitExpected) may class: a unit
-// file etc/systemd/system/NAME.TYPE, TYPE one of systemd's unit types, and
-// a drop-in of one, etc/systemd/system/NAME.TYPE.d/FILE.conf. No other path
-// under etc/systemd/ is a unit: the manager's own configuration
-// (etc/systemd/system.conf.d/, say), a type-wide drop-in folder (service.d)
-// and anything deeper are changes like any other, which only a matching
-// second build explains.
-var unitFile = regexp.MustCompile(`^etc/systemd/system/[a-zA-Z0-9_.@:+-]+\.(service|socket|timer|path|mount|automount|swap|target|slice|scope)(\.d/[a-zA-Z0-9_.@:+-]+\.conf)?$`)
+// unitDir is the folder of the only files the unit rule (unitExpected)
+// classes: plain service units, etc/systemd/system/NAME.service.
+const unitDir = "etc/systemd/system/"
 
-// unitExpected reports whether the unit file or drop-in p (see unitFile) of
-// the stage is the live one with every live release id in it replaced by
+// maxUnitName bounds a unit's whole name, NAME.service, in bytes: systemd's
+// own limit on a unit name.
+const maxUnitName = 255
+
+// plainUnitName is the NAME of a plain unit name NAME.service: letters,
+// digits and :_.- only, and not starting with . or -. It has no @, so it is
+// never a template (NAME@.service) or an instance (NAME@INSTANCE.service),
+// and no + or any other byte systemd refuses in a unit name.
+var plainUnitName = regexp.MustCompile(`^[A-Za-z0-9:_][A-Za-z0-9:_.-]*$`)
+
+// unitRulePath reports whether p is a path the unit rule (unitExpected) may
+// class: a plain service unit etc/systemd/system/NAME.service, NAME a valid
+// plain systemd unit name (plainUnitName) and NAME.service at most
+// maxUnitName bytes. Nothing else under etc/systemd/ is: no drop-in (a
+// unit's NAME.service.d/, a prefix drop-in a-.service.d/, a type-wide
+// service.d/), no template or instance, no unit of another type (socket,
+// timer, target, slice and the rest), no unit outside system/ and none of
+// the manager's own configuration (etc/systemd/system.conf.d/, say): each
+// is a change like any other, which only a matching second build explains.
+func unitRulePath(p string) bool {
+	name, ok := strings.CutPrefix(p, unitDir)
+	if !ok || len(name) > maxUnitName {
+		return false
+	}
+	stem, ok := strings.CutSuffix(name, ".service")
+	return ok && plainUnitName.MatchString(stem)
+}
+
+// unitExpected reports whether the plain service unit p (see unitRulePath)
+// of the stage is the live one with every live release id in it replaced by
 // the stage's id.
 func (c *comparer) unitExpected(p, liveSum, newSum string) (bool, string, error) {
 	old, oldBig, err := c.readFile(c.live, p, liveSum, maxSmallFile)

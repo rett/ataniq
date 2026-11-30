@@ -327,13 +327,14 @@ new files. ID is the release's id and is typed by the owner. `stage` takes only
   two classes, and the content of no file is shown. *Expected* by the fixed
   rules: a `MANIFEST` whose `id`, `counter` and `commit` lines alone differ,
   each naming its release (the `commit` value starts with the short commit of
-  the release ID), and a unit file `etc/systemd/system/NAME.TYPE` (`TYPE` one
-  of `service`, `socket`, `timer`, `path`, `mount`, `automount`, `swap`,
-  `target`, `slice` and `scope`) or its drop-in
-  `etc/systemd/system/NAME.TYPE.d/FILE.conf` that is byte for byte the live
-  one once the live release ID is replaced by the new one; no other file of
-  `etc/systemd/` has a fixed rule, the systemd manager's own configuration
-  (`etc/systemd/system.conf.d/`, say) included. *Expected* by a
+  the release ID), and a plain service unit
+  `etc/systemd/system/NAME.service` that is byte for byte the live one once
+  the live release ID is replaced by the new one, `NAME` a valid plain
+  systemd unit name (letters, digits and `:_.-` only, not starting with `.`
+  or `-`, the whole name at most 255 bytes); no other file of
+  `etc/systemd/` has a fixed rule: not a drop-in of any unit, a template or
+  an instance (`@`), a unit of any other type, nor the systemd manager's own
+  configuration (`etc/systemd/system.conf.d/`, say). *Expected* by a
   matching second build: with a matching `--second-builder-digest HEX`, every
   change. *Unexpected*: every other change, in any folder (`bin/`, `etc/`,
   `share/` or another), added, changed or removed, a mode-only change and a
