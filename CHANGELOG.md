@@ -6,6 +6,251 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-11-29
+
+### Added
+
+- The authority host's README has a short routine, "After a package update,
+  before a reboot": it runs the boot check dry, with the command the boot
+  unit runs (the release's own `ah-noaicheck`, phase `post`, with a new
+  listing of the firewall), and says what to do with each kind of finding. It
+  also says what the boot check is for: a tripwire for the owner's own
+  mistakes and for drift, which does not stop a local account that wants to
+  hide a tool.
+- `ataniqd identity export [--state-dir DIR]` prints the daemon's public
+  identity as one JSON line: version, authority, store incarnation, the fixed
+  store `ataniqd` and the Ed25519 public key in hexadecimal. It prints no
+  private byte. A home reads it to pin the daemon without ever reading the
+  daemon's state root.
+- The record of a control card, the card the owner decides on the seat for a
+  desk's control window, its renewal, the start of a lead and the unlock of a
+  locked desk, is built and tested in `internal/approval/controlcard` (schema
+  `ataniq.control-card/1`, canonical bytes, digest, a fresh short code per card
+  and, for a start, the values of the bind-launch request). The owner's
+  decision on such a card is a passkey assertion over a new challenge domain,
+  `ataniq.seat.control/1` (`ownerwire.ControlChallenge`), which a login or a
+  Qargi decision never satisfies, and `card.ToolInputLabel` is the label of a
+  permission card's tool input. No command raises or shows these cards yet.
+- `ataniq-desk`, the desk account's login shell, is added with `make desk-build`:
+  a broker that takes the terminal, checks the daemon's user on the desk socket
+  before it sends anything, and one Landlock- and seccomp-confined renderer
+  process per viewed lead, joined by a checked cell-grid format. It has no
+  control or view screen yet. See `docs/desk-control.md`.
+- The lead sandbox qualification harness checks its own evidence against the
+  bubblewrap arguments of the plan. Case G1 has a third result,
+  `bind-source-facts-complete`, with the keys `argv_bind_count`,
+  `facts_complete`, `omitted_facts`, `unexpected_facts`, `mismatched_facts` and
+  `argv_problem` in `bind_sources`; it fails when a bind source has no fact.
+  Case S21 has a fourth result, `planted-paths-cover-the-binds`, with the keys
+  `argv_mount_points`, `paths_covered`, `unplanted_points`, `unexpected_paths`
+  and `argv_problem` in `planted_paths`; it fails when a mount point is not
+  planted or a planted path is no mount point. The evidence format stays 3, with
+  keys only added.
+- The authority-host witness can hand a home its session back without the
+  owner, once the owner turns it on: a home yields its session on a clean stop,
+  and a restarted home can reclaim one that has been silent for 7 minutes,
+  at most 3 times before the owner acknowledges. Every session obtained this
+  way, or by a claim after a yield, may read and launch but cannot advance
+  ownership until `ataniq-witness slot-reclaim-ack`. New owner commands
+  `slot-policy`, `slot-reclaim-ack` and `slot-status`; the policy cannot be
+  turned on until a notice path is ready, which nothing ships yet. The
+  owner's controls keep their own revision and receipt chain, so changing the
+  policy or acknowledging never stops the running home's next advance. An
+  acknowledgement names the reclaims the owner saw and is refused if another
+  has landed since: `slot-reclaim-ack` acknowledges only with `--seen-count N
+  --seen-digest HEX`, the `seen_count` and `seen_digest` that `slot-status`
+  prints; without them it commits nothing and prints what it would cover and
+  the command to run. Its receipt records what it covered. The witness
+  refuses, as an invalid request, a boot identifier, launch-log identifier or
+  invocation identifier in a claim, yield or reclaim that is not 1 to 128
+  bytes of printable ASCII without a space, and `slot-status` prints
+  `last_launch` in quotes like `boot_id`, so a home's identifier can neither
+  end the line the owner reads before acknowledging a reclaim nor carry a
+  terminal escape sequence. A reclaim is refused with `notice-not-ready`
+  while the witness's notice path is not ready, even when the owner turned the
+  policy on earlier, for example before a restart with the path broken; the
+  owner relies on the pushed notice to learn of a reclaim, and replaying the
+  journal is unaffected. The new
+  message kinds are additive, so a home that does not know them keeps working;
+  switch the witness first. Nothing here is used until the owner switches the
+  authority host.
+
+### Changed
+
+- `ah-noaicheck` runs its direct AI tests first, each to completion and on a
+  budget of its own, before any open-ended walk: the release's own units,
+  the running processes, the installed packages (the forbidden ones), the
+  startup files and the credential paths of each home, the agent and
+  installer names in every folder of the PATH inventory and in each home's bin
+  folders, the environment files and the enabled units. The names are asked
+  for one by one in each folder, so the check never lists a folder to look
+  for a binary there. Only then does it walk `/usr/local`, `/opt`, the
+  `node_modules` folders, the system's bin subfolders and every home (its
+  tool manager folders included), and read the ports and the firewall. A
+  nested or oversized tree that spends the run's budget can no longer make
+  the check skip a running agent, a forbidden package or a planted binary: the
+  report lists them and ends with `HIT incomplete budget`.
+- `ah-noaicheck` marks every hit as a finding (`HIT`) or a note (`NOTE`, an
+  installed package that is not in a filled `packages.allow`), in the text and,
+  as `class`, in `--json`. It exits 0 when no hit is a finding (notes
+  allowed), 1 when any hit is a finding and 2 on a usage or read error; there
+  is no other status (before, any hit exited 1, an unlisted package included).
+  A finding is what the check found (an agent binary, installer, credential
+  path, provider-key variable, agent process, forbidden package, unit, port,
+  firewall difference or outbound proxy target) and also every incomplete
+  result, a check that did not finish or could not see a place: the budget
+  spent, a walk stopped by its depth, an input that is not a regular file, a
+  process list it cannot use, a file or folder it could not read, parse or
+  resolve, a release policy left unset, a pinned firewall digest without a
+  listing. Where the place lies makes no incomplete result a lesser one,
+  since a shell startup file can route around any rule that depends on it,
+  and nothing accepts one: the owner fixes the cause. A source inside a
+  function body in a startup file that the check cannot resolve is now `HIT
+  incomplete env-source <file>` (it was the note `deferred-source`), and an
+  `XDG_CONFIG_HOME` that the check cannot use is `HIT incomplete env-xdg
+  <file>`. The text's last line is `ok`, or `FAILED n hit(s)` counting the
+  findings; `--json` has `result` `ok` or `failed`.
+- `ah-switch boot` stops decisions at boot for any finding of the no-AI check,
+  and a switch, a rollback and a recovery fail on any finding. Every
+  incomplete result is a finding (a profile that sources a file by a path the
+  check cannot resolve, a file it cannot parse, a spent budget, a missing
+  list), and nothing accepts one: the owner fixes the cause and runs the check
+  again before the next boot (see the README's "After a package update,
+  before a reboot"). An installed package that is not in a filled
+  `packages.allow` is a note: the check exits 0, boot qualifies `current` and
+  nothing is owed. Before, boot treated any hit as a failure, an unlisted
+  package included, and stopped decisions.
+- The authority host's package allowlist stays empty by rule. With an empty
+  `packages.allow` the no-AI check prints `NOTE packages not enforced` and
+  nothing else, also under `--require-policy` (which no longer makes it a
+  `HIT policy packages.allow empty`) and without making the run incomplete,
+  so `ah-release check` and a switch accept the empty list. A package named in
+  `forbidden-packages.list` is still a hit. `ah-release baseline` takes
+  `--packages` as optional and then keeps the source's own, empty,
+  `share/packages.allow`; a `--packages` file with no entry is accepted too
+  and writes an empty list.
+- The console started with `--daemon` no longer decides approvals at the desk.
+  Its approvals view shows each card and the card's status on the seat, offers
+  no sign-off, approve or deny and draws no confirm code, and says "decide on
+  the seat" with the card's reference and four-word tag in the list and on the
+  card. It sends no `owner.decide` to the daemon, whatever the daemon says of
+  the decider's place. The pair-a-phone view is unchanged.
+- The owner journal's schema number is now 3, because a request's count may
+  name the control principal its card belongs to. The daemon upgrades a journal
+  of number 2 when it opens it, after checking it whole, and a daemon that reads
+  only up to number 2 refuses the upgraded journal as one written by a newer
+  schema instead of serving its cards to the scratch owner channel. A journal is
+  not taken back to number 2.
+- The owner channel refuses a request that names a control principal when it
+  has no way to name the principal of a card whose count was lost (no
+  `PrincipalOf`). Before, such a card fell back to the scratch owner channel
+  after a restart. The error is `ErrNoPrincipalOf`, and requests of no principal
+  are taken as before.
+- Upgrading a seat host: the seat unit of a release built from 0.0.14 on takes
+  its gate from `SEAT_GATE_ARGS`, no longer from `SEAT_GATE`. A `seat.env` that
+  has only the old line leaves the new seat without a gate: it exits at once,
+  and the switch fails its health check after it stopped the services. Before
+  switching, add one line to `/etc/authority-host/seat/seat.env`, with the
+  address and port of the old `SEAT_GATE` and the pin file the seat uses:
+  `SEAT_GATE_ARGS="--gate ADDR:PORT --gate-pin-file PIN_FILE"`, for example
+  `PIN_FILE` = `/etc/authority-host/seat/gate.pin`. Keep the old line for a
+  rollback and any `SEAT_NOTIFY_ARGS` line. `DEPLOY.md` of the authority host
+  has the step, "Upgrading a seat that has `SEAT_GATE`", and the README the
+  section "Upgrading from `SEAT_GATE`".
+
+### Fixed
+
+- `ah-noaicheck` matches a glob as the invoking shell and systemd do: a name
+  that begins with a dot is matched by a pattern that begins with an explicit
+  dot (`. /etc/extra.d/.*.conf`, `EnvironmentFile=/etc/app.d/.*.env`) and by
+  no other. Before, every dot-prefixed match was dropped, so a provider
+  assignment in a dot file that such a glob reads was neither a finding nor an
+  incomplete result.
+- `ah-noaicheck` no longer takes a glob for fully read when the profile that
+  sources it changes what the glob matches, or runs a command it does not read:
+  `shopt -s dotglob`, `setopt globdots`, `extglob`, `extendedglob`,
+  `nocaseglob` (or `shopt`, `setopt`, `unsetopt` or `set -o` with an
+  expansion), an assignment to `GLOBIGNORE`, a glob qualifier or extended
+  pattern right after the sourced path (`. ~/d/*(D)`), and `eval` with an
+  argument are each `HIT incomplete env-syntax FILE`. Before, a provider
+  assignment in a dot file such a profile read, or in what `eval` ran, was
+  neither a finding nor an incomplete result.
+- `ah-noaicheck` parses a file once for each syntax and each shell dialect that
+  reaches it. A file that one scan reads as a shell profile and another as an
+  environment file (a unit's EnvironmentFile= naming a user's profile, a
+  profile folder's link to a file a unit names) is parsed in each syntax, so
+  a key in it is found whichever scan reads it first. The invoking shell's
+  dialect (fish, or the POSIX family) is carried from the startup entry
+  through every file it sources and is part of the parse and of the files the
+  scan has done: a fish config that links to or sources a file without the
+  `.fish` suffix, which sets `SEAT_API_KEY` with `set -x`, is a finding, and
+  a file only bash reaches is not read as fish.
+- `ataniq-desk` no longer fails every view on a host whose cgroup exposes the
+  CPU-limit files: the Go runtime's cgroup-aware `GOMAXPROCS` is turned off in
+  the binary, so a renderer holds only its three pipes.
+- The owner channel tells only the operator about a card whose request has no
+  count in the owner journal yet, such as an approval decided at the door with
+  no decision in the journal. Such a card belongs to no principal until it is
+  counted, so the line no longer reaches the notices of the scratch owner
+  channel.
+- `ah-switch`'s unit environment check (step 1) now reads the drop-in folders
+  systemd reads for a unit, not only `/etc/systemd/system/UNIT.d`: also
+  `/run/systemd/system` and `/usr/lib/systemd/system` (and the other
+  system unit folders), the prefix folders (`ataniq-.service.d`) and the
+  type's `service.d`. Before, a variable set by a drop-in of one of them was
+  refused as set by nothing. The check still does not read the manager's own
+  environment (`DefaultEnvironment=`, `systemctl set-environment`); a
+  refusal now says so and the README lists it among the limits.
+- `ah-switch`'s unit environment check (step 1) now counts only the variables
+  systemd expands in an `Exec*=` line: `$NAME` as a whole word and `${NAME}`
+  anywhere, not `--opt=$NAME`, not a variable inside the word of a shell
+  (`/bin/sh -c 'exec app $NAME'`), and nothing in a line whose executable has
+  the `:` prefix. Before, such a line could refuse a switch for a variable
+  that systemd leaves alone.
+- `ah-switch`'s unit environment check (step 1) now reads quotes in an
+  environment file as systemd does: a quote opens only at the start of a value
+  or right after a closing quote. Before, a line such as `NOTE=owner's host`
+  opened a quote that hid the lines below it, and the refusal said the file had
+  no line for a variable that it had.
+- `ah-switch`'s unit environment check (step 1) now follows symbolic links as
+  systemd does: an absolute link in the path of an environment file or of a
+  host drop-in starts again at the root of the switch, and a drop-in linked to
+  `/dev/null` is masked (it sets nothing and hides a release drop-in of the
+  same name). Before, the check refused such a host as unreadable
+  (`unit-env-missing`) although its units start. A link that leaves the root
+  of a `--root` test, or a loop of links, is still refused.
+- `ah-switch`'s unit environment check (step 1) now treats an optional
+  `EnvironmentFile=-` file as systemd does: whatever goes wrong with it (it is
+  a folder, a relative path, a link that leaves the root, not readable) it sets
+  nothing and the switch goes on, where it was refused as unreadable before. A
+  glob in a folder of the path, not only in the last component
+  (`/etc/app*/x.env`), is matched on the host instead of being reported as a
+  missing file.
+- `ah-switch`'s unit environment check (step 1) now keeps the
+  `PassEnvironment=` names in a list of their own, as systemd does: an empty
+  `Environment=` line of a drop-in no longer drops them, and an empty
+  `PassEnvironment=` line drops them and nothing else. Before, a host whose
+  drop-in reset `Environment=` was refused for a variable that
+  `PassEnvironment=` still gave.
+- `ah-switch` now reads, in step 1 and before anything is stopped, moved or
+  imported, the variables the `ExecStart=` lines of a release's units refer to
+  (`$NAME` and `${NAME}`) and the `Environment=` lines and `EnvironmentFile=`
+  files that should set them, as they are on the host, and refuses a switch
+  forward when one is set by none of them (`unit-env-missing`, naming the unit,
+  the variable and the file), in a dry run as in a real switch and with
+  `--root`. A variable set but empty is refused too, unless the unit declares
+  it optional with a `# ah-switch-optional-env: NAME` comment (the seat's
+  `SEAT_NOTIFY_ARGS`); an `EnvironmentFile=-` file may be missing. A rollback
+  prints a warning instead. Before, such a host failed its health check after
+  the services had been stopped, as when a seat unit that took `SEAT_GATE_ARGS`
+  met a `seat.env` that still held only `SEAT_GATE`.
+- `ataniq-desk` marks every descriptor it inherited above stderr
+  close-on-exec when it starts as a broker, before it starts any renderer.
+  A descriptor its starter left open without the flag (an sshd, a login
+  manager or a CI runner can) was passed on to each renderer, which refused
+  to start; the desk's tests failed on such a runner. The renderer still
+  refuses any descriptor but its three pipes.
+
 ## [0.0.15] - 2026-11-28
 
 ### Added

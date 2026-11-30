@@ -26,6 +26,10 @@ func main() {
 	if isRenderer(os.Args) {
 		os.Exit(renderMain())
 	}
+	if err := closeInheritedOnExec(); err != nil {
+		fmt.Fprintln(os.Stderr, "ataniq-desk:", err)
+		os.Exit(1)
+	}
 	os.Exit(run(os.Args, &deps{
 		stdin:      os.Stdin,
 		stdout:     os.Stdout,

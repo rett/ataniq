@@ -45,6 +45,12 @@ func TestMain(m *testing.M) {
 			os.Exit(f())
 		}
 	}
+	// The test process stands in for the broker, so it clears what its own
+	// starter left open, as main does.
+	if err := closeInheritedOnExec(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
