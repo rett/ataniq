@@ -107,9 +107,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and nothing accepts one: the owner fixes the cause. A source inside a
   function body in a startup file that the check cannot resolve is now `HIT
   incomplete env-source <file>` (it was the note `deferred-source`), and an
-  `XDG_CONFIG_HOME` that the check cannot use is `HIT incomplete env-xdg
-  <file>`. The text's last line is `ok`, or `FAILED n hit(s)` counting the
-  findings; `--json` has `result` `ok` or `failed`.
+  `XDG_CONFIG_HOME` that the check cannot use is
+  `HIT incomplete env-xdg <file>`. The text's last line is `ok`, or `FAILED n
+  hit(s)` counting the findings; `--json` has `result` `ok` or `failed`.
 - `ah-switch boot` stops decisions at boot for any finding of the no-AI check,
   and a switch, a rollback and a recovery fail on any finding. Every
   incomplete result is a finding (a profile that sources a file by a path the
