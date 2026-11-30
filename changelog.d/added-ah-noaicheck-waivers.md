@@ -44,7 +44,11 @@
   use (`HIT incomplete env-xdg`, its own name: whether the folders below it
   were scanned depends on other files, not on the bytes of the one that sets
   it), an input, the process list, the package database, the firewall
-  listing, a unit link and a policy of the release are never waivable. The
+  listing, a unit link and a policy of the release are never waivable. A line
+  covers only an incomplete result that comes from the file's own bytes: a
+  result that depends on a value a home's user gave (an `XDG_CONFIG_HOME` with
+  `*`, `?`, `[`, a space, a tab or a newline in it) is `HIT incomplete env-xdg` on the user's file that
+  gives it, never a notice on the root file that sources below it. The
   boot check is a tripwire for the owner's own mistakes and for drift: it does
   not stop a local account that wants to hide a tool, but no local account can
   turn its own file into a notice.

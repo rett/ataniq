@@ -1781,7 +1781,11 @@ folders or the file is not seen.
 PATH folder reaches when the file runs.** The line pins the file's own bytes,
 not what `. "$(cmd)/x.sh"` or `PATH=$X:$PATH` leads to at login; the check
 never read that. Waive such a file only when its owner (root) has read it and
-knows what the source resolves to.
+knows what the source resolves to. A line covers only an incomplete result
+that comes from the file's own bytes: a result that depends on a value a
+home's user gave (an `XDG_CONFIG_HOME` that holds `*`, `?`, `[`, a space, a tab or a newline) is that
+user's file's `HIT incomplete env-xdg`, which no line covers, and never the
+file's that sources below it.
 
 The owner writes a line **after he read the file himself**, as root, from a
 copy that nobody else can change (the hash and the reading are of the same
@@ -2013,7 +2017,7 @@ The `HIT incomplete` lines:
 | `HIT incomplete release-syntax <file>` | a front-end configuration file of the candidate release (`pre`, `post`) or a file it imports holds a placeholder the check cannot read, is Caddy JSON that does not parse, or has an `import` whose path the check cannot follow (a placeholder, a relative path with a separator) |
 | `HIT incomplete caddy-import <path>` | a file a Caddyfile of the candidate release imports (`pre`, `post`) that is not there (no waiver covers it: no file was read) |
 | `HIT incomplete caddy-import-depth <file>` | an import nested deeper than 8 levels (the file at the bound is named; the files beyond it are never read; no waiver covers it) |
-| `HIT incomplete env-xdg <file>` | a startup file sets `XDG_CONFIG_HOME` to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved (no waiver covers it: whether the folders below it were scanned depends on other files, not on the bytes of this one) |
+| `HIT incomplete env-xdg <file>` | a startup file sets `XDG_CONFIG_HOME` to a value the check cannot use: one it cannot resolve, or one given by a file reached only by sourcing, after the sources were resolved (no waiver covers it: whether the folders below it were scanned depends on other files, not on the bytes of this one); a value with `*`, `?`, `[`, a space, a tab or a newline in it is one the check cannot resolve a source below, and the file that gives it gets the hit, never a root file that sources below it |
 | `HIT incomplete env-file <path>` | a required `EnvironmentFile=` (no leading `-`) that is not there, or a required glob that matches nothing (no waiver covers it: no file was read) |
 | `HIT incomplete path <file>` | a PATH setting whose folder the check cannot resolve |
 | `HIT incomplete proc <why>` | no usable `/proc`: missing, unreadable, without processes, or listing processes of which not one name or executable could be read (`no-identity`) |
@@ -2162,10 +2166,12 @@ folder whose `share/` holds the lists (and, in `pre` and `post`, whose
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
   path; the home's fish and `environment.d` files are read below that
   folder too. A value the check cannot resolve, or one a sourced file
-  gives (too late: the sources are resolved first), is
+  gives (too late: the sources are resolved first), or one with `*`, `?`, `[`, a space, a tab or a newline
+  in it (a source below it cannot be matched), is
   `HIT incomplete env-xdg <file>` for the file that gives it, which no waiver
   covers: whether the folders below that variable were scanned depends on
-  other files, not on the bytes of the one that sets it. Any other
+  other files, not on the bytes of the one that sets it. A root file that
+  sources below such a folder is not blamed for it. Any other
   source at the top level or in a top-level loop (a relative path,
   another variable, a command substitution, an array) is
   `HIT incomplete env-source <file>`. A source in a function body runs
