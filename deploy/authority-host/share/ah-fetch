@@ -39,16 +39,22 @@
 #     switch's stage is the snapshot every check reads.
 #  3. The unit's first process is a gate: it waits, at most GATE_WAIT seconds,
 #     for one byte on its input and only then execs sftp. Before it, the unit
-#     checks its own sandbox (an ExecStartPre= without +: seccomp, no new
-#     privileges, no capability, /proc of its own, and a connect outside the
-#     allow rule, over IPv4 and IPv6, refused), and a privileged step writes
-#     the marker probe.ok only when that check passed. The helper waits for
-#     the marker and the running gate, runs `ah-switch netproof UNIT --allow
-#     AI_HOST` (the kernel's word that the address filters are attached), and
-#     sends the byte only when it exits 0; otherwise it stops the unit and the
-#     run. The fetch log is root-only, bounded to MAX_LOG bytes and shown only
-#     made visible (cat -v), as the AI host's words once the gate is open; the
-#     helper adds no guess of its own to it.
+#     checks its own sandbox (its one ExecStartPre=, unprivileged: seccomp,
+#     no new privileges, no capability, /proc of its own, and a connect
+#     outside the allow rule, over IPv4 and IPv6, refused). The unit has no
+#     privileged step: one with + would run in the unit's mount namespace,
+#     where /var and /run are read-only and empty, and could write nothing.
+#     systemd starts the gate only after that check exited 0, and its own
+#     record says so: the helper waits until `systemctl show` gives
+#     ActiveState=active, SubState=running and the check's ExecStartPre
+#     record with code=exited and status=0 (anything else, a field missing
+#     or unknown included, is "not yet"), runs `ah-switch netproof UNIT
+#     --allow AI_HOST` (the kernel's word that the address filters are
+#     attached), and sends the byte only when it exits 0; otherwise it stops
+#     the unit and the run, showing systemd's last record of the unit and the
+#     unit's own words. The fetch log is root-only, bounded to MAX_LOG bytes
+#     and shown only made visible (cat -v), as the AI host's words once the
+#     gate is open; the helper adds no guess of its own to it.
 #  4. Root copies the archive into its own work folder, the unit being gone,
 #     and runs `ah-switch stage ID --from ARCHIVE [--counter-jump N]
 #     [--second-builder-digest HEX]`; its output is shown made visible. A
@@ -175,7 +181,7 @@ unit() {
     -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid \
     -p MemoryMax=1G -p TasksMax=32 -p "LimitFSIZE=$FETCH_MAX" -p "RuntimeMaxSec=$FETCH_TIME" -p TimeoutStopSec=10 -p IPAddressDeny=any -p "IPAddressAllow=$_a" \
     -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" -p "LoadCredential=fetch-key:$KEYF" -p "LoadCredential=known_hosts:$KNOWN" -p "LoadCredential=batch:$_w/batch" \
-    -p "ExecStartPre=$TOOL_DIR/sh -c \"$(probe)\"" -p "ExecStartPre=+$TOOL_DIR/sh -c \"echo ok >$_w/probe.ok\"" -- "$TOOL_DIR/sh" -c "$_gate" ah-fetch-gate -o "Port=$_p" "$EXPORT_USER@$_h"
+    -p "ExecStartPre=$TOOL_DIR/sh -c \"$(probe)\"" -- "$TOOL_DIR/sh" -c "$_gate" ah-fetch-gate -o "Port=$_p" "$EXPORT_USER@$_h"
   [ "$_m" = show ] || { setsid -w systemd-run "$@"; return; }
   for _x in setsid -w systemd-run "$@"; do case $_x in *[\ \"\'\$]*) printf "'%s' " "$_x" ;; *) printf '%s ' "$_x" ;; esac; done
   printf '<GATE-FIFO\n'
@@ -279,7 +285,8 @@ finish() {
 trap finish EXIT
 trap 'RESULT=interrupted; exit 130' HUP INT TERM
 stop() { RESULT=${2:-refused}; printf 'ah-fetch: %s\n' "$1" >&2; exit 1; }
-show_log() { say "$1"; cat -v "$WORK/fetch.out" | sed 's/^/| /'; say ""; }
+# show_log TITLE FILE: TITLE, then FILE made visible, each line marked.
+show_log() { say "$1"; cat -v "$2" 2>/dev/null | sed 's/^/| /'; say ""; }
 # run_vis CMD...: runs CMD with no input and without the lock, shows its
 # output made visible, and returns its status. The status file of the step
 # before is removed first: a step that dies before it writes its own reads as
@@ -326,11 +333,15 @@ fetch() {
   say "fetching $EXPORT/$ID.tar from $AI_ADDR in the unit $UNIT.service (no terminal, at most $FETCH_TIME s)"
   { { unit run "$UNIT" "$AI_ADDR" "$_h" "$AI_PORT" "$WORK" <"$WORK/gate" 2>&1; echo "$?" >"$WORK/fetch.rc"; } | head -c "$MAX_LOG" >"$WORK/fetch.out"; } 8>&- 9>&- &
   FPID=$! _i=0
-  # The marker says the unit's own check passed; active, that the gate runs.
-  while [ ! -f "$WORK/probe.ok" ] || [ "$(systemctl is-active "$UNIT.service" 2>/dev/null)" != active ]; do
+  # systemd's own record of the unit, read into WORK/show: the unit's one
+  # ExecStartPre, its own check, exited 0 and the gate runs (active,
+  # running). A field missing or unknown, or a second step, is "not yet".
+  until systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNIT.service" >"$WORK/show" 2>/dev/null && grep -qx ActiveState=active "$WORK/show" && grep -qx SubState=running "$WORK/show" &&
+    [ "$(grep -c '^ExecStartPre=' "$WORK/show")" = 1 ] && grep -Eqx "ExecStartPre=\\{ path=$TOOL_DIR/sh ; argv\\[\\]=.* ; ignore_errors=no ; start_time=\\[[^]]*] ; stop_time=\\[[^]]*] ; pid=[1-9][0-9]* ; code=exited ; status=0 \\}" "$WORK/show"; do
     { [ ! -s "$WORK/fetch.rc" ] && [ $((_i += 1)) -le $((GATE_WAIT * 2)) ]; } || {
       end_unit
-      [ -f "$WORK/probe.ok" ] || show_log "the unit's own check of its sandbox said (no marker: sftp never started):"
+      show_log "systemd's last record of the unit (its state and its own check's ExecStartPre; a collected unit has none):" "$WORK/show"
+      show_log "the unit's own check of its sandbox said:" "$WORK/fetch.out"
       stop "the fetch unit failed its own check of its sandbox, ended, or did not start its gate in time: sftp never started" fetch-failed
     }
     sleep 0.5
@@ -343,7 +354,7 @@ fetch() {
   wait "$FPID"
   FPID='' _rc=$(cat "$WORK/fetch.rc" 2>/dev/null)
   case $(systemctl is-active "$UNIT.service" 2>/dev/null) in inactive | failed) UNIT='' ;; *) stop "the fetch unit $UNIT.service is still there after the fetch: nothing is read from it" fetch-failed ;; esac
-  [ "${_rc:-1}" = 0 ] || { show_log "the fetch's output, the AI host's words, made visible:"; stop "the fetch failed (exit ${_rc:-unknown}): nothing was staged" fetch-failed; }
+  [ "${_rc:-1}" = 0 ] || { show_log "the fetch's output, the AI host's words, made visible:" "$WORK/fetch.out"; stop "the fetch failed (exit ${_rc:-unknown}): nothing was staged" fetch-failed; }
   { [ -f "$IN/$ID.tar" ] && [ ! -L "$IN/$ID.tar" ]; } || stop "the fetch left no regular file $ID.tar" fetch-failed
   SRC=$IN/$ID.tar
 }
@@ -411,8 +422,6 @@ say "switched to $ID: type the ack that status asks for yourself; this helper ne
 # The installed helper against the live release's copy: a notice only; the
 # copy is read for its digest, never copied, installed or run.
 _hc=$({ [ -f "$HCOPY" ] && sha256sum <"$HCOPY"; } 2>/dev/null | cut -c1-64)
-_w="differs from the live release's copy $HCOPY"
-[ -n "$_hc" ] || _w="cannot be compared: the live release has no copy at $HCOPY"
-[ -n "$_hc" ] && [ "$_hc" = "$({ sha256sum <"$HELPER"; } 2>/dev/null | cut -c1-64)" ] ||
-  say "notice: the installed helper $HELPER $_w; a pull never replaces it: read the diff and install it by hand, as $GUIDE says"
+case $_hc in '') _w="cannot be compared: the live release has no copy at $HCOPY" ;; "$({ sha256sum <"$HELPER"; } 2>/dev/null | cut -c1-64)") _w='' ;; *) _w="differs from the live release's copy $HCOPY" ;; esac
+[ -z "$_w" ] || say "notice: the installed helper $HELPER $_w; a pull never replaces it: read the diff and install it by hand, as $GUIDE says"
 exit 0
