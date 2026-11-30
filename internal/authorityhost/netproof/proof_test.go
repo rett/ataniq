@@ -5,6 +5,7 @@ package netproof
 import (
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,15 +22,50 @@ var testAddr = netip.MustParseAddr("192.0.2.4")
 // systemctl prints it.
 func goodShow() map[string]string {
 	return map[string]string{
-		"Id":                  testUnit,
-		"InvocationID":        testInv,
-		"MainPID":             "4242",
-		"ControlGroup":        testCg,
+		"Id":                        testUnit,
+		"InvocationID":              testInv,
+		"MainPID":                   "4242",
+		"ControlGroup":              testCg,
+		"Slice":                     "system.slice",
+		"IPAccounting":              "no",
+		"IPIngressFilterPath":       "",
+		"IPEgressFilterPath":        "",
+		"IPAddressDeny":             "0.0.0.0/0 ::/0",
+		"IPAddressAllow":            "192.0.2.4/32",
+		"RestrictNetworkInterfaces": "",
+	}
+}
+
+// goodSlice is the systemctl show output of a parent slice that passes.
+func goodSlice(id, parent string) map[string]string {
+	return map[string]string{
+		"Id":                  id,
+		"Slice":               parent,
 		"IPAccounting":        "no",
 		"IPIngressFilterPath": "",
 		"IPEgressFilterPath":  "",
-		"IPAddressDeny":       "0.0.0.0/0 ::/0",
-		"IPAddressAllow":      "192.0.2.4/32",
+		"IPAddressDeny":       "",
+		"IPAddressAllow":      "",
+	}
+}
+
+var sliceOrder = strings.Split(SliceProperties, ",")
+
+func renderSlice(p map[string]string) string {
+	var b strings.Builder
+	for _, k := range sliceOrder {
+		if v, ok := p[k]; ok {
+			b.WriteString(k + "=" + v + "\n")
+		}
+	}
+	return b.String()
+}
+
+// goodSlices are the parent slices of the unit, as systemctl shows them.
+func goodSlices() map[string]string {
+	return map[string]string{
+		"system.slice": renderSlice(goodSlice("system.slice", RootSlice)),
+		RootSlice:      renderSlice(goodSlice(RootSlice, "")),
 	}
 }
 
@@ -54,19 +90,25 @@ func goodCgroup() Cgroup {
 
 // fakeSource answers from fixed values and records the order of its reads.
 type fakeSource struct {
-	shows    []string // one per call of Show; the last repeats
-	showErr  error
-	proc     string
-	procErr  error
-	cgroup   Cgroup
-	queryErr error
-	calls    []string
-	queried  string
+	shows   []string // one per call of Show; the last repeats
+	showErr error
+	// slices is the output of ShowSlice for each slice; after the query
+	// (when set) it is slicesAfter.
+	slices      map[string]string
+	slicesAfter map[string]string
+	sliceErr    error
+	proc        string
+	procErr     error
+	cgroup      Cgroup
+	queryErr    error
+	calls       []string
+	queried     string
 }
 
 func newSource() *fakeSource {
 	return &fakeSource{
 		shows:  []string{render(goodShow())},
+		slices: goodSlices(),
 		proc:   "0::" + testCg + "\n",
 		cgroup: goodCgroup(),
 	}
@@ -89,6 +131,22 @@ func (f *fakeSource) Show(unit string) (string, error) {
 	return f.shows[n-1], nil
 }
 
+func (f *fakeSource) ShowSlice(slice string) (string, error) {
+	f.calls = append(f.calls, "slice "+slice)
+	if f.sliceErr != nil {
+		return "", f.sliceErr
+	}
+	m := f.slices
+	if f.slicesAfter != nil && f.queried != "" {
+		m = f.slicesAfter
+	}
+	out, ok := m[slice]
+	if !ok {
+		return "", errors.New("no such slice")
+	}
+	return out, nil
+}
+
 func (f *fakeSource) ProcCgroup(pid int) (string, error) {
 	f.calls = append(f.calls, "proc")
 	if pid != 4242 {
@@ -109,7 +167,8 @@ func TestNetproofProveHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"show " + testUnit, "proc", "query", "show " + testUnit}
+	slices := []string{"slice system.slice", "slice " + RootSlice}
+	want := append(append(append([]string{"show " + testUnit}, slices...), "proc", "query", "show "+testUnit), slices...)
 	if strings.Join(src.calls, ",") != strings.Join(want, ",") {
 		t.Errorf("reads %q, want %q", src.calls, want)
 	}
@@ -117,6 +176,7 @@ func TestNetproofProveHappyPath(t *testing.T) {
 		t.Errorf("queried %q", src.queried)
 	}
 	wantReport := "netproof ok: unit " + testUnit + " invocation " + testInv + " cgroup " + testCg + " allow 192.0.2.4/32\n" +
+		"netproof slices: system.slice -.slice; none sets an address list, a filter path or accounting\n" +
 		"netproof ingress: flags multi id 41 tag a102030405060708 name sd_fw_ingress\n" +
 		"netproof egress: flags multi id 42 tag 090a0b0c0d0e0f10 name sd_fw_egress\n" +
 		"netproof not shown: that these programs are systemd's and pass only that address; that rests on the settings check\n"
@@ -150,7 +210,7 @@ func TestNetproofProveReportIsEscaped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.ContainsAny(report[:len(report)-1], "\x1b\r") || strings.Count(report, "\n") != 4 {
+	if strings.ContainsAny(report[:len(report)-1], "\x1b\r") || strings.Count(report, "\n") != 5 {
 		t.Errorf("report carries control bytes or extra lines: %q", report)
 	}
 	if !strings.Contains(report, `name "x\x1b[2Jy\n"`) {
@@ -200,6 +260,14 @@ func TestNetproofProveRefusesSettings(t *testing.T) {
 		{"invocation empty", func(p map[string]string) { p["InvocationID"] = "" }, "", "InvocationID"},
 		{"invocation upper case", func(p map[string]string) { p["InvocationID"] = strings.ToUpper(testInv) }, "", "InvocationID"},
 		{"another unit", func(p map[string]string) { p["Id"] = "other.service" }, "", "names the unit"},
+		{"interfaces restricted", func(p map[string]string) { p["RestrictNetworkInterfaces"] = "eth0" }, "", "RestrictNetworkInterfaces"},
+		{"interfaces denied", func(p map[string]string) { p["RestrictNetworkInterfaces"] = "~lo" }, "", "RestrictNetworkInterfaces"},
+		{"no slice", func(p map[string]string) { p["Slice"] = "" }, "", "not a plain slice name"},
+		{"slice not a slice", func(p map[string]string) { p["Slice"] = "system.service" }, "", "not a plain slice name"},
+		{"slice escaped", func(p map[string]string) { p["Slice"] = "system-a\\x2db.slice" }, "", "not a plain slice name"},
+		{"slice as an option", func(p map[string]string) { p["Slice"] = "--x.slice" }, "", "not a plain slice name"},
+		{"control group not below the slice", func(p map[string]string) { p["ControlGroup"] = "/user.slice/" + testUnit }, "", "the path of the unit's slices"},
+		{"control group of another unit", func(p map[string]string) { p["ControlGroup"] = "/system.slice/other.service" }, "", "the path of the unit's slices"},
 		{"missing key", func(p map[string]string) { delete(p, "IPAccounting") }, "", "missing show property"},
 		{"unknown key", nil, render(goodShow()) + "IPAddressAllowExtra=x\n", "unexpected show property"},
 		{"repeated key", nil, render(goodShow()) + "IPAddressAllow=192.0.2.4/32\n", "duplicate show property"},
@@ -249,7 +317,7 @@ func TestNetproofProveRefusesAcrossTheQuery(t *testing.T) {
 	}{
 		{"new invocation", changed("InvocationID", "1e1ffb1883f54e7d8ccef49ef5887b40"), "changed during the query"},
 		{"new main process", changed("MainPID", "4243"), "changed during the query"},
-		{"new cgroup", changed("ControlGroup", "/system.slice/other.service"), "changed during the query"},
+		{"new cgroup", changed("ControlGroup", "/system.slice/other.service"), "the path of the unit's slices"},
 		{"allow widened after", changed("IPAddressAllow", "0.0.0.0/0"), "IPAddressAllow"},
 		{"accounting on after", changed("IPAccounting", "yes"), "IPAccounting"},
 		{"output broken after", []string{render(goodShow()), "garbage\n"}, "after the query"},
@@ -302,6 +370,122 @@ func TestNetproofProveRefusesProcAndKernel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNetproofProveNestedSlice: a unit in a slice below system.slice passes
+// when every slice is clean and the ControlGroup is the path of its slices.
+func TestNetproofProveNestedSlice(t *testing.T) {
+	src := newSource()
+	p := goodShow()
+	p["Slice"] = "system-fetch.slice"
+	p["ControlGroup"] = "/system.slice/system-fetch.slice/" + testUnit
+	src.shows = []string{render(p)}
+	src.slices["system-fetch.slice"] = renderSlice(goodSlice("system-fetch.slice", "system.slice"))
+	src.proc = "0::" + p["ControlGroup"] + "\n"
+	report, err := Prove(src, testUnit, testAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report, "netproof slices: system-fetch.slice system.slice -.slice;") {
+		t.Errorf("report %q", report)
+	}
+}
+
+// TestNetproofProveRefusesParentSlices: a parent slice, at any level, that
+// sets an address list, a filter path or accounting is refused before the
+// kernel is queried, and so is a walk that does not end at -.slice or whose
+// output is not exactly the slice's properties.
+func TestNetproofProveRefusesParentSlices(t *testing.T) {
+	type edit func(map[string]string)
+	set := func(key, value string) edit { return func(p map[string]string) { p[key] = value } }
+	cases := []struct {
+		name   string
+		slice  string // the slice edited
+		edit   edit
+		raw    string // used instead of the rendered slice when set
+		reason string
+	}{
+		{"allow on system.slice", "system.slice", set("IPAddressAllow", "192.0.2.4/32"), "", "sets IPAddressAllow"},
+		{"allow any on the root", RootSlice, set("IPAddressAllow", "any"), "", "sets IPAddressAllow"},
+		{"deny on system.slice", "system.slice", set("IPAddressDeny", "0.0.0.0/0 ::/0"), "", "sets IPAddressDeny"},
+		{"deny on the root", RootSlice, set("IPAddressDeny", "10.0.0.0/8"), "", "sets IPAddressDeny"},
+		{"ingress filter on system.slice", "system.slice", set("IPIngressFilterPath", "/sys/fs/bpf/x"), "", "sets IPIngressFilterPath"},
+		{"egress filter on the root", RootSlice, set("IPEgressFilterPath", "/sys/fs/bpf/y"), "", "sets IPEgressFilterPath"},
+		{"accounting on system.slice", "system.slice", set("IPAccounting", "yes"), "", "IPAccounting yes"},
+		{"accounting on the root", RootSlice, set("IPAccounting", "yes"), "", "IPAccounting yes"},
+		{"accounting unknown", "system.slice", set("IPAccounting", ""), "", "IPAccounting"},
+		{"another slice answers", "system.slice", set("Id", "user.slice"), "", "names user.slice"},
+		{"no parent", "system.slice", set("Slice", ""), "", "does not reach -.slice"},
+		{"a loop", "system.slice", set("Slice", "system.slice"), "", "or repeats"},
+		{"a parent of the root", RootSlice, set("Slice", "system.slice"), "", "names the parent"},
+		{"parent name not plain", "system.slice", set("Slice", "a b.slice"), "", "not a plain slice name"},
+		{"missing key", "system.slice", func(p map[string]string) { delete(p, "IPAddressDeny") }, "", "missing show property"},
+		{"unit key", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "MainPID=1\n", "unexpected show property"},
+		{"repeated key", RootSlice, nil, renderSlice(goodSlice(RootSlice, "")) + "Slice=\n", "duplicate show property"},
+		{"key with a comma", RootSlice, nil, renderSlice(goodSlice(RootSlice, "")) + "Id,Slice=x\n", "unexpected show property"},
+		{"blank line", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "\n", "malformed show output"},
+		{"two slices", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "\n" + renderSlice(goodSlice("system.slice", RootSlice)), "show output"},
+		{"output over the bound", "system.slice", nil, renderSlice(goodSlice("system.slice", RootSlice)) + "Id=" + strings.Repeat("x", MaxShow) + "\n", "excessive"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src := newSource()
+			if c.raw != "" {
+				src.slices[c.slice] = c.raw
+			} else {
+				parent := RootSlice
+				if c.slice == RootSlice {
+					parent = ""
+				}
+				p := goodSlice(c.slice, parent)
+				c.edit(p)
+				src.slices[c.slice] = renderSlice(p)
+			}
+			report, err := Prove(src, testUnit, testAddr)
+			if err == nil || report != "" {
+				t.Fatalf("proof passed: %q", report)
+			}
+			if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), c.reason) {
+				t.Errorf("error %q, want a refusal naming %q", err, c.reason)
+			}
+			for _, call := range src.calls {
+				if call == "query" {
+					t.Error("the kernel was queried after a failed slice check")
+				}
+			}
+		})
+	}
+	t.Run("too deep", func(t *testing.T) {
+		src := newSource()
+		p := goodShow()
+		p["Slice"] = "s0.slice"
+		src.shows = []string{render(p)}
+		for i := 0; i <= maxSlices; i++ {
+			name := "s" + strconv.Itoa(i) + ".slice"
+			src.slices[name] = renderSlice(goodSlice(name, "s"+strconv.Itoa(i+1)+".slice"))
+		}
+		if _, err := Prove(src, testUnit, testAddr); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "more than 32 parent slices") {
+			t.Errorf("error %v", err)
+		}
+	})
+	t.Run("show of a slice fails", func(t *testing.T) {
+		src := newSource()
+		failure := errors.New("planted failure")
+		src.sliceErr = failure
+		if _, err := Prove(src, testUnit, testAddr); !errors.Is(err, ErrRefused) || !errors.Is(err, failure) || !strings.Contains(err.Error(), "the slice system.slice") {
+			t.Errorf("error %v", err)
+		}
+	})
+	t.Run("a slice changed during the query", func(t *testing.T) {
+		src := newSource()
+		src.slicesAfter = goodSlices()
+		p := goodSlice("system.slice", RootSlice)
+		p["IPAddressAllow"] = "0.0.0.0/0"
+		src.slicesAfter["system.slice"] = renderSlice(p)
+		if _, err := Prove(src, testUnit, testAddr); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "sets IPAddressAllow") {
+			t.Errorf("error %v", err)
+		}
+	})
 }
 
 func TestNetproofProveRefusesArguments(t *testing.T) {

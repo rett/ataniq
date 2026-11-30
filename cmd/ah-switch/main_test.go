@@ -138,6 +138,12 @@ func TestStageUsage(t *testing.T) {
 		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter-jump", "0"},
 		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--counter-jump", "9"},
 		{"--root", "", "stage", "0001-aaaaaaa", "--from", in},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in, "--second-builder-match"},
+		{"--root", root, "stage", "0001-aaaaaaa", "--from", in + ".tar", "--second-builder-match=false"},
+		{"--root", root, "--second-builder-match", "status"},
+		{"--root", root, "--second-builder-match", "--from", in, "0001-aaaaaaa"},
+		{"--root", root, "--second-builder-match", "--rollback-to", "previous"},
+		{"--root", root, "--second-builder-match", "boot"},
 	} {
 		code, out, errOut := call(args...)
 		if code != switcher.ExitUsage || !strings.Contains(errOut, "ah-switch: ") {
@@ -151,7 +157,7 @@ func TestStageUsage(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Errorf("a usage error wrote into the root: %v, %v", entries, err)
 	}
-	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N]") {
+	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N] [--second-builder-match]") || !strings.Contains(out, "-second-builder-match") {
 		t.Errorf("--help: exit %d, %q", code, out)
 	}
 }
@@ -249,10 +255,19 @@ func TestStageFromArchive(t *testing.T) {
 		"  digest:           sha256 " + hex.EncodeToString(archiveDigest[:]) + " of the archive, " + strconv.Itoa(len(data)) + " bytes",
 		"  sums digest:      sha256 " + hex.EncodeToString(sumsDigest[:]) + " of SHA256SUMS, the bytes a signature covers",
 		"result: staged in " + stage + "/0001-aaaaaaa.",
+		"stage: no live release (there is no current): every path of 0001-aaaaaaa is new, and unexpected\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output lacks %q:\n%s", want, out)
 		}
+	}
+	if strings.Index(out, "stage: no live release") > strings.Index(out, "  digest:") {
+		t.Errorf("the comparison does not come before the digest:\n%s", out)
+	}
+	// The second builder's match is taken for an archive.
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-match")
+	if code != switcher.ExitOK {
+		t.Fatalf("--second-builder-match: exit %d\n%s%s", code, out, errOut)
 	}
 }
 

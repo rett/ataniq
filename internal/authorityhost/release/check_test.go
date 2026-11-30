@@ -482,6 +482,19 @@ func TestCheckFolder(t *testing.T) {
 			os.Chmod(filepath.Join(d, "bin/ah-switch"), 0o644)
 			return d
 		}, []string{"not-executable: bin/ah-switch"}},
+		{"an execute bit outside bin", func(t *testing.T, d string) string {
+			os.Chmod(filepath.Join(d, "share/health.cmd"), 0o755)
+			os.Chmod(filepath.Join(d, "MANIFEST"), 0o744)
+			return d
+		}, []string{"exec-outside-bin: MANIFEST", "exec-outside-bin: share/health.cmd"}},
+		{"an empty folder", func(t *testing.T, d string) string {
+			os.Mkdir(filepath.Join(d, "share/empty"), 0o755)
+			return d
+		}, []string{"empty-folder: share/empty"}},
+		{"an empty folder in a folder", func(t *testing.T, d string) string {
+			os.MkdirAll(filepath.Join(d, "etc/outer/inner"), 0o755)
+			return d
+		}, []string{"empty-folder: etc/outer/inner"}},
 		{"a required binary missing", func(t *testing.T, d string) string {
 			os.Remove(filepath.Join(d, "bin/ah-switch"))
 			resum(t, d)

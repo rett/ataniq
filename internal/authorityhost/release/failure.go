@@ -52,6 +52,7 @@ const (
 	CodeUnsafeMode   = "unsafe-mode"
 	CodeTopLevel     = "top-level"
 	CodeNotExec      = "not-executable"
+	CodeExecOutside  = "exec-outside-bin"
 	CodeSumsMissing  = "sums-missing"
 	CodeSumsInvalid  = "sums-invalid"
 	CodeSumsUnlisted = "sums-unlisted"
@@ -125,6 +126,7 @@ var reasons = map[string]string{
 	CodeUnsafeMode:   "writable by group or others, or set-user-id, set-group-id or sticky",
 	CodeTopLevel:     "not a part of a release",
 	CodeNotExec:      "has no execute bit",
+	CodeExecOutside:  "has an execute bit outside bin/, which the switch refuses (bad-mode)",
 	CodeSumsMissing:  "SHA256SUMS is missing",
 	CodeSumsInvalid:  "SHA256SUMS is not in the format of sha256sum",
 	CodeSumsUnlisted: "a file is not listed in SHA256SUMS",

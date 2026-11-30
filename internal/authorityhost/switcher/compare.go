@@ -13,11 +13,6 @@ import (
 	"strings"
 )
 
-// CodeCompareFailed: the comparison of a stage with the live release could
-// not be made whole (a read, a bound or a write failed). A stage that cannot
-// say every change against the live release fails before any signature.
-const CodeCompareFailed = "compare-failed"
-
 // The bounds of what a comparison shows. A change past them is still
 // listed and counted; only its diff is cut or left out, and the line says
 // so.
@@ -196,8 +191,10 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 // compareReleases returns every path that differs between the live release
 // live (nil: there is none) and the stage staged, each classed:
 //
-//   - Expected: MANIFEST when only its id and counter lines differ (the old
-//     ones naming the live release, the new ones the stage); a file of
+//   - Expected: MANIFEST when only its id, counter and commit lines differ
+//     (the old ones naming the live release, the new ones the stage: a
+//     commit line that starts with the short commit of the release id); a
+//     file of
 //     etc/systemd/ that is byte-equal to the live one once every live
 //     release id in it is replaced by the stage's id; and, only when
 //     secondBuilder says that the archive digest matched a second
@@ -365,8 +362,10 @@ func execWord(exec bool) string {
 }
 
 // manifestExpected reports whether the two MANIFESTs differ only in their
-// id and counter lines, the live one naming the live release and the new one
-// the stage, line for line.
+// id, counter and commit lines, the live one naming the live release and the
+// new one the stage, line for line: a commit line names a release when its
+// value starts with the short commit of the release's id. Any other line that
+// differs makes the change unexpected.
 func (c *comparer) manifestExpected(liveSum, newSum string) (bool, string, error) {
 	old, oldBig, err := c.readFile(c.live, ManifestFile, liveSum, maxSmallFile)
 	if err != nil {
@@ -404,11 +403,15 @@ func (c *comparer) manifestExpected(liveSum, newSum string) (bool, string, error
 			if err1 != nil || err2 != nil || o != c.live.id.Counter || n != c.staged.id.Counter {
 				return false, "", nil
 			}
+		case "commit":
+			if !strings.HasPrefix(oldValue, c.live.id.Commit) || !strings.HasPrefix(newValue, c.staged.id.Commit) {
+				return false, "", nil
+			}
 		default:
 			return false, "", nil
 		}
 	}
-	return true, "only its id and counter lines differ", nil
+	return true, "only its id, counter and commit lines differ", nil
 }
 
 // manifestLine is the key and the value of a MANIFEST line, as

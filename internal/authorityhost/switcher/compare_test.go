@@ -207,7 +207,7 @@ func TestCompareExpectedClasses(t *testing.T) {
 		"changed etc/systemd/app.service": true,
 		"changed bin/app":                 false,
 	})
-	if ch := c.find(ManifestFile, false); ch.why != "only its id and counter lines differ" || ch.diff != nil {
+	if ch := c.find(ManifestFile, false); ch.why != "only its id, counter and commit lines differ" || ch.diff != nil {
 		t.Errorf("MANIFEST: %+v", ch)
 	}
 	if ch := c.find("etc/systemd/app.service", false); ch.why != "only the release id differs" || ch.diff != nil {
@@ -222,7 +222,7 @@ func TestCompareExpectedClasses(t *testing.T) {
 	lines := c.lines()
 	for _, want := range []string{
 		"stage: changes of " + rel2 + " against the live release " + rel1 + ": 2 expected, 1 unexpected",
-		"  expected    changed MANIFEST: only its id and counter lines differ",
+		"  expected    changed MANIFEST: only its id, counter and commit lines differ",
 		"  unexpected  changed bin/app: a program: not shown",
 		"stage: 1 unexpected changes: read each one before signing",
 	} {
@@ -381,14 +381,16 @@ func TestCompareUnitDiffersBeyondID(t *testing.T) {
 }
 
 // TestCompareManifestBeyondIDCounter: a MANIFEST that differs in any line
-// but its id and counter, or whose id or counter lines do not name the two
-// releases, or whose lines moved, is unexpected and shown as a diff.
+// but its id, counter and commit, or whose id, counter or commit lines do
+// not name the two releases, or whose lines moved, is unexpected and shown
+// as a diff.
 func TestCompareManifestBeyondIDCounter(t *testing.T) {
 	for _, tc := range []struct {
 		name, manifest string
 	}{
 		{"package snapshot", strings.Replace(stageManifest(), "package_snapshot: snap", "package_snapshot: other", 1)},
-		{"commit", strings.Replace(stageManifest(), "commit: aaaaaaa0123456789", "commit: bbbbbbb0123456789", 1)},
+		{"commit of another release", strings.Replace(stageManifest(), "commit: aaaaaaa0123456789", "commit: ccccccc0123456789", 1)},
+		{"commit with the short commit inside", strings.Replace(stageManifest(), "commit: aaaaaaa0123456789", "commit: 0bbbbbbb123456789", 1)},
 		{"added key", stageManifest() + "components: static\n"},
 		{"comment", stageManifest() + "# a note\n"},
 		{"id of another release", strings.Replace(stageManifest(), "id: "+rel2, "id: "+rel3, 1)},
@@ -412,6 +414,40 @@ func TestCompareManifestBeyondIDCounter(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCompareManifestCommitLine: the commit line of MANIFEST is an
+// expected change when the live value starts with the live release id's
+// short commit and the new value with the stage's; a live value that does
+// not name the live release makes it unexpected, though the new one names
+// the stage.
+func TestCompareManifestCommitLine(t *testing.T) {
+	newCommit := strings.Replace(stageManifest(), "commit: aaaaaaa0123456789", "commit: bbbbbbb0123456789", 1)
+	t.Run("expected", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setStage(ManifestFile, newCommit, 0o644)
+		c := f.mustCompare(true)
+		ch := c.find(ManifestFile, false)
+		if ch == nil || !ch.expected || ch.why != "only its id, counter and commit lines differ" || ch.diff != nil {
+			t.Fatalf("MANIFEST: %+v", ch)
+		}
+		if c.unexpected() != 0 {
+			t.Errorf("%d unexpected", c.unexpected())
+		}
+	})
+	t.Run("live value of another release", func(t *testing.T) {
+		f := newCompareFixture(t)
+		f.setLive(ManifestFile, strings.Replace(liveManifest, "commit: aaaaaaa0123456789", "commit: ddddddd0123456789", 1), 0o644)
+		f.setStage(ManifestFile, newCommit, 0o644)
+		c := f.mustCompare(true)
+		ch := c.find(ManifestFile, false)
+		if ch == nil || ch.expected || ch.kind != changeChanged || len(ch.diff) < 4 {
+			t.Fatalf("MANIFEST: %+v", ch)
+		}
+		if c.unexpected() != 1 {
+			t.Errorf("%d unexpected", c.unexpected())
+		}
+	})
 }
 
 // TestCompareDiffEscapesControlBytes: every line of a diff and of the list
