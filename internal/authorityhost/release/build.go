@@ -125,7 +125,7 @@ func (o Options) validate() *Refusal {
 	seen := map[string]bool{}
 	for _, b := range o.Bins {
 		name := filepath.Base(b)
-		if !validName(name) {
+		if !switcher.ValidName(name) {
 			return refuse(true, CodeBinName, "")
 		}
 		if seen[name] {
@@ -255,7 +255,7 @@ func sourceItems(src string) (items []item, srcRoot *os.Root, total int64, n int
 			return nil, srcRoot, 0, 0, ioRefusal(err)
 		}
 		for _, e := range ents {
-			if !validPath(e.path) {
+			if !switcher.ValidPath(e.path) {
 				return nil, srcRoot, 0, 0, refuse(false, CodeBadName, "")
 			}
 			switch {
