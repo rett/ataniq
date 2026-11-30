@@ -65,6 +65,25 @@ type comparison struct {
 	newID   string
 	liveID  string // "" when there is no live release (no current)
 	changes []change
+	// explained: the stage's archive has the second builder's SHA-256, so
+	// every change is expected (see comparer.explain).
+	explained bool
+}
+
+// explainedWhy is the reason of a change that only the second builder's
+// matching digest makes expected.
+const explainedWhy = "the archive's sha256 is the second builder's"
+
+// counts is the comparison in one line of numbers, for the summary.
+func (c *comparison) counts() string {
+	n := len(c.changes)
+	switch {
+	case c.explained:
+		return fmt.Sprintf("every change is explained by a matching second build (%d changes, none shown as a diff)", n)
+	case c.liveID == "":
+		return fmt.Sprintf("%d paths, every one new and unexpected: there is no live release", n)
+	}
+	return fmt.Sprintf("%d expected, %d unexpected against the live release %s", n-c.unexpected(), c.unexpected(), c.liveID)
 }
 
 // unexpected is the number of unexpected changes.
@@ -84,9 +103,12 @@ func (c *comparison) unexpected() int {
 // summary line.
 func (c *comparison) lines() []string {
 	var out []string
-	if c.liveID == "" {
+	switch {
+	case c.liveID == "" && c.explained:
+		out = append(out, fmt.Sprintf("stage: no live release (there is no current): every path of %s is new, and explained by a matching second build", c.newID))
+	case c.liveID == "":
 		out = append(out, fmt.Sprintf("stage: no live release (there is no current): every path of %s is new, and unexpected", c.newID))
-	} else {
+	default:
 		out = append(out, fmt.Sprintf("stage: changes of %s against the live release %s: %d expected, %d unexpected", c.newID, c.liveID, len(c.changes)-c.unexpected(), c.unexpected()))
 	}
 	for _, expected := range []bool{true, false} {
@@ -104,7 +126,9 @@ func (c *comparison) lines() []string {
 			}
 		}
 	}
-	if n := c.unexpected(); n == 0 {
+	if n := c.unexpected(); c.explained && n == 0 {
+		out = append(out, "stage: every change is explained by a matching second build")
+	} else if n == 0 {
 		out = append(out, "stage: no unexpected change")
 	} else {
 		out = append(out, fmt.Sprintf("stage: %d unexpected changes: read each one before signing", n))
@@ -170,8 +194,8 @@ func notShownWhole(p, bound string) error {
 // opened or verified, is an error, never a first release.
 //
 // secondBuilder says that the SHA-256 of the stage's archive is the one the
-// second builder gave (Stage compares them); then a changed file of bin/ is
-// expected (see compareReleases).
+// second builder gave (Stage compares them); then every change is expected
+// (see compareReleases).
 //
 // releases/ must be open (openReleases). The work counts against the
 // switch's budget, s.budget, or a new one of the configured limits.
@@ -210,10 +234,15 @@ func (s *Switcher) compareWithCurrent(staged *release, secondBuilder bool) (*com
 //     commit line that starts with the short commit of the release id); a
 //     file of
 //     etc/systemd/ that is byte-equal to the live one once every live
-//     release id in it is replaced by the stage's id; and, only when
+//     release id in it is replaced by the stage's id; and, when
 //     secondBuilder says that the archive's SHA-256 is the second
-//     builder's, a changed file of bin/.
-//   - Unexpected: every other file or folder that is added, removed or
+//     builder's, every change: the archive is then byte for byte what
+//     the tagged source builds, so its programs, scripts, units and
+//     MANIFEST are explained by the source. An expected change needs no
+//     diff and is shown none, so no bound of a diff can fail such a
+//     comparison.
+//   - Unexpected, without a matching second build: every other file or
+//     folder that is added, removed or
 //     changed, a change of the execute bits alone (the only mode the import
 //     keeps), and any other change of MANIFEST. A file of bin/ is never
 //     shown, only said to be changed. An unexpected text file of etc/,
@@ -253,14 +282,16 @@ type node struct {
 }
 
 func (c *comparer) run() (*comparison, error) {
-	cmp := &comparison{newID: c.staged.id.Name}
+	cmp := &comparison{newID: c.staged.id.Name, explained: c.secondBuilder}
 	newSums, newTree, err := c.scan(c.staged)
 	if err != nil {
 		return nil, fmt.Errorf("the stage: %w", err)
 	}
 	if c.live == nil {
 		for _, p := range sortedKeys(newTree) {
-			cmp.changes = append(cmp.changes, change{path: p, kind: changeAdded, folder: newTree[p].folder, why: "no live release to compare with"})
+			ch := change{path: p, kind: changeAdded, folder: newTree[p].folder, why: "no live release to compare with"}
+			c.explain(&ch)
+			cmp.changes = append(cmp.changes, ch)
 		}
 		return cmp, nil
 	}
@@ -289,7 +320,8 @@ func (c *comparer) run() (*comparison, error) {
 			// A folder in one and a file in the other: the one is
 			// removed, the other added.
 			gone := change{path: p, kind: changeRemoved, folder: ln.folder}
-			if !gone.folder {
+			c.explain(&gone)
+			if !gone.folder && !gone.expected {
 				if err := c.attachDiff(&gone, liveSums[p], ""); err != nil {
 					return nil, err
 				}
@@ -318,6 +350,7 @@ func (c *comparer) run() (*comparison, error) {
 		if !differs {
 			continue
 		}
+		c.explain(&ch)
 		if !ch.expected && !ch.folder && ch.kind != changeMode {
 			if err := c.attachDiff(&ch, liveSums[p], newSums[p]); err != nil {
 				return nil, err
@@ -352,7 +385,7 @@ func (c *comparer) both(p string, ln, nn node, liveSum, newSum string) (change, 
 		expected, why, err = c.unitExpected(p, liveSum, newSum)
 	case strings.HasPrefix(p, "bin/"):
 		if c.secondBuilder {
-			expected, why = true, "the archive's sha256 is the second builder's"
+			expected, why = true, explainedWhy
 		} else {
 			why = "a program: not shown"
 		}
@@ -367,6 +400,21 @@ func (c *comparer) both(p string, ln, nn node, liveSum, newSum string) (change, 
 	}
 	ch.why = why
 	return ch, true, nil
+}
+
+// explain makes the change ch expected when the stage's archive has the
+// second builder's SHA-256 (secondBuilder), saying why; it changes nothing
+// otherwise, or of a change that is expected already.
+func (c *comparer) explain(ch *change) {
+	if !c.secondBuilder || ch.expected {
+		return
+	}
+	ch.expected = true
+	if ch.why == "" {
+		ch.why = explainedWhy
+	} else {
+		ch.why += "; " + explainedWhy
+	}
 }
 
 func execWord(exec bool) string {

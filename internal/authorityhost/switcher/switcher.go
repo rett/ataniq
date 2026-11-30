@@ -111,8 +111,9 @@ type Config struct {
 	// digits (--second-builder-digest HEX). The stage compares it with the
 	// SHA-256 of the archive it read and fails with
 	// CodeBuilderDigestMismatch when they differ; only when they are equal
-	// does the comparison with the live release count a changed file of
-	// bin/ as expected.
+	// does the comparison with the live release count every change as
+	// expected (the archive is what the tagged source builds), with no
+	// diff shown or needed.
 	SecondBuilderDigest string
 }
 

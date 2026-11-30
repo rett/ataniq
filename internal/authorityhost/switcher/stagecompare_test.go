@@ -51,6 +51,9 @@ func TestStageComparison(t *testing.T) {
 	if i := lineIndex(e.last, "stage: summary of "+rel3+", as copied into "+filepath.Join(e.stageParent(), e.stages()[0])); i <= last {
 		t.Errorf("the summary does not follow the comparison:\n%s", e.last)
 	}
+	if lineIndex(e.last, "  changes:          1 expected, 1 unexpected against the live release "+rel2) <= last {
+		t.Errorf("the summary does not count the changes:\n%s", e.last)
+	}
 
 	if code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
 		t.Fatalf("stage from the archive with the second builder's digest: exit %d", code)
@@ -59,7 +62,8 @@ func TestStageComparison(t *testing.T) {
 		"stage: the archive's sha256 is the second builder's, as --second-builder-digest gives it",
 		"stage: changes of " + rel3 + " against the live release " + rel2 + ": 2 expected, 0 unexpected",
 		"  expected    changed bin/app: the archive's sha256 is the second builder's",
-		"stage: no unexpected change",
+		"stage: every change is explained by a matching second build",
+		"  changes:          every change is explained by a matching second build (2 changes, none shown as a diff)",
 		"  digest:           sha256 " + sha256Hex(data) + " of the archive, " + strconv.Itoa(len(data)) + " bytes, the second builder's, as --second-builder-digest gives it",
 	} {
 		if lineIndex(e.last, want) < 0 {
@@ -158,7 +162,10 @@ func TestStageComparisonFails(t *testing.T) {
 // TestStageComparisonCut: a diff that cannot be shown whole (here a shipped
 // text file replaced by as many different lines, past the comparison's
 // cells) fails the stage with compare-failed, naming the path and the
-// bound, before the summary: no digest is printed and no copy is kept.
+// bound, before the summary: no digest is printed and no copy is kept. The
+// same release from its archive fails the same way without the second
+// builder's digest, and with it stages: the file is expected, shown
+// without a diff, and the summary says every change is explained.
 func TestStageComparisonCut(t *testing.T) {
 	e := active(t)
 	var live, staged strings.Builder
@@ -193,6 +200,29 @@ func TestStageComparisonCut(t *testing.T) {
 	}
 	if e.outside() != before {
 		t.Errorf("stage changed something outside its stage folder")
+	}
+
+	archive, data := e.archiveOf(in)
+	if code := e.stage("0005-eeeeeee", archive); code != ExitFailed || !strings.Contains(e.last, "stage: FAILED: "+CodeCompareFailed+": ") {
+		t.Fatalf("the archive without a second build: exit %d\n%s", code, e.last)
+	}
+	if code := e.stage("0005-eeeeeee", archive, func(c *Config) { c.SecondBuilderDigest = sha256Hex(data) }); code != ExitOK {
+		t.Fatalf("the archive with the second builder's digest: exit %d\n%s", code, e.last)
+	}
+	for _, want := range []string{
+		"  expected    changed share/ah-fetch: the archive's sha256 is the second builder's",
+		"stage: every change is explained by a matching second build",
+		"  changes:          every change is explained by a matching second build (",
+	} {
+		if !strings.Contains(e.last, want) {
+			t.Errorf("the output lacks %q:\n%s", want, e.last)
+		}
+	}
+	if strings.Contains(e.last, "--- live/share/ah-fetch") || strings.Contains(e.last, "a0\n") || strings.Contains(e.last, "unexpected  ") {
+		t.Errorf("an explained change was shown as a diff or unexpected:\n%s", e.last)
+	}
+	if got := e.stages(); len(got) != 1 {
+		t.Errorf("stages %v", got)
 	}
 }
 

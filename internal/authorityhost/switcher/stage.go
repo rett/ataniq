@@ -48,7 +48,9 @@ const maxSummaryUnits = 8
 // HEX), which a stage from an archive alone takes, is the SHA-256 of the
 // archive the stage read: the stage compares the two itself, as soon as the
 // archive is read, and fails with CodeBuilderDigestMismatch when they
-// differ. A comparison that cannot be made whole or shown whole fails the
+// differ. With a match every change is expected and shown without a diff
+// (the archive is what the tagged source builds); the summary says which
+// applied. A comparison that cannot be made whole or shown whole fails the
 // stage like any other step, before anything is signed.
 //
 // It takes the switch lock shared and opens releases/ to read it only. It
@@ -240,7 +242,7 @@ func (s *Switcher) Stage(arg string) int {
 	if err != nil {
 		return s.stageFailed(err)
 	}
-	if err := s.stageSummary(rel, stagePath, highest, read); err != nil {
+	if err := s.stageSummary(rel, stagePath, highest, read, cmp); err != nil {
 		return s.stageFailed(failf(CodeIOError, "the summary could not be shown: %s", q(err.Error())))
 	}
 	kept = true
@@ -383,7 +385,7 @@ func printable(name string, data []byte) error {
 // archive (read not nil) of the archive, which the owner compares with a
 // second build. Each line is written and flushed; one that cannot be is an
 // incomplete stage.
-func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, read *archiveRead) error {
+func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, read *archiveRead, cmp *comparison) error {
 	m := rel.manifest
 	counter := fmt.Sprintf("%d, above the highest ever attempted, %d", rel.id.Counter, highest)
 	if rel.id.Counter-highest > MaxCounterStep {
@@ -418,6 +420,7 @@ func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, 
 		fmt.Sprintf("  files:            %d, each listed in %s with its SHA-256", rel.files, SumsFile),
 		fmt.Sprintf("  services:         %s", units),
 		fmt.Sprintf("  commands:         %d validators, %d reloads, %d health checks, %d stops", len(rel.validators), len(rel.reloads), len(rel.health), len(rel.stops)),
+		fmt.Sprintf("  changes:          %s", cmp.counts()),
 	}
 	if read != nil {
 		second := "the one a second build is compared with"

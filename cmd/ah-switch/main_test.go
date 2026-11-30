@@ -270,7 +270,7 @@ func TestStageFromArchive(t *testing.T) {
 	// the archive's own passes, any other fails the stage, and one that
 	// is not 64 lowercase hex digits is a usage error.
 	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", hex.EncodeToString(archiveDigest[:]))
-	if code != switcher.ExitOK || !strings.Contains(out, "stage: the archive's sha256 is the second builder's") {
+	if code != switcher.ExitOK || !strings.Contains(out, "stage: the archive's sha256 is the second builder's") || !strings.Contains(out, "every path of 0001-aaaaaaa is new, and explained by a matching second build") {
 		t.Fatalf("--second-builder-digest of the archive: exit %d\n%s%s", code, out, errOut)
 	}
 	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive, "--second-builder-digest", anyDigest)

@@ -20,5 +20,9 @@
   takes the SHA-256 a second builder printed for the archive (64 lowercase
   hex digits); the stage compares it with the archive's own as soon as it
   has read the archive and fails with `builder-digest-mismatch`, naming
-  both, when they differ. Only when they are equal is a changed program of
-  `bin/` an expected change.
+  both, when they differ. When they are equal the archive is byte for byte
+  what the tagged source builds, so every change (a program, a script, a
+  unit, `MANIFEST`, a path added or removed) is expected and shown without
+  a diff, and no bound of a diff can fail the stage; its last line and the
+  summary's `changes:` line say that every change is explained by a
+  matching second build, where otherwise they give the counts.
