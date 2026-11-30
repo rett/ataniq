@@ -2,16 +2,19 @@
 // release folder under /opt/authority-host/releases, rolls back to the previous
 // one, or shows the state. See deploy/authority-host/README.md.
 //
-// stage copies an incoming release folder into a new root-owned folder of
-// /var/lib/authority-host/stage with the switch's import, checks that copy
-// (names, sums, no signature brought with it, MANIFEST against the typed ID,
-// the command lists, the units' environment, the counter) and prints a
-// summary and the SHA-256 of its SHA256SUMS; it runs, signs and switches
-// nothing, and never makes the state folder, a journal or an import record.
+// stage copies an incoming release folder, or a release archive ID.tar of
+// ah-release build (a regular file, read in Go and refused unless it is in
+// the builder's canonical form), into a new root-owned folder of
+// /var/lib/authority-host/stage with the switch's import rules, checks that
+// copy (names, modes, sums, no signature brought with it, MANIFEST against
+// the typed ID, the command lists, the units' environment, the counter) and
+// prints a summary and the SHA-256 of its SHA256SUMS, and for an archive
+// the archive's SHA-256; it runs, signs and switches nothing, and never
+// makes the state folder, a journal or an import record.
 //
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
 //	ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] --rollback-to previous
-//	ah-switch [--root DIR] stage ID --from INCOMING_DIR [--counter-jump N]
+//	ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N]
 //	ah-switch [--root DIR] status
 //	ah-switch [--root DIR [--allow-exec]] boot
 //	ah-switch [--root DIR [--allow-exec]] [--dry] recover --counter N
@@ -49,7 +52,7 @@ func main() {
 
 const usage = `usage: ah-switch [--root DIR [--allow-exec]] [--dry] [--mode manual|signed] [--noaicheck PATH] [--from INCOMING_DIR] [--counter-jump N] ID
        ah-switch [--root DIR [--allow-exec]] [--dry] [--mode ...] [--noaicheck PATH] --rollback-to previous
-       ah-switch [--root DIR] stage ID --from INCOMING_DIR [--counter-jump N]
+       ah-switch [--root DIR] stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N]
        ah-switch [--root DIR] status
        ah-switch [--root DIR [--allow-exec]] boot
        ah-switch [--root DIR [--allow-exec]] [--dry] recover --counter N
@@ -69,7 +72,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	mode := fs.String("mode", "", "manual (SHA256SUMS only) or signed (also SHA256SUMS.sig); default and minimum: the switch policy's")
 	noai := fs.String("noaicheck", "", "the no-AI check program instead of the release's bin/ah-noaicheck: an absolute path on the host (below --root), root-owned and protected, bound by its SHA-256; refused under sudo")
 	rollback := fs.String("rollback-to", "", "previous: go back to the release previous points at")
-	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first; stage: the folder to copy the release from")
+	from := fs.String("from", "", "import the release from this incoming folder into releases/ID first; stage: the folder or release archive (ID.tar) to copy the release from")
 	counter := fs.Uint64("counter", 0, "recover: the highest counter this host ever switched to")
 	counterJump := fs.Uint64("counter-jump", 0, "a switch or stage: the release's own counter, when it is more than 8 above the highest ever attempted (a jump the owner names)")
 	stopped := fs.Bool("services-stopped", false, "recover: the decision services are stopped (settles a switch whose stop commands failed)")
@@ -202,14 +205,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(pos) > 0 && pos[0] == "stage" {
 		for _, name := range []string{"dry", "mode", "noaicheck", "allow-exec", "rollback-to"} {
 			if set[name] {
-				return bad("stage takes only --root, --from INCOMING_DIR and --counter-jump N")
+				return bad("stage takes only --root, --from INCOMING_DIR|ARCHIVE.tar and --counter-jump N")
 			}
 		}
 		switch {
 		case len(pos) != 2:
-			return bad("stage takes one release id: stage ID --from INCOMING_DIR")
+			return bad("stage takes one release id: stage ID --from INCOMING_DIR|ARCHIVE.tar")
 		case !set["from"] || *from == "":
-			return bad("stage needs --from INCOMING_DIR: the folder to copy the release from")
+			return bad("stage needs --from INCOMING_DIR|ARCHIVE.tar: the folder or release archive to copy the release from")
 		case set["counter-jump"] && *counterJump == 0:
 			return bad("--counter-jump needs the release's counter")
 		}

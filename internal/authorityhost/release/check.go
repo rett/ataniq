@@ -130,7 +130,7 @@ func Check(dir string, o CheckOptions) []Finding {
 func (c *checker) shape(ents []entry) map[string]entry {
 	files := map[string]entry{}
 	for _, e := range ents {
-		if !validPath(e.path) {
+		if !switcher.ValidPath(e.path) {
 			c.add(CodeBadName, "")
 			continue
 		}

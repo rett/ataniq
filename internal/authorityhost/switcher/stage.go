@@ -22,10 +22,14 @@ const StageDir = "stage"
 // maxSummaryUnits bounds the services the summary of a stage names.
 const maxSummaryUnits = 8
 
-// Stage copies the release named id from the incoming folder cfg.From into
-// a new folder of StageDir with the switch's own import (new root-owned
-// inodes, folders and regular files only, read-only once checked) and
-// checks only that copy: the names and sums (SHA256SUMS lists every file,
+// Stage copies the release named id from cfg.From into a new folder of
+// StageDir and checks only that copy. cfg.From is an incoming folder,
+// copied with the switch's own import (new root-owned inodes, folders and
+// regular files only, read-only once checked), or a release archive, a
+// regular file in the canonical form ah-release build writes, which is
+// read in Go and extracted with the same rules for new files
+// (extractArchive refuses anything but that form, and the archive's
+// SHA-256 is its digest). The copy is then checked the same way for both: the names and sums (SHA256SUMS lists every file,
 // and every file matches), no SHA256SUMS.sig brought with it (the owner
 // signs on this host, after the stage), MANIFEST and SHA256SUMS in
 // printable ASCII, MANIFEST describing id, the command lists and their
@@ -33,8 +37,9 @@ const maxSummaryUnits = 8
 // (counterAllowed: above the highest and every counter this host shows, a
 // jump only as cfg.CounterJump names it; a missing highest-counter is 0 only
 // when there is no current). It then prints a one-screen summary, every
-// value of the release quoted by q, and the SHA-256 of the copy's
-// SHA256SUMS, the bytes a signature covers.
+// value of the release quoted by q, the SHA-256 of the copy's SHA256SUMS,
+// the bytes a signature covers, and for an archive the archive's SHA-256,
+// the digest a second build is compared with.
 //
 // It takes the switch lock shared and opens releases/ to read it only. It
 // never creates the state folder, a lock file, a journal, deploy.json or an
@@ -49,13 +54,13 @@ func (s *Switcher) Stage(arg string) int {
 		s.errorf("--root %s is not an absolute path", q(s.cfg.Root))
 		return ExitUsage
 	case s.cfg.From == "":
-		s.errorf("stage needs --from DIR: the folder to copy the release from")
+		s.errorf("stage needs --from DIR or --from FILE.tar: the folder or release archive to copy the release from")
 		return ExitUsage
 	case !filepath.IsAbs(s.cfg.From):
 		s.errorf("--from %s is not an absolute path", q(s.cfg.From))
 		return ExitUsage
 	case s.cfg.Dry || s.cfg.Mode != "" || s.cfg.NoAICheck != "" || s.cfg.AllowExec:
-		s.errorf("stage takes only --root, --from DIR and --counter-jump N")
+		s.errorf("stage takes only --root, --from DIR or FILE.tar and --counter-jump N")
 		return ExitUsage
 	}
 	id, err := ParseID(arg)
@@ -108,16 +113,34 @@ func (s *Switcher) Stage(arg string) int {
 	}
 	defer parent.Close()
 	parentPath := filepath.Join(s.stateDir(), StageDir)
-	src, err := openIncoming(s.cfg.From)
-	if err != nil {
-		return s.stageFailed(err)
-	}
-	defer src.Close()
-	if err := s.incomingApart(s.cfg.From, src); err != nil {
-		return s.stageFailed(err)
-	}
-	if err := incomingApartFrom(s.cfg.From, src, parentPath, parent); err != nil {
-		return s.stageFailed(err)
+	// An archive is a regular file; anything else is opened as a folder,
+	// which refuses what is neither.
+	var src *os.Root
+	var archive *os.File
+	if seen, err := os.Lstat(s.cfg.From); err == nil && seen.Mode().IsRegular() {
+		if archive, err = openArchive(s.cfg.From, seen); err != nil {
+			return s.stageFailed(err)
+		}
+		defer archive.Close()
+		for _, d := range []struct {
+			path string
+			root *os.Root
+		}{{filepath.Join(s.base(), "releases"), s.relRoot}, {parentPath, parent}} {
+			if err := archiveApart(s.cfg.From, d.path, d.root); err != nil {
+				return s.stageFailed(err)
+			}
+		}
+	} else {
+		if src, err = openIncoming(s.cfg.From); err != nil {
+			return s.stageFailed(err)
+		}
+		defer src.Close()
+		if err := s.incomingApart(s.cfg.From, src); err != nil {
+			return s.stageFailed(err)
+		}
+		if err := incomingApartFrom(s.cfg.From, src, parentPath, parent); err != nil {
+			return s.stageFailed(err)
+		}
 	}
 
 	// The copy: a new folder of the stage folder, the only one this stage
@@ -142,11 +165,21 @@ func (s *Switcher) Stage(arg string) int {
 		return s.stageFailed(err)
 	}
 	defer dst.Close()
-	files, err := s.importTree(src, dst)
-	if err != nil {
-		return s.stageFailed(err)
+	var read *archiveRead
+	if archive != nil {
+		got, err := s.extractArchive(archive, dst)
+		if err != nil {
+			return s.stageFailed(err)
+		}
+		read = &got
+		s.printf("stage: %d files of the archive %s extracted into %s; the archive is canonical, %d bytes of sha256 %s", got.files, q(s.cfg.From), q(stagePath), got.bytes, got.sum)
+	} else {
+		files, err := s.importTree(src, dst)
+		if err != nil {
+			return s.stageFailed(err)
+		}
+		s.printf("stage: %d files of %s copied into %s", files, q(s.cfg.From), q(stagePath))
 	}
-	s.printf("stage: %d files of %s copied into %s", files, q(s.cfg.From), q(stagePath))
 
 	// The checks, on the copy only.
 	relDir := filepath.Join(s.base(), "releases", id.Name)
@@ -166,7 +199,7 @@ func (s *Switcher) Stage(arg string) int {
 	if err != nil {
 		return s.stageFailed(err)
 	}
-	if err := s.stageSummary(rel, stagePath, highest); err != nil {
+	if err := s.stageSummary(rel, stagePath, highest, read); err != nil {
 		return s.stageFailed(failf(CodeIOError, "the summary could not be shown: %s", q(err.Error())))
 	}
 	kept = true
@@ -304,9 +337,11 @@ func printable(name string, data []byte) error {
 
 // stageSummary prints the summary of a stage that passed, one screen: what
 // MANIFEST says, the counter, the files, services and commands, and the
-// digest to compare and sign. Each line is written and flushed; one that
-// cannot be is an incomplete stage.
-func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64) error {
+// digests: of SHA256SUMS, which the owner signs, and for a stage from an
+// archive (read not nil) of the archive, which the owner compares with a
+// second build. Each line is written and flushed; one that cannot be is an
+// incomplete stage.
+func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64, read *archiveRead) error {
 	m := rel.manifest
 	counter := fmt.Sprintf("%d, above the highest ever attempted, %d", rel.id.Counter, highest)
 	if rel.id.Counter-highest > MaxCounterStep {
@@ -341,9 +376,15 @@ func (s *Switcher) stageSummary(rel *release, stagePath string, highest uint64) 
 		fmt.Sprintf("  files:            %d, each listed in %s with its SHA-256", rel.files, SumsFile),
 		fmt.Sprintf("  services:         %s", units),
 		fmt.Sprintf("  commands:         %d validators, %d reloads, %d health checks, %d stops", len(rel.validators), len(rel.reloads), len(rel.health), len(rel.stops)),
-		fmt.Sprintf("  digest:           sha256 %s of %s, the bytes a signature covers", sumOf(rel.sums), SumsFile),
-		fmt.Sprintf("result: staged in %s; nothing was run, signed or switched", q(stagePath)),
 	}
+	if read != nil {
+		lines = append(lines,
+			fmt.Sprintf("  digest:           sha256 %s of the archive, %d bytes, the one a second build is compared with", read.sum, read.bytes),
+			fmt.Sprintf("  sums digest:      sha256 %s of %s, the bytes a signature covers", sumOf(rel.sums), SumsFile))
+	} else {
+		lines = append(lines, fmt.Sprintf("  digest:           sha256 %s of %s, the bytes a signature covers", sumOf(rel.sums), SumsFile))
+	}
+	lines = append(lines, fmt.Sprintf("result: staged in %s; nothing was run, signed or switched", q(stagePath)))
 	for _, l := range lines {
 		if err := s.emit("%s", l); err != nil {
 			return err

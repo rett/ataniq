@@ -151,7 +151,7 @@ func TestStageUsage(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Errorf("a usage error wrote into the root: %v, %v", entries, err)
 	}
-	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR [--counter-jump N]") {
+	if code, out, _ := call("--help"); code != switcher.ExitOK || !strings.Contains(out, "stage ID --from INCOMING_DIR|ARCHIVE.tar [--counter-jump N]") {
 		t.Errorf("--help: exit %d, %q", code, out)
 	}
 }
@@ -208,6 +208,87 @@ func TestStageFrom(t *testing.T) {
 	if code, out, errOut := call("--root", root, "--allow-exec", "--from", staged, "0001-aaaaaaa"); code != switcher.ExitOK {
 		t.Fatalf("switch from the stage: exit %d\n%s%s", code, out, errOut)
 	}
+}
+
+// TestStageFromArchive: stage --from FILE.tar reads a release archive in
+// the canonical form, stages it and prints the archive's SHA-256 as its
+// digest beside the SHA-256 of SHA256SUMS; a byte after its end is refused
+// and keeps nothing.
+func TestStageFromArchive(t *testing.T) {
+	root := t.TempDir()
+	t.Cleanup(func() { makeWritableAll(root) })
+	os.MkdirAll(filepath.Join(root, switcher.BaseDir, "releases"), 0o755)
+	os.MkdirAll(filepath.Join(root, switcher.StateDir), 0o755)
+	health := filepath.Join(t.TempDir(), "health")
+	write(t, health, "#!/bin/sh\nexit 0\n", 0o755)
+	hostStops(t, root, health)
+	incoming := t.TempDir()
+	dir := filepath.Join(incoming, "0001-aaaaaaa")
+	releaseIn(t, dir, "0001-aaaaaaa", 1, health)
+	archive := filepath.Join(incoming, "0001-aaaaaaa.tar")
+	data := archiveOf(t, dir)
+	write(t, archive, string(data)+"x", 0o644)
+	stage := filepath.Join(root, switcher.StateDir, switcher.StageDir)
+
+	code, out, errOut := call("--root", root, "stage", "0001-aaaaaaa", "--from", archive)
+	if code != switcher.ExitFailed || !strings.Contains(out, "stage: FAILED: archive-invalid: bytes follow the two zero blocks") {
+		t.Fatalf("trailing byte: exit %d\n%s%s", code, out, errOut)
+	}
+	if ents, err := os.ReadDir(stage); err != nil || len(ents) != 0 {
+		t.Fatalf("a refused stage kept %v (%v)", ents, err)
+	}
+
+	write(t, archive, string(data), 0o644)
+	code, out, errOut = call("--root", root, "stage", "0001-aaaaaaa", "--from", archive)
+	if code != switcher.ExitOK {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+	sums, _ := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	sumsDigest, archiveDigest := sha256.Sum256(sums), sha256.Sum256(data)
+	for _, want := range []string{
+		"  digest:           sha256 " + hex.EncodeToString(archiveDigest[:]) + " of the archive, " + strconv.Itoa(len(data)) + " bytes",
+		"  sums digest:      sha256 " + hex.EncodeToString(sumsDigest[:]) + " of SHA256SUMS, the bytes a signature covers",
+		"result: staged in " + stage + "/0001-aaaaaaa.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// archiveOf is the canonical release archive of the folder dir.
+func archiveOf(t *testing.T, dir string) []byte {
+	t.Helper()
+	var paths []string
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && p != dir {
+			rel, _ := filepath.Rel(dir, p)
+			paths = append(paths, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	sort.Strings(paths)
+	var b strings.Builder
+	aw := switcher.NewArchiveWriter(&b)
+	for _, p := range paths {
+		info, err := os.Lstat(filepath.Join(dir, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.IsDir() {
+			err = aw.Folder(p)
+		} else if err = aw.File(p, info.Size()); err == nil {
+			data, _ := os.ReadFile(filepath.Join(dir, p))
+			_, err = aw.Write(data)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := aw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return []byte(b.String())
 }
 
 func TestStatusOfEmptyRoot(t *testing.T) {

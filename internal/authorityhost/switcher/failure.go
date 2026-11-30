@@ -67,6 +67,10 @@ const (
 	CodeStopFailed         = "stop-failed"         // a stop command did not exit 0
 	CodeProvenanceMissing  = "provenance-missing"  // a release folder without the record of the import that made it
 	CodeProvenanceMismatch = "provenance-mismatch" // a release folder that is not the tree its import made
+	CodeBadName            = "bad-name"            // a path of a release breaks the path rules (ValidPath, WithinDepth)
+	CodeEmptyFolder        = "empty-folder"        // a folder of a release other than bin, etc and share holds nothing
+	CodeArchiveInvalid     = "archive-invalid"     // a release archive is not in the canonical form ah-release build writes
+	CodeBadMode            = "bad-mode"            // a file of a release outside bin/ has an execute bit
 )
 
 // failure is an error with a stable code and a detail made only of fixed
@@ -97,6 +101,16 @@ func codeOf(err error) (string, string) {
 		return f.code, f.detail
 	}
 	return CodeIOError, q(err.Error())
+}
+
+// FailureCode is the code of err when it is a failure of this package (an
+// error of ArchiveWriter, say), and "" for any other error.
+func FailureCode(err error) string {
+	var f *failure
+	if errors.As(err, &f) {
+		return f.code
+	}
+	return ""
 }
 
 // maxField bounds an identifier in output and in deploy.json.
