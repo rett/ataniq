@@ -282,6 +282,26 @@ func TestBuildRefusals(t *testing.T) {
 		{"path over 255 bytes", func(t *testing.T, o *Options) {
 			writeTestFile(t, filepath.Join(o.Src, longPath(101)), "x", 0o644)
 		}, CodeBadName, false},
+		{"path that does not fit a USTAR header", func(t *testing.T, o *Options) {
+			writeTestFile(t, filepath.Join(o.Src, "share", strings.Repeat("n", 101)), "x", 0o644)
+		}, CodeBadName, false},
+		{"folder 17 names deep", func(t *testing.T, o *Options) {
+			writeTestFile(t, filepath.Join(o.Src, "etc", strings.Repeat("d/", 16), "x"), "x", 0o644)
+		}, CodeBadName, false},
+		{"binary name over 100 bytes", func(t *testing.T, o *Options) {
+			p := filepath.Join(t.TempDir(), strings.Repeat("b", 101))
+			writeTestFile(t, p, "x", 0o755)
+			o.Bins = append(o.Bins, p)
+		}, CodeBinName, true},
+		{"empty folder in etc", func(t *testing.T, o *Options) {
+			os.MkdirAll(filepath.Join(o.Src, "etc/nftables/empty"), 0o755)
+		}, CodeEmptyFolder, false},
+		{"release archive exists", func(t *testing.T, o *Options) {
+			writeTestFile(t, filepath.Join(o.Out, "0007-0123456.tar"), "x", 0o644)
+		}, CodeExists, false},
+		{"a partial archive left", func(t *testing.T, o *Options) {
+			writeTestFile(t, filepath.Join(o.Out, ".0007-0123456.tar.partial"), "x", 0o644)
+		}, CodeExists, false},
 		{"release folder exists", func(t *testing.T, o *Options) {
 			os.MkdirAll(filepath.Join(o.Out, "0007-0123456"), 0o755)
 		}, CodeExists, false},
@@ -344,13 +364,12 @@ func TestBuildKeepsAnExistingRelease(t *testing.T) {
 // longPath is a path in share/ of 154 bytes, a slash and n bytes: 255
 // bytes for n 100, the switch's limit.
 func longPath(n int) string {
-	return "share/" + strings.Repeat("a", 128) + "/" + strings.Repeat("b", 19) + "/" + strings.Repeat("c", n)
+	return "share/" + strings.Repeat("a", 100) + "/" + strings.Repeat("b", 47) + "/" + strings.Repeat("c", n)
 }
 
 func TestBuildCopiesDeepTrees(t *testing.T) {
 	src := staticSrc(t)
 	writeTestFile(t, filepath.Join(src, "etc/systemd/system/app.service.d/10-x.conf"), "[Service]\n", 0o644)
-	os.MkdirAll(filepath.Join(src, "etc/nftables/empty"), 0o755)
 	if p := longPath(100); len(p) != switcher.MaxPath {
 		t.Fatalf("longPath(100) is %d bytes", len(p))
 	}
@@ -361,7 +380,7 @@ func TestBuildCopiesDeepTrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(o.Out, id)
-	for _, p := range []string{"etc/systemd/system/app.service.d/10-x.conf", "etc/nftables/empty", longPath(100)} {
+	for _, p := range []string{"etc/systemd/system/app.service.d/10-x.conf", longPath(100)} {
 		if _, err := os.Lstat(filepath.Join(dir, p)); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}

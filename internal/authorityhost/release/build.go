@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -125,7 +126,7 @@ func (o Options) validate() *Refusal {
 	seen := map[string]bool{}
 	for _, b := range o.Bins {
 		name := filepath.Base(b)
-		if !switcher.ValidName(name) {
+		if !switcher.ValidName(name) || !switcher.ValidPath("bin/"+name) {
 			return refuse(true, CodeBinName, "")
 		}
 		if seen[name] {
@@ -167,34 +168,61 @@ type item struct {
 	data []byte // content made by the builder itself, when root is nil
 }
 
-// Build makes the release folder Out/<id> and returns its id and the number
-// of files in it. It refuses, before it writes anything, a counter below 1,
-// a commit or value with characters the switch's MANIFEST would not read, a
-// missing required binary, an output folder that exists already, and any
-// name, link, fifo, device or socket in the source's etc/ and share/ it
-// cannot copy as a plain folder or file. The folder is made beside its final
-// place and renamed into it, so a failed build leaves nothing under the id.
+// Built is what BuildRelease made.
+type Built struct {
+	// ID is the release's id; Files the number of files of its folder
+	// Out/<id>, MANIFEST and SHA256SUMS included.
+	ID    string
+	Files int
+	// Archive is the release archive Out/<id>.tar, ArchiveSum its SHA-256
+	// in hex and ArchiveBytes its size.
+	Archive      string
+	ArchiveSum   string
+	ArchiveBytes int64
+}
+
+// Build is BuildRelease, returning the id and the number of files.
+func Build(o Options) (string, int, error) {
+	b, err := BuildRelease(o)
+	return b.ID, b.Files, err
+}
+
+// BuildRelease makes the release folder Out/<id> and, beside it, its
+// release archive Out/<id>.tar (see writeArchive). It refuses, before it
+// writes anything, a counter below 1, a commit or value with characters the
+// switch's MANIFEST would not read, a missing required binary, a release
+// folder or archive that exists already, and any name, path, link, fifo,
+// device, socket or empty folder in the source's etc/ and share/ it cannot
+// ship as a plain folder or file (the path rules are the switch's,
+// switcher.ValidPath and switcher.WithinDepth, and no folder but bin, etc
+// and share may be empty). The folder and the archive are made beside their
+// final places and renamed into them, so a failed build leaves nothing
+// under the id.
 //
 // Folders are 0755 and files 0644 (0755 for bin/*); no link, owner or time
 // of the source is carried, and the content holds no time, so the same
-// input makes the same bytes. In the files of etc/systemd every
-// ReleasePlaceholder becomes /opt/authority-host/releases/<id>; such a file
-// is read whole, and one over 4 MiB is refused (too-large).
-func Build(o Options) (string, int, error) {
+// input makes the same bytes, in the folder and in the archive. In the
+// files of etc/systemd every ReleasePlaceholder becomes
+// /opt/authority-host/releases/<id>; such a file is read whole, and one
+// over 4 MiB is refused (too-large).
+func BuildRelease(o Options) (Built, error) {
 	if r := o.validate(); r != nil {
-		return "", 0, r
+		return Built{}, r
 	}
 	id := o.ID()
 	if err := os.MkdirAll(o.Out, 0o755); err != nil {
 		r := ioRefusal(err)
 		r.Finding.Code = CodeOut
-		return "", 0, r
+		return Built{}, r
 	}
 	final := filepath.Join(o.Out, id)
-	if _, err := os.Lstat(final); err == nil {
-		return "", 0, refuse(false, CodeExists, id)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", 0, ioRefusal(err)
+	archive := final + switcher.ArchiveSuffix
+	for _, p := range []string{final, archive} {
+		if _, err := os.Lstat(p); err == nil {
+			return Built{}, refuse(false, CodeExists, filepath.Base(p))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return Built{}, ioRefusal(err)
+		}
 	}
 
 	items, closers, err := plan(o)
@@ -204,40 +232,61 @@ func Build(o Options) (string, int, error) {
 		}
 	}()
 	if err != nil {
-		return "", 0, err
+		return Built{}, err
 	}
 
 	stage := filepath.Join(o.Out, "."+id+".partial")
+	partialArchive := filepath.Join(o.Out, "."+id+switcher.ArchiveSuffix+".partial")
+	if _, err := os.Lstat(partialArchive); err == nil {
+		return Built{}, refuse(false, CodeExists, filepath.Base(partialArchive))
+	}
 	if err := os.Mkdir(stage, 0o755); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return "", 0, refuse(false, CodeExists, "."+id+".partial")
+			return Built{}, refuse(false, CodeExists, "."+id+".partial")
 		}
-		return "", 0, ioRefusal(err)
+		return Built{}, ioRefusal(err)
 	}
-	ok := false
+	ok, madeArchive := false, false
 	defer func() {
 		if !ok {
 			os.RemoveAll(stage)
+			if madeArchive {
+				os.Remove(partialArchive)
+				os.Remove(archive)
+			}
 		}
 	}()
 	if err := os.Chmod(stage, 0o755); err != nil {
-		return "", 0, ioRefusal(err)
+		return Built{}, ioRefusal(err)
 	}
 	files, err := write(stage, o, items)
 	if err != nil {
-		return "", 0, err
+		return Built{}, err
+	}
+	sum, size, err := writeArchive(stage, partialArchive)
+	if r, refused := err.(*Refusal); refused && r.Code == CodeExists {
+		return Built{}, refuse(false, CodeExists, filepath.Base(partialArchive))
+	}
+	madeArchive = true
+	if err != nil {
+		return Built{}, err
+	}
+	if err := os.Rename(partialArchive, archive); err != nil {
+		return Built{}, ioRefusal(err)
 	}
 	if err := os.Rename(stage, final); err != nil {
-		return "", 0, ioRefusal(err)
+		return Built{}, ioRefusal(err)
 	}
 	ok = true
-	return id, files, nil
+	return Built{ID: id, Files: files, Archive: archive, ArchiveSum: sum, ArchiveBytes: size}, nil
 }
 
 // sourceItems lists the folders and files of the deployment source folder
 // src that a release or a baseline copies, its etc/ and share/, with their
 // total size and the number of entries; srcRoot is open on src (it is nil
-// when src could not be opened), and the caller closes it.
+// when src could not be opened), and the caller closes it. A path the
+// switch's rules refuse is bad-name, and a folder that holds nothing (but
+// etc and share) is empty-folder.
 func sourceItems(src string) (items []item, srcRoot *os.Root, total int64, n int, err error) {
 	items = []item{{dest: "bin", dir: true}}
 	srcRoot, err = os.OpenRoot(src)
@@ -254,12 +303,17 @@ func sourceItems(src string) (items []item, srcRoot *os.Root, total int64, n int
 		if err != nil {
 			return nil, srcRoot, 0, 0, ioRefusal(err)
 		}
+		// Each folder, and whether it holds an entry: walk lists a folder
+		// before what it holds.
+		folders := map[string]bool{}
 		for _, e := range ents {
-			if !switcher.ValidPath(e.path) {
+			if !switcher.ValidPath(e.path) || !switcher.WithinDepth(e.path, e.dir()) {
 				return nil, srcRoot, 0, 0, refuse(false, CodeBadName, "")
 			}
+			folders[path.Dir(e.path)] = true
 			switch {
 			case e.dir():
+				folders[e.path] = false
 				items = append(items, item{dest: e.path, dir: true})
 			case e.regular():
 				if e.size > MaxFileBytes {
@@ -269,6 +323,11 @@ func sourceItems(src string) (items []item, srcRoot *os.Root, total int64, n int
 				items = append(items, item{dest: e.path, root: srcRoot, src: e.path})
 			default:
 				return nil, srcRoot, 0, 0, refuse(false, CodeNotRegular, e.path)
+			}
+		}
+		for _, e := range ents {
+			if e.dir() && !folders[e.path] {
+				return nil, srcRoot, 0, 0, refuse(false, CodeEmptyFolder, e.path)
 			}
 		}
 	}
