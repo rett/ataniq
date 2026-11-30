@@ -394,7 +394,12 @@ func TestPullQualifCommands(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"has \"$RESULTS/1a-netproof.txt\" '^netproof ingress: flags [^ ]+ id [1-9]'", "'netproof runs only as root'", "'^netproof: REFUSED: .*EPERM'",
-		"'IPAddressDeny is '", "'IPAccounting is yes'", "\"the parent slice $SLICE sets IPAddressAllow\"", "'RestrictNetworkInterfaces is '", "'ah-fetch gate: closed, sftp not started'"} {
+		"'IPAddressDeny is '", "'IPAccounting is yes'", "\"the parent slice $SLICE sets IPAddressAllow\"", "'RestrictNetworkInterfaces is '", "'ah-fetch gate: closed, sftp not started'",
+		// ssh, sftp and sshd end their lines with "\r\n": the judges strip it.
+		`has() { [ "$DRY" = 0 ] && tr -d '\r' 2>/dev/null <"$1" | grep -Eq -- "$2"; }`,
+		`last_has() { [ "$DRY" = 0 ] && tail -n 1 "$1" 2>/dev/null | tr -d '\r' | grep -Eq -- "$2"; }`,
+		`tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log" | grep -c 'Connection from' || :;`,
+		`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`} {
 		if !strings.Contains(string(mustRead(t, filepath.Join(root(t), pqScript))), want) {
 			t.Errorf("qualify.sh does not wait for %s", want)
 		}
@@ -528,6 +533,85 @@ func TestPullQualifBaselineVerdict(t *testing.T) {
 	}
 	if strings.Contains(step5, "grep '^HIT '") {
 		t.Error("5a still reads the HIT lines without the checker's status")
+	}
+}
+
+// pqJudge runs the script's own functions, the judges included, on sample
+// evidence: the script up to its self-test, as --self-test reads it (which
+// defines everything and runs nothing), then DRY=0, the results folder dir,
+// the primitives that start units and send the gate's byte as no-ops, and
+// code. The evidence files are written into dir first, with the unit's
+// output in dir/unit/unit.out.
+func pqJudge(t *testing.T, files map[string]string, code string) string {
+	t.Helper()
+	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
+	head, _, ok := strings.Cut(script, "\nif [ \"$MODE\" = self-test ]; then\n")
+	if !ok {
+		t.Fatal("qualify.sh has no self-test branch")
+	}
+	dir := t.TempDir()
+	for name, data := range files {
+		ahfWrite(t, filepath.Join(dir, name), data, 0o600)
+	}
+	harness := head + "\nDRY=0 RESULTS='" + dir + "' UW='" + dir + "/unit' UNAME=ah-qualify-NAME\n" +
+		"start_unit() { :; }\nwait_gate() { :; }\nwait_end() { :; }\nnetproof() { :; }\nopen_gate() { :; }\nend_unit() { :; }\n" + code + "\n"
+	hf := filepath.Join(t.TempDir(), "harness.sh")
+	ahfWrite(t, hf, harness, 0o600)
+	cmd := exec.Command("/bin/sh", hf, "--self-test")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the judges did not run: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+// ssh, sftp and sshd end each line they log with "\r\n": every judge of
+// their output strips the carriage returns before it matches, so a refused
+// connect on a real host passes 4a to 4c, and a line naming another error,
+// with the same ending, still fails.
+func TestPullQualifJudgesStripCR(t *testing.T) {
+	const marker = "/releases/qualify-marker\n"
+	reach := func(v4 string) string {
+		return "target 127.0.0.1: ssh: connect to host 127.0.0.1 port 22022: " + v4 + "\r\n" +
+			"target [::1]: ssh: connect to host ::1 port 22022: Connection timed out\r\n" +
+			"target 192.0.2.20: ssh: connect to host 192.0.2.20 port 22022: Operation not permitted\r\n" + marker
+	}
+	sshd := "Server listening on 192.0.2.10 port 22022.\r\n" +
+		"Connection from 192.0.2.10 port 40022 on 192.0.2.10 port 22022 rdomain \"\"\r\n" +
+		"Accepted publickey for ah-releases from 192.0.2.10 port 40022 ssh2: ED25519 SHA256:sample\r\n" +
+		"Connection from 192.0.2.10 port 40023 on 192.0.2.10 port 22022 rdomain \"\"\r\n"
+	for _, c := range []struct {
+		name, v4 string
+		want     []string
+	}{
+		{"refused", "Operation not permitted", []string{"PASS 4a:", "PASS 4b:", "PASS 4c:", "PASS 4d:"}},
+		{"timed out", "Connection timed out", []string{"PASS 4a:", "PASS 4b:", "PASS 4c:", "PASS 4d:"}},
+		{"another error", "Connection refused", []string{"FAIL 4a:", "PASS 4b:", "PASS 4c:", "PASS 4d:"}},
+		{"a longer line", "Operation not permitted here", []string{"FAIL 4a:", "PASS 4b:", "PASS 4c:", "PASS 4d:"}},
+	} {
+		out := pqJudge(t, map[string]string{"unit/unit.out": reach(c.v4), "unit/unit.rc": "0\n", "sshd.log": sshd}, "step4")
+		for _, want := range c.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: step 4 does not judge %s:\n%s", c.name, want, out)
+			}
+		}
+	}
+	// sshd's count of connections, the evidence of 3a and 3b, and the last
+	// line of a file read with its carriage return stripped.
+	out := pqJudge(t, map[string]string{"sshd.log": sshd, "last.txt": "first\r\nreleases/0001-0123456\r\n"},
+		`echo "conns $(conns)"; last_has "$RESULTS/last.txt" '^releases/0001-0123456$' && echo last-ok; has "$RESULTS/sshd.log" 'rdomain ""$' && echo has-ok`)
+	for _, want := range []string{"conns 2\n", "last-ok\n", "has-ok\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the judges do not strip the carriage return: want %q in:\n%s", want, out)
+		}
+	}
+	// The steps judge only through has, last_has and conns.
+	script := string(mustRead(t, filepath.Join(root(t), pqScript)))
+	for _, step := range []string{"step1", "step3", "step4", "step5"} {
+		if body := pqFunc(t, script, step); strings.Contains(body, "grep") {
+			t.Errorf("%s matches output with grep of its own, not through has, last_has or conns:\n%s", step, body)
+		}
 	}
 }
 

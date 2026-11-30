@@ -80,7 +80,7 @@ REL_COUNTER=1 REL_COMMIT=0123456789abcdef0123456789abcdef01234567 REL_ID=0001-01
 MIN_SYSTEMD=257 SWITCH=/usr/local/sbin/ah-switch FETCH=/usr/local/sbin/ah-fetch
 WORK=/var/lib/ah-qualify SSHD=/usr/bin/sshd NOLOGIN=/usr/bin/nologin
 LAYOUT='/opt/authority-host /etc/authority-host /var/lib/authority-host /usr/local/sbin/ah-switch /usr/local/sbin/ah-fetch /var/lib/ah-fetch /run/ah-fetch'
-TOOLS='systemd-run systemctl setsid setpriv ip ss useradd usermod userdel groupdel getent ssh-keygen sftp nft install mkfifo timeout head tail grep sed sort awk cut cat cp mkdir rm chmod readlink sha256sum tee date id sleep umount mountpoint stat'
+TOOLS='systemd-run systemctl setsid setpriv ip ss useradd usermod userdel groupdel getent ssh-keygen sftp nft install mkfifo timeout head tail grep sed tr sort awk cut cat cp mkdir rm chmod readlink sha256sum tee date id sleep umount mountpoint stat'
 # The helper's own values and paths, as in deploy/authority-host/share/ah-fetch
 # (its R is empty and its tools are in /usr/bin on the host). The tests hold
 # the unit this script makes from them to the helper's --self-test line.
@@ -252,10 +252,12 @@ do_sh() {
   shift 2
   "$@" >"$_f" 2>>"$LOG"
 }
+# ssh, sftp and sshd end each line they log with a carriage return and a
+# line feed, so every judge strips the carriage returns before it matches.
 # has FILE ERE: FILE has a line matching ERE (never true in a dry run).
-has() { [ "$DRY" = 0 ] && grep -Eq -- "$2" "$1" 2>/dev/null; }
+has() { [ "$DRY" = 0 ] && tr -d '\r' 2>/dev/null <"$1" | grep -Eq -- "$2"; }
 # last_has FILE ERE: the last line of FILE matches ERE (never in a dry run).
-last_has() { [ "$DRY" = 0 ] && tail -n 1 "$1" 2>/dev/null | grep -Eq -- "$2"; }
+last_has() { [ "$DRY" = 0 ] && tail -n 1 "$1" 2>/dev/null | tr -d '\r' | grep -Eq -- "$2"; }
 # pubkey FILE: the type and key of an OpenSSH public key file.
 pubkey() { if [ "$DRY" = 1 ]; then printf 'KEY-OF-%s' "$1"; else cut -d ' ' -f 1,2 "$1"; fi; }
 step() { say "" "step $1: $2"; [ "$DRY" = 1 ] || say "" "step $1: $2" >>"$LOG"; }
@@ -389,7 +391,7 @@ procs() {
   } >"$1" 2>&1
 }
 # conns: the count of connections sshd logged so far.
-conns() { if [ "$DRY" = 1 ]; then echo 0; else grep -c 'Connection from' "$RESULTS/sshd.log" 2>/dev/null || :; fi; }
+conns() { if [ "$DRY" = 1 ]; then echo 0; else tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log" | grep -c 'Connection from' || :; fi; }
 
 # netproof FILE: the verb, as the helper runs it, on the current unit.
 netproof() { xo "$1" "$SWITCH" netproof "$UNAME.service" --allow "$ALLOW"; }
