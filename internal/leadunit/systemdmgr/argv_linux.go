@@ -13,6 +13,11 @@ import (
 // refuses any output that lacks one of them or has another.
 const showProperties = "Id,LoadState,ActiveState,SubState,InvocationID,ControlGroup,MainPID,Description,Transient,BindsTo"
 
+// showPropertiesSystem is the property list of an inspection at system scope:
+// the user list, then the properties the launcher judges (N2 section 3.3). The
+// parser refuses any output that lacks one of them or has another.
+const showPropertiesSystem = showProperties + ",Names,FragmentPath,SourcePath,DropInPaths,Slice,User"
+
 // timeoutArg renders the tool's own timeout, in whole seconds rounded up.
 func timeoutArg(d time.Duration) string {
 	s := int64((d + time.Second - 1) / time.Second)
@@ -22,11 +27,12 @@ func timeoutArg(d time.Duration) string {
 	return "--timeout=" + strconv.FormatInt(s, 10) + "s"
 }
 
-// showArgv is the inspection of one unit. --all makes systemctl print the
-// properties whose value is empty, which the parser requires. The unit comes
-// after "--" so that its name is never read as an option.
-func showArgv(unit string) []string {
-	return []string{toolSystemctl, "--user", "show", "--all", "--property=" + showProperties, "--", unit}
+// showArgv is the inspection of one unit at the scope's manager. --all makes
+// systemctl print the properties whose value is empty, which the parser
+// requires. The unit comes after "--" so that its name is never read as an
+// option.
+func showArgv(scope Scope, unit string) []string {
+	return []string{toolSystemctl, scope.flag(), "show", "--all", "--property=" + scope.showProperties(), "--", unit}
 }
 
 // userManagerGroupArgv asks for the control group of the root slice of the
@@ -44,7 +50,10 @@ func userManagerGroupArgv() []string {
 // parser that permutes would read such a word as an option wherever it stands,
 // so "--" ends the options before the verb: the terminator is harmless to a
 // parser that stops at the verb and protects against one that does not.
-func startArgv(spec leadunit.Spec, timeout time.Duration) ([]string, error) {
+//
+// The scope only chooses the manager's flag: the properties are the same at
+// both scopes.
+func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string, error) {
 	var props []string
 	n := 0
 	add := func(parts ...string) {
@@ -87,7 +96,7 @@ func startArgv(spec leadunit.Spec, timeout time.Duration) ([]string, error) {
 	exec = append(exec, "1", "no-env-expand")
 	add(exec...)
 
-	argv := []string{toolBusctl, "--user", timeoutArg(timeout), "--", "call",
+	argv := []string{toolBusctl, scope.flag(), timeoutArg(timeout), "--", "call",
 		"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
 		"StartTransientUnit", "ssa(sv)a(sa(sv))", spec.Unit, "fail", strconv.Itoa(n)}
 	argv = append(argv, props...)
