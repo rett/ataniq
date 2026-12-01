@@ -29,7 +29,9 @@ func (d *Desk) StartRebind(a Authorization, launch LaunchID) error {
 }
 
 // dropTarget removes t from the window of ps and holds its queued sends.
-func (d *Desk) dropTarget(ps *principal, t Target, why string) {
+// why is the Reason word of the event; held is the reason the target's sends
+// are held.
+func (d *Desk) dropTarget(ps *principal, t Target, why string, held HoldReason) {
 	w := ps.window
 	i := slices.IndexFunc(w.targets, func(r TargetRef) bool { return r.Target == t })
 	if i < 0 {
@@ -37,7 +39,7 @@ func (d *Desk) dropTarget(ps *principal, t Target, why string) {
 	}
 	old := w.targets[i]
 	w.targets = slices.Delete(w.targets, i, i+1)
-	d.hold(ps.p, w.epoch, t, HoldTargetChanged)
+	d.hold(ps.p, w.epoch, t, held)
 	d.emit(Event{Kind: EventTargetDropped, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Target: t, Launch: old.Launch, Reason: why})
 	if len(w.targets) == 0 {
 		d.closeWindow(ps, CloseNoTargets)
@@ -46,7 +48,7 @@ func (d *Desk) dropTarget(ps *principal, t Target, why string) {
 
 // LaunchChanged tells the package that target t is now at launch. Every
 // window that holds t at another launch drops it and holds its queued sends
-// (target-changed), and closes when no target is left. A start under the
+// (launch-changed), and closes when no target is left. A start under the
 // window reports its launch through [Desk.StartRebind] first, because the
 // home's record names the launch before it exists, so the window already
 // holds it when the directory shows it.
@@ -59,21 +61,21 @@ func (d *Desk) LaunchChanged(t Target, launch LaunchID) {
 			continue
 		}
 		if held := ps.window.holds(t); held != nil && held.Launch != launch {
-			d.dropTarget(ps, t, "launch-changed")
+			d.dropTarget(ps, t, "launch-changed", HoldLaunchChanged)
 		}
 	}
 }
 
 // OwnershipChanged tells the package that an ownership commit changed target
 // t (its target of version 2 is another): every window that holds the old one
-// drops it, whatever its launch, and holds its queued sends.
+// drops it, whatever its launch, and holds its queued sends (target-changed).
 func (d *Desk) OwnershipChanged(t Target) {
 	d.lock()
 	defer d.unlock()
 	for _, ps := range d.pr {
 		d.expire(ps)
 		if ps.window != nil && ps.window.holds(t) != nil {
-			d.dropTarget(ps, t, "ownership-changed")
+			d.dropTarget(ps, t, "ownership-changed", HoldTargetChanged)
 		}
 	}
 }

@@ -101,6 +101,10 @@ const (
 	HoldWindowRenewed   HoldReason = "window-renewed"
 	HoldConnectionEnded HoldReason = "connection-ended"
 	HoldTargetChanged   HoldReason = "target-changed"
+	// HoldLaunchChanged: the target's launch ID changed by anything but a
+	// start under the window. HoldTargetChanged is the other drop: an
+	// ownership commit changed the target itself.
+	HoldLaunchChanged HoldReason = "launch-changed"
 )
 
 // VoidReason says why a decision had no effect.

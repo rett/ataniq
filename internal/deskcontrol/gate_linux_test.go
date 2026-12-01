@@ -73,7 +73,49 @@ func (pe *peer) waitEnded(wait time.Duration) bool {
 	}
 }
 
+// foreignGate is a gate that passes the server's context to the Desk with a
+// connection ID that is not the one in the context.
+type foreignGate struct {
+	d       *Desk
+	foreign ConnID
+}
+
+func (g foreignGate) OpenControl(ctx context.Context, p Principal, _ ConnID) error {
+	return g.d.OpenControl(ctx, p, g.foreign)
+}
+
+func (g foreignGate) ResolveView(ctx context.Context, p Principal, token string) (clientapi.ViewGrant, error) {
+	return g.d.ResolveView(ctx, p, token)
+}
+
 func init() {
+	// A call whose connection ID is not the one in the context is refused the
+	// way a call without a context ID is (GateRefusesForeignContext): through
+	// the real server, the stream is answered forbidden and closed, and the
+	// desk holds no connection and reports nothing.
+	n4("GateRefusesForeignConnID", func(t *testing.T) {
+		r := newRig(t)
+		m := clientapi.NewManagedServer(serverHandler{}, clientapi.ManagedOptions{
+			ResolvePrincipal: func(_ context.Context, c net.Conn) (Principal, error) { return c.(principalConn).p, nil },
+			Gate:             foreignGate{d: r.d, foreign: ConnID{0xEE}},
+			OnClose:          r.d.OnClose,
+		})
+		pe := serve(t, m, deskP)
+		resp := pe.ask(t, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
+		if resp.Error == nil || resp.Error.Code != clientapi.CodeForbidden {
+			t.Fatalf("the stream with a foreign connection ID: %+v", resp)
+		}
+		if !pe.waitEnded(5 * time.Second) {
+			t.Fatal("the refused stream stayed open")
+		}
+		if st := r.d.State(deskP); st.HasConn {
+			t.Fatalf("the desk took a connection: %+v", st)
+		}
+		if got := r.events(); len(got) != 0 {
+			t.Fatalf("events: %+v", got)
+		}
+	})
+
 	// The desk behind a real managed server: the context that carries the
 	// connection ID, the one-connection rule, the view token and OnClose.
 	n4("GateOverServer", func(t *testing.T) {
