@@ -310,6 +310,8 @@ func TestN4(t *testing.T) {
 	alice := Principal{Issuer: "home", ClientID: "alice"}
 	resolveAlice := func(context.Context, net.Conn) (Principal, error) { return alice, nil }
 
+	testN4DeskIngress(t)
+
 	t.Run("ConnIDPerConn", func(t *testing.T) {
 		h := &n4Handler{}
 		h.setOps(alice, "a", "conversation.read")
