@@ -55,6 +55,18 @@
 // interrupted advance in the same process, which still holds the session key.
 // Shutdown is the clean stop: it stops issuing, yields the session to the
 // witness, then closes, and with a stage pending it never yields.
+//
+// StartWithLaunchLog opens the home's launch log beside the ledger, under the
+// same lock. The log (launches.v1.jsonl) lives in the state root; its head file
+// (launches.head) lives in the installation binding directory, outside the
+// root's restore domain, so a restored root meets a head file that is ahead of
+// it. At start a torn tail is moved aside, the log is replayed and compared
+// with the head file, and the refusals of that comparison keep the home down for
+// the owner. BindLaunch is the log's only writer. The store fills the members of
+// a record that are its own and copies the others, activation digest and
+// decision included, from its caller's draft: it checks none of the conditions
+// of a launch, which are the home service's. It reads no activation record, no
+// boot ID and no clock but the one it was given.
 package enrollment
 
 import (
@@ -109,6 +121,46 @@ const (
 	StageOtherSession Reason = "staged advance belongs to another session"
 	LeaseTooShort     Reason = "witness lease too short for the freshness bound"
 	InvalidRestart    Reason = "invalid restart statement"
+
+	// The refusals of the launch paths. The comment of each names the code
+	// the home's service maps it to; the store itself speaks no transport.
+
+	// Busy: the store lock or the witness-call lane was not free in time
+	// (homegate busy). Nothing was called and nothing was written.
+	Busy Reason = "store busy"
+	// WitnessFenced: the witness shows another session, or a higher fence,
+	// than this store's (homegate witness-fenced). The store has stopped and
+	// the caller closes it and exits.
+	WitnessFenced Reason = "witness session fenced"
+
+	// The refusals of the launch log at start. Each one keeps the home down
+	// for the owner, who keeps the root, the binding directory and the
+	// registry as evidence (see Action). Homegate names them
+	// launch-log-corrupt (the owner's "invalid launch log"), launch-log-behind,
+	// launch-log-ahead, launch-log-fork, launch-head-missing and
+	// launch-log-missing.
+	LaunchLogCorrupt  Reason = "invalid launch log"
+	LaunchLogBehind   Reason = "launch log behind its head file"
+	LaunchLogAhead    Reason = "launch log ahead of its head file"
+	LaunchLogFork     Reason = "launch log and head file disagree"
+	LaunchHeadMissing Reason = "launch head file missing"
+	LaunchLogMissing  Reason = "launch log missing"
+
+	// The refusals of BindLaunch and the reads of the log. The store speaks no
+	// transport; each comment names the code homegate maps the reason to.
+
+	// RequestConflict: the request ID is known and the request differs
+	// (request-conflict). Nothing was written.
+	RequestConflict Reason = "request ID reused with another request"
+	// WitnessStale: no witness view is installed (witness-stale). The
+	// freshness of an installed one is the home service's to judge.
+	WitnessStale Reason = "no witness view"
+	// EpochExhausted: the role's epoch counter is at its maximum
+	// (epoch-exhausted).
+	EpochExhausted Reason = "role epoch exhausted"
+	// InvalidLaunch: the request or the draft is malformed (malformed), or the
+	// log refused the record. Nothing was written.
+	InvalidLaunch Reason = "invalid launch request"
 )
 
 type Error struct {
