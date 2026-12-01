@@ -12,6 +12,7 @@ var admissionReasons = map[Reason]bool{
 	ReasonBadKind: true, ReasonDuplicateID: true, ReasonEmptyBody: true,
 	ReasonInvalidUTF8: true, ReasonBadCharacter: true, ReasonForgedHeader: true,
 	ReasonTooLong: true, ReasonQueueFull: true, ReasonQueueBytes: true, ReasonRate: true,
+	ReasonBadBinding: true,
 }
 
 func in(r Reason, set ...Reason) bool {
@@ -27,6 +28,9 @@ func in(r Reason, set ...Reason) bool {
 // machine's current state. It is used for every record, live and restored,
 // and changes nothing.
 func (m *Machine) check(r Record) error {
+	if err := m.checkForm(r); err != nil {
+		return err
+	}
 	switch r.Type {
 	case "":
 		if r.Held != 0 || r.Piece != "" {
@@ -271,6 +275,9 @@ func (m *Machine) checkNew(r Record) error {
 	if !ValidName(r.Kind) {
 		return fmt.Errorf("bad kind %q", safeField(r.Kind, 70))
 	}
+	if r.Desk != nil {
+		return m.checkNewDesk(r)
+	}
 	header := HeaderLine(r.ID, from, r.Kind) + "\n"
 	if len(r.Text) > m.limits.MaxTextBytes {
 		return fmt.Errorf("text is %d bytes, the limit is %d", len(r.Text), m.limits.MaxTextBytes)
@@ -382,10 +389,14 @@ func (m *Machine) apply(r Record) {
 			state: r.To, admitted: r.At, updated: r.At, of: r.Of,
 		}
 		m.cmds[c.id] = c
-		key := r.Target
+		key, rateKey := r.Target, r.Sender
+		if r.Desk != nil {
+			c.desk = &deskInfo{b: r.Desk.binding(), digest: r.Desk.Digest, size: r.Desk.Size}
+			rateKey = deskRateKey(c.desk.b.Principal)
+		}
 		if r.To == StateAccepted {
 			m.queues[key] = append(m.queues[key], c)
-			rate := m.rates[r.Sender]
+			rate := m.rates[rateKey]
 			cut := r.At.Add(-m.limits.RateWindow)
 			kept := rate[:0:0]
 			for _, t := range rate {
@@ -393,7 +404,7 @@ func (m *Machine) apply(r Record) {
 					kept = append(kept, t)
 				}
 			}
-			m.rates[r.Sender] = append(kept, r.At)
+			m.rates[rateKey] = append(kept, r.At)
 		} else {
 			c.evidenceKind, c.evidence, c.operator = r.EvidenceKind, r.Evidence, r.Operator
 			c.reason, c.detail = ReasonOperatorResend, r.Detail

@@ -110,6 +110,32 @@
 // cap of eight notes, so an ended command can keep a few kilobytes. Refusals
 // at admission are journaled too and keep no command.
 //
+// Desk sends. A desk send is a command admitted under a control window of a
+// desk principal (internal/deskcontrol, N4 2.6 and 3.3). A machine made by
+// NewDesk or RestoreDesk takes them with SubmitDesk, besides the other
+// commands; New and Restore keep their behaviour, and every desk call on such a
+// machine returns ErrNoDesk. A desk send is from the daemon (its header renders
+// from=ataniq) and carries its desk binding: the principal, the window epoch,
+// the target as the directory names it (target v2), the full launch ID, the
+// home session bound at admission, the turn the lead was at, and the control
+// admission's ID. The target v2, the launch and the session are opaque and
+// compared whole; the queue of a desk send is still its rendered Target. Its
+// rate window is the principal's own, six a minute, apart from the daemon's.
+//
+// Form 2. Every record about a desk send, and the refusal at admission of a
+// desk message, carries v 2; the record that creates a desk send carries the
+// binding with the digest and size of the text, and no text. Every other
+// record has no v and is written byte for byte as before, so an old journal
+// replays as it is (testdata/journal-form1.jsonl). Restore refuses a journal
+// with a form-2 record. The checks of every record, live or restored, refuse a
+// record of the wrong form, a desk member anywhere but on the creation of a
+// desk send, and text on a form-2 record.
+//
+// Side texts. The text of a desk send is never in the journal and never in the
+// machine's memory: it is in a TextStore, put before the accepted record, and
+// read and checked against its digest and size before every dispatch. The
+// queue byte cap counts a desk send by its size.
+//
 // This package is provisional and unqualified: it is built from recorded
 // sessions of one version per runtime and has no live qualification yet.
 //
@@ -154,6 +180,12 @@
 //     message may never have reached the lead, and the audit loses the result.
 //     Whether it should be kept as a note and also hold the queue is an open
 //     question for the owner.
+//   - The folder of the side texts of desk sends comes from internal/hostlayout;
+//     the store (heldtext) takes it as an argument and names no path.
+//   - The adapter from deskcontrol's dispatch gate to DispatchGate is a copy of
+//     the fields at the composition root: internal/leaddaemon may not import
+//     internal/inject (tests/pack_boundary_test.go), and this package imports
+//     only the standard library.
 //   - Whether the queue time limit should also end a command whose lead stays
 //     blocked is an open question for the owner. Today it does: a head that
 //     waits longer than QueueTimeLimit is refused as not idle, with the last

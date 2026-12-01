@@ -74,6 +74,10 @@ type Record struct {
 	// Seq is the sequence number, 1 for the first record and one more for
 	// each next record.
 	Seq uint64 `json:"seq"`
+	// V is the record form: absent (form 1) on every record that is not about
+	// a desk send, and 2 on every record about one and on the refusal at
+	// admission of a desk message. A form-2 record never carries Text.
+	V uint8 `json:"v,omitempty"`
 	// At is the time given to the call that made the record.
 	At time.Time `json:"at"`
 	// Type is empty for a command transition and for a refusal at admission,
@@ -119,8 +123,12 @@ type Record struct {
 	// (see pieceDigest), so that a call that repeats the last one byte for byte
 	// is told from a new piece of information.
 	Piece string `json:"piece,omitempty"`
+	// Desk is, on the record that creates a desk send, its binding with the
+	// digest and size of its text, which is kept in a side file and never in
+	// the journal (see DeskRecord).
+	Desk *DeskRecord `json:"desk,omitempty"`
 	// Text is the whole text to deliver, header included. It is only on the
-	// record that creates a command.
+	// record that creates a command that is not a desk send.
 	Text string `json:"text,omitempty"`
 }
 

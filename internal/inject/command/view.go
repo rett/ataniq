@@ -32,6 +32,9 @@ type CommandView struct {
 	// the command that replaced this one.
 	Of          string
 	Replacement string
+	// Desk is the binding of a desk send, with the digest and size of its
+	// text and never the text; nil for every other command.
+	Desk *DeskView
 }
 
 // LateNote is a late fence result or late delivery evidence, kept on a command
@@ -131,7 +134,7 @@ func (m *Machine) View() View {
 		tv := TargetView{Target: key, BlockedNotified: m.blocked[key]}
 		for _, c := range q {
 			tv.Commands = append(tv.Commands, c.view())
-			tv.QueuedBytes += len(c.text)
+			tv.QueuedBytes += c.bytes()
 		}
 		if f := frozenBy(q); f != nil {
 			tv.Frozen, tv.FrozenBy = true, f.id
@@ -168,6 +171,9 @@ func (c *command) view() CommandView {
 		v.Submitted = c.enterAt
 	}
 	v.Late = append([]LateNote(nil), c.late...)
+	if c.desk != nil {
+		v.Desk = &DeskView{Binding: c.desk.b, Digest: c.desk.digest, Size: c.desk.size}
+	}
 	return v
 }
 

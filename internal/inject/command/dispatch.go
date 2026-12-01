@@ -110,6 +110,14 @@ func (m *Machine) BeginDispatch(target Target, now time.Time) (Dispatch, error) 
 	default:
 		return Dispatch{}, refusal(ReasonHeadNotQueued, head.id, "the head %q is %s, not queued", head.id, head.state)
 	}
+	text := head.text
+	if head.desk != nil {
+		t, err := m.deskDispatch(head, now)
+		if err != nil {
+			return Dispatch{}, err
+		}
+		text = t
+	}
 	r := base(head, now)
 	r.From, r.To = StateQueued, StateDispatching
 	if err := m.commit(r); err != nil {
@@ -119,7 +127,7 @@ func (m *Machine) BeginDispatch(target Target, now time.Time) (Dispatch, error) 
 		ID:     head.id,
 		Target: head.target,
 		Header: HeaderLine(head.id, head.sender, head.kind),
-		Text:   head.text,
+		Text:   text,
 	}, nil
 }
 

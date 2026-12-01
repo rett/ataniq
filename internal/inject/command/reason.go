@@ -37,6 +37,9 @@ const (
 	ReasonQueueBytes Reason = "queue-bytes"
 	// ReasonRate: the sender sent more than the rate cap in the window.
 	ReasonRate Reason = "rate-limit"
+	// ReasonBadBinding: the desk binding of a desk send is not valid. It is
+	// only on form-2 records.
+	ReasonBadBinding Reason = "bad-binding"
 )
 
 // Reasons for a command refused after it was admitted.
