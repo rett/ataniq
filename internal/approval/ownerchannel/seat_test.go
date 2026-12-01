@@ -593,7 +593,7 @@ func TestASeatChallengeBelongsToItsSession(t *testing.T) {
 	wantErr(t, err, ErrSeatParams)
 	_, err = w.svc.SeatLogin(context.Background(), otherSrc, testGate, ownerwire.SeatLoginParams{ChallengeID: params.ChallengeID, Assertion: params.Assertion})
 	wantErr(t, err, ErrChallengeStale)
-	if n := w.svc.seat.size(challengeDecision); n != 1 {
+	if n := w.svc.decisionChallenges(); n != 1 {
 		t.Fatalf("%d entries after another session's tries", n)
 	}
 	if res, err := w.decide(gateSrc, params); err != nil || res.State != record.StateApplied {
@@ -1123,7 +1123,7 @@ func TestASeatChallengeIsDrawnOnlyForARecordThatFits(t *testing.T) {
 	}
 	_, err := w.issue(gateSrc, f)
 	wantCode(t, err, record.CodeRecordTooLarge)
-	if n := w.svc.seat.size(challengeDecision); n != 0 {
+	if n := w.svc.decisionChallenges(); n != 0 {
 		t.Errorf("%d challenges kept", n)
 	}
 	w.noDecisionWasMade(t)

@@ -26,6 +26,9 @@ func TestImportsOnlyWhatTheSeamsNoteAllows(t *testing.T) {
 		"ataniq/internal/approval/ownerwire":    true,
 		"ataniq/internal/approval/seatpair":     true,
 		"ataniq/internal/approval/credkind":     true,
+		// auth.go: the adapter to the seat's authentication (the login, the
+		// store of challenges, the counters and the pairing), which is a leaf.
+		"ataniq/internal/approval/seatauth": true,
 		// gate.go: the adapter of the service to the seat gate's handler,
 		// which imports nothing of this package. It gives the handler the
 		// words of the service's errors and holds the service to the

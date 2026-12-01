@@ -11,6 +11,7 @@ import (
 	"ataniq/internal/approval/ownerjournal"
 	"ataniq/internal/approval/presence"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatauth"
 )
 
 // The errors of the service that are not refusals, found with errors.Is. A
@@ -70,7 +71,7 @@ type Service struct {
 	pr  pairing
 	// seat holds the outstanding challenges of the seat gate, in memory: a
 	// restart drops them.
-	seat *challengeStore
+	seat *seatauth.Store
 	// slot holds the one verification that may run at a time.
 	slot chan struct{}
 	// cmu makes the compare and the raise of a sign counter one step, so
@@ -188,7 +189,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	s.store = &pokeJournal{Journal: cfg.Journal, poke: s.poke}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.initPairing()
-	s.seat = newChallengeStore(cfg.ChallengeRand, cfg.SeatLog)
+	s.seat = seatauth.NewStore(cfg.ChallengeRand, cfg.SeatLog)
 	// A door that cannot be reached now does not stop the service: the next
 	// tick takes up what it could not.
 	if err := s.Tick(ctx); err != nil && !errors.Is(err, ErrDoorUnavailable) {
