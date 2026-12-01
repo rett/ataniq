@@ -65,7 +65,10 @@ var (
 //   - Validate accepts any unit name of the allowed characters ending in
 //     .service, a template name such as x@.service included. The caller builds
 //     the unit names of the contract itself (ataniq-lead-PROJECT.service and
-//     ataniq-supervisor.service) and never takes a name from a request.
+//     ataniq-supervisor.service) and never takes a name from a request. The
+//     exception is a spec with [Spec.Bound]: its name derives from its tuple
+//     through internal/unitid, and Validate checks that, so a name that does
+//     not derive from the tuple is refused.
 type Manager interface {
 	// Start starts the unit the spec describes and returns its state. It
 	// returns [ErrUnitExists] when the unit name is loaded and an error

@@ -201,6 +201,11 @@ type fakeUnit struct {
 	parent string
 	// limits is the limits the unit was started with; nil for none.
 	limits *Limits
+	// bound is set for a unit started from a bound spec, which reads back as a
+	// transient one-name unit with its slice and user; slice and user are
+	// those of the spec.
+	bound       bool
+	slice, user string
 	// stopping is set by the stop that follows the end of the parent: the unit
 	// is deactivating until its group is empty.
 	stopping bool
@@ -925,6 +930,12 @@ func (f *Fake) state(unit string) State {
 		st.Active = ActiveDeactivating
 	}
 	st.Parent = u.parent
+	if u.bound {
+		st.Names = []string{unit}
+		st.Transient = true
+		st.Slice = u.slice
+		st.User = u.user
+	}
 	st.InvocationID = u.invocation
 	st.ControlGroup = u.cgroup
 	st.ControlGroupID = u.cgroupID
@@ -994,6 +1005,9 @@ func (f *Fake) launch(spec Spec) State {
 	prev := f.lastCG[spec.Unit]
 	u := f.newUnit(spec.Unit, spec.Description(), procs)
 	u.parent = spec.Parent
+	if spec.Bound != nil {
+		u.bound, u.slice, u.user = true, spec.Slice, spec.User
+	}
 	if spec.Limits != nil {
 		l := *spec.Limits
 		u.limits = &l
