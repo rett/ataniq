@@ -10,6 +10,7 @@ import (
 
 	"ataniq/internal/leadholder/canaryroot"
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/profile"
 )
 
 // TestWaiverInCanaryMode shows the start that succeeds with the waiver: Started
@@ -74,6 +75,60 @@ func TestNoWaiverWithoutCanary(t *testing.T) {
 		t.Errorf("child stopped %v times, closed %d times", k.stops, k.closes)
 	}
 	assertNothingOpen(t, w)
+}
+
+// TestWaiverWithARecordStore gives the canary world a record store
+// (Options.Records): a current record passes assertion 10 with no waiver, and
+// a record that is missing or stale fails it, which the waiver does not
+// excuse. Without a store (newWorld) the waiver applies, as above.
+func TestWaiverWithARecordStore(t *testing.T) {
+	t.Run("a current record needs no waiver", func(t *testing.T) {
+		w := newWorld(t)
+		w.opts.Records = w.rec
+		st, err := w.run_()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Waived || st.Waiver != "" {
+			t.Errorf("waived %v, waiver %q", st.Waived, st.Waiver)
+		}
+		if ten := resultOf(t, st.Results, 10); ten.Status != assert.StatusOK {
+			t.Errorf("assertion 10 is %s: %s", ten.Status, ten.Detail)
+		}
+		want := recordAsk{runtime: profile.Runtime(w.in.Runtime), version: w.in.RuntimeVersion, digest: st.ProfileDigest}
+		if asks := w.rec.lookups(); len(asks) != 1 || asks[0] != want {
+			t.Errorf("the store was asked %+v, want once %+v", asks, want)
+		}
+	})
+	for name, set := range map[string]func(r *fakeRecords){
+		"a missing record is not excused":             func(r *fakeRecords) { r.none = true },
+		"a record for another digest is not excused":  func(r *fakeRecords) { r.stale = "digest" },
+		"a record for another version is not excused": func(r *fakeRecords) { r.stale = "version" },
+		"a record for another runtime is not excused": func(r *fakeRecords) { r.stale = "runtime" },
+		"an expired record is not excused":            func(r *fakeRecords) { r.stale = "expired" },
+		"a record dated after now is not excused":     func(r *fakeRecords) { r.stale = "future" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.opts.Records = w.rec
+			set(w.rec)
+			st, err := w.run_()
+			var se *StepError
+			if !errors.As(err, &se) || se.Step != StepOutside {
+				t.Fatalf("error %v, want a refusal at %s", err, StepOutside)
+			}
+			if !strings.Contains(err.Error(), "assertion 10 (qualification-record): failed") {
+				t.Errorf("the refusal does not say assertion 10 failed: %v", err)
+			}
+			if st.Waived || st.Waiver != "" || st.Child != nil {
+				t.Errorf("a refused start returned %+v", st)
+			}
+			if k := w.lch.kids[0]; len(k.stops) != 1 || k.closes != 1 {
+				t.Errorf("child stopped %v times, closed %d times", k.stops, k.closes)
+			}
+			assertNothingOpen(t, w)
+		})
+	}
 }
 
 // TestWaiverExcusesOnlyAssertionTen makes each other assertion fail, and then

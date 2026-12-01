@@ -95,7 +95,8 @@ var (
 	_ HookPort  = (*fakeHookPort)(nil)
 )
 
-// runHook runs the sequence against the fake host with the fake hook ports.
+// runHook runs the sequence against the fake host with the world's options and
+// the fake hook ports.
 func (w *world) runHook(h *fakeHookPorts) (Started, error) {
 	w.t.Helper()
 	return w.runHookCtx(context.Background(), h)
@@ -103,7 +104,9 @@ func (w *world) runHook(h *fakeHookPorts) (Started, error) {
 
 func (w *world) runHookCtx(ctx context.Context, h *fakeHookPorts) (Started, error) {
 	w.t.Helper()
-	return RunWith(ctx, w.in, w.sys, w.lch, Options{HookPorts: h})
+	opts := w.opts
+	opts.HookPorts = h
+	return RunWith(ctx, w.in, w.sys, w.lch, opts)
 }
 
 func indexOfCall(calls []string, name string) int {

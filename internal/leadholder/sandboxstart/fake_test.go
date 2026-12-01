@@ -34,6 +34,10 @@ type world struct {
 	in    Inputs
 	sys   *fakeSystem
 	lch   *fakeLauncher
+	// rec is the fake record store, and opts the options every start of the
+	// world is given. opts has no record store until a test gives it rec.
+	rec  *fakeRecords
+	opts Options
 }
 
 // newWorld builds the fake host. The inputs are in canary mode and valid; the
@@ -53,13 +57,88 @@ func newWorld(t *testing.T) *world {
 	w.in.AgentArgv = []string{"/ataniq/agent/bin/stand-in"}
 	w.sys = newFakeSystem(w)
 	w.lch = &fakeLauncher{w: w}
+	w.rec = &fakeRecords{s: w.sys}
 	return w
 }
 
-// run runs the sequence against the fake host.
+// run runs the sequence against the fake host, with the world's options.
 func (w *world) run_() (Started, error) {
 	w.t.Helper()
-	return Run(context.Background(), w.in, w.sys, w.lch)
+	return RunWith(context.Background(), w.in, w.sys, w.lch, w.opts)
+}
+
+// ---- the fake record store ----
+
+// recordAsk is one Lookup of the fake record store.
+type recordAsk struct {
+	runtime profile.Runtime
+	version string
+	digest  string
+}
+
+// fakeRecords is a QualificationRecords that answers, by default, a record
+// that is current at the fake system's time for the runtime, version and
+// digest it is asked about, recorded an hour before. Its switches make the
+// lookup fail, find no record, or find a record that is stale in one field.
+// It keeps every lookup's arguments.
+type fakeRecords struct {
+	s *fakeSystem
+
+	mu   sync.Mutex
+	asks []recordAsk
+	// err makes the lookup fail; none makes it find no record (nil, nil).
+	err  error
+	none bool
+	// stale makes the record stale in one field: "digest", "version",
+	// "runtime", "expired" or "future" (recorded after now).
+	stale string
+}
+
+func (r *fakeRecords) Lookup(rt profile.Runtime, version, digest string) (*assert.QualificationRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asks = append(r.asks, recordAsk{runtime: rt, version: version, digest: digest})
+	if r.err != nil {
+		return nil, r.err
+	}
+	if r.none {
+		return nil, nil
+	}
+	now := r.s.Now()
+	rec := &assert.QualificationRecord{
+		Runtime: rt, Version: version, ProfileDigest: digest,
+		Recorded: now.Add(-time.Hour), Harness: "sample-harness 1",
+	}
+	switch r.stale {
+	case "":
+	case "digest":
+		rec.ProfileDigest = strings.Repeat("1", 64)
+	case "version":
+		rec.Version = version + ".1"
+	case "runtime":
+		for _, other := range profile.Runtimes() {
+			if other != rt {
+				rec.Runtime = other
+				break
+			}
+		}
+		if rec.Runtime == rt {
+			rec.Runtime = rt + "-other"
+		}
+	case "expired":
+		rec.Expires = now
+	case "future":
+		rec.Recorded = now.Add(time.Hour)
+	default:
+		panic("fakeRecords: unknown stale field " + r.stale)
+	}
+	return rec, nil
+}
+
+func (r *fakeRecords) lookups() []recordAsk {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]recordAsk(nil), r.asks...)
 }
 
 // ---- the fake system ----
@@ -520,7 +599,8 @@ func (k *fakeChild) Close() error {
 }
 
 var (
-	_ System   = (*fakeSystem)(nil)
-	_ Launcher = (*fakeLauncher)(nil)
-	_ Child    = (*fakeChild)(nil)
+	_ System                      = (*fakeSystem)(nil)
+	_ Launcher                    = (*fakeLauncher)(nil)
+	_ Child                       = (*fakeChild)(nil)
+	_ assert.QualificationRecords = (*fakeRecords)(nil)
 )

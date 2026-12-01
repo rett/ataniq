@@ -185,6 +185,12 @@ type Options struct {
 	// HookPorts, when set, makes the step hook-port run over it. Without it the
 	// step is recorded skipped and nothing else changes.
 	HookPorts HookPorts
+	// Records is the store of qualification records that assertion 10 asks
+	// for the start's runtime, version and profile digest. It is the holder's
+	// trust input, not an effect of the host. Without it assertion 10 is not
+	// checked and the start is refused at outside-checks, unless the canary
+	// waiver excuses it.
+	Records assert.QualificationRecords
 }
 
 // RunWith is Run with the holder's options: see Run, and hookstep.go for the
@@ -825,6 +831,7 @@ func (a *attempt) outsideChecks() error {
 		Spec: a.spec, Role: a.in.LayoutRole, User: user, Version: a.in.RuntimeVersion,
 		Now: a.sys.Now(), Binds: binds, HolderPaths: a.spec.HolderPaths, Canary: a.canary, Walk: a.walk,
 		Sys: a.sys.Assert(), Lock: a.sys.RoleLock(), Linger: a.sys.Lingering(),
+		Records: a.opts.Records,
 	})
 	full := a.report.With(results...)
 	a.results = full.Results
