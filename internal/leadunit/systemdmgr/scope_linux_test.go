@@ -212,7 +212,7 @@ func TestSystemScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mustEqual(t, f, SystemFields{Names: []string{holderUnit}, DropInPaths: []string{dropIn}, Slice: sysSlice, User: sysUser})
+		mustEqual(t, f, SystemFields{Names: []string{holderUnit}, DropInPaths: []string{dropIn}, Slice: sysSlice, User: sysUser, Transient: true})
 		again, err := r.m.Inspect(ctx, holderUnit)
 		if err != nil {
 			t.Fatal(err)
