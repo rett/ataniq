@@ -84,6 +84,8 @@ type fakeLauncher struct {
 	// unavail makes the next n calls of an op answer unavailable; -1 is every
 	// call.
 	unavail map[string]int
+	// failWith makes every call of an op answer the error.
+	failWith map[string]error
 	// unbound makes an op refuse a name as unbound ("op/name").
 	unbound map[string]bool
 	// afterSignal runs after every Signal that reached the manager.
@@ -104,6 +106,9 @@ func (f *fakeLauncher) log(c lcall) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, c)
+	if err := f.failWith[c.op]; err != nil {
+		return err
+	}
 	if n := f.unavail[c.op]; n != 0 {
 		if n > 0 {
 			f.unavail[c.op] = n - 1
@@ -111,6 +116,15 @@ func (f *fakeLauncher) log(c lcall) error {
 		return fmt.Errorf("%w: the launcher is not reachable", leadunit.ErrUnavailable)
 	}
 	return nil
+}
+
+func (f *fakeLauncher) setFailure(op string, err error) {
+	f.mu.Lock()
+	if f.failWith == nil {
+		f.failWith = map[string]error{}
+	}
+	f.failWith[op] = err
+	f.mu.Unlock()
 }
 
 func (f *fakeLauncher) setUnavailable(op string, n int) {
