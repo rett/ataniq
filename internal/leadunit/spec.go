@@ -186,6 +186,30 @@ type Spec struct {
 	// no limit property and leaves the call as it is without limits; when it
 	// is given all three are set. See [Limits].
 	Limits *Limits
+
+	// Bound is set for a unit of a managed launch: the U1 tuple and the
+	// purpose its name derives from (see [Bound]). It is nil for every other
+	// unit, a scratch lead's included, which is started and checked as before.
+	// The members after it (User, Group, Slice, GoFile and Stdio) are for a
+	// bound spec only: on an unbound spec each must be zero, and
+	// [Spec.Validate] refuses it otherwise.
+	Bound *Bound
+	// User is the account the unit runs as: 1 to 31 bytes of [a-z0-9_-]
+	// starting with [a-z_], never "root".
+	User string
+	// Group is the group the unit runs as, with the rules of User.
+	Group string
+	// Slice is the slice the unit runs in, for example
+	// "ataniq-0123456789abcdef.slice": hyphen-separated components of
+	// [a-z0-9]+ followed by ".slice".
+	Slice string
+	// GoFile is the absolute, clean path the unit's start condition names
+	// (ConditionPathExists): its base name is the unit's own. The directory is
+	// the policy of whoever places the file, not of this package.
+	GoFile string
+	// Stdio carries the descriptors the caller opened for the unit's standard
+	// streams. leadunit never opens, reads, writes or closes them.
+	Stdio *Stdio
 }
 
 // ValidateUnitName returns an error wrapping [ErrInvalidSpec] unless name is a
@@ -254,7 +278,10 @@ func validEnvName(name string) bool {
 }
 
 // Validate returns an error wrapping [ErrInvalidSpec] when the spec is not one
-// a unit may be started from: a unit name that [ValidateUnitName] refuses; an
+// a unit may be started from. A spec with [Spec.Bound] set must also satisfy
+// every rule of [Bound], the name derived by internal/unitid among them;
+// a spec without it must have User, Group, Slice, GoFile and Stdio all zero.
+// The rules for the rest are: a unit name that [ValidateUnitName] refuses; an
 // epoch of 0; an intent that is empty, longer than 128 bytes or outside
 // [A-Za-z0-9:_.@-] (the intent is read back from the description, which has
 // no room for anything else); a Parent that [ValidateUnitName] refuses or that
@@ -265,6 +292,16 @@ func validEnvName(name string) bool {
 // bounds ([MinMemoryMax] to [MaxMemoryMax] bytes of memory, [MinSwapMax] to
 // [MaxSwapMax] bytes of swap, [MinTasksMax] to [MaxTasksMax] tasks).
 func (s Spec) Validate() error {
+	if err := s.validateCommon(); err != nil {
+		return err
+	}
+	if s.Bound == nil {
+		return s.validateUnbound()
+	}
+	return s.validateBound()
+}
+
+func (s Spec) validateCommon() error {
 	if err := ValidateUnitName(s.Unit); err != nil {
 		return err
 	}
@@ -326,10 +363,19 @@ func (s Spec) Validate() error {
 	return nil
 }
 
-// Description renders the unit description that carries the epoch and the
-// intent: "ataniq lead epoch=<n> intent=<id>". [ParseDescription] reads it
-// back.
+// Description renders the unit description. For an unbound spec it carries the
+// epoch and the intent: "ataniq lead epoch=<n> intent=<id>", which
+// [ParseDescription] reads back. For a bound spec it is display text for
+// people, "ataniq managed <purpose> <role> e<epoch> <first 8 hex of intent>
+// <first 16 hex of authority>", for example "ataniq managed holder p/lead e3
+// 89abcdef 0123456789abcdef". A bound description is never parsed and proves
+// nothing: two launches can share it, and a unit that someone else named can
+// carry it. A unit of a managed launch is told by its derived name and by
+// [MatchBound].
 func (s Spec) Description() string {
+	if s.Bound != nil {
+		return s.Bound.display()
+	}
 	return descriptionPrefix + strconv.FormatUint(s.Epoch, 10) + descriptionIntent + s.Intent
 }
 
@@ -337,7 +383,8 @@ func (s Spec) Description() string {
 // strict: the text must be exactly that form, with an epoch that is a decimal
 // number from 1 up without a sign or a leading zero, and an intent that
 // satisfies the rules of [Spec.Validate]. Anything else is not ours and gives
-// ok false.
+// ok false, the description of a bound spec included: it is display text, and
+// no managed unit is ever read back from it.
 func ParseDescription(desc string) (epoch uint64, intent string, ok bool) {
 	rest, found := strings.CutPrefix(desc, descriptionPrefix)
 	if !found {
@@ -370,6 +417,18 @@ func (s Spec) clone() Spec {
 	if s.Limits != nil {
 		l := *s.Limits
 		s.Limits = &l
+	}
+	if s.Bound != nil {
+		b := *s.Bound
+		if b.Tuple.Parent != nil {
+			p := *b.Tuple.Parent
+			b.Tuple.Parent = &p
+		}
+		s.Bound = &b
+	}
+	if s.Stdio != nil {
+		d := *s.Stdio // the descriptors are shared, not duplicated
+		s.Stdio = &d
 	}
 	return s
 }

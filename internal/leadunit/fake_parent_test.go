@@ -3,6 +3,7 @@ package leadunit
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -126,7 +127,7 @@ func TestFakeBoundUnitNeverBecomesActiveWithoutALiveParent(t *testing.T) {
 	// recognise.
 	r.fake.SetMissingParentOutcome(MissingParentRefused)
 	st, err = r.fake.Start(r.ctx, s)
-	if !errors.Is(err, ErrParentNotLive) || !errors.Is(err, ErrReplyLost) || errors.Is(err, ErrUnitExists) || st != (State{}) || !strings.Contains(err.Error(), unitP) {
+	if !errors.Is(err, ErrParentNotLive) || !errors.Is(err, ErrReplyLost) || errors.Is(err, ErrUnitExists) || !reflect.DeepEqual(st, State{}) || !strings.Contains(err.Error(), unitP) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	if r.fake.Loaded(unitC) || len(r.fake.StartedSpecs()) != 0 {
@@ -169,7 +170,7 @@ func TestFakeBoundStartKeepsItsScriptedOutcomes(t *testing.T) {
 	// A lost reply is lost whether or not anything started; nothing does
 	// without a parent.
 	r.fake.LoseNextStartReply(unitC)
-	if st, err := r.fake.Start(r.ctx, s); !errors.Is(err, ErrReplyLost) || st != (State{}) || r.fake.Loaded(unitC) {
+	if st, err := r.fake.Start(r.ctx, s); !errors.Is(err, ErrReplyLost) || !reflect.DeepEqual(st, State{}) || r.fake.Loaded(unitC) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	r.fake.ExpireNextStart(unitC)

@@ -3,6 +3,7 @@ package systemdmgr
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -81,7 +82,7 @@ func TestInspectContradictionsAreErrorsNeverNotLoaded(t *testing.T) {
 		r := newRig(t)
 		r.setUnit(kv)
 		st, err := r.m.Inspect(context.Background(), unitName)
-		if err == nil || st != (leadunit.State{}) {
+		if err == nil || !reflect.DeepEqual(st, leadunit.State{}) {
 			t.Errorf("%s: %+v %v", name, st, err)
 		}
 	}
@@ -103,7 +104,7 @@ func TestInspectUnparsableOutput(t *testing.T) {
 		r := newRig(t)
 		r.showFn = func() (string, error) { return out, nil }
 		st, err := r.m.Inspect(context.Background(), unitName)
-		if err == nil || st != (leadunit.State{}) {
+		if err == nil || !reflect.DeepEqual(st, leadunit.State{}) {
 			t.Errorf("%s: %+v %v", name, st, err)
 		}
 		if errors.Is(err, leadunit.ErrUnavailable) {

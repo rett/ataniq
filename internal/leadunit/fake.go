@@ -23,6 +23,8 @@ const (
 	MethodSignal Method = "Signal"
 	// MethodEmpty is [Manager.Empty].
 	MethodEmpty Method = "Empty"
+	// MethodFence is [Fencer.Fence].
+	MethodFence Method = "Fence"
 )
 
 // Behavior says how a fake process answers signals.
@@ -129,6 +131,14 @@ type Call struct {
 	// is the time the stop took place, which can be earlier. A test that
 	// counts the signals its code sent skips these.
 	Implied bool
+	// ConditionFailed is true for a start job of a bound spec that found the
+	// go-file of its unit missing when it ran: nothing was launched, and the
+	// call returned the State of an unloaded unit and no error.
+	ConditionFailed bool
+	// PulledIn is true for the entry of a start of a unit that no caller
+	// asked for: the start of a bound parent that a held start of a unit bound
+	// to it pulled in when the parent unloaded.
+	PulledIn bool
 }
 
 // Fake is an in-memory [Manager] for tests: units with invocation ids, control
@@ -168,6 +178,38 @@ type Call struct {
 // because no such unit exists. [Fake.SetBoundStop] chooses the other timing,
 // in which the stop waits for the unload of the parent; which one systemd
 // follows is for the qualification run to confirm.
+//
+// A unit started from a bound spec ([Spec.Bound]) reads back as a transient
+// unit with the one name of its spec, its slice and its user, no unit file and
+// no drop-in; any other unit, [Fake.AddForeign]'s included, leaves those
+// members of [State] zero. A bound unit runs only if its go-file exists when
+// its start job runs (the ConditionPathExists of [ManagedProperties], as the
+// unit layout design has it, written from the systemd documentation and still
+// to be checked on a real manager): at Start, at [Fake.LandLateStart], or when a
+// pulled-in start runs. The go-files are an in-memory set that only
+// [Fake.PlaceGoFile], [Fake.RemoveGoFile], [Fake.Fence] and [Fake.Reboot]
+// change. A start whose go-file is absent launches nothing (no process, no
+// invocation, not in [Fake.StartedSpecs]), logs [Call.ConditionFailed] and
+// returns the State of an unloaded unit with no error, as an inspection after
+// an accepted job would show; a spec that is not bound has no condition.
+//
+// A start of a unit whose Parent is loaded, was launched from a bound spec and
+// is not live (it is being stopped) is held, not refused, and returns the State
+// of an unloaded unit with no error. BindsTo= is a requirement dependency, so
+// when that parent unloads a start of the parent's own spec is pulled in (a
+// [MethodStart] entry of the parent with [Call.PulledIn]). With the parent's
+// go-file present it launches the parent again under the same name with a new
+// invocation, which is the hazard the go-file exists for, and the held start
+// then runs by its own rules; with the go-file absent the pulled-in start
+// fails its condition, the parent stays unloaded and the held start is dropped,
+// never launched, as a [MethodStart] entry whose Err wraps [ErrParentNotLive].
+// Systemd may instead refuse the transaction (job mode fail against the
+// parent's stop job); the fake models the outcome that the go-file must make
+// harmless. The pulled-in start of a parent that has a parent of its own
+// (a coordinator's holder) fails the same way when that grandparent is not
+// live. A parent that is not loaded, and a parent that was not launched from a
+// bound spec, keep the behaviour above. A reboot empties the go-files and the
+// held starts.
 type Fake struct {
 	mu          sync.Mutex
 	clock       Clock
@@ -187,6 +229,8 @@ type Fake struct {
 	specs       []Spec
 	missing     MissingParent
 	boundStop   BoundStop
+	goFiles     map[string]bool
+	held        map[string]*heldStarts
 }
 
 type fakeUnit struct {
@@ -201,6 +245,13 @@ type fakeUnit struct {
 	parent string
 	// limits is the limits the unit was started with; nil for none.
 	limits *Limits
+	// bound is set for a unit started from a bound spec, which reads back as a
+	// transient one-name unit with its slice and user; slice and user are
+	// those of the spec, which spec keeps (the pulled-in start of the unit
+	// runs it again).
+	bound       bool
+	slice, user string
+	spec        Spec
 	// stopping is set by the stop that follows the end of the parent: the unit
 	// is deactivating until its group is empty.
 	stopping bool
@@ -255,6 +306,8 @@ func NewFake(clock Clock) *Fake {
 		partial:     map[string]int{},
 		scripts:     map[string]*unitScript{},
 		unavailable: map[Method]int{},
+		goFiles:     map[string]bool{},
+		held:        map[string]*heldStarts{},
 	}
 }
 
@@ -341,7 +394,15 @@ func (f *Fake) LandLateStart(unit string) (State, error) {
 	case f.units[unit] != nil:
 		err = ErrUnitExists
 	case !f.parentLive(spec.Parent):
-		st, err = f.orphan(spec)
+		if p := f.holdable(spec.Parent); p != nil {
+			f.hold(p, spec)
+			st = f.state(unit)
+		} else {
+			st, err = f.orphan(spec)
+		}
+	case !f.conditionMet(spec):
+		call.ConditionFailed = true
+		st = f.state(unit)
 	default:
 		st = f.launch(spec)
 		call.Invocation = st.InvocationID
@@ -570,6 +631,8 @@ func (f *Fake) Reboot() string {
 	f.leftover = map[string]bool{}
 	f.lastCG = map[string]string{}
 	f.partial = map[string]int{}
+	f.goFiles = map[string]bool{}
+	f.held = map[string]*heldStarts{}
 	f.bootN++
 	return f.bootID()
 }
@@ -831,6 +894,7 @@ func (f *Fake) collect(u *fakeUnit, at time.Time) {
 func (f *Fake) unload(u *fakeUnit, at time.Time) {
 	delete(f.units, u.name)
 	f.stopBound(u.name, at)
+	f.pullIn(u.name, at)
 }
 
 // deactivated stops the units bound to u when u is deactivating, under
@@ -925,6 +989,12 @@ func (f *Fake) state(unit string) State {
 		st.Active = ActiveDeactivating
 	}
 	st.Parent = u.parent
+	if u.bound {
+		st.Names = []string{unit}
+		st.Transient = true
+		st.Slice = u.slice
+		st.User = u.user
+	}
 	st.InvocationID = u.invocation
 	st.ControlGroup = u.cgroup
 	st.ControlGroupID = u.cgroupID
@@ -994,6 +1064,9 @@ func (f *Fake) launch(spec Spec) State {
 	prev := f.lastCG[spec.Unit]
 	u := f.newUnit(spec.Unit, spec.Description(), procs)
 	u.parent = spec.Parent
+	if spec.Bound != nil {
+		u.bound, u.slice, u.user, u.spec = true, spec.Slice, spec.User, spec.clone()
+	}
 	if spec.Limits != nil {
 		l := *spec.Limits
 		u.limits = &l
@@ -1049,8 +1122,24 @@ func (f *Fake) start(ctx context.Context, call *Call, spec Spec) (State, time.Du
 				return State{}, 0, fmt.Errorf("%w: %w", ErrReplyLost, context.DeadlineExceeded)
 			}
 		}
+		if p := f.holdable(spec.Parent); p != nil {
+			f.hold(p, spec)
+			return f.state(spec.Unit), 0, nil
+		}
 		st, err := f.orphan(spec)
 		return st, 0, err
+	}
+	if !f.conditionMet(spec) {
+		call.ConditionFailed = true
+		if outcome != nil {
+			switch outcome.kind {
+			case outcomeLoseReply:
+				return State{}, 0, ErrReplyLost
+			case outcomeExpire:
+				return State{}, 0, fmt.Errorf("%w: %w", ErrReplyLost, context.DeadlineExceeded)
+			}
+		}
+		return f.state(spec.Unit), 0, nil
 	}
 	st := f.launch(spec)
 	if outcome != nil {
