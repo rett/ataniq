@@ -20,7 +20,7 @@ import (
 // Methods are the effective method sets, including promoted methods.
 var admittedSurface = map[string]string{
 	"const": "Busy Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed EpochExhausted Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidLaunch InvalidRestart LaunchHeadBehind LaunchHeadMissing LaunchLogAhead LaunchLogBehind LaunchLogCorrupt LaunchLogFork LaunchLogMissing LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged RequestConflict Retired StageOtherSession Truncated Unknown Unreachable WitnessFenced WitnessStale",
-	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart StartWithLaunchLog Action",
+	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ReadLaunchHead ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart StartWithLaunchLog Action",
 	"type":  "AdvanceReceipt Binding Clock Error Fault FileRoot Identity IssueFunc IssueView LaunchLog LaunchReader LaunchRequest LedgerStore Prepared Reason Restart Restarted Store WitnessRead",
 
 	"method *Prepared":       "UnmarshalJSON",
