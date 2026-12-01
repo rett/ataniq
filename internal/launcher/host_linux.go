@@ -89,15 +89,22 @@ func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 
 // CheckExecutable applies the build rule of the launcher's mode to an open
 // executable, as the check of every start does: it returns a [Refusal] with
-// code tagged-executable when the build is refused and nil when it is
-// accepted. The command applies it to its own /proc/self/exe.
-func CheckExecutable(mode string, f *os.File) error {
+// code tagged-executable when the build is refused. When it is accepted it
+// returns the SHA-256 (64 lower hex digits) of the executable, hashed from the
+// same descriptor, which the command gives as [Config.SelfSHA256]; a file that
+// cannot be hashed (over 512 MiB, unreadable) is refused with build-mismatch.
+// The command applies it to its own /proc/self/exe.
+func CheckExecutable(mode string, f *os.File) (sha256Hex string, err error) {
 	st, err := f.Stat()
 	if err != nil {
-		return refuse(brokerwire.CodeTaggedExecutable, "own executable: %s", buildtags.DetailUnreadable)
+		return "", refuse(brokerwire.CodeTaggedExecutable, "own executable: %s", buildtags.DetailUnreadable)
 	}
 	if r := buildRefusalOf(mode, "own executable", f, st.Size()); r != nil {
-		return r
+		return "", r
 	}
-	return nil
+	h, err := hashExe(f)
+	if err != nil {
+		return "", refuse(brokerwire.CodeBuildMismatch, "builds.ataniq-launcher: own executable not hashed")
+	}
+	return h, nil
 }

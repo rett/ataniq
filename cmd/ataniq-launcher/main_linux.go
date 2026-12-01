@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher"
 	"ataniq/internal/leadunit/systemdmgr"
@@ -45,32 +46,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // config is the launcher's configuration as the command builds it: the whole
 // file system, the layout of this build, the system-scope manager, the kernel's
-// peer credentials and clock, and no activation gate. There is no flag or file
-// that sets any of it.
-func config() (launcher.Config, error) {
+// peer credentials and clock, the reader of the installed activation record and
+// the hash of its own executable (empty for settle, which starts nothing). There
+// is no flag or file that sets any of it.
+func config(selfSHA256 string) (launcher.Config, error) {
 	m, err := systemdmgr.New(systemdmgr.Options{Scope: systemdmgr.SystemScope()})
 	if err != nil {
 		return launcher.Config{}, fmt.Errorf("the system manager: %w", err)
 	}
+	return newConfig(launcher.NewSystemUnits(m), selfSHA256), nil
+}
+
+// newConfig is config with the manager given: the whole of the configuration
+// that needs no root. The activation reader is activation.Load, which verifies
+// the record's signature against the root-owned pin itself; nothing else in the
+// command names the record.
+func newConfig(units launcher.Units, selfSHA256 string) launcher.Config {
 	return launcher.Config{
 		Root:       "/",
 		Layout:     hostlayout.Current(),
 		Mode:       hostlayout.Mode,
-		Units:      launcher.NewSystemUnits(m),
+		Units:      units,
 		Peers:      peercred.New(),
 		Clock:      launcher.SystemClock{},
-		Activation: nil,
-	}, nil
+		Activation: activation.Load,
+		SelfSHA256: selfSHA256,
+	}
 }
 
 // checkOwn refuses to run when the command's own executable is a build a
 // release launcher refuses (a canary, owner-channel or dev launch build, the dev
 // mark, build information that cannot be read), by the rule of the launcher's
-// mode.
-func checkOwn() error {
+// mode. It returns the SHA-256 of the executable, hashed from the descriptor
+// whose build information it inspected: one open, one read.
+func checkOwn() (string, error) {
 	f, err := openSelf()
 	if err != nil {
-		return fmt.Errorf("own executable: %w", err)
+		return "", fmt.Errorf("own executable: %w", err)
 	}
 	defer f.Close()
 	return launcher.CheckExecutable(hostlayout.Mode, f)
@@ -80,7 +92,8 @@ func serve(stdout, stderr io.Writer) int {
 	if line := hostlayout.StartLine(); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
-	if err := checkOwn(); err != nil {
+	self, err := checkOwn()
+	if err != nil {
 		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
 		return 1
 	}
@@ -90,7 +103,7 @@ func serve(stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer ln.Close()
-	cfg, err := config()
+	cfg, err := config(self)
 	if err != nil {
 		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
 		return 1
@@ -114,7 +127,7 @@ func serve(stdout, stderr io.Writer) int {
 }
 
 func settle(instance string, stdout, stderr io.Writer) int {
-	cfg, err := config()
+	cfg, err := config("")
 	if err != nil {
 		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
 		return 1
