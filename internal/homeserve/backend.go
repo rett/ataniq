@@ -68,6 +68,10 @@ type Backend struct {
 	cfg        Config
 	activation func() activation.State
 	ticks      func(time.Duration) (<-chan time.Time, func())
+	// row reads a row of the ledger the issue function is given. It is the
+	// ledger's own Row; the package's tests put rows the ledger cannot hold in
+	// its place.
+	row func(assignment.Ledger, assignment.Key) (assignment.Row, bool)
 
 	fenced    chan struct{}
 	done      chan struct{}
@@ -101,6 +105,7 @@ func New(cfg Config) (*Backend, error) {
 		cfg:        cfg,
 		activation: cfg.Activation,
 		ticks:      cfg.Ticks,
+		row:        assignment.Ledger.Row,
 		fenced:     make(chan struct{}),
 		done:       make(chan struct{}),
 		watchers:   make(map[*watcher]struct{}),

@@ -126,11 +126,19 @@ func (c *countingWitness) SessionRead(ctx context.Context, q checkpoint.ReadRequ
 	return c.SessionClient.SessionRead(ctx, q)
 }
 
-// spyStore is the real store with its refreshes (a read with no challenge
-// given) announced.
+// spyStore is the real store with its issue calls counted and its refreshes
+// (a read with no challenge given) announced.
 type spyStore struct {
 	Store
+	issues    atomic.Int64
 	refreshed chan struct{}
+}
+
+func (s *spyStore) BindLaunch(ctx context.Context, req enrollment.LaunchRequest, issue enrollment.IssueFunc) ([]byte, error) {
+	return s.Store.BindLaunch(ctx, req, func(v enrollment.IssueView) (launchrec.Record, error) {
+		s.issues.Add(1)
+		return issue(v)
+	})
 }
 
 func (s *spyStore) WitnessView(ctx context.Context, challenge checkpoint.ID) (enrollment.WitnessRead, error) {
@@ -397,7 +405,75 @@ func (r *rig) digest() string {
 	return r.act.Verified.Digest
 }
 
+var seatDecision = launchrec.Decision{CardID: "cc-20261201-0001", CardSHA256: hexOf("card", 64),
+	DecidedAt: "2026-12-01T10:45:01Z", Kind: launchrec.DecisionKindSeatStart}
+
+// body is a bind-launch body for the lead of a project, built as the home
+// client builds it: unit null, supersedes null for the role's first launch,
+// no parent, the registry at the log's head.
+func (r *rig) body(id, project string) homegate.BindLaunchBody {
+	t := r.t
+	row := r.row(project)
+	return homegate.BindLaunchBody{
+		RequestID:         id,
+		Key:               raw(t, row.Head.Key),
+		Head:              raw(t, row.Head),
+		PublicDigest:      row.PublicDigest,
+		Role:              project + "/lead",
+		Decision:          raw(t, seatDecision),
+		Unit:              homegate.Raw("null"),
+		ProfileDigest:     hexOf("profile", 64),
+		BootID:            testBoot,
+		Supersedes:        homegate.Raw("null"),
+		RegistryLaunchSeq: frame.Counter(r.head().Sequence),
+	}
+}
+
+// coordBody is a bind-launch body for a coordinator of a project under the
+// given parent launch.
+func (r *rig) coordBody(id, project, feature string, parent *launchrec.Parent) homegate.BindLaunchBody {
+	b := r.body(id, project)
+	b.Role = project + "/coord/" + feature
+	b.Decision = homegate.Raw("null")
+	if parent != nil {
+		b.Parent = raw(r.t, parent)
+	}
+	return b
+}
+
+// supersede names a record in supersedes, with a stopped outcome.
+func supersede(t *testing.T, b *homegate.BindLaunchBody, rec launchrec.Record) {
+	b.Supersedes = raw(t, launchrec.Supersedes{LaunchIntent: rec.LaunchIntent, Outcome: "stopped", RoleEpoch: rec.RoleEpoch})
+}
+
 func (r *rig) session() homegate.Session { return homegate.Session{ID: 1} }
+
+func (r *rig) bind(b homegate.BindLaunchBody) (homegate.Raw, error) {
+	return r.be.BindLaunch(r.ctx, r.session(), b)
+}
+
+// bindOK binds and returns the record, verified as the launcher would verify
+// it for a start.
+func (r *rig) bindOK(b homegate.BindLaunchBody) launchrec.Record {
+	r.t.Helper()
+	line, err := r.bind(b)
+	if err != nil {
+		r.t.Fatalf("bind-launch: %v", err)
+	}
+	return r.verify(line).Record
+}
+
+func (r *rig) expect() launchrec.Expect {
+	return launchrec.Expect{HomeKey: pubOf(r.home), LogID: r.head().LogID, Authority: testAuthority,
+		Incarnation: testIncarnation, BootID: testBoot}
+}
+
+func (r *rig) verify(line homegate.Raw) launchrec.Verified {
+	r.t.Helper()
+	v, err := launchrec.VerifyForStart(append(bytes.Clone(line), '\n'), r.expect(), r.clock.Boottime())
+	must(r.t, err)
+	return v
+}
 
 // refused fails unless err is a refusal with the code.
 func refused(t *testing.T, err error, code string) *homegate.Refusal {
@@ -410,6 +486,53 @@ func refused(t *testing.T, err error, code string) *homegate.Refusal {
 		t.Fatalf("detail of %d bytes", len(ref.Detail))
 	}
 	return ref
+}
+
+// bindRefused binds, expects the code and checks that nothing was written.
+func (r *rig) bindRefused(b homegate.BindLaunchBody, code string) *homegate.Refusal {
+	r.t.Helper()
+	before := r.logState()
+	_, err := r.bind(b)
+	ref := refused(r.t, err, code)
+	r.unchanged(before)
+	return ref
+}
+
+// tick sends one tick to Run and waits for the refresh it causes.
+func (r *rig) tick() {
+	r.t.Helper()
+	select {
+	case <-r.spy.refreshed:
+	default:
+	}
+	select {
+	case r.ticks <- time.Now():
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("Run took no tick")
+	}
+	select {
+	case <-r.spy.refreshed:
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("the tick made no refresh")
+	}
+}
+
+// run starts Run and waits for its first refresh.
+func (r *rig) run() {
+	r.t.Helper()
+	select {
+	case <-r.spy.refreshed:
+	default:
+	}
+	ctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan error, 1)
+	go func() { done <- r.be.Run(ctx) }()
+	r.t.Cleanup(func() { cancel(); <-done })
+	select {
+	case <-r.spy.refreshed:
+	case <-time.After(10 * time.Second):
+		r.t.Fatal("Run made no first refresh")
+	}
 }
 
 // server is a homegate server in front of the backend.

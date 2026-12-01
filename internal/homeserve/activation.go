@@ -78,6 +78,17 @@ func (b *Backend) snapshotActivation() homegate.Activation {
 	return homegate.Activation{Present: true, Digest: v.Digest}
 }
 
+// acceptEpoch records the record's epoch when it is above the one seen.
+func (b *Backend) acceptEpoch(v *activation.Verified, seen activation.Seen) *homegate.Refusal {
+	if v.Record.ActivationEpoch <= seen.Epoch {
+		return nil
+	}
+	if err := b.cfg.Epochs.Accept(activation.Seen{Epoch: v.Record.ActivationEpoch, Digest: v.Digest}); err != nil {
+		return activationOff("seen epoch not saved")
+	}
+	return nil
+}
+
 func activationOff(detail string) *homegate.Refusal {
 	return refusal(homegate.CodeActivationOff, detail, false, 0)
 }
