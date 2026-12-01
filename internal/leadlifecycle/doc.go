@@ -13,10 +13,45 @@
 // the derived unit names of its dispatch index; it takes no Manager, and a
 // scratch registry takes no Launcher, so [New] refuses either mix with an error
 // that wraps [ErrCrossMode]. This package never imports the launcher client:
-// the composer adapts it with [LauncherFuncs]. In managed mode every operation
-// refuses with [ErrManagedNotBuilt] before anything is read or written: the
-// managed start is the bound start's, and the managed stop and reconcile
-// follow.
+// the composer adapts it with [LauncherFuncs]. In managed mode Stop acts on the
+// dispatch index (see below), and Start, StartAt, SettleLaunch, MarkStalled,
+// ClearStalled and Reconcile refuse with [ErrManagedNotBuilt] before anything
+// is read or written: the managed start is the bound start's.
+//
+// # The managed stop
+//
+// Stop of a managed role acts only on the names the registry's dispatch index
+// holds: every open entry of the role (requested or observed) and both entries
+// of its current launch, oldest launch first, a launch's workload before its
+// holder, and for a lead the coordinators with an open entry under one of its
+// launches (a coordinator shown stopped may still hold one). Every unit call
+// goes through the handle bound to that entry's own signed record, so a name
+// the index does not hold cannot be addressed: an ataniq-m2- unit that no entry
+// names, and a unit of a legacy name, get no call and no signal, and the stop
+// never reads a unit's description, epoch, intent or ownership. It never asks
+// the home or the witness and never calls Admit.
+//
+// A name that was never asked of the launcher (bound) needs no call. A name
+// requested with nothing observed is first asked of the launcher: never
+// consumed or never sent is closed never-sent with no fence and no inspection;
+// consumed and sent is fenced, and closed fenced when nothing is loaded (its
+// go-file is gone, so a request still on its way can never run it), or, when
+// the unit is loaded, written observed before any signal. An observed name is
+// inspected: not loaded, its recorded control group is proven empty and the
+// entry written gone; loaded, it must be that name, alone, under the recorded
+// invocation, and then gets SIGTERM, a wait of TermWait, SIGKILL if needed, and
+// the proof (not loaded and the recorded control group empty) before gone is
+// written. A signal always names the recorded invocation. A loaded unit that is
+// not the recorded one (another invocation, a name that is not alone, a refusal
+// of the launcher as unbound) gets no further signal and one more inspection; its
+// entry stays open, so that the launcher keeps refusing a start while a
+// predecessor is open, and the role is shown unknown with the reason
+// unbound-unit. A launcher that stays unavailable for the proof bound leaves the
+// role unknown (stop-unproven). A pending launch intent is settled before the
+// role is stopped: adopted with the observed holder's evidence, or abandoned
+// when its holder closed without a unit. The role is stopped only when every
+// target is closed: the proof of an old launch's name never marks a role
+// stopped while a successor's name is open.
 //
 // # What it does
 //

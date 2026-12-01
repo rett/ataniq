@@ -14,7 +14,10 @@ import (
 	"ataniq/internal/leadunit"
 )
 
-// Stop stops the role and returns the registry's record of it afterwards.
+// Stop stops the role and returns the registry's record of it afterwards. This
+// describes the stop of a scratch registry; a managed registry (version 3) is
+// stopped through its dispatch index, by names and proofs of its own (see the
+// package documentation and stopManaged).
 //
 // It sets the desired state to stopped and asks the [Quiesce] (when there is
 // one) to stop delivering; a failure of that is recorded in the reason detail
@@ -108,9 +111,6 @@ import (
 // order, and signals the ones above. A unit of a newer epoch, of the same
 // epoch with another intent, or that is not ours is never signalled.
 func (c *Controller) Stop(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
-	if c.managed {
-		return leadregistry.Entry{}, c.notBuilt("stop")
-	}
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
 		return leadregistry.Entry{}, err
@@ -249,7 +249,7 @@ func (c *Controller) stopCoordinators(ctx context.Context, lead leadrole.Role, n
 				}
 			}
 		}
-		done, err := c.reg.CoordinatorStopped(co.Role, co.Epoch)
+		done, err := c.coordinatorDone(co)
 		if err != nil {
 			return nonEmpty(out), err
 		}
@@ -305,6 +305,9 @@ func nonEmpty(out *CoordinatorsError) *CoordinatorsError {
 // stopOne stops one role: the sequence of Stop for a role whose lock the
 // caller holds.
 func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
+	if c.managed {
+		return c.stopManaged(ctx, role)
+	}
 	e, err := c.load(role)
 	if err != nil {
 		return e, err
