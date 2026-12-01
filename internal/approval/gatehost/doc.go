@@ -6,10 +6,11 @@
 // holds the adapter that gives its errors the words this package reads (see
 // Codes).
 //
-// The package carries no build tag, but only code behind the
-// ataniq_ownerchannel tag imports it (the daemon's gate listener), which the
-// tag guard of the repository allows: no command depends on it without the
-// tag. It opens no socket and no file; package seatgate serves the
+// The package carries no build tag. The owner-tagged gate of the scratch
+// owner channel imports it, and so does the untagged control-card service of
+// the managed control gate (internal/leaddaemon, controlgate_linux.go), whose
+// closure holds none of the owner channel's service, journal or host adapter
+// (the tag guard's check 7). It opens no socket and no file; package seatgate serves the
 // connections and calls [Handler.Handle] once per request.
 //
 // # Who the seat is
@@ -50,6 +51,10 @@
 //	seat.wait             watch       ownerwire.SeatWaitParams        ownerwire.SeatWaitResult
 //	seat.genesis          genesis     ownerwire.SeatGenesisParams     ownerwire.SeatGenesisResult
 //	seat.chat             chat        ownerwire.SeatChatParams        ownerwire.SeatChatResult
+//	seat.control          control     ownerwire.SeatControlParams     ownerwire.SeatControlResult
+//
+// seat.control is served only by a control handler given the control cards
+// (below); [New] and [NewDeciding] never serve it.
 //
 // An operation whose capability the handler does not serve is refused
 // unknown-op before its params are read and without the service, and so is
@@ -78,9 +83,19 @@
 // relying party than the gate's is refused credential-invalid, the login
 // operations are handed the seat's source and the gate's values, the pin
 // check, the refusal bound, the log and the codes are the same, and the
-// handler names no host: it is the same gate protocol for every host. The
-// control-card operations of the managed gate are not served by it yet; they
-// come with the control cards' own change, with their params and words.
+// handler names no host: it is the same gate protocol for every host.
+//
+// Given the daemon's control-card port with [WithControlCards], its one
+// option, a control handler also serves seat.control
+// ([ControlCardOperations], listed as [ControlCardCaps]: pair, login and
+// control): the desk's control cards, one operation of six verbs (state, show,
+// act, challenge, decide and notices) which the wire's strict decoder holds.
+// The route (control.go) hands the decoded params to the port with the seat's
+// source and the gate's values, and encodes the port's answer with the wire's
+// encoder of the verb, which refuses what the seat would drop; an answer of
+// another verb is failed. The port decides nothing the handler sees: the
+// challenge, the passkey's verification and the commit into the desk's
+// control state are the port's.
 //
 // # The wait
 //
@@ -213,6 +228,13 @@
 // previous-epoch, review-changed, record-invalid and record-too-large. A refusal with any other code is
 // answered failed and logged, so that only words from this list reach a seat.
 //
+// The control port's refusals are told as the service's words and the record
+// refusals above, and as the three words of seat.control alone (controlWords):
+// window-changed (a close named another epoch than the open window's),
+// not-locked (an unlock of a desk that is neither locked nor without its
+// brake) and unknown-desk (an act on a principal that is not one of the
+// host's desks). Any other word is answered failed.
+//
 // The chat port's refusals are told as the three words of seat.chat:
 // chat-off (a lead whose switch is off), chat-unknown-lead (a lead the port
 // does not know) and chat-busy (a port that cannot serve the call now).
@@ -275,6 +297,14 @@
 // calls in 80 seconds; chat has its own room of 5); forty of them
 // never shut a seat out. bad-params, which the seat's own pages never meet,
 // counts as everywhere.
+//
+// Of seat.control, bad-params counts for every verb; key-unknown,
+// assertion-invalid, binding-mismatch and decision-invalid count for a
+// challenge and a decide, and unknown-desk for an act. The rest do not:
+// challenge-stale, challenges-full, key-revoked, kind-refused, approval-void
+// (a card withdrawn, decided or forgotten by a restart), approval-expired,
+// window-changed and not-locked come of normal use, and a read of the state,
+// a card or the notices counts bad-params alone.
 //
 // After [RefusalBound] (16, the owner connection's bound on refused writes)
 // counted refusals within [RefusalWindow] (10 minutes), every request of the
