@@ -135,6 +135,17 @@
 // daemon never sees the new forms. Nothing in this package holds a secret, a
 // nonce or a MAC in an error.
 //
+// # Peer file
+//
+// A managed holder's one control peer is the enrolled daemon, and the file that
+// names it is [EnrolledPeer]: the daemon's UID and GID and the exact cgroup of
+// its unit, in one canonical JSON line ([EncodeEnrolledPeer],
+// [DecodeEnrolledPeer], [PeerFileName], [MaxPeerFile]). The launcher writes it
+// as root into the launch folder, mode 0440 for root and the holder's group,
+// before the holder starts; the managed holder reads it once, at start. A
+// decoded peer file proves nothing about who wrote it: that is the reader's
+// checks of the folder, the file's owner, group and mode, not this package's.
+//
 // # Epochs
 //
 // Epochs are numbered from 1. Epoch 0 is invalid wherever an epoch is
