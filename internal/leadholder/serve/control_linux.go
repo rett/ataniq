@@ -178,6 +178,8 @@ func (s *Server) execute(req wire.Request) wire.Response {
 		// build: the disabled answer) or inject_canary_linux.go (a build with
 		// the ataniq_canary tag).
 		return s.inject(req)
+	case wire.OpDrain:
+		return s.drain(req)
 	}
 	return refusal(wire.CodeBadRequest, "unknown operation")
 }
@@ -198,7 +200,8 @@ func (s *Server) injectDisabled() wire.Response {
 // for another launch than its own (the role epoch and intent of its
 // LaunchAuth binding) wrong-launch. A scratch holder answers a binding
 // bad-request. These checks come first and change nothing when they refuse.
-// The binding is stored with the ticket, for the Hello that presents it; it
+// A binding whose desk connection a drain has fenced is answered fenced and
+// registers nothing. The binding is stored with the ticket, for the Hello that presents it; it
 // is never logged or answered with.
 func (s *Server) issueTicket(req wire.Request) wire.Response {
 	role, ticket := req.Role, req.Ticket
@@ -224,6 +227,9 @@ func (s *Server) issueTicket(req wire.Request) wire.Response {
 	defer s.mu.Unlock()
 	if s.closed || s.finishing {
 		return refusal(wire.CodeBusy, "the holder is closing")
+	}
+	if bind != nil && s.isFencedLocked(bind.DeskConn) {
+		return refusal(wire.CodeFenced, "the desk connection was drained")
 	}
 	live := s.tickets[:0]
 	for _, t := range s.tickets {
