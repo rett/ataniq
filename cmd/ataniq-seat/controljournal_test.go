@@ -316,6 +316,8 @@ func testStartDigestMatchesLaunchRecord(t *testing.T) {
 	if d["card_sha256"] != digest || digest != want || d["card_sha256"] != launch.CardSHA256 || d["card_id"] != launch.CardID {
 		t.Errorf("record %v, card digest %s, launch decision %+v", d["card_sha256"], digest, launch)
 	}
+	r.j.Close()
+	checkJournalFindsStart(t, r.dir, want)
 }
 
 func testWrittenAndSyncedBeforeSent(t *testing.T) {
@@ -745,6 +747,8 @@ func testSentWithoutOutcomeUncertain(t *testing.T) {
 	if strings.Contains(logged[0], g.sha) || strings.Contains(logged[0], g.card.ID) {
 		t.Error("the log line names a card")
 	}
+	closeJ()
+	checkJournalListsUncertain(t, dir, d2)
 }
 
 func testFullRefuses(t *testing.T) {

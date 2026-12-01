@@ -7,6 +7,7 @@
 //	            [--identity DIR (--gate HOST:PORT --gate-pin-file PATH | --gate-entry NAME,HOST:PORT,PIN_FILE ...)]
 //	            [--decision-guard DIR] [--notify-socket PATH] [--seat-journal DIR]
 //	ataniq-seat gate-init --identity DIR
+//	ataniq-seat journal-check --seat-journal DIR [--card-sha256 HEX]
 //
 // The origin is the address the reverse proxy serves the app on, https on
 // port 443, and has no default: it comes from --origin or from the first line
@@ -206,6 +207,9 @@ func main() {
 func dispatch(ctx context.Context, args []string, out, errout io.Writer) int {
 	if len(args) > 0 && args[0] == "gate-init" {
 		return gateInit(args[1:], out, errout)
+	}
+	if len(args) > 0 && args[0] == "journal-check" {
+		return journalCheck(args[1:], out, errout)
 	}
 	return run(ctx, args, errout, nil)
 }
