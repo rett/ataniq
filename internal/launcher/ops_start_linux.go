@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
@@ -14,20 +15,6 @@ import (
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
-
-// gate is the activation gate. A nil Config.Activation refuses every start with
-// activation-off, before anything is read or written; the row
-// launcher-activation replaces the nil case with the check of N6 3.3. A
-// function that a test passes may refuse too, with the same code.
-func (rc *reqCtx) gate(v launchrec.Verified) *Refusal {
-	if rc.cfg.Activation == nil {
-		return refuse(brokerwire.CodeActivationOff, "the activation check is not built")
-	}
-	if err := rc.cfg.Activation(v); err != nil {
-		return refuse(brokerwire.CodeActivationOff, "%s", err.Error())
-	}
-	return nil
-}
 
 // unitPrefix refuses a record whose unit names do not start with the layout's
 // prefix: unitid always derives the release prefix, so a dev layout refuses
@@ -75,10 +62,23 @@ func (rc *reqCtx) project(role string) (*projectConf, *Refusal) {
 	return p, nil
 }
 
+// exeUse is an executable of the layout's library folder that a start names in
+// a unit: its name there, and the build of the activation record it must hash
+// to ("" when the start does not compare it).
+type exeUse struct {
+	name  string
+	build activation.Executable
+}
+
 // policy is step 3 of a start: root's fixed table. It checks the role, the
 // project, the unit prefix, the dev residue, the digest and build tags of each
-// executable named, and the build tags of the peer daemon's executable.
-func (rc *reqCtx) policy(v launchrec.Verified, exes ...string) (*projectConf, *Refusal) {
+// executable named, and the build tags of the peer daemon's executable. Only
+// when all of those pass does it compare the hashes of the descriptors it read
+// with the activation record's builds (N6 3.3): the peer daemon's first (through
+// the peer's pidfd), then each executable that names a build, so every refusal
+// of the rows before keeps its code. A swap of a file between its hash and the
+// manager's exec needs root, which is inside the trust boundary.
+func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
 	proj, ref := rc.project(v.Role)
 	if ref != nil {
 		return nil, ref
@@ -89,17 +89,32 @@ func (rc *reqCtx) policy(v launchrec.Verified, exes ...string) (*projectConf, *R
 	if ref := rc.devResidue(); ref != nil {
 		return nil, ref
 	}
-	for _, exe := range exes {
-		if ref := checkExecutable(rc.cfg, rc.tr, exe); ref != nil {
+	hashes := make([]string, len(exes))
+	for i, exe := range exes {
+		h, ref := checkExecutable(rc.cfg, rc.tr, exe.name)
+		if ref != nil {
 			return nil, ref
 		}
+		hashes[i] = h
 	}
 	f, err := rc.cfg.PeerExe(rc.peer)
 	if err != nil {
 		return nil, refuse(brokerwire.CodeTaggedExecutable, "peer executable: unreadable")
 	}
-	if ref := checkPeerExecutable(rc.cfg, f); ref != nil {
+	peerHash, ref := checkPeerExecutable(rc.cfg, f)
+	if ref != nil {
 		return nil, ref
+	}
+	if err := act.Record.Builds.Check(activation.ExeAtaniqd, peerHash); err != nil {
+		return nil, buildsRefusal(err)
+	}
+	for i, exe := range exes {
+		if exe.build == "" {
+			continue
+		}
+		if err := act.Record.Builds.Check(exe.build, hashes[i]); err != nil {
+			return nil, buildsRefusal(err)
+		}
 	}
 	return proj, nil
 }
@@ -140,12 +155,13 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartRequest) (*brokerwire.OK, *Re
 	if ref != nil {
 		return nil, ref
 	}
-	// 2. The activation gate.
-	if ref := rc.gate(v); ref != nil {
+	// 2. The activation record.
+	act, ref := rc.gate(v)
+	if ref != nil {
 		return nil, ref
 	}
 	// 3. Root's policy.
-	proj, ref := rc.policy(v, rc.cfg.Layout.HolderExe, rc.cfg.Layout.ProbeExe)
+	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
 	if ref != nil {
 		return nil, ref
 	}
@@ -203,7 +219,12 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartRequest) (*brokerwire.OK, *Re
 		return nil, ref
 	}
 
-	// 7. The names are consumed, durably, before anything is made.
+	// 7. The highest accepted activation epoch is made durable, then the names
+	// are consumed, durably, before anything is made. A start that refused
+	// before this step raised no epoch.
+	if err := s.store.noteActivation(act.Record.ActivationEpoch, act.Digest); err != nil {
+		return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+	}
 	rec := sha256.Sum256(v.Line[:len(v.Line)-1])
 	cons := &consumedRec{
 		BootID: v.BootID, Inst16: rc.inst.Inst16, Incarnation: v.Holder.Incarnation, LogID: v.LogID,

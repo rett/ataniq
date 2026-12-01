@@ -9,13 +9,15 @@
 //
 // serve is root's service. It prints the dev launch banner when this is a dev
 // launch build, checks that its own executable is not a canary, owner-channel
-// or dev launch build (a release launcher refuses to run if it is), takes the
-// one socket the system manager hands it under the name ataniq-broker, builds
-// the system-scope manager and serves the daemon until SIGTERM. It binds no
-// socket, reads no flag and no file that names a path, a key, a policy or the
-// activation: everything it trusts is root's files, read by internal/launcher,
-// and the activation gate is closed (activation-off) until the row
-// launcher-activation replaces it.
+// or dev launch build (a release launcher refuses to run if it is) and hashes
+// that same executable, takes the one socket the system manager hands it under
+// the name ataniq-broker, builds the system-scope manager and serves the daemon
+// until SIGTERM. It binds no socket, reads no flag and no file that names a
+// path, a key, a policy or the activation: everything it trusts is root's
+// files, read by internal/launcher. Every start reads the installed managed
+// activation record through activation.Load, which verifies it against the
+// root-owned pin, and no unit starts without it (activation-off while none is
+// installed); stops never read it.
 //
 // settle closes the open names of an old incarnation or home log of one
 // instance after root has stopped the units. It is busy while serve runs.

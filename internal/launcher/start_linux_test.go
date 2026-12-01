@@ -141,6 +141,7 @@ func init() {
 			t.Error("the holder's go-file was not there when the start was sent")
 		}
 		want := []string{
+			"activation 1",
 			"consumed",
 			"send " + l.holder,
 			"result " + l.holder + " ok",
@@ -150,7 +151,7 @@ func init() {
 			t.Fatalf("records %q, want %q", got, want)
 		}
 		ls := rg.tree.recordLines()
-		cons, err := decodeRecord([]byte(ls[1]))
+		cons, err := decodeRecord([]byte(ls[2]))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +173,7 @@ func init() {
 		if g := rg.goFiles(); len(g) != 0 {
 			t.Errorf("go-files on disk %v", g)
 		}
-		if a := rg.tree.readAnchorFile(); a.Seq != 4 {
+		if a := rg.tree.readAnchorFile(); a.Seq != 5 {
 			t.Errorf("anchor %+v", a)
 		}
 	})
@@ -200,7 +201,7 @@ func init() {
 		before := rg.snap()
 		ok, ref := rg.startHolder(line)
 		rg.mustRefuse(ok, ref, brokerwire.CodeActivationOff)
-		if ref.Detail != "the activation check is not built" {
+		if ref.Detail != "no activation reader" {
 			t.Errorf("detail %q", ref.Detail)
 		}
 		rg.nothingHappened(before, rec)

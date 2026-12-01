@@ -34,7 +34,10 @@ func init() {
 		l := rg.startLead(1, 'a')
 		// The daemon is restored: root writes the new incarnation.
 		rg.tree.writeInstance(rg.tree.instanceWith("incarnation", oldIncarnation))
-		next, rec := testRecord(t, recOpts{epoch: 1, intent: 'b', incarn: oldIncarnation})
+		// The owner signs the activation record of the new incarnation anew, at
+		// a higher epoch.
+		rg.useActivation(actFor(2, oldIncarnation))
+		next, rec := testRecord(t, recOpts{epoch: 1, intent: 'b', incarn: oldIncarnation, act: rg.actSpec})
 		before := rg.snap()
 		ok, ref := rg.startHolder(next)
 		rg.mustRefuse(ok, ref, brokerwire.CodeOpenPredecessor)

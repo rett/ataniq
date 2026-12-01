@@ -3,6 +3,7 @@ package launcher
 import (
 	"errors"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
@@ -15,10 +16,14 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if ref != nil {
 		return nil, ref
 	}
-	if ref := rc.gate(v); ref != nil {
+	// The record is read again, and the holder's binding must still be the
+	// installed one: a record renewed since the holder started refuses the
+	// workload, which never raises the epoch.
+	act, ref := rc.gate(v)
+	if ref != nil {
 		return nil, ref
 	}
-	proj, ref := rc.policy(v, rc.cfg.Layout.ProbeExe)
+	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.ProbeExe, activation.ExeProbe})
 	if ref != nil {
 		return nil, ref
 	}

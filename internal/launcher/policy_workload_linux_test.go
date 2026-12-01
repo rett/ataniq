@@ -111,7 +111,7 @@ func init() {
 		if got := rg.snap(); got != before {
 			t.Errorf("%+v, was %+v", got, before)
 		}
-		want := []string{"consumed", "send " + l.holder, "result " + l.holder + " ok", "observed " + l.holder,
+		want := []string{"activation 1", "consumed", "send " + l.holder, "result " + l.holder + " ok", "observed " + l.holder,
 			"send " + l.workload, "result " + l.workload + " ok", "observed " + l.workload}
 		if got := rg.recordKinds(); strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("records %q", got)

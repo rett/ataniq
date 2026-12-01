@@ -33,7 +33,7 @@
 // The operations are those of N2 section 3.1. A start passes, in this order,
 // the peer check (UID and control group against the instance file, before a
 // byte is read), launchrec.VerifyForStart against an Expect made from the
-// instance file and the clock, the activation gate, root's policy, the
+// instance file and the clock, the activation record, root's policy, the
 // consumed-name index, the runtime folders, and only then the durable
 // consumed record, the go-file and the one start call. A stop runs
 // launchrec.VerifyForStop (no expiry, no decision) and acts only on the two
@@ -42,28 +42,62 @@
 // nothing. The drop-in allow-list is empty, so any drop-in makes a unit
 // unbound.
 //
-// # The activation gate
+// # The activation check
 //
-// Config.Activation is nil in the command, and a nil gate refuses every
-// start-holder and start-workload with activation-off, right after the record
-// check and before anything is read or written. Only tests pass a function.
-// The row launcher-activation replaces the nil case with the real check of N6
-// 3.3 (the activation record, the highest activation epoch kept beside the
-// consumed record, and the hashes of the peer daemon and the holder against
-// the record's builds); it must not merge before cf-4b-goldens, because until
-// then the system-scope command line does not render the unit's account, group,
-// slice, descriptors or go-file condition, and the closed gate is what keeps a
-// real start from running as root. Stops never consult the gate: a stop must
-// work with no record.
+// A start is opened only by the owner-signed managed activation record (N6
+// 3.3), which is the one check of the four a daemon cannot talk past. At every
+// start-holder and start-workload, right after the launch record is verified
+// and before anything else is read or written, the launcher calls
+// Config.Activation, once (the command passes the activation package's loader,
+// which verifies the record's signature against the root-owned pin itself), and
+// checks, in this order, stopping at the first failure with no unit, no append,
+// no folder and no go-file:
+//
+//   - the layout names the activation package's record, signature and pin, else
+//     activation-off (a dev launch layout, until the activation package follows
+//     the dev table: it then refuses every start, fail closed);
+//   - the record is installed and valid: activation-off when absent,
+//     activation-invalid when untrusted, damaged or signed by another key;
+//   - its epoch is not lower than the highest epoch the launcher accepted, and
+//     does not reuse it with another digest: activation-invalid, "rollback";
+//   - its instance is the one of the connection's instance file and its scope
+//     lists the launch's home and project: activation-mismatch;
+//   - the launch record binds exactly its digest (activation_digest):
+//     activation-mismatch;
+//   - the launcher's own executable hashes to builds.ataniq-launcher, else
+//     build-mismatch (also when the command could not hash it);
+//   - then, in root's policy and after every check of the trust root and the
+//     build rule, the peer daemon's executable, read through the peer's pidfd,
+//     the holder (at start-holder) and the starter (at start-workload), each
+//     hashed through the descriptor already opened for its digest and tag
+//     checks, against builds.ataniqd, builds.ataniq-holder and
+//     builds.ataniq-probe: build-mismatch.
+//
+// The record's phase is not checked: both phases allow start, and send and
+// interrupt never reach the launcher. A swap of a file between its hash and
+// the manager's exec needs root, which is inside the trust boundary (N6 3.3,
+// N4 section 0). The record is read again at every start, so a record that
+// root removes or renews refuses the next start at once, and the workload of a
+// launch whose holder started under an older record is refused (its binding is
+// no longer the installed one). Stops never consult the record: a stop must
+// work with no record, and running leads keep running and can be stopped
+// (N6 3.4).
+//
+// The highest accepted epoch is kept in the consumed-name record (below), as
+// one more kind, activation: start-holder appends it, synced, before the
+// consumed line of the launch it accepts, when the accepted epoch and digest
+// differ from the last one; a refusal before that step appends nothing, and
+// start-workload never appends it. A replay whose activation lines do not rise
+// strictly is a broken chain.
 //
 // # The consumed-name record
 //
 // consumed.v1.jsonl, a hash-chained file of canonical JSON lines under
 // Layout.LauncherState, holds root's memory of every name: consumed before it
 // is sent, sent, the result of the call, observed, fenced, gone, never sent or
-// ended with the boot. The file and its folder are synced at creation and each
-// append is synced before the next step, so a name is durably consumed and
-// sent before the start call. After every append the head file under
+// ended with the boot, and the highest activation epoch accepted. The file and
+// its folder are synced at creation and each append is synced before the next
+// step, so a name is durably consumed and sent before the start call. After every append the head file under
 // Layout.LauncherRun (the run anchor, which lasts one boot) is replaced. A
 // record whose chain or anchor does not agree puts the launcher in degraded
 // mode: it refuses starts, observations, fences, retires and consumed
@@ -97,11 +131,11 @@
 //
 // # What is not here
 //
-// The dev launch waiver and its marker checks (devlaunch-launcher), the real
-// activation check (launcher-activation), the drop-in allow-list and the
-// transient fragment path, the PTY handoff and the go-file condition of a
-// transient system unit on a real manager (the qualification cases of N2
-// section 8) are later rows or qualification. In a dev build the layout's unit
+// The dev launch waiver and its marker checks (devlaunch-launcher), the dev
+// profile of the activation record (activation-dev-profile), the drop-in
+// allow-list and the transient fragment path, the PTY handoff and the go-file
+// condition of a transient system unit on a real manager (the qualification
+// cases of N2 section 8) are later rows or qualification. In a dev build the layout's unit
 // prefix is not the one internal/unitid derives, so every start is refused with
 // layout-mismatch until a dev row reconciles them.
 package launcher

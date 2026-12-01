@@ -39,6 +39,8 @@ func TestConsumed(t *testing.T)       { runSuite(t, "consumed") }
 func TestLauncherPeer(t *testing.T)   { runSuite(t, "peer") }
 func TestLauncherWire(t *testing.T)   { runSuite(t, "wire") }
 
+func TestLauncherActivation(t *testing.T) { runSuite(t, "activation") }
+
 func TestMain(m *testing.M) {
 	code := m.Run()
 	buildtagstest.Cleanup()

@@ -29,29 +29,28 @@ func init() {
 			atStart.syncsBefore = append([]int(nil), syncs...)
 		}
 		l := rg.startLead(1, 'a')
-		// At the start call the record held consumed, then send, for the name.
-		if len(atStart.kinds) != 2 || atStart.kinds[0] != "consumed" || atStart.kinds[1] != "send "+l.holder {
+		// At the start call the record held the activation epoch, then consumed,
+		// then send, for the name.
+		if len(atStart.kinds) != 3 || atStart.kinds[0] != "activation 1" || atStart.kinds[1] != "consumed" || atStart.kinds[2] != "send "+l.holder {
 			t.Fatalf("the record at the start call: %q", atStart.kinds)
 		}
-		// Header, consumed: line 2; send: line 3. Each was synced before the call.
+		// Header, activation: line 2; consumed: line 3; send: line 4. Each was synced
+		// before the call.
 		have := map[int]bool{}
 		for _, n := range atStart.syncsBefore {
 			have[n] = true
 		}
-		if !have[2] || !have[3] {
+		if !have[2] || !have[3] || !have[4] {
 			t.Errorf("syncs of the record before the start call at line counts %v", atStart.syncsBefore)
 		}
-		// And the first of them came before the second.
-		first, second := -1, -1
+		// And each came before the next.
+		at := map[int]int{}
 		for i, n := range atStart.syncsBefore {
-			if n == 2 && first < 0 {
-				first = i
-			}
-			if n == 3 && second < 0 {
-				second = i
+			if _, ok := at[n]; !ok {
+				at[n] = i
 			}
 		}
-		if first < 0 || second < first {
+		if at[3] < at[2] || at[4] < at[3] {
 			t.Errorf("syncs out of order %v", atStart.syncsBefore)
 		}
 	})

@@ -2,10 +2,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/buildtags/buildtagstest"
 )
 
@@ -98,18 +106,95 @@ func TestLauncherCmd(t *testing.T) {
 			buildtagstest.MarkOnly: "mark", buildtagstest.Unreadable: "unreadable",
 		} {
 			openSelf = func() (*os.File, error) { return os.Open(fx[variant]) }
-			err := checkOwn()
-			if err == nil || !strings.Contains(err.Error(), word) {
-				t.Errorf("%s: %v, want a refusal naming %s", variant, err, word)
+			sha, err := checkOwn()
+			if err == nil || !strings.Contains(err.Error(), word) || sha != "" {
+				t.Errorf("%s: %q %v, want a refusal naming %s and no hash", variant, sha, err, word)
 			}
 		}
 		openSelf = func() (*os.File, error) { return os.Open(fx[buildtagstest.Untagged]) }
-		if err := checkOwn(); err != nil {
+		if _, err := checkOwn(); err != nil {
 			t.Errorf("an untagged build: %v", err)
 		}
 		openSelf = func() (*os.File, error) { return nil, os.ErrNotExist }
-		if err := checkOwn(); err == nil {
+		if _, err := checkOwn(); err == nil {
 			t.Error("an executable that cannot be opened")
+		}
+	})
+
+	t.Run("SelfHashFromCheckedDescriptor", func(t *testing.T) {
+		fx := buildtagstest.Fixtures(t)
+		old := openSelf
+		t.Cleanup(func() { openSelf = old })
+		// The descriptor is opened once, and the hash is the one of its bytes.
+		opens := 0
+		openSelf = func() (*os.File, error) {
+			opens++
+			return os.Open(fx[buildtagstest.Untagged])
+		}
+		b, err := os.ReadFile(fx[buildtagstest.Untagged])
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(b)
+		got, err := checkOwn()
+		if err != nil || got != hex.EncodeToString(sum[:]) {
+			t.Errorf("checkOwn: %q %v, want the SHA-256 of the file", got, err)
+		}
+		if opens != 1 {
+			t.Errorf("the executable was opened %d times", opens)
+		}
+		// The hash is the one the configuration carries.
+		if cfg := newConfig(nil, got); cfg.SelfSHA256 != got {
+			t.Errorf("SelfSHA256 %q", cfg.SelfSHA256)
+		}
+		// A refused build gives no hash.
+		for _, variant := range []string{buildtagstest.Canary, buildtagstest.Owner, buildtagstest.DevLaunch} {
+			openSelf = func() (*os.File, error) { return os.Open(fx[variant]) }
+			if got, err := checkOwn(); err == nil || got != "" {
+				t.Errorf("%s: %q %v", variant, got, err)
+			}
+		}
+	})
+
+	t.Run("ReaderIsLoad", func(t *testing.T) {
+		cfg := newConfig(nil, "")
+		if cfg.Activation == nil || reflect.ValueOf(cfg.Activation).Pointer() != reflect.ValueOf(activation.Load).Pointer() {
+			t.Error("the reader the command configures is not activation.Load")
+		}
+		// Nothing else in the command sets a reader: one keyed member or
+		// assignment in all of its non-test files.
+		fset := token.NewFileSet()
+		files, err := filepath.Glob("*.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sets := 0
+		for _, name := range files {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, name, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.KeyValueExpr:
+					if id, ok := n.Key.(*ast.Ident); ok && id.Name == "Activation" {
+						sets++
+					}
+				case *ast.AssignStmt:
+					for _, l := range n.Lhs {
+						if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "Activation" {
+							sets++
+						}
+					}
+				}
+				return true
+			})
+		}
+		if sets != 1 {
+			t.Errorf("the command sets an Activation member %d times", sets)
 		}
 	})
 
