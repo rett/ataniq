@@ -600,3 +600,99 @@ func TestDevLaunchMemberOnTheWholeResult(t *testing.T) {
 		}
 	}
 }
+
+// TestDevLaunchEnvelopeMembers: the banner rides in the result of a hello or
+// status, so a response envelope that repeats a member, or whose result of a
+// success is not an object, is refused as a whole. encoding/json keeps the
+// last of two equal keys, which would let a second result without the banner
+// stand for the first, and decodes a null result into a result of zero values.
+func TestDevLaunchEnvelopeMembers(t *testing.T) {
+	helloResult := func(members string) string {
+		return `{"protocols":["ataniq.client/1"],"limits":{"max_request_bytes":1,"max_response_bytes":1,"idle_timeout_seconds":1,"max_connections":1},` +
+			`"operations":["hello","status"],"mutations":false,"version":"0.0.0-dev"` + members + `}`
+	}
+	statusResult := func(members string) string {
+		return `{"daemon":{"pid":1,"started_at":"2026-01-01T00:00:00Z","registry_revision":1,"boot_id":"b","last_reconcile_completed":true,"last_reconcile_at":null},` +
+			`"leads":[]` + members + `}`
+	}
+	banner := `,"dev_launch":` + devGolden
+	cases := []struct {
+		name   string
+		build  func(result func(string) string, id string) string
+		accept bool
+	}{
+		{"one result with a banner", func(r func(string) string, id string) string {
+			return `"result":` + r(banner)
+		}, true},
+		{"a banner result then one without", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"result":` + r(``)
+		}, false},
+		{"a result without then one with", func(r func(string) string, id string) string {
+			return `"result":` + r(``) + `,"result":` + r(banner)
+		}, false},
+		{"a banner result then null", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"result":null`
+		}, false},
+		{"a result twice, identical", func(r func(string) string, id string) string {
+			return `"result":` + r(``) + `,"result":` + r(``)
+		}, false},
+		{"a result then an escaped twin", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"result":` + r(``)
+		}, false},
+		{"null alone", func(r func(string) string, id string) string {
+			return `"result":null`
+		}, false},
+		{"an array", func(r func(string) string, id string) string {
+			return `"result":[]`
+		}, false},
+		{"a string", func(r func(string) string, id string) string {
+			return `"result":"x"`
+		}, false},
+		{"ok twice", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"ok":true`
+		}, false},
+		{"request id twice", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"request_id":"` + id + `"`
+		}, false},
+	}
+	for _, op := range []string{OpHello, OpStatus} {
+		result := helloResult
+		if op == OpStatus {
+			result = statusResult
+		}
+		for _, c := range cases {
+			t.Run(op+"/"+c.name, func(t *testing.T) {
+				path := fakeServer(t, func(r Request) []byte {
+					return []byte(`{"protocol":"` + Protocol + `","request_id":"` + r.RequestID + `","ok":true,` + c.build(result, r.RequestID) + `}` + "\n")
+				})
+				cl, err := Dial(context.Background(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cl.Close()
+				var got *DevLaunch
+				if op == OpHello {
+					var h HelloResult
+					h, err = cl.Hello(context.Background())
+					got = h.DevLaunch
+				} else {
+					var s StatusResult
+					s, err = cl.Status(context.Background())
+					got = s.DevLaunch
+				}
+				if c.accept {
+					if err != nil || got == nil {
+						t.Fatalf("banner %+v, err %v; want the banner", got, err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrBadResponse) {
+					t.Fatalf("banner %+v, err %v; want ErrBadResponse", got, err)
+				}
+				if strings.Contains(err.Error(), "0.0.0-dev") {
+					t.Errorf("the error repeats a value: %v", err)
+				}
+			})
+		}
+	}
+}

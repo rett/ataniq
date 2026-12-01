@@ -237,6 +237,13 @@ func (c *Client) call(ctx context.Context, target, op string, params json.RawMes
 	if !exactKeys(raw, "protocol", "request_id", "ok", "result", "error") {
 		return fail(fmt.Errorf("%w: a key is not spelled exactly", ErrBadResponse))
 	}
+	// The banner of a hello or status rides in the result, so the envelope of
+	// those two answers is read as a whole: no member twice, and the result of
+	// a success an object. encoding/json keeps the last of two equal keys, and
+	// would let a second result without the banner stand for the first.
+	if (op == OpHello || op == OpStatus) && c.wireProtocol() == Protocol && !envelopeMembersOnce(raw) {
+		return fail(fmt.Errorf("%w: a member of the response is repeated", ErrBadResponse))
+	}
 	// A server without version 2 answers a version 2 request with its own
 	// protocol name on an "unsupported-protocol" error. That one error is
 	// read as the refusal it is; anything else under another name is bad.
@@ -251,6 +258,11 @@ func (c *Client) call(ctx context.Context, target, op string, params json.RawMes
 		}
 		if resp.Error != nil || len(resp.Result) == 0 {
 			return fail(fmt.Errorf("%w: result missing", ErrBadResponse))
+		}
+		if (op == OpHello || op == OpStatus) && c.wireProtocol() == Protocol {
+			if r := bytes.TrimSpace(resp.Result); len(r) == 0 || r[0] != '{' {
+				return fail(fmt.Errorf("%w: result is not an object", ErrBadResponse))
+			}
 		}
 		if result == nil {
 			return nil
@@ -316,6 +328,34 @@ func exactKeys(raw []byte, known ...string) bool {
 				return false
 			}
 		}
+	}
+	return true
+}
+
+// envelopeMembersOnce reports whether no member of the response envelope in
+// raw is written twice, in any spelling of its case. Anything raw is not a
+// JSON object is left to the decode that has already read it.
+func envelopeMembersOnce(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return true
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok {
+			return true
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return true
+		}
+		key = strings.ToLower(key)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
 	}
 	return true
 }
