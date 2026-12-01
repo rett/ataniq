@@ -122,6 +122,14 @@ func init() {
 		if hs := heldSends(r.m.View())["lead:a"]; len(hs) != 1 || hs[0].Reason != ReasonSessionChanged {
 			t.Fatalf("held list %+v", hs)
 		}
+		// Releasable under the same epoch, bound to the new session.
+		b := bind(deskP, 1, leadA, "d1r")
+		b.BoundSession = "8:key-2"
+		r.mustRelease(t, "d1", "d1r", b, at(2))
+		r.gate.verdict = GateVerdict{Pass: true}
+		if d := mustBegin(t, r.m, leadA, at(3)); d.ID != "d1r" || r.gate.inputs[1].BoundSession != "8:key-2" {
+			t.Fatalf("dispatched %s with %+v", d.ID, r.gate.inputs)
+		}
 	})
 
 	n4("WitnessStaleHolds", func(t *testing.T) {

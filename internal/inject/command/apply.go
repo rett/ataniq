@@ -40,6 +40,8 @@ func (m *Machine) check(r Record) error {
 		return m.checkHold(r)
 	case RecordRelease:
 		return m.checkRelease(r)
+	case RecordHeldRelease:
+		return m.checkHeldRelease(r)
 	default:
 		return fmt.Errorf("unknown record type %q", r.Type)
 	}
@@ -394,6 +396,9 @@ func (m *Machine) apply(r Record) {
 		return
 	case RecordRelease:
 		delete(m.holds, r.Target)
+		return
+	case RecordHeldRelease:
+		m.applyHeldRelease(r)
 		return
 	}
 	switch {

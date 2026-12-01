@@ -69,6 +69,12 @@ const (
 	// names the target (Target) and the operator (Operator), and carries the
 	// owner's decision as its evidence. It changes no command.
 	RecordRelease RecordType = "queue-release"
+	// RecordHeldRelease: an owner released a held desk send as a new command
+	// (form 2). The record names the held send (ID), which it resolves as
+	// operator-resend, and the new command (Replacement) with its binding
+	// (Desk), which it queues at the tail of the target's queue with Of the
+	// held send's id.
+	RecordHeldRelease RecordType = "held-release"
 )
 
 // Record is one journal entry: one transition of one command, one refusal at

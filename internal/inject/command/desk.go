@@ -252,8 +252,8 @@ func (m *Machine) checkForm(r Record) error {
 		return errors.New("a form-2 record carries no text")
 	}
 	creates := r.Type == "" && r.From == "" && r.To == StateAccepted
-	if r.Desk != nil && !(creates && r.V == formDesk) {
-		return errors.New("only the creation of a desk send carries a desk member")
+	if r.Desk != nil && !(creates && r.V == formDesk) && r.Type != RecordHeldRelease {
+		return errors.New("only the creation or the release of a desk send carries a desk member")
 	}
 	var desk bool
 	switch {
@@ -267,6 +267,8 @@ func (m *Machine) checkForm(r Record) error {
 			return errors.New("a form-2 creation carries its desk binding")
 		}
 		return nil
+	case r.Type == RecordHeldRelease:
+		desk = true
 	case r.Type == RecordRelease, r.Type == "" && r.From == "":
 	default:
 		c := m.cmds[r.ID]

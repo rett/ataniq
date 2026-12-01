@@ -51,6 +51,9 @@ func deskScenario(t *testing.T, r *deskRig, now func() time.Time) {
 	if err := m.ReleaseHold(leadB, "alice", seenOf(m, leadB), now()); err != nil {
 		t.Fatal(err)
 	}
+	r.send(t, "d3", deskP, 1, leadA, Turn{}, now())
+	r.holdAll(t, deskP, 1, "", ReasonConnectionEnded, now(), "d3")
+	r.mustRelease(t, "d3", "d3r", bind(deskP, 2, leadA, "d3r"), now())
 }
 
 // isDeskID tells the desk sends of the scenarios by their ids.
@@ -68,7 +71,7 @@ func init() {
 				if rec.V != 2 || rec.Text != "" {
 					t.Errorf("desk record %+v", rec)
 				}
-				if (rec.Desk != nil) != (rec.From == "" && rec.To == StateAccepted) {
+				if (rec.Desk != nil) != (rec.From == "" && rec.To == StateAccepted || rec.Type == RecordHeldRelease) {
 					t.Errorf("desk member on %+v", rec)
 				}
 			default:
@@ -200,5 +203,9 @@ func deskCalls(m *Machine) map[string]func() error {
 		"DropHeld":    func() error { return m.DropHeld("d1", deskP, "alice", at(0)) },
 		"HeldText":    func() error { _, err := m.HeldText("d1", deskP); return err },
 		"ObserveTurn": func() error { return m.ObserveTurn(leadA, "launch-a-1", TurnStarted) },
+		"ReleaseHeld": func() error {
+			_, err := m.ReleaseHeld(Release{ID: "d1", NewID: "d1r", Operator: "alice", Binding: bind(deskP, 2, leadA, "d1r")}, at(0))
+			return err
+		},
 	}
 }

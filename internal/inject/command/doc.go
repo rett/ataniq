@@ -196,6 +196,19 @@
 // comes either before the gate (the send is held) or after it (the dispatch
 // that passed finishes under its control admission), and never deadlocks.
 //
+// Release (held.release, N4 2.6). Only the owner releases a held send, with
+// ReleaseHeld, after the console showed its text again (the release names
+// the text's digest) and under the current control window: a later window
+// epoch for a send held by a window end, the same window or a later one for a
+// send held within a window, another launch for launch-changed, another target
+// for target-changed, and the held target and launch for every other reason;
+// and the binding's expected turn must be the lead's turn now. A release is one
+// record (held-release): the held send is resolved as operator-resend and a
+// new command, with a new id, the held body under a new header and the new
+// binding, is queued at the tail of its target's queue with "of" naming the
+// held send. It spends no rate and meets the queue caps. Restore checks a
+// release by the same rules, except the text shown and the turn.
+//
 // RestoreDesk replays as Restore does and makes the same completions. Then it
 // holds every queued desk send as daemon-restart (the epochs of an earlier
 // process are never asked about, and no turn from before is known), resolves

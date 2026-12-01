@@ -232,6 +232,25 @@ func init() {
 		} {
 			wantDeskRestoreError(t, c.name, c.mod(copyRecords(base)), c.seq)
 		}
+		// A release the live machine could not write: by another principal,
+		// or of a window-end hold at the same epoch.
+		held := Record{V: 2, At: at(5), ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send", From: StateQueued, To: StateHeld, Reason: ReasonWindowClosed}
+		release := func(p DeskPrincipal, epoch uint64) []Record {
+			rel := Record{
+				V: 2, Type: RecordHeldRelease, At: at(6), ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send",
+				From: StateHeld, To: StateResolved, Reason: ReasonOperatorResend, Detail: "released as d1r",
+				EvidenceKind: EvidenceOwnerDecision, Evidence: releasedEvidence, Operator: "alice", Replacement: "d1r",
+				Desk: deskRecord(bind(p, epoch, leadA, "d1r"), RenderText("d1r", Daemon(), "send", "desk body d1")),
+			}
+			rs := next(held)
+			rel.Seq = uint64(len(rs) + 1)
+			return append(rs, rel)
+		}
+		wantDeskRestoreError(t, "a release by another principal", release(otherP, 2), 10)
+		wantDeskRestoreError(t, "a release of a window-end hold at the same epoch", release(deskP, 1), 10)
+		if _, err := RestoreDesk(testLimits(), &fakeJournal{}, release(deskP, 2), DeskParts{Gate: r.gate, Texts: newTexts()}, at(time.Hour)); err != nil {
+			t.Fatalf("a good release: %v", err)
+		}
 		if _, err := RestoreDesk(testLimits(), &fakeJournal{}, base, DeskParts{Gate: r.gate, Texts: r.texts.copy()}, at(time.Hour)); err != nil {
 			t.Fatalf("the journal itself: %v", err)
 		}

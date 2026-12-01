@@ -190,4 +190,14 @@ const (
 	ReasonBadVerdict Reason = "bad-verdict"
 	// ReasonNotYours: a call about a held desk send by another principal.
 	ReasonNotYours Reason = "not-yours"
+	// The refusals of ReleaseHeld: the console did not show the held text
+	// again (ReasonTextNotShown); the release's epoch is not later than the
+	// held send's for a send held by a window end, or earlier for any other
+	// (ReasonEpochNotLater); its target or launch does not fit the reason the
+	// send is held for (ReasonBadRelease); the lead's turn is not the one the
+	// release saw (ReasonTurnChanged).
+	ReasonTextNotShown  Reason = "text-not-shown"
+	ReasonEpochNotLater Reason = "epoch-not-later"
+	ReasonBadRelease    Reason = "bad-release"
+	ReasonTurnChanged   Reason = "turn-changed"
 )

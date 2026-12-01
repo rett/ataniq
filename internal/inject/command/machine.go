@@ -134,8 +134,8 @@ func (m *Machine) Limits() Limits { return m.limits }
 
 // commit stamps the record with the next sequence number, checks that it
 // follows the state machine, appends it and, only when the append succeeded,
-// applies it. When the record ends a desk send, its side text is removed after
-// the record is durable.
+// applies it. When the record ends a desk send (or releases a held one), its
+// side text is removed after the record is durable.
 func (m *Machine) commit(r Record) error {
 	r.Seq = m.seq + 1
 	if err := m.check(r); err != nil {
@@ -145,9 +145,14 @@ func (m *Machine) commit(r Record) error {
 		return &JournalError{Seq: r.Seq, Err: err}
 	}
 	ends := ""
-	if c := m.cmds[r.ID]; c != nil && c.desk != nil && r.Type == "" && r.From != "" && r.From != r.To &&
-		(r.To == StateDelivered || r.To == StateRefused || r.To == StateResolved) {
-		ends = c.id
+	if c := m.cmds[r.ID]; c != nil && c.desk != nil {
+		switch {
+		case r.Type == RecordHeldRelease:
+			ends = c.id
+		case r.Type == "" && r.From != "" && r.From != r.To &&
+			(r.To == StateDelivered || r.To == StateRefused || r.To == StateResolved):
+			ends = c.id
+		}
 	}
 	m.seq = r.Seq
 	m.apply(r)
