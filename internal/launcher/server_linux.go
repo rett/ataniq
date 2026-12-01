@@ -1,0 +1,322 @@
+package launcher
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/homegate/frame"
+	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/leadunit"
+	"ataniq/internal/peercred"
+)
+
+// opTimeout bounds one operation. An operation runs to its end even when the
+// daemon's connection goes away: the consumed record must say what happened to
+// a start that was sent.
+const opTimeout = 60 * time.Second
+
+// Server is the launcher's broker: it serves the daemon of each instance over
+// the broker socket, one connection per daemon, each request in turn. One mutex
+// orders every operation that reads or appends the consumed record.
+type Server struct {
+	cfg   Config
+	mu    sync.Mutex
+	store *consumedStore
+	// slaves are the PTY slaves held for a holder name between start-holder
+	// and start-workload. A restart of the launcher loses them.
+	slaves map[string]*os.File
+}
+
+// New makes a Server. It reads the trust root (a failure is the error), makes
+// the launcher's folders if they are absent, opens the consumed record and takes
+// its lock: a second writer is [ErrBusy]. A record that is not trusted is not an
+// error: the server then serves only the stops of recorded invocations.
+func New(cfg Config) (*Server, error) {
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	if cfg.Units == nil || cfg.Peers == nil {
+		return nil, fmt.Errorf("%w: Units and Peers are required", ErrConfig)
+	}
+	if cfg.PeerExe == nil {
+		cfg.PeerExe = PeerExecutable
+	}
+	if cfg.PTY == nil {
+		cfg.PTY = OpenPTY
+	}
+	if cfg.Chown == nil {
+		cfg.Chown = chownFile
+	}
+	if _, err := loadTrust(cfg.Root, cfg.Layout); err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, slaves: map[string]*os.File{}}
+	if s.cfg.GoFiles == nil {
+		s.cfg.GoFiles = newDiskGoFiles(&s.cfg)
+	}
+	store, err := openConsumed(&s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.store = store
+	return s, nil
+}
+
+// Close closes the held PTY slaves and releases the consumed record and its
+// lock.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, f := range s.slaves {
+		f.Close()
+		delete(s.slaves, name)
+	}
+	s.store.Close()
+	return nil
+}
+
+// Degraded reports whether the consumed record is not trusted, and why.
+func (s *Server) Degraded() (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store.degraded, s.store.why
+}
+
+// Serve accepts connections on ln until ctx ends, then closes ln and waits for
+// the connections. The listener is the inherited broker socket: this package
+// binds nothing.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	stop := context.AfterFunc(ctx, func() { ln.Close() })
+	defer stop()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.ServeConn(ctx, conn)
+		}()
+	}
+}
+
+// connIdent is who a connection is: the daemon of one instance, found from the
+// kernel's credentials before a byte was read.
+type connIdent struct {
+	uid    uint32
+	cgroup string
+	inst16 string
+	peer   peercred.Peer
+}
+
+// ServeConn serves one connection to its end and closes it. Before it reads a
+// byte it reads the peer: the user must be the daemon user of exactly one
+// instance file and its control group that instance's daemon cgroup, byte for
+// byte; otherwise the connection is closed with nothing written.
+func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	id := s.identify(conn)
+	if id == nil {
+		return
+	}
+	defer id.peer.Close()
+	for {
+		f, err := brokerwire.ReadFrame(conn, idleTimeout, frameTimeout)
+		if err != nil {
+			if errors.Is(err, frame.ErrMalformed) || errors.Is(err, frame.ErrTooLarge) || errors.Is(err, frame.ErrVersion) {
+				s.reply(conn, 0, nil, refuse(brokerwire.CodeMalformed, "the frame is malformed"))
+			}
+			return
+		}
+		if !brokerwire.KnownKind(f.Kind) {
+			s.reply(conn, 0, nil, refuse(brokerwire.CodeMalformed, "unknown request kind"))
+			return
+		}
+		req, err := brokerwire.DecodeRequest(f.Kind, f.Body)
+		if err != nil {
+			s.reply(conn, 0, nil, refuse(brokerwire.CodeMalformed, "the request body is malformed"))
+			return
+		}
+		ok, ref, drop := s.handle(ctx, id, f.Kind, req)
+		if drop {
+			return
+		}
+		if !s.reply(conn, req.RequestSeq(), ok, ref) {
+			return
+		}
+	}
+}
+
+func (s *Server) identify(conn net.Conn) *connIdent {
+	tr, err := loadTrust(s.cfg.Root, s.cfg.Layout)
+	if err != nil {
+		return nil
+	}
+	peer, err := s.cfg.Peers.Read(conn)
+	if err != nil {
+		return nil
+	}
+	inst := tr.byUID[peer.UID()]
+	if inst == nil {
+		peer.Close()
+		return nil
+	}
+	cg, err := peer.Cgroup()
+	if err != nil || cg != inst.DaemonCgroup {
+		peer.Close()
+		return nil
+	}
+	return &connIdent{uid: peer.UID(), cgroup: cg, inst16: inst.Inst16, peer: peer}
+}
+
+// reply writes one reply: the refusal when there is one, else the answer.
+func (s *Server) reply(conn net.Conn, seq uint64, ok *brokerwire.OK, ref *Refusal) bool {
+	conn.SetWriteDeadline(time.Now().Add(frameTimeout))
+	var err error
+	if ref != nil {
+		err = brokerwire.WriteRefused(conn, brokerwire.Refused{Seq: frame.Counter(seq), Code: ref.Code, Detail: ref.Detail})
+	} else {
+		if ok == nil {
+			ok = &brokerwire.OK{}
+		}
+		ok.Seq = frame.Counter(seq)
+		err = brokerwire.WriteOK(conn, *ok)
+	}
+	return err == nil
+}
+
+// reqCtx is what one request is served with: the trust root as it was read for
+// this request, the instance the connection belongs to and its peer.
+type reqCtx struct {
+	s    *Server
+	cfg  *Config
+	ctx  context.Context
+	tr   *trustRoot
+	inst *instanceConf
+	peer peercred.Peer
+}
+
+// handle serves one request. drop is true when the connection must be closed
+// with no reply: root's files no longer name the peer as the instance's daemon.
+func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req brokerwire.Request) (ok *brokerwire.OK, ref *Refusal, drop bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
+	defer cancel()
+
+	tr, err := loadTrust(s.cfg.Root, s.cfg.Layout)
+	if err != nil {
+		return nil, trustRefusal(err), false
+	}
+	inst := tr.instances[id.inst16]
+	if inst == nil || inst.DaemonUID != id.uid || inst.DaemonCgroup != id.cgroup {
+		return nil, nil, true
+	}
+	rc := &reqCtx{s: s, cfg: &s.cfg, ctx: ctx, tr: tr, inst: inst, peer: id.peer}
+	switch kind {
+	case brokerwire.KindStartHolder:
+		ok, ref = rc.startHolder(req.(*brokerwire.StartRequest))
+	case brokerwire.KindStartWorkload:
+		ok, ref = rc.startWorkload(req.(*brokerwire.StartRequest))
+	case brokerwire.KindConsumed:
+		ok, ref = rc.consumed(req.(*brokerwire.ConsumedRequest))
+	default:
+		ok, ref = rc.stop(kind, req)
+	}
+	return ok, ref, false
+}
+
+// expect is what both launchrec checks need, from the instance file and the
+// clock and from nothing a request says.
+func (rc *reqCtx) expect() (launchrec.Expect, *Refusal) {
+	boot, err := rc.cfg.Clock.BootID()
+	if err != nil {
+		return launchrec.Expect{}, refuse(brokerwire.CodeUnavailable, "the boot identity is not readable")
+	}
+	return launchrec.Expect{
+		HomeKey: rc.inst.HomeKey, LogID: rc.inst.LogID, Authority: rc.inst.Authority,
+		Incarnation: rc.inst.Incarnation, BootID: boot,
+	}, nil
+}
+
+// verifyStart is launchrec.VerifyForStart against root's expectations.
+func (rc *reqCtx) verifyStart(line string) (launchrec.Verified, *Refusal) {
+	e, ref := rc.expect()
+	if ref != nil {
+		return launchrec.Verified{}, ref
+	}
+	now, err := rc.cfg.Clock.Boottime()
+	if err != nil {
+		return launchrec.Verified{}, refuse(brokerwire.CodeUnavailable, "CLOCK_BOOTTIME is not readable")
+	}
+	v, err := launchrec.VerifyForStart([]byte(line+"\n"), e, now)
+	if err != nil {
+		return launchrec.Verified{}, refusalOf(err)
+	}
+	return v, nil
+}
+
+// verifyStop is launchrec.VerifyForStop: no expiry and no decision.
+func (rc *reqCtx) verifyStop(line string) (launchrec.Verified, *Refusal) {
+	e, ref := rc.expect()
+	if ref != nil {
+		return launchrec.Verified{}, ref
+	}
+	v, err := launchrec.VerifyForStop([]byte(line+"\n"), e)
+	if err != nil {
+		return launchrec.Verified{}, refusalOf(err)
+	}
+	return v, nil
+}
+
+// stateBody is the broker's body of a State.
+func stateBody(st leadunit.State) *brokerwire.StateBody {
+	return &brokerwire.StateBody{
+		Unit: st.Unit, Loaded: st.Loaded, Active: string(st.Active), InvocationID: st.InvocationID,
+		ControlGroup: st.ControlGroup, ControlGroupID: st.ControlGroupID, MainPID: st.MainPID, BootID: st.BootID,
+		Parent: st.Parent, Names: append([]string{}, st.Names...), Transient: st.Transient,
+		FragmentPath: st.FragmentPath, SourcePath: st.SourcePath, DropInPaths: append([]string{}, st.DropInPaths...),
+		Slice: st.Slice, User: st.User,
+	}
+}
+
+func stateReply(st leadunit.State) *brokerwire.OK { return &brokerwire.OK{State: stateBody(st)} }
+
+// usable refuses an operation that needs the consumed record when the record is
+// not trusted (record-rollback) or cannot be written (unavailable).
+func (rc *reqCtx) usable() *Refusal {
+	switch st := rc.s.store; {
+	case st.degraded:
+		return refuse(brokerwire.CodeRecordRollback, "%s", st.why)
+	case st.failed != nil:
+		return refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+	}
+	return nil
+}
+
+// consumed answers the consumed-name query (N1 C6): it needs only the peer
+// check, and the record.
+func (rc *reqCtx) consumed(req *brokerwire.ConsumedRequest) (*brokerwire.OK, *Refusal) {
+	if ref := rc.usable(); ref != nil {
+		return nil, ref
+	}
+	n := rc.s.store.st.names[req.Name]
+	if n == nil {
+		return &brokerwire.OK{Consumed: &brokerwire.ConsumedBody{}}, nil
+	}
+	return &brokerwire.OK{Consumed: &brokerwire.ConsumedBody{Consumed: true, Sent: n.sent, Closed: n.closed}}, nil
+}

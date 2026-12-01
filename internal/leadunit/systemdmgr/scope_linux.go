@@ -100,12 +100,18 @@ type SystemFields struct {
 	Slice string
 	// User is empty or printable ASCII without a space.
 	User string
+	// Transient is true for a loaded unit whose Transient property is "yes"
+	// (a unit made by StartTransientUnit, not by a unit file). It is false for
+	// a unit that is not loaded. [stateFromProperties] has already refused any
+	// other value of the property.
+	Transient bool
 }
 
 // maxSliceName is the longest slice name, as for [leadunit.ValidateUnitName].
 const maxSliceName = 255
 
-// parseSystemFields reads the six extended properties of an answer for unit.
+// parseSystemFields reads the six extended properties of an answer for unit,
+// and the Transient property that stateFromProperties has already checked.
 // loaded is the State's. Anything that does not fit its rule is an error, never
 // a value; an alias is an error wrapping [ErrAlias].
 func parseSystemFields(unit string, loaded bool, p map[string]string) (SystemFields, error) {
@@ -114,7 +120,7 @@ func parseSystemFields(unit string, loaded bool, p map[string]string) (SystemFie
 			return SystemFields{}, fmt.Errorf("%s holds a control byte", k)
 		}
 	}
-	var f SystemFields
+	f := SystemFields{Transient: loaded && p["Transient"] == "yes"}
 	var err error
 	if f.Names, err = splitList("Names", p["Names"]); err != nil {
 		return SystemFields{}, err

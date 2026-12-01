@@ -44,11 +44,11 @@ type Layout struct {
 	// RosterDeny is the roster's deny list.
 	RosterDeny string
 
-	// LauncherDigests is the folder of the launcher's pinned digests.
+	// LauncherDigests is the file of the launcher's pinned digests.
 	LauncherDigests string
 	// LauncherInstances is the folder of the launcher's instances.
 	LauncherInstances string
-	// LauncherProjects is the folder of the launcher's projects.
+	// LauncherProjects is the file of the launcher's projects.
 	LauncherProjects string
 	// LauncherState is the launcher's state folder.
 	LauncherState string

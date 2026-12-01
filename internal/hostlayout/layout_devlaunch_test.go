@@ -125,6 +125,12 @@ func TestDevLayout(t *testing.T) {
 		}
 	})
 
+	t.Run("ResidueIsDevConfigDir", func(t *testing.T) {
+		if got, want := DevResidue(), Current().ConfigDir; got != want {
+			t.Errorf("DevResidue() = %q, want the dev ConfigDir %q", got, want)
+		}
+	})
+
 	t.Run("DisjointFromRelease", func(t *testing.T) {
 		d, p := stringFields(dev), stringFields(production)
 		isPath := func(v string) bool { return strings.HasPrefix(v, "/") }

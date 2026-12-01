@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/launcher"
+	"ataniq/internal/leadunit/systemdmgr"
+	"ataniq/internal/peercred"
+)
+
+// The seams of the command, which only its tests replace.
+var (
+	geteuid   = os.Geteuid
+	getpid    = os.Getpid
+	lookupEnv = os.LookupEnv
+	// openSelf opens the command's own executable.
+	openSelf = func() (*os.File, error) { return os.Open("/proc/self/exe") }
+)
+
+func run(args []string, stdout, stderr io.Writer) int {
+	req, ok := parseArgs(args)
+	if !ok {
+		io.WriteString(stderr, usage)
+		return 2
+	}
+	if geteuid() != 0 {
+		fmt.Fprintln(stderr, "ataniq-launcher: this command is for root")
+		return 1
+	}
+	if req.serve {
+		return serve(stdout, stderr)
+	}
+	return settle(req.instance, stdout, stderr)
+}
+
+// config is the launcher's configuration as the command builds it: the whole
+// file system, the layout of this build, the system-scope manager, the kernel's
+// peer credentials and clock, and no activation gate. There is no flag or file
+// that sets any of it.
+func config() (launcher.Config, error) {
+	m, err := systemdmgr.New(systemdmgr.Options{Scope: systemdmgr.SystemScope()})
+	if err != nil {
+		return launcher.Config{}, fmt.Errorf("the system manager: %w", err)
+	}
+	return launcher.Config{
+		Root:       "/",
+		Layout:     hostlayout.Current(),
+		Mode:       hostlayout.Mode,
+		Units:      launcher.NewSystemUnits(m),
+		Peers:      peercred.New(),
+		Clock:      launcher.SystemClock{},
+		Activation: nil,
+	}, nil
+}
+
+// checkOwn refuses to run when the command's own executable is a build a
+// release launcher refuses (a canary, owner-channel or dev launch build, the dev
+// mark, build information that cannot be read), by the rule of the launcher's
+// mode.
+func checkOwn() error {
+	f, err := openSelf()
+	if err != nil {
+		return fmt.Errorf("own executable: %w", err)
+	}
+	defer f.Close()
+	return launcher.CheckExecutable(hostlayout.Mode, f)
+}
+
+func serve(stdout, stderr io.Writer) int {
+	if line := hostlayout.StartLine(); line != "" {
+		fmt.Fprintln(stdout, line)
+	}
+	if err := checkOwn(); err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	ln, err := inheritedListener(filepath.Join(hostlayout.Current().LauncherSock, launcher.BrokerSocketName))
+	if err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	defer ln.Close()
+	cfg, err := config()
+	if err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	srv, err := launcher.New(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	defer srv.Close()
+	if deg, why := srv.Degraded(); deg {
+		fmt.Fprintf(stderr, "ataniq-launcher: the consumed record is not trusted (%s): starts, observations, fences and retires are refused\n", why)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	if err := srv.Serve(ctx, ln); err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func settle(instance string, stdout, stderr io.Writer) int {
+	cfg, err := config()
+	if err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	if err := launcher.Settle(cfg, instance, stdout); err != nil {
+		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// inheritedListener takes the one descriptor the system manager passes in
+// under the name ataniq-broker, checks it (a listening Unix stream socket bound
+// to want) and builds the listener on a duplicate of it. It binds nothing and
+// never unlinks the path. The socket-activation variables are removed from the
+// environment afterwards.
+func inheritedListener(want string) (net.Listener, error) {
+	fd := listenFDsStart
+	var got string
+	if sa, err := unix.Getsockname(fd); err == nil {
+		if u, ok := sa.(*unix.SockaddrUnix); ok {
+			got = u.Name
+		}
+	}
+	if err := checkInherited(lookupEnv, getpid(), got, want); err != nil {
+		return nil, err
+	}
+	for _, o := range []struct {
+		opt, val int
+		what     string
+	}{{unix.SO_DOMAIN, unix.AF_UNIX, "a Unix-domain socket"}, {unix.SO_TYPE, unix.SOCK_STREAM, "a stream socket"}, {unix.SO_ACCEPTCONN, 1, "a listening socket"}} {
+		v, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, o.opt)
+		if err != nil || v != o.val {
+			return nil, fmt.Errorf("the inherited descriptor is not %s", o.what)
+		}
+	}
+	unix.CloseOnExec(fd)
+	f := os.NewFile(uintptr(fd), brokerName)
+	ln, err := net.FileListener(f)
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("the inherited descriptor is not a usable listener: %w", err)
+	}
+	for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} {
+		os.Unsetenv(k)
+	}
+	return ln, nil
+}
