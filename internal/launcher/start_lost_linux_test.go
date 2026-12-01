@@ -150,6 +150,83 @@ func init() {
 	})
 }
 
+func init() {
+	// A start the manager accepted whose State the launcher cannot bind to the
+	// launch (leadunit.MatchBound refuses it, or it names no invocation or no
+	// control group yet, as a Type=exec job still queued) is start-lost, which
+	// the client reads as leadunit.ErrReplyLost: the unit may run. Never
+	// unbound, which the client reads as leadunit.ErrUnbound and the daemon as
+	// a start that started nothing. Neither the observation is written nor the
+	// go-file removed; a later observe records the unit once it shows whole.
+	addCase("bound", "DeliveredStartNotBoundIsStartLost", func(t *testing.T) {
+		ctx := context.Background()
+		cases := []struct {
+			name  string
+			tweak func(*leadunit.State)
+		}{
+			{"MatchBoundMismatch", func(st *leadunit.State) { st.Slice = "other.slice" }},
+			{"NoInvocationYet", func(st *leadunit.State) { st.InvocationID = "" }},
+			{"NoControlGroupYet", func(st *leadunit.State) { st.ControlGroup, st.ControlGroupID = "", "" }},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				// The holder, over the wire.
+				rg := newRig(t)
+				rg.units.tweakStart = c.tweak
+				line, rec := testRecord(t, recOpts{act: rg.actSpec})
+				ok, ref := rg.startHolder(line)
+				rg.mustRefuse(ok, ref, brokerwire.CodeStartLost)
+				if rg.starts() != 1 || !rg.fake.Loaded(rec.Unit.Name) {
+					t.Fatalf("the manager did not start the unit: %d starts", rg.starts())
+				}
+				kinds := rg.recordKinds()
+				if !contains(kinds, "result "+rec.Unit.Name+" "+outcomeOK) || contains(kinds, "observed "+rec.Unit.Name) {
+					t.Errorf("records %q", kinds)
+				}
+				if present, err := rg.srv.cfg.GoFiles.Present(rec.Unit.Name); err != nil || !present {
+					t.Errorf("the go-file of a unit that may run is gone: %v %v", present, err)
+				}
+				// The daemon inspects: once the unit shows whole, observe records it.
+				rg.units.tweakStart = nil
+				rg.mustOK(rg.observe(line, rec.Unit.Name))
+				if kinds := rg.recordKinds(); !contains(kinds, "observed "+rec.Unit.Name) {
+					t.Errorf("after observe, records %q", kinds)
+				}
+
+				// The workload, over the wire.
+				rg = newRig(t)
+				l := rg.startLead(1, 'a')
+				rg.units.tweakStart = c.tweak
+				ok, ref = rg.startWorkload(l.line)
+				rg.mustRefuse(ok, ref, brokerwire.CodeStartLost)
+				if rg.starts() != 2 || !rg.fake.Loaded(l.workload) {
+					t.Fatalf("the manager did not start the workload: %d starts", rg.starts())
+				}
+
+				// Through the daemon's client.
+				rg = newRig(t)
+				rg.units.tweakStart = c.tweak
+				line, rec = testRecord(t, recOpts{act: rg.actSpec})
+				cl, err := rg.client().Launch([]byte(line))
+				if err != nil {
+					t.Fatal(err)
+				}
+				st, err := cl.Start(ctx, leadunit.Spec{Unit: rec.Unit.Name})
+				if !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnbound) || st.Unit != "" {
+					t.Fatalf("client: %+v %v", st, err)
+				}
+				var r *client.Refusal
+				if !errors.As(err, &r) || r.Code != brokerwire.CodeStartLost {
+					t.Errorf("client: %v is not the refusal start-lost", err)
+				}
+				if rg.starts() != 1 {
+					t.Errorf("%d starts", rg.starts())
+				}
+			})
+		}
+	})
+}
+
 func contains(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {

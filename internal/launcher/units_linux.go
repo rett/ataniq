@@ -9,9 +9,10 @@ import (
 )
 
 // SystemUnits is the production [Units]: the system-scope manager of
-// internal/leadunit/systemdmgr, with an Inspect that carries the system fields
-// into the State, so that leadunit.MatchBound can judge it whole. Only this
-// package and the command name the system scope.
+// internal/leadunit/systemdmgr, whose every State (of Start after an accepted
+// job and of Inspect) carries the system fields of its inspection, so that
+// leadunit.MatchBound can judge it whole. Only this package and the command
+// name the system scope.
 type SystemUnits struct {
 	m *systemdmgr.Manager
 }
@@ -36,27 +37,15 @@ func (u *SystemUnits) Empty(ctx context.Context, st leadunit.State) (bool, error
 	return u.m.Empty(ctx, st)
 }
 
-// Inspect inspects the unit and returns its whole State.
+// Inspect inspects the unit and returns its whole State. It asks
+// InspectSystem, which refuses a manager of the user scope, whose State would
+// carry no system fields.
 func (u *SystemUnits) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
-	st, f, err := u.m.InspectSystem(ctx, unit)
+	st, _, err := u.m.InspectSystem(ctx, unit)
 	if err != nil {
 		return leadunit.State{}, err
 	}
-	return StateWithFields(st, f), nil
-}
-
-// StateWithFields copies the system fields of an inspection into the State: the
-// names, the transient mark, the fragment and source paths, the drop-ins, the
-// slice and the user. It is pure.
-func StateWithFields(st leadunit.State, f systemdmgr.SystemFields) leadunit.State {
-	st.Names = append([]string(nil), f.Names...)
-	st.Transient = f.Transient
-	st.FragmentPath = f.FragmentPath
-	st.SourcePath = f.SourcePath
-	st.DropInPaths = append([]string(nil), f.DropInPaths...)
-	st.Slice = f.Slice
-	st.User = f.User
-	return st
+	return st, nil
 }
 
 var _ Units = (*SystemUnits)(nil)
