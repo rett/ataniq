@@ -56,6 +56,7 @@ const (
 	pkgDoorTest     = "internal/approval/door/doortest"
 	pkgOwnerJournal = "internal/approval/ownerjournal"
 	pkgSeatKeys     = "internal/approval/seatkeys"
+	pkgGateHost     = "internal/approval/gatehost"
 	pkgOwnerChannel = "internal/approval/ownerchannel"
 	pkgDemo         = "internal/approval/demo"
 	pkgClientAPI    = "internal/clientapi"
@@ -98,7 +99,7 @@ var boundaryTable = map[string][]string{
 	pkgDoorTest:     {pkgRecord, pkgDoor},
 	pkgOwnerJournal: {pkgRecord, pkgSeatKeys},
 	pkgSeatKeys:     {pkgRecord},
-	pkgOwnerChannel: {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgDoor, pkgOwnerJournal, pkgOwnerWire, pkgSeatPair, pkgCredKind},
+	pkgOwnerChannel: {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgDoor, pkgOwnerJournal, pkgOwnerWire, pkgSeatPair, pkgCredKind, pkgGateHost},
 	pkgDemo:         {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgLeadText},
 	pkgConsoleView:  {pkgClientAPI, pkgOwnerWire, pkgRecord, pkgCard, pkgLimits, pkgLeadWire},
 	pkgPager:        {pkgLeadText},
