@@ -120,6 +120,21 @@
 // carrying the [NegotiationRefusal] code on a negotiation failure. An OK
 // acknowledges agreement on the spec bytes. Starting the agent is separate.
 //
+// A holder started with a per-launch secret speaks [LaunchAuthVersion] on the
+// same frames and refuses everything else on its control socket. The daemon
+// opens with a [LaunchAuthOffer] (the lead role, home, binding, holder and epoch
+// it means, and a daemon nonce), the holder answers with a [LaunchAuthHello]
+// (the v2 hello members, its own nonce and an HMAC-SHA256 over both nonces and
+// the binding), and the daemon ends with a [LaunchAuthProof] (the same
+// construction under the other endpoint label). Only then does the holder
+// accept one more frame, the spec or one legacy request. The secret is exactly
+// [LaunchAuthSecretSize] bytes; [LaunchAuthMAC] says what a MAC covers, and the
+// four halves ([SealLaunchAuthHello], [VerifyLaunchAuthProof],
+// [VerifyLaunchAuthHello], [SealLaunchAuthProof]) are the code both ends share.
+// The v2 payloads, decoders and fixtures are unchanged, so a scratch holder or
+// daemon never sees the new forms. Nothing in this package holds a secret, a
+// nonce or a MAC in an error.
+//
 // # Epochs
 //
 // Epochs are numbered from 1. Epoch 0 is invalid wherever an epoch is
