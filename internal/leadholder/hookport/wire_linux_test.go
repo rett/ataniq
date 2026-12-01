@@ -186,6 +186,30 @@ func swapAside(t *testing.T) func(d int, name string) {
 	}
 }
 
+// swapAsideAtMode is swapAside with the foreign socket's mode set to a value
+// the holder would never ask for, so a test can see whether the holder changed
+// it.
+func swapAsideAtMode(t *testing.T, mode uint32) func(d int, name string) {
+	return func(d int, name string) {
+		swapAside(t)(d, name)
+		if err := unix.Chmod(procPath(d, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func modeOf(t *testing.T, path string) uint32 {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Lstat(path, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Mode & 07777
+}
+
+// foreignMode is neither mode the holder sets on its own sockets.
+const foreignMode = 0o640
+
 func sameIno(t *testing.T, path string, want uint64) bool {
 	t.Helper()
 	var st unix.Stat_t
@@ -283,7 +307,7 @@ func TestHookWire(t *testing.T) {
 		dir := privateFolder(t)
 		var foreignIno uint64
 		onBind(t, func(d int, name string) {
-			swapAside(t)(d, name)
+			swapAsideAtMode(t, foreignMode)(d, name)
 			foreignIno = inoOf(t, filepath.Join(dir, name))
 		})
 		l, err := Listen(dir)
@@ -297,6 +321,9 @@ func TestHookWire(t *testing.T) {
 		// The foreign entry is where it was, and still the same entry.
 		if !sameIno(t, filepath.Join(dir, "port"), foreignIno) {
 			t.Fatal("the foreign entry at port was replaced or removed")
+		}
+		if got := modeOf(t, filepath.Join(dir, "port")); got != foreignMode {
+			t.Fatalf("the foreign entry's mode was changed from %04o to %04o", foreignMode, got)
 		}
 	})
 
@@ -335,7 +362,7 @@ func TestHookWire(t *testing.T) {
 		_, folder := hookFolder(t, m)
 		var foreignIno uint64
 		onBind(t, func(d int, name string) {
-			swapAside(t)(d, name)
+			swapAsideAtMode(t, foreignMode)(d, name)
 			foreignIno = inoOf(t, filepath.Join(folder, name))
 		})
 		if l, err := ListenManaged(folder, HookSocket, m); err == nil {
@@ -344,6 +371,9 @@ func TestHookWire(t *testing.T) {
 		}
 		if !sameIno(t, filepath.Join(folder, HookSocket), foreignIno) {
 			t.Fatal("the foreign entry was replaced or removed")
+		}
+		if got := modeOf(t, filepath.Join(folder, HookSocket)); got != foreignMode {
+			t.Fatalf("the foreign entry's mode was changed from %04o to %04o", foreignMode, got)
 		}
 	})
 

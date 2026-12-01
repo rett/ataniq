@@ -144,15 +144,16 @@ func removeOwn(d int, name string, id entry) error {
 	return nil
 }
 
-// bindSocket binds name in the open folder d, sets its mode and checks the
-// entry (and its group, when gid is not negative), listens, and then proves
-// the entry its own: a probe connects through the folder's descriptor, and an
-// accept that does not wait must find a connection from this process. That
+// bindSocket binds name in the open folder d, listens, and proves the entry
+// its own: a probe connects through the folder's descriptor, and an accept
+// that does not wait must find a connection from this process. That
 // connection and anything else queued is closed before bindSocket returns, so
-// a server never sees the probe. A refusal after the bind unlinks the entry
-// only once the identity check proved it this listener's; an entry that was
-// not proven is left, and the error says so. It makes two sockets, so it runs
-// before the holder's filter.
+// a server never sees the probe. Only then does it set the entry's mode, and
+// only on the entry the proof named, and check the entry (and its group, when
+// gid is not negative). A refusal after the bind unlinks the entry only once
+// the identity check proved it this listener's; an entry that was not proven
+// is left as it was, mode included, and the error says so. It makes two sockets, so it runs before
+// the holder's filter.
 func bindSocket(d int, name string, mode uint32, gid int) (net.Listener, entry, error) {
 	var st unix.Stat_t
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
@@ -170,15 +171,6 @@ func bindSocket(d int, name string, mode uint32, gid int) (net.Listener, entry, 
 	unproven := func(err error) (net.Listener, entry, error) {
 		return nil, entry{}, fmt.Errorf("%w; %s: %s", err, name, notProven)
 	}
-	if err = chmodSocketEntry(d, name, mode); err != nil {
-		return unproven(err)
-	}
-	if err = unix.Fstatat(d, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return unproven(err)
-	}
-	if st.Mode&(unix.S_IFMT|07777) != unix.S_IFSOCK|mode || int(st.Uid) != os.Geteuid() || (gid >= 0 && int(st.Gid) != gid) {
-		return unproven(errors.New("hookport: unsafe socket entry"))
-	}
 	if err = unix.Listen(fd, 0); err != nil {
 		return unproven(fmt.Errorf("listen: %w", err))
 	}
@@ -186,22 +178,38 @@ func bindSocket(d int, name string, mode uint32, gid int) (net.Listener, entry, 
 	if err != nil {
 		return unproven(err)
 	}
-	l, err := net.FileListener(f)
-	if err != nil {
+	// The entry is this listener's, proven; from here a refusal removes it,
+	// and only while it is still that entry.
+	proven := func(err error) (net.Listener, entry, error) {
 		if rerr := removeOwn(d, name, id); rerr != nil {
 			return nil, entry{}, errors.Join(err, rerr)
 		}
 		return nil, entry{}, err
+	}
+	if err = chmodSocketEntry(d, name, mode, id); err != nil {
+		return proven(err)
+	}
+	if err = unix.Fstatat(d, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return proven(err)
+	}
+	if st.Mode&(unix.S_IFMT|07777) != unix.S_IFSOCK|mode || int(st.Uid) != os.Geteuid() || (gid >= 0 && int(st.Gid) != gid) ||
+		uint64(st.Dev) != id.dev || uint64(st.Ino) != id.ino {
+		return proven(errors.New("hookport: unsafe socket entry"))
+	}
+	l, err := net.FileListener(f)
+	if err != nil {
+		return proven(err)
 	}
 	return l, id, nil
 }
 
 // chmodSocketEntry sets the mode of the entry name in d only after pinning the
 // object the name denotes: the entry is opened without following a link, and
-// must be a socket of this process's user; the mode is then set through that
-// descriptor, so a name swapped for a link to another file after the bind is
-// refused and the file it points at is left as it was.
-func chmodSocketEntry(d int, name string, mode uint32) error {
+// must be a socket of this process's user and the very entry id that the
+// identity check proved the holder's listener; the mode is then set through
+// that descriptor, so a name swapped for a link or another socket after the
+// proof is refused and the file it points at is left as it was.
+func chmodSocketEntry(d int, name string, mode uint32, id entry) error {
 	pin, err := unix.Openat(d, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -211,7 +219,7 @@ func chmodSocketEntry(d int, name string, mode uint32) error {
 	if err := unix.Fstat(pin, &st); err != nil {
 		return err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFSOCK || int(st.Uid) != os.Geteuid() {
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK || int(st.Uid) != os.Geteuid() || uint64(st.Dev) != id.dev || uint64(st.Ino) != id.ino {
 		return errors.New("hookport: unsafe socket entry")
 	}
 	return unix.Chmod(fmt.Sprintf("/proc/self/fd/%d", pin), mode)
