@@ -355,12 +355,7 @@ version) printf 'go version go`+pin+` linux/amd64\n'; exit 0;;
 esac
 printf '%s\n' "$@"
 `)
-	base := []string{"PATH=" + path}
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, testShEnv+"=") && !strings.HasPrefix(kv, "PATH=") {
-			base = append(base, kv)
-		}
-	}
+	base := append(environWithoutTestSh(), "PATH="+path)
 	for _, c := range []struct {
 		name string
 		env  []string

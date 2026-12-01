@@ -2326,7 +2326,7 @@ esac
 			log := filepath.Join(t.TempDir(), "log")
 			cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, "test-canary")
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "PATH="+path, "LOG="+log)
+			cmd.Env = append(environWithoutTestSh(), "PATH="+path, "LOG="+log)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("make test-canary: %s %v", out, err)

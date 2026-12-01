@@ -83,6 +83,22 @@ func shLookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
+// environWithoutTestSh is os.Environ() without $ATANIQ_TEST_SH, for a test
+// that runs scripts/go-tool.sh on a stub go and reads the arguments it got:
+// with the variable set the wrapper adds -count=1 to a test, which is the
+// run's own setting and not what such a test checks. The stub and the
+// recipes still run under the test shell: its path is in their first line
+// and in make's SHELL, not in the variable.
+func environWithoutTestSh() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, testShEnv+"=") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 // The shell of this run is the one $ATANIQ_TEST_SH names. Reading the
 // variable during a test, after Go has started recording what the tests
 // consult, also puts it in the key of Go's test cache for a run of go test
