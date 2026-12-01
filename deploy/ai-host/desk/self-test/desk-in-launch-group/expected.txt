@@ -1,0 +1,4 @@
+finding: DeskInLaunchGroup: ataniq-desk-owner is in the group ataniq-launch
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account)
+exit: 1

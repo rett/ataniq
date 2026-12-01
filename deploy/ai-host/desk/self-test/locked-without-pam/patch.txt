@@ -1,0 +1,4 @@
+- pwclass ataniq-desk-owner star
++ pwclass ataniq-desk-owner bang
+- sshd ataniq-desk-owner usepam yes
++ sshd ataniq-desk-owner usepam no

@@ -1,0 +1,4 @@
+stop: InstanceUnknown: the instance is none, not one instance file named by 16 hex digits: the desk socket path cannot be named
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account)
+exit: 3

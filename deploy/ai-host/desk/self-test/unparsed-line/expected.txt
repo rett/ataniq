@@ -1,0 +1,4 @@
+stop: UnparsedLine: a listing line this check cannot read: bogus record here
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account)
+exit: 3

@@ -1,0 +1,4 @@
+finding: DeskShellIsAShell: ataniq-desk-owner has the login shell /bin/bash, not /usr/lib/ataniq/ataniq-desk
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account)
+exit: 1

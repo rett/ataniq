@@ -1,0 +1,28 @@
+# A host that passes: one instance, the service accounts, and the desk
+# account with its group and its home.
+instance 0123456789abcdef
+passwd root:0:0:/bin/bash
+passwd daemon:1:1:/usr/bin/nologin
+passwd nobody:65534:65534:/usr/bin/nologin
+passwd agent:1000:1000:/bin/bash
+passwd ataniq-home:990:990:/usr/bin/nologin
+passwd ataniqd:989:989:/usr/bin/nologin
+passwd ataniq-h01:988:988:/usr/bin/nologin
+passwd ataniq-w01:987:987:/usr/bin/nologin
+passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
+deskhome ataniq-desk-owner /var/empty/ataniq-desk
+pwclass ataniq-desk-owner star
+sshd ataniq-desk-owner usepam yes
+group root:0:
+group daemon:1:
+group wheel:10:agent
+group nobody:65534:
+group agent:1000:
+group ataniq-home:990:
+group ataniqd:989:
+group ataniq-h01:988:
+group ataniq-w01:987:
+group ataniq-desk-owner:986:
+group ataniq-homegate:985:ataniqd
+group ataniq-launch:984:ataniqd
+group ataniq-desk:983:ataniq-desk-owner
