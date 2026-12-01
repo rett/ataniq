@@ -31,6 +31,7 @@ internal/genesis/brief/secrets_test.go openai # Migration: Replace provider and 
 internal/genesis/handoff/handoff_test.go claude codex # Migration: Replace provider and model examples in the genesis fixtures at cutover.
 internal/genesis/plan/codec_test.go opus # Migration: Replace provider and model examples in the genesis fixtures at cutover.
 internal/genesis/plan/template_test.go opus # Migration: Replace provider and model examples in the genesis fixtures at cutover.
+internal/homeclient/v3registry_linux_test.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/inject/doc.go claude # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/e2e_test.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/fake_test.go claude codex gpt haiku openai # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.

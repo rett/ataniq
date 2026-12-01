@@ -101,7 +101,7 @@ func (g *v3Registry) define(project string) {
 	}
 	a := leadregistry.Assignment{Head: headOf(leadKey(project)), PublicDigest: hex64("1d2c3b4a"),
 		Ledger: leadregistry.LedgerRef{Digest: hex64("9a8b7c6d"), LedgerID: tLedgerID, Sequence: 5}}
-	profile := leadregistry.Requested{Provider: leadregistry.DefaultCoordinatorProvider, Version: "2.1.0", Model: "model-a",
+	profile := leadregistry.Requested{Provider: leadregistry.ProviderClaude, Version: "2.1.0", Model: "model-a",
 		Effort: "high", PermissionMode: "default", AccessMode: "workspace"}
 	if _, err := g.r.DefineBound(role, leadregistry.ManagerAtaniq, profile, a); err != nil {
 		g.t.Fatalf("DefineBound(%s): %v", role, err)
