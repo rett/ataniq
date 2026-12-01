@@ -133,14 +133,16 @@
 // text on a form-2 record.
 //
 // Side texts. The text of a desk send is never in the journal and never in the
-// machine's memory: it is in a TextStore, put before the accepted record,
-// read and checked against its digest and size before every dispatch, and
-// removed after the record that ends the send is durable: delivered, refused,
-// or resolved for any reason. So the text of a desk send that has ended is deleted. A
-// failed removal never undoes the record: the id is kept and retried by every
-// Tick (View.TextsLeft), and what is left after a restart is swept by
-// RestoreDesk. A text found missing or changed resolves the send as text-lost;
-// nothing is sent. The queue byte cap counts a desk send by its size.
+// machine's memory: it is in a TextStore (the subpackage heldtext keeps one
+// file per command id, mode 0600 and synced, in one folder the caller names),
+// put before the accepted record, read and checked against its digest and size
+// before every dispatch, and removed after the record that ends the send is
+// durable: delivered, refused, or resolved for any reason. So the text of a
+// desk send that has ended is deleted. A failed removal never undoes the
+// record: the id is kept and retried by every Tick (View.TextsLeft), and what
+// is left after a restart is swept by RestoreDesk. A text found missing or
+// changed resolves the send as text-lost; nothing is sent. The queue byte cap
+// counts a desk send by its size.
 //
 // No resend. An uncertain desk send is decided as delivered or dropped like
 // any command, but never sent again through Resolve (desk-no-resend): the
