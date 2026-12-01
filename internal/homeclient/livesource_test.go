@@ -1,6 +1,7 @@
 package homeclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -507,6 +508,60 @@ func TestLiveSource(t *testing.T) {
 		l.r.reg.add(fork)
 		_, err := l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
 		wantReason(t, err, ErrRegistryAhead)
+	})
+
+	t.Run("ViewCannotChangeAdmission", func(t *testing.T) {
+		latest := `{"sequence":"1"}`
+		l := newLive(t, func(h *fakeHome) {
+			h.latest = map[string]homegate.Raw{leadRole("alpha"): homegate.Raw(latest)}
+		})
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		v := l.c.View()
+		if v.Snapshot == nil || len(v.Snapshot.Rows) != 1 || len(v.Snapshot.LatestLaunch) != 1 {
+			t.Fatalf("view snapshot: %+v", v.Snapshot)
+		}
+		// The directory's copy is edited: a forged digest first.
+		forged := hex64("deadbeef")
+		v.Snapshot.Rows[0].PublicDigest = forged
+		snap, err := l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Row.PublicDigest != hex64("1d2c3b4a") {
+			t.Fatalf("the view's edit reached admission: digest %s", snap.Row.PublicDigest)
+		}
+		req := startRequest(l.v, headOf(l.key))
+		req.PublicDigest = forged
+		st, d := l.start(req, targetPtr(TargetOf(l.v)))
+		l.wantStart(t, st, d, false, 0, string(assignment.ReasonDigest))
+		// Then the raw bytes of the row and of the latest launch, in place.
+		row := v.Snapshot.Rows[0]
+		for _, raw := range [][]byte{row.Head, row.Holder, v.Snapshot.LatestLaunch[leadRole("alpha")]} {
+			for i := range raw {
+				raw[i] = 'x'
+			}
+		}
+		v.Snapshot.LatestLaunch[leadRole("beta")] = homegate.Raw(latest)
+		snap, err = l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		if err != nil {
+			t.Fatalf("after an edit of the view's bytes: %v", err)
+		}
+		if snap.Row.Head != headOf(l.key) || snap.Row.Holder != holderOf(l.key) {
+			t.Fatalf("row %+v", snap.Row)
+		}
+		w := l.c.View()
+		good := goodRow(t, l.key)
+		if got := w.Snapshot.Rows[0]; got.PublicDigest != good.PublicDigest ||
+			!bytes.Equal(got.Head, good.Head) || !bytes.Equal(got.Holder, good.Holder) {
+			t.Fatalf("a later view shows the edit: %+v", got)
+		}
+		if len(w.Snapshot.LatestLaunch) != 1 || string(w.Snapshot.LatestLaunch[leadRole("alpha")]) != latest {
+			t.Fatalf("a later view's latest launches: %v", w.Snapshot.LatestLaunch)
+		}
+		st, d = l.start(startRequest(l.v, headOf(l.key)), targetPtr(TargetOf(l.v)))
+		l.wantStart(t, st, d, true, 1, "")
 	})
 
 	t.Run("ReadOnlyWhenCurrent", func(t *testing.T) {
