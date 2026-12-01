@@ -271,7 +271,7 @@ func (m *Machine) admit(msg Message, now time.Time, desk *DeskBinding) *Refusal 
 	ref := func(reason Reason, format string, args ...any) *Refusal {
 		detail := fmt.Sprintf(format, args...)
 		if desk != nil {
-			detail = "desk " + desk.Principal.String() + " admission " + desk.AdmissionID + ": " + detail
+			detail = desk.detailPrefix() + ": " + detail
 		}
 		return &Refusal{
 			Reason:    reason,

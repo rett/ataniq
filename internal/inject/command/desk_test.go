@@ -140,6 +140,7 @@ func init() {
 			"session with a tab":  func(b *DeskBinding) { b.BoundSession = "7:\tk" },
 			"upper admission ID":  func(b *DeskBinding) { b.AdmissionID = strings.ToUpper(b.AdmissionID) + "" },
 			"short admission ID":  func(b *DeskBinding) { b.AdmissionID = b.AdmissionID[:31] },
+			"text as admission":   func(b *DeskBinding) { b.AdmissionID = "held text sk-secret" },
 		} {
 			r := newDesk(t)
 			b := bind(deskP, 1, leadA, "d1")
@@ -154,9 +155,26 @@ func init() {
 				t.Fatalf("%s: %d records", name, len(r.j.recs))
 			}
 			rec := r.j.recs[0]
-			if rec.V != 2 || rec.Desk != nil || rec.To != StateRefused || rec.Reason != ReasonBadBinding ||
-				!strings.Contains(rec.Detail, safeField(b.Principal.String(), 600)) || !strings.Contains(rec.Detail, "admission "+b.AdmissionID) {
+			if rec.V != 2 || rec.Desk != nil || rec.To != StateRefused || rec.Reason != ReasonBadBinding {
 				t.Errorf("%s: refusal record %+v", name, rec)
+			}
+			// The detail, in the record and in the error, names the members
+			// that are valid and never copies one that is not.
+			for _, detail := range []string{rec.Detail, ref.Detail, ref.Error()} {
+				if p := b.Principal; journalSafe(p.Issuer, maxDeskField) && journalSafe(p.ClientID, maxDeskField) != strings.Contains(detail, p.String()) {
+					t.Errorf("%s: detail %q and the principal", name, detail)
+				}
+				if lowerHex(b.AdmissionID, 32) != strings.Contains(detail, "admission "+b.AdmissionID) {
+					t.Errorf("%s: detail %q and the admission ID", name, detail)
+				}
+				for _, bad := range []string{"sk-secret", "held text"} {
+					if strings.Contains(detail, bad) {
+						t.Errorf("%s: detail %q copies the admission ID", name, detail)
+					}
+				}
+				if !strings.Contains(detail, "not valid") {
+					t.Errorf("%s: detail %q does not say what is wrong", name, detail)
+				}
 			}
 			if len(r.m.View().Targets) != 0 || len(r.texts.m) != 0 || len(r.texts.calls) != 0 {
 				t.Errorf("%s: something was queued or stored", name)
