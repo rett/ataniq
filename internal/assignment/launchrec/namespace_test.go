@@ -54,6 +54,9 @@ func TestSSHSIGNamespaces(t *testing.T) {
 				continue
 			}
 			refused(t, err, launchrec.ReasonBadSignature)
+			e := fxExpect(t)
+			refused(t, stop(t, line, e), launchrec.ReasonBadSignature)
+			refused(t, start(t, line, e, inWindow(0)), launchrec.ReasonBadSignature)
 		}
 		// The right signature over the same message passes.
 		sig, err := wire.SignNamespace(key, launchrec.Namespace, msg)
@@ -67,6 +70,9 @@ func TestSSHSIGNamespaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := launchrec.VerifySignature(pub, line); err != nil {
+			t.Fatal(err)
+		}
+		if err := stop(t, line, fxExpect(t)); err != nil {
 			t.Fatal(err)
 		}
 	})

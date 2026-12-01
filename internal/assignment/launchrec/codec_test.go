@@ -430,6 +430,14 @@ func init() {
 			if hStem != wStem || hPurpose != unitid.Holder || wPurpose != unitid.Workload || hStem != r.Unit.TupleDigest[:32] {
 				t.Errorf("record %d: stems %s %s, purposes %s %s", i+1, hStem, wStem, hPurpose, wPurpose)
 			}
+			// The launcher's Verified carries that workload name.
+			v, err := launchrec.VerifyForStart(fixtureLines(t)[i], fxExpect(t), inWindow(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.WorkloadUnit != w || v.HolderUnit != r.Unit.Name {
+				t.Errorf("record %d: Verified has units %s and %s, want %s and %s", i+1, v.HolderUnit, v.WorkloadUnit, r.Unit.Name, w)
+			}
 		}
 	})
 
