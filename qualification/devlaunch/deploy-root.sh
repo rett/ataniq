@@ -1,0 +1,742 @@
+#!/bin/sh
+# deploy-root.sh: the root helper of the dev launch deploy kit. The owner
+# installs it once on the scratch machine, as root:root 0755, at
+# LIB/HELPER (the names below), and names exactly its two root modes in his
+# sudo rule there. deploy.sh, run by the lead, copies the dev launch binaries
+# into the lead's stage folder and then runs this helper through sudo. Read
+# README.md beside this file first.
+#
+#   deploy-root.sh check
+#   deploy-root.sh install
+#   deploy-root.sh --self-test
+#   deploy-root.sh --self-test --root DIR --stage DIR [--units FILE] [--journal FILE] check|install
+#
+# Who runs what. check and install are reached only through the owner's sudo
+# rule on the scratch machine, never on the authority host or the AI host.
+# An agent runs this file only with --self-test: alone, it runs its built-in
+# cases over sample trees it makes under a fresh temporary folder and removes;
+# with --root and --stage it runs one mode over a given sample tree, for the
+# Go tests. The self-test modes refuse root, run no sudo, chown, setpriv, unit
+# manager or journal, take unit states from --units (lines UNIT LOADSTATE
+# ACTIVESTATE) and the journal from --journal.
+#
+# check refuses a host that shows any production marker of internal/hostlayout
+# (the list below is CheckHost's, in its order), a host without the dev
+# folders the owner made, and a dev folder or an ancestor that is a symbolic
+# link, not the expected owner's or writable by group or others.
+#
+# install runs check again, then takes the stage (the lead's
+# HOME/STAGE folder: the manifest and exactly the seven executables), copies
+# each executable into a temporary file in the dev executable folder, checks
+# its hash against the manifest and its build information (a dev executable
+# carries exactly the dev tag, a shared one no tag), and prepares, still before
+# any rename, the two pins of the owner's rulings of 2026-12-01: the launcher's
+# digests file (the manifest's seven lines) and, when the owner installed a dev
+# waiver, the waiver with only the six hashes of its builds member replaced and
+# its activation_epoch raised by exactly one. The waiver goes through the
+# freshly copied daemon's set-builds command, run as the lead's own user
+# (never as root), and its output is checked here, byte for byte, before it is
+# used. Then it renames everything into place, restarts the dev service units
+# that were already running (try-restart only: a stopped unit stays stopped),
+# and looks for the launcher's start line in its journal. It never installs a
+# first waiver, never changes another member of the waiver, never names the
+# production pins file, and starts, enables or creates no unit. Every start
+# still needs the seat decision.
+#
+# Output, one item per line:
+#   helper-sha256 HEX           first in every mode
+#   check: ok
+#   installed NAME HEX          seven lines, in order
+#   pin digests written
+#   pin waiver written | pin waiver absent
+#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon; ACTION is
+#                               restarted, would-restart (self-test only),
+#                               not-active or not-installed
+#   startline UNIT ok|missing|not-restarted
+#   install: ok
+#   refused: CODE DETAIL        exit 2, nothing was renamed into place
+#   failed: DETAIL              exit 1, after a rename
+# A signal exits 2 before the first rename and 1 from it on.
+# CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
+# unsafe-file, not-sudo, stage, manifest, build-info, waiver, busy, usage,
+# self-test-as-root. POSIX sh only.
+
+# shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
+export LC_ALL=C
+unset CDPATH ENV BASH_ENV
+set -fu
+umask 022
+NL='
+'
+TAB='	'
+
+# The names, from internal/hostlayout's dev column and the kit's own.
+L_LIB=/usr/lib/ataniq-devlaunch # hostlayout dev LibDir
+L_CONFIG=/etc/ataniq-devlaunch # hostlayout dev ConfigDir
+L_WAIVER=/etc/ataniq-devlaunch/waiver.json # hostlayout dev RecordPath
+L_DIGESTS=/etc/ataniq-devlaunch/launcher/digests # hostlayout dev LauncherDigests
+L_DAEMON_EXE=ataniqd-devlaunch # hostlayout dev DaemonExe
+L_HOLDER_EXE=ataniq-holder-devlaunch # hostlayout dev HolderExe
+L_LAUNCHER_EXE=ataniq-launcher-devlaunch # hostlayout dev LauncherExe
+L_HOME_EXE=ataniq-home-devlaunch # hostlayout dev HomeExe
+L_PROBE_EXE=ataniq-probe # hostlayout dev ProbeExe
+L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
+L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
+L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
+L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
+L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
+L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
+K_DEV_TAG=ataniq_devlaunch # kit
+K_HELPER=ataniq-devlaunch-deploy # kit
+K_STAGE=.cache/ataniq-devlaunch/stage # kit
+
+# markers: hostlayout dev CheckHost, in its order
+L_MARKERS='
+file etc/authority-host
+file opt/authority-host
+file var/lib/authority-host
+file etc/ataniq/managed-activation.json
+file etc/ataniq/managed-activation.json.sig
+file etc/ataniq/activation-signers
+dir etc/ataniq/launcher/instances
+dir usr/lib/ataniq
+file etc/ataniq/roster-anchor
+'
+
+# The seven executables, in the order of every list and output line: the four
+# dev ones, then the three every build shares.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE"
+DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE"
+# The units, in the order of the restarts.
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT"
+# The keys of the waiver's builds member, in their canonical order. The two
+# shared executables keep their names there; the other four are the release
+# names of the dev executables.
+BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE ataniqd"
+MAX_EPOCH=18446744073709551615
+STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
+
+ME=deploy-root.sh
+MODE='' SELFTEST=0 ROOT='' STAGE='' UNITS_FILE='' JOURNAL_FILE='' OWNER='' STAGE_OWNER=''
+TMPS='' STDIR=''
+# The exit status of a signal: 2 until the first rename, 1 from it on.
+SIG_RC=2
+
+say() { printf '%s\n' "$@"; }
+cleanup() {
+  for _f in $TMPS; do rm -f -- "$_f"; done
+  TMPS=''
+  [ -z "$STDIR" ] || rm -rf -- "$STDIR"
+  STDIR=''
+}
+trap cleanup EXIT
+trap 'cleanup; exit $SIG_RC' HUP INT TERM
+# refuse CODE DETAIL: nothing was renamed; every temporary file goes.
+refuse() { cleanup; say "refused: $*"; exit 2; }
+# failed DETAIL: something was renamed into place already.
+failed() { cleanup; say "failed: $*"; exit 1; }
+usage() { say "refused: usage $ME check|install, or $ME --self-test [--root DIR --stage DIR [--units FILE] [--journal FILE] check|install]"; exit 2; }
+# show PATH: the path as the host names it, without the self-test's root.
+show() { _s=${1#"$ROOT"}; printf '%s' "${_s:-/}"; }
+addtmp() { TMPS="$TMPS$NL$1"; }
+helper_sha() { _h=$(sha256sum < "$0") || return 1; printf '%s' "${_h%% *}"; }
+
+# The arguments.
+if [ $# -eq 1 ] && { [ "$1" = check ] || [ "$1" = install ]; }; then
+  MODE=$1
+elif [ $# -ge 1 ] && [ "$1" = --self-test ]; then
+  SELFTEST=1
+  shift
+  if [ $# -gt 0 ]; then
+    while [ $# -gt 1 ]; do
+      [ $# -ge 3 ] || usage
+      case $1 in
+        --root) [ -z "$ROOT" ] || usage; ROOT=$2 ;;
+        --stage) [ -z "$STAGE" ] || usage; STAGE=$2 ;;
+        --units) [ -z "$UNITS_FILE" ] || usage; UNITS_FILE=$2 ;;
+        --journal) [ -z "$JOURNAL_FILE" ] || usage; JOURNAL_FILE=$2 ;;
+        *) usage ;;
+      esac
+      shift 2
+    done
+    case $1 in check | install) MODE=$1 ;; *) usage ;; esac
+    { [ -n "$ROOT" ] && [ -n "$STAGE" ]; } || usage
+  fi
+else
+  usage
+fi
+
+# --- the judgments ------------------------------------------------------------
+
+# judge_build dev|shared: the build information of the file on standard input.
+# A tags line is a line, as grep -a splits the file, that starts with
+# "build", a tab and "-tags=". A dev executable needs at least one, and each is
+# exactly the dev tag; a shared one has none. Prints ok or bad.
+judge_build() {
+  grep -a -- "^build$TAB-tags=" | awk -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
+    { n++; if ($0 != want) bad = 1 }
+    END { if (kind == "dev") ok = (n > 0 && !bad); else ok = (n == 0); print (ok ? "ok" : "bad") }'
+}
+
+# The check of the rewritten waiver: one awk program over OLD (standard input,
+# the operand "-") and NEW. With mode=epoch it prints OLD's activation_epoch
+# alone. With mode=check it builds, only to compare them, the bytes NEW must
+# be: OLD with the epoch E replaced by E+1 (a digit string, never an awk
+# number: doubles lose precision above 2^53) and the six hash values of builds
+# replaced by the installed ones, in the key order; it exits 0 only when NEW is
+# exactly those bytes. It writes nothing.
+WAIVER_AWK='
+function count(s, t,   n, p) { n = 0; while ((p = index(s, t)) > 0) { n++; s = substr(s, p + length(t)) } return n }
+function ishex(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
+function inc(s,   i, d, out, carry) {
+  carry = 1; out = ""
+  for (i = length(s); i >= 1; i--) {
+    d = substr(s, i, 1) + carry
+    if (d == 10) { d = 0; carry = 1 } else carry = 0
+    out = d out
+  }
+  if (carry) out = "1" out
+  return out
+}
+function epoch_of(s,   p, r, e, i, c) {
+  if (count(s, ek) != 1) return ""
+  p = index(s, ek); r = substr(s, p + length(ek)); e = ""
+  for (i = 1; i <= 21; i++) { c = substr(r, i, 1); if (c !~ /^[0-9]$/) break; e = e c }
+  if (length(e) < 1 || length(e) > 20) return ""
+  if (length(e) > 1 && substr(e, 1, 1) == "0") return ""
+  if (substr(r, length(e) + 1, 1) != "\"") return ""
+  epos = p + length(ek)
+  return e
+}
+BEGIN { split(keys, k, " "); ek = "\"activation_epoch\":\""; bk = "\"builds\":{\"" k[1] "\":\"" }
+FNR == 1 { f++ }
+f == 1 { oc++; old = $0; next }
+f == 2 { nc++; new = $0; next }
+END {
+  if (mode == "epoch") { e = epoch_of(old); if (oc != 1 || e == "") exit 1; print e; exit 0 }
+  if (oc != 1 || nc != 1) exit 1
+  if (length(old) + 1 != oldsize || length(new) + 1 != newsize || newsize > maxsize) exit 1
+  if (index(old, "\r") || index(new, "\r")) exit 1
+  e = epoch_of(old); if (e == "") exit 1
+  if (count(old, bk) != 1) exit 1
+  bp = index(old, bk); if (bp < epos + length(e)) exit 1
+  if (split(hashes, hv, " ") != 6) exit 1
+  q = bp + length(bk)
+  want = substr(old, 1, epos - 1) inc(e) substr(old, epos + length(e), q - epos - length(e))
+  for (i = 1; i <= 6; i++) {
+    sep = (i < 6) ? "\",\"" k[i + 1] "\":\"" : "\",\"release\":\""
+    if (!ishex(substr(old, q, 64)) || !ishex(hv[i])) exit 1
+    if (substr(old, q + 64, length(sep)) != sep) exit 1
+    want = want hv[i] sep
+    q += 64 + length(sep)
+  }
+  want = want substr(old, q)
+  if (want != new) exit 1
+}'
+# waiver_awk MODE OLDSIZE NEWSIZE HASHES OPERAND...: the program above, with
+# the keys of builds; OLD is its standard input.
+waiver_awk() {
+  _m=$1 _os=$2 _ns=$3 _hs=$4
+  shift 4
+  awk -v mode="$_m" -v maxsize="$WAIVER_MAX" -v keys="$BUILD_KEYS" -v oldsize="$_os" -v newsize="$_ns" -v hashes="$_hs" "$WAIVER_AWK" "$@" 2>/dev/null
+}
+
+# --- check --------------------------------------------------------------------
+
+# marker_hit file|dir REL: whether the marker is present under the root, a
+# dangling symbolic link included; any error but "absent" is a hit.
+marker_hit() {
+  _p=$ROOT/$2
+  if [ "$1" = file ]; then
+    _e=$(stat -c %F -- "$_p" 2>&1) && return 0
+  else
+    _e=$(ls -A -- "$_p" 2>&1) && { [ -n "$_e" ]; return; }
+  fi
+  case $_e in *"No such file or directory"*) return 1 ;; esac
+  return 0
+}
+
+# safe_dir PATH: a real folder, the expected owner's, not writable by group or
+# others, and so every ancestor up to the root.
+safe_dir() {
+  _p=$1
+  while :; do
+    if [ -L "$_p" ] || [ ! -d "$_p" ]; then refuse unsafe-dir "$(show "$_p")"; fi
+    _st=$(stat -c '%u %a' -- "$_p") || refuse unsafe-dir "$(show "$_p")"
+    _u=${_st% *} _m=${_st#* }
+    if [ "$_u" != "$OWNER" ] || [ $((0$_m & 022)) -ne 0 ]; then refuse unsafe-dir "$(show "$_p")"; fi
+    [ "$_p" != "${ROOT:-/}" ] || break
+    _p=${_p%/*}
+    [ -n "$_p" ] || _p=/
+  done
+}
+
+do_check() {
+  for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
+    if marker_hit "${_m%%:*}" "${_m#*:}"; then refuse production-host "${_m#*:}"; fi
+  done
+  if [ ! -e "$L_CONFIG" ] && [ ! -L "$L_CONFIG" ]; then refuse no-dev-config "$(show "$L_CONFIG")"; fi
+  if [ ! -e "${L_DIGESTS%/*}" ] && [ ! -L "${L_DIGESTS%/*}" ]; then refuse no-dev-config "$(show "${L_DIGESTS%/*}")"; fi
+  if [ ! -e "$L_LIB" ] && [ ! -L "$L_LIB" ]; then refuse no-dev-libdir "$(show "$L_LIB")"; fi
+  for _d in "$L_CONFIG" "${L_DIGESTS%/*}" "$L_LIB"; do safe_dir "$_d"; done
+  say 'check: ok'
+}
+
+# --- install ------------------------------------------------------------------
+
+# stat_ok STAT CAP: STAT is "OWNER LINKS SIZE" of a staged file.
+staged_ok() {
+  set -- $1 "$2"
+  [ "$#" = 4 ] && [ "$1" = "$STAGE_OWNER" ] && [ "$2" = 1 ] && [ "$3" -le "$4" ]
+}
+# pin_ok STAT CAP: STAT is "OWNER LINKS MODE SIZE" of a pin file.
+pin_ok() {
+  set -- $1 "$2"
+  [ "$#" = 5 ] && [ "$1" = "$OWNER" ] && [ "$2" = 1 ] && [ $((0$3 & 07133)) -eq 0 ] && [ "$4" -le "$5" ]
+}
+
+# unit_state UNIT: prints "LOADSTATE ACTIVESTATE".
+unit_state() {
+  if [ "$SELFTEST" = 1 ]; then
+    if [ -z "$UNITS_FILE" ]; then say 'not-found inactive'; return; fi
+    awk -v u="$1" '$1 == u && NF == 3 { print $2, $3; f = 1; exit } END { if (!f) print "not-found inactive" }' "$UNITS_FILE"
+    return
+  fi
+  _o=$(systemctl show -p LoadState -p ActiveState "$1" 2>/dev/null) || _o=''
+  _l=not-found _a=inactive
+  for _x in $_o; do
+    case $_x in LoadState=*) _l=${_x#*=} ;; ActiveState=*) _a=${_x#*=} ;; esac
+  done
+  say "$_l $_a"
+}
+
+# The set-builds runs: the freshly copied daemon, the six hashes in the order
+# of its usage line. In root mode it runs as the lead's own user, never as
+# root, with no new privileges, an empty environment and a time limit; its
+# standard input and output are the files root opened for it.
+set_builds_root() (
+  cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7"
+)
+set_builds_self() (
+  timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7"
+)
+
+do_install() {
+  do_check
+
+  # The stage.
+  if [ "$SELFTEST" = 1 ]; then
+    STG=$STAGE
+    if [ -L "$STG" ] || [ ! -d "$STG" ]; then refuse stage "the stage is not a folder"; fi
+  else
+    _pw=$(getent passwd "$SUDO_USER") || refuse not-sudo "no account $SUDO_USER"
+    _home=$(printf '%s\n' "$_pw" | cut -d: -f6)
+    [ "$(printf '%s\n' "$_pw" | cut -d: -f3)" = "$SUDO_UID" ] || refuse not-sudo "the account's uid is not SUDO_UID"
+    case $_home in /*) ;; *) refuse stage "the home folder is not absolute" ;; esac
+    STG=$_home/$K_STAGE
+    _p=$_home
+    for _c in $(printf '%s' "$K_STAGE" | tr / ' '); do
+      _p=$_p/$_c
+      if [ -L "$_p" ] || [ ! -d "$_p" ]; then refuse stage "$_p is not a folder"; fi
+    done
+  fi
+  cd -P -- "$STG" 2>/dev/null || refuse stage "cannot enter the stage"
+  _st=$(stat -c '%u %a' .) || refuse stage "cannot read the stage"
+  if [ "${_st% *}" != "$STAGE_OWNER" ] || [ $((0${_st#* } & 022)) -ne 0 ]; then
+    refuse stage "the stage is not the lead's alone"
+  fi
+  _want=$(printf '%s\n' MANIFEST $EXES | sort)
+  _got=$(ls -A -q . | sort)
+  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the seven executables"
+  for _n in MANIFEST $EXES; do
+    _cap=$STAGE_MAX
+    [ "$_n" != MANIFEST ] || _cap=$MANIFEST_MAX
+    if [ -L "./$_n" ] || [ ! -f "./$_n" ]; then refuse stage "$_n is not a regular file"; fi
+    _s=$(stat -c '%u %h %s' -- "./$_n") || refuse stage "cannot read $_n"
+    staged_ok "$_s" "$_cap" || refuse stage "$_n is not the lead's, has another link or is too large"
+  done
+
+  # The manifest: read once, then held.
+  MAN=$(cat -- ./MANIFEST && echo .) || refuse manifest "cannot read it"
+  MAN=${MAN%.}
+  HASHES=$(printf '%s' "$MAN" | awk -v names="$EXES" '
+    BEGIN { n = split(names, want, " ") }
+    { h = substr($0, 1, 64)
+      if (NR > n || length($0) != 66 + length(want[NR]) || h ~ /[^0-9a-f]/ || substr($0, 65, 2) != "  " || substr($0, 67) != want[NR]) bad = 1
+      out = out (NR > 1 ? " " : "") h }
+    END { if (NR != n || bad) print "bad"; else print out }')
+  [ "$HASHES" != bad ] || refuse manifest "not the seven lines HEX  NAME of the executables, in order"
+  _rebuilt='' _i=0
+  for _n in $EXES; do
+    _i=$((_i + 1))
+    _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
+    _rebuilt="$_rebuilt$_h  $_n$NL"
+  done
+  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the seven lines"
+
+  # The executables, each into a temporary file of the dev folder.
+  _i=0
+  for _n in $EXES; do
+    _i=$((_i + 1))
+    _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
+    _t=$(mktemp "$L_LIB/.$_n.XXXXXX") || refuse stage "cannot make a temporary file for $_n"
+    addtmp "$_t"
+    cp -P -- "./$_n" "$_t" 2>/dev/null || refuse stage "cannot copy $_n"
+    if [ -L "$_t" ] || [ ! -f "$_t" ]; then refuse stage "the copy of $_n is not a regular file"; fi
+    _c=$(sha256sum < "$_t") || refuse stage "cannot hash $_n"
+    [ "${_c%% *}" = "$_h" ] || refuse stage "$_n does not have the manifest's hash"
+    _k=shared
+    case " $DEV_EXES " in *" $_n "*) _k=dev ;; esac
+    [ "$(judge_build "$_k" < "$_t")" = ok ] || refuse build-info "$_n"
+    chmod 0755 "$_t" || refuse stage "cannot set the mode of $_n"
+    if [ "$SELFTEST" = 0 ]; then chown root:root -- "$_t" || refuse stage "cannot set the owner of $_n"; fi
+    eval "T_$_i=\$_t H_$_i=\$_h"
+  done
+
+  # The pins (the owner's rulings of 2026-12-01), still before any rename.
+  D_MODE=644 W_STATE=absent
+  if [ -e "$L_DIGESTS" ] || [ -L "$L_DIGESTS" ]; then
+    _s=$(stat -c '%u %h %a %s' -- "$L_DIGESTS") || _s=bad
+    { [ -f "$L_DIGESTS" ] && [ ! -L "$L_DIGESTS" ] && pin_ok "$_s" "$DIGESTS_MAX"; } || refuse unsafe-file "$(show "$L_DIGESTS")"
+    D_MODE=$(stat -c %a -- "$L_DIGESTS") || refuse unsafe-file "$(show "$L_DIGESTS")"
+  fi
+  if [ -e "$L_WAIVER" ] || [ -L "$L_WAIVER" ]; then
+    W_STATE=present
+    _s=$(stat -c '%u %h %a %s' -- "$L_WAIVER") || _s=bad
+    { [ -f "$L_WAIVER" ] && [ ! -L "$L_WAIVER" ] && pin_ok "$_s" "$WAIVER_MAX"; } || refuse unsafe-file "$(show "$L_WAIVER")"
+    W_MODE=$(stat -c %a -- "$L_WAIVER") || refuse unsafe-file "$(show "$L_WAIVER")"
+  fi
+  NEW_D=$(mktemp "${L_DIGESTS%/*}/.digests.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the digests"
+  addtmp "$NEW_D"
+  printf '%s' "$MAN" > "$NEW_D" || refuse unsafe-file "cannot write the new digests"
+  chmod "$D_MODE" "$NEW_D" || refuse unsafe-file "cannot set the mode of the new digests"
+  if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_D" || refuse unsafe-file "cannot set the owner of the new digests"; fi
+  NEW_W=''
+  if [ "$W_STATE" = present ]; then
+    _e=$(waiver_awk epoch 0 0 '' - < "$L_WAIVER") || refuse waiver "epoch: the waiver has no single activation_epoch"
+    [ "$_e" != "$MAX_EPOCH" ] || refuse waiver "epoch-max: the waiver's activation_epoch is the largest; the owner installs a new waiver"
+    NEW_W=$(mktemp "${L_WAIVER%/*}/.waiver.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the waiver"
+    addtmp "$NEW_W"
+    # The six hashes in the order of set-builds' usage line: daemon, holder,
+    # launcher, probe, hook, home.
+    # The command gets no descriptor of the lock.
+    if [ "$SELFTEST" = 1 ]; then
+      set_builds_self "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
+    else
+      set_builds_root "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
+    fi
+    _rc=$?
+    [ "$_rc" = 0 ] && [ -s "$NEW_W" ] || refuse waiver "set-builds: it failed, timed out or printed nothing (exit $_rc)"
+    # The command's output file may still be open in a process it left
+    # running, which could write it after the check. So copy at most one byte
+    # over the cap into a second fresh file that no other process holds, drop
+    # the first, and check, set and rename only the copy.
+    _w=$NEW_W
+    NEW_W=$(mktemp "${L_WAIVER%/*}/.waiver.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the waiver"
+    addtmp "$NEW_W"
+    head -c "$((WAIVER_MAX + 1))" < "$_w" > "$NEW_W" || refuse waiver "cannot copy the output of set-builds"
+    rm -f -- "$_w" || refuse waiver "cannot remove the output of set-builds"
+    _os=$(stat -c %s -- "$L_WAIVER") || refuse waiver changed
+    _ns=$(stat -c %s -- "$NEW_W") || refuse waiver changed
+    [ "$_ns" -le "$WAIVER_MAX" ] || refuse waiver "changed: the new waiver is over $WAIVER_MAX bytes"
+    # The six hashes in the key order of builds: holder, home, hook,
+    # launcher, probe, daemon.
+    waiver_awk check "$_os" "$_ns" "$H_2 $H_4 $H_6 $H_3 $H_5 $H_1" - "$NEW_W" < "$L_WAIVER" ||
+      refuse waiver "changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes"
+    chmod "$W_MODE" "$NEW_W" || refuse waiver "cannot set the mode of the new waiver"
+    if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
+  fi
+
+  # The units, before.
+  for _u in $UNITS_ORDER; do
+    _s=$(unit_state "$_u")
+    eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
+  done
+
+  # Renames, in order: same file system, so a running process keeps its inode.
+  # From here on something may be in place: a signal exits 1.
+  SIG_RC=1
+  _i=0
+  for _n in $EXES; do
+    _i=$((_i + 1))
+    eval "_t=\$T_$_i"
+    mv -f -- "$_t" "$L_LIB/$_n" || failed "rename of $_n"
+  done
+  mv -f -- "$NEW_D" "$L_DIGESTS" || failed "rename of the digests"
+  if [ -n "$NEW_W" ]; then
+    mv -f -- "$NEW_W" "$L_WAIVER" || failed "rename of the waiver"
+  fi
+  TMPS=''
+  _i=0
+  for _n in $EXES; do
+    _i=$((_i + 1))
+    eval "say \"installed \$_n \$H_$_i\""
+  done
+  say 'pin digests written'
+  if [ -n "$NEW_W" ]; then say 'pin waiver written'; else say 'pin waiver absent'; fi
+
+  # Restarts, of the units that were running only. T0 is taken just before
+  # the launcher's restart, to the microsecond, so that a start line written
+  # before it does not count.
+  T0=''
+  LAUNCHER_DONE=0
+  for _u in $UNITS_ORDER; do
+    eval "_b=\$B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')"
+    _act=not-active
+    case $_b in
+      'loaded active')
+        if [ "$SELFTEST" = 1 ]; then
+          _act=would-restart
+        else
+          if [ "$_u" = "$L_LAUNCHER_UNIT" ]; then
+            T0=$(date +%s.%N) || failed "cannot read the clock"
+            T0=${T0%???}
+          fi
+          systemctl try-restart "$_u" || failed "restart of $_u"
+          _act=restarted
+        fi
+        [ "$_u" != "$L_LAUNCHER_UNIT" ] || LAUNCHER_DONE=1 ;;
+      'not-found '*) _act=not-installed ;;
+    esac
+    eval "A_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_act"
+  done
+  for _u in $UNITS_ORDER; do
+    _k=$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')
+    eval "_b=\$B_$_k _act=\$A_$_k"
+    _a=$(unit_state "$_u")
+    say "unit $_u ${_b#* } ${_a#* } $_act"
+  done
+
+  # The launcher's start line.
+  _sl=not-restarted
+  if [ "$LAUNCHER_DONE" = 1 ]; then
+    _sl=missing _i=0
+    while [ "$_i" -lt 10 ]; do
+      _i=$((_i + 1))
+      if [ "$SELFTEST" = 1 ]; then
+        if [ -n "$JOURNAL_FILE" ] && grep -q -- "^$L_START_WORDS " "$JOURNAL_FILE"; then _sl=ok; fi
+        break
+      fi
+      if journalctl -u "$L_LAUNCHER_UNIT" --since "@$T0" -o cat --no-pager 2>/dev/null | grep -q -- "^$L_START_WORDS "; then
+        _sl=ok
+        break
+      fi
+      sleep 1
+    done
+  fi
+  say "startline $L_LAUNCHER_UNIT $_sl"
+  say 'install: ok'
+}
+
+# --- the built-in self-test ---------------------------------------------------
+
+ST_N=0
+st_ok() { ST_N=$((ST_N + 1)); say "case $ST_N ok: $*"; }
+st_fail() { say "case $((ST_N + 1)) FAILED: $*"; exit 1; }
+st_hex() { printf '%064d' 0 | tr 0 "$1"; }
+
+# st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
+# (with noconf, the executable folder alone), and a stage NAME/stage with the
+# seven executables and their manifest. The daemon is a script that prints
+# NAME/out; its tags line comes after its exit.
+st_tree() {
+  _r=$STDIR/$1/root _s=$STDIR/$1/stage
+  _dd=$_r${L_DIGESTS%/*}
+  [ "${2-}" != noconf ] || _dd=$_r$L_LIB
+  mkdir -p -- "$_r$L_LIB" "$_dd" "$_s" || st_fail "cannot make $1"
+  for _n in $EXES; do
+    case " $DEV_EXES " in
+      *" $_n "*) _tags="build$TAB-tags=$K_DEV_TAG" ;;
+      *) _tags="build$TAB-trimpath=true" ;;
+    esac
+    if [ "$_n" = "$L_DAEMON_EXE" ]; then
+      printf '#!/bin/sh\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/out" "$_tags" > "$_s/$_n"
+    else
+      printf 'sample %s\n%s\n' "$_n" "$_tags" > "$_s/$_n"
+    fi
+  done
+  st_manifest "$1"
+}
+st_manifest() {
+  : > "$STDIR/$1/stage/MANIFEST"
+  for _n in $EXES; do
+    _h=$(sha256sum < "$STDIR/$1/stage/$_n")
+    printf '%s  %s\n' "${_h%% *}" "$_n" >> "$STDIR/$1/stage/MANIFEST"
+  done
+}
+# st_hash NAME EXE: the staged hash of EXE.
+st_hash() { _h=$(sha256sum < "$STDIR/$1/stage/$2"); printf '%s' "${_h%% *}"; }
+# st_waiver EPOCH H1..H6: a sample waiver line with this epoch and these six
+# hashes of builds, in the key order.
+st_waiver() {
+  _e=$1
+  shift
+  set -- $BUILD_KEYS "$@"
+  printf '{"activation_epoch":"%s","builds":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","release":"0.1.0-test"},"reason":"a sample","schema":1}\n' \
+    "$_e" "$1" "$7" "$2" "$8" "$3" "$9" "$4" "${10}" "$5" "${11}" "$6" "${12}"
+}
+# st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME.
+st_new() {
+  st_waiver "$2" "$(st_hash "$1" "$L_HOLDER_EXE")" "$(st_hash "$1" "$L_HOME_EXE")" "$(st_hash "$1" "$L_HOOK_EXE")" \
+    "$(st_hash "$1" "$L_LAUNCHER_EXE")" "$(st_hash "$1" "$L_PROBE_EXE")" "$(st_hash "$1" "$L_DAEMON_EXE")"
+}
+st_old() { st_waiver "$1" "$(st_hex a)" "$(st_hex b)" "$(st_hex c)" "$(st_hex d)" "$(st_hex e)" "$(st_hex f)"; }
+# st_run NAME MODE: runs one self-test mode over the tree; sets OUT and RC.
+st_run() {
+  OUT=$(sh "$0" --self-test --root "$STDIR/$1/root" --stage "$STDIR/$1/stage" --units "$STDIR/units" --journal "$STDIR/journal" "$2" 2>&1)
+  RC=$?
+}
+st_has() { case "$NL$OUT$NL" in *"$NL$1$NL"*) return 0 ;; esac; return 1; }
+# st_untouched NAME: nothing was renamed: the dev folder holds nothing and the
+# waiver is the old one.
+st_untouched() {
+  [ -z "$(ls -A -- "$STDIR/$1/root$L_LIB")" ] && [ -z "$(ls -A -- "$STDIR/$1/root${L_DIGESTS%/*}")" ] &&
+    [ "$(sha256sum < "$STDIR/$1/root$L_WAIVER")" = "$(sha256sum < "$STDIR/$1/old")" ]
+}
+
+self_test_all() {
+  STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
+  printf '%s loaded active\n' "$L_HOME_UNIT" "$L_LAUNCHER_UNIT" "$L_DAEMON_UNIT" > "$STDIR/units"
+  printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
+
+  st_tree clean
+  st_run clean check
+  [ "$RC" = 0 ] && st_has 'check: ok' || st_fail "a clean tree: $OUT"
+  st_ok 'a clean tree passes check'
+
+  for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
+    _rel=${_m#*:}
+    st_tree marker
+    if [ "${_m%%:*}" = file ]; then
+      mkdir -p -- "$STDIR/marker/root/${_rel%/*}" && ln -s -- "$STDIR/nowhere" "$STDIR/marker/root/$_rel"
+    else
+      mkdir -p -- "$STDIR/marker/root/$_rel" && : > "$STDIR/marker/root/$_rel/x"
+    fi
+    st_run marker check
+    [ "$RC" = 2 ] && st_has "refused: production-host $_rel" || st_fail "the marker $_rel: $OUT"
+    st_ok "the marker $_rel refuses"
+    rm -rf -- "$STDIR/marker"
+  done
+
+  st_tree noconf noconf
+  st_run noconf check
+  [ "$RC" = 2 ] && st_has "refused: no-dev-config $L_CONFIG" || st_fail "no dev config: $OUT"
+  st_ok 'a missing dev configuration folder refuses'
+
+  st_tree ok
+  st_old 3 > "$STDIR/ok/root$L_WAIVER"
+  st_new ok 4 > "$STDIR/ok/out"
+  st_run ok install
+  { [ "$RC" = 0 ] && st_has 'pin digests written' && st_has 'pin waiver written' && st_has 'install: ok' &&
+    [ "$(sha256sum < "$STDIR/ok/root$L_WAIVER")" = "$(sha256sum < "$STDIR/ok/out")" ] &&
+    [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ]; } || st_fail "an install: $OUT"
+  st_ok 'an install passes and pins the digests and the waiver'
+
+  st_tree nowaiver
+  st_run nowaiver install
+  { [ "$RC" = 0 ] && st_has 'pin waiver absent' && [ ! -e "$STDIR/nowaiver/root$L_WAIVER" ]; } || st_fail "an install with no waiver: $OUT"
+  st_ok 'an install with no waiver passes and makes none'
+
+  st_tree outside
+  st_old 3 > "$STDIR/outside/root$L_WAIVER"
+  st_old 3 > "$STDIR/outside/old"
+  st_new outside 4 | sed 's/a sample/a sampLe/' > "$STDIR/outside/out"
+  st_run outside install
+  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes' && st_untouched outside; } || st_fail "a change outside builds: $OUT"
+  st_ok 'a change outside builds and the epoch refuses, nothing renamed'
+
+  st_tree sameepoch
+  st_old 3 > "$STDIR/sameepoch/root$L_WAIVER"
+  st_old 3 > "$STDIR/sameepoch/old"
+  st_new sameepoch 3 > "$STDIR/sameepoch/out"
+  st_run sameepoch install
+  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes' && st_untouched sameepoch; } || st_fail "the same epoch: $OUT"
+  st_ok 'an epoch left as it was refuses'
+
+  st_tree nines
+  st_old 99 > "$STDIR/nines/root$L_WAIVER"
+  st_new nines 100 > "$STDIR/nines/out"
+  st_run nines install
+  { [ "$RC" = 0 ] && st_has 'pin waiver written' && [ "$(sha256sum < "$STDIR/nines/root$L_WAIVER")" = "$(sha256sum < "$STDIR/nines/out")" ]; } || st_fail "an all-nines epoch: $OUT"
+  st_ok 'an all-nines epoch is accepted one digit longer'
+
+  # A daemon that leaves a process behind, which writes its output file once
+  # the waiver is renamed into place: the waiver must stay the checked bytes.
+  st_tree linger
+  st_old 3 > "$STDIR/linger/root$L_WAIVER"
+  _w=$STDIR/linger/root$L_WAIVER _o=$STDIR/linger/out
+  printf '#!/bin/sh\ncat -- %s\n(_i=0; while [ "$_i" -lt 15 ] && [ "$(cat -- %s)" != "$(cat -- %s)" ]; do sleep 1; _i=$((_i + 1)); done; printf "LINGERED\\n"; : >%s) &\nexit 0\nbuild\t-tags=%s\n' \
+    "$_o" "$_w" "$_o" "$STDIR/linger/done" "$K_DEV_TAG" > "$STDIR/linger/stage/$L_DAEMON_EXE"
+  st_manifest linger
+  st_new linger 4 > "$STDIR/linger/out"
+  st_run linger install
+  _i=0
+  while [ ! -e "$STDIR/linger/done" ] && [ "$_i" -lt 20 ]; do sleep 1; _i=$((_i + 1)); done
+  { [ "$RC" = 0 ] && st_has 'pin waiver written' && [ -e "$STDIR/linger/done" ] &&
+    [ "$(sha256sum < "$_w")" = "$(sha256sum < "$_o")" ]; } || st_fail "a process the daemon left behind: $OUT"
+  st_ok 'a process set-builds leaves behind cannot change the waiver after the check'
+
+  st_tree untagged
+  printf 'sample\n' > "$STDIR/untagged/stage/$L_HOLDER_EXE"
+  st_manifest untagged
+  st_old 3 > "$STDIR/untagged/root$L_WAIVER"
+  st_old 3 > "$STDIR/untagged/old"
+  st_run untagged install
+  { [ "$RC" = 2 ] && st_has "refused: build-info $L_HOLDER_EXE" && st_untouched untagged; } || st_fail "an untagged dev file: $OUT"
+  st_ok 'an untagged dev file refuses'
+
+  st_tree link
+  mv -- "$STDIR/link/stage/$L_HOOK_EXE" "$STDIR/link/hook"
+  ln -s -- "$STDIR/link/hook" "$STDIR/link/stage/$L_HOOK_EXE"
+  st_old 3 > "$STDIR/link/root$L_WAIVER"
+  st_old 3 > "$STDIR/link/old"
+  st_run link install
+  { [ "$RC" = 2 ] && st_has "refused: stage $L_HOOK_EXE is not a regular file" && st_untouched link; } || st_fail "a link in the stage: $OUT"
+  st_ok 'a symbolic link in the stage refuses'
+
+  say "self-test: ok, $ST_N cases"
+}
+
+# --- the modes ----------------------------------------------------------------
+
+if [ "$SELFTEST" = 1 ]; then
+  [ "$(id -u)" != 0 ] || { say 'refused: self-test-as-root the self-test runs as an unprivileged user'; exit 2; }
+  _sha=$(helper_sha) || { say 'refused: usage cannot read the helper'; exit 2; }
+  say "helper-sha256 $_sha"
+  if [ -z "$MODE" ]; then
+    self_test_all
+    exit 0
+  fi
+  case $ROOT in /*) ;; *) ROOT=$PWD/$ROOT ;; esac
+  case $STAGE in /*) ;; *) STAGE=$PWD/$STAGE ;; esac
+  ROOT=$(cd -P -- "$ROOT" 2>/dev/null && pwd -P) || refuse usage "the root is not a folder"
+  [ "$ROOT" != / ] || refuse usage "the self-test's root is a sample tree, never /"
+  OWNER=$(id -u) STAGE_OWNER=$OWNER
+  # Every fixed path, under the sample root.
+  L_LIB=$ROOT$L_LIB L_CONFIG=$ROOT$L_CONFIG L_WAIVER=$ROOT$L_WAIVER L_DIGESTS=$ROOT$L_DIGESTS
+else
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  export PATH
+  _sha=$(helper_sha) || { say 'refused: usage cannot read the helper'; exit 2; }
+  say "helper-sha256 $_sha"
+  _ok=1
+  [ "$(id -u)" = 0 ] || _ok=0
+  case ${SUDO_UID-} in '' | 0* | *[!0-9]*) _ok=0 ;; esac
+  case ${SUDO_GID-} in '' | 0* | *[!0-9]*) _ok=0 ;; esac
+  _su=${SUDO_USER-}
+  case $_su in '' | [!a-z_]* | *[!a-z0-9_-]*) _ok=0 ;; esac
+  [ "${#_su}" -le 32 ] || _ok=0
+  [ "$_ok" = 1 ] || refuse not-sudo "the helper runs as root through the owner's sudo rule, from the lead's account"
+  ROOT='' OWNER=0 STAGE_OWNER=$SUDO_UID
+fi
+
+# One at a time: a lock on the helper's own file, through a read descriptor.
+if [ "$MODE" = install ] || [ "$SELFTEST" = 0 ]; then
+  exec 9< "$0" || refuse busy "cannot open the helper"
+  flock -n 9 || refuse busy "another deploy holds the lock"
+fi
+case $MODE in
+  check) do_check ;;
+  install) do_install ;;
+esac
+exit 0
