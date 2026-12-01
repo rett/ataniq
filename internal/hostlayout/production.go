@@ -49,4 +49,9 @@ var production = Layout{
 	UnitPrefix:  "ataniq-m2-",
 	SlicePrefix: "ataniq-",
 	WitnessUnit: "ataniq-witness.service",
+
+	DaemonUnit:     "ataniqd.service",
+	HomeUnit:       "ataniq-home.service",
+	LauncherUnit:   "ataniq-launcher.service",
+	LauncherSocket: "ataniq-launcher.socket",
 }

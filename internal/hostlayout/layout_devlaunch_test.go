@@ -102,6 +102,10 @@ func TestDevLayout(t *testing.T) {
 			UnitPrefix:         "ataniq-dev-",
 			SlicePrefix:        "ataniq-dev-",
 			WitnessUnit:        "ataniq-dev-witness.service",
+			DaemonUnit:         "ataniq-dev-daemon.service",
+			HomeUnit:           "ataniq-dev-home.service",
+			LauncherUnit:       "ataniq-dev-launcher.service",
+			LauncherSocket:     "ataniq-dev-launcher.socket",
 		}
 		if got := Current(); got != want {
 			t.Errorf("Current() = %+v, want %+v", got, want)
@@ -196,6 +200,59 @@ func TestDevLayout(t *testing.T) {
 		}
 		if dev.WitnessUnit == production.WitnessUnit || dev.WitnessUnit == ds || production.WitnessUnit == ps {
 			t.Errorf("a witness unit equals another unit name")
+		}
+
+		// Each dev service unit differs from every release unit name and
+		// starts with the dev unit prefix.
+		devUnits := map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket, "WitnessUnit": dev.WitnessUnit}
+		relUnits := []string{production.DaemonUnit, production.HomeUnit, production.LauncherUnit, production.LauncherSocket, production.WitnessUnit, ps}
+		for dn, dv := range devUnits {
+			for _, pv := range relUnits {
+				if dv == pv {
+					t.Errorf("dev %s and a release unit are both %q", dn, dv)
+				}
+			}
+			if !strings.HasPrefix(dv, dev.UnitPrefix) {
+				t.Errorf("dev %s %q does not start with the dev unit prefix %q", dn, dv, dev.UnitPrefix)
+			}
+		}
+		for _, pv := range relUnits[:5] {
+			if strings.HasPrefix(pv, dev.UnitPrefix) || strings.HasPrefix(pv, production.UnitPrefix) {
+				t.Errorf("the release unit %q starts with a one-use unit prefix", pv)
+			}
+		}
+	})
+
+	t.Run("ServiceUnitsNotOneUse", func(t *testing.T) {
+		const inst = "0123456789abcdef"
+		slice, err := dev.Slice(inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		isHex32 := func(s string) bool {
+			if len(s) != 32 {
+				return false
+			}
+			for _, c := range []byte(s) {
+				if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+					return false
+				}
+			}
+			return true
+		}
+		for name, v := range map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket} {
+			rest := strings.TrimPrefix(v, dev.UnitPrefix)
+			for _, purpose := range []string{"-holder.service", "-workload.service"} {
+				if stem, ok := strings.CutSuffix(rest, purpose); ok && isHex32(stem) {
+					t.Errorf("dev %s %q reads as a one-use unit name", name, v)
+				}
+			}
+			if v == dev.WitnessUnit || v == slice {
+				t.Errorf("dev %s %q equals the witness unit or the slice", name, v)
+			}
+		}
+		if want := strings.TrimSuffix(dev.LauncherUnit, ".service") + ".socket"; !strings.HasSuffix(dev.LauncherUnit, ".service") || dev.LauncherSocket != want {
+			t.Errorf("dev LauncherSocket = %q, LauncherUnit = %q: want the socket %q of the service", dev.LauncherSocket, dev.LauncherUnit, want)
 		}
 	})
 

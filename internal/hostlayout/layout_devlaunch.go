@@ -75,6 +75,11 @@ var dev = Layout{
 	UnitPrefix:  "ataniq-dev-",
 	SlicePrefix: "ataniq-dev-",
 	WitnessUnit: "ataniq-dev-witness.service",
+
+	DaemonUnit:     "ataniq-dev-daemon.service",
+	HomeUnit:       "ataniq-dev-home.service",
+	LauncherUnit:   "ataniq-dev-launcher.service",
+	LauncherSocket: "ataniq-dev-launcher.socket",
 }
 
 // Current returns the build's table: the dev values.
