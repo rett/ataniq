@@ -106,6 +106,14 @@ func event(kind Kind, seq uint64) Record {
 	return r
 }
 
+// The principal of the sample admissions and outcomes.
+const (
+	testIssuer = "instance"
+	testClient = "desk:owner"
+)
+
+var testPrincipal = Principal{Issuer: testIssuer, ClientID: testClient}
+
 // admitted returns a valid admission of the command ID.
 func admitted(id string, seq uint64) Admitted {
 	return admittedOf(sample(KindAdmitted, 0)).with(id, seq)
@@ -144,7 +152,9 @@ func init() {
 						panic(err)
 					}
 				},
-				func(j *Journal, i uint64) error { return j.Outcome(Outcome{CommandID: cmdID(i), Result: ResultDone}) }},
+				func(j *Journal, i uint64) error {
+					return j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: cmdID(i), Result: ResultDone})
+				}},
 		}
 		for _, a := range appends {
 			t.Run(a.name, func(t *testing.T) {
@@ -253,10 +263,10 @@ func init() {
 		if err := j.Admitted(admitted("cmd-known", 2)); !errors.Is(err, ErrBroken) {
 			t.Fatalf("a duplicate Admitted after the failure: %v", err)
 		}
-		if err := j.Outcome(Outcome{CommandID: "cmd-known", Result: ResultDone}); !errors.Is(err, ErrBroken) {
+		if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "cmd-known", Result: ResultDone}); !errors.Is(err, ErrBroken) {
 			t.Fatalf("Outcome after the failure: %v", err)
 		}
-		if err := j.Outcome(Outcome{CommandID: "cmd-nobody", Result: ResultDone}); !errors.Is(err, ErrBroken) {
+		if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "cmd-nobody", Result: ResultDone}); !errors.Is(err, ErrBroken) {
 			t.Fatalf("Outcome of an unknown command after the failure: %v", err)
 		}
 		if got := len(fileBytes(t, dir)); got != size {
@@ -358,11 +368,11 @@ func init() {
 			add(j.Admitted(a), a.record())
 		}
 		for _, o := range []Outcome{
-			{CommandID: "c-done", Result: ResultDone},
-			{CommandID: "c-notdone", Result: ResultNotDone, Reason: "window-closed"},
-			{CommandID: "c-uncertain", Result: ResultUncertain, Reason: "receipt-deadline"},
-			{CommandID: "c-recovered", Result: ResultUncertain},
-			{CommandID: "c-recovered", Result: ResultDone, Reason: "found", LaunchID: "L2"},
+			{Issuer: testIssuer, ClientID: testClient, CommandID: "c-done", Result: ResultDone},
+			{Issuer: testIssuer, ClientID: testClient, CommandID: "c-notdone", Result: ResultNotDone, Reason: "window-closed"},
+			{Issuer: testIssuer, ClientID: testClient, CommandID: "c-uncertain", Result: ResultUncertain, Reason: "receipt-deadline"},
+			{Issuer: testIssuer, ClientID: testClient, CommandID: "c-recovered", Result: ResultUncertain},
+			{Issuer: testIssuer, ClientID: testClient, CommandID: "c-recovered", Result: ResultDone, Reason: "found", LaunchID: "L2"},
 		} {
 			add(j.Outcome(o), o.record())
 		}
@@ -409,7 +419,7 @@ func init() {
 		if got := states(j2, ids...); !reflect.DeepEqual(got, wantStates) {
 			t.Fatalf("states after the restart: %v", got)
 		}
-		c, _ := j2.Lookup("c-recovered")
+		c, _ := j2.Lookup(testPrincipal, "c-recovered")
 		if c.State != StateDone || c.Reason != "found" || c.OutcomeLaunchID != "L2" || c.Admitted != admitted("c-recovered", 24) || c.N != 22 {
 			t.Fatalf("recovered command: %+v", c)
 		}

@@ -99,8 +99,9 @@ type AdmissionLog interface {
 // AdmitRequest is what a control operation asks admission for.
 type AdmitRequest struct {
 	// CommandID is the console's stable ID of the command: 1 to 64 bytes in
-	// 0x21 to 0x7e, so that it is also a valid [clientapi.Admitted] command
-	// ID.
+	// 0x21 to 0x7e except the quote and the backslash, so that it is also a
+	// valid [clientapi.Admitted] command ID and one that the control journal
+	// can encode.
 	CommandID string
 	// Epoch is the window epoch the console's operation names; not zero.
 	Epoch uint64
@@ -115,16 +116,30 @@ type AdmitRequest struct {
 	ExpectedTurn *Turn
 }
 
-func validCommandID(s string) bool {
-	if len(s) < 1 || len(s) > 64 {
+// journalSafe reports whether s is 1 to limit bytes of printable ASCII (0x21 to
+// 0x7e) without a quote or a backslash: what the control journal can encode
+// as an identifier. The package does not import the journal, so the rule is
+// written here, and a test through the journal's own encoder holds the two
+// together. A value that fails it is refused as a malformed request before
+// admission, because the journal would refuse it after.
+func journalSafe(s string, limit int) bool {
+	if len(s) < 1 || len(s) > limit {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		if s[i] < 0x21 || s[i] > 0x7e {
+		if c := s[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
 			return false
 		}
 	}
 	return true
+}
+
+func validCommandID(s string) bool { return journalSafe(s, 64) }
+
+// validPrincipal reports whether p can be written to the journal: both of its
+// parts are identifiers of the journal's grammar.
+func validPrincipal(p Principal) bool {
+	return journalSafe(p.Issuer, maxIDLen) && journalSafe(p.ClientID, maxIDLen)
 }
 
 func validDigest(s string) bool {
@@ -143,6 +158,11 @@ func (r AdmitRequest) valid() bool {
 	if !validCommandID(r.CommandID) || r.Epoch == 0 || !validDigest(r.PayloadDigest) ||
 		!validID(string(r.Ref.Target), false) || !validID(string(r.Ref.Launch), true) ||
 		!slices.Contains(opOrder, r.Op) {
+		return false
+	}
+	// The journal records the target and the launch too: an empty launch is
+	// the one case it takes empty, and a quote or backslash it never takes.
+	if !journalSafe(string(r.Ref.Target), maxIDLen) || (r.Ref.Launch != "" && !journalSafe(string(r.Ref.Launch), maxIDLen)) {
 		return false
 	}
 	return (r.ExpectedTurn != nil) == (r.Op == OpSend)
@@ -218,7 +238,8 @@ func (c *commands) put(id string, e commandEntry, limit int) {
 // admitted. It runs under the control mutex, after the deadlines are checked,
 // and the first check that fails refuses, with nothing written or spent:
 //
-//  1. the request is well formed ([ErrBadRequest]);
+//  1. the request is well formed, and the principal and every identifier of it
+//     are within what the control journal can encode ([ErrBadRequest]);
 //  2. the command ID was admitted before for the principal: with the same
 //     binding (principal, target, launch, operation, payload digest and
 //     window epoch) it returns the earlier [Admission] and
@@ -258,7 +279,7 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 	// counted is a refusal that is the principal's own and counts toward the
 	// close of its window; the others are about the host, not the principal.
 	counted := func(err error) (Admission, error) { return Admission{}, d.refuse(ps, conn, err) }
-	if !req.valid() {
+	if !validPrincipal(p) || !req.valid() {
 		return counted(ErrBadRequest)
 	}
 	if ps != nil {

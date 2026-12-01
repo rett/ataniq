@@ -11,7 +11,7 @@ import (
 func states(j *Journal, ids ...string) map[string]State {
 	out := map[string]State{}
 	for _, id := range ids {
-		if c, ok := j.Lookup(id); ok {
+		if c, ok := j.Lookup(testPrincipal, id); ok {
 			out[id] = c.State
 		}
 	}
@@ -27,7 +27,7 @@ func mustAdmit(t *testing.T, j *Journal, id string, seq uint64) {
 
 func mustSettle(t *testing.T, j *Journal, id string, res Result, reason, launch string) {
 	t.Helper()
-	if err := j.Outcome(Outcome{CommandID: id, Result: res, Reason: reason, LaunchID: launch}); err != nil {
+	if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: id, Result: res, Reason: reason, LaunchID: launch}); err != nil {
 		t.Fatalf("Outcome %s %s: %v", id, res, err)
 	}
 }
@@ -44,11 +44,11 @@ func init() {
 		size := len(fileBytes(t, dir))
 
 		j = mustOpen(t, dir, o)
-		c, ok := j.Lookup("start-1")
+		c, ok := j.Lookup(testPrincipal, "start-1")
 		if !ok || c.State != StateUncertain || c.Reason != "daemon-restart" || ReasonRestart != "daemon-restart" {
 			t.Fatalf("start-1: %+v %v", c, ok)
 		}
-		if c2, _ := j.Lookup("stop-2"); c2.State != StateDone {
+		if c2, _ := j.Lookup(testPrincipal, "stop-2"); c2.State != StateDone {
 			t.Fatalf("stop-2: %+v", c2)
 		}
 		u := j.Uncertain()
@@ -61,7 +61,7 @@ func init() {
 		}
 		// An outcome done, with the launch the start made, resolves it.
 		mustSettle(t, j, "start-1", ResultDone, "", "L9")
-		c, _ = j.Lookup("start-1")
+		c, _ = j.Lookup(testPrincipal, "start-1")
 		if c.State != StateDone || c.OutcomeLaunchID != "L9" || c.Reason != "" {
 			t.Fatalf("resolved: %+v", c)
 		}
@@ -70,7 +70,7 @@ func init() {
 		}
 		_ = j.Close()
 		j = mustOpen(t, dir, o)
-		if c, _ = j.Lookup("start-1"); c.State != StateDone || len(j.Uncertain()) != 0 {
+		if c, _ = j.Lookup(testPrincipal, "start-1"); c.State != StateDone || len(j.Uncertain()) != 0 {
 			t.Fatalf("after the next restart: %+v", c)
 		}
 		// Not-done resolves an uncertain command as well.
@@ -80,7 +80,7 @@ func init() {
 		_ = j.Close()
 		j = mustOpen(t, dir, o)
 		mustSettle(t, j, "start-3", ResultNotDone, "not-launched", "")
-		if c, _ = j.Lookup("start-3"); c.State != StateNotDone || c.Reason != "not-launched" {
+		if c, _ = j.Lookup(testPrincipal, "start-3"); c.State != StateNotDone || c.Reason != "not-launched" {
 			t.Fatalf("not-done: %+v", c)
 		}
 	})
@@ -89,7 +89,7 @@ func init() {
 		dir := newDir(t)
 		j := mustCreate(t, dir, testOpts())
 		mustAdmit(t, j, "cmd-1", 1)
-		c, ok := j.Lookup("cmd-1")
+		c, ok := j.Lookup(testPrincipal, "cmd-1")
 		if !ok || c.State != StatePending || c.Reason != "" {
 			t.Fatalf("%+v %v", c, ok)
 		}
@@ -101,7 +101,7 @@ func init() {
 		if u := j.Uncertain(); len(u) != 1 || u[0].Reason != "receipt-deadline" {
 			t.Fatalf("Uncertain after the outcome: %+v", u)
 		}
-		if _, ok := j.Lookup("nobody"); ok {
+		if _, ok := j.Lookup(testPrincipal, "nobody"); ok {
 			t.Fatal("Lookup found a command that was never admitted")
 		}
 	})
@@ -116,7 +116,7 @@ func init() {
 		_ = j.Close()
 		before := fileBytes(t, dir)
 		j = mustOpen(t, dir, o)
-		c, ok := j.Lookup("cmd-1")
+		c, ok := j.Lookup(testPrincipal, "cmd-1")
 		if !ok || c.State != StateUncertain || c.Reason != ReasonRestart || len(j.Uncertain()) != 1 {
 			t.Fatalf("after the second restart: %+v %v", c, ok)
 		}
@@ -189,11 +189,11 @@ func init() {
 					dir := newDir(t)
 					o := testOpts()
 					j, from := start(t, dir, o)
-					if c, _ := j.Lookup("cmd-1"); c.State != from {
+					if c, _ := j.Lookup(testPrincipal, "cmd-1"); c.State != from {
 						t.Fatalf("start state %s, want %s", c.State, from)
 					}
 					size := len(fileBytes(t, dir))
-					err := j.Outcome(Outcome{CommandID: "cmd-1", Result: res})
+					err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "cmd-1", Result: res})
 					allowed := false
 					for _, r := range ok[from] {
 						allowed = allowed || r == res
@@ -202,14 +202,14 @@ func init() {
 						if err != nil {
 							t.Fatalf("refused: %v", err)
 						}
-						if c, _ := j.Lookup("cmd-1"); c.State != State(res) {
+						if c, _ := j.Lookup(testPrincipal, "cmd-1"); c.State != State(res) {
 							t.Fatalf("state %s after %s", c.State, res)
 						}
 						// And it survives a restart as the file proves it.
 						_ = j.Close()
 						j = mustOpen(t, dir, o)
 						want := State(res)
-						if c, _ := j.Lookup("cmd-1"); c.State != want {
+						if c, _ := j.Lookup(testPrincipal, "cmd-1"); c.State != want {
 							t.Fatalf("after a restart %s, want %s", c.State, want)
 						}
 						return
@@ -220,7 +220,7 @@ func init() {
 					if got := len(fileBytes(t, dir)); got != size {
 						t.Fatalf("a refused outcome wrote %d bytes", got-size)
 					}
-					if c, _ := j.Lookup("cmd-1"); c.State != from {
+					if c, _ := j.Lookup(testPrincipal, "cmd-1"); c.State != from {
 						t.Fatalf("the refusal moved the state to %s", c.State)
 					}
 					// The journal is not broken by a refusal.
@@ -234,14 +234,86 @@ func init() {
 		dir := newDir(t)
 		j := mustCreate(t, dir, testOpts())
 		size := len(fileBytes(t, dir))
-		if err := j.Outcome(Outcome{CommandID: "nobody", Result: ResultDone}); !errors.Is(err, ErrUnknownCommand) {
+		if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "nobody", Result: ResultDone}); !errors.Is(err, ErrUnknownCommand) {
 			t.Fatalf("unknown command: %v", err)
 		}
-		if err := j.Outcome(Outcome{CommandID: "nobody", Result: "maybe"}); !errors.Is(err, ErrInvalid) {
+		if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "nobody", Result: "maybe"}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("an unknown result: %v", err)
 		}
 		if len(fileBytes(t, dir)) != size {
 			t.Fatal("a refused outcome wrote")
+		}
+	})
+
+	// A command is named by its principal and its command ID together: two
+	// principals admit the same ID as two commands, settle them apart, and
+	// the replay keeps them apart.
+	n4("CommandIdentityIsPrincipalQualified", func(t *testing.T) {
+		dir := newDir(t)
+		o := testOpts()
+		j := mustCreate(t, dir, o)
+		other := Principal{Issuer: testIssuer, ClientID: "desk:other"}
+		a := admitted("cmd-1", 1)
+		b := admitted("cmd-1", 2)
+		b.ClientID, b.AdmissionID = other.ClientID, hex32b
+		if err := j.Admitted(a); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Admitted(b); err != nil {
+			t.Fatalf("the second principal's cmd-1: %v", err)
+		}
+		// The same principal and ID is still a duplicate, and carries its own
+		// earlier command.
+		var dup *DuplicateError
+		again := b
+		again.DeskSeq = 3
+		if err := j.Admitted(again); !errors.Is(err, ErrDuplicate) || !errors.As(err, &dup) || dup.Command.Admitted != b {
+			t.Fatalf("the same principal again: %v", err)
+		}
+		// An outcome settles the command of its own principal only.
+		if err := j.Outcome(Outcome{Issuer: other.Issuer, ClientID: other.ClientID, CommandID: "cmd-1", Result: ResultDone, LaunchID: "L7"}); err != nil {
+			t.Fatal(err)
+		}
+		ca, _ := j.Lookup(testPrincipal, "cmd-1")
+		cb, _ := j.Lookup(other, "cmd-1")
+		if ca.State != StatePending || ca.AdmissionID != hex32a || cb.State != StateDone || cb.AdmissionID != hex32b || cb.OutcomeLaunchID != "L7" {
+			t.Fatalf("first %+v, second %+v", ca, cb)
+		}
+		if err := j.Outcome(Outcome{Issuer: "elsewhere", ClientID: testClient, CommandID: "cmd-1", Result: ResultDone}); !errors.Is(err, ErrUnknownCommand) {
+			t.Fatalf("an outcome of a third principal: %v", err)
+		}
+		if _, ok := j.Lookup(Principal{Issuer: "elsewhere", ClientID: testClient}, "cmd-1"); ok {
+			t.Fatal("Lookup found the command under another issuer")
+		}
+		// An outcome has no principal-free form: it names no command, and the
+		// line itself is outside the format.
+		if err := j.Outcome(Outcome{CommandID: "cmd-1", Result: ResultDone}); !errors.Is(err, ErrUnknownCommand) {
+			t.Fatalf("an outcome without a principal: %v", err)
+		}
+		bare := sample(KindOutcome, 9)
+		bare.Issuer, bare.ClientID = "", ""
+		if _, err := Encode(bare); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "missing field: issuer, client_id") {
+			t.Fatalf("an outcome line without a principal: %v", err)
+		}
+		_ = j.Close()
+
+		// After a restart each is its own command: the one with no outcome is
+		// uncertain, the other stays done, and the first one's outcome still
+		// finds it.
+		j = mustOpen(t, dir, o)
+		ca, _ = j.Lookup(testPrincipal, "cmd-1")
+		cb, _ = j.Lookup(other, "cmd-1")
+		if ca.State != StateUncertain || ca.Reason != ReasonRestart || cb.State != StateDone {
+			t.Fatalf("after the restart: first %+v, second %+v", ca, cb)
+		}
+		if u := j.Uncertain(); len(u) != 1 || u[0].Principal() != testPrincipal {
+			t.Fatalf("Uncertain: %+v", u)
+		}
+		mustSettle(t, j, "cmd-1", ResultNotDone, "not-launched", "")
+		ca, _ = j.Lookup(testPrincipal, "cmd-1")
+		cb, _ = j.Lookup(other, "cmd-1")
+		if ca.State != StateNotDone || cb.State != StateDone || len(j.Uncertain()) != 0 {
+			t.Fatalf("after the settle: first %+v, second %+v", ca, cb)
 		}
 	})
 
@@ -318,7 +390,7 @@ func init() {
 		if err := j.Admitted(a); err != nil {
 			t.Fatal(err)
 		}
-		c, _ := j.Lookup("cmd-1")
+		c, _ := j.Lookup(testPrincipal, "cmd-1")
 		if c.AdmissionID != hex32b || c.DeskSeq != 41 || c.Admitted != a {
 			t.Fatalf("Lookup: %+v", c)
 		}
@@ -337,7 +409,7 @@ func init() {
 			if err := j.Admitted(a); err != nil {
 				t.Fatalf("turn %s: %v", tok, err)
 			}
-			if c, _ := j.Lookup(a.CommandID); c.ExpectedTurn != tok {
+			if c, _ := j.Lookup(testPrincipal, a.CommandID); c.ExpectedTurn != tok {
 				t.Fatalf("turn %s: %+v", tok, c)
 			}
 		}
@@ -391,10 +463,10 @@ func init() {
 			if err := j.Admitted(a); !errors.Is(err, ErrInvalid) {
 				t.Errorf("Admitted %q: %v", v, err)
 			}
-			if err := j.Outcome(Outcome{CommandID: "cmd-1", Result: ResultDone, Reason: v}); !errors.Is(err, ErrInvalid) {
+			if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "cmd-1", Result: ResultDone, Reason: v}); !errors.Is(err, ErrInvalid) {
 				t.Errorf("Outcome %q: %v", v, err)
 			}
-			if err := j.Outcome(Outcome{CommandID: "cmd-1", Result: ResultDone, LaunchID: v}); !errors.Is(err, ErrInvalid) {
+			if err := j.Outcome(Outcome{Issuer: testIssuer, ClientID: testClient, CommandID: "cmd-1", Result: ResultDone, LaunchID: v}); !errors.Is(err, ErrInvalid) {
 				t.Errorf("Outcome launch %q: %v", v, err)
 			}
 		}
@@ -402,7 +474,7 @@ func init() {
 			t.Fatal("a refused record was written")
 		}
 		// A refusal leaves the command where it was.
-		if c, _ := j.Lookup("cmd-1"); c.State != StatePending {
+		if c, _ := j.Lookup(testPrincipal, "cmd-1"); c.State != StatePending {
 			t.Fatalf("state %s", c.State)
 		}
 		// The entry points of the other kinds are shut.

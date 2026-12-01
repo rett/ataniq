@@ -126,7 +126,7 @@ type Record struct {
 
 	DeskSeq uint64 // desk events and admitted
 
-	CommandID   string // admitted, outcome
+	CommandID   string // admitted, outcome (with issuer and client_id: the principal)
 	AdmissionID string // admitted
 
 	Issuer      string
@@ -209,7 +209,7 @@ var specs = func() map[Kind]kindSpec {
 			req: fCommandID | fAdmissionID | fDeskSeq | fIssuer | fClientID | fConnHash | fWindowEpoch | fTarget | fOp | fPayload,
 			opt: fLaunchID | fExpectedTurn | fBoundSession,
 		},
-		KindOutcome: {req: fCommandID | fResult, opt: fReason | fLaunchID},
+		KindOutcome: {req: fIssuer | fClientID | fCommandID | fResult, opt: fReason | fLaunchID},
 	}
 	for _, k := range DeskKinds() {
 		m[k] = deskSpec
