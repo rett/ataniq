@@ -398,6 +398,41 @@ func init() {
 		}
 	})
 
+	// A principal that the journal cannot encode is refused as a malformed
+	// request: it opens no control connection, and an admission under it is
+	// refused before anything else is checked, even where another principal's
+	// connection and window would take the operation. A good principal's
+	// operation is admitted.
+	n4("BadPrincipalRefused", func(t *testing.T) {
+		r := newRig(t, manyRefusals)
+		conn := r.connect(otherP)
+		w := r.window(otherP, conn, ref("a", "L1"))
+		ev, h := r.mark()
+		for name, p := range map[string]Principal{
+			"empty issuer":        {Issuer: "", ClientID: "desk:x"},
+			"empty client":        {Issuer: "instance", ClientID: ""},
+			"quote in issuer":     {Issuer: `inst"ance`, ClientID: "desk:x"},
+			"backslash in client": {Issuer: "instance", ClientID: `desk\x`},
+			"space in client":     {Issuer: "instance", ClientID: "desk x"},
+			"newline in issuer":   {Issuer: "inst\nance", ClientID: "desk:x"},
+			"NUL in client":       {Issuer: "instance", ClientID: "desk\x00x"},
+			"non-ASCII issuer":    {Issuer: "instançe", ClientID: "desk:x"},
+			"long client":         {Issuer: "instance", ClientID: strings.Repeat("c", 257)},
+		} {
+			if err := r.d.openControl(p, ConnID{0x55}); !errors.Is(err, ErrBadRequest) {
+				t.Errorf("%s: openControl: %v", name, err)
+			}
+			if _, err := r.d.Admit(p, conn, areq("cmd-1", w.Epoch, ref("a", "L1"), OpStop)); !errors.Is(err, ErrBadRequest) {
+				t.Errorf("%s: Admit: %v", name, err)
+			}
+		}
+		r.noneSince(ev, h)
+		if n := len(r.log.records()); n != 0 {
+			t.Fatalf("%d records", n)
+		}
+		r.admitOK(otherP, conn, areq("cmd-1", w.Epoch, ref("a", "L1"), OpStop))
+	})
+
 	// The checks run in their order, and each refusal writes and spends
 	// nothing.
 	n4("AdmitChecksInOrder", func(t *testing.T) {
@@ -415,13 +450,22 @@ func init() {
 			"empty command":    mod(func(q *AdmitRequest) { q.CommandID = "" }),
 			"long command":     mod(func(q *AdmitRequest) { q.CommandID = strings.Repeat("x", 65) }),
 			"space in command": mod(func(q *AdmitRequest) { q.CommandID = "a b" }),
-			"zero epoch":       mod(func(q *AdmitRequest) { q.Epoch = 0 }),
-			"empty target":     mod(func(q *AdmitRequest) { q.Ref.Target = "" }),
-			"bad launch":       mod(func(q *AdmitRequest) { q.Ref.Launch = "L 1" }),
-			"short digest":     mod(func(q *AdmitRequest) { q.PayloadDigest = "ab" }),
-			"upper digest":     mod(func(q *AdmitRequest) { q.PayloadDigest = strings.ToUpper(digest) }),
-			"unknown op":       mod(func(q *AdmitRequest) { q.Op = "lead.reboot" }),
-			"turn on a stop":   mod(func(q *AdmitRequest) { q.ExpectedTurn = &Turn{} }),
+			// What the journal cannot encode is refused here, before admission.
+			"quote in command":     mod(func(q *AdmitRequest) { q.CommandID = `cmd"1` }),
+			"backslash in command": mod(func(q *AdmitRequest) { q.CommandID = `cmd\1` }),
+			"newline in command":   mod(func(q *AdmitRequest) { q.CommandID = "cmd\n1" }),
+			"NUL in command":       mod(func(q *AdmitRequest) { q.CommandID = "cmd\x001" }),
+			"DEL in command":       mod(func(q *AdmitRequest) { q.CommandID = "cmd\x7f1" }),
+			"non-ASCII in command": mod(func(q *AdmitRequest) { q.CommandID = "cmd-é" }),
+			"quote in target":      mod(func(q *AdmitRequest) { q.Ref.Target = `a"` }),
+			"backslash in launch":  mod(func(q *AdmitRequest) { q.Ref.Launch = `L\1` }),
+			"zero epoch":           mod(func(q *AdmitRequest) { q.Epoch = 0 }),
+			"empty target":         mod(func(q *AdmitRequest) { q.Ref.Target = "" }),
+			"bad launch":           mod(func(q *AdmitRequest) { q.Ref.Launch = "L 1" }),
+			"short digest":         mod(func(q *AdmitRequest) { q.PayloadDigest = "ab" }),
+			"upper digest":         mod(func(q *AdmitRequest) { q.PayloadDigest = strings.ToUpper(digest) }),
+			"unknown op":           mod(func(q *AdmitRequest) { q.Op = "lead.reboot" }),
+			"turn on a stop":       mod(func(q *AdmitRequest) { q.ExpectedTurn = &Turn{} }),
 			"send without turn": mod(func(q *AdmitRequest) {
 				q.Op, q.ExpectedTurn = OpSend, nil
 			}),

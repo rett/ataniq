@@ -210,6 +210,79 @@ func init() {
 		}
 	})
 
+	// The desk's request-level refusal and the journal's encoder agree: for
+	// every byte in a command ID, a principal part, a target and a launch,
+	// what the desk lets through to admission the journal can encode, so that
+	// an admission never fails at the journal for its grammar. A value that the
+	// desk refuses leaves the journal untouched.
+	n4("DeskGrammarWithinJournalGrammar", func(t *testing.T) {
+		r := newRig(t, newOptions(), phase2...)
+		c1 := connID(1)
+		r.window(c1)
+		if _, err := admit(r, c1, "cmd-0", deskcontrol.OpStop, nil); err != nil {
+			t.Fatal(err)
+		}
+		var tmpl controljournal.Record
+		for _, rec := range fileRecords(t, r.dir) {
+			if rec.Kind == controljournal.KindAdmitted {
+				tmpl = rec
+			}
+		}
+		if tmpl.CommandID != "cmd-0" {
+			t.Fatalf("template: %+v", tmpl)
+		}
+		encodes := func(mod func(*controljournal.Record)) bool {
+			rec := tmpl
+			mod(&rec)
+			_, err := controljournal.Encode(rec)
+			return err == nil
+		}
+		// passes reports whether the desk took the request past its
+		// well-formedness check: any answer but ErrBadRequest.
+		passes := func(err error) bool { return !errors.Is(err, deskcontrol.ErrBadRequest) }
+		for b := 0; b < 256; b++ {
+			s := "x" + string([]byte{byte(b)}) + "y"
+
+			// The command ID.
+			if _, err := admit(r, c1, s, deskcontrol.OpStop, nil); passes(err) && !encodes(func(x *controljournal.Record) { x.CommandID = s }) {
+				t.Errorf("command ID %q passes the desk but not the journal (%v)", s, err)
+			}
+			// The launch and the target of the request.
+			req := deskcontrol.AdmitRequest{CommandID: "cmd-L", Epoch: 1, Ref: ref("lead-a", s), Op: deskcontrol.OpStop, PayloadDigest: digest}
+			if _, err := r.d.Admit(deskP, c1, req); passes(err) && !encodes(func(x *controljournal.Record) { x.LaunchID = s }) {
+				t.Errorf("launch %q passes the desk but not the journal (%v)", s, err)
+			}
+			req = deskcontrol.AdmitRequest{CommandID: "cmd-T", Epoch: 1, Ref: ref(s, "L1"), Op: deskcontrol.OpStop, PayloadDigest: digest}
+			if _, err := r.d.Admit(deskP, c1, req); passes(err) && !encodes(func(x *controljournal.Record) { x.Target = s }) {
+				t.Errorf("target %q passes the desk but not the journal (%v)", s, err)
+			}
+			// Each part of the principal, on a connection of its own.
+			for i, p := range []deskcontrol.Principal{{Issuer: s, ClientID: "desk:p"}, {Issuer: "instance", ClientID: s}} {
+				conn := connID(byte(100 + i))
+				if err := r.d.OpenControl(connCtx{context.Background(), conn}, p, conn); err != nil {
+					continue // not a path to admission
+				}
+				info, err := r.d.Request(p, conn, deskcontrol.WindowRequest{Targets: []deskcontrol.TargetRef{ref("lead-a", "L1")}, Ops: phase2, Nonce: nonce1})
+				if err != nil {
+					continue
+				}
+				r.approve(info.ID)
+				_, err = r.d.Admit(p, conn, deskcontrol.AdmitRequest{CommandID: "cmd-P", Epoch: 1, Ref: ref("lead-a", "L1"), Op: deskcontrol.OpStop, PayloadDigest: digest})
+				if passes(err) && !encodes(func(x *controljournal.Record) { x.Issuer, x.ClientID = p.Issuer, p.ClientID }) {
+					t.Errorf("principal %+v passes the desk but not the journal (%v)", p, err)
+				}
+				if err := r.d.CloseFromConsole(p, conn); err != nil {
+					t.Fatalf("close: %v", err)
+				}
+			}
+		}
+		// The journal refused nothing: no event or admission reached it with
+		// a value outside its grammar, so it is not broken.
+		if errs := r.sinkErrs(); len(errs) != 0 {
+			t.Fatalf("the journal refused: %v", errs)
+		}
+	})
+
 	n4("AdmissionLogFailureAdmitsNothing", func(t *testing.T) {
 		check := func(t *testing.T, r *rig, id deskcontrol.ConnID, cmd string, sentinel error) {
 			t.Helper()
