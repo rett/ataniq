@@ -8,12 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 
 	"ataniq/internal/inject/command"
 )
 
-var _ command.TextStore = (*Dir)(nil)
+var (
+	_ command.TextStore   = (*Dir)(nil)
+	_ command.TempSweeper = (*Dir)(nil)
+)
 
 // tmpPrefix starts the name a text is written under before its rename. No
 // valid id starts with a dot.
@@ -232,6 +236,39 @@ func (d *Dir) Remove(id string) error {
 	}
 	if err := d.syncFolder(); err != nil {
 		return fmt.Errorf("heldtext: %w", err)
+	}
+	return nil
+}
+
+// SweepTemp removes every ".tmp-" file: what a crash between the sync of a
+// text and its rename leaves, plaintext that List does not name and that no
+// Put of another id would replace. The caller runs it when no Put is under way
+// (command.RestoreDesk does, before the daemon takes a send). It syncs the
+// folder when it removed anything.
+func (d *Dir) SweepTemp() error {
+	f, err := d.root.Open(".")
+	if err != nil {
+		return fmt.Errorf("heldtext: %w", err)
+	}
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("heldtext: %w", err)
+	}
+	removed := false
+	for _, n := range names {
+		if !strings.HasPrefix(n, tmpPrefix) {
+			continue
+		}
+		if err := d.root.Remove(n); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("heldtext: remove %s: %w", n, err)
+		}
+		removed = true
+	}
+	if removed {
+		if err := d.syncFolder(); err != nil {
+			return fmt.Errorf("heldtext: %w", err)
+		}
 	}
 	return nil
 }

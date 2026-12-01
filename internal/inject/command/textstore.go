@@ -29,6 +29,14 @@ type TextStore interface {
 	List() ([]string, error)
 }
 
+// TempSweeper is what a TextStore may also offer: removal of what a crash left
+// of a text that was being written, which List does not name. RestoreDesk calls
+// it with the sweep of the orphan texts, so a text that never became a send's
+// is not kept (N4 3.3).
+type TempSweeper interface {
+	SweepTemp() error
+}
+
 // dropText removes the side text of a desk send whose ending record is
 // durable. A failed removal never undoes the record: the id is kept to be
 // retried by Tick and shown as View.TextsLeft.
@@ -123,6 +131,11 @@ func (m *Machine) sweepTexts() error {
 		}
 		if err := m.parts.Texts.Remove(id); err != nil {
 			return fmt.Errorf("command: remove the side text of %q: %w", safeField(id, 70), err)
+		}
+	}
+	if ts, ok := m.parts.Texts.(TempSweeper); ok {
+		if err := ts.SweepTemp(); err != nil {
+			return fmt.Errorf("command: sweep the partly written side texts: %w", err)
 		}
 	}
 	m.textsLeft = nil
