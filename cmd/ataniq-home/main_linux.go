@@ -16,7 +16,8 @@ const usage = `usage: ataniq-home identity-init|pins|check|status|retire --confi
        ataniq-home observe --config FILE [--events N] [--archive FILE]
        ataniq-home serve --config FILE [--check]
        ataniq-home enroll prepare|resume --config FILE --out FILE
-       ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE`
+       ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
+       ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
@@ -24,9 +25,12 @@ func main() {
 
 type command struct {
 	op, configPath, output, prepared, receipt string
-	check                                     bool
+	check, replace                            bool
 	events                                    int
 	archive                                   string
+	// The daemon's pin file, its user ID and its unit's control group, of
+	// client enroll.
+	daemonPin, uid, cgroup string
 }
 
 func parseCommand(args []string) (command, bool) {
@@ -37,8 +41,19 @@ func parseCommand(args []string) (command, bool) {
 	}
 	c.op, args = args[0], args[1:]
 	files := map[string]*string{"--config": &c.configPath}
+	// The flags without a value. Each is optional and given at most once.
+	flags := map[string]*bool{}
 	switch c.op {
-	case "identity-init", "pins", "check", "serve", "status", "retire":
+	case "identity-init", "pins", "check", "status", "retire":
+	case "serve":
+		flags["--check"] = &c.check
+	case "client":
+		if len(args) == 0 || args[0] != "enroll" {
+			return c, false
+		}
+		c.op, args = "client-enroll", args[1:]
+		files["--daemon-pin"], files["--uid"], files["--cgroup"] = &c.daemonPin, &c.uid, &c.cgroup
+		flags["--replace"] = &c.replace
 	case "observe":
 		files["--events"], files["--archive"] = &count, &c.archive
 	case "enroll":
@@ -60,8 +75,9 @@ func parseCommand(args []string) (command, bool) {
 	for len(args) > 0 {
 		name := args[0]
 		args = args[1:]
-		if name == "--check" && c.op == "serve" && !c.check {
-			c.check = true
+		if flag := flags[name]; flag != nil {
+			*flag = true
+			delete(flags, name)
 			continue
 		}
 		dest := files[name]
@@ -104,8 +120,25 @@ func run(args []string, out, diag io.Writer, uid int) int {
 }
 
 func execute(cmd command, out io.Writer, uid int) error {
-	if cmd.op == "identity-init" && uid == 0 {
-		return errors.New("home_key: identity-init requires the unprivileged home account (refusing root)")
+	if uid == 0 {
+		switch cmd.op {
+		case "identity-init":
+			return errors.New("home_key: identity-init requires the unprivileged home account (refusing root)")
+		case "client-enroll":
+			return errors.New("client enroll requires the unprivileged home account (refusing root)")
+		}
+	}
+	if cmd.op == "client-enroll" {
+		// Check the arguments before any file is read.
+		pin, err := enrollArguments(cmd)
+		if err != nil {
+			return err
+		}
+		c, err := loadConfig(cmd.configPath, fullPhase)
+		if err != nil {
+			return err
+		}
+		return clientEnroll(cmd, c, pin, out)
 	}
 	level := fullPhase
 	switch cmd.op {

@@ -44,6 +44,8 @@ Keep managed admission closed throughout the pilot. On the authority host,
 verify that `ah-switch status` reports `decisions: not inhibited` before a
 new enrollment or observation. If the decision inhibit is held, follow the
 [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
+Managed serving, which opens that admission, needs the owner's signed
+activation record; see [Managed serving](#managed-serving).
 
 2. **Create the home identity.** Give the seed a home-owned 0700 parent and the
    TLS directory a parent protected against group and other writes. Both
@@ -271,3 +273,48 @@ a recorded result. A completed comparison shows `last_observation=agree` or
 replay. If observe refuses a home behind, home ahead, fork or retirement, it
 records the reason in `observation.json`. Status then shows
 `last_observation=refused:` followed by that reason.
+
+## Managed serving
+
+A managed home serves one enrolled daemon on the home gate socket: it records
+the daemon as the holder of each managed project in the ledger, and it issues
+signed launch records into its launch log. It issues a record only while a
+valid, signed activation record is installed on the host, and starts no unit
+and no process itself. The managed commands refuse to run as root.
+
+**Accounts and folders.** The home runs as the home service user, the daemon
+as the daemon service user. Keep the state root home-owned and 0700. The
+binding directory, outside the state root and outside its restore domain,
+holds `binding.json` (the `binding` of the configuration), `launches.head`,
+`daemon.pin`, `activation.seen` and, after a retirement, `retired`. Do not
+copy these files back from a backup of the state root, or the reverse: the
+home compares them with the state root at each start. The gate folder is
+created by `tmpfiles.d`, never by the home: owned by the home account and the
+gate group, mode 2750, and the daemon account is the only member of the gate
+group. In a release build the socket is `/run/ataniq-home/gate.sock`, mode
+0660. The home checks the folder before it listens and the gate admits only
+a peer with the enrolled daemon's user ID and control group.
+
+1. **Enroll the daemon.** As the daemon account, run
+   `ataniqd identity export` and copy the line it prints to a file the home
+   account can read: a regular file with one link that only its owner can
+   write. Read the daemon unit's control group, for example with
+   `systemctl show -p ControlGroup --value UNIT` for the daemon's unit (it is
+   a path such as `/system.slice/NAME.service`). With the home stopped, as
+   the home account, run
+
+   ```sh
+   ataniq-home client enroll --config /etc/ataniq-home/config.json \
+     --daemon-pin /var/lib/ataniq-home-records/daemon-export.json \
+     --uid DAEMON_UID --cgroup /system.slice/NAME.service
+   ```
+
+   The home checks that the authority is the authority of the public key and
+   the ledger's (the slot's) authority, that the store is `ataniqd`, that the
+   user ID is neither root nor the home account and that the control group is
+   a clean absolute path. It writes the 0600 `daemon.pin` in the binding
+   directory and prints `daemon_pin authority=A incarnation=I uid=N`. It never
+   opens the daemon's state folder. The same pin again prints `daemon pin
+   unchanged`. A home serves one daemon: another pin is refused unless you
+   pass `--replace`, which replaces it atomically under the exclusive
+   installation lock, so it is refused while any home command runs.
