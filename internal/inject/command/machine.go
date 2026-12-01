@@ -47,6 +47,8 @@ type command struct {
 	// desk is the binding of a desk send, nil for every other command. A desk
 	// send keeps no text: it is in the text store.
 	desk *deskInfo
+	// order is the sequence number of the record that created the command.
+	order uint64
 }
 
 // hold is the hold on one target's queue: the commands that late information
@@ -95,8 +97,9 @@ type Machine struct {
 	rates   map[string][]time.Time
 	blocked map[string]bool // a blocked spell has been announced for the target
 
-	parts     *DeskParts // nil on a machine made by New or Restore
-	textsLeft []string   // ids whose side text removal failed, oldest first
+	held      map[string][]*command // held desk sends by rendered target, in order of holding
+	parts     *DeskParts            // nil on a machine made by New or Restore
+	textsLeft []string              // ids whose side text removal failed, oldest first
 	// turnSeq are the turn sequences of the targets, by rendered target, for
 	// the turn rule of desk sends. They are memory only, never journaled.
 	turnSeq map[string]*turns
@@ -122,6 +125,7 @@ func New(limits Limits, journal Journal) (*Machine, error) {
 		rates:   map[string][]time.Time{},
 		blocked: map[string]bool{},
 		turnSeq: map[string]*turns{},
+		held:    map[string][]*command{},
 	}, nil
 }
 

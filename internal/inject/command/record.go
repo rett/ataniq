@@ -33,6 +33,11 @@ const (
 	// StateResolved: an operator decided that an uncertain command was not
 	// delivered, and either dropped it or sent it again as a new command.
 	StateResolved State = "resolved"
+	// StateHeld: a desk send that its control window, the dispatch gate or a
+	// restart held. It has left its queue and waits for its principal to
+	// release or drop it, or for HeldTTL to pass. Only desk sends are held,
+	// on form-2 records.
+	StateHeld State = "held"
 )
 
 // EvidenceKind keeps the three sorts of evidence of the design (1.7) apart.

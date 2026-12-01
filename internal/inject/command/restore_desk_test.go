@@ -216,6 +216,19 @@ func init() {
 			}, 9},
 			{"resend of a desk send", func([]Record) []Record { return next(resend) }, 9},
 			{"text lost of another command", func([]Record) []Record { return next(lost) }, 9},
+			{"a hold word on another command", func([]Record) []Record {
+				return next(Record{At: at(5), ID: "m1", Target: "lead:a", Sender: "supervisor", Kind: "note", From: StateQueued, To: StateHeld, Reason: ReasonWindowClosed})
+			}, 9},
+			{"held from dispatching", func(rs []Record) []Record {
+				rs[7].To, rs[7].Reason, rs[7].Detail, rs[7].EvidenceKind, rs[7].Evidence = StateHeld, ReasonWindowClosed, "", "", ""
+				return rs
+			}, 8},
+			{"held for no reason of the nine", func([]Record) []Record {
+				return next(Record{V: 2, At: at(5), ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send", From: StateQueued, To: StateHeld, Reason: ReasonNotIdle})
+			}, 9},
+			{"an expiry of a queued send", func([]Record) []Record {
+				return next(Record{V: 2, At: at(5), ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send", From: StateQueued, To: StateResolved, Reason: ReasonHeldExpired})
+			}, 9},
 		} {
 			wantDeskRestoreError(t, c.name, c.mod(copyRecords(base)), c.seq)
 		}

@@ -150,6 +150,7 @@ type deskInfo struct {
 	b      DeskBinding
 	digest string
 	size   int
+	heldAt time.Time // when it was held, while it is held
 }
 
 // GateInput is what BeginDispatch asks the dispatch gate about a desk send,
@@ -315,7 +316,7 @@ func (c *command) bytes() int {
 // live reports whether c is a desk send whose text is still needed.
 func (c *command) live() bool {
 	switch c.state {
-	case StateAccepted, StateQueued, StateDispatching, StateUncertain:
+	case StateAccepted, StateQueued, StateDispatching, StateUncertain, StateHeld:
 		return c.desk != nil
 	}
 	return false
@@ -331,10 +332,13 @@ type DeskView struct {
 
 // RestoreDesk is Restore for a machine with desk parts. It replays the records
 // as Restore does and makes the same completions. Then, each as a new record
-// stamped now, a queued desk send whose text is missing or does not match its
-// record is resolved as text-lost. Last it sweeps the text store: every text
-// whose id is not a desk send that is accepted, queued, dispatching or
-// uncertain is removed. A store error other than a missing text fails the
+// stamped now, every queued desk send is held as daemon-restart (the epochs of
+// an earlier process are never asked about, and no turn from before the
+// restart is known), and every held desk send whose text is missing or does
+// not match its record is resolved as text-lost. A send held before keeps its
+// reason and the time it was held. Last it sweeps the text store: every text
+// whose id is not a desk send that is accepted, queued, dispatching, uncertain
+// or held is removed. A store error other than a missing text fails the
 // restore with that error and no machine.
 func RestoreDesk(limits Limits, journal Journal, records []Record, parts DeskParts, now time.Time) (*Machine, error) {
 	m, err := NewDesk(limits, journal, parts)
@@ -352,6 +356,13 @@ func RestoreDesk(limits Limits, journal Journal, records []Record, parts DeskPar
 			if c.desk == nil || c.state != StateQueued {
 				continue
 			}
+			if err := m.hold(c, ReasonDaemonRestart, "queued when the daemon restarted", now); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, key := range m.targetKeys() {
+		for _, c := range append([]*command(nil), m.held[key]...) {
 			if err := m.loseIfLost(c, now); err != nil {
 				return nil, err
 			}

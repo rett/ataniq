@@ -48,7 +48,33 @@ const (
 	// match the digest and size of its creation record; the send is resolved
 	// and never sent.
 	ReasonTextLost Reason = "text-lost"
+	// ReasonHeldExpired: a held desk send outlived HeldTTL.
+	ReasonHeldExpired Reason = "held-expired"
 )
+
+// Reasons to hold a desk send, spelled as deskcontrol's HoldReason words.
+const (
+	// By the end of its control window.
+	ReasonWindowClosed    Reason = "window-closed"
+	ReasonWindowRenewed   Reason = "window-renewed"
+	ReasonConnectionEnded Reason = "connection-ended"
+	ReasonDaemonRestart   Reason = "daemon-restart"
+	// Within a window: a foreign turn completed since the admission, the home
+	// session is not the bound one, the witness view is stale.
+	ReasonTurnMoved      Reason = "turn-moved"
+	ReasonSessionChanged Reason = "session-changed"
+	ReasonWitnessStale   Reason = "witness-stale"
+	// Neither: the target's launch or the target itself changed.
+	ReasonLaunchChanged Reason = "launch-changed"
+	ReasonTargetChanged Reason = "target-changed"
+)
+
+// holdReasons are the nine reasons to hold a desk send.
+var holdReasons = map[Reason]bool{
+	ReasonWindowClosed: true, ReasonWindowRenewed: true, ReasonConnectionEnded: true, ReasonDaemonRestart: true,
+	ReasonTurnMoved: true, ReasonSessionChanged: true, ReasonWitnessStale: true,
+	ReasonLaunchChanged: true, ReasonTargetChanged: true,
+}
 
 // Reasons for a command refused after it was admitted.
 const (
@@ -156,4 +182,6 @@ const (
 	// ReasonDeskNoResend: Resolve with DecisionResend for a desk send. A desk
 	// send is never sent again; the owner sends again through a new admission.
 	ReasonDeskNoResend Reason = "desk-no-resend"
+	// ReasonNotYours: a call about a held desk send by another principal.
+	ReasonNotYours Reason = "not-yours"
 )

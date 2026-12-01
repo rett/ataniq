@@ -7,7 +7,8 @@
 // admitted (who may send to whom, the shape of the header, the characters of
 // the text, the size and rate caps), keeps the commands of each target in a
 // first-in first-out queue, and moves each command through the states
-// accepted, queued, dispatching, delivered, refused, uncertain and resolved.
+// accepted, queued, dispatching, delivered, refused, uncertain and resolved
+// (and held, for a desk send; see "Desk sends" below).
 // Every move is first appended to a Journal and only then applied, so the
 // journal is the truth: Restore rebuilds the machine from its records.
 //
@@ -161,9 +162,32 @@
 // hook reports through a helper that fails silent, and a missed report can let
 // a stale send pass.
 //
-// RestoreDesk replays as Restore does and makes the same completions; then a
-// queued desk send whose text is missing or changed is resolved as text-lost,
-// and every stored text that no live desk send needs is removed.
+// Held sends (N4 3.3, F2). A desk send can be held on its own, with one of
+// nine reasons spelled as deskcontrol's: by the end of its control window
+// (window-closed, window-renewed, connection-ended, daemon-restart), within a
+// window (turn-moved, session-changed, witness-stale), or neither
+// (launch-changed, target-changed). A held send leaves its queue: it no longer
+// counts against the queue's caps, never blocks a head, and the commands
+// behind it, of every sender, go on. It keeps its binding, its reason and the
+// time it was held, and is listed with its target (TargetView.HeldSends,
+// without its text). This is not the queue hold above, which stays as it is
+// for its own uses: a held queue still refuses BeginDispatch before any desk
+// send is looked at. HoldSends is the side of deskcontrol's Sends.Hold; a
+// dispatching send is never held, it finishes under its control admission.
+// DropHeld (held.drop) resolves a held send as operator-drop, HeldText
+// (held.show) reads its text for its own principal only, and a Tick resolves
+// a send held HeldTTL (8 hours) as held-expired. That is a timer that ends a
+// held desk send; no timer ends a queue hold. The resolved reasons operator-drop
+// and operator-resend keep their meaning for late information: a late fence
+// result or late evidence about a desk send so resolved is noted and holds its
+// queue, as for any operator decision.
+//
+// RestoreDesk replays as Restore does and makes the same completions. Then it
+// holds every queued desk send as daemon-restart (the epochs of an earlier
+// process are never asked about, and no turn from before is known), resolves
+// every held desk send whose text is missing or changed as text-lost, and
+// removes every stored text that no live desk send needs. Sends held before
+// keep their reason and the time they were held.
 //
 // This package is provisional and unqualified: it is built from recorded
 // sessions of one version per runtime and has no live qualification yet.

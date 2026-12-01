@@ -196,5 +196,9 @@ func deskCalls(m *Machine) map[string]func() error {
 			_, err := m.SubmitDesk(deskMsg("d1", leadA), bind(deskP, 1, leadA, "d1"), at(0))
 			return err
 		},
+		"HoldSends":   func() error { _, err := m.HoldSends(deskP, 1, "", ReasonWindowClosed, at(0)); return err },
+		"DropHeld":    func() error { return m.DropHeld("d1", deskP, "alice", at(0)) },
+		"HeldText":    func() error { _, err := m.HeldText("d1", deskP); return err },
+		"ObserveTurn": func() error { return m.ObserveTurn(leadA, "launch-a-1", TurnStarted) },
 	}
 }

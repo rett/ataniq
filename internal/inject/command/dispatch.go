@@ -362,7 +362,10 @@ func (m *Machine) ConfirmDelivery(id, evidence string, now time.Time) error {
 //     chance to be dispatched before the next tick.
 //
 // Before those steps it tries again to remove the side texts whose removal
-// failed (View.TextsLeft); that writes no record.
+// failed (View.TextsLeft); that writes no record. After them it resolves as
+// held-expired every held desk send held HeldTTL or more before now, in target
+// order and then in the order they were held. HeldTTL never touches a queued
+// command, and QueueTimeLimit never touches a held one.
 //
 // Tick never dispatches and never resends, and it never moves an uncertain
 // command or ends a hold. A queue that is held keeps its queued head: the head
@@ -423,6 +426,9 @@ func (m *Machine) Tick(now time.Time) ([]Record, error) {
 				return done, err
 			}
 		}
+	}
+	if err := m.expireHeld(now, step); err != nil {
+		return done, err
 	}
 	return done, nil
 }
