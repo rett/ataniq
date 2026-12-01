@@ -79,7 +79,7 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
@@ -93,7 +93,7 @@ var svcUsersCases = []svcUsersCase{
 	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
 	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing"}},
 	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
-	{"UnreadableInput", "UnreadableInput", true, []string{"unreadable-input"}},
+	{"UnreadableInput", "UnreadableInput", true, []string{"unreadable-input", "desk-socket-unit-unreadable-line"}},
 	{"BadEntryName", "BadEntryName", true, []string{"bad-entry-name"}},
 }
 
@@ -275,6 +275,7 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("TreeListing", svcUsersTreeListing)
 	t.Run("TreeListingIsJudged", svcUsersTreeListingIsJudged)
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
+	t.Run("SocketUnitIsReadAsSystemdReadsIt", svcUsersSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
 	t.Run("EveryKindHasACase", svcUsersEveryKindHasACase)
@@ -1104,6 +1105,91 @@ func svcUsersTreeListingIsJudged(t *testing.T) {
 	for _, want := range []string{"BadEntryName", "PolkitManageUnitsGrant", "PolkitUnjudgedRuleStops", "M2UnitFileOnDisk", "M2Alias", "SymlinkedTrustRoot", "DigestMismatch", "ServiceAccountHasPassword", "InstanceFileWithoutIncarnation", "DeskSocketNotFromManager", "LingerOn"} {
 		if !slices.Contains(kinds, want) {
 			t.Errorf("the judgement of the tree lacks %s:\n%s", want, report)
+		}
+	}
+}
+
+// svcUsersSockunitJudged runs the judges on the clean listing with its sockunit
+// records replaced by the sockunit and badline sockunit records of a tree's
+// listing (the tree's own files are the test user's, so the rest of its
+// listing is not judged), and returns the report and the exit status.
+func svcUsersSockunitJudged(t *testing.T, listing []string) (string, int) {
+	t.Helper()
+	host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range strings.Split(strings.TrimSuffix(string(host), "\n"), "\n") {
+		if !strings.HasPrefix(l, "sockunit ") {
+			out = append(out, l)
+		}
+	}
+	for _, l := range listing {
+		if strings.HasPrefix(l, "sockunit ") || strings.HasPrefix(l, "badline sockunit ") {
+			out = append(out, l)
+		}
+	}
+	dir := svcUsersCaseFiles(t, map[string]string{"host.txt": strings.Join(out, "\n") + "\n"})
+	return svcUsersRun(t, "--self-test", "--fixtures", dir)
+}
+
+// The [Socket] section of the desk socket unit is read as systemd reads it:
+// blanks and tabs at either end of a line are stripped, so an indented
+// ListenStream or a tab-indented SocketMode is listed, and judged; blank and
+// comment lines are skipped; and a line of the section that is not KEY=VALUE,
+// that continues on the next line, or a section header that is not closed, is a
+// badline, a stop.
+func svcUsersSocketUnitIsReadAsSystemdReadsIt(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const unit = "etc/systemd/system/ataniqd-desk.socket"
+	const sock = "/run/ataniq/" + svcUsersInst + "/desk/desk.sock"
+	tr := newSvcUsersTree(t)
+	tr.fill()
+	tr.file(unit, "[Unit]\nDescription=x\n\n[Socket]\nListenStream="+sock+"\n  ListenStream=/tmp/open.sock\n"+
+		"SocketUser=root\nSocketGroup=ataniq-desk\n\tSocketMode=0666  \nSocketMode=0660\nFileDescriptorName=ataniq-desk\nBind-IPv6Only=both\nListen2=x\n; a comment\n  # another\n\n"+
+		" [Install] \n  WantedBy=sockets.target\n", 0o644)
+	out, lines := svcUsersListing(t, tr)
+	svcUsersWant(t, lines, "sockunit ListenStream "+sock, "sockunit ListenStream /tmp/open.sock", "sockunit SocketMode 0666", "sockunit SocketMode 0660",
+		"sockunit Bind-IPv6Only both", "sockunit Listen2 x")
+	if strings.Contains(out, "badline sockunit") || strings.Contains(out, "WantedBy") {
+		t.Errorf("a readable unit has a badline, or its [Install] section is listed:\n%s", out)
+	}
+	report, code := svcUsersSockunitJudged(t, lines)
+	if code != 1 {
+		t.Errorf("exit %d, want 1\n%s", code, report)
+	}
+	for _, want := range []string{
+		"\nfinding: DeskSocketNotFromManager: the unit ataniqd-desk.socket sets ListenStream=/tmp/open.sock, not ListenStream=" + sock + "\n",
+		"\nfinding: DeskSocketNotFromManager: the unit ataniqd-desk.socket sets SocketMode=0666, not SocketMode=0660\n",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the judgement lacks %q:\n%s", want, report)
+		}
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"a line with no equals sign", "ListenStream=" + sock + "\n  junk\n"},
+		{"a line that continues", "ListenStream=" + sock + "\nSocketMode=0660 \\\n"},
+		{"a key that is not a key", "ListenStream=" + sock + "\n=0660\n"},
+		{"a key that starts with a digit", "ListenStream=" + sock + "\n1Mode=0660\n"},
+		{"a header that is not closed", "ListenStream=" + sock + "\n[Install\n"},
+	} {
+		tr := newSvcUsersTree(t)
+		tr.fill()
+		tr.file(unit, "[Socket]\n"+tc.text, 0o644)
+		out, lines := svcUsersListing(t, tr)
+		var bad []string
+		for _, l := range lines {
+			if strings.HasPrefix(l, "badline sockunit ") {
+				bad = append(bad, l)
+			}
+		}
+		if len(bad) != 1 {
+			t.Errorf("%s: the listing has %d sockunit badlines, want one\n%s", tc.name, len(bad), out)
+		}
+		report, code := svcUsersSockunitJudged(t, lines)
+		if code != 3 || !strings.Contains(report, "\nstop: UnreadableInput: the check could not read or parse /etc/systemd/system/ataniqd-desk.socket (line ") {
+			t.Errorf("%s: exit %d, want a stop\n%s", tc.name, code, report)
 		}
 	}
 }

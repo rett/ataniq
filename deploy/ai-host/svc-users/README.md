@@ -140,7 +140,7 @@ with `#` are ignored):
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
 | `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, and each link to an `ataniq-m2-` name, in the system unit search paths |
 | `globaldropin PATH` | each file under a `service.d` folder there |
-| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket` |
+| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key holds letters, digits and dashes, and an empty value is `-`; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
 | `polkit SHA256 SYSTEMD1 ATANIQ PATH` | each polkit rule file, with whether it mentions `org.freedesktop.systemd1` and `ataniq` |
 | `yama N` | the Yama ptrace scope, or `yama missing` |
 | `badname PATH`, `badline WHAT N` | something the check could not list safely or parse |
@@ -528,8 +528,10 @@ the script that you have compared with the reviewed hash.
 
 **49. UnreadableInput (stop).** The check could not read or list a path or a file
 it needs, or could not parse a line of `/etc/passwd`, `/etc/group`,
-`/etc/subuid` or `/etc/subgid`, the digest file or the instance file. Run it as
-root, and fix the path or the line it names.
+`/etc/subuid` or `/etc/subgid`, the digest file or the instance file, or a line of
+the `[Socket]` section of `ataniqd-desk.socket` that is not `KEY=VALUE` (or ends
+in a backslash), or a section header there that is not closed. Run it as root,
+and fix the path or the line it names.
 
 **50. BadEntryName (stop).** A folder holds an entry whose name has a blank or a
 character that cannot be printed, which the check cannot list safely. Look at

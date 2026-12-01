@@ -576,7 +576,10 @@ rec_units() {
   done
 }
 
-# rec_sockunit prints the [Socket] lines of the desk socket unit.
+# rec_sockunit prints the [Socket] lines of the desk socket unit, read as systemd
+# reads them: blanks at either end stripped, blank and # or ; lines skipped, keys
+# of letters, digits and dashes. A line of that section that is not KEY=VALUE or
+# ends in a backslash, and a section header that is not closed, is a badline.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
   [ -f "$su_f" ] || return 0
@@ -585,10 +588,21 @@ rec_sockunit() {
     return 0
   fi
   awk '
-    /^[ \t]*\[/ { s = $0; gsub(/[ \t]/, "", s); sec = s; next }
-    sec == "[Socket]" && /^[A-Za-z]+[ \t]*=/ {
-      k = $0; sub(/[ \t]*=.*/, "", k)
-      v = $0; sub(/^[^=]*=/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      sub(/[ \t]+$/, "", line)
+      if (line == "" || line ~ /^[#;]/) next
+      if (line ~ /^\[/) {
+        if (line !~ /^\[[^]]*\]$/) { print "badline sockunit " NR; sec = "?"; next }
+        gsub(/[ \t]/, "", line)
+        sec = line
+        next
+      }
+      if (sec != "[Socket]") next
+      if (line ~ /\\$/ || line !~ /^[A-Za-z][A-Za-z0-9_-]*[ \t]*=/) { print "badline sockunit " NR; next }
+      k = line; sub(/[ \t]*=.*/, "", k)
+      v = line; sub(/^[^=]*=/, "", v); sub(/^[ \t]+/, "", v)
       gsub(/[^ -~]/, "?", v)
       print "sockunit " k " " (v == "" ? "-" : v)
     }
