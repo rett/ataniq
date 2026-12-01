@@ -101,10 +101,13 @@ type stateKey struct {
 	exit  int // -1 when unknown
 }
 
-// ticketRec is one registered, unused ticket.
+// ticketRec is one registered, unused ticket. bind is the binding of a
+// managed holder's viewer ticket (the daemon's desk connection hash and the
+// launch), nil on a scratch holder.
 type ticketRec struct {
 	ticket  string
 	role    wire.Role
+	bind    *wire.AttachBinding
 	expires time.Time
 }
 

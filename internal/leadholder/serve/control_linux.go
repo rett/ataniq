@@ -154,7 +154,7 @@ func (s *Server) dispatch(req wire.Request) wire.Response {
 func (s *Server) execute(req wire.Request) wire.Response {
 	switch req.Op {
 	case wire.OpTicket:
-		return s.issueTicket(req.Role, req.Ticket)
+		return s.issueTicket(req)
 	case wire.OpStatus:
 		st := s.status()
 		return wire.Response{OK: true, Status: &st}
@@ -192,7 +192,33 @@ func (s *Server) injectDisabled() wire.Response {
 // issueTicket registers a ticket for a role. A writer ticket is refused with
 // busy while a writer is attached or another writer ticket waits, a viewer
 // ticket in the same way, and at most MaxTickets tickets wait (case A3).
-func (s *Server) issueTicket(role wire.Role, ticket string) wire.Response {
+//
+// A managed holder takes only bound viewer tickets: it answers a writer
+// ticket writer-refused, a ticket without a binding bad-request and a binding
+// for another launch than its own (the role epoch and intent of its
+// LaunchAuth binding) wrong-launch. A scratch holder answers a binding
+// bad-request. These checks come first and change nothing when they refuse.
+// The binding is stored with the ticket, for the Hello that presents it; it
+// is never logged or answered with.
+func (s *Server) issueTicket(req wire.Request) wire.Response {
+	role, ticket := req.Role, req.Ticket
+	if s.enrolled != nil {
+		switch {
+		case role != wire.RoleViewer:
+			return refusal(wire.CodeWriterRefused, "a managed holder issues no writer ticket")
+		case req.Bind == nil:
+			return refusal(wire.CodeBadRequest, "a managed holder takes bound viewer tickets only")
+		case req.Bind.Launch != s.cfg.LaunchAuth.Binding.Launch():
+			return refusal(wire.CodeWrongLaunch, "the ticket is for another launch")
+		}
+	} else if req.Bind != nil {
+		return refusal(wire.CodeBadRequest, "a bound ticket needs a managed holder")
+	}
+	var bind *wire.AttachBinding
+	if req.Bind != nil {
+		b := *req.Bind
+		bind = &b
+	}
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -227,7 +253,7 @@ func (s *Server) issueTicket(role wire.Role, ticket string) wire.Response {
 	if len(s.tickets) >= MaxTickets {
 		return refusal(wire.CodeBusy, "too many tickets are outstanding")
 	}
-	s.tickets = append(s.tickets, ticketRec{ticket: ticket, role: role, expires: now.Add(s.cfg.TicketLifetime)})
+	s.tickets = append(s.tickets, ticketRec{ticket: ticket, role: role, bind: bind, expires: now.Add(s.cfg.TicketLifetime)})
 	return wire.Response{OK: true}
 }
 

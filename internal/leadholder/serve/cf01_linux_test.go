@@ -761,6 +761,10 @@ func TestCF01(t *testing.T) {
 			}
 		}
 	})
+
+	for _, c := range boundCases { // bound viewer tickets: attach_bound_linux_test.go
+		t.Run(c.name, c.f)
+	}
 }
 
 func mustHexBytes(t *testing.T, s string) []byte {

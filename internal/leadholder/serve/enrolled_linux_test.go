@@ -331,9 +331,20 @@ func (m *mrig) dialDaemon() *dconn {
 	return &dconn{t: m.t, r: m.rig, c: p.client, rd: wire.NewReader(p.client, wire.ControlResponses)}
 }
 
-// issue registers a ticket for role through an authenticated control
-// connection of the daemon.
-func (m *mrig) issue(role wire.Role) string {
+// testDeskConn is the desk connection hash the daemon asserts in the tests:
+// obvious test bytes, 64 lower-case hexadecimal characters.
+func testDeskConn() string { return strings.Repeat("a1", 32) }
+
+// bindFor is the binding of a viewer ticket for the desk connection dc and
+// the rig's launch.
+func (m *mrig) bindFor(dc string) wire.AttachBinding {
+	return wire.AttachBinding{DeskConn: dc, Launch: m.binding.Launch()}
+}
+
+// issue registers a bound viewer ticket for the desk connection dc (the only
+// ticket a managed holder takes) through an authenticated control connection
+// of the daemon.
+func (m *mrig) issue(dc string) string {
 	t := m.t
 	t.Helper()
 	tk, err := wire.NewTicket()
@@ -342,13 +353,14 @@ func (m *mrig) issue(role wire.Role) string {
 	}
 	d := m.dialDaemon()
 	d.handshake()
-	req, err := wire.EncodeRequest(wire.Request{Op: wire.OpTicket, Epoch: testEpoch, Role: role, Ticket: tk})
+	b := m.bindFor(dc)
+	req, err := wire.EncodeRequest(wire.Request{Op: wire.OpTicket, Epoch: testEpoch, Role: wire.RoleViewer, Ticket: tk, Bind: &b})
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.mustSend(req)
 	if resp, err := wire.DecodeResponse(d.read()); err != nil || !resp.OK {
-		t.Fatalf("register a %s ticket: %+v, %v", role, resp, err)
+		t.Fatalf("register a bound viewer ticket: %+v, %v", resp, err)
 	}
 	return tk
 }
@@ -550,8 +562,8 @@ func TestEnrolledPeer(t *testing.T) {
 		}
 		mustRefusedTicket(t, say(t, m.attach(d).client, never))
 		m.e.waitCount(cntRefusedTicket, 1)
-		// A ticket issued through the authenticated socket attaches once.
-		tk := m.issue(wire.RoleWriter)
+		// A bound ticket issued through the authenticated socket attaches once.
+		tk := m.issue(testDeskConn())
 		c := m.attach(d)
 		if f := say(t, c.client, tk); f.Type != wire.TypeWelcome {
 			t.Fatalf("the enrolled peer got a frame of type %q, want the Welcome", f.Type)
@@ -563,7 +575,7 @@ func TestEnrolledPeer(t *testing.T) {
 		m.e.waitCount(cntRefusedTicket, 2)
 		// A peer that is not enrolled is refused before any read, and the
 		// ticket it presents is not used up.
-		tk2 := m.issue(wire.RoleViewer)
+		tk2 := m.issue(testDeskConn())
 		before := m.e.count(cntRefusedUID)
 		bad := m.attach(daemonWith(func(c *peercred.Cred) { c.UID++ })(m))
 		<-bad.done
@@ -614,7 +626,8 @@ func TestEnrolledPeer(t *testing.T) {
 		}
 		d = dialControl()
 		d.handshake()
-		req, err = wire.EncodeRequest(wire.Request{Op: wire.OpTicket, Epoch: testEpoch, Role: wire.RoleViewer, Ticket: tk})
+		b := m.bindFor(testDeskConn())
+		req, err = wire.EncodeRequest(wire.Request{Op: wire.OpTicket, Epoch: testEpoch, Role: wire.RoleViewer, Ticket: tk, Bind: &b})
 		if err != nil {
 			t.Fatal(err)
 		}
