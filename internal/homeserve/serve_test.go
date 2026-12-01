@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/checkpoint"
 	"ataniq/internal/enrollment"
 	"ataniq/internal/homegate"
@@ -30,6 +31,7 @@ func init() {
 		homeCase{"LookupPageFitsFrame", testLookupPageFitsFrame},
 		homeCase{"WatchWakesOnChanged", testWatchWakesOnChanged},
 		homeCase{"WatchSendsOnlyHeldPairs", testWatchSendsOnlyHeldPairs},
+		homeCase{"WatchPairOneSnapshot", testWatchPairOneSnapshot},
 		homeCase{"ReceiptTextExact", testReceiptTextExact},
 		homeCase{"BudgetClockUnderLock", testBudgetClockUnderLock},
 	)
@@ -473,6 +475,87 @@ func testWatchSendsOnlyHeldPairs(t *testing.T) {
 	}
 	r.be.Changed()
 	empty(t, w, "a pair sent twice")
+}
+
+// splitStore is the rig's store with a hook that runs once, when armed,
+// right after the first read of a head: what happens there happens between
+// that read and the rest of the wake, whichever reads the wake makes.
+type splitStore struct {
+	Store
+	armed   atomic.Bool
+	between func()
+}
+
+func (s *splitStore) after() {
+	if s.armed.CompareAndSwap(true, false) {
+		s.between()
+	}
+}
+
+func (s *splitStore) Ledger() (assignment.Ledger, error) {
+	l, err := s.Store.Ledger()
+	s.after()
+	return l, err
+}
+
+func (s *splitStore) LaunchHead() (checkpoint.LaunchHead, error) {
+	h, err := s.Store.LaunchHead()
+	s.after()
+	return h, err
+}
+
+func (s *splitStore) Heads() (assignment.Checkpoint, checkpoint.LaunchHead, error) {
+	l, h, err := s.Store.Heads()
+	s.after()
+	return l, h, err
+}
+
+// testWatchPairOneSnapshot: the pair a wake sends is one the home held at
+// one instant. With the ledger advanced and then a launch issued between a
+// wake's read of the ledger and of the launch head, and no wake in between,
+// the watch never gets the old ledger with the new launch (N1 section 2.5).
+func testWatchPairOneSnapshot(t *testing.T) {
+	r := newRig(t)
+	l0 := frame.Counter(r.ledger().Checkpoint().Sequence)
+	h0 := frame.Counter(r.head().Sequence)
+	split := &splitStore{Store: r.spy}
+	split.between = func() {
+		r.seed("beta")
+		must(t, r.be.Refresh(r.ctx))
+		body := r.body(reqID(1), "alpha")
+		_, err := r.store.BindLaunch(r.ctx, enrollment.LaunchRequest{ID: body.RequestID, Body: raw(t, body)},
+			func(v enrollment.IssueView) (launchrec.Record, error) { return r.be.issue(v, body, r.readActivation()) })
+		must(t, err)
+	}
+	be, err := New(Config{Store: split, Binding: r.b, Daemon: r.pin, BootID: testBoot, Clock: r.clock,
+		Activation: r.readActivation, Epochs: r.epochs, Ticks: r.tickSource})
+	must(t, err)
+	t.Cleanup(func() { be.Close() })
+	w, err := be.Watch(r.ctx, r.session(), homegate.WatchRequest{AfterLedger: l0, AfterLaunch: h0})
+	must(t, err)
+	empty(t, w, "a watch at the home's pair")
+
+	split.armed.Store(true)
+	be.Changed()
+	l1 := frame.Counter(r.ledger().Checkpoint().Sequence)
+	if l1 <= l0 || frame.Counter(r.head().Sequence) != h0+1 {
+		t.Fatalf("the case needs the ledger and then the launch head moved: ledger %d to %d", l0, l1)
+	}
+	// Held, in order: (l0..l1, h0), then (l1, h0+1).
+	held := func(c homegate.Change) bool {
+		return c.Launch == h0 && c.Ledger >= l0 && c.Ledger <= l1 || c == homegate.Change{Ledger: l1, Launch: h0 + 1}
+	}
+	select {
+	case c := <-w:
+		if !held(c) {
+			t.Fatalf("the watch got %+v, a pair the home never held", c)
+		}
+	default:
+	}
+	be.Changed()
+	if got := recv(t, w); got != (homegate.Change{Ledger: l1, Launch: h0 + 1}) {
+		t.Fatalf("after the next wake %+v", got)
+	}
 }
 
 // testReceiptTextExact: ParseReceipt takes only the text FormatReceipt

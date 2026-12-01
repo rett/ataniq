@@ -24,6 +24,9 @@ type Store interface {
 	LatestLaunches(ctx context.Context) ([][]byte, checkpoint.LaunchHead, error)
 	LaunchHead() (checkpoint.LaunchHead, error)
 	Ledger() (assignment.Ledger, error)
+	// Heads reads the ledger's checkpoint and the launch head in one hold
+	// of the store lock: a watch is sent only a pair the home held.
+	Heads() (assignment.Checkpoint, checkpoint.LaunchHead, error)
 	WitnessView(ctx context.Context, challenge checkpoint.ID) (enrollment.WitnessRead, error)
 	LastWitnessView() (enrollment.WitnessRead, bool)
 }

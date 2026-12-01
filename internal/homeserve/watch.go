@@ -51,17 +51,16 @@ func (b *Backend) Watch(ctx context.Context, s homegate.Session, req homegate.Wa
 
 // Changed wakes the watches whose ledger or launch sequence moved. The backend
 // calls it after each bind it served and each refresh; the command calls it
-// after an owner's advance of the ledger.
+// after an owner's advance of the ledger. It reads both sequences in one
+// snapshot of the store, so each pair it sends is one the home held at one
+// instant (N1 section 2.5); both only grow, so the larger of two such pairs is
+// the later one.
 func (b *Backend) Changed() {
-	l, err := b.cfg.Store.Ledger()
+	l, h, err := b.cfg.Store.Heads()
 	if err != nil {
 		return
 	}
-	h, err := b.cfg.Store.LaunchHead()
-	if err != nil {
-		return
-	}
-	cur := homegate.Change{Ledger: frame.Counter(l.Checkpoint().Sequence), Launch: frame.Counter(h.Sequence)}
+	cur := homegate.Change{Ledger: frame.Counter(l.Sequence), Launch: frame.Counter(h.Sequence)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for w := range b.watchers {
