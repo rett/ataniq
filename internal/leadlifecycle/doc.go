@@ -16,7 +16,53 @@
 // the composer adapts it with [LauncherFuncs]. In managed mode Stop and
 // Reconcile act on the dispatch index (see below), and Start, StartAt,
 // SettleLaunch, MarkStalled and ClearStalled refuse with [ErrManagedNotBuilt]
-// before anything is read or written: the managed start is the bound start's.
+// before anything is read or written: a managed role is started by
+// [Controller.StartBound] from the home's signed launch record, through the
+// home client ([Options].Home, the seam of [Home]), and stopped by Stop or by
+// [Controller.StopLaunch], which names it at its full launch ID. A scratch
+// registry takes no Home, and refuses StartBound and StopLaunch with
+// [ErrCrossMode].
+//
+// # The managed start
+//
+// StartBound starts a managed role from the home's signed record, in an order
+// that nothing reorders. Its pre-checks (the role, its state, no open entry of
+// the dispatch index, the parent rules, the holder binding and the preflight)
+// cost nothing when they refuse. The caller's recheck (a) runs, then the home
+// binds the launch (the request is built from the registry: the define's key,
+// head and public digest, the role, a coordinator's lead launch, the profile
+// digest; the caller adds only its request ID and the seat decision), then the
+// caller's recheck (b). The record's launch-begin is written in both branches
+// of recheck (b), so the registry never falls behind the home's launch log: a
+// failed recheck closes the launch abandoned with its reason. The record is
+// then checked against the caller's holder and by the home client just before
+// the launcher (its window and its session): a record past its window is
+// closed expired-unsent, one of a replaced session abandoned, and the next
+// start, with a new request ID, binds under the new session and supersedes it.
+// The start then crosses the admission boundary, built once over the home
+// client's live source: assignment.Admit compares the row and the live facts
+// with the record's head, session, launch and route, so a source that has not
+// seen the launch-begin refuses the start. Only an admitted start reaches the
+// inner boundary, which writes the holder's dispatch entry requested, synced,
+// and asks the launcher once to start the holder unit. Every refusal after the
+// bind closes the launch, with both of its entries bound, and shows the role
+// stopped with that proof; nothing was requested.
+//
+// The registry's launch-begin (with the home's request ID inside the signed
+// record), the dispatch index's requested stage and the launcher's record of
+// the names it consumed are the executor journal of a launch: a durable claim
+// keyed by the launch before the irreversible call, an uncertain outcome
+// (a lost reply, a failed observation) kept pending with the holder requested
+// and the role unknown before any reply, and no second start after a restart,
+// because a pending launch refuses the next start and the launcher refuses a
+// name it consumed. The stop resolves an uncertain launch through the dispatch
+// index, by fence. The workload unit is not started here.
+//
+// StopLaunch is Stop for a role named at its full launch ID: the launch is
+// compared with the registry's record only, and a launch that is not the
+// role's current one is refused with [ErrLaunchMismatch], writing nothing and
+// asking nothing. Neither stop ever asks the home, the live source or the
+// admission boundary.
 //
 // # The managed stop
 //

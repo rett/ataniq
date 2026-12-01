@@ -95,6 +95,9 @@ type fakeLauncher struct {
 	// scramble, when set, rewrites the description members of every state
 	// the handles return.
 	scramble func(st leadunit.State) leadunit.State
+	// onStart is the launcher's start-holder behind a handle's Start: the
+	// launch's line and the holder's name. Nil starts nothing.
+	onStart func(line []byte, name string) (leadunit.State, error)
 }
 
 func newFakeLauncher(t *testing.T, fake *leadunit.Fake) *fakeLauncher {
@@ -220,7 +223,7 @@ func (f *fakeLauncher) Launch(binding []byte) (LaunchUnits, error) {
 		return nil, err
 	}
 	f.log(lcall{op: "launch", name: holder})
-	return &fakeHandle{f: f, holder: holder, workload: workload}, nil
+	return &fakeHandle{f: f, holder: holder, workload: workload, line: binding}, nil
 }
 
 // Consumed implements [Launcher].
@@ -241,6 +244,7 @@ type fakeHandle struct {
 	f        *fakeLauncher
 	holder   string
 	workload string
+	line     []byte
 }
 
 var _ LaunchUnits = (*fakeHandle)(nil)
@@ -274,11 +278,24 @@ func (h *fakeHandle) shown(st leadunit.State) leadunit.State {
 	return st
 }
 
-// Start is not used by the managed stop and reconcile: the managed start is
-// the bound start's.
+// Start models the launcher's start-holder, which only the bound start calls:
+// the call is logged and refused as enter refuses (a failure set for "start"
+// is a refusal before the names are consumed), the workload's name is refused,
+// and onStart consumes, sends and answers as the client would.
 func (h *fakeHandle) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
-	h.f.log(lcall{op: "start", name: spec.Unit})
-	return leadunit.State{}, errors.New("the test launcher starts no unit for the controller")
+	if err := h.enter(lcall{op: "start", name: spec.Unit}); err != nil {
+		return leadunit.State{}, err
+	}
+	h.f.mu.Lock()
+	start := h.f.onStart
+	h.f.mu.Unlock()
+	switch {
+	case spec.Unit != h.holder:
+		return leadunit.State{}, fmt.Errorf("%w: the test launcher never starts the workload", leadunit.ErrUnbound)
+	case start == nil:
+		return leadunit.State{}, errors.New("the test launcher starts no unit for the controller")
+	}
+	return start(h.line, spec.Unit)
 }
 
 func (h *fakeHandle) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
@@ -472,6 +489,8 @@ type dRig struct {
 	hold  *fakeHolder
 	quiet *fakeQuiesce
 	files []*os.File
+	// home, when set, is passed to every controller the rig builds.
+	home Home
 }
 
 func newDRig(t *testing.T) *dRig {
@@ -502,7 +521,7 @@ func (d *dRig) open() {
 	}
 	d.reg = reg
 	d.t.Cleanup(func() { reg.Close() })
-	d.ctl, err = New(Options{Registry: reg, Launcher: d.fl, Clock: d.clock, Preflight: d.pre, Holder: d.hold, Quiesce: d.quiet})
+	d.ctl, err = New(Options{Registry: reg, Launcher: d.fl, Clock: d.clock, Preflight: d.pre, Holder: d.hold, Quiesce: d.quiet, Home: d.home})
 	noErr(d.t, err)
 }
 
@@ -609,6 +628,16 @@ func dIntent(role leadrole.Role, epoch uint64) string {
 // signed, and returns it. Nothing is sent to the launcher.
 func (d *dRig) bind(role leadrole.Role) *dLaunch {
 	d.t.Helper()
+	l := d.seal(role, nil)
+	_, err := d.reg.BeginLaunchBound(role, l.line)
+	noErr(d.t, err)
+	return l
+}
+
+// seal makes the record the home would sign for the next launch of the role,
+// changed by edit when it is set, and writes nothing.
+func (d *dRig) seal(role leadrole.Role, edit func(*launchrec.Record)) *dLaunch {
+	d.t.Helper()
 	head, err := d.reg.LaunchHead()
 	noErr(d.t, err)
 	e := d.get(role)
@@ -638,12 +667,13 @@ func (d *dRig) bind(role leadrole.Role) *dLaunch {
 		rec.Parent = &launchrec.Parent{RoleEpoch: lead.Intent.Epoch, LaunchIntent: lead.Intent.ID}
 		rec.ProfileDigest = leadregistry.Requested{}.Digest()
 	}
+	if edit != nil {
+		edit(&rec)
+	}
 	u, err := launchrec.DeriveUnit(rec)
 	noErr(d.t, err)
 	rec.Unit = u
 	line, err := launchrec.Seal(dHomeKey(), rec)
-	noErr(d.t, err)
-	_, err = d.reg.BeginLaunchBound(role, line)
 	noErr(d.t, err)
 	return &dLaunch{role: role, rec: rec, line: line, id: rec.LaunchID(), tup: rec.Tuple()}
 }

@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ataniq/internal/dispatch"
+	"ataniq/internal/dispatch/admission"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
@@ -122,6 +124,13 @@ type Options struct {
 	// registry, and refused (ErrCrossMode) for a scratch one. The registry's
 	// header version picks the mode; no option does.
 	Launcher Launcher
+	// Home is the home client of a managed registry: what StartBound binds a
+	// launch through, checks the record with just before the launcher, and
+	// reads the live facts of the admission from. It is optional for a
+	// managed registry (without it StartBound refuses with
+	// ErrManagedNotBuilt) and refused (ErrCrossMode) for a scratch one, whose
+	// daemon never builds a home client. Stop and StopLaunch never use it.
+	Home Home
 	// Clock is the time source; default leadunit.SystemClock. It must be the
 	// same source as the registry's Options.Now: the late-start window is
 	// measured from the time the registry stamped on the launch intent, and
@@ -173,6 +182,11 @@ type Controller struct {
 	reg    *leadregistry.Registry
 	mgr    leadunit.Manager
 	launch Launcher
+	// home is the managed start's home client, nil without one; boundary is
+	// the admission boundary built over its live source and the inner
+	// boundary of a launch, once, at New. No stop uses either.
+	home     Home
+	boundary dispatch.Boundary
 	// managed is the mode of the registry, fixed at New: its header version.
 	managed bool
 	clock   leadunit.Clock
@@ -213,6 +227,10 @@ func New(o Options) (*Controller, error) {
 		reg: o.Registry, mgr: o.Manager, launch: o.Launcher, managed: o.Registry.Managed(), clock: o.Clock, pre: o.Preflight,
 		holder: o.Holder, quiet: o.Quiesce, limits: o.Limits, poll: o.PollInterval, bound: o.ProofBound,
 		window: o.LateStartWindow, margin: o.LateStartMargin, locks: map[leadrole.Role]chan struct{}{},
+	}
+	if o.Home != nil {
+		c.home = o.Home
+		c.boundary = admission.New(launchBoundary{c: c}, o.Home.LiveSource())
 	}
 	if c.clock == nil {
 		c.clock = leadunit.SystemClock{}
