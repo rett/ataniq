@@ -11,6 +11,7 @@ import (
 	"ataniq/internal/approval/ownerjournal"
 	"ataniq/internal/approval/presence"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatauth"
 )
 
 // The errors of the service that are not refusals, found with errors.Is. A
@@ -65,24 +66,18 @@ type Service struct {
 	// concurrent use.
 	tmu sync.Mutex
 	// pmu serialises the pairing operations and everything that changes the
-	// list of keys; pr is the one pairing, in memory, which pmu guards.
+	// list of keys. The one pairing, in memory, is the Auth's, which has its
+	// own lock for it, taken after this one.
 	pmu sync.Mutex
-	pr  pairing
-	// seat holds the outstanding challenges of the seat gate, in memory: a
-	// restart drops them.
-	seat *challengeStore
+	// auth is the seat's authentication (package seatauth): the store of the
+	// seat gate's outstanding challenges, the memory of the sign counters and
+	// the lookups of a key, in memory, so a restart drops them. The service
+	// keeps one, for the login and the decision both, so that their counters
+	// are compared in turn. Its own locks are taken after dmu and pmu, and
+	// nothing it calls out to takes a lock of the service.
+	auth *seatauth.Auth
 	// slot holds the one verification that may run at a time.
 	slot chan struct{}
-	// cmu makes the compare and the raise of a sign counter one step, so
-	// that verifications at once are compared in turn (see
-	// [Service.verified]). It guards counters and roomTold: by display id,
-	// the highest counter a verified assertion reported while the service
-	// ran, and the keys whose counter the list had no room left to keep,
-	// which the desk was told of. Both are in memory only. No code that
-	// holds cmu takes another lock of the service.
-	cmu      sync.Mutex
-	counters map[string]uint32
-	roomTold map[string]bool
 
 	wg   sync.WaitGroup
 	dead atomic.Bool
@@ -187,8 +182,14 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	s.store = &pokeJournal{Journal: cfg.Journal, poke: s.poke}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.initPairing()
-	s.seat = newChallengeStore(cfg.ChallengeRand, cfg.SeatLog)
+	a, err := seatauth.New(seatauth.Config{
+		Keys: cfg.Keys, KindPolicy: cfg.KindPolicy, PairRand: cfg.PairRand, ChallengeRand: cfg.ChallengeRand,
+		Now: s.nowBoth, SeatLog: cfg.SeatLog, Notice: s.notice, NoticeAbout: s.noticeAbout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.auth = a
 	// A door that cannot be reached now does not stop the service: the next
 	// tick takes up what it could not.
 	if err := s.Tick(ctx); err != nil && !errors.Is(err, ErrDoorUnavailable) {
