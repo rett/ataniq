@@ -26,6 +26,7 @@ var usage = baseUsage + canaryUsage
 const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHORITY [--replace] [--confirm-self] PROJECT"
 
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
+       ataniqd run --managed CONFIG
        ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
        ` + projectHomeUsage + `
        ` + identityUsage + `
@@ -34,6 +35,9 @@ const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
 
 This build is read-only. The daemon answers hello and status; it starts,
 stops and manages no unit and defines no lead, and no flag changes that.
+run --managed CONFIG is refused before it reads anything: with the line
+managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
+2 in a tagged build or with any other flag of run.
 
   init     initialize the state root and bind its registry to this instance
            --label TEXT       optional display label on first initialization
@@ -51,6 +55,9 @@ stops and manages no unit and defines no lead, and no flag changes that.
            --runtime-dir DIR  folder of daemon.sock; default
                               $XDG_RUNTIME_DIR/ataniq, none without
                               XDG_RUNTIME_DIR
+           --managed CONFIG   managed mode, whose roots and mode are the
+                              config's (no other flag is taken with it);
+                              refused in this build, see above
   status   ask a running daemon for its status
            --socket PATH      default $XDG_RUNTIME_DIR/ataniq/daemon.sock
            --json             print the status result as JSON
@@ -188,13 +195,22 @@ func (a *app) flags(name string, args []string, define func(*flag.FlagSet)) int 
 func (a *app) runConfig(args []string) (cfg leaddaemon.Config, owner ownerFlags, code int) {
 	var stateDir, runtimeDir string
 	var canary canaryFlags
+	var managed managedFlag
+	var parsed *flag.FlagSet
 	if code := a.flags("run", args, func(fs *flag.FlagSet) {
+		parsed = fs
 		fs.StringVar(&stateDir, "state-dir", "", "state folder")
 		fs.StringVar(&runtimeDir, "runtime-dir", "", "runtime folder")
+		managed.define(fs)
 		canary.define(fs)
 		owner.define(fs)
 	}); code >= 0 {
 		return cfg, owner, code
+	}
+	// --managed is refused before anything else is looked at: no other flag's
+	// check, no default folder, no file (managed_flags_linux.go).
+	if managed.set {
+		return cfg, owner, a.managedParse(parsed, managed.path)
 	}
 	// Flags that exclude each other are refused before any file is read.
 	if code := a.trialCheck(&owner, &canary); code >= 0 {

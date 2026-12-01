@@ -94,6 +94,11 @@ var canaryOps = map[string]string{
 	"stop":   leaddaemon.OpCanaryStop,
 }
 
+// canaryBuild reports whether this build has the ataniq_canary tag: it has.
+// Such a build refuses run --managed before it reads any file
+// (managed_flags_linux.go).
+const canaryBuild = true
+
 // canaryFlags are the flags of run that only a tagged build has.
 type canaryFlags struct {
 	set  bool

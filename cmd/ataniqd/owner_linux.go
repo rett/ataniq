@@ -159,6 +159,11 @@ tries the phone end to end without a lead, a mirror or a sandbox:
 
 func init() { usage += ownerUsage }
 
+// ownerChannelBuild reports whether this build has the ataniq_ownerchannel
+// tag: it has. Such a build refuses run --managed before it reads any file
+// (managed_flags_linux.go).
+const ownerChannelBuild = true
+
 // ownerFlags are the flags of run that only a build with the tag has.
 type ownerFlags struct {
 	set bool

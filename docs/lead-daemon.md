@@ -29,6 +29,18 @@ the owner's phone (see [the seat gate](#the-seat-gate) and
 [the seat gate operator guide](seat-gate.md)). Without that flag nothing listens
 on the network.
 
+**`ataniqd run --managed CONFIG` is the entry of managed mode, and no build runs
+it yet.** Every build refuses it before it reads any file, the config included,
+and before it makes any folder: a build with the `ataniq_canary` or the
+`ataniq_ownerchannel` tag at exit 2, with a line that names the tag, since a
+tagged build never runs managed; any other build at exit 2 when another flag of
+`run` is given with it (the roots and the mode are the config's) or when CONFIG
+is not a clean absolute path, and otherwise at exit 10 with the line
+`ataniqd run: managed-not-ready: this build does not run managed leads yet;
+nothing was read`. So the daemon stays read-only in every build: managed mode
+will make it manage leads only once a later change composes it and the owner
+has signed the activation record.
+
 **The exception is canary mode.** In a build with the `ataniq_canary` tag, and
 only under `ataniqd run --canary CONFIG`, the daemon serves five more
 operations (`define`, `start`, `ticket`, `inject` and `stop`) for the one
@@ -108,6 +120,7 @@ ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
 ataniqd project-home --state-dir DIR --home self|AUTHORITY PROJECT
 ataniqd identity export [--state-dir DIR]
 ataniqd run [--state-dir DIR] [--runtime-dir DIR] [--owner-channel [--seat-gate ADDR]]
+ataniqd run --managed CONFIG
 ataniqd status [--socket PATH] [--json]
 ataniqd version
 ataniqd seat-gate init|pins [--state-dir DIR]
@@ -124,6 +137,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `identity export --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The initialized state folder whose identity is printed. |
 | `run --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The state folder. |
 | `run --runtime-dir DIR` | `$XDG_RUNTIME_DIR/ataniq` | The folder that holds `daemon.sock`. |
+| `run --managed CONFIG` | none | Managed mode, whose roots and mode are the config's. Refused in every build before any file is read: `managed-not-ready` (exit 10); exit 2 in a tagged build, with any other flag of `run`, given twice, or with a CONFIG that is not a clean absolute path. |
 | `run --owner-channel` | off | Tagged build only (tag `ataniq_ownerchannel`): serve the owner connection. See [the owner channel](#the-owner-channel-tagged-build-only). |
 | `run --seat-gate ADDR` | off | Tagged build only, with `--owner-channel`: also serve the seat gate on ADDR. See [the seat gate](#the-seat-gate). |
 | `status --socket PATH` | `$XDG_RUNTIME_DIR/ataniq/daemon.sock` | The socket to ask. |
@@ -224,8 +238,8 @@ completed. It writes no log file.
 | --- | --- |
 | 0 | Done: clean shutdown, or `status` was answered. |
 | 1 | A failure with no code of its own: a `status` call that timed out, or an unsupported platform. |
-| 2 | Usage: the command line is not valid. |
-| 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2). |
+| 2 | Usage: the command line is not valid; also `run --managed` in a tagged build or with another flag of `run`. |
+| 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2); also `run --managed` in any other build (`managed-not-ready`). |
 | 11 | State folder: cannot be made, not the caller's, or open to group or others. |
 | 12 | The daemon lock is held by another process. |
 | 13 | The daemon lock could not be taken for another reason. |
