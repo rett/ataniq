@@ -1,0 +1,2196 @@
+package tests
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"math/big"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The dev launch deploy kit (qualification/devlaunch): deploy.sh, which the
+// lead runs on the dev host, and deploy-root.sh, the root helper the owner
+// installs on the scratch machine. These tests run deploy.sh's --run only
+// with stub ssh, scp, git and make first on a PATH that holds nothing else
+// but links to plain tools, and the helper only in its --self-test modes over
+// sample trees in temporary folders: never the real ssh, scp, sudo, setpriv,
+// unit manager, journal, git, make or go, and never a real daemon.
+
+const (
+	devLaunchDeployDir    = "qualification/devlaunch"
+	devLaunchDeployKit    = "qualification/devlaunch/deploy.sh"
+	devLaunchDeployHelper = "qualification/devlaunch/deploy-root.sh"
+	devLaunchDeployCommit = "0123456789abcdef0123456789abcdef01234567"
+	devLaunchDeployHelp   = "ataniq-devlaunch-deploy"
+	devLaunchDeployStage  = ".cache/ataniq-devlaunch/stage"
+)
+
+// devLaunchDeployPlainTools are the plain tools the scripts use, linked into
+// every test's PATH folder.
+var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout")
+
+// devLaunchDeployNames are the values of internal/hostlayout's dev column the
+// kit uses, read with go/parser.
+type devLaunchDeployNames struct {
+	lib, config, waiver, digests, pins, managed, instances string
+	exes                                                   []string
+	homeUnit, launcherUnit, daemonUnit                     string
+	startWords                                             string
+	fields                                                 map[string]string
+}
+
+func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
+	t.Helper()
+	d := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	for _, f := range []string{"LibDir", "ConfigDir", "RecordPath", "LauncherDigests", "ProductionPinsPath", "ManagedConfig", "LauncherInstances",
+		"DaemonExe", "HolderExe", "LauncherExe", "HomeExe", "ProbeExe", "HookExe", "DeskExe", "DaemonUnit", "HomeUnit", "LauncherUnit"} {
+		if d[f] == "" {
+			t.Fatalf("hostlayout's dev column has no value for %s", f)
+		}
+	}
+	return devLaunchDeployNames{
+		lib: d["LibDir"], config: d["ConfigDir"], waiver: d["RecordPath"], digests: d["LauncherDigests"],
+		pins: d["ProductionPinsPath"], managed: d["ManagedConfig"], instances: d["LauncherInstances"],
+		exes:     []string{d["DaemonExe"], d["HolderExe"], d["LauncherExe"], d["HomeExe"], d["ProbeExe"], d["HookExe"], d["DeskExe"]},
+		homeUnit: d["HomeUnit"], launcherUnit: d["LauncherUnit"], daemonUnit: d["DaemonUnit"],
+		startWords: devLaunchDeployStartWords(t),
+		fields:     d,
+	}
+}
+
+// devLaunchDeployIsDev reports whether the executable is one of the four dev
+// ones (the first four of the order).
+func devLaunchDeployIsDev(n devLaunchDeployNames, name string) bool {
+	return slices.Index(n.exes, name) >= 0 && slices.Index(n.exes, name) < 4
+}
+
+// devLaunchDeployStartWords is the first string literal of the dev StartLine,
+// without its trailing space.
+func devLaunchDeployStartWords(t *testing.T) string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "StartLine" || fd.Body == nil {
+			continue
+		}
+		var first string
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && first == "" {
+				s, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first = s
+			}
+			return first == ""
+		})
+		if !strings.HasSuffix(first, " ") || strings.TrimSpace(first) == "" {
+			t.Fatalf("the first literal of StartLine is %q, want words and a space", first)
+		}
+		return strings.TrimSuffix(first, " ")
+	}
+	t.Fatal("layout_devlaunch.go has no func StartLine")
+	return ""
+}
+
+// devLaunchDeploySha is the hex SHA-256 of bytes.
+func devLaunchDeploySha(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func devLaunchDeployRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func devLaunchDeployWrite(t *testing.T, p string, b []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, b, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// --- the fixture --------------------------------------------------------------
+
+// devLaunchDeployFix is a PATH folder of tools and stubs, a control folder the
+// stubs read and write, an empty working folder and an empty TMPDIR.
+type devLaunchDeployFix struct {
+	t                           *testing.T
+	n                           devLaunchDeployNames
+	tools, ctl, cwd, tmp, logf  string
+	helper                      string // a copy of the helper, which the helper runs lock
+	exeBody                     map[string][]byte
+	rootDir, stageDir           string
+	unitsFile, journalFile, out string
+}
+
+func devLaunchDeployNewFix(t *testing.T) *devLaunchDeployFix {
+	t.Helper()
+	base := t.TempDir()
+	f := &devLaunchDeployFix{t: t, n: devLaunchDeployLayout(t),
+		tools: filepath.Join(base, "tools"), ctl: filepath.Join(base, "ctl"), cwd: filepath.Join(base, "cwd"),
+		tmp: filepath.Join(base, "tmp"), logf: filepath.Join(base, "calls")}
+	for _, d := range []string{f.tools, f.ctl, f.cwd, f.tmp, filepath.Join(f.ctl, "exe")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range devLaunchDeployPlainTools {
+		p, err := shLookPath(name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := os.Symlink(p, filepath.Join(f.tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	devLaunchDeployKitStubs(f)
+
+	// The executables: good ones, each different.
+	f.exeBody = map[string][]byte{}
+	for _, name := range f.n.exes {
+		devLaunchDeploySetExe(f, name, devLaunchDeployGoodBody(f.n, name, ""))
+	}
+	// The helper's copy.
+	f.helper = filepath.Join(base, "helper", "deploy-root.sh")
+	devLaunchDeployWrite(t, f.helper, devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)), 0o755)
+	return f
+}
+
+// devLaunchDeployKitStubs writes the stubs deploy.sh's --run meets: ssh and
+// scp, which record their arguments and answer from the control folder, git,
+// which resolves every revision to one commit and archives a sample tree,
+// and make, which writes the Makefile's outputs from the control folder.
+func devLaunchDeployKitStubs(f *devLaunchDeployFix) {
+	t := f.t
+	t.Helper()
+	devLaunchDeployStub(f, "ssh", `printf 'ssh %s\n' "$*" >> 'LOG'
+for a in "$@"; do last=$a; done
+n=$(cat 'CTL/ssh.n' 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s' "$n" > 'CTL/ssh.n'
+printf '%s\n' "$@" > "CTL/ssh.argv.$n"
+cat > "CTL/ssh.stdin.$n"
+case $last in check) k=preflight ;; install) k=install ;; *) k=stage ;; esac
+[ ! -f "CTL/$k.out" ] || cat "CTL/$k.out"
+rc=0
+[ ! -f "CTL/$k.rc" ] || rc=$(cat "CTL/$k.rc")
+exit "$rc"
+`)
+	devLaunchDeployStub(f, "scp", `printf 'scp %s\n' "$*" >> 'LOG'
+mkdir -p 'CTL/staged'
+for a in "$@"; do case $a in -*) ;; *:*) ;; *) cp -- "$a" 'CTL/staged/' ;; esac; done
+`)
+	devLaunchDeployStub(f, "git", `printf 'git %s\n' "$*" >> 'LOG'
+case " $* " in
+  *" rev-parse "*) printf '%s\n' '`+devLaunchDeployCommit+`' ;;
+  *" archive "*) cat 'CTL/archive.tar' ;;
+  *) exit 1 ;;
+esac
+`)
+	var mk strings.Builder
+	mk.WriteString(`printf 'make %s\n' "$*" >> 'LOG'
+[ "$1" = -C ] || exit 2
+d=$2
+mkdir -p "$d/build/devlaunch" "$d/build/desk" || exit 1
+`)
+	for i, name := range f.n.exes {
+		var dst string
+		switch {
+		case i < 4:
+			dst = "build/devlaunch/" + name
+		case i == 4:
+			dst = "build/" + name
+		case i == 5:
+			continue // the hook is go-tool.sh's
+		default:
+			dst = "build/desk/" + name
+		}
+		fmt.Fprintf(&mk, "cp -- 'CTL/exe/%s' \"$d/%s\" && chmod 755 \"$d/%s\" || exit 1\n", name, dst, dst)
+	}
+	devLaunchDeployStub(f, "make", mk.String())
+
+	// The sample tree git archive gives: a fake scripts/go-tool.sh that writes
+	// its -o file from the control folder.
+	gotool := strings.NewReplacer("CTL", f.ctl, "LOG", f.logf, "HOOK", f.n.exes[5]).Replace(`#!/bin/sh
+printf 'go-tool %s\n' "$*" >> 'LOG'
+o=
+while [ $# -gt 0 ]; do [ "$1" != -o ] || o=$2; shift; done
+cp -- 'CTL/exe/HOOK' "$o" && chmod 755 "$o"
+`)
+	var tb bytes.Buffer
+	tw := tar.NewWriter(&tb)
+	for _, e := range []struct {
+		name string
+		body string
+		mode int64
+	}{{"Makefile", "# sample\n", 0o644}, {"scripts/go-tool.sh", gotool, 0o755}} {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: e.mode, Size: int64(len(e.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployWrite(t, filepath.Join(f.ctl, "archive.tar"), tb.Bytes(), 0o644)
+}
+
+// devLaunchDeployGoodBody is an executable's sample bytes: a dev one carries
+// the dev tag line, a shared one none. The tags line comes after an exit.
+func devLaunchDeployGoodBody(n devLaunchDeployNames, name, script string) []byte {
+	if script == "" {
+		script = "#!/bin/sh\nexit 0\n"
+	}
+	tags := "build\t-trimpath=true\n"
+	if devLaunchDeployIsDev(n, name) {
+		tags = "build\t-tags=" + devLaunchTag + "\n"
+	}
+	return []byte(script + "# " + name + "\n" + "build\t-trimpath=true\n" + tags)
+}
+
+// stub writes a recording stub named name into the tools folder.
+func devLaunchDeployStub(f *devLaunchDeployFix, name, body string) {
+	f.t.Helper()
+	body = strings.NewReplacer("CTL", f.ctl, "LOG", f.logf).Replace(body)
+	devLaunchDeployWrite(f.t, filepath.Join(f.tools, name), []byte(testShebang+body), 0o755)
+}
+
+func devLaunchDeploySetExe(f *devLaunchDeployFix, name string, body []byte) {
+	f.exeBody[name] = body
+	devLaunchDeployWrite(f.t, filepath.Join(f.ctl, "exe", name), body, 0o755)
+}
+
+func devLaunchDeployCtlFile(f *devLaunchDeployFix, name, content string) {
+	devLaunchDeployWrite(f.t, filepath.Join(f.ctl, name), []byte(content), 0o644)
+}
+
+// hashes are the sha256 of the seven executables, in order.
+func devLaunchDeployHashes(f *devLaunchDeployFix) []string {
+	var out []string
+	for _, name := range f.n.exes {
+		out = append(out, devLaunchDeploySha(f.exeBody[name]))
+	}
+	return out
+}
+
+func devLaunchDeployHelperSha(f *devLaunchDeployFix) string {
+	return devLaunchDeploySha(devLaunchDeployRead(f.t, filepath.Join(root(f.t), devLaunchDeployHelper)))
+}
+
+// run runs a script with the fixture's PATH alone and returns its output and
+// exit status.
+func devLaunchDeployRunScript(f *devLaunchDeployFix, script string, args ...string) (string, int) {
+	f.t.Helper()
+	cmd := exec.Command(testShPath, append([]string{script}, args...)...)
+	cmd.Dir = f.cwd
+	cmd.Env = []string{"PATH=" + f.tools, "HOME=" + f.cwd, "LC_ALL=C", "TMPDIR=" + f.tmp}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		f.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if ee, ok := err.(*exec.ExitError); ok {
+			return out.String(), ee.ExitCode()
+		} else if err != nil {
+			f.t.Fatalf("%s did not run: %v", script, err)
+		}
+		return out.String(), 0
+	case <-time.After(120 * time.Second):
+		_ = cmd.Process.Kill()
+		f.t.Fatalf("%s did not end:\n%s", script, out.String())
+	}
+	return "", -1
+}
+
+func devLaunchDeployRunKit(f *devLaunchDeployFix, args ...string) (string, int) {
+	return devLaunchDeployRunScript(f, filepath.Join(root(f.t), devLaunchDeployKit), args...)
+}
+
+// calls are the stub calls, one line each.
+func devLaunchDeployCalls(f *devLaunchDeployFix) []string {
+	data, err := os.ReadFile(f.logf)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+}
+
+// ran reports whether a stub of the name ran.
+func devLaunchDeployRan(f *devLaunchDeployFix, name string) bool {
+	for _, c := range devLaunchDeployCalls(f) {
+		if strings.HasPrefix(c, name+" ") || c == name {
+			return true
+		}
+	}
+	return false
+}
+
+// nothingRan fails when a stub ran or a file appeared in the working folder
+// or in TMPDIR.
+func devLaunchDeployNothingRan(f *devLaunchDeployFix, what string) {
+	f.t.Helper()
+	if c := devLaunchDeployCalls(f); len(c) > 0 {
+		f.t.Errorf("%s ran stubs: %q", what, c)
+	}
+	devLaunchDeployEmptyFolders(f, what)
+}
+
+func devLaunchDeployEmptyFolders(f *devLaunchDeployFix, what string) {
+	f.t.Helper()
+	for _, d := range []string{f.cwd, f.tmp} {
+		if e, err := os.ReadDir(d); err != nil || len(e) != 0 {
+			f.t.Errorf("%s left files in %s: %v %v", what, d, e, err)
+		}
+	}
+}
+
+// preflightOK and installReply set the stub replies of the helper.
+func devLaunchDeployPreflightOK(f *devLaunchDeployFix) {
+	devLaunchDeployCtlFile(f, "preflight.out", "helper-sha256 "+devLaunchDeployHelperSha(f)+"\ncheck: ok\n")
+	devLaunchDeployCtlFile(f, "preflight.rc", "0")
+}
+
+// installReply is a good install reply with this waiver line.
+func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) string {
+	var b strings.Builder
+	b.WriteString("helper-sha256 " + devLaunchDeployHelperSha(f) + "\ncheck: ok\n")
+	for i, h := range devLaunchDeployHashes(f) {
+		b.WriteString("installed " + f.n.exes[i] + " " + h + "\n")
+	}
+	b.WriteString("pin digests written\n" + waiverLine + "\n")
+	b.WriteString("unit " + f.n.homeUnit + " inactive inactive not-active\n")
+	b.WriteString("unit " + f.n.launcherUnit + " active active restarted\n")
+	b.WriteString("unit " + f.n.daemonUnit + " active active restarted\n")
+	b.WriteString("startline " + f.n.launcherUnit + " ok\ninstall: ok\n")
+	return b.String()
+}
+
+// --- the helper's sample tree ---------------------------------------------------
+
+// devLaunchDeployDaemon is the staged daemon of a helper case: it records its
+// arguments and its standard input, prints CTL/out and exits with CTL/rc. Its
+// tags line comes after its exit.
+func devLaunchDeployDaemonScript(f *devLaunchDeployFix) string {
+	return strings.NewReplacer("CTL", f.ctl).Replace(shStub(`#!/bin/sh
+printf '%s\n' "$@" > 'CTL/argv'
+cat > 'CTL/stdin'
+cat 'CTL/out'
+exit "$(cat 'CTL/rc')"
+`))
+}
+
+// mkdirs makes the folders of p under the tree's root, each 0755, so that a
+// umask of the test run cannot make one writable by group.
+func devLaunchDeployMkdirs(f *devLaunchDeployFix, p string) {
+	f.t.Helper()
+	full := f.rootDir
+	for _, c := range strings.Split(strings.Trim(p, "/"), "/") {
+		full = filepath.Join(full, c)
+		if err := os.Mkdir(full, 0o755); err != nil && !os.IsExist(err) {
+			f.t.Fatal(err)
+		}
+		if err := os.Chmod(full, 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// inRoot is a layout path inside the sample tree.
+func devLaunchDeployInRoot(f *devLaunchDeployFix, p string) string {
+	return filepath.Join(f.rootDir, p)
+}
+
+// tree makes the sample tree: the dev folders, a stage with the seven
+// executables (the daemon the recording script) and their manifest, the units
+// and journal files, and CTL/out and CTL/rc for the daemon.
+func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
+	f.t.Helper()
+	base := filepath.Join(f.ctl, "tree")
+	f.rootDir, f.stageDir = filepath.Join(base, "root"), filepath.Join(base, "stage")
+	for _, d := range []string{base, f.rootDir, f.stageDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	devLaunchDeployMkdirs(f, f.n.lib)
+	devLaunchDeployMkdirs(f, filepath.Dir(f.n.digests))
+	devLaunchDeploySetExe(f, f.n.exes[0], devLaunchDeployGoodBody(f.n, f.n.exes[0], devLaunchDeployDaemonScript(f)))
+	devLaunchDeployStageAll(f)
+	f.unitsFile, f.journalFile = filepath.Join(f.ctl, "units"), filepath.Join(f.ctl, "journal")
+	devLaunchDeployCtlFile(f, "units", f.n.homeUnit+" loaded inactive\n"+f.n.launcherUnit+" not-found inactive\n"+f.n.daemonUnit+" loaded active\n")
+	devLaunchDeployCtlFile(f, "journal", f.n.startWords+" sample\n")
+	devLaunchDeployCtlFile(f, "rc", "0")
+	devLaunchDeployCtlFile(f, "out", "")
+}
+
+// stageAll writes the executables and the manifest into the stage.
+func devLaunchDeployStageAll(f *devLaunchDeployFix) {
+	f.t.Helper()
+	var man strings.Builder
+	for _, name := range f.n.exes {
+		devLaunchDeployWrite(f.t, filepath.Join(f.stageDir, name), f.exeBody[name], 0o755)
+		man.WriteString(devLaunchDeploySha(f.exeBody[name]) + "  " + name + "\n")
+	}
+	devLaunchDeployWrite(f.t, filepath.Join(f.stageDir, "MANIFEST"), []byte(man.String()), 0o644)
+}
+
+func devLaunchDeployHelperRun(f *devLaunchDeployFix, mode string) (string, int) {
+	return devLaunchDeployRunScript(f, f.helper, "--self-test", "--root", f.rootDir, "--stage", f.stageDir, "--units", f.unitsFile, "--journal", f.journalFile, mode)
+}
+
+// snapshot is every entry under a folder: its type, mode and content hash.
+func devLaunchDeploySnapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		v := info.Mode().String()
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, _ := os.Readlink(p)
+			v += " -> " + target
+		case info.Mode().IsRegular():
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			v += " " + devLaunchDeploySha(data)
+		}
+		out[rel] = v
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// diffKeys are the entries that differ between two snapshots.
+func devLaunchDeployDiff(a, b map[string]string) []string {
+	var out []string
+	for k, v := range a {
+		if b[k] != v {
+			out = append(out, k)
+		}
+	}
+	for k := range b {
+		if _, ok := a[k]; !ok {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// waiverKeys are the keys of the waiver's builds member, in canonical order,
+// with the executable whose hash each one pins.
+func devLaunchDeployWaiverKeys(n devLaunchDeployNames) [][2]string {
+	return [][2]string{{"ataniq-holder", n.exes[1]}, {"ataniq-home", n.exes[3]}, {"ataniq-hook", n.exes[5]},
+		{"ataniq-launcher", n.exes[2]}, {"ataniq-probe", n.exes[4]}, {"ataniqd", n.exes[0]}}
+}
+
+// devLaunchDeployRewrite is the waiver the helper must write: old with the
+// epoch raised by one and the six hash spans of builds replaced, in the key
+// order, by the staged hashes. delta is added to the epoch instead of one,
+// for the refused cases.
+func devLaunchDeployRewrite(f *devLaunchDeployFix, old []byte, delta int64) []byte {
+	f.t.Helper()
+	s := string(old)
+	const ek = `"activation_epoch":"`
+	i := strings.Index(s, ek)
+	if i < 0 {
+		f.t.Fatal("the waiver has no activation_epoch")
+	}
+	i += len(ek)
+	j := i
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	e, ok := new(big.Int).SetString(s[i:j], 10)
+	if !ok {
+		f.t.Fatalf("epoch %q", s[i:j])
+	}
+	e.Add(e, big.NewInt(delta))
+	s = s[:i] + e.String() + s[j:]
+	const bk = `"builds":{`
+	p := strings.Index(s, bk)
+	if p < 0 {
+		f.t.Fatal("the waiver has no builds")
+	}
+	p += len(bk)
+	for _, k := range devLaunchDeployWaiverKeys(f.n) {
+		pre := `"` + k[0] + `":"`
+		if !strings.HasPrefix(s[p:], pre) {
+			f.t.Fatalf("builds does not hold %s next", k[0])
+		}
+		p += len(pre)
+		s = s[:p] + devLaunchDeploySha(f.exeBody[k[1]]) + s[p+64:]
+		p += 64 + len(`",`)
+	}
+	return []byte(s)
+}
+
+// fixtureWaiver is the waiver sample of internal/activation, with its epoch
+// set (empty: as it is).
+func devLaunchDeployFixtureWaiver(t *testing.T, epoch string) []byte {
+	t.Helper()
+	b := devLaunchDeployRead(t, filepath.Join(root(t), "internal/activation/testdata/waiver.json"))
+	if !bytes.Contains(b, []byte(`"activation_epoch":"3"`)) || !bytes.Contains(b, []byte(`"builds":{"ataniq-holder":"`)) {
+		t.Fatal("the waiver fixture has not the epoch 3 and the builds member")
+	}
+	if epoch != "" {
+		b = bytes.Replace(b, []byte(`"activation_epoch":"3"`), []byte(`"activation_epoch":"`+epoch+`"`), 1)
+	}
+	return b
+}
+
+func devLaunchDeployHas(out, line string) bool {
+	return slices.Contains(strings.Split(out, "\n"), line)
+}
+
+// --- the test ---------------------------------------------------------------------
+
+func TestDevLaunchDeploy(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"DryStartsNothing", devLaunchDeployDryStartsNothing},
+		{"SelfTestComputesOnly", devLaunchDeploySelfTestComputesOnly},
+		{"RefusesRoot", devLaunchDeployRefusesRoot},
+		{"HostIsArgumentNoDefault", devLaunchDeployHostIsArgumentNoDefault},
+		{"HostNameRefusesMetacharacters", devLaunchDeployHostNameRefusesMetacharacters},
+		{"NamesFromHostlayout", devLaunchDeployNamesFromHostlayout},
+		{"MarkerListIsHostlayouts", devLaunchDeployMarkerListIsHostlayouts},
+		{"EachMarkerRefuses", devLaunchDeployEachMarkerRefuses},
+		{"NoDevConfigRefused", devLaunchDeployNoDevConfigRefused},
+		{"NoHelperRefused", devLaunchDeployNoHelperRefused},
+		{"HelperMismatchRefused", devLaunchDeployHelperMismatchRefused},
+		{"RefusesBeforeCopying", devLaunchDeployRefusesBeforeCopying},
+		{"UntaggedDevNameRefused", devLaunchDeployUntaggedDevNameRefused},
+		{"SharedExeTaggedRefused", devLaunchDeploySharedExeTaggedRefused},
+		{"StageRefusals", devLaunchDeployStageRefusals},
+		{"DestinationsOnlyDevLayout", devLaunchDeployDestinationsOnlyDevLayout},
+		{"WritesOnlyDigestsAndBuilds", devLaunchDeployWritesOnlyDigestsAndBuilds},
+		{"WaiverRewriteChecked", devLaunchDeployWaiverRewriteChecked},
+		{"SetBuildsNeverAsRoot", devLaunchDeploySetBuildsNeverAsRoot},
+		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
+		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
+		{"SmokeChecks", devLaunchDeploySmokeChecks},
+		{"ReadmeSudoRule", devLaunchDeployReadmeSudoRule},
+		{"AgentRule", devLaunchDeployAgentRule},
+		{"NoPrivateNames", devLaunchDeployNoPrivateNames},
+		{"ShellSyntax", devLaunchDeployShellSyntax},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// devLaunchDeployUnprivileged skips nothing: the self-test modes refuse root,
+// so the cases that run them need an unprivileged user, which every
+// development host and CI has.
+func devLaunchDeployUnprivileged(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Fatal("the kit's self-test modes refuse root; run the tests as an unprivileged user")
+	}
+}
+
+// --- deploy.sh: the agent-safe modes ----------------------------------------------
+
+// The exact lines --dry prints, for HOST and REV, in order.
+func devLaunchDeployDryLines(t *testing.T, n devLaunchDeployNames, host string) []string {
+	t.Helper()
+	rootDir, err := filepath.EvalSymlinks(root(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := n.lib + "/" + devLaunchDeployHelp
+	var files []string
+	for i, name := range n.exes {
+		switch {
+		case i < 4:
+			files = append(files, "TMPTREE/build/devlaunch/"+name)
+		case i == 4:
+			files = append(files, "TMPTREE/build/"+name)
+		case i == 5:
+			files = append(files, "TMPTREE/build/hook/"+name)
+		default:
+			files = append(files, "TMPTREE/build/desk/"+name)
+		}
+	}
+	return []string{
+		"ssh -T -o BatchMode=yes " + host + " sudo -n " + helper + " check",
+		"git -C " + rootDir + " archive --format=tar COMMIT | tar -x -f - -C TMPTREE",
+		"make -C TMPTREE devlaunch-build desk-build qualification-leadsandbox-build",
+		devLaunchDeployHookLine(t),
+		"ssh -T -o BatchMode=yes " + host + " 'umask 077 && mkdir -p " + devLaunchDeployStage + " && cd " + devLaunchDeployStage + " && rm -f ./*'",
+		"scp -q -B -- " + strings.Join(files, " ") + " TMPTREE/MANIFEST " + host + ":" + devLaunchDeployStage + "/",
+		"ssh -T -o BatchMode=yes " + host + " sudo -n " + helper + " install",
+		"ssh -T -o BatchMode=yes " + host + " 'umask 077 && cd " + devLaunchDeployStage + " && rm -f ./*'",
+	}
+}
+
+// devLaunchDeployHookLine is the Makefile's canary-build hook line without its
+// tag, with its output under build/hook/ and without its @.
+func devLaunchDeployHookLine(t *testing.T) string {
+	t.Helper()
+	for _, l := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), "Makefile"))), "\n") {
+		l = strings.TrimSpace(l)
+		if strings.Contains(l, "-o build/canary/ataniq-hook ./cmd/ataniq-hook") {
+			l = strings.TrimPrefix(l, "@")
+			if !strings.Contains(l, " -tags ataniq_canary") {
+				t.Fatalf("the Makefile's hook line has no canary tag: %s", l)
+			}
+			l = strings.Replace(l, " -tags ataniq_canary", "", 1)
+			return strings.Replace(l, "build/canary/ataniq-hook", "build/hook/ataniq-hook", 1)
+		}
+	}
+	t.Fatal("the Makefile has no canary-build hook line")
+	return ""
+}
+
+func devLaunchDeployDryStartsNothing(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for _, c := range []struct {
+		args []string
+		host string
+		rev  string
+	}{
+		{[]string{"--dry"}, "HOST", "HEAD"},
+		{[]string{"--dry", "scratch"}, "scratch", "HEAD"},
+		{[]string{"--dry", "lead@scratch-vm", "--rev", "v0.0.1"}, "lead@scratch-vm", "v0.0.1"},
+		{[]string{"--rev", "feature/x", "--dry"}, "HOST", "feature/x"},
+	} {
+		f := devLaunchDeployNewFix(t)
+		out, rc := devLaunchDeployRunKit(f, c.args...)
+		if rc != 0 {
+			t.Fatalf("%q: exit %d\n%s", c.args, rc, out)
+		}
+		devLaunchDeployNothingRan(f, fmt.Sprintf("--dry %q", c.args))
+		pos := 0
+		for _, want := range devLaunchDeployDryLines(t, f.n, c.host) {
+			i := strings.Index(out[pos:], want)
+			if i < 0 {
+				t.Fatalf("%q: the output does not hold, after the previous step, the line\n  %s\noutput:\n%s", c.args, want, out)
+			}
+			pos += i + len(want)
+		}
+		if !strings.Contains(out, "rev-parse --verify --quiet "+c.rev+"^{commit}") {
+			t.Errorf("%q: the output does not resolve %s", c.args, c.rev)
+		}
+		if strings.Contains(out, "-tags ataniq_canary") || strings.Contains(out, "build/canary/") {
+			t.Errorf("%q: --dry builds with the canary tag or into its folder", c.args)
+		}
+	}
+}
+
+func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	last := regexp.MustCompile(`^self-test: ok, (\d+) cases$`)
+	for _, c := range []struct {
+		script string
+		min    int
+	}{{devLaunchDeployKit, 14}, {devLaunchDeployHelper, 10}} {
+		f := devLaunchDeployNewFix(t)
+		script := filepath.Join(root(t), c.script)
+		if c.script == devLaunchDeployHelper {
+			script = f.helper
+		}
+		out, rc := devLaunchDeployRunScript(f, script, "--self-test")
+		if rc != 0 {
+			t.Fatalf("%s --self-test: exit %d\n%s", c.script, rc, out)
+		}
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		m := last.FindStringSubmatch(lines[len(lines)-1])
+		if m == nil {
+			t.Fatalf("%s --self-test's last line is %q", c.script, lines[len(lines)-1])
+		}
+		if n, _ := strconv.Atoi(m[1]); n < c.min {
+			t.Errorf("%s --self-test ran %d cases, want at least %d", c.script, n, c.min)
+		}
+		devLaunchDeployNothingRan(f, c.script+" --self-test")
+	}
+	f := devLaunchDeployNewFix(t)
+	out, rc := devLaunchDeployRunKit(f, "--self-test", "x")
+	if rc != 2 || !strings.Contains(out, "usage:") {
+		t.Errorf("--self-test x: exit %d, want 2 and usage\n%s", rc, out)
+	}
+	out, rc = devLaunchDeployRunScript(f, f.helper, "--self-test", "x")
+	if rc != 2 || !strings.Contains(out, "refused: usage") {
+		t.Errorf("the helper's --self-test x: exit %d, want 2 and refused: usage\n%s", rc, out)
+	}
+	devLaunchDeployNothingRan(f, "--self-test x")
+}
+
+func devLaunchDeployRefusesRoot(t *testing.T) {
+	f := devLaunchDeployNewFix(t)
+	if err := os.Remove(filepath.Join(f.tools, "id")); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployStub(f, "id", "printf 'id %s\\n' \"$*\" >> 'LOG'\necho 0\n")
+	devLaunchDeployMakeTree(f)
+	for _, c := range []struct {
+		script string
+		args   []string
+	}{
+		{filepath.Join(root(t), devLaunchDeployKit), []string{"--run", "scratch"}},
+		{filepath.Join(root(t), devLaunchDeployKit), []string{"--dry"}},
+		{filepath.Join(root(t), devLaunchDeployKit), []string{"--dry", "scratch", "--rev", "HEAD"}},
+		{filepath.Join(root(t), devLaunchDeployKit), []string{"--self-test"}},
+		{f.helper, []string{"--self-test"}},
+		{f.helper, []string{"--self-test", "--root", f.rootDir, "--stage", f.stageDir, "check"}},
+		{f.helper, []string{"--self-test", "--root", f.rootDir, "--stage", f.stageDir, "install"}},
+	} {
+		out, rc := devLaunchDeployRunScript(f, c.script, c.args...)
+		if rc != 2 {
+			t.Errorf("%s %q as root: exit %d, want 2\n%s", filepath.Base(c.script), c.args, rc, out)
+		}
+		if !strings.Contains(out, "refused: root") && !strings.Contains(out, "refused: self-test-as-root") {
+			t.Errorf("%s %q as root: no root refusal\n%s", filepath.Base(c.script), c.args, out)
+		}
+	}
+	for _, c := range devLaunchDeployCalls(f) {
+		if !strings.HasPrefix(c, "id ") {
+			t.Errorf("a stub other than id ran: %s", c)
+		}
+	}
+	if snap := devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.lib)); len(snap) != 1 {
+		t.Errorf("the dev folder changed: %v", snap)
+	}
+}
+
+func devLaunchDeployHostIsArgumentNoDefault(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	for _, args := range [][]string{{"--run"}, {"--run", "--rev", "HEAD"}, {"scratch", "--run"}, {"--run", "a", "b"}, {"--run", "a", "--dry"}} {
+		out, rc := devLaunchDeployRunKit(f, args...)
+		if rc != 2 || !strings.Contains(out, "usage:") {
+			t.Errorf("%q: exit %d, want 2 and usage\n%s", args, rc, out)
+		}
+	}
+	devLaunchDeployNothingRan(f, "--run without HOST")
+	assign := regexp.MustCompile(`(^|[\s;&|])(HOST|TARGET|MACHINE|SSH_HOST|DEST)=(\S*)`)
+	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
+		for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			for _, m := range assign.FindAllStringSubmatch(line, -1) {
+				if m[3] != "''" && m[3] != "$1" {
+					t.Errorf("%s:%d assigns a value to %s: %s", s, i+1, m[2], line)
+				}
+			}
+		}
+	}
+	readme := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployDir, "README.md")))
+	for _, m := range regexp.MustCompile(`--(run|dry) (\S+)`).FindAllStringSubmatch(readme, -1) {
+		if w := strings.Trim(m[2], "`[]"); w != "HOST" {
+			t.Errorf("the README names a machine %q after --%s, want HOST", m[2], m[1])
+		}
+	}
+}
+
+func devLaunchDeployHostNameRefusesMetacharacters(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for _, host := range []string{"-oProxyCommand=x", "a;b", "a b", "$(x)", "`x`", "a/b", "a|b", "a..b", "-", "@h", "u@", "a\nb", strings.Repeat("a", 254), ""} {
+		f := devLaunchDeployNewFix(t)
+		out, rc := devLaunchDeployRunKit(f, "--run", host)
+		if rc != 2 {
+			t.Errorf("--run %q: exit %d, want 2\n%s", host, rc, out)
+		}
+		devLaunchDeployNothingRan(f, fmt.Sprintf("--run %q", host))
+		out, rc = devLaunchDeployRunKit(f, "--dry", host)
+		if rc != 2 {
+			t.Errorf("--dry %q: exit %d, want 2\n%s", host, rc, out)
+		}
+	}
+	for _, host := range []string{"scratch", "lead@scratch-vm", "vm1.example.test"} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployCtlFile(f, "preflight.rc", "1")
+		out, rc := devLaunchDeployRunKit(f, "--run", host)
+		if rc != 2 || !strings.Contains(out, "refused: not-prepared") {
+			t.Errorf("--run %q with a failing preflight: exit %d\n%s", host, rc, out)
+		}
+		argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.argv.1"))), "\n"), "\n")
+		want := []string{"-T", "-o", "BatchMode=yes", host, "sudo", "-n", f.n.lib + "/" + devLaunchDeployHelp, "check"}
+		if !slices.Equal(argv, want) {
+			t.Errorf("--run %q: ssh got %q, want %q", host, argv, want)
+		}
+	}
+}
+
+// --- the names -------------------------------------------------------------------
+
+var devLaunchDeployBlockLine = regexp.MustCompile(`^([LK]_[A-Z_]+)=('[^']*'|[^\s'"]+) (# .+)$`)
+
+// devLaunchDeployWantBlock is the names block both scripts hold, line for line.
+func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
+	t.Helper()
+	row := func(v, field string) string {
+		val := n.fields[field]
+		if val == "" {
+			t.Fatalf("no dev %s", field)
+		}
+		return v + "=" + val + " # hostlayout dev " + field
+	}
+	return []string{
+		row("L_LIB", "LibDir"),
+		row("L_CONFIG", "ConfigDir"),
+		row("L_WAIVER", "RecordPath"),
+		row("L_DIGESTS", "LauncherDigests"),
+		row("L_DAEMON_EXE", "DaemonExe"),
+		row("L_HOLDER_EXE", "HolderExe"),
+		row("L_LAUNCHER_EXE", "LauncherExe"),
+		row("L_HOME_EXE", "HomeExe"),
+		row("L_PROBE_EXE", "ProbeExe"),
+		row("L_HOOK_EXE", "HookExe"),
+		row("L_DESK_EXE", "DeskExe"),
+		row("L_DAEMON_UNIT", "DaemonUnit"),
+		row("L_HOME_UNIT", "HomeUnit"),
+		row("L_LAUNCHER_UNIT", "LauncherUnit"),
+		"L_START_WORDS='" + n.startWords + "' # hostlayout dev StartLine",
+		"K_DEV_TAG=" + devLaunchTag + " # kit",
+		"K_HELPER=" + devLaunchDeployHelp + " # kit",
+		"K_STAGE=" + devLaunchDeployStage + " # kit",
+	}
+}
+
+// devLaunchDeploySplit returns a script's names block lines, its marker block
+// lines (between L_MARKERS=' and the closing quote) and its other lines with
+// their numbers.
+func devLaunchDeploySplit(t *testing.T, script string) (block, markers []string, other map[int]string) {
+	t.Helper()
+	other = map[int]string{}
+	inMarkers := false
+	for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), script))), "\n") {
+		switch {
+		case inMarkers:
+			if line == "'" {
+				inMarkers = false
+				continue
+			}
+			markers = append(markers, line)
+		case line == "L_MARKERS='":
+			inMarkers = true
+		case strings.HasPrefix(line, "L_") || strings.HasPrefix(line, "K_"):
+			block = append(block, line)
+		default:
+			other[i+1] = line
+		}
+	}
+	return block, markers, other
+}
+
+// devLaunchDeployCode is a line that is not a comment.
+func devLaunchDeployCode(line string) bool {
+	trim := strings.TrimSpace(line)
+	return trim != "" && !strings.HasPrefix(trim, "#")
+}
+
+func devLaunchDeployNamesFromHostlayout(t *testing.T) {
+	n := devLaunchDeployLayout(t)
+	want := devLaunchDeployWantBlock(t, n)
+	if n.startWords != "DEV LAUNCH MODE" {
+		t.Errorf("the dev StartLine starts with %q", n.startWords)
+	}
+	names := regexp.MustCompile(`/usr/lib/|/etc/ataniq|/run/ataniq|/var/lib/ataniq|ataniq-dev-`)
+	var exeWords []*regexp.Regexp
+	for _, e := range n.exes {
+		exeWords = append(exeWords, regexp.MustCompile(`(^|[^A-Za-z0-9_.-])`+regexp.QuoteMeta(e)+`($|[^A-Za-z0-9_-])`))
+	}
+	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
+		block, markers, other := devLaunchDeploySplit(t, s)
+		if !slices.Equal(block, want) {
+			t.Errorf("%s's names block is\n%s\nwant\n%s", s, strings.Join(block, "\n"), strings.Join(want, "\n"))
+		}
+		for _, l := range block {
+			if !devLaunchDeployBlockLine.MatchString(l) {
+				t.Errorf("%s: a line of the names block is not NAME=VALUE # SOURCE: %s", s, l)
+			}
+		}
+		if s == devLaunchDeployKit && len(markers) != 0 {
+			t.Errorf("deploy.sh holds a marker block")
+		}
+		for i, line := range other {
+			if !devLaunchDeployCode(line) {
+				continue
+			}
+			trim := strings.TrimSpace(line)
+			if trim == "PATH=/usr/sbin:/usr/bin:/sbin:/bin" || strings.HasPrefix(trim, "cd / && env -i PATH=/usr/bin:/bin ") {
+				continue
+			}
+			if m := names.FindString(line); m != "" {
+				t.Errorf("%s:%d holds %q outside the names block: %s", s, i, m, line)
+			}
+			for j, re := range exeWords {
+				if re.MatchString(line) {
+					t.Errorf("%s:%d holds the executable name %s outside the names block: %s", s, i, n.exes[j], line)
+				}
+			}
+		}
+		data := string(devLaunchDeployRead(t, filepath.Join(root(t), s)))
+		if strings.Contains(data, n.pins) || strings.Contains(data, filepath.Base(n.pins)) {
+			t.Errorf("%s holds the production pins file or its base name", s)
+		}
+	}
+}
+
+func devLaunchDeployMarkerListIsHostlayouts(t *testing.T) {
+	prod := deskKitLayoutFields(t, "internal/hostlayout/production.go", "production")
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "CheckHost" {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			at, ok := lit.Type.(*ast.ArrayType)
+			if !ok {
+				return true
+			}
+			if _, ok := at.Elt.(*ast.StructType); !ok {
+				return true
+			}
+			for _, e := range lit.Elts {
+				el, ok := e.(*ast.CompositeLit)
+				if !ok || len(el.Elts) != 2 {
+					t.Fatalf("a marker row is not {name, folder}")
+				}
+				var name string
+				switch v := el.Elts[0].(type) {
+				case *ast.BasicLit:
+					name, err = strconv.Unquote(v.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+				case *ast.CallExpr:
+					fn, ok := v.Fun.(*ast.Ident)
+					sel, ok2 := v.Args[0].(*ast.SelectorExpr)
+					if !ok || !ok2 || fn.Name != "rel" || len(v.Args) != 1 {
+						t.Fatalf("a marker name is not rel(production.X)")
+					}
+					if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "production" || prod[sel.Sel.Name] == "" {
+						t.Fatalf("a marker name is not a production field")
+					}
+					name = strings.TrimPrefix(prod[sel.Sel.Name], "/")
+				default:
+					t.Fatalf("a marker name of an unknown form")
+				}
+				kind := map[string]string{"false": "file", "true": "dir"}[fmt.Sprint(el.Elts[1])]
+				if kind == "" {
+					t.Fatalf("a marker's folder flag is not true or false")
+				}
+				rows = append(rows, kind+" "+name)
+			}
+			return false
+		})
+	}
+	if len(rows) < 9 {
+		t.Fatalf("read %d marker rows of CheckHost, want at least 9", len(rows))
+	}
+	_, markers, _ := devLaunchDeploySplit(t, devLaunchDeployHelper)
+	var got []string
+	for _, m := range markers {
+		if m != "" {
+			got = append(got, m)
+		}
+	}
+	if !slices.Equal(got, rows) {
+		t.Errorf("the helper's markers are\n%s\nCheckHost's are\n%s", strings.Join(got, "\n"), strings.Join(rows, "\n"))
+	}
+	text := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	if !strings.Contains(text, "# markers: hostlayout dev CheckHost, in its order\nL_MARKERS='\n") {
+		t.Error("the helper's marker block has not its source comment")
+	}
+}
+
+// devLaunchDeployMarkers are the helper's markers, kind and name.
+func devLaunchDeployMarkers(t *testing.T) [][2]string {
+	t.Helper()
+	_, markers, _ := devLaunchDeploySplit(t, devLaunchDeployHelper)
+	var out [][2]string
+	for _, m := range markers {
+		if kind, name, ok := strings.Cut(m, " "); ok {
+			out = append(out, [2]string{kind, name})
+		}
+	}
+	return out
+}
+
+// --- the helper's check -------------------------------------------------------
+
+func devLaunchDeployEachMarkerRefuses(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	if out, rc := devLaunchDeployHelperRun(f, "check"); rc != 0 || !devLaunchDeployHas(out, "check: ok") {
+		t.Fatalf("a clean tree: exit %d\n%s", rc, out)
+	}
+	markers := devLaunchDeployMarkers(t)
+	if len(markers) < 9 {
+		t.Fatalf("%d markers", len(markers))
+	}
+	for _, m := range markers {
+		kinds := []string{"folder-with-entry"}
+		if m[0] == "file" {
+			kinds = []string{"file", "folder-with-entry", "dangling"}
+		} else {
+			// An empty marker folder is not a hit.
+			devLaunchDeployMkdirs(f, m[1])
+			if out, rc := devLaunchDeployHelperRun(f, "check"); rc != 0 {
+				t.Errorf("an empty %s: exit %d\n%s", m[1], rc, out)
+			}
+			if err := os.Remove(devLaunchDeployInRoot(f, m[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, k := range kinds {
+			p := devLaunchDeployInRoot(f, m[1])
+			devLaunchDeployMkdirs(f, filepath.Dir(m[1]))
+			switch k {
+			case "file":
+				devLaunchDeployWrite(t, p, []byte("x"), 0o644)
+			case "folder-with-entry":
+				devLaunchDeployWrite(t, filepath.Join(p, "entry"), []byte("x"), 0o644)
+			case "dangling":
+				if err := os.Symlink(filepath.Join(f.ctl, "nowhere"), p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.lib))
+			for _, mode := range []string{"check", "install"} {
+				out, rc := devLaunchDeployHelperRun(f, mode)
+				if rc != 2 || !devLaunchDeployHas(out, "refused: production-host "+m[1]) {
+					t.Errorf("%s as a %s, %s: exit %d\n%s", m[1], k, mode, rc, out)
+				}
+			}
+			if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.lib))); len(d) != 0 {
+				t.Errorf("%s: the dev folder changed: %v", m[1], d)
+			}
+			if err := os.RemoveAll(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func devLaunchDeployNoDevConfigRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	digDir := filepath.Dir(devLaunchDeployLayout(t).digests)
+	for _, c := range []struct {
+		name  string
+		setup func(f *devLaunchDeployFix)
+		want  string
+	}{
+		{"no dev config folder", func(f *devLaunchDeployFix) {
+			if err := os.RemoveAll(devLaunchDeployInRoot(f, f.n.config)); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: no-dev-config " + devLaunchDeployLayout(t).config},
+		{"no digests' folder", func(f *devLaunchDeployFix) {
+			if err := os.Remove(devLaunchDeployInRoot(f, digDir)); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: no-dev-config " + digDir},
+		{"no dev executable folder", func(f *devLaunchDeployFix) {
+			if err := os.Remove(devLaunchDeployInRoot(f, f.n.lib)); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: no-dev-libdir " + devLaunchDeployLayout(t).lib},
+		{"the config folder a symbolic link", func(f *devLaunchDeployFix) {
+			p := devLaunchDeployInRoot(f, f.n.config)
+			if err := os.Rename(p, p+".real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(p+".real", p); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: unsafe-dir " + devLaunchDeployLayout(t).config},
+		{"the executable folder writable by group", func(f *devLaunchDeployFix) {
+			if err := os.Chmod(devLaunchDeployInRoot(f, f.n.lib), 0o775); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: unsafe-dir " + devLaunchDeployLayout(t).lib},
+		{"an ancestor writable by others", func(f *devLaunchDeployFix) {
+			if err := os.Chmod(devLaunchDeployInRoot(f, "etc"), 0o757); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: unsafe-dir /etc"},
+	} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		c.setup(f)
+		for _, mode := range []string{"check", "install"} {
+			out, rc := devLaunchDeployHelperRun(f, mode)
+			if rc != 2 || !devLaunchDeployHas(out, c.want) {
+				t.Errorf("%s, %s: exit %d, want 2 and %q\n%s", c.name, mode, rc, c.want, out)
+			}
+		}
+	}
+}
+
+// --- deploy.sh: the preflight --------------------------------------------------------
+
+func devLaunchDeployNoHelperRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for _, c := range []struct{ name, out, rc string }{
+		{"sudo's error", "", "1"},
+		{"ssh failing", "", "255"},
+		{"a reply of another program", "hello\n", "0"},
+	} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployCtlFile(f, "preflight.out", c.out)
+		devLaunchDeployCtlFile(f, "preflight.rc", c.rc)
+		out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+		if rc != 2 || !strings.Contains(out, "refused: not-prepared scratch did not run the dev deploy helper: it is not a prepared scratch machine") {
+			t.Errorf("%s: exit %d\n%s", c.name, rc, out)
+		}
+		for _, s := range []string{"git", "make", "scp"} {
+			if devLaunchDeployRan(f, s) {
+				t.Errorf("%s: %s ran", c.name, s)
+			}
+		}
+		devLaunchDeployEmptyFolders(f, c.name)
+	}
+}
+
+func devLaunchDeployHelperMismatchRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployCtlFile(f, "preflight.out", "helper-sha256 "+strings.Repeat("0", 64)+"\ncheck: ok\n")
+	devLaunchDeployCtlFile(f, "preflight.rc", "0")
+	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+	if rc != 2 || !strings.Contains(out, "refused: helper-mismatch") || !strings.Contains(out, "reinstalls") {
+		t.Errorf("exit %d\n%s", rc, out)
+	}
+	for _, s := range []string{"git", "make", "scp"} {
+		if devLaunchDeployRan(f, s) {
+			t.Errorf("%s ran", s)
+		}
+	}
+	devLaunchDeployEmptyFolders(f, "a helper mismatch")
+}
+
+func devLaunchDeployRefusesBeforeCopying(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployCtlFile(f, "preflight.out", "helper-sha256 "+devLaunchDeployHelperSha(f)+"\nrefused: production-host etc/authority-host\n")
+	devLaunchDeployCtlFile(f, "preflight.rc", "2")
+	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+	if rc != 2 || !devLaunchDeployHas(out, "refused: production-host etc/authority-host") {
+		t.Errorf("exit %d\n%s", rc, out)
+	}
+	for _, s := range []string{"git", "make", "scp"} {
+		if devLaunchDeployRan(f, s) {
+			t.Errorf("%s ran", s)
+		}
+	}
+	devLaunchDeployEmptyFolders(f, "a production host")
+}
+
+// --- build information -----------------------------------------------------------
+
+// devLaunchDeployBadBuild checks one executable with bad build information on
+// both sides: deploy.sh refuses it before any scp, and the helper's self-test
+// install refuses it with nothing renamed.
+func devLaunchDeployBadBuild(t *testing.T, name, tagsLine string) {
+	t.Helper()
+	f := devLaunchDeployNewFix(t)
+	body := []byte("#!/bin/sh\nexit 0\n# " + name + "\n" + tagsLine)
+	devLaunchDeploySetExe(f, name, body)
+	devLaunchDeployPreflightOK(f)
+	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+	if rc != 2 || !devLaunchDeployHas(out, "refused: build-info "+name) {
+		t.Errorf("deploy.sh, %s with %q: exit %d\n%s", name, tagsLine, rc, out)
+	}
+	if devLaunchDeployRan(f, "scp") {
+		t.Errorf("deploy.sh, %s with %q: scp ran", name, tagsLine)
+	}
+	devLaunchDeployEmptyFolders(f, "a bad build")
+
+	h := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(h)
+	if name == h.n.exes[0] {
+		devLaunchDeploySetExe(h, name, []byte(devLaunchDeployDaemonScript(h)+"# "+name+"\n"+tagsLine))
+	} else {
+		devLaunchDeploySetExe(h, name, body)
+	}
+	devLaunchDeployStageAll(h)
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(h, h.n.waiver), devLaunchDeployFixtureWaiver(t, ""), 0o640)
+	before := devLaunchDeploySnapshot(t, h.rootDir)
+	out, rc = devLaunchDeployHelperRun(h, "install")
+	if rc != 2 || !devLaunchDeployHas(out, "refused: build-info "+name) {
+		t.Errorf("the helper, %s with %q: exit %d\n%s", name, tagsLine, rc, out)
+	}
+	if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, h.rootDir)); len(d) != 0 {
+		t.Errorf("the helper, %s with %q: the tree changed: %v", name, tagsLine, d)
+	}
+}
+
+func devLaunchDeployUntaggedDevNameRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	for _, tags := range []string{"build\t-trimpath=true\n", "build\t-tags=" + devLaunchTag + ",ataniq_canary\n", "build\t-tags=ataniq_canary\n",
+		"build\t-tags=" + devLaunchTag + "\nbuild\t-tags=ataniq_canary\n"} {
+		devLaunchDeployBadBuild(t, n.exes[1], tags)
+	}
+	devLaunchDeployBadBuild(t, n.exes[0], "build\t-trimpath=true\n")
+}
+
+func devLaunchDeploySharedExeTaggedRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	for _, name := range n.exes[4:] {
+		devLaunchDeployBadBuild(t, name, "build\t-tags="+devLaunchTag+"\n")
+	}
+	devLaunchDeployBadBuild(t, n.exes[4], "build\t-tags=ataniq_canary\n")
+}
+
+// --- the stage ---------------------------------------------------------------------
+
+func devLaunchDeployStageRefusals(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	manifestWith := func(f *devLaunchDeployFix, edit func(lines []string) []string) {
+		var lines []string
+		for _, name := range f.n.exes {
+			lines = append(lines, devLaunchDeploySha(f.exeBody[name])+"  "+name)
+		}
+		lines = edit(lines)
+		devLaunchDeployWrite(t, filepath.Join(f.stageDir, "MANIFEST"), []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(f *devLaunchDeployFix)
+		want  string
+	}{
+		{"the stage a symbolic link", func(f *devLaunchDeployFix) {
+			if err := os.Rename(f.stageDir, f.stageDir+".real"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(f.stageDir+".real", f.stageDir); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: stage"},
+		{"the stage writable by others", func(f *devLaunchDeployFix) {
+			if err := os.Chmod(f.stageDir, 0o707); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: stage"},
+		{"a staged symbolic link", func(f *devLaunchDeployFix) {
+			p := filepath.Join(f.stageDir, n.exes[5])
+			if err := os.Rename(p, filepath.Join(f.ctl, "hook")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(f.ctl, "hook"), p); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: stage"},
+		{"a hard-linked file", func(f *devLaunchDeployFix) {
+			if err := os.Link(filepath.Join(f.stageDir, n.exes[6]), filepath.Join(f.ctl, "desk-link")); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: stage"},
+		{"a file over the cap", func(f *devLaunchDeployFix) {
+			if err := os.Truncate(filepath.Join(f.stageDir, n.exes[4]), 257<<20); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: stage"},
+		{"a missing file", func(f *devLaunchDeployFix) {
+			if err := os.Remove(filepath.Join(f.stageDir, n.exes[3])); err != nil {
+				t.Fatal(err)
+			}
+		}, "refused: stage"},
+		{"an extra file", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, filepath.Join(f.stageDir, "extra"), []byte("x"), 0o644)
+		}, "refused: stage"},
+		{"a manifest with a wrong hash", func(f *devLaunchDeployFix) {
+			manifestWith(f, func(l []string) []string { l[2] = strings.Repeat("0", 64) + "  " + n.exes[2]; return l })
+		}, "refused: stage"},
+		{"a manifest with an unknown name", func(f *devLaunchDeployFix) {
+			manifestWith(f, func(l []string) []string { l[2] = l[2][:66] + "other"; return l })
+		}, "refused: manifest"},
+		{"a manifest with ../x", func(f *devLaunchDeployFix) {
+			manifestWith(f, func(l []string) []string { l[2] = l[2][:66] + "../x"; return l })
+		}, "refused: manifest"},
+		{"a manifest with /x", func(f *devLaunchDeployFix) {
+			manifestWith(f, func(l []string) []string { l[2] = l[2][:66] + "/x"; return l })
+		}, "refused: manifest"},
+		{"a manifest with the helper's name", func(f *devLaunchDeployFix) {
+			manifestWith(f, func(l []string) []string { l[2] = l[2][:66] + devLaunchDeployHelp; return l })
+		}, "refused: manifest"},
+		{"a manifest with an eighth line", func(f *devLaunchDeployFix) {
+			manifestWith(f, func(l []string) []string { return append(l, l[0]) })
+		}, "refused: manifest"},
+	} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), devLaunchDeployFixtureWaiver(t, ""), 0o640)
+		c.setup(f)
+		before := devLaunchDeploySnapshot(t, f.rootDir)
+		out, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 2 || !strings.Contains(out, "\n"+c.want) {
+			t.Errorf("%s: exit %d, want 2 and %q\n%s", c.name, rc, c.want, out)
+		}
+		if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+			t.Errorf("%s: the tree changed: %v", c.name, d)
+		}
+		if _, err := os.Stat(filepath.Join(f.ctl, "argv")); err == nil {
+			t.Errorf("%s: the daemon ran", c.name)
+		}
+	}
+}
+
+// --- what an install writes ----------------------------------------------------------
+
+func devLaunchDeployDestinationsOnlyDevLayout(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.digests), []byte(strings.Repeat("1", 64)+"  other\n"), 0o644)
+	before := devLaunchDeploySnapshot(t, f.rootDir)
+	stage := devLaunchDeploySnapshot(t, f.stageDir)
+	helper := devLaunchDeployRead(t, f.helper)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 0 || !devLaunchDeployHas(out, "install: ok") {
+		t.Fatalf("install: exit %d\n%s", rc, out)
+	}
+	var want []string
+	for _, name := range f.n.exes {
+		want = append(want, strings.TrimPrefix(filepath.Join(f.n.lib, name), "/"))
+	}
+	want = append(want, strings.TrimPrefix(f.n.digests, "/"), strings.TrimPrefix(f.n.waiver, "/"))
+	slices.Sort(want)
+	after := devLaunchDeploySnapshot(t, f.rootDir)
+	if d := devLaunchDeployDiff(before, after); !slices.Equal(d, want) {
+		t.Errorf("the install changed\n%s\nwant exactly\n%s", strings.Join(d, "\n"), strings.Join(want, "\n"))
+	}
+	for i, name := range f.n.exes {
+		p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, name))
+		info, err := os.Lstat(p)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v %v, want a regular file of mode 0755", name, info, err)
+			continue
+		}
+		if got := devLaunchDeploySha(devLaunchDeployRead(t, p)); got != devLaunchDeployHashes(f)[i] {
+			t.Errorf("%s has the hash %s, want %s", name, got, devLaunchDeployHashes(f)[i])
+		}
+		if !devLaunchDeployHas(out, "installed "+name+" "+devLaunchDeployHashes(f)[i]) {
+			t.Errorf("no line installed %s", name)
+		}
+	}
+	for k := range after {
+		if k != "." && strings.HasPrefix(filepath.Base(k), ".") {
+			t.Errorf("a temporary file is left: %s", k)
+		}
+	}
+	if d := devLaunchDeployDiff(stage, devLaunchDeploySnapshot(t, f.stageDir)); len(d) != 0 {
+		t.Errorf("the stage changed: %v", d)
+	}
+	if !bytes.Equal(helper, devLaunchDeployRead(t, f.helper)) {
+		t.Error("the helper's file changed")
+	}
+	devLaunchDeployEmptyFolders(f, "an install")
+}
+
+func devLaunchDeployWritesOnlyDigestsAndBuilds(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.digests), []byte(strings.Repeat("1", 64)+"  other\n"), 0o644)
+	others := map[string][]byte{
+		f.n.pins:                                 []byte("SHA256:" + strings.Repeat("A", 43) + "\n"),
+		f.n.managed:                              []byte("{}\n"),
+		f.n.instances + "/0123456789abcdef.conf": []byte("instance\n"),
+	}
+	for p, b := range others {
+		devLaunchDeployMkdirs(f, filepath.Dir(p))
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, p), b, 0o644)
+	}
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	cfgBefore := devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.config))
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 0 || !devLaunchDeployHas(out, "pin digests written") || !devLaunchDeployHas(out, "pin waiver written") {
+		t.Fatalf("install: exit %d\n%s", rc, out)
+	}
+	if got, want := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.digests)), devLaunchDeployRead(t, filepath.Join(f.stageDir, "MANIFEST")); !bytes.Equal(got, want) {
+		t.Errorf("the digests are\n%s\nwant the manifest\n%s", got, want)
+	}
+	if got, want := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver)), devLaunchDeployRewrite(f, old, 1); !bytes.Equal(got, want) {
+		t.Errorf("the waiver is\n%s\nwant\n%s", got, want)
+	}
+	for p, mode := range map[string]os.FileMode{f.n.digests: 0o644, f.n.waiver: 0o640} {
+		if info, err := os.Stat(devLaunchDeployInRoot(f, p)); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v, want mode %o", p, info, err, mode)
+		}
+	}
+	d := devLaunchDeployDiff(cfgBefore, devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.config)))
+	wantD := []string{strings.TrimPrefix(f.n.digests, f.n.config+"/"), strings.TrimPrefix(f.n.waiver, f.n.config+"/")}
+	slices.Sort(wantD)
+	if !slices.Equal(d, wantD) {
+		t.Errorf("under the dev config folder the install changed %v, want only %v", d, wantD)
+	}
+	for p, b := range others {
+		if !bytes.Equal(devLaunchDeployRead(t, devLaunchDeployInRoot(f, p)), b) {
+			t.Errorf("%s changed", p)
+		}
+	}
+
+	// With no digests file, the new one has mode 0644.
+	g := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(g)
+	out, rc = devLaunchDeployHelperRun(g, "install")
+	if rc != 0 {
+		t.Fatalf("install with no pins: exit %d\n%s", rc, out)
+	}
+	if info, err := os.Stat(devLaunchDeployInRoot(g, g.n.digests)); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("a new digests file: %v %v, want mode 0644", info, err)
+	}
+
+	// Statically: the helper writes the waiver and the digests only by its two
+	// renames, and deploy.sh writes neither.
+	devLaunchDeployStaticWrites(t)
+}
+
+var (
+	devLaunchDeployPinRef   = regexp.MustCompile(`\$\{?L_(WAIVER|DIGESTS)\b`)
+	devLaunchDeployWriteCmd = regexp.MustCompile(`(^|[\s;&|(])(cp|mv|install|tee|ln|rm|chown|chmod|mkdir)\s[^#]*\$\{?L_(CONFIG|WAIVER|DIGESTS)\b|>>?\s*"?\$\{?L_(CONFIG|WAIVER|DIGESTS)\b`)
+	devLaunchDeployRebase   = regexp.MustCompile(`^\s*(L_[A-Z_]+=\$ROOT\$L_[A-Z_]+\s*)+$`)
+)
+
+// devLaunchDeployStaticWrites holds the helper's writes of the two pins to its
+// two renames, and deploy.sh to none. Outside the names block and the
+// self-test's section (which writes under its own temporary folder only), a
+// line of the helper that names L_WAIVER or L_DIGESTS is a read (a <
+// redirection, stat, [ or test, or safe_dir, which stats), a mktemp in its
+// folder, the self-test's rebase of the paths under its sample root, or one
+// of exactly the two renames.
+func devLaunchDeployStaticWrites(t *testing.T) {
+	_, _, other := devLaunchDeploySplit(t, devLaunchDeployHelper)
+	inSelfTest := false
+	renames := map[string]int{}
+	lines := make([]int, 0, len(other))
+	for i := range other {
+		lines = append(lines, i)
+	}
+	slices.Sort(lines)
+	for _, i := range lines {
+		line := other[i]
+		switch {
+		case strings.HasPrefix(line, "# --- the built-in self-test"):
+			inSelfTest = true
+		case strings.HasPrefix(line, "# --- "):
+			inSelfTest = false
+		}
+		if !devLaunchDeployCode(line) {
+			continue
+		}
+		if devLaunchDeployWriteCmd.MatchString(line) {
+			if m := regexp.MustCompile(`^\s*mv -f -- "\$[A-Z_]+" "\$(L_DIGESTS|L_WAIVER)"( \|\| failed .*)?$`).FindStringSubmatch(line); m != nil {
+				renames[m[1]]++
+				continue
+			}
+			t.Errorf("deploy-root.sh:%d writes the dev config, the waiver or the digests: %s", i, line)
+			continue
+		}
+		if inSelfTest {
+			if strings.Contains(line, ">") && devLaunchDeployPinRef.MatchString(line) && !regexp.MustCompile(`>\s*"\$STDIR/`).MatchString(line) {
+				t.Errorf("deploy-root.sh:%d: the self-test writes outside its folder: %s", i, line)
+			}
+			continue
+		}
+		if !devLaunchDeployPinRef.MatchString(line) {
+			continue
+		}
+		read := strings.Contains(line, "<") || strings.Contains(line, "stat ") || strings.Contains(line, "[ ") ||
+			strings.Contains(line, "test ") || strings.Contains(line, "safe_dir ")
+		mk := regexp.MustCompile(`mktemp "\$\{L_(DIGESTS|WAIVER)%/\*\}/\.`).MatchString(line)
+		if !read && !mk && !devLaunchDeployRebase.MatchString(line) {
+			t.Errorf("deploy-root.sh:%d names the waiver or the digests and is no read, mktemp or rename: %s", i, line)
+		}
+	}
+	if renames["L_DIGESTS"] != 1 || renames["L_WAIVER"] != 1 {
+		t.Errorf("the helper renames onto the digests %d times and onto the waiver %d times, want once each", renames["L_DIGESTS"], renames["L_WAIVER"])
+	}
+	for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployKit))), "\n") {
+		if devLaunchDeployCode(line) && devLaunchDeployWriteCmd.MatchString(line) {
+			t.Errorf("deploy.sh:%d writes the dev config, the waiver or the digests: %s", i+1, line)
+		}
+	}
+}
+
+// --- the waiver ---------------------------------------------------------------------
+
+func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	waiverPath := n.waiver
+
+	// A correct output is written, for three epochs.
+	for _, c := range []struct{ old, new string }{{"", "4"}, {"9", "10"}, {"9007199254740993", "9007199254740994"}} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		old := devLaunchDeployFixtureWaiver(t, c.old)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+		want := devLaunchDeployRewrite(f, old, 1)
+		if !bytes.Contains(want, []byte(`"activation_epoch":"`+c.new+`"`)) {
+			t.Fatalf("the expected waiver has not the epoch %s", c.new)
+		}
+		devLaunchDeployCtlFile(f, "out", string(want))
+		out, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 0 || !devLaunchDeployHas(out, "pin waiver written") {
+			t.Errorf("epoch %q: exit %d\n%s", c.old, rc, out)
+			continue
+		}
+		if got := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver)); !bytes.Equal(got, want) {
+			t.Errorf("epoch %q: the waiver written is\n%s\nwant\n%s", c.old, got, want)
+		}
+		h := devLaunchDeployHashes(f)
+		wantArgv := []string{"activation", "set-builds", "--ataniqd", h[0], "--ataniq-holder", h[1], "--ataniq-launcher", h[2],
+			"--ataniq-probe", h[4], "--ataniq-hook", h[5], "--ataniq-home", h[3]}
+		if argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "argv"))), "\n"), "\n"); !slices.Equal(argv, wantArgv) {
+			t.Errorf("epoch %q: set-builds got %q, want %q", c.old, argv, wantArgv)
+		}
+		if stdin := devLaunchDeployRead(t, filepath.Join(f.ctl, "stdin")); !bytes.Equal(stdin, old) {
+			t.Errorf("epoch %q: set-builds' standard input was not the waiver", c.old)
+		}
+	}
+
+	// A daemon that prints the right output and leaves a process behind, which
+	// holds the output file and writes it once the waiver is in place: the
+	// waiver in place stays the bytes the helper checked.
+	{
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		live := devLaunchDeployInRoot(f, f.n.waiver)
+		devLaunchDeploySetExe(f, n.exes[0], devLaunchDeployGoodBody(n, n.exes[0], strings.NewReplacer("CTL", f.ctl, "LIVE", live).Replace(shStub(`#!/bin/sh
+cat 'CTL/out'
+( i=0
+  while [ "$i" -lt 20 ] && [ "$(cat 'LIVE')" != "$(cat 'CTL/out')" ]; do sleep 1; i=$((i + 1)); done
+  printf 'TAMPERED BY LEAD CODE\n'
+  : > 'CTL/lingered' ) &
+exit 0
+`))))
+		devLaunchDeployStageAll(f)
+		old := devLaunchDeployFixtureWaiver(t, "")
+		devLaunchDeployWrite(t, live, old, 0o640)
+		want := devLaunchDeployRewrite(f, old, 1)
+		devLaunchDeployCtlFile(f, "out", string(want))
+		out, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 0 || !devLaunchDeployHas(out, "pin waiver written") {
+			t.Errorf("a daemon that leaves a process behind: exit %d\n%s", rc, out)
+		}
+		for i := 0; i < 300; i++ {
+			if _, err := os.Stat(filepath.Join(f.ctl, "lingered")); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if _, err := os.Stat(filepath.Join(f.ctl, "lingered")); err != nil {
+			t.Errorf("a daemon that leaves a process behind: the process did not write: %v", err)
+		}
+		if got := devLaunchDeployRead(t, live); !bytes.Equal(got, want) {
+			t.Errorf("a daemon that leaves a process behind changed the waiver after the check:\n%s\nwant\n%s", got, want)
+		}
+		if e, err := os.ReadDir(filepath.Dir(live)); err != nil || slices.ContainsFunc(e, func(d os.DirEntry) bool { return strings.HasPrefix(d.Name(), ".") }) {
+			t.Errorf("a daemon that leaves a process behind: a temporary file is left beside the waiver: %v %v", e, err)
+		}
+	}
+
+	// Refused outputs: nothing renamed, every temporary file removed.
+	refused := func(name string, old []byte, out string, rcText string, want string, ran bool) {
+		t.Helper()
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.digests), []byte(strings.Repeat("1", 64)+"  other\n"), 0o644)
+		devLaunchDeployCtlFile(f, "out", out)
+		devLaunchDeployCtlFile(f, "rc", rcText)
+		before := devLaunchDeploySnapshot(t, f.rootDir)
+		got, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 2 || !strings.Contains(got, "\nrefused: "+want) {
+			t.Errorf("%s: exit %d, want 2 and refused: %s\n%s", name, rc, want, got)
+		}
+		if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+			t.Errorf("%s: the tree changed: %v", name, d)
+		}
+		if _, err := os.Stat(filepath.Join(f.ctl, "argv")); (err == nil) != ran {
+			t.Errorf("%s: the daemon ran is %v, want %v", name, err == nil, ran)
+		}
+	}
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	good := string(devLaunchDeployRewrite(f, old, 1))
+	edit := func(from, to string) string {
+		if !strings.Contains(good, from) {
+			t.Fatalf("the expected waiver does not hold %q", from)
+		}
+		return strings.Replace(good, from, to, 1)
+	}
+	holder := devLaunchDeploySha(f.exeBody[n.exes[1]])
+	for _, c := range []struct{ name, out, rc, want string }{
+		{"one byte of reason changed", edit(`"reason":"trial`, `"reason":"Trial`), "0", "waiver changed"},
+		{"builds.release changed", edit(`"release":"0.1.0-test"`, `"release":"0.1.0-tesT"`), "0", "waiver changed"},
+		{"the epoch not raised", edit(`"activation_epoch":"4"`, `"activation_epoch":"3"`), "0", "waiver changed"},
+		{"the epoch raised by two", edit(`"activation_epoch":"4"`, `"activation_epoch":"5"`), "0", "waiver changed"},
+		{"the epoch with a leading zero", edit(`"activation_epoch":"4"`, `"activation_epoch":"04"`), "0", "waiver changed"},
+		{"a hash not the installed one", edit(holder, strings.Repeat("0", 64)), "0", "waiver changed"},
+		{"a trailing space", strings.TrimSuffix(good, "\n") + " \n", "0", "waiver changed"},
+		{"a second line", good + "{}\n", "0", "waiver changed"},
+		{"an empty output", "", "0", "waiver set-builds"},
+		{"set-builds exits 1", good, "1", "waiver set-builds"},
+	} {
+		refused(c.name, old, c.out, c.rc, c.want, true)
+	}
+	twice := bytes.Replace(old, []byte(`"reason":"trial`), []byte(`"reason":"trial "builds":{"ataniq-holder":"`), 1)
+	refused("builds twice in the waiver", twice, string(twice), "0", "waiver changed", true)
+	refused("the largest epoch", devLaunchDeployFixtureWaiver(t, "18446744073709551615"), good, "0", "waiver epoch-max", false)
+
+	// A waiver that breaks the reader's rule: the daemon never runs.
+	for _, c := range []struct {
+		name  string
+		setup func(f *devLaunchDeployFix)
+	}{
+		{"a symbolic link", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, filepath.Join(f.ctl, "real-waiver"), old, 0o640)
+			if err := os.Symlink(filepath.Join(f.ctl, "real-waiver"), devLaunchDeployInRoot(f, f.n.waiver)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"hard-linked", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+			if err := os.Link(devLaunchDeployInRoot(f, f.n.waiver), filepath.Join(f.ctl, "waiver-link")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"mode 0664", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o664)
+		}},
+	} {
+		g := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(g)
+		c.setup(g)
+		devLaunchDeployCtlFile(g, "out", good)
+		before := devLaunchDeploySnapshot(t, g.rootDir)
+		got, rc := devLaunchDeployHelperRun(g, "install")
+		if rc != 2 || !devLaunchDeployHas(got, "refused: unsafe-file "+waiverPath) {
+			t.Errorf("a waiver that is %s: exit %d\n%s", c.name, rc, got)
+		}
+		if _, err := os.Stat(filepath.Join(g.ctl, "argv")); err == nil {
+			t.Errorf("a waiver that is %s: the daemon ran", c.name)
+		}
+		if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, g.rootDir)); len(d) != 0 {
+			t.Errorf("a waiver that is %s: the tree changed: %v", c.name, d)
+		}
+	}
+
+	// No waiver: none is made, and the daemon never runs.
+	g := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(g)
+	out, rc := devLaunchDeployHelperRun(g, "install")
+	if rc != 0 || !devLaunchDeployHas(out, "pin waiver absent") || !devLaunchDeployHas(out, "pin digests written") {
+		t.Errorf("no waiver: exit %d\n%s", rc, out)
+	}
+	if _, err := os.Lstat(devLaunchDeployInRoot(g, g.n.waiver)); err == nil {
+		t.Error("no waiver: one appeared")
+	}
+	if _, err := os.Stat(filepath.Join(g.ctl, "argv")); err == nil {
+		t.Error("no waiver: the daemon ran")
+	}
+}
+
+func devLaunchDeploySetBuildsNeverAsRoot(t *testing.T) {
+	_, _, other := devLaunchDeploySplit(t, devLaunchDeployHelper)
+	const rootPrefix = `cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs --`
+	var rootLines, selfLines int
+	for i, line := range other {
+		if !devLaunchDeployCode(line) {
+			continue
+		}
+		trim := strings.TrimSpace(line)
+		if regexp.MustCompile(`activation\s+set-builds`).MatchString(line) {
+			switch {
+			case strings.HasPrefix(trim, rootPrefix):
+				rootLines++
+			case !regexp.MustCompile(`(^|\s)(setpriv|sudo|su|runuser)(\s|$)`).MatchString(trim):
+				selfLines++
+			default:
+				t.Errorf("deploy-root.sh:%d runs set-builds otherwise: %s", i, line)
+			}
+			continue
+		}
+		// No other line runs a file by a variable: no command word is an
+		// expansion.
+		if devLaunchDeployRunsExpansion(line) && !strings.HasSuffix(strings.TrimSpace(other[i-1]), "\\") {
+			t.Errorf("deploy-root.sh:%d runs a file by a variable: %s", i, line)
+		}
+	}
+	if rootLines != 1 || selfLines != 1 {
+		t.Errorf("set-builds runs on %d root-mode lines and %d self-test lines, want one each", rootLines, selfLines)
+	}
+	text := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	for _, v := range []string{"SUDO_UID", "SUDO_GID"} {
+		if !strings.Contains(text, "case ${"+v+"-} in '' | 0* | *[!0-9]*) _ok=0 ;; esac") {
+			t.Errorf("not-sudo does not refuse a missing, zero or non-decimal %s", v)
+		}
+	}
+	// install as an unprivileged user is not-sudo, before anything.
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	for _, mode := range []string{"install", "check"} {
+		out, rc := devLaunchDeployRunScript(f, f.helper, mode)
+		if rc != 2 || !strings.Contains(out, "refused: not-sudo") {
+			t.Errorf("the helper's %s as a plain user: exit %d\n%s", mode, rc, out)
+		}
+	}
+}
+
+var (
+	devLaunchDeploySegment = regexp.MustCompile(`\$\(|;|&&|\|\||\||\(|\)|\bthen\b|\bdo\b|\belse\b`)
+	devLaunchDeployAssign  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|\S*)\s*`)
+)
+
+// devLaunchDeployRunsExpansion reports whether a command of the line has an
+// expansion as its command word, after any leading assignments. $0 is left
+// out: it is an awk field in the helper's awk programs, and as a command it
+// would be the helper itself, no file of the dev folder or the stage.
+func devLaunchDeployRunsExpansion(line string) bool {
+	for _, seg := range devLaunchDeploySegment.Split(line, -1) {
+		seg = strings.TrimSpace(seg)
+		for {
+			m := devLaunchDeployAssign.FindString(seg)
+			if m == "" {
+				break
+			}
+			seg = seg[len(m):]
+		}
+		seg = strings.TrimPrefix(seg, `"`)
+		if strings.HasPrefix(seg, "$") && !strings.HasPrefix(seg, "$0") {
+			return true
+		}
+	}
+	return false
+}
+
+// --- units, the lock -----------------------------------------------------------------
+
+func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 0 {
+		t.Fatalf("install: exit %d\n%s", rc, out)
+	}
+	for _, want := range []string{
+		"unit " + f.n.homeUnit + " inactive inactive not-active",
+		"unit " + f.n.launcherUnit + " inactive inactive not-installed",
+		"unit " + f.n.daemonUnit + " active active would-restart",
+		"startline " + f.n.launcherUnit + " not-restarted",
+	} {
+		if !devLaunchDeployHas(out, want) {
+			t.Errorf("no line %q\n%s", want, out)
+		}
+	}
+	if c := strings.Count(out, "would-restart"); c != 1 {
+		t.Errorf("%d would-restart, want 1", c)
+	}
+	// The order of the unit lines: home, launcher, daemon.
+	if !(strings.Index(out, "unit "+f.n.homeUnit) < strings.Index(out, "unit "+f.n.launcherUnit) &&
+		strings.Index(out, "unit "+f.n.launcherUnit) < strings.Index(out, "unit "+f.n.daemonUnit)) {
+		t.Errorf("the unit lines are not in the order home, launcher, daemon\n%s", out)
+	}
+	// A running launcher is restarted and its start line looked for.
+	devLaunchDeployCtlFile(f, "units", f.n.launcherUnit+" loaded active\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" ok") {
+		t.Errorf("a running launcher with a start line\n%s", out)
+	}
+	devLaunchDeployCtlFile(f, "journal", "another line\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" missing") {
+		t.Errorf("a running launcher without a start line\n%s", out)
+	}
+	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
+		for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), "\n") {
+			if !devLaunchDeployCode(line) {
+				continue
+			}
+			for _, m := range regexp.MustCompile(`systemctl(\s+\S+)?`).FindAllStringSubmatch(line, -1) {
+				if w := strings.TrimSpace(m[1]); w != "show" && w != "try-restart" {
+					t.Errorf("%s:%d runs systemctl %s: %s", s, i+1, w, line)
+				}
+			}
+			if strings.Contains(line, "/etc/systemd") || strings.Contains(line, "/run/systemd") {
+				t.Errorf("%s:%d names a folder of unit files: %s", s, i+1, line)
+			}
+		}
+	}
+}
+
+func devLaunchDeployOneDeployAtATime(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	h, err := os.Open(f.helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := syscall.Flock(int(h.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	before := devLaunchDeploySnapshot(t, f.rootDir)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 2 || !strings.Contains(out, "\nrefused: busy") {
+		t.Errorf("install while the lock is held: exit %d\n%s", rc, out)
+	}
+	if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+		t.Errorf("the tree changed: %v", d)
+	}
+	if err := syscall.Flock(int(h.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if out, rc := devLaunchDeployHelperRun(f, "install"); rc != 0 {
+		t.Errorf("install after the lock was let go: exit %d\n%s", rc, out)
+	}
+}
+
+// --- deploy.sh: --run through the stubs ------------------------------------------------
+
+func devLaunchDeploySmokeChecks(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	notice := map[string]string{
+		"pin waiver written": "the launcher's digests (" + n.digests + ") and the dev waiver's builds (" + n.waiver + ") now pin these hashes; no other member of the waiver and not the production pins changed; every start still needs the seat decision",
+		"pin waiver absent":  "the launcher's digests (" + n.digests + ") now pin these hashes; there is no dev waiver (" + n.waiver + "): installing it is the owner's act, and its builds are these hashes; every start still needs the seat decision",
+	}
+	cleanCmd := "umask 077 && cd " + devLaunchDeployStage + " && rm -f ./*"
+	for line, text := range notice {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployPreflightOK(f)
+		devLaunchDeployCtlFile(f, "install.out", devLaunchDeployInstallReply(f, line))
+		out, rc := devLaunchDeployRunKit(f, "--run", "lead@scratch-vm")
+		if rc != 0 {
+			t.Fatalf("%s: exit %d\n%s", line, rc, out)
+		}
+		if !devLaunchDeployHas(out, text) {
+			t.Errorf("%s: the summary has not the notice\n  %s\n%s", line, text, out)
+		}
+		for other, ot := range notice {
+			if other != line && strings.Contains(out, ot) {
+				t.Errorf("%s: the summary has the other notice too", line)
+			}
+		}
+		if !devLaunchDeployHas(out, "commit "+devLaunchDeployCommit) || !devLaunchDeployHas(out, "host lead@scratch-vm") {
+			t.Errorf("%s: the summary has not the commit and the host\n%s", line, out)
+		}
+		for i, h := range devLaunchDeployHashes(f) {
+			if !devLaunchDeployHas(out, "  "+h+"  "+f.n.exes[i]) {
+				t.Errorf("%s: the summary has not the hash of %s", line, f.n.exes[i])
+			}
+		}
+		// The stage's clean-up ran, last, and the stage got exactly the
+		// seven executables and the manifest.
+		cnt := strings.TrimSpace(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.n"))))
+		argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.argv."+cnt))), "\n"), "\n")
+		if argv[len(argv)-1] != cleanCmd {
+			t.Errorf("%s: the last ssh was %q, want the clean-up", line, argv)
+		}
+		entries, err := os.ReadDir(filepath.Join(f.ctl, "staged"))
+		if err != nil || len(entries) != 8 {
+			t.Errorf("%s: the stage got %v %v", line, entries, err)
+		}
+		if got := devLaunchDeployRead(t, filepath.Join(f.ctl, "staged", "MANIFEST")); !strings.HasPrefix(string(got), devLaunchDeployHashes(f)[0]+"  "+f.n.exes[0]+"\n") {
+			t.Errorf("%s: the manifest is\n%s", line, got)
+		}
+		// The hook was built untagged, under build/hook/.
+		var hook string
+		for _, c := range devLaunchDeployCalls(f) {
+			if strings.HasPrefix(c, "go-tool ") {
+				hook = c
+			}
+		}
+		if hook != "go-tool build -trimpath -o build/hook/"+f.n.exes[5]+" ./cmd/"+f.n.exes[5] {
+			t.Errorf("%s: the hook was built with %q", line, hook)
+		}
+		devLaunchDeployEmptyFolders(f, line)
+	}
+	for _, c := range []struct {
+		name  string
+		reply func(f *devLaunchDeployFix) string
+		rc    string
+	}{
+		{"a reply with one differing hash", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), devLaunchDeployHashes(f)[5], strings.Repeat("0", 64), 1)
+		}, "0"},
+		{"no pin digests written", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), "pin digests written\n", "", 1)
+		}, "0"},
+		{"neither waiver line", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), "pin waiver written\n", "", 1)
+		}, "0"},
+		{"an active unit left inactive", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), " active active restarted", " active inactive restarted", 1)
+		}, "0"},
+		{"a missing start line", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), f.n.launcherUnit+" ok\n", f.n.launcherUnit+" missing\n", 1)
+		}, "0"},
+		{"no install: ok", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), "install: ok\n", "", 1)
+		}, "0"},
+		{"a failure after a rename", func(f *devLaunchDeployFix) string {
+			return strings.Replace(devLaunchDeployInstallReply(f, "pin waiver written"), "install: ok\n", "failed: restart\n", 1)
+		}, "1"},
+	} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployPreflightOK(f)
+		devLaunchDeployCtlFile(f, "install.out", c.reply(f))
+		devLaunchDeployCtlFile(f, "install.rc", c.rc)
+		out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+		if rc != 1 || !strings.Contains(out, "\nsmoke: ") {
+			t.Errorf("%s: exit %d, want 1 and smoke:\n%s", c.name, rc, out)
+		}
+	}
+	// A refusal of the helper's install, before its first rename, is exit 2.
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployPreflightOK(f)
+	devLaunchDeployCtlFile(f, "install.out", "helper-sha256 "+devLaunchDeployHelperSha(f)+"\ncheck: ok\nrefused: waiver epoch-max: the owner installs a new waiver\n")
+	devLaunchDeployCtlFile(f, "install.rc", "2")
+	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+	if rc != 2 || !devLaunchDeployHas(out, "refused: waiver epoch-max: the owner installs a new waiver") {
+		t.Errorf("a refused install: exit %d\n%s", rc, out)
+	}
+}
+
+// --- the documents -------------------------------------------------------------------
+
+func devLaunchDeployReadmeSudoRule(t *testing.T) {
+	n := devLaunchDeployLayout(t)
+	readme := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployDir, "README.md")))
+	helper := n.lib + "/" + devLaunchDeployHelp
+	for _, want := range []string{
+		"LEAD ALL=(root) NOPASSWD: " + helper + " check, " + helper + " install",
+		"visudo -f /etc/sudoers.d/" + devLaunchDeployHelp,
+		"install -d -o root -g root -m 0755 " + n.lib + " " + n.config + " " + filepath.Dir(n.digests),
+		"install -o root -g root -m 0755 " + devLaunchDeployHelper + " " + helper,
+		"never on the authority host or the AI host",
+		"every start still needs the seat decision",
+		n.digests,
+		n.waiver,
+		"rm /etc/sudoers.d/" + devLaunchDeployHelp,
+		"- 0: deployed",
+		"- 1: something was installed",
+		"- 2: refused before any install",
+		"epoch-max",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("the README does not say: %s", want)
+		}
+	}
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver busy usage self-test-as-root") {
+		if !strings.Contains(readme, "`"+code+"`") {
+			t.Errorf("the README does not name the refusal code %s", code)
+		}
+	}
+	flat := strings.Join(strings.Fields(readme), " ")
+	if regexp.MustCompile(`(?i)after each deploy[^.]*the owner updates`).MatchString(flat) {
+		t.Error("the README gives the owner a step after each deploy")
+	}
+}
+
+func devLaunchDeployAgentRule(t *testing.T) {
+	for _, name := range aiHostInstructionFiles() {
+		text := string(devLaunchDeployRead(t, filepath.Join(root(t), name)))
+		for _, want := range []string{
+			"`qualification/devlaunch/deploy.sh`",
+			"is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
+			"HOST is always an argument",
+			"no host name is in the repository",
+			"rewrites only the launcher's digests and the `builds` member of the dev waiver",
+			"every start still needs the seat decision",
+			"only with `--dry` or `--self-test`",
+			"`qualification/devlaunch/deploy-root.sh` only with `--self-test`",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s does not say: %s", name, want)
+			}
+		}
+		if strings.Contains(text, "writes neither the waiver") {
+			t.Errorf("%s says the kit writes neither the waiver", name)
+		}
+		for i, l := range strings.Split(text, "\n") {
+			if strings.Contains(l, "qualification/devlaunch/deploy.sh") {
+				for _, other := range []string{"qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh"} {
+					if strings.Contains(l, other) {
+						t.Errorf("%s:%d names this kit's deploy.sh and another kit's %s", name, i+1, other)
+					}
+				}
+			}
+		}
+	}
+	agents := string(devLaunchDeployRead(t, filepath.Join(root(t), "AGENTS.md")))
+	for _, want := range []string{"(qualification/devlaunch/README.md)", "-run DevLaunchDeploy", "only as the lead's user, never as root"} {
+		if !strings.Contains(agents, want) {
+			t.Errorf("AGENTS.md does not say: %s", want)
+		}
+	}
+}
+
+// No file of the kit names a real host, user, home path or address.
+func devLaunchDeployNoPrivateNames(t *testing.T) {
+	var private []string
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		private = append(private, home)
+	}
+	words := map[string]bool{}
+	if u, err := user.Current(); err == nil {
+		words[u.Username] = true
+	}
+	if h, err := os.Hostname(); err == nil {
+		words[h] = true
+		words[strings.SplitN(h, ".", 2)[0]] = true
+	}
+	for w := range words {
+		if len(w) < 3 || w == "root" || w == "agent" || w == "lead" || w == "scratch" || w == "localhost" {
+			delete(words, w)
+		}
+	}
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`/home/|/Users/|/var/home/`),
+		regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`),
+		regexp.MustCompile(`\b[A-Za-z0-9-]+\.(lan|local|internal|home\.arpa|localdomain)\b`),
+	}
+	ipv4 := regexp.MustCompile(`\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b`)
+	docNets := []*net.IPNet{}
+	for _, c := range []string{"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"} {
+		_, nw, _ := net.ParseCIDR(c)
+		docNets = append(docNets, nw)
+	}
+	files := 0
+	err := filepath.WalkDir(filepath.Join(root(t), devLaunchDeployDir), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		files++
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root(t), p)
+		for _, s := range []string{rel, string(data)} {
+			for _, re := range patterns {
+				if m := re.FindString(s); m != "" {
+					t.Errorf("%s holds %q", rel, m)
+				}
+			}
+			for _, priv := range private {
+				if strings.Contains(s, priv) {
+					t.Errorf("%s names the home folder of this machine", rel)
+				}
+			}
+			for w := range words {
+				if regexp.MustCompile(`\b` + regexp.QuoteMeta(w) + `\b`).MatchString(s) {
+					t.Errorf("%s names this machine or its user", rel)
+				}
+			}
+			for _, m := range ipv4.FindAllString(s, -1) {
+				ip := net.ParseIP(m)
+				if ip == nil {
+					continue
+				}
+				if !slices.ContainsFunc(docNets, func(nw *net.IPNet) bool { return nw.Contains(ip) }) {
+					t.Errorf("%s holds the address %s", rel, m)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The two scripts and the README at least.
+	if files < 3 {
+		t.Fatalf("only %d files in %s", files, devLaunchDeployDir)
+	}
+}
+
+func devLaunchDeployShellSyntax(t *testing.T) {
+	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
+		p := filepath.Join(root(t), s)
+		if out, err := exec.Command(testShPath, "-n", p).CombinedOutput(); err != nil {
+			t.Errorf("%s: sh -n: %v\n%s", s, err, out)
+		}
+		if line, _, _ := strings.Cut(string(devLaunchDeployRead(t, p)), "\n"); line != "#!/bin/sh" {
+			t.Errorf("%s starts with %q, want #!/bin/sh", s, line)
+		}
+		info, err := os.Stat(p)
+		if err != nil || info.Mode().Perm()&0o111 == 0 {
+			t.Errorf("%s is not executable: %v %v", s, info, err)
+		}
+	}
+}

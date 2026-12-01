@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ataniq/internal/unitid"
 )
 
 // literalsOf returns the string literals of a Go file.
@@ -109,6 +111,10 @@ func TestLayout(t *testing.T) {
 			UnitPrefix:         "ataniq-m2-",
 			SlicePrefix:        "ataniq-",
 			WitnessUnit:        "ataniq-witness.service",
+			DaemonUnit:         "ataniqd.service",
+			HomeUnit:           "ataniq-home.service",
+			LauncherUnit:       "ataniq-launcher.service",
+			LauncherSocket:     "ataniq-launcher.socket",
 		}
 		if got := Current(); got != want {
 			t.Errorf("Current() = %+v, want %+v", got, want)
@@ -123,7 +129,7 @@ func TestLayout(t *testing.T) {
 		// Every field that is not an executable, account, group or unit name
 		// is a path.
 		isName := func(name string) bool {
-			for _, suffix := range []string{"Exe", "User", "UserPrefix", "Group", "UnitPrefix", "SlicePrefix", "WitnessUnit"} {
+			for _, suffix := range []string{"Exe", "User", "UserPrefix", "Group", "UnitPrefix", "SlicePrefix", "Unit", "Socket"} {
 				if strings.HasSuffix(name, suffix) {
 					return true
 				}
@@ -160,6 +166,40 @@ func TestLayout(t *testing.T) {
 		for _, bad := range []string{"", "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg", "0123456789abcde\n"} {
 			if _, err := l.Slice(bad); !errors.Is(err, ErrInvalid) {
 				t.Errorf("Slice(%q) err = %v, want ErrInvalid", bad, err)
+			}
+		}
+	})
+
+	t.Run("ServiceUnitsNotOneUse", func(t *testing.T) {
+		l := Current()
+		units := map[string]string{
+			"DaemonUnit":     l.DaemonUnit,
+			"HomeUnit":       l.HomeUnit,
+			"LauncherUnit":   l.LauncherUnit,
+			"LauncherSocket": l.LauncherSocket,
+			"WitnessUnit":    l.WitnessUnit,
+		}
+		for name, v := range units {
+			if _, _, err := unitid.ParseName(v); err == nil {
+				t.Errorf("%s %q parses as a one-use unit name", name, v)
+			}
+		}
+		// systemd pairs a socket with the service of the same name.
+		if want := strings.TrimSuffix(l.LauncherUnit, ".service") + ".socket"; !strings.HasSuffix(l.LauncherUnit, ".service") || l.LauncherSocket != want {
+			t.Errorf("LauncherSocket = %q, LauncherUnit = %q: want the socket %q of the service", l.LauncherSocket, l.LauncherUnit, want)
+		}
+		slice, err := l.Slice("0123456789abcdef")
+		if err != nil {
+			t.Fatal(err)
+		}
+		devPrefix := devUnitPrefix(t)
+		for _, name := range []string{"DaemonUnit", "HomeUnit", "LauncherUnit", "LauncherSocket"} {
+			v := units[name]
+			if v == slice || v == l.WitnessUnit {
+				t.Errorf("%s %q equals the slice or the witness unit", name, v)
+			}
+			if strings.HasPrefix(v, l.UnitPrefix) || strings.HasPrefix(v, devPrefix) {
+				t.Errorf("%s %q starts with a one-use unit prefix (%q or %q)", name, v, l.UnitPrefix, devPrefix)
 			}
 		}
 	})
@@ -227,4 +267,43 @@ func TestLayout(t *testing.T) {
 			t.Fatal("no source file was checked")
 		}
 	})
+}
+
+// devUnitPrefix reads the dev column's UnitPrefix from layout_devlaunch.go by
+// go/parser: the dev column is not built without its tag.
+func devUnitPrefix(t *testing.T) string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "layout_devlaunch.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "dev" || len(vs.Values) != 1 {
+			return true
+		}
+		lit, ok := vs.Values[0].(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		for _, e := range lit.Elts {
+			kv, ok := e.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			val, ok2 := kv.Value.(*ast.BasicLit)
+			if ok && ok2 && key.Name == "UnitPrefix" && val.Kind == token.STRING {
+				if got, err = strconv.Unquote(val.Value); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return false
+	})
+	if got == "" {
+		t.Fatal("layout_devlaunch.go has no dev UnitPrefix")
+	}
+	return got
 }

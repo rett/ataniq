@@ -100,6 +100,14 @@ type Layout struct {
 	SlicePrefix string
 	// WitnessUnit is the witness's unit name.
 	WitnessUnit string
+	// DaemonUnit is the daemon's service unit.
+	DaemonUnit string
+	// HomeUnit is the home's service unit.
+	HomeUnit string
+	// LauncherUnit is the root launcher's service unit.
+	LauncherUnit string
+	// LauncherSocket is the socket unit that activates LauncherUnit.
+	LauncherSocket string
 }
 
 // HolderUser returns the holder account of lead number n, 1 to 99: the holder
