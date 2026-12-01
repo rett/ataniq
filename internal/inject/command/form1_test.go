@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,6 +155,31 @@ func init() {
 		sameSnap(t, "restore of the form-1 fixture", snap(live), snap(r))
 		if len(j.recs) != 0 {
 			t.Fatalf("the restore wrote %d records", len(j.recs))
+		}
+		rd, err := RestoreDesk(testLimits(), j, recs, DeskParts{Gate: &fakeGate{}, Texts: newTexts()}, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameSnap(t, "desk restore of the form-1 fixture", snap(live), snap(rd))
+		if len(j.recs) != 0 {
+			t.Fatalf("the desk restore wrote %d records", len(j.recs))
+		}
+		// A v 2 inserted into one record of the old form fails both restores.
+		for _, k := range []int{1, 5, 17} {
+			bad := strings.Replace(string(lines[k]), `{"seq":`+strconv.Itoa(k+1)+`,`, `{"seq":`+strconv.Itoa(k+1)+`,"v":2,`, 1)
+			var rec Record
+			if err := json.Unmarshal([]byte(bad), &rec); err != nil || rec.V != 2 {
+				t.Fatalf("line %d with v 2: %v", k+1, err)
+			}
+			changed := append([]Record(nil), recs...)
+			changed[k] = rec
+			var re *RestoreError
+			if _, err := Restore(testLimits(), &fakeJournal{}, changed, end); !errors.As(err, &re) || re.Seq != uint64(k+1) {
+				t.Errorf("Restore with v 2 on record %d: %v", k+1, err)
+			}
+			if _, err := RestoreDesk(testLimits(), &fakeJournal{}, changed, DeskParts{Gate: &fakeGate{}, Texts: newTexts()}, end); !errors.As(err, &re) || re.Seq != uint64(k+1) {
+				t.Errorf("RestoreDesk with v 2 on record %d: %v", k+1, err)
+			}
 		}
 	})
 

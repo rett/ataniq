@@ -89,6 +89,14 @@ func (s *fakeTexts) List() ([]string, error) {
 	return out, nil
 }
 
+func (s *fakeTexts) copy() *fakeTexts {
+	c := newTexts()
+	for k, v := range s.m {
+		c.m[k] = v
+	}
+	return c
+}
+
 // fakeGate answers the dispatch gate: the programmed verdict, or answer when
 // it is set. mu, when set, stands for the control mutex.
 type fakeGate struct {
@@ -127,6 +135,18 @@ func newDesk(t *testing.T) *deskRig {
 	}
 	r.m = m
 	return r
+}
+
+// restore restores the rig's journal into a new machine over the same fakes.
+func (r *deskRig) restore(t *testing.T, now time.Time) *deskRig {
+	t.Helper()
+	n := &deskRig{j: &fakeJournal{}, texts: r.texts, gate: r.gate}
+	m, err := RestoreDesk(testLimits(), n.j, r.j.recs, DeskParts{Gate: r.gate, Texts: r.texts}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.m = m
+	return n
 }
 
 // v2 is the target v2 of a target in these tests.

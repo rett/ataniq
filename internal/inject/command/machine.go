@@ -95,7 +95,8 @@ type Machine struct {
 	rates   map[string][]time.Time
 	blocked map[string]bool // a blocked spell has been announced for the target
 
-	parts *DeskParts // nil on a machine made by New or Restore
+	parts     *DeskParts // nil on a machine made by New or Restore
+	textsLeft []string   // ids whose side text removal failed, oldest first
 }
 
 // New returns an empty Machine that writes to journal. It returns an error
@@ -125,7 +126,8 @@ func (m *Machine) Limits() Limits { return m.limits }
 
 // commit stamps the record with the next sequence number, checks that it
 // follows the state machine, appends it and, only when the append succeeded,
-// applies it.
+// applies it. When the record ends a desk send, its side text is removed after
+// the record is durable.
 func (m *Machine) commit(r Record) error {
 	r.Seq = m.seq + 1
 	if err := m.check(r); err != nil {
@@ -134,8 +136,16 @@ func (m *Machine) commit(r Record) error {
 	if err := m.journal.Append(r); err != nil {
 		return &JournalError{Seq: r.Seq, Err: err}
 	}
+	ends := ""
+	if c := m.cmds[r.ID]; c != nil && c.desk != nil && r.Type == "" && r.From != "" && r.From != r.To &&
+		(r.To == StateDelivered || r.To == StateRefused || r.To == StateResolved) {
+		ends = c.id
+	}
 	m.seq = r.Seq
 	m.apply(r)
+	if ends != "" {
+		m.dropText(ends)
+	}
 	return nil
 }
 

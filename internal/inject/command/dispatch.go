@@ -358,11 +358,17 @@ func (m *Machine) ConfirmDelivery(id, evidence string, now time.Time) error {
 //     one head per target is refused by a call, so a command behind it gets a
 //     chance to be dispatched before the next tick.
 //
+// Before those steps it tries again to remove the side texts whose removal
+// failed (View.TextsLeft); that writes no record.
+//
 // Tick never dispatches and never resends, and it never moves an uncertain
 // command or ends a hold. A queue that is held keeps its queued head: the head
 // is not tried, so it is not refused as not idle. It stops at the first journal
 // error and returns it with the records written so far.
 func (m *Machine) Tick(now time.Time) ([]Record, error) {
+	if m.parts != nil {
+		m.retryTexts()
+	}
 	var done []Record
 	step := func(r Record) error {
 		if err := m.commit(r); err != nil {

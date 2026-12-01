@@ -123,6 +123,9 @@ type View struct {
 	// Targets lists the targets that have commands in their queue or a hold, by
 	// name.
 	Targets []TargetView
+	// TextsLeft are the ids of ended desk sends whose side text could not be
+	// removed yet, oldest first; Tick retries them.
+	TextsLeft []string
 }
 
 // View returns a copy of the queues. Ended commands are not in it; Command
@@ -148,6 +151,7 @@ func (m *Machine) View() View {
 		}
 		v.Targets = append(v.Targets, tv)
 	}
+	v.TextsLeft = append([]string(nil), m.textsLeft...)
 	return v
 }
 

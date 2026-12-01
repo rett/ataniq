@@ -127,14 +127,27 @@
 // binding with the digest and size of the text, and no text. Every other
 // record has no v and is written byte for byte as before, so an old journal
 // replays as it is (testdata/journal-form1.jsonl). Restore refuses a journal
-// with a form-2 record. The checks of every record, live or restored, refuse a
-// record of the wrong form, a desk member anywhere but on the creation of a
-// desk send, and text on a form-2 record.
+// with a form-2 record; RestoreDesk takes both forms and refuses a record of
+// the wrong form, a desk member anywhere but on the creation of a desk send, and
+// text on a form-2 record.
 //
 // Side texts. The text of a desk send is never in the journal and never in the
-// machine's memory: it is in a TextStore, put before the accepted record, and
-// read and checked against its digest and size before every dispatch. The
-// queue byte cap counts a desk send by its size.
+// machine's memory: it is in a TextStore, put before the accepted record,
+// read and checked against its digest and size before every dispatch, and
+// removed after the record that ends the send is durable: delivered, refused,
+// or resolved for any reason. So the text of a desk send that has ended is deleted. A
+// failed removal never undoes the record: the id is kept and retried by every
+// Tick (View.TextsLeft), and what is left after a restart is swept by
+// RestoreDesk. A text found missing or changed resolves the send as text-lost;
+// nothing is sent. The queue byte cap counts a desk send by its size.
+//
+// No resend. An uncertain desk send is decided as delivered or dropped like
+// any command, but never sent again through Resolve (desk-no-resend): the
+// owner sends again through a new admission. Nothing is resent by itself.
+//
+// RestoreDesk replays as Restore does and makes the same completions; then a
+// queued desk send whose text is missing or changed is resolved as text-lost,
+// and every stored text that no live desk send needs is removed.
 //
 // This package is provisional and unqualified: it is built from recorded
 // sessions of one version per runtime and has no live qualification yet.

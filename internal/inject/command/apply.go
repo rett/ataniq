@@ -64,6 +64,8 @@ func (m *Machine) check(r Record) error {
 			return errors.New("a command sent again carries the operator's decision")
 		case old == nil:
 			return fmt.Errorf("sent again from unknown command %q", r.Of)
+		case old.desk != nil:
+			return fmt.Errorf("desk send %q is never sent again", r.Of)
 		case old.state != StateUncertain:
 			return fmt.Errorf("sent again from command %q, which is %s", r.Of, old.state)
 		case old.target.String() != r.Target || old.sender.String() != r.Sender || old.kind != r.Kind:
@@ -159,6 +161,11 @@ func (m *Machine) check(r Record) error {
 			}
 		default:
 			return fmt.Errorf("uncertain with reason %q", r.Reason)
+		}
+	case r.From == StateQueued && r.To == StateResolved && r.Reason == ReasonTextLost:
+		// The text of a queued desk send was found missing or changed.
+		if c.desk == nil || r.Operator != "" || r.Replacement != "" || r.EvidenceKind != "" {
+			return errors.New("only a desk send loses its text, with no operator, replacement or evidence")
 		}
 	case r.From == StateQueued && r.To == StateResolved:
 		// An operator withdraws a queued command of a held queue.

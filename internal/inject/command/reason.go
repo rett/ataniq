@@ -42,6 +42,14 @@ const (
 	ReasonBadBinding Reason = "bad-binding"
 )
 
+// Reasons of desk sends only, on form-2 records.
+const (
+	// ReasonTextLost: the side text of a desk send is missing or does not
+	// match the digest and size of its creation record; the send is resolved
+	// and never sent.
+	ReasonTextLost Reason = "text-lost"
+)
+
 // Reasons for a command refused after it was admitted.
 const (
 	// ReasonNotIdle: the guard never found the lead idle within the queue
@@ -145,4 +153,7 @@ const (
 	// command's current number: late information arrived after the operator
 	// looked.
 	ReasonNotesChanged Reason = "notes-changed"
+	// ReasonDeskNoResend: Resolve with DecisionResend for a desk send. A desk
+	// send is never sent again; the owner sends again through a new admission.
+	ReasonDeskNoResend Reason = "desk-no-resend"
 )

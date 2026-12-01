@@ -230,7 +230,7 @@ func (m *Machine) SubmitDesk(msg Message, b DeskBinding, now time.Time) (Admissi
 		Kind: msg.Kind, To: StateAccepted, Desk: deskRecord(b, text),
 	}
 	if err := m.commit(rec); err != nil {
-		_ = m.parts.Texts.Remove(msg.ID)
+		m.dropText(msg.ID)
 		return Admission{}, err
 	}
 	adm := Admission{ID: msg.ID, Target: msg.To, Header: HeaderLine(msg.ID, msg.From, msg.Kind), Text: text}
@@ -312,6 +312,15 @@ func (c *command) bytes() int {
 	return len(c.text)
 }
 
+// live reports whether c is a desk send whose text is still needed.
+func (c *command) live() bool {
+	switch c.state {
+	case StateAccepted, StateQueued, StateDispatching, StateUncertain:
+		return c.desk != nil
+	}
+	return false
+}
+
 // DeskView is the binding of a desk send with the digest and size of its
 // text, and never the text.
 type DeskView struct {
@@ -320,17 +329,56 @@ type DeskView struct {
 	Size    int
 }
 
+// RestoreDesk is Restore for a machine with desk parts. It replays the records
+// as Restore does and makes the same completions. Then, each as a new record
+// stamped now, a queued desk send whose text is missing or does not match its
+// record is resolved as text-lost. Last it sweeps the text store: every text
+// whose id is not a desk send that is accepted, queued, dispatching or
+// uncertain is removed. A store error other than a missing text fails the
+// restore with that error and no machine.
+func RestoreDesk(limits Limits, journal Journal, records []Record, parts DeskParts, now time.Time) (*Machine, error) {
+	m, err := NewDesk(limits, journal, parts)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.replay(records); err != nil {
+		return nil, err
+	}
+	if err := m.complete(now); err != nil {
+		return nil, err
+	}
+	for _, key := range m.targetKeys() {
+		for _, c := range append([]*command(nil), m.queues[key]...) {
+			if c.desk == nil || c.state != StateQueued {
+				continue
+			}
+			if err := m.loseIfLost(c, now); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := m.sweepTexts(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // deskDispatch is the part of BeginDispatch for a queued desk send at the
 // head: it reads the text and checks it against its record. A text that is
-// missing or does not match, and any error of the store, is returned and
-// nothing is written.
+// missing or does not match resolves the send as text-lost, and the call is
+// refused with ReasonTextLost; any other store error is returned and nothing
+// is written.
 func (m *Machine) deskDispatch(head *command, now time.Time) (string, error) {
 	text, lost, err := m.sideText(head)
 	if err != nil {
 		return "", err
 	}
 	if lost != "" {
-		return "", fmt.Errorf("command: desk send %q: %s", head.id, lost)
+		ref, err := m.loseText(head, lost, now)
+		if err != nil {
+			return "", err
+		}
+		return "", ref
 	}
 	return text, nil
 }
