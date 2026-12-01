@@ -40,7 +40,9 @@ is not a clean absolute path, and otherwise at exit 10 with the line
 nothing was read`. So the daemon stays read-only in every build: managed mode
 will make it manage leads only once a later change composes it and the owner
 has signed the activation record (see [the managed configuration and the
-activation record](#the-managed-configuration-and-the-activation-record)).
+activation record](#the-managed-configuration-and-the-activation-record)). The
+owner's command of that record, `ataniqd activation check`, only reads and
+prints.
 
 **The exception is canary mode.** In a build with the `ataniq_canary` tag, and
 only under `ataniqd run --canary CONFIG`, the daemon serves five more
@@ -79,7 +81,7 @@ imports the injection library's message rules.
 
 | Package or command | What it is | What the daemon does with it today |
 | --- | --- | --- |
-| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run`, `status`, `version`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
+| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, which every build refuses), `status`, `version` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
 | [`internal/leaddaemon`](../internal/leaddaemon/doc.go) | Start-up order, shutdown, exit codes, the status handler and the status client. | All of it. |
 | [`internal/clientapi`](../internal/clientapi/doc.go) | The client protocol `ataniq.client/1`: socket, server, client. | Serves `hello` and `status`. |
 | [`internal/leadregistry`](../internal/leadregistry/doc.go) | The durable journal of lead roles. | Opens it and reads it. The reconcile at start writes what it finds about a role; nothing defines a role or launches one. |
@@ -124,6 +126,7 @@ ataniqd run [--state-dir DIR] [--runtime-dir DIR] [--owner-channel [--seat-gate 
 ataniqd run --managed CONFIG
 ataniqd status [--socket PATH] [--json]
 ataniqd version
+ataniqd activation check
 ataniqd seat-gate init|pins [--state-dir DIR]
 ataniqd genesis list [--state-dir DIR]
 ataniqd genesis handoff TAG [--state-dir DIR]
@@ -240,6 +243,8 @@ completed. It writes no log file.
 | 0 | Done: clean shutdown, or `status` was answered. |
 | 1 | A failure with no code of its own: a `status` call that timed out, or an unsupported platform. |
 | 2 | Usage: the command line is not valid; also `run --managed` in a tagged build or with another flag of `run`. |
+| 3 | `activation check`: no activation record is installed (`activation off reason absent`). |
+| 4 | `activation check`: the record, its signature or its signer pin is not valid or not trusted (`activation invalid reason DETAIL`). |
 | 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2); also `run --managed` in any other build (`managed-not-ready`). |
 | 11 | State folder: cannot be made, not the caller's, or open to group or others. |
 | 12 | The daemon lock is held by another process. |
@@ -344,6 +349,40 @@ regular file with one link. The config's state folder must not hold the root
 marker of a scratch or canary root (`scratch-root.json` or `canary-root.json`,
 whatever its kind); a place of the marker that cannot be checked is a refusal
 too. Managed mode never runs as root, and runs only as `daemon_uid`.
+
+### The activation record
+
+Managed mode stays off until the owner signs a managed activation record for
+this host. The record, its signature and its signer pin are at fixed root-owned
+paths of the build's layout, never named by a flag or by the config: in a
+release build `/etc/ataniq/managed-activation.json`,
+`/etc/ataniq/managed-activation.json.sig` and `/etc/ataniq/activation-signers`.
+The record file is one line of canonical JSON (RFC 8785) and exactly one final
+LF, at most 16 KiB. The signature is an SSHSIG over the exact file bytes in the
+namespace `ataniq.managed.activation.v1`, and the pin holds exactly one
+`ssh-ed25519` key line limited to that namespace. A record that is not there is
+`off`; anything else that is wrong (an untrusted owner or mode, a link, a
+damaged or non-canonical file, a signature that does not verify) is
+`invalid`.
+
+`ataniqd activation check` takes no flag and no argument. It reads and verifies
+the installed record, as the daemon's own reader does, and prints one line on
+standard output:
+
+```text
+activation ok epoch N sha256 HEX digest W1 W2 W3 W4 W5 W6 W7 W8
+activation off reason absent
+activation invalid reason DETAIL
+```
+
+It exits 0, 3 or 4 respectively. Only a record whose signature verified prints
+`ok`. `HEX` is the plain SHA-256 of the verified file bytes, the value
+`sha256sum` printed at signing. The eight words are the activation digest (the
+SHA-256 of `ataniq.managed.activation.v1`, one NUL byte and the file bytes) as
+the owner reads it: the first eight bytes of the digest, each the index of a
+word in the 256-word list of the seat fingerprint, lower case and one space
+apart. In a dev launch build the command reports the hand-written waiver the
+same way.
 
 ## The owner channel (tagged build only)
 

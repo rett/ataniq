@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/leaddaemon"
 	"ataniq/internal/leadunit"
 )
@@ -52,6 +53,10 @@ func newManagedRig(t *testing.T) *managedRig {
 	r.readManagedConfig = func(string) (managedConfig, error) {
 		r.seamCalls["readManagedConfig"]++
 		return managedConfig{}, errors.New("the test's config reader")
+	}
+	r.loadActivation = func() activation.State {
+		r.seamCalls["loadActivation"]++
+		return activation.State{Status: activation.Invalid}
 	}
 	return r
 }
@@ -274,7 +279,7 @@ func TestManagedFlags(t *testing.T) {
 	})
 
 	t.Run("UsageNamesManaged", func(t *testing.T) {
-		for _, want := range []string{"run --managed CONFIG", "managed-not-ready", "read-only", "no flag"} {
+		for _, want := range []string{"run --managed CONFIG", "activation check", "managed-not-ready", "read-only", "no flag"} {
 			if !strings.Contains(usage, want) {
 				t.Errorf("the usage lacks %q", want)
 			}

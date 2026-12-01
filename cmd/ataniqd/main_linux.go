@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/leaddaemon"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadunit"
@@ -32,6 +33,7 @@ const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ` + identityUsage + `
        ataniqd status [--socket PATH] [--json]
        ataniqd version
+       ` + activationUsage + `
 
 This build is read-only. The daemon answers hello and status; it starts,
 stops and manages no unit and defines no lead, and no flag changes that.
@@ -58,6 +60,10 @@ managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
            --managed CONFIG   managed mode, whose roots and mode are the
                               config's (no other flag is taken with it);
                               refused in this build, see above
+  activation check  read and verify the installed activation record and
+                    print one line, activation ok epoch N sha256 HEX
+                    digest WORDS (exit 0), activation off reason absent
+                    (exit 3) or activation invalid reason DETAIL (exit 4)
   status   ask a running daemon for its status
            --socket PATH      default $XDG_RUNTIME_DIR/ataniq/daemon.sock
            --json             print the status result as JSON
@@ -83,8 +89,11 @@ type app struct {
 	// The seams of managed mode. Each is nil in production and read through
 	// one accessor that falls back to the real function, so a test counts
 	// its calls. readManagedConfig reads the managed configuration
-	// (managedConfigReader, managed_config_linux.go).
+	// (managedConfigReader, managed_config_linux.go); loadActivation reads
+	// the installed activation record (activationReader,
+	// activation_cmd_linux.go).
 	readManagedConfig func(path string) (managedConfig, error)
+	loadActivation    func() activation.State
 }
 
 func main() {
@@ -140,6 +149,8 @@ func (a *app) run(args []string) int {
 		return a.projectHomeCmd(args[1:])
 	case "identity":
 		return a.identityCmd(args[1:])
+	case "activation":
+		return a.activationCmd(args[1:])
 	case "run":
 		return a.runCmd(args[1:])
 	case "status":
