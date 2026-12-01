@@ -166,22 +166,26 @@ func buildManagedView(authority, dir string, caps clientapi.TargetCapabilities, 
 			return View{}, false
 		}
 		seenTarget[row.Target] = true
-		// The epoch of a lead never launched is not known, and the two
-		// facts must agree: an epoch is at least 1 exactly when launched.
-		if row.Launched != (row.LaunchEpoch > 0) || seenProject[row.ProjectID] || len(v.Projects) >= MaxProjects {
+		// A lead never launched has no launch, and a launch a row names
+		// must be a launch: an epoch of at least 1 and a 128-bit intent.
+		if (row.Launch != nil && !row.Launch.Valid()) || seenProject[row.ProjectID] || len(v.Projects) >= MaxProjects {
 			v.Homes[0].LeftOut++
 			continue
 		}
 		seenProject[row.ProjectID] = true
 		v.Homes[0].Capabilities[row.Target] = slices.Clone(ops)
+		var epoch uint64
+		if row.Launch != nil {
+			epoch = row.Launch.Epoch
+		}
 		lead := Entry{
 			ID:            idOf("lead", authority, row.ProjectID, row.LeadRole),
 			Kind:          KindLead,
 			Name:          clean(row.LeadRole),
 			Project:       clean(row.ProjectID),
 			State:         EntryUnknown,
-			Epoch:         row.LaunchEpoch,
-			NeverLaunched: !row.Launched,
+			Epoch:         epoch,
+			NeverLaunched: row.Launch == nil,
 			Target:        row.Target,
 		}
 		if row.ConversationAvailable {

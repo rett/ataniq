@@ -119,8 +119,12 @@
 // Each row carries the assigned lead's target ID, also present in hello.
 // Use its display name for presentation and compare the target ID in full.
 // A changed directory can invalidate the list target and require a new hello.
-// A row's Launched is false for a lead never launched; its LaunchEpoch is then
-// a placeholder 0 and not an epoch.
+// A lead's target (prefix "lead2/") names its authority, project, role and the
+// generation and binding ID of the home's row: a relaunch keeps it and an
+// ownership commit changes it. A row's Launch is the current launch, epoch and
+// intent, whose [DirectoryLaunch.ID] is the opaque launch ID; it is null for a
+// lead never launched. A row not confirmed by a fresh snapshot of the home has
+// Stale set and a word in StaleReason.
 //
 // [ManagedClient] is the client side over a stream the caller opened: it
 // sends version 2 only, with the limits and error mapping of [Client], and it
