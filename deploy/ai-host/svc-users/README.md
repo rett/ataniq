@@ -51,7 +51,7 @@ socket unit are in place. Agents never run `--check`; they run only
 
 ## Steps
 
-### 1. Self-test (optional)
+### A. Self-test (optional)
 
 Do, as the everyday user, in the checkout:
 `sh deploy/ai-host/svc-users/svc-users.sh --self-test`
@@ -71,7 +71,7 @@ refused), applies a patch in memory and writes nothing.
 If it does not work: a `FAIL` line names the case and shows what it expected and
 what it got.
 
-### 2. Check
+### B. Check
 
 Do, as root: `/bin/sh /root/svc-users-new/svc-users.sh --check`
 
@@ -90,13 +90,13 @@ The check reads the host once into the listing, and then judges only the
 listing. It never prints the password field of an account, nor the home folder
 or the comment of an account, which can hold private names.
 
-### 3. Fix, then check again
+### C. Fix, then check again
 
 Fix each finding by hand, from its step below, and run the check again until it
 is clean. A stop means the check could not see everything: a run with a stop is
 never clean (exit 3), whatever else it says.
 
-### 4. Check again once the home and the daemon have started
+### D. Check again once the home and the daemon have started
 
 The gate socket of the home exists only after the home has been enrolled and has
 first started, and the daemon makes nothing until it runs. So the first check at
@@ -107,6 +107,18 @@ daemon have first started (after enrollment), do, as root:
 With `--require-sockets` an absent socket is a stop (step 52) instead of a note,
 so a clean run says every socket is there with the owner, group and mode of the
 layout.
+
+### E. Answer a polkit stop (`--polkit-read`)
+
+When the check stops on a polkit rule file that mentions systemd1 and names no
+Ataniq account (step 53), it prints the file's SHA-256. Read the file as root.
+If it grants nothing to a service or desk account, answer with that digest, as
+root:
+`/bin/sh /root/svc-users-new/svc-users.sh --check --polkit-read SHA256`
+(once for each file; the option can be repeated). The answer is for that exact
+content: a digest that matches no file that needs one is only a note, and the
+stop stays for any other file. It never makes the check accept a rule that
+mentions an Ataniq account.
 
 ## The listing
 
@@ -236,6 +248,43 @@ root-owned with mode 0440 and a holder's group, and `ctl/` belongs to a holder,
 with group `ataniqd` and mode 2750; `hook/STEM` belongs to a holder, with that
 project's workload group and mode 2750. Any other name under `holder/` or
 `hook/`, or in a launch folder, is a finding.
+
+### Units, polkit and Yama (section 3.6 and N4)
+
+The launcher starts managed units as transient units it makes itself, named
+`ataniq-m2-` and 32 hex digits, `-holder.service` or `-workload.service`. The
+system manager takes such a name from nowhere else: no other writer may be able
+to make or pull in one. The check reads the system unit search paths
+(`/etc/systemd/system` with its `system.control` and `system.attached`, the same
+under `/run`, `/run/systemd/system`, the generator folders, `/usr/local/lib`,
+`/usr/lib` and `/lib` `systemd/system`) down to two levels, and
+`/run/systemd/transient`, where it leaves out only the launcher's own regular
+files. It refuses:
+
+- a unit file, or a `.service.d` drop-in folder, named `ataniq-m2-...`;
+- a prefix drop-in, `ataniq-.service.d` or `ataniq-...-.service.d` (such as
+  `ataniq-m2-.service.d`);
+- a link named `ataniq-m2-...`, or a link whose target names `ataniq-m2-`
+  (in a `.wants` or `.requires` folder too).
+
+A global drop-in (a file under a `service.d` folder) applies to every service;
+the allow-list of drop-ins the launcher accepts is the launcher's own check, so
+here it is only a note.
+
+Polkit: the check reads each file of `/etc/polkit-1/rules.d`,
+`/usr/share/polkit-1/rules.d`, `/usr/local/share/polkit-1/rules.d` and
+`/etc/polkit-1/localauthority`, and records its SHA-256 and whether it mentions
+`org.freedesktop.systemd1` and `ataniq`. A file that mentions `ataniq` is refused
+(PolkitManageUnitsGrant), whether or not it mentions systemd1. A file that mentions `org.freedesktop.systemd1` and no
+Ataniq account is a stop: the check cannot judge JavaScript. You read it, and
+answer with `--polkit-read SHA256` (step E below).
+
+Yama: `kernel.yama.ptrace_scope` must be 2 or more, or the unprivileged user of
+a service can read another process's memory; no Yama in the kernel is below 2
+too. The home, the daemon and the launcher need no unprivileged ptrace, so level
+2 breaks none of them: they signal and inspect their units by cgroup and pidfd,
+not by tracing. A debugger on an AI host then needs root. Nothing else of the
+host is checked for a need of unprivileged ptrace: that is yours to know.
 
 ## What each finding means
 
@@ -412,7 +461,12 @@ manager as this layout says. Either the socket is not owned by root with group
 `ataniq-desk` and mode 0660, or the unit `/etc/systemd/system/ataniqd-desk.socket`
 is missing or does not set `ListenStream` to the desk path, `SocketUser` to
 `root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660` and
-`FileDescriptorName` to `ataniq-desk`. Fix the unit as root, and have the system
+`FileDescriptorName` to `ataniq-desk`. The same finding names a drop-in folder
+(`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit path, and a copy
+or a link of either socket unit in a path systemd reads before
+`/etc/systemd/system` (`system.control`, `transient`, `generator.early`): any of
+them can change what the unit sets, and the check reads only the unit in
+`/etc/systemd/system`. Fix the unit as root, and have the system
 manager make the socket again. A socket the daemon made itself is refused by the
 daemon too: it serves desk only on the descriptor the system manager passes.
 
@@ -427,6 +481,37 @@ and have root retire its folders.
 folder, is none the launcher makes (a name that is not `ataniq-m2-` and 32 hex
 digits, or a file that is not `launch.record`, `peer` or `ctl`). Look at it as
 root, and remove it.
+
+**41. M2UnitFileOnDisk.** A unit file, or a drop-in folder, named `ataniq-m2-...`
+stands in a system unit search path (or among the transient units, and is not one
+of the launcher's own). The launcher starts these names only as transient units it
+makes itself, so a file on disk is another way to start or change one. Read it as
+root, find out who put it there, and remove it.
+
+**42. M2PrefixDropIn.** A prefix drop-in folder (`ataniq-.service.d`, or
+`ataniq-...-.service.d` such as `ataniq-m2-.service.d`) stands in a unit search
+path. It would add settings to every unit whose name starts so, the managed units
+included. Read it as root and remove it.
+
+**43. M2Alias.** A link named `ataniq-m2-...`, or a link whose target names an
+`ataniq-m2-` unit, stands in a unit search path (in a `.wants` or `.requires`
+folder too). An alias gives a managed unit a second name, or pulls it in. Remove
+the link as root.
+
+**44. PolkitManageUnitsGrant.** A polkit rule file names an Ataniq account or
+group (`ataniq` anywhere in it), with or without `org.freedesktop.systemd1`, so
+it may grant `manage-units` to a service or desk account, which then starts
+units without root: a rule that answers yes for every action of `ataniqd`, or a
+`.pkla` entry with `Action=*` for an Ataniq group, grants it without ever
+naming systemd1. Read the file as root, and remove the grant or the file. The
+check refuses every such file, even one that denies: a rule file about `ataniq`
+belongs to nobody on this layout.
+
+**45. YamaBelowTwo.** `kernel.yama.ptrace_scope` is below 2, or Yama is not in the
+kernel. At 0 or 1 a process can read the memory of another process of its user.
+Set it to 2 in a file of `sysctl.d`, as the install says (the home, the daemon and
+the launcher need no unprivileged ptrace), and read the file again with the
+system's own tools.
 
 **46. ListingLineUnparsed (stop).** A line of the listing has a shape this check
 does not know, so it could not read the host whole. Read the line it names. If
@@ -458,6 +543,32 @@ cannot say the host is clean. Judge one instance at a time.
 the check with `--require-sockets`, which says the home and the daemon have
 started. Start them as the install says, wait until they run, and run the check
 again; or run it without `--require-sockets`, when the socket is not due yet.
+
+**53. PolkitUnjudgedRuleStops (stop).** A polkit rule file mentions
+`org.freedesktop.systemd1` and names no Ataniq account. The check cannot judge
+JavaScript, so it stops and prints the file's SHA-256. Read the file as root. If
+it grants nothing to a service or desk account, run the check again with
+`--polkit-read SHA256` and that digest (step E); the answer turns only that exact
+file content into a note, so a changed file stops again. If it does grant
+something, remove the grant.
+
+## What the check does not do
+
+- It reads text. It does not run polkit, and it cannot judge a rule written in
+  JavaScript: a file that mentions systemd1 and no Ataniq account is a stop that
+  waits for your answer (step 53).
+- It checks one instance (stage 1). More than one instance file is a stop (step
+  51).
+- It looks at the files and folders as they are, not at what is running: it
+  starts, stops and queries nothing, so it cannot say that a unit loaded in
+  memory matches its file, or that a process holds a descriptor.
+- The allow-list of global drop-ins that the launcher accepts is the launcher's
+  own check; here a global drop-in is only a note.
+- The rules of the desk account itself (its shell, keys, sshd settings, session
+  end, `cron` and `at` deny, the persistent Yama setting) are the desk kit's.
+- The home, the daemon and the launcher need no unprivileged ptrace, so Yama
+  level 2 breaks none of them; whether anything else on the host needs one is
+  yours to know.
 
 ## Exit status
 

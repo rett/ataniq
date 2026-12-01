@@ -79,11 +79,17 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
 	{"AbsentSocketRequired", "AbsentSocketIsNoteUnlessRequired", true, []string{"absent-socket-required"}},
+	{"M2UnitFileOnDisk", "M2UnitFileOnDisk", false, []string{"m2-unit-file-on-disk", "m2-unit-dropin-folder", "m2-transient-not-ours"}},
+	{"M2PrefixDropIn", "M2PrefixDropIn", false, []string{"m2-prefix-dropin", "m2-prefix-dropin-short"}},
+	{"M2Alias", "M2Alias", false, []string{"m2-alias", "m2-alias-wants"}},
+	{"PolkitManageUnitsGrant", "PolkitManageUnitsGrant", false, []string{"polkit-manage-units-grant", "polkit-ataniq-account-any-action", "polkit-pkla-ataniq-group"}},
+	{"YamaBelowTwo", "YamaBelowTwo", false, []string{"yama-below-two", "yama-missing"}},
+	{"PolkitUnjudgedRuleStops", "PolkitUnjudgedRuleStops", true, []string{"polkit-unjudged-rule", "polkit-read-other-digest"}},
 	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
 	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing"}},
 	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
@@ -145,7 +151,7 @@ func svcUsersLines(s string, prefixes ...string) []string {
 	return out
 }
 
-var svcUsersKindLine = regexp.MustCompile(`^(finding|stop): ([A-Za-z]+): `)
+var svcUsersKindLine = regexp.MustCompile(`^(finding|stop): ([A-Za-z0-9]+): `)
 
 // svcUsersKinds returns the kinds of the finding and stop lines of a report.
 func svcUsersKinds(report string) []string {
@@ -224,7 +230,17 @@ func svcUsersCheckCase(t *testing.T, sc svcUsersCase, c string) {
 	if exit != fmt.Sprint(want) || !strings.HasSuffix(out, "\nexit: "+exit+"\n") {
 		t.Errorf("%s: expected.txt says exit %q, the report ends %q", c, exit, out[max(0, len(out)-12):])
 	}
-	got := svcUsersLines(out, "finding: ", "stop: ", "note: ")
+	// The notes the clean report has too are not the case's.
+	clean, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range svcUsersLines(out, "finding: ", "stop: ", "note: ") {
+		if !strings.Contains("\n"+string(clean), "\n"+l+"\n") {
+			got = append(got, l)
+		}
+	}
 	if !slices.Equal(got, lines) {
 		t.Errorf("%s: the report's finding, stop and note lines differ from expected.txt:\n got  %q\n want %q", c, got, lines)
 	}
@@ -252,6 +268,8 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("NoPairIsANote", svcUsersNoPairIsANote)
 	t.Run("AbsentFilesAreNotes", svcUsersAbsentFilesAreNotes)
 	t.Run("AbsentSocketIsNoteUnlessRequired", svcUsersAbsentSocket)
+	t.Run("PolkitReadAnswerMatchesDigest", svcUsersPolkitReadAnswer)
+	t.Run("GlobalDropinIsANote", svcUsersGlobalDropinIsANote)
 	t.Run("TreeListing", svcUsersTreeListing)
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
@@ -519,6 +537,53 @@ func svcUsersAbsentSocket(t *testing.T) {
 	}
 }
 
+var svcUsersPolkitSha = regexp.MustCompile(`--polkit-read ([0-9a-f]{64})`)
+
+// --polkit-read answers for one exact digest: it turns that stop into a note;
+// an answer for another digest leaves the stop; and it never makes the check
+// accept a rule file that mentions an Ataniq account.
+func svcUsersPolkitReadAnswer(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcUsersDir, "self-test", "polkit-unjudged-rule")
+	out, code := svcUsersRun(t, "--self-test", "--fixtures", dir)
+	m := svcUsersPolkitSha.FindStringSubmatch(out)
+	if code != 3 || m == nil || !strings.Contains(out, "stop: PolkitUnjudgedRuleStops: ") {
+		t.Fatalf("without an answer: exit %d\n%s", code, out)
+	}
+	sha := m[1]
+	out, code = svcUsersRun(t, "--self-test", "--fixtures", dir, "--polkit-read", sha)
+	if code != 0 || strings.Contains(out, "stop: ") || !strings.Contains(out, "\nnote: /etc/polkit-1/rules.d/60-other.rules (SHA-256 "+sha+") mentions org.freedesktop.systemd1, names no Ataniq account, and you read it") {
+		t.Errorf("with the answer: exit %d\n%s", code, out)
+	}
+	// The answer is for that digest alone: one digit off, or twice (the
+	// second for nothing), or another file's.
+	other := sha[:63] + "0"
+	if sha[63] == '0' {
+		other = sha[:63] + "1"
+	}
+	out, code = svcUsersRun(t, "--self-test", "--fixtures", dir, "--polkit-read", other)
+	if code != 3 || !strings.Contains(out, "stop: PolkitUnjudgedRuleStops: ") || !strings.Contains(out, "\nnote: --polkit-read "+other+" matches no polkit rule file that needs an answer\n") {
+		t.Errorf("with another digest: exit %d\n%s", code, out)
+	}
+	out, code = svcUsersRun(t, "--self-test", "--fixtures", dir, "--polkit-read", other, "--polkit-read", sha)
+	if code != 0 || strings.Contains(out, "stop: ") {
+		t.Errorf("with two answers: exit %d\n%s", code, out)
+	}
+	grant := filepath.Join(root(t), svcUsersDir, "self-test", "polkit-manage-units-grant")
+	out, code = svcUsersRun(t, "--self-test", "--fixtures", grant, "--polkit-read", strings.Repeat("c1", 32))
+	if code != 1 || !strings.Contains(out, "finding: PolkitManageUnitsGrant: ") {
+		t.Errorf("an answer for a rule that names an Ataniq account: exit %d\n%s", code, out)
+	}
+	// The answered case of the folder is the same run, from its args.txt.
+	svcUsersNote(t, "polkit-read-answered", "/etc/polkit-1/rules.d/60-other.rules (SHA-256 "+strings.Repeat("d2", 32)+") mentions org.freedesktop.systemd1, names no Ataniq account, and you read it with --polkit-read", "--polkit-read", strings.Repeat("d2", 32))
+}
+
+// A global drop-in is a note: the launcher's allow-list is the launcher's own
+// check.
+func svcUsersGlobalDropinIsANote(t *testing.T) {
+	svcUsersNote(t, "global-dropin-note", "a global drop-in applies to every service: /etc/systemd/system/service.d/20-extra.conf (the launcher's allow-list of drop-ins, N2 section 3.3, is for the launcher's own check)")
+}
+
 // The self-test, the one case and the tree listing write nothing: the kit's
 // folder is unchanged and the run's TMPDIR stays empty.
 func svcUsersSelfTestWritesNothing(t *testing.T) {
@@ -577,7 +642,7 @@ func svcUsersEveryKindHasACase(t *testing.T) {
 	svcUsersUnprivileged(t)
 	_, stops, order := svcUsersKindTable(t)
 	tripped := map[string]bool{}
-	named := map[string]bool{"clean": true, "no-pair": true, "absent-socket": true, "daemon-only-file-absent": true, "launcher-state-absent": true}
+	named := map[string]bool{"clean": true, "no-pair": true, "absent-socket": true, "daemon-only-file-absent": true, "launcher-state-absent": true, "polkit-read-answered": true, "global-dropin-note": true}
 	for _, sc := range svcUsersCases {
 		if _, ok := stops[sc.kind]; !ok {
 			t.Errorf("subtest %s names the kind %s, which the script does not have", sc.name, sc.kind)

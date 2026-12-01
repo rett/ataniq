@@ -176,16 +176,22 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 35|finding|GateSocketMode|the gate socket of the home is not a socket with mode 0660 and group ataniq-homegate. Check the setgid bit of its folder first, then have the home make the socket again.
 36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
 37|finding|AdminSocketMode|the root admin socket is not a socket of root:root with mode 0600. Check its unit, and have the system manager make the socket again.
-38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or the unit ataniqd-desk.socket is missing or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, and have the system manager make the socket again.
+38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in folder or a shadowing copy of ataniqd-desk.socket or ataniq-launcher.socket stands in a unit path, or the unit ataniqd-desk.socket is missing or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, and have the system manager make the socket again.
 39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record and peer are root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
 40|finding|UnexpectedLaunchEntry|an entry under holder or hook, or in a launch folder, is none the launcher makes. Look at it as root, and remove it.
+41|finding|M2UnitFileOnDisk|a unit file, or a drop-in folder, named ataniq-m2-... stands in a system unit search path (or among the transient units, and is not one the launcher made). The launcher starts these names only as transient units it makes itself, so a file on disk gives another way to start one. Read it as root, and remove it.
+42|finding|M2PrefixDropIn|a prefix drop-in folder (ataniq-.service.d, or ataniq-...-.service.d such as ataniq-m2-.service.d) stands in a unit search path. It would add settings to every unit whose name starts so. Read it as root, and remove it.
+43|finding|M2Alias|a link named ataniq-m2-..., or a link whose target names an ataniq-m2- unit, stands in a unit search path (a wants or requires folder included). An alias gives a managed unit a second name, or pulls it in. Remove the link as root.
+44|finding|PolkitManageUnitsGrant|a polkit rule file names an Ataniq account or group, whether or not it mentions org.freedesktop.systemd1 (a rule or an Action=* entry for the account grants every action, manage-units included). A rule that grants manage-units to a service or desk account lets it start units without root. Read the file as root, and remove the grant or the file.
+45|finding|YamaBelowTwo|kernel.yama.ptrace_scope is below 2, or Yama is not in the kernel. At 0 or 1 a process can read the memory of another process of its user. Set it to 2 in a sysctl.d file, as the install says, after checking that nothing of the home, the daemon and the launcher needs an unprivileged ptrace.
 46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
 47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
 48|stop|DuplicateName|a name is twice in /etc/passwd or in /etc/group, so what each record says is ambiguous. Make every name appear once.
 49|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not parse a line of /etc/passwd, /etc/group, /etc/subuid or /etc/subgid. Run it as root, and fix the path or the line it names.
 50|stop|BadEntryName|a folder holds an entry whose name has a blank or a character that cannot be printed, which this check cannot list safely. Look at the folder as root, and remove or rename the entry.
 51|stop|SecondInstanceStops|there is more than one instance file, and this check judges one instance (stage 1). Judge one instance at a time: this check does not read two.
-52|stop|AbsentSocketIsNoteUnlessRequired|a socket is absent, and --require-sockets said the home and the daemon had started. Start them as the install says, wait until they run, and run the check again; or run it without --require-sockets.'
+52|stop|AbsentSocketIsNoteUnlessRequired|a socket is absent, and --require-sockets said the home and the daemon had started. Start them as the install says, wait until they run, and run the check again; or run it without --require-sockets.
+53|stop|PolkitUnjudgedRuleStops|a polkit rule file mentions org.freedesktop.systemd1 and names no Ataniq account, and this check cannot judge JavaScript. Read the file as root. If it grants nothing to a service or desk account, run the check again with --polkit-read and the SHA-256 the stop prints, which answers for that exact file content only.'
 
 # kind_steps OUTPUT prints the owner's step for each kind of the "#kind KIND"
 # lines of OUTPUT (the judges' output), in the order of KIND_TABLE.
@@ -1147,6 +1153,73 @@ judge_paths() {
   '
 }
 
+# judge_units LISTING: the unit files, drop-ins and aliases of the managed names,
+# the polkit rules and Yama (N2 section 3.6 and N4 section 1.3).
+judge_units() {
+  printf '%s\n' "$1" | J_PR=$PR awk '
+    function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
+    function finding(kind, msg) { print "finding: " kind ": " clean(msg); nfind++; kinds[kind] = 1 }
+    function stop(kind, msg) { print "stop: " kind ": " clean(msg); nstop++; kinds[kind] = 1 }
+    function note(msg) { print "note: " clean(msg) }
+    function section(msg) { sec_n = nfind + nstop; sec_msg = msg }
+    function endsection() { if (nfind + nstop == sec_n) print "check: " sec_msg }
+    function base(p) { sub(/^.*\//, "", p); return p }
+    function ends(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
+    BEGIN { nans = split(ENVIRON["J_PR"], ans, "\n") }
+    /^[ \t]*$/ || /^#/ { next }
+    $1 == "unit" { nu++; ukind[nu] = $2; upath[nu] = $3; utarget[nu] = ""; if ($2 == "l") { t = $0; sub(/^unit l [^ ]+ -> /, "", t); utarget[nu] = t }; next }
+    $1 == "globaldropin" { ndrop++; drop[ndrop] = $2; next }
+    $1 == "polkit" { npk++; pk_sha[npk] = $2; pk_sys[npk] = $3; pk_at[npk] = $4; pk_path[npk] = $5; next }
+    $1 == "yama" { yama = $2; next }
+    END {
+      section("no unit file, drop-in or alias named ataniq-m2- stands in a system unit search path, and no prefix drop-in")
+      for (i = 1; i <= nu; i++) {
+        b = base(upath[i])
+        # The two socket units of the layout are read from /etc/systemd/system alone;
+        # a drop-in folder, a link there, or a copy in a path systemd reads first
+        # could change what they set, and nothing here reads it.
+        sb = ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
+        if (sb == "ataniqd-desk.socket" || sb == "ataniq-launcher.socket") {
+          dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
+          if (sb != b) finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of " sb ", which could change what the unit sets")
+          else if (dir == "/etc/systemd/system.control" || dir == "/run/systemd/system.control" || dir == "/run/systemd/transient" || dir == "/run/systemd/generator.early" || (dir == "/etc/systemd/system" && ukind[i] == "l")) finding("DeskSocketNotFromManager", upath[i] " is a copy or a link of " sb " that systemd reads before /etc/systemd/system/" sb)
+          continue
+        }
+        if (substr(b, 1, 7) == "ataniq-" && ends(b, "-.service.d")) finding("M2PrefixDropIn", upath[i] " is a prefix drop-in: it would add settings to every unit whose name starts with " substr(b, 1, length(b) - 10))
+        else if (ukind[i] == "l") {
+          if (substr(b, 1, 10) == "ataniq-m2-") finding("M2Alias", upath[i] " is a link named like a managed unit (to " utarget[i] ")")
+          else if (index(utarget[i], "ataniq-m2-") > 0) finding("M2Alias", upath[i] " is a link to a managed unit name (" utarget[i] ")")
+        }
+        else if (substr(b, 1, 10) == "ataniq-m2-") finding("M2UnitFileOnDisk", upath[i] " is " (ukind[i] == "d" ? "a folder" : ukind[i] == "f" ? "a file" : "an entry") " named like a managed unit, in a unit search path")
+      }
+      endsection()
+      for (i = 1; i <= ndrop; i++) note("a global drop-in applies to every service: " drop[i] " (the launcher\047s allow-list of drop-ins, N2 section 3.3, is for the launcher\047s own check)")
+      section("no polkit rule file grants manage-units to an Ataniq account, and every rule that mentions systemd1 was read")
+      for (i = 1; i <= npk; i++) {
+        if (pk_at[i] == "1") {
+          if (pk_sys[i] == "1") finding("PolkitManageUnitsGrant", pk_path[i] " mentions org.freedesktop.systemd1 and ataniq: it may grant manage-units to a service or desk account")
+          else finding("PolkitManageUnitsGrant", pk_path[i] " names an Ataniq account or group: a rule for it that grants any action grants manage-units too, without mentioning org.freedesktop.systemd1")
+          continue
+        }
+        if (pk_sys[i] != "1") continue
+        answered = 0
+        for (j = 1; j <= nans; j++) if (ans[j] == pk_sha[i]) { answered = 1; used[ans[j]] = 1 }
+        if (answered) note(pk_path[i] " (SHA-256 " pk_sha[i] ") mentions org.freedesktop.systemd1, names no Ataniq account, and you read it with --polkit-read")
+        else stop("PolkitUnjudgedRuleStops", pk_path[i] " mentions org.freedesktop.systemd1 and names no Ataniq account: this check cannot judge JavaScript. Read the file (SHA-256 " pk_sha[i] "); if it grants nothing to a service or desk account, run --check again with --polkit-read " pk_sha[i])
+      }
+      for (j = 1; j <= nans; j++) if (ans[j] != "" && !(ans[j] in used)) note("--polkit-read " ans[j] " matches no polkit rule file that needs an answer")
+      endsection()
+      section("Yama ptrace_scope is " yama ", which is 2 or more: no unprivileged ptrace")
+      if (yama == "missing") finding("YamaBelowTwo", "Yama is not in the kernel (no kernel.yama.ptrace_scope)")
+      else if (yama + 0 < 2) finding("YamaBelowTwo", "kernel.yama.ptrace_scope is " yama ", below 2")
+      endsection()
+      print "#meta"
+      for (k in kinds) print "#kind " k
+      print "#tally " nfind + 0 " " nstop + 0
+    }
+  '
+}
+
 # --- the report ---------------------------------------------------------------------
 
 # quoted TEXT PREFIX prints each line of TEXT after PREFIX, a control
@@ -1191,6 +1264,7 @@ report() {
     run_judge "what the check could not see" judge_unseen "$1"
     run_judge "accounts and groups (N2 section 4.1)" judge_accounts "$1"
     run_judge "files, folders and sockets (N2 sections 3.2, 3.5, 4.2 and 4.3)" judge_paths "$1"
+    run_judge "units, polkit and Yama (N2 section 3.6, N4 section 1.3)" judge_units "$1"
   fi
   if [ "$rp_f" -gt 0 ] || [ "$rp_s" -gt 0 ]; then
     say "== by hand, for the owner"

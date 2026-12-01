@@ -1,0 +1,4 @@
+finding: M2Alias: /etc/systemd/system/ataniq-m2-00112233445566778899aabbccddeeff-holder.service is a link named like a managed unit (to /dev/null)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

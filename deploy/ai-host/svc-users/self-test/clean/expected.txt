@@ -110,7 +110,6 @@
   | sockunit FileDescriptorName ataniq-desk
   | polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
   | yama 2
-unjudged: this build has no judge of: units, so its clean result covers only what it judges
 == shape of the listing
 check: 109 records, every one of a shape this check knows
 == what the check could not see
@@ -125,6 +124,11 @@ check: the daemon-only files that exist are regular files of root, group ataniqd
 check: the runtime folders have the owners, groups and modes of section 4.2, and the sockets that exist have theirs
 check: the unit ataniqd-desk.socket makes the desk socket: root, group ataniq-desk, mode 0660, the descriptor name ataniq-desk
 check: each launch folder is root's, its record and peer files are root's and group-readable by a holder, and its sockets' folders are the holder's
+== units, polkit and Yama (N2 section 3.6, N4 section 1.3)
+check: no unit file, drop-in or alias named ataniq-m2- stands in a system unit search path, and no prefix drop-in
+note: a global drop-in applies to every service: /etc/systemd/system/service.d/10-limits.conf (the launcher's allow-list of drop-ins, N2 section 3.3, is for the launcher's own check)
+check: no polkit rule file grants manage-units to an Ataniq account, and every rule that mentions systemd1 was read
+check: Yama ptrace_scope is 2, which is 2 or more: no unprivileged ptrace
 == summary
 findings: 0; stops: 0
 result: clean: the service-user layout holds on this host, as far as this check looks

@@ -322,7 +322,7 @@ func svcUsersShellSyntax(t *testing.T) {
 	}
 }
 
-var svcUsersStep = regexp.MustCompile(`(?m)^\*\*(\d+)\. ([A-Za-z]+)( \(stop\))?\.\*\*`)
+var svcUsersStep = regexp.MustCompile(`(?m)^\*\*(\d+)\. ([A-Za-z0-9]+)( \(stop\))?\.\*\*`)
 
 // The README has one numbered step for each kind of the script's table, with
 // the number and the finding or stop the table gives, and its steps (and the
