@@ -289,6 +289,39 @@ func TestHeldText(t *testing.T) {
 		mustPut(t, d, "d9", "fresh")
 	})
 
+	// The sweep removes only the names Put writes, ".tmp-" and a command id.
+	// A failure never copies a name it did not check into the error: another
+	// ".tmp-" entry fails the restore with a fixed diagnostic, and a failed
+	// removal of a checked name names only its id.
+	t.Run("SweepNeverEchoesUncheckedNames", func(t *testing.T) {
+		const marker = "HELD TEXT: the owner's secret"
+		l := command.DefaultLimits()
+		l.QueueTimeLimit = time.Minute
+		now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+		for _, c := range []struct{ name, want string }{
+			{".tmp-" + marker, "heldtext: a temporary entry with a malformed name"},
+			{".tmp-", "heldtext: a temporary entry with a malformed name"},
+			{".tmp-d7", "heldtext: remove the partly written text of d7: directory not empty"},
+		} {
+			d, dir := open(t)
+			if err := os.Mkdir(filepath.Join(dir, c.name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeRaw(t, filepath.Join(dir, c.name), "inner", marker, 0o600)
+			err := d.SweepTemp()
+			if err == nil || err.Error() != c.want {
+				t.Errorf("SweepTemp with %q: %v, want %q", c.name, err, c.want)
+			}
+			_, err = command.RestoreDesk(l, &journal{}, nil, command.DeskParts{Gate: passGate{}, Texts: d}, now)
+			if err == nil || strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("RestoreDesk with %q: %v", c.name, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, c.name)); err != nil {
+				t.Errorf("%q: %v", c.name, err)
+			}
+		}
+	})
+
 	t.Run("SatisfiesTextStore", func(t *testing.T) {
 		d, dir := open(t)
 		var store command.TextStore = d
