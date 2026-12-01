@@ -203,12 +203,16 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 }
 
 // checkHeldRelease checks a release record by the rules of ReleaseHeld, except
-// the text shown and the turn, which are not journaled.
+// the text shown and the turn, which are not journaled. The deadline is
+// checked at the record's time: a release at or after HeldTTL from the hold is
+// refused, as ReleaseHeld refuses it.
 func (m *Machine) checkHeldRelease(r Record) error {
 	c := m.cmds[r.ID]
 	switch {
 	case c == nil || c.desk == nil || c.state != StateHeld:
 		return fmt.Errorf("a release of %q, which is not a held desk send", safeField(r.ID, 70))
+	case !r.At.Before(c.desk.heldAt.Add(m.limits.HeldTTL)):
+		return fmt.Errorf("a release of %q at or after its hold expired at %s", c.id, c.desk.heldAt.Add(m.limits.HeldTTL).UTC().Format(time.RFC3339))
 	case r.Target != c.target.String() || r.Sender != c.sender.String() || r.Kind != c.kind:
 		return fmt.Errorf("a release names a different sender, target or kind than %q", c.id)
 	case r.From != StateHeld || r.To != StateResolved || r.Reason != ReasonOperatorResend || r.Detail != "released as "+r.Replacement ||

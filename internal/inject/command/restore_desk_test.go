@@ -298,11 +298,12 @@ func init() {
 			wantDeskRestoreError(t, c.name, c.mod(copyRecords(base)), c.seq)
 		}
 		// A release the live machine could not write: by another principal,
-		// or of a window-end hold at the same epoch.
+		// of a window-end hold at the same epoch, or at or after the hold's
+		// HeldTTL.
 		held := Record{V: 2, At: at(5), ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send", From: StateQueued, To: StateHeld, Reason: ReasonWindowClosed}
-		release := func(p DeskPrincipal, epoch uint64) []Record {
+		releaseAt := func(p DeskPrincipal, epoch uint64, when time.Time) []Record {
 			rel := Record{
-				V: 2, Type: RecordHeldRelease, At: at(6), ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send",
+				V: 2, Type: RecordHeldRelease, At: when, ID: "d1", Target: "lead:a", Sender: "ataniq", Kind: "send",
 				From: StateHeld, To: StateResolved, Reason: ReasonOperatorResend, Detail: "released as d1r",
 				EvidenceKind: EvidenceOwnerDecision, Evidence: releasedEvidence, Operator: "alice", Replacement: "d1r",
 				Desk: deskRecord(bind(p, epoch, leadA, "d1r"), RenderText("d1r", Daemon(), "send", "desk body d1")),
@@ -311,8 +312,16 @@ func init() {
 			rel.Seq = uint64(len(rs) + 1)
 			return append(rs, rel)
 		}
+		release := func(p DeskPrincipal, epoch uint64) []Record { return releaseAt(p, epoch, at(6)) }
 		wantDeskRestoreError(t, "a release by another principal", release(otherP, 2), 10)
 		wantDeskRestoreError(t, "a release of a window-end hold at the same epoch", release(deskP, 1), 10)
+		ttl := testLimits().HeldTTL
+		wantDeskRestoreError(t, "a release when the hold expired", releaseAt(deskP, 2, at(5).Add(ttl)), 10)
+		wantDeskRestoreError(t, "a release after the hold expired", releaseAt(deskP, 2, at(5).Add(ttl+time.Hour)), 10)
+		late := releaseAt(deskP, 2, at(5).Add(ttl-time.Nanosecond))
+		if _, err := RestoreDesk(testLimits(), &fakeJournal{}, late, DeskParts{Gate: r.gate, Texts: newTexts()}, at(5).Add(ttl)); err != nil {
+			t.Fatalf("a release just before the hold expired: %v", err)
+		}
 		if _, err := RestoreDesk(testLimits(), &fakeJournal{}, release(deskP, 2), DeskParts{Gate: r.gate, Texts: newTexts()}, at(time.Hour)); err != nil {
 			t.Fatalf("a good release: %v", err)
 		}
