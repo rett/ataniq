@@ -159,9 +159,6 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 	}
 	held, lost, err := m.sideText(c)
 	header := HeaderLine(c.id, c.sender, c.kind) + "\n"
-	if err == nil && lost == "" && !strings.HasPrefix(held, header) {
-		lost = "the side text does not start with the header of the command"
-	}
 	switch {
 	case err != nil:
 		return Admission{}, err

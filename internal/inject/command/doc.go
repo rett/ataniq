@@ -141,7 +141,9 @@
 // desk send that has ended is deleted. A failed removal never undoes the
 // record: the id is kept and retried by every Tick (View.TextsLeft), and what
 // is left after a restart is swept by RestoreDesk. A text found missing or
-// changed resolves the send as text-lost; nothing is sent. The queue byte cap
+// changed resolves the send as text-lost, and so does a text that does not
+// start with the send's header or whose body the body rule (CheckBody) of
+// admission refuses, whatever its digest says; nothing is sent. The queue byte cap
 // counts a desk send by its size.
 //
 // No resend. An uncertain desk send is decided as delivered or dropped like
