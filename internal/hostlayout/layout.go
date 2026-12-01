@@ -1,0 +1,131 @@
+package hostlayout
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// ErrInvalid is wrapped by the refusal of a helper argument.
+var ErrInvalid = errors.New("hostlayout: invalid argument")
+
+// Layout is the table of fixed names of one build. Every path field is
+// absolute and clean, or empty where the build has no such file. The names of
+// executables are file names inside LibDir. The user and group names are
+// account names; a holder or workload account is the prefix and two digits.
+type Layout struct {
+	// LibDir is the root-owned folder of the pinned executables, the trust
+	// root of the build.
+	LibDir string
+	// ConfigDir is the folder of the host's managed configuration files.
+	ConfigDir string
+
+	// ManagedConfig is the managed configuration file.
+	ManagedConfig string
+	// RecordPath is the activation record (the waiver in a dev build).
+	RecordPath string
+	// RecordSigPath is the record's signature; empty where the record has none.
+	RecordSigPath string
+	// RecordSignersPath is the record's signers file; empty where the record
+	// has none.
+	RecordSignersPath string
+	// ProductionPinsPath lists the fingerprints of production keys; empty in a
+	// build that has no such list.
+	ProductionPinsPath string
+
+	// SeatPins is the file of the seat's key pins.
+	SeatPins string
+	// Desks is the desk register.
+	Desks string
+	// RosterAnchor is the host's roster anchor.
+	RosterAnchor string
+	// Ceilings is the file of the host's ceilings.
+	Ceilings string
+	// RosterDeny is the roster's deny list.
+	RosterDeny string
+
+	// LauncherDigests is the folder of the launcher's pinned digests.
+	LauncherDigests string
+	// LauncherInstances is the folder of the launcher's instances.
+	LauncherInstances string
+	// LauncherProjects is the folder of the launcher's projects.
+	LauncherProjects string
+	// LauncherState is the launcher's state folder.
+	LauncherState string
+	// LauncherRun is the launcher's run folder.
+	LauncherRun string
+	// LauncherSock is the folder of the launcher's socket.
+	LauncherSock string
+
+	// HomeGate is the run folder of the home gate.
+	HomeGate string
+	// InstanceRun is the run folder of the instances.
+	InstanceRun string
+	// DeskState is the desk's state folder.
+	DeskState string
+	// WitnessGuard is the witness's guard folder.
+	WitnessGuard string
+
+	// DaemonExe, HomeExe, LauncherExe, HolderExe and WitnessExe are the file
+	// names of the five executables a dev build renames.
+	DaemonExe   string
+	HomeExe     string
+	LauncherExe string
+	HolderExe   string
+	WitnessExe  string
+	// ProbeExe, HookExe and DeskExe are the executables every build shares.
+	ProbeExe string
+	HookExe  string
+	DeskExe  string
+
+	// DaemonUser, HomeUser and WitnessUser are the service accounts.
+	DaemonUser  string
+	HomeUser    string
+	WitnessUser string
+	// HolderUserPrefix and WorkloadUserPrefix start the per-lead accounts.
+	HolderUserPrefix   string
+	WorkloadUserPrefix string
+	// DeskUser is the desk's owner account.
+	DeskUser string
+
+	// HomeGateGroup, LaunchGroup and DeskGroup are the access groups.
+	HomeGateGroup string
+	LaunchGroup   string
+	DeskGroup     string
+
+	// UnitPrefix starts the name of every one-use unit.
+	UnitPrefix string
+	// SlicePrefix starts the name of a slice: SlicePrefix, the sixteen hex
+	// digits of an instance, and ".slice".
+	SlicePrefix string
+	// WitnessUnit is the witness's unit name.
+	WitnessUnit string
+}
+
+// HolderUser returns the holder account of lead number n, 1 to 99: the holder
+// prefix and two digits.
+func (l Layout) HolderUser(n int) (string, error) {
+	return numbered(l.HolderUserPrefix, n)
+}
+
+// WorkloadUser returns the workload account of lead number n, 1 to 99: the
+// workload prefix and two digits.
+func (l Layout) WorkloadUser(n int) (string, error) {
+	return numbered(l.WorkloadUserPrefix, n)
+}
+
+func numbered(prefix string, n int) (string, error) {
+	if n < 1 || n > 99 {
+		return "", fmt.Errorf("%w: account number %d is not in 1 to 99", ErrInvalid, n)
+	}
+	return fmt.Sprintf("%s%02d", prefix, n), nil
+}
+
+// Slice returns the slice name of an instance: SlicePrefix, inst16 and
+// ".slice". inst16 must be sixteen lower-case hex digits.
+func (l Layout) Slice(inst16 string) (string, error) {
+	if len(inst16) != 16 || strings.Trim(inst16, "0123456789abcdef") != "" {
+		return "", fmt.Errorf("%w: an instance is sixteen lower-case hex digits", ErrInvalid)
+	}
+	return l.SlicePrefix + inst16 + ".slice", nil
+}
