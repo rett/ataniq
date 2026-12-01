@@ -55,8 +55,8 @@ var deskKitCases = []deskKitCase{
 	{"DeskInServiceGroup", "DeskInServiceGroup", false, []string{"desk-in-holder-group", "desk-in-workload-group", "desk-in-daemon-group", "desk-in-home-group"}},
 	{"DeskInSudoGroup", "DeskInSudoGroup", false, []string{"desk-in-sudo-group"}},
 	{"DeskInOtherGroup", "DeskInOtherGroup", false, []string{"desk-in-other-group"}},
-	{"KeyFileWritable", "KeyFileWritable", false, []string{"key-file-writable", "key-file-link", "key-file-missing", "key-file-folder-writable"}},
-	{"HomeWritable", "HomeWritable", false, []string{"home-writable", "home-folder-writable"}},
+	{"KeyFileWritable", "KeyFileWritable", false, []string{"key-file-writable", "key-file-link", "key-file-missing", "key-file-folder-writable", "key-file-not-listed"}},
+	{"HomeWritable", "HomeWritable", false, []string{"home-writable", "home-folder-writable", "home-not-listed"}},
 	{"DotfileWritable", "DotfileWritable", false, []string{"dotfile-writable", "dotfile-link", "dotfile-group-writable"}},
 	{"DeskStateFolder", "DeskStateFolder", false, []string{"desk-state-folder", "desk-state-parent-mode"}},
 	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
@@ -101,7 +101,7 @@ var deskKitCases = []deskKitCase{
 	{"YamaNotPersistent", "YamaNotPersistent", false, []string{"yama-not-persistent", "yama-sysctl-below-two"}},
 	{"InstanceUnknown", "InstanceUnknown", true, []string{"instance-none", "instance-many"}},
 	{"UnreadableInput", "UnreadableInput", true, []string{"shadow-unreadable", "desks-map-unreadable", "cron-deny-unreadable"}},
-	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name", "key-line-unparsed", "record-missing"}},
+	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name", "key-line-unparsed", "record-missing", "desk-home-at-sign", "desk-home-plus-sign", "desk-socket-unit-unreadable-line"}},
 	{"SshdUnavailable", "SshdUnavailable", true, []string{"sshd-unavailable"}},
 }
 
@@ -281,6 +281,8 @@ func TestDeskKit(t *testing.T) {
 	t.Run("KeyTypeFollowsSshd", deskKitKeyTypeFollowsSshd)
 	t.Run("KeyLinesAreParsedAsSshdDoes", deskKitKeyLinesAreParsedAsSshdDoes)
 	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
+	t.Run("SocketUnitIsReadAsSystemdReadsIt", deskKitSocketUnitIsReadAsSystemdReadsIt)
+	t.Run("DeskHomeWithAtOrPlusIsRefused", deskKitDeskHomeWithAtOrPlusIsRefused)
 	t.Run("LogindSemantics", deskKitLogindSemantics)
 	t.Run("YamaPersistence", deskKitYamaPersistence)
 	t.Run("TreeSessionIsJudged", deskKitTreeSessionIsJudged)
@@ -1451,4 +1453,89 @@ var deskKitN4List = []string{
 	"KillNotCovering", "LingerOn", "UserManagerNotMasked", "CronDenyMissing", "AtDenyMissing",
 	// kernel (1)
 	"YamaBelowTwo",
+}
+
+// The [Socket] section of the socket unit is read as systemd reads it: leading
+// blanks and tabs are stripped, so an indented ListenStream or a tab-indented
+// SocketMode is listed, and judged; blank and comment lines are skipped; and a
+// line of the section that cannot be read as KEY=VALUE, or that continues on the
+// next line, is a badline, a stop.
+func deskKitSocketUnitIsReadAsSystemdReadsIt(t *testing.T) {
+	deskKitUnprivileged(t)
+	const sock = "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
+	tr := deskKitNewTree(t)
+	deskKitFill(tr)
+	deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", "[Unit]\nDescription=x\n\n[Socket]\nListenStream="+sock+"\n  ListenStream=/tmp/open.sock\n"+
+		"SocketUser=root\nSocketGroup=ataniq-desk\n\tSocketMode=0666\nSocketMode=0660\nFileDescriptorName=ataniq-desk\nBindIPv6Only=both\n; a comment\n  # another\n\n", 0o644)
+	out, lines := deskKitListing(t, tr)
+	deskKitWant(t, lines, "sockunit ListenStream "+sock, "sockunit ListenStream /tmp/open.sock", "sockunit SocketMode 0666", "sockunit SocketMode 0660", "sockunit BindIPv6Only both")
+	if strings.Contains(out, "badline sockunit") {
+		t.Errorf("a readable unit has a badline:\n%s", out)
+	}
+	// The tree's files are the test user's, so judge its sockunit records in the
+	// clean listing, whose unit file is root's.
+	var unit []string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "sockunit ") {
+			unit = append(unit, l)
+		}
+	}
+	report, _ := deskKitJudged(t, []string{"sockunit"}, unit)
+	for _, want := range []string{
+		"finding: DeskSocketNotFromManager: the unit ataniqd-desk.socket sets ListenStream 2 times, not once",
+		"finding: DeskSocketNotFromManager: the unit ataniqd-desk.socket sets SocketMode=0666, not SocketMode=0660",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the judgement lacks %q:\n%s", want, report)
+		}
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"a line with no equals sign", "ListenStream=" + sock + "\n  junk\n"},
+		{"a line that continues", "ListenStream=" + sock + "\nSocketMode=0660 \\\n"},
+		{"a key that is not a key", "ListenStream=" + sock + "\n=0660\n"},
+	} {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", "[Socket]\n"+tc.text, 0o644)
+		out, lines := deskKitListing(t, tr)
+		var bad []string
+		for _, l := range lines {
+			if strings.HasPrefix(l, "badline sockunit ") {
+				bad = append(bad, l)
+			}
+		}
+		if len(bad) != 1 {
+			t.Errorf("%s: the listing has %d sockunit badlines, want one\n%s", tc.name, len(bad), out)
+		}
+		report, code := deskKitJudge(t, out)
+		if code != 3 || !strings.Contains(report, "\nstop: UnparsedLine: the check could not read or parse sockunit (line ") {
+			t.Errorf("%s: exit %d, want a stop\n%s", tc.name, code, report)
+		}
+	}
+}
+
+// A desk home with an at sign or a plus sign in it cannot be told from its
+// stat records, which write an at sign as a plus sign: the collector lists no
+// home for it, a badname, and the judge stops. A hand-made listing whose home
+// line holds either sign is a stop too (the cases desk-home-at-sign and
+// desk-home-plus-sign).
+func deskKitDeskHomeWithAtOrPlusIsRefused(t *testing.T) {
+	deskKitUnprivileged(t)
+	for _, home := range []string{"/var/empty/ataniq@desk", "/var/empty/ataniq+desk"} {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		deskKitFileAt(tr, "etc/passwd", "root:x:0:0::/root:/bin/bash\n"+
+			"ataniqd:x:989:989::/var/lib/ataniqd:/usr/bin/nologin\n"+
+			"ataniq-desk-owner:x:986:986::"+home+":/usr/lib/ataniq/ataniq-desk\n", 0o644)
+		deskKitDirAt(tr, strings.TrimPrefix(home, "/"), 0o777)
+		out, lines := deskKitListing(t, tr)
+		if slices.Contains(lines, "deskhome ataniq-desk-owner "+home) || strings.Contains(out, "deskhome ataniq-desk-owner") {
+			t.Errorf("%s: the listing holds the home\n%s", home, out)
+		}
+		deskKitWant(t, lines, "badname account/ataniq-desk-owner")
+		report, code := deskKitJudge(t, out)
+		if code != 3 || !strings.Contains(report, "\nstop: UnparsedLine: an entry whose name cannot be listed safely: account/ataniq-desk-owner") {
+			t.Errorf("%s: exit %d, want a stop\n%s", home, code, report)
+		}
+	}
 }

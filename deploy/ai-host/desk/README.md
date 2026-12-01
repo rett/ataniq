@@ -195,7 +195,7 @@ with `#` are ignored):
 |---|---|
 | `instance INST16` | the one instance file of the launcher, by its name without `.conf`; `instance none` or `instance many` when there is not exactly one |
 | `passwd NAME:UID:GID:SHELL` | every line of `/etc/passwd`, without the comment and the home folder |
-| `deskhome ACCOUNT PATH` | the home folder of each desk account |
+| `deskhome ACCOUNT PATH` | the home folder of each desk account (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
@@ -210,7 +210,7 @@ with `#` are ignored):
 | `crondeny`, `cronallow`, `atdeny`, `atallow ACCOUNT yes`, `no`, `nofile` or `unreadable` | whether the desk account is a whole line of that file (`nofile`: an allow file that is not there); no other name of those files is printed |
 | `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
 | `sysctl ORDER PATH VALUE` | each assignment of `kernel.yama.ptrace_scope` in `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d` and `/usr/lib/sysctl.d` (by file name across them, an earlier folder hiding a file of the same name) and then in `/etc/sysctl.conf` |
-| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit (an empty value as `-`) |
+| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit, read as systemd reads them (leading blanks stripped; blank and comment lines skipped; an empty value as `-`); a line of that section the check cannot read as `KEY=VALUE`, or that ends in a backslash, is a `badline sockunit N`, a stop |
 | `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, or like its drop-in folder, in the system unit search paths, two levels down |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
 
@@ -313,6 +313,8 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 92. [N4 5.4] Yama not in the kernel (case `yama-missing`: `YamaBelowTwo`)
 93. [N4 5.1] no sysctl.d file keeps Yama at 2 or more (case `yama-not-persistent`: `YamaNotPersistent`)
 94. [N4 5.1] the last setting of Yama's scope below 2 (case `yama-sysctl-below-two`: `YamaNotPersistent`)
+95. [N4 5.4] a desk home that the listing has no stat record of (case `home-not-listed`: `HomeWritable`)
+96. [N4 5.4] a key file that the listing has no stat record of (case `key-file-not-listed`: `KeyFileWritable`)
 
 ## When the kit stops
 
@@ -329,6 +331,9 @@ see:
 8. [kit] the desk map cannot be read (case `desks-map-unreadable`: `UnreadableInput`)
 9. [kit] a cron or at file cannot be read (case `cron-deny-unreadable`: `UnreadableInput`)
 10. [kit] the listing has no Yama record (case `record-missing`: `UnparsedLine`)
+11. [kit] a desk home with an at sign in it (case `desk-home-at-sign`: `UnparsedLine`)
+12. [kit] a desk home with a plus sign in it (case `desk-home-plus-sign`: `UnparsedLine`)
+13. [kit] a line of the socket unit's `[Socket]` section that the check cannot read (case `desk-socket-unit-unreadable-line`: `UnparsedLine`)
 
 ## What each finding means
 
@@ -603,8 +608,10 @@ or file it names.
 **60. UnparsedLine (stop).** A line of the listing has a shape the check does not
 know, an account or group name is twice in its file, a key line cannot be split
 into options, a type and a key, or something could not be listed or read safely
-(an entry whose name has a blank or a character that cannot be printed, a file
-that could not be read). Read what the stop names, and run the check again from
+(an entry whose name has a blank or a character that cannot be printed, a
+desk home with an at sign or a plus sign in it, a line of the socket unit's
+`[Socket]` section that cannot be read as `KEY=VALUE`, a file that could not be
+read). Read what the stop names, and run the check again from
 a copy of the script that you have compared with the reviewed hash.
 
 **61. SshdUnavailable (stop).** sshd gave no effective settings for a desk account:

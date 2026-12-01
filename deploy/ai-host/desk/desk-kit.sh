@@ -345,7 +345,7 @@ desk_accounts() {
       }
     }
     NF == 7 && $1 ~ /^[!-~]+$/ && ($1 in named || index($1, prefix) == 1) {
-      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && $6 ~ /^(\/[A-Za-z0-9_@+.-]+)+$/ && ("/" $6 "/") !~ /\/\.\.?\//) print "ok " $1 " " $3 " " $6
+      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && $6 ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" $6 "/") !~ /\/\.\.?\//) print "ok " $1 " " $3 " " $6
       else { s = $1; gsub(/[^!-~]/, "?", s); print "bad " s }
     }
   ' "$da_p"
@@ -543,10 +543,21 @@ rec_sockunit() {
     return 0
   fi
   awk '
-    /^[ \t]*\[/ { s = $0; gsub(/[ \t]/, "", s); sec = s; next }
-    sec == "[Socket]" && /^[A-Za-z]+[ \t]*=/ {
-      k = $0; sub(/[ \t]*=.*/, "", k)
-      v = $0; sub(/^[^=]*=/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line)
+      sub(/[ \t]+$/, "", line)
+      if (line == "" || line ~ /^[#;]/) next
+      if (line ~ /^\[/) {
+        if (line !~ /^\[[^]]*\]$/) { print "badline sockunit " NR; sec = "?"; next }
+        gsub(/[ \t]/, "", line)
+        sec = line
+        next
+      }
+      if (sec != "[Socket]") next
+      if (line ~ /\\$/ || line !~ /^[A-Za-z][A-Za-z0-9_-]*[ \t]*=/) { print "badline sockunit " NR; next }
+      k = line; sub(/[ \t]*=.*/, "", k)
+      v = line; sub(/^[^=]*=/, "", v); sub(/^[ \t]+/, "", v)
       gsub(/[^ -~]/, "?", v)
       print "sockunit " k " " (v == "" ? "-" : v)
     }
@@ -947,6 +958,8 @@ function orr(m) { return rbit(dig(m, 4)) }
 function special(m) { return dig(m, 1) != 0 }
 function here(p) { return (p in sk) && sk[p] != "missing" && sk[p] != "unreadable" }
 function gone(p) { return (p in sk) && sk[p] == "missing" }
+# unlisted P: the listing has no stat record of P at all (an unreadable one is a stop of its own).
+function unlisted(p) { return !(p in sk) }
 function kindname(k) { return k == "d" ? "a folder" : k == "f" ? "a regular file" : k == "l" ? "a link" : k == "s" ? "a socket" : "another kind of file" }
 function who(g) { return ((g + 0) in gnm) ? gnm[g + 0] " (" g ")" : "gid " g }
 function gidname(n) { return (n in ggid) ? ggid[n] : "" }
@@ -1114,7 +1127,7 @@ judge_syntax() {
         if (ok && (f[1] in seenp)) stop("UnparsedLine", f[1] " is twice in /etc/passwd")
         if (ok) seenp[f[1]] = 1
       }
-      else if (w == "deskhome") ok = NF == 3 && $3 ~ /^\//
+      else if (w == "deskhome") ok = NF == 3 && $3 ~ /^\// && $3 !~ /[@+]/
       else if (w == "pwclass") ok = NF == 3 && $3 ~ /^(star|bang|empty|hash|missing|unreadable)$/
       else if (w == "group") {
         ok = NF == 2 && split($2, f, ":") == 3 && f[1] != "" && isnum(f[2])
@@ -1276,6 +1289,7 @@ judge_files() {
           r = upper(k)
           if (r != "") finding("KeyFileWritable", k ": " r)
         }
+        else if (unlisted(k)) finding("KeyFileWritable", k " is not in the listing, so it cannot be judged")
       }
       endsection()
       # --- the home and the files below it
@@ -1292,6 +1306,7 @@ judge_files() {
           r = upper(h)
           if (r != "") finding("HomeWritable", h ": " r)
         }
+        else if (unlisted(h)) finding("HomeWritable", h " is not in the listing, so it cannot be judged")
         for (p in sk) if (index(p, h "/") == 1 && here(p)) {
           if (sk[p] == "l") finding("DotfileWritable", p " is a link, and the check does not follow links")
           else if (su[p] == puid[a]) finding("DotfileWritable", p " is owned by " a)
@@ -1343,6 +1358,7 @@ judge_files() {
           for (k in nkv) if (substr(k, 1, 6) == "Listen" && k != "ListenStream") finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " k ", another way to listen")
         }
       }
+      else if (unlisted(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is not in the listing, so it cannot be judged")
       for (i = 1; i <= nu; i++) {
         b = base(upath[i])
         sb = ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
@@ -1372,6 +1388,7 @@ judge_files() {
           if (r != "") finding("DesksMapMode", DESKS ": " r)
         }
       }
+      else if (unlisted(DESKS)) finding("DesksMapMode", DESKS " is not in the listing, so it cannot be judged")
       endsection()
       section("the desk map holds only lines of the grammar of the daemon, and each names a desk account")
       if (havemap) {
@@ -1398,6 +1415,7 @@ judge_files() {
         r = upper(DESKCONF)
         if (r != "") finding("DeskConfMode", DESKCONF ": " r)
       }
+      else if (unlisted(DESKCONF)) finding("DeskConfMode", DESKCONF " is not in the listing, so it cannot be judged")
       if (haveconf) {
         if (conferr != "") finding("DeskConfGrammar", "desk.conf is not acceptable: " conferr)
         else if (index(confsock, DEVRUN) == 1) finding("DeskConfDevSocket", "desk.conf names the socket " confsock ", under " DEVRUN ", which is a dev launch folder: remove what the dev launch left")
