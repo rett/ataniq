@@ -364,6 +364,9 @@ func TestPK4(t *testing.T) {
 	t.Run("NonceFreshAndRequired", pk4TestNonceFreshAndRequired)
 	t.Run("DeadlineBoundsExchange", pk4TestDeadlineBoundsExchange)
 	t.Run("ConfigRefusedBeforeDial", pk4TestConfigRefusedBeforeDial)
+	t.Run("DisplayAuthenticated", pk4TestDisplayAuthenticated)
+	t.Run("DisplayV2Holder", pk4TestDisplayV2Holder)
+	t.Run("DisplayV1Holder", pk4TestDisplayV1Holder)
 	t.Run("SecretNeverInErrors", pk4TestSecretNeverInErrors)
 	t.Run("FileUntaggedNoPathsNoDial", pk4TestFileUntaggedNoPathsNoDial)
 }
@@ -380,6 +383,9 @@ var pk4Battery = []struct {
 	{"NonceFreshAndRequired", pk4TestNonceFreshAndRequired},
 	{"DeadlineBoundsExchange", pk4TestDeadlineBoundsExchange},
 	{"ConfigRefusedBeforeDial", pk4TestConfigRefusedBeforeDial},
+	{"DisplayAuthenticated", pk4TestDisplayAuthenticated},
+	{"DisplayV2Holder", pk4TestDisplayV2Holder},
+	{"DisplayV1Holder", pk4TestDisplayV1Holder},
 }
 
 func pk4TestOfferAndProofGolden(t *testing.T) {
@@ -835,4 +841,91 @@ func pk4TestFileUntaggedNoPathsNoDial(t *testing.T) {
 			t.Errorf("%s holds a string literal starting %s", name, prefix[1:])
 		}
 	}
+}
+
+func pk4TestDisplayAuthenticated(t *testing.T) {
+	f := pk4NewFake(t)
+	n := pk4NewNet(f.peer)
+	h := pk4MustHolder(t, pk4Config0(n.dial))
+	d, err := h.pk4Show(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Version != 3 || !d.Authenticated || d.Build != pk4Build || len(d.Packs) != 1 || d.Packs[0] != f.hello.Packs[0] {
+		t.Fatalf("display %+v", d)
+	}
+	if d.Status == nil || fmt.Sprint(*d.Status) != fmt.Sprint(f.status) || d.Note() != "authenticated" {
+		t.Fatalf("display %+v (%s)", d, d.Note())
+	}
+	seen := n.wait(t)
+	if len(seen) != 1 || len(seen[0].frames) != 3 || !seen[0].proved {
+		t.Fatalf("the display was not one authenticated status call")
+	}
+	pk4Collected.add(d, d.Note())
+	pk4Collected.addSeen(seen)
+}
+
+// pk4V2Holder answers the v2 offer with hello-v2.json and reads on.
+func pk4V2Holder(t *testing.T) pk4Peer {
+	return pk4Answer(pk4Fixture(t, "hello-v2.json"))
+}
+
+// pk4V1Status answers the legacy status request with status-v1.json.
+func pk4V1Status(t *testing.T) pk4Peer {
+	return pk4Answer(pk4Fixture(t, "status-v1.json"))
+}
+
+func pk4TestDisplayV2Holder(t *testing.T) {
+	n := pk4NewNet(pk4Refuse("launch-auth-unavailable"), pk4V2Holder(t), pk4Silent)
+	h := pk4MustHolder(t, pk4Config0(n.dial))
+	d, err := h.pk4Show(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Version != 2 || d.Authenticated || d.Status != nil || d.Build != pk4Build {
+		t.Fatalf("display %+v", d)
+	}
+	if !strings.HasPrefix(d.Note(), "not authenticated") {
+		t.Fatalf("note %q", d.Note())
+	}
+	seen := n.wait(t)
+	if len(seen) != 2 {
+		t.Fatalf("%d connections, want 2 (no third)", len(seen))
+	}
+	pk4OnlyOffer(t, seen[0])
+	if len(seen[1].frames) != 1 || !bytes.Equal(seen[1].frames[0], pk4Fixture(t, "offer-v2.json")) || seen[1].end != io.EOF {
+		t.Fatalf("the second connection read %q and ended %v; want offer-v2.json, then EOF", seen[1].frames, seen[1].end)
+	}
+	pk4Collected.add(d, d.Note())
+	pk4Collected.addSeen(seen)
+}
+
+func pk4TestDisplayV1Holder(t *testing.T) {
+	n := pk4NewNet(pk4Refuse("bad-request"), pk4Refuse("bad-request"), pk4V1Status(t), pk4Silent)
+	h := pk4MustHolder(t, pk4Config0(n.dial))
+	d, err := h.pk4Show(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := wire.DecodeResponse(pk4Fixture(t, "status-v1.json"))
+	if d.Version != 1 || d.Authenticated || d.Status == nil || fmt.Sprint(*d.Status) != fmt.Sprint(*want.Status) || len(d.Packs) != 0 {
+		t.Fatalf("display %+v", d)
+	}
+	seen := n.wait(t)
+	if len(seen) != 3 {
+		t.Fatalf("%d connections, want 3", len(seen))
+	}
+	pk4OnlyOffer(t, seen[0])
+	if !bytes.Equal(seen[1].frames[0], pk4Fixture(t, "offer-v2.json")) {
+		t.Fatalf("the second connection's frame is not offer-v2.json")
+	}
+	if len(seen[2].frames) != 1 || seen[2].end != io.EOF {
+		t.Fatalf("the third connection read %d frames and ended %v", len(seen[2].frames), seen[2].end)
+	}
+	req, err := wire.DecodeRequest(seen[2].frames[0])
+	if err != nil || req.Op != wire.OpStatus || req.Epoch != 7 {
+		t.Fatalf("the third connection's frame: %+v %v", req, err)
+	}
+	pk4Collected.add(d, d.Note())
+	pk4Collected.addSeen(seen)
 }

@@ -380,3 +380,132 @@ func (h *pk4Holder) pk4Status(ctx context.Context) (wire.Status, wire.HolderBuil
 	}
 	return *resp.Status, build, packs, nil
 }
+
+// pk4Display is what the daemon shows of a holder's version. Only a holder
+// shown at version 3 has proved itself; what an N-1 holder (version 2 or 1)
+// reports is its own claim. It carries nothing a caller could use to launch:
+// N/N-1 display compatibility grants no launch capability.
+type pk4Display struct {
+	// Version is the version the holder was shown at: 3, 2 or 1.
+	Version uint16
+	// Authenticated is true only at version 3.
+	Authenticated bool
+	// Build and Packs are the hello's (versions 3 and 2).
+	Build wire.HolderBuild
+	Packs []wire.PackIdentity
+	// Status is the holder's status (versions 3 and 1).
+	Status *wire.Status
+}
+
+// Note says plainly whether the holder is authenticated.
+func (d pk4Display) Note() string {
+	if d.Authenticated {
+		return "authenticated"
+	}
+	return fmt.Sprintf("not authenticated (version %d): display only, no launch", d.Version)
+}
+
+// pk4Show reports the holder's version and status. It sends no spec and no
+// request but a status request:
+//
+//  1. the authenticated status call: version 3, authenticated;
+//  2. if the holder answered the offer as a holder that cannot authenticate,
+//     a second connection sends the v2 offer and checks the v2 hello: version
+//     2, not authenticated, and the connection is closed after the hello;
+//  3. if that answer is bad-request, a third connection sends the legacy
+//     status request: version 1, not authenticated.
+//
+// Any other answer at any step is an error.
+func (h *pk4Holder) pk4Show(ctx context.Context) (pk4Display, error) {
+	st, build, packs, err := h.pk4Status(ctx)
+	if err == nil {
+		return pk4Display{Version: wire.LaunchAuthVersion, Authenticated: true, Build: build, Packs: packs, Status: &st}, nil
+	}
+	var ue *pk4UnauthenticatedError
+	if !errors.As(err, &ue) {
+		return pk4Display{}, err
+	}
+	d, legacy, err := h.pk4ShowV2(ctx)
+	if err != nil || !legacy {
+		return d, err
+	}
+	return h.pk4ShowV1(ctx)
+}
+
+// pk4V2Range is the range of the display offer to an N-1 holder.
+var pk4V2Range = wire.VersionRange{Min: wire.ControlVersion, Max: wire.PreStartVersion}
+
+// pk4Plain runs one unauthenticated display exchange: one frame out, one
+// frame back, close.
+func (h *pk4Holder) pk4Plain(ctx context.Context, payload []byte) ([]byte, error) {
+	c, err := h.pk4Dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer c.close()
+	if err := c.pk4Write("display", payload); err != nil {
+		return nil, err
+	}
+	return c.pk4Read("display")
+}
+
+// pk4ShowV2 sends the v2 offer. legacy is true when the holder answered it
+// bad-request (a v1 holder).
+func (h *pk4Holder) pk4ShowV2(ctx context.Context) (d pk4Display, legacy bool, err error) {
+	payload, err := wire.EncodeControlOffer(wire.ControlOffer{Version: wire.PreStartVersion, Range: pk4V2Range})
+	if err != nil {
+		return pk4Display{}, false, err
+	}
+	answer, err := h.pk4Plain(ctx, payload)
+	if err != nil {
+		return pk4Display{}, false, err
+	}
+	hello, herr := wire.DecodeControlHello(answer)
+	if herr != nil {
+		resp, rerr := wire.DecodeResponse(answer)
+		switch {
+		case rerr != nil:
+			return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: herr}
+		case !resp.OK && resp.Code == wire.CodeBadRequest:
+			return pk4Display{}, true, nil
+		case !resp.OK:
+			return pk4Display{}, false, pk4Refusal(resp.Code, false)
+		}
+		return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: errors.New("an ok response where the hello belongs")}
+	}
+	v, err := wire.DisplayVersion(pk4V2Range, &hello)
+	if err != nil {
+		return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: err}
+	}
+	if v != wire.PreStartVersion {
+		return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: fmt.Errorf("the hello selects version %d", v)}
+	}
+	return pk4Display{Version: v, Build: hello.Build, Packs: hello.Packs}, false, nil
+}
+
+// pk4ShowV1 sends the legacy status request to a v1 holder.
+func (h *pk4Holder) pk4ShowV1(ctx context.Context) (pk4Display, error) {
+	payload, err := wire.EncodeRequest(wire.Request{Op: wire.OpStatus, Epoch: h.binding.Epoch})
+	if err != nil {
+		return pk4Display{}, err
+	}
+	answer, err := h.pk4Plain(ctx, payload)
+	if err != nil {
+		return pk4Display{}, err
+	}
+	resp, err := wire.DecodeResponse(answer)
+	if err != nil {
+		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: err}
+	}
+	if !resp.OK {
+		return pk4Display{}, pk4Refusal(resp.Code, false)
+	}
+	if resp.Status == nil {
+		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: errors.New("a status answer without a status")}
+	}
+	v, err := wire.DisplayVersion(pk4V2Range, nil)
+	if err != nil {
+		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: err}
+	}
+	return pk4Display{Version: v, Status: resp.Status}, nil
+}
