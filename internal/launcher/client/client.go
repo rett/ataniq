@@ -23,9 +23,10 @@
 // transport failed after the request may have been written wraps
 // [leadunit.ErrReplyLost]; a failure to reach the launcher, and every transport
 // failure of another operation, wraps [leadunit.ErrUnavailable]; the launcher's
-// refusal start-lost (a lost manager reply, or a failure of the launcher after
-// a start that may have been delivered) wraps [leadunit.ErrReplyLost], so that
-// unavailable, on a start, keeps meaning a start that was not sent; the
+// refusal start-lost (a lost manager reply, or any failure of the launcher
+// after a start that may have been delivered, a started unit it cannot bind to
+// the launch included) wraps [leadunit.ErrReplyLost], so that unavailable and
+// unbound, on a start, keep meaning a start that was not sent; the
 // refusals not-loaded, invocation-changed, unbound and partial-signal wrap
 // [leadunit.ErrNotLoaded], [leadunit.ErrInvocationChanged], [leadunit.ErrUnbound]
 // and [leadunit.ErrPartialSignal]; and every refusal is a *[Refusal] too.

@@ -321,12 +321,15 @@ func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, maste
 // as it is recorded.
 //
 // Every failure here comes after a start that may have been delivered, so
-// none of them is unavailable, which the daemon's client reads as a start
-// that was never sent (leadunit.ErrUnavailable): a failure to write the
-// result, the first observation, or to remove the go-file is start-lost,
-// and the daemon inspects and fences. The one exception is a start the
-// manager refused before it ran anything, which is positive evidence that
-// nothing started: its failed result keeps unavailable.
+// none of them is unavailable or unbound, which the daemon's client reads as
+// a start that was never sent (leadunit.ErrUnavailable, leadunit.ErrUnbound):
+// a failure to write the result, the first observation, or to remove the
+// go-file is start-lost, and so is a started unit that leadunit.MatchBound
+// does not accept or whose inspection names no invocation or control group
+// yet (a job still queued); the daemon inspects and fences. The one
+// exception is a start the manager refused before it ran anything, which is
+// positive evidence that nothing started: its failed result keeps its
+// refusal.
 func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
 	s := rc.s
 	outcome := outcomeOK
@@ -354,7 +357,7 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 		return stateReply(state), nil
 	}
 	if err := leadunit.MatchBound(spec, state, nil); err != nil {
-		return nil, refuse(brokerwire.CodeUnbound, "the unit that was started is not shown to be the unit of the launch")
+		return nil, refuse(brokerwire.CodeStartLost, "the unit that was started is not shown to be the unit of the launch")
 	}
 	if ref := rc.record(name, state, true); ref != nil {
 		return nil, ref
@@ -364,12 +367,16 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 
 // record writes the first observation of a loaded unit, once, and removes its
 // go-file after it. A name that has an observation of that invocation is left
-// as it is. A failure to write the observation or to remove the go-file is
-// start-lost when started says that the call follows a start (afterStart), and
-// unavailable otherwise.
+// as it is. When started says that the call follows a start (afterStart), every
+// failure is start-lost: an inspection that names no invocation or control
+// group yet, and a failure to write the observation or to remove the go-file.
+// Otherwise the first is unbound and the others unavailable.
 func (rc *reqCtx) record(name string, state leadunit.State, started bool) *Refusal {
 	s := rc.s
 	if state.InvocationID == "" || state.ControlGroup == "" || state.ControlGroupID == "" {
+		if started {
+			return refuse(brokerwire.CodeStartLost, "the unit that was started names no invocation or control group yet")
+		}
 		return refuse(brokerwire.CodeUnbound, "the inspection names no invocation or control group")
 	}
 	n := s.store.st.names[name]

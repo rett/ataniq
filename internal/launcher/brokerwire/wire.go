@@ -163,7 +163,9 @@ const (
 	// CodeStartLost: the outcome of a start is unknown: the manager's reply
 	// was lost, or the launcher failed (to write the result or the first
 	// observation, or to remove the go-file) after a start that may have been
-	// delivered. Never unavailable, which says the start was not sent.
+	// delivered, or the unit it started is not shown to be the unit of the
+	// launch or names no invocation or control group yet. Never unavailable
+	// or unbound, which say the start was not sent.
 	CodeStartLost = "start-lost"
 	// CodePartialSignal: a SIGTERM reached some processes of the control
 	// group and could not be sent to others (leadunit.ErrPartialSignal). The

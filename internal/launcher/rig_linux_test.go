@@ -73,13 +73,21 @@ type hookUnits struct {
 	// tweak changes every State an inspection returns, so that a test can show
 	// the launcher a unit that is not the unit of the launch.
 	tweak func(*leadunit.State)
+	// tweakStart changes the State of a start the manager accepted, so that a
+	// test can show the launcher a started unit it cannot bind to the launch
+	// (yet).
+	tweakStart func(*leadunit.State)
 }
 
 func (h *hookUnits) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
 	if h.onStart != nil {
 		h.onStart(spec)
 	}
-	return h.Fake.Start(ctx, spec)
+	st, err := h.Fake.Start(ctx, spec)
+	if err == nil && h.tweakStart != nil {
+		h.tweakStart(&st)
+	}
+	return st, err
 }
 
 func (h *hookUnits) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
