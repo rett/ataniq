@@ -3,6 +3,7 @@ package homeserve
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"slices"
@@ -28,6 +29,7 @@ func init() {
 		homeCase{"LookupPageFitsFrame", testLookupPageFitsFrame},
 		homeCase{"WatchWakesOnChanged", testWatchWakesOnChanged},
 		homeCase{"WatchSendsOnlyHeldPairs", testWatchSendsOnlyHeldPairs},
+		homeCase{"ReceiptTextExact", testReceiptTextExact},
 	)
 }
 
@@ -469,4 +471,24 @@ func testWatchSendsOnlyHeldPairs(t *testing.T) {
 	}
 	r.be.Changed()
 	empty(t, w, "a pair sent twice")
+}
+
+// testReceiptTextExact: ParseReceipt takes only the text FormatReceipt
+// writes. The base64 decoder skips CR and LF, so a line break anywhere is
+// refused before it decodes.
+func testReceiptTextExact(t *testing.T) {
+	sig := base64.RawURLEncoding.EncodeToString([]byte("a signature of some length"))
+	text := FormatReceipt(checkpoint.Receipt{Body: []byte(`{"a receipt body":"of some length"}`), Signature: []byte(sig)})
+	if _, err := ParseReceipt(text); err != nil {
+		t.Fatalf("the formatted text: %v", err)
+	}
+	dot := strings.IndexByte(text, '.')
+	for _, at := range []int{0, 4, dot, dot + 1, dot + 5, len(text)} {
+		for _, br := range []string{"\n", "\r", "\r\n"} {
+			bad := text[:at] + br + text[at:]
+			if _, err := ParseReceipt(bad); err == nil {
+				t.Errorf("ParseReceipt accepted %q", bad)
+			}
+		}
+	}
 }
