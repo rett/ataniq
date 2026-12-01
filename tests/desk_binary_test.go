@@ -246,7 +246,7 @@ func TestDeskBuild(t *testing.T) {
 
 // Doctor names the desk binary among what it checks.
 func TestDoctorListsDeskBinary(t *testing.T) {
-	cmd := exec.Command("make", "doctor")
+	cmd := exec.Command("make", "SHELL="+testShPath, "doctor")
 	cmd.Dir = root(t)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

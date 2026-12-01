@@ -58,7 +58,7 @@ func newPq(t *testing.T) *pqFix {
 	}
 	names := append(pqTools(t), pqExtraStubs...)
 	for _, name := range names {
-		body := "#!/bin/sh\nprintf '%s\\n' \"" + name + " $*\" >>'" + f.logf + "'\n"
+		body := testShebang + "printf '%s\\n' \"" + name + " $*\" >>'" + f.logf + "'\n"
 		if name == "nft" {
 			// A stubbed nft prints a ruleset, as a machine that has one does,
 			// so a test that goes past the preflight's ruleset check is
@@ -87,7 +87,7 @@ func pqTools(t *testing.T) []string {
 // (both streams) and exit status.
 func (f *pqFix) run(args ...string) (string, int) {
 	f.t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(f.t), pqScript)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(f.t), pqScript)}, args...)...)
 	cmd.Dir = f.cwd
 	cmd.Env = []string{"PATH=" + f.stubs, "HOME=" + f.cwd, "LC_ALL=C"}
 	cmd.Stdin = strings.NewReader("scratch\nyes\n")
@@ -139,7 +139,7 @@ func pqOut(t *testing.T, args ...string) string {
 // pqHelperSelfTest is the output of the helper's own --self-test.
 func pqHelperSelfTest(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", filepath.Join(root(t), pqHelper), "--self-test")
+	cmd := exec.Command(testShPath, filepath.Join(root(t), pqHelper), "--self-test")
 	cmd.Dir = t.TempDir()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -580,7 +580,7 @@ func pqJudge(t *testing.T, files map[string]string, code string) string {
 		"start_unit() { :; }\nwait_gate() { :; }\nwait_end() { :; }\nnetproof() { :; }\nopen_gate() { :; }\nend_unit() { :; }\n" + code + "\n"
 	hf := filepath.Join(t.TempDir(), "harness.sh")
 	ahfWrite(t, hf, harness, 0o600)
-	cmd := exec.Command("/bin/sh", hf, "--self-test")
+	cmd := exec.Command(testShPath, hf, "--self-test")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -740,10 +740,10 @@ func TestPullQualifPreflightRefusesEmptyRuleset(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			ahfWrite(t, filepath.Join(dir, "nft"), "#!/bin/sh\n"+c.nft+"\n", 0o755)
+			ahfWrite(t, filepath.Join(dir, "nft"), testShebang+c.nft+"\n", 0o755)
 			hf := filepath.Join(dir, "harness.sh")
 			ahfWrite(t, hf, head+"\nneed_ruleset\necho passed\n", 0o600)
-			cmd := exec.Command("/bin/sh", hf, "--self-test")
+			cmd := exec.Command(testShPath, hf, "--self-test")
 			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "LC_ALL=C"}
 			out, err := cmd.CombinedOutput()
 			code := 0

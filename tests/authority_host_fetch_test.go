@@ -99,7 +99,11 @@ echo active >"$CTL/state"
 show active running
 CREDENTIALS_DIRECTORY=$CTL/cred
 export CREDENTIALS_DIRECTORY
-"$@" <&0 &
+# A background command of a shell without job control gets /dev/null as
+# its stdin before its own redirections (POSIX; dash does this, bash does
+# not), so <&0 would read /dev/null: keep the real stdin on fd 3 first.
+exec 3<&0
+"$@" <&3 3<&- &
 m=$!
 echo "$m" >"$CTL/main.pid"
 # ctl/unit-life: the unit ends after that many seconds, its gate still
@@ -180,7 +184,7 @@ case $1 in
     # A failed stage here leaves its folder, so that only the exit status
     # can stop the helper.
     if [ -f "$CTL/stage-fail" ]; then printf 'stage: FAILED: counter\033]0;title\007\r\n'; exit 1; fi
-    printf '#!/bin/sh\necho RAN >>%s\n' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
+    printf '@SHEBANG@\necho RAN >>%s\n' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
     printf 'stage: summary of %s\033[31m red\n' "$2"
     exit 0 ;;
   status) echo "status: nothing owed"; exit 0 ;;
@@ -292,13 +296,17 @@ func newAhf(t *testing.T) *ahfFix {
 
 	bin := filepath.Join(f.root, "usr/bin")
 	for _, name := range strings.Fields("setsid flock timeout mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep sh chmod") {
-		if err := os.Symlink(ahfTool(t, name), filepath.Join(bin, name)); err != nil {
+		target := testShPath
+		if name != "sh" {
+			target = ahfTool(t, name)
+		}
+		if err := os.Symlink(target, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@STAGES@", f.stages)
+	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@STAGES@", f.stages, "@SHEBANG@", strings.TrimSuffix(testShebang, "\n"))
 	stub := func(path, name, body string) {
-		ahfWrite(t, path, fill.Replace(strings.ReplaceAll(body, "@NAME@", name)), 0o755)
+		ahfWrite(t, path, fill.Replace(strings.ReplaceAll(shStub(body), "@NAME@", name)), 0o755)
 	}
 	stub(filepath.Join(bin, "systemd-run"), "systemd-run", ahfStubSystemdRun)
 	stub(filepath.Join(bin, "systemctl"), "systemctl", ahfStubSystemctl)
@@ -317,7 +325,7 @@ func (f *ahfFix) ctlSet(name, data string) {
 
 func (f *ahfFix) command(stdin string, args ...string) *exec.Cmd {
 	f.mark = len(f.callLines())
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(f.t), ahfScript), "--root", f.root}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(f.t), ahfScript), "--root", f.root}, args...)...)
 	cmd.Dir = f.base
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + f.base, "SUDO_USER=owner",
 		"SSH_ASKPASS=/evil/askpass", "SSH_ASKPASS_REQUIRE=force", "DISPLAY=:0", "SSH_AUTH_SOCK=/evil/agent"}
@@ -485,7 +493,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 	script := filepath.Join(root(t), ahfScript)
 
 	t.Run("SelfTestPrintsPinnedOptions", func(t *testing.T) {
-		out, err := exec.Command("/bin/sh", script, "--self-test").CombinedOutput()
+		out, err := exec.Command(testShPath, script, "--self-test").CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
@@ -576,7 +584,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if os.Geteuid() == 0 {
 			lie = "1000"
 		}
-		ahfWrite(t, idStub, "#!/bin/sh\nprintf 'id-from-dir %s\\n' \"$*\" >>'"+f.calls+"'\necho "+lie+"\n", 0o755)
+		ahfWrite(t, idStub, testShebang+"printf 'id-from-dir %s\\n' \"$*\" >>'"+f.calls+"'\necho "+lie+"\n", 0o755)
 		out, code := f.run("", "bad-id")
 		if os.Geteuid() == 0 {
 			if code != 2 || !strings.Contains(out, "refused as root") || len(f.callLines()) != 0 {
@@ -875,7 +883,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if strings.Contains(string(data), "ExecStartPre=+") || strings.Contains(string(data), "probe.ok") {
 			t.Error("the helper still has a privileged step or its marker")
 		}
-		st, err := exec.Command("/bin/sh", script, "--self-test").CombinedOutput()
+		st, err := exec.Command(testShPath, script, "--self-test").CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v\n%s", err, st)
 		}
@@ -1559,7 +1567,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 			installed := filepath.Join(f.root, "usr/local/sbin/ah-fetch")
 			copyPath := filepath.Join(f.root, "opt/authority-host/current/share/ah-fetch")
 			// The release's copy records it when it is ever run.
-			copyData := "#!/bin/sh\necho RAN-COPY >>'" + f.calls + "'\n"
+			copyData := testShebang + "echo RAN-COPY >>'" + f.calls + "'\n"
 			instData := string(helper)
 			if c.installed == "copy" {
 				instData = copyData
@@ -1874,7 +1882,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 	})
 
 	t.Run("ScriptIsPortableShell", func(t *testing.T) {
-		if out, err := exec.Command("/bin/sh", "-n", script).CombinedOutput(); err != nil {
+		if out, err := exec.Command(testShPath, "-n", script).CombinedOutput(); err != nil {
 			t.Errorf("sh -n: %v\n%s", err, out)
 		}
 		if sc, err := exec.LookPath("shellcheck"); err == nil {
