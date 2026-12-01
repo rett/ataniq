@@ -1621,7 +1621,7 @@ esac
 		t.Fatal(err)
 	}
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, "test-ownerchannel")
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "test-ownerchannel")
 	cmd.Dir = dir
 	cmd.Env = append(environWithoutTestSh(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix)
 	out, err := cmd.CombinedOutput()

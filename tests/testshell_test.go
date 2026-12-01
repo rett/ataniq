@@ -118,9 +118,12 @@ func testShDir(t *testing.T) string {
 // environWithoutTestSh is os.Environ() without $ATANIQ_TEST_SH, for a test
 // that runs scripts/go-tool.sh on a stub go and reads the arguments it got:
 // with the variable set the wrapper adds -count=1 to a test, which is the
-// run's own setting and not what such a test checks. The stub and the
-// recipes still run under the test shell: its path is in their first line
-// and in make's SHELL, not in the variable.
+// run's own setting and not what such a test checks. A test that runs a
+// nested make also passes it the empty assignment ATANIQ_TEST_SH= on its
+// command line: make test ATANIQ_TEST_SH=... forwards the assignment in
+// MAKEFLAGS, which this keeps, and the nested make would set it again. The
+// stub and the recipes still run under the test shell: its path is in their
+// first line and in make's SHELL, not in the variable.
 func environWithoutTestSh() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -134,9 +137,11 @@ func environWithoutTestSh() []string {
 // The shell of this run is the one $ATANIQ_TEST_SH names. Reading the
 // variable during a test, after Go has started recording what the tests
 // consult, also puts it in the key of Go's test cache for a run of go test
-// that does not go through scripts/go-tool.sh (which never caches a run
-// with the variable set), so a cached result under one shell does not
-// stand for a run under another.
+// that does not go through scripts/go-tool.sh, but only when this test runs:
+// a -run filter that leaves it out leaves the variable out of the key, and a
+// cached result under one shell could stand for a run under another. Through
+// the wrapper, which adds -count=1 to a test run with the variable set, no
+// run is cached, filtered or not.
 func TestTestShellIsTheSetting(t *testing.T) {
 	got, err := testShellFrom(os.Getenv(testShEnv))
 	if err != nil || got != testShPath {

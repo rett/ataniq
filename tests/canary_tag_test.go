@@ -2323,21 +2323,29 @@ esac
 			if err := os.Symlink(sortPath, filepath.Join(path, "sort")); err != nil {
 				t.Fatal(err)
 			}
-			log := filepath.Join(t.TempDir(), "log")
-			cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, "test-canary")
-			cmd.Dir = dir
-			cmd.Env = append(environWithoutTestSh(), "PATH="+path, "LOG="+log)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("make test-canary: %s %v", out, err)
+			run := func(env ...string) {
+				t.Helper()
+				log := filepath.Join(t.TempDir(), "log")
+				cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "test-canary")
+				cmd.Dir = dir
+				cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log), env...)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("make test-canary: %s %v", out, err)
+				}
+				got, err := os.ReadFile(log)
+				if err != nil || string(got) != tc.want+"\n" {
+					t.Fatalf("go ran %q (%v), want %q\n%s", got, err, tc.want, out)
+				}
+				if !strings.Contains(string(out), "ok: go version go"+pin) {
+					t.Fatalf("doctor did not run first:\n%s", out)
+				}
 			}
-			got, err := os.ReadFile(log)
-			if err != nil || string(got) != tc.want+"\n" {
-				t.Fatalf("go ran %q (%v), want %q\n%s", got, err, tc.want, out)
-			}
-			if !strings.Contains(string(out), "ok: go version go"+pin) {
-				t.Fatalf("doctor did not run first:\n%s", out)
-			}
+			run()
+			// make test ATANIQ_TEST_SH=... forwards the assignment to a
+			// nested make in MAKEFLAGS, in this form; the empty one on the
+			// command line wins, so the wrapper adds no -count=1.
+			run("MAKEFLAGS= -- " + testShEnv + "=/usr/bin/dash")
 		})
 	}
 }
