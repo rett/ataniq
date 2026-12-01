@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
@@ -103,6 +104,10 @@ type rig struct {
 	ptys   [][2]*os.File
 	// peerExe is the file PeerExe opens.
 	peerExe string
+	// act is the activation reader the server calls, and actSpec the shape of
+	// the record it returns: startLead binds its lines to it.
+	act     *actReader
+	actSpec actSpec
 }
 
 type rigOption func(*rig)
@@ -111,7 +116,10 @@ type rigOption func(*rig)
 func noActivation() rigOption { return func(rg *rig) { rg.cfg.Activation = nil } }
 
 // newRig makes a host, a fake manager and a server over them. The activation
-// gate passes every record unless the option removes it.
+// gate passes every record unless the option removes it. The rig also holds the
+// activation fixture's reader, with its record of epoch 1 (which the default
+// test lines bind and whose builds are the executables of the host); the
+// server does not call it yet.
 func newRig(t *testing.T, opts ...rigOption) *rig {
 	t.Helper()
 	tr := newTree(t)
@@ -127,6 +135,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	rg.cfg = *tr.config(rg.clock)
 	rg.cfg.Units = rg.units
 	rg.cfg.Peers = rg.peers
+	rg.act = &actReader{state: makeActivation(t, actSpec{}).state()} // not wired yet
 	rg.cfg.Activation = func(launchrec.Verified) error { return nil }
 	rg.cfg.PeerExe = func(peercred.Peer) (*os.File, error) { return os.Open(rg.peerExe) }
 	rg.cfg.Chown = func(f *os.File, uid, gid int) error {
@@ -150,6 +159,16 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	}
 	rg.start()
 	return rg
+}
+
+// useActivation installs the fixture record of the spec: the reader returns it
+// from now on, and startLead binds its lines to it.
+func (rg *rig) useActivation(s actSpec) activation.State {
+	rg.t.Helper()
+	st := makeActivation(rg.t, s).state()
+	rg.act.set(st)
+	rg.actSpec = s
+	return st
 }
 
 // start makes (or remakes, over the same state) the server.
@@ -356,7 +375,7 @@ type started struct {
 // startLead starts the lead launch with the epoch and intent, and returns it.
 func (rg *rig) startLead(epoch uint64, intent byte) started {
 	rg.t.Helper()
-	line, rec := testRecord(rg.t, recOpts{epoch: epoch, intent: intent})
+	line, rec := testRecord(rg.t, recOpts{epoch: epoch, intent: intent, act: rg.actSpec})
 	ok, ref := rg.startHolder(line)
 	ok = rg.mustOK(ok, ref)
 	w, err := rec.WorkloadName()

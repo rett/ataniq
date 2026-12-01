@@ -25,6 +25,9 @@ type recOpts struct {
 	authSeed string
 	issued   uint64
 	mutate   func(*launchrec.Record)
+	// act shapes the activation record the line binds: its digest is the
+	// fixture record's. The zero value is the fixture's record of epoch 1.
+	act actSpec
 	// raw skips the unit derivation of Seal's checks: the unit as mutate leaves it.
 	raw bool
 }
@@ -72,7 +75,7 @@ func testRecord(t testing.TB, o recOpts) (string, launchrec.Record) {
 		IssuedBoottimeNS: o.issued, NotAfterBoottimeNS: o.issued + launchrec.StartWindowNS,
 		Session:          launchrec.Session{Fence: 7, SessionKeyID: awire.KeyID(otherTestKey().Public().(ed25519.PublicKey)), WitnessRevision: 12},
 		WitnessView:      launchrec.WitnessView{FreshReceiptDigest: hexOf('0', 64), SentBoottimeNS: 999_000_000_000, SentRealtimeNS: 1_795_000_000_000_000_000},
-		ActivationDigest: hexOf('4', 64), RequestID: hexOf('a', 31) + string(rune('0'+o.epoch%10)), RequestDigest: hexOf('f', 64),
+		ActivationDigest: makeActivation(t, o.act).digest, RequestID: hexOf('a', 31) + string(rune('0'+o.epoch%10)), RequestDigest: hexOf('f', 64),
 	}
 	if !o.noDecide && o.role == "p/lead" {
 		r.Decision = &launchrec.Decision{CardID: "cc-20261128-0001", CardSHA256: hexOf('5', 64), DecidedAt: "2026-11-28T10:45:01Z", Kind: launchrec.DecisionKindSeatStart}
