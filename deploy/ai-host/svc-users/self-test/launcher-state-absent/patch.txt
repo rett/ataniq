@@ -1,0 +1,2 @@
+- stat d 0 0 700 /var/lib/ataniq-launcher
++ stat missing - - - /var/lib/ataniq-launcher

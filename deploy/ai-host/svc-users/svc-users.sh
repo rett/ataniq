@@ -159,11 +159,31 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 20|finding|ServiceAccountInSudoGroup|a service or desk account is in wheel, sudo or admin. Take it out of that group.
 21|finding|ServiceGroupExtraMember|an account other than the owner is a member of the group of ataniq-home, of the daemon, of a holder or of a workload, or of the own group of a desk account. Take it out of that group.
 22|finding|ServiceAccountExtraGroups|a service or desk account is a member of a group that the layout does not give it. Take it out of that group: the daemon has exactly ataniq-homegate and ataniq-launch, the others none.
+23|finding|WritableTrustRoot|a folder or file of the trust root (/usr/lib/ataniq, and /etc/ataniq with the files of the launcher below it) is not root:root, or can be written by its group or by others, or is a file with a setuid or setgid bit. Make it root:root again with no write access for group or others; a file the check names that does not belong there goes.
+24|finding|SymlinkedTrustRoot|a link stands in the trust root. Replace it by the real file or folder, owned by root, and remove the link.
+25|finding|AncestorWritable|a folder above the trust root (/, /usr, /usr/lib or /etc) is not owned by root, can be written by its group or by others, or is a link. Set it right in place; never move or replace it.
+26|finding|DigestMismatch|one of the seven pinned executables is missing from /usr/lib/ataniq, has no pin in the digest file, or has another SHA-256 than its pin; or a file there has no pin, a pin has no file, or a line of the digest file is not in sha256sum form. Install the executables again from the reviewed release, and copy the digests from its manifest, as root.
+27|finding|InstanceFileWithoutIncarnation|the instance file is absent, is not named by the first 16 hex digits of its authority, or does not have exactly one authority of 64 lowercase hex digits and exactly one incarnation of 32. Write it again, as root, from the pins of the home.
+28|finding|DaemonOnlyFileWorldReadable|a file that only the daemon reads (desks, roster-anchor, ceilings or roster-deny, in /etc/ataniq) is a link or not a regular file, has the wrong group, or has a mode other than 0640. Make it a regular file of group ataniqd with mode 0640.
+29|finding|AnchorNotRoot|a file that only the daemon reads is not owned by root. Make root its owner.
+30|finding|LauncherStateNotPrivate|/var/lib/ataniq-launcher or /run/ataniq-launcher is not a folder owned by root with mode 0700. Set it right in place; the launcher makes both when it first starts.
+31|finding|RuntimeParentWritable|/run/ataniq, the folder of the instance under it, or its holder or hook folder is missing, is a link, or is not root:root with mode 0755. Make it so, as the tmpfiles.d rules of the install say.
+32|finding|GateFolderNotSetgid|/run/ataniq-home is missing or is not owned by ataniq-home with group ataniq-homegate and mode 2750. The setgid bit is what gives the gate socket the gate group, so that the daemon can connect. Make it so, as the install says.
+33|finding|BrokerFolderMode|/run/ataniq-launcher-sock is missing or is not owned by root with group ataniq-launch and mode 0750. Make it so.
+34|finding|DeskFolderMode|the desk folder under /run/ataniq is missing or is not owned by root with group ataniq-desk and mode 0750. Make it so.
+35|finding|GateSocketMode|the gate socket of the home is not a socket with mode 0660 and group ataniq-homegate. Check the setgid bit of its folder first, then have the home make the socket again.
+36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
+37|finding|AdminSocketMode|the root admin socket is not a socket of root:root with mode 0600. Check its unit, and have the system manager make the socket again.
+38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or the unit ataniqd-desk.socket is missing or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, and have the system manager make the socket again.
+39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record and peer are root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
+40|finding|UnexpectedLaunchEntry|an entry under holder or hook, or in a launch folder, is none the launcher makes. Look at it as root, and remove it.
 46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
 47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
 48|stop|DuplicateName|a name is twice in /etc/passwd or in /etc/group, so what each record says is ambiguous. Make every name appear once.
 49|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not parse a line of /etc/passwd, /etc/group, /etc/subuid or /etc/subgid. Run it as root, and fix the path or the line it names.
-50|stop|BadEntryName|a folder holds an entry whose name has a blank or a character that cannot be printed, which this check cannot list safely. Look at the folder as root, and remove or rename the entry.'
+50|stop|BadEntryName|a folder holds an entry whose name has a blank or a character that cannot be printed, which this check cannot list safely. Look at the folder as root, and remove or rename the entry.
+51|stop|SecondInstanceStops|there is more than one instance file, and this check judges one instance (stage 1). Judge one instance at a time: this check does not read two.
+52|stop|AbsentSocketIsNoteUnlessRequired|a socket is absent, and --require-sockets said the home and the daemon had started. Start them as the install says, wait until they run, and run the check again; or run it without --require-sockets.'
 
 # kind_steps KINDS prints the owner's step for each kind of the list KINDS (one
 # a line), in the order of KIND_TABLE.
@@ -871,6 +891,256 @@ judge_accounts() {
   '
 }
 
+# judge_paths LISTING: the trust root, the digests, the instance file, the
+# daemon-only files, the runtime folders, the sockets and the launch folders
+# (N2 sections 3.2, 3.5, 4.2 and 4.3).
+judge_paths() {
+  printf '%s\n' "$1" | J_REQ=$REQ awk '
+    function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
+    function finding(kind, msg) { print "finding: " kind ": " clean(msg); nfind++; kinds[kind] = 1 }
+    function stop(kind, msg) { print "stop: " kind ": " clean(msg); nstop++; kinds[kind] = 1 }
+    function note(msg) { print "note: " clean(msg) }
+    function section(msg) { sec_n = nfind + nstop; sec_msg = msg }
+    function endsection() { if (nfind + nstop == sec_n) print "check: " sec_msg }
+    function pad(m) { while (length(m) < 4) m = "0" m; return m }
+    function dig(m, i) { return substr(pad(m), i, 1) + 0 }
+    function wbit(d) { return d == 2 || d == 3 || d == 6 || d == 7 }
+    function rbit(d) { return d == 4 || d == 5 || d == 6 || d == 7 }
+    function gw(m) { return wbit(dig(m, 3)) }
+    function ow(m) { return wbit(dig(m, 4)) }
+    function orr(m) { return rbit(dig(m, 4)) }
+    function suid(m) { return dig(m, 1) == 4 || dig(m, 1) == 5 || dig(m, 1) == 6 || dig(m, 1) == 7 }
+    function sgid(m) { return dig(m, 1) == 2 || dig(m, 1) == 3 || dig(m, 1) == 6 || dig(m, 1) == 7 }
+    function here(p) { return (p in sk) && sk[p] != "missing" && sk[p] != "unreadable" }
+    function gone(p) { return (p in sk) && sk[p] == "missing" }
+    function hexn(s, n) { return length(s) == n && s ~ /^[0-9a-f]+$/ }
+    function kindname(k) { return k == "d" ? "a folder" : k == "f" ? "a regular file" : k == "l" ? "a link" : k == "s" ? "a socket" : "another kind of file" }
+    function who(g) { return ((g + 0) in gnm) ? gnm[g + 0] " (" g ")" : "gid " g }
+    function gidname(n) { return (n in ggid) ? ggid[n] : "" }
+    # trustcheck P: the rules of the trust root for one path.
+    function trustcheck(p,   k) {
+      k = sk[p]
+      if (k == "l") { finding("SymlinkedTrustRoot", p " is a link"); return }
+      if (k != "d" && k != "f") { finding("WritableTrustRoot", p " is " kindname(k) ", not a regular file or a folder"); return }
+      if ((p == "/usr/lib/ataniq" || p == "/etc/ataniq" || p == "/etc/ataniq/launcher" || p == "/etc/ataniq/launcher/instances") && k != "d") finding("WritableTrustRoot", p " is " kindname(k) ", not a folder")
+      if (su[p] != 0 || sg[p] != 0) finding("WritableTrustRoot", p " is owned by uid " su[p] " and gid " sg[p] ", not by root:root")
+      if (gw(sm[p]) || ow(sm[p])) finding("WritableTrustRoot", p " is writable by its group or by others (mode " sm[p] ")")
+      if (k == "f" && (suid(sm[p]) || sgid(sm[p]))) finding("WritableTrustRoot", p " has a setuid or setgid bit (mode " sm[p] ")")
+    }
+    # exact P KIND UID GID MODE WHAT returns a reason, or nothing, why P is not
+    # that kind, owner, group and mode; a gid of "" is not checked.
+    function exact(p, kd, u, g, m,   r) {
+      if (sk[p] != kd) return "is " kindname(sk[p]) ", not " kindname(kd)
+      r = ""
+      if (u != "" && su[p] != u) r = r "owner uid " su[p] ", not " u "; "
+      if (g != "" && sg[p] != g) r = r "group " who(sg[p]) ", not " who(g) "; "
+      if (pad(sm[p]) != pad(m)) r = r "mode " sm[p] ", not " m "; "
+      if (r == "") return ""
+      sub(/; $/, "", r)
+      return "has " r
+    }
+    # folder P KIND OWNER GROUP MODE WHAT: a mandatory folder.
+    function folder(p, kind, u, g, m,   r) {
+      if (gone(p)) { finding(kind, p " is missing"); return }
+      if (!here(p)) return
+      r = exact(p, "d", u, g, m)
+      if (r != "") finding(kind, p " " r)
+    }
+    # socket P KIND OWNER GROUP MODE: a socket, checked when present.
+    function socket(p, kind, u, g, m,   r) {
+      if (gone(p)) {
+        if (ENVIRON["J_REQ"] == "1") stop("AbsentSocketIsNoteUnlessRequired", p " is absent, and --require-sockets says the home and the daemon have started")
+        else note(p " is not there yet: it appears when its server first starts")
+        return
+      }
+      if (!here(p)) return
+      r = exact(p, "s", u, g, m)
+      if (r != "") finding(kind, p " " r)
+    }
+    # unitkey KEY WANT: every [Socket] line of the unit for KEY holds WANT, and there is one.
+    function unitkey(key, want,   i, v, w) {
+      if (!(key in nkv)) { finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket does not set " key "=" want); return }
+      w = want
+      if (key == "SocketMode") sub(/^0+/, "", w)
+      for (i = 1; i <= nkv[key]; i++) {
+        v = kv[key, i]
+        if (key == "SocketMode") sub(/^0+/, "", v)
+        if (v != w) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
+      }
+    }
+    function stem(n) { return substr(n, 1, 10) == "ataniq-m2-" && hexn(substr(n, 11), 32) }
+    /^[ \t]*$/ || /^#/ { next }
+    $1 == "passwd" { split($2, f, ":"); puid[f[1]] = f[2] + 0; if (f[1] ~ /^ataniq-h[0-9][0-9]$/) { holderuid[f[2] + 0] = f[1] }; next }
+    $1 == "group" { split($2, f, ":"); ggid[f[1]] = f[2] + 0; if (!((f[2] + 0) in gnm)) gnm[f[2] + 0] = f[1]; if (f[1] ~ /^ataniq-h[0-9][0-9]$/) holdergid[f[2] + 0] = f[1]; next }
+    $1 == "stat" { np++; spath[np] = $6; sk[$6] = $2; if ($2 != "missing" && $2 != "unreadable") { su[$6] = $3 + 0; sg[$6] = $4 + 0; sm[$6] = $5 }; next }
+    $1 == "digest" && $2 != "unreadable" { dg[$3] = $2; dn[++ndg] = $3; next }
+    $1 == "pinned" { if (($3 in pin) && pin[$3] != $2 && !($3 in twice)) { twice[$3] = 1; tw[++ntw] = $3 }; if (!($3 in pin)) pn[++npn] = $3; pin[$3] = $2; next }
+    $1 == "pinbad" { pinbad[++nbad] = $2; next }
+    $1 == "instance" { inst = $2; next }
+    $1 == "instkey" { if ($2 == "authority") { nauth++; authv = $3 } else { ninc++; incv = $3 }; next }
+    $1 == "sockunit" { v = $0; sub(/^sockunit [^ ]+ /, "", v); nkv[$2]++; kv[$2, nkv[$2]] = v; next }
+    END {
+      # The trust root: /usr/lib/ataniq, and every folder above it.
+      section("/usr/lib/ataniq, /etc/ataniq/launcher, their files and every folder above them are root\047s, not links, and not writable by group or others")
+      for (i = 1; i <= 4; i++) {
+        a = (i == 1) ? "/" : (i == 2) ? "/usr" : (i == 3) ? "/usr/lib" : "/etc"
+        if (!here(a)) continue
+        if (sk[a] == "l") finding("AncestorWritable", a " is a link")
+        else if (sk[a] != "d") finding("AncestorWritable", a " is " kindname(sk[a]) ", not a folder")
+        else {
+          if (su[a] != 0) finding("AncestorWritable", a " is owned by uid " su[a] ", not by root")
+          if (gw(sm[a]) || ow(sm[a])) finding("AncestorWritable", a " is writable by its group or by others (mode " sm[a] ")")
+        }
+      }
+      for (i = 1; i <= np; i++) {
+        p = spath[i]
+        if (!here(p)) continue
+        if (p == "/usr/lib/ataniq" || index(p, "/usr/lib/ataniq/") == 1 || p == "/etc/ataniq" || p == "/etc/ataniq/launcher" || index(p, "/etc/ataniq/launcher/") == 1) trustcheck(p)
+      }
+      for (i = 1; i <= 2; i++) {
+        p = (i == 1) ? "/var/lib/ataniq-launcher" : "/run/ataniq-launcher"
+        if (gone(p)) note(p " is absent: the launcher makes it when it first starts")
+        else if (here(p)) {
+          r = exact(p, "d", 0, "", "0700")
+          if (r != "") finding("LauncherStateNotPrivate", p " " r)
+        }
+      }
+      endsection()
+      # The digests of section 3.2.
+      section("the seven pinned executables of /usr/lib/ataniq have the digests the digest file pins, and nothing else is there or pinned")
+      nreq = split("ataniqd ataniq-home ataniq-launcher ataniq-holder ataniq-probe ataniq-hook ataniq-desk", req, " ")
+      for (i = 1; i <= nreq; i++) {
+        n = req[i]
+        isreq[n] = 1
+        if (!(n in dg)) finding("DigestMismatch", n " is not a regular file in /usr/lib/ataniq")
+        else if (!(n in pin)) finding("DigestMismatch", n " has no pinned digest in /etc/ataniq/launcher/digests")
+        else if (dg[n] != pin[n]) finding("DigestMismatch", n " has the digest " substr(dg[n], 1, 16) "..., the digest file pins " substr(pin[n], 1, 16) "...")
+      }
+      for (i = 1; i <= ndg; i++) { n = dn[i]; if (!(n in isreq) && !(n in pin)) finding("DigestMismatch", n " is a file in /usr/lib/ataniq with no pinned digest") }
+      for (i = 1; i <= npn; i++) { n = pn[i]; if (!(n in isreq) && !(n in dg)) finding("DigestMismatch", "the digest file pins " n ", and there is no such file in /usr/lib/ataniq") }
+      for (i = 1; i <= ntw; i++) finding("DigestMismatch", "the digest file pins " tw[i] " twice, with different digests")
+      for (i = 1; i <= nbad; i++) finding("DigestMismatch", "line " pinbad[i] " of the digest file is not in sha256sum form (64 hex digits, two blanks, a name)")
+      endsection()
+      # The instance file of section 3.2.
+      section("one instance file, named by its authority, with one authority and one incarnation")
+      instok = 0
+      if (inst == "many") stop("SecondInstanceStops", "there is more than one instance file in /etc/ataniq/launcher/instances: this check judges one instance (stage 1)")
+      else if (inst == "none") finding("InstanceFileWithoutIncarnation", "there is no instance file in /etc/ataniq/launcher/instances")
+      else {
+        okauth = (nauth == 1 && hexn(authv, 64))
+        if (nauth != 1) finding("InstanceFileWithoutIncarnation", "the instance file has " nauth + 0 " authority lines, not one")
+        else if (!okauth) finding("InstanceFileWithoutIncarnation", "the authority of the instance file is not 64 lowercase hex digits")
+        if (ninc != 1) finding("InstanceFileWithoutIncarnation", "the instance file has " ninc + 0 " incarnation lines, not one")
+        else if (!hexn(incv, 32)) finding("InstanceFileWithoutIncarnation", "the incarnation of the instance file is not 32 lowercase hex digits")
+        if (okauth && substr(authv, 1, 16) != inst) finding("InstanceFileWithoutIncarnation", "the instance file is named " inst ".conf, not by the first 16 hex digits of its authority, " substr(authv, 1, 16))
+        else if (!okauth && !hexn(inst, 16)) finding("InstanceFileWithoutIncarnation", "the instance file is named " inst ".conf, which is not 16 lowercase hex digits")
+        instok = hexn(inst, 16)
+      }
+      endsection()
+      # The files only the daemon reads, section 4.3.
+      section("the daemon-only files that exist are regular files of root, group ataniqd, mode 0640")
+      dgid = gidname("ataniqd")
+      for (i = 1; i <= 4; i++) {
+        p = "/etc/ataniq/" ((i == 1) ? "desks" : (i == 2) ? "roster-anchor" : (i == 3) ? "ceilings" : "roster-deny")
+        if (gone(p)) { note(p " is absent" ((i == 2) ? ": the anchor appears at the roster join, after S5" : "")); continue }
+        if (!here(p)) continue
+        if (sk[p] == "l") { finding("DaemonOnlyFileWorldReadable", p " is a link"); continue }
+        if (sk[p] != "f") { finding("DaemonOnlyFileWorldReadable", p " is " kindname(sk[p]) ", not a regular file"); continue }
+        if (su[p] != 0) finding("AnchorNotRoot", p " is owned by uid " su[p] ", not by root")
+        if (dgid != "" && sg[p] != dgid) finding("DaemonOnlyFileWorldReadable", p " has the group " who(sg[p]) ", not ataniqd (" dgid ")")
+        if (pad(sm[p]) != "0640") {
+          xs = ""
+          if (orr(sm[p])) xs = xs ", which others can read"
+          if (gw(sm[p]) || ow(sm[p])) xs = xs ", which group or others can write"
+          finding("DaemonOnlyFileWorldReadable", p " has mode " sm[p] xs ", not 0640")
+        }
+      }
+      endsection()
+      # The runtime folders and sockets, section 4.2.
+      section("the runtime folders have the owners, groups and modes of section 4.2, and the sockets that exist have theirs")
+      hu = ("ataniq-home" in puid) ? puid["ataniq-home"] : ""
+      folder("/run/ataniq-home", "GateFolderNotSetgid", hu, gidname("ataniq-homegate"), "2750")
+      folder("/run/ataniq-launcher-sock", "BrokerFolderMode", 0, gidname("ataniq-launch"), "0750")
+      if (instok) {
+        rd = "/run/ataniq/" inst
+        folder("/run/ataniq", "RuntimeParentWritable", 0, 0, "0755")
+        folder(rd, "RuntimeParentWritable", 0, 0, "0755")
+        folder(rd "/holder", "RuntimeParentWritable", 0, 0, "0755")
+        folder(rd "/hook", "RuntimeParentWritable", 0, 0, "0755")
+        folder(rd "/desk", "DeskFolderMode", 0, gidname("ataniq-desk"), "0750")
+      }
+      socket("/run/ataniq-home/gate.sock", "GateSocketMode", "", gidname("ataniq-homegate"), "0660")
+      socket("/run/ataniq-launcher-sock/broker.sock", "BrokerSocketMode", 0, gidname("ataniq-launch"), "0660")
+      if (instok) {
+        socket(rd "/admin.sock", "AdminSocketMode", 0, 0, "0600")
+        socket(rd "/desk/desk.sock", "DeskSocketNotFromManager", 0, gidname("ataniq-desk"), "0660")
+      }
+      endsection()
+      # The desk socket comes from the system manager, whether or not it exists yet.
+      section("the unit ataniqd-desk.socket makes the desk socket: root, group ataniq-desk, mode 0660, the descriptor name ataniq-desk")
+      u = "/etc/systemd/system/ataniqd-desk.socket"
+      if (gone(u)) finding("DeskSocketNotFromManager", u " is missing")
+      else if (here(u)) {
+        if (instok) unitkey("ListenStream", "/run/ataniq/" inst "/desk/desk.sock")
+        unitkey("SocketUser", "root")
+        unitkey("SocketGroup", "ataniq-desk")
+        unitkey("SocketMode", "0660")
+        unitkey("FileDescriptorName", "ataniq-desk")
+      }
+      endsection()
+      # The launch folders, section 3.5.
+      section("each launch folder is root\047s, its record and peer files are root\047s and group-readable by a holder, and its sockets\047 folders are the holder\047s")
+      if (instok) {
+        hp = rd "/holder/"
+        kp = rd "/hook/"
+        for (i = 1; i <= np; i++) {
+          p = spath[i]
+          if (!here(p)) continue
+          if (index(p, hp) == 1) {
+            rest = substr(p, length(hp) + 1)
+            if (index(rest, "/") == 0) {
+              if (!stem(rest)) { finding("UnexpectedLaunchEntry", p " is not a launch folder (ataniq-m2- and 32 hex digits)"); continue }
+              q = exact(p, "d", 0, 0, "0755")
+              if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
+              if (!((p "/launch.record") in sk)) note(p " has no launch.record yet: the launch is not finished")
+              if (!((p "/peer") in sk)) note(p " has no peer file yet: the launch is not finished")
+            } else {
+              n = substr(rest, index(rest, "/") + 1)
+              if (index(n, "/") > 0) continue
+              if (!stem(substr(rest, 1, index(rest, "/") - 1))) continue
+              if (n == "launch.record" || n == "peer") {
+                q = exact(p, "f", 0, "", "0440")
+                if (q == "" && !(sg[p] in holdergid)) q = "has the group " who(sg[p]) ", which is not a holder\047s group"
+                if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
+              } else if (n == "ctl") {
+                if (!here(p)) continue
+                q = exact(p, "d", "", dgid, "2750")
+                if (q == "" && !(su[p] in holderuid)) q = "is owned by uid " su[p] ", which is not a holder account"
+                if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
+              } else finding("UnexpectedLaunchEntry", p " is not a file of a launch folder (launch.record, peer, ctl)")
+            }
+          } else if (index(p, kp) == 1) {
+            rest = substr(p, length(kp) + 1)
+            if (index(rest, "/") > 0) continue
+            if (!stem(rest)) { finding("UnexpectedLaunchEntry", p " is not a launch folder (ataniq-m2- and 32 hex digits)"); continue }
+            hn = (su[p] in holderuid) ? holderuid[su[p]] : ""
+            wg = (hn != "") ? gidname("ataniq-w" substr(hn, 9, 2)) : ""
+            if (hn == "") finding("LaunchFolderNotRootOwned", p " is owned by uid " su[p] ", which is not a holder account")
+            else if (wg == "") finding("LaunchFolderNotRootOwned", p " belongs to " hn ", whose workload group ataniq-w" substr(hn, 9, 2) " does not exist")
+            else {
+              q = exact(p, "d", "", wg, "2750")
+              if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
+            }
+          }
+        }
+      }
+      endsection()
+      for (k in kinds) print "#kind " k
+      print "#tally " nfind + 0 " " nstop + 0
+    }
+  '
+}
+
 # --- the report ---------------------------------------------------------------------
 
 # quoted TEXT PREFIX prints each line of TEXT after PREFIX, a control
@@ -912,6 +1182,7 @@ report() {
   if [ "$rp_s" -eq 0 ]; then
     run_judge "what the check could not see" judge_unseen "$1"
     run_judge "accounts and groups (N2 section 4.1)" judge_accounts "$1"
+    run_judge "files, folders and sockets (N2 sections 3.2, 3.5, 4.2 and 4.3)" judge_paths "$1"
   fi
   if [ "$rp_f" -gt 0 ] || [ "$rp_s" -gt 0 ]; then
     say "== by hand, for the owner"

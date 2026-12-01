@@ -96,6 +96,18 @@ Fix each finding by hand, from its step below, and run the check again until it
 is clean. A stop means the check could not see everything: a run with a stop is
 never clean (exit 3), whatever else it says.
 
+### 4. Check again once the home and the daemon have started
+
+The gate socket of the home exists only after the home has been enrolled and has
+first started, and the daemon makes nothing until it runs. So the first check at
+S5 prints a `note:` for each socket that is not there yet. Once the home and the
+daemon have first started (after enrollment), do, as root:
+`/bin/sh /root/svc-users-new/svc-users.sh --check --require-sockets`
+
+With `--require-sockets` an absent socket is a stop (step 52) instead of a note,
+so a clean run says every socket is there with the owner, group and mode of the
+layout.
+
 ## The listing
 
 One record a line, with a fixed first word (blank lines and lines that start
@@ -159,6 +171,71 @@ that group. The check refuses:
   group of `ataniq-home`, the daemon, a holder or a workload; a service or desk
   account in `wheel`, `sudo` or `admin`; any other group a service account is
   in.
+
+### The trust root and its files (section 3.2)
+
+`/usr/lib/ataniq` holds the pinned executables (`ataniqd`, `ataniq-home`,
+`ataniq-launcher`, `ataniq-holder`, `ataniq-probe`, `ataniq-hook`,
+`ataniq-desk`). The launcher takes its executable paths, users and limits from
+these files and from `/etc/ataniq/launcher` only. The check refuses:
+
+- a folder or file in `/usr/lib/ataniq` (at any depth), or in `/etc/ataniq`,
+  `/etc/ataniq/launcher`, `instances/` and the files of the launcher, that is
+  not `root:root`, is writable by its group or by others, or is a file with a
+  setuid or setgid bit (the expected modes are 0755 for folders and 0644 or
+  stricter for files);
+- a link at or under `/usr/lib/ataniq`, or among the files of the launcher;
+- a folder above them (`/`, `/usr`, `/usr/lib`, `/etc`) that is not owned by
+  root, is writable by its group or by others, or is a link;
+- `/var/lib/ataniq-launcher` or `/run/ataniq-launcher`, when present, that is
+  not a folder of root with mode 0700 (when absent it is a note: the launcher
+  makes them);
+- any of the seven pinned executables that is not a regular file there, has no
+  line in `/etc/ataniq/launcher/digests`, or has another SHA-256 than the line
+  pins; a file there with no pin, a pin with no file, or a digest line that is
+  not in `sha256sum` form (64 hex digits, two blanks, a name, no folder in it);
+- an instance file that is absent, or whose name is not the first 16 hex digits
+  of its authority, or that does not have exactly one `authority` line of 64
+  lowercase hex digits and exactly one `incarnation` line of 32. The format is
+  one word, one blank and the value on each line, and the launcher reads the
+  same; more than one instance file is a stop: the check judges one instance.
+
+### The files only the daemon reads (section 4.3)
+
+`/etc/ataniq/desks`, `roster-anchor`, `ceilings` and `roster-deny`, when they
+exist, must be regular files (not links) owned by root with group `ataniqd` and
+mode 0640. A file owned by another user is AnchorNotRoot; another mode, group or
+kind is DaemonOnlyFileWorldReadable. An absent file is a note: the anchor
+appears at the roster join, after S5.
+
+### Runtime folders, sockets and launch folders (sections 3.5 and 4.2)
+
+The folders are mandatory (a missing one is a finding):
+
+- `/run/ataniq`, `/run/ataniq/INST`, `holder/` and `hook/` below it
+  (INST is the instance's 16 hex digits): `root:root` 0755, not links;
+- `/run/ataniq-home`: owned by `ataniq-home`, group `ataniq-homegate`, mode 2750
+  (the setgid bit gives the gate socket the gate group, so the daemon can
+  connect);
+- `/run/ataniq-launcher-sock`: `root:ataniq-launch` 0750; and
+  `/run/ataniq/INST/desk`: `root:ataniq-desk` 0750.
+
+The sockets are checked when present: `gate.sock` mode 0660 with group
+`ataniq-homegate`; `broker.sock` `root:ataniq-launch` 0660; `admin.sock`
+`root:root` 0600; `desk.sock` `root:ataniq-desk` 0660. An absent socket is a
+note, since the home's socket exists only after enrollment; with
+`--require-sockets` it is a stop. The desk socket must come from the system
+manager, so `/etc/systemd/system/ataniqd-desk.socket` must exist (whether or not
+the socket does) and set `ListenStream` to the desk path, `SocketUser=root`,
+`SocketGroup=ataniq-desk`, `SocketMode=0660` and
+`FileDescriptorName=ataniq-desk`.
+
+Each launch folder is checked when present. `holder/STEM` (STEM is `ataniq-m2-`
+and 32 hex digits) is `root:root` 0755; in it `launch.record` and `peer` are
+root-owned with mode 0440 and a holder's group, and `ctl/` belongs to a holder,
+with group `ataniqd` and mode 2750; `hook/STEM` belongs to a holder, with that
+project's workload group and mode 2750. Any other name under `holder/` or
+`hook/`, or in a launch folder, is a finding.
 
 ## What each finding means
 
@@ -260,6 +337,97 @@ group the layout does not give it: the daemon has exactly `ataniq-homegate` and
 `ataniq-launch` beside its own, the others none (a desk account has
 `ataniq-desk`). Take it out of that group.
 
+**23. WritableTrustRoot.** A folder or file of the trust root is not
+`root:root`, can be written by its group or by others, or is a file with a
+setuid or setgid bit. Set it right in place (owner and group root, no write
+access for group or others, no setuid or setgid bit on a file). A file that does
+not belong there at all is removed after you have read it.
+
+**24. SymlinkedTrustRoot.** A link stands at or under `/usr/lib/ataniq`, or among
+the files of `/etc/ataniq/launcher`. A link can point anywhere, so the launcher
+refuses it. Replace it by the real file or folder, owned by root, and remove the
+link.
+
+**25. AncestorWritable.** A folder above the trust root (`/`, `/usr`, `/usr/lib`
+or `/etc`) is not owned by root, can be written by its group or by others, or is
+a link. These folders hold the whole system: set the owner and the mode right in
+place, and never move or replace one.
+
+**26. DigestMismatch.** One of the seven pinned executables is not a regular file
+of `/usr/lib/ataniq`, has no line in the digest file, or has another SHA-256 than
+the line pins; or a file there has no line, a line has no file, or a line is not
+in `sha256sum` form. Install the executables again, as root, from the reviewed
+release, and copy the digests from that release's manifest. Do not edit the
+digest file to match the files: the pin is what vouches for them.
+
+**27. InstanceFileWithoutIncarnation.** The instance file is absent, is not named
+by the first 16 hex digits of its authority, or does not have exactly one
+`authority` line of 64 lowercase hex digits and exactly one `incarnation` line of
+32. Write the file again, as root, from the pins of the home, with one word, one
+blank and the value on each line.
+
+**28. DaemonOnlyFileWorldReadable.** A file that only the daemon reads is a link
+or not a regular file, has a group other than `ataniqd`, or has a mode other than
+0640 (others can read it, or anyone can write it). Make it a regular file of group
+`ataniqd` with mode 0640.
+
+**29. AnchorNotRoot.** A file that only the daemon reads (the roster anchor above
+all) is not owned by root. Make root its owner; read what it holds first if you
+do not know who wrote it.
+
+**30. LauncherStateNotPrivate.** `/var/lib/ataniq-launcher` or
+`/run/ataniq-launcher` is not a folder owned by root with mode 0700. Set it right
+in place. The launcher makes both when it first starts, so an absent one is only
+a note.
+
+**31. RuntimeParentWritable.** `/run/ataniq`, the folder of the instance under it,
+or its `holder` or `hook` folder is missing, is a link, or is not `root:root` with
+mode 0755. Make it so, as the `tmpfiles.d` rules of the install say, and do not
+let the daemon, the home or a holder own any of them.
+
+**32. GateFolderNotSetgid.** `/run/ataniq-home` is missing or is not owned by
+`ataniq-home` with group `ataniq-homegate` and mode 2750. Without the setgid bit
+the gate socket gets the home's own group, and the daemon, which is not in it,
+cannot connect. Make it so, as the install says.
+
+**33. BrokerFolderMode.** `/run/ataniq-launcher-sock` is missing or is not owned
+by root with group `ataniq-launch` and mode 0750. Make it so.
+
+**34. DeskFolderMode.** The desk folder under `/run/ataniq/INST` is missing or is
+not owned by root with group `ataniq-desk` and mode 0750. Make it so.
+
+**35. GateSocketMode.** The gate socket of the home is not a socket with mode 0660
+and group `ataniq-homegate`. Check the setgid bit of its folder first (step 32),
+then have the home make the socket again.
+
+**36. BrokerSocketMode.** The broker socket of the launcher is not a socket of
+root with group `ataniq-launch` and mode 0660. Check its folder (step 33) and the
+unit `ataniq-launcher.socket`, and have the system manager make the socket again.
+
+**37. AdminSocketMode.** The root admin socket is not a socket of `root:root` with
+mode 0600. Check its unit, and have the system manager make the socket again.
+
+**38. DeskSocketNotFromManager.** The desk socket is not made by the system
+manager as this layout says. Either the socket is not owned by root with group
+`ataniq-desk` and mode 0660, or the unit `/etc/systemd/system/ataniqd-desk.socket`
+is missing or does not set `ListenStream` to the desk path, `SocketUser` to
+`root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660` and
+`FileDescriptorName` to `ataniq-desk`. Fix the unit as root, and have the system
+manager make the socket again. A socket the daemon made itself is refused by the
+daemon too: it serves desk only on the descriptor the system manager passes.
+
+**39. LaunchFolderNotRootOwned.** A launch folder is not as the launcher makes it.
+The folder is `root:root` 0755; `launch.record` and `peer` are root-owned, mode
+0440, with a holder's group; `ctl` belongs to a holder, with group `ataniqd` and
+mode 2750; the hook folder belongs to a holder, with that project's workload group
+and mode 2750. Nothing of a launch is the holder's to replace, so stop the launch
+and have root retire its folders.
+
+**40. UnexpectedLaunchEntry.** An entry under `holder/` or `hook/`, or in a launch
+folder, is none the launcher makes (a name that is not `ataniq-m2-` and 32 hex
+digits, or a file that is not `launch.record`, `peer` or `ctl`). Look at it as
+root, and remove it.
+
 **46. ListingLineUnparsed (stop).** A line of the listing has a shape this check
 does not know, so it could not read the host whole. Read the line it names. If
 it is a line of a file of the host, put it right; if the check itself seems
@@ -281,6 +449,15 @@ root, and fix the path or the line it names.
 **50. BadEntryName (stop).** A folder holds an entry whose name has a blank or a
 character that cannot be printed, which the check cannot list safely. Look at
 the folder as root, and remove or rename the entry.
+
+**51. SecondInstanceStops (stop).** There is more than one instance file in
+`/etc/ataniq/launcher/instances`. This check judges one instance (stage 1), so it
+cannot say the host is clean. Judge one instance at a time.
+
+**52. AbsentSocketIsNoteUnlessRequired (stop).** A socket is absent, and you ran
+the check with `--require-sockets`, which says the home and the daemon have
+started. Start them as the install says, wait until they run, and run the check
+again; or run it without `--require-sockets`, when the socket is not due yet.
 
 ## Exit status
 

@@ -1,0 +1,2 @@
+- stat f 0 0 755 /usr/lib/ataniq/ataniq-hook
++ stat f 0 0 4755 /usr/lib/ataniq/ataniq-hook

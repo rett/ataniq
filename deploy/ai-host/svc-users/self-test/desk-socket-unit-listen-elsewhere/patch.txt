@@ -1,0 +1,2 @@
+- sockunit ListenStream /run/ataniq/0123456789abcdef/desk/desk.sock
++ sockunit ListenStream /run/elsewhere/desk.sock

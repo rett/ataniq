@@ -1,0 +1,2 @@
+- stat d 988 989 2750 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/ctl
++ stat d 0 989 2750 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/ctl

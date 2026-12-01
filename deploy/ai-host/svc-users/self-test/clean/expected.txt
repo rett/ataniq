@@ -110,13 +110,21 @@
   | sockunit FileDescriptorName ataniq-desk
   | polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
   | yama 2
-unjudged: this build has no judge of: paths units, so its clean result covers only what it judges
+unjudged: this build has no judge of: units, so its clean result covers only what it judges
 == shape of the listing
 check: 109 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed
 == accounts and groups (N2 section 4.1)
 check: 2 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members
+== files, folders and sockets (N2 sections 3.2, 3.5, 4.2 and 4.3)
+check: /usr/lib/ataniq, /etc/ataniq/launcher, their files and every folder above them are root's, not links, and not writable by group or others
+check: the seven pinned executables of /usr/lib/ataniq have the digests the digest file pins, and nothing else is there or pinned
+check: one instance file, named by its authority, with one authority and one incarnation
+check: the daemon-only files that exist are regular files of root, group ataniqd, mode 0640
+check: the runtime folders have the owners, groups and modes of section 4.2, and the sockets that exist have theirs
+check: the unit ataniqd-desk.socket makes the desk socket: root, group ataniq-desk, mode 0660, the descriptor name ataniq-desk
+check: each launch folder is root's, its record and peer files are root's and group-readable by a holder, and its sockets' folders are the holder's
 == summary
 findings: 0; stops: 0
 result: clean: the service-user layout holds on this host, as far as this check looks

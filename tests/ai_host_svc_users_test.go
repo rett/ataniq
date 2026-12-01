@@ -64,6 +64,26 @@ var svcUsersCases = []svcUsersCase{
 	{"ServiceAccountInSudoGroup", "ServiceAccountInSudoGroup", false, []string{"service-account-in-sudo-group"}},
 	{"ServiceGroupExtraMember", "ServiceGroupExtraMember", false, []string{"service-group-extra-member", "desk-own-group-extra-member"}},
 	{"ServiceAccountExtraGroups", "ServiceAccountExtraGroups", false, []string{"service-account-extra-groups"}},
+	{"WritableTrustRoot", "WritableTrustRoot", false, []string{"writable-trust-root", "trust-root-not-root-owned", "trust-root-setuid", "etc-launcher-file-writable"}},
+	{"SymlinkedTrustRoot", "SymlinkedTrustRoot", false, []string{"symlinked-trust-root"}},
+	{"AncestorWritable", "AncestorWritable", false, []string{"ancestor-writable"}},
+	{"DigestMismatch", "DigestMismatch", false, []string{"digest-mismatch", "digest-pin-missing", "digest-file-without-pin", "digest-pin-without-file", "digest-bad-pin-line"}},
+	{"InstanceFileWithoutIncarnation", "InstanceFileWithoutIncarnation", false, []string{"instance-without-incarnation", "instance-bad-authority", "instance-wrong-name", "instance-two-incarnations", "instance-none"}},
+	{"DaemonOnlyFileWorldReadable", "DaemonOnlyFileWorldReadable", false, []string{"daemon-only-file-world-readable", "daemon-only-file-wrong-group", "daemon-only-file-link"}},
+	{"AnchorNotRoot", "AnchorNotRoot", false, []string{"anchor-not-root"}},
+	{"LauncherStateNotPrivate", "LauncherStateNotPrivate", false, []string{"launcher-state-not-private"}},
+	{"RuntimeParentWritable", "RuntimeParentWritable", false, []string{"runtime-parent-writable", "runtime-parent-link"}},
+	{"GateFolderNotSetgid", "GateFolderNotSetgid", false, []string{"gate-folder-not-setgid"}},
+	{"BrokerFolderMode", "BrokerFolderMode", false, []string{"broker-folder-mode"}},
+	{"DeskFolderMode", "DeskFolderMode", false, []string{"desk-folder-mode"}},
+	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
+	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
+	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name"}},
+	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-hook-wrong-group"}},
+	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
+	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
+	{"AbsentSocketRequired", "AbsentSocketIsNoteUnlessRequired", true, []string{"absent-socket-required"}},
 	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
 	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing"}},
 	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
@@ -230,6 +250,8 @@ func TestAiHostSvcUsers(t *testing.T) {
 		})
 	}
 	t.Run("NoPairIsANote", svcUsersNoPairIsANote)
+	t.Run("AbsentFilesAreNotes", svcUsersAbsentFilesAreNotes)
+	t.Run("AbsentSocketIsNoteUnlessRequired", svcUsersAbsentSocket)
 	t.Run("TreeListing", svcUsersTreeListing)
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
@@ -437,6 +459,41 @@ func svcUsersNoPairIsANote(t *testing.T) {
 	}
 }
 
+// svcUsersNote runs a case whose only result is a note: the run is clean.
+func svcUsersNote(t *testing.T, c, note string, args ...string) {
+	t.Helper()
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcUsersDir, "self-test", c)
+	out, code := svcUsersRun(t, append([]string{"--self-test", "--fixtures", dir}, args...)...)
+	if code != 0 || !strings.Contains(out, "\nnote: "+note+"\n") || len(svcUsersKinds(out)) != 0 || !strings.Contains(out, "\nresult: clean: ") {
+		t.Errorf("%s: exit %d, want 0 and the note %q\n%s", c, code, note, out)
+	}
+}
+
+// A daemon-only file that is not there yet (the anchor appears at the roster
+// join, after S5) and the launcher's folders (it makes them) are notes.
+func svcUsersAbsentFilesAreNotes(t *testing.T) {
+	svcUsersNote(t, "daemon-only-file-absent", "/etc/ataniq/roster-anchor is absent: the anchor appears at the roster join, after S5")
+	svcUsersNote(t, "launcher-state-absent", "/var/lib/ataniq-launcher is absent: the launcher makes it when it first starts")
+}
+
+// A socket that is not there yet is a note, and a stop with --require-sockets,
+// which is all that differs between the two runs.
+func svcUsersAbsentSocket(t *testing.T) {
+	svcUsersUnprivileged(t)
+	svcUsersNote(t, "absent-socket", "/run/ataniq-home/gate.sock is not there yet: it appears when its server first starts")
+	dir := filepath.Join(root(t), svcUsersDir, "self-test", "absent-socket")
+	out, code := svcUsersRun(t, "--self-test", "--fixtures", dir, "--require-sockets")
+	if code != 3 || !strings.Contains(out, "\nstop: AbsentSocketIsNoteUnlessRequired: /run/ataniq-home/gate.sock is absent") || !strings.Contains(out, "\nresult: STOPPED: ") {
+		t.Errorf("with --require-sockets: exit %d\n%s", code, out)
+	}
+	// With every socket there, the flag changes nothing.
+	out, code = svcUsersRun(t, "--self-test", "--fixtures", filepath.Join(root(t), svcUsersDir, "self-test", "clean"), "--require-sockets")
+	if code != 0 || strings.Contains(out, "stop: ") {
+		t.Errorf("the clean case with --require-sockets: exit %d\n%s", code, out)
+	}
+}
+
 // The self-test, the one case and the tree listing write nothing: the kit's
 // folder is unchanged and the run's TMPDIR stays empty.
 func svcUsersSelfTestWritesNothing(t *testing.T) {
@@ -492,7 +549,7 @@ func svcUsersEveryKindHasACase(t *testing.T) {
 	svcUsersUnprivileged(t)
 	_, stops, order := svcUsersKindTable(t)
 	tripped := map[string]bool{}
-	named := map[string]bool{"clean": true, "no-pair": true}
+	named := map[string]bool{"clean": true, "no-pair": true, "absent-socket": true, "daemon-only-file-absent": true, "launcher-state-absent": true}
 	for _, sc := range svcUsersCases {
 		if _, ok := stops[sc.kind]; !ok {
 			t.Errorf("subtest %s names the kind %s, which the script does not have", sc.name, sc.kind)

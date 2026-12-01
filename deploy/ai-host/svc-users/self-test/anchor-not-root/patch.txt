@@ -1,0 +1,2 @@
+- stat f 0 989 640 /etc/ataniq/roster-anchor
++ stat f 1000 989 640 /etc/ataniq/roster-anchor

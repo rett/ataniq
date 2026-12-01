@@ -1,0 +1,1 @@
++ stat f 0 0 644 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/extra
