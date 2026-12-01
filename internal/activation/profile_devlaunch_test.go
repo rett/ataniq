@@ -148,7 +148,7 @@ func init() {
 			}
 		}
 		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"absent_checks", 0}, 7, false) }), "absent_checks", "")
-		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"extra"}, "x", false) }), "extra", "")
+		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"extra"}, "x", false) }), "record: unknown member", "extra")
 
 		for _, c := range []struct{ member, value string }{
 			{"machine", strings.ToUpper(waiverMachineHash)},
@@ -313,12 +313,17 @@ func init() {
 			}
 			return Verified{Record: r, Digest: Digest(file)}
 		}
-		wantDetail(t, at(4).CheckEpoch(Seen{Epoch: 5}), ReasonRollback, ErrRollback, "lower")
+		wantDetail(t, at(4).CheckEpoch(Seen{Epoch: 5, Digest: at(5).Digest}), ReasonRollback, ErrRollback, "lower")
 		wantDetail(t, at(5).CheckEpoch(Seen{Epoch: 5, Digest: at(4).Digest}), ReasonRollback, ErrRollback, "epoch reused")
-		for _, seen := range []Seen{{}, {Epoch: 5, Digest: at(5).Digest}, {Epoch: 5}, {Epoch: 4, Digest: "x"}} {
+		for _, seen := range []Seen{{}, {Epoch: 5, Digest: at(5).Digest}, {Epoch: 4, Digest: at(4).Digest}} {
 			if err := at(5).CheckEpoch(seen); err != nil {
 				t.Fatalf("seen %+v: %v", seen, err)
 			}
+		}
+		// A stored state that is partial or malformed is refused, not trusted: an
+		// epoch with no digest would let any record of that epoch pass.
+		for _, seen := range []Seen{{Epoch: 5}, {Epoch: 4, Digest: "x"}, {Digest: at(5).Digest}} {
+			wantDetail(t, at(5).CheckEpoch(seen), ReasonRollback, ErrRollback, "stored")
 		}
 	})
 
@@ -520,6 +525,104 @@ func init() {
 		wantDevReason(t, loadDev(base, devNow), ReasonMachineMismatch, waiverMachineID)
 		if st := loadDev(base, devNow); !errors.Is(st.Reason, ErrMachineMismatch) {
 			t.Fatalf("%v is not the sentinel", st.Reason)
+		}
+	})
+
+	registerDev("MalformedWaiverNamesNoMember", func(t *testing.T) {
+		// The waiver is unsigned and its names are content: neither an unknown
+		// member nor a duplicated one reaches the state's detail, which the
+		// daemon's activation check prints.
+		const name = "approve-secret-0123456789"
+		unknown := devMutate(t, func(root any) { set(root, loc{name}, "x", false) })
+		dup := []byte(`{"` + name + `":1,"` + name + `":2}` + "\n")
+		for what, file := range map[string][]byte{"unknown": unknown, "duplicate": dup} {
+			base := installDevTree(t)
+			put(t, base, waiverRel, file)
+			st := loadDev(base, devNow)
+			wantDevReason(t, st, ReasonInvalid, name, "secret", "approve")
+			if !strings.Contains(st.Reason.Detail, what+" member") {
+				t.Fatalf("%s: detail %q", what, st.Reason.Detail)
+			}
+		}
+	})
+
+	registerDev("MachineIDUntrusted", func(t *testing.T) {
+		// The machine identity is evidence like the waiver: a file a group or
+		// others can write, a link, a file with more than one link, a folder
+		// that is not trusted, and a file over 33 bytes are all refused, though
+		// every one of them holds the right identity.
+		type tree func(t *testing.T, base string)
+		chmod := func(rel string, mode os.FileMode) tree {
+			return func(t *testing.T, base string) {
+				if err := os.Chmod(filepath.Join(base, rel), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for name, change := range map[string]tree{
+			"group-writable file": chmod(machineIDRel, 0o664),
+			"other-writable file": chmod(machineIDRel, 0o646),
+			"group-writable etc":  chmod("etc", 0o775),
+			"a link": func(t *testing.T, base string) {
+				put(t, base, "real-id", []byte(waiverMachineID+"\n"))
+				if err := os.Remove(filepath.Join(base, machineIDRel)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(base, "real-id"), filepath.Join(base, machineIDRel)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"a second link": func(t *testing.T, base string) {
+				if err := os.Link(filepath.Join(base, machineIDRel), filepath.Join(base, "elsewhere")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"etc as a link": func(t *testing.T, base string) {
+				if err := os.Rename(filepath.Join(base, "etc/machine-id"), filepath.Join(base, "machine-id")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(base, "real-etc"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(base, "machine-id"), filepath.Join(base, "real-etc/machine-id")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(base, "etc/ataniq-devlaunch"), filepath.Join(base, "real-etc/ataniq-devlaunch")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(base, "etc")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("real-etc", filepath.Join(base, "etc")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"over 33 bytes": func(t *testing.T, base string) {
+				put(t, base, machineIDRel, []byte(waiverMachineID+"\n"+strings.Repeat("0", 64)))
+			},
+			"a folder": func(t *testing.T, base string) {
+				if err := os.Remove(filepath.Join(base, machineIDRel)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(base, machineIDRel), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				base := installDevTree(t)
+				change(t, base)
+				st := loadDev(base, devNow)
+				if name == "etc as a link" || name == "group-writable etc" {
+					// The walk to the waiver's own folder refuses etc first.
+					wantState(t, st, Invalid, ReasonInvalid)
+					return
+				}
+				wantDevReason(t, st, ReasonMachineMismatch, waiverMachineID)
+				if !errors.Is(st.Reason, ErrMachineMismatch) {
+					t.Fatalf("%v is not the sentinel", st.Reason)
+				}
+			})
 		}
 	})
 
