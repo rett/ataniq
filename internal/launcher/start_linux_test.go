@@ -212,5 +212,31 @@ func init() {
 		if a := rg.mustOK(ok, ref); a.Consumed == nil || *a.Consumed != (brokerwire.ConsumedBody{}) {
 			t.Errorf("consumed %+v", a.Consumed)
 		}
+
+		// A launch that is running: the stops are served with no activation
+		// check, and a new launch of the role is still refused.
+		rg2 := newRig(t)
+		l := rg2.startLead(1, 'a')
+		rg2.cfg.Activation = nil
+		rg2.start()
+		before = rg2.snap()
+		ok, ref = rg2.inspect(l.line, l.holder)
+		if a := rg2.mustOK(ok, ref); a.State == nil || !a.State.Loaded {
+			t.Errorf("inspect: %+v", a.State)
+		}
+		ok, ref = rg2.fence(l.line, l.holder)
+		if a := rg2.mustOK(ok, ref); a.State == nil || !a.State.Loaded {
+			t.Errorf("fence: %+v", a.State)
+		}
+		ok, ref = rg2.consumed(l.holder)
+		if a := rg2.mustOK(ok, ref); a.Consumed == nil || !a.Consumed.Consumed {
+			t.Errorf("consumed: %+v", a.Consumed)
+		}
+		next, _ := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+		ok, ref = rg2.startHolder(next)
+		rg2.mustRefuse(ok, ref, brokerwire.CodeActivationOff)
+		if got := rg2.snap(); got != before {
+			t.Errorf("%+v, was %+v", got, before)
+		}
 	})
 }

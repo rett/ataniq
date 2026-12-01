@@ -60,6 +60,9 @@ type hookUnits struct {
 	*leadunit.Fake
 	onStart   func(leadunit.Spec)
 	onInspect func(unit string)
+	// tweak changes every State an inspection returns, so that a test can show
+	// the launcher a unit that is not the unit of the launch.
+	tweak func(*leadunit.State)
 }
 
 func (h *hookUnits) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
@@ -73,7 +76,11 @@ func (h *hookUnits) Inspect(ctx context.Context, unit string) (leadunit.State, e
 	if h.onInspect != nil {
 		h.onInspect(unit)
 	}
-	return h.Fake.Inspect(ctx, unit)
+	st, err := h.Fake.Inspect(ctx, unit)
+	if err == nil && h.tweak != nil {
+		h.tweak(&st)
+	}
+	return st, err
 }
 
 // rig is a launcher over a test host, with a fake manager and the seams a test
@@ -83,6 +90,7 @@ type rig struct {
 	tree  *tree
 	clock *fakeClock
 	fake  *leadunit.Fake
+	fclk  *leadunit.FakeClock
 	units *hookUnits
 	peers *peercred.Fake
 	cfg   Config
@@ -107,8 +115,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	t.Helper()
 	tr := newTree(t)
 	rg := &rig{t: t, tree: tr, clock: newClock()}
-	fclock := leadunit.NewFakeClock(time.Unix(1_800_000_000, 0))
-	rg.fake = leadunit.NewFake(fclock)
+	rg.fclk = leadunit.NewFakeClock(time.Unix(1_800_000_000, 0))
+	rg.fake = leadunit.NewFake(rg.fclk)
 	rg.units = &hookUnits{Fake: rg.fake}
 	rg.peers = &peercred.Fake{Cred: peercred.Cred{UID: tDaemonUID, GID: tDaemonGID, PID: 4242, Cgroup: tDaemonCgroup}}
 	rg.peerExe = filepath.Join(t.TempDir(), "daemon")

@@ -527,6 +527,35 @@ func init() {
 		if err := unix.Fstat(int(rg.ptys[0][1].Fd()), &st); err != nil || st.Mode&0o7777 != 0o620 {
 			t.Errorf("slave mode %o %v", st.Mode, err)
 		}
+
+		// A retire before the names are closed is refused; after, it removes both
+		// folders, and drops the slave.
+		ok, ref := rg.retire(l.line)
+		rg.mustRefuse(ok, ref, brokerwire.CodeStillOpen)
+		if len(rg.srv.slaves) != 1 {
+			t.Error("the slave was given up too early")
+		}
+		for _, n := range []string{l.holder, l.workload} {
+			ok, ref = rg.fence(l.line, n)
+			if n == l.holder {
+				rg.fake.Crash(l.holder)
+				ok, ref = rg.fence(l.line, n)
+			}
+			rg.mustOK(ok, ref)
+		}
+		ok, ref = rg.retire(l.line)
+		rg.mustOK(ok, ref)
+		for _, p := range []string{launch, hook} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Errorf("%s: %v", p, err)
+			}
+		}
+		if len(rg.srv.slaves) != 0 {
+			t.Error("the slave was not given up")
+		}
+		// And a second retire is no error.
+		ok, ref = rg.retire(l.line)
+		rg.mustOK(ok, ref)
 	})
 }
 
