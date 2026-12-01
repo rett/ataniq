@@ -249,8 +249,11 @@ func startFailure(unit, out string, err error) error {
 // a loaded unit whose control group cannot be read and a failed read of the
 // boot identity are errors, never "not loaded". The description counts as
 // ours only for a unit that systemd reports as transient. State.Parent is the
-// unit's BindsTo when that is exactly one unit name, and empty otherwise. A
-// failure to reach the tool is [leadunit.ErrUnavailable].
+// unit's BindsTo when that is exactly one unit name, and empty otherwise; at
+// system scope a loaded unit whose BindsTo is not empty and not exactly one
+// service unit name is an error and no State, so that an empty Parent there
+// means a unit bound to nothing. A failure to reach the tool is
+// [leadunit.ErrUnavailable].
 func (m *Manager) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
 	st, _, err := m.inspect(ctx, unit)
 	return st, err
@@ -376,6 +379,13 @@ func stateFromProperties(scope Scope, unit string, p map[string]string) (leaduni
 		st.SetDescription(p["Description"])
 	}
 	st.Parent = parentFromBindsTo(p["BindsTo"])
+	if scope.system && p["BindsTo"] != "" && st.Parent == "" {
+		// At system scope an empty Parent must mean "bound to nothing": a
+		// holder of a lead expects exactly that, so a list of several units,
+		// a unit that is not a service or a padded value would otherwise pass
+		// leadunit.MatchBound as no parent (N2 3.3).
+		return leadunit.State{}, fmt.Errorf("BindsTo is not exactly one service unit: %q", snippet(p["BindsTo"]))
+	}
 	if transient != "yes" {
 		// A unit file can carry any description; only a transient unit that
 		// the daemon started is ours.
