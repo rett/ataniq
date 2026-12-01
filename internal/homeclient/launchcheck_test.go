@@ -3,6 +3,7 @@ package homeclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -130,6 +131,18 @@ func init() {
 		}
 		if err := c.StartAllowed(leadKey("beta")); err != nil {
 			t.Fatalf("StartAllowed after the catch-up: %v", err)
+		}
+		// A following bind sends the registry's new last sequence and the
+		// abandoned outcome of the caught-up launch.
+		if _, err := c.Bind(bg, bindReq("beta", "after")); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		binds := h.bodies()
+		last := binds[len(binds)-1]
+		var sup launchrec.Supersedes
+		if err := json.Unmarshal(last.Supersedes, &sup); err != nil || last.RegistryLaunchSeq != 2 ||
+			sup.Outcome != "abandoned" || sup.RoleEpoch != 1 || sup.LaunchIntent != idOf(t, lines[1]).Intent {
+			t.Fatalf("body: supersedes %s, registry_launch_seq %d", last.Supersedes, last.RegistryLaunchSeq)
 		}
 	})
 
@@ -707,13 +720,14 @@ func init() {
 			if len(calls) != 1 || calls[0].challenge == nil || !calls[0].view.NonceBound {
 				t.Fatalf("calls: %+v", calls)
 			}
-			if len(h.nonces) != 1 || len(h.nonces[0]) != 64 || len(h.challenges) != 1 || *calls[0].challenge != h.challenges[0] {
+			nonces, challenges := h.noncesSeen(), h.challengesMade()
+			if len(nonces) != 1 || len(nonces[0]) != 64 || len(challenges) != 1 || *calls[0].challenge != challenges[0] {
 				t.Fatal("the challenge is not the connection's challenge of the nonce sent")
 			}
 			if err := c.Refresh(bg); err != nil {
 				t.Fatal(err)
 			}
-			if h.nonces[0] == h.nonces[1] {
+			if nonces := h.noncesSeen(); nonces[0] == nonces[1] {
 				t.Fatal("the nonce was reused")
 			}
 		})

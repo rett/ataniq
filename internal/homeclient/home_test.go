@@ -49,6 +49,9 @@ type fakeHome struct {
 	// hook runs after bind-launch stored a record and before it replies; n is
 	// the number of bind-launch calls for that request id so far.
 	hook func(ctx context.Context, n int, line []byte) error
+	// before runs when bind-launch arrives, before anything is stored: an
+	// error is a request lost before the home kept it.
+	before func(ctx context.Context, n int) error
 	// mutate changes a member of the record bind-launch signs; the record is
 	// then not kept in the log.
 	mutate     func(*launchrec.Record)
@@ -117,6 +120,33 @@ func (h *fakeHome) count(prefix string) int {
 		}
 	}
 	return n
+}
+
+// bodies are the bind-launch bodies the home received, in order.
+func (h *fakeHome) bodies() []homegate.BindLaunchBody {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]homegate.BindLaunchBody(nil), h.binds...)
+}
+
+// sends is how many times the home received the request id.
+func (h *fakeHome) sends(requestID string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.bindCalls[requestID]
+}
+
+// noncesSeen and challengesMade are what snapshots asked for and answered.
+func (h *fakeHome) noncesSeen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.nonces...)
+}
+
+func (h *fakeHome) challengesMade() [][32]byte {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([][32]byte(nil), h.challenges...)
 }
 
 func (h *fakeHome) callList() []string {
@@ -300,6 +330,13 @@ func (h *fakeHome) BindLaunch(ctx context.Context, s homegate.Session, req homeg
 	h.bindCalls[req.RequestID]++
 	n := h.bindCalls[req.RequestID]
 	hook := h.hook
+	if before := h.before; before != nil {
+		h.mu.Unlock()
+		if err := before(ctx, n); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+	}
 	// A known request id with the same digest gets the stored record.
 	if rec, line, ok := h.log.Lookup(req.RequestID); ok {
 		h.mu.Unlock()
@@ -409,7 +446,7 @@ func (r *rig) attachHome() *fakeHome {
 		HomeKey: pubOf(tHomeKey), HomeSigner: homegate.KeySigner(tHomeKey),
 		Backend:          h,
 		HandshakeTimeout: 2 * time.Second, FrameTimeout: 2 * time.Second, BindTimeout: 2 * time.Second,
-		KeepaliveEvery: time.Hour,
+		KeepaliveEvery: time.Hour, MaxConns: 16,
 	})
 	if err != nil {
 		r.t.Fatal(err)
