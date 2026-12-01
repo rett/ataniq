@@ -44,7 +44,10 @@ func init() {
 }
 
 // testShellFrom is the shell for a value of $ATANIQ_TEST_SH: /bin/sh when it
-// is empty, else the value when it is an absolute path to an executable file.
+// is empty, else the value when it is an absolute path to a file the current
+// user may execute (the kernel's access check, not the mode bits alone: a
+// file another user owns with mode 0700 has execute bits and still cannot be
+// run).
 func testShellFrom(value string) (string, error) {
 	if value == "" {
 		return "/bin/sh", nil
@@ -59,8 +62,13 @@ func testShellFrom(value string) (string, error) {
 	if err != nil {
 		return "/bin/sh", fmt.Errorf("%s=%q: %v", testShEnv, value, err)
 	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+	if !st.Mode().IsRegular() {
 		return "/bin/sh", fmt.Errorf("%s=%q is not an executable file", testShEnv, value)
+	}
+	// LookPath of a path with a slash checks that path only, with the
+	// effective user's access (eaccess X_OK) on Linux.
+	if _, err := exec.LookPath(value); err != nil {
+		return "/bin/sh", fmt.Errorf("%s=%q is not an executable file for this user: %v", testShEnv, value, err)
 	}
 	return value, nil
 }
@@ -141,17 +149,24 @@ func TestTestShellFrom(t *testing.T) {
 	exe := filepath.Join(dir, "shell")
 	plain := filepath.Join(dir, "plain")
 	spaced := filepath.Join(dir, "a shell")
+	// othersOnly has execute bits, but not the owner's: the owner, the
+	// current user, may not run it, as with a 0700 file another user owns.
+	othersOnly := filepath.Join(dir, "others-only")
 	for _, f := range []struct {
 		path string
 		mode os.FileMode
-	}{{exe, 0o755}, {plain, 0o644}, {spaced, 0o755}} {
+	}{{exe, 0o755}, {plain, 0o644}, {spaced, 0o755}, {othersOnly, 0o611}} {
 		if err := os.WriteFile(f.path, []byte("#!/bin/sh\n"), f.mode); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(f.path, f.mode); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, c := range []struct {
+	type shellCase struct {
 		name, value, want, err string
-	}{
+	}
+	cases := []shellCase{
 		{"unset", "", "/bin/sh", ""},
 		{"an executable", exe, exe, ""},
 		{"relative", "dash", "", "not a clean absolute path"},
@@ -160,7 +175,13 @@ func TestTestShellFrom(t *testing.T) {
 		{"not executable", plain, "", "not an executable file"},
 		{"a folder", dir, "", "not an executable file"},
 		{"a space", spaced, "", "shebang line cannot carry"},
-	} {
+	}
+	// Root may run a file that has any execute bit, so the case holds only
+	// for another user.
+	if os.Geteuid() != 0 {
+		cases = append(cases, shellCase{"execute bits this user does not have", othersOnly, "", "not an executable file for this user"})
+	}
+	for _, c := range cases {
 		got, err := testShellFrom(c.value)
 		if c.err == "" {
 			if err != nil || got != c.want {
