@@ -1,6 +1,8 @@
 package clientapi
 
 import (
+	"errors"
+	"net"
 	"os"
 	"syscall"
 
@@ -32,6 +34,25 @@ type deskSys interface {
 	StatFile(f *os.File) (statInfo, error)
 	// Lstat is lstat of a path.
 	Lstat(path string) (statInfo, error)
+
+	// LookupEnv, Getpid and Geteuid are the process's environment, ID and
+	// effective user, for the socket-activation variables.
+	LookupEnv(key string) (string, bool)
+	Getpid() int
+	// FstatFD is fstat of a descriptor.
+	FstatFD(fd int) (statInfo, error)
+	// SockInt is getsockopt of an integer option at SOL_SOCKET.
+	SockInt(fd, opt int) (int, error)
+	// SockName is getsockname of a Unix socket: the path of a pathname
+	// address, an empty string for an unnamed one, and "@" and the name for an
+	// abstract one.
+	SockName(fd int) (string, error)
+	// NewFile wraps an inherited descriptor in a file that the caller closes.
+	NewFile(fd int, name string) *os.File
+	// FileListener builds a listener on a duplicate of f's descriptor and
+	// leaves f open. The listener must be a Unix listener, and closing it must
+	// never unlink the socket's path.
+	FileListener(f *os.File) (net.Listener, error)
 }
 
 // realSys is the system itself.
@@ -63,4 +84,51 @@ func statOf(sys any) (statInfo, error) {
 		return statInfo{}, syscall.ENOTSUP
 	}
 	return statInfo{Mode: uint32(st.Mode), UID: st.Uid, GID: st.Gid}, nil
+}
+
+func (realSys) LookupEnv(key string) (string, bool) { return os.LookupEnv(key) }
+func (realSys) Getpid() int                         { return os.Getpid() }
+
+func (realSys) FstatFD(fd int) (statInfo, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return statInfo{}, &os.PathError{Op: "fstat", Path: "descriptor", Err: err}
+	}
+	return statInfo{Mode: uint32(st.Mode), UID: st.Uid, GID: st.Gid}, nil
+}
+
+func (realSys) SockInt(fd, opt int) (int, error) {
+	return unix.GetsockoptInt(fd, unix.SOL_SOCKET, opt)
+}
+
+func (realSys) SockName(fd int) (string, error) {
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		return "", err
+	}
+	un, ok := sa.(*unix.SockaddrUnix)
+	if !ok {
+		return "", errors.New("the socket's address is not a Unix address")
+	}
+	return un.Name, nil
+}
+
+func (realSys) NewFile(fd int, name string) *os.File { return os.NewFile(uintptr(fd), name) }
+
+// FileListener makes the listener with net.FileListener, which duplicates the
+// descriptor close-on-exec. A listener made from a file does not unlink its
+// path when it closes, because the daemon did not make the path; the call
+// that would change that is set to off here and is never set to on.
+func (realSys) FileListener(f *os.File) (net.Listener, error) {
+	l, err := net.FileListener(f)
+	if err != nil {
+		return nil, err
+	}
+	ul, ok := l.(*net.UnixListener)
+	if !ok {
+		l.Close()
+		return nil, errors.New("the inherited descriptor is not a Unix listener")
+	}
+	ul.SetUnlinkOnClose(false)
+	return ul, nil
 }

@@ -106,6 +106,9 @@ func writeDeskMap(t *testing.T, text string) string {
 // testN4DeskIngress runs the subtests of the desk's local ingress under TestN4.
 func testN4DeskIngress(t *testing.T) {
 	t.Run("DeskMapGrammarStrict", testDeskMapGrammar)
+	t.Run("InheritedDescriptorOnly", testInheritedDescriptorOnly)
+	t.Run("SocketModeAndGroupChecked", testSocketModeAndGroupChecked)
+	t.Run("NeverBindsOrUnlinks", testNeverBindsOrUnlinks)
 	t.Run("MapModeIs0640", testMapModeIs0640)
 	t.Run("WritableMapRefused", testWritableMapRefused)
 	t.Run("RootUIDRefused", func(t *testing.T) {
