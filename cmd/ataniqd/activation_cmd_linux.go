@@ -118,6 +118,8 @@ func (a *app) activationCmd(args []string) int {
 			return a.activationDraft(args[1:])
 		case "check":
 			return a.activationCheck(args[1:])
+		case "set-builds":
+			return a.activationSetBuilds(args[1:])
 		}
 	}
 	fmt.Fprintln(a.stderr, "usage:", activationUsage)
