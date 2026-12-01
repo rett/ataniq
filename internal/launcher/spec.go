@@ -1,0 +1,127 @@
+package launcher
+
+import (
+	"fmt"
+	"path"
+	"strings"
+
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadunit"
+	"ataniq/internal/unitid"
+)
+
+// specInput is everything the launcher builds a unit's spec from: the tuple of
+// the launch and the purpose, root's instance and project, the layout and the
+// root. Nothing in a request is among them but the record the tuple came from.
+type specInput struct {
+	Tuple   unitid.Tuple
+	Purpose unitid.Purpose
+	Inst    *instanceConf
+	Proj    *projectConf
+	Layout  hostlayout.Layout
+	Root    string
+	// GoFile is the path of the unit's go-file, from the go-file store.
+	GoFile string
+	// Stdio is the descriptors of a start; nil for a spec that is only matched.
+	Stdio *leadunit.Stdio
+}
+
+// hostJoin joins the root and layout paths.
+func hostJoin(root string, elems ...string) string {
+	return path.Join(append([]string{root}, elems...)...)
+}
+
+// folderStem returns the name of a launch's folders: the holder name without
+// its purpose and suffix, after the name has parsed through unitid.
+func folderStem(holderName string) (string, error) {
+	if _, p, err := unitid.ParseName(holderName); err != nil || p != unitid.Holder {
+		return "", fmt.Errorf("launcher: %q is not a holder unit name", holderName)
+	}
+	return strings.TrimSuffix(holderName, "-"+string(unitid.Holder)+".service"), nil
+}
+
+// launchFolder and hookFolder are a launch's runtime folders, Root joined with
+// the layout's instance run folder, the instance and the stem.
+func launchFolder(root string, lay hostlayout.Layout, inst16, stem string) string {
+	return hostJoin(root, lay.InstanceRun, inst16, holderFolderName, stem)
+}
+
+func hookFolder(root string, lay hostlayout.Layout, inst16, stem string) string {
+	return hostJoin(root, lay.InstanceRun, inst16, hookFolderName, stem)
+}
+
+// parentHolderName returns the holder name of the lead launch a coordinator's
+// tuple names as its parent, or "" for a lead.
+func parentHolderName(t unitid.Tuple) (string, error) {
+	if t.Parent == nil {
+		return "", nil
+	}
+	project, _, _ := strings.Cut(t.Role, "/")
+	lead := unitid.Tuple{Authority: t.Authority, Incarnation: t.Incarnation, Role: project + "/lead", Launch: *t.Parent}
+	return lead.UnitName(unitid.Holder)
+}
+
+// buildSpec is the one place a unit's spec is made. Every start and every
+// comparison with an inspection uses it, so a spec is never taken from a
+// request. The properties are root's: the executable and its fixed flags, the
+// account (each account has its own primary group, so the group is the user),
+// the slice of the instance, the limits of the project, the environment, the
+// working directory and the go-file. No other field is set, and Hardening stays
+// empty.
+func buildSpec(in specInput) (leadunit.Spec, error) {
+	name, err := in.Tuple.UnitName(in.Purpose)
+	if err != nil {
+		return leadunit.Spec{}, err
+	}
+	holder, err := in.Tuple.UnitName(unitid.Holder)
+	if err != nil {
+		return leadunit.Spec{}, err
+	}
+	stem, err := folderStem(holder)
+	if err != nil {
+		return leadunit.Spec{}, err
+	}
+	tuple := in.Tuple
+	if tuple.Parent != nil {
+		p := *tuple.Parent
+		tuple.Parent = &p
+	}
+	limits := in.Proj.Limits
+	spec := leadunit.Spec{
+		Unit:   name,
+		Epoch:  tuple.Launch.Epoch,
+		Intent: tuple.Launch.Intent,
+		Env:    append([]string(nil), unitEnv...),
+		Limits: &limits,
+		Bound:  &leadunit.Bound{Tuple: tuple, Purpose: in.Purpose},
+		Slice:  in.Inst.Slice,
+		GoFile: in.GoFile,
+		Stdio:  in.Stdio,
+	}
+	switch in.Purpose {
+	case unitid.Holder:
+		lf := launchFolder(in.Root, in.Layout, in.Inst.Inst16, stem)
+		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.HolderExe), "--managed", "--launch-dir", lf}
+		spec.WorkDir = lf
+		spec.User, spec.Group = in.Proj.HolderUser, in.Proj.HolderUser
+		if spec.Parent, err = parentHolderName(tuple); err != nil {
+			return leadunit.Spec{}, err
+		}
+	case unitid.Workload:
+		hf := hookFolder(in.Root, in.Layout, in.Inst.Inst16, stem)
+		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf}
+		spec.WorkDir = hostJoin(in.Root, in.Proj.Workspace)
+		spec.User, spec.Group = in.Proj.WorkloadUser, in.Proj.WorkloadUser
+		spec.Parent = holder
+	default:
+		return leadunit.Spec{}, fmt.Errorf("launcher: purpose %q is not holder or workload", in.Purpose)
+	}
+	return spec, nil
+}
+
+// projectOf returns the project part of a role: the text before the first
+// slash.
+func projectOf(role string) string {
+	p, _, _ := strings.Cut(role, "/")
+	return p
+}

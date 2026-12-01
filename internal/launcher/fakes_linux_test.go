@@ -97,3 +97,8 @@ func readFile(t testing.TB, p string) string {
 	}
 	return string(b)
 }
+
+type chownCall struct {
+	name     string
+	uid, gid int
+}
