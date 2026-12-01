@@ -131,10 +131,10 @@ while [ $# -gt 0 ]; do
   case $1 in
     --self-test) MODE=selftest ;;
     --root) [ $# -ge 2 ] || usage; R=$2; shift ;;
-    --local) [ $# -ge 2 ] && [ "$MODE" = pull ] || usage; MODE=local SRC=$2; shift ;;
+    --local) [ $# -ge 2 ] || usage; [ "$MODE" = pull ] || usage; MODE=local SRC=$2; shift ;;
     --fetch-only | --resume | --drop | --clean) [ "$MODE" = pull ] || usage; MODE=${1#--} ;;
-    --counter-jump) [ $# -ge 2 ] && [ -n "$2" ] || usage; JUMP=$2; shift ;;
-    --second-builder-digest) [ $# -ge 2 ] && [ -n "$2" ] || usage; SBD=$2; shift ;;
+    --counter-jump) [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; JUMP=$2; shift ;;
+    --second-builder-digest) [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; SBD=$2; shift ;;
     -*) usage ;;
     *) [ "$HAS_ID" = 0 ] || usage; ID=$1 HAS_ID=1 ;;
   esac
@@ -307,7 +307,7 @@ keep() {
   say "ah-fetch: the stage could not be kept"
 }
 
-[ ! -e "$R/opt/authority-host/releases/$ID" ] && [ ! -L "$R/opt/authority-host/releases/$ID" ] || stop "releases/$ID exists: nothing to pull (ah-switch status says what is live)"
+if [ -e "$R/opt/authority-host/releases/$ID" ] || [ -L "$R/opt/authority-host/releases/$ID" ]; then stop "releases/$ID exists: nothing to pull (ah-switch status says what is live)"; fi
 KEPT=$STATE/$ID.kept KEY=$R$SIGN_KEY SIGNF=$R$SIGNERS
 if [ "$MODE" = resume ]; then
   { root_only "$KEPT" f /077 && root_only "$STATE/$ID.tar" f /077; } || stop "no kept stage of $ID: its marker and archive in $STATE are missing or not root's alone"
