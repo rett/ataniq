@@ -365,19 +365,23 @@ func (m *mrig) issue(dc string) string {
 	return tk
 }
 
-func helloFor(t *testing.T, ticket string) []byte {
+// helloFor is the Hello for a ticket with the binding b (nil for none).
+func helloFor(t *testing.T, ticket string, b *wire.AttachBinding) []byte {
 	t.Helper()
-	b, err := wire.EncodeHello(wire.Hello{Version: wire.ProtocolVersion, Ticket: ticket, Name: "test-console", Columns: 80, Rows: 24})
+	p, err := wire.EncodeHello(wire.Hello{Version: wire.ProtocolVersion, Ticket: ticket, Bind: b, Name: "test-console", Columns: 80, Rows: 24})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b
+	return p
 }
 
 // say sends the Hello and returns the first frame the holder answers with.
-func say(t *testing.T, c net.Conn, ticket string) wire.Frame {
+func say(t *testing.T, c net.Conn, ticket string) wire.Frame { return sayBound(t, c, ticket, nil) }
+
+// sayBound is say with the binding b in the Hello.
+func sayBound(t *testing.T, c net.Conn, ticket string, b *wire.AttachBinding) wire.Frame {
 	t.Helper()
-	if err := wire.Write(c, wire.ToHolder, wire.TypeHello, helloFor(t, ticket)); err != nil {
+	if err := wire.Write(c, wire.ToHolder, wire.TypeHello, helloFor(t, ticket, b)); err != nil {
 		t.Fatalf("send the Hello: %v", err)
 	}
 	f, err := wire.NewReader(c, wire.ToClient).Next()
@@ -564,14 +568,15 @@ func TestEnrolledPeer(t *testing.T) {
 		m.e.waitCount(cntRefusedTicket, 1)
 		// A bound ticket issued through the authenticated socket attaches once.
 		tk := m.issue(testDeskConn())
+		b := m.bindFor(testDeskConn())
 		c := m.attach(d)
-		if f := say(t, c.client, tk); f.Type != wire.TypeWelcome {
+		if f := sayBound(t, c.client, tk, &b); f.Type != wire.TypeWelcome {
 			t.Fatalf("the enrolled peer got a frame of type %q, want the Welcome", f.Type)
 		}
 		c.client.Close()
 		<-c.done
 		// ... and is refused the second time.
-		mustRefusedTicket(t, say(t, m.attach(d).client, tk))
+		mustRefusedTicket(t, sayBound(t, m.attach(d).client, tk, &b))
 		m.e.waitCount(cntRefusedTicket, 2)
 		// A peer that is not enrolled is refused before any read, and the
 		// ticket it presents is not used up.
@@ -589,7 +594,7 @@ func TestEnrolledPeer(t *testing.T) {
 			t.Fatalf("%s is %d: the ticket was taken by a peer that is not enrolled", cntRefusedTicket, got)
 		}
 		c = m.attach(d)
-		if f := say(t, c.client, tk2); f.Type != wire.TypeWelcome {
+		if f := sayBound(t, c.client, tk2, &b); f.Type != wire.TypeWelcome {
 			t.Fatalf("the ticket did not attach afterwards: a frame of type %q", f.Type)
 		}
 	})
@@ -641,7 +646,7 @@ func TestEnrolledPeer(t *testing.T) {
 		}
 		t.Cleanup(func() { conn.Close() })
 		_ = conn.SetDeadline(time.Now().Add(patience))
-		if f := say(t, conn, tk); f.Type != wire.TypeWelcome {
+		if f := sayBound(t, conn, tk, &b); f.Type != wire.TypeWelcome {
 			t.Fatalf("attach.sock answered a frame of type %q, want the Welcome", f.Type)
 		}
 		if n := m.seamUsed.Load(); n != 0 {

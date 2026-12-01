@@ -265,10 +265,14 @@ func (s *Server) issueTicket(req wire.Request) wire.Response {
 func (s *Server) takeTicket(presented string) (wire.Role, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.takeTicketLocked(presented)
+	t, code := s.takeTicketLocked(presented)
+	return t.role, code
 }
 
-func (s *Server) takeTicketLocked(presented string) (wire.Role, string) {
+// takeTicketLocked is takeTicket that returns the whole record taken (its
+// role and its binding), for the handshake to check against the Hello. The
+// ticket is used up at this first presentation, whatever follows.
+func (s *Server) takeTicketLocked(presented string) (ticketRec, string) {
 	now := s.now()
 	hit := -1
 	for i, t := range s.tickets {
@@ -277,14 +281,14 @@ func (s *Server) takeTicketLocked(presented string) (wire.Role, string) {
 		}
 	}
 	if hit < 0 {
-		return "", "attach-ticket-unknown"
+		return ticketRec{}, "attach-ticket-unknown"
 	}
 	t := s.tickets[hit]
 	s.tickets = append(s.tickets[:hit], s.tickets[hit+1:]...)
 	if !now.Before(t.expires) {
-		return "", "attach-ticket-expired"
+		return ticketRec{}, "attach-ticket-expired"
 	}
-	return t.role, ""
+	return t, ""
 }
 
 // status is the holder's answer to a status request.
