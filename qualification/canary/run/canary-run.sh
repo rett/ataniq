@@ -298,6 +298,11 @@ read_answer() {
     if [ "$IN_CHAIN" -eq 1 ] && on_terminal && { [ "$SIGNALLED" -eq 1 ] || [ "$_rs" -gt 128 ]; }; then
       out '   a signal is not a key: this step still waits for yours'
       printf '   >> '
+      # A read of dash that a trapped signal cut short fails at once, with no
+      # signal, on every later read of the same standard input, so that the
+      # chain would take the next read for the end of the input. A command
+      # with a redirection between them ends that state; bash does not need it.
+      : </dev/null
       continue
     fi
     return "$_rs"
