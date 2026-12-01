@@ -33,6 +33,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ataniq/internal/launchpolicy"
@@ -53,6 +54,8 @@ type pk4Config struct {
 	// bytes, not all zero. The holder value keeps a copy.
 	Secret []byte
 	// Nonce is where the daemon's nonces come from; nil means crypto/rand.
+	// The holder reads it one draw at a time, so it need not be safe for
+	// concurrent use.
 	Nonce io.Reader
 	// Local is the daemon's protocol range: exactly
 	// {wire.ControlVersion, wire.LaunchAuthVersion}.
@@ -70,6 +73,9 @@ type pk4Holder struct {
 	dial    func(context.Context) (net.Conn, error)
 	binding wire.LaunchBinding
 	secret  []byte
+	// nonceMu serializes the draw: a caller's reader need not be safe for
+	// concurrent use, and status polls run concurrently.
+	nonceMu sync.Mutex
 	nonce   io.Reader
 	local   wire.VersionRange
 	timeout time.Duration
@@ -139,8 +145,9 @@ func (e *pk4UnauthenticatedError) Error() string {
 }
 
 // pk4RefusalError is a refusal from the holder whose code is no negotiation
-// refusal of the wire package. Code is the holder's code; the holder's text is
-// not kept.
+// refusal of the wire package. Code is the holder's code when it is one the
+// control protocol names, and pk4UnknownRefusal otherwise; the holder's text
+// is not kept.
 type pk4RefusalError struct {
 	Code string
 }
@@ -190,6 +197,11 @@ var pk4KnownRefusals = map[wire.NegotiationRefusal]bool{
 	wire.RefuseBindingMismatch: true, wire.RefuseAuthFailed: true,
 }
 
+// pk4UnknownRefusal is the code an error carries for a refusal whose code the
+// client does not recognize. The holder's own word is never kept: it is
+// peer-controlled text, and a holder could make it the daemon's MAC.
+const pk4UnknownRefusal = "unknown-refusal"
+
 // pk4Refusal maps a holder's refusal code. At the offer, a holder that cannot
 // authenticate is one kind of its own.
 func pk4Refusal(code string, atOffer bool) error {
@@ -199,7 +211,23 @@ func pk4Refusal(code string, atOffer bool) error {
 	if r := wire.NegotiationRefusal(code); pk4KnownRefusals[r] {
 		return r
 	}
-	return &pk4RefusalError{Code: code}
+	switch code {
+	case wire.CodeDisabled, wire.CodeWrongEpoch, wire.CodeBusy, wire.CodeBadRequest,
+		wire.CodeWriterRefused, wire.CodeWrongLaunch, wire.CodeFenced:
+		return &pk4RefusalError{Code: code}
+	}
+	return &pk4RefusalError{Code: pk4UnknownRefusal}
+}
+
+// pk4Malformed is what an answer the wire decoders refuse becomes: a fixed
+// diagnostic. The decoders' own text can quote the peer's member names and
+// values, which a holder could set to the daemon's nonce or MAC, so it is
+// never kept. The kind stays testable with errors.Is(err, wire.ErrInvalid).
+func pk4Malformed(err error) error {
+	if errors.Is(err, wire.ErrInvalid) {
+		return fmt.Errorf("%w (the detail is not kept)", wire.ErrInvalid)
+	}
+	return errors.New("the answer cannot be decoded")
 }
 
 // pk4Conn is one open connection: the offer sent and, once verified, the
@@ -246,7 +274,10 @@ func (h *pk4Holder) pk4Dial(ctx context.Context) (*pk4Conn, error) {
 // but for the draw, and runs before anything is dialled.
 func (h *pk4Holder) pk4Offer() (wire.LaunchAuthOffer, []byte, error) {
 	n := make([]byte, wire.LaunchAuthNonceSize)
-	if _, err := io.ReadFull(h.nonce, n); err != nil {
+	h.nonceMu.Lock()
+	_, err := io.ReadFull(h.nonce, n)
+	h.nonceMu.Unlock()
+	if err != nil {
 		return wire.LaunchAuthOffer{}, nil, pk4ErrNonce
 	}
 	offer, err := wire.NewLaunchAuthOffer(h.local, h.binding, n)
@@ -311,7 +342,7 @@ func (h *pk4Holder) pk4Open(ctx context.Context) (*pk4Conn, error) {
 		c.close()
 		resp, rerr := wire.DecodeResponse(answer)
 		if rerr != nil {
-			return nil, &pk4ProtocolError{Step: "hello", Err: herr}
+			return nil, &pk4ProtocolError{Step: "hello", Err: pk4Malformed(herr)}
 		}
 		if resp.OK {
 			return nil, &pk4ProtocolError{Step: "hello", Err: errors.New("an ok response where the hello belongs")}
@@ -365,7 +396,7 @@ func (h *pk4Holder) pk4Call(ctx context.Context, req wire.Request) (wire.Respons
 	}
 	resp, err := wire.DecodeResponse(answer)
 	if err != nil {
-		return wire.Response{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: err}
+		return wire.Response{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: pk4Malformed(err)}
 	}
 	return resp, c.hello.Build, append([]wire.PackIdentity(nil), c.hello.Packs...), nil
 }
@@ -382,6 +413,11 @@ func (h *pk4Holder) pk4Status(ctx context.Context) (wire.Status, wire.HolderBuil
 	}
 	if resp.Status == nil {
 		return wire.Status{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: errors.New("a status answer without a status")}
+	}
+	if resp.Status.Epoch != h.binding.Epoch || resp.Status.Lead != h.binding.Role {
+		return wire.Status{}, wire.HolderBuild{}, nil, &pk4ProtocolError{
+			Step: "response", Err: errors.New("the status identifies another launch"),
+		}
 	}
 	return *resp.Status, build, packs, nil
 }
@@ -470,7 +506,7 @@ func (h *pk4Holder) pk4ShowV2(ctx context.Context) (d pk4Display, legacy bool, e
 		resp, rerr := wire.DecodeResponse(answer)
 		switch {
 		case rerr != nil:
-			return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: herr}
+			return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: pk4Malformed(herr)}
 		case !resp.OK && resp.Code == wire.CodeBadRequest:
 			return pk4Display{}, true, nil
 		case !resp.OK:
@@ -500,7 +536,7 @@ func (h *pk4Holder) pk4ShowV1(ctx context.Context) (pk4Display, error) {
 	}
 	resp, err := wire.DecodeResponse(answer)
 	if err != nil {
-		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: err}
+		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: pk4Malformed(err)}
 	}
 	if !resp.OK {
 		return pk4Display{}, pk4Refusal(resp.Code, false)
@@ -669,12 +705,12 @@ func (h *pk4Holder) pk4Launch(ctx context.Context, in pk4LaunchInput) (pk4Agreem
 	}
 	resp, err := wire.DecodeResponse(answer)
 	if err != nil {
-		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: err}
+		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: pk4Malformed(err)}
 	}
 	if !resp.OK {
 		return pk4Agreement{}, pk4Refusal(resp.Code, false)
 	}
-	if resp.Status != nil || resp.Inject != nil {
+	if resp.Status != nil || resp.Inject != nil || resp.Drain != nil {
 		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: errors.New("the agreement is not a bare ok")}
 	}
 	return pk4Agreement{

@@ -422,6 +422,39 @@ func pk4TestHolderRefusesSpec(t *testing.T) {
 	}
 }
 
+// pk4TestAgreementIsABareOk: an ok that carries anything is no agreement on
+// the spec. A drain receipt, an inject result or a status says nothing about
+// the bytes the holder was sent.
+func pk4TestAgreementIsABareOk(t *testing.T) {
+	launch := wire.LaunchID{Epoch: 7, Intent: strings.Repeat("4", 32)}
+	st, err := wire.DecodeResponse(pk4Fixture(t, "status-v1.json"))
+	if err != nil || st.Status == nil {
+		t.Fatalf("status-v1.json: %v", err)
+	}
+	for name, r := range map[string]wire.Response{
+		"drain receipt": {OK: true, Drain: &wire.DrainReceipt{
+			RevokeID: strings.Repeat("ab", 16), Revision: 1, Launch: launch, Viewers: 1, Tickets: 1,
+		}},
+		"status": {OK: true, Status: st.Status},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := pk4NewTrial(t)
+			f := x.fake(t)
+			f.specAnswer = &r
+			n := pk4NewNet(f.peer)
+			h := pk4MustHolder(t, pk4Config0(n.dial))
+			a, err := h.pk4Launch(context.Background(), x.in)
+			var pe *pk4ProtocolError
+			if !errors.As(err, &pe) || a != (pk4Agreement{}) {
+				t.Fatalf("err %v agreement %+v, want a protocol error and no agreement", err, a)
+			}
+			seen := n.wait(t)
+			pk4Collected.add(err)
+			pk4Collected.addSeen(seen)
+		})
+	}
+}
+
 func pk4TestAgreementIsNotGo(t *testing.T) {
 	x := pk4NewTrial(t)
 	n := pk4NewNet(x.fake(t).peer)
