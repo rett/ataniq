@@ -461,6 +461,12 @@ func (s *Server) removeLocked(c *client, reason string, finReason wire.Reason, f
 			time.AfterFunc(s.cfg.FlushWait, func() { c.conn.Close() })
 		}
 	}
+	if c.deskConn != "" {
+		// A bound viewer's sender may still be writing a frame it took
+		// before this removal: a drain that names its desk connection waits
+		// for it, whatever took it out (drain_linux.go).
+		s.unjoined = append(slices.DeleteFunc(s.unjoined, func(u *client) bool { return closed(u.done) }), c)
+	}
 	delete(s.clients, c)
 	wasWriter := s.writer == c
 	if wasWriter {

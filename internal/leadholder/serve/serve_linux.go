@@ -386,7 +386,7 @@ type Server struct {
 	viewer      *client
 	tickets     []ticketRec
 	fenced      []string  // drained desk connections, oldest first, at most MaxFenced
-	unjoined    []*client // drained viewers whose sender a drain has not yet seen return
+	unjoined    []*client // bound viewers taken out whose sender may not have returned (drain_linux.go)
 	handshaking int
 	controlBusy int
 	conns       map[net.Conn]struct{}

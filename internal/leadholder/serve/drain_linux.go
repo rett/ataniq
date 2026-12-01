@@ -23,9 +23,12 @@ import (
 // back (it has no sender and took no snapshot). Their connections are then
 // closed at once, with no final notice: a revoked viewer gets no more bytes,
 // and the close frees a sender caught in a write. The answer is a receipt
-// only after the sender of every attached viewer taken out (by this request
-// or an earlier one that timed out) has returned, within HandshakeTimeout;
-// else it is busy and the fence stays, and the daemon asks again.
+// only after the sender of every attached viewer bound to one of them has
+// returned, within HandshakeTimeout, whatever took it out (this request, an
+// earlier one that timed out, an overflow, a stall): removeLocked keeps each
+// bound viewer it takes out until its sender returns, and the drain closes
+// their connections too. Else it is busy and the fence stays, and the daemon
+// asks again.
 //
 // A drain changes nothing else: a managed holder has no writer, a message in
 // flight on another control connection is neither waited for nor cancelled,
@@ -41,8 +44,7 @@ func (s *Server) drain(req wire.Request) wire.Response {
 		return refusal(wire.CodeWrongLaunch, "the order is for another launch")
 	}
 
-	var gone []*client // closed now: attached, or half open
-	var join []*client // attached: their senders are waited for
+	var gone []*client // taken out now: attached, or half open
 	tickets := 0
 	s.mu.Lock()
 	for _, h := range order.DeskConns {
@@ -56,7 +58,6 @@ func (s *Server) drain(req wire.Request) wire.Response {
 		if named(c.deskConn) {
 			s.removeLocked(c, "drained", "", "", req.CommandID)
 			gone = append(gone, c)
-			join = append(join, c)
 		}
 	}
 	if c := s.viewer; c != nil && !c.removed && named(c.deskConn) {
@@ -67,12 +68,19 @@ func (s *Server) drain(req wire.Request) wire.Response {
 			gone = append(gone, c)
 		}
 	}
-	// A sender that an earlier drain timed out on is waited for again.
-	s.unjoined = append(slices.DeleteFunc(s.unjoined, func(c *client) bool { return closed(c.done) }), join...)
-	join = slices.DeleteFunc(slices.Clone(s.unjoined), func(c *client) bool { return !named(c.deskConn) })
+	// removeLocked keeps every bound viewer it takes out, by this drain or
+	// anything else (an overflow, a stall, a failed snapshot), until its
+	// sender returns: each one named is closed now and waited for, so that a
+	// sender caught writing a frame taken before its removal cannot write
+	// after the receipt.
+	s.unjoined = slices.DeleteFunc(s.unjoined, func(c *client) bool { return closed(c.done) })
+	join := slices.DeleteFunc(slices.Clone(s.unjoined), func(c *client) bool { return !named(c.deskConn) })
 	s.mu.Unlock()
 
 	for _, c := range gone {
+		_ = c.conn.Close()
+	}
+	for _, c := range join {
 		_ = c.conn.Close()
 	}
 	timer := time.NewTimer(s.cfg.HandshakeTimeout)

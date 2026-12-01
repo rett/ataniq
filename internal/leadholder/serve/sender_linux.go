@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"time"
 
 	"ataniq/internal/leadholder/wire"
@@ -43,7 +44,7 @@ func (w *stallWriter) Write(p []byte) (int, error) {
 // notice, if there is one, and closes the connection.
 func (c *client) sender() {
 	s := c.s
-	defer close(c.done)
+	defer s.senderReturned(c)
 	defer c.conn.Close()
 	w := wire.NewWriter(&stallWriter{conn: c.conn, stall: s.cfg.Stall}, wire.ToClient)
 	for {
@@ -86,6 +87,15 @@ func (c *client) sender() {
 			return
 		}
 	}
+}
+
+// senderReturned marks the end of a client's sender (or of a sender that never
+// started): it closes done and forgets the client in the set a drain waits on.
+func (s *Server) senderReturned(c *client) {
+	close(c.done)
+	s.mu.Lock()
+	s.unjoined = slices.DeleteFunc(s.unjoined, func(u *client) bool { return u == c })
+	s.mu.Unlock()
 }
 
 // senderFailed ends a client whose socket failed: a timeout is a stalled
