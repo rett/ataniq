@@ -148,7 +148,7 @@ func init() {
 			}
 		}
 		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"absent_checks", 0}, 7, false) }), "absent_checks", "")
-		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"extra"}, "x", false) }), "extra", "")
+		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"extra"}, "x", false) }), "record: unknown member", "extra")
 
 		for _, c := range []struct{ member, value string }{
 			{"machine", strings.ToUpper(waiverMachineHash)},
@@ -525,6 +525,24 @@ func init() {
 		wantDevReason(t, loadDev(base, devNow), ReasonMachineMismatch, waiverMachineID)
 		if st := loadDev(base, devNow); !errors.Is(st.Reason, ErrMachineMismatch) {
 			t.Fatalf("%v is not the sentinel", st.Reason)
+		}
+	})
+
+	registerDev("MalformedWaiverNamesNoMember", func(t *testing.T) {
+		// The waiver is unsigned and its names are content: neither an unknown
+		// member nor a duplicated one reaches the state's detail, which the
+		// daemon's activation check prints.
+		const name = "approve-secret-0123456789"
+		unknown := devMutate(t, func(root any) { set(root, loc{name}, "x", false) })
+		dup := []byte(`{"` + name + `":1,"` + name + `":2}` + "\n")
+		for what, file := range map[string][]byte{"unknown": unknown, "duplicate": dup} {
+			base := installDevTree(t)
+			put(t, base, waiverRel, file)
+			st := loadDev(base, devNow)
+			wantDevReason(t, st, ReasonInvalid, name, "secret", "approve")
+			if !strings.Contains(st.Reason.Detail, what+" member") {
+				t.Fatalf("%s: detail %q", what, st.Reason.Detail)
+			}
 		}
 	})
 

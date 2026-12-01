@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,14 +144,15 @@ func Decode(file []byte) (Record, error) {
 	return r, nil
 }
 
-// cause adds the member of a duplicate-member refusal; no other cause of the
-// canonicalizer carries more than a fixed phrase.
+// cause names the kind of a refusal of the canonicalizer, in fixed phrases. A
+// member name of the file is never copied into one: the file is not trusted,
+// and its names are content.
 func cause(err error) string {
 	if errors.Is(err, assignment.ErrLimit) {
 		return ": over the limit"
 	}
-	if _, rest, ok := strings.Cut(err.Error(), "duplicate member "); ok {
-		return ": duplicate member " + rest
+	if strings.Contains(err.Error(), "duplicate member ") {
+		return ": duplicate member"
 	}
 	if strings.Contains(err.Error(), "exact integer") {
 		return ": a number that is not an exact integer"
@@ -192,14 +192,22 @@ func (d *dec) object(v any, path string, keys ...string) object {
 		d.fail("%s: expected an object", path)
 		return object{path: path}
 	}
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if !slices.Contains(keys, k) {
-			d.fail("%s: unknown member", object{path: path}.name(k))
-		}
-	}
+	// The members the schema names come first, so that a renamed member is
+	// reported as the missing one. A member the schema does not name is never
+	// quoted: only the object that holds it is.
 	for _, k := range keys {
 		if _, ok := m[k]; !ok {
 			d.fail("%s: missing member", object{path: path}.name(k))
+		}
+	}
+	for k := range m {
+		if !slices.Contains(keys, k) {
+			where := path
+			if where == "" {
+				where = "record"
+			}
+			d.fail("%s: unknown member", where)
+			break
 		}
 	}
 	return object{m: m, path: path}
