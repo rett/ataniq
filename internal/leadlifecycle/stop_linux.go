@@ -323,7 +323,7 @@ func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregis
 	default:
 		if c.quiet != nil {
 			if qerr := c.quiet.Stop(ctx, role, e.Epoch); qerr != nil {
-				notes = append(notes, "quiesce failed: "+qerr.Error())
+				notes = append(notes, "quiesce failed")
 			}
 		}
 	}

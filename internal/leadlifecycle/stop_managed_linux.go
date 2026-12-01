@@ -102,7 +102,7 @@ func (c *Controller) stopManaged(ctx context.Context, role leadrole.Role) (leadr
 	default:
 		if c.quiet != nil {
 			if qerr := c.quiet.Stop(ctx, role, e.Epoch); qerr != nil {
-				notes = append(notes, "quiesce failed: "+qerr.Error())
+				notes = append(notes, "quiesce failed")
 			}
 		}
 	}
@@ -178,7 +178,51 @@ func (c *Controller) coordinatorDone(co leadregistry.Entry) (bool, error) {
 
 // fail records a name that the stop could not close.
 func (r *stopRun) fail(code, name, why string, err error) {
-	r.failures = append(r.failures, stopFailure{code: code, name: name, why: why, err: err})
+	r.failures = append(r.failures, stopFailure{code: code, name: name, why: why, err: sealed(err)})
+}
+
+// sealedError is an error of the launcher or the manager kept for errors.Is
+// and errors.As and shown as fixed words. The text of such an error may carry
+// what a held send held, and neither the error a stop returns nor the
+// registry's reason may.
+type sealedError struct{ err error }
+
+func (e *sealedError) Error() string { return words(e.err) }
+func (e *sealedError) Unwrap() error { return e.err }
+
+// sealed is err as a sealedError; nil stays nil.
+func sealed(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(*sealedError); ok {
+		return err
+	}
+	return &sealedError{err: err}
+}
+
+// words is the fixed text for an error of the launcher or the manager: a name
+// for the kind of failure, never the error's own text.
+func words(err error) string {
+	switch {
+	case err == nil:
+		return "no error"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "the call was cancelled"
+	case errors.Is(err, leadunit.ErrUnavailable):
+		return "the launcher is unavailable"
+	case errors.Is(err, leadunit.ErrUnbound):
+		return "the unit is not shown to be the recorded one"
+	case errors.Is(err, leadunit.ErrInvocationChanged):
+		return "the invocation changed"
+	case errors.Is(err, leadunit.ErrControlGroupMismatch):
+		return "the control group differs"
+	case errors.Is(err, leadunit.ErrPartialSignal):
+		return "a signal reached only part of the unit"
+	case errors.Is(err, leadunit.ErrNotLoaded):
+		return "the unit is not loaded"
+	}
+	return "the launcher failed"
 }
 
 // refused reports whether err is the launcher's or the handle's refusal of a
@@ -203,7 +247,7 @@ func (r *stopRun) target(ctx context.Context, ent leadregistry.DispatchEntry) er
 	}
 	h, err := c.launch.Launch(ent.Binding)
 	if err != nil {
-		r.fail("stop-unproven", ent.Name, "the launch record cannot be bound: "+err.Error(), err)
+		r.fail("stop-unproven", ent.Name, "the launch record cannot be bound: "+words(err), err)
 		return nil
 	}
 	return r.stopObserved(ctx, h, ent)
@@ -246,9 +290,9 @@ func (r *stopRun) resolveRequested(ctx context.Context, ent leadregistry.Dispatc
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return ent, err
+			return ent, sealed(err)
 		}
-		r.fail("stop-unproven", ent.Name, "the launcher was not asked: "+err.Error(), err)
+		r.fail("stop-unproven", ent.Name, "the launcher was not asked: "+words(err), err)
 		return ent, nil
 	}
 	if a.closed != "" {
@@ -269,18 +313,18 @@ func (r *stopRun) resolveRequested(ctx context.Context, ent leadregistry.Dispatc
 	}
 	h, err := c.launch.Launch(ent.Binding)
 	if err != nil {
-		r.fail("stop-unproven", ent.Name, "the launch record cannot be bound: "+err.Error(), err)
+		r.fail("stop-unproven", ent.Name, "the launch record cannot be bound: "+words(err), err)
 		return ent, nil
 	}
 	st, err := retry(ctx, c, func(ctx context.Context) (leadunit.State, error) { return h.Fence(ctx, ent.Name) })
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return ent, err
+		return ent, sealed(err)
 	case err != nil && refused(err):
 		r.refuse(ctx, h, ent, "the fence was refused", err)
 		return ent, nil
 	case err != nil:
-		r.fail("stop-unproven", ent.Name, "the fence failed: "+err.Error(), err)
+		r.fail("stop-unproven", ent.Name, "the fence failed: "+words(err), err)
 		return ent, nil
 	case !st.Loaded:
 		return r.record(ent, leadregistry.DispatchChange{Stage: leadregistry.StageFenced})
@@ -345,7 +389,7 @@ func recordedState(ent leadregistry.DispatchEntry) leadunit.State {
 // stays open. The role ends unknown with the reason unbound-unit.
 func (r *stopRun) refuse(ctx context.Context, h LaunchUnits, ent leadregistry.DispatchEntry, what string, err error) {
 	h.Inspect(ctx, ent.Name) //nolint:errcheck // looked at once more; the refusal stands whatever it shows
-	r.fail(codeUnbound, ent.Name, what+": "+err.Error(), err)
+	r.fail(codeUnbound, ent.Name, what+": "+words(err), err)
 }
 
 // stopObserved stops the unit of an observed entry.
@@ -354,12 +398,12 @@ func (r *stopRun) stopObserved(ctx context.Context, h LaunchUnits, ent leadregis
 	st, err := retry(ctx, c, func(ctx context.Context) (leadunit.State, error) { return h.Inspect(ctx, ent.Name) })
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return err
+		return sealed(err)
 	case err != nil && refused(err):
 		r.refuse(ctx, h, ent, "the inspection was refused", err)
 		return nil
 	case err != nil:
-		r.fail("stop-unproven", ent.Name, "the unit could not be inspected: "+err.Error(), err)
+		r.fail("stop-unproven", ent.Name, "the unit could not be inspected: "+words(err), err)
 		return nil
 	}
 	rec := recordedState(ent)
@@ -386,7 +430,7 @@ func (r *stopRun) proveGoneEntry(ctx context.Context, h LaunchUnits, ent leadreg
 		switch {
 		case err != nil:
 			last = err
-			return false, "the control group could not be proven empty: " + err.Error()
+			return false, "the control group could not be proven empty: " + words(err)
 		case !empty:
 			return false, "the control group of invocation " + ent.InvocationID + " is not proven empty"
 		}
@@ -442,7 +486,7 @@ func (r *stopRun) terminate(ctx context.Context, h LaunchUnits, ent leadregistry
 				termSent = true
 				last = err
 			case ctx.Err() != nil:
-				return err
+				return sealed(err)
 			case refused(err):
 				r.refuse(ctx, h, ent, "the signal was refused", err)
 				return nil
@@ -456,7 +500,7 @@ func (r *stopRun) terminate(ctx context.Context, h LaunchUnits, ent leadregistry
 			emptied = true
 			continue
 		case err != nil && ctx.Err() != nil:
-			return err
+			return sealed(err)
 		case err != nil && refused(err):
 			r.refuse(ctx, h, ent, "the emptiness question was refused", err)
 			return nil
@@ -491,7 +535,7 @@ func (r *stopRun) terminate(ctx context.Context, h LaunchUnits, ent leadregistry
 			return true, ""
 		case err != nil:
 			last = err
-			return false, "the unit could not be inspected: " + err.Error()
+			return false, "the unit could not be inspected: " + words(err)
 		case cur.Loaded:
 			if cerr := checkLoaded(cur, ent, true); cerr != nil {
 				refusedErr = cerr
@@ -506,7 +550,7 @@ func (r *stopRun) terminate(ctx context.Context, h LaunchUnits, ent leadregistry
 			return true, ""
 		case err != nil:
 			last = err
-			return false, "the control group could not be proven empty: " + err.Error()
+			return false, "the control group could not be proven empty: " + words(err)
 		case !empty:
 			return false, "the control group of invocation " + ent.InvocationID + " is not proven empty"
 		}
@@ -522,7 +566,7 @@ func (r *stopRun) terminate(ctx context.Context, h LaunchUnits, ent leadregistry
 	if !ok {
 		why = orNoReason(why)
 		if last != nil {
-			why += "; last launcher error: " + last.Error()
+			why += "; last launcher error: " + words(last)
 		}
 		r.fail("stop-unproven", ent.Name, why, last)
 		return nil
