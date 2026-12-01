@@ -81,10 +81,16 @@ func Connect(ctx context.Context, raw net.Conn, device seatgate.Identity, pinned
 // ServeConn owns raw and closes it on return. It authenticates the device and
 // registers the session for revocation before giving h any application bytes.
 // It returns the handshake, admission or handler error to the local caller.
+// Once it has returned, the session's done channel is closed: that is what
+// [Registry.RevokeDevice] waits for.
 func ServeConn(ctx context.Context, raw net.Conn, server seatgate.Identity, homeID string, r *Registry, h Handler) error {
+	// done is closed last of all, after the handler returned, the transport
+	// closed and the session detached, so that a revocation can wait for it.
+	s := &session{raw: raw, done: make(chan struct{})}
+	defer close(s.done)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := &session{raw: raw, cancel: cancel}
+	s.cancel = cancel
 	var enrolledDevice *device
 	defer func() {
 		raw.Close()

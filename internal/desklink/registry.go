@@ -40,6 +40,8 @@ type device struct {
 type session struct {
 	raw    net.Conn
 	cancel context.CancelFunc
+	// done is closed by ServeConn when it returns, after the handler.
+	done chan struct{}
 }
 
 // Enroll pins a device's SPKI fingerprint to p. A duplicate pin is an error,
@@ -84,6 +86,50 @@ func (r *Registry) Revoke(principalID string) bool {
 		s.raw.Close()
 	}
 	return removed
+}
+
+// RevokeDevice removes the one pin of a device, keeping the other pins of its
+// principal, cancels each of its live sessions, closes their transports, and
+// waits until every handler of those sessions has returned or ctx ends. This is
+// the local stop of a TLS desk: when it returns nil, no byte of that device's
+// connections is being served any more. It reports whether it removed the pin.
+// A handler that has not returned when ctx ends gives (true, ctx.Err()): the
+// pin is already gone, and the caller treats the revocation as pending. A
+// handshake in flight for the pin is refused by attach, as for [Registry.Revoke].
+// It refuses an invalid fingerprint, and an unknown pin removes nothing.
+func (r *Registry) RevokeDevice(ctx context.Context, fingerprint string) (bool, error) {
+	if !seatgate.ValidFingerprint(fingerprint) {
+		return false, errors.New("desklink: invalid device fingerprint")
+	}
+	r.mu.Lock()
+	d := r.devices[fingerprint]
+	if d == nil {
+		r.mu.Unlock()
+		return false, nil
+	}
+	delete(r.devices, fingerprint)
+	live := make([]*session, 0, len(d.live))
+	for s := range d.live {
+		live = append(live, s)
+	}
+	r.mu.Unlock()
+	for _, s := range live {
+		s.cancel()
+		s.raw.Close()
+	}
+	for _, s := range live {
+		select {
+		case <-s.done:
+			continue
+		default:
+		}
+		select {
+		case <-s.done:
+		case <-ctx.Done():
+			return true, ctx.Err()
+		}
+	}
+	return true, nil
 }
 
 // snapshot preserves enrollment identity across the TLS handshake. If the
