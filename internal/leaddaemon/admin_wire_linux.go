@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/peercred"
 )
@@ -213,6 +214,20 @@ type AdminPairCodeResult struct {
 type AdminPendingParams struct {
 	PendingID string `json:"pending_id"`
 }
+
+// AdminPairState is the result of pair.status: the status of the pairing as
+// the seat's authentication gives it (ownerwire.PairStatus), named here so
+// that root's command reads it through this package. It never holds the
+// code.
+type AdminPairState = ownerwire.PairStatus
+
+// The phases of an [AdminPairState].
+const (
+	AdminPhaseNone    = ownerwire.PairNone
+	AdminPhaseWaiting = ownerwire.PairWaiting
+	AdminPhasePending = ownerwire.PairPending
+	AdminPhaseExpired = ownerwire.PairExpired
+)
 
 // AdminPaired is the result of pair.confirm: the credential put on the list.
 type AdminPaired struct {

@@ -33,8 +33,8 @@ import (
 	"ataniq/internal/peercred"
 )
 
-// The tests of the root admin service (admin_linux.go and
-// admin_wire_linux.go). They open no socket: connections are net.Pipe,
+// The tests of the root admin service (admin_linux.go, admin_wire_linux.go
+// and admin_pair_linux.go). They open no socket: connections are net.Pipe,
 // peers peercred's fake, the hello's credentials a reader the test gives
 // AdminCall, the desk the control-card rig's or one built here, the journal a
 // recorder or a real controljournal in a temporary folder. Every top-level
@@ -132,7 +132,7 @@ func adTargets(rows *cgRows) func(deskcontrol.Principal) []deskcontrol.TargetRef
 func adConfig(r *cgRig, rec *adRec) AdminConfig {
 	rec.fwd = r.svc.QueueNotice
 	return AdminConfig{
-		Desk: r.desk, Desks: adDesks, Targets: adTargets(r.rows),
+		Desk: r.desk, Desks: adDesks, Targets: adTargets(r.rows), Pairing: r.auth, Keys: r.keys,
 		Journal: rec.journal, SeatUp: r.svc.Reachable, Notice: rec.notice,
 		Peer: &peercred.Fake{Cred: peercred.Cred{UID: 0, PID: 1}}, Greet: rec.greet, Now: r.clk.now, Log: rec.log,
 	}
@@ -422,7 +422,8 @@ func init() {
 				rec := &adRec{}
 				cfg := adConfig(r, rec)
 				desk := &adCountingDesk{AdminDesk: r.desk}
-				cfg.Desk, cfg.Peer = desk, peer
+				pairing := &adRecPairing{AdminPairing: r.auth}
+				cfg.Desk, cfg.Pairing, cfg.Peer = desk, pairing, peer
 				s := adNew(t, cfg)
 				srv, cli := net.Pipe()
 				done := make(chan struct{})
@@ -433,8 +434,8 @@ func init() {
 				if n != 0 || err != nil {
 					t.Fatalf("%d bytes written to a refused peer (%v)", n, err)
 				}
-				if rec.greets != 0 || desk.calls() != 0 || len(rec.records()) != 0 || len(rec.noticeList()) != 0 {
-					t.Fatalf("greets %d desk %d", rec.greets, desk.calls())
+				if rec.greets != 0 || desk.calls() != 0 || pairing.calls() != 0 || len(rec.records()) != 0 || len(rec.noticeList()) != 0 {
+					t.Fatalf("greets %d desk %d pairing %d", rec.greets, desk.calls(), pairing.calls())
 				}
 				if peer.Err == nil && !strings.Contains(rec.logText(), "admin: refused peer uid "+strconv.Itoa(int(peer.Cred.UID))) {
 					t.Fatalf("log %q", rec.logText())
@@ -508,6 +509,9 @@ func init() {
 		}
 		if got := adMethodNames(reflect.TypeOf((*AdminDesk)(nil)).Elem()); !slices.Equal(got, []string{"BrakeOff", "BreakGlass", "Connections", "Unlock"}) {
 			t.Fatalf("AdminDesk methods %v", got)
+		}
+		if got := adMethodNames(reflect.TypeOf((*AdminPairing)(nil)).Elem()); !slices.Equal(got, []string{"PairConfirm", "PairReject", "PairStart", "PairStatus"}) {
+			t.Fatalf("AdminPairing methods %v", got)
 		}
 
 		// Over the wire, start is refused before anything, even by a desk
@@ -585,7 +589,7 @@ func init() {
 				})
 			}
 		}
-		if scanned < 2 {
+		if scanned < 3 {
 			t.Fatalf("only %d admin files were read", scanned)
 		}
 	})
@@ -680,6 +684,7 @@ func init() {
 				"a frame of 1 byte": {0, 0, 0, 1, 1},
 				"another version":   {0, 0, 0, 2, 2, 0x10},
 				"desk without acct": adFrame(0x30, `{}`),
+				"pair.code empty":   adFrame(0x20, `{}`),
 			} {
 				if w := adRefusedWord(t)(adRaw(t, s, raw)); w != AdminMalformed {
 					t.Errorf("%s: %s", name, w)

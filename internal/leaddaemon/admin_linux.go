@@ -13,6 +13,8 @@ import (
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate/frame"
@@ -21,7 +23,8 @@ import (
 
 // This file is the daemon's root admin service (N4 1.1, 1.4, 2.3 and 4.2):
 // root's break-glass (a stop-only window in phase 1, never one that allows
-// start) and root's desk unlock and brake-off. It serves the listener it is given, which the composition
+// start), the pairing of the first seat credential, and root's desk unlock
+// and brake-off. It serves the listener it is given, which the composition
 // takes with clientapi.ListenAdminSocket from the descriptor the system
 // manager passes in as ataniq-admin; it never opens a socket or a file
 // itself. Every connection is root's: the peer's credentials are read before
@@ -44,6 +47,19 @@ type AdminDesk interface {
 
 var _ AdminDesk = (*deskcontrol.Desk)(nil)
 
+// AdminPairing is what the admin service needs of the seat's
+// authentication: the desk's side of a pairing, the methods of a
+// *seatauth.Auth. The composition passes the same Auth the gate serves
+// seat.pair with, so the seat redeems the code root started.
+type AdminPairing interface {
+	PairStart(replace bool) (code string, ends time.Time, err error)
+	PairStatus() ownerwire.PairStatus
+	PairConfirm(pendingID string) (seatkeys.StoredKey, error)
+	PairReject(pendingID string) error
+}
+
+var _ AdminPairing = (*seatauth.Auth)(nil)
+
 // AdminConfig is what an [Admin] is made of. Every field is required but
 // Peer, Greet and Log.
 type AdminConfig struct {
@@ -53,6 +69,10 @@ type AdminConfig struct {
 	Desks []ControlDeskName
 	// Targets gives a principal's current directory rows, for the list.
 	Targets func(deskcontrol.Principal) []deskcontrol.TargetRef
+	// Pairing is the seat's authentication, and Keys the list of keys it
+	// writes, read here for the rule of the first credential.
+	Pairing AdminPairing
+	Keys    seatauth.KeyStore
 	// Journal writes a break-glass record durably; the composition passes
 	// (*controljournal.Journal).Event. It is called with the desk's mutex
 	// held and must not call into the desk.
@@ -100,7 +120,7 @@ const (
 // a list of desks that is not 1 to 8 desks of the seat's grammar, none twice.
 func NewAdmin(cfg AdminConfig) (*Admin, error) {
 	switch {
-	case cfg.Desk == nil, cfg.Targets == nil, cfg.Journal == nil,
+	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.Journal == nil,
 		cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
 		return nil, errors.New("admin: a required field is missing")
 	case len(cfg.Desks) < 1 || len(cfg.Desks) > ownerwire.MaxControlDesks:
@@ -257,7 +277,7 @@ func (s *Admin) run(f frame.Frame) (any, error) {
 		}
 		return s.desk(op, p)
 	}
-	return nil, refuse(AdminUnknownOp)
+	return s.pair(op, decode)
 }
 
 // account returns the account of a principal among the desks.
