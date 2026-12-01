@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -124,6 +125,17 @@ func startRig(t *testing.T) (*leaddaemon.Config, *leadunit.FakeClock, *logBuffer
 	clock := leadunit.NewFakeClock(at("2026-01-08T00:00:00Z"))
 	log := &logBuffer{}
 	return &leaddaemon.Config{Clock: clock, Log: log}, clock, log
+}
+
+// failingLog takes ok writes and fails the next ones.
+type failingLog struct{ ok int }
+
+func (l *failingLog) Write(p []byte) (int, error) {
+	if l.ok <= 0 {
+		return 0, errors.New("log is gone")
+	}
+	l.ok--
+	return len(p), nil
 }
 
 func TestDevLaunchStatus(t *testing.T) {
@@ -288,6 +300,41 @@ func TestDevLaunchStatus(t *testing.T) {
 		}
 		if _, err := devLaunchBegin(nil, valid); err == nil {
 			t.Error("a nil config was accepted")
+		}
+	})
+
+	t.Run("RefusesWhenTheLogFails", func(t *testing.T) {
+		// The two lines are the record of the warning: a log that refuses
+		// either one refuses the run and leaves cfg as it was.
+		for _, c := range []struct {
+			name string
+			ok   int // lines the log takes before it fails
+			want string
+		}{
+			{"start line", 0, "the log refused the start line"},
+			{"banner line", 1, "the log refused the banner line"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				clock := leadunit.NewFakeClock(at("2026-01-08T00:00:00Z"))
+				cfg := &leaddaemon.Config{Clock: clock, Log: &failingLog{ok: c.ok}}
+				stop, err := devLaunchBegin(cfg, fixtureState(t))
+				if err == nil {
+					stop()
+					t.Fatal("no error")
+				}
+				if stop != nil {
+					t.Error("a stop with an error")
+				}
+				if !strings.Contains(err.Error(), c.want) {
+					t.Errorf("the error is %q, want it to hold %q", err, c.want)
+				}
+				if cfg.DevLaunch != nil {
+					t.Errorf("cfg.DevLaunch is set: %+v", cfg.DevLaunch)
+				}
+				if clock.Sleepers() != 0 || clock.Waiters() != 0 {
+					t.Errorf("a goroutine waits: %d sleepers, %d waiters", clock.Sleepers(), clock.Waiters())
+				}
+			})
 		}
 	})
 
