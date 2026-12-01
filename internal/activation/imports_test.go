@@ -35,6 +35,7 @@ func init() {
 			"golang.org/x/sys/unix":           true,
 			"ataniq/internal/assignment":      true,
 			"ataniq/internal/assignment/wire": true,
+			"ataniq/internal/hostlayout":      true,
 			"ataniq/internal/leadrole":        true,
 		}
 		forbidden := func(p string) bool {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"ataniq/internal/assignment/wire"
+	"ataniq/internal/hostlayout"
 )
 
 // The cases of TestActivation are registered by the files of the package, so
@@ -28,6 +29,9 @@ func register(name string, run func(*testing.T)) {
 }
 
 func TestActivation(t *testing.T) {
+	if hostlayout.Mode != "release" {
+		t.Skip("the cases of TestActivation are the release profile's; TestDevWaiver is the dev profile's")
+	}
 	for _, c := range activationCases {
 		t.Run(c.name, c.run)
 	}
@@ -39,6 +43,22 @@ var update = flag.Bool("update", false, "regenerate the activation golden fixtur
 // of the namespace, a NUL byte and the file, from
 // (printf 'ataniq.managed.activation.v1\0'; cat record.json) | sha256sum.
 const goldenDigest = "d1a0c714dde245ba35be3ed56ac30f5aa512339c74756c8277fd04d2b5415f14"
+
+// The values of the dev waiver fixture, testdata/waiver.json. They are written
+// out, and each was checked outside Go once:
+//
+//	(printf 'ataniq.devlaunch.waiver.v1\0'; cat testdata/waiver.json) | sha256sum
+//	printf 'ataniq.devlaunch.machine\0%s' 00112233445566778899aabbccddeeff | sha256sum
+//	sha256sum testdata/production-pins
+//
+// The machine ID is made up; the tests that read a tree write it to
+// etc/machine-id there.
+const (
+	waiverGoldenDigest = "59a0660f0c90ebd3110a55cb1cb9b933796b3db2e28ce366d7214015fee461c4"
+	waiverMachineID    = "00112233445566778899aabbccddeeff"
+	waiverMachineHash  = "2b1179fd4818834e35328ef200b7ca23f571654ffd86baa0fb7807115e89e09b"
+	waiverPinsHash     = "8f68e65c707739c143dbc88eea223ecd35c92819b29fb7fb330d91924ad5d22a"
+)
 
 // witnessKeyHash is the SHA-256 of the 32 raw bytes of the key of
 // testdata/witness-key.seed.
