@@ -113,7 +113,8 @@ type SystemFields struct {
 // [Manager.Start] makes after an accepted job included, returns its State
 // through it, so that a State of the system scope is always whole for
 // [leadunit.MatchBound]: a State whose Names are empty was not read, and
-// MatchBound refuses it. The slices are copies.
+// MatchBound refuses it. It is the one copy of these fields: the launcher's
+// production Units return the manager's State as it is. The slices are copies.
 func withSystemFields(st leadunit.State, f SystemFields) leadunit.State {
 	st.Names = append([]string(nil), f.Names...)
 	st.Transient = f.Transient

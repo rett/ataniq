@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"ataniq/internal/leadunit"
-	"ataniq/internal/leadunit/systemdmgr"
 	"ataniq/internal/unitid"
 )
 
@@ -105,7 +104,10 @@ func TestBuildSpec(t *testing.T) {
 }
 
 func init() {
-	addCase("policy", "SystemFieldsIntoState", func(t *testing.T) {
+	// The State the system manager returns carries the system fields of its
+	// inspection (systemdmgr copies them in; see its TestWithSystemFields), and
+	// leadunit.MatchBound judges the launcher's spec against them.
+	addCase("policy", "SystemStateMatchesSpec", func(t *testing.T) {
 		tr := newTree(t)
 		trust, _ := loadTrust(tr.root, tr.lay)
 		inst, proj := trust.instances[tInst16], trust.projects[tProject]
@@ -115,38 +117,28 @@ func init() {
 			t.Fatal(err)
 		}
 		// What the system manager answered for a matching unit.
-		st := leadunit.State{Unit: spec.Unit, Loaded: true, Active: leadunit.ActiveActive, InvocationID: invA, ControlGroup: "/ataniq-x.slice/" + spec.Unit, ControlGroupID: "1:2:0", MainPID: 7, BootID: bootA}
-		f := systemdmgr.SystemFields{Names: []string{spec.Unit}, Transient: true, FragmentPath: leadunit.TransientFragmentPath(spec.Unit),
-			Slice: spec.Slice, User: spec.User}
-		got := StateWithFields(st, f)
-		if got.Unit != st.Unit || got.InvocationID != invA || !got.Transient || got.Slice != spec.Slice || got.User != spec.User ||
-			!reflect.DeepEqual(got.Names, []string{spec.Unit}) || got.FragmentPath != f.FragmentPath || got.SourcePath != "" || len(got.DropInPaths) != 0 {
-			t.Errorf("%+v", got)
-		}
-		if err := leadunit.MatchBound(spec, got, nil); err != nil {
-			t.Fatalf("a state built from a matching answer: %v", err)
+		st := leadunit.State{Unit: spec.Unit, Loaded: true, Active: leadunit.ActiveActive, InvocationID: invA, ControlGroup: "/ataniq-x.slice/" + spec.Unit, ControlGroupID: "1:2:0", MainPID: 7, BootID: bootA,
+			Names: []string{spec.Unit}, Transient: true, FragmentPath: leadunit.TransientFragmentPath(spec.Unit), Slice: spec.Slice, User: spec.User}
+		if err := leadunit.MatchBound(spec, st, nil); err != nil {
+			t.Fatalf("a state of a matching answer: %v", err)
 		}
 		// One change each, and the state no longer matches.
-		for what, change := range map[string]func(f *systemdmgr.SystemFields){
-			"alias":         func(f *systemdmgr.SystemFields) { f.Names = append(f.Names, "ataniq-alias.service") },
-			"not transient": func(f *systemdmgr.SystemFields) { f.Transient = false },
-			"fragment":      func(f *systemdmgr.SystemFields) { f.FragmentPath = "/etc/systemd/system/x.service" },
-			"source":        func(f *systemdmgr.SystemFields) { f.SourcePath = "/etc/x" },
-			"drop-in":       func(f *systemdmgr.SystemFields) { f.DropInPaths = []string{"/etc/systemd/system/x.service.d/a.conf"} },
-			"slice":         func(f *systemdmgr.SystemFields) { f.Slice = "other.slice" },
-			"user":          func(f *systemdmgr.SystemFields) { f.User = "root" },
+		for what, change := range map[string]func(st *leadunit.State){
+			"alias":         func(st *leadunit.State) { st.Names = append(st.Names, "ataniq-alias.service") },
+			"no names":      func(st *leadunit.State) { st.Names = nil },
+			"not transient": func(st *leadunit.State) { st.Transient = false },
+			"fragment":      func(st *leadunit.State) { st.FragmentPath = "/etc/systemd/system/x.service" },
+			"source":        func(st *leadunit.State) { st.SourcePath = "/etc/x" },
+			"drop-in":       func(st *leadunit.State) { st.DropInPaths = []string{"/etc/systemd/system/x.service.d/a.conf"} },
+			"slice":         func(st *leadunit.State) { st.Slice = "other.slice" },
+			"user":          func(st *leadunit.State) { st.User = "root" },
 		} {
-			g := f
-			g.Names = append([]string(nil), f.Names...)
+			g := st
+			g.Names = append([]string(nil), st.Names...)
 			change(&g)
-			if err := leadunit.MatchBound(spec, StateWithFields(st, g), nil); err == nil {
+			if err := leadunit.MatchBound(spec, g, nil); err == nil {
 				t.Errorf("%s: the state still matches", what)
 			}
-		}
-		// The copy shares nothing with the answer.
-		f.Names[0] = "changed"
-		if got.Names[0] != spec.Unit {
-			t.Error("the State shares the names of the answer")
 		}
 	})
 }
