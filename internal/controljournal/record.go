@@ -21,8 +21,10 @@ const (
 	DefaultMaxLine = 4096
 	DefaultMaxSize = 256 << 20
 
-	maxIDLen      = 256
-	maxReasonLen  = 64
+	maxIDLen     = 256
+	maxReasonLen = 64
+	// MaxRootReason is the longest root_reason, in bytes.
+	MaxRootReason = 256
 	maxTargets    = 64
 	atLayout      = "2006-01-02T15:04:05.000000000Z"
 	reasonRestart = "daemon-restart"
@@ -146,6 +148,10 @@ type Record struct {
 
 	Result Result // outcome
 	Reason string
+	// RootReason is root's own words for a break-glass window (root_reason),
+	// optional there and refused on every other kind. It follows
+	// [ValidRootReason].
+	RootReason string // break-glass
 }
 
 // field is one optional key of a line; n, kind and at are on every line.
@@ -173,12 +179,13 @@ const (
 	fBoundSession
 	fResult
 	fReason
+	fRootReason
 )
 
 var fieldNames = []string{
 	"format", "journal_id", "run_id", "desk_seq", "command_id", "admission_id", "issuer", "client_id",
 	"conn_hash", "request_id", "window_epoch", "target", "targets", "launch_id", "op", "ops",
-	"payload_digest", "expected_turn", "bound_session", "outcome", "reason",
+	"payload_digest", "expected_turn", "bound_session", "outcome", "reason", "root_reason",
 }
 
 func (f field) names() string {
@@ -204,7 +211,7 @@ var specs = func() map[Kind]kindSpec {
 	m := map[Kind]kindSpec{
 		KindHeader:     {req: fFormat | fJournalID},
 		KindRun:        {req: fRunID},
-		KindBreakGlass: {req: fIssuer | fClientID | fConnHash | fWindowEpoch | fTargets | fOps},
+		KindBreakGlass: {req: fIssuer | fClientID | fConnHash | fWindowEpoch | fTargets | fOps, opt: fRootReason},
 		KindAdmitted: {
 			req: fCommandID | fAdmissionID | fDeskSeq | fIssuer | fClientID | fConnHash | fWindowEpoch | fTarget | fOp | fPayload,
 			opt: fLaunchID | fExpectedTurn | fBoundSession,
@@ -259,6 +266,7 @@ func (r *Record) present() field {
 	set(r.BoundSession != "", fBoundSession)
 	set(r.Result != "", fResult)
 	set(r.Reason != "", fReason)
+	set(r.RootReason != "", fRootReason)
 	return f
 }
 
@@ -299,6 +307,26 @@ func reasonOK(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidRootReason reports whether s can be root's reason on a break-glass
+// record: 1 to [MaxRootReason] bytes of printable ASCII (0x20 to 0x7e) other
+// than the quote, the backslash, "<", ">" and "&", with no space at either
+// end. It is the one copy of the rule, which root's command and the daemon's
+// admin service check before anything is opened.
+func ValidRootReason(s string) bool {
+	if len(s) < 1 || len(s) > MaxRootReason || s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c < 0x20 || c > 0x7e:
+			return false
+		case c == '"' || c == '\\' || c == '<' || c == '>' || c == '&':
 			return false
 		}
 	}
@@ -368,6 +396,7 @@ func (r *Record) validate() error {
 		{fBoundSession, idOK(r.BoundSession)},
 		{fResult, knownResult(r.Result)},
 		{fReason, reasonOK(r.Reason)},
+		{fRootReason, ValidRootReason(r.RootReason)},
 	}
 	for _, c := range checks {
 		if have&c.bit != 0 && !c.ok {
@@ -445,6 +474,7 @@ type wire struct {
 	BoundSession  string       `json:"bound_session,omitempty"`
 	Result        string       `json:"outcome,omitempty"`
 	Reason        string       `json:"reason,omitempty"`
+	RootReason    string       `json:"root_reason,omitempty"`
 }
 
 type wireTarget struct {
@@ -460,6 +490,7 @@ func (r *Record) wire() wire {
 		ConnHash: r.ConnHash, RequestID: r.RequestID, WindowEpoch: r.WindowEpoch, Target: r.Target,
 		LaunchID: r.LaunchID, Op: string(r.Op), PayloadDigest: r.PayloadDigest,
 		ExpectedTurn: r.ExpectedTurn, BoundSession: r.BoundSession, Result: string(r.Result), Reason: r.Reason,
+		RootReason: r.RootReason,
 	}
 	for _, t := range r.Targets {
 		w.Targets = append(w.Targets, wireTarget{t.Target, t.LaunchID})
@@ -482,6 +513,7 @@ func (w *wire) record() (Record, error) {
 		ConnHash: w.ConnHash, RequestID: w.RequestID, WindowEpoch: w.WindowEpoch, Target: w.Target,
 		LaunchID: w.LaunchID, Op: Op(w.Op), PayloadDigest: w.PayloadDigest,
 		ExpectedTurn: w.ExpectedTurn, BoundSession: w.BoundSession, Result: Result(w.Result), Reason: w.Reason,
+		RootReason: w.RootReason,
 	}
 	for _, t := range w.Targets {
 		r.Targets = append(r.Targets, TargetLaunch{t.Target, t.LaunchID})

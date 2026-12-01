@@ -34,7 +34,11 @@
 //     issuer, client_id, conn_hash, request_id, window_epoch, target,
 //     launch_id and reason.
 //   - break-glass: issuer, client_id, conn_hash, window_epoch, targets and
-//     ops. Root's free-text reason is not a field.
+//     ops, and optionally root_reason, root's own words for opening it: 1 to
+//     256 bytes of printable ASCII, spaces inside included, without a quote,
+//     a backslash, "<", ">" or "&" and without a space at either end
+//     ([ValidRootReason]). It is the one field of free text, its name says
+//     whose, and no other kind takes it.
 //   - admitted: command_id, admission_id, desk_seq, issuer, client_id,
 //     conn_hash, window_epoch, target, launch_id (empty only for a start of a
 //     target never launched), op, payload_digest, and optionally
@@ -46,8 +50,9 @@
 // There is no field for instruction text, tool input, a secret, a nonce or a
 // short code, and no field can hold one: every identifier is 1 to 256 bytes of
 // printable ASCII without a quote or a backslash, a reason is 1 to 64 bytes of
-// [a-z0-9-], and every digest and identity is exact-length lower-case
-// hexadecimal. The short code is never journaled at all.
+// [a-z0-9-], every digest and identity is exact-length lower-case
+// hexadecimal, and the one free text, root_reason, is root's own words on a
+// break-glass record only. The short code is never journaled at all.
 //
 // A line is decoded strictly: an unknown key or kind, a field the kind does not
 // allow, a missing required field, a value outside its rule, bytes after the
