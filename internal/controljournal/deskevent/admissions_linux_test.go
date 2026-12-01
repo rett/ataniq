@@ -2,6 +2,7 @@ package deskevent
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ func init() {
 		}
 		// Each command is pending before the restart.
 		for _, id := range []string{"cmd-stop", "cmd-send", "cmd-send-idle", "cmd-stop-down"} {
-			if c, ok := r.j.Lookup(id); !ok || c.State != controljournal.StatePending {
+			if c, ok := r.j.Lookup(controljournal.Principal{Issuer: deskP.Issuer, ClientID: deskP.ClientID}, id); !ok || c.State != controljournal.StatePending {
 				t.Fatalf("%s before the reopen: %+v %v", id, c, ok)
 			}
 		}
@@ -96,7 +97,7 @@ func init() {
 			}
 			// After the restart the command is uncertain, with the same
 			// admission ID, so a recovered receipt is the same receipt.
-			c, ok := r.j.Lookup(id)
+			c, ok := r.j.Lookup(controljournal.Principal{Issuer: deskP.Issuer, ClientID: deskP.ClientID}, id)
 			if !ok || c.State != controljournal.StateUncertain || c.Reason != controljournal.ReasonRestart || c.AdmissionID != rec.AdmissionID || c.DeskSeq != rec.Seq {
 				t.Fatalf("%s after the reopen: %+v %v", id, c, ok)
 			}
@@ -119,6 +120,93 @@ func init() {
 		file, _ := os.ReadFile(filepath.Join(r.dir, controljournal.FileName))
 		if bytes.Contains(file, c1[:]) {
 			t.Fatal("the raw connection ID is in the journal")
+		}
+	})
+
+	// The desk admits one command ID for two principals, and the journal
+	// holds them as two commands: both are admitted, each is found under its
+	// own principal, and after a restart each is uncertain with its own
+	// admission ID, so a recovered receipt is the right receipt.
+	n4("SameCommandIDTwoPrincipals", func(t *testing.T) {
+		r := newRig(t, newOptions(), phase2...)
+		otherP := deskcontrol.Principal{Issuer: deskP.Issuer, ClientID: "desk:other"}
+		jp := func(p deskcontrol.Principal) controljournal.Principal {
+			return controljournal.Principal{Issuer: p.Issuer, ClientID: p.ClientID}
+		}
+		c1, c2 := connID(1), connID(40)
+		r.window(c1)
+		r.rows.set("lead-a", "L1")
+		if err := r.d.OpenControl(connCtx{context.Background(), c2}, otherP, c2); err != nil {
+			t.Fatal(err)
+		}
+		info, err := r.d.Request(otherP, c2, deskcontrol.WindowRequest{Targets: []deskcontrol.TargetRef{ref("lead-a", "L1")}, Ops: phase2, Nonce: nonce2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.approve(info.ID)
+
+		first, err := admit(r, c1, "cmd-1", deskcontrol.OpStop, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := r.d.Admit(otherP, c2, deskcontrol.AdmitRequest{
+			CommandID: "cmd-1", Epoch: 1, Ref: ref("lead-a", "L1"), Op: deskcontrol.OpStop, PayloadDigest: digest,
+		})
+		if err != nil {
+			t.Fatalf("the second principal's cmd-1: %v", err)
+		}
+		if first.Record.AdmissionID == second.Record.AdmissionID {
+			t.Fatal("two admissions share an ID")
+		}
+		check := func(j *controljournal.Journal, state controljournal.State) {
+			t.Helper()
+			for p, want := range map[deskcontrol.Principal]string{deskP: first.Record.AdmissionID, otherP: second.Record.AdmissionID} {
+				c, ok := j.Lookup(jp(p), "cmd-1")
+				if !ok || c.State != state || c.AdmissionID != want || c.ClientID != p.ClientID {
+					t.Fatalf("%s: %+v %v, want %s admission %s", p.ClientID, c, ok, state, want)
+				}
+			}
+		}
+		check(r.j, controljournal.StatePending)
+		var admitted []controljournal.Record
+		for _, rec := range fileRecords(t, r.dir) {
+			if rec.Kind == controljournal.KindAdmitted {
+				admitted = append(admitted, rec)
+			}
+		}
+		if len(admitted) != 2 || admitted[0].ClientID == admitted[1].ClientID {
+			t.Fatalf("admitted lines: %+v", admitted)
+		}
+
+		j := r.reopen()
+		check(j, controljournal.StateUncertain)
+		if got := len(j.Uncertain()); got != 2 {
+			t.Fatalf("Uncertain lists %d", got)
+		}
+		// After the restart each principal's repeat is refused as its own
+		// duplicate and carries its own earlier command.
+		r.d = r.desk(j, phase2...)
+		r.rows.set("lead-a", "L1")
+		r.open(c1)
+		r.approve(r.request(c1, nonce1, phase2, ref("lead-a", "L1")).ID)
+		var dup *controljournal.DuplicateError
+		if _, err := admit(r, c1, "cmd-1", deskcontrol.OpStop, nil); !errors.Is(err, controljournal.ErrDuplicate) ||
+			!errors.As(err, &dup) || dup.Command.AdmissionID != first.Record.AdmissionID {
+			t.Fatalf("the first principal's repeat: %v", err)
+		}
+		if err := r.d.OpenControl(connCtx{context.Background(), c2}, otherP, c2); err != nil {
+			t.Fatal(err)
+		}
+		info, err = r.d.Request(otherP, c2, deskcontrol.WindowRequest{Targets: []deskcontrol.TargetRef{ref("lead-a", "L1")}, Ops: phase2, Nonce: nonce2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.approve(info.ID)
+		dup = nil
+		if _, err := r.d.Admit(otherP, c2, deskcontrol.AdmitRequest{
+			CommandID: "cmd-1", Epoch: 1, Ref: ref("lead-a", "L1"), Op: deskcontrol.OpStop, PayloadDigest: digest,
+		}); !errors.Is(err, controljournal.ErrDuplicate) || !errors.As(err, &dup) || dup.Command.AdmissionID != second.Record.AdmissionID {
+			t.Fatalf("the second principal's repeat: %v", err)
 		}
 	})
 
@@ -158,7 +246,7 @@ func init() {
 			}
 			// Every later admission is refused by the broken journal.
 			check(t, r, c1, "cmd-3", controljournal.ErrBroken)
-			if _, ok := r.j.Lookup("cmd-2"); ok {
+			if _, ok := r.j.Lookup(controljournal.Principal{Issuer: deskP.Issuer, ClientID: deskP.ClientID}, "cmd-2"); ok {
 				t.Fatal("a refused admission is known to the journal")
 			}
 		})

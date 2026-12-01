@@ -17,7 +17,7 @@ var documentedKeys = map[Kind][]string{
 	KindBreakGlass: {"issuer", "client_id", "conn_hash", "window_epoch", "targets", "ops"},
 	KindAdmitted: {"command_id", "admission_id", "desk_seq", "issuer", "client_id", "conn_hash", "window_epoch",
 		"target", "launch_id", "op", "payload_digest", "expected_turn", "bound_session"},
-	KindOutcome: {"command_id", "outcome", "reason", "launch_id"},
+	KindOutcome: {"issuer", "client_id", "command_id", "outcome", "reason", "launch_id"},
 }
 
 var deskKeys = []string{"desk_seq", "issuer", "client_id", "conn_hash", "request_id", "window_epoch", "target", "launch_id", "reason"}

@@ -8,11 +8,11 @@ import (
 // Errors of the command entry points. Use errors.Is.
 var (
 	// ErrDuplicate is the refusal of a second `admitted` for a known command
-	// ID. The error is a *[DuplicateError] and carries the earlier command, so
+	// ID of the same principal. The error is a *[DuplicateError] and carries the earlier command, so
 	// that control admission can return its receipt. Nothing was written.
 	ErrDuplicate = errors.New("controljournal: command ID already admitted")
 	// ErrUnknownCommand means an outcome names a command ID that no `admitted`
-	// record holds.
+	// record of that principal holds.
 	ErrUnknownCommand = errors.New("controljournal: unknown command ID")
 	// ErrBadTransition means the outcome may not follow the command's state:
 	// a second terminal outcome, uncertain after uncertain, or any outcome
@@ -79,8 +79,23 @@ type Admitted struct {
 	BoundSession string
 }
 
-// Outcome is the `outcome` record of a command.
+// Principal is the desk principal that a command belongs to. A command is
+// known by the principal and the command ID together: two principals may use
+// the same command ID, and each holds its own command.
+type Principal struct {
+	Issuer   string
+	ClientID string
+}
+
+// Principal returns the principal of the command: its Issuer and ClientID.
+func (a Admitted) Principal() Principal { return Principal{Issuer: a.Issuer, ClientID: a.ClientID} }
+
+// Outcome is the `outcome` record of a command. Issuer and ClientID are the
+// principal of the `admitted` record it settles, and are required: the command
+// ID alone does not name a command.
 type Outcome struct {
+	Issuer    string
+	ClientID  string
 	CommandID string
 	Result    Result
 	// Reason is a word of [a-z0-9-], optional.
@@ -107,8 +122,8 @@ type Command struct {
 	OutcomeLaunchID string
 }
 
-// DuplicateError is the refusal of a second `admitted` for a command ID. Command
-// is the earlier one.
+// DuplicateError is the refusal of a second `admitted` for a command ID of the
+// same principal. Command is the earlier one.
 type DuplicateError struct{ Command Command }
 
 func (e *DuplicateError) Error() string {
@@ -137,18 +152,32 @@ func admittedOf(r Record) Admitted {
 }
 
 func (o Outcome) record() Record {
-	return Record{Kind: KindOutcome, CommandID: o.CommandID, Result: o.Result, Reason: o.Reason, LaunchID: o.LaunchID}
+	return Record{
+		Kind: KindOutcome, Issuer: o.Issuer, ClientID: o.ClientID, CommandID: o.CommandID,
+		Result: o.Result, Reason: o.Reason, LaunchID: o.LaunchID,
+	}
 }
+
+func (o Outcome) key() cmdKey { return cmdKey{Principal{o.Issuer, o.ClientID}, o.CommandID} }
+
+// cmdKey is what names a command: the principal and the command ID. Every
+// lookup, admission check and outcome goes through it.
+type cmdKey struct {
+	p  Principal
+	id string
+}
+
+func (a Admitted) key() cmdKey { return cmdKey{a.Principal(), a.CommandID} }
 
 // cmdTable is the commands of a journal, in admission order, and the run
 // that is current. It does no I/O.
 type cmdTable struct {
-	byID  map[string]*Command
-	order []string
+	byID  map[cmdKey]*Command
+	order []cmdKey
 	run   string
 }
 
-func newCmdTable() *cmdTable { return &cmdTable{byID: map[string]*Command{}} }
+func newCmdTable() *cmdTable { return &cmdTable{byID: map[cmdKey]*Command{}} }
 
 // view returns c as it stands in the current run.
 func (t *cmdTable) view(c *Command) Command {
@@ -159,25 +188,27 @@ func (t *cmdTable) view(c *Command) Command {
 	return v
 }
 
-func (t *cmdTable) lookup(id string) (Command, bool) {
-	c, ok := t.byID[id]
+func (t *cmdTable) lookup(k cmdKey) (Command, bool) {
+	c, ok := t.byID[k]
 	if !ok {
 		return Command{}, false
 	}
 	return t.view(c), true
 }
 
-// checkAdmit refuses a known command ID with the earlier command.
-func (t *cmdTable) checkAdmit(id string) error {
-	if c, ok := t.lookup(id); ok {
+// checkAdmit refuses a known command, by principal and ID, with the earlier
+// command.
+func (t *cmdTable) checkAdmit(k cmdKey) error {
+	if c, ok := t.lookup(k); ok {
 		return &DuplicateError{Command: c}
 	}
 	return nil
 }
 
 func (t *cmdTable) admit(a Admitted, n uint64) {
-	t.byID[a.CommandID] = &Command{Admitted: a, N: n, Run: t.run, State: StatePending}
-	t.order = append(t.order, a.CommandID)
+	k := a.key()
+	t.byID[k] = &Command{Admitted: a, N: n, Run: t.run, State: StatePending}
+	t.order = append(t.order, k)
 }
 
 // checkOutcome refuses an outcome for an unknown command or one that the
@@ -186,7 +217,7 @@ func (t *cmdTable) checkOutcome(o Outcome) error {
 	if !knownResult(o.Result) {
 		return invalid("outcome: %q is not a result word", string(o.Result))
 	}
-	c, ok := t.lookup(o.CommandID)
+	c, ok := t.lookup(o.key())
 	if !ok {
 		return ErrUnknownCommand
 	}
@@ -198,14 +229,14 @@ func (t *cmdTable) checkOutcome(o Outcome) error {
 
 // settle applies an outcome that checkOutcome took.
 func (t *cmdTable) settle(o Outcome) {
-	c := t.byID[o.CommandID]
+	c := t.byID[o.key()]
 	c.State, c.Reason, c.OutcomeLaunchID = State(o.Result), o.Reason, o.LaunchID
 }
 
 func (t *cmdTable) uncertain() []Command {
 	var out []Command
-	for _, id := range t.order {
-		if v := t.view(t.byID[id]); v.State == StateUncertain {
+	for _, k := range t.order {
+		if v := t.view(t.byID[k]); v.State == StateUncertain {
 			out = append(out, v)
 		}
 	}

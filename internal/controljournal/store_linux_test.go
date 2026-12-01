@@ -132,7 +132,7 @@ func init() {
 		}
 		outcome := func(n int, id string, res Result) []byte {
 			t.Helper()
-			b, err := Encode(Record{N: uint64(n), Kind: KindOutcome, At: testAt, CommandID: id, Result: res})
+			b, err := Encode(Record{N: uint64(n), Kind: KindOutcome, At: testAt, Issuer: testIssuer, ClientID: testClient, CommandID: id, Result: res})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -200,7 +200,7 @@ func init() {
 		_ = mustOpen(t, dir, o).Close()
 		writeFile(t, dir, join(hd, run, renum(ad1, 3), run2(4), outcome(5, "cmd-1", ResultDone)))
 		j = mustOpen(t, dir, o)
-		if c, _ := j.Lookup("cmd-1"); c.State != StateDone {
+		if c, _ := j.Lookup(testPrincipal, "cmd-1"); c.State != StateDone {
 			t.Fatalf("%+v", c)
 		}
 	})

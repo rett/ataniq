@@ -185,12 +185,13 @@ func (p *replayer) accept(r Record) error {
 	case p.runs == 0:
 		return fmt.Errorf("a %s record before the first run record", r.Kind)
 	case r.Kind == KindAdmitted:
-		if err := p.cmds.checkAdmit(r.CommandID); err != nil {
+		a := admittedOf(r)
+		if err := p.cmds.checkAdmit(a.key()); err != nil {
 			return err
 		}
-		p.cmds.admit(admittedOf(r), r.N)
+		p.cmds.admit(a, r.N)
 	case r.Kind == KindOutcome:
-		o := Outcome{CommandID: r.CommandID, Result: r.Result, Reason: r.Reason, LaunchID: r.LaunchID}
+		o := Outcome{Issuer: r.Issuer, ClientID: r.ClientID, CommandID: r.CommandID, Result: r.Result, Reason: r.Reason, LaunchID: r.LaunchID}
 		if err := p.cmds.checkOutcome(o); err != nil {
 			return err
 		}
@@ -353,7 +354,7 @@ func (j *Journal) Admitted(a Admitted) error {
 	if err := j.usable(); err != nil {
 		return err
 	}
-	if err := j.cmds.checkAdmit(a.CommandID); err != nil {
+	if err := j.cmds.checkAdmit(a.key()); err != nil {
 		return err
 	}
 	if err := j.appendLocked(r); err != nil {
@@ -385,11 +386,12 @@ func (j *Journal) Outcome(o Outcome) error {
 	return nil
 }
 
-// Lookup returns the command of an ID, as it stands in this run.
-func (j *Journal) Lookup(commandID string) (Command, bool) {
+// Lookup returns the command of a principal and an ID, as it stands in this
+// run. The same ID of another principal is another command.
+func (j *Journal) Lookup(p Principal, commandID string) (Command, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.cmds.lookup(commandID)
+	return j.cmds.lookup(cmdKey{p, commandID})
 }
 
 // Uncertain lists, in admission order, every command that is uncertain: the

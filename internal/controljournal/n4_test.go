@@ -51,6 +51,7 @@ func sample(kind Kind, n uint64) Record {
 		r.Target, r.LaunchID, r.Op, r.PayloadDigest = "lead-a", "L1", OpSend, hex64b
 		r.ExpectedTurn, r.BoundSession = "12+", "S1"
 	case KindOutcome:
+		r.Issuer, r.ClientID = "instance", "desk:owner"
 		r.CommandID, r.Result, r.Reason, r.LaunchID = "cmd-1", ResultDone, "ok", "L2"
 	default: // a desk event
 		r.DeskSeq = 5

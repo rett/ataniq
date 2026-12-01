@@ -39,8 +39,9 @@
 //     conn_hash, window_epoch, target, launch_id (empty only for a start of a
 //     target never launched), op, payload_digest, and optionally
 //     expected_turn and bound_session.
-//   - outcome: command_id, outcome (done, not-done or uncertain) and
-//     optionally reason and launch_id.
+//   - outcome: issuer, client_id, command_id, outcome (done, not-done or
+//     uncertain) and optionally reason and launch_id. The principal is that
+//     of the `admitted` record it settles.
 //
 // There is no field for instruction text, tool input, a secret, a nonce or a
 // short code, and no field can hold one: every identifier is 1 to 256 bytes of
@@ -54,7 +55,10 @@
 //
 // # Commands
 //
-// A command is pending (admitted in this run, no outcome), uncertain (an
+// A command is known by its principal (issuer and client_id) and its command
+// ID together: the admission check, the outcome and the lookup all use that
+// pair, so two principals may admit the same command ID and each holds its
+// own command. A command is pending (admitted in this run, no outcome), uncertain (an
 // explicit outcome uncertain, or admitted in an earlier run with no outcome,
 // whose reason is daemon-restart), done or not-done. A pending command may
 // become done, not-done or uncertain; an uncertain one done or not-done (it is
