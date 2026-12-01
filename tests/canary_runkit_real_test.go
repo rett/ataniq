@@ -144,7 +144,7 @@ func TestCanaryRunKitRealBinariesAreCopies(t *testing.T) {
 	originals := canaryRealOriginals(t)
 	a, b := t.TempDir(), t.TempDir()
 	// A stub in place, as the harness leaves it.
-	if err := os.WriteFile(filepath.Join(a, "ataniq-canary"), []byte("#!/bin/sh\nexit 97\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(a, "ataniq-canary"), []byte(testShebang+"exit 97\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	canaryRealBuild(t, a)
@@ -202,7 +202,7 @@ func TestCanaryRunKitRealBinariesAreCopies(t *testing.T) {
 		}
 	}
 	// The failing stub one test writes over its copy stays in that copy.
-	canaryWrite(t, a, "ataniq-canary", "#!/bin/sh\nexit 1\n")
+	canaryWrite(t, a, "ataniq-canary", testShebang+"exit 1\n")
 	if got, _ := os.ReadFile(filepath.Join(b, "ataniq-canary")); strings.HasPrefix(string(got), "#!") {
 		t.Error("a stub written over one copy reached another fixture")
 	}
@@ -307,7 +307,7 @@ func TestCanaryRunKitPrepareAndPreflightWithTheRealBinaries(t *testing.T) {
 func TestCanaryRunKitFailedPrepareSaysHowToRemoveTheHalfMadeRoot(t *testing.T) {
 	p := canaryRealKit(t)
 	// A digest that cannot be computed: the one program of the run that fails.
-	canaryWrite(t, p.bin, "ataniq-canary", "#!/bin/sh\nexit 1\n")
+	canaryWrite(t, p.bin, "ataniq-canary", testShebang+"exit 1\n")
 	if err := os.Chmod(filepath.Join(p.bin, "ataniq-canary"), 0o700); err != nil {
 		t.Fatal(err)
 	}

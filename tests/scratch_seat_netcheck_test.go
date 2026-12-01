@@ -151,7 +151,7 @@ func netcheckScript(t *testing.T) (dir, script string) {
 	t.Helper()
 	dir = t.TempDir()
 	script = filepath.Join(dir, "netcheck.sh")
-	head := "#!/bin/sh\n# A test's copy.\nSELF='" + script + "'\nPASTA='" + dir + "/no-pasta'\nBWRAP='" + dir +
+	head := testShebang + "# A test's copy.\nSELF='" + script + "'\nPASTA='" + dir + "/no-pasta'\nBWRAP='" + dir +
 		"/no-bwrap'\nGATE_HOST='192.0.2.1'\nGATE_PORT='9'\n"
 	body := mustRead(t, filepath.Join(root(t), "qualification", "scratch-seat", "netcheck.sh.in"))
 	if err := os.WriteFile(script, append([]byte(head), body...), 0o700); err != nil {
@@ -164,7 +164,7 @@ func netcheckScript(t *testing.T) (dir, script string) {
 // given, and returns its output and exit status.
 func netcheckRun(t *testing.T, script, path string, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{script}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{script}, args...)...)
 	cmd.Env = []string{"PATH=" + path, "HOME=/nonexistent"}
 	out, err := cmd.CombinedOutput()
 	code := 0
@@ -316,6 +316,9 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 	if err := os.Mkdir(ipStubs, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The script runs NETUP and the probe with SH=$(command -v sh), else
+	// /bin/sh: the stub folders hold the test shell's link.
+	linkTestSh(t, ipStubs)
 	ipArgs := filepath.Join(dir, "ip-args")
 	const gate = "198.51.100.7"
 	for _, c := range []struct {
@@ -341,7 +344,7 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 		{"an empty answer", gate, "", 0, "net route=none addr=none note=lookup"},
 		{"a gate that is not an address", "gate.example", gate + " via 192.0.2.1 dev eth0 src 192.0.2.15\n", 0, "net route=none addr=none note=gate"},
 	} {
-		stub := "#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done >'" + ipArgs + "'\nprintf '%s' '" + c.answer + "'\nexit " + strconv.Itoa(c.rc) + "\n"
+		stub := testShebang + "for a; do printf '%s\\n' \"$a\"; done >'" + ipArgs + "'\nprintf '%s' '" + c.answer + "'\nexit " + strconv.Itoa(c.rc) + "\n"
 		if err := os.WriteFile(filepath.Join(ipStubs, "ip"), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -381,11 +384,13 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 	}
 
 	// The probe itself, with a stub curl that records its arguments and
-	// answers as curl would; the stub is the only program on PATH.
+	// answers as curl would; the stub and the test shell are the only
+	// programs on PATH.
 	stubs := filepath.Join(dir, "stubs")
 	if err := os.Mkdir(stubs, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	linkTestSh(t, stubs)
 	argsFile := filepath.Join(dir, "curl-args")
 	for _, c := range []struct {
 		time string
@@ -397,7 +402,7 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 		{"0.000420", 28, "probe rc=28 connect=0.000420\n"},
 		{"0.000000", 1, "probe rc=1 connect=0.000000\n"},
 	} {
-		stub := "#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done >'" + argsFile + "'\nprintf '%s' '" + c.time + "'\nexit " + strconv.Itoa(c.rc) + "\n"
+		stub := testShebang + "for a; do printf '%s\\n' \"$a\"; done >'" + argsFile + "'\nprintf '%s' '" + c.time + "'\nexit " + strconv.Itoa(c.rc) + "\n"
 		if err := os.WriteFile(filepath.Join(stubs, "curl"), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
 		}

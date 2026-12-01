@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-canary test-ownerchannel ownerchannel-build scratch-seat-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel ownerchannel-build scratch-seat-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # The patched charmbracelet modules in third_party/patched are directory
 # replacements, so ./... does not reach them; they are tested by package name
@@ -16,6 +16,20 @@ doctor:
 test: doctor
 	@sh scripts/go-tool.sh test ./...
 	@sh scripts/go-tool.sh test $(PATCHED_PACKAGES)
+
+# The shell tests of ./tests/ again, under dash, the shell CI's /bin/sh is, from
+# a host whose /bin/sh is bash (which lets through what POSIX does not). It sets
+# ATANIQ_TEST_SH (see tests/testshell_test.go) to DASH, /usr/bin/dash unless
+# DASH=PATH says otherwise, and changes nothing else: /bin/sh stays as it is.
+# It refuses with one line when dash is not installed. Its run is never cached:
+# scripts/go-tool.sh adds -count=1 to a test while ATANIQ_TEST_SH is set. It is
+# not part of CI, whose /bin/sh is dash already, and make test stays untagged
+# and, when ATANIQ_TEST_SH is unset, on /bin/sh.
+DASH ?= /usr/bin/dash
+
+test-dash: doctor
+	@[ -f "$(DASH)" ] && [ -x "$(DASH)" ] || { echo 'missing: dash (make test-dash needs it; /bin/sh is not changed)' >&2; exit 1; }
+	@ATANIQ_TEST_SH="$(DASH)" sh scripts/go-tool.sh test ./tests/
 
 test-patched: doctor
 	@sh scripts/go-tool.sh test $(PATCHED_PACKAGES)

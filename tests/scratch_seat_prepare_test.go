@@ -84,7 +84,7 @@ func newScratchSeatKit(t *testing.T) scratchSeatKit {
 			t.Fatal(err)
 		}
 	}
-	record := "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>'" + k.calls + "'\nexit 97\n"
+	record := testShebang + "echo \"$(basename \"$0\") $*\" >>'" + k.calls + "'\nexit 97\n"
 	for _, name := range []string{"ataniq-holder", "ataniq-canary", "ataniq-canary-standin", "ataniq-console", "ataniq-probe", "ataniqd", "pasta", "claude-file"} {
 		if err := os.WriteFile(filepath.Join(k.bin, name), []byte(record), 0o700); err != nil {
 			t.Fatal(err)
@@ -95,6 +95,8 @@ func newScratchSeatKit(t *testing.T) scratchSeatKit {
 			t.Fatal(err)
 		}
 	}
+	// --write checks the netcheck script it wrote with sh -n.
+	linkTestSh(t, k.tools)
 	return k
 }
 
@@ -113,7 +115,7 @@ func (k scratchSeatKit) args(mode, root string, live bool, more ...string) []str
 // returns its output and exit status.
 func (k scratchSeatKit) run(t *testing.T, env []string, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(t), scratchSeatPrepare)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), scratchSeatPrepare)}, args...)...)
 	cmd.Dir = k.dir
 	cmd.Env = append([]string{"PATH=" + k.tools + ":/usr/bin:/bin", "HOME=" + k.home, "XDG_RUNTIME_DIR=" + filepath.Join(k.dir, "run")}, env...)
 	cmd.Stdin = strings.NewReader("")
@@ -277,7 +279,7 @@ func TestScratchSeatPrepareIgnoresCDPATH(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, cdpath := range []string{"", ".", other, ".:" + other} {
-		cmd := exec.Command("/bin/sh", scratchSeatPrepare, "--self-test")
+		cmd := exec.Command(testShPath, scratchSeatPrepare, "--self-test")
 		cmd.Dir = root(t)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "CDPATH=" + cdpath}
 		out, err := cmd.CombinedOutput()
@@ -376,7 +378,7 @@ func TestScratchSeatPrepareSelfTest(t *testing.T) {
 	}
 	// A HOME that cannot give the never-mounted paths is refused.
 	for _, home := range []string{"", "relative", "/a b", "/"} {
-		cmd := exec.Command("/bin/sh", filepath.Join(root(t), scratchSeatPrepare), "--self-test", "config", "/srv/sample/trial", "/srv/sample/proof", "3")
+		cmd := exec.Command(testShPath, filepath.Join(root(t), scratchSeatPrepare), "--self-test", "config", "/srv/sample/trial", "/srv/sample/proof", "3")
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home}
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "HOME") {
 			t.Errorf("HOME %q: %v:\n%s", home, err, out)
@@ -798,7 +800,7 @@ func TestScratchSeatPrepareWriteTouchesOnlyTheRoot(t *testing.T) {
 		}
 	}
 	for _, h := range []string{"pre-commit", "post-commit", "commit-msg"} {
-		if err := os.WriteFile(filepath.Join(hooks, h), []byte("#!/bin/sh\necho "+h+" >>'"+ran+"'\n"), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(hooks, h), []byte(testShebang+"echo "+h+" >>'"+ran+"'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -865,7 +867,7 @@ func TestScratchSeatPrepareWriteTouchesOnlyTheRoot(t *testing.T) {
 	}
 	// The network check parses, names the gate and is never run.
 	nc := string(mustRead(t, filepath.Join(r, "netcheck.sh")))
-	if out, err := exec.Command("/bin/sh", "-n", filepath.Join(r, "netcheck.sh")).CombinedOutput(); err != nil {
+	if out, err := exec.Command(testShPath, "-n", filepath.Join(r, "netcheck.sh")).CombinedOutput(); err != nil {
 		t.Errorf("netcheck.sh does not parse: %v\n%s", err, out)
 	}
 	for _, want := range []string{"GATE_HOST='192.0.2.10'", "GATE_PORT='7443'", "BWRAP='" + filepath.Join(k.tools, "bwrap") + "'", "it guards nothing",
@@ -956,7 +958,7 @@ func TestScratchSeatPrepareStatusRunsTheDaemonsCheck(t *testing.T) {
 	// its head as they are then, or the bytes of the file keysLine when it
 	// is there (another snapshot's line, or one not of the form).
 	stub := func(code, keysCode int) {
-		body := "#!/bin/sh\ncase \" $* \" in *' --keys-since '*) for a; do printf '%s\\n' \"$a\"; done >'" + keysArgs + "'\n" +
+		body := testShebang + "case \" $* \" in *' --keys-since '*) for a; do printf '%s\\n' \"$a\"; done >'" + keysArgs + "'\n" +
 			"  echo 'keys: from the stub'; exit " + strconv.Itoa(keysCode) + " ;;\n" +
 			"*' --keys-prefix '*) for a; do printf '%s\\n' \"$a\"; done >'" + keysArgs + "'\n" +
 			"  [ " + strconv.Itoa(keysCode) + " -eq 0 ] || { echo 'keys: refused by the stub' >&2; exit " + strconv.Itoa(keysCode) + "; }\n" +
@@ -1098,12 +1100,12 @@ func TestScratchSeatPrepareStatusRunsTheDaemonsCheck(t *testing.T) {
 	syncLog := filepath.Join(k.dir, "sync-log")
 	syncMode := filepath.Join(k.dir, "sync-mode")
 	syncStub := filepath.Join(k.tools, "sync")
-	noErr(t, os.WriteFile(syncStub, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >>'"+syncLog+"'\nmode=$(cat '"+syncMode+"' 2>/dev/null)\n"+
+	noErr(t, os.WriteFile(syncStub, []byte(testShebang+"printf '%s\\n' \"$*\" >>'"+syncLog+"'\nmode=$(cat '"+syncMode+"' 2>/dev/null)\n"+
 		"case $mode:$* in\n  files:*/.step-g.*) exit 1 ;;\n  evidence:*'"+evidence+"') exit 1 ;;\n  race:*/.step-g.*) mkdir '"+baseline+"' ;;\nesac\nexec /usr/bin/sync \"$@\"\n"), 0o700))
 	defer os.Remove(syncStub)
 	// Exercise the real no-clobber rename with both GNU mv skip conventions.
 	mvStub := filepath.Join(k.tools, "mv")
-	noErr(t, os.WriteFile(mvStub, []byte(`#!/bin/sh
+	noErr(t, os.WriteFile(mvStub, []byte(shStub(`#!/bin/sh
 case ${MV_SKIP_STATUS-} in
   0|1)
     /usr/bin/mv "$@" 2>/dev/null
@@ -1111,7 +1113,7 @@ case ${MV_SKIP_STATUS-} in
     exit "$MV_SKIP_STATUS" ;;
 esac
 exec /usr/bin/mv "$@"
-`), 0o700))
+`)), 0o700))
 	defer os.Remove(mvStub)
 	raceMessage := "was not given its name " + baseline + ": that name was taken meanwhile, and nothing was replaced"
 	for _, c := range []struct{ mode, skipStatus, want string }{
@@ -1166,7 +1168,7 @@ exec /usr/bin/mv "$@"
 	if err != nil || len(names) != 1 || names[0].Name() != "step-g" {
 		t.Fatalf("the evidence folder after --record: %v %v", names, err)
 	}
-	wantSums := exec.Command("/bin/sh", "-c", "cd \"$1\" && sha256sum -- gate/key.pem gate/cert.pem gate/seat-pins keys.log keys.head scratch.json", "sh", filepath.Join(k.state, "owner"))
+	wantSums := exec.Command(testShPath, "-c", "cd \"$1\" && sha256sum -- gate/key.pem gate/cert.pem gate/seat-pins keys.log keys.head scratch.json", "sh", filepath.Join(k.state, "owner"))
 	sums, err := wantSums.Output()
 	if err != nil || string(mustRead(t, before)) != string(sums) {
 		t.Fatalf("the digests of the baseline are not the trial's: %v\n%s", err, mustRead(t, before))
@@ -1187,7 +1189,7 @@ exec /usr/bin/mv "$@"
 	// for the cases of a record that is not whole.
 	digests := func(names string) {
 		t.Helper()
-		record := exec.Command("/bin/sh", "-c", "cd \"$1\" && sha256sum -- "+names+" >\"$2\"",
+		record := exec.Command(testShPath, "-c", "cd \"$1\" && sha256sum -- "+names+" >\"$2\"",
 			"sh", filepath.Join(k.state, "owner"), before)
 		if b, err := record.CombinedOutput(); err != nil {
 			t.Fatalf("recording the digests: %v %s", err, b)
@@ -1457,7 +1459,7 @@ func TestScratchSeatProofRunbookShellIsSafe(t *testing.T) {
 	for _, b := range blocks {
 		lines := strings.Split(strings.TrimSpace(b), "\n")
 		body := strings.Join(lines, "\n")
-		cmd := exec.Command("/bin/sh", "-n", "-c", body)
+		cmd := exec.Command(testShPath, "-n", "-c", body)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("an sh block does not parse: %v %s\n%s", err, out, body)
 		}

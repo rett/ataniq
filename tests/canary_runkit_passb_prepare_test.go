@@ -30,7 +30,7 @@ const (
 // not empty.
 func passBClaude(t *testing.T, dir, name, versionLine, calls, envFile string) string {
 	t.Helper()
-	body := "#!/bin/sh\n"
+	body := testShebang
 	if calls != "" {
 		body += "echo 'claude ran' >>'" + calls + "'\n"
 	}
@@ -148,7 +148,7 @@ func TestCanaryRunKitPassBPrepareRefuses(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	plain := canaryWrite(t, e.dir, "claude-plain", "#!/bin/sh\necho x\n") // mode 0600: not executable
+	plain := canaryWrite(t, e.dir, "claude-plain", testShebang+"echo x\n") // mode 0600: not executable
 	r := filepath.Join(e.dir, "set-up-b")
 	for _, c := range []struct {
 		name string
@@ -192,10 +192,10 @@ func TestCanaryRunKitPassBPrepareRefuses(t *testing.T) {
 func TestCanaryRunKitPassBPrepareRefusesAWrongVersion(t *testing.T) {
 	e := canaryStubKit(t)
 	for _, c := range []struct{ name, body string }{
-		{"a newer version", "#!/bin/sh\necho '2.1.329 (Claude Code)'\n"},
-		{"a longer number", "#!/bin/sh\necho '12.1.3250 (Claude Code)'\n"},
-		{"no output", "#!/bin/sh\nexit 0\n"},
-		{"the version and a failure", "#!/bin/sh\necho '2.1.325 (Claude Code)'\nexit 3\n"},
+		{"a newer version", testShebang + "echo '2.1.329 (Claude Code)'\n"},
+		{"a longer number", testShebang + "echo '12.1.3250 (Claude Code)'\n"},
+		{"no output", testShebang + "exit 0\n"},
+		{"the version and a failure", testShebang + "echo '2.1.325 (Claude Code)'\nexit 3\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := canaryWrite(t, e.dir, "claude-"+strings.ReplaceAll(c.name, " ", "-"), c.body)
@@ -232,7 +232,7 @@ func TestCanaryRunKitPassBPrepareMakesTheLiveSetUp(t *testing.T) {
 	envFile := filepath.Join(e.dir, "claude-env")
 	claude := passBClaude(t, e.dir, "claude-file", passBVersion+" (Claude Code)", "", envFile)
 	// A pasta that records a call: netcheck.sh must never be run by prepare.
-	pasta := canaryWrite(t, e.dir, "pasta-recording", "#!/bin/sh\necho \"pasta $*\" >>'"+e.calls+"'\n")
+	pasta := canaryWrite(t, e.dir, "pasta-recording", testShebang+"echo \"pasta $*\" >>'"+e.calls+"'\n")
 	if err := os.Chmod(pasta, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestCanaryRunKitPassBNetcheckIsWrittenAndNeverRun(t *testing.T) {
 	if got := canaryMode(t, path); got != 0o700 {
 		t.Errorf("netcheck.sh has mode %o, want 700", got)
 	}
-	if out, err := exec.Command("sh", "-n", path).CombinedOutput(); err != nil {
+	if out, err := exec.Command(testShPath, "-n", path).CombinedOutput(); err != nil {
 		t.Errorf("sh -n netcheck.sh: %v\n%s", err, out)
 	}
 	data, err := os.ReadFile(path)

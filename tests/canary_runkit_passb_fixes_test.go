@@ -39,7 +39,7 @@ func TestCanaryRunKitPassBStep16Answers(t *testing.T) {
 		cont   bool
 	}{{"yes", true}, {"go-on", true}, {"y", false}, {"", false}, {"no", false}} {
 		script := "DRY=0\nnote() { :; }\nfail() { echo \"FAILED: $*\"; }\nf() {\nANSWER='" + c.answer + "'\n" + snippet + "echo CONTINUED\n}\nf\n"
-		o, err := exec.Command("sh", "-c", script).CombinedOutput()
+		o, err := exec.Command(testShPath, "-c", script).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%q: %v\n%s", c.answer, err, o)
 		}
@@ -264,7 +264,7 @@ func step25Real(t *testing.T, canaryAfter, canaryNow, stdin string) (out, answer
 		b.WriteString(canaryDef(t, script, n))
 	}
 	b.WriteString("step_head() { :; }\nwait_key() { :; }\nmanifest_of() { case \"$2\" in *canary-config-now.txt) cp " + now + " \"$2\" ;; *) cp " + a + " \"$2\" ;; esac; }\nresult() { echo \"RESULT: $*\"; }\ndone_step() { echo DONE-STEP; }\nstep_25\necho findings=$FINDINGS\n")
-	cmd := exec.Command("sh", "-c", b.String())
+	cmd := exec.Command(testShPath, "-c", b.String())
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}

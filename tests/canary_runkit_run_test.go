@@ -23,7 +23,7 @@ import (
 // returns the output and the exit status.
 func canaryStepHarness(t *testing.T, dir string, real []string, pre, call string) (string, int) {
 	t.Helper()
-	sh, err := exec.LookPath("sh")
+	sh, err := shLookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
 	}
@@ -36,7 +36,9 @@ func canaryStepHarness(t *testing.T, dir string, real []string, pre, call string
 	b.WriteString(pre + "\n" + call + "\necho findings=$FINDINGS\n")
 	cmd := exec.Command(sh, "-c", b.String())
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin", "HOME=" + dir}
+	// show_token_file opens the file under `timeout 2 sh -c`: the test
+	// shell's folder comes first.
+	cmd.Env = []string{"PATH=" + testShDir(t) + ":" + filepath.Join(dir, "bin") + ":/usr/bin:/bin", "HOME=" + dir}
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if err != nil {
@@ -55,7 +57,7 @@ func canaryStub(t *testing.T, dir, name, body string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	if err := os.WriteFile(p, []byte(testShebang+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -213,7 +215,7 @@ func TestCanaryRunKitStepTwelveWaitsForTheSecondWrite(t *testing.T) {
 				os.Rename(filepath.Join(hs, "holder.json.new"), filepath.Join(hs, "holder.json"))
 			}()
 		}
-		cmd := exec.Command("/bin/sh", filepath.Join(root(t), canaryRunScript), "--self-test", "holder-wait", hs, "2", "ataniq-lead-throwaway-one.service")
+		cmd := exec.Command(testShPath, filepath.Join(root(t), canaryRunScript), "--self-test", "holder-wait", hs, "2", "ataniq-lead-throwaway-one.service")
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "CANARY_RUN_WAIT_TRIES=10", "CANARY_RUN_WAIT_INTERVAL=0.1"}
 		o, err := cmd.CombinedOutput()
