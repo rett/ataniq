@@ -263,6 +263,10 @@ type fakeRegistry struct {
 	failBeginFrom uint64
 }
 
+// errFakeLaunchPending is the fake registry's refusal of a launch-begin while
+// the role's launch is pending.
+var errFakeLaunchPending = errors.New("fake registry: the role's launch is pending")
+
 func newRegistry() *fakeRegistry {
 	return &fakeRegistry{hdr: RegistryHeader{Version: 3, Authority: tAuthority, Incarnation: tIncarnation,
 		HomeKeyID: homegate.KeyID(pubOf(tHomeKey)), LedgerID: tLedgerID, LaunchLogID: tLogID}}
@@ -301,6 +305,17 @@ func (r *fakeRegistry) BeginLaunchBound(line []byte) error {
 	}
 	if r.failBeginFrom != 0 && rec.Sequence >= r.failBeginFrom {
 		return errors.New("fake registry: disk full")
+	}
+	// As registry v3 does, refuse a launch of a role whose current launch is
+	// pending (leadregistry.ErrLaunchPending), writing nothing.
+	for i := len(r.launches) - 1; i >= 0; i-- {
+		if r.recs[i].Key == rec.Key && r.recs[i].Role == rec.Role {
+			if r.launches[i].Outcome == "" {
+				r.ops = append(r.ops, "refused:"+itoa(rec.Sequence)+":launch-pending")
+				return errFakeLaunchPending
+			}
+			break
+		}
 	}
 	r.launches = append(r.launches, RecordedLaunch{Line: bytes.Clone(line)})
 	r.recs = append(r.recs, rec)

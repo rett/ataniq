@@ -227,6 +227,12 @@ func (c *Client) evidenceAhead(r, h uint64, why string) *Error {
 // its key inhibited. A record found unused owes its abandoned outcome, which
 // can only follow its launch-begin: the client keeps it owed until written and
 // settles it at the next catch-up, re-asking the inspector and the launcher.
+//
+// The registry refuses the launch-begin of a role's launch while the role's
+// previous launch is pending. So a record whose supersedes names a launch the
+// registry holds as pending, from before the catch-up or written by it, gets
+// that launch's outcome written from its supersedes first (the outcome-only
+// rollback, N1 section 1.4), then its own launch-begin.
 func (c *Client) catchUp(ctx context.Context, conn *homegate.Conn, head homegate.LaunchHead) *Error {
 	c.mu.Lock()
 	for i := range c.owed {
@@ -287,6 +293,7 @@ func (c *Client) catchUp(ctx context.Context, conn *homegate.Conn, head homegate
 		}
 	}
 	closed := closedInLog(fetched)
+	known := append([]entry(nil), entries...) // the registry's launches as written so far
 	for _, v := range fetched {
 		used := false
 		if !closed[v.Sequence] {
@@ -296,9 +303,13 @@ func (c *Client) catchUp(ctx context.Context, conn *homegate.Conn, head homegate
 				}
 			}
 		}
+		if e := c.recoverPredecessor(known, v); e != nil {
+			return e
+		}
 		if err := c.cfg.Registry.BeginLaunchBound(v.Line); err != nil {
 			return fail(ReasonRegistryWrite, "launch-begin of sequence %d was not written", v.Sequence)
 		}
+		known = append(known, entry{v: v})
 		if !closed[v.Sequence] && !used {
 			c.mu.Lock()
 			c.owed = append(c.owed, owedOutcome{v: v, fresh: true})
@@ -432,19 +443,57 @@ func (c *Client) rollback() *Error {
 				continue
 			}
 			if p.outcome == "" {
-				err := c.cfg.Registry.RecordOutcome(Outcome{Key: p.v.Key, Role: p.v.Role, Launch: id,
-					Outcome: sup.Outcome, RecoveredFromLog: true})
-				if err != nil {
-					return fail(ReasonRegistryWrite, "the recovered outcome of sequence %d was not written", p.v.Sequence)
+				if werr := c.recoverOutcome(p.v, e.v); werr != nil {
+					return werr
 				}
 				entries[j].outcome = sup.Outcome
-				key, lid := p.v.Key, id
-				c.cfg.Notices.Raise(Disposition{Kind: DispositionOutcomeRecovered, Key: &key, Launch: &lid,
-					Detail: "the outcome of sequence " + itoa(p.v.Sequence) + " came from the record of sequence " + itoa(e.v.Sequence)})
 			}
 			break
 		}
 	}
+	return nil
+}
+
+// recoverPredecessor is the outcome-only rollback for the record v before its
+// launch-begin: when v's supersedes names a launch of known that has no
+// outcome, that outcome is written from v first, so that the registry, which
+// refuses a successor while the role's launch is pending, takes v. known is
+// the registry's launches as far as written; the outcome is noted in it.
+func (c *Client) recoverPredecessor(known []entry, v launchrec.Verified) *Error {
+	sup := v.Record.Supersedes
+	if sup == nil {
+		return nil
+	}
+	id := assignment.LaunchID{Epoch: sup.RoleEpoch, Intent: sup.LaunchIntent}
+	for j := len(known) - 1; j >= 0; j-- {
+		if !sameLaunch(known[j].v, v.Key, v.Role, id) {
+			continue
+		}
+		if known[j].outcome == "" {
+			if e := c.recoverOutcome(known[j].v, v); e != nil {
+				return e
+			}
+			known[j].outcome = sup.Outcome
+		}
+		return nil
+	}
+	return nil
+}
+
+// recoverOutcome writes the outcome of the launch p as the later record succ
+// names it in its supersedes, marked recovered-from-log, and raises the
+// owner notice.
+func (c *Client) recoverOutcome(p, succ launchrec.Verified) *Error {
+	sup := succ.Record.Supersedes
+	id := assignment.LaunchID{Epoch: sup.RoleEpoch, Intent: sup.LaunchIntent}
+	err := c.cfg.Registry.RecordOutcome(Outcome{Key: p.Key, Role: p.Role, Launch: id,
+		Outcome: sup.Outcome, RecoveredFromLog: true})
+	if err != nil {
+		return fail(ReasonRegistryWrite, "the recovered outcome of sequence %d was not written", p.Sequence)
+	}
+	key, lid := p.Key, id
+	c.cfg.Notices.Raise(Disposition{Kind: DispositionOutcomeRecovered, Key: &key, Launch: &lid,
+		Detail: "the outcome of sequence " + itoa(p.Sequence) + " came from the record of sequence " + itoa(succ.Sequence)})
 	return nil
 }
 
