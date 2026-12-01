@@ -21,8 +21,10 @@ test: doctor
 # a host whose /bin/sh is bash (which lets through what POSIX does not). It sets
 # ATANIQ_TEST_SH (see tests/testshell_test.go) to DASH, /usr/bin/dash unless
 # DASH=PATH says otherwise, and changes nothing else: /bin/sh stays as it is.
-# It refuses with one line when dash is not installed. It is not part of CI,
-# whose /bin/sh is dash already, and make test stays untagged and on /bin/sh.
+# It refuses with one line when dash is not installed. Its run is never cached:
+# scripts/go-tool.sh adds -count=1 to a test while ATANIQ_TEST_SH is set. It is
+# not part of CI, whose /bin/sh is dash already, and make test stays untagged
+# and, when ATANIQ_TEST_SH is unset, on /bin/sh.
 DASH ?= /usr/bin/dash
 
 test-dash: doctor

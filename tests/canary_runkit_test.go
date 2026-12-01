@@ -2497,6 +2497,13 @@ func canaryDef(t *testing.T, script, name string) string {
 	return script[m[0] : m[1]+end+3]
 }
 
+// canaryExitStub is the text of a stub that exits with code, with the first
+// line shebang. The shebang is never part of a format string: the test
+// shell's path may hold a % (see TestShellPathWithPercentSign).
+func canaryExitStub(shebang string, code int) string {
+	return shebang + fmt.Sprintf("exit %d\n", code)
+}
+
 // canaryStepPair runs a runcap line and the check line after it, as a step
 // has them, under the script's own helpers, with git and systemctl stubs that
 // exit with code. It returns the output, then the number of findings.
@@ -2510,7 +2517,7 @@ func canaryStepPair(t *testing.T, pair string, code int) string {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	for _, name := range []string{"git", "systemctl"} {
-		canaryWrite(t, bin, name, fmt.Sprintf(testShebang+"exit %d\n", code))
+		canaryWrite(t, bin, name, canaryExitStub(testShebang, code))
 		if err := os.Chmod(filepath.Join(bin, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -2762,6 +2769,9 @@ esac
 	if err := os.WriteFile(filepath.Join(e.tools, "systemctl"), []byte(sysctl), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The reset under script(1) is run as `sh canary-reset.sh`, and the
+	// prepare of pass B checks the netcheck script it wrote with sh -n.
+	linkTestSh(t, e.tools)
 	return e
 }
 
@@ -3565,7 +3575,9 @@ func canaryTyped(t *testing.T, scriptCmd string, e canaryHelperEnv, r, word stri
 	defer wr.Close()
 	cmd := exec.Command(scriptCmd, "-qec", run, "/dev/null")
 	cmd.Dir = e.dir
-	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + filepath.Join(e.dir, "home"), "TERM=dumb"}
+	// The `sh` of run is the test shell's link in e.tools, and SHELL is the
+	// shell script(1) runs the line with.
+	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + filepath.Join(e.dir, "home"), "TERM=dumb", "SHELL=" + testShPath}
 	cmd.Stdin = rd
 	var buf canaryLockedBuf
 	cmd.Stdout = &buf

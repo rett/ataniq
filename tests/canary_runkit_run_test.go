@@ -36,7 +36,9 @@ func canaryStepHarness(t *testing.T, dir string, real []string, pre, call string
 	b.WriteString(pre + "\n" + call + "\necho findings=$FINDINGS\n")
 	cmd := exec.Command(sh, "-c", b.String())
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin", "HOME=" + dir}
+	// show_token_file opens the file under `timeout 2 sh -c`: the test
+	// shell's folder comes first.
+	cmd.Env = []string{"PATH=" + testShDir(t) + ":" + filepath.Join(dir, "bin") + ":/usr/bin:/bin", "HOME=" + dir}
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if err != nil {

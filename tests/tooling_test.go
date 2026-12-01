@@ -343,6 +343,44 @@ esac
 	}
 }
 
+// A test run under a shell named by $ATANIQ_TEST_SH is never cached: the
+// tests read the variable before Go records what they consult, so a cached
+// result of a run under another shell could stand for it. The wrapper puts
+// -count=1 before the arguments of a test (and only of a test) when the
+// variable is set and not empty, and passes them on unchanged otherwise.
+func TestGoToolTestUncachedUnderSelectedShell(t *testing.T) {
+	dir, pin := fixture(t)
+	path := fakePath(t, `case "$1" in
+version) printf 'go version go`+pin+` linux/amd64\n'; exit 0;;
+esac
+printf '%s\n' "$@"
+`)
+	base := append(environWithoutTestSh(), "PATH="+path)
+	for _, c := range []struct {
+		name string
+		env  []string
+		args []string
+		want string
+	}{
+		{"test with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "./tests/", "-run", "X"}, "test\n-count=1\n./tests/\n-run\nX\n"},
+		{"test with the shell unset", nil, []string{"test", "./tests/"}, "test\n./tests/\n"},
+		{"test with the shell empty", []string{testShEnv + "="}, []string{"test", "./tests/"}, "test\n./tests/\n"},
+		{"build with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"build", "-o", "x", "./cmd/ataniqd"}, "build\n-o\nx\n./cmd/ataniqd\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(testShPath, append([]string{filepath.Join(dir, "scripts/go-tool.sh")}, c.args...)...)
+			cmd.Env = append(slices.Clone(base), c.env...)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s: %v", out, err)
+			}
+			if string(out) != c.want {
+				t.Errorf("go got %q, want %q", out, c.want)
+			}
+		})
+	}
+}
+
 // Build the Linux home command only after the offline toolchain check.
 // Keep the dry run in a fixture with a failing Go driver.
 func TestHomeBuild(t *testing.T) {

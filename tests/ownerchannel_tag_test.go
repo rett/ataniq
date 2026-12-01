@@ -1623,7 +1623,7 @@ esac
 	log := filepath.Join(t.TempDir(), "log")
 	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, "test-ownerchannel")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix)
+	cmd.Env = append(environWithoutTestSh(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix)
 	out, err := cmd.CombinedOutput()
 	got, _ := os.ReadFile(log)
 	return string(got), string(out), err
