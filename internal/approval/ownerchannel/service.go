@@ -17,20 +17,20 @@ import (
 // refusal is a [*record.Error] with one of the design's codes.
 var (
 	// ErrClosed says the service was closed.
-	ErrClosed = errors.New("ownerchannel: the service is closed")
+	ErrClosed = gateErr("ownerchannel: the service is closed")
 	// ErrStopped says the service stopped at an injected fault, or after
 	// the journal could not be reopened. Every later call is refused; a
 	// new service on the same journal and door takes over.
-	ErrStopped = errors.New("ownerchannel: the service stopped")
+	ErrStopped = gateErr("ownerchannel: the service stopped")
 	// ErrJournalReopened says a write to the journal may or may not have
 	// been made. The service closed the journal, opened it again and
 	// finished what the journal says was under way, so nothing is lost or
 	// done twice, but it cannot say whether this call's own entry was
 	// written. The caller asks the owner to look at the card again.
-	ErrJournalReopened = errors.New("ownerchannel: the journal was reopened after a write that may not have been made; look at the card again")
+	ErrJournalReopened = gateErr("ownerchannel: the journal was reopened after a write that may not have been made; look at the card again")
 	// ErrDoorUnavailable says the door could not be reached. The decision
 	// is journaled and is handed over again at the next restart or tick.
-	ErrDoorUnavailable = errors.New("ownerchannel: the door could not be reached")
+	ErrDoorUnavailable = gateErr("ownerchannel: the door could not be reached")
 )
 
 // The largest number of presence trackers kept, one for each surface and

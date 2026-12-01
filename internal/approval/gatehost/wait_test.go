@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/seatgate"
 )
@@ -439,7 +438,7 @@ func TestTheThirdWaitIsWaitFullAndIsNotCounted(t *testing.T) {
 // The service's own limit is wait-full too, uncounted, and the peer's limit
 // is the handler's, kept apart for each peer.
 func TestTheServicesWaitFullIsWaitFullAndIsNotCounted(t *testing.T) {
-	f := &waitingPort{werr: ownerchannel.ErrWaitFull}
+	f := &waitingPort{werr: svcErrWaitFull}
 	h, lb := newHandler(t, f)
 	clk := &testClock{t: time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)}
 	h.now = clk.now

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/consoleclient"
@@ -115,7 +114,7 @@ func TestTheSourceIsTheSeatAndNeverTheDecider(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("%d calls", len(calls))
 	}
-	want := ownerchannel.Source{Surface: ownerchannel.SurfaceSeat, Session: seatFP[:16]}
+	want := ownerwire.Source{Surface: ownerwire.SurfaceSeat, Session: seatFP[:16]}
 	if !reflect.DeepEqual(calls[0].src, want) {
 		t.Errorf("source %+v, want %+v", calls[0].src, want)
 	}
@@ -240,25 +239,25 @@ func TestEveryServiceErrorMapsToItsCode(t *testing.T) {
 		err  error
 		code string
 	}{
-		{ownerchannel.ErrPairRefused, "pairing-refused"},
-		{ownerchannel.ErrCredentialInvalid, "credential-invalid"},
-		{fmt.Errorf("%w: open /some/path: denied", ownerchannel.ErrKeysUnavailable), "keys-unavailable"},
-		{ownerchannel.ErrKeysUnavailable, "keys-unavailable"},
-		{ownerchannel.ErrKeysFull, "keys-full"},
-		{ownerchannel.ErrKeyUnknown, "key-unknown"},
-		{ownerchannel.ErrKeyAmbiguous, "key-ambiguous"},
-		{ownerchannel.ErrPairingOpen, "pairing-open"},
-		{ownerchannel.ErrNoPairing, "pairing-none"},
-		{ownerchannel.ErrPairingExpired, "pairing-expired"},
-		{ownerchannel.ErrPairingChanged, "pairing-changed"},
-		{ownerchannel.ErrClosed, "unavailable"},
-		{ownerchannel.ErrStopped, "unavailable"},
+		{svcErrPairRefused, "pairing-refused"},
+		{svcErrCredentialInvalid, "credential-invalid"},
+		{fmt.Errorf("%w: open /some/path: denied", svcErrKeysUnavailable), "keys-unavailable"},
+		{svcErrKeysUnavailable, "keys-unavailable"},
+		{svcErrKeysFull, "keys-full"},
+		{svcErrKeyUnknown, "key-unknown"},
+		{svcErrKeyAmbiguous, "key-ambiguous"},
+		{svcErrPairingOpen, "pairing-open"},
+		{svcErrNoPairing, "pairing-none"},
+		{svcErrPairingExpired, "pairing-expired"},
+		{svcErrPairingChanged, "pairing-changed"},
+		{svcErrClosed, "unavailable"},
+		{svcErrStopped, "unavailable"},
 		{context.Canceled, "unavailable"},
 		{fmt.Errorf("wrapped: %w", context.Canceled), "unavailable"},
 		{context.DeadlineExceeded, "deadline-exceeded"},
-		{errors.Join(ownerchannel.ErrDoorUnavailable, errors.New("dial: refused")), "door-unavailable"},
-		{ownerchannel.ErrJournalReopened, "journal-reopened"},
-		{ownerchannel.ErrNotSeat, "failed"},
+		{errors.Join(svcErrDoorUnavailable, errors.New("dial: refused")), "door-unavailable"},
+		{svcErrJournalReopened, "journal-reopened"},
+		{svcErrNotSeat, "failed"},
 		{errors.New("something else"), "failed"},
 		{fmt.Errorf("ownerchannel: the pairing could not start: %w", errors.New("rand")), "failed"},
 		{&record.Error{Code: record.CodeApprovalVoid, Detail: "no pending record has this id"}, "approval-void"},
@@ -271,7 +270,7 @@ func TestEveryServiceErrorMapsToItsCode(t *testing.T) {
 		{&record.Error{Code: record.CodeRecordTooLarge}, "record-too-large"},
 		// A refusal the door answered keeps its code through the door's
 		// wrapping.
-		{errors.Join(ownerchannel.ErrDoorUnavailable, &record.Error{Code: record.CodeApprovalVoid}), "approval-void"},
+		{errors.Join(svcErrDoorUnavailable, &record.Error{Code: record.CodeApprovalVoid}), "approval-void"},
 		// Refusals the five operations cannot meet are not passed on.
 		{&record.Error{Code: record.CodeNotDecider}, "failed"},
 		{&record.Error{Code: record.CodeOwnerAway}, "failed"},
@@ -313,9 +312,12 @@ func TestEveryServiceErrorMapsToItsCode(t *testing.T) {
 // Every code a refusal can carry is valid on the wire, and the pairing codes
 // are the words the console knows.
 func TestTheCodesAreValidAndTheConsolesOwn(t *testing.T) {
-	for _, s := range sentinels {
-		if !seatgate.ValidCode(s.code) {
-			t.Errorf("%q", s.code)
+	if len(serviceWords) != 20 {
+		t.Errorf("%d service words, want the 20 of the service's codes", len(serviceWords))
+	}
+	for w := range serviceWords {
+		if !seatgate.ValidCode(w) {
+			t.Errorf("%q", w)
 		}
 	}
 	for c := range passedRefusals {
@@ -527,7 +529,7 @@ func TestParamsAreNeverLogged(t *testing.T) {
 		base64.StdEncoding.EncodeToString(credID),
 		base64.StdEncoding.EncodeToString([]byte("marker-public-key")),
 	}
-	errs := []error{nil, ownerchannel.ErrPairRefused, ownerchannel.ErrCredentialInvalid, ownerchannel.ErrKeysUnavailable,
+	errs := []error{nil, svcErrPairRefused, svcErrCredentialInvalid, svcErrKeysUnavailable,
 		errors.New("plain"), &record.Error{Code: record.CodeRecordInvalid, Detail: "the parameters are not valid for this operation"}}
 	paramSets := []json.RawMessage{
 		validParams(t, ownerwire.OpSeatPair),
