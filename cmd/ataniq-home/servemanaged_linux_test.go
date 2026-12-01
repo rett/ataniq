@@ -25,6 +25,7 @@ import (
 	"ataniq/internal/homeserve"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peercred"
+	"golang.org/x/sys/unix"
 )
 
 // serveArgs is serve --managed for the rig.
@@ -141,26 +142,66 @@ func TestServeManaged(t *testing.T) {
 			return filepath.Join(p, gateSocketName)
 		}
 		good := folder("good", 0750|os.ModeSetgid)
-		must(t, prepareGate(good))
-		for name, path := range map[string]string{
-			"0750 without setgid": folder("plain", 0750),
-			"2755":                folder("readable", 0755|os.ModeSetgid),
+		var st unix.Stat_t
+		must(t, unix.Stat(filepath.Dir(good), &st))
+		gid := st.Gid
+		must(t, prepareGate(good, gid))
+		for name, c := range map[string]struct {
+			path string
+			gid  uint32
+		}{
+			"0750 without setgid":            {folder("plain", 0750), gid},
+			"2755":                           {folder("readable", 0755|os.ModeSetgid), gid},
+			"2750 of an unrelated group":     {good, gid + 1},
+			"3750 sticky":                    {folder("sticky", 0750|os.ModeSetgid|os.ModeSticky), gid},
+			"3770 sticky and group-writable": {folder("stickyw", 0770|os.ModeSetgid|os.ModeSticky), gid},
+			"2770 group-writable":            {folder("groupw", 0770|os.ModeSetgid), gid},
+			"2751 with a bit for others":     {folder("others", 0751|os.ModeSetgid), gid},
 		} {
-			if err := prepareGate(path); err == nil || !strings.Contains(err.Error(), "gate folder") {
+			if err := prepareGate(c.path, c.gid); err == nil || !strings.Contains(err.Error(), "gate folder") {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
 		link := filepath.Join(base, "link")
 		must(t, os.Symlink(filepath.Dir(good), link))
-		if err := prepareGate(filepath.Join(link, gateSocketName)); err == nil {
+		if err := prepareGate(filepath.Join(link, gateSocketName), gid); err == nil {
 			t.Error("a symlink to a good folder was accepted")
 		}
 		must(t, os.WriteFile(good, nil, 0600))
-		if err := prepareGate(good); err == nil || !strings.Contains(err.Error(), gateSocketName) {
+		if err := prepareGate(good, gid); err == nil || !strings.Contains(err.Error(), gateSocketName) {
 			t.Errorf("a regular file at the socket's name: %v", err)
 		}
 		if _, err := os.Lstat(good); err != nil {
 			t.Fatal("the regular file was removed")
+		}
+	})
+	t.Run("GateGroupFromLayout", func(t *testing.T) {
+		var asked []string
+		old := lookupGateGroup
+		t.Cleanup(func() { lookupGateGroup = old })
+		lookupGateGroup = func(name string) (uint32, error) {
+			asked = append(asked, name)
+			return 4242, nil
+		}
+		gid, err := gateGroupID()
+		must(t, err)
+		if want := hostlayout.Current().HomeGateGroup; gid != 4242 || want == "" || !slices.Equal(asked, []string{want}) {
+			t.Fatalf("gid %d after asking for %q; want the layout's gate group %q", gid, asked, want)
+		}
+		// A failed lookup refuses before anything listens.
+		lookupGateGroup = func(string) (uint32, error) { return 0, errors.New("no such group") }
+		if _, err := gateGroupID(); err == nil {
+			t.Fatal("a failed group lookup was accepted")
+		}
+		sock := filepath.Join(t.TempDir(), gateSocketName)
+		if l, err := listenGate(sock); err == nil || !strings.Contains(err.Error(), "gate group") {
+			if l != nil {
+				l.Close()
+			}
+			t.Fatalf("listenGate with no gate group: %v", err)
+		}
+		if _, err := os.Lstat(sock); err == nil {
+			t.Fatal("a socket was made without the gate group")
 		}
 	})
 	t.Run("GateAdmitsOnlyPinnedDaemon", func(t *testing.T) {

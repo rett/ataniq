@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 
 	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
@@ -22,13 +24,43 @@ func gateSocketPath() string {
 	return filepath.Join(hostlayout.Current().HomeGate, gateSocketName)
 }
 
+// lookupGateGroup resolves a group name to its numeric id; tests replace it.
+var lookupGateGroup = func(name string) (uint32, error) {
+	g, err := user.LookupGroup(name)
+	if err != nil {
+		return 0, err
+	}
+	gid, err := strconv.ParseUint(g.Gid, 10, 32)
+	if err != nil {
+		return 0, err
+	}
+	return uint32(gid), nil
+}
+
+// gateGroupID is the numeric id of this build's gate group (the layout
+// table's HomeGateGroup). A failed lookup is an error: the folder's group
+// cannot be judged without it.
+func gateGroupID() (uint32, error) {
+	name := hostlayout.Current().HomeGateGroup
+	if name == "" {
+		return 0, errors.New("gate folder: the layout names no gate group")
+	}
+	gid, err := lookupGateGroup(name)
+	if err != nil {
+		return 0, fmt.Errorf("gate folder: the gate group %q: %w", name, err)
+	}
+	return gid, nil
+}
+
 // prepareGate checks the gate folder through a pinned descriptor before the
 // home listens: a real folder under trusted parents, owned by the home
-// account, setgid and without any permission for others (tmpfiles.d makes it
-// 2750 for the home account and the gate group; the home never creates it).
-// A non-socket at the socket's name is refused and a stale socket of the home
+// account and by the gate group (gateGID), exactly mode 2750 (tmpfiles.d
+// makes it so for the home account and the gate group; the home never creates
+// it). The setgid bit makes the socket inherit the folder's group, so any other
+// group, or a sticky or wider mode, would reach the socket's members. A
+// non-socket at the socket's name is refused and a stale socket of the home
 // account is removed.
-func prepareGate(path string) error {
+func prepareGate(path string, gateGID uint32) error {
 	d, err := directory(filepath.Dir(path), false)
 	if err != nil {
 		return fmt.Errorf("gate folder: %w", err)
@@ -39,8 +71,8 @@ func prepareGate(path string) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return fmt.Errorf("gate folder: %w", err)
 	}
-	if st.Uid != uint32(os.Geteuid()) || st.Mode&unix.S_ISGID == 0 || st.Mode&0o007 != 0 {
-		return errors.New("gate folder: expected the home account's setgid folder with no access for others (2750, from tmpfiles.d)")
+	if st.Uid != uint32(os.Geteuid()) || st.Gid != gateGID || st.Mode&0o7777 != 0o2750 {
+		return errors.New("gate folder: expected the home account's folder of the gate group, exactly mode 2750 (from tmpfiles.d)")
 	}
 	name := filepath.Base(path)
 	err = unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
@@ -61,7 +93,11 @@ func prepareGate(path string) error {
 // listenGate is the production gate listener: the folder checks, then a Unix
 // socket that is removed when it closes, mode 0660 for the gate group.
 func listenGate(path string) (homegate.Listener, error) {
-	if err := prepareGate(path); err != nil {
+	gid, err := gateGroupID()
+	if err != nil {
+		return nil, err
+	}
+	if err := prepareGate(path, gid); err != nil {
 		return nil, err
 	}
 	l, err := net.Listen("unix", path)
