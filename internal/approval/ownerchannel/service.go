@@ -66,9 +66,9 @@ type Service struct {
 	// concurrent use.
 	tmu sync.Mutex
 	// pmu serialises the pairing operations and everything that changes the
-	// list of keys; pr is the one pairing, in memory, which pmu guards.
+	// list of keys. The one pairing, in memory, is the Auth's, which has its
+	// own lock for it, taken after this one.
 	pmu sync.Mutex
-	pr  pairing
 	// auth is the seat's authentication (package seatauth): the store of the
 	// seat gate's outstanding challenges, the memory of the sign counters and
 	// the lookups of a key, in memory, so a restart drops them. The service
@@ -182,9 +182,8 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	s.store = &pokeJournal{Journal: cfg.Journal, poke: s.poke}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.initPairing()
 	a, err := seatauth.New(seatauth.Config{
-		Keys: cfg.Keys, KindPolicy: cfg.KindPolicy, ChallengeRand: cfg.ChallengeRand,
+		Keys: cfg.Keys, KindPolicy: cfg.KindPolicy, PairRand: cfg.PairRand, ChallengeRand: cfg.ChallengeRand,
 		Now: s.nowBoth, SeatLog: cfg.SeatLog, Notice: s.notice, NoticeAbout: s.noticeAbout,
 	})
 	if err != nil {

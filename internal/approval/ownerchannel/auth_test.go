@@ -14,6 +14,7 @@ import (
 
 	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/ownerjournal"
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
 )
@@ -194,6 +195,31 @@ func TestSeatAuthAdapter(t *testing.T) {
 		_, err = w.svc.SeatLoginChallenge(context.Background(), gateSrc, testGate)
 		if !errors.Is(err, ErrKeysUnavailable) || !errors.Is(err, errStoreDown) || !strings.HasPrefix(err.Error(), ErrKeysUnavailable.Error()+": ") {
 			t.Fatalf("a login challenge on a list that cannot be read: %v", err)
+		}
+	})
+
+	t.Run("RecordRefusalsPass", func(t *testing.T) {
+		// The refusals of the pairing call, which are the record's, are not
+		// the leaf's to map: they reach the caller as they are made.
+		e, _ := pairEnv(t)
+		code := e.mustStart()
+		for name, c := range map[string]struct {
+			src  Source
+			p    ownerwire.SeatPairParams
+			code record.Code
+			text string
+		}{
+			"a session not well formed": {Source{Surface: SurfaceSeat, Session: "XYZ"}, newPhone(t, 1).params(code), record.CodeRecordInvalid, "the session is not well formed"},
+			"params not valid":          {Source{Surface: SurfaceSeat, Session: "ab12ab12ab12ab12"}, ownerwire.SeatPairParams{Code: code}, record.CodeRecordInvalid, "the parameters are not valid for this operation"},
+		} {
+			_, err := e.svc.PairPresent(context.Background(), c.src, c.p)
+			var re *record.Error
+			if !errors.As(err, &re) || re.Code != c.code || re.Detail != c.text {
+				t.Errorf("%s: %v, want a refusal %s with the detail %q", name, err, c.code, c.text)
+			}
+			if _, ok := err.(*record.Error); !ok {
+				t.Errorf("%s: the refusal was wrapped: %T", name, err)
+			}
 		}
 	})
 

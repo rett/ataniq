@@ -10,6 +10,7 @@ import (
 
 	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/seatkeys"
+	"ataniq/internal/approval/seatpair"
 )
 
 // KeyStore is the list of the owner's deciding keys, the credentials of the
@@ -46,6 +47,8 @@ type Config struct {
 	// project the caller does not know, which accepts no kind. Without it every
 	// kind the verifier knows is accepted.
 	KindPolicy func(project string) (p credkind.Policy, ok bool)
+	// PairRand is the random source of the pairing codes, crypto/rand when nil.
+	PairRand io.Reader
 	// ChallengeRand is the random source of the challenges' ids and nonces,
 	// crypto/rand when nil.
 	ChallengeRand io.Reader
@@ -67,7 +70,7 @@ type Config struct {
 }
 
 // Auth is the seat's authentication: one [Store], the memory of the sign
-// counters and, with the pairing, the one pairing. It is safe for concurrent
+// counters and the one pairing. It is safe for concurrent
 // use; see the package documentation for what each lock guards.
 type Auth struct {
 	cfg   Config
@@ -83,6 +86,12 @@ type Auth struct {
 	cmu      sync.Mutex
 	counters map[string]uint32
 	roomTold map[string]bool
+
+	// pmu guards the one pairing and the state kept with it, and serialises the
+	// pairing's calls, which read the list of keys under it. It is taken before
+	// the list is read and never while cmu is held.
+	pmu sync.Mutex
+	pr  pairing
 }
 
 // New makes an Auth with no outstanding challenge.
@@ -90,7 +99,9 @@ func New(cfg Config) (*Auth, error) {
 	if cfg.Now == nil {
 		return nil, errors.New("seatauth: Config.Now is required")
 	}
-	return &Auth{cfg: cfg, store: NewStore(cfg.ChallengeRand, cfg.SeatLog)}, nil
+	a := &Auth{cfg: cfg, store: NewStore(cfg.ChallengeRand, cfg.SeatLog)}
+	a.pr.p = seatpair.NewPairing(cfg.PairRand, func() time.Time { return a.pr.at })
+	return a, nil
 }
 
 // Store returns the Auth's store of challenges, which a caller that draws
