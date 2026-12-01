@@ -1,0 +1,106 @@
+// Package launcher is the root launcher of managed leads: the one process that
+// creates and signals the system units of a managed launch. It serves the
+// daemon over the broker socket (wire: internal/launcher/brokerwire) and has
+// one root-only command, settle. The daemon reaches it through
+// internal/launcher/client; the command is cmd/ataniq-launcher.
+//
+// # What it trusts
+//
+// Only root's files, read under hostlayout's paths below Config.Root (the
+// whole file system in production, a test's own folder in a test): the pinned
+// executables and their digests, one instance file per daemon instance and
+// one projects file. Every one is opened component by component with
+// O_NOFOLLOW and must be owned by root and not group- or other-writable
+// (Config files: regular, at most 64 KiB, mode 0644 or stricter; executables:
+// regular, mode 0755 or stricter, no setuid, setgid or sticky bit). The trust
+// root is read when the server is made and again at every connection and every
+// request; a failure refuses that request with trust-root and never says what
+// the file held. Nothing in a request sets any of it: the executable, the
+// arguments, the account, the slice, the limits, the environment, the home
+// key, the log ID, the authority and the incarnation all come from there (the
+// instance file's authority is also the ledger's, N1 1.1, so it is one key
+// only). A digest is checked before every start, and so are the build tags of
+// the executable that is about to be named in the unit, of the peer daemon's
+// executable and, at serve start, of the launcher's own: a release launcher
+// refuses a canary, owner-channel or dev launch build and a binary that
+// carries the dev mark or whose build information cannot be read. The check
+// reads the same descriptor it hashed. A swap between this check and the
+// manager's exec needs root, which is inside the trust boundary.
+//
+// # What it does
+//
+// The operations are those of N2 section 3.1. A start passes, in this order,
+// the peer check (UID and control group against the instance file, before a
+// byte is read), launchrec.VerifyForStart against an Expect made from the
+// instance file and the clock, the activation gate, root's policy, the
+// consumed-name index, the runtime folders, and only then the durable
+// consumed record, the go-file and the one start call. A stop runs
+// launchrec.VerifyForStop (no expiry, no decision) and acts only on the two
+// names of the verified record, and only on a unit that leadunit.MatchBound
+// shows is the unit of the launch; any other loaded unit is unbound and gets
+// nothing. The drop-in allow-list is empty, so any drop-in makes a unit
+// unbound.
+//
+// # The activation gate
+//
+// Config.Activation is nil in the command, and a nil gate refuses every
+// start-holder and start-workload with activation-off, right after the record
+// check and before anything is read or written. Only tests pass a function.
+// The row launcher-activation replaces the nil case with the real check of N6
+// 3.3 (the activation record, the highest activation epoch kept beside the
+// consumed record, and the hashes of the peer daemon and the holder against
+// the record's builds); it must not merge before cf-4b-goldens, because until
+// then the system-scope command line does not render the unit's account, group,
+// slice, descriptors or go-file condition, and the closed gate is what keeps a
+// real start from running as root. Stops never consult the gate: a stop must
+// work with no record.
+//
+// # The consumed-name record
+//
+// consumed.v1.jsonl, a hash-chained file of canonical JSON lines under
+// Layout.LauncherState, holds root's memory of every name: consumed before it
+// is sent, sent, the result of the call, observed, fenced, gone, never sent or
+// ended with the boot. The file and its folder are synced at creation and each
+// append is synced before the next step, so a name is durably consumed and
+// sent before the start call. After every append the head file under
+// Layout.LauncherRun (the run anchor, which lasts one boot) is replaced. A
+// record whose chain or anchor does not agree puts the launcher in degraded
+// mode: it refuses starts, observations, fences, retires and consumed
+// queries with record-rollback and still serves inspect, signal and empty for
+// the invocation the daemon recorded, writing nothing. One launcher holds the
+// record's lock.
+//
+// A name that was consumed and not sent stays open until a newer launch of the
+// role is consumed (it can then never be sent: only the newest launch starts
+// its workload), a fence closes it, or the launcher restarts (never-sent).
+// An open name that was sent keeps the role's next start refused until it is
+// fenced or gone, or, for a name of another incarnation or log, until root
+// runs settle.
+//
+// # Go-files
+//
+// Each unit's start is conditional on its go-file under Layout.LauncherRun. The
+// launcher places it just before the name's send, removes it as soon as the
+// name is observed and at a fence and by settle, and never sends a start for a
+// name whose go-file existed before it placed it. The system manager would
+// otherwise run a stopping holder a second time under its one-use name when a
+// bound workload's start pulls it in.
+//
+// # Settle
+//
+// Settle is root's ceremony after a daemon restore or a home re-enrollment: for
+// each open name of an instance whose incarnation or log ID the instance file
+// no longer names it removes the go-file and inspects, appends fenced for a
+// name that is not loaded and reports a loaded one, which root stops first.
+// It never signals and never starts.
+//
+// # What is not here
+//
+// The dev launch waiver and its marker checks (devlaunch-launcher), the real
+// activation check (launcher-activation), the drop-in allow-list and the
+// transient fragment path, the PTY handoff and the go-file condition of a
+// transient system unit on a real manager (the qualification cases of N2
+// section 8) are later rows or qualification. In a dev build the layout's unit
+// prefix is not the one internal/unitid derives, so every start is refused with
+// layout-mismatch until a dev row reconciles them.
+package launcher

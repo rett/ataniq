@@ -1,0 +1,129 @@
+package launcher
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"syscall"
+
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadunit"
+	"ataniq/internal/peercred"
+)
+
+// Clock is the launcher's view of the boot and of CLOCK_BOOTTIME.
+type Clock interface {
+	// BootID returns the identity of the current boot.
+	BootID() (string, error)
+	// Boottime returns CLOCK_BOOTTIME in nanoseconds.
+	Boottime() (uint64, error)
+}
+
+// Units is what the launcher needs of the system manager: the four calls of a
+// leadunit.Manager, with an Inspect that returns the whole State, the system
+// fields included (Names, Transient, FragmentPath, SourcePath, DropInPaths,
+// Slice and User). Production is [NewSystemUnits]; tests use a *leadunit.Fake.
+type Units interface {
+	Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error)
+	Inspect(ctx context.Context, unit string) (leadunit.State, error)
+	Signal(ctx context.Context, st leadunit.State, sig syscall.Signal) error
+	Empty(ctx context.Context, st leadunit.State) (bool, error)
+}
+
+// ErrGoFilePresent is returned by [GoFiles.Place] for a name whose go-file
+// exists already.
+var ErrGoFilePresent = errors.New("launcher: go-file already present")
+
+// GoFiles is the store of single-shot go-files, one per unit name. The disk
+// store is the default; a test uses one that also changes a fake manager's set.
+type GoFiles interface {
+	// Place makes the go-file of name, owned by root, mode 0644, durable. It
+	// returns an error wrapping [ErrGoFilePresent] when one exists.
+	Place(name string) error
+	// Remove removes the go-file of name. It is idempotent.
+	Remove(name string) error
+	// Present reports whether the go-file of name exists.
+	Present(name string) (bool, error)
+	// Path returns the path of the go-file of name, the one a unit's start
+	// condition names.
+	Path(name string) string
+}
+
+// Config configures a [Server] and [Settle]. Root and Layout are the only
+// source of a host path: every path the launcher reads, writes or hands to the
+// manager is Root joined with a path of Layout.
+type Config struct {
+	// Root is "/" in production. A test uses its own folder.
+	Root string
+	// Layout is hostlayout.Current() in production.
+	Layout hostlayout.Layout
+	// Mode is hostlayout.Mode in production: "release" or "devlaunch".
+	Mode string
+	// Units is the manager of the system units.
+	Units Units
+	// Peers reads the peer of a connection before any byte of it.
+	Peers peercred.Reader
+	// PeerExe opens the executable of a peer. Production opens
+	// /proc/PID/exe of the peer and checks that its pidfd still names a live
+	// process; a test returns a fixture file.
+	PeerExe func(peercred.Peer) (*os.File, error)
+	// Clock is the boot and boottime clock.
+	Clock Clock
+	// PTY opens a pseudo-terminal pair. Production opens /dev/ptmx; a test
+	// returns the two ends of a pipe.
+	PTY func() (master, slave *os.File, err error)
+	// Chown changes the owner of an open file. Production is f.Chown; a test
+	// records the calls and changes nothing.
+	Chown func(f *os.File, uid, gid int) error
+	// GoFiles is the go-file store; nil means the disk store.
+	GoFiles GoFiles
+	// Activation is the activation gate. A nil gate refuses every start with
+	// activation-off. The command passes nil and has no flag or file that
+	// sets it; only a test passes a function. The row launcher-activation
+	// replaces the nil case with the check of N6 3.3.
+	Activation func(launchrec.Verified) error
+}
+
+// ErrConfig is returned by [New] and [Settle] for a Config that is not fit.
+var ErrConfig = errors.New("launcher: invalid configuration")
+
+// check validates the Config members both entry points need and fills the
+// defaults that do not need the host (the disk go-file store, the file Chown).
+func (c *Config) check() error {
+	if !path.IsAbs(c.Root) || path.Clean(c.Root) != c.Root {
+		return fmt.Errorf("%w: Root is not an absolute clean path", ErrConfig)
+	}
+	if c.Mode != modeRelease && c.Mode != modeDevLaunch {
+		return fmt.Errorf("%w: Mode is not release or devlaunch", ErrConfig)
+	}
+	l := c.Layout
+	for name, p := range map[string]string{
+		"LibDir": l.LibDir, "ConfigDir": l.ConfigDir, "LauncherDigests": l.LauncherDigests,
+		"LauncherInstances": l.LauncherInstances, "LauncherProjects": l.LauncherProjects,
+		"LauncherState": l.LauncherState, "LauncherRun": l.LauncherRun, "InstanceRun": l.InstanceRun,
+	} {
+		if !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
+			return fmt.Errorf("%w: Layout.%s is not an absolute clean path", ErrConfig, name)
+		}
+	}
+	for name, v := range map[string]string{
+		"HolderExe": l.HolderExe, "ProbeExe": l.ProbeExe, "UnitPrefix": l.UnitPrefix, "HolderUserPrefix": l.HolderUserPrefix,
+		"WorkloadUserPrefix": l.WorkloadUserPrefix, "SlicePrefix": l.SlicePrefix,
+	} {
+		if v == "" {
+			return fmt.Errorf("%w: Layout.%s is empty", ErrConfig, name)
+		}
+	}
+	if c.Clock == nil {
+		return fmt.Errorf("%w: Clock is nil", ErrConfig)
+	}
+	return nil
+}
+
+// hostPath returns Root joined with a path of the layout.
+func (c *Config) hostPath(layoutPath string, rel ...string) string {
+	return path.Join(append([]string{c.Root, layoutPath}, rel...)...)
+}
