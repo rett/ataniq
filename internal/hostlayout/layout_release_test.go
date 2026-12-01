@@ -172,13 +172,35 @@ func TestLayout(t *testing.T) {
 		}
 		var checked int
 		for name, devOnly := range sourceFiles(t) {
-			if devOnly {
+			if devOnly || name == "residue.go" {
 				continue
 			}
 			checked++
 			for _, lit := range literalsOf(t, name) {
 				if strings.Contains(lit, "devlaunch") || strings.Contains(lit, "-dev") {
 					t.Errorf("%s holds the string literal %q", name, lit)
+				}
+			}
+		}
+		if checked == 0 {
+			t.Fatal("no source file was checked")
+		}
+	})
+
+	t.Run("DevResidueOnlyInResidueFile", func(t *testing.T) {
+		lits := literalsOf(t, "residue.go")
+		if len(lits) != 1 || lits[0] != DevResidue() {
+			t.Fatalf("residue.go string literals = %q, want exactly %q", lits, DevResidue())
+		}
+		var checked int
+		for name, devOnly := range sourceFiles(t) {
+			if devOnly || name == "residue.go" {
+				continue
+			}
+			checked++
+			for _, lit := range literalsOf(t, name) {
+				if strings.Contains(lit, DevResidue()) {
+					t.Errorf("%s holds the dev residue folder in the string literal %q", name, lit)
 				}
 			}
 		}
