@@ -40,7 +40,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"maps"
@@ -49,6 +52,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -618,6 +622,61 @@ func devLaunchCheckWorkflow(files map[string]string) []string {
 	return problems
 }
 
+// devLaunchHostPrefixes are the starts of the fixed host paths of the
+// production layout, which only internal/hostlayout may write.
+var devLaunchHostPrefixes = []string{"/etc/ataniq", "/usr/lib/ataniq", "/var/lib/ataniq", "/run/ataniq"}
+
+// devLaunchHostPathAllowed are the non-test Go files outside internal/hostlayout
+// that hold such a literal and may keep it, one per line, each with its reason.
+// A file leaves the list when it reads its path from the layout. The repository
+// test fails when a file of the list is not in the tree.
+var devLaunchHostPathAllowed = []string{
+	"cmd/ataniq-desk/conf_linux.go", // the desk reads one fixed path (design R2); untagged, on the desk's closure
+	"internal/activation/record.go", // debt: moves to internal/hostlayout (design R2)
+}
+
+// devLaunchCheckHostPaths is check (7): no non-test Go file outside
+// internal/hostlayout/, in a folder that ./... reads, and not one of allowed,
+// holds a string literal, interpreted or raw, that starts with a path of
+// devLaunchHostPrefixes. A file that does not parse is a problem. Comments and
+// test files are not read. The limit of the check is a path that is built by
+// joining parts or by a constant expression: it is not seen.
+func devLaunchCheckHostPaths(fsys fs.FS, allowed []string) []string {
+	var problems []string
+	err := devLaunchWalkGo(fsys, func(p string, data []byte) {
+		if strings.HasSuffix(p, "_test.go") || inGoSkippedDir(p) || strings.HasPrefix(p, devLaunchHostlayout+"/") || slices.Contains(allowed, p) {
+			return
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, p, data, 0)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: does not parse: %v", p, err))
+			return
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			for _, prefix := range devLaunchHostPrefixes {
+				if strings.HasPrefix(value, prefix) {
+					problems = append(problems, fmt.Sprintf("%s:%d: the literal %q fixes a host path outside internal/hostlayout", p, fset.Position(lit.Pos()).Line, value))
+					break
+				}
+			}
+			return true
+		})
+	})
+	if err != nil {
+		problems = append(problems, "walking the tree: "+err.Error())
+	}
+	return problems
+}
+
 // TestDevLaunchTag holds the checks of the build tag on the repository.
 func TestDevLaunchTag(t *testing.T) {
 	dir := root(t)
@@ -650,6 +709,17 @@ func TestDevLaunchTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, devLaunchCheckWorkflow(files))
+	})
+
+	t.Run("7_no_fixed_host_path_outside_layout", func(t *testing.T) {
+		reportCanaryProblems(t, devLaunchCheckHostPaths(repo, devLaunchHostPathAllowed))
+		// Every file of the list is there, so that a rename or a removal cannot
+		// leave the list behind.
+		for _, p := range devLaunchHostPathAllowed {
+			if _, err := fs.Stat(repo, p); err != nil {
+				t.Errorf("%s is in devLaunchHostPathAllowed and is not in the tree: %v", p, err)
+			}
+		}
 	})
 }
 
@@ -923,6 +993,43 @@ func TestDevLaunchTagWorkflowCheck(t *testing.T) {
 			}
 			if len(got) != 1 || !strings.Contains(got[0], tc.want) {
 				t.Fatalf("problems %q, want exactly one that holds %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDevLaunchTagHostPathCheck(t *testing.T) {
+	lib := func(body string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte("package lib\n\n" + body + "\n")}
+	}
+	for _, tc := range []struct {
+		name    string
+		files   fstest.MapFS
+		allowed []string
+		want    []string // a substring of each problem, in order; none for no problem
+	}{
+		{"empty_tree", fstest.MapFS{}, nil, nil},
+		{"literal_in_a_sample_package", fstest.MapFS{"internal/lib/a.go": lib("const P = \"/etc/ataniq/desk.conf\"")}, nil,
+			[]string{"internal/lib/a.go:3: the literal \"/etc/ataniq/desk.conf\" fixes a host path outside internal/hostlayout"}},
+		{"each_prefix", fstest.MapFS{"internal/lib/a.go": lib("var P = []string{\"/etc/ataniq/a\", \"/usr/lib/ataniq/b\", \"/var/lib/ataniq/c\", \"/run/ataniq/d\"}")}, nil,
+			[]string{"\"/etc/ataniq/a\"", "\"/usr/lib/ataniq/b\"", "\"/var/lib/ataniq/c\"", "\"/run/ataniq/d\""}},
+		{"raw_string", fstest.MapFS{"internal/lib/a.go": lib("const P = `/run/ataniq/sock`")}, nil, []string{"\"/run/ataniq/sock\""}},
+		{"inside_hostlayout", fstest.MapFS{"internal/hostlayout/a.go": lib("const P = \"/etc/ataniq/desk.conf\"")}, nil, nil},
+		{"test_file", fstest.MapFS{"internal/lib/a_test.go": lib("const P = \"/etc/ataniq/desk.conf\"")}, nil, nil},
+		{"allow_listed_file", fstest.MapFS{"cmd/x/conf.go": lib("const P = \"/etc/ataniq/desk.conf\"")}, []string{"cmd/x/conf.go"}, nil},
+		{"comment_only", fstest.MapFS{"internal/lib/a.go": lib("// the file is /etc/ataniq/desk.conf\n/* and /run/ataniq/x */\nconst P = 1")}, nil, nil},
+		{"other_paths_pass", fstest.MapFS{"internal/lib/a.go": lib("var P = []string{\"/etc/passwd\", \"/var/lib/authority-host\", \"/run/user/1000\", \"etc/ataniq\"}")}, nil, nil},
+		{"unparsable_file", fstest.MapFS{"internal/lib/a.go": {Data: []byte("package lib\n\nfunc (\n")}}, nil, []string{"internal/lib/a.go: does not parse"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := devLaunchCheckHostPaths(tc.files, tc.allowed)
+			if len(got) != len(tc.want) {
+				t.Fatalf("problems %q, want %d that hold %q", got, len(tc.want), tc.want)
+			}
+			for i, want := range tc.want {
+				if !strings.Contains(got[i], want) {
+					t.Errorf("problem %d is %q, want one that holds %q", i, got[i], want)
+				}
 			}
 		})
 	}
