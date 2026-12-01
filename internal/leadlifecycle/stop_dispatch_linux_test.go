@@ -1,6 +1,8 @@
 package leadlifecycle
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -218,6 +220,318 @@ func TestStopDispatch(t *testing.T) {
 			t.Fatal("the unindexed unit was stopped")
 		}
 		d.wantStage(l, unitid.Holder, leadregistry.StageGone)
+	})
+
+	// D4: the invocation changes between the SIGTERM and the proof.
+	t.Run("ChangedInvocationBeforeKillRefused", func(t *testing.T) {
+		d, role := lead(t)
+		l, st := d.started(role)
+		name := l.name(unitid.Holder)
+		done := false
+		d.fl.afterSignal = func(n string, sig syscall.Signal) {
+			if done {
+				return
+			}
+			done = true
+			// The name runs again under another invocation.
+			noErr(t, d.fake.PlaceGoFile(dGoDir+name))
+			_, err := d.fake.Start(context.Background(), d.fl.name(name).spec)
+			noErr(t, err)
+		}
+		e, err := d.stop(role)
+		isErr(t, err, ErrStopUnproven)
+		if !errors.Is(err, leadunit.ErrInvocationChanged) && !errors.Is(err, leadunit.ErrUnbound) {
+			t.Fatalf("error %v wraps neither ErrInvocationChanged nor ErrUnbound", err)
+		}
+		wantUnknown(t, e, "unbound-unit")
+		d.wantStage(l, unitid.Holder, leadregistry.StageObserved)
+		cur, err := d.fake.Inspect(context.Background(), name)
+		noErr(t, err)
+		if !cur.Loaded || cur.InvocationID == st.InvocationID {
+			t.Fatalf("the new invocation is not there: %+v", cur)
+		}
+		lastSignal, laterInspect := -1, false
+		for i, c := range d.fl.calls {
+			if c.name != name {
+				continue
+			}
+			if c.op == "signal" {
+				lastSignal = i
+				if c.inv != st.InvocationID {
+					t.Fatalf("a signal named invocation %q, not the recorded %q", c.inv, st.InvocationID)
+				}
+			}
+			if c.op == "inspect" && lastSignal >= 0 && i > lastSignal {
+				laterInspect = true
+			}
+		}
+		if lastSignal < 0 || !laterInspect {
+			t.Fatalf("no inspection followed the refusal (last signal at %d)", lastSignal)
+		}
+		for _, c := range d.fake.CallsOf(leadunit.MethodSignal) {
+			if c.Invocation == cur.InvocationID {
+				t.Fatal("a signal reached the new invocation")
+			}
+		}
+	})
+
+	// D5: the old launch is cleaned up while the successor runs.
+	t.Run("OldCleanupLeavesSuccessor", func(t *testing.T) {
+		d, role := lead(t)
+		l1, st1 := d.started(role)
+		d.launched(l1)
+		l2, st2 := d.started(role)
+		d.launched(l2)
+		n1, n2 := l1.name(unitid.Holder), l2.name(unitid.Holder)
+		d.fake.LeaveControlGroup(n2, true)
+		e, err := d.stop(role)
+		isErr(t, err, ErrStopUnproven)
+		wantUnknown(t, e, "stop-unproven")
+		if e.Shown.State == leadregistry.StateStopped {
+			t.Fatal("the old launch's proof marked the role stopped")
+		}
+		old := d.goneRecords(n1)
+		if len(old) != 1 || !strings.Contains(old[0], `"invocation_id":"`+st1.InvocationID+`"`) {
+			t.Fatalf("the old name's gone records: %v", old)
+		}
+		if got := d.goneRecords(n2); len(got) != 0 {
+			t.Fatalf("the successor was closed as gone: %v", got)
+		}
+		cur := d.wantStage(l2, unitid.Holder, leadregistry.StageObserved)
+		if cur.InvocationID != st2.InvocationID {
+			t.Fatalf("the successor's entry names %q", cur.InvocationID)
+		}
+		d.wantStage(l2, unitid.Workload, leadregistry.StageBound)
+		for _, c := range d.fl.callsNaming(n1) {
+			if c.op == "signal" && c.inv != st1.InvocationID {
+				t.Fatalf("a signal for the old name named invocation %q", c.inv)
+			}
+		}
+		for _, c := range d.fl.callsOf("signal") {
+			if c.name == n2 && c.inv != st2.InvocationID {
+				t.Fatalf("a signal for the successor named invocation %q", c.inv)
+			}
+		}
+	})
+
+	// D6: the daemon died after it wrote requested, before the reply.
+	t.Run("CrashAfterRequestedAsksLauncher", func(t *testing.T) {
+		quiet := func(t *testing.T, d *dRig) {
+			t.Helper()
+			for _, op := range []string{"fence", "inspect", "signal", "observe", "empty"} {
+				if c := d.fl.callsOf(op); len(c) != 0 {
+					t.Fatalf("%s was called: %+v", op, c)
+				}
+			}
+			if c := d.fake.Calls(); len(c) != 0 {
+				t.Fatalf("the manager was called: %+v", c)
+			}
+		}
+		t.Run("not consumed", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.request(l, unitid.Holder)
+			d.restart()
+			d.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+			e, err := d.stop(role)
+			noErr(t, err)
+			d.wantStage(l, unitid.Holder, leadregistry.StageNeverSent)
+			wantStopped(t, e)
+			d.wantOutcome(role, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonNeverSent)
+			quiet(t, d)
+		})
+		t.Run("consumed and never sent", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.request(l, unitid.Holder)
+			d.consume(l)
+			d.restart()
+			e, err := d.stop(role)
+			noErr(t, err)
+			d.wantStage(l, unitid.Holder, leadregistry.StageNeverSent)
+			wantStopped(t, e)
+			d.wantOutcome(role, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonNeverSent)
+			quiet(t, d)
+		})
+		t.Run("sent and loaded", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.run(l, sendLostReply)
+			d.restart()
+			e, err := d.stop(role)
+			noErr(t, err)
+			d.wantStage(l, unitid.Holder, leadregistry.StageGone)
+			wantStopped(t, e)
+			d.wantOutcome(role, leadregistry.OutcomeAdopted, "")
+		})
+		t.Run("sent and never appeared", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.run(l, sendLate)
+			d.restart()
+			e, err := d.stop(role)
+			noErr(t, err)
+			d.wantStage(l, unitid.Holder, leadregistry.StageFenced)
+			wantStopped(t, e)
+			d.wantNoSignal()
+		})
+		t.Run("closed by the launcher", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.request(l, unitid.Holder)
+			d.consume(l)
+			d.fl.close(l.name(unitid.Holder), "refused")
+			d.restart()
+			_, err := d.stop(role)
+			noErr(t, err)
+			d.wantStage(l, unitid.Holder, leadregistry.StageRefused)
+			quiet(t, d)
+		})
+		t.Run("closed as gone while requested fails closed", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.request(l, unitid.Holder)
+			d.consume(l)
+			d.fl.close(l.name(unitid.Holder), "gone")
+			e, err := d.stop(role)
+			isErr(t, err, ErrStopUnproven)
+			wantUnknown(t, e, "stop-unproven")
+			d.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+			quiet(t, d)
+		})
+	})
+
+	// D12: the coordinators of an old lead launch are stopped with it.
+	t.Run("CoordinatorsOfOldLaunchStopped", func(t *testing.T) {
+		d, role := lead(t)
+		coA, coB := dRole(t, "alpha", "feat-a"), dRole(t, "alpha", "feat-b")
+		d.define(coA)
+		d.define(coB)
+		l1, _ := d.started(role)
+		d.launched(l1)
+		a1, stA := d.started(coA)
+		d.launched(a1)
+		b1, stB := d.started(coB)
+		d.launched(b1)
+		// The lead moves on; its coordinators keep the old launch as parent.
+		l2 := d.bind(role)
+		if p := d.entry(a1, unitid.Holder).Parent; p == nil || *p != l1.id {
+			t.Fatalf("the coordinator's entry is not under the old lead launch: %+v", p)
+		}
+		// One coordinator is shown stopped while its entry is open.
+		_, err := d.reg.SetState(coB, leadregistry.StateChange{
+			Epoch: 1, Expected: leadregistry.NoExpectation(), State: leadregistry.StateStopped,
+			Evidence: leadregistry.EvidenceObservation, Reason: leadregistry.Reason{Code: "test"}, Proof: "shown stopped by mistake",
+		})
+		noErr(t, err)
+		e, err := d.stop(role)
+		noErr(t, err)
+		wantStopped(t, e, l1.name(unitid.Holder))
+		d.wantOutcome(role, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonNeverSent)
+		d.wantStage(l2, unitid.Holder, leadregistry.StageBound)
+		for _, c := range []struct {
+			role leadrole.Role
+			l    *dLaunch
+			inv  string
+		}{{coA, a1, stA.InvocationID}, {coB, b1, stB.InvocationID}} {
+			h := d.wantStage(c.l, unitid.Holder, leadregistry.StageGone)
+			if h.InvocationID != c.inv {
+				t.Fatalf("%s: gone for %q, want %q", c.role, h.InvocationID, c.inv)
+			}
+			wantStopped(t, d.get(c.role), c.l.name(unitid.Holder), c.inv)
+		}
+		if got := d.goneRecords(l1.name(unitid.Holder)); len(got) != 1 {
+			t.Fatalf("the old lead launch's gone records: %v", got)
+		}
+		for _, n := range []string{l1.name(unitid.Holder), a1.name(unitid.Holder), b1.name(unitid.Holder)} {
+			if d.fake.Loaded(n) {
+				t.Fatalf("%s is still loaded", n)
+			}
+		}
+	})
+
+	t.Run("ManagedNeverReadsDescription", func(t *testing.T) {
+		d, role := lead(t)
+		l, st := d.started(role)
+		// Every state the handles return says it is foreign, whatever the unit
+		// is; an unindexed unit says it is ours.
+		d.fl.scramble = func(s leadunit.State) leadunit.State {
+			s.SetDescription("not ours at all")
+			s.Ours, s.Epoch, s.Intent = false, 999, "zzz"
+			return s
+		}
+		stray := d.unindexed(l, fmt.Sprintf("ataniq lead epoch=%d intent=%s", l.id.Epoch, l.id.Intent))
+		e, err := d.stop(role)
+		noErr(t, err)
+		wantStopped(t, e, l.name(unitid.Holder), st.InvocationID)
+		d.wantStage(l, unitid.Holder, leadregistry.StageGone)
+		if got := d.namedBy(eq(stray)); len(got) != 0 {
+			t.Fatalf("calls name the unindexed unit: %v", got)
+		}
+	})
+
+	t.Run("LegacyNameZeroSignalsInManaged", func(t *testing.T) {
+		d, role := lead(t)
+		l, _ := d.started(role)
+		legacy := role.UnitName()
+		noErr(t, d.fake.AddForeign(legacy, fmt.Sprintf("ataniq lead epoch=%d intent=%s", l.id.Epoch, l.id.Intent)))
+		_, err := d.stop(role)
+		noErr(t, err)
+		d.reconcile()
+		if got := d.namedBy(func(s string) bool { return strings.HasPrefix(s, "ataniq-lead-") }); len(got) != 0 {
+			t.Fatalf("calls name a legacy unit: %v", got)
+		}
+		if !d.fake.Loaded(legacy) {
+			t.Fatal("the legacy unit was stopped")
+		}
+	})
+
+	t.Run("UnboundInspectionZeroSignals", func(t *testing.T) {
+		t.Run("fence", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.run(l, sendLostReply)
+			name := l.name(unitid.Holder)
+			d.fl.refuseUnbound("fence", name)
+			e, err := d.stop(role)
+			isErr(t, err, leadunit.ErrUnbound)
+			isErr(t, err, ErrStopUnproven)
+			wantUnknown(t, e, "unbound-unit")
+			d.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+			d.wantNoSignal()
+		})
+		t.Run("signal", func(t *testing.T) {
+			d, role := lead(t)
+			l, _ := d.started(role)
+			name := l.name(unitid.Holder)
+			d.fl.refuseUnbound("signal", name)
+			e, err := d.stop(role)
+			isErr(t, err, leadunit.ErrUnbound)
+			isErr(t, err, ErrStopUnproven)
+			wantUnknown(t, e, "unbound-unit")
+			d.wantStage(l, unitid.Holder, leadregistry.StageObserved)
+			if c := d.fl.callsOf("signal"); len(c) != 1 {
+				t.Fatalf("%d signal attempts, want the one that was refused: %+v", len(c), c)
+			}
+			if c := d.fake.CallsOf(leadunit.MethodSignal); len(c) != 0 {
+				t.Fatalf("%d signals reached the manager", len(c))
+			}
+			if !d.fake.Loaded(name) {
+				t.Fatal("the unit was stopped")
+			}
+		})
+	})
+
+	t.Run("LauncherUnavailableUnproven", func(t *testing.T) {
+		d, role := lead(t)
+		l, _ := d.started(role)
+		d.fl.setUnavailable("inspect", -1)
+		e, err := d.stop(role)
+		isErr(t, err, ErrStopUnproven)
+		isErr(t, err, leadunit.ErrUnavailable)
+		wantUnknown(t, e, "stop-unproven")
+		d.wantStage(l, unitid.Holder, leadregistry.StageObserved)
+		d.wantNoSignal()
 	})
 
 	t.Run("BoundEntryNeverAsked", func(t *testing.T) {
