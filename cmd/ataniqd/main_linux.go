@@ -79,6 +79,12 @@ type app struct {
 	signals <-chan os.Signal
 	// newManager builds the unit manager of the daemon.
 	newManager func(ctx context.Context) (leadunit.Manager, error)
+
+	// The seams of managed mode. Each is nil in production and read through
+	// one accessor that falls back to the real function, so a test counts
+	// its calls. readManagedConfig reads the managed configuration
+	// (managedConfigReader, managed_config_linux.go).
+	readManagedConfig func(path string) (managedConfig, error)
 }
 
 func main() {

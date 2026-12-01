@@ -39,7 +39,8 @@ is not a clean absolute path, and otherwise at exit 10 with the line
 `ataniqd run: managed-not-ready: this build does not run managed leads yet;
 nothing was read`. So the daemon stays read-only in every build: managed mode
 will make it manage leads only once a later change composes it and the owner
-has signed the activation record.
+has signed the activation record (see [the managed configuration and the
+activation record](#the-managed-configuration-and-the-activation-record)).
 
 **The exception is canary mode.** In a build with the `ataniq_canary` tag, and
 only under `ataniqd run --canary CONFIG`, the daemon serves five more
@@ -309,6 +310,40 @@ when the daemon goes away keeps running. A SIGKILL or a crash skips all of it;
 the kernel releases the locks, and a socket file may stay behind, which the
 next daemon removes after it holds both locks. A lock file that stays behind is
 no obstacle: the lock is the `flock`, not the file.
+
+## The managed configuration and the activation record
+
+No build runs managed mode yet: `run --managed CONFIG` is refused before it
+reads anything (see [what this is and is not](#what-this-is-and-is-not)). This
+section describes the file the managed daemon will read.
+
+### The managed configuration
+
+CONFIG is one JSON object of at most 16 KiB, valid UTF-8, with nothing after
+it. Every member is given exactly once: a duplicate, an unknown or a missing
+member is refused, and so is a value of the wrong JSON type. A refusal names the
+member and the rule it breaks, never the value. The config holds only what is
+particular to the host; the fixed paths (the activation record and its files,
+the executables, the sockets, the desk map and the seat pin file) are the
+build's own and are never named by the config or by a flag.
+
+| Member | Rule |
+| --- | --- |
+| `version` | The integer `1`. |
+| `state_dir`, `runtime_dir` | Clean absolute paths, not `/`, different from each other, and neither under the other. |
+| `daemon_uid`, `home_uid` | JSON integers from 1 to 4294967294 in canonical form (no sign, fraction, exponent or leading zero), different from each other. |
+| `instance` | `{"authority": 64 lower hex, "incarnation": 32 lower hex}`: the daemon's own, as `ataniqd identity export` prints them. |
+| `home` | `{"public_key", "ledger", "log_id"}`: `public_key` is the 64 lower hex of the 32 raw bytes of the home's Ed25519 key, as `ataniq-home pins` prints it, and must be a valid key; `ledger` is `{"authority": 64 lower hex, "store": token, "incarnation": 32 lower hex, "ledger_id": 32 lower hex}`; `log_id`, a token, may be absent, since the home makes its launch log only after the first activation record. A token is 1 to 128 printable ASCII characters without a space. |
+| `witness` | `{"public_key": 64 lower hex of a valid Ed25519 key, "slot": {"witness", "authority", "store"}, "slot_epoch": a canonical decimal string of at least 1}`. Each member of `slot` is printable ASCII (the space included) within the witness length limit, the home's own rule. |
+| `seat_gate` | Optional: `{"address", "origin"}`. `address` is one IP address of the host and a port (no wildcard, host name or zero port), written in canonical form; `origin` is `https://` and a lower-case domain name, in canonical form (no port, path, query or fragment). |
+
+The reader opens the file from `/` one folder at a time from descriptors,
+without following a link. Every folder on the way and the file must be owned by
+root (UID 0 and GID 0) and not writable by group or others; the file must be a
+regular file with one link. The config's state folder must not hold the root
+marker of a scratch or canary root (`scratch-root.json` or `canary-root.json`,
+whatever its kind); a place of the marker that cannot be checked is a refusal
+too. Managed mode never runs as root, and runs only as `daemon_uid`.
 
 ## The owner channel (tagged build only)
 

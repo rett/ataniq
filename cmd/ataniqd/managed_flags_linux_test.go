@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -17,12 +18,14 @@ import (
 )
 
 // managedRig is a test app for run --managed: temporary XDG folders that must
-// stay empty, a config file in a temporary tree that must stay unchanged, and
-// a count of every call that would read or make something.
+// stay empty, a valid config file in a temporary tree that must stay
+// unchanged, and a count of every call that would read or make something.
 type managedRig struct {
 	*testApp
 	base, xdgState, xdgRuntime, config string
 	managerCalls                       int
+	// seamCalls counts the calls of every seam of managed mode, by name.
+	seamCalls map[string]int
 }
 
 func newManagedRig(t *testing.T) *managedRig {
@@ -35,7 +38,7 @@ func newManagedRig(t *testing.T) *managedRig {
 		}
 	}
 	r.config = filepath.Join(base, "etc", "managed.json")
-	if err := os.WriteFile(r.config, []byte(sampleManagedConfig), 0o600); err != nil {
+	if err := os.WriteFile(r.config, []byte(goldenConfig()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.testApp = newTestApp(t, map[string]string{
@@ -45,12 +48,13 @@ func newManagedRig(t *testing.T) *managedRig {
 		r.managerCalls++
 		return r.fake, nil
 	}
+	r.seamCalls = map[string]int{}
+	r.readManagedConfig = func(string) (managedConfig, error) {
+		r.seamCalls["readManagedConfig"]++
+		return managedConfig{}, errors.New("the test's config reader")
+	}
 	return r
 }
-
-// sampleManagedConfig is a managed configuration of made-up values. Nothing in
-// this file reads it: it is there so that a run that read it could be seen.
-const sampleManagedConfig = `{"version":1,"state_dir":"/var/tmp/managed-state","runtime_dir":"/run/user/4242/managed"}` + "\n"
 
 // managedTree is a listing of every entry below base: its path, its mode and, for
 // a file, the SHA-256 of its bytes, for a link its target.
@@ -97,6 +101,11 @@ func (r *managedRig) untouched(t *testing.T, before []string) {
 	t.Helper()
 	if r.managerCalls != 0 {
 		t.Errorf("the manager factory was called %d times", r.managerCalls)
+	}
+	for name, n := range r.seamCalls {
+		if n != 0 {
+			t.Errorf("the seam %s was called %d times", name, n)
+		}
 	}
 	if r.out.Len() != 0 {
 		t.Errorf("stdout %q", r.out.String())
