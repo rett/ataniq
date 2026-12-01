@@ -1,0 +1,159 @@
+//go:build linux && ataniq_devlaunch
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"ataniq/internal/activation"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadunit"
+)
+
+// The banner of the dev launch mode. This file, built only with the dev launch
+// tag, holds the one place that builds the value a daemon serves in its hello
+// and status results (clientapi.DevLaunch) and the loud log line that goes with
+// it; a release build has no code that builds the value
+// (devlaunch_off_linux.go is its counterpart and holds no more than a stub).
+
+const (
+	// devLaunchPrefix is the journal's warning priority: systemd reads a <N>
+	// prefix on a line of a unit's standard error.
+	devLaunchPrefix = "<4>ataniqd: "
+	// devLaunchEvery is how often the banner line is written again.
+	devLaunchEvery = 10 * time.Minute
+)
+
+// devLaunchBegin is the setter. It builds the banner from the verified dev
+// waiver st holds, sets cfg.DevLaunch to it, writes the start line and the
+// banner line to cfg.Log and starts a goroutine that writes the banner line
+// again every 10 minutes. The returned stop ends the goroutine and returns only
+// after it has ended; it is safe to call more than once, and no line is
+// written after it returns.
+//
+// It refuses, with an error that names the reason and changes nothing (cfg is
+// untouched, nothing is written, nothing is started), a state that is not a
+// complete Valid one, a nil cfg.Log (the lines must go somewhere), a cfg that
+// already has a banner, a clock at or after the waiver's end and a banner that
+// does not validate. It reads the state it is given and nothing else: the
+// caller reads the waiver once, at the daemon's start, so that a renewal shows
+// after a restart; it opens no file or socket and starts no process.
+//
+// It has no caller yet: the dev build's run --managed calls it before
+// leaddaemon.Run, refuses the run on its error and defers stop.
+func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), err error) {
+	if cfg == nil {
+		return nil, errors.New("devlaunch-banner: no daemon configuration")
+	}
+	switch {
+	case st.Status == activation.Off:
+		return nil, errors.New("devlaunch-waiver: off")
+	case st.Status != activation.Valid:
+		return nil, errors.New("devlaunch-waiver: invalid " + leaddaemon.SafeText(devLaunchReason(st)))
+	case st.Verified == nil:
+		return nil, errors.New("devlaunch-waiver: invalid the reader returned no verified waiver")
+	case cfg.Log == nil:
+		return nil, errors.New("devlaunch-banner: no log to write the lines to")
+	case cfg.DevLaunch != nil:
+		return nil, errors.New("devlaunch-banner: the configuration already has a banner")
+	}
+	var clock leadunit.Clock = leadunit.SystemClock{}
+	if cfg.Clock != nil {
+		clock = cfg.Clock
+	}
+	banner, reason, err := devLaunchBanner(st.Verified)
+	if err != nil {
+		return nil, err
+	}
+	now := clock.Now()
+	if !now.Before(banner.NotAfter) {
+		return nil, errors.New("devlaunch-waiver: expired")
+	}
+	if err := banner.Validate(); err != nil {
+		return nil, fmt.Errorf("devlaunch-banner: %w", err)
+	}
+
+	own := banner.Clone()
+	cfg.DevLaunch = banner.Clone()
+	log := cfg.Log
+	log.Write([]byte(devLaunchPrefix + hostlayout.StartLine() + "\n"))
+	log.Write([]byte(devLaunchLine(*own, reason, now)))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if clock.Sleep(ctx, devLaunchEvery) != nil || ctx.Err() != nil {
+				return
+			}
+			log.Write([]byte(devLaunchLine(*own, reason, clock.Now())))
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(cancel)
+		<-done
+	}, nil
+}
+
+// devLaunchReason is the reason of a state that is not Valid, the word and
+// detail of the refusal that made it.
+func devLaunchReason(st activation.State) string {
+	if st.Reason == nil {
+		return "no reason given"
+	}
+	if st.Reason.Detail != "" {
+		return st.Reason.Detail
+	}
+	return string(st.Reason.Reason)
+}
+
+// devLaunchBanner builds the value from a verified waiver, and returns the
+// waiver's reason beside it: the reason is for the log line and is not on the
+// wire. It is the one function of the package that reads a waiver member.
+func devLaunchBanner(v *activation.Verified) (clientapi.DevLaunch, string, error) {
+	words, err := digestWords(v.Digest)
+	if err != nil {
+		return clientapi.DevLaunch{}, "", fmt.Errorf("devlaunch-banner: %w", err)
+	}
+	notAfter, err := time.Parse(devLaunchTimeLayout, v.Record.Waiver.NotAfter)
+	if err != nil {
+		return clientapi.DevLaunch{}, "", errors.New("devlaunch-waiver: invalid not_after")
+	}
+	projects := make([]string, 0, len(v.Record.Scope))
+	for _, s := range v.Record.Scope {
+		projects = append(projects, s.Project)
+	}
+	slices.Sort(projects)
+	return clientapi.DevLaunch{
+		WaiverSHA256: v.Digest,
+		Words:        words,
+		NotAfter:     notAfter.UTC(),
+		Epoch:        v.Record.ActivationEpoch,
+		Projects:     slices.Compact(projects),
+	}, v.Record.Waiver.Reason, nil
+}
+
+// devLaunchTimeLayout is the waiver's time form, the 20 bytes of the wire.
+const devLaunchTimeLayout = "2006-01-02T15:04:05Z"
+
+// devLaunchLine is the banner line for the clock's time now, with its journal
+// priority and its LF, in one string for one Write. H is the whole hours to the
+// waiver's end, rounded down; once now is at or after it the line says
+// expired.
+func devLaunchLine(b clientapi.DevLaunch, reason string, now time.Time) string {
+	left := "(expired)"
+	if rest := b.NotAfter.Sub(now); rest > 0 {
+		left = fmt.Sprintf("(%d h left)", int64(rest/time.Hour))
+	}
+	return fmt.Sprintf("%sDEV LAUNCH MODE: unqualified, no signed go. Waiver %s epoch %d expires %s %s. Reason: %s\n",
+		devLaunchPrefix, b.Words, b.Epoch, b.NotAfter.UTC().Format(devLaunchTimeLayout), left, leaddaemon.SafeText(reason))
+}
