@@ -313,6 +313,12 @@ func (r *stopRun) resolveRequested(ctx context.Context, ent leadregistry.Dispatc
 		r.fail("stop-unproven", ent.Name, "the launcher was not asked: "+words(err), err)
 		return ent, nil
 	}
+	if a.closed == "never-sent" && a.sent {
+		// The launcher's ledger refuses this record: a reply that says it
+		// proves nothing, and the name is not closed here.
+		r.fail("stop-unproven", ent.Name, "the launcher's record of the name is sent and closed never-sent", nil)
+		return ent, nil
+	}
 	if a.closed != "" {
 		stage, ok := map[string]leadregistry.DispatchStage{
 			"fenced": leadregistry.StageFenced, "never-sent": leadregistry.StageNeverSent, "refused": leadregistry.StageRefused,

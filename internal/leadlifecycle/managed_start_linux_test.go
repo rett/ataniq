@@ -605,6 +605,30 @@ func TestManagedStart(t *testing.T) {
 			m.wantOutcome(role, leadregistry.OutcomeFailed, "")
 			wantStopped(t, e, "started no unit")
 		})
+		t.Run("a contradictory record leaves the launch uncertain", func(t *testing.T) {
+			// A name closed never-sent was not sent: the launcher's own
+			// ledger refuses the record, so the reply proves nothing.
+			for _, c := range []struct {
+				name           string
+				consumed, sent bool
+				closed         string
+			}{
+				{"sent and closed never-sent", true, true, "never-sent"},
+				{"sent and not closed", true, true, ""},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					m, role := lead(t)
+					m.fl.setFailure("start", errors.New("launcher refused"))
+					m.fl.consumedAs = func(string) (bool, bool, string) { return c.consumed, c.sent, c.closed }
+					e, err := m.start(m.req(role))
+					isErr(t, err, ErrLaunchUncertain)
+					l := m.launchOf(m.home.last())
+					m.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+					m.wantOutcome(role, leadregistry.OutcomePending, "")
+					wantUnknown(t, e, "launch-unproven")
+				})
+			}
+		})
 		t.Run("consumed and sent with an error", func(t *testing.T) {
 			m, role := lead(t)
 			m.setHow(sendSentFails)

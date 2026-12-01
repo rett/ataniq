@@ -98,6 +98,9 @@ type fakeLauncher struct {
 	// onStart is the launcher's start-holder behind a handle's Start: the
 	// launch's line and the holder's name. Nil starts nothing.
 	onStart func(line []byte, name string) (leadunit.State, error)
+	// consumedAs, when set, answers every Consumed call in place of the
+	// names' record: a reply a launcher's own ledger would not hold.
+	consumedAs func(name string) (consumed, sent bool, closed string)
 }
 
 func newFakeLauncher(t *testing.T, fake *leadunit.Fake) *fakeLauncher {
@@ -230,6 +233,10 @@ func (f *fakeLauncher) Launch(binding []byte) (LaunchUnits, error) {
 func (f *fakeLauncher) Consumed(ctx context.Context, name string) (consumed, sent bool, closed string, err error) {
 	if err := f.log(lcall{op: "consumed", name: name}); err != nil {
 		return false, false, "", err
+	}
+	if as := f.consumedAs; as != nil {
+		c, s, cl := as(name)
+		return c, s, cl, nil
 	}
 	if n := f.name(name); n != nil {
 		f.mu.Lock()
