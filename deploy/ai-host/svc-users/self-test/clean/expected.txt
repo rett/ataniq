@@ -110,11 +110,13 @@
   | sockunit FileDescriptorName ataniq-desk
   | polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
   | yama 2
-unjudged: this build has no judge of: accounts paths units, so its clean result covers only what it judges
+unjudged: this build has no judge of: paths units, so its clean result covers only what it judges
 == shape of the listing
 check: 109 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed
+== accounts and groups (N2 section 4.1)
+check: 2 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members
 == summary
 findings: 0; stops: 0
 result: clean: the service-user layout holds on this host, as far as this check looks

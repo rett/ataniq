@@ -1,0 +1,4 @@
+finding: DuplicateUID: ataniqd has user number 989, which agent has too
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

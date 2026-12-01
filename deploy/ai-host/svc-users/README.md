@@ -125,10 +125,140 @@ with `#` are ignored):
 listing `--check` would make if the folder DIR were `/` (it refuses `/` itself);
 the tests use it on trees they make.
 
+## What the check looks at
+
+### Accounts and groups (section 4.1)
+
+The accounts are `ataniq-home` (the home), `ataniqd` (the daemon), and for each
+project `ataniq-hNN` (its holder) and `ataniq-wNN` (its workload), the two
+digits NN pairing them. The groups are `ataniq-homegate`, `ataniq-launch` and
+`ataniq-desk`, and each account's own group. Desk accounts (`ataniq-desk-*`) are
+checked here only for the groups they are in: their shell, keys and session
+rules are the desk kit's.
+
+A group's members are its member list plus every account whose primary group is
+that group. The check refuses:
+
+- an account whose number another account has (DuplicateUID), or whose own group
+  shares its number with another group (DuplicateGID);
+- a number in the range systemd gives to dynamic users, 61184 to 65519, or
+  outside the system range that `login.defs` names (101 to 999 when it names
+  none), or 0;
+- a number inside any `/etc/subuid` range, or a group number inside any
+  `/etc/subgid` range;
+- a login shell other than `nologin` or `false`; a password field other than `*`
+  or `!`; lingering;
+- a missing `ataniq-home` or `ataniqd`; a holder without its workload or the
+  reverse (no pair at all is only a note: root adds projects later); another
+  account that starts with `ataniq`;
+- a primary group that is not the account's own;
+- the daemon outside `ataniq-homegate` or `ataniq-launch`, or in any other
+  group; anyone but the daemon in those two groups; any account but a desk
+  account in `ataniq-desk`; the daemon in a holder's or a workload's group; a
+  holder in a workload's group or in the daemon's; anyone but the owner in the
+  group of `ataniq-home`, the daemon, a holder or a workload; a service or desk
+  account in `wheel`, `sudo` or `admin`; any other group a service account is
+  in.
+
 ## What each finding means
 
 Each step is prose: the check never gives a command to paste. Use your
 distribution's account and group tools, as root, and check again.
+
+**1. DuplicateUID.** Two accounts share a user number, so each can read the
+other's files and signal the other's processes. Give the service account a
+number nobody else has, in the system range, then make the files and folders it
+owns its own again (their owner is a number, and does not move with the
+account).
+
+**2. DuplicateGID.** A group of the managed path shares its group number with
+another group, so the two groups' members are one in the eyes of every file.
+Give the group of the managed path a number nobody else has, and make its files
+and folders its own again.
+
+**3. UIDInDynamicRange.** The number lies in 61184 to 65519, which systemd may
+hand to a dynamic user of a unit, so a unit could run as the same number. Move
+the account to a number in the system range, and make what it owns its own
+again.
+
+**4. UIDOutsideSystemRange.** The account is root (0), or its number lies
+outside the system range of `login.defs` (101 to 999 when it names none), so a
+tool that sorts accounts by range treats it as a login user. Move the account
+into the system range.
+
+**5. SubuidOverlap.** The account's number, or its group number, lies inside a
+range of `/etc/subuid` or `/etc/subgid`, which hands that number to another
+user's containers. Shrink or move that range (the range, not the account), or
+move the account out of it.
+
+**6. ServiceAccountHasShell.** The account has a login shell. Set it to
+`/usr/sbin/nologin`, or to `/bin/false` or another of the shells the check
+accepts, so nothing can log in as it.
+
+**7. ServiceAccountHasPassword.** The password field is neither `*` nor `!`: it
+is a hash (a locked hash `!$...` too), empty, or the account has no shadow entry
+at all. Lock the account so no password can ever open it: the field `*` or `!`.
+
+**8. LingerOn.** The account is set to linger, so systemd keeps a user manager
+of its own running for it, outside the system units this layout expects. Turn
+lingering off for it and remove its entry in the lingering folder.
+
+**9. ServiceAccountMissing.** `ataniq-home` or `ataniqd` does not exist. Create
+it as a locked system account of its own, as the install steps say.
+
+**10. HolderWithoutWorkload.** A project has an `ataniq-hNN` without its
+`ataniq-wNN`, or the reverse. Create the missing one, or remove the other: root
+adds and removes a project's pair together.
+
+**11. UnknownServiceAccount.** An account whose name starts with `ataniq` is
+none of the accounts of this layout. Remove it or rename it, so every account of
+the prefix is accounted for.
+
+**12. PrimaryGroupNotOwn.** The account's primary group is not its own group of
+the same name (or that group does not exist). Make the account's primary group
+its own.
+
+**13. DaemonGroupMissing.** `ataniqd` is not a member of `ataniq-homegate` or of
+`ataniq-launch`, or one of those groups does not exist. Create the group, and add
+`ataniqd` to it.
+
+**14. DeskGroupMissing.** The group `ataniq-desk` does not exist. Create it; its
+members are the desk accounts.
+
+**15. DaemonInDeskGroup.** An account that is not a desk account is in
+`ataniq-desk`, the daemon above all: the group gives access to the desk socket's
+folder. The same finding names the daemon in the own group of a desk account
+(`ataniq-desk-NAME`), which only that account may be in. Take the account out of
+that group.
+
+**16. DaemonInHolderGroup.** The daemon is a member of a holder's or a workload's
+group. Take it out of that group.
+
+**17. HolderInWorkloadGroup.** A holder account is a member of a workload's group
+or of the daemon's group. Take it out of that group.
+
+**18. HomegateExtraMember.** An account other than `ataniqd` is in
+`ataniq-homegate`, which gives access to the home's gate socket. Take it out of
+that group.
+
+**19. LaunchGroupExtraMember.** An account other than `ataniqd` is in
+`ataniq-launch`, which gives access to the launcher's broker socket. Take it out
+of that group.
+
+**20. ServiceAccountInSudoGroup.** A service or desk account is in `wheel`,
+`sudo` or `admin`. Take it out of that group: no service account has a sudo
+route.
+
+**21. ServiceGroupExtraMember.** An account other than the owner is a member of
+the group of `ataniq-home`, of the daemon, of a holder or of a workload (a
+workload in a holder's group, or a desk account in any of them), or of the own
+group of a desk account (`ataniq-desk-NAME`), which only the account of that
+name may be in. Take it out of that group.
+
+**22. ServiceAccountExtraGroups.** A service or desk account is a member of a
+group the layout does not give it: the daemon has exactly `ataniq-homegate` and
+`ataniq-launch` beside its own, the others none (a desk account has
+`ataniq-desk`). Take it out of that group.
 
 **46. ListingLineUnparsed (stop).** A line of the listing has a shape this check
 does not know, so it could not read the host whole. Read the line it names. If

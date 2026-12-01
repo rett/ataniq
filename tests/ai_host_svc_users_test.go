@@ -42,6 +42,28 @@ type svcUsersCase struct {
 // self-test/ is named here by exactly one of them (TestAiHostSvcUsers/
 // EveryKindHasACase checks that), and each trips its kind alone.
 var svcUsersCases = []svcUsersCase{
+	{"DuplicateUID", "DuplicateUID", false, []string{"duplicate-uid", "duplicate-uid-with-user"}},
+	{"DuplicateGID", "DuplicateGID", false, []string{"duplicate-gid"}},
+	{"UIDInDynamicRange", "UIDInDynamicRange", false, []string{"uid-in-dynamic-range"}},
+	{"UIDOutsideSystemRange", "UIDOutsideSystemRange", false, []string{"uid-outside-system-range"}},
+	{"SubuidOverlap", "SubuidOverlap", false, []string{"subuid-overlap", "subgid-overlap"}},
+	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell"}},
+	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing"}},
+	{"LingerOn", "LingerOn", false, []string{"linger-on"}},
+	{"ServiceAccountMissing", "ServiceAccountMissing", false, []string{"service-account-missing"}},
+	{"HolderWithoutWorkload", "HolderWithoutWorkload", false, []string{"holder-without-workload"}},
+	{"UnknownServiceAccount", "UnknownServiceAccount", false, []string{"unknown-service-account"}},
+	{"PrimaryGroupNotOwn", "PrimaryGroupNotOwn", false, []string{"primary-group-not-own"}},
+	{"DaemonGroupMissing", "DaemonGroupMissing", false, []string{"daemon-group-missing"}},
+	{"DeskGroupMissing", "DeskGroupMissing", false, []string{"desk-group-missing"}},
+	{"DaemonInDeskGroup", "DaemonInDeskGroup", false, []string{"daemon-in-desk-group", "daemon-in-desk-own-group"}},
+	{"DaemonInHolderGroup", "DaemonInHolderGroup", false, []string{"daemon-in-holder-group"}},
+	{"HolderInWorkloadGroup", "HolderInWorkloadGroup", false, []string{"holder-in-workload-group"}},
+	{"HomegateExtraMember", "HomegateExtraMember", false, []string{"homegate-extra-member"}},
+	{"LaunchGroupExtraMember", "LaunchGroupExtraMember", false, []string{"launch-group-extra-member"}},
+	{"ServiceAccountInSudoGroup", "ServiceAccountInSudoGroup", false, []string{"service-account-in-sudo-group"}},
+	{"ServiceGroupExtraMember", "ServiceGroupExtraMember", false, []string{"service-group-extra-member", "desk-own-group-extra-member"}},
+	{"ServiceAccountExtraGroups", "ServiceAccountExtraGroups", false, []string{"service-account-extra-groups"}},
 	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
 	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing"}},
 	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
@@ -207,6 +229,7 @@ func TestAiHostSvcUsers(t *testing.T) {
 			}
 		})
 	}
+	t.Run("NoPairIsANote", svcUsersNoPairIsANote)
 	t.Run("TreeListing", svcUsersTreeListing)
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
@@ -404,6 +427,16 @@ func svcUsersCleanFixturePasses(t *testing.T) {
 	check("from another folder", out, code)
 }
 
+// A host with no project yet has no pair of accounts: that is a note, and the
+// run is clean.
+func svcUsersNoPairIsANote(t *testing.T) {
+	svcUsersUnprivileged(t)
+	out, code := svcUsersCaseRun(t, "no-pair")
+	if code != 0 || !strings.Contains(out, "\nnote: no project pair (an ataniq-hNN and an ataniq-wNN) yet: root adds one when a project is added\n") || len(svcUsersKinds(out)) != 0 {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
 // The self-test, the one case and the tree listing write nothing: the kit's
 // folder is unchanged and the run's TMPDIR stays empty.
 func svcUsersSelfTestWritesNothing(t *testing.T) {
@@ -459,7 +492,7 @@ func svcUsersEveryKindHasACase(t *testing.T) {
 	svcUsersUnprivileged(t)
 	_, stops, order := svcUsersKindTable(t)
 	tripped := map[string]bool{}
-	named := map[string]bool{"clean": true}
+	named := map[string]bool{"clean": true, "no-pair": true}
 	for _, sc := range svcUsersCases {
 		if _, ok := stops[sc.kind]; !ok {
 			t.Errorf("subtest %s names the kind %s, which the script does not have", sc.name, sc.kind)

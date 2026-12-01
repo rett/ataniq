@@ -1,0 +1,2 @@
+- pwclass ataniq-w01 bang
++ pwclass ataniq-w01 hash

@@ -137,7 +137,29 @@ fi
 # NUMBER|finding or stop|KIND|the owner's step in prose. The number is the
 # step of README.md that says the same at length. The steps never hold a
 # command to paste.
-KIND_TABLE='46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
+KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as another account, so the two can read each other'\''s files and signal each other'\''s processes. Give the service account a number nobody else has, in the system range, and make its files and folders its own again.
+2|finding|DuplicateGID|a group of the managed path has the same group number as another group, so the two groups'\'' members are one in the eyes of every file. Give the group a number nobody else has.
+3|finding|UIDInDynamicRange|a service account has a number in the range systemd hands out to dynamic users (61184 to 65519), where a unit with DynamicUser may be given the same number. Move the account to a number in the system range.
+4|finding|UIDOutsideSystemRange|a service account is root (number 0) or has a number outside the system range that login.defs names (101 to 999 when it names none), so a tool that sorts accounts by range treats it as a login user. Move it into the system range.
+5|finding|SubuidOverlap|a service account'\''s number or its group number lies inside a range of /etc/subuid or /etc/subgid, which hands that number to another user'\''s containers. Shrink or move the range, or move the account.
+6|finding|ServiceAccountHasShell|a service account has a login shell. Set its shell to nologin, so nothing can log in as it.
+7|finding|ServiceAccountHasPassword|a service account has a password field that is neither * nor ! (a hash, an empty field, or no shadow entry at all). Lock it, so no password can ever open it.
+8|finding|LingerOn|a service account is set to linger, so systemd keeps a user manager of its own running. Turn lingering off for it.
+9|finding|ServiceAccountMissing|ataniq-home or ataniqd does not exist. Create the account, as the install steps say.
+10|finding|HolderWithoutWorkload|a project has a holder account without its workload account, or the reverse (the two numbers NN pair them). Create the missing one, or remove the other.
+11|finding|UnknownServiceAccount|an account has a name that starts with ataniq and is none of the accounts of this layout. Remove it, or rename it, so every account of the prefix is accounted for.
+12|finding|PrimaryGroupNotOwn|a service account'\''s primary group is not its own group of the same name. Make the account'\''s primary group its own.
+13|finding|DaemonGroupMissing|ataniqd is not a member of ataniq-homegate or of ataniq-launch, or one of those groups does not exist. Create the group and add ataniqd to it.
+14|finding|DeskGroupMissing|the group ataniq-desk does not exist. Create it.
+15|finding|DaemonInDeskGroup|an account that is not a desk account (the daemon above all) is in ataniq-desk, or the daemon is in the own group of a desk account. Take it out of that group.
+16|finding|DaemonInHolderGroup|the daemon is in the group of a holder or a workload. Take it out of that group.
+17|finding|HolderInWorkloadGroup|a holder account is in the group of a workload, or in the daemon'\''s group. Take it out of that group.
+18|finding|HomegateExtraMember|an account other than ataniqd is in ataniq-homegate. Take it out of that group.
+19|finding|LaunchGroupExtraMember|an account other than ataniqd is in ataniq-launch. Take it out of that group.
+20|finding|ServiceAccountInSudoGroup|a service or desk account is in wheel, sudo or admin. Take it out of that group.
+21|finding|ServiceGroupExtraMember|an account other than the owner is a member of the group of ataniq-home, of the daemon, of a holder or of a workload, or of the own group of a desk account. Take it out of that group.
+22|finding|ServiceAccountExtraGroups|a service or desk account is a member of a group that the layout does not give it. Take it out of that group: the daemon has exactly ataniq-homegate and ataniq-launch, the others none.
+46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
 47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
 48|stop|DuplicateName|a name is twice in /etc/passwd or in /etc/group, so what each record says is ambiguous. Make every name appear once.
 49|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not parse a line of /etc/passwd, /etc/group, /etc/subuid or /etc/subgid. Run it as root, and fix the path or the line it names.
@@ -703,6 +725,152 @@ judge_unseen() {
   '
 }
 
+# judge_accounts LISTING: the accounts and groups of N2 section 4.1.
+judge_accounts() {
+  printf '%s\n' "$1" | awk '
+    function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
+    function finding(kind, msg) { print "finding: " kind ": " clean(msg); nfind++; kinds[kind] = 1 }
+    function acclass(n) {
+      if (n == "ataniq-home") return "home"
+      if (n == "ataniqd") return "daemon"
+      if (n ~ /^ataniq-h[0-9][0-9]$/) return "holder"
+      if (n ~ /^ataniq-w[0-9][0-9]$/) return "workload"
+      if (n ~ /^ataniq-desk-./) return "desk"
+      if (n ~ /^ataniq/) return "unknown"
+      return ""
+    }
+    function service(c) { return c == "home" || c == "daemon" || c == "holder" || c == "workload" }
+    function gclass(g) {
+      if (g == "ataniq-homegate") return "homegate"
+      if (g == "ataniq-launch") return "launch"
+      if (g == "ataniq-desk") return "desk"
+      if (g == "wheel" || g == "sudo" || g == "admin") return "sudo"
+      if (g == "ataniqd") return "daemon"
+      if (g == "ataniq-home") return "home"
+      if (g ~ /^ataniq-h[0-9][0-9]$/) return "holder"
+      if (g ~ /^ataniq-w[0-9][0-9]$/) return "workload"
+      if (g ~ /^ataniq-desk-./) return "deskown"
+      if (g ~ /^ataniq/) return "other"
+      return ""
+    }
+    # members G fills MM[1..NM] with the members of group G: its member list,
+    # then every account whose primary group number is the group number.
+    function members(g,   n, i, a, p, ms) {
+      NM = 0
+      split("", MM)
+      n = split(gmem[g], a, ",")
+      for (i = 1; i <= n; i++) if (a[i] != "" && !(a[i] in ms)) { ms[a[i]] = 1; MM[++NM] = a[i] }
+      for (i = 1; i <= npw; i++) { p = pname[i]; if (pgid[p] == ggid[g] && !(p in ms)) { ms[p] = 1; MM[++NM] = p } }
+    }
+    function ismember(g, m,   i) {
+      if (!(g in ggid)) return 0
+      members(g)
+      for (i = 1; i <= NM; i++) if (MM[i] == m) return 1
+      return 0
+    }
+    function allowed_shell(s) { return s == "/usr/sbin/nologin" || s == "/sbin/nologin" || s == "/usr/bin/nologin" || s == "/bin/false" || s == "/usr/bin/false" }
+    BEGIN { smin = 101; smax = 999 }
+    /^[ \t]*$/ || /^#/ { next }
+    $1 == "passwd" { split($2, f, ":"); npw++; pname[npw] = f[1]; puid[f[1]] = f[2] + 0; pgid[f[1]] = f[3] + 0; pshell[f[1]] = f[4]; next }
+    $1 == "pwclass" { pwc[$2] = $3; next }
+    $1 == "group" { split($2, f, ":"); ngr++; gname[ngr] = f[1]; ggid[f[1]] = f[2] + 0; gmem[f[1]] = f[3]; next }
+    $1 == "subuid" { split($2, f, ":"); nsu++; su_lo[nsu] = f[2] + 0; su_hi[nsu] = f[2] + f[3] - 1; next }
+    $1 == "subgid" { split($2, f, ":"); nsg++; sg_lo[nsg] = f[2] + 0; sg_hi[nsg] = f[2] + f[3] - 1; next }
+    $1 == "logindefs" { if ($2 == "SYS_UID_MIN") smin = $3 + 0; else smax = $3 + 0; next }
+    $1 == "linger" { lingered[$2] = 1; next }
+    END {
+      for (i = 1; i <= npw; i++) {
+        n = pname[i]
+        c = acclass(n)
+        if (c == "unknown") finding("UnknownServiceAccount", n " is an account of the ataniq prefix that this layout does not have")
+        if (c == "home") hashome = 1
+        if (c == "daemon") hasdaemon = 1
+        if (c == "holder") { nh++; holder[substr(n, 9, 2)] = n }
+        if (c == "workload") { nw++; workload[substr(n, 9, 2)] = n }
+        if (!service(c)) continue
+        uid = puid[n]
+        gid = pgid[n]
+        for (j = 1; j <= npw; j++) {
+          o = pname[j]
+          if (j == i || puid[o] != uid) continue
+          if (service(acclass(o)) && j < i) continue
+          finding("DuplicateUID", n " has user number " uid ", which " o " has too")
+        }
+        if (uid >= 61184 && uid <= 65519) finding("UIDInDynamicRange", n " has user number " uid ", in the range of systemd dynamic users (61184 to 65519)")
+        else if (uid == 0 || uid < smin || uid > smax) finding("UIDOutsideSystemRange", n " has user number " uid ", not in the system range " smin " to " smax)
+        for (j = 1; j <= nsu; j++) if (uid >= su_lo[j] && uid <= su_hi[j]) finding("SubuidOverlap", n " has user number " uid ", inside the /etc/subuid range " su_lo[j] " to " su_hi[j])
+        for (j = 1; j <= nsg; j++) if (gid >= sg_lo[j] && gid <= sg_hi[j]) finding("SubuidOverlap", n " has group number " gid ", inside the /etc/subgid range " sg_lo[j] " to " sg_hi[j])
+        if (!allowed_shell(pshell[n])) finding("ServiceAccountHasShell", n " has the login shell " (pshell[n] == "" ? "(none set)" : pshell[n]))
+        pc = (n in pwc) ? pwc[n] : "missing"
+        if (pc != "star" && pc != "bang") finding("ServiceAccountHasPassword", n " has a password field of class " pc ", not * or !")
+        if (n in lingered) finding("LingerOn", n " is set to linger")
+        if (!(n in ggid) || ggid[n] != gid) finding("PrimaryGroupNotOwn", n "\047s primary group number " gid " is not the number of its own group " n)
+      }
+      if (!hashome) finding("ServiceAccountMissing", "the account ataniq-home does not exist")
+      if (!hasdaemon) finding("ServiceAccountMissing", "the account ataniqd does not exist")
+      for (i = 1; i <= npw; i++) {
+        n = pname[i]
+        c = acclass(n)
+        nn = substr(n, 9, 2)
+        if (c == "holder" && !(nn in workload)) finding("HolderWithoutWorkload", n " has no workload account ataniq-w" nn)
+        if (c == "workload" && !(nn in holder)) finding("HolderWithoutWorkload", n " has no holder account ataniq-h" nn)
+      }
+      if (!nh && !nw) print "note: no project pair (an ataniq-hNN and an ataniq-wNN) yet: root adds one when a project is added"
+      # Groups, by the group: who is in it.
+      for (i = 1; i <= ngr; i++) {
+        g = gname[i]
+        gc = gclass(g)
+        for (j = 1; j <= ngr; j++) {
+          if (j == i || ggid[gname[j]] != ggid[g]) continue
+          if (gc == "" || gc == "sudo") continue
+          if (gclass(gname[j]) != "" && gclass(gname[j]) != "sudo" && gname[j] < g) continue
+          finding("DuplicateGID", "the group " g " has group number " ggid[g] ", which the group " gname[j] " has too")
+        }
+        members(g)
+        nm = NM
+        for (j = 1; j <= nm; j++) mem[j] = MM[j]
+        for (j = 1; j <= nm; j++) {
+          m = mem[j]
+          mc = acclass(m)
+          if (gc == "homegate") { if (m != "ataniqd") finding("HomegateExtraMember", m " is in ataniq-homegate; only ataniqd may be") }
+          else if (gc == "launch") { if (m != "ataniqd") finding("LaunchGroupExtraMember", m " is in ataniq-launch; only ataniqd may be") }
+          else if (gc == "desk") { if (mc != "desk") finding("DaemonInDeskGroup", m " is in ataniq-desk, which only desk accounts may be in") }
+          else if (gc == "deskown") {
+            if (m == g) continue
+            if (m == "ataniqd") finding("DaemonInDeskGroup", "ataniqd is in the group " g ", which belongs to the desk account of that name")
+            else finding("ServiceGroupExtraMember", m " is in the group " g ", which belongs to the account of that name")
+          }
+          else if (gc == "sudo") { if (service(mc) || mc == "desk") finding("ServiceAccountInSudoGroup", m " is in the group " g) }
+          else if (gc == "daemon" || gc == "home" || gc == "holder" || gc == "workload") {
+            if (m == g) continue
+            if (m == "ataniqd" && (gc == "holder" || gc == "workload")) finding("DaemonInHolderGroup", "ataniqd is in the group " g)
+            else if (mc == "holder" && (gc == "workload" || gc == "daemon")) finding("HolderInWorkloadGroup", m " is in the group " g)
+            else finding("ServiceGroupExtraMember", m " is in the group " g ", which belongs to the account of that name")
+          }
+        }
+        if (gc == "" || gc == "other") {
+          n2 = split(gmem[g], a, ",")
+          for (j = 1; j <= n2; j++) {
+            mc = acclass(a[j])
+            if (service(mc) || mc == "desk") finding("ServiceAccountExtraGroups", a[j] " is also in the group " g)
+          }
+        }
+      }
+      if (hasdaemon) {
+        for (k = 1; k <= 2; k++) {
+          g = (k == 1) ? "ataniq-homegate" : "ataniq-launch"
+          if (!(g in ggid)) finding("DaemonGroupMissing", "the group " g " does not exist")
+          else if (!ismember(g, "ataniqd")) finding("DaemonGroupMissing", "ataniqd is not in the group " g)
+        }
+      }
+      if (!("ataniq-desk" in ggid)) finding("DeskGroupMissing", "the group ataniq-desk does not exist")
+      if (!nfind) print "check: " (hashome + hasdaemon) " fixed service accounts and " nh " holder and " nw " workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members"
+      for (k in kinds) print "#kind " k
+      print "#tally " nfind + 0 " 0"
+    }
+  '
+}
+
 # --- the report ---------------------------------------------------------------------
 
 # quoted TEXT PREFIX prints each line of TEXT after PREFIX, a control
@@ -743,6 +911,7 @@ report() {
   run_judge "shape of the listing" judge_syntax "$1"
   if [ "$rp_s" -eq 0 ]; then
     run_judge "what the check could not see" judge_unseen "$1"
+    run_judge "accounts and groups (N2 section 4.1)" judge_accounts "$1"
   fi
   if [ "$rp_f" -gt 0 ] || [ "$rp_s" -gt 0 ]; then
     say "== by hand, for the owner"
