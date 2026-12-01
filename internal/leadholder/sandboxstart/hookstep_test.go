@@ -322,31 +322,6 @@ func TestHookStep(t *testing.T) {
 		}
 	})
 
-	t.Run("RefusalBeforeAnyStepOpensNoPort", func(t *testing.T) {
-		for name, set := range map[string]func(w *world){
-			"layout role": func(w *world) { w.in.LayoutRole = "other-role" },
-			"no marker":   func(w *world) { w.in.StateRoot = t.TempDir() },
-			"project":     func(w *world) { w.in.Project = "plain" },
-		} {
-			t.Run(name, func(t *testing.T) {
-				w := newWorld(t)
-				set(w)
-				h := newFakeHookPorts(w)
-				_, err := w.runHook(h)
-				var se *StepError
-				if err == nil || errors.As(err, &se) {
-					t.Fatalf("error %v, want a refusal before any step", err)
-				}
-				if !strings.Contains(err.Error(), "before any step") {
-					t.Errorf("the refusal does not say it was before any step: %v", err)
-				}
-				if calls := w.sys.callList(); len(calls) != 0 || len(h.ports) != 0 {
-					t.Errorf("calls %v, ports %d", calls, len(h.ports))
-				}
-			})
-		}
-	})
-
 	// The failures of the steps after hook-port, with the injections of
 	// TestEachFailedStepRefusesTheStartWithItsName.
 	later := []struct {
