@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"ataniq/internal/approval/controlcard"
@@ -22,8 +23,8 @@ import (
 // the burn rule of the owner channel's seat decision (ownerchannel
 // SeatChallenge and SeatDecide), and then commits it into the desk's control
 // state, rechecked there (deskcontrol's Decide, UnlockAt) or, for a start, at
-// the window's epoch and then by the start's own decider. A decision whose commit the desk voids has no effect, and the
-// card is void.
+// the window's epoch and targets and then by the start's own decider. A
+// decision whose commit the desk voids has no effect, and the card is void.
 
 // errOtherCredential is the cause of an assertion made by another credential
 // than the challenge's.
@@ -263,9 +264,16 @@ func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
 	case controlcard.KindStart:
 		// The card rests on the window it was raised under: a window that
 		// closed or was renewed since, heard by the service or not, makes
-		// the decision void, and the decider is not called.
-		if w := s.cfg.Desk.State(h.principal).Window; w == nil || w.Epoch != h.epoch {
+		// the decision void, and the decider is not called. So does a drop
+		// of one of the window's targets, which keeps the epoch: the
+		// service withdraws the card for a drop it hears while the card
+		// waits, not for one that lands while it is being decided.
+		w := s.cfg.Desk.State(h.principal).Window
+		if w == nil || w.Epoch != h.epoch {
 			return "", deskcontrol.ErrNoWindow
+		}
+		if len(h.targets) == 0 || !slices.Equal(cgTargetsOf(w), h.targets) {
+			return "", deskcontrol.ErrTargetNotHeld
 		}
 		d, err := h.card.SeatStartDecision(s.cfg.Now())
 		if err != nil {
@@ -284,6 +292,19 @@ func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
 		return "the start was denied", nil
 	}
 	return "", deskcontrol.ErrBadRequest
+}
+
+// cgTargetsOf is the targets of w, in its order, without their launches: a
+// start under the window rebinds its target's launch and keeps the target.
+func cgTargetsOf(w *deskcontrol.Window) []deskcontrol.Target {
+	if w == nil {
+		return nil
+	}
+	ts := make([]deskcontrol.Target, 0, len(w.Targets))
+	for _, r := range w.Targets {
+		ts = append(ts, r.Target)
+	}
+	return ts
 }
 
 // cgLeads is a count of leads in words.

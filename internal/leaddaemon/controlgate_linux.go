@@ -259,6 +259,10 @@ type heldCard struct {
 	// epoch or a start's window epoch.
 	request deskcontrol.RequestID
 	epoch   uint64
+	// targets are a start's window's targets when it was raised: a drop of
+	// one keeps the epoch, and the decision commits only while the window
+	// holds every one of them.
+	targets []deskcontrol.Target
 	// lock is an unlock card's lock instance ([deskcontrol.State].LockGen):
 	// its approval lifts that lock and no later one.
 	lock uint64
@@ -610,7 +614,7 @@ func (s *ControlCards) RaiseStart(p deskcontrol.Principal, conn deskcontrol.Conn
 		start.Supersedes = &prior
 	}
 	card.Start = &start
-	h := &heldCard{principal: p, epoch: epoch, asked: now, expires: now.Add(cgStartLife), decider: decide}
+	h := &heldCard{principal: p, epoch: epoch, targets: cgTargetsOf(st.Window), asked: now, expires: now.Add(cgStartLife), decider: decide}
 	return s.store(h, card, func() error {
 		for _, o := range s.cards {
 			if o.card.Kind == controlcard.KindStart && (o.state == cgPending || o.state == cgDeciding) {
