@@ -19,7 +19,7 @@ import (
 
 // SurfaceSeat is the surface name of the seat app's connection, the only
 // surface [Service.PairPresent] takes a call from.
-const SurfaceSeat = "seat"
+const SurfaceSeat = ownerwire.SurfaceSeat
 
 // The errors of the pairing and key operations, found with errors.Is. Each has
 // a fixed text that holds nothing a caller sent, no code, key or id; the

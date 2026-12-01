@@ -9,6 +9,7 @@ import (
 	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/door"
 	"ataniq/internal/approval/ownerjournal"
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 )
 
@@ -84,32 +85,9 @@ func (directHandles) AppendOutcome(u *ownerjournal.Delivery, at time.Time, state
 }
 
 // Source says where a frame of the owner connection came from, as the
-// caller knows it. The service inspects no peer: the caller decides whether
-// the connection may decide, and passes the answer in Decider.
-type Source struct {
-	// Surface is the kind of surface (1 to 32 lower-case letters, digits
-	// and dashes), "console" today, and Session the id of its run: 16
-	// lower-case hexadecimal digits.
-	Surface string
-	Session string
-	// Decider says that this connection is the one that may decide. It is
-	// the caller's judgement and the service takes it as given.
-	Decider bool
-	// PID, TTY and Client are what the caller saw of the peer. They are
-	// written into the decision record's console block and nowhere else.
-	PID    int64
-	TTY    string
-	Client string
-	// Principal is the enrolled control principal the connection belongs to
-	// ([record.ValidPrincipalID]), as the caller proved it, or empty for the
-	// scratch owner channel. The service inspects no peer and takes it as
-	// given. A connection sees, decides and is told of the cards and the
-	// seat credentials of its own principal only: a card or a credential of
-	// another is answered as one that is not there, and a connection with no
-	// principal meets the legacy cards and credentials that are bound to
-	// none.
-	Principal string
-}
+// caller knows it. It is [ownerwire.Source], which the seat gate's handler
+// names without importing this package.
+type Source = ownerwire.Source
 
 // Merger builds the merge commit of a feature on the host and pins it. The
 // real one is package mergebuild behind an adapter.

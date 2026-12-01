@@ -55,35 +55,15 @@ var (
 )
 
 // Gate is what the seat gate tells the service of itself: what a seat's
-// challenges are bound to and its assertions are checked against. Every value
-// is the daemon's own, never a seat's: the gate's key fingerprint from its
-// identity, and the seat origin and relying party id the gate read once, from
-// the owner-local file, when it started.
-type Gate struct {
-	// Instance is the gate's own key fingerprint, 64 lower-case hexadecimal
-	// digits: the pin the seat holds. Every challenge is bound to it.
-	Instance string
-	// Origin is the seat origin in its canonical form, "https://" and a
-	// lower-case host name with no port, and RPID its host, the relying
-	// party id.
-	Origin string
-	RPID   string
-}
+// challenges are bound to and its assertions are checked against. It is
+// [ownerwire.Gate], which the seat gate's handler names without importing
+// this package.
+type Gate = ownerwire.Gate
 
-// check holds the gate's values to their form: the instance's, and an origin
-// the journal's evidence can hold (https:// and 1 to 253 lower-case letters,
-// digits, dots and dashes) whose host is the relying party id.
-func (g Gate) check() error {
-	host, ok := strings.CutPrefix(g.Origin, "https://")
-	if !ok || !record.IsLowerHex(g.Instance, ownerwire.InstanceLength) || host == "" || len(host) > 253 || host != g.RPID {
+// checkGate holds the gate's values to their form ([ownerwire.Gate.Valid]).
+func checkGate(g Gate) error {
+	if !g.Valid() {
 		return errGate
-	}
-	for i := 0; i < len(host); i++ {
-		switch c := host[i]; {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '.', c == '-':
-		default:
-			return errGate
-		}
 	}
 	return nil
 }
@@ -247,7 +227,7 @@ func (s *Service) SeatLoginChallenge(ctx context.Context, src Source, g Gate) (o
 	if err := seatOnly(src); err != nil {
 		return ownerwire.SeatLoginChallengeResult{}, err
 	}
-	if err := g.check(); err != nil {
+	if err := checkGate(g); err != nil {
 		return ownerwire.SeatLoginChallengeResult{}, err
 	}
 	_, keys, err := s.usableKeys()
@@ -300,7 +280,7 @@ func (s *Service) SeatLogin(ctx context.Context, src Source, g Gate, p ownerwire
 	if err := seatOnly(src); err != nil {
 		return ownerwire.SeatLoginResult{}, err
 	}
-	if err := g.check(); err != nil {
+	if err := checkGate(g); err != nil {
 		return ownerwire.SeatLoginResult{}, err
 	}
 	if !record.IsLowerHex(p.ChallengeID, ownerwire.ChallengeIDLength) || !assertionShaped(p.Assertion) {
@@ -363,7 +343,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 	if err := seatOnly(src); err != nil {
 		return ownerwire.SeatChallengeResult{}, err
 	}
-	if err := g.check(); err != nil {
+	if err := checkGate(g); err != nil {
 		return ownerwire.SeatChallengeResult{}, err
 	}
 	if _, err := ownerwire.EncodeSeatChallengeParams(p); err != nil {
@@ -507,7 +487,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	if err := seatOnly(src); err != nil {
 		return ownerwire.DecideResult{}, err
 	}
-	if err := g.check(); err != nil {
+	if err := checkGate(g); err != nil {
 		return ownerwire.DecideResult{}, err
 	}
 	if !record.IsLowerHex(p.ChallengeID, ownerwire.ChallengeIDLength) || !assertionShaped(p.Assertion) {
