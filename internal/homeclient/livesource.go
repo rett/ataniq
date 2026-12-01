@@ -216,8 +216,9 @@ func (c *Client) snapshotSeq() uint64 {
 }
 
 // rowOf is the one ledger row of key in the snapshot: the head and the holder
-// decode strictly and the public digest is copied. No row, two rows or a row
-// that does not decode is row-missing. The envelope is not read.
+// decode strictly, the holder is a valid binding of a known kind, and the
+// public digest is copied. No row, two rows, a row that does not decode or a
+// holder that is not valid is row-missing. The envelope is not read.
 func rowOf(snap *homegate.SnapshotBody, key assignment.Key) (assignment.Row, *Error) {
 	var found *homegate.SnapshotRow
 	var head assignment.Head
@@ -240,6 +241,11 @@ func rowOf(snap *homegate.SnapshotBody, key assignment.Key) (assignment.Row, *Er
 	var holder assignment.Binding
 	if err := frame.Unmarshal(found.Holder, &holder, frame.MaxFrame); err != nil {
 		return assignment.Row{}, fail(ReasonRowMissing, "the row's holder does not decode")
+	}
+	if !holder.Valid() {
+		// A kind this build does not know, or a binding missing a member,
+		// is no holder admission can judge.
+		return assignment.Row{}, fail(ReasonRowMissing, "the row's holder is not a valid binding")
 	}
 	return assignment.Row{Head: head, Holder: holder, PublicDigest: found.PublicDigest}, nil
 }

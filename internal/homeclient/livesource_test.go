@@ -390,6 +390,50 @@ func TestLiveSource(t *testing.T) {
 		}
 	})
 
+	t.Run("UnknownHolderKindRefused", func(t *testing.T) {
+		k := leadKey("alpha")
+		future := holderOf(k)
+		future.Kind = "future"
+		cases := map[string]assignment.Binding{
+			"an unknown kind": future,
+			"no kind": func() assignment.Binding {
+				b := holderOf(k)
+				b.Kind = ""
+				return b
+			}(),
+			"no conversation": func() assignment.Binding {
+				b := holderOf(k)
+				b.Conversation = ""
+				return b
+			}(),
+		}
+		for name, holder := range cases {
+			t.Run(name, func(t *testing.T) {
+				l := newLive(t, func(h *fakeHome) {
+					h.rows = []homegate.SnapshotRow{ledgerRow(t, headOf(k), holder, hex64("1d2c3b4a"))}
+				})
+				// A coordinator role with no logged launch: the source would
+				// give a zero launch, the legacy shape.
+				tg := Target{Key: l.key, Role: "alpha/coord/feature-x"}
+				_, err := l.c.LiveSource().Snapshot(WithTarget(bg, tg))
+				wantReason(t, err, ErrRowMissing)
+				req := admission.Request{
+					Expected: headOf(k), Holder: holder, PublicDigest: hex64("1d2c3b4a"),
+					Session: SessionText(RecordSession(l.v)), Routes: []string{RouteHome},
+					Authority: liveAuthority, Epoch: "legacy-epoch",
+				}
+				// The managed holder with no conversation is denied earlier,
+				// on its epoch; the others at the live read.
+				reason := "live snapshot unavailable"
+				if holder.Kind == "managed" {
+					reason = ""
+				}
+				st, d := l.start(req, &tg)
+				l.wantStart(t, st, d, false, 0, reason)
+			})
+		}
+	})
+
 	t.Run("ReplacedSessionRefused", func(t *testing.T) {
 		l := newLive(t, nil)
 		s1 := currentOf(t, l.c)
