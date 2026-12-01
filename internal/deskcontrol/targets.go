@@ -8,7 +8,7 @@ import "slices"
 // moves the idle deadline. a must be a start authorization of the current
 // epoch, and the window must still hold its target at the launch a named.
 func (d *Desk) StartRebind(a Authorization, launch LaunchID) error {
-	if a.Op != OpStart || !validID(string(launch), false) {
+	if a.Op != OpStart || !validLaunch(launch, false) {
 		return ErrStartRebind
 	}
 	d.lock()

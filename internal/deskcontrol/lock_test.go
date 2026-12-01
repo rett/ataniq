@@ -3,6 +3,7 @@ package deskcontrol
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -276,5 +277,49 @@ func init() {
 		if !errors.Is(r.d.Unlock(deskP), ErrNotLocked) {
 			t.Fatal("a second unlock")
 		}
+	})
+
+	// The seat's three principal-only entry points write a journaled event
+	// from a principal the caller names: one that the journal cannot encode
+	// is refused as malformed before any record or event, as the connection
+	// and the admission already do.
+	n4("SeatEntryPointsRefuseBadPrincipal", func(t *testing.T) {
+		bad := map[string]Principal{
+			"empty issuer":        {Issuer: "", ClientID: "desk:x"},
+			"empty client":        {Issuer: "instance", ClientID: ""},
+			"quote in issuer":     {Issuer: `inst"ance`, ClientID: "desk:x"},
+			"backslash in client": {Issuer: "instance", ClientID: `desk\x`},
+			"space in client":     {Issuer: "instance", ClientID: "desk x"},
+			"newline in issuer":   {Issuer: "inst\nance", ClientID: "desk:x"},
+			"NUL in client":       {Issuer: "instance", ClientID: "desk\x00x"},
+			"non-ASCII issuer":    {Issuer: "instan\u00e7e", ClientID: "desk:x"},
+			"long client":         {Issuer: "instance", ClientID: strings.Repeat("c", 257)},
+		}
+		calls := map[string]func(*Desk, Principal) error{
+			"LockFromSeat": func(d *Desk, p Principal) error { return d.LockFromSeat(p) },
+			"BrakeOff":     func(d *Desk, p Principal) error { return d.BrakeOff(p) },
+			"Unlock":       func(d *Desk, p Principal) error { return d.Unlock(p) },
+		}
+		for call, f := range calls {
+			for name, p := range bad {
+				t.Run(call+"/"+name, func(t *testing.T) {
+					r := newRig(t)
+					ev, h := r.mark()
+					wantErr(t, f(r.d, p), ErrBadRequest)
+					r.noneSince(ev, h)
+					if st := r.d.State(p); st != (State{}) {
+						t.Fatalf("a record was made: %+v", st)
+					}
+					if got := r.d.seq; got != 0 {
+						t.Fatalf("sequence moved to %d", got)
+					}
+				})
+			}
+		}
+		// A good principal still works through all three.
+		r := newRig(t)
+		wantErr(t, r.d.LockFromSeat(deskP), nil)
+		wantErr(t, r.d.BrakeOff(deskP), nil)
+		wantErr(t, r.d.Unlock(deskP), nil)
 	})
 }

@@ -25,7 +25,7 @@ func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRe
 	if ps != nil {
 		d.expire(ps)
 	}
-	if epoch == 0 || !validID(string(ref.Target), false) || !validID(string(ref.Launch), true) {
+	if epoch == 0 || !validTarget(ref.Target) || !validLaunch(ref.Launch, true) {
 		return d.refuse(ps, conn, ErrBadRequest)
 	}
 	switch {

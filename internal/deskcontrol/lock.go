@@ -27,11 +27,17 @@ func (d *Desk) LockFromConsole(p Principal, conn ConnID) error {
 }
 
 // LockFromSeat is "lock this desk" from the seat. It needs no connection: the
-// owner uses it to remove a first session he did not know of.
-func (d *Desk) LockFromSeat(p Principal) {
+// owner uses it to remove a first session he did not know of. A principal
+// that the control journal cannot encode is [ErrBadRequest], before any record
+// of it is made or any event is emitted.
+func (d *Desk) LockFromSeat(p Principal) error {
+	if !validPrincipal(p) {
+		return ErrBadRequest
+	}
 	d.lock()
 	defer d.unlock()
 	d.lockDesk(d.state(p), controlcard.LockedBySeat)
+	return nil
 }
 
 // lockDesk closes the window, withdraws the request, ends every desk
@@ -66,8 +72,12 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 // Unlock lifts a lock and brings the brake back. It is the effect of an
 // approved unlock card on the seat, or of root's "admin desk unlock". It
 // returns [ErrNotLocked] for a desk that is neither locked nor without its
-// brake.
+// brake, and [ErrBadRequest], before any event, for a principal that the
+// control journal cannot encode.
 func (d *Desk) Unlock(p Principal) error {
+	if !validPrincipal(p) {
+		return ErrBadRequest
+	}
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
@@ -82,7 +92,12 @@ func (d *Desk) Unlock(p Principal) error {
 // BrakeOff switches the brake off for the desk, as "brake off for this desk"
 // on the seat or root's "admin desk brake-off" does. Nothing else changes: it
 // only reduces what the desk can do. The brake comes back with [Desk.Unlock].
-func (d *Desk) BrakeOff(p Principal) {
+// A principal that the control journal cannot encode is [ErrBadRequest],
+// before any record of it is made or any event is emitted.
+func (d *Desk) BrakeOff(p Principal) error {
+	if !validPrincipal(p) {
+		return ErrBadRequest
+	}
 	d.lock()
 	defer d.unlock()
 	ps := d.state(p)
@@ -90,6 +105,7 @@ func (d *Desk) BrakeOff(p Principal) {
 		ps.brakeOff = true
 		d.emit(Event{Kind: EventBrakeOff, Principal: p})
 	}
+	return nil
 }
 
 // Brake takes "lead.brake-stop" from the live control connection conn: the
@@ -99,7 +115,7 @@ func (d *Desk) BrakeOff(p Principal) {
 // [Limits].BrakePerHour in the last hour, or the target was braked within
 // [Limits].BrakePerTarget. A grant counts against both limits.
 func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
-	if !validID(string(t), false) {
+	if !validTarget(t) {
 		return BrakeGrant{}, ErrBadRequest
 	}
 	d.lock()
@@ -112,7 +128,7 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 		return BrakeGrant{}, ErrBrakeOff
 	}
 	launch, ok := d.dir.Launch(p, t)
-	if !ok || launch == "" {
+	if !ok || !validLaunch(launch, false) {
 		return BrakeGrant{}, ErrNoTarget
 	}
 	now := d.now()
