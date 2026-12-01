@@ -170,7 +170,7 @@ func bindSocket(d int, name string, mode uint32, gid int) (net.Listener, entry, 
 	unproven := func(err error) (net.Listener, entry, error) {
 		return nil, entry{}, fmt.Errorf("%w; %s: %s", err, name, notProven)
 	}
-	if err = unix.Fchmodat(d, name, mode, 0); err != nil {
+	if err = chmodSocketEntry(d, name, mode); err != nil {
 		return unproven(err)
 	}
 	if err = unix.Fstatat(d, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -194,6 +194,27 @@ func bindSocket(d int, name string, mode uint32, gid int) (net.Listener, entry, 
 		return nil, entry{}, err
 	}
 	return l, id, nil
+}
+
+// chmodSocketEntry sets the mode of the entry name in d only after pinning the
+// object the name denotes: the entry is opened without following a link, and
+// must be a socket of this process's user; the mode is then set through that
+// descriptor, so a name swapped for a link to another file after the bind is
+// refused and the file it points at is left as it was.
+func chmodSocketEntry(d int, name string, mode uint32) error {
+	pin, err := unix.Openat(d, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(pin)
+	var st unix.Stat_t
+	if err := unix.Fstat(pin, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFSOCK || int(st.Uid) != os.Geteuid() {
+		return errors.New("hookport: unsafe socket entry")
+	}
+	return unix.Chmod(fmt.Sprintf("/proc/self/fd/%d", pin), mode)
 }
 
 // procPath names an entry of the open folder d through the process's own
