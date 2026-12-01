@@ -199,11 +199,64 @@ func TestRevokeDevice(t *testing.T) {
 			t.Fatal("ServeConn returned while its handler was held")
 		default:
 		}
+		// A retry while the handler is still held waits for it again: the
+		// pin is gone, but the device is not stopped.
+		retry, cancelRetry := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancelRetry()
+		if _, err := r.RevokeDevice(retry, a.Fingerprint()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("revocation retry finished while the handler was held: %v", err)
+		}
 		close(hold)
 		receive(t, done)
 		// With the handler gone, a second wait is not needed and the pin is gone.
 		if removed, err := r.RevokeDevice(t.Context(), a.Fingerprint()); removed || err != nil {
 			t.Fatalf("second RevokeDevice = %v, %v", removed, err)
 		}
+		if n := r.stoppingNow(); n != 0 {
+			t.Fatalf("%d stopping sessions kept after their handlers returned", n)
+		}
 	})
+
+	t.Run("AfterRevokeWaitsForHandler", func(t *testing.T) {
+		var r Registry
+		server, a := identity(t), identity(t)
+		enroll(t, &r, a, Principal{ID: "one", Role: "viewer"})
+		ready, hold := make(chan bool, 1), make(chan struct{})
+		raw, done := serve(t, &r, server, HandlerFunc(func(context.Context, Peer, net.Conn) error {
+			ready <- true
+			<-hold
+			return nil
+		}))
+		connect(t, raw, a, server)
+		receive(t, ready)
+		// Revoke removes the pin without waiting; a later RevokeDevice of the
+		// device does not report it stopped while its handler still runs.
+		if !r.Revoke("one") {
+			t.Fatal("Revoke removed nothing")
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if removed, err := r.RevokeDevice(ctx, a.Fingerprint()); removed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("RevokeDevice after Revoke = %v, %v", removed, err)
+		}
+		close(hold)
+		receive(t, done)
+		if removed, err := r.RevokeDevice(t.Context(), a.Fingerprint()); removed || err != nil {
+			t.Fatalf("RevokeDevice after the handler returned = %v, %v", removed, err)
+		}
+		if n := r.stoppingNow(); n != 0 {
+			t.Fatalf("%d stopping sessions kept after their handlers returned", n)
+		}
+	})
+}
+
+// stoppingNow counts the sessions of removed pins still waited for.
+func (r *Registry) stoppingNow() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, set := range r.stopping {
+		n += len(set)
+	}
+	return n
 }

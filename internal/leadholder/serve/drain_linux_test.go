@@ -25,6 +25,7 @@ var drainCases = []struct {
 	f    func(t *testing.T)
 }{
 	{"SendInFlight", testDrainSendInFlight},
+	{"RemovedSenderJoined", testDrainRemovedSenderJoined},
 	{"HalfOpen", testDrainHalfOpen},
 	{"OtherDeviceSurvives", testDrainOtherDeviceSurvives},
 	{"DrainReceipt", testDrainReceipt},
@@ -176,6 +177,57 @@ func testDrainSendInFlight(t *testing.T) {
 	running(t, m.e)
 	// A fresh ticket for another desk connection attaches and gets a Snapshot.
 	m.attachBound(m.issue(b.DeskConn), b)
+}
+
+// A viewer the hub took out on its own (an overflow while its snapshot was
+// unsent) has a sender that may still be writing a frame it took before the
+// removal; a drain that names its desk connection closes the socket and
+// answers only after that sender returned, though nothing is attached.
+func testDrainRemovedSenderJoined(t *testing.T) {
+	m := newManaged(t) // FlushWait is 3 s: the hub's own close comes later
+	a := m.bindFor(deskHash("removed A"))
+	tk := m.issue(a.DeskConn)
+	p := m.attach(m.daemon())
+	snaps := m.e.count(cntSnapshotsTaken)
+	helloAndWelcome(t, p, tk, a) // then the test stops reading
+	w0 := p.server.writes.Load()
+	poll(t, func() string { return "the sender to write the snapshot" }, func() bool { return p.server.writes.Load() > w0 })
+	m.e.waitCount(cntSnapshotsTaken, snaps+1)
+	cl, _ := viewerNow(m.e.srv)
+	if cl == nil {
+		t.Fatal("no viewer is attached")
+	}
+	s := m.e.srv
+	s.mu.Lock()
+	unsent := cl.snapUnsent
+	if unsent {
+		s.overflowLocked(cl) // an overflow while the snapshot is unsent: too slow
+	}
+	s.mu.Unlock()
+	if !unsent {
+		t.Fatal("the snapshot is not in flight")
+	}
+	if v, n := viewerNow(s); v != nil || n != 0 {
+		t.Fatalf("after the overflow: viewer %v, %d clients", v != nil, n)
+	}
+	if isClosed(cl.done) {
+		t.Fatal("the sender returned before the drain")
+	}
+
+	resp := m.drain(4, a.DeskConn)
+	m.mustReceipt(resp, 4, 0, 0)
+	if !isClosed(cl.done) {
+		t.Error("the receipt came while the removed viewer's sender could still write")
+	}
+	s.mu.Lock()
+	left := len(s.unjoined)
+	s.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d removed viewers kept after their senders returned", left)
+	}
+	mustEnd(t, p)
+	waitClosed(t, p.done, "the end of the connection function")
+	running(t, m.e)
 }
 
 func testDrainHalfOpen(t *testing.T) {

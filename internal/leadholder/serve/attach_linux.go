@@ -339,7 +339,7 @@ func (s *Server) serveClient(c *client, rd *wire.Reader) {
 		s.mu.Lock()
 		s.removeLocked(c, "closing", "", "", "")
 		s.mu.Unlock()
-		close(c.done)
+		s.senderReturned(c)
 		return
 	}
 	reason := s.readLoop(c, rd)
