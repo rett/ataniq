@@ -93,6 +93,16 @@
 // it was, and the control version and [ProtocolVersion] are unchanged. The desk
 // connection hash never goes into a log.
 //
+// A managed holder can also be drained by desk connection: an [OpDrain]
+// request carries a [DrainOrder] (a revocation id and revision, the holder's
+// own [LaunchID] and up to [MaxDrainConns] desk connection hashes), and
+// the holder fences those hashes, voids their tickets, takes out their
+// viewers and answers with a [DrainReceipt] only after every drained viewer's
+// sender has returned. A fenced connection is refused at registration
+// ([CodeFenced]) and at attach, before a slot, a Welcome or a snapshot. The
+// operation and member are additive, a present "drain": null is refused, and
+// no desk connection hash goes into a log.
+//
 // An [OpInject] request carries a message id and a text ([CheckMessageID],
 // [CheckInjectText]), both or neither, and no other operation has them. The
 // answer of a delivery that was tried is an ok [Response] with an
