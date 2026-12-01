@@ -544,7 +544,12 @@ func (r *Registry) replayLine(n int, line []byte) error {
 		}
 		r.recovery = next
 	default:
-		if err := r.checkRecordedAdmission(rec); err != nil {
+		if r.v3() {
+			err = r.admitV3(rec)
+		} else {
+			err = r.checkRecordedAdmission(rec)
+		}
+		if err != nil {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		cur, ok := r.roles[rec.role]
@@ -552,7 +557,7 @@ func (r *Registry) replayLine(n int, line []byte) error {
 		if err != nil {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
-		r.roles[rec.role] = next
+		r.install(rec, next)
 	}
 	r.seq = rec.seq
 	r.prev = sum
@@ -661,9 +666,19 @@ func (r *Registry) mutateExpecting(kind string, role leadrole.Role, body payload
 	if err := expected.validate(); err != nil {
 		return Entry{}, err
 	}
+	if mc, ok := body.(modeChecker); ok {
+		if err := mc.checkMode(r.v3()); err != nil {
+			return Entry{}, fmt.Errorf("%w: %v", ErrCrossMode, err)
+		}
+	}
 	rec, line, sum, err := r.prepare(kind, role, body)
 	if err != nil {
 		return Entry{}, err
+	}
+	if r.v3() {
+		if err := r.admitV3(rec); err != nil {
+			return Entry{}, err
+		}
 	}
 	cur, ok := r.roles[role]
 	if expected.set {
@@ -684,7 +699,7 @@ func (r *Registry) mutateExpecting(kind string, role leadrole.Role, body payload
 	if err := r.commit(rec, line, sum); err != nil {
 		return Entry{}, err
 	}
-	r.roles[role] = next
+	r.install(rec, next)
 	return next.clone(), nil
 }
 
@@ -892,7 +907,29 @@ func (r *Registry) RecordOutcome(role leadrole.Role, intentID string, epoch uint
 // *StaleStateError and appends nothing. RecordOutcome is RecordOutcomeAt
 // with NoExpectation.
 func (r *Registry) RecordOutcomeAt(role leadrole.Role, intentID string, epoch uint64, outcome Outcome, unit UnitEvidence, expected Expectation) (Entry, error) {
-	return r.mutateAtState(kindLaunchOutcome, role, epoch, expected, &outcomePayload{IntentID: intentID, Epoch: epoch, Outcome: outcome, Unit: unit})
+	return r.RecordOutcomeWith(role, intentID, epoch, outcome, unit, OutcomeOptions{Expected: expected})
+}
+
+// OutcomeOptions are the optional inputs of RecordOutcomeWith. The zero value
+// is what RecordOutcome uses.
+type OutcomeOptions struct {
+	// Reason says why the outcome was recorded: OutcomeReasonNeverSent or
+	// OutcomeReasonRecoveredFromLog. It is a note of a managed registry only;
+	// a registry of version 1 or 2 refuses it with ErrCrossMode. Empty
+	// records none.
+	Reason OutcomeReason
+	// Expected is RecordOutcomeAt's expectation of the shown value.
+	Expected Expectation
+}
+
+// RecordOutcomeWith is RecordOutcomeAt with options. In a managed registry
+// the outcome may also be OutcomeExpiredUnsent (a binding that came back past
+// its start window: no unit was started) and carries the reason of the
+// options; both are refused in a registry of version 1 or 2 with ErrCrossMode,
+// writing nothing. The registry does not decide which outcome and which
+// reason belong together: the caller does.
+func (r *Registry) RecordOutcomeWith(role leadrole.Role, intentID string, epoch uint64, outcome Outcome, unit UnitEvidence, opts OutcomeOptions) (Entry, error) {
+	return r.mutateAtState(kindLaunchOutcome, role, epoch, opts.Expected, &outcomePayload{IntentID: intentID, Epoch: epoch, Outcome: outcome, Unit: unit, Reason: opts.Reason})
 }
 
 // StateChange is one change of the shown state.

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/leadrole"
 )
 
@@ -115,6 +116,16 @@ type beginPayload struct {
 	Identity    string `json:"identity,omitempty"`
 	// BootID is the boot identity the caller gave, if any.
 	BootID string `json:"boot_id,omitempty"`
+	// Binding is the home's signed launch record, the exact line of its launch
+	// log, in standard padded base64. It is set in version 3 and only there;
+	// every other member of the record is then the binding's own (see
+	// [beginPayload.checkMode]) and Assignment is absent.
+	Binding string `json:"binding,omitempty"`
+
+	// The binding as it was decoded by [beginPayload.checkMode], never encoded.
+	rec      launchrec.Record
+	line     []byte
+	workload string
 }
 
 type outcomePayload struct {
@@ -122,6 +133,8 @@ type outcomePayload struct {
 	Epoch    uint64       `json:"epoch"`
 	Outcome  Outcome      `json:"outcome"`
 	Unit     UnitEvidence `json:"unit"`
+	// Reason is a note of version 3 and only there.
+	Reason OutcomeReason `json:"reason,omitempty"`
 }
 
 type statePayload struct {
@@ -151,6 +164,13 @@ type payload interface{ validate() error }
 // role of its record as well.
 type roleChecker interface {
 	checkRole(role leadrole.Role) error
+}
+
+// modeChecker is implemented by a payload whose members depend on the
+// version of the journal: checkMode refuses the payload that v3 (a journal of
+// version 3) does not admit, or that only version 3 admits.
+type modeChecker interface {
+	checkMode(v3 bool) error
 }
 
 func checkRole(p payload, role leadrole.Role) error {
@@ -221,6 +241,9 @@ func (o *outcomePayload) validate() error {
 	}
 	if o.Outcome == OutcomePending {
 		return invalid("outcome pending")
+	}
+	if err := o.Reason.validate(); err != nil {
+		return err
 	}
 	return o.Unit.validate()
 }
@@ -489,7 +512,11 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 	case kindReplaceHome:
 		p = &replaceHomePayload{}
 	case kindDefine:
-		p = &definePayload{}
+		if v3 {
+			p = &defineBoundPayload{}
+		} else {
+			p = &definePayload{}
+		}
 	case kindDesired:
 		p = &desiredPayload{}
 	case kindLaunchBegin:
@@ -515,19 +542,28 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 	if err := decodeRecord(env.Payload, p); err != nil {
 		return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
 	}
+	if mc, ok := p.(modeChecker); ok {
+		if err := mc.checkMode(v3); err != nil {
+			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
+		}
+	}
 	if env.Kind == kindHeader || env.Kind == kindProjectHome || env.Kind == kindReplaceHome {
 		if repeated, err := repeatsMember(line); repeated || err != nil {
 			return record{}, zero, fmt.Errorf("ambiguous %s", env.Kind)
 		}
 	}
-	if d, ok := p.(*definePayload); ok {
+	if d, ok := p.(profiled); ok {
 		var stored struct {
-			Requested json.RawMessage `json:"requested"`
+			Requested  json.RawMessage `json:"requested"`
+			Assignment json.RawMessage `json:"assignment"`
 		}
 		if err := json.Unmarshal(env.Payload, &stored); err != nil || len(stored.Requested) == 0 {
 			return record{}, zero, fmt.Errorf("bad %s payload: no requested profile", env.Kind)
 		}
-		digest, foreign, err := requestedDigest(stored.Requested, d.Requested)
+		if !v3 && boundShaped(stored.Assignment) {
+			return record{}, zero, fmt.Errorf("bad %s payload: an assignment of version 3 in a journal of version 1 or 2", env.Kind)
+		}
+		digest, foreign, err := requestedDigest(stored.Requested, d.requested())
 		if err != nil {
 			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
 		}
@@ -545,7 +581,7 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 		if err != nil {
 			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
 		}
-		d.digest, d.foreign = digest, foreign || repeated
+		d.setProfile(digest, foreign || repeated)
 	}
 	if err := p.validate(); err != nil {
 		return record{}, zero, fmt.Errorf("bad %s payload: %w", env.Kind, err)

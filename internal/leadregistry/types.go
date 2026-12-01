@@ -1,6 +1,7 @@
 package leadregistry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -84,6 +85,14 @@ var (
 	// build does not launch, and one whose define record repeats a member
 	// (exactly or as a case alias), which no build writes.
 	ErrLaunchProfile error = refusal("the requested profile has members this build does not know or does not launch; define the role again")
+	// ErrBindingRefused is matched by every refusal of a binding (the signed
+	// launch record of the home) by a managed registry: a signature that does
+	// not verify under the pinned home key, a unit that does not derive from
+	// the record, another log, instance, role or key than the registry's, a
+	// launch sequence or role epoch that does not rise, a predecessor or a
+	// parent that is not the role's current launch. A binding that is refused
+	// when written is damage when it is found in a journal.
+	ErrBindingRefused = errors.New("leadregistry: binding refused")
 	// ErrIntentMismatch means the intent id is not the role's current intent.
 	ErrIntentMismatch = errors.New("leadregistry: not the current launch intent")
 	// ErrIntentResolved means the launch intent already has an outcome.
@@ -319,14 +328,40 @@ const (
 	OutcomeFailed Outcome = "failed"
 	// OutcomeAbandoned means the launch was given up.
 	OutcomeAbandoned Outcome = "abandoned"
+	// OutcomeExpiredUnsent means the binding of a managed launch came back
+	// past its start window, so no unit was started for it. It is recorded in
+	// a managed registry only.
+	OutcomeExpiredUnsent Outcome = "expired-unsent"
 )
 
 func (o Outcome) validate() error {
 	switch o {
-	case OutcomePending, OutcomeLaunched, OutcomeAdopted, OutcomeFailed, OutcomeAbandoned:
+	case OutcomePending, OutcomeLaunched, OutcomeAdopted, OutcomeFailed, OutcomeAbandoned, OutcomeExpiredUnsent:
 		return nil
 	}
 	return invalid("outcome %q", string(o))
+}
+
+// OutcomeReason says why an outcome was recorded the way it was. It is a note
+// of a managed registry only; the registry stores it as given.
+type OutcomeReason string
+
+// The outcome reasons.
+const (
+	// OutcomeReasonNeverSent: the binding was recorded but the daemon never
+	// sent it to the manager (a catch-up of a launch whose reply was lost).
+	OutcomeReasonNeverSent OutcomeReason = "never-sent"
+	// OutcomeReasonRecoveredFromLog: the outcome was written from the
+	// home's launch log, not observed by the daemon.
+	OutcomeReasonRecoveredFromLog OutcomeReason = "recovered-from-log"
+)
+
+func (r OutcomeReason) validate() error {
+	switch r {
+	case "", OutcomeReasonNeverSent, OutcomeReasonRecoveredFromLog:
+		return nil
+	}
+	return invalid("outcome reason %q", string(r))
 }
 
 // validText checks a bounded text: valid UTF-8, no control character.
@@ -712,6 +747,33 @@ type Intent struct {
 	// (BeginLaunchWith); empty when it recorded none. The registry stores it
 	// as given and does not compare it with anything.
 	BootIdentity string
+
+	// The members below are set for the launch of a managed registry only,
+	// and are read from the home's signed record (the binding): the registry
+	// derives none of them. In a managed registry ID, Epoch, UnitName,
+	// ProfileDigest, ParentEpoch, Identity and BootIdentity are the record's
+	// too: UnitName is the name of the holder unit.
+
+	// LaunchSeq is the sequence of the binding in the home's launch log.
+	LaunchSeq uint64
+	// ParentIntent is the intent of the lead launch a coordinator's launch
+	// lives under (ParentEpoch is its epoch); empty for a lead.
+	ParentIntent string
+	// TupleDigest is the digest the unit names derive from.
+	TupleDigest string
+	// WorkloadUnit is the name of the launch's workload unit (UnitName is the
+	// holder's). Both names share one stem.
+	WorkloadUnit string
+	// Binding is the signed launch record, the exact line of the launch log,
+	// with its final LF.
+	Binding []byte
+	// OutcomeReason is the reason recorded with the outcome, if any.
+	OutcomeReason OutcomeReason
+}
+
+func (in Intent) clone() Intent {
+	in.Binding = bytes.Clone(in.Binding)
+	return in
 }
 
 // Entry is everything the registry holds for one role. Entries returned by
@@ -736,6 +798,10 @@ type Entry struct {
 	Intent *Intent
 	// Unit is the unit evidence of the current epoch.
 	Unit UnitEvidence
+	// Assignment is what the role's last define of a managed registry (version
+	// 3) carried: the head of the home's ledger row and the checkpoint it was
+	// taken at. Nil in versions 1 and 2.
+	Assignment *Assignment
 
 	// profileDigest is the digest of the requested profile as its define
 	// record stores it (requestedDigest): the digest a launch intent of the
@@ -768,8 +834,12 @@ func (e Entry) pending() bool {
 
 func (e Entry) clone() Entry {
 	if e.Intent != nil {
-		in := *e.Intent
+		in := e.Intent.clone()
 		e.Intent = &in
+	}
+	if e.Assignment != nil {
+		a := *e.Assignment
+		e.Assignment = &a
 	}
 	return e
 }

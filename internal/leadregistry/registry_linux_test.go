@@ -334,7 +334,7 @@ func TestEpochMonotonicAndNeverReused(t *testing.T) {
 		}
 		ids[in.ID] = true
 		e, _ := r.Get(role)
-		if e.Epoch != want || e.Shown.State != StateStarting || *e.Intent != in {
+		if e.Epoch != want || e.Shown.State != StateStarting || !reflect.DeepEqual(*e.Intent, in) {
 			t.Fatalf("entry %+v", e)
 		}
 		// Alternate failed and launched launches; epochs advance either way.

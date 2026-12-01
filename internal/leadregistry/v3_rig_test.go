@@ -170,14 +170,18 @@ func craftIn(t testing.TB, v3 bool, lines [][]byte, n int, seq uint64, kind stri
 }
 
 // tryOpen replaces the journal of the rig's folder by data and opens it with
-// the rig's pins, returning the error, if any. The registry is closed.
+// the rig's pins, returning the error, if any. The original journal is put
+// back and the rig's registry is open again when it returns.
 func (g *v3Rig) tryOpen(data []byte) error {
 	g.t.Helper()
+	orig := g.journal()
 	g.r.Close()
 	putJournal(g.t, g.dir, data)
 	r, err := OpenManaged(g.dir, g.opts(), g.pins)
 	if err == nil {
 		r.Close()
 	}
+	putJournal(g.t, g.dir, orig)
+	g.open()
 	return err
 }
