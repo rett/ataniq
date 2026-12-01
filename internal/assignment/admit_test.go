@@ -192,6 +192,19 @@ func TestAdmitLaunch(t *testing.T) {
 			in.row.Holder.Kind, in.holder.Kind = "legacy", "legacy"
 			in.live.Launch, in.live.BoundLaunch = LaunchID{}, LaunchID{}
 		}, nil},
+		// A kind this build does not know never takes the legacy path,
+		// whatever the launches say.
+		{"UnknownKindRefused", func(in *input) {
+			in.row.Holder.Kind, in.holder.Kind = "future", "future"
+			in.live.Launch, in.live.BoundLaunch = LaunchID{}, LaunchID{}
+		}, ReasonHolder},
+		{"UnknownKindWithLaunchRefused", func(in *input) {
+			in.row.Holder.Kind, in.holder.Kind = "future", "future"
+		}, ReasonHolder},
+		{"EmptyKindRefused", func(in *input) {
+			in.row.Holder.Kind, in.holder.Kind = "", ""
+			in.live.Launch, in.live.BoundLaunch = LaunchID{}, LaunchID{}
+		}, ReasonHolder},
 		{"LegacyRequestLaunchOnly", func(in *input) {
 			in.row.Holder.Kind, in.holder.Kind = "legacy", "legacy"
 			in.live.Launch = LaunchID{}

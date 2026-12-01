@@ -120,7 +120,9 @@ type liveSource struct{ c *Client }
 // registry's last sequence, one Refresh fetches a new one. Then the refusals
 // of [Client.StartAllowed] apply in its order, for a send as for a start, with
 // the age of the witness view judged against the clock now; a stale view is
-// not a reason to refresh. A snapshot still behind is [ErrSnapshotBehind].
+// not a reason to refresh. A snapshot still behind is [ErrSnapshotBehind]. A
+// snapshot whose catch-up has not completed is [ErrRegistryBehind], and one at
+// the registry's last sequence with another chain hash is [ErrRegistryAhead].
 //
 // It sets none of BoundSession, BoundLaunch and RequiredRoutes: the caller
 // takes BoundLaunch and BoundSession from the request, and the admission
@@ -159,10 +161,17 @@ func (s liveSource) Snapshot(ctx context.Context) (admission.Snapshot, error) {
 	if seq < needOf(t, entries) {
 		return admission.Snapshot{}, fail(ReasonSnapshotBehind, "the snapshot's launch log is at %d, below %d", seq, needOf(t, entries))
 	}
-	if last, _ := lastOf(entries); seq > last {
+	last, hash := lastOf(entries)
+	if seq > last {
 		// A refresh of another caller took a newer snapshot after the
 		// registry was read: try again.
 		return admission.Snapshot{}, fail(ReasonRegistryBehind, "the snapshot is above the registry")
+	}
+	if seq == last && last > 0 && hash != c.snap.LaunchLog.ChainHash {
+		// The registry's last record is not the one at the snapshot's head:
+		// the two are forks. The catch-up raises the evidence; a live read
+		// only refuses.
+		return admission.Snapshot{}, fail(ReasonRegistryAhead, "the chain hash at the snapshot's head is not the registry's")
 	}
 	row, e := rowOf(c.snap, t.Key)
 	if e != nil {
@@ -207,8 +216,9 @@ func (c *Client) snapshotSeq() uint64 {
 }
 
 // rowOf is the one ledger row of key in the snapshot: the head and the holder
-// decode strictly and the public digest is copied. No row, two rows or a row
-// that does not decode is row-missing. The envelope is not read.
+// decode strictly, the holder is a valid binding of a known kind, and the
+// public digest is copied. No row, two rows, a row that does not decode or a
+// holder that is not valid is row-missing. The envelope is not read.
 func rowOf(snap *homegate.SnapshotBody, key assignment.Key) (assignment.Row, *Error) {
 	var found *homegate.SnapshotRow
 	var head assignment.Head
@@ -231,6 +241,11 @@ func rowOf(snap *homegate.SnapshotBody, key assignment.Key) (assignment.Row, *Er
 	var holder assignment.Binding
 	if err := frame.Unmarshal(found.Holder, &holder, frame.MaxFrame); err != nil {
 		return assignment.Row{}, fail(ReasonRowMissing, "the row's holder does not decode")
+	}
+	if !holder.Valid() {
+		// A kind this build does not know, or a binding missing a member,
+		// is no holder admission can judge.
+		return assignment.Row{}, fail(ReasonRowMissing, "the row's holder is not a valid binding")
 	}
 	return assignment.Row{Head: head, Holder: holder, PublicDigest: found.PublicDigest}, nil
 }

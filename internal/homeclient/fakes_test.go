@@ -261,6 +261,9 @@ type fakeRegistry struct {
 	// failBeginFrom, when set, refuses the launch-begin of that sequence and
 	// every later one, as a disk that fills part way.
 	failBeginFrom uint64
+	// onLaunches, when set, runs once at the next read of the launches,
+	// before it reads, outside the registry's lock.
+	onLaunches func()
 }
 
 // errFakeLaunchPending is the fake registry's refusal of a launch-begin while
@@ -280,6 +283,13 @@ func (r *fakeRegistry) Header() (RegistryHeader, error) {
 }
 
 func (r *fakeRegistry) Launches() ([]RecordedLaunch, error) {
+	r.mu.Lock()
+	hook := r.onLaunches
+	r.onLaunches = nil
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.launchCalls++
@@ -363,6 +373,13 @@ func (r *fakeRegistry) Inhibitions() ([]Inhibition, error) {
 	defer r.mu.Unlock()
 	r.inhibitionCalls++
 	return append([]Inhibition(nil), r.inh...), r.errInhibitions
+}
+
+// beforeNextLaunches sets the hook the next read of the launches runs.
+func (r *fakeRegistry) beforeNextLaunches(f func()) {
+	r.mu.Lock()
+	r.onLaunches = f
+	r.mu.Unlock()
 }
 
 // add puts lines in the registry with no outcome.

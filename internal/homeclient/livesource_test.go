@@ -1,6 +1,7 @@
 package homeclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -389,6 +390,50 @@ func TestLiveSource(t *testing.T) {
 		}
 	})
 
+	t.Run("UnknownHolderKindRefused", func(t *testing.T) {
+		k := leadKey("alpha")
+		future := holderOf(k)
+		future.Kind = "future"
+		cases := map[string]assignment.Binding{
+			"an unknown kind": future,
+			"no kind": func() assignment.Binding {
+				b := holderOf(k)
+				b.Kind = ""
+				return b
+			}(),
+			"no conversation": func() assignment.Binding {
+				b := holderOf(k)
+				b.Conversation = ""
+				return b
+			}(),
+		}
+		for name, holder := range cases {
+			t.Run(name, func(t *testing.T) {
+				l := newLive(t, func(h *fakeHome) {
+					h.rows = []homegate.SnapshotRow{ledgerRow(t, headOf(k), holder, hex64("1d2c3b4a"))}
+				})
+				// A coordinator role with no logged launch: the source would
+				// give a zero launch, the legacy shape.
+				tg := Target{Key: l.key, Role: "alpha/coord/feature-x"}
+				_, err := l.c.LiveSource().Snapshot(WithTarget(bg, tg))
+				wantReason(t, err, ErrRowMissing)
+				req := admission.Request{
+					Expected: headOf(k), Holder: holder, PublicDigest: hex64("1d2c3b4a"),
+					Session: SessionText(RecordSession(l.v)), Routes: []string{RouteHome},
+					Authority: liveAuthority, Epoch: "legacy-epoch",
+				}
+				// The managed holder with no conversation is denied earlier,
+				// on its epoch; the others at the live read.
+				reason := "live snapshot unavailable"
+				if holder.Kind == "managed" {
+					reason = ""
+				}
+				st, d := l.start(req, &tg)
+				l.wantStart(t, st, d, false, 0, reason)
+			})
+		}
+	})
+
 	t.Run("ReplacedSessionRefused", func(t *testing.T) {
 		l := newLive(t, nil)
 		s1 := currentOf(t, l.c)
@@ -458,6 +503,109 @@ func TestLiveSource(t *testing.T) {
 				l.wantStart(t, st, d, false, 0, "live snapshot unavailable")
 			})
 		}
+	})
+
+	t.Run("ForkedSnapshotRefusedDuringCatchUp", func(t *testing.T) {
+		l := newLive(t, nil)
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		// The home answers with a snapshot at the registry's sequence but
+		// with another chain hash, under the same session and a fresh view.
+		seq := l.h.headSeq()
+		l.h.mu.Lock()
+		l.h.head = &homegate.LaunchHead{Sequence: frame.Counter(seq), ChainHash: hex64("0badf00d")}
+		l.h.mu.Unlock()
+		// The catch-up's first read of the registry comes after the snapshot
+		// is published and before the hashes are compared: a live read then
+		// must not take the forked snapshot.
+		var during error
+		read := false
+		l.r.reg.beforeNextLaunches(func() {
+			read = true
+			_, during = l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		})
+		wantReason(t, l.c.Refresh(bg), ErrRegistryAhead)
+		if !read {
+			t.Fatal("the catch-up did not read the registry")
+		}
+		if during == nil {
+			t.Fatal("a live read admitted the forked snapshot before the catch-up compared it")
+		}
+		wantReason(t, during, ErrRegistryBehind)
+		st, d := l.start(startRequest(l.v, headOf(l.key)), targetPtr(TargetOf(l.v)))
+		l.wantStart(t, st, d, false, 0, "live snapshot unavailable")
+	})
+
+	t.Run("ForkedRegistryRefused", func(t *testing.T) {
+		l := newLive(t, nil)
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		// The registry is put back with another record at the snapshot's
+		// sequence: same sequence, another chain hash.
+		fork := seal(t, tHomeKey, recSpec{Key: l.key, Seq: l.v.Sequence, RequestID: requestIDOf("fork")}.build())
+		if launchrec.ChainHash(fork) == launchrec.ChainHash(l.v.Line) {
+			t.Fatal("the fork is the bound record")
+		}
+		l.r.reg.truncate(0)
+		l.r.reg.add(fork)
+		_, err := l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		wantReason(t, err, ErrRegistryAhead)
+	})
+
+	t.Run("ViewCannotChangeAdmission", func(t *testing.T) {
+		latest := `{"sequence":"1"}`
+		l := newLive(t, func(h *fakeHome) {
+			h.latest = map[string]homegate.Raw{leadRole("alpha"): homegate.Raw(latest)}
+		})
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		v := l.c.View()
+		if v.Snapshot == nil || len(v.Snapshot.Rows) != 1 || len(v.Snapshot.LatestLaunch) != 1 {
+			t.Fatalf("view snapshot: %+v", v.Snapshot)
+		}
+		// The directory's copy is edited: a forged digest first.
+		forged := hex64("deadbeef")
+		v.Snapshot.Rows[0].PublicDigest = forged
+		snap, err := l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Row.PublicDigest != hex64("1d2c3b4a") {
+			t.Fatalf("the view's edit reached admission: digest %s", snap.Row.PublicDigest)
+		}
+		req := startRequest(l.v, headOf(l.key))
+		req.PublicDigest = forged
+		st, d := l.start(req, targetPtr(TargetOf(l.v)))
+		l.wantStart(t, st, d, false, 0, string(assignment.ReasonDigest))
+		// Then the raw bytes of the row and of the latest launch, in place.
+		row := v.Snapshot.Rows[0]
+		for _, raw := range [][]byte{row.Head, row.Holder, v.Snapshot.LatestLaunch[leadRole("alpha")]} {
+			for i := range raw {
+				raw[i] = 'x'
+			}
+		}
+		v.Snapshot.LatestLaunch[leadRole("beta")] = homegate.Raw(latest)
+		snap, err = l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		if err != nil {
+			t.Fatalf("after an edit of the view's bytes: %v", err)
+		}
+		if snap.Row.Head != headOf(l.key) || snap.Row.Holder != holderOf(l.key) {
+			t.Fatalf("row %+v", snap.Row)
+		}
+		w := l.c.View()
+		good := goodRow(t, l.key)
+		if got := w.Snapshot.Rows[0]; got.PublicDigest != good.PublicDigest ||
+			!bytes.Equal(got.Head, good.Head) || !bytes.Equal(got.Holder, good.Holder) {
+			t.Fatalf("a later view shows the edit: %+v", got)
+		}
+		if len(w.Snapshot.LatestLaunch) != 1 || string(w.Snapshot.LatestLaunch[leadRole("alpha")]) != latest {
+			t.Fatalf("a later view's latest launches: %v", w.Snapshot.LatestLaunch)
+		}
+		st, d = l.start(startRequest(l.v, headOf(l.key)), targetPtr(TargetOf(l.v)))
+		l.wantStart(t, st, d, true, 1, "")
 	})
 
 	t.Run("ReadOnlyWhenCurrent", func(t *testing.T) {

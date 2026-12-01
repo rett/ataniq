@@ -1,6 +1,7 @@
 package homeclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -193,8 +194,9 @@ type View struct {
 	Reason string
 }
 
-// View returns the registry's verified launches and the last snapshot. It
-// needs no home.
+// View returns the registry's verified launches and a copy of the last
+// snapshot, which shares nothing with the snapshot starts are admitted
+// against. It needs no home.
 func (c *Client) View() View {
 	entries, _ := c.loadEntries()
 	v := View{Launches: make([]Launch, 0, len(entries))}
@@ -208,8 +210,7 @@ func (c *Client) View() View {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.snap != nil {
-		s := *c.snap
-		v.Snapshot = &s
+		v.Snapshot = cloneSnapshot(c.snap)
 	}
 	switch {
 	case c.serveErr != nil:
@@ -224,6 +225,27 @@ func (c *Client) View() View {
 		v.Stale, v.Reason = true, ReasonWitnessStale
 	}
 	return v
+}
+
+// cloneSnapshot returns a copy of s that shares no slice, map or byte with
+// it: the snapshot is the admission cache, and a view's reader may write to
+// what it gets.
+func cloneSnapshot(s *homegate.SnapshotBody) *homegate.SnapshotBody {
+	out := *s
+	if s.Rows != nil {
+		out.Rows = make([]homegate.SnapshotRow, len(s.Rows))
+		for i, r := range s.Rows {
+			r.Head, r.Holder = bytes.Clone(r.Head), bytes.Clone(r.Holder)
+			out.Rows[i] = r
+		}
+	}
+	if s.LatestLaunch != nil {
+		out.LatestLaunch = make(map[string]homegate.Raw, len(s.LatestLaunch))
+		for k, raw := range s.LatestLaunch {
+			out.LatestLaunch[k] = bytes.Clone(raw)
+		}
+	}
+	return &out
 }
 
 // lastRefusalLocked is the reason of the launch check's last refusal, for a
