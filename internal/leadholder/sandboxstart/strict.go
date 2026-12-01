@@ -21,12 +21,25 @@ func checkKeys(data []byte, t reflect.Type) error {
 }
 
 func walkKeys(dec *json.Decoder, t reflect.Type, at string) error {
+	nilable := t == nil
 	for t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
+		t, nilable = t.Elem(), true
 	}
 	tok, err := dec.Token()
 	if err != nil {
 		return fmt.Errorf("is not JSON: %v", err)
+	}
+	if tok == nil && t != nil {
+		// encoding/json leaves a value of a type that cannot be nil at its
+		// zero value for a null, as if the key were absent: a mode flag
+		// written null would read as false.
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+		default:
+			if !nilable {
+				return fmt.Errorf("%s is null where a value of its type is expected", where(at))
+			}
+		}
 	}
 	delim, ok := tok.(json.Delim)
 	if !ok {

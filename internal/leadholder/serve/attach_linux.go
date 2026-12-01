@@ -135,6 +135,8 @@ func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader)
 		return nil, nil
 	}
 	if hello.Version != wire.ProtocolVersion {
+		// The ticket is used up by its first presentation, whatever follows.
+		_, _ = s.takeTicket(hello.Ticket)
 		s.refuse(conn, wire.ReasonRefusedVersion, "this holder speaks another protocol version", cntRefusedVersion, "attach-version", cred.PID)
 		return nil, nil
 	}

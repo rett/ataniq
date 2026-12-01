@@ -346,6 +346,38 @@ func TestHookWire(t *testing.T) {
 		}
 	})
 
+	t.Run("ManagedLinkSwapLeavesTheTargetAlone", func(t *testing.T) {
+		launcherIsMe(t)
+		m := managedFixture()
+		_, folder := hookFolder(t, m)
+		unrelated := filepath.Join(t.TempDir(), "fixture")
+		if err := os.WriteFile(unrelated, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unrelated, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		onBind(t, func(d int, name string) {
+			if err := unix.Unlinkat(d, name, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := unix.Symlinkat(unrelated, d, name); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if l, err := ListenManaged(folder, HookSocket, m); err == nil {
+			l.Close()
+			t.Fatal("ListenManaged accepted a link in place of its socket")
+		}
+		info, err := os.Stat(unrelated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("refused socket setup changed an unrelated file's mode to %04o", got)
+		}
+	})
+
 	t.Run("SelfGroupIsTheLeaders", func(t *testing.T) {
 		peers := newSelfPeers(holderGroup)
 		got, err := SelfGroup(peers)
