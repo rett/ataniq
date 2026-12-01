@@ -1,0 +1,111 @@
+# A host that passes: one instance, the fixed accounts, one project pair
+# (ataniq-h01 and ataniq-w01), one desk account, every socket and one launch.
+instance 0123456789abcdef
+passwd root:0:0:/bin/bash
+passwd daemon:1:1:/usr/bin/nologin
+passwd nobody:65534:65534:/usr/bin/nologin
+passwd agent:1000:1000:/bin/bash
+passwd ataniq-home:990:990:/usr/bin/nologin
+passwd ataniqd:989:989:/usr/bin/nologin
+passwd ataniq-h01:988:988:/usr/bin/nologin
+passwd ataniq-w01:987:987:/usr/bin/nologin
+passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
+pwclass ataniq-home star
+pwclass ataniqd star
+pwclass ataniq-h01 star
+pwclass ataniq-w01 bang
+pwclass ataniq-desk-owner star
+group root:0:
+group daemon:1:
+group wheel:10:agent
+group nobody:65534:
+group agent:1000:
+group ataniq-home:990:
+group ataniqd:989:
+group ataniq-h01:988:
+group ataniq-w01:987:
+group ataniq-desk-owner:986:
+group ataniq-homegate:985:ataniqd
+group ataniq-launch:984:ataniqd
+group ataniq-desk:983:ataniq-desk-owner
+subuid agent:100000:65536
+subgid agent:100000:65536
+logindefs SYS_UID_MIN 101
+logindefs SYS_UID_MAX 999
+linger agent
+stat d 0 0 755 /
+stat d 0 0 755 /etc
+stat d 0 0 755 /etc/ataniq
+stat f 0 989 640 /etc/ataniq/ceilings
+stat f 0 989 640 /etc/ataniq/desks
+stat d 0 0 755 /etc/ataniq/launcher
+stat f 0 0 644 /etc/ataniq/launcher/digests
+stat d 0 0 755 /etc/ataniq/launcher/instances
+stat f 0 0 644 /etc/ataniq/launcher/instances/0123456789abcdef.conf
+stat f 0 0 644 /etc/ataniq/launcher/projects
+stat f 0 989 640 /etc/ataniq/roster-anchor
+stat f 0 989 640 /etc/ataniq/roster-deny
+stat d 0 0 755 /etc/systemd
+stat d 0 0 755 /etc/systemd/system
+stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
+stat d 0 0 755 /run
+stat d 0 0 755 /run/ataniq
+stat d 0 0 755 /run/ataniq/0123456789abcdef
+stat s 0 0 600 /run/ataniq/0123456789abcdef/admin.sock
+stat d 0 983 750 /run/ataniq/0123456789abcdef/desk
+stat s 0 983 660 /run/ataniq/0123456789abcdef/desk/desk.sock
+stat d 0 0 755 /run/ataniq/0123456789abcdef/holder
+stat d 0 0 755 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff
+stat d 988 989 2750 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/ctl
+stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/launch.record
+stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/peer
+stat d 0 0 755 /run/ataniq/0123456789abcdef/hook
+stat d 988 987 2750 /run/ataniq/0123456789abcdef/hook/ataniq-m2-00112233445566778899aabbccddeeff
+stat d 990 985 2750 /run/ataniq-home
+stat s 990 985 660 /run/ataniq-home/gate.sock
+stat d 0 0 700 /run/ataniq-launcher
+stat d 0 984 750 /run/ataniq-launcher-sock
+stat s 0 984 660 /run/ataniq-launcher-sock/broker.sock
+stat d 0 0 755 /usr
+stat d 0 0 755 /usr/lib
+stat d 0 0 755 /usr/lib/ataniq
+stat f 0 0 755 /usr/lib/ataniq/ataniq-desk
+stat f 0 0 755 /usr/lib/ataniq/ataniq-holder
+stat f 0 0 755 /usr/lib/ataniq/ataniq-home
+stat f 0 0 755 /usr/lib/ataniq/ataniq-hook
+stat f 0 0 755 /usr/lib/ataniq/ataniq-launcher
+stat f 0 0 755 /usr/lib/ataniq/ataniq-probe
+stat f 0 0 755 /usr/lib/ataniq/ataniqd
+stat d 0 0 755 /var
+stat d 0 0 755 /var/lib
+stat d 0 0 700 /var/lib/ataniq-launcher
+digest 1111111111111111111111111111111111111111111111111111111111111111 ataniq-desk
+digest 2222222222222222222222222222222222222222222222222222222222222222 ataniq-holder
+digest 3333333333333333333333333333333333333333333333333333333333333333 ataniq-home
+digest 4444444444444444444444444444444444444444444444444444444444444444 ataniq-hook
+digest 5555555555555555555555555555555555555555555555555555555555555555 ataniq-launcher
+digest 6666666666666666666666666666666666666666666666666666666666666666 ataniq-probe
+digest 7777777777777777777777777777777777777777777777777777777777777777 ataniqd
+pinned 1111111111111111111111111111111111111111111111111111111111111111 ataniq-desk
+pinned 2222222222222222222222222222222222222222222222222222222222222222 ataniq-holder
+pinned 3333333333333333333333333333333333333333333333333333333333333333 ataniq-home
+pinned 4444444444444444444444444444444444444444444444444444444444444444 ataniq-hook
+pinned 5555555555555555555555555555555555555555555555555555555555555555 ataniq-launcher
+pinned 6666666666666666666666666666666666666666666666666666666666666666 ataniq-probe
+pinned 7777777777777777777777777777777777777777777777777777777777777777 ataniqd
+instkey authority 0123456789abcdeffedcba9876543210fedcba9876543210fedcba9876543210
+instkey incarnation 00112233445566778899aabbccddeeff
+unit f /etc/systemd/system/ataniq-0123456789abcdef.slice
+unit f /etc/systemd/system/ataniq-launcher.service
+unit f /etc/systemd/system/ataniq-launcher.socket
+unit f /etc/systemd/system/ataniq.slice
+unit f /etc/systemd/system/ataniqd-desk.socket
+unit l /etc/systemd/system/sockets.target.wants/ataniq-launcher.socket -> /etc/systemd/system/ataniq-launcher.socket
+globaldropin /etc/systemd/system/service.d/10-limits.conf
+sockunit ListenStream /run/ataniq/0123456789abcdef/desk/desk.sock
+sockunit SocketUser root
+sockunit SocketGroup ataniq-desk
+sockunit SocketMode 0660
+sockunit FileDescriptorName ataniq-desk
+polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
+yama 2

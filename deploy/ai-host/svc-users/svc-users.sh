@@ -1,0 +1,990 @@
+#!/bin/sh
+# svc-users.sh: the read-only check of the service-user layout of N2 section 4
+# on an AI host: the accounts and groups of the managed path, the root-owned
+# trust root and its files, the runtime folders and sockets, the units, the
+# polkit rules and Yama. It creates, changes and starts nothing: every change
+# is the owner's, by hand, from the steps of README.md.
+#
+#   svc-users.sh --check [--require-sockets] [--polkit-read SHA256]...
+#   svc-users.sh --self-test [--fixtures DIR [--require-sockets] [--polkit-read SHA256]...]
+#   svc-users.sh --self-test --tree DIR
+#
+#   --check      read-only, run as root (it reads /etc/shadow, which only root
+#                can). It reads the host once into a listing (host_list), then
+#                judges only that listing, and prints the listing, what it
+#                found, plain steps for the owner (never a command), and the
+#                result.
+#   --require-sockets
+#                with --check: an absent socket is a stop, not a note. Use it
+#                once the home and the daemon have first started.
+#   --polkit-read SHA256
+#                with --check: the owner's answer for one polkit rule file
+#                that mentions systemd1 and names no Ataniq account: the file
+#                with that SHA-256 was read and grants nothing to a service or
+#                desk account. It turns only that stop into a note.
+#   --self-test  unprivileged only (it refuses root). Judges the saved
+#                listings of the cases in self-test/ beside the script, read
+#                in place, and compares each report with the case's
+#                expected.txt. It reads nothing of the host, runs no collector
+#                and writes nothing. With --fixtures DIR it prints the report
+#                of the one case DIR (its host.txt, a whole listing, or its
+#                patch.txt, applied to self-test/clean/host.txt in memory);
+#                with --tree DIR it prints the listing --check would make if
+#                DIR were / (the tests use both).
+#
+# The kit runs no systemctl, busctl, systemd-run, loginctl, sudo, su or runuser,
+# in any mode, and starts no unit and no process of the managed path.
+#
+# PATH is set to the system folders before the first external command. POSIX
+# sh, awk, and GNU coreutils, findutils and grep (stat -c, find -printf,
+# sha256sum); Linux only. Until the arguments are checked it runs no program;
+# then only `id -u` (in my_uid, the one place that calls id).
+#
+# Exit status: 0 clean (no finding, no stop); 1 findings remain, for the owner
+# to fix by hand; 2 refused before anything was read (bad arguments, root for
+# --self-test, not root for --check, an unusable --fixtures or --tree folder);
+# 3 stopped: the check could not see everything (an unreadable or unparsed
+# input, a second instance, an unjudged polkit rule, an absent socket under
+# --require-sockets), so it is not clean. A stop with findings is still 3.
+
+# The first commands: from here on every program comes from the system folders.
+# shellcheck disable=SC2016  # the awk programs are single-quoted on purpose
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+set -eu
+LC_ALL=C
+export LC_ALL
+umask 077
+
+ME=svc-users.sh
+
+say() { printf '%s\n' "$*"; }
+refuse() {
+  printf '%s: refused: %s\n' "$ME" "$*" >&2
+  exit 2
+}
+usage() {
+  printf '%s\n' "usage: $ME --check [--require-sockets] [--polkit-read SHA256]..." \
+    "       $ME --self-test [--fixtures DIR [--require-sockets] [--polkit-read SHA256]...]" \
+    "       $ME --self-test --tree DIR" >&2
+  exit 2
+}
+
+# my_uid prints the effective user number. It is the only place that calls id.
+my_uid() { id -u; }
+
+# --- arguments -----------------------------------------------------------------
+# Every refusal here comes before anything is read or run on the host.
+MODE=
+FIX_ARG=
+HAVE_FIX=0
+TREE_ARG=
+HAVE_TREE=0
+REQ=0
+PR=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check | --self-test)
+      [ -z "$MODE" ] || [ "$MODE" = "${1#--}" ] || refuse "give one of --check and --self-test"
+      MODE=${1#--}
+      ;;
+    --fixtures | --tree | --polkit-read)
+      [ $# -ge 2 ] || refuse "$1 needs a value"
+      case $1 in
+        --fixtures)
+          FIX_ARG=$2
+          HAVE_FIX=1
+          ;;
+        --tree)
+          TREE_ARG=$2
+          HAVE_TREE=1
+          ;;
+        *)
+          case $2 in
+            *[!0-9a-f]*) refuse "--polkit-read needs the SHA-256 of a rule file: 64 lowercase hex digits" ;;
+          esac
+          [ ${#2} -eq 64 ] || refuse "--polkit-read needs the SHA-256 of a rule file: 64 lowercase hex digits"
+          PR="$PR
+$2"
+          ;;
+      esac
+      shift
+      ;;
+    --require-sockets) REQ=1 ;;
+    -h | --help) usage ;;
+    *) refuse "unknown argument (see --help)" ;;
+  esac
+  shift
+done
+[ -n "$MODE" ] || usage
+if [ "$MODE" = check ] && { [ "$HAVE_FIX" = 1 ] || [ "$HAVE_TREE" = 1 ]; }; then
+  refuse "--fixtures and --tree go with --self-test only"
+fi
+if [ "$HAVE_TREE" = 1 ] && { [ "$HAVE_FIX" != 0 ] || [ "$REQ" != 0 ] || [ -n "$PR" ]; }; then
+  refuse "--tree goes alone with --self-test"
+fi
+if [ "$MODE" = self-test ] && [ "$HAVE_FIX" = 0 ] && [ "$HAVE_TREE" = 0 ]; then
+  [ "$REQ" = 0 ] || refuse "--require-sockets goes with --check, or with --fixtures in a self-test"
+  [ -z "$PR" ] || refuse "--polkit-read goes with --check, or with --fixtures in a self-test"
+fi
+if [ "$MODE" = self-test ]; then
+  [ "$(my_uid)" != 0 ] || refuse "--self-test runs unprivileged: run it as an ordinary user, never as root"
+else
+  [ "$(my_uid)" = 0 ] || refuse "--check runs as root: it reads /etc/shadow, which only root can"
+fi
+
+# --- the kinds ------------------------------------------------------------------
+# NUMBER|finding or stop|KIND|the owner's step in prose. The number is the
+# step of README.md that says the same at length. The steps never hold a
+# command to paste.
+KIND_TABLE='46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
+47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
+48|stop|DuplicateName|a name is twice in /etc/passwd or in /etc/group, so what each record says is ambiguous. Make every name appear once.
+49|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not parse a line of /etc/passwd, /etc/group, /etc/subuid or /etc/subgid. Run it as root, and fix the path or the line it names.
+50|stop|BadEntryName|a folder holds an entry whose name has a blank or a character that cannot be printed, which this check cannot list safely. Look at the folder as root, and remove or rename the entry.'
+
+# kind_steps KINDS prints the owner's step for each kind of the list KINDS (one
+# a line), in the order of KIND_TABLE.
+kind_steps() {
+  printf '%s\n' "$KIND_TABLE" | R_KINDS=$1 awk -F'|' '
+    BEGIN { n = split(ENVIRON["R_KINDS"], k, "\n"); for (i = 1; i <= n; i++) want[k[i]] = 1 }
+    ($3 in want) { print "- " $3 ": " $4 " (README, step " $1 ")" }
+  '
+}
+
+# --- the listing: what --check reads --------------------------------------------
+#
+# A listing has one record per line, with a fixed first word, and names every
+# value as it is: it never holds the password field of an account, nor the
+# home folder or the comment of a passwd entry. RT is the folder that stands
+# for / (empty on the host, which is --check's).
+#
+#   instance INST16|none|many     the one etc/ataniq/launcher/instances/*.conf
+#   passwd NAME:UID:GID:SHELL     every line of /etc/passwd
+#   pwclass NAME CLASS            of each ataniq* account: star, bang, empty,
+#                                 hash or missing (never the field itself)
+#   group NAME:GID:MEMBERS        every line of /etc/group
+#   subuid NAME:START:COUNT       every line of /etc/subuid (and subgid)
+#   logindefs KEY N               SYS_UID_MIN and SYS_UID_MAX of login.defs
+#   linger NAME                   each entry of /var/lib/systemd/linger
+#   stat KIND UID GID MODE PATH   KIND d, f, l, s (socket) or o; MODE octal
+#                                 with the special bits; missing - - - PATH or
+#                                 unreadable - - - PATH when it cannot be read;
+#                                 every ancestor of every checked path too; a
+#                                 link is never followed
+#   digest HEX NAME               sha256 of each file of /usr/lib/ataniq
+#   pinned HEX NAME, pinbad N     each line of etc/ataniq/launcher/digests
+#   instkey KEY VALUE             the lines authority and incarnation of the
+#                                 instance file
+#   unit KIND PATH [-> TARGET]    ataniq* entries and links to ataniq-m2- names
+#                                 in the system unit search paths
+#   globaldropin PATH             a file under a service.d folder there
+#   sockunit KEY VALUE            the [Socket] lines of ataniqd-desk.socket
+#   polkit SHA256 SYSTEMD1 ATANIQ PATH
+#                                 each polkit rule file
+#   yama N|missing                kernel.yama.ptrace_scope
+#   badname PATH, badline WHAT N  something the check could not list safely or
+#                                 parse
+#
+# Blank lines and lines that start with # are ignored.
+RT=
+
+# bad_name NAME: succeeds when NAME is empty or holds a blank or a character
+# that cannot be printed.
+bad_name() {
+  case $1 in
+    '' | *[![:graph:]]*) return 0 ;;
+  esac
+  return 1
+}
+
+# shown TEXT prints TEXT with every character that cannot be printed, and every
+# blank, as ?.
+shown() { printf '%s' "$1" | tr -c '[:graph:]' '?'; }
+
+# ent_names DIR prints the entry names of DIR (below RT), one a line; an entry
+# whose name cannot be listed is printed as "badname DIR/NAME" (NAME shown).
+ent_names() {
+  for en_e in "$RT$1"/* "$RT$1"/.[!.]* "$RT$1"/..?*; do
+    [ -e "$en_e" ] || [ -L "$en_e" ] || continue
+    en_n=${en_e##*/}
+    if bad_name "$en_n"; then
+      printf 'badname %s/%s\n' "$1" "$(shown "$en_n")"
+    else
+      printf '%s\n' "$en_n"
+    fi
+  done
+}
+
+# tf_find DIR DEPTH [TEST...] prints "TYPE<tab>PATH<tab>TARGET" for the entries
+# of DIR (below RT) down to DEPTH that match the find tests (PATH is relative to
+# DIR, TARGET the target of a link). When an entry has a name or a link target
+# that cannot be printed it prints "badname DIR" instead, and nothing else; when
+# find fails it prints "badline find DIR" after what it listed.
+tf_find() {
+  tf_d=$1
+  tf_n=$2
+  shift 2
+  [ -d "$RT$tf_d" ] || return 0
+  tf_bad=$(find "$RT$tf_d" -mindepth 1 -maxdepth "$tf_n" \( -name '*[![:graph:]]*' -o -lname '*[![:print:]]*' \) -print -quit 2>/dev/null || true)
+  if [ -n "$tf_bad" ]; then
+    printf 'badname %s\n' "$tf_d"
+    return 0
+  fi
+  find "$RT$tf_d" -mindepth 1 -maxdepth "$tf_n" "$@" -printf '%y\t%P\t%l\n' 2>/dev/null || printf 'badline find %s\n' "$tf_d"
+}
+
+# hex16 TEXT: succeeds when TEXT is 16 lowercase hex digits.
+hex16() {
+  case $1 in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  [ ${#1} -eq 16 ]
+}
+
+# inst_stem prints the name, without .conf, of the one instance file, or none or
+# many.
+inst_stem() {
+  is_n=0
+  is_s=
+  for is_f in "$RT"/etc/ataniq/launcher/instances/*.conf; do
+    [ -e "$is_f" ] || [ -L "$is_f" ] || continue
+    is_n=$((is_n + 1))
+    is_s=${is_f##*/}
+    is_s=${is_s%.conf}
+  done
+  case $is_n in
+    0) say none ;;
+    1) printf '%s\n' "$is_s" ;;
+    *) say many ;;
+  esac
+}
+
+rec_instance() {
+  ri_s=$(inst_stem)
+  if bad_name "$ri_s"; then ri_s=$(shown "$ri_s"); fi
+  [ -n "$ri_s" ] || ri_s='?'
+  printf 'instance %s\n' "$ri_s"
+}
+
+# rec_passwd prints the passwd records of /etc/passwd without the comment and
+# the home folder, and the badline of a line it cannot take.
+rec_passwd() {
+  if ! [ -r "$RT/etc/passwd" ]; then
+    say "badline passwd -"
+    return 0
+  fi
+  awk -F: '
+    /^[ \t]*$/ || /^#/ { next }
+    NF == 7 && $1 ~ /^[!-~]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $7 ~ /^[!-~]*$/ { print "passwd " $1 ":" $3 ":" $4 ":" $7; next }
+    { print "badline passwd " NR }
+  ' "$RT/etc/passwd"
+}
+
+# rec_pwclass prints the class of the password field of each ataniq* account:
+# star, bang (!, !! or !*), empty, hash (anything else, a locked hash too), or
+# missing (no shadow entry or no readable shadow). The field itself is never
+# printed. This is the one place that reads /etc/shadow.
+rec_pwclass() {
+  [ -r "$RT/etc/passwd" ] || return 0
+  rp_sh=$RT/etc/shadow
+  rp_names=$(awk -F: 'NF == 7 && $1 ~ /^ataniq[!-~]*$/ { print $1 }' "$RT/etc/passwd")
+  [ -n "$rp_names" ] || return 0
+  printf '%s\n' "$rp_names" | while IFS= read -r rp_n; do
+    if [ -r "$rp_sh" ]; then
+      PW_N=$rp_n awk -F: '
+        BEGIN { n = ENVIRON["PW_N"]; c = "missing" }
+        $1 == n && !seen { seen = 1; p = $2; if (p == "*") c = "star"; else if (p == "!" || p == "!!" || p == "!*") c = "bang"; else if (p == "") c = "empty"; else c = "hash" }
+        END { print "pwclass " n " " c }
+      ' "$rp_sh"
+    else
+      printf 'pwclass %s missing\n' "$rp_n"
+    fi
+  done
+}
+
+# rec_group prints the group records of /etc/group.
+rec_group() {
+  if ! [ -r "$RT/etc/group" ]; then
+    say "badline group -"
+    return 0
+  fi
+  awk -F: '
+    /^[ \t]*$/ || /^#/ { next }
+    NF == 4 && $1 ~ /^[!-~]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[!-~]*$/ { print "group " $1 ":" $3 ":" $4; next }
+    { print "badline group " NR }
+  ' "$RT/etc/group"
+}
+
+# rec_sub FILE WORD prints the records of /etc/subuid or /etc/subgid; an absent
+# file has no range.
+rec_sub() {
+  [ -e "$RT$1" ] || return 0
+  if ! [ -r "$RT$1" ]; then
+    printf 'badline %s -\n' "$2"
+    return 0
+  fi
+  W=$2 awk -F: '
+    /^[ \t]*$/ || /^#/ { next }
+    NF == 3 && $1 ~ /^[!-~]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print ENVIRON["W"] " " $1 ":" $2 ":" $3; next }
+    { print "badline " ENVIRON["W"] " " NR }
+  ' "$RT$1"
+}
+
+# rec_logindefs prints the first SYS_UID_MIN and SYS_UID_MAX of login.defs.
+rec_logindefs() {
+  [ -r "$RT/etc/login.defs" ] || return 0
+  awk '
+    $1 == "SYS_UID_MIN" && !a { a = 1; v = $2; gsub(/[^!-~]/, "?", v); print "logindefs SYS_UID_MIN " (v == "" ? "-" : v) }
+    $1 == "SYS_UID_MAX" && !b { b = 1; v = $2; gsub(/[^!-~]/, "?", v); print "logindefs SYS_UID_MAX " (v == "" ? "-" : v) }
+  ' "$RT/etc/login.defs"
+}
+
+rec_linger() {
+  ent_names /var/lib/systemd/linger | while IFS= read -r rl_n; do
+    case $rl_n in
+      'badname '*) printf '%s\n' "$rl_n" ;;
+      *) printf 'linger %s\n' "$rl_n" ;;
+    esac
+  done
+}
+
+# stat_one PATH prints the stat record of PATH (below RT), from one stat of it;
+# a link is not followed.
+stat_one() {
+  if so_s=$(stat -c '%u %g %a %F' -- "$RT$1" 2>/dev/null); then
+    so_u=${so_s%% *}
+    so_s=${so_s#* }
+    so_g=${so_s%% *}
+    so_s=${so_s#* }
+    so_m=${so_s%% *}
+    case ${so_s#* } in
+      directory) so_k=d ;;
+      'regular file' | 'regular empty file') so_k=f ;;
+      'symbolic link') so_k=l ;;
+      socket) so_k=s ;;
+      *) so_k=o ;;
+    esac
+    printf 'stat %s %s %s %s %s\n' "$so_k" "$so_u" "$so_g" "$so_m" "$1"
+  elif [ -e "$RT$1" ] || [ -L "$RT$1" ]; then
+    printf 'stat unreadable - - - %s\n' "$1"
+  else
+    printf 'stat missing - - - %s\n' "$1"
+  fi
+}
+
+# paths_list prints the paths whose stat the judge reads, one a line (and a
+# badname line for a folder it cannot list).
+paths_list() {
+  printf '%s\n' /usr/lib/ataniq /etc/ataniq /etc/ataniq/launcher /etc/ataniq/launcher/instances \
+    /etc/ataniq/launcher/digests /etc/ataniq/desks /etc/ataniq/roster-anchor /etc/ataniq/ceilings \
+    /etc/ataniq/roster-deny /var/lib/ataniq-launcher /run/ataniq-launcher \
+    /etc/systemd/system/ataniqd-desk.socket /run/ataniq-home /run/ataniq-home/gate.sock \
+    /run/ataniq-launcher-sock /run/ataniq-launcher-sock/broker.sock /run/ataniq
+  tf_find /usr/lib/ataniq 8 | awk -F'\t' '/^badname / || /^badline / { print; next } { print "/usr/lib/ataniq/" $2 }'
+  for pl_d in /etc/ataniq/launcher /etc/ataniq/launcher/instances; do
+    ent_names "$pl_d" | awk -v d="$pl_d" '/^badname / { print; next } { print d "/" $0 }'
+  done
+  pl_i=$(inst_stem)
+  if hex16 "$pl_i"; then
+    pl_r=/run/ataniq/$pl_i
+    printf '%s\n' "$pl_r" "$pl_r/holder" "$pl_r/hook" "$pl_r/desk" "$pl_r/desk/desk.sock" "$pl_r/admin.sock"
+    ent_names "$pl_r/holder" | while IFS= read -r pl_e; do
+      case $pl_e in
+        'badname '*)
+          printf '%s\n' "$pl_e"
+          continue
+          ;;
+      esac
+      printf '%s\n' "$pl_r/holder/$pl_e"
+      if [ -d "$RT$pl_r/holder/$pl_e" ] && ! [ -L "$RT$pl_r/holder/$pl_e" ]; then
+        ent_names "$pl_r/holder/$pl_e" | awk -v d="$pl_r/holder/$pl_e" '/^badname / { print; next } { print d "/" $0 }'
+      fi
+    done
+    ent_names "$pl_r/hook" | awk -v d="$pl_r/hook" '/^badname / { print; next } { print d "/" $0 }'
+  fi
+}
+
+# rec_stat prints the stat records of paths_list and of every ancestor.
+rec_stat() {
+  paths_list | awk '
+    /^badname / || /^badline / { print; next }
+    { n = split($0, a, "/"); acc = ""; print "/"; for (i = 2; i <= n; i++) { acc = acc "/" a[i]; print acc } }
+  ' | sort -u | while IFS= read -r rs_p; do
+    case $rs_p in
+      'badname '* | 'badline '*) printf '%s\n' "$rs_p" ;;
+      *) stat_one "$rs_p" ;;
+    esac
+  done
+}
+
+# rec_digests prints the SHA-256 of each regular file of /usr/lib/ataniq, at
+# any depth.
+rec_digests() {
+  tf_find /usr/lib/ataniq 8 -type f | while IFS=$(printf '\t') read -r rd_t rd_p _; do
+    case $rd_t in
+      'badname '* | 'badline '*)
+        printf '%s\n' "$rd_t"
+        continue
+        ;;
+    esac
+    if rd_h=$(sha256sum -- "$RT/usr/lib/ataniq/$rd_p" 2>/dev/null); then
+      printf 'digest %s %s\n' "${rd_h%% *}" "$rd_p"
+    else
+      printf 'digest unreadable %s\n' "$rd_p"
+    fi
+  done
+}
+
+# rec_pinned prints each line of etc/ataniq/launcher/digests, which is in
+# sha256sum form (64 hex digits, two blanks, a name), as a pinned record, and
+# a pinbad record for a line that is not.
+rec_pinned() {
+  pn_f=$RT/etc/ataniq/launcher/digests
+  [ -f "$pn_f" ] || return 0
+  if ! [ -r "$pn_f" ]; then
+    say "badline digests -"
+    return 0
+  fi
+  awk '
+    /^[ \t]*$/ { next }
+    length($0) > 66 && substr($0, 65, 2) == "  " && substr($0, 1, 64) ~ /^[0-9a-f]+$/ && substr($0, 67) ~ /^[!-~]+$/ { print "pinned " substr($0, 1, 64) " " substr($0, 67); next }
+    { print "pinbad " NR }
+  ' "$pn_f"
+}
+
+# rec_instkey prints the authority and incarnation lines of the one instance
+# file as they are (a value with a blank or a character that cannot be printed
+# shows it as ?, an absent one as -).
+rec_instkey() {
+  ik_s=$(inst_stem)
+  case $ik_s in
+    none | many) return 0 ;;
+  esac
+  ik_f=$RT/etc/ataniq/launcher/instances/$ik_s.conf
+  [ -f "$ik_f" ] || return 0
+  if ! [ -r "$ik_f" ]; then
+    say "badline instance -"
+    return 0
+  fi
+  while IFS= read -r ik_l || [ -n "$ik_l" ]; do
+    case $ik_l in
+      authority | authority\ *) ik_k=authority ;;
+      incarnation | incarnation\ *) ik_k=incarnation ;;
+      *) continue ;;
+    esac
+    case $ik_l in
+      *\ *) ik_v=$(shown "${ik_l#* }") ;;
+      *) ik_v=- ;;
+    esac
+    [ -n "$ik_v" ] || ik_v=-
+    printf 'instkey %s %s\n' "$ik_k" "$ik_v"
+  done <"$ik_f"
+}
+
+# rec_units prints the unit records and the global drop-in records of the system
+# unit search paths (see the listing's description). Two search paths that are
+# one folder (a link) are read once. In /run/systemd/transient it leaves out
+# the launcher's own units, regular files named exactly
+# ataniq-m2-<32 hex>-holder.service or -workload.service.
+rec_units() {
+  ru_seen=
+  for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
+    /run/systemd/system.control /run/systemd/system.attached /run/systemd/system \
+    /run/systemd/generator /run/systemd/generator.early /run/systemd/generator.late \
+    /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/transient; do
+    [ -d "$RT$ru_d" ] || continue
+    ru_id=$(stat -L -c '%d:%i' -- "$RT$ru_d" 2>/dev/null) || continue
+    case " $ru_seen " in
+      *" $ru_id "*) continue ;;
+    esac
+    ru_seen="$ru_seen $ru_id"
+    ru_t=0
+    [ "$ru_d" != /run/systemd/transient ] || ru_t=1
+    tf_find "$ru_d" 2 \( -name 'ataniq*' -o \( -type l -lname '*ataniq-m2-*' \) \) | RU_D=$ru_d RU_T=$ru_t awk -F'\t' '
+      function own(r,   h) {
+        if (substr(r, 1, 10) != "ataniq-m2-") return 0
+        h = substr(r, 11, 32)
+        if (length(h) != 32 || h !~ /^[0-9a-f]+$/) return 0
+        return substr(r, 43) == "-holder.service" || substr(r, 43) == "-workload.service"
+      }
+      /^badname / || /^badline / { print; next }
+      {
+        k = $1
+        if (k != "d" && k != "f" && k != "l" && k != "s") k = "o"
+        if (ENVIRON["RU_T"] == "1" && k == "f" && index($2, "/") == 0 && own($2)) next
+        if (k == "l") print "unit l " ENVIRON["RU_D"] "/" $2 " -> " $3
+        else print "unit " k " " ENVIRON["RU_D"] "/" $2
+      }
+    '
+    if [ "$ru_t" = 0 ]; then
+      tf_find "$ru_d" 2 -path '*/service.d/*' \( -type f -o -type l \) | RU_D=$ru_d awk -F'\t' '
+        /^badname / || /^badline / { next }
+        { print "globaldropin " ENVIRON["RU_D"] "/" $2 }
+      '
+    fi
+  done
+}
+
+# rec_sockunit prints the [Socket] lines of the desk socket unit.
+rec_sockunit() {
+  su_f=$RT/etc/systemd/system/ataniqd-desk.socket
+  [ -f "$su_f" ] || return 0
+  if ! [ -r "$su_f" ]; then
+    say "badline sockunit -"
+    return 0
+  fi
+  awk '
+    /^[ \t]*\[/ { s = $0; gsub(/[ \t]/, "", s); sec = s; next }
+    sec == "[Socket]" && /^[A-Za-z]+[ \t]*=/ {
+      k = $0; sub(/[ \t]*=.*/, "", k)
+      v = $0; sub(/^[^=]*=/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+      gsub(/[^ -~]/, "?", v)
+      print "sockunit " k " " (v == "" ? "-" : v)
+    }
+  ' "$su_f"
+}
+
+# mentions FILE PATTERN prints 1 when the file holds PATTERN and 0 when it does
+# not; it fails when grep cannot read the file.
+mentions() {
+  mn_rc=0
+  grep -aq -e "$2" -- "$1" 2>/dev/null || mn_rc=$?
+  case $mn_rc in
+    0) say 1 ;;
+    1) say 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# rec_polkit prints, for each polkit rule file, its SHA-256 and whether it
+# mentions org.freedesktop.systemd1 and whether it mentions ataniq.
+rec_polkit() {
+  for rk_d in /etc/polkit-1/rules.d /usr/share/polkit-1/rules.d /usr/local/share/polkit-1/rules.d /etc/polkit-1/localauthority; do
+    tf_find "$rk_d" 8 \( -type f -o -type l \) | while IFS=$(printf '\t') read -r rk_t rk_p _; do
+      case $rk_t in
+        'badname '* | 'badline '*)
+          printf '%s\n' "$rk_t"
+          continue
+          ;;
+      esac
+      rk_f=$RT$rk_d/$rk_p
+      if rk_h=$(sha256sum -- "$rk_f" 2>/dev/null) && rk_a=$(mentions "$rk_f" 'org\.freedesktop\.systemd1') && rk_b=$(mentions "$rk_f" ataniq); then
+        printf 'polkit %s %s %s %s\n' "${rk_h%% *}" "$rk_a" "$rk_b" "$rk_d/$rk_p"
+      else
+        printf 'polkit unreadable 0 0 %s\n' "$rk_d/$rk_p"
+      fi
+    done
+  done
+}
+
+# rec_yama prints the Yama ptrace scope, or missing.
+rec_yama() {
+  ry_f=$RT/proc/sys/kernel/yama/ptrace_scope
+  if [ -r "$ry_f" ] && ry_v=$(cat -- "$ry_f" 2>/dev/null); then
+    case $ry_v in
+      '' | *[!0-9]*)
+        ry_v=$(shown "$ry_v")
+        [ -n "$ry_v" ] || ry_v='?'
+        ;;
+    esac
+    printf 'yama %s\n' "$ry_v"
+  else
+    say "yama missing"
+  fi
+}
+
+# host_list prints the listing of the host below RT.
+host_list() {
+  rec_instance
+  rec_passwd
+  rec_pwclass
+  rec_group
+  rec_sub /etc/subuid subuid
+  rec_sub /etc/subgid subgid
+  rec_logindefs
+  rec_linger
+  rec_stat
+  rec_digests
+  rec_pinned
+  rec_instkey
+  rec_units
+  rec_sockunit
+  rec_polkit
+  rec_yama
+}
+
+# --- the judges -----------------------------------------------
+#
+# Each judge reads a listing and prints lines that start with finding: KIND:,
+# stop: KIND:, note: or check:, then a record "#kind KIND" for each kind and
+# "#tally FINDINGS STOPS".
+
+# judge_syntax LISTING: every line is a record of a shape this check knows,
+# the listing is not empty, and it has one instance and one yama record.
+judge_syntax() {
+  printf '%s\n' "$1" | awk '
+    function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
+    function stop(kind, msg) { print "stop: " kind ": " clean(msg); nstop++; kinds[kind] = 1 }
+    function isnum(s) { return s ~ /^[0-9]+$/ }
+    function hexn(s, n) { return length(s) == n && s ~ /^[0-9a-f]+$/ }
+    function triple(s, f) { return split(s, f, ":") == 3 && f[1] != "" && isnum(f[2]) && isnum(f[3]) }
+    /^[ \t]*$/ || /^# / || /^#$/ { next }
+    {
+      lines++
+      w = $1
+      ok = 0
+      if (w == "instance") { ok = NF == 2 && $2 ~ /^[!-~]+$/; ninst++ }
+      else if (w == "passwd") {
+        ok = NF == 2 && split($2, f, ":") == 4 && f[1] != "" && isnum(f[2]) && isnum(f[3])
+        if (ok && (f[1] in seenp)) { stop("DuplicateName", f[1] " is twice in /etc/passwd"); ok = 1 }
+        if (ok) seenp[f[1]] = 1
+      }
+      else if (w == "pwclass") ok = NF == 3 && $3 ~ /^(star|bang|empty|hash|missing)$/
+      else if (w == "group") {
+        ok = NF == 2 && split($2, f, ":") == 3 && f[1] != "" && isnum(f[2])
+        if (ok && (f[1] in seeng)) stop("DuplicateName", f[1] " is twice in /etc/group")
+        if (ok) seeng[f[1]] = 1
+      }
+      else if (w == "subuid" || w == "subgid") ok = NF == 2 && triple($2, f)
+      else if (w == "logindefs") ok = NF == 3 && ($2 == "SYS_UID_MIN" || $2 == "SYS_UID_MAX") && isnum($3)
+      else if (w == "linger") ok = NF == 2
+      else if (w == "stat") {
+        if ($2 ~ /^(d|f|l|s|o)$/) ok = NF == 6 && isnum($3) && isnum($4) && $5 ~ /^[0-7]+$/ && length($5) <= 4 && $6 ~ /^\//
+        else if ($2 == "missing" || $2 == "unreadable") ok = NF == 6 && $3 == "-" && $4 == "-" && $5 == "-" && $6 ~ /^\//
+      }
+      else if (w == "digest" || w == "pinned") ok = NF == 3 && (hexn($2, 64) || (w == "digest" && $2 == "unreadable"))
+      else if (w == "pinbad") ok = NF == 2 && isnum($2)
+      else if (w == "instkey") ok = NF == 3 && ($2 == "authority" || $2 == "incarnation")
+      else if (w == "unit") {
+        if ($2 == "l") ok = NF >= 5 && $4 == "->" && $3 ~ /^\//
+        else ok = NF == 3 && $2 ~ /^(d|f|s|o)$/ && $3 ~ /^\//
+      }
+      else if (w == "globaldropin") ok = NF == 2 && $2 ~ /^\//
+      else if (w == "sockunit") ok = NF >= 3
+      else if (w == "polkit") ok = NF == 5 && (hexn($2, 64) || $2 == "unreadable") && $3 ~ /^[01]$/ && $4 ~ /^[01]$/ && $5 ~ /^\//
+      else if (w == "yama") { ok = NF == 2 && ($2 == "missing" || isnum($2)); nyama++ }
+      else if (w == "badname") ok = NF >= 2
+      else if (w == "badline") ok = NF == 3
+      if (!ok) stop("ListingLineUnparsed", "a listing line this check cannot read: " $0)
+    }
+    END {
+      if (ninst != 1) stop("ListingRecordMissing", "the listing has " ninst + 0 " instance records, not one")
+      if (nyama != 1) stop("ListingRecordMissing", "the listing has " nyama + 0 " yama records, not one")
+      if (!nstop) print "check: " lines " records, every one of a shape this check knows"
+      for (k in kinds) print "#kind " k
+      print "#tally 0 " nstop + 0
+    }
+  '
+}
+
+# judge_unseen LISTING: what the check could not read, list or parse.
+judge_unseen() {
+  printf '%s\n' "$1" | awk '
+    function clean(s) { gsub(/[[:cntrl:]]/, "?", s); return s }
+    function stop(kind, msg) { print "stop: " kind ": " clean(msg); nstop++; kinds[kind] = 1 }
+    function src(w) {
+      if (w == "digests") return "/etc/ataniq/launcher/digests"
+      if (w == "instance") return "the instance file"
+      if (w == "sockunit") return "/etc/systemd/system/ataniqd-desk.socket"
+      return "/etc/" w
+    }
+    $1 == "badline" && $2 == "find" { stop("UnreadableInput", "the check could not list " $3) }
+    $1 == "badline" && $2 != "find" { stop("UnreadableInput", "the check could not read or parse " src($2) ($3 == "-" ? "" : " (line " $3 ")")) }
+    $1 == "badname" { p = $0; sub(/^badname /, "", p); stop("BadEntryName", "an entry whose name cannot be listed safely: " p) }
+    $1 == "stat" && $2 == "unreadable" { stop("UnreadableInput", "the check could not read " $6) }
+    $1 == "digest" && $2 == "unreadable" { stop("UnreadableInput", "the check could not read /usr/lib/ataniq/" $3) }
+    $1 == "polkit" && $2 == "unreadable" { stop("UnreadableInput", "the check could not read the polkit file " $5) }
+    END {
+      if (!nstop) print "check: every path and file this check needs could be read and listed"
+      for (k in kinds) print "#kind " k
+      print "#tally 0 " nstop + 0
+    }
+  '
+}
+
+# --- the report ---------------------------------------------------------------------
+
+# quoted TEXT PREFIX prints each line of TEXT after PREFIX, a control
+# character shown as ?.
+quoted() {
+  [ -z "$1" ] || printf '%s\n' "$1" | Q_P=$2 awk '{ gsub(/[[:cntrl:]]/, "?"); print ENVIRON["Q_P"] $0 }'
+}
+
+# run_judge TITLE FUNCTION LISTING prints the title and the judgement of one
+# judge, and adds its tally and its kinds to rp_f, rp_s and rp_kinds.
+run_judge() {
+  say "== $1"
+  rj_o=$("$2" "$3")
+  rj_t=$(printf '%s\n' "$rj_o" | awk '/^#tally [0-9]+ [0-9]+$/ { print $2 ":" $3 }')
+  rp_f=$((rp_f + ${rj_t%:*}))
+  rp_s=$((rp_s + ${rj_t#*:}))
+  # A check: line holds for what the check read whole: none once it stopped.
+  printf '%s\n' "$rj_o" | S=$rp_s awk '!/^#/ && !(ENVIRON["S"] > 0 && /^check: /)'
+  rp_kinds="$rp_kinds
+$(printf '%s\n' "$rj_o" | awk '/^#kind / { print $2 }')"
+}
+
+# report LISTING prints the whole report and returns 0 (clean), 1 (findings)
+# or 3 (stopped).
+report() {
+  rp_f=0
+  rp_s=0
+  rp_kinds=
+  say "== listing"
+  quoted "$1" "  | "
+  # A build that lacks a judge says so before any verdict, so that a clean
+  # result is never read as more than the judges it holds.
+  rp_gap=
+  for rp_j in accounts paths units; do
+    command -v "judge_$rp_j" >/dev/null 2>&1 || rp_gap="$rp_gap $rp_j"
+  done
+  [ -z "$rp_gap" ] || say "unjudged: this build has no judge of:$rp_gap, so its clean result covers only what it judges"
+  run_judge "shape of the listing" judge_syntax "$1"
+  if [ "$rp_s" -eq 0 ]; then
+    run_judge "what the check could not see" judge_unseen "$1"
+  fi
+  if [ "$rp_f" -gt 0 ] || [ "$rp_s" -gt 0 ]; then
+    say "== by hand, for the owner"
+    kind_steps "$rp_kinds"
+  fi
+  say "== summary"
+  say "findings: $rp_f; stops: $rp_s"
+  if [ "$rp_s" -gt 0 ]; then
+    say "result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again"
+    return 3
+  elif [ "$rp_f" -gt 0 ]; then
+    say "result: findings remain: fix them by hand, then run --check again"
+    return 1
+  fi
+  say "result: clean: the service-user layout holds on this host, as far as this check looks"
+  return 0
+}
+
+# --- --check ------------------------------------------------------------------------
+
+check_main() {
+  say "$ME --check: reads only; creates, changes and starts nothing"
+  cm_l=$(host_list)
+  if report "$cm_l"; then exit 0; else exit $?; fi
+}
+
+# --- self-test ----------------------------------------------------------------------
+
+# fx_file DIR NAME [optional] prints the fixture file DIR/NAME, which must be
+# a regular file, not a link; an optional one may be absent (then it prints
+# nothing). Otherwise it returns 1 with the reason on standard error.
+fx_file() {
+  if [ -L "$1/$2" ]; then
+    printf '%s\n' "$2 is a link; a fixture file must be a regular file of its case" >&2
+    return 1
+  fi
+  if ! [ -e "$1/$2" ] && [ "${3-}" = optional ]; then return 0; fi
+  if ! [ -f "$1/$2" ] || ! [ -r "$1/$2" ]; then
+    printf '%s\n' "$2 is missing or not a readable regular file" >&2
+    return 1
+  fi
+  cat -- "$1/$2"
+}
+
+# apply_patch CLEAN PATCH prints the listing CLEAN with the lines of PATCH
+# applied, in memory: "- LINE" removes that exact line of CLEAN, which must
+# match exactly once; "+ LINE" adds a line; blank lines and # lines are
+# ignored. A line that cannot be applied makes it print PATCHERR and a reason.
+apply_patch() {
+  printf '%s\n' "$1" | A_PATCH=$2 awk '
+    BEGIN {
+      n = split(ENVIRON["A_PATCH"], p, "\n")
+      for (i = 1; i <= n; i++) {
+        l = p[i]
+        if (l ~ /^[ \t]*$/ || l ~ /^#/) continue
+        if (substr(l, 1, 2) == "- ") { nrm++; rm[nrm] = substr(l, 3); cnt[nrm] = 0 }
+        else if (substr(l, 1, 2) == "+ ") add[++nadd] = substr(l, 3)
+        else { print "PATCHERR a patch line is neither - LINE nor + LINE: " l; bad = 1 }
+      }
+    }
+    {
+      for (i = 1; i <= nrm; i++) if ($0 == rm[i]) { cnt[i]++; drop = 1 }
+      if (drop) { drop = 0; next }
+      print
+    }
+    END {
+      for (i = 1; i <= nrm; i++) if (cnt[i] != 1) { print "PATCHERR the line to remove matches clean/host.txt " cnt[i] " times, not once: " rm[i]; bad = 1 }
+      for (i = 1; i <= nadd; i++) print add[i]
+    }
+  '
+}
+
+# fx_listing DIR prints the listing of the case DIR: its host.txt, or its
+# patch.txt applied to the listing of the clean case. It returns 1, with the reason
+# on standard error, when the case is not usable.
+fx_listing() {
+  fl_h=$(fx_file "$1" host.txt optional) || return 1
+  fl_p=$(fx_file "$1" patch.txt optional) || return 1
+  if [ -e "$1/host.txt" ] && [ -e "$1/patch.txt" ]; then
+    printf '%s\n' "give host.txt or patch.txt, never both" >&2
+    return 1
+  fi
+  if [ -e "$1/host.txt" ]; then
+    printf '%s\n' "$fl_h"
+    return 0
+  fi
+  if ! [ -e "$1/patch.txt" ]; then
+    printf '%s\n' "the case has neither host.txt nor patch.txt" >&2
+    return 1
+  fi
+  fl_c=$(fx_file "$ST_BASE/clean" host.txt) || return 1
+  fl_o=$(apply_patch "$fl_c" "$fl_p")
+  case $fl_o in
+    PATCHERR* | *'
+PATCHERR'*)
+      printf '%s\n' "$fl_o" | awk '/^PATCHERR / { print substr($0, 10) }' >&2
+      return 1
+      ;;
+  esac
+  printf '%s\n' "$fl_o"
+}
+
+# fx_args TEXT sets REQ and PR from the words of a case's args.txt: only
+# --require-sockets and --polkit-read HEX. It returns 1 on another word.
+fx_args() {
+  REQ=0
+  PR=
+  fa_prev=
+  for fa_w in $1; do
+    if [ "$fa_prev" = --polkit-read ]; then
+      case $fa_w in
+        *[!0-9a-f]*) return 1 ;;
+      esac
+      [ ${#fa_w} -eq 64 ] || return 1
+      PR="$PR
+$fa_w"
+      fa_prev=
+      continue
+    fi
+    case $fa_w in
+      --require-sockets) REQ=1 ;;
+      --polkit-read) fa_prev=$fa_w ;;
+      *) return 1 ;;
+    esac
+  done
+  [ -z "$fa_prev" ]
+}
+
+# fx_report DIR prints the report of the case DIR, read in place, with its
+# exit status as the last line. It returns 1, with the reason on standard
+# error, when the case is not usable.
+fx_report() {
+  fr_l=$(fx_listing "$1") || return 1
+  if fr_r=$(report "$fr_l"); then fr_c=0; else fr_c=$?; fi
+  printf '%s\nexit: %s\n' "$fr_r" "$fr_c"
+}
+
+# fx_root OPTION DIR refuses a folder of --fixtures or --tree that is the
+# filesystem root, by its device and inode, whatever its spelling (//, /., a
+# link to /).
+fx_root() {
+  if ! fr_id=$(stat -L -c '%d:%i' -- "$2" 2>/dev/null) || [ ! -d "$2" ]; then
+    refuse "$1 must name a folder"
+  fi
+  fr_root=$(stat -L -c '%d:%i' -- /) || refuse "cannot stat /"
+  [ "$fr_id" != "$fr_root" ] || refuse "$1 must not be the filesystem root (by any spelling or link): that is the configuration of this very host"
+}
+
+# reduce CLEAN prints, from a report with its exit line on standard input, the
+# lines the expected.txt of a case holds: the finding, stop and note lines that the
+# CLEAN report does not have, the summary, the result and the exit line.
+reduce() {
+  R_CLEAN=$1 awk '
+    BEGIN { n = split(ENVIRON["R_CLEAN"], c, "\n"); for (i = 1; i <= n; i++) base[c[i]] = 1 }
+    /^(finding|stop|note): / { if (!($0 in base)) print; next }
+    /^findings: [0-9]+; stops: [0-9]+$/ || /^result: / || /^exit: [0-9]+$/ { print }
+  '
+}
+
+self_test() {
+  case $0 in
+    */*) st_dir=${0%/*} ;;
+    *) st_dir=. ;;
+  esac
+  ST_BASE=$st_dir/self-test
+  if [ "$HAVE_TREE" = 1 ]; then
+    fx_root --tree "$TREE_ARG"
+    RT=$TREE_ARG
+    host_list
+    exit 0
+  fi
+  if [ "$HAVE_FIX" = 1 ]; then
+    fx_root --fixtures "$FIX_ARG"
+    st_o=$(fx_report "$FIX_ARG" 2>&1) || refuse "--fixtures: $st_o"
+    printf '%s\n' "$st_o"
+    case $st_o in
+      *"
+exit: 0") exit 0 ;;
+      *"
+exit: 1") exit 1 ;;
+    esac
+    exit 3
+  fi
+  [ -d "$ST_BASE/clean" ] || {
+    say "self-test: no case $ST_BASE/clean: run the self-test from the checkout, with self-test/ beside the script"
+    exit 1
+  }
+  st_fail=0
+  st_n=0
+  st_clean=$(fx_report "$ST_BASE/clean" 2>&1) || {
+    say "self-test: FAIL clean: $st_clean"
+    exit 1
+  }
+  for st_case in "$ST_BASE"/*/; do
+    st_case=${st_case%/}
+    st_c=${st_case##*/}
+    st_n=$((st_n + 1))
+    if ! st_args=$(fx_file "$st_case" args.txt optional 2>&1); then
+      say "self-test: FAIL $st_c: $st_args"
+      st_fail=1
+      continue
+    fi
+    if ! st_want=$(fx_file "$st_case" expected.txt 2>&1); then
+      say "self-test: FAIL $st_c: $st_want"
+      st_fail=1
+      continue
+    fi
+    if ! st_got=$(
+      fx_args "$st_args" || {
+        printf '%s\n' "args.txt may hold only --require-sockets and --polkit-read SHA256"
+        exit 1
+      }
+      fx_report "$st_case" 2>&1
+    ); then
+      say "self-test: FAIL $st_c: $st_got"
+      st_fail=1
+      continue
+    fi
+    if [ "$st_c" != clean ]; then
+      st_got=$(printf '%s\n' "$st_got" | reduce "$(printf '%s\n' "$st_clean" | awk '/^exit: [0-9]+$/ { next } { print }')")
+    fi
+    if [ "$st_got" = "$st_want" ]; then
+      say "self-test: ok $st_c"
+    else
+      say "self-test: FAIL $st_c: the report differs from expected.txt"
+      say "--- expected.txt"
+      printf '%s\n' "$st_want"
+      say "--- the report"
+      printf '%s\n' "$st_got"
+      st_fail=1
+    fi
+  done
+  if [ "$st_fail" = 0 ]; then
+    say "self-test: ok, $st_n checks; it read only the fixtures, in place, ran no collector on the host, and wrote nothing"
+    exit 0
+  fi
+  exit 1
+}
+
+# --- main ---------------------------------------------------------------------------
+
+case $MODE in
+  self-test) self_test ;;
+  check) check_main ;;
+esac

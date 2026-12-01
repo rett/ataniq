@@ -1,0 +1,824 @@
+package tests
+
+// The checks of deploy/ai-host/svc-users/svc-users.sh, the read-only check of
+// the service-user layout of an AI host. No test runs it with --check, which
+// reads the host as root: every run is --self-test (on the cases beside the
+// script, on a case a test writes with --fixtures, or on a tree a test makes
+// with --tree), or an argument refusal, which comes before anything is read.
+// The checks of the agent rule, the script's source and the README are in
+// ai_host_svc_users_agents_test.go.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+const (
+	svcUsersScript = "deploy/ai-host/svc-users/svc-users.sh"
+	svcUsersDir    = "deploy/ai-host/svc-users"
+	svcUsersInst   = "0123456789abcdef"
+	svcUsersStem   = "ataniq-m2-00112233445566778899aabbccddeeff"
+)
+
+// svcUsersCase is a subtest that runs the cases of one kind of finding or stop.
+type svcUsersCase struct {
+	name  string   // the subtest
+	kind  string   // the one kind its cases trip
+	stop  bool     // a stop (exit 3), not a finding (exit 1)
+	cases []string // the case folders of self-test/
+}
+
+// svcUsersCases is every subtest that runs case folders: each folder of
+// self-test/ is named here by exactly one of them (TestAiHostSvcUsers/
+// EveryKindHasACase checks that), and each trips its kind alone.
+var svcUsersCases = []svcUsersCase{
+	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
+	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing"}},
+	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
+	{"UnreadableInput", "UnreadableInput", true, []string{"unreadable-input"}},
+	{"BadEntryName", "BadEntryName", true, []string{"bad-entry-name"}},
+}
+
+// svcUsersEnv is the environment of every run: a temporary folder of the
+// test's own, and nothing of the caller's.
+func svcUsersEnv(t *testing.T) []string {
+	return []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "LC_ALL=C"}
+}
+
+// svcUsersEnvDir returns the TMPDIR of an environment.
+func svcUsersEnvDir(env []string) string {
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "TMPDIR="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// svcUsersUnprivileged skips a test that needs the self-test when it runs as
+// root, which the self-test refuses (SelfTestRefusesRoot checks that).
+func svcUsersUnprivileged(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("the self-test refuses root")
+	}
+}
+
+// svcUsersRun runs the script with sh in a folder of its own and returns its
+// output and exit status; it also checks that the run left TMPDIR empty.
+func svcUsersRun(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	env := svcUsersEnv(t)
+	out, code := ahRun(t, svcUsersScript, t.TempDir(), env, args...)
+	svcUsersEmpty(t, env)
+	return out, code
+}
+
+// svcUsersEmpty fails the test when the run left a file in its TMPDIR.
+func svcUsersEmpty(t *testing.T, env []string) {
+	t.Helper()
+	if ents, err := os.ReadDir(svcUsersEnvDir(env)); err != nil || len(ents) != 0 {
+		t.Errorf("the run left something in TMPDIR: %v %v", ents, err)
+	}
+}
+
+// svcUsersFlat returns the lines of s that start with a prefix, in order.
+func svcUsersLines(s string, prefixes ...string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(l, p) }) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+var svcUsersKindLine = regexp.MustCompile(`^(finding|stop): ([A-Za-z]+): `)
+
+// svcUsersKinds returns the kinds of the finding and stop lines of a report.
+func svcUsersKinds(report string) []string {
+	var kinds []string
+	for _, l := range svcUsersLines(report, "finding: ", "stop: ") {
+		if m := svcUsersKindLine.FindStringSubmatch(l); m != nil && !slices.Contains(kinds, m[2]) {
+			kinds = append(kinds, m[2])
+		}
+	}
+	return kinds
+}
+
+// svcUsersCaseRun runs the case folder with the arguments of its args.txt and
+// returns the report and the exit status.
+func svcUsersCaseRun(t *testing.T, c string) (string, int) {
+	t.Helper()
+	if r, ok := svcUsersCaseRuns[c]; ok {
+		return r.out, r.code
+	}
+	dir := filepath.Join(root(t), svcUsersDir, "self-test", c)
+	args := []string{"--self-test", "--fixtures", dir}
+	if data, err := os.ReadFile(filepath.Join(dir, "args.txt")); err == nil {
+		args = append(args, strings.Fields(string(data))...)
+	}
+	out, code := svcUsersRun(t, args...)
+	svcUsersCaseRuns[c] = svcUsersCaseResult{out, code}
+	return out, code
+}
+
+// svcUsersCaseResult is the report and exit status of a run of a case; the
+// cases are files of the repository, so a run's result is kept for the rest of
+// the test run.
+type svcUsersCaseResult struct {
+	out  string
+	code int
+}
+
+var svcUsersCaseRuns = map[string]svcUsersCaseResult{}
+
+// svcUsersExpected returns the finding, stop and note lines and the exit line
+// of a case's expected.txt.
+func svcUsersExpected(t *testing.T, c string) (lines []string, exit string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", c, "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		switch {
+		case strings.HasPrefix(l, "exit: "):
+			exit = strings.TrimPrefix(l, "exit: ")
+		case strings.HasPrefix(l, "finding: "), strings.HasPrefix(l, "stop: "), strings.HasPrefix(l, "note: "):
+			lines = append(lines, l)
+		}
+	}
+	return lines, exit
+}
+
+// svcUsersCheckCase runs one case and checks its exit status, its exact
+// finding or stop lines, and that no other kind appears.
+func svcUsersCheckCase(t *testing.T, sc svcUsersCase, c string) {
+	t.Helper()
+	svcUsersUnprivileged(t)
+	out, code := svcUsersCaseRun(t, c)
+	want := 1
+	if sc.stop {
+		want = 3
+	}
+	if code != want {
+		t.Errorf("%s: exit %d, want %d\n%s", c, code, want, out)
+	}
+	if kinds := svcUsersKinds(out); !slices.Equal(kinds, []string{sc.kind}) {
+		t.Errorf("%s: kinds %v, want only %s\n%s", c, kinds, sc.kind, out)
+	}
+	lines, exit := svcUsersExpected(t, c)
+	if exit != fmt.Sprint(want) || !strings.HasSuffix(out, "\nexit: "+exit+"\n") {
+		t.Errorf("%s: expected.txt says exit %q, the report ends %q", c, exit, out[max(0, len(out)-12):])
+	}
+	got := svcUsersLines(out, "finding: ", "stop: ", "note: ")
+	if !slices.Equal(got, lines) {
+		t.Errorf("%s: the report's finding, stop and note lines differ from expected.txt:\n got  %q\n want %q", c, got, lines)
+	}
+	tag := "finding: " + sc.kind + ": "
+	if sc.stop {
+		tag = "stop: " + sc.kind + ": "
+	}
+	if !strings.Contains(out, "\n"+tag) {
+		t.Errorf("%s: no line %q:\n%s", c, tag, out)
+	}
+}
+
+func TestAiHostSvcUsers(t *testing.T) {
+	t.Run("SelfTestRefusesRoot", svcUsersSelfTestRefusesRoot)
+	t.Run("CheckRefusesNonRoot", svcUsersCheckRefusesNonRoot)
+	t.Run("CheckRefusesFixtureArgs", svcUsersCheckRefusesFixtureArgs)
+	t.Run("CleanFixturePasses", svcUsersCleanFixturePasses)
+	for _, sc := range svcUsersCases {
+		t.Run(sc.name, func(t *testing.T) {
+			for _, c := range sc.cases {
+				svcUsersCheckCase(t, sc, c)
+			}
+		})
+	}
+	t.Run("TreeListing", svcUsersTreeListing)
+	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
+	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
+	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
+	t.Run("EveryKindHasACase", svcUsersEveryKindHasACase)
+	t.Run("Source", svcUsersSource)
+	t.Run("AgentRule", svcUsersAgentRule)
+	t.Run("NoPrivateNames", svcUsersNoPrivateNames)
+	t.Run("ShellSyntax", svcUsersShellSyntax)
+	t.Run("ReadmeStepsMatchKinds", svcUsersReadmeSteps)
+}
+
+// svcUsersMyUid is the one line of the script that finds the user number.
+const svcUsersMyUid = "my_uid() { id -u; }"
+
+// svcUsersWithUid writes a copy of the script, in a folder of its own, whose my_uid
+// prints the given number, and returns its path. The copy has no self-test
+// folder beside it: what it must do before any read is refuse.
+func svcUsersWithUid(t *testing.T, uid string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcUsersScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), svcUsersMyUid); n != 1 {
+		t.Fatalf("the script has %d lines %q, want 1", n, svcUsersMyUid)
+	}
+	mod := strings.Replace(string(data), svcUsersMyUid, "my_uid() { printf '"+uid+"\\n'; }", 1)
+	path := filepath.Join(t.TempDir(), "svc-users.sh")
+	if err := os.WriteFile(path, []byte(mod), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// svcUsersRunCopy runs a script copy with sh, in a folder of its own.
+func svcUsersRunCopy(t *testing.T, path string, args ...string) (string, int, []string) {
+	t.Helper()
+	env := svcUsersEnv(t)
+	cmd := exec.Command(testShPath, append([]string{path}, args...)...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return string(out), 0, env
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatal(err)
+	}
+	return string(out), exit.ExitCode(), env
+}
+
+// The self-test refuses root before it reads anything: a copy whose my_uid
+// says 0 refuses each form of it (the missing folders are never reported, so
+// it did not look at them), and as root the real script does the same.
+func svcUsersSelfTestRefusesRoot(t *testing.T) {
+	copyPath := svcUsersWithUid(t, "0")
+	missing := filepath.Join(t.TempDir(), "no-such-folder")
+	for _, args := range [][]string{
+		{"--self-test"},
+		{"--self-test", "--fixtures", missing},
+		{"--self-test", "--tree", missing},
+		{"--self-test", "--fixtures", missing, "--require-sockets"},
+	} {
+		out, code, env := svcUsersRunCopy(t, copyPath, args...)
+		if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") || strings.Contains(out, missing) || strings.Contains(out, "self-test: ") {
+			t.Errorf("%v: exit %d\n%s", args, code, out)
+		}
+		svcUsersEmpty(t, env)
+	}
+	if os.Geteuid() == 0 {
+		out, code := svcUsersRun(t, "--self-test")
+		if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") {
+			t.Errorf("as root: exit %d\n%s", code, out)
+		}
+	}
+}
+
+// --check refuses a user who is not root before it reads anything.
+func svcUsersCheckRefusesNonRoot(t *testing.T) {
+	copyPath := svcUsersWithUid(t, "1000")
+	for _, args := range [][]string{{"--check"}, {"--check", "--require-sockets"}, {"--check", "--polkit-read", strings.Repeat("ab", 32)}} {
+		out, code, env := svcUsersRunCopy(t, copyPath, args...)
+		if code != 2 || !strings.Contains(out, "--check runs as root: it reads /etc/shadow") || strings.Contains(out, "records") || strings.Contains(out, "== ") {
+			t.Errorf("%v: exit %d\n%s", args, code, out)
+		}
+		svcUsersEmpty(t, env)
+	}
+}
+
+// --check is run only with arguments that are refused: nothing is read for
+// them, so the run's TMPDIR stays empty and no folder it names is reported.
+func svcUsersCheckRefusesFixtureArgs(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-folder")
+	hex63 := strings.Repeat("a", 63)
+	for _, tc := range []struct {
+		args []string
+		msg  string
+	}{
+		{[]string{"--check", "--fixtures", missing}, "--fixtures and --tree go with --self-test only"},
+		{[]string{"--check", "--tree", missing}, "--fixtures and --tree go with --self-test only"},
+		{[]string{"--check", "--polkit-read", "xyz"}, "--polkit-read needs the SHA-256 of a rule file"},
+		{[]string{"--check", "--polkit-read", hex63}, "--polkit-read needs the SHA-256 of a rule file"},
+		{[]string{"--check", "--polkit-read", strings.ToUpper(strings.Repeat("ab", 32))}, "--polkit-read needs the SHA-256 of a rule file"},
+		{[]string{"--check", "--polkit-read"}, "--polkit-read needs a value"},
+		{[]string{"--check", "--self-test"}, "give one of --check and --self-test"},
+		{[]string{"--self-test", "--check"}, "give one of --check and --self-test"},
+		{[]string{"--check", "--bogus"}, "unknown argument"},
+		{[]string{"--self-test", "--tree", missing, "--fixtures", missing}, "--tree goes alone with --self-test"},
+		{[]string{"--self-test", "--tree", missing, "--require-sockets"}, "--tree goes alone with --self-test"},
+		{[]string{"--self-test", "--require-sockets"}, "--require-sockets goes with --check, or with --fixtures in a self-test"},
+		{[]string{"--self-test", "--polkit-read", strings.Repeat("ab", 32)}, "--polkit-read goes with --check, or with --fixtures in a self-test"},
+		{[]string{"--fixtures", missing}, "usage:"},
+		{nil, "usage:"},
+	} {
+		out, code := svcUsersRun(t, tc.args...)
+		if code != 2 || !strings.Contains(out, tc.msg) || strings.Contains(out, missing) {
+			t.Errorf("%v: exit %d, want 2 and %q\n%s", tc.args, code, tc.msg, out)
+		}
+	}
+}
+
+// svcUsersRelative runs the script by a path relative to dir, with the shell of
+// the tests.
+func svcUsersRelative(t *testing.T, dir, rel string, args ...string) (string, int) {
+	t.Helper()
+	env := svcUsersEnv(t)
+	cmd := exec.Command(testShPath, append([]string{rel}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	svcUsersEmpty(t, env)
+	if err == nil {
+		return string(out), 0
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatal(err)
+	}
+	return string(out), exit.ExitCode()
+}
+
+// svcUsersCaseFolders lists the case folders beside the script.
+func svcUsersCaseFolders(t *testing.T) []string {
+	t.Helper()
+	ents, err := os.ReadDir(filepath.Join(root(t), svcUsersDir, "self-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []string
+	for _, e := range ents {
+		if e.IsDir() {
+			cases = append(cases, e.Name())
+		}
+	}
+	return cases
+}
+
+// The clean case passes with no finding and no stop and prints its saved
+// report; the whole self-test passes from the repository root by a relative
+// path and from another folder, with one ok line for each case.
+func svcUsersCleanFixturePasses(t *testing.T) {
+	svcUsersUnprivileged(t)
+	out, code := svcUsersCaseRun(t, "clean")
+	want, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || out != string(want) || !strings.Contains(out, "\nresult: clean: ") || !strings.HasSuffix(out, "findings: 0; stops: 0\nresult: clean: the service-user layout holds on this host, as far as this check looks\nexit: 0\n") {
+		t.Errorf("the clean case: exit %d\n%s", code, out)
+	}
+	if kinds := svcUsersKinds(out); len(kinds) != 0 {
+		t.Errorf("the clean case has kinds %v", kinds)
+	}
+	cases := svcUsersCaseFolders(t)
+	check := func(where, out string, code int) {
+		t.Helper()
+		last := fmt.Sprintf("self-test: ok, %d checks; it read only the fixtures, in place, ran no collector on the host, and wrote nothing\n", len(cases))
+		if code != 0 || !strings.HasSuffix(out, last) {
+			t.Errorf("%s: exit %d, want 0 and a last line %q\n%s", where, code, last, out)
+		}
+		for _, c := range cases {
+			if !strings.Contains(out, "self-test: ok "+c+"\n") {
+				t.Errorf("%s: no ok line for %s", where, c)
+			}
+		}
+		if strings.Contains(out, "FAIL") {
+			t.Errorf("%s: a FAIL line:\n%s", where, out)
+		}
+	}
+	out, code = svcUsersRelative(t, root(t), svcUsersScript, "--self-test")
+	check("from the repository root", out, code)
+	out, code = svcUsersRelative(t, t.TempDir(), filepath.Join(root(t), svcUsersScript), "--self-test")
+	check("from another folder", out, code)
+}
+
+// The self-test, the one case and the tree listing write nothing: the kit's
+// folder is unchanged and the run's TMPDIR stays empty.
+func svcUsersSelfTestWritesNothing(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcUsersDir)
+	before := ahSnapshot(t, dir)
+	svcUsersRun(t, "--self-test")
+	svcUsersRun(t, "--self-test", "--fixtures", filepath.Join(dir, "self-test", "unparsed-line"))
+	svcUsersRun(t, "--self-test", "--fixtures", filepath.Join(dir, "self-test", "clean"), "--require-sockets")
+	svcUsersRun(t, "--self-test", "--tree", t.TempDir())
+	if after := ahSnapshot(t, dir); !slices.Equal(before, after) {
+		t.Error("the self-test changed deploy/ai-host/svc-users")
+	}
+}
+
+// svcUsersKindTable returns the kinds of the script's table: number, finding or
+// stop, name.
+func svcUsersKindTable(t *testing.T) (numbers map[string]string, stops map[string]bool, order []string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcUsersScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	_, rest, ok := strings.Cut(text, "KIND_TABLE='")
+	if !ok {
+		t.Fatal("the script has no KIND_TABLE")
+	}
+	table, _, ok := strings.Cut(rest, "'\n\n")
+	if !ok {
+		t.Fatal("the script's KIND_TABLE does not end")
+	}
+	numbers = map[string]string{}
+	stops = map[string]bool{}
+	for _, l := range strings.Split(table, "\n") {
+		f := strings.SplitN(l, "|", 4)
+		if len(f) != 4 || (f[1] != "finding" && f[1] != "stop") || f[2] == "" || f[3] == "" {
+			t.Fatalf("a line of KIND_TABLE that is not NUMBER|finding or stop|KIND|text: %q", l)
+		}
+		if _, dup := numbers[f[2]]; dup {
+			t.Errorf("kind %s is twice in KIND_TABLE", f[2])
+		}
+		numbers[f[2]] = f[0]
+		stops[f[2]] = f[1] == "stop"
+		order = append(order, f[2])
+	}
+	return numbers, stops, order
+}
+
+// Every kind of the script's table has a case that trips it, and only it; and
+// every case folder is named by a subtest.
+func svcUsersEveryKindHasACase(t *testing.T) {
+	svcUsersUnprivileged(t)
+	_, stops, order := svcUsersKindTable(t)
+	tripped := map[string]bool{}
+	named := map[string]bool{"clean": true}
+	for _, sc := range svcUsersCases {
+		if _, ok := stops[sc.kind]; !ok {
+			t.Errorf("subtest %s names the kind %s, which the script does not have", sc.name, sc.kind)
+		}
+		if stops[sc.kind] != sc.stop {
+			t.Errorf("subtest %s: stop is %v, the script says %v", sc.name, sc.stop, stops[sc.kind])
+		}
+		for _, c := range sc.cases {
+			if named[c] {
+				t.Errorf("case %s is named by two subtests", c)
+			}
+			named[c] = true
+			out, _ := svcUsersCaseRun(t, c)
+			if !slices.Contains(svcUsersKinds(out), sc.kind) {
+				t.Errorf("case %s does not trip %s", c, sc.kind)
+			} else {
+				tripped[sc.kind] = true
+			}
+		}
+	}
+	for _, k := range order {
+		if !tripped[k] {
+			t.Errorf("no case trips the kind %s", k)
+		}
+	}
+	for _, c := range svcUsersCaseFolders(t) {
+		if !named[c] {
+			t.Errorf("the case folder %s is named by no subtest", c)
+		}
+		for _, f := range []string{"expected.txt"} {
+			if info, err := os.Lstat(filepath.Join(root(t), svcUsersDir, "self-test", c, f)); err != nil || !info.Mode().IsRegular() {
+				t.Errorf("%s: %s is not a regular file", c, f)
+			}
+		}
+		if c == "clean" {
+			continue
+		}
+		if info, err := os.Lstat(filepath.Join(root(t), svcUsersDir, "self-test", c, "patch.txt")); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s: patch.txt is not a regular file", c)
+		}
+	}
+}
+
+// --- trees ----------------------------------------------------------------------
+
+// svcUsersTree is a temporary tree that stands for / in --tree. Its root is
+// short, so that a socket path inside it stays under 108 bytes.
+type svcUsersTree struct {
+	t    *testing.T
+	root string
+}
+
+func newSvcUsersTree(t *testing.T) *svcUsersTree {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "su")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return &svcUsersTree{t: t, root: dir}
+}
+
+func (tr *svcUsersTree) path(p string) string { return filepath.Join(tr.root, p) }
+
+func (tr *svcUsersTree) dir(p string, mode os.FileMode) {
+	tr.t.Helper()
+	if err := os.MkdirAll(tr.path(p), 0o755); err != nil {
+		tr.t.Fatal(err)
+	}
+	if err := os.Chmod(tr.path(p), mode); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+func (tr *svcUsersTree) file(p, data string, mode os.FileMode) {
+	tr.t.Helper()
+	tr.dir(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(tr.path(p), []byte(data), mode); err != nil {
+		tr.t.Fatal(err)
+	}
+	if err := os.Chmod(tr.path(p), mode); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+func (tr *svcUsersTree) link(target, p string) {
+	tr.t.Helper()
+	tr.dir(filepath.Dir(p), 0o755)
+	if err := os.Symlink(target, tr.path(p)); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+func (tr *svcUsersTree) socket(p string, mode os.FileMode) {
+	tr.t.Helper()
+	tr.dir(filepath.Dir(p), 0o755)
+	l, err := net.Listen("unix", tr.path(p))
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	tr.t.Cleanup(func() { l.Close() })
+	if err := os.Chmod(tr.path(p), mode); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+// svcUsersModeOctal is the mode as stat -c %a writes it: the permission bits
+// and the setuid, setgid and sticky bits, in octal.
+func svcUsersModeOctal(m os.FileMode) string {
+	v := uint32(m.Perm())
+	if m&os.ModeSetuid != 0 {
+		v |= 0o4000
+	}
+	if m&os.ModeSetgid != 0 {
+		v |= 0o2000
+	}
+	if m&os.ModeSticky != 0 {
+		v |= 0o1000
+	}
+	return fmt.Sprintf("%o", v)
+}
+
+const (
+	svcUsersFakeHash   = "$6$fakesalt$FAKEHASHTEXTOFTHEHOLDER"
+	svcUsersLockedHash = "!$6$lockedsalt$FAKELOCKEDHASHTEXT"
+)
+
+// svcUsersFill makes the tree the listing tests read: accounts (with a comment
+// and a home folder that must not be printed), a shadow file with fake
+// hashes, groups, subuid ranges, lingering, trust-root files and a link, a
+// setgid folder, sockets, a unit folder, polkit rules and Yama.
+func (tr *svcUsersTree) fill() {
+	tr.file("etc/passwd", "root:x:0:0:Private Person,,,:/home/someone/root:/bin/bash\n"+
+		"agent:x:1000:1000:Private Person,,,:/home/someone:/bin/bash\n"+
+		"ataniq-home:x:990:990:the home:/var/lib/ataniq-home:/usr/bin/nologin\n"+
+		"ataniqd:x:989:989::/var/lib/ataniqd:/usr/bin/nologin\n"+
+		"ataniq-h01:x:988:988::/nonexistent:/usr/bin/nologin\n"+
+		"ataniq-w01:x:987:987::/nonexistent:/usr/bin/nologin\n", 0o644)
+	tr.file("etc/shadow", "root:"+svcUsersFakeHash+"x:19000:0:99999:7:::\n"+
+		"ataniq-home:"+svcUsersLockedHash+":19000::::::\n"+
+		"ataniqd:*:19000::::::\n"+
+		"ataniq-h01:"+svcUsersFakeHash+":19000::::::\n"+
+		"ataniq-w01:!:19000::::::\n", 0o600)
+	tr.file("etc/group", "root:x:0:\nagent:x:1000:\nataniqd:x:989:\nataniq-homegate:x:985:ataniqd\nataniq-launch:x:984:ataniqd,ataniq-h01\n", 0o644)
+	tr.file("etc/subuid", "# a comment\nagent:100000:65536\n", 0o644)
+	tr.file("etc/subgid", "agent:100000:65536\n", 0o644)
+	tr.file("etc/login.defs", "# a comment\nSYS_UID_MIN\t\t  101\nSYS_UID_MAX   999\nSYS_UID_MAX 500\n", 0o644)
+	tr.file("var/lib/systemd/linger/agent", "", 0o644)
+	tr.file("var/lib/systemd/linger/ataniq-w01", "", 0o644)
+	tr.file("usr/lib/ataniq/ataniqd", "daemon bytes", 0o755)
+	tr.file("usr/lib/ataniq/ataniq-home", "home bytes", 0o4755)
+	tr.file("usr/lib/ataniq/sub/extra", "extra bytes", 0o664)
+	tr.link("ataniqd", "usr/lib/ataniq/evil")
+	tr.file("etc/ataniq/launcher/instances/"+svcUsersInst+".conf", "authority "+svcUsersInst+strings.Repeat("0", 48)+"\nincarnation 00112233445566778899aabbccddeeff\nincarnation  bad\nauthority\n", 0o644)
+	tr.file("etc/ataniq/launcher/digests", strings.Repeat("11", 32)+"  ataniqd\nnot a digest line\n"+strings.Repeat("22", 32)+"  ataniq-home\n", 0o644)
+	tr.file("etc/ataniq/launcher/projects", "", 0o644)
+	tr.file("etc/ataniq/desks", "", 0o640)
+	tr.dir("run/ataniq-home", os.ModeSetgid|0o750)
+	tr.socket("run/ataniq-home/gate.sock", 0o660)
+	tr.dir("run/ataniq-launcher", 0o700)
+	tr.dir("run/ataniq/"+svcUsersInst+"/holder/"+svcUsersStem+"/ctl", os.ModeSetgid|0o750)
+	tr.file("run/ataniq/"+svcUsersInst+"/holder/"+svcUsersStem+"/peer", "peer", 0o440)
+	tr.dir("run/ataniq/"+svcUsersInst+"/hook/"+svcUsersStem, os.ModeSetgid|0o750)
+	tr.dir("run/ataniq/"+svcUsersInst+"/hook/bad name", 0o755)
+	tr.socket("run/ataniq/"+svcUsersInst+"/admin.sock", 0o600)
+	tr.file("etc/systemd/system/ataniq-launcher.service", "[Service]\n", 0o644)
+	tr.file("etc/systemd/system/ataniq-m2-"+strings.Repeat("a", 32)+"-holder.service.d/override.conf", "[Service]\n", 0o644)
+	tr.link("../ataniq-launcher.service", "etc/systemd/system/sockets.target.wants/ataniq-launcher.service")
+	tr.link("/run/systemd/transient/ataniq-m2-"+strings.Repeat("b", 32)+"-holder.service", "etc/systemd/system/multi-user.target.wants/other.service")
+	tr.file("etc/systemd/system/service.d/10-limits.conf", "[Service]\n", 0o644)
+	tr.file("etc/systemd/system/ataniqd-desk.socket", "[Unit]\nDescription=x\n\n[Socket]\nListenStream=/run/ataniq/"+svcUsersInst+"/desk/desk.sock\nSocketUser=root\nSocketGroup = ataniq-desk\nSocketMode=\n\n[Install]\nWantedBy=sockets.target\nSocketMode=0600\n", 0o644)
+	tr.file("run/systemd/transient/ataniq-m2-"+strings.Repeat("c", 32)+"-holder.service", "[Service]\n", 0o644)
+	tr.file("run/systemd/transient/ataniq-m2-"+strings.Repeat("c", 32)+"-workload.service", "[Service]\n", 0o644)
+	tr.file("run/systemd/transient/ataniq-m2-not-ours.service", "[Service]\n", 0o644)
+	tr.file("etc/polkit-1/rules.d/50-both.rules", "polkit.addRule(function(a, s) { if (a.id == \"org.freedesktop.systemd1.manage-units\" && s.user == \"ataniq-desk-owner\") return polkit.Result.YES; });\n", 0o644)
+	tr.file("usr/share/polkit-1/rules.d/10-systemd.rules", "// org.freedesktop.systemd1 only\n", 0o644)
+	tr.file("usr/share/polkit-1/rules.d/20-other.rules", "// nothing\n", 0o644)
+	tr.file("proc/sys/kernel/yama/ptrace_scope", "2\n", 0o644)
+}
+
+// svcUsersListing runs --tree on the tree and returns its lines.
+func svcUsersListing(t *testing.T, tr *svcUsersTree) (string, []string) {
+	t.Helper()
+	svcUsersUnprivileged(t)
+	out, code := svcUsersRun(t, "--self-test", "--tree", tr.root)
+	if code != 0 {
+		t.Fatalf("--tree: exit %d\n%s", code, out)
+	}
+	return out, strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+}
+
+// svcUsersWant fails the test for each wanted line the listing lacks.
+func svcUsersWant(t *testing.T, lines []string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !slices.Contains(lines, w) {
+			t.Errorf("the listing lacks the line %q", w)
+		}
+	}
+}
+
+func svcUsersSha(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// The tree listing is the listing --check would make if the tree were /: its
+// stat records agree with os.Lstat, a link is not followed, and the other
+// records say what the tree holds.
+func svcUsersTreeListing(t *testing.T) {
+	tr := newSvcUsersTree(t)
+	tr.fill()
+	out, lines := svcUsersListing(t, tr)
+	stats := 0
+	paths := map[string]bool{}
+	for _, l := range lines {
+		f := strings.SplitN(l, " ", 6)
+		if f[0] != "stat" {
+			continue
+		}
+		stats++
+		paths[f[5]] = true
+		if f[1] == "missing" {
+			if _, err := os.Lstat(tr.path(f[5])); err == nil {
+				t.Errorf("%s: listed as missing, and it is there", f[5])
+			}
+			continue
+		}
+		info, err := os.Lstat(tr.path(f[5]))
+		if err != nil {
+			t.Errorf("%s: %v", f[5], err)
+			continue
+		}
+		sys := info.Sys().(*syscall.Stat_t)
+		kind := "o"
+		switch m := info.Mode(); {
+		case m.IsDir():
+			kind = "d"
+		case m&os.ModeSymlink != 0:
+			kind = "l"
+		case m&os.ModeSocket != 0:
+			kind = "s"
+		case m.IsRegular():
+			kind = "f"
+		}
+		want := fmt.Sprintf("%s %d %d %s", kind, sys.Uid, sys.Gid, svcUsersModeOctal(info.Mode()))
+		if got := strings.Join(f[1:5], " "); got != want {
+			t.Errorf("%s: listed %q, Lstat says %q", f[5], got, want)
+		}
+	}
+	// Every ancestor of a listed path is listed, and so is each path the
+	// judge reads.
+	for p := range paths {
+		for d := filepath.Dir(p); d != "/"; d = filepath.Dir(d) {
+			if !paths[d] {
+				t.Errorf("%s is listed, but not its folder %s", p, d)
+			}
+		}
+	}
+	if !paths["/"] || stats < 30 {
+		t.Errorf("only %d stat records:\n%s", stats, out)
+	}
+	for _, p := range []string{
+		"/usr/lib/ataniq/evil", "/usr/lib/ataniq/sub/extra", "/usr/lib/ataniq/ataniq-home", "/run/ataniq-home", "/run/ataniq-home/gate.sock",
+		"/run/ataniq/" + svcUsersInst + "/admin.sock", "/run/ataniq/" + svcUsersInst + "/holder/" + svcUsersStem + "/ctl",
+		"/run/ataniq/" + svcUsersInst + "/holder/" + svcUsersStem + "/peer", "/run/ataniq/" + svcUsersInst + "/hook/" + svcUsersStem,
+		"/etc/ataniq/desks", "/etc/ataniq/roster-anchor", "/var/lib/ataniq-launcher", "/etc/systemd/system/ataniqd-desk.socket",
+	} {
+		if !paths[p] {
+			t.Errorf("no stat record for %s", p)
+		}
+	}
+	for _, p := range []string{"/usr/lib/ataniq/evil"} {
+		if !strings.Contains(out, "stat l ") || !strings.Contains(out, " "+p+"\n") {
+			t.Errorf("%s is not listed as a link", p)
+		}
+	}
+	svcUsersWant(t, lines,
+		"instance "+svcUsersInst,
+		"passwd root:0:0:/bin/bash",
+		"passwd ataniq-h01:988:988:/usr/bin/nologin",
+		"pwclass ataniq-home hash", "pwclass ataniqd star", "pwclass ataniq-h01 hash", "pwclass ataniq-w01 bang",
+		"group ataniq-launch:984:ataniqd,ataniq-h01",
+		"subuid agent:100000:65536", "subgid agent:100000:65536",
+		"logindefs SYS_UID_MIN 101", "logindefs SYS_UID_MAX 999",
+		"linger agent", "linger ataniq-w01",
+		"digest "+svcUsersSha("daemon bytes")+" ataniqd",
+		"digest "+svcUsersSha("home bytes")+" ataniq-home",
+		"digest "+svcUsersSha("extra bytes")+" sub/extra",
+		"pinned "+strings.Repeat("11", 32)+" ataniqd", "pinned "+strings.Repeat("22", 32)+" ataniq-home", "pinbad 2",
+		"instkey authority "+svcUsersInst+strings.Repeat("0", 48), "instkey incarnation 00112233445566778899aabbccddeeff",
+		"instkey incarnation ?bad", "instkey authority -",
+		"unit f /etc/systemd/system/ataniq-launcher.service",
+		"unit d /etc/systemd/system/ataniq-m2-"+strings.Repeat("a", 32)+"-holder.service.d",
+		"unit f /etc/systemd/system/ataniqd-desk.socket",
+		"unit l /etc/systemd/system/multi-user.target.wants/other.service -> /run/systemd/transient/ataniq-m2-"+strings.Repeat("b", 32)+"-holder.service",
+		"unit f /run/systemd/transient/ataniq-m2-not-ours.service",
+		"globaldropin /etc/systemd/system/service.d/10-limits.conf",
+		"sockunit ListenStream /run/ataniq/"+svcUsersInst+"/desk/desk.sock", "sockunit SocketUser root", "sockunit SocketGroup ataniq-desk", "sockunit SocketMode -",
+		"polkit "+svcUsersSha("polkit.addRule(function(a, s) { if (a.id == \"org.freedesktop.systemd1.manage-units\" && s.user == \"ataniq-desk-owner\") return polkit.Result.YES; });\n")+" 1 1 /etc/polkit-1/rules.d/50-both.rules",
+		"polkit "+svcUsersSha("// org.freedesktop.systemd1 only\n")+" 1 0 /usr/share/polkit-1/rules.d/10-systemd.rules",
+		"polkit "+svcUsersSha("// nothing\n")+" 0 0 /usr/share/polkit-1/rules.d/20-other.rules",
+		"badname /run/ataniq/"+svcUsersInst+"/hook/bad?name",
+		"yama 2",
+	)
+	// The launcher's own transient units are left out, and the link in a
+	// wants folder of the launcher (not to an ataniq-m2 name) is listed by name.
+	for _, bad := range []string{strings.Repeat("c", 32), "Private Person", "/home/someone", "the home", "sockunit SocketMode 0600", "WantedBy"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the listing holds %q", bad)
+		}
+	}
+	svcUsersWant(t, lines, "unit l /etc/systemd/system/sockets.target.wants/ataniq-launcher.service -> ../ataniq-launcher.service")
+}
+
+// The password field of an account never reaches the output: only its class.
+func svcUsersTreeNeverPrintsPasswordField(t *testing.T) {
+	tr := newSvcUsersTree(t)
+	tr.fill()
+	out, lines := svcUsersListing(t, tr)
+	for _, bad := range []string{svcUsersFakeHash, svcUsersLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the listing holds %q:\n%s", bad, out)
+		}
+	}
+	svcUsersWant(t, lines, "pwclass ataniq-home hash", "pwclass ataniq-h01 hash")
+	// An unreadable shadow file is a missing class, not an error.
+	if err := os.Remove(tr.path("etc/shadow")); err != nil {
+		t.Fatal(err)
+	}
+	out, lines = svcUsersListing(t, tr)
+	svcUsersWant(t, lines, "pwclass ataniq-home missing", "pwclass ataniqd missing")
+	if strings.Contains(out, "x:19000") {
+		t.Errorf("the listing holds a shadow line:\n%s", out)
+	}
+}
+
+// --tree refuses the filesystem root, by any spelling, and a name that is not
+// a folder; it reads nothing of / for them.
+func svcUsersTreeRefusesFilesystemRoot(t *testing.T) {
+	svcUsersUnprivileged(t)
+	toRoot := filepath.Join(t.TempDir(), "to-root")
+	if err := os.Symlink("/", toRoot); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"/", "//", "/.", "/tmp/..", toRoot, toRoot + "/"} {
+		out, code := svcUsersRun(t, "--self-test", "--tree", arg)
+		if code != 2 || !strings.Contains(out, "--tree must not be the filesystem root") || strings.Contains(out, "passwd ") {
+			t.Errorf("--tree %s: exit %d\n%s", arg, code, out)
+		}
+	}
+	for _, arg := range []string{filepath.Join(t.TempDir(), "missing"), os.Args[0]} {
+		out, code := svcUsersRun(t, "--self-test", "--tree", arg)
+		if code != 2 || !strings.Contains(out, "--tree must name a folder") {
+			t.Errorf("--tree %s: exit %d\n%s", arg, code, out)
+		}
+	}
+	out, code := svcUsersRun(t, "--self-test", "--fixtures", "/")
+	if code != 2 || !strings.Contains(out, "--fixtures must not be the filesystem root") {
+		t.Errorf("--fixtures /: exit %d\n%s", code, out)
+	}
+}
