@@ -28,7 +28,8 @@
 // and [Report.ExitStatus]). A hit is a finding, which stops a boot's
 // decisions and fails a switch, unless it is a note. What the check found (an
 // agent binary, installer, credential path, provider-key variable, running
-// agent process, forbidden package, and the host's unit, port, firewall and
+// agent process, forbidden package, a binary of a candidate release built with
+// a test or development build tag, and the host's unit, port, firewall and
 // proxy findings) is a finding. So is every incomplete result, a check that
 // could not see or cover a place (kind "incomplete", "unreadable",
 // "unit-link" or "policy"): the budget spent, a depth limit reached, an

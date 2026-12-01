@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"ataniq/internal/authorityhost/switcher"
+	"ataniq/internal/buildtags"
 )
 
 // The binaries every release carries: the no-AI check the switch runs on the
@@ -197,7 +198,10 @@ func Build(o Options) (string, int, error) {
 // switcher.ValidPath and switcher.WithinDepth, and no folder but bin, etc
 // and share may be empty). The folder and the archive are made beside their
 // final places and renamed into them, so a failed build leaves nothing
-// under the id.
+// under the id. It also refuses, before it writes anything, a binary that
+// is not a release build (tagged-binary: see inspectBin); a binary swapped
+// for another between that check and the copy is caught by the check of the
+// built folder and by the no-AI check at the switch.
 //
 // Folders are 0755 and files 0644 (0755 for bin/*); no link, owner or time
 // of the source is carried, and the content holds no time, so the same
@@ -370,6 +374,9 @@ func plan(o Options) ([]item, []io.Closer, error) {
 		if info.Size() > MaxFileBytes {
 			return nil, closers, refuse(false, CodeTooLarge, "bin/"+name)
 		}
+		if r := inspectBin(root, name); r != nil {
+			return nil, closers, r
+		}
 		total += info.Size()
 		if n++; n > MaxEntries {
 			return nil, closers, refuse(false, CodeTooLarge, "")
@@ -388,6 +395,29 @@ func plan(o Options) ([]item, []io.Closer, error) {
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].dest < items[j].dest })
 	return items, closers, nil
+}
+
+// inspectBin opens the binary name of root and refuses it when it is not a
+// release build: built with a refused build tag, holding the dev build's mark,
+// or an executable whose Go build information cannot be read (code
+// tagged-binary, its Detail the word that says which). A file that cannot be
+// read is an io-error refusal. Nothing has been written when plan calls it.
+func inspectBin(root *os.Root, name string) *Refusal {
+	f, info, err := openRegular(root, name)
+	if err != nil {
+		return ioRefusal(err)
+	}
+	defer f.Close()
+	res, err := buildtags.Inspect(f, info.Size())
+	if err != nil {
+		return ioRefusal(err)
+	}
+	if detail := res.Detail(); detail != "" {
+		r := refuse(false, CodeTaggedBinary, "bin/"+name)
+		r.Detail = detail
+		return r
+	}
+	return nil
 }
 
 // expandUnit reads a file of etc/systemd whole and replaces every

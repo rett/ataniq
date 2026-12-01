@@ -11,7 +11,7 @@ import (
 var allKinds = []string{
 	KindBinary, KindTool, KindCredential, KindEnv, KindProcess, KindUnit,
 	KindPort, KindPackage, KindNFT, KindUnreadable, KindPolicy,
-	KindIncomplete, KindUnitLink, KindProxy,
+	KindIncomplete, KindUnitLink, KindProxy, KindTaggedBinary,
 }
 
 // TestAIFindingKinds pins which hits are AI findings, the only ones that
@@ -37,6 +37,8 @@ func TestAIFindingKinds(t *testing.T) {
 		{Hit{Kind: KindNFT, Path: "ruleset", Detail: DetailDigestDiffers}, ClassFinding},
 		{Hit{Kind: KindProxy, Path: "x", Detail: DetailOutbound}, ClassFinding},
 		{Hit{Kind: KindPackage, Path: "nodejs", Detail: DetailForbidden}, ClassFinding},
+		{Hit{Kind: KindTaggedBinary, Path: "/opt/rel/bin/app", Detail: "ataniq_canary"}, ClassFinding},
+		{Hit{Kind: KindTaggedBinary, Path: "/opt/rel/bin/app", Detail: "unreadable"}, ClassFinding},
 
 		// The check did not finish or could not see a place: a finding, in
 		// a home, in /etc or under /usr/share alike.

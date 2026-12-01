@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"ataniq/internal/buildtags"
 )
 
 // The phases of a run (see RunPhase).
@@ -134,6 +136,12 @@ func (c *Checker) RunPhase(phase, release string, listing []byte) (Report, error
 // importScan.followImports; it is scanned as the release's own files are
 // and for outbound reverse_proxy targets, and one that is not there is
 // "incomplete caddy-import <path>".
+// Every regular file beneath its bin/ is read whole, through the same open and
+// within the run's byte budget, and is a hit of kind "tagged-binary" when it
+// is not a release build: built with the canary, owner-channel or dev launch
+// build tag, holding the dev build's mark, or an executable whose Go build
+// information cannot be read (the detail is the tag's name, "mark" or
+// "unreadable"; see internal/buildtags).
 // A hit names the file by its path within the root when the release is
 // beneath it, by its own path otherwise. A release folder that cannot be
 // opened is an error.
@@ -186,6 +194,28 @@ func (c *Checker) CheckRelease(dir string) error {
 		}
 		return p, data, true
 	}
+	// inspect reads one regular file of bin/ through the same open as every
+	// other file (see tree.openFile), every byte charged to the budget, and
+	// refuses it when it is not a release build (KindTaggedBinary).
+	inspect := func(rel string) {
+		_, f, fi, err := rt.openFile(rel)
+		if err != nil {
+			fail(rel, err)
+			return
+		}
+		defer f.Close()
+		res, err := buildtags.Inspect(budgetReader{f: f, b: rt.b}, fi.Size())
+		if errors.Is(err, buildtags.ErrTooLarge) {
+			err = errTooLarge
+		}
+		if err != nil {
+			fail(rel, err)
+			return
+		}
+		if detail := res.Detail(); detail != "" {
+			c.hit(KindTaggedBinary, at(rel), detail)
+		}
+	}
 	s := c.newEnvScan()
 	units := map[string]*candUnit{}
 	var order []*candUnit
@@ -209,6 +239,12 @@ func (c *Checker) CheckRelease(dir string) error {
 	walk(".", func(e *wentry) {
 		if e.isLink() {
 			c.hit(KindIncomplete, at(e.rel), "release-symlink")
+			return
+		}
+		if strings.HasPrefix(e.rel, "bin/") {
+			if e.isRegular() {
+				inspect(e.rel)
+			}
 			return
 		}
 		if !strings.HasPrefix(e.rel, releaseUnits+"/") {

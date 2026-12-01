@@ -2,12 +2,13 @@ package release
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"ataniq/internal/buildtags/buildtagstest"
 )
 
 // withNoAI builds a static release whose bin/ah-noaicheck is the script.
@@ -313,28 +314,23 @@ func TestNoAICheckRunsTheCopyItHashedNotItsPath(t *testing.T) {
 }
 
 // TestNoAICheckStartsACompiledChecker: the copy is started as an open
-// descriptor, which a compiled program (not only a script) must survive.
+// descriptor, which a compiled program (not only a script) must survive. The
+// program is the Go fixture of buildtagstest: a release holds no executable
+// whose Go build information cannot be read (tagged-binary), so a system
+// program such as true cannot stand for the checker. The failure of the
+// checker is covered by the scripts above.
 func TestNoAICheckStartsACompiledChecker(t *testing.T) {
-	for _, tc := range []struct {
-		prog string
-		want []string
-	}{{"true", nil}, {"false", []string{"noaicheck-exit"}}} {
-		bin, err := exec.LookPath(tc.prog)
-		if err != nil {
-			t.Skip("no", tc.prog, err)
-		}
-		data, err := os.ReadFile(bin)
-		if err != nil || len(data) < 4 || string(data[:4]) != "\x7fELF" {
-			t.Skip(tc.prog, "is not a compiled program here")
-		}
-		o := testOptions(t, staticSrc(t))
-		checker := filepath.Join(t.TempDir(), "ah-noaicheck")
-		writeTestFile(t, checker, string(data), 0o755)
-		o.Bins = []string{checker, o.Bins[1]}
-		privateTemp(t)
-		if got := codes(Check(built(t, o), CheckOptions{})); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: findings %q, want %q", tc.prog, got, tc.want)
-		}
+	data, err := os.ReadFile(buildtagstest.Fixtures(t)[buildtagstest.Untagged])
+	if err != nil || len(data) < 4 || string(data[:4]) != "\x7fELF" {
+		t.Fatalf("the fixture is not a compiled program: %v", err)
+	}
+	o := testOptions(t, staticSrc(t))
+	checker := filepath.Join(t.TempDir(), "ah-noaicheck")
+	writeTestFile(t, checker, string(data), 0o755)
+	o.Bins = []string{checker, o.Bins[1]}
+	privateTemp(t)
+	if got := codes(Check(built(t, o), CheckOptions{})); len(got) != 0 {
+		t.Errorf("findings %q", got)
 	}
 }
 
