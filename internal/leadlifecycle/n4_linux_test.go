@@ -50,4 +50,49 @@ func TestN4(t *testing.T) {
 			})
 		}
 	})
+
+	// A stop by the full launch ID needs no snapshot: the home and the live
+	// source fail the test if they are asked anything (N1 2.4, J-M4).
+	t.Run("StopByLaunchIDNoSnapshot", func(t *testing.T) {
+		m := newMRig(t)
+		role := dRole(t, "alpha", "")
+		m.define(role)
+		l, _ := m.mustLaunch(role)
+		m.home.mu.Lock()
+		m.home.forbid = true
+		m.home.mu.Unlock()
+		m.src.mu.Lock()
+		m.src.forbid = true
+		m.src.mu.Unlock()
+		e, err := m.stopLaunch(role, l.id)
+		noErr(t, err)
+		m.wantStage(l, unitid.Holder, leadregistry.StageGone)
+		wantStopped(t, e, l.name(unitid.Holder))
+	})
+
+	// Neither Stop nor StopLaunch reads the live source or enters the
+	// admission boundary (J-M4).
+	t.Run("StopNeverAdmits", func(t *testing.T) {
+		m := newMRig(t)
+		role := dRole(t, "alpha", "")
+		m.define(role)
+		cb := &countingBoundary{inner: m.ctl.boundary}
+		m.ctl.boundary = cb
+		m.mustLaunch(role)
+		if cb.count() != 1 || m.src.count() != 1 {
+			t.Fatalf("the start entered the boundary %d times and read the source %d times, want once each", cb.count(), m.src.count())
+		}
+		if _, err := m.stop(role); err != nil {
+			t.Fatal(err)
+		}
+		l, _ := m.mustLaunch(role)
+		entries, reads := cb.count(), m.src.count()
+		e, err := m.stopLaunch(role, l.id)
+		noErr(t, err)
+		wantStopped(t, e)
+		if cb.count() != entries || m.src.count() != reads || entries != 2 || reads != 2 {
+			t.Fatalf("the stops entered the boundary %d times and read the source %d times; the two starts made %d and %d",
+				cb.count()-2, m.src.count()-2, entries, reads)
+		}
+	})
 }

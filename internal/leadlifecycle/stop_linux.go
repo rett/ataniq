@@ -116,8 +116,14 @@ func (c *Controller) Stop(ctx context.Context, role leadrole.Role) (leadregistry
 		return leadregistry.Entry{}, err
 	}
 	defer unlock()
+	return c.stopLocked(ctx, role)
+}
 
+// stopLocked is the sequence of Stop for a role whose lock the caller holds:
+// for a lead, its coordinators, the lead, and the second listing.
+func (c *Controller) stopLocked(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
 	var first *CoordinatorsError
+	var err error
 	if role.Kind() == leadrole.KindLead {
 		if _, err := c.load(role); err != nil {
 			e, _ := c.reg.Get(role)

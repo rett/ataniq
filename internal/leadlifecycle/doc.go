@@ -18,8 +18,10 @@
 // SettleLaunch, MarkStalled and ClearStalled refuse with [ErrManagedNotBuilt]
 // before anything is read or written: a managed role is started by
 // [Controller.StartBound] from the home's signed launch record, through the
-// home client ([Options].Home, the seam of [Home]), and stopped by Stop. A
-// scratch registry takes no Home, and refuses StartBound with [ErrCrossMode].
+// home client ([Options].Home, the seam of [Home]), and stopped by Stop or by
+// [Controller.StopLaunch], which names it at its full launch ID. A scratch
+// registry takes no Home, and refuses StartBound and StopLaunch with
+// [ErrCrossMode].
 //
 // # The managed start
 //
@@ -56,7 +58,11 @@
 // name it consumed. The stop resolves an uncertain launch through the dispatch
 // index, by fence. The workload unit is not started here.
 //
-// Stop never asks the home, the live source or the admission boundary.
+// StopLaunch is Stop for a role named at its full launch ID: the launch is
+// compared with the registry's record only, and a launch that is not the
+// role's current one is refused with [ErrLaunchMismatch], writing nothing and
+// asking nothing. Neither stop ever asks the home, the live source or the
+// admission boundary.
 //
 // # The managed stop
 //
