@@ -247,12 +247,15 @@
 // exactly once; the descriptor is 3 and the name's index. ListenDesk does not
 // change the environment: the composition that also takes the admin socket
 // unsets the variables after taking both. Before it accepts anything it checks
-// that the descriptor is a listening Unix stream socket bound to exactly
-// [DeskOptions].SocketPath, that the path is a socket owned by root, in the
-// desk group, with mode exactly 0660 (the descriptor's own mode is not the
-// path's), that its folder is a real folder owned by root, in the desk group,
+// that the descriptor is a listening Unix stream socket that root made (the
+// owner of the socket's own inode) bound to exactly [DeskOptions].SocketPath,
+// that the path's folder is a real folder owned by root, in the desk group,
 // with mode exactly 0750, and that every folder above is a real folder owned
 // by root that group and others cannot write. A desk group of 0 is refused.
+// It never looks up the socket's path: the daemon is not in the desk group, so
+// it cannot search that folder, and the descriptor is checked in its place.
+// The path's owner, group and mode (root, the desk group, 0660) are set by the
+// socket unit and checked as root by the host's account kits.
 //
 // The desk principal map, [ReadDeskMap], is the root-owned file that says
 // which Unix account is which desk. It is a regular file, opened without
@@ -273,7 +276,13 @@
 // map. A map that names any of those UIDs refuses the listener itself. A
 // refused peer gets one "unauthorized" line in version 2 with an empty request
 // ID, then the bounded drain; the handler, the gate and the callbacks are
-// never called for it. An admitted connection is given to a [ManagedServer]
+// never called for it. An admitted connection is first sent [DeskGreeting], one
+// line written with the daemon's own credentials (SCM_CREDENTIALS, which the
+// kernel checks), and is closed unserved, as a peer error, when that cannot
+// be sent. The desk broker cannot learn the daemon's user from the connection
+// itself, whose peer credentials are those of the system manager that called
+// listen(2), so it waits for this line and checks its sender before it writes
+// a byte. An admitted connection is then given to a [ManagedServer]
 // with the principal {Issuer: the instance authority of [DeskOptions], ClientID:
 // "desk:" and the name of its map entry}. The authority is the only source of
 // an issuer, and a frame that names a principal is refused. The listener has no
@@ -285,8 +294,9 @@
 // The package defines its own wire structs and imports no other package of
 // this repository except the peercred leaf, which holds itself to the
 // standard library and golang.org/x/sys and through which the desk ingress
-// reads peer credentials. The caller supplies values through
+// reads peer credentials and sends its own. The caller supplies values through
 // [Handler]. The server bounds connections, request size, idle time and write
-// time; it does not bound what a handler does. It does not authenticate the
-// daemon to the client: a client trusts the path it dials.
+// time; it does not bound what a handler does. Apart from the desk greeting,
+// it does not authenticate the daemon to the client: a client trusts the path
+// it dials.
 package clientapi

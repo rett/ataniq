@@ -27,7 +27,8 @@ const (
 
 // fakeSockSys is a system with no file system and no real descriptor: the
 // environment, the process ID, one descriptor's answers and the stat of a few
-// paths are what the test sets. It records what the code made of it.
+// paths are what the test sets. It records what the code made of it. Its nodes
+// hold no entry for the socket's path, which the daemon cannot look up.
 type fakeSockSys struct {
 	realSys
 	env      map[string]string
@@ -44,6 +45,11 @@ type fakeSockSys struct {
 	// lstat of every path that nodes does not name.
 	files *fakeDeskSys
 
+	greetMu  sync.Mutex
+	greeted  []net.Conn // every connection SendGreeting was given
+	greetErr error      // what SendGreeting returns
+
+	lstats    []string // every path Lstat was asked for, in order
 	newFiles  int
 	listeners int
 	listener  net.Listener // what FileListener returns
@@ -72,7 +78,6 @@ func cleanSockSys(t *testing.T) *fakeSockSys {
 			"/run":                     dir(0o755, 0),
 			"/run/ataniq-test":         dir(0o755, 0),
 			testSockDir:                dir(0o750, testDeskGID),
-			testSockPath:               {Mode: unix.S_IFSOCK | 0o660, GID: testDeskGID},
 			"/run/ataniq-test/missing": dir(0o755, 0),
 		},
 		file: f,
@@ -112,6 +117,7 @@ func (s *fakeSockSys) StatFile(f *os.File) (statInfo, error) {
 }
 
 func (s *fakeSockSys) Lstat(path string) (statInfo, error) {
+	s.lstats = append(s.lstats, path)
 	st, ok := s.nodes[path]
 	if !ok && s.files != nil {
 		return s.files.Lstat(path)
@@ -120,6 +126,30 @@ func (s *fakeSockSys) Lstat(path string) (statInfo, error) {
 		return statInfo{}, &os.PathError{Op: "lstat", Path: path, Err: unix.ENOENT}
 	}
 	return st, nil
+}
+
+// SendGreeting records the connection: a net.Pipe has no credentials to send,
+// and the real sending is tested over a real socket.
+func (s *fakeSockSys) SendGreeting(c net.Conn, b []byte) error {
+	s.greetMu.Lock()
+	defer s.greetMu.Unlock()
+	if string(b) != DeskGreeting {
+		return errors.New("not the desk greeting")
+	}
+	s.greeted = append(s.greeted, c)
+	return s.greetErr
+}
+
+// wasGreeted reports whether SendGreeting was given c.
+func (s *fakeSockSys) wasGreeted(c net.Conn) bool {
+	s.greetMu.Lock()
+	defer s.greetMu.Unlock()
+	for _, g := range s.greeted {
+		if g == c {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *fakeSockSys) NewFile(fd int, name string) *os.File {
@@ -307,6 +337,7 @@ func testSocketModeAndGroupChecked(t *testing.T) {
 	}{
 		{"not a socket", func(s *fakeSockSys) { s.fdStat.Mode = unix.S_IFREG | 0o644 }},
 		{"a FIFO", func(s *fakeSockSys) { s.fdStat.Mode = unix.S_IFIFO | 0o644 }},
+		{"socket not made by root", func(s *fakeSockSys) { s.fdStat.UID = 4300 }},
 		{"domain is not AF_UNIX", func(s *fakeSockSys) { s.sockInts[unix.SO_DOMAIN] = unix.AF_INET }},
 		{"type is not SOCK_STREAM", func(s *fakeSockSys) { s.sockInts[unix.SO_TYPE] = unix.SOCK_DGRAM }},
 		{"type is SEQPACKET", func(s *fakeSockSys) { s.sockInts[unix.SO_TYPE] = unix.SOCK_SEQPACKET }},
@@ -318,20 +349,6 @@ func testSocketModeAndGroupChecked(t *testing.T) {
 		{"bound path differs by a slash", func(s *fakeSockSys) { s.name = testSockDir + "//desk.sock" }},
 		{"address too long", func(s *fakeSockSys) { s.name = long }},
 		{"getsockname fails", func(s *fakeSockSys) { s.nameErr = unix.EBADF }},
-		{"path is missing", func(s *fakeSockSys) { delete(s.nodes, testSockPath) }},
-		{"path is not a socket", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFREG | 0o660, GID: testDeskGID} }},
-		{"path is a symlink", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFLNK | 0o660, GID: testDeskGID} }},
-		{"path owner not 0", func(s *fakeSockSys) {
-			s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o660, UID: 1000, GID: testDeskGID}
-		}},
-		{"path group wrong", func(s *fakeSockSys) {
-			s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o660, GID: testDeskGID + 1}
-		}},
-		{"path group 0", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o660, GID: 0} }},
-		{"path mode 0666", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o666, GID: testDeskGID} }},
-		{"path mode 0600", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o600, GID: testDeskGID} }},
-		{"path mode 0640", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o640, GID: testDeskGID} }},
-		{"path mode 0664", func(s *fakeSockSys) { s.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o664, GID: testDeskGID} }},
 		{"folder owner not 0", func(s *fakeSockSys) {
 			s.nodes[testSockDir] = statInfo{Mode: unix.S_IFDIR | 0o750, UID: 1000, GID: testDeskGID}
 		}},
@@ -368,10 +385,39 @@ func testSocketModeAndGroupChecked(t *testing.T) {
 			}
 		})
 	}
+	// The daemon is not in the desk group, so on a correctly made host it
+	// cannot search the socket's folder: the path is never looked up, and
+	// whatever a lookup would say does not matter.
+	t.Run("the socket path is never looked up", func(t *testing.T) {
+		for name, st := range map[string]*statInfo{
+			"absent":       nil,
+			"not a socket": {Mode: unix.S_IFREG | 0o666, UID: 1000},
+		} {
+			t.Run(name, func(t *testing.T) {
+				sys := cleanSockSys(t)
+				if st == nil {
+					delete(sys.nodes, testSockPath)
+				} else {
+					sys.nodes[testSockPath] = *st
+				}
+				sys.listener = newFakeListener()
+				if _, err := takeDeskSocket(sys, deskFDName, testSockPath, testDeskGID); err != nil {
+					t.Fatalf("takeDeskSocket = %v", err)
+				}
+				for _, p := range sys.lstats {
+					if p == testSockPath {
+						t.Fatalf("the socket path was looked up: %q", sys.lstats)
+					}
+				}
+				if len(sys.lstats) == 0 || sys.lstats[0] != testSockDir {
+					t.Fatalf("lookups %q: the folder was not checked first", sys.lstats)
+				}
+			})
+		}
+	})
 	t.Run("DeskGID 0", func(t *testing.T) {
 		sys := cleanSockSys(t)
 		sys.nodes[testSockDir] = statInfo{Mode: unix.S_IFDIR | 0o750, GID: 0}
-		sys.nodes[testSockPath] = statInfo{Mode: unix.S_IFSOCK | 0o660, GID: 0}
 		if _, err := takeDeskSocket(sys, deskFDName, testSockPath, 0); err == nil {
 			t.Fatal("a desk group of 0 was accepted")
 		}
@@ -454,6 +500,15 @@ func testNeverBindsOrUnlinks(t *testing.T) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
+	// The first frame is the greeting, sent with the daemon's own
+	// credentials: here this process's.
+	greeting, sender, err := peercred.ReadCredentialed(c, len(DeskGreeting))
+	if err != nil || string(greeting) != DeskGreeting {
+		t.Fatalf("greeting = %q, %v", greeting, err)
+	}
+	if want := (peercred.Sender{PID: os.Getpid(), UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}); sender != want {
+		t.Fatalf("the greeting's sender is %+v, want %+v", sender, want)
+	}
 	if _, err := c.Write([]byte(openControl + "\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -501,8 +556,13 @@ func (s *realFileSys) LookupEnv(k string) (string, bool) {
 func (s *realFileSys) Getpid() int     { return s.pid }
 func (s *realFileSys) Geteuid() uint32 { return 4300 }
 func (s *realFileSys) realFD() int     { return int(s.f.Fd()) }
+
+// FstatFD is the real descriptor's, reported as the system manager's socket:
+// owned by root, as a socket the test makes cannot be.
 func (s *realFileSys) FstatFD(fd int) (statInfo, error) {
-	return s.fakeDeskSys.realSys.FstatFD(s.realFD())
+	st, err := s.fakeDeskSys.realSys.FstatFD(s.realFD())
+	st.UID = 0
+	return st, err
 }
 func (s *realFileSys) SockInt(fd, opt int) (int, error) {
 	return s.fakeDeskSys.realSys.SockInt(s.realFD(), opt)

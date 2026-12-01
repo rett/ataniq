@@ -13,8 +13,10 @@
 // refuses to run unless its input and output are terminals, ignores its
 // arguments and SSH_ORIGINAL_COMMAND, and takes the daemon's socket and user
 // from a root-owned file. It sends the daemon nothing before the socket's
-// peer is that user, starts no process but its own renderers, and exits on
-// hangup or when its terminal fails.
+// listener is root's (the system manager made it) and the daemon's first
+// frame, its greeting, came with that user's kernel-checked credentials. It
+// starts no process but its own renderers, and exits on hangup or when its
+// terminal fails.
 //
 // The command imports no approval, owner-channel or scratch-writer package
 // and has no file with a build tag: tests/ checks its whole import closure.
