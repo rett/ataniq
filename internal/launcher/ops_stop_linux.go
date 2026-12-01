@@ -209,7 +209,7 @@ func (rc *reqCtx) signal(req *brokerwire.SignalRequest) (*brokerwire.OK, *Refusa
 	case errors.Is(err, leadunit.ErrInvocationChanged), errors.Is(err, leadunit.ErrControlGroupMismatch), errors.Is(err, leadunit.ErrNoControlGroupID):
 		return nil, refuse(brokerwire.CodeInvocationChanged, "the control group is not the recorded one")
 	case errors.Is(err, leadunit.ErrPartialSignal):
-		return nil, refuse(brokerwire.CodeUnavailable, "the signal reached some processes only")
+		return nil, refuse(brokerwire.CodePartialSignal, "the signal reached some processes only")
 	}
 	return nil, refuse(brokerwire.CodeUnavailable, "the signal was not sent")
 }

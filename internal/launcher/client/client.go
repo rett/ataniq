@@ -26,9 +26,9 @@
 // refusal start-lost (a lost manager reply, or a failure of the launcher after
 // a start that may have been delivered) wraps [leadunit.ErrReplyLost], so that
 // unavailable, on a start, keeps meaning a start that was not sent; the
-// refusals not-loaded, invocation-changed and unbound wrap [leadunit.ErrNotLoaded],
-// [leadunit.ErrInvocationChanged] and [leadunit.ErrUnbound]; and every refusal
-// is a *[Refusal] too.
+// refusals not-loaded, invocation-changed, unbound and partial-signal wrap
+// [leadunit.ErrNotLoaded], [leadunit.ErrInvocationChanged], [leadunit.ErrUnbound]
+// and [leadunit.ErrPartialSignal]; and every refusal is a *[Refusal] too.
 //
 // The package imports neither internal/launcher nor internal/leadunit/systemdmgr:
 // the daemon never builds the system scope.
@@ -103,8 +103,10 @@ func (r *Refusal) Unwrap() error { return r.cause }
 
 // refusal makes the error of a refusal: [leadunit.ErrNotLoaded] for not-loaded,
 // [leadunit.ErrInvocationChanged] for invocation-changed, [leadunit.ErrUnbound]
-// for unbound, [leadunit.ErrReplyLost] for start-lost and
-// [leadunit.ErrUnavailable] for unavailable.
+// for unbound, [leadunit.ErrReplyLost] for start-lost,
+// [leadunit.ErrPartialSignal] for partial-signal (a signal that is out, which
+// the caller must not send again) and [leadunit.ErrUnavailable] for
+// unavailable.
 func refusal(ref *brokerwire.Refused) *Refusal {
 	r := &Refusal{Code: ref.Code, Detail: ref.Detail}
 	switch ref.Code {
@@ -116,6 +118,8 @@ func refusal(ref *brokerwire.Refused) *Refusal {
 		r.cause = leadunit.ErrUnbound
 	case brokerwire.CodeStartLost:
 		r.cause = leadunit.ErrReplyLost
+	case brokerwire.CodePartialSignal:
+		r.cause = leadunit.ErrPartialSignal
 	case brokerwire.CodeUnavailable:
 		r.cause = leadunit.ErrUnavailable
 	}

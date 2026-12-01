@@ -153,7 +153,9 @@ func (l *Launch) Fence(ctx context.Context, unit string) (leadunit.State, error)
 // compares with its own record of the first observation. A State of another
 // unit and any other signal are refused locally; so is one that records no
 // invocation ([leadunit.ErrInvocationChanged]) or no control group identity
-// ([leadunit.ErrNoControlGroupID]).
+// ([leadunit.ErrNoControlGroupID]). A SIGTERM that reached some processes
+// only is the refusal partial-signal, which wraps [leadunit.ErrPartialSignal]:
+// the signal is out.
 func (l *Launch) Signal(ctx context.Context, st leadunit.State, sig syscall.Signal) error {
 	if err := l.ours(st.Unit); err != nil {
 		return err

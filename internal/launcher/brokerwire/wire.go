@@ -165,6 +165,10 @@ const (
 	// observation, or to remove the go-file) after a start that may have been
 	// delivered. Never unavailable, which says the start was not sent.
 	CodeStartLost = "start-lost"
+	// CodePartialSignal: a SIGTERM reached some processes of the control
+	// group and could not be sent to others (leadunit.ErrPartialSignal). The
+	// signal is out: the daemon must not send it again on its next poll.
+	CodePartialSignal = "partial-signal"
 )
 
 // Codes returns the refusal codes, in the order of the list above.
@@ -178,7 +182,7 @@ func Codes() []string {
 		CodeOpenPredecessor, CodeParentNotLive, CodeNotNewest, CodeWorkloadSent, CodeHolderNotLive,
 		CodeGoFilePresent, CodeFolderExists, CodePtyLost, CodeRecordRollback, CodeNotConsumed, CodeNotSent,
 		CodeNotObserved, CodeInvocationChanged, CodeUnbound, CodeNotLoaded, CodeStillOpen, CodeUnavailable,
-		CodeStartLost,
+		CodeStartLost, CodePartialSignal,
 	}
 }
 

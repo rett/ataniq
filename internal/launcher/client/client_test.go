@@ -397,6 +397,7 @@ func TestLauncherClient(t *testing.T) {
 			brokerwire.CodeInvocationChanged: leadunit.ErrInvocationChanged,
 			brokerwire.CodeUnbound:           leadunit.ErrUnbound,
 			brokerwire.CodeUnavailable:       leadunit.ErrUnavailable,
+			brokerwire.CodePartialSignal:     leadunit.ErrPartialSignal,
 		} {
 			reply = refuse(code)
 			err := l.Signal(ctx, loaded, syscall.SIGTERM)
