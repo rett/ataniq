@@ -1,0 +1,4 @@
+finding: M2Alias: /etc/systemd/system/multi-user.target.wants/other.service is a link to a managed unit name (/run/systemd/transient/ataniq-m2-00112233445566778899aabbccddeeff-holder.service)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

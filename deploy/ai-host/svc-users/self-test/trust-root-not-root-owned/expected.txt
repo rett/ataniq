@@ -1,0 +1,4 @@
+finding: WritableTrustRoot: /usr/lib/ataniq/ataniqd is owned by uid 1000 and gid 0, not by root:root
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

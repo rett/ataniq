@@ -1,0 +1,4 @@
+finding: ServiceGroupExtraMember: ataniq-w01 is in the group ataniq-h01, which belongs to the account of that name
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

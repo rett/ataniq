@@ -1,0 +1,4 @@
+stop: AbsentSocketIsNoteUnlessRequired: /run/ataniq-home/gate.sock is absent, and --require-sockets says the home and the daemon have started
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again
+exit: 3

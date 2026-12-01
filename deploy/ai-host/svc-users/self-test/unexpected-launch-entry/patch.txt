@@ -1,0 +1,1 @@
++ stat d 0 0 755 /run/ataniq/0123456789abcdef/holder/evil

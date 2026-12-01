@@ -1,0 +1,2 @@
+- group ataniq-homegate:985:ataniqd
++ group ataniq-homegate:985:ataniqd,agent

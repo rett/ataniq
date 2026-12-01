@@ -1,0 +1,4 @@
+note: a global drop-in applies to every service: /etc/systemd/system/service.d/20-extra.conf (the launcher's allow-list of drop-ins, N2 section 3.3, is for the launcher's own check)
+findings: 0; stops: 0
+result: clean: the service-user layout holds on this host, as far as this check looks
+exit: 0

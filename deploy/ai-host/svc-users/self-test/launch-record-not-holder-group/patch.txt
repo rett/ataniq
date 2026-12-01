@@ -1,0 +1,2 @@
+- stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/peer
++ stat f 0 0 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/peer

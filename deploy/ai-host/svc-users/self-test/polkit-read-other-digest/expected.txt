@@ -1,0 +1,5 @@
+stop: PolkitUnjudgedRuleStops: /etc/polkit-1/rules.d/60-other.rules mentions org.freedesktop.systemd1 and names no Ataniq account: this check cannot judge JavaScript. Read the file (SHA-256 d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2); if it grants nothing to a service or desk account, run --check again with --polkit-read d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2
+note: --polkit-read e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3 matches no polkit rule file that needs an answer
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again
+exit: 3

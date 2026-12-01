@@ -1,0 +1,4 @@
+note: /etc/ataniq/roster-anchor is absent: the anchor appears at the roster join, after S5
+findings: 0; stops: 0
+result: clean: the service-user layout holds on this host, as far as this check looks
+exit: 0

@@ -1,0 +1,4 @@
+finding: M2UnitFileOnDisk: /etc/systemd/system/ataniq-m2-00112233445566778899aabbccddeeff-workload.service.d is a folder named like a managed unit, in a unit search path
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

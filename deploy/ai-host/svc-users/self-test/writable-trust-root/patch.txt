@@ -1,0 +1,2 @@
+- stat f 0 0 755 /usr/lib/ataniq/ataniq-probe
++ stat f 0 0 775 /usr/lib/ataniq/ataniq-probe

@@ -1,0 +1,2 @@
+- stat s 0 0 600 /run/ataniq/0123456789abcdef/admin.sock
++ stat s 0 0 660 /run/ataniq/0123456789abcdef/admin.sock

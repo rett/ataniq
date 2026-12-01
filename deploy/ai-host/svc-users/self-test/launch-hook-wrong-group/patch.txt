@@ -1,0 +1,2 @@
+- stat d 988 987 2750 /run/ataniq/0123456789abcdef/hook/ataniq-m2-00112233445566778899aabbccddeeff
++ stat d 988 985 2750 /run/ataniq/0123456789abcdef/hook/ataniq-m2-00112233445566778899aabbccddeeff

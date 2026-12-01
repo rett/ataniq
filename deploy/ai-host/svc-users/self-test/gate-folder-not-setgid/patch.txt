@@ -1,0 +1,2 @@
+- stat d 990 985 2750 /run/ataniq-home
++ stat d 990 985 750 /run/ataniq-home
