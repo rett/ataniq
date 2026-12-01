@@ -137,10 +137,10 @@ func (p pendingGoldens) flush(t *testing.T) {
 }
 
 // A tree is the fixture record as parsed JSON, to mutate one member at a time.
-// A path is a list of object keys (string) and list indexes (int).
-type path []any
+// A loc is a list of object keys (string) and list indexes (int).
+type loc []any
 
-func (p path) String() string {
+func (p loc) String() string {
 	var b strings.Builder
 	for _, s := range p {
 		switch s := s.(type) {
@@ -181,30 +181,30 @@ func emit(t *testing.T, v any) []byte {
 	return append(canon, '\n')
 }
 
-// nodes lists the path of every member, list element and leaf below v.
-func nodes(v any, at path) []path {
-	var out []path
+// nodes lists the loc of every member, list element and leaf below v.
+func nodes(v any, at loc) []loc {
+	var out []loc
 	switch v := v.(type) {
 	case map[string]any:
 		for k, c := range v {
-			p := append(path{}, at...)
+			p := append(loc{}, at...)
 			p = append(p, k)
 			out = append(out, p)
 			out = append(out, nodes(c, p)...)
 		}
 	case []any:
 		for i, c := range v {
-			p := append(path{}, at...)
+			p := append(loc{}, at...)
 			p = append(p, i)
 			out = append(out, p)
 			out = append(out, nodes(c, p)...)
 		}
 	}
-	slices.SortFunc(out, func(a, b path) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(out, func(a, b loc) int { return strings.Compare(a.String(), b.String()) })
 	return out
 }
 
-func get(v any, p path) any {
+func get(v any, p loc) any {
 	for _, s := range p {
 		switch s := s.(type) {
 		case string:
@@ -216,8 +216,8 @@ func get(v any, p path) any {
 	return v
 }
 
-// set replaces the node at p (a non-empty path) with x, or deletes it for del.
-func set(v any, p path, x any, del bool) {
+// set replaces the node at p (a non-empty loc) with x, or deletes it for del.
+func set(v any, p loc, x any, del bool) {
 	parent := get(v, p[:len(p)-1])
 	switch last := p[len(p)-1].(type) {
 	case string:

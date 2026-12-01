@@ -59,7 +59,7 @@ func init() {
 		tree := parseTree(t, file)
 		all := nodes(tree, nil)
 		t.Run("Unknown", func(t *testing.T) {
-			objects := []path{nil}
+			objects := []loc{nil}
 			for _, p := range all {
 				if _, ok := get(tree, p).(map[string]any); ok {
 					objects = append(objects, p)
@@ -106,7 +106,7 @@ func init() {
 			wantInvalid(t, []byte(dup), `"store"`, "")
 		})
 		t.Run("Counters", func(t *testing.T) {
-			for _, key := range []path{{"activation_epoch"}, {"witness", "slot_epoch"}} {
+			for _, key := range []loc{{"activation_epoch"}, {"witness", "slot_epoch"}} {
 				for _, bad := range []any{"0", "01", "+1", "1.0", "-1", "", " 1", "1 ", "18446744073709551616", "0x1", json.Number("1")} {
 					b := mutate(t, func(root any) { set(root, key, bad, false) })
 					wantInvalid(t, b, key.String(), "")
@@ -120,12 +120,12 @@ func init() {
 		})
 		t.Run("SchemaFormatPhase", func(t *testing.T) {
 			for _, c := range []struct {
-				key path
+				key loc
 				bad any
 			}{
-				{path{"schema"}, json.Number("2")}, {path{"schema"}, json.Number("0")}, {path{"schema"}, "1"},
-				{path{"phase"}, json.Number("0")}, {path{"phase"}, json.Number("3")}, {path{"phase"}, "1"},
-				{path{"format"}, "ataniq-witness-activation"}, {path{"format"}, ""},
+				{loc{"schema"}, json.Number("2")}, {loc{"schema"}, json.Number("0")}, {loc{"schema"}, "1"},
+				{loc{"phase"}, json.Number("0")}, {loc{"phase"}, json.Number("3")}, {loc{"phase"}, "1"},
+				{loc{"format"}, "ataniq-witness-activation"}, {loc{"format"}, ""},
 			} {
 				b := mutate(t, func(root any) { set(root, c.key, c.bad, false) })
 				wantInvalid(t, b, c.key.String(), "")
@@ -136,7 +136,7 @@ func init() {
 			}
 		})
 		t.Run("Hex", func(t *testing.T) {
-			hexes := []path{
+			hexes := []loc{
 				{"instance", "authority"}, {"instance", "incarnation"}, {"home", "ledger_id"}, {"home", "incarnation"},
 				{"witness", "public_key_sha256"}, {"scope", 0, "home"}, {"scope", 2, "home"}, {"builds", "ataniqd"},
 				{"builds", "ataniq-holder"}, {"builds", "ataniq-launcher"}, {"builds", "ataniq-probe"},
@@ -164,7 +164,7 @@ func init() {
 		t.Run("Text", func(t *testing.T) {
 			long := strings.Repeat("x", assignment.MaxReferenceBytes+1)
 			okLong := strings.Repeat("x", assignment.MaxReferenceBytes)
-			for _, p := range []path{{"home", "store"}, {"witness", "slot", "witness"}, {"witness", "slot", "authority"}, {"witness", "slot", "store"}} {
+			for _, p := range []loc{{"home", "store"}, {"witness", "slot", "witness"}, {"witness", "slot", "authority"}, {"witness", "slot", "store"}} {
 				for _, bad := range []string{"", long, "a\tb", "a\x7fb", "café", "a\nb"} {
 					b := mutate(t, func(root any) { set(root, p, bad, false) })
 					wantInvalid(t, b, p.String(), "")
@@ -177,25 +177,25 @@ func init() {
 					}
 				}
 			}
-			for _, p := range []path{{"providers", 0, "pack"}, {"providers", 0, "build"}} {
+			for _, p := range []loc{{"providers", 0, "pack"}, {"providers", 0, "build"}} {
 				for _, bad := range []string{"", strings.Repeat("x", 129), "a b", "a\x7f", "é"} {
 					b := mutate(t, func(root any) { set(root, p, bad, false) })
 					wantInvalid(t, b, p.String(), "")
 				}
 			}
 			// The first provider's pack must stay the smallest for the good case.
-			b := mutate(t, func(root any) { set(root, path{"providers", 1, "build"}, strings.Repeat("x", 128), false) })
+			b := mutate(t, func(root any) { set(root, loc{"providers", 1, "build"}, strings.Repeat("x", 128), false) })
 			if _, err := Decode(b); err != nil {
 				t.Fatal(err)
 			}
 		})
 		t.Run("Release", func(t *testing.T) {
 			for _, bad := range []string{"", "A", "1_0", "a b", strings.Repeat("a", 65), "é"} {
-				b := mutate(t, func(root any) { set(root, path{"builds", "release"}, bad, false) })
+				b := mutate(t, func(root any) { set(root, loc{"builds", "release"}, bad, false) })
 				wantInvalid(t, b, "builds.release", "")
 			}
 			for _, good := range []string{"a", "0.0.14", "1-rc.2", strings.Repeat("a", 64)} {
-				b := mutate(t, func(root any) { set(root, path{"builds", "release"}, good, false) })
+				b := mutate(t, func(root any) { set(root, loc{"builds", "release"}, good, false) })
 				if _, err := Decode(b); err != nil {
 					t.Fatalf("%q: %v", good, err)
 				}
@@ -208,7 +208,7 @@ func init() {
 				"SHA256:" + strings.Repeat("A", 43) + "=", "SHA256:" + good[7:len(good)-1] + "B", "SHA256:" + good[7:len(good)-1] + "*",
 				"SHA256:" + strings.Repeat("-", 43),
 			} {
-				b := mutate(t, func(root any) { set(root, path{"home", "key_id"}, bad, false) })
+				b := mutate(t, func(root any) { set(root, loc{"home", "key_id"}, bad, false) })
 				wantInvalid(t, b, "home.key_id", "")
 			}
 		})
@@ -218,7 +218,7 @@ func init() {
 				"2026-02-30T03:04:05Z", "2026-01-02T03:04:60Z", "2026-01-02t03:04:05z", "2026-1-2T3:4:5Z", "2026-01-02T24:00:00Z",
 				"2026-01-02T03:04:05", "2026-01-02T03:04:05Z ", "20260102T030405Z",
 			} {
-				b := mutate(t, func(root any) { set(root, path{"signed_at"}, bad, false) })
+				b := mutate(t, func(root any) { set(root, loc{"signed_at"}, bad, false) })
 				wantInvalid(t, b, "signed_at", "")
 			}
 		})
@@ -430,12 +430,12 @@ func init() {
 
 	register("ScratchProjectInScopeRefused", func(t *testing.T) {
 		for _, bad := range []string{"throwaway-x", "scratch-x", "scratch-0", "throwaway-a-b", "Bad_Name", "-x", "x-", "", "a b", "UPPER", strings.Repeat("a", 64)} {
-			b := mutate(t, func(root any) { set(root, path{"scope", 2, "project"}, bad, false) })
+			b := mutate(t, func(root any) { set(root, loc{"scope", 2, "project"}, bad, false) })
 			wantInvalid(t, b, "scope[2].project", "")
 		}
 		// Neighbours of the reserved prefixes are managed projects.
 		for _, good := range []string{"scratch", "throwaway", "scratchpad", "my-scratch-x", "x-throwaway", strings.Repeat("a", 63)} {
-			b := mutate(t, func(root any) { set(root, path{"scope", 2, "project"}, good, false) })
+			b := mutate(t, func(root any) { set(root, loc{"scope", 2, "project"}, good, false) })
 			if _, err := Decode(b); err != nil {
 				t.Fatalf("%q: %v", good, err)
 			}
