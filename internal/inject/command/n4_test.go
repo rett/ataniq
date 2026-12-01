@@ -154,8 +154,13 @@ func (r *deskRig) restore(t *testing.T, now time.Time) *deskRig {
 // project under the authority "auth" and the role "lead", at the generation
 // and binding ID.
 func lead2(project string, gen uint64, binding string) string {
+	return lead2Gen(project, strconv.FormatUint(gen, 10), binding)
+}
+
+// lead2Gen is lead2 with the generation field's bytes as given.
+func lead2Gen(project, gen, binding string) string {
 	f := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
-	return "lead2/" + f("auth") + f(project) + f("lead") + f(strconv.FormatUint(gen, 10)) + f(binding)
+	return "lead2/" + f("auth") + f(project) + f("lead") + f(gen) + f(binding)
 }
 
 // v2 is the target v2 of a target in these tests: its lead at generation 1.

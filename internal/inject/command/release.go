@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,7 +29,9 @@ type Release struct {
 // leadOf splits the target of version 2 of a lead ("lead2/", then the
 // authority, project, role, generation and binding ID, each a decimal byte
 // length, a colon and its bytes: clientapi.DirectoryTarget.ID) into its five
-// fields. ok is false for anything else, including bytes after the fifth field.
+// fields. ok is false for anything else, including bytes after the fifth field
+// and a generation that is not a uint64 in decimal without leading zeroes, the
+// one form DirectoryTarget.ID writes.
 func leadOf(target string) (f [5]string, ok bool) {
 	rest, found := strings.CutPrefix(target, "lead2/")
 	if !found {
@@ -51,6 +54,9 @@ func leadOf(target string) (f [5]string, ok bool) {
 			return f, false
 		}
 		f[i], rest = rest[:n], rest[n:]
+	}
+	if g, err := strconv.ParseUint(f[3], 10, 64); err != nil || strconv.FormatUint(g, 10) != f[3] {
+		return f, false
 	}
 	return f, rest == ""
 }

@@ -313,6 +313,18 @@ func init() {
 			return append(rs, rel)
 		}
 		release := func(p DeskPrincipal, epoch uint64) []Record { return releaseAt(p, epoch, at(6)) }
+		// A release of a target-changed hold to the lead under generation
+		// "x", which no clientapi.DirectoryTarget.ID writes.
+		moved := func(gen string) []Record {
+			rs := releaseAt(deskP, 2, at(6))
+			rs[len(rs)-2].Reason = ReasonTargetChanged
+			rs[len(rs)-1].Desk.Target = lead2Gen("a", gen, "b2")
+			return rs
+		}
+		wantDeskRestoreError(t, "a release to a nonnumeric generation", moved("x"), 10)
+		if _, err := RestoreDesk(testLimits(), &fakeJournal{}, moved("2"), DeskParts{Gate: r.gate, Texts: newTexts()}, at(time.Hour)); err != nil {
+			t.Fatalf("a release to generation 2: %v", err)
+		}
 		wantDeskRestoreError(t, "a release by another principal", release(otherP, 2), 10)
 		wantDeskRestoreError(t, "a release of a window-end hold at the same epoch", release(deskP, 1), 10)
 		ttl := testLimits().HeldTTL

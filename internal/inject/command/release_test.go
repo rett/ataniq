@@ -145,6 +145,8 @@ func init() {
 			"an opaque target":  {leadA, "t2:lead:a"},
 			"bytes after it":    {leadA, lead2("a", 1, "b1") + "x"},
 			"the lead of a, to": {leadC, lead2("a", 1, "b1")},
+			"generation x":      {leadA, lead2Gen("a", "x", "b1")},
+			"generation 01":     {leadA, lead2Gen("a", "01", "b1")},
 		} {
 			r := newDesk(t)
 			b := bind(deskP, 1, leadA, "d1")
@@ -228,6 +230,15 @@ func init() {
 			"trailing bytes":    lead2("a", 2, "b2") + "x",
 			"huge length":       "lead2/99999999999999999999:x",
 			"authority changed": strings.Replace(lead2("a", 2, "b2"), "4:auth", "4:oth!", 1),
+			// The generation is a decimal uint64 without leading zeroes, as
+			// clientapi.DirectoryTarget.ID writes it.
+			"generation x":         lead2Gen("a", "x", "b2"),
+			"generation empty":     lead2Gen("a", "", "b2"),
+			"generation 02":        lead2Gen("a", "02", "b2"),
+			"generation +2":        lead2Gen("a", "+2", "b2"),
+			"generation -2":        lead2Gen("a", "-2", "b2"),
+			"generation 2.0":       lead2Gen("a", "2.0", "b2"),
+			"generation over 2^64": lead2Gen("a", "18446744073709551616", "b2"),
 		} {
 			r := heldAs(t, ReasonTargetChanged, held)
 			if _, err := release(r, target, "launch-a-1"); err == nil {
@@ -241,6 +252,12 @@ func init() {
 		moved := lead2("a", 2, "b2")
 		if _, err := release(r, moved, "launch-a-1"); err != nil {
 			t.Fatalf("the same lead under a new ownership: %v", err)
+		}
+		for _, gen := range []string{"0", "18446744073709551615"} {
+			r := heldAs(t, ReasonTargetChanged, held)
+			if _, err := release(r, lead2Gen("a", gen, "b2"), "launch-a-1"); err != nil {
+				t.Fatalf("generation %s: %v", gen, err)
+			}
 		}
 		dispatched(t, r, moved, "launch-a-1")
 		// The replayed replacement is in the same queue under the same binding.
