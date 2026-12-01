@@ -31,7 +31,8 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/leadholder/serve",
 	"ataniq/internal/leadholder/session",
 	"ataniq/internal/leadholder/wire",
-	"ataniq/internal/pack", // D35: the registry supplies the carried pack names and their built-in identities.
+	"ataniq/internal/pack",     // D35: the registry supplies the carried pack names and their built-in identities.
+	"ataniq/internal/peercred", // the managed holder reads its one peer through the shared leaf (leadholder/serve).
 	"ataniq/internal/terminalconsole/sessionpane",
 	"ataniq/packs/holder", // D35: the command registers the built-in holder parts for its hello.
 }

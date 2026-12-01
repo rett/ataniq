@@ -16,12 +16,36 @@ import (
 
 // handleAttach is one attach connection, from accept to close.
 func (s *Server) handleAttach(conn *net.UnixConn) {
+	if s.enrolled != nil {
+		s.serveEnrolledAttach(conn)
+		return
+	}
 	cred, err := s.cfg.PeerCred(conn)
 	if err != nil || cred.UID != s.uid {
 		s.count(cntRefusedUID)
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "attach-peer-uid", ClientPID: cred.PID})
 		return
 	}
+	s.attachSlot(conn, cred)
+}
+
+// serveEnrolledAttach is the attach connection of a managed holder: the peer
+// must be the enrolled daemon (admitEnrolled), decided before a byte is read
+// and before a handshake slot or a ticket is taken. The handshake and the
+// ticket rule are then as for any attach connection.
+func (s *Server) serveEnrolledAttach(conn net.Conn) {
+	pid, code, ok := s.admitEnrolled(conn)
+	if !ok {
+		s.count(cntRefusedUID)
+		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "attach-peer-" + code, ClientPID: pid})
+		return
+	}
+	s.attachSlot(conn, PeerCred{UID: s.enrolled.UID, PID: pid})
+}
+
+// attachSlot takes a handshake slot for an admitted peer and serves the
+// connection.
+func (s *Server) attachSlot(conn net.Conn, cred PeerCred) {
 	s.mu.Lock()
 	full := s.handshaking >= MaxHandshakes
 	if !full {
@@ -42,7 +66,7 @@ func (s *Server) handleAttach(conn *net.UnixConn) {
 
 // refuse answers a Hello that is refused for a known cause with a notice (best
 // effort), counts it and logs it. The caller closes the connection.
-func (s *Server) refuse(conn *net.UnixConn, r wire.Reason, text, counter, code string, pid int) {
+func (s *Server) refuse(conn net.Conn, r wire.Reason, text, counter, code string, pid int) {
 	if r != "" {
 		if p, err := wire.EncodeNotice(wire.Notice{Reason: r, Text: text}); err == nil {
 			_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
@@ -56,7 +80,7 @@ func (s *Server) refuse(conn *net.UnixConn, r wire.Reason, text, counter, code s
 // handshake reads the Hello, checks it and, when it is good, claims the slot,
 // sends the Welcome and registers the client. It leaves the handshake count
 // whatever happens. It returns nil when the connection is refused.
-func (s *Server) handshake(conn *net.UnixConn, cred PeerCred) (*client, *wire.Reader) {
+func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader) {
 	defer func() {
 		s.mu.Lock()
 		s.handshaking--
