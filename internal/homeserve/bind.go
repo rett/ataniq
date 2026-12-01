@@ -114,6 +114,11 @@ func (b *Backend) form(req homegate.BindLaunchBody) (request, *homegate.Refusal)
 // issue judges a new request against the view the store gives it, under the
 // store lock, and returns the draft. The first failing check decides.
 func (b *Backend) issue(v enrollment.IssueView, req homegate.BindLaunchBody, st activation.State) (launchrec.Record, error) {
+	// A bind that waited for the store lock while a refresh learned the
+	// session lost issues nothing: the store's view may still look fresh.
+	if b.isFenced() {
+		return launchrec.Record{}, refusedFenced()
+	}
 	q, refused := b.form(req)
 	if refused != nil {
 		return launchrec.Record{}, refused

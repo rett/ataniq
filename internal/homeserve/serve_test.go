@@ -327,6 +327,7 @@ func testStoreReasonsMapped(t *testing.T) {
 		{cause, homegate.CodeHomeClosed, true, 0},
 		{&homegate.Refusal{Code: homegate.CodeBusy, Detail: "as it was", Retry: true, RetryAfter: time.Second}, homegate.CodeBusy, true, time.Second},
 		{&enrollment.Error{Reason: enrollment.WitnessFenced}, homegate.CodeWitnessFenced, false, 0},
+		{&enrollment.Error{Reason: enrollment.Retired, Err: cause}, homegate.CodeWitnessFenced, false, 0},
 	} {
 		be := fakeBackend(t, &fakeStore{err: c.err})
 		_, err := be.LookupLaunch(t.Context(), homegate.Session{}, homegate.LookupLaunchRequest{RequestID: reqID(1)})

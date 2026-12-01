@@ -59,7 +59,8 @@ type Config struct {
 }
 
 // ErrFenced is what Run returns once the witness showed the home's session
-// lost: the command closes the store and exits non-zero.
+// lost, by another session, a higher fence or the slot's retirement: the
+// command closes the store and exits non-zero.
 var ErrFenced = errors.New("homeserve: the witness shows another session or a higher fence")
 
 // Backend serves the gate over the store. Its methods may run at the same
@@ -122,8 +123,10 @@ func New(cfg Config) (*Backend, error) {
 	return b, nil
 }
 
-// Fenced is closed once a call saw the witness show another session or a
-// higher fence. From then every method refuses witness-fenced.
+// Fenced is closed once a call saw the witness show another session, a
+// higher fence or the slot retired. From then every method refuses
+// witness-fenced, and the issue function refuses a bind already waiting on
+// the store.
 func (b *Backend) Fenced() <-chan struct{} { return b.fenced }
 
 func (b *Backend) isFenced() bool {
@@ -143,10 +146,15 @@ func (b *Backend) fence() {
 	})
 }
 
-// observe fences the backend when err is the store's fenced refusal.
+// observe fences the backend when err shows the home's witness session lost:
+// the store's fenced refusal, or a read that found the slot retired. A
+// retirement clears the session and raises the fence, but the store refuses
+// the read before it compares them and keeps its installed view, so the
+// backend latches it here: a young view of a retired slot must issue nothing
+// (N1 section 2.4).
 func (b *Backend) observe(err error) {
 	var e *enrollment.Error
-	if errors.As(err, &e) && e.Reason == enrollment.WitnessFenced {
+	if errors.As(err, &e) && (e.Reason == enrollment.WitnessFenced || e.Reason == enrollment.Retired) {
 		b.fence()
 	}
 }
