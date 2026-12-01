@@ -6,6 +6,260 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-11-30
+
+### Added
+
+- `share/ah-fetch`, the authority host's pull helper, run by the owner as
+  `sudo ah-fetch ID` in tmux: a thin POSIX sh wrapper whose every check of
+  the fetched bytes is the installed `ah-switch`'s. It refuses unless it
+  runs as root with a terminal, reads `/etc/authority-host/fetch.conf`
+  line by line (`AI_HOST`, an address; `AI_PORT`; `EXPORT`; `SIGN_KEY`;
+  `SIGNERS`; never sourced, each value checked), takes a single-run lock
+  and needs systemd 257. It fetches the one file `EXPORT/ID.tar` with sftp
+  in a transient systemd unit (a dynamic user, systemd's sandbox, address
+  filters that let through only `AI_HOST`, the key, `known_hosts` and the
+  batch as credentials) into a bounded tmpfs at `/run/ah-fetch/in`. The
+  unit checks its own sandbox in its one, unprivileged step, then waits at
+  a gate for one byte that the helper sends only once systemd's own record
+  of the unit (`systemctl show`) says that check exited 0 and the gate
+  runs, and only when `ah-switch netproof UNIT --allow AI_HOST` exits 0.
+  Root copies the archive, runs `ah-switch stage ID --from ARCHIVE`
+  (passing `--counter-jump N` and `--second-builder-digest HEX`, the
+  archive's SHA-256 a second builder printed, whose shape it checks and
+  which the stage compares with the archive; every pull carries it unless
+  the release's only changes are the fixed ones), signs
+  `SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment (the
+  passphrase is the owner's consent), verifies it against
+  `allowed_signers`, shows `ah-switch --dry`, asks for a yes and switches
+  with hangup, interrupt and terminate ignored (the dry run and the switch
+  get the same `--counter-jump N` as the stage, since the switch applies
+  the counter rule again), then prints
+  `ah-switch status`; the owner types the ack. Every output from the AI
+  host or the switch is shown made visible, nothing typed is echoed or
+  logged, and any failure stops before the signing prompt. A stage not
+  switched to is kept with its archive and a root-only marker holding the
+  archive's SHA-256: `--resume ID` stages it again (and reuses its
+  signature only when it verifies), `--drop ID` and `--clean` remove kept
+  stages, `--local FILE.tar` skips the fetch only, `--fetch-only ID` (for a
+  baseline) runs the same gated fetch, keeps root's copy as
+  `/var/lib/ah-fetch/ID.tar` and prints its path and SHA-256 without staging
+  or signing anything, with a hint whose stage command carries
+  `--second-builder-digest HEX`, `HEX` typed from an independent rebuild's
+  own output and never copied from the printed SHA-256, which the stage
+  compares with it (an archive of the ID already kept there
+  with no marker is never replaced: every run of the ID but `--resume` is
+  refused until `--drop ID` removes it), and `--self-test`
+  prints the pinned unit line and the tool list and runs nothing. After a
+  healthy switch it prints one notice line when the installed helper
+  differs from the live release's `share/ah-fetch`, or the release has
+  none, and never copies, replaces or runs that copy. An empty
+  `--counter-jump` or `--second-builder-digest` is a usage error, and a
+  Ctrl-C at a prompt of `--resume` removes the kept stage, its archive and
+  its marker, so that a new pull of the release is not refused. The unit's
+  check of its own sandbox strips the carriage return that real ssh and
+  sftp put at the end of each line before it matches a refused connect,
+  so that it passes on a real host, and the pull qualification's checks of
+  ssh, sftp and sshd output strip it too.
+- `qualification/pull-deploy/qualify.sh`, the owner's qualification of the
+  authority host's pull on a throwaway scratch machine with systemd 257 or
+  newer. `--run` (the owner's alone, as root) proves on a real kernel that
+  `ah-switch netproof` finds cgroup_skb programs in both directions on a unit
+  made with the helper's own properties and is refused without root or
+  without a capability (EPERM); that it refuses a unit without address
+  lines, with accounting only, under a slice with its own allow list, or
+  with `RestrictNetworkInterfaces`; that the fetch unit's gate holds sftp
+  until its byte and a gate that times out leaves no unit; that from inside
+  the unit loopback and a second local address are refused while the
+  allowed address reaches a local read-only sftp export; and that one whole
+  pull of a test release through `ah-fetch` ends in a healthy switch. Each
+  check prints PASS or FAIL with its evidence in a results folder, bpftool's
+  view is recorded once, and everything the run made is removed on exit or
+  on a signal. `--dry` prints every step with its exact command and
+  `--self-test` prints the units and commands; neither runs anything, and
+  they are the only modes an agent runs. The scratch machine must have an nftables ruleset loaded,
+  as an authority host does, and `--run` refuses before it makes anything
+  when `nft list ruleset` prints nothing; the guide gives a minimal
+  default-deny ruleset and a systemd-nspawn container route for a
+  development host that has AI tools.
+- `ah-release build` also writes the release archive `ID.tar` beside the
+  release folder and prints its size and SHA-256 (`archive ID.tar (N
+  bytes) sha256 HEX`): one canonical, uncompressed USTAR file of the
+  folder, entries sorted by path with every folder first, only folders
+  and regular files, owner 0 with no names, time 0, no PAX or GNU records,
+  folders and `bin/` files 0755 and every other file 0644, so a second
+  builder of the same inputs writes the same bytes and one digest covers
+  the content, the modes and the folders. A name is now at most 100 bytes
+  and a path must fit a USTAR header (`bad-name`), a folder of the source
+  other than `bin`, `etc` and `share` may not be empty (`empty-folder`),
+  and an existing `ID.tar` is refused like an existing folder (`exists`).
+- `ah-release check` also reports the two rules the switch's import and
+  `ah-switch stage` hold: a file with an execute bit outside `bin/`
+  (`FAIL: exec-outside-bin`) and an empty folder other than `bin`, `etc`
+  and `share` (`FAIL: empty-folder`), each with the path it is about.
+- `ah-switch netproof UNIT --allow ADDR` proves, before the fetch client
+  of a pull starts, that the transient fetch unit may reach only `ADDR`.
+  From `systemctl show`, each output parsed as a whole: `IPAddressDeny` is
+  any, `IPAddressAllow` is exactly `ADDR`, `IPAccounting` is no, the
+  unit's filter paths and `BPFProgram` are empty (systemd prints no
+  `BPFProgram` line for an empty one, which reads as empty), and
+  `RestrictNetworkInterfaces` is unset (no line, an empty value or `~`, as
+  systemd prints an unset one), and no parent slice, from the unit's
+  `Slice` up to `-.slice`, sets `IPAddressAllow`, `IPAddressDeny`,
+  `IPIngressFilterPath`, `IPEgressFilterPath` or `BPFProgram` or has
+  `IPAccounting=yes`; the slices must be the folders of the unit's
+  `ControlGroup`. A repeated or unknown property is refused. From the
+  kernel: cgroup_skb
+  programs are attached to the unit's own cgroup for ingress and for
+  egress, and the unit, its main process, its cgroup and its slices are
+  the same after the query. It prints the escaped report and exits 0 only
+  on a full proof, 1 on any refusal (`netproof: REFUSED:`), and 2 on a
+  usage error, which includes not running as root and any `--root`.
+- `ah-switch stage ID --from FILE.tar` stages a release archive of
+  `ah-release build`: when `--from` names a regular file it is read in Go
+  and refused (`archive-invalid`, `bad-entry`, `bad-name`, `empty-folder`
+  or a limit's code, with nothing kept) unless every header is byte for
+  byte the canonical one, the paths are sorted with each folder first and
+  none twice, only folders and regular files appear, the padding is zero
+  and the two zero end blocks end the file, all within the switch's entry,
+  size and per-file limits. It is extracted with the import's rules for
+  new files and checked as a folder is; what was parsed, written again,
+  must have the archive's own length and SHA-256, which the summary prints
+  as its `digest:` (the SHA-256 of `SHA256SUMS`, still the signed object,
+  follows as `sums digest:`). A folder `--from` stages as before.
+- The switch's import and `ah-switch stage` refuse a file with an execute
+  bit outside `bin/` (`bad-mode`) and an empty folder other than `bin`,
+  `etc` and `share` (`empty-folder`), the builder's own rules.
+- `ah-switch stage` compares its checked copy with the live release before
+  the summary and its digests: every path that is added, removed or changed
+  (an execute bit alone included) is listed with its class, expected or
+  unexpected, and no content of a file is ever shown. Expected by the fixed
+  rules are a `MANIFEST` whose `id`, `counter` and `commit` lines alone
+  differ, each naming its release (a `commit` value that starts with the
+  short commit of the release ID), and a plain service unit
+  `etc/systemd/system/NAME.service` that is byte-equal to the live one once
+  the live release ID is replaced by the new one, `NAME` a valid plain
+  systemd unit name (letters, digits and `:_.-` only, not starting with `.`
+  or `-`, the whole name at most 255 bytes). No other file of
+  `etc/systemd/` has a fixed rule: a drop-in of any unit, a template or an
+  instance (`@`), a unit of any other type and the systemd manager's own
+  configuration (`etc/systemd/system.conf.d/`, say) need a matching second
+  build like any other change. Without a matching second build the
+  stage's `SHA256SUMS`, the bytes the owner signs, must also be byte for
+  byte the form the release builder writes of its own lines (one line
+  `<sha256>  <path>` per file, sorted by path, nothing else: no blank line,
+  no binary marker, a final newline); any other form fails the stage with
+  `compare-failed` naming `SHA256SUMS` and saying that a matching second
+  build is needed. `--second-builder-digest HEX`, for a stage
+  from a release
+  archive only, takes the SHA-256 a second builder printed for the archive
+  (64 lowercase hex digits); the stage compares it with the archive's own
+  as soon as it has read the archive and fails with
+  `builder-digest-mismatch`, naming both, when they differ. When they are
+  equal the archive is byte for byte what the tagged source builds, so
+  every change is expected. Any other change (in `bin/`, `etc/`, `share/`
+  or any other folder, added, changed or removed) fails the stage with
+  `compare-failed`, naming the path and saying that a matching second
+  build is needed, before anything is signed, and keeps no copy: in
+  practice every pull carries the digest of an independent rebuild of the
+  tag. The list's last line says either that every change is explained
+  (by the fixed rules or by a matching second build) or which change needs
+  a second build, and the summary's `changes:` line says which applied.
+  Every path is printed whole and escaped, never cut (a path of a release
+  is at most 255 bytes). With no current release no fixed rule explains
+  any path, so a first release is staged only from an archive with a
+  matching `--second-builder-digest`; without one the stage fails with
+  `first-release-needs-builder` before it copies anything. A comparison
+  that cannot be made whole (a read, a bound, a file that no longer matches
+  its sums, a live release that does not verify, a line that cannot be
+  written) fails the stage with `compare-failed` the same way.
+- `ah-switch stage ID --from INCOMING_DIR [--counter-jump N]` copies an
+  incoming release folder with the switch's own import into a new
+  root-owned folder of `/var/lib/authority-host/stage` (made mode 0700 the
+  first time, outside `releases/`; the input must lie apart from both),
+  and checks only that copy: links, special and hard-linked files, every
+  name and sum of `SHA256SUMS`, no `SHA256SUMS.sig` brought with it
+  (`signature-brought`), `MANIFEST` and `SHA256SUMS` in printable ASCII
+  (`not-printable`), `MANIFEST` against the typed ID, the command lists,
+  the units' environment and the counter rule of a switch; a units'
+  environment it cannot check whole (an `EnvironmentFile=` whose specifier
+  it does not resolve, so the variables are not checked), which a switch
+  only notes, fails the stage with `unit-env-missing`. It then prints
+  a one-screen summary, every value quoted, and the SHA-256 of
+  `SHA256SUMS`, the bytes a signature covers, and exits 0; any step that
+  fails exits 1 and keeps no copy. It takes the switch lock shared, never
+  makes the state folder, a lock file, a journal, `deploy.json` or an
+  import record, writes nothing in `releases/` and runs no file of the
+  release. `--root DIR` runs it on a test tree without `--allow-exec`.
+
+### Changed
+
+- The changelog fold refuses a fragment with a line that starts with `<`
+  after its leading spaces and any list or quote markers (such as `- `,
+  `1. ` or `>`), with exit 2 and nothing changed, naming the fragment and
+  the line, and `make changelog-check` (the fold's `--check`) also fails
+  (exit 1) on such a line of `CHANGELOG.md`, naming `CHANGELOG.md:N`. A
+  wrapped placeholder such as `<file>` first in a line can begin a raw HTML
+  block on the project's site and make its check fail; the site of 0.0.16
+  could not be built for one such line. The changelog rule refuses every
+  such line, which is stricter than the site's own check, and finds it
+  before a tag. `--check` prints `CHANGELOG.md: no line starts with <` after
+  its line on the fragments when it passes, and is refused (exit 2), naming
+  the path, when `CHANGELOG.md` is missing or is not a regular file.
+- `ah-release build` refuses a path inside a release of more than 255
+  bytes (`bad-name`), the USTAR limit, where it allowed 512: the builder
+  and `ah-switch` now share one rule for the names, the length and the
+  depth (16 folders) of a path inside a release.
+- `ah-switch` refuses a release whose counter is more than 8 above the
+  highest counter ever attempted (a host that never switched counts as 0)
+  with the new failure code `counter-jump`, at the counter step and with
+  nothing run, unless `--counter-jump N` names exactly that counter: a
+  counter is used for good, and a jump is now always the owner's choice.
+  `--counter-jump` naming another counter, or given to `--rollback-to`,
+  `status`, `boot`, `recover`, `inhibit-clear` or `ack`, is a usage error.
+
+### Removed
+
+- The authority host's push is gone. `deploy/authority-host/deploy.sh`, its
+  tests and every guide section about pushing (the deploy key, the deploying
+  user, its sudo rule and "Who may switch") are removed: no account takes a
+  login from an AI host and no sudo rule names the switch. A release is now
+  pulled by the owner, in his own session on the authority host, with
+  `sudo ah-fetch --second-builder-digest HEX ID` (see `deploy/authority-host/DEPLOY.md`, rewritten for the
+  pull: the read-only export folder on the AI host, the fetch key,
+  `known_hosts` and `/etc/authority-host/fetch.conf`, the signing key and
+  `allowed_signers`, the one-time hand install of `ah-fetch` and the switch,
+  and what the owner types). The release signing key now lives on the
+  authority host, not on the laptop (`docs/outward-keys.md`). The README
+  documents `ah-switch stage`, `ah-switch netproof`, `--counter-jump`, the
+  failure codes `counter-jump`, `signature-brought`, `not-printable`,
+  `compare-failed`, `bad-mode`, `empty-folder` and `archive-invalid`, the
+  release archive and its limits (255-byte paths, 100-byte names, depth 16),
+  the stage folder and the classes of the comparison. The bootstrap is said
+  once to be trust on first use, with a second builder's archive digest
+  recommended before its first root run. A test fails when the guide and
+  `ah-fetch` disagree about an option or a `fetch.conf` key. An older host
+  removes its deploying account by the new section "Removing the deploying
+  account of an older host".
+  The boot unit moved from `bootstrap/` to
+  `deploy/authority-host/share/ah-switch-boot.service`, so every release
+  carries it, listed in `SHA256SUMS` and covered by the owner's signature;
+  the guides install it from the verified live release (its line checked,
+  read through `cat -v`), and no step fetches it from the AI host by hand.
+  DEPLOY.md and the README say plainly that every pull needs
+  `--second-builder-digest HEX` from an independent rebuild of the tag (the
+  second builder rebuilds the tag and prints the archive's digest) unless
+  the only changes are the fixed ones, and that a first pull (no live
+  release) always needs it; the baseline's stage on a new host carries it
+  wherever it appears, and its digest is the second builder's, never one the
+  AI host sent. No guide asks the owner to read a diff before signing: the
+  stage shows none. The failure rows of `first-release-needs-builder` and of
+  a `compare-failed` change that needs a second build say to pull again with
+  the second builder's digest, and the guide says once that a matching
+  digest proves the release is what the tagged source builds, not what that
+  source does; the pull qualification's first pull passes the digest of a
+  second build of the same inputs.
+
 ## [0.0.16] - 2026-11-29
 
 ### Added

@@ -114,7 +114,10 @@ func TestStartupExpansionIsBounded(t *testing.T) {
 			if r := c.Report(); len(r.Hits) == 0 || r.Hits[len(r.Hits)-1] != want || r.Complete {
 				t.Errorf("hits %v", r.Hits)
 			}
-			if took > timeBound || mem > memoryBound {
+			// The time case runs until its time budget is spent, so what it
+			// allocates grows with the machine's speed: it is bounded by time
+			// only, and the memory case bounds memory.
+			if took > timeBound || (tc.detail != budgetTime && mem > memoryBound) {
 				t.Errorf("took %v and allocated %d bytes", took, mem)
 			}
 		})
