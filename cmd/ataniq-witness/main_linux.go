@@ -1,4 +1,6 @@
-// Command ataniq-witness serves one durable checkpoint store on the authority host.
+// Command ataniq-witness serves one durable checkpoint store on the authority
+// host. A build with the dev launch tag serves the same store on the scratch
+// machine under the dev layout and refuses a production host.
 package main
 
 import (
@@ -92,9 +94,18 @@ func parseCommand(args []string) (command, bool) {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, "/", os.Args[1:], os.Stdout, os.Stderr)
+	code := entry(ctx, "/", os.Args[1:], os.Stdout, os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// entry is what main runs: the start checks of a dev build (devStart; none in
+// a release build), then run. The tests call run.
+func entry(ctx context.Context, hostRoot string, args []string, out, diag io.Writer) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	return run(ctx, hostRoot, args, out, diag)
 }
 
 func run(ctx context.Context, hostRoot string, args []string, out, diag io.Writer) int {
