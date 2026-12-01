@@ -13,10 +13,10 @@
 // the derived unit names of its dispatch index; it takes no Manager, and a
 // scratch registry takes no Launcher, so [New] refuses either mix with an error
 // that wraps [ErrCrossMode]. This package never imports the launcher client:
-// the composer adapts it with [LauncherFuncs]. In managed mode Stop acts on the
-// dispatch index (see below), and Start, StartAt, SettleLaunch, MarkStalled,
-// ClearStalled and Reconcile refuse with [ErrManagedNotBuilt] before anything
-// is read or written: the managed start is the bound start's.
+// the composer adapts it with [LauncherFuncs]. In managed mode Stop and
+// Reconcile act on the dispatch index (see below), and Start, StartAt,
+// SettleLaunch, MarkStalled and ClearStalled refuse with [ErrManagedNotBuilt]
+// before anything is read or written: the managed start is the bound start's.
 //
 // # The managed stop
 //
@@ -52,6 +52,20 @@
 // when its holder closed without a unit. The role is stopped only when every
 // target is closed: the proof of an old launch's name never marks a role
 // stopped while a successor's name is open.
+//
+// # The managed reconcile
+//
+// Reconcile of a managed registry reports and does nothing else. Each role has
+// one line; a role that holds an open entry of the dispatch index lists each
+// name, its stage and what an inspection through its own handle shows (not
+// loaded, loaded and matching what the entry recorded, or unbound). It never
+// signals, fences, observes or starts, asks no consumed question, writes
+// nothing to the registry, acknowledges no cut of the journal and reads no unit
+// description; a launcher that does not answer gives ActionUnavailable for the
+// role. What is open is for an explicit Stop to close, and the launcher keeps
+// refusing a start of the role while it is. A unit that no entry names is not
+// looked for, since the launcher has no operation that lists units, and gets no
+// signal.
 //
 // # What it does
 //
