@@ -16,7 +16,9 @@ import (
 
 // The desk's local socket is made by the system manager, not by the daemon:
 // the daemon takes the descriptor that systemd passes in under the name
-// "ataniq-desk", checks the socket and its folder, and only then serves it.
+// "ataniq-desk", checks the descriptor and the socket's folder, and only then
+// serves it. It never looks up the socket's path, in a folder it cannot
+// search.
 // Nothing here binds, listens, creates, changes the mode or owner of, or
 // removes a file.
 
@@ -29,9 +31,9 @@ const (
 	// maxListenFDs bounds LISTEN_FDS.
 	maxListenFDs = 16
 
-	// deskSocketMode and deskFolderMode are the exact permission bits of the
-	// root-made socket and of its folder.
-	deskSocketMode = 0o660
+	// deskFolderMode is the exact permission bits of the socket's folder.
+	// The socket's own mode (0660) is the system manager's and is not read
+	// here: see [checkDeskSocket].
 	deskFolderMode = 0o750
 )
 
@@ -82,14 +84,21 @@ func inheritedFD(sys deskSys, name string) (int, error) {
 	return listenFDsStart + index, nil
 }
 
-// checkDeskSocket checks the inherited descriptor and the root-made path it is
-// bound to, all through the seam and before any accept: the descriptor is a
-// listening Unix stream socket whose address is the pathname socketPath; the
-// path is a socket owned by root, in group deskGID, with mode exactly 0660
-// (the descriptor's own mode is not the path's mode); its folder is a real
-// folder owned by root, in group deskGID, with mode exactly 0750; and every
-// folder above that is a real folder owned by root that group and others
-// cannot write.
+// checkDeskSocket checks the inherited descriptor and the folder of the path
+// it is bound to, all through the seam and before any accept: the descriptor
+// is a socket that root made (the system manager's), a listening Unix stream
+// socket whose address is the pathname socketPath; its folder is a real folder
+// owned by root, in group deskGID, with mode exactly 0750; and every folder
+// above that is a real folder owned by root that group and others cannot
+// write.
+//
+// The socket's path itself is never looked up. The layout keeps the daemon out
+// of the desk group, so it cannot search the folder (root, the desk group,
+// 0750) and a lookup of the path would fail on a correctly made host. The
+// descriptor stands for the path instead: its own answers come from the
+// kernel's socket, not from a name. The owner, group and mode of the path are
+// the system manager's (SocketUser=, SocketGroup=, SocketMode= of the socket
+// unit) and are checked as root by the host's account kits.
 func checkDeskSocket(sys deskSys, fd int, socketPath string, deskGID uint32) error {
 	if deskGID == 0 {
 		return errors.New("clientapi: the desk group is 0")
@@ -101,11 +110,15 @@ func checkDeskSocket(sys deskSys, fd int, socketPath string, deskGID uint32) err
 		return err
 	}
 	st, err := sys.FstatFD(fd)
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
-	}
-	if !st.isType(unix.S_IFSOCK) {
+	case !st.isType(unix.S_IFSOCK):
 		return errors.New("clientapi: the inherited descriptor is not a socket")
+	case st.UID != 0:
+		// The socket's own inode belongs to the process that made it: the
+		// system manager is root, a socket the daemon made itself is not.
+		return errors.New("clientapi: the inherited socket was not made by root")
 	}
 	for _, want := range []struct {
 		opt  int
@@ -136,19 +149,6 @@ func checkDeskSocket(sys deskSys, fd int, socketPath string, deskGID uint32) err
 		return errors.New("clientapi: the inherited socket's address is too long")
 	case name != socketPath:
 		return errors.New("clientapi: the inherited socket is not bound to the desk socket path")
-	}
-	path, err := sys.Lstat(socketPath)
-	switch {
-	case err != nil:
-		return err
-	case !path.isType(unix.S_IFSOCK):
-		return fmt.Errorf("clientapi: %s is not a socket", socketPath)
-	case path.UID != 0:
-		return fmt.Errorf("clientapi: %s is not owned by root", socketPath)
-	case path.GID != deskGID:
-		return fmt.Errorf("clientapi: %s is not in the desk group", socketPath)
-	case path.perm() != deskSocketMode:
-		return fmt.Errorf("clientapi: %s has mode %04o, not %04o", socketPath, path.perm(), deskSocketMode)
 	}
 	dir := filepath.Dir(socketPath)
 	folder, err := sys.Lstat(dir)
@@ -227,7 +227,9 @@ type DeskOptions struct {
 	DaemonGID uint32
 	// SocketPath is the path of the desk socket that the system manager
 	// made, folder plus "desk.sock", and DeskGID the group that owns it and
-	// its folder.
+	// its folder. The inherited descriptor must be bound to exactly this
+	// path; the path itself is never looked up (see the package
+	// documentation).
 	SocketPath string
 	DeskGID    uint32
 	// ServiceUIDs maps the UID of every account of the managed layout that

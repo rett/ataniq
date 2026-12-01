@@ -247,12 +247,15 @@
 // exactly once; the descriptor is 3 and the name's index. ListenDesk does not
 // change the environment: the composition that also takes the admin socket
 // unsets the variables after taking both. Before it accepts anything it checks
-// that the descriptor is a listening Unix stream socket bound to exactly
-// [DeskOptions].SocketPath, that the path is a socket owned by root, in the
-// desk group, with mode exactly 0660 (the descriptor's own mode is not the
-// path's), that its folder is a real folder owned by root, in the desk group,
+// that the descriptor is a listening Unix stream socket that root made (the
+// owner of the socket's own inode) bound to exactly [DeskOptions].SocketPath,
+// that the path's folder is a real folder owned by root, in the desk group,
 // with mode exactly 0750, and that every folder above is a real folder owned
 // by root that group and others cannot write. A desk group of 0 is refused.
+// It never looks up the socket's path: the daemon is not in the desk group, so
+// it cannot search that folder, and the descriptor is checked in its place.
+// The path's owner, group and mode (root, the desk group, 0660) are set by the
+// socket unit and checked as root by the host's account kits.
 //
 // The desk principal map, [ReadDeskMap], is the root-owned file that says
 // which Unix account is which desk. It is a regular file, opened without
