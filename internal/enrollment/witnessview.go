@@ -67,8 +67,12 @@ func (s *Store) readClock() (boot, real uint64) {
 //
 // A view that shows another session, or a higher fence, than the store's
 // stops the store: WitnessView answers WitnessFenced, every later BindLaunch
-// does too, and the caller closes the store and exits. The store judges no age
-// and compares no clock: the view's freshness is the caller's.
+// does too, and the caller closes the store and exits. A read that finds the
+// slot retired stops the store the same way before it answers Retired: it
+// waits for the store lock without a deadline, so a bind that holds the lock
+// commits before the retirement is decided and every bind after it is refused
+// (N1 section 2.4). The store judges no age and compares no clock: the view's
+// freshness is the caller's.
 func (s *Store) WitnessView(ctx context.Context, challenge checkpoint.ID) (WitnessRead, error) {
 	if s.shut.Load() {
 		return WitnessRead{}, refuse(Closed, nil)
@@ -83,6 +87,9 @@ func (s *Store) WitnessView(ctx context.Context, challenge checkpoint.ID) (Witne
 	defer cancel()
 	read, err := s.readView(rctx, challenge)
 	if err != nil {
+		if isReason(err, Retired) {
+			s.latchRetired()
+		}
 		return WitnessRead{}, err
 	}
 	// Only now the store lock, for as long as the caller's context allows.
@@ -100,6 +107,24 @@ func (s *Store) WitnessView(ctx context.Context, challenge checkpoint.ID) (Witne
 	installed := read.clone()
 	s.view = &installed
 	return read, nil
+}
+
+// latchRetired stops the store for a read that found the slot retired. It
+// takes the store lock whatever the caller's context: the retirement is
+// decided only under the lock, after the commit of a bind that holds it, and
+// is never skipped.
+func (s *Store) latchRetired() {
+	s.lock()
+	defer s.unlock()
+	if s.files != nil {
+		s.stopped, s.fenced = true, true
+	}
+}
+
+// isReason reports whether err is a refusal of the store for reason r.
+func isReason(err error, r Reason) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Reason == r
 }
 
 // readView is the lane part of WitnessView.

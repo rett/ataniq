@@ -5,9 +5,12 @@ import (
 	"crypto/rand"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/checkpoint"
 	"ataniq/internal/enrollment"
 	"ataniq/internal/homegate"
@@ -17,6 +20,7 @@ func init() {
 	addCases(
 		homeCase{"RetiredStopsIssuing", testRetiredStopsIssuing},
 		homeCase{"RetiredStopsQueuedBind", testRetiredStopsQueuedBind},
+		homeCase{"RetiredDuringIssue", testRetiredDuringIssue},
 		homeCase{"ActivationReadUnderStoreLock", testActivationReadUnderStoreLock},
 	)
 }
@@ -67,6 +71,8 @@ func (r *rig) retire() {
 func testRetiredStopsIssuing(t *testing.T) {
 	r := newRig(t)
 	before := r.logState()
+	// The store stops on the retirement and shows its ledger no more.
+	body := r.body(reqID(1), "alpha")
 	r.retire()
 	if err := r.be.Refresh(r.ctx); !errors.Is(err, ErrFenced) {
 		t.Fatalf("the refresh after the retirement: %v", err)
@@ -79,7 +85,7 @@ func testRetiredStopsIssuing(t *testing.T) {
 	if _, ok := r.store.LastWitnessView(); !ok {
 		t.Fatal("the case needs the old view still installed")
 	}
-	_, err := r.bind(r.body(reqID(1), "alpha"))
+	_, err := r.bind(body)
 	if ref := refused(t, err, homegate.CodeWitnessFenced); ref.Retry {
 		t.Fatal("witness-fenced with retry")
 	}
@@ -111,6 +117,80 @@ func testRetiredStopsQueuedBind(t *testing.T) {
 		t.Fatal("witness-fenced with retry")
 	}
 	r.unchanged(before)
+}
+
+// pausingEpochs is the rig's seen epoch with a hook that runs on the first
+// read: a bind reads it inside the issue function, under the store lock.
+type pausingEpochs struct {
+	*memEpochs
+	once  sync.Once
+	pause func()
+}
+
+func (p *pausingEpochs) Seen() (activation.Seen, error) {
+	p.once.Do(p.pause)
+	return p.memEpochs.Seen()
+}
+
+// issuePause is how long a bind paused in the issue function waits for a
+// concurrent refresh to decide the retirement. A refresh that decides it
+// without the store lock does so at once; one that waits for the lock never
+// does while the bind holds it.
+const issuePause = 300 * time.Millisecond
+
+// testRetiredDuringIssue: a refresh that reads the retirement while a bind is
+// already inside the issue function decides it only after that bind's
+// commit, under the store lock. No record is sealed once Fenced is closed,
+// and from then the store itself refuses to issue (N1 section 2.4).
+func testRetiredDuringIssue(t *testing.T) {
+	r := newRig(t)
+	var (
+		be            *Backend
+		fencedInIssue bool
+		refreshed     = make(chan error, 1)
+	)
+	epochs := &pausingEpochs{memEpochs: r.epochs, pause: func() {
+		r.retire()
+		go func() { refreshed <- be.Refresh(r.ctx) }()
+		select {
+		case <-be.Fenced():
+		case <-time.After(issuePause):
+		}
+		fencedInIssue = be.isFenced()
+	}}
+	be, err := New(Config{Store: r.spy, Binding: r.b, Daemon: r.pin, BootID: testBoot,
+		Clock: r.clock, Activation: r.readActivation, Epochs: epochs, Ticks: r.tickSource})
+	must(t, err)
+	t.Cleanup(func() { be.Close() })
+	before := r.logState()
+	// The store stops on the retirement and shows its ledger no more.
+	late := raw(t, r.body(reqID(2), "alpha"))
+	_, err = be.BindLaunch(r.ctx, r.session(), r.body(reqID(1), "alpha"))
+	if fencedInIssue && err == nil {
+		t.Fatal("a record was sealed after the home closed Fenced on the retirement")
+	}
+	if err != nil {
+		t.Fatalf("the bind that held the store lock before the retirement was decided: %v", err)
+	}
+	if err := <-refreshed; !errors.Is(err, ErrFenced) {
+		t.Fatalf("the refresh after the retirement: %v", err)
+	}
+	// The store latched the retirement: a bind that reaches it past the
+	// backend's own checks issues nothing.
+	after := r.logState()
+	if after.seq != before.seq+1 {
+		t.Fatalf("launch sequence %d, want %d", after.seq, before.seq+1)
+	}
+	_, err = r.store.BindLaunch(r.ctx, enrollment.LaunchRequest{ID: reqID(2), Body: late},
+		func(enrollment.IssueView) (launchrec.Record, error) {
+			t.Fatal("the issue function ran on a retired store")
+			return launchrec.Record{}, nil
+		})
+	var e *enrollment.Error
+	if !errors.As(err, &e) || e.Reason != enrollment.WitnessFenced {
+		t.Fatalf("a bind at the store after the retirement: %v", err)
+	}
+	r.unchanged(after)
 }
 
 // testActivationReadUnderStoreLock: the activation record is read when the
