@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/hostlayout"
 )
 
@@ -247,6 +249,45 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	// The record verifies and the launch record names another one, or one that
+	// does not cover this launch: refused, with the executables never hashed
+	// (the probe's bytes here would not match the record).
+	t.Run("ActivationDigestNotBindingsZeroSteps", func(t *testing.T) {
+		resealTo := func(f *mfix, digest string) {
+			f.line = f.seal(func(r *launchrec.Record) { r.ActivationDigest = digest }, testHomeKey())
+			f.writeRecord(f.line)
+			f.flipByte(f.probe)
+		}
+		for _, c := range []struct {
+			name, want string
+			spec       actSpec
+			reseal     bool
+		}{
+			{"another record, the same launch", "(activation_digest)", actSpec{mutate: func(r *activation.Record) { r.ActivationEpoch = 2 }}, false},
+			{"another instance", "(instance)", actSpec{mutate: func(r *activation.Record) { r.Instance.Incarnation = hexOf('9', 32) }}, true},
+			{"another authority", "(instance)", actSpec{mutate: func(r *activation.Record) { r.Instance.Authority = hexOf('9', 64) }}, true},
+			{"another project", "(scope)", actSpec{mutate: func(r *activation.Record) { r.Scope[0].Project = "other" }}, true},
+			{"another home", "(scope)", actSpec{mutate: func(r *activation.Record) { r.Scope[0].Home = hexOf('7', 64) }}, true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				digest := f.installActivation(c.spec)
+				if f.act.Status != activation.Valid {
+					t.Fatalf("the fixture's state is %v, want valid", f.act.Status)
+				}
+				if c.reseal {
+					resealTo(f, digest)
+				} else {
+					f.flipByte(f.probe)
+				}
+				f.expect(codeActivationMismatch, c.want)
+			})
+		}
+	})
+
 	// The launcher's instance file is read by its rules: its place, its owner
 	// and mode, its form and its values. The launch record is never read after a
 	// fault of it (it is removed in these cases).
@@ -359,6 +400,217 @@ func TestManagedHolder(t *testing.T) {
 				}
 			}
 		})
+	})
+
+	// The launch folder and the record copy in it are read by the rules of the
+	// launcher's own writing of them.
+	t.Run("RecordFileRulesRefused", func(t *testing.T) {
+		cases := []struct {
+			name string
+			set  func(f *mfix, rec string)
+		}{
+			{"missing", func(f *mfix, rec string) { os.Remove(rec) }},
+			{"a symbolic link", func(f *mfix, rec string) { f.linkInstead(rec) }},
+			{"a fifo", func(f *mfix, rec string) {
+				os.Remove(rec)
+				if err := syscall.Mkfifo(rec, 0o440); err != nil {
+					f.t.Fatal(err)
+				}
+				os.Chmod(rec, 0o440)
+			}},
+			{"mode 0444", func(f *mfix, rec string) { os.Chmod(rec, 0o444) }},
+			{"mode 0400", func(f *mfix, rec string) { os.Chmod(rec, 0o400) }},
+			{"mode 0640", func(f *mfix, rec string) { os.Chmod(rec, 0o640) }},
+			{"mode 0660", func(f *mfix, rec string) { os.Chmod(rec, 0o660) }},
+			{"a setuid bit", func(f *mfix, rec string) { os.Chmod(rec, os.ModeSetuid|0o440) }},
+			{"two links", func(f *mfix, rec string) {
+				if err := os.Link(rec, rec+".twin"); err != nil {
+					f.t.Fatal(err)
+				}
+			}},
+			{"empty", func(f *mfix, rec string) { f.writeFile(rec, nil, 0o440) }},
+			{"over its size bound", func(f *mfix, rec string) {
+				f.writeFile(rec, append([]byte(strings.Repeat("x", launchrec.MaxRecordBytes+1)), '\n'), 0o440)
+			}},
+			{"no LF", func(f *mfix, rec string) { f.writeFile(rec, f.line[:len(f.line)-1], 0o440) }},
+			{"a second line", func(f *mfix, rec string) { f.writeFile(rec, append(append([]byte(nil), f.line...), f.line...), 0o440) }},
+			{"garbage", func(f *mfix, rec string) { f.writeFile(rec, []byte("not a record\n"), 0o440) }},
+			{"the folder group-writable", func(f *mfix, rec string) { os.Chmod(f.dir, 0o775) }},
+			{"the folder world-writable", func(f *mfix, rec string) { os.Chmod(f.dir, 0o757) }},
+			{"the folder a symbolic link", func(f *mfix, rec string) { f.linkInstead(f.dir) }},
+			{"the folder missing", func(f *mfix, rec string) { os.RemoveAll(f.dir) }},
+			{"the folder a file", func(f *mfix, rec string) {
+				os.RemoveAll(f.dir)
+				f.writeFile(f.dir, []byte("x"), 0o644)
+			}},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				c.set(f, filepath.Join(f.dir, recordFile))
+				f.expect(codeLaunchRecord, "")
+			})
+		}
+		// The owner and the group of the files, which the test user cannot
+		// change: the rules judge any stat.
+		t.Run("the judges", func(t *testing.T) {
+			ok := unix.Stat_t{Mode: unix.S_IFREG | 0o440, Uid: 5, Gid: 7, Nlink: 1, Size: 100}
+			if rule := judgeRecordCopy(&ok, 5, 7); rule != "" {
+				t.Fatalf("a good record copy is refused: %s", rule)
+			}
+			for name, mod := range map[string]func(*unix.Stat_t){
+				"another owner": func(s *unix.Stat_t) { s.Uid = 6 },
+				"another group": func(s *unix.Stat_t) { s.Gid = 8 },
+				"mode 0444":     func(s *unix.Stat_t) { s.Mode = unix.S_IFREG | 0o444 },
+				"a directory":   func(s *unix.Stat_t) { s.Mode = unix.S_IFDIR | 0o440 },
+				"a fifo":        func(s *unix.Stat_t) { s.Mode = unix.S_IFIFO | 0o440 },
+				"two links":     func(s *unix.Stat_t) { s.Nlink = 2 },
+				"empty":         func(s *unix.Stat_t) { s.Size = 0 },
+				"too large":     func(s *unix.Stat_t) { s.Size = launchrec.MaxRecordBytes + 2 },
+			} {
+				st := ok
+				mod(&st)
+				if judgeRecordCopy(&st, 5, 7) == "" {
+					t.Errorf("%s is not refused", name)
+				}
+			}
+			if judgeRecordCopy(&unix.Stat_t{Mode: unix.S_IFREG | 0o440, Uid: 5, Gid: 7, Nlink: 1, Size: launchrec.MaxRecordBytes + 1}, 5, 7) != "" {
+				t.Error("a record and its LF is refused")
+			}
+			dir := unix.Stat_t{Mode: unix.S_IFDIR | 0o755, Uid: 5}
+			if rule := judgeLaunchFolder(&dir, 5); rule != "" {
+				t.Fatalf("a good launch folder is refused: %s", rule)
+			}
+			for name, mod := range map[string]func(*unix.Stat_t){
+				"another owner":  func(s *unix.Stat_t) { s.Uid = 6 },
+				"group-writable": func(s *unix.Stat_t) { s.Mode |= 0o020 },
+				"world-writable": func(s *unix.Stat_t) { s.Mode |= 0o002 },
+				"a file":         func(s *unix.Stat_t) { s.Mode = unix.S_IFREG | 0o755 },
+			} {
+				st := dir
+				mod(&st)
+				if judgeLaunchFolder(&st, 5) == "" {
+					t.Errorf("a launch folder with %s is not refused", name)
+				}
+			}
+		})
+	})
+
+	// The signature, the log, the instance, the boot and the start window of
+	// the record are the launcher's own start check: the holder runs it.
+	t.Run("RecordBadSignatureRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		f.writeRecord(f.seal(nil, testOtherHomeKey()))
+		f.expect(codeLaunchRecord, "bad-signature")
+	})
+
+	t.Run("RecordForeignInstanceRefused", func(t *testing.T) {
+		for _, c := range []struct {
+			name, want string
+			mut        func(*launchrec.Record)
+		}{
+			{"another log", "foreign-log", func(r *launchrec.Record) { r.LogID = hexOf('9', 32) }},
+			{"another authority", "foreign-instance", func(r *launchrec.Record) { r.Holder.Authority = testInst16 + hexOf('b', 48) }},
+			{"another incarnation", "foreign-instance", func(r *launchrec.Record) { r.Holder.Incarnation = hexOf('9', 32) }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				f.writeRecord(f.seal(c.mut, testHomeKey()))
+				f.expect(codeLaunchRecord, c.want)
+			})
+		}
+	})
+
+	t.Run("RecordOtherBootRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		boot := filepath.Join(f.root, "proc", "sys", "kernel", "random", "boot_id")
+		f.writeFile(boot, []byte("00000000-1111-2222-3333-444444444444\n"), 0o644)
+		f.expect(codeLaunchRecord, "other-boot")
+		// A boot identity that cannot be read refuses as well.
+		if err := os.Remove(boot); err != nil {
+			t.Fatal(err)
+		}
+		f.expect(codeLaunchRecord, "boot identity")
+	})
+
+	t.Run("RecordExpiredRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		issued, notAfter := f.base.IssuedBoottimeNS, f.base.NotAfterBoottimeNS
+		// The window's ends are inside it.
+		for _, ok := range []uint64{issued, issued + 1, notAfter} {
+			f.boot = ok
+			f.refusedWith(codeNotReady, f.lineArgs()...)
+		}
+		for _, bad := range []uint64{notAfter + 1, issued - 1, 0, ^uint64(0)} {
+			f.boot = bad
+			f.expect(codeLaunchRecord, "expired")
+		}
+		f.bootErr = errors.New("clock unreadable")
+		f.expect(codeLaunchRecord, "boot clock")
+	})
+
+	// The launch folder is the one the verified record names: its stem is the
+	// record's holder unit and its instance the record's authority.
+	t.Run("BindingMustMatchLaunchDir", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		other := f.launchDir(f.inst16, stemPrefix+hexOf('c', 32))
+		if err := os.Rename(f.dir, other); err != nil {
+			t.Fatal(err)
+		}
+		out := f.refusedWith(codeBindingMismatch, managedFlag, launchDirFlag, other)
+		if f.actCalls != 1 {
+			t.Errorf("the activation record was read %d times, want once", f.actCalls)
+		}
+		// Under another instance the launcher's instance file there is another
+		// one, whose authority cannot be this record's (it starts with the
+		// folder's instance): the record is refused as another instance's.
+		inst2 := "fedcba9876543210"
+		third := f.launchDir(inst2, f.stem)
+		mkdirs(f.t, f.root, filepath.Dir(third))
+		if err := os.Rename(other, third); err != nil {
+			t.Fatal(err)
+		}
+		f.instFile = filepath.Join(f.instDir, inst2+confSuffix)
+		f.writeInstanceFile(func(l []string) []string { l[0] = "authority " + inst2 + testAuthority[16:]; return l })
+		out = f.refusedWith(codeLaunchRecord, managedFlag, launchDirFlag, third)
+		if !strings.Contains(out, "foreign-instance") {
+			t.Errorf("stderr %q does not say foreign-instance", out)
+		}
+	})
+
+	// Every check passed, and there is no release path: the one line, with the
+	// launch it names in the record's own words.
+	t.Run("RefusedBeforeLaunchWithoutRelease", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		out := f.refusedWith(codeNotReady, f.lineArgs()...)
+		want := "ataniq-holder: refused: managed-not-ready: launch demo/lead epoch 1 intent a3f1c0: this build does not start managed leads yet; nothing was started\n"
+		if out != want {
+			t.Errorf("stderr %q, want %q", out, want)
+		}
+		if out != f.notReady() {
+			t.Errorf("stderr %q is not the fixture's own line %q", out, f.notReady())
+		}
 	})
 }
 

@@ -22,8 +22,13 @@ package main
 //     (activation-off, activation-invalid, activation-mismatch for its phase).
 //  3. The launcher's root-owned instance file, which pins the home key
 //     (instance-file).
+//  4. The launch record copy in the launch folder, verified with the launcher's
+//     start check against the home key of the instance file (launch-record).
+//  5. The launch folder's name against the verified record, and the installed
+//     activation record against the launch (binding-mismatch,
+//     activation-mismatch).
 //
-// The launch record copy and the executables follow in later changes.
+// The executables the sandbox will use follow in a later change.
 //
 // A refusal is one line, "ataniq-holder: refused: CODE: reason". The reason
 // names the check and the rule, never a path, a file's content, a key or the
@@ -41,6 +46,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/unitid"
@@ -60,15 +66,21 @@ const (
 	stemPrefix = "ataniq-m2-"
 	// holderUnitSuffix follows the stem in the holder unit's name.
 	holderUnitSuffix = "-holder.service"
-	// confSuffix ends the name of an instance file, the launcher's
-	// (internal/launcher/parse.go).
+	// recordFile is the root-written copy of the launch record in the launch
+	// folder, and confSuffix ends the name of an instance file. Both are the
+	// launcher's (internal/launcher/names.go and parse.go).
+	recordFile = "launch.record"
 	confSuffix = ".conf"
+	// bootIDFile is the current boot's identity below the proc root.
+	bootIDFile = "sys/kernel/random/boot_id"
 )
 
 // The bounds of what is read.
 const (
 	// maxInstanceFile is the longest instance file, the launcher's bound.
 	maxInstanceFile = 64 << 10
+	// maxBootID bounds the read of the boot identity.
+	maxBootID = 128
 )
 
 // managedOwner is the user that owns every file and folder the managed mode
@@ -87,6 +99,8 @@ const (
 	codeActivationInvalid  = "activation-invalid"
 	codeActivationMismatch = "activation-mismatch"
 	codeInstanceFile       = "instance-file"
+	codeLaunchRecord       = "launch-record"
+	codeBindingMismatch    = "binding-mismatch"
 )
 
 // managedNotReadyText is the reason of the refusal every build ends in. It is
@@ -113,6 +127,8 @@ type managedDeps struct {
 	// activation reads the installed activation record; nil is
 	// activation.Load.
 	activation func() activation.State
+	// boottime reads CLOCK_BOOTTIME in nanoseconds; nil reads the clock.
+	boottime func() (uint64, error)
 }
 
 // managedRefusal is the refusal parse makes of a line that carries --managed:
@@ -226,14 +242,27 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 	if bad != nil {
 		return bad.say(out)
 	}
-	if _, bad := installedActivation(d.managed); bad != nil {
+	act, bad := installedActivation(d.managed)
+	if bad != nil {
 		return bad.say(out)
 	}
-	if _, bad := readInstanceFile(d.managed.root, lay, place.inst16); bad != nil {
+	inst, bad := readInstanceFile(d.managed.root, lay, place.inst16)
+	if bad != nil {
+		return bad.say(out)
+	}
+	rec, bad := readLaunchRecord(m.launchDir, inst, d)
+	if bad != nil {
+		return bad.say(out)
+	}
+	if bad := bindLaunch(place, rec, act); bad != nil {
 		return bad.say(out)
 	}
 	// Every check passed, and no build has a release path yet.
-	return fault(codeNotReady, "%s", managedNotReadyText).say(out)
+	intent := rec.LaunchIntent
+	if len(intent) > 6 {
+		intent = intent[:6]
+	}
+	return fault(codeNotReady, "launch %s epoch %d intent %s: %s", rec.Role, rec.RoleEpoch, intent, managedNotReadyText).say(out)
 }
 
 // installedActivation reads the installed managed activation record, through
@@ -369,6 +398,131 @@ func parseInstanceFile(inst16 string, b []byte) (instanceFile, error) {
 	return inst, nil
 }
 
+// readLaunchRecord reads the root-written copy of the launch record in the
+// launch folder and verifies it with the launcher's start check against the
+// instance file's home key, log and instance, this boot and the boot clock.
+func readLaunchRecord(dir string, inst instanceFile, d deps) (launchrec.Verified, *managedFault) {
+	line, bad := readRecordCopy(dir)
+	if bad != nil {
+		return launchrec.Verified{}, bad
+	}
+	bootID, err := readBootID(d.procRoot)
+	if err != nil {
+		return launchrec.Verified{}, fault(codeLaunchRecord, "the boot identity cannot be read")
+	}
+	boottime := d.managed.boottime
+	if boottime == nil {
+		boottime = bootNanoseconds
+	}
+	now, err := boottime()
+	if err != nil {
+		return launchrec.Verified{}, fault(codeLaunchRecord, "the boot clock cannot be read")
+	}
+	v, err := launchrec.VerifyForStart(line, launchrec.Expect{
+		HomeKey: inst.homeKey, LogID: inst.logID, Authority: inst.authority, Incarnation: inst.incarnation, BootID: bootID,
+	}, now)
+	if err != nil {
+		reason := string(launchrec.ReasonMalformed)
+		var le *launchrec.Error
+		if errors.As(err, &le) {
+			reason = string(le.Reason)
+		}
+		return launchrec.Verified{}, fault(codeLaunchRecord, "%s: the record fails the launcher's start check", reason)
+	}
+	return v, nil
+}
+
+// readRecordCopy reads launch.record in the launch folder: the folder a
+// directory of the trusted owner that neither its group nor others can write,
+// not a link; the file below it regular, of the trusted owner, in the holder's
+// own group, mode exactly 0440, one link, at most one record and its LF.
+func readRecordCopy(dir string) ([]byte, *managedFault) {
+	bad := func(rule string) ([]byte, *managedFault) {
+		return nil, fault(codeLaunchRecord, "the launch folder or its record copy: %s", rule)
+	}
+	dfd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return bad("the launch folder cannot be opened as a folder, or is a link")
+	}
+	defer unix.Close(dfd)
+	var dst unix.Stat_t
+	if err := unix.Fstat(dfd, &dst); err != nil {
+		return bad("the launch folder cannot be inspected")
+	}
+	if rule := judgeLaunchFolder(&dst, managedOwner); rule != "" {
+		return bad(rule)
+	}
+	fd, err := unix.Openat(dfd, recordFile, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return bad("the record copy cannot be opened (missing, or a link)")
+	}
+	f := os.NewFile(uintptr(fd), "record")
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return bad("the record copy cannot be inspected")
+	}
+	if rule := judgeRecordCopy(&st, managedOwner, uint32(os.Getegid())); rule != "" {
+		return bad(rule)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, launchrec.MaxRecordBytes+2))
+	if err != nil || len(b) > launchrec.MaxRecordBytes+1 {
+		return bad("the record copy cannot be read within its size bound")
+	}
+	return b, nil
+}
+
+// readBootID reads the current boot's identity below procRoot ("/proc" when
+// empty), without its final LF.
+func readBootID(procRoot string) (string, error) {
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	fd, err := unix.Open(path.Join(procRoot, bootIDFile), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), "boot_id")
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxBootID+1))
+	if err != nil || len(b) > maxBootID {
+		return "", errors.New("unreadable")
+	}
+	return strings.TrimSuffix(string(b), "\n"), nil
+}
+
+// bootNanoseconds is CLOCK_BOOTTIME in nanoseconds, the clock the record's
+// start window is in.
+func bootNanoseconds() (uint64, error) {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
+		return 0, err
+	}
+	return uint64(ts.Sec)*1_000_000_000 + uint64(ts.Nsec), nil
+}
+
+// bindLaunch holds the launch folder, the verified record and the installed
+// activation record to one another: the folder's stem is the record's holder
+// unit and its instance the first 16 hex of the holder's authority; the
+// installed record covers the record's instance and its home and project; and
+// the record's activation_digest is the installed record's digest.
+func bindLaunch(place launchPlace, rec launchrec.Verified, act activation.Verified) *managedFault {
+	unitHex, purpose, err := unitid.ParseName(rec.HolderUnit)
+	if err != nil || purpose != unitid.Holder || place.stem != stemPrefix+unitHex || place.inst16 != rec.Holder.Authority[:16] {
+		return fault(codeBindingMismatch, "the launch folder is not the one the verified record names")
+	}
+	if err := act.Record.CheckInstance(rec.Holder.Authority, rec.Holder.Incarnation); err != nil {
+		return fault(codeActivationMismatch, "the installed record is for another instance (instance)")
+	}
+	if err := act.Record.CheckScope(rec.Key.Home, rec.Key.Project); err != nil {
+		return fault(codeActivationMismatch, "the installed record does not list the launch's home and project (scope)")
+	}
+	if rec.ActivationDigest != act.Digest {
+		return fault(codeActivationMismatch, "the launch record's binding is not to the installed record (activation_digest)")
+	}
+	return nil
+}
+
 // openTrustedFile opens the file abs, a clean absolute path of the host layout,
 // below root ("/" when empty), component by component from a descriptor of the
 // root with O_NOFOLLOW: the root and every folder on the way must be owned by
@@ -460,6 +614,41 @@ func judgeInstanceFile(st *unix.Stat_t, owner uint32) string {
 		return "has a mode looser than 0644, or a setuid, setgid or sticky bit"
 	case st.Size > maxInstanceFile:
 		return "is over its size bound"
+	}
+	return ""
+}
+
+// judgeLaunchFolder is the rule of serve's judgeLaunchDir: a folder of the
+// trusted owner that neither its group nor others can write.
+func judgeLaunchFolder(st *unix.Stat_t, owner uint32) string {
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+		return "the launch folder is not a folder"
+	case st.Uid != owner:
+		return "the launch folder is not owned by the trusted owner"
+	case st.Mode&0o022 != 0:
+		return "the launch folder can be written by its group or others"
+	}
+	return ""
+}
+
+// judgeRecordCopy is the rule for launch.record: a regular file of the trusted
+// owner, in the holder's own group, mode exactly 0440, one link, at most one
+// record and its LF.
+func judgeRecordCopy(st *unix.Stat_t, owner, group uint32) string {
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		return "the record copy is not a regular file"
+	case st.Uid != owner:
+		return "the record copy is not owned by the trusted owner"
+	case st.Gid != group:
+		return "the record copy is not in the holder's group"
+	case st.Mode&0o7777 != 0o440:
+		return "the record copy's mode is not 0440"
+	case st.Nlink != 1:
+		return "the record copy has more than one link"
+	case st.Size < 1 || st.Size > launchrec.MaxRecordBytes+1:
+		return "the record copy is empty or over its size bound"
 	}
 	return ""
 }

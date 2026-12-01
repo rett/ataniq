@@ -352,8 +352,8 @@ path comes from `internal/hostlayout`; none is written in the holder.
 
 After that place check the holder reads, in this order and with nothing
 written, opened for writing or started, the installed managed activation record
-(through `internal/activation`) and the launcher's instance file for the
-instance. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
+(through `internal/activation`), the launcher's instance file for the instance
+and the launch record copy in `DIR`. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
 names the check and the rule and never a path, a key or a file's content, and a
 command line with two faults reports the first.
 
@@ -368,6 +368,22 @@ command line with two faults reports the first.
   regular, with one link, mode 0644 or stricter, within 64 KiB, and written in
   the launcher's form (seven keys, each once). The holder's user must be able
   to read it, so the install makes it mode 0644, not 0600.
+- `launch-record`: the launch folder or `launch.record` in it breaks a rule,
+  or the record does not pass the launcher's own start check
+  (`launchrec.VerifyForStart`), against the home key, log and instance of the
+  instance file, this boot (`/proc/sys/kernel/random/boot_id`) and the boot
+  clock. The reason word is the check's: `bad-signature`, `foreign-log`,
+  `foreign-instance`, `other-boot`, `expired`, `name-mismatch`,
+  `decision-missing` or `malformed`. The folder must be owned by root with no
+  group or other write bit, and the record copy a regular file of root, in the
+  holder's own group, mode 0440, with one link and at most one record and its
+  line feed.
+- `binding-mismatch`: the folder's name is not the verified record's holder
+  unit (without `-holder.service`), or its instance folder is not the first 16
+  hex digits of the record's authority.
+- `activation-mismatch`: the installed record is not for the record's
+  instance, does not list its home and project, or is not the record the launch
+  record's `activation_digest` names.
 
 No build starts a managed lead yet: there is no release path (no release
 descriptor, no signed go, no per-launch secret delivered to a holder). So the

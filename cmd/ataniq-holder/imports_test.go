@@ -24,6 +24,7 @@ const module = "ataniq"
 var scratchRepoDeps = []string{
 	"ataniq/internal/activation",            // the managed command line reads the installed managed activation record through its one reader and its checks (managed_linux.go).
 	"ataniq/internal/assignment",            // the launch record's members (key, launch ID) and the activation record's digest rules come through it (internal/assignment/launchrec, internal/activation).
+	"ataniq/internal/assignment/launchrec",  // the managed command line verifies the launcher's root-written launch record with the N1-02 start check (managed_linux.go).
 	"ataniq/internal/assignment/wire",       // the home key of the launcher's instance file is read through the SSH key loader (managed_linux.go).
 	"ataniq/internal/cgroupsig",             // the holder's process host (leadholder/ptyhost) signals and kills its control group through this leaf, which imports only the standard library and golang.org/x/sys/unix.
 	"ataniq/internal/agentsession",          // D35: the holder codec uses the shared agent session types.

@@ -45,6 +45,9 @@ type mhost struct {
 	// files of its (empty) root through none.
 	act      *activation.State
 	actCalls int
+	// boot and bootErr are what the boot clock seam returns.
+	boot    uint64
+	bootErr error
 }
 
 func newMHost(t *testing.T) *mhost {
@@ -105,6 +108,7 @@ func (h *mhost) deps() deps {
 				}
 				return *h.act
 			},
+			boottime: func() (uint64, error) { return h.boot, h.bootErr },
 		},
 	}
 }
@@ -370,8 +374,10 @@ type mfix struct {
 	instFile, probe, hook string
 	// libDir and instDir are the folders of the executables and instance files.
 	libDir, instDir string
-	// base is the launch record the fixture's launch follows, with no signature.
+	// base is the launch record as the fixture seals it, with no signature,
+	// and line the sealed line in the launch folder.
 	base launchrec.Record
+	line []byte
 	// digest is the installed activation record's digest.
 	digest string
 }
@@ -409,8 +415,16 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	f.probe = filepath.Join(f.libDir, lay.ProbeExe)
 	f.hook = filepath.Join(f.libDir, lay.HookExe)
 
-	mkdirs(t, h.root, f.instDir)
+	for _, d := range []string{f.dir, f.instDir, f.libDir, filepath.Join(h.root, "proc", "sys", "kernel", "random")} {
+		mkdirs(t, h.root, d)
+	}
+	f.writeFile(f.probe, testProbeBytes, 0o755)
+	f.writeFile(f.hook, testHookBytes, 0o755)
 	f.writeInstanceFile(nil)
+	f.writeFile(filepath.Join(h.root, "proc", "sys", "kernel", "random", "boot_id"), []byte(testBootID+"\n"), 0o644)
+	f.line = f.seal(nil, testHomeKey())
+	f.writeRecord(f.line)
+	h.boot = f.base.IssuedBoottimeNS
 	return f
 }
 
@@ -439,6 +453,33 @@ func firstLeadRecord(t *testing.T) launchrec.Record {
 		t.Fatalf("the first record of the vectors is not the lead launch the fixture expects")
 	}
 	return rec
+}
+
+// seal changes the fixture's record with mut (when not nil), derives its unit,
+// signs it with key and returns the line, with its LF.
+func (f *mfix) seal(mut func(*launchrec.Record), key ed25519.PrivateKey) []byte {
+	f.t.Helper()
+	rec := f.base
+	if mut != nil {
+		mut(&rec)
+	}
+	unit, err := launchrec.DeriveUnit(rec)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	rec.Unit = unit
+	line, err := launchrec.Seal(key, rec)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return line
+}
+
+// writeRecord replaces launch.record in the launch folder: mode 0440, in the
+// test user's group.
+func (f *mfix) writeRecord(line []byte) {
+	f.t.Helper()
+	f.writeFile(filepath.Join(f.dir, recordFile), line, 0o440)
 }
 
 // writeInstanceFile writes the launcher's instance file: the seven keys, with
@@ -498,9 +539,12 @@ func mkdirs(t *testing.T, root, dir string) {
 // lineArgs is the command line of the fixture's launch folder.
 func (f *mfix) lineArgs() []string { return []string{managedFlag, launchDirFlag, f.dir} }
 
-// notReady is the line of the refusal every build ends in.
+// intent6 is the first 6 hex of the fixture's launch intent.
+func (f *mfix) intent6() string { return f.base.LaunchIntent[:6] }
+
+// notReady is the line of the refusal every build ends in, for the fixture.
 func (f *mfix) notReady() string {
-	return fmt.Sprintf("ataniq-holder: refused: %s: %s\n", codeNotReady, managedNotReadyText)
+	return fmt.Sprintf("ataniq-holder: refused: %s: launch %s epoch %d intent %s: %s\n", codeNotReady, f.base.Role, f.base.RoleEpoch, f.intent6(), managedNotReadyText)
 }
 
 // expect runs the fixture's line and requires the refusal of code, which says
@@ -516,6 +560,21 @@ func (f *mfix) expect(code, substr string) string {
 		f.t.Errorf("the activation record was read %d times, want once", f.actCalls)
 	}
 	return out
+}
+
+// flipByte changes one byte of the file at p, keeping its mode.
+func (f *mfix) flipByte(p string) {
+	f.t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	b[len(b)/2] ^= 1
+	f.writeFile(p, b, fi.Mode().Perm())
 }
 
 // linkInstead moves the file or folder at p aside and leaves a symbolic link to
