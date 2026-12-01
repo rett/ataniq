@@ -53,6 +53,7 @@ var allowedImports = []string{
 	"ataniq/internal/assignment", "ataniq/internal/assignment/launchrec", "ataniq/internal/homegate",
 	"ataniq/internal/homegate/frame", "ataniq/internal/hostlayout", "ataniq/internal/peercred",
 	"ataniq/internal/unitid", "golang.org/x/sys/unix",
+	"ataniq/internal/dispatch/admission", "ataniq/internal/dispatch",
 }
 
 var notAllowedStd = []string{"os/exec", "syscall", "unsafe", "plugin"}

@@ -44,6 +44,8 @@ type fakeHome struct {
 	activation         homegate.Activation
 	// head, when set, is what a snapshot says the launch log's head is.
 	head *homegate.LaunchHead
+	// rows, when set, are the ledger rows a snapshot carries.
+	rows []homegate.SnapshotRow
 	// refuseBind makes bind-launch refuse.
 	refuseBind *homegate.Refusal
 	// hook runs after bind-launch stored a record and before it replies; n is
@@ -280,6 +282,7 @@ func (h *fakeHome) Snapshot(ctx context.Context, s homegate.Session, req homegat
 	}
 	return homegate.SnapshotBody{
 		Ledger:     homegate.LedgerHead{Sequence: 5, Digest: hex64("9a8b7c6d")},
+		Rows:       append([]homegate.SnapshotRow(nil), h.rows...),
 		LaunchLog:  head,
 		Witness:    h.view(bound),
 		Activation: h.activation,
