@@ -88,12 +88,75 @@ type hold struct {
 	Reason HoldReason
 }
 
+// fakeHome is a fake of the daemon's cached view of the home.
+type fakeHome struct {
+	mu   sync.Mutex
+	v    HomeView
+	hook func()
+	n    int
+}
+
+func (h *fakeHome) Current() HomeView {
+	h.mu.Lock()
+	v, hook := h.v, h.hook
+	h.n++
+	h.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return v
+}
+
+func (h *fakeHome) set(v HomeView) {
+	h.mu.Lock()
+	h.v = v
+	h.mu.Unlock()
+}
+
+// fakeLog is a fake of the admission log: it records, and fails on demand.
+type fakeLog struct {
+	mu   sync.Mutex
+	recs []AdmittedRecord
+	fail error
+	hook func(AdmittedRecord)
+}
+
+func (l *fakeLog) AppendAdmitted(rec AdmittedRecord) error {
+	l.mu.Lock()
+	fail, hook := l.fail, l.hook
+	l.mu.Unlock()
+	if hook != nil {
+		hook(rec)
+	}
+	if fail != nil {
+		return fail
+	}
+	l.mu.Lock()
+	l.recs = append(l.recs, rec)
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *fakeLog) setFail(err error) {
+	l.mu.Lock()
+	l.fail = err
+	l.mu.Unlock()
+}
+
+func (l *fakeLog) records() []AdmittedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.recs)
+}
+
 // rig is a Desk with fakes around it.
 type rig struct {
 	t     *testing.T
 	d     *Desk
 	clk   *clock
 	rows  *rows
+	home  *fakeHome
+	log   *fakeLog
 	mu    sync.Mutex
 	evs   []Event
 	holds []hold
@@ -109,9 +172,11 @@ func (r *rig) Hold(p Principal, epoch uint64, t Target, why HoldReason) {
 
 func newRig(t *testing.T, mod ...func(*Config)) *rig {
 	t.Helper()
-	r := &rig{t: t, clk: &clock{t: time.Unix(1_800_000_000, 0)}, rows: &rows{}}
+	r := &rig{t: t, clk: &clock{t: time.Unix(1_800_000_000, 0)}, rows: &rows{}, log: &fakeLog{},
+		home: &fakeHome{v: HomeView{Session: "S1", ViewFresh: true}}}
 	cfg := Config{
 		Now: r.clk.now, Rand: rand.NewChaCha8([32]byte{1, 2, 3}), Directory: r.rows, Sends: r,
+		Home: r.home, Admissions: r.log,
 		Sink: func(e Event) {
 			r.mu.Lock()
 			r.evs = append(r.evs, e)

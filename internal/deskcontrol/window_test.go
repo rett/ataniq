@@ -447,6 +447,39 @@ func init() {
 		}
 	})
 
+	// The hourly cap forgets a request exactly one hour after it was made:
+	// pruneBefore drops the times at or before the cut.
+	n4("RequestRateOneHourEdge", func(t *testing.T) {
+		r := newRig(t)
+		r.rows.set(deskP, "a", "L1")
+		conn := r.connect(deskP)
+		q := WindowRequest{Targets: []TargetRef{ref("a", "L1")}, Ops: []Op{OpStop}, Nonce: nonce}
+		first := r.clk.now()
+		for i := range 6 {
+			if i > 0 {
+				r.clk.advance(10 * time.Minute)
+			}
+			if _, err := r.d.Request(deskP, conn, q); err != nil {
+				t.Fatalf("request %d: %v", i+1, err)
+			}
+		}
+		// The sixth was made 50 minutes after the first. One nanosecond before
+		// the first is an hour old, it still counts.
+		r.clk.advance(first.Add(time.Hour - time.Nanosecond).Sub(r.clk.now()))
+		_, err := r.d.Request(deskP, conn, q)
+		wantErr(t, err, ErrRate)
+		// At the hour it no longer counts, and the one that passes counts again.
+		r.clk.advance(time.Nanosecond)
+		if !r.clk.now().Equal(first.Add(time.Hour)) {
+			t.Fatalf("the clock is at %v", r.clk.now())
+		}
+		if _, err := r.d.Request(deskP, conn, q); err != nil {
+			t.Fatalf("at exactly one hour: %v", err)
+		}
+		_, err = r.d.Request(deskP, conn, q)
+		wantErr(t, err, ErrRate)
+	})
+
 	n4("DenyAndExpiry", func(t *testing.T) {
 		r := newRig(t)
 		r.rows.set(deskP, "a", "L1")

@@ -90,6 +90,9 @@ const (
 	CloseConnection CloseReason = "connection-ended"
 	CloseSecondConn CloseReason = "second-connection"
 	CloseNoTargets  CloseReason = "no-targets"
+	// CloseRefusals: the principal's counted refusals reached
+	// [Limits].RefusalsToClose within [Limits].RefusalSpan.
+	CloseRefusals CloseReason = "refusals"
 )
 
 // HoldReason says why the sends queued under a window epoch become held.
@@ -101,6 +104,20 @@ const (
 	HoldWindowRenewed   HoldReason = "window-renewed"
 	HoldConnectionEnded HoldReason = "connection-ended"
 	HoldTargetChanged   HoldReason = "target-changed"
+	// HoldLaunchChanged: the target's launch ID changed by anything but a
+	// start under the window. HoldTargetChanged is the other drop: an
+	// ownership commit changed the target itself.
+	HoldLaunchChanged HoldReason = "launch-changed"
+	// The reasons of the dispatch gate ([Desk.GateDispatch]) that are not the
+	// end of a window or a dropped target. HoldDaemonRestart: the epoch is one
+	// that this process never opened. HoldTurnMoved: a foreign turn completed
+	// since the admission. HoldSessionChanged: the home session is not the one
+	// bound at admission, or there is none. HoldWitnessStale: the view is
+	// older than the limit.
+	HoldDaemonRestart  HoldReason = "daemon-restart"
+	HoldTurnMoved      HoldReason = "turn-moved"
+	HoldSessionChanged HoldReason = "session-changed"
+	HoldWitnessStale   HoldReason = "witness-stale"
 )
 
 // VoidReason says why a decision had no effect.
@@ -242,6 +259,24 @@ type Limits struct {
 	// MaxViewTokens caps the view tokens a control connection has not yet
 	// used. Default 16.
 	MaxViewTokens int
+	// StopsPerMinute caps the admitted stops of a principal in any minute.
+	// Default 10.
+	StopsPerMinute int
+	// MaxCommandIDs is how many admitted command IDs the package remembers
+	// per principal, the oldest dropped first. Default 4096.
+	MaxCommandIDs int
+	// StartRequestSpacing is the spacing of start requests on one target,
+	// across the desk. Default 2 minutes.
+	StartRequestSpacing time.Duration
+	// InterruptSpacing is the spacing of admitted interrupts on one target,
+	// across the desk. Default 5 seconds.
+	InterruptSpacing time.Duration
+	// RefusalsToClose is how many counted refusals within RefusalSpan close
+	// the window. Default 5.
+	RefusalsToClose int
+	// RefusalSpan is the span the refusals are counted in. Default 10
+	// minutes.
+	RefusalSpan time.Duration
 }
 
 // The defaults of [Limits].
@@ -253,11 +288,20 @@ const (
 	DefaultBrakePerHour    = 6
 	DefaultBrakePerTarget  = time.Minute
 	DefaultMaxViewTokens   = 16
+	DefaultStopsPerMinute  = 10
+	DefaultMaxCommandIDs   = 4096
+
+	DefaultStartRequestSpacing = 2 * time.Minute
+	DefaultInterruptSpacing    = 5 * time.Second
+	DefaultRefusalsToClose     = 5
+	DefaultRefusalSpan         = 10 * time.Minute
 )
 
 func (l Limits) withDefaults() (Limits, error) {
 	if l.IdleTimeout < 0 || l.AbsoluteTimeout < 0 || l.RequestTTL < 0 || l.RequestsPerHour < 0 ||
-		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 {
+		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 || l.StopsPerMinute < 0 ||
+		l.MaxCommandIDs < 0 || l.StartRequestSpacing < 0 || l.InterruptSpacing < 0 || l.RefusalsToClose < 0 ||
+		l.RefusalSpan < 0 {
 		return l, errNegativeLimits
 	}
 	if l.IdleTimeout == 0 {
@@ -280,6 +324,24 @@ func (l Limits) withDefaults() (Limits, error) {
 	}
 	if l.MaxViewTokens == 0 {
 		l.MaxViewTokens = DefaultMaxViewTokens
+	}
+	if l.StopsPerMinute == 0 {
+		l.StopsPerMinute = DefaultStopsPerMinute
+	}
+	if l.MaxCommandIDs == 0 {
+		l.MaxCommandIDs = DefaultMaxCommandIDs
+	}
+	if l.StartRequestSpacing == 0 {
+		l.StartRequestSpacing = DefaultStartRequestSpacing
+	}
+	if l.InterruptSpacing == 0 {
+		l.InterruptSpacing = DefaultInterruptSpacing
+	}
+	if l.RefusalsToClose == 0 {
+		l.RefusalsToClose = DefaultRefusalsToClose
+	}
+	if l.RefusalSpan == 0 {
+		l.RefusalSpan = DefaultRefusalSpan
 	}
 	return l, nil
 }
@@ -305,6 +367,12 @@ type Config struct {
 	// The caller later sees the end through OnClose, which finds nothing left
 	// to do. It is required: a lock must always end every connection.
 	EndConn func(p Principal, id ConnID)
+	// Home answers which home session the daemon holds. It is called with the
+	// package's lock held. Required.
+	Home Home
+	// Admissions records each control admission durably. It is called with the
+	// package's lock held. Required.
+	Admissions AdmissionLog
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op
