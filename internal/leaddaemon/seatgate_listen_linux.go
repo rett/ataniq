@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -85,7 +86,66 @@ func ParseSeatGateAddr(s string) (netip.AddrPort, error) {
 // line by its number, never by what it holds. An empty list is not an error
 // here; the gate refuses to start with one.
 func ReadSeatPins(path string) ([]string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	return readPinFile(path, pinRule{
+		uid:       uint32(os.Geteuid()),
+		ownerText: "the seat pin file is not the daemon user's",
+		denyMode:  0o077,
+		modeText:  "the seat pin file is open to group or other; it must be mode 0600",
+	})
+}
+
+// ReadRootSeatPins reads the pin file at path as [ReadSeatPins] does, but for
+// a file that root owns: path must be absolute and clean, and the file a
+// regular file, not a link (of either kind), owned by root (user and group
+// 0), of at most 4 KiB, and not writable by group or other (mode 0644 and 0640
+// do; the daemon user reads the file as other or as the group, so a file
+// readable by others is the usual one). Its lines are read as
+// [ReadSeatPins] reads them, and its errors name a line by its number, never
+// by what it holds.
+//
+// It is the interim, pre-roster source of the managed gate's pins (N6 answer
+// Q7 (a)): the gate reads it only while the host has no roster anchor, and
+// the roster replica (row R2) replaces this path with a live pin set. It
+// reads no configuration and decides nothing about the anchor, and nothing
+// that calls it may assume the pins are read once.
+func ReadRootSeatPins(path string) ([]string, error) {
+	return readRootSeatPins(path, 0, 0)
+}
+
+// readRootSeatPins is [ReadRootSeatPins] with the user and group ids that
+// stand for root, so that a test can read a file its own user made.
+func readRootSeatPins(path string, uid, gid uint32) ([]string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("the seat pin file's path is not a clean absolute path")
+	}
+	return readPinFile(path, pinRule{
+		uid:       uid,
+		ownerText: "the seat pin file is not root's",
+		group:     true,
+		gid:       gid,
+		groupText: "the seat pin file's group is not root's",
+		denyMode:  0o022,
+		modeText:  "the seat pin file is writable by group or other; it must not be",
+	})
+}
+
+// pinRule says who must own a pin file and what its mode must not hold; the
+// rest of the rules (a regular file, one link, the size and the lines) are
+// the same for every reader, so that they cannot drift.
+type pinRule struct {
+	uid       uint32      // the owner
+	ownerText string      // the refusal of another owner
+	group     bool        // whether the group is checked too
+	gid       uint32      // the group, when it is
+	groupText string      // the refusal of another group
+	denyMode  os.FileMode // the permission bits the file must not have
+	modeText  string      // the refusal of a mode that has one
+}
+
+// readPinFile opens path without following a link and reads its pins under
+// rule.
+func readPinFile(path string, rule pinRule) ([]string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		switch {
 		case errors.Is(err, syscall.ELOOP):
@@ -106,10 +166,12 @@ func ReadSeatPins(path string) ([]string, error) {
 		return nil, errors.New("the seat pin file is not a regular file")
 	case !ok || sys.Nlink != 1:
 		return nil, errors.New("the seat pin file has another link")
-	case int64(sys.Uid) != int64(os.Geteuid()):
-		return nil, errors.New("the seat pin file is not the daemon user's")
-	case st.Mode().Perm()&0o077 != 0:
-		return nil, errors.New("the seat pin file is open to group or other; it must be mode 0600")
+	case sys.Uid != rule.uid:
+		return nil, errors.New(rule.ownerText)
+	case rule.group && sys.Gid != rule.gid:
+		return nil, errors.New(rule.groupText)
+	case st.Mode().Perm()&rule.denyMode != 0:
+		return nil, errors.New(rule.modeText)
 	case st.Size() > maxSeatPinsBytes:
 		return nil, fmt.Errorf("the seat pin file holds more than %d bytes", maxSeatPinsBytes)
 	}

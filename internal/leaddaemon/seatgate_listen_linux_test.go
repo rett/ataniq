@@ -32,6 +32,8 @@ import (
 func TestSeatGateListener(t *testing.T) {
 	t.Run("AddrRules", listenAddrRules)
 	t.Run("PinsRules", listenPinsRules)
+	t.Run("RootPinsRules", listenRootPinsRules)
+	t.Run("RootPinsDaemonOwnedRefused", listenRootPinsDaemonOwnedRefused)
 	t.Run("OriginRules", listenOriginRules)
 	t.Run("ServesAnyHandler", listenServesAnyHandler)
 	t.Run("StopWaits", listenStopWaits)
@@ -427,6 +429,184 @@ func listenPinsRules(t *testing.T) {
 	}
 	if pinnedIn(nil)(pin) {
 		t.Error("pinnedIn of no pins takes a key")
+	}
+}
+
+// --- RootPinsRules ---
+
+// listenOwnerOf returns the user and group ids of a path, or of its folder
+// when there is no such path: the ids that stand for root in a test, so that
+// every case runs unprivileged.
+func listenOwnerOf(t *testing.T, path string) (uid, gid uint32) {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if fi, err = os.Lstat(filepath.Dir(path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("no owner")
+	}
+	return sys.Uid, sys.Gid
+}
+
+func listenRootPinsRules(t *testing.T) {
+	// The line and file rules are the daemon user's rules, with the same texts.
+	listenCheckPins(t, func(path string) ([]string, error) {
+		uid, gid := listenOwnerOf(t, path)
+		return readRootSeatPins(path, uid, gid)
+	})
+
+	pins := listenFingerprints(t, 2)
+	content := "# the seat\n" + pins[0] + "\n" + pins[1] + "\n"
+	root := func(path string) ([]string, error) {
+		uid, gid := listenOwnerOf(t, path)
+		return readRootSeatPins(path, uid, gid)
+	}
+	want, err := ReadSeatPins(listenWriteFile(t, t.TempDir(), content, 0o600))
+	if err != nil || len(want) != 2 {
+		t.Fatalf("the daemon's rule: %v %v", want, err)
+	}
+
+	// Others may read the file, which root owns: the daemon user reads it as
+	// group or other. The daemon user's own rule refuses what the root rule
+	// takes.
+	for _, mode := range []os.FileMode{0o644, 0o640, 0o600, 0o444, 0o400} {
+		path := listenWriteFile(t, t.TempDir(), content, mode)
+		got, err := root(path)
+		if err != nil || strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("mode %04o: %v %v", mode, got, err)
+		}
+		if mode&0o077 != 0 {
+			if got, err := ReadSeatPins(path); err == nil || got != nil {
+				t.Errorf("mode %04o: the daemon's rule took it: %v %v", mode, got, err)
+			}
+		}
+	}
+
+	// A file that group or other can write is refused.
+	for _, mode := range []os.FileMode{0o664, 0o646, 0o666, 0o620, 0o602, 0o662, 0o757} {
+		path := listenWriteFile(t, t.TempDir(), content, mode)
+		got, err := root(path)
+		if err == nil || got != nil || !strings.Contains(err.Error(), "the seat pin file is writable by group or other; it must not be") {
+			t.Errorf("mode %04o: %v %v", mode, got, err)
+		} else {
+			listenNoPinIn(t, "mode", err)
+		}
+	}
+
+	// Another owner or another group is not root.
+	path := listenWriteFile(t, t.TempDir(), content, 0o644)
+	uid, gid := listenOwnerOf(t, path)
+	if got, err := readRootSeatPins(path, uid+1, gid); err == nil || got != nil || err.Error() != "the seat pin file is not root's" {
+		t.Errorf("another owner: %v %v", got, err)
+	}
+	if got, err := readRootSeatPins(path, uid, gid+1); err == nil || got != nil || err.Error() != "the seat pin file's group is not root's" {
+		t.Errorf("another group: %v %v", got, err)
+	}
+	if got, err := readRootSeatPins(path, uid+1, gid+1); err == nil || got != nil || err.Error() != "the seat pin file is not root's" {
+		t.Errorf("another owner and group: %v %v", got, err)
+	}
+
+	// A path that is not absolute and clean is refused before anything is
+	// opened, and the file it would name is not read.
+	dir := t.TempDir()
+	real := listenWriteFile(t, dir, content, 0o644)
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid = listenOwnerOf(t, real)
+	for name, p := range map[string]string{
+		"relative":          "seat-pins",
+		"relative with dot": "./" + SeatPinsFileName,
+		"empty":             "",
+		"a dot-dot":         filepath.Join(dir, "sub") + "/../" + SeatPinsFileName,
+		"a double slash":    dir + "//" + SeatPinsFileName,
+		"a dot":             dir + "/./" + SeatPinsFileName,
+		"a trailing slash":  real + "/",
+	} {
+		got, err := readRootSeatPins(p, uid, gid)
+		if err == nil || got != nil || err.Error() != "the seat pin file's path is not a clean absolute path" {
+			t.Errorf("%s: %q: %v %v", name, p, got, err)
+		}
+	}
+	if got, err := readRootSeatPins(real, uid, gid); err != nil || len(got) != 2 {
+		t.Errorf("the clean path: %v %v", got, err)
+	}
+
+	// A FIFO is refused at once, with no one to write to it.
+	fifo := filepath.Join(t.TempDir(), SeatPinsFileName)
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid = listenOwnerOf(t, fifo)
+	done := make(chan error, 1)
+	go func() {
+		_, err := readRootSeatPins(fifo, uid, gid)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Errorf("a FIFO: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a FIFO hung")
+	}
+
+	// A link of either kind is refused, a link to a good file as well.
+	good := listenWriteFile(t, t.TempDir(), content, 0o644)
+	lnDir := t.TempDir()
+	sym := filepath.Join(lnDir, SeatPinsFileName)
+	if err := os.Symlink(good, sym); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid = listenOwnerOf(t, good)
+	if got, err := readRootSeatPins(sym, uid, gid); err == nil || got != nil || !strings.Contains(err.Error(), "is a symbolic link") {
+		t.Errorf("a symbolic link: %v %v", got, err)
+	}
+	hard := filepath.Join(lnDir, "other")
+	if err := os.Link(good, hard); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{good, hard} {
+		if got, err := readRootSeatPins(p, uid, gid); err == nil || got != nil || !strings.Contains(err.Error(), "has another link") {
+			t.Errorf("a hard link %s: %v %v", filepath.Base(p), got, err)
+		}
+	}
+}
+
+// --- RootPinsDaemonOwnedRefused ---
+
+func listenRootPinsDaemonOwnedRefused(t *testing.T) {
+	pin := listenFingerprints(t, 1)[0]
+	// Run as root, the files are made over to another user first: a file owned
+	// by the daemon user, whoever that is, is not root's.
+	own := func(path string) {
+		t.Helper()
+		if os.Geteuid() == 0 {
+			if err := os.Chown(path, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, mode := range []os.FileMode{0o644, 0o600} {
+		path := listenWriteFile(t, t.TempDir(), pin+"\n", mode)
+		own(path)
+		got, err := ReadRootSeatPins(path)
+		if err == nil || got != nil || err.Error() != "the seat pin file is not root's" {
+			t.Errorf("mode %04o: %v %v", mode, got, err)
+		}
+		if err != nil && strings.Contains(err.Error(), pin) {
+			t.Errorf("mode %04o: the error holds the pin", mode)
+		}
+	}
+	// The daemon user's own rule reads the 0600 file of its user.
+	path := listenWriteFile(t, t.TempDir(), pin+"\n", 0o600)
+	if got, err := ReadSeatPins(path); err != nil || len(got) != 1 || got[0] != pin {
+		t.Errorf("the daemon's rule: %v %v", got, err)
 	}
 }
 
