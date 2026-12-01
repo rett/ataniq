@@ -161,8 +161,15 @@ func init() {
 			// The detail, in the record and in the error, names the members
 			// that are valid and never copies one that is not.
 			for _, detail := range []string{rec.Detail, ref.Detail, ref.Error()} {
-				if p := b.Principal; journalSafe(p.Issuer, maxDeskField) && journalSafe(p.ClientID, maxDeskField) != strings.Contains(detail, p.String()) {
+				p := b.Principal
+				valid := journalSafe(p.Issuer, maxDeskField) && journalSafe(p.ClientID, maxDeskField)
+				if valid != strings.Contains(detail, p.String()) {
 					t.Errorf("%s: detail %q and the principal", name, detail)
+				}
+				for _, member := range []string{p.Issuer, p.ClientID} {
+					if !journalSafe(member, maxDeskField) && member != "" && strings.Contains(detail, member) {
+						t.Errorf("%s: detail %q copies the principal member %q", name, detail, member)
+					}
 				}
 				if lowerHex(b.AdmissionID, 32) != strings.Contains(detail, "admission "+b.AdmissionID) {
 					t.Errorf("%s: detail %q and the admission ID", name, detail)
