@@ -124,8 +124,27 @@ func numbered(prefix string, n int) (string, error) {
 // Slice returns the slice name of an instance: SlicePrefix, inst16 and
 // ".slice". inst16 must be sixteen lower-case hex digits.
 func (l Layout) Slice(inst16 string) (string, error) {
-	if len(inst16) != 16 || strings.Trim(inst16, "0123456789abcdef") != "" {
-		return "", fmt.Errorf("%w: an instance is sixteen lower-case hex digits", ErrInvalid)
+	if err := checkInstance(inst16); err != nil {
+		return "", err
 	}
 	return l.SlicePrefix + inst16 + ".slice", nil
+}
+
+// AdminSocket returns the path of an instance's root admin socket:
+// InstanceRun, inst16 and "admin.sock". inst16 must be sixteen lower-case hex
+// digits, the first sixteen of the instance's authority.
+func (l Layout) AdminSocket(inst16 string) (string, error) {
+	if err := checkInstance(inst16); err != nil {
+		return "", err
+	}
+	return l.InstanceRun + "/" + inst16 + "/admin.sock", nil
+}
+
+// checkInstance refuses an instance that is not sixteen lower-case hex
+// digits.
+func checkInstance(inst16 string) error {
+	if len(inst16) != 16 || strings.Trim(inst16, "0123456789abcdef") != "" {
+		return fmt.Errorf("%w: an instance is sixteen lower-case hex digits", ErrInvalid)
+	}
+	return nil
 }

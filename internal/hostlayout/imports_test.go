@@ -20,6 +20,7 @@ var constraintOf = map[string]string{
 	"production.go":            "",
 	"residue.go":               "",
 	"imports_test.go":          "",
+	"admin_test.go":            "",
 	"layout_release.go":        "//go:build !ataniq_devlaunch",
 	"layout_release_test.go":   "//go:build !ataniq_devlaunch",
 	"layout_devlaunch.go":      "//go:build linux && ataniq_devlaunch",
