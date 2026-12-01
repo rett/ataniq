@@ -175,9 +175,30 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads: lines of key=value, blank lines and comments, the keys socket and uid once each and nothing else, an absolute clean socket path of at most 107 bytes, a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
 28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
 29|finding|DeskConfTarget|desk.conf does not name the desk socket of this instance, or the user number of the daemon. Write it again with this instance'\''s desk socket path and the daemon'\''s number.
+30|finding|SshdMatchMissing|sshd has no Match block for the desk account of its own (one line, Match User and the account name, in the sshd configuration or a file it includes from sshd_config.d). Add the block, as the install steps say.
+31|finding|SshdForceCommand|sshd'\''s effective ForceCommand for a desk account is absent or is not the desk binary. Set it in the account'\''s Match block, so that every login runs the desk binary and nothing else.
+32|finding|SshdAuthenticationMethods|sshd'\''s effective AuthenticationMethods for a desk account is not exactly publickey. Set it in the account'\''s Match block.
+33|finding|SshdVerifyRequired|sshd'\''s effective PubkeyAuthOptions for a desk account does not hold verify-required, so a key could log in without its PIN. Set it in the account'\''s Match block.
+34|finding|SshdAlgorithms|sshd'\''s effective PubkeyAcceptedAlgorithms for a desk account is not exactly one security-key type (the ed25519 one or the ecdsa one, which the listing writes with a plus sign for sshd'\''s at sign), so a plain key, or a certificate, could log in with no touch and no PIN. Set it in the account'\''s Match block.
+35|finding|SshdKeysCommand|sshd'\''s effective AuthorizedKeysCommand for a desk account is not none, so a command could supply keys. Set it to none in the account'\''s Match block.
+36|finding|SshdPrincipalsFile|sshd'\''s effective AuthorizedPrincipalsFile or AuthorizedPrincipalsCommand for a desk account is not none. Set both to none in the account'\''s Match block.
+37|finding|SshdUserCAKeys|sshd'\''s effective TrustedUserCAKeys for a desk account is not none, so a user certificate could log in. Set it to none in the account'\''s Match block.
+38|finding|SshdAcceptEnv|sshd'\''s effective AcceptEnv for a desk account is not empty, so the client could set environment variables. Give the account'\''s Match block an empty AcceptEnv, which replaces any global list.
+39|finding|SshdUserEnvironment|sshd'\''s PermitUserEnvironment is not no. It is a global setting: set it in the main sshd configuration.
+40|finding|SshdStrictModes|sshd'\''s StrictModes is not yes. It is a global setting: set it in the main sshd configuration.
+41|finding|SshdMaxSessions|sshd'\''s effective MaxSessions for a desk account is not 1. Set it in the account'\''s Match block.
+42|finding|SshdForwarding|sshd'\''s effective DisableForwarding for a desk account is not yes. Set it in the account'\''s Match block.
+43|finding|SshdClientAlive|sshd'\''s effective ClientAliveInterval for a desk account is not 15, or its ClientAliveCountMax is not 2, so a dead connection could hold the session. Set both in the account'\''s Match block.
+44|finding|SshdKeysFile|sshd'\''s effective AuthorizedKeysFile for a desk account is not exactly the one root-owned file for the account. Set it in the account'\''s Match block.
+45|finding|SshdSessionOptions|sshd'\''s effective PermitTunnel or PermitUserRC for a desk account is not no. Set both in the account'\''s Match block.
+46|finding|KeyNoTouchRequired|a key line of a desk account has the option no-touch-required, so the key would work with no touch. Remove the line and enroll the key again without it.
+47|finding|KeyType|a key line of a desk account has a key type other than the one security-key type sshd accepts for it. Replace the line with a key of that type.
+48|finding|KeyOptions|a key line of a desk account does not have exactly the options verify-required, restrict, pty and command naming the desk binary, once each. Write the line again with those options and no others.
+49|finding|KeyOnTwoAccounts|the same key is on two desk accounts. The third hardware key never goes on the owner'\''s account: it gets an account of its own. Remove the key from one of them.
 58|stop|InstanceUnknown|there is not exactly one instance file, so this check cannot name the desk socket'\''s path. Judge one instance at a time: put exactly one instance file in place, as the install says.
-59|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not read the password class of a desk account. Run it as root, and fix the path or the file it names.
-60|stop|UnparsedLine|a line of the listing, or of a file this check reads, has a shape this check does not know, or a name is twice in a file of accounts, so it could not read the host whole. Read what it names, and run the check again from a copy of this script that you have compared with the reviewed hash.'
+59|stop|UnreadableInput|the check could not read a path it needs, or could not read the password class of a desk account. Run it as root, and fix the path or the file it names.
+60|stop|UnparsedLine|a line of the listing, or of a file this check reads, has a shape this check does not know, a name is twice in a file of accounts, or something could not be listed or read safely, so the check could not read the host whole. Read what it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
+61|stop|SshdUnavailable|sshd gave no effective settings for a desk account (the test mode failed, or printed nothing), so nothing of its settings can be judged. Run sshd'\''s test mode by hand for the account to see why, fix the sshd configuration, and run the check again.'
 
 # kind_steps OUTPUT prints the owner's step for each kind of the "#kind KIND"
 # lines of OUTPUT (the judges' output), in the order of KIND_TABLE.
@@ -206,8 +227,17 @@ kind_steps() {
 #   badname PATH, badline WHAT N  something the collector could not list safely
 #                                 or parse
 #
+# No record holds an at sign: in a value of sshd's settings and in a key line's
+# options and type it is written as a plus sign (a type such as the ed25519
+# security-key type, with its suffix, is then not taken for a mail address).
+#
 # Blank lines and lines that start with # are ignored.
 RT=
+# SSHD_RUN is 1 only under --check, the one mode that asks sshd for its settings.
+SSHD_RUN=0
+# SSHD_KEYS are the keys of the effective settings that the kit keeps.
+SSHD_KEYS='forcecommand authenticationmethods pubkeyauthoptions pubkeyacceptedalgorithms authorizedkeyscommand authorizedkeyscommanduser authorizedprincipalsfile authorizedprincipalscommand trustedusercakeys acceptenv permituserenvironment strictmodes maxsessions disableforwarding clientaliveinterval clientalivecountmax usepam authorizedkeysfile permittunnel permituserrc'
+export SSHD_KEYS
 
 # bad_name NAME: succeeds when NAME is empty or holds a blank or a character
 # that cannot be printed.
@@ -221,6 +251,20 @@ bad_name() {
 # shown TEXT prints TEXT with every character that cannot be printed, and every
 # blank, as ?.
 shown() { printf '%s' "$1" | tr -c '[:graph:]' '?'; }
+
+# ent_names DIR prints the entry names of DIR (below RT), one a line; an entry
+# whose name cannot be listed is printed as "badname DIR/NAME" (NAME shown).
+ent_names() {
+  for en_e in "$RT$1"/* "$RT$1"/.[!.]* "$RT$1"/..?*; do
+    [ -e "$en_e" ] || [ -L "$en_e" ] || continue
+    en_n=${en_e##*/}
+    if bad_name "$en_n"; then
+      printf 'badname %s/%s\n' "$1" "$(shown "$en_n")"
+    else
+      printf '%s\n' "$en_n"
+    fi
+  done
+}
 
 # hex16 TEXT: succeeds when TEXT is 16 lowercase hex digits.
 hex16() {
@@ -517,10 +561,136 @@ rec_units() {
   done
 }
 
+# rec_sshdmatch prints, for each line of /etc/ssh/sshd_config and of its
+# sshd_config.d/*.conf files whose first word is Match (in any case), the file,
+# the line number and the line with its blanks folded.
+rec_sshdmatch() {
+  { say /etc/ssh/sshd_config; ent_names /etc/ssh/sshd_config.d | awk '/^badname / { print; next } /\.conf$/ { print "/etc/ssh/sshd_config.d/" $0 }'; } | while IFS= read -r rm_p; do
+    case $rm_p in
+      'badname '*)
+        printf '%s\n' "$rm_p"
+        continue
+        ;;
+    esac
+    [ -f "$RT$rm_p" ] || continue
+    if ! [ -r "$RT$rm_p" ]; then
+      say "badline sshdconfig -"
+      continue
+    fi
+    SM_P=$rm_p awk '
+      tolower($1) == "match" {
+        t = $0
+        gsub(/[ \t]+/, " ", t)
+        gsub(/[^ -~]/, "?", t)
+        sub(/^ /, "", t)
+        sub(/ $/, "", t)
+        print "sshdmatch " ENVIRON["SM_P"] " " NR " " t
+      }
+    ' "$RT$rm_p"
+  done
+}
+
+# sshd_effective ACCOUNT prints sshd's effective settings for the account, for
+# one probe address (a documentation address; the desk's Match block names only
+# the user). It is sshd's read-only test mode: it binds, starts and writes
+# nothing. This is the only place that names sshd, and it is called only when
+# SSHD_RUN is 1, which only --check sets.
+sshd_effective() { /usr/sbin/sshd -T -C "user=$1,host=desk-check,addr=192.0.2.1" 2>/dev/null; }
+
+# rec_sshd prints, for each desk account, the allow-listed keys of sshd's
+# effective settings for it (under --check: from sshd; under --tree: from the
+# saved output in sshd-effective/ACCOUNT of the tree), or "unavailable".
+rec_sshd() {
+  desk_accounts | while IFS=' ' read -r rs_k rs_a _; do
+    [ "$rs_k" = ok ] || continue
+    rs_o=
+    if [ "$SSHD_RUN" = 1 ]; then
+      rs_o=$(sshd_effective "$rs_a") || rs_o=
+    elif [ -f "$RT/sshd-effective/$rs_a" ] && ! [ -L "$RT/sshd-effective/$rs_a" ] && [ -r "$RT/sshd-effective/$rs_a" ]; then
+      rs_o=$(cat -- "$RT/sshd-effective/$rs_a") || rs_o=
+    fi
+    if [ -z "$rs_o" ]; then
+      printf 'sshd %s unavailable\n' "$rs_a"
+      continue
+    fi
+    printf '%s\n' "$rs_o" | RS_A=$rs_a awk '
+      BEGIN { n = split(ENVIRON["SSHD_KEYS"], ks, " "); for (i = 1; i <= n; i++) keep[ks[i]] = 1 }
+      {
+        k = tolower($1)
+        if (!(k in keep)) next
+        v = $0
+        sub(/^[ \t]*[^ \t]+[ \t]*/, "", v)
+        gsub(/[ \t]+/, " ", v)
+        sub(/ $/, "", v)
+        gsub(/[^ -~]/, "?", v)
+        gsub(/@/, "+", v)
+        print "sshd " ENVIRON["RS_A"] " " k " " (v == "" ? "-" : v)
+      }
+    '
+  done
+}
+
+# rec_keys prints, for each non-blank, non-comment line of each desk account's
+# key file, the line number, the options field as written (a blank inside a
+# quoted value as ?), the key type and the SHA-256 of the key's base64 text;
+# never the key and never its comment. A line it cannot split is keybad.
+rec_keys() {
+  desk_accounts | while IFS=' ' read -r rk_k rk_a _; do
+    [ "$rk_k" = ok ] || continue
+    rk_f=$RT/etc/ssh/authorized_keys/$rk_a
+    [ -f "$rk_f" ] || continue
+    ! [ -L "$rk_f" ] || continue
+    if ! [ -r "$rk_f" ]; then
+      say "badline keyfile -"
+      continue
+    fi
+    awk '
+      { line = $0; sub(/^[ \t]+/, "", line) }
+      line == "" || substr(line, 1, 1) == "#" { next }
+      {
+        n = length(line)
+        j = 1
+        while (j <= n && substr(line, j, 1) !~ /[ \t]/) j++
+        opts = ""
+        if (substr(line, 1, j - 1) ~ /^(ssh-|ecdsa-|sk-)[A-Za-z0-9@.-]*$/) rest = substr(line, 1)
+        else {
+          q = 0
+          j = 1
+          while (j <= n) {
+            c = substr(line, j, 1)
+            if (c == "\\" && q) { j += 2; continue }
+            if (c == "\"") q = !q
+            else if (!q && (c == " " || c == "\t")) break
+            j++
+          }
+          if (q) { print "bad\t" NR "\t-\t-"; next }
+          opts = substr(line, 1, j - 1)
+          rest = substr(line, j)
+        }
+        sub(/^[ \t]+/, "", rest)
+        m = split(rest, w, /[ \t]+/)
+        if (m < 2 || w[1] !~ /^[a-z0-9@.-]+$/ || w[2] !~ /^[A-Za-z0-9+\/=]+$/) { print "bad\t" NR "\t-\t-"; next }
+        gsub(/[ \t]/, "?", opts)
+        gsub(/[^!-~]/, "?", opts)
+        gsub(/@/, "+", opts)
+        gsub(/@/, "+", w[1])
+        print NR "\t" (opts == "" ? "-" : opts) "\t" w[1] "\t" w[2]
+      }
+    ' "$rk_f" | while IFS=$(printf '\t') read -r rk_n rk_o rk_t rk_b; do
+      if [ "$rk_n" = bad ]; then
+        printf 'keybad %s %s\n' "$rk_a" "$rk_o"
+        continue
+      fi
+      rk_s=$(printf '%s' "$rk_b" | sha256sum)
+      printf 'keyline %s %s %s %s %s\n' "$rk_a" "$rk_n" "$rk_o" "$rk_t" "${rk_s%% *}"
+    done
+  done
+}
+
 # host_list prints the listing of the host below RT. A collector that fails
 # says so in the listing, so that the check stops instead of judging less.
 host_list() {
-  for hl_f in rec_instance rec_passwd rec_deskhome rec_pwclass rec_group rec_stat rec_deskmap rec_deskconf rec_sockunit rec_units; do
+  for hl_f in rec_instance rec_passwd rec_deskhome rec_pwclass rec_group rec_stat rec_deskmap rec_deskconf rec_sockunit rec_units rec_sshdmatch rec_sshd rec_keys; do
     "$hl_f" || printf 'badline %s -\n' "${hl_f#rec_}"
   done
 }
@@ -713,7 +883,9 @@ $1 == "instance" { inst = $2 }
 $1 == "passwd" { split($2, f, ":"); npw++; pname[npw] = f[1]; puid[f[1]] = f[2] + 0; pgid[f[1]] = f[3] + 0; pshell[f[1]] = f[4] }
 $1 == "deskhome" { dhome[$2] = $3 }
 $1 == "pwclass" { pwc[$2] = $3 }
-$1 == "sshd" && $3 == "usepam" { usepam[$2] = $4 }
+$1 == "sshd" { if ($3 == "unavailable") sshdun[$2] = 1; else { v = $0; sub(/^sshd [^ ]+ [^ ]+ ?/, "", v); sn[$2, $3]++; sv[$2, $3, sn[$2, $3]] = v; if ($3 == "usepam") usepam[$2] = v } }
+$1 == "sshdmatch" { t = $0; sub(/^sshdmatch [^ ]+ [0-9]+ ?/, "", t); matches[t] = 1 }
+$1 == "keyline" { nk++; kacct[nk] = $2; kline[nk] = $3; kopts[nk] = $4; ktype[nk] = $5; ksha[nk] = $6 }
 $1 == "group" { split($2, f, ":"); ngr++; gname[ngr] = f[1]; ggid[f[1]] = f[2] + 0; gmem[f[1]] = f[3]; if (!((f[2] + 0) in gnm)) gnm[f[2] + 0] = f[1] }
 $1 == "stat" { sk[$6] = $2; if ($2 != "missing" && $2 != "unreadable") { su[$6] = $3 + 0; sg[$6] = $4 + 0; sm[$6] = $5 } }
 $1 == "deskmap" { t = $0; sub(/^deskmap [0-9]+ ?/, "", t); mtext[$2 + 0] = t; if ($2 + 0 > maxline) maxline = $2 + 0 }
@@ -735,7 +907,7 @@ judge_syntax() {
     function isnum(s) { return s ~ /^[0-9]+$/ }
     function hexn(s, n) { return length(s) == n && s ~ /^[0-9a-f]+$/ }
     BEGIN {
-      n = split("forcecommand authenticationmethods pubkeyauthoptions pubkeyacceptedalgorithms authorizedkeyscommand authorizedkeyscommanduser authorizedprincipalsfile authorizedprincipalscommand trustedusercakeys acceptenv permituserenvironment strictmodes maxsessions disableforwarding clientaliveinterval clientalivecountmax usepam authorizedkeysfile permittunnel permituserrc", ks, " ")
+      n = split(ENVIRON["SSHD_KEYS"], ks, " ")
       for (i = 1; i <= n; i++) sshdkey[ks[i]] = 1
     }
     /^[ \t]*$/ || /^# / || /^#$/ { next }
@@ -768,6 +940,9 @@ judge_syntax() {
         if ($2 == "l") ok = NF >= 5 && $4 == "->" && $3 ~ /^\//
         else ok = NF == 3 && $2 ~ /^(d|f|s|o)$/ && $3 ~ /^\//
       }
+      else if (w == "sshdmatch") ok = NF >= 4 && $2 ~ /^\// && isnum($3)
+      else if (w == "keyline") ok = NF == 6 && isnum($3) && hexn($6, 64)
+      else if (w == "keybad") ok = NF == 3 && isnum($3)
       else if (w == "sshd") ok = ($3 == "unavailable" && NF == 3) || (NF >= 4 && ($3 in sshdkey))
       else if (w == "badname") ok = NF >= 2
       else if (w == "badline") ok = NF == 3
@@ -791,10 +966,12 @@ judge_unseen() {
     function stop(kind, msg) { print "stop: " kind ": " clean(msg); nstop++; kinds[kind] = 1 }
     function hexn(s, n) { return length(s) == n && s ~ /^[0-9a-f]+$/ }
     $1 == "instance" { if (!hexn($2, 16)) stop("InstanceUnknown", "the instance is " $2 ", not one instance file named by 16 hex digits: the desk socket path cannot be named") }
-    $1 == "badline" && $2 == "find" { stop("UnreadableInput", "the check could not list " $3) }
-    $1 == "badline" && $2 != "find" { stop("UnreadableInput", "the check could not read or parse " $2 ($3 == "-" ? "" : " (line " $3 ")")) }
+    $1 == "badline" && $2 == "find" { stop("UnparsedLine", "the check could not list " $3) }
+    $1 == "badline" && $2 != "find" { stop("UnparsedLine", "the check could not read or parse " $2 ($3 == "-" ? "" : " (line " $3 ")")) }
     $1 == "stat" && $2 == "unreadable" { stop("UnreadableInput", "the check could not read " $6) }
-    $1 == "badname" { p = $0; sub(/^badname /, "", p); stop("UnreadableInput", "an entry whose name cannot be listed safely: " p) }
+    $1 == "badname" { p = $0; sub(/^badname /, "", p); stop("UnparsedLine", "an entry whose name cannot be listed safely: " p) }
+    $1 == "keybad" { stop("UnparsedLine", "line " $3 " of the key file of " $2 " could not be split into options, a key type and a key") }
+    $1 == "sshd" && $3 == "unavailable" { stop("SshdUnavailable", "sshd gave no effective settings for " $2 ": nothing of its settings can be judged") }
     $1 == "pwclass" && $3 == "unreadable" { stop("UnreadableInput", "the check could not read the password class of " $2) }
     END {
       if (!nstop) print "check: every path and file this check needs could be read and listed, and the instance is named"
@@ -1035,6 +1212,109 @@ judge_files() {
   '
 }
 
+# judge_sshd LISTING: sshd's effective settings for each desk account (N4
+# sections 5.2 and 5.4 "sshd"), and its Match block.
+judge_sshd() {
+  printf '%s\n' "$1" | awk "$AWK_LIB"'
+    function hasword(s, w,   a, n, i) { n = split(s, a, " "); for (i = 1; i <= n; i++) if (a[i] == w) return 1; return 0 }
+    # want A KEY VALUE KIND: every value of the key is VALUE, and there is one.
+    function want(a, k, v, kind,   i) {
+      if (!((a, k) in sn)) { finding(kind, a ": sshd\047s effective settings have no " k ", which must be " v); return }
+      for (i = 1; i <= sn[a, k]; i++) if (sv[a, k, i] != v) finding(kind, a ": sshd\047s effective " k " is " sv[a, k, i] ", not " v)
+    }
+    END {
+      build()
+      section("each desk account has a Match block of its own, and sshd\047s effective settings for it are the desk\047s")
+      for (d = 1; d <= nd; d++) {
+        a = dk[d]
+        if (!(("Match User " a) in matches)) finding("SshdMatchMissing", "no line of the sshd configuration is exactly: Match User " a)
+        if (a in sshdun) continue
+        want(a, "forcecommand", DESKBIN, "SshdForceCommand")
+        want(a, "authenticationmethods", "publickey", "SshdAuthenticationMethods")
+        if (!((a, "pubkeyauthoptions") in sn)) finding("SshdVerifyRequired", a ": sshd\047s effective settings have no pubkeyauthoptions, which must hold verify-required")
+        else for (i = 1; i <= sn[a, "pubkeyauthoptions"]; i++) if (!hasword(sv[a, "pubkeyauthoptions", i], "verify-required")) finding("SshdVerifyRequired", a ": sshd\047s effective pubkeyauthoptions is " sv[a, "pubkeyauthoptions", i] ", which does not hold verify-required")
+        if (!((a, "pubkeyacceptedalgorithms") in sn)) finding("SshdAlgorithms", a ": sshd\047s effective settings have no pubkeyacceptedalgorithms")
+        else for (i = 1; i <= sn[a, "pubkeyacceptedalgorithms"]; i++) { v = sv[a, "pubkeyacceptedalgorithms", i]; if (v != "sk-ssh-ed25519+openssh.com" && v != "sk-ecdsa-sha2-nistp256+openssh.com") finding("SshdAlgorithms", a ": sshd\047s effective pubkeyacceptedalgorithms is " v ", not one security-key type") }
+        want(a, "authorizedkeyscommand", "none", "SshdKeysCommand")
+        want(a, "authorizedprincipalsfile", "none", "SshdPrincipalsFile")
+        want(a, "authorizedprincipalscommand", "none", "SshdPrincipalsFile")
+        want(a, "trustedusercakeys", "none", "SshdUserCAKeys")
+        for (i = 1; i <= sn[a, "acceptenv"]; i++) if (sv[a, "acceptenv", i] != "-") finding("SshdAcceptEnv", a ": sshd\047s effective acceptenv lists " sv[a, "acceptenv", i])
+        want(a, "permituserenvironment", "no", "SshdUserEnvironment")
+        want(a, "strictmodes", "yes", "SshdStrictModes")
+        want(a, "maxsessions", "1", "SshdMaxSessions")
+        want(a, "disableforwarding", "yes", "SshdForwarding")
+        want(a, "clientaliveinterval", "15", "SshdClientAlive")
+        want(a, "clientalivecountmax", "2", "SshdClientAlive")
+        want(a, "authorizedkeysfile", "/etc/ssh/authorized_keys/%u", "SshdKeysFile")
+        want(a, "permittunnel", "no", "SshdSessionOptions")
+        want(a, "permituserrc", "no", "SshdSessionOptions")
+      }
+      endsection()
+      finish()
+    }
+  '
+}
+
+# judge_keys LISTING: the key lines of each desk account (N4 sections 5.2 and
+# 5.4 "key lines").
+judge_keys() {
+  printf '%s\n' "$1" | awk "$AWK_LIB"'
+    # options O: splits the options field at the commas outside quotes into
+    # OI[1..NO].
+    function options(o,   i, c, q, cur) {
+      NO = 0
+      cur = ""
+      q = 0
+      for (i = 1; i <= length(o); i++) {
+        c = substr(o, i, 1)
+        if (c == "\\" && q) { cur = cur c substr(o, i + 1, 1); i++; continue }
+        if (c == "\"") q = !q
+        if (c == "," && !q) { OI[++NO] = cur; cur = ""; continue }
+        cur = cur c
+      }
+      if (o != "-") OI[++NO] = cur
+    }
+    END {
+      build()
+      section("each key line is a security key that needs touch and PIN, with the desk\047s options and no others, on one desk account")
+      for (i = 1; i <= nk; i++) {
+        a = kacct[i]
+        ln = a " line " kline[i]
+        options(kopts[i])
+        notouch = 0
+        for (j = 1; j <= NO; j++) if (OI[j] == "no-touch-required") notouch = 1
+        if (notouch) { finding("KeyNoTouchRequired", ln " has the option no-touch-required"); continue }
+        alg = "sk-ssh-ed25519+openssh.com"
+        if ((a, "pubkeyacceptedalgorithms") in sn && sn[a, "pubkeyacceptedalgorithms"] == 1) {
+          v = sv[a, "pubkeyacceptedalgorithms", 1]
+          if (v == "sk-ssh-ed25519+openssh.com" || v == "sk-ecdsa-sha2-nistp256+openssh.com") alg = v
+        }
+        if (ktype[i] != alg) finding("KeyType", ln " has the key type " ktype[i] ", not " alg)
+        have["verify-required"] = 0; have["restrict"] = 0; have["pty"] = 0; have["command"] = 0
+        extra = 0
+        for (j = 1; j <= NO; j++) {
+          o = OI[j]
+          if (o == "verify-required" || o == "restrict" || o == "pty") have[o]++
+          else if (o == "command=\"" DESKBIN "\"") have["command"]++
+          else extra = 1
+        }
+        if (extra || have["verify-required"] != 1 || have["restrict"] != 1 || have["pty"] != 1 || have["command"] != 1) finding("KeyOptions", ln " has the options " kopts[i] ", not exactly verify-required, restrict, pty and command=\"" DESKBIN "\"")
+        if (ksha[i] in owner && owner[ksha[i]] != a && !(ksha[i] in said)) { finding("KeyOnTwoAccounts", "the same key is on " owner[ksha[i]] " and on " a); said[ksha[i]] = 1 }
+        if (!(ksha[i] in owner)) owner[ksha[i]] = a
+        haskey[a] = 1
+      }
+      for (d = 1; d <= nd; d++) {
+        a = dk[d]
+        k = "/etc/ssh/authorized_keys/" a
+        if (here(k) && sk[k] == "f" && !(a in haskey)) note("NoKeyLine: " a " has a key file and no key line yet: run the check again after the hardware-key sitting, when no such note may remain")
+      }
+      endsection()
+      finish()
+    }
+  '
+}
+
 # --- the report ---------------------------------------------------------------------
 
 # quoted TEXT PREFIX prints each line of TEXT after PREFIX, a control
@@ -1085,6 +1365,8 @@ report() {
     run_judge "what the check could not see" judge_unseen "$1"
     run_judge "accounts and groups (N4 section 5.1, N2 section 4.1)" judge_account "$1"
     run_judge "files, folders, sockets, the desk map and desk.conf (N4 section 5.4, N2 sections 4.1 to 4.3 and 6)" judge_files "$1"
+    run_judge "the effective settings of sshd and the Match block (N4 sections 5.2 and 5.4)" judge_sshd "$1"
+    run_judge "key lines (N4 sections 5.2 and 5.4)" judge_keys "$1"
   fi
   if [ "$rp_f" -gt 0 ] || [ "$rp_s" -gt 0 ]; then
     say "== by hand, for the owner"
@@ -1107,6 +1389,7 @@ report() {
 
 check_main() {
   say "$ME --check: reads only; creates, changes and starts nothing"
+  SSHD_RUN=1
   cm_l=$(host_list) || cm_l="$cm_l${NL}badline collector -"
   if report "$cm_l"; then exit 0; else exit $?; fi
 }

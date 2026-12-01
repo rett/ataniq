@@ -1,0 +1,4 @@
+finding: KeyOptions: ataniq-desk-owner line 2 has the options verify-required,restrict,command="/usr/lib/ataniq/ataniq-desk", not exactly verify-required, restrict, pty and command="/usr/lib/ataniq/ataniq-desk"
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+exit: 1

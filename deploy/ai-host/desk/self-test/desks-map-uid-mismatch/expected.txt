@@ -1,4 +1,4 @@
 finding: DesksMapAccountMismatch: line 2 of the desk map gives ataniq-desk-owner the user number 985, and its number is 986
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
 exit: 1

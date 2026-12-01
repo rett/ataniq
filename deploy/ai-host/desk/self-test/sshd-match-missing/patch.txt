@@ -1,0 +1,1 @@
+- sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-owner

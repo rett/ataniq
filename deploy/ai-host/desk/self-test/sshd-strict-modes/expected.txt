@@ -1,0 +1,4 @@
+finding: SshdStrictModes: ataniq-desk-owner: sshd's effective strictmodes is no, not yes
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+exit: 1

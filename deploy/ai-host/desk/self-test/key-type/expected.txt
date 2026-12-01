@@ -1,0 +1,4 @@
+finding: KeyType: ataniq-desk-owner line 1 has the key type ssh-ed25519, not sk-ssh-ed25519+openssh.com
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+exit: 1

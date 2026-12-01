@@ -1,4 +1,4 @@
 finding: DesksMapAccountMismatch: line 2 of the desk map names ataniq-desk-owner as desk:other, not desk:owner
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
 exit: 1

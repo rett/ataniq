@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner authorizedprincipalsfile none
++ sshd ataniq-desk-owner authorizedprincipalsfile .ssh/principals

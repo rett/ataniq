@@ -1,4 +1,4 @@
 stop: UnreadableInput: the check could not read the password class of ataniq-desk-owner
 findings: 0; stops: 1
-result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account, files)
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account, files, sshd, keys)
 exit: 3

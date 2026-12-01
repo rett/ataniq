@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner strictmodes yes
++ sshd ataniq-desk-owner strictmodes no

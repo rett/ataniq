@@ -10,6 +10,8 @@ package tests
 // deskKit or TestDeskKit.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -69,9 +71,30 @@ var deskKitCases = []deskKitCase{
 	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar"}},
 	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket"}},
 	{"DeskConfTarget", "DeskConfTarget", false, []string{"desk-conf-wrong-socket", "desk-conf-wrong-uid"}},
+	{"SshdMatchMissing", "SshdMatchMissing", false, []string{"sshd-match-missing"}},
+	{"SshdForceCommand", "SshdForceCommand", false, []string{"sshd-force-command"}},
+	{"SshdAuthenticationMethods", "SshdAuthenticationMethods", false, []string{"sshd-authentication-methods"}},
+	{"SshdVerifyRequired", "SshdVerifyRequired", false, []string{"sshd-verify-required"}},
+	{"SshdAlgorithms", "SshdAlgorithms", false, []string{"sshd-algorithms"}},
+	{"SshdKeysCommand", "SshdKeysCommand", false, []string{"sshd-keys-command"}},
+	{"SshdPrincipalsFile", "SshdPrincipalsFile", false, []string{"sshd-principals-file"}},
+	{"SshdUserCAKeys", "SshdUserCAKeys", false, []string{"sshd-user-ca-keys"}},
+	{"SshdAcceptEnv", "SshdAcceptEnv", false, []string{"sshd-accept-env"}},
+	{"SshdUserEnvironment", "SshdUserEnvironment", false, []string{"sshd-user-environment"}},
+	{"SshdStrictModes", "SshdStrictModes", false, []string{"sshd-strict-modes"}},
+	{"SshdMaxSessions", "SshdMaxSessions", false, []string{"sshd-max-sessions", "sshd-missing-key"}},
+	{"SshdForwarding", "SshdForwarding", false, []string{"sshd-forwarding"}},
+	{"SshdClientAlive", "SshdClientAlive", false, []string{"sshd-client-alive"}},
+	{"SshdKeysFile", "SshdKeysFile", false, []string{"sshd-keys-file"}},
+	{"SshdSessionOptions", "SshdSessionOptions", false, []string{"sshd-tunnel", "sshd-user-rc"}},
+	{"KeyNoTouchRequired", "KeyNoTouchRequired", false, []string{"key-no-touch-required"}},
+	{"KeyType", "KeyType", false, []string{"key-type"}},
+	{"KeyOptions", "KeyOptions", false, []string{"key-options"}},
+	{"KeyOnTwoAccounts", "KeyOnTwoAccounts", false, []string{"key-on-two-accounts"}},
 	{"InstanceUnknown", "InstanceUnknown", true, []string{"instance-none", "instance-many"}},
 	{"UnreadableInput", "UnreadableInput", true, []string{"shadow-unreadable"}},
-	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name"}},
+	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name", "key-line-unparsed"}},
+	{"SshdUnavailable", "SshdUnavailable", true, []string{"sshd-unavailable"}},
 }
 
 // deskKitEnv is the environment of every run: a temporary folder of the
@@ -245,6 +268,11 @@ func TestDeskKit(t *testing.T) {
 	t.Run("AbsentSocketIsANote", deskKitAbsentSocketIsANote)
 	t.Run("DeskMapGrammarMatchesDaemon", deskKitDeskMapGrammarMatchesDaemon)
 	t.Run("DeskConfGrammarMatchesBroker", deskKitDeskConfGrammarMatchesBroker)
+	t.Run("NoKeyLineIsANote", deskKitNoKeyLineIsANote)
+	t.Run("LockedPassesWithPam", deskKitLockedPasses)
+	t.Run("KeyTypeFollowsSshd", deskKitKeyTypeFollowsSshd)
+	t.Run("KeyLinesAreParsedAsSshdDoes", deskKitKeyLinesAreParsedAsSshdDoes)
+	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
 	t.Run("TreeListing", deskKitTreeListing)
 	t.Run("TreeNeverPrintsSecrets", deskKitTreeNeverPrintsSecrets)
 	t.Run("TreeRefusesFilesystemRoot", deskKitTreeRefusesFilesystemRoot)
@@ -604,6 +632,8 @@ func deskKitFileAt(tr *deskKitTree, p, data string, mode os.FileMode) {
 }
 
 const (
+	deskKitBlobOne    = "AAAAC3NzaC1lZDI1NTE5AAAAIfakeblobone"
+	deskKitBlobTwo    = "AAAAC3NzaC1lZDI1NTE5AAAAIfakeblobtwo"
 	deskKitFakeHash   = "$6$fakesalt$FAKEHASHTEXTOFTHEDESK"
 	deskKitLockedHash = "!$6$lockedsalt$FAKELOCKEDHASHTEXT"
 )
@@ -650,6 +680,12 @@ func deskKitModeOctal(m os.FileMode) string {
 
 const deskKitUnitText = "[Unit]\nDescription=x\n\n[Socket]\nListenStream=/run/ataniq/" + deskKitInst + "/desk/desk.sock\nSocketUser=root\nSocketGroup = ataniq-desk\nSocketMode=\n\n[Install]\nWantedBy=sockets.target\nSocketMode=0600\n"
 
+// deskKitSha is the SHA-256 of a text, in hex.
+func deskKitSha(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
 // deskKitFill makes the tree the listing tests read: accounts (with a comment
 // and a home folder that must not be printed, but a desk account's), a shadow
 // file with fake hashes, groups, the instance file, the desk map and
@@ -673,7 +709,16 @@ func deskKitFill(tr *deskKitTree) {
 	deskKitDirAt(tr, "run/ataniq/"+deskKitInst+"/desk", 0o750)
 	deskKitSockAt(tr, "run/ataniq/"+deskKitInst+"/desk/desk.sock", 0o660)
 	deskKitDirAt(tr, "var/lib/ataniq-desk/ataniq-desk-owner", 0o700)
-	deskKitFileAt(tr, "etc/ssh/authorized_keys/ataniq-desk-owner", "# a comment\n", 0o644)
+	deskKitFileAt(tr, "etc/ssh/authorized_keys/ataniq-desk-owner", "# a comment\n"+
+		"verify-required,restrict,pty,command=\"/usr/lib/ataniq/ataniq-desk\" sk-ssh-ed25519@openssh.com "+deskKitBlobOne+" PRIVATE-KEY-COMMENT-1\n"+
+		"sk-ssh-ed25519@openssh.com "+deskKitBlobTwo+"\n"+
+		"verify-required,command=\"a b\" sk-ssh-ed25519@openssh.com "+deskKitBlobTwo+" desk-key-3\n"+
+		"bad line\n", 0o644)
+	deskKitFileAt(tr, "etc/ssh/sshd_config", "# top\nPort 22\n  match   user   other\n", 0o644)
+	deskKitFileAt(tr, "etc/ssh/sshd_config.d/40-ataniq-desk.conf", "Match\tUser ataniq-desk-owner\n    ForceCommand /x\n", 0o644)
+	deskKitFileAt(tr, "etc/ssh/sshd_config.d/notes.txt", "Match User nobody\n", 0o644)
+	deskKitFileAt(tr, "sshd-effective/ataniq-desk-owner", "port 22\nhostkey /etc/ssh/ssh_host_ed25519_key\nlistenaddress 0.0.0.0:22\nciphers chacha20-poly1305@openssh.com\n"+
+		"forcecommand /usr/lib/ataniq/ataniq-desk\nauthenticationmethods publickey\nacceptenv LANG LC_*\nacceptenv TERM\nusepam yes\npermittunnel false\nmaxsessions\n", 0o644)
 	deskKitFileAt(tr, "etc/ssh/authorized_keys/ataniq-desk-spare", "", 0o644)
 	deskKitFileAt(tr, "var/empty/ataniq-desk/.bashrc", "x", 0o664)
 	deskKitFileAt(tr, "var/empty/ataniq-desk/sub/deep/er/file", "x", 0o644)
@@ -790,6 +835,15 @@ func deskKitTreeListing(t *testing.T) {
 		"unit d /etc/systemd/system/ataniqd-desk.socket.d",
 		"unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket",
 		"unit f /run/systemd/system.control/ataniqd-desk.socket",
+		"sshdmatch /etc/ssh/sshd_config 3 match user other",
+		"sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-owner",
+		"sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk", "sshd ataniq-desk-owner authenticationmethods publickey",
+		"sshd ataniq-desk-owner acceptenv LANG LC_*", "sshd ataniq-desk-owner acceptenv TERM", "sshd ataniq-desk-owner usepam yes",
+		"sshd ataniq-desk-owner permittunnel false", "sshd ataniq-desk-owner maxsessions -", "sshd ataniq-desk-spare unavailable",
+		"keyline ataniq-desk-owner 2 verify-required,restrict,pty,command=\"/usr/lib/ataniq/ataniq-desk\" sk-ssh-ed25519+openssh.com "+deskKitSha(deskKitBlobOne),
+		"keyline ataniq-desk-owner 3 - sk-ssh-ed25519+openssh.com "+deskKitSha(deskKitBlobTwo),
+		"keyline ataniq-desk-owner 4 verify-required,command=\"a?b\" sk-ssh-ed25519+openssh.com "+deskKitSha(deskKitBlobTwo),
+		"keybad ataniq-desk-owner 5",
 	)
 	for _, l := range lines {
 		if strings.HasPrefix(l, "deskhome ") && !strings.Contains(l, "ataniq-desk-") {
@@ -799,7 +853,7 @@ func deskKitTreeListing(t *testing.T) {
 			t.Errorf("a unit that is not the desk socket's: %s", l)
 		}
 	}
-	for _, bad := range []string{"A private comment", "sockunit SocketMode 0600", "WantedBy"} {
+	for _, bad := range []string{"A private comment", "sockunit SocketMode 0600", "WantedBy", "Match User nobody", "ForceCommand /x", "hostkey", "listenaddress", "ciphers", "chacha20", "port 22", "PRIVATE-KEY-COMMENT-1", "desk-key-3", deskKitBlobOne, deskKitBlobTwo} {
 		if strings.Contains(out, bad) {
 			t.Errorf("the listing holds %q", bad)
 		}
@@ -812,7 +866,7 @@ func deskKitTreeNeverPrintsSecrets(t *testing.T) {
 	tr := deskKitNewTree(t)
 	deskKitFill(tr)
 	out, lines := deskKitListing(t, tr)
-	for _, bad := range []string{deskKitFakeHash, deskKitLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999", "Private Person", "/home/someone", "/var/lib/ataniqd", "A private comment"} {
+	for _, bad := range []string{deskKitFakeHash, deskKitLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999", "Private Person", "/home/someone", "/var/lib/ataniqd", "A private comment", "PRIVATE-KEY-COMMENT-1", "desk-key-3", deskKitBlobOne, deskKitBlobTwo, "hostkey", "ssh_host_ed25519_key", "listenaddress", "chacha20", "Match User nobody"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("the listing holds %q:\n%s", bad, out)
 		}
@@ -1114,5 +1168,116 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		if got != c.refuse {
 			t.Errorf("%s: the kit says refuse=%v, the broker says %v\n%s", c.name, got, c.refuse, out)
 		}
+	}
+}
+
+// --- sshd and the key lines ---------------------------------------------------
+
+// A desk account with a key file and no key line is a note, not a finding:
+// the hardware keys may not have arrived at the first sitting.
+func deskKitNoKeyLineIsANote(t *testing.T) {
+	deskKitUnprivileged(t)
+	clean := deskKitCleanHost(t)
+	host := deskKitSplice(clean, []string{"keyline"}, nil)
+	out, code := deskKitJudge(t, host)
+	if code != 0 || len(deskKitKinds(out)) != 0 || !strings.Contains(out, "\nnote: NoKeyLine: ataniq-desk-owner has a key file and no key line yet") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// A locked password passes when sshd's effective settings use PAM, and is
+// refused when they do not.
+func deskKitLockedPasses(t *testing.T) {
+	deskKitUnprivileged(t)
+	clean := deskKitCleanHost(t)
+	host := strings.Replace(clean, "pwclass ataniq-desk-owner star\n", "pwclass ataniq-desk-owner bang\n", 1)
+	if out, code := deskKitJudge(t, host); code != 0 || len(deskKitKinds(out)) != 0 {
+		t.Errorf("a locked password with usepam yes: exit %d\n%s", code, out)
+	}
+	for _, usepam := range []string{"no", "-"} {
+		host := strings.Replace(host, "sshd ataniq-desk-owner usepam yes\n", "sshd ataniq-desk-owner usepam "+usepam+"\n", 1)
+		if out, code := deskKitJudge(t, host); code != 1 || !slices.Equal(deskKitKinds(out), []string{"LockedWithoutPam"}) {
+			t.Errorf("a locked password with usepam %s: exit %d\n%s", usepam, code, out)
+		}
+	}
+}
+
+// The security-key type that sshd accepts is the one the key lines must have:
+// ecdsa-sk when sshd says so, and ed25519-sk when sshd's settings are wrong.
+func deskKitKeyTypeFollowsSshd(t *testing.T) {
+	deskKitUnprivileged(t)
+	clean := deskKitCleanHost(t)
+	ecdsa := strings.NewReplacer(
+		"pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com", "pubkeyacceptedalgorithms sk-ecdsa-sha2-nistp256+openssh.com",
+		"sk-ssh-ed25519+openssh.com a", "sk-ecdsa-sha2-nistp256+openssh.com a", "sk-ssh-ed25519+openssh.com b", "sk-ecdsa-sha2-nistp256+openssh.com b",
+	).Replace(clean)
+	if out, code := deskKitJudge(t, ecdsa); code != 0 || len(deskKitKinds(out)) != 0 {
+		t.Errorf("ecdsa-sk in both places: exit %d\n%s", code, out)
+	}
+	mixed := strings.Replace(ecdsa, "keyline ataniq-desk-owner 2 verify-required,restrict,pty,command=\"/usr/lib/ataniq/ataniq-desk\" sk-ecdsa-sha2-nistp256+openssh.com", "keyline ataniq-desk-owner 2 verify-required,restrict,pty,command=\"/usr/lib/ataniq/ataniq-desk\" sk-ssh-ed25519+openssh.com", 1)
+	if out, code := deskKitJudge(t, mixed); code != 1 || !slices.Equal(deskKitKinds(out), []string{"KeyType"}) {
+		t.Errorf("ed25519-sk key under ecdsa-sk sshd: exit %d\n%s", code, out)
+	}
+}
+
+// The key lines are options, a type and a key, as sshd reads them: the
+// collector (--tree) lists the options as written, a blank inside a quoted
+// value shown as ?, and never the comment or the key; and a line it cannot
+// split is keybad, and a stop.
+func deskKitKeyLinesAreParsedAsSshdDoes(t *testing.T) {
+	deskKitUnprivileged(t)
+	const cmd = `command="/usr/lib/ataniq/ataniq-desk"`
+	for _, tc := range []struct {
+		name, line string
+		want       string // the keyline record minus the account and the line number, or "bad"
+	}{
+		{"options, type, key, comment", "verify-required,restrict,pty," + cmd + " sk-ssh-ed25519@openssh.com " + deskKitBlobOne + " c o m", "verify-required,restrict,pty," + cmd + " sk-ssh-ed25519@openssh.com " + deskKitSha(deskKitBlobOne)},
+		{"no options", "sk-ssh-ed25519@openssh.com " + deskKitBlobOne, "- sk-ssh-ed25519@openssh.com " + deskKitSha(deskKitBlobOne)},
+		{"an indented line", "   sk-ssh-ed25519@openssh.com " + deskKitBlobOne, "- sk-ssh-ed25519@openssh.com " + deskKitSha(deskKitBlobOne)},
+		{"tabs between the fields", "pty\tsk-ssh-ed25519@openssh.com\t" + deskKitBlobOne, "pty sk-ssh-ed25519@openssh.com " + deskKitSha(deskKitBlobOne)},
+		{"a comma and a blank in a quoted value", `from="a, b",pty ssh-ed25519 ` + deskKitBlobOne, `from="a,?b",pty ssh-ed25519 ` + deskKitSha(deskKitBlobOne)},
+		{"an escaped quote in a quoted value", `command="a \" b" ssh-ed25519 ` + deskKitBlobOne, `command="a?\"?b" ssh-ed25519 ` + deskKitSha(deskKitBlobOne)},
+		{"an at sign in the options", `from="u@x",pty ssh-ed25519 ` + deskKitBlobOne, `from="u+x",pty ssh-ed25519 ` + deskKitSha(deskKitBlobOne)},
+		{"an unterminated quote", `command="a ssh-ed25519 ` + deskKitBlobOne, "bad"},
+		{"no key", "sk-ssh-ed25519@openssh.com", "bad"},
+		{"a key that is not base64", "ssh-ed25519 not*base64", "bad"},
+		{"options and nothing else", "pty", "bad"},
+	} {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		deskKitFileAt(tr, "etc/ssh/authorized_keys/ataniq-desk-owner", "# c\n"+tc.line+"\n", 0o644)
+		out, lines := deskKitListing(t, tr)
+		var got []string
+		for _, l := range lines {
+			if strings.HasPrefix(l, "keyline ataniq-desk-owner ") || strings.HasPrefix(l, "keybad ataniq-desk-owner ") {
+				got = append(got, l)
+			}
+		}
+		want := "keyline ataniq-desk-owner 2 " + strings.ReplaceAll(tc.want, "@", "+")
+		if tc.want == "bad" {
+			want = "keybad ataniq-desk-owner 2"
+		}
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: the listing says %q, want %q\n%s", tc.name, got, want, out)
+		}
+		if strings.Contains(out, deskKitBlobOne) || strings.Contains(out, " c o m") {
+			t.Errorf("%s: the listing holds a key or a comment", tc.name)
+		}
+	}
+}
+
+// A key file that is a link is not read: its stat record says so, and no key
+// line is listed from it.
+func deskKitKeyFileLinkIsNotRead(t *testing.T) {
+	tr := deskKitNewTree(t)
+	deskKitFill(tr)
+	if err := os.Remove(deskKitPath(tr, "etc/ssh/authorized_keys/ataniq-desk-owner")); err != nil {
+		t.Fatal(err)
+	}
+	deskKitFileAt(tr, "elsewhere", "sk-ssh-ed25519@openssh.com "+deskKitBlobOne+"\n", 0o644)
+	deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), "etc/ssh/authorized_keys/ataniq-desk-owner")
+	out, _ := deskKitListing(t, tr)
+	if strings.Contains(out, "keyline ataniq-desk-owner") || !strings.Contains(out, "stat l ") {
+		t.Errorf("a linked key file was read:\n%s", out)
 	}
 }

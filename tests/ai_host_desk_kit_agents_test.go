@@ -165,6 +165,43 @@ func deskKitSource(t *testing.T) {
 			t.Errorf("rec_pwclass prints the password field: %s", pr)
 		}
 	}
+	// sshd is run in one place, sshd_effective, only with -T -C, which is sshd's
+	// read-only test mode; sshd_effective is called in one place, under the test
+	// of SSHD_RUN; and only --check's main sets SSHD_RUN to 1.
+	sshdCmd := regexp.MustCompile(cmdPos + `(/usr/sbin/)?sshd(\s|$)`)
+	var sshdRuns []string
+	for _, line := range shell {
+		if sshdCmd.MatchString(line) || strings.Contains(line, "/usr/sbin/sshd") {
+			sshdRuns = append(sshdRuns, line)
+		}
+	}
+	wantSshd := `sshd_effective() { /usr/sbin/sshd -T -C "user=$1,host=desk-check,addr=192.0.2.1" 2>/dev/null; }`
+	if !slices.Equal(sshdRuns, []string{wantSshd}) {
+		t.Errorf("sshd is run in %q, want only %q", sshdRuns, wantSshd)
+	}
+	for i, line := range code {
+		if strings.Contains(line, "sshd_effective") && line != wantSshd {
+			if line != `rs_o=$(sshd_effective "$rs_a") || rs_o=` || code[i-1] != `if [ "$SSHD_RUN" = 1 ]; then` {
+				t.Errorf("sshd_effective is named in %q, which is not its one call under the SSHD_RUN test", line)
+			}
+		}
+	}
+	setRun := 0
+	for i, line := range code {
+		if strings.HasPrefix(line, "SSHD_RUN=") {
+			if line == "SSHD_RUN=1" {
+				setRun++
+				if code[i-1] != `say "$ME --check: reads only; creates, changes and starts nothing"` || !slices.Contains(code[:i], "check_main() {") {
+					t.Errorf("SSHD_RUN is set to 1 outside the start of check_main")
+				}
+			} else if line != "SSHD_RUN=0" {
+				t.Errorf("SSHD_RUN is set to %q", line)
+			}
+		}
+	}
+	if setRun != 1 {
+		t.Errorf("SSHD_RUN is set to 1 in %d places, want 1", setRun)
+	}
 	// The refusals by user number come after the argument parsing and before
 	// the first read: nothing before them touches the host or a fixture.
 	first := -1
@@ -280,9 +317,7 @@ func deskKitNoPrivateNames(t *testing.T) {
 		rel, _ := filepath.Rel(root(t), p)
 		for _, s := range []string{rel, string(data)} {
 			for _, re := range patterns {
-				// A key type such as sk-ssh-ed25519@openssh.com is a name, not an address.
-				text := strings.NewReplacer("sk-ssh-ed25519@openssh.com", "", "sk-ecdsa-sha2-nistp256@openssh.com", "").Replace(s)
-				if m := re.FindString(text); m != "" {
+				if m := re.FindString(s); m != "" {
 					t.Errorf("%s holds %q", rel, m)
 				}
 			}

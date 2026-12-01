@@ -1,4 +1,4 @@
 finding: DeskUIDIsServiceUID: line 2 of the desk map has user number 989, which the service account ataniqd has
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
 exit: 1

@@ -1,4 +1,4 @@
 finding: DeskSocketFolderMode: /run/ataniq/0123456789abcdef/desk has mode 755, not 0750
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
 exit: 1

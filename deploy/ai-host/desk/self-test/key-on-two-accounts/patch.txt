@@ -1,0 +1,30 @@
++ passwd ataniq-desk-spare:982:982:/usr/lib/ataniq/ataniq-desk
++ deskhome ataniq-desk-spare /var/empty/ataniq-desk
++ pwclass ataniq-desk-spare star
++ sshd ataniq-desk-spare forcecommand /usr/lib/ataniq/ataniq-desk
++ sshd ataniq-desk-spare authenticationmethods publickey
++ sshd ataniq-desk-spare pubkeyauthoptions verify-required
++ sshd ataniq-desk-spare pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
++ sshd ataniq-desk-spare authorizedkeyscommand none
++ sshd ataniq-desk-spare authorizedkeyscommanduser none
++ sshd ataniq-desk-spare authorizedprincipalsfile none
++ sshd ataniq-desk-spare authorizedprincipalscommand none
++ sshd ataniq-desk-spare trustedusercakeys none
++ sshd ataniq-desk-spare permituserenvironment no
++ sshd ataniq-desk-spare strictmodes yes
++ sshd ataniq-desk-spare maxsessions 1
++ sshd ataniq-desk-spare disableforwarding yes
++ sshd ataniq-desk-spare clientaliveinterval 15
++ sshd ataniq-desk-spare clientalivecountmax 2
++ sshd ataniq-desk-spare usepam yes
++ sshd ataniq-desk-spare authorizedkeysfile /etc/ssh/authorized_keys/%u
++ sshd ataniq-desk-spare permittunnel no
++ sshd ataniq-desk-spare permituserrc no
++ group ataniq-desk-spare:982:
+- group ataniq-desk:983:ataniq-desk-owner
++ group ataniq-desk:983:ataniq-desk-owner,ataniq-desk-spare
++ stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-spare
++ stat d 982 982 700 /var/lib/ataniq-desk/ataniq-desk-spare
++ sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 3 Match User ataniq-desk-spare
++ deskmap 3 982 ataniq-desk-spare desk:spare owner
++ keyline ataniq-desk-spare 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

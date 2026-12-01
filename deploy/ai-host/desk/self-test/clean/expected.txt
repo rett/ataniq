@@ -65,10 +65,31 @@
   | sockunit FileDescriptorName ataniq-desk
   | unit f /etc/systemd/system/ataniqd-desk.socket
   | unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket
+  | sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-owner
+  | sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk
+  | sshd ataniq-desk-owner authenticationmethods publickey
+  | sshd ataniq-desk-owner pubkeyauthoptions verify-required
+  | sshd ataniq-desk-owner pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
+  | sshd ataniq-desk-owner authorizedkeyscommand none
+  | sshd ataniq-desk-owner authorizedkeyscommanduser none
+  | sshd ataniq-desk-owner authorizedprincipalsfile none
+  | sshd ataniq-desk-owner authorizedprincipalscommand none
+  | sshd ataniq-desk-owner trustedusercakeys none
+  | sshd ataniq-desk-owner permituserenvironment no
+  | sshd ataniq-desk-owner strictmodes yes
+  | sshd ataniq-desk-owner maxsessions 1
+  | sshd ataniq-desk-owner disableforwarding yes
+  | sshd ataniq-desk-owner clientaliveinterval 15
+  | sshd ataniq-desk-owner clientalivecountmax 2
   | sshd ataniq-desk-owner usepam yes
-unjudged: this build has no judge of: sshd keys session kernel, so its clean result covers only what it judges
+  | sshd ataniq-desk-owner authorizedkeysfile /etc/ssh/authorized_keys/%u
+  | sshd ataniq-desk-owner permittunnel no
+  | sshd ataniq-desk-owner permituserrc no
+  | keyline ataniq-desk-owner 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  | keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+unjudged: this build has no judge of: session kernel, so its clean result covers only what it judges
 == shape of the listing
-check: 64 records, every one of a shape this check knows
+check: 85 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed, and the instance is named
 == accounts and groups (N4 section 5.1, N2 section 4.1)
@@ -83,7 +104,11 @@ check: the desk socket folder is root:ataniq-desk 0750, and the desk socket is m
 check: the desk map is a regular file of root, group ataniqd, mode 0640, in folders only root can write, and its text is what the daemon reads
 check: the desk map holds only lines of the grammar of the daemon, and each names a desk account
 check: desk.conf is a regular file root:root 0644 in folders only root can write, its text is what the desk binary reads, and it names this instance
+== the effective settings of sshd and the Match block (N4 sections 5.2 and 5.4)
+check: each desk account has a Match block of its own, and sshd's effective settings for it are the desk's
+== key lines (N4 sections 5.2 and 5.4)
+check: each key line is a security key that needs touch and PIN, with the desk's options and no others, on one desk account
 == summary
 findings: 0; stops: 0
-result: clean: the desk accounts hold on this host, as far as this check looks (judged: account, files)
+result: clean: the desk accounts hold on this host, as far as this check looks (judged: account, files, sshd, keys)
 exit: 0

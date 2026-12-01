@@ -64,4 +64,25 @@ sockunit SocketMode 0660
 sockunit FileDescriptorName ataniq-desk
 unit f /etc/systemd/system/ataniqd-desk.socket
 unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket
+sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-owner
+sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk
+sshd ataniq-desk-owner authenticationmethods publickey
+sshd ataniq-desk-owner pubkeyauthoptions verify-required
+sshd ataniq-desk-owner pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
+sshd ataniq-desk-owner authorizedkeyscommand none
+sshd ataniq-desk-owner authorizedkeyscommanduser none
+sshd ataniq-desk-owner authorizedprincipalsfile none
+sshd ataniq-desk-owner authorizedprincipalscommand none
+sshd ataniq-desk-owner trustedusercakeys none
+sshd ataniq-desk-owner permituserenvironment no
+sshd ataniq-desk-owner strictmodes yes
+sshd ataniq-desk-owner maxsessions 1
+sshd ataniq-desk-owner disableforwarding yes
+sshd ataniq-desk-owner clientaliveinterval 15
+sshd ataniq-desk-owner clientalivecountmax 2
 sshd ataniq-desk-owner usepam yes
+sshd ataniq-desk-owner authorizedkeysfile /etc/ssh/authorized_keys/%u
+sshd ataniq-desk-owner permittunnel no
+sshd ataniq-desk-owner permituserrc no
+keyline ataniq-desk-owner 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

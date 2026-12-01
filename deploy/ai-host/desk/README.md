@@ -47,7 +47,10 @@ Agents never run `--check`; they run only `--self-test`.
   class of each desk account's password field, never the field), the instance
   file of the launcher, the stat of each checked path and of every folder above
   it, the whole tree of each desk home, the desk map and `desk.conf` (their
-  lines, with comments left out), the socket unit and the system unit folders.
+  lines, with comments left out), the socket unit and the system unit folders,
+  `/etc/ssh/sshd_config` and its `sshd_config.d` (only the `Match` lines), the key
+  file of each desk account (only options, type and a digest of each key), and
+  sshd's effective settings for each desk account, from `sshd -T -C`.
 
 ## Steps
 
@@ -127,6 +130,30 @@ never clean (exit 3), whatever else it says.
   root can write, its text is what the desk binary reads, and it names this
   instance's desk socket and the daemon's user number, never a socket under the
   dev launch run folders.
+- **sshd's effective settings (N4 sections 5.2 and 5.4).** For each desk account
+  the check asks sshd for its effective settings (`sshd -T -C`, its read-only
+  test mode, with the account as the user and a documentation address, which the
+  account's `Match User` block does not look at) and keeps only the keys it
+  judges: the forced command is the desk binary; the only authentication method
+  is `publickey`; `verify-required` is among the public key options; the only
+  accepted algorithm is one security-key type; the keys command, the
+  principals file and command and the user CA keys are all `none`; `AcceptEnv`
+  is empty; `PermitUserEnvironment` is `no` and `StrictModes` is `yes` (global
+  settings); one session; forwarding disabled; the client alive interval is 15
+  and its count 2; the only keys file is the account's file in
+  `/etc/ssh/authorized_keys`; tunnels and the user rc file are off. A key that
+  the output lacks is the finding of that key. The sshd configuration has a
+  line `Match User` and the account's name, alone, in `sshd_config` or a
+  `sshd_config.d` file.
+- **The key lines (N4 sections 5.2 and 5.4).** Each line of a desk account's key
+  file has exactly the options `verify-required`, `restrict`, `pty` and
+  `command` naming the desk binary, a type that is the one security-key type
+  sshd accepts for the account, and never `no-touch-required`; no key is on two
+  desk accounts (the third hardware key gets an account of its own, so a key put
+  on the owner's account is found once it is on both). An account with a key file
+  and no key line yet is a note, `NoKeyLine`: at the first sitting the hardware
+  keys may not have arrived. Run the check again after the hardware-key sitting,
+  when no such note may remain.
 
 ## The listing
 
@@ -144,6 +171,9 @@ with `#` are ignored):
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
 | `deskconfsize BYTES`, `deskconf N TEXT` | the size of `desk.conf`, and its lines the same way (tabs and carriage returns kept, as the desk binary trims them) |
+| `sshdmatch PATH N TEXT` | line N of `/etc/ssh/sshd_config` or of a `sshd_config.d/*.conf` file whose first word is `Match` (in any case), with its blanks folded |
+| `sshd ACCOUNT KEY VALUE` | (no record holds an at sign: in these values, and in a key line's options and type, it is written as a plus sign) each key of sshd's effective settings for the account that the check keeps (all others are dropped: host keys, ciphers, listen addresses): `forcecommand`, `authenticationmethods`, `pubkeyauthoptions`, `pubkeyacceptedalgorithms`, `authorizedkeyscommand`, `authorizedkeyscommanduser`, `authorizedprincipalsfile`, `authorizedprincipalscommand`, `trustedusercakeys`, `acceptenv`, `permituserenvironment`, `strictmodes`, `maxsessions`, `disableforwarding`, `clientaliveinterval`, `clientalivecountmax`, `usepam`, `authorizedkeysfile`, `permittunnel`, `permituserrc`; `sshd ACCOUNT unavailable` when sshd failed or printed nothing |
+| `keyline ACCOUNT N OPTIONS TYPE BLOBSHA` | each key line of the account's key file: the options as written (`-` for none, a blank inside a quoted value shown as `?`), the key type, and the SHA-256 of the key's text; never the key and never its comment. `keybad ACCOUNT N` for a line that cannot be split |
 | `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit (an empty value as `-`) |
 | `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, or like its drop-in folder, in the system unit search paths, two levels down |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
@@ -210,6 +240,28 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 55. [N4 5.1] a desk account with no shadow entry (case `desk-account-has-password-missing`: `DeskAccountHasPassword`)
 56. [N4 5.1] a state folder of a desk account with a mode other than 0700 (case `desk-state-folder`: `DeskStateFolder`)
 57. [N4 5.1] the state folder that others can write (case `desk-state-parent-mode`: `DeskStateFolder`)
+58. [N4 5.4] no Match block for the desk account in the sshd configuration (case `sshd-match-missing`: `SshdMatchMissing`)
+59. [N4 5.4] sshd's effective ForceCommand not the desk binary (case `sshd-force-command`: `SshdForceCommand`)
+60. [N4 5.4] sshd's effective AuthenticationMethods not exactly publickey (case `sshd-authentication-methods`: `SshdAuthenticationMethods`)
+61. [N4 5.4] sshd's effective PubkeyAuthOptions without verify-required (case `sshd-verify-required`: `SshdVerifyRequired`)
+62. [N4 5.4] sshd's effective PubkeyAcceptedAlgorithms with more than one security-key type (case `sshd-algorithms`: `SshdAlgorithms`)
+63. [N4 5.4] sshd's effective AuthorizedKeysCommand not none (case `sshd-keys-command`: `SshdKeysCommand`)
+64. [N4 5.4] sshd's effective AuthorizedPrincipalsFile not none (case `sshd-principals-file`: `SshdPrincipalsFile`)
+65. [N4 5.4] sshd's effective TrustedUserCAKeys not none (case `sshd-user-ca-keys`: `SshdUserCAKeys`)
+66. [N4 5.4] a non-empty effective AcceptEnv (case `sshd-accept-env`: `SshdAcceptEnv`)
+67. [N4 5.4] PermitUserEnvironment not no (case `sshd-user-environment`: `SshdUserEnvironment`)
+68. [N4 5.4] StrictModes not yes (case `sshd-strict-modes`: `SshdStrictModes`)
+69. [N4 5.4] MaxSessions not 1 (case `sshd-max-sessions`: `SshdMaxSessions`)
+70. [N4 5.4] DisableForwarding not yes (case `sshd-forwarding`: `SshdForwarding`)
+71. [N4 5.4] ClientAliveInterval not 15 (or ClientAliveCountMax not 2) (case `sshd-client-alive`: `SshdClientAlive`)
+72. [N4 5.2] AuthorizedKeysFile not the one root-owned file of the account (case `sshd-keys-file`: `SshdKeysFile`)
+73. [N4 5.2] PermitTunnel not no (case `sshd-tunnel`: `SshdSessionOptions`)
+74. [N4 5.2] PermitUserRC not no (case `sshd-user-rc`: `SshdSessionOptions`)
+75. [N4 5.2] a key the effective settings do not list at all (fail closed) (case `sshd-missing-key`: `SshdMaxSessions`)
+76. [N4 5.4] a key line with no-touch-required (case `key-no-touch-required`: `KeyNoTouchRequired`)
+77. [N4 5.4] a key line of a type other than the security-key type sshd accepts (case `key-type`: `KeyType`)
+78. [N4 5.2] a key line without the options verify-required, restrict, pty and command exactly (case `key-options`: `KeyOptions`)
+79. [N4 5.4] the same key on two desk accounts (the third key never goes on the owner's account) (case `key-on-two-accounts`: `KeyOnTwoAccounts`)
 
 ## When the kit stops
 
@@ -221,6 +273,8 @@ see:
 3. [kit] the shadow file cannot be read (case `shadow-unreadable`: `UnreadableInput`)
 4. [kit] a listing line of a shape the check does not know (case `unparsed-line`: `UnparsedLine`)
 5. [kit] an account name twice in the account file (case `duplicate-name`: `UnparsedLine`)
+6. [kit] sshd gave no effective settings for a desk account (case `sshd-unavailable`: `SshdUnavailable`)
+7. [kit] a key line that cannot be split into options, a type and a key (case `key-line-unparsed`: `UnparsedLine`)
 
 ## What each finding means
 
@@ -362,23 +416,116 @@ launch left, and write `desk.conf` again with this instance's socket.
 a user number other than the daemon's. Write it again with the socket path the
 socket unit listens on and the daemon's user number.
 
+**30. SshdMatchMissing.** No line of the sshd configuration (`sshd_config`, or a
+`sshd_config.d` file) is exactly `Match User` and the account's name. Add the
+block for the account, as the install steps of N4 section 5.2 say. The check
+reads the text of the files; sshd's real answer is in the findings that follow.
+
+**31. SshdForceCommand.** sshd's effective `ForceCommand` for a desk account is
+absent or is not the desk binary. Set it in the account's `Match` block, so that
+every login runs the desk binary and nothing else.
+
+**32. SshdAuthenticationMethods.** sshd's effective `AuthenticationMethods` for a
+desk account is not exactly `publickey`. Set it in the account's `Match` block.
+
+**33. SshdVerifyRequired.** sshd's effective `PubkeyAuthOptions` for a desk
+account does not hold `verify-required`, so that a security key could log in
+without its PIN. Set it in the account's `Match` block.
+
+**34. SshdAlgorithms.** sshd's effective `PubkeyAcceptedAlgorithms` for a desk
+account is not exactly one security-key type (`sk-ssh-ed25519`, or
+`sk-ecdsa-sha2-nistp256` when the keys are ecdsa-sk, each with the suffix of the
+OpenSSH name, which the listing writes with a plus sign). Anything more
+lets a plain key, or a certificate, log in with no touch and no PIN. Set it in
+the account's `Match` block.
+
+**35. SshdKeysCommand.** sshd's effective `AuthorizedKeysCommand` for a desk
+account is not `none`, so a command could supply keys. Set it to `none` in the
+account's `Match` block.
+
+**36. SshdPrincipalsFile.** sshd's effective `AuthorizedPrincipalsFile` or
+`AuthorizedPrincipalsCommand` for a desk account is not `none`. Set both to `none`
+in the account's `Match` block.
+
+**37. SshdUserCAKeys.** sshd's effective `TrustedUserCAKeys` for a desk account is
+not `none`, so a user certificate could log in. Set it to `none` in the account's
+`Match` block (to verify at the sitting that the installed sshd accepts that
+inside a `Match` block).
+
+**38. SshdAcceptEnv.** sshd's effective `AcceptEnv` for a desk account is not
+empty, so the client could set environment variables. Give the account's `Match`
+block an empty `AcceptEnv`, which replaces any global list.
+
+**39. SshdUserEnvironment.** sshd's `PermitUserEnvironment` is not `no`. It is a
+global setting: set it in the main sshd configuration.
+
+**40. SshdStrictModes.** sshd's `StrictModes` is not `yes`. It is a global setting:
+set it in the main sshd configuration.
+
+**41. SshdMaxSessions.** sshd's effective `MaxSessions` for a desk account is not
+1. Set it in the account's `Match` block. (It stops multiplexing on one
+connection; it does not stop a second connection.)
+
+**42. SshdForwarding.** sshd's effective `DisableForwarding` for a desk account is
+not `yes`. Set it in the account's `Match` block.
+
+**43. SshdClientAlive.** sshd's effective `ClientAliveInterval` for a desk account
+is not 15, or its `ClientAliveCountMax` is not 2, so that a dead connection could
+hold the session. Set both in the account's `Match` block. (A stricter pair is a
+reviewed change of the kit.)
+
+**44. SshdKeysFile.** sshd's effective `AuthorizedKeysFile` for a desk account is
+not exactly `/etc/ssh/authorized_keys/%u`, the one file of root for the account.
+Set it in the account's `Match` block.
+
+**45. SshdSessionOptions.** sshd's effective `PermitTunnel` or `PermitUserRC` for a
+desk account is not `no`. Set both in the account's `Match` block.
+
+**46. KeyNoTouchRequired.** A key line of a desk account has the option
+`no-touch-required`, so that the key would work with no touch. Remove the line,
+and enroll the key again without the option.
+
+**47. KeyType.** A key line of a desk account has a key type other than the one
+security-key type sshd accepts for it. Replace the line with a key of that type.
+
+**48. KeyOptions.** A key line of a desk account does not have exactly the options
+`verify-required`, `restrict`, `pty` and `command` naming the desk binary, once
+each and nothing else. Write the line again with those options.
+
+**49. KeyOnTwoAccounts.** The same key is on two desk accounts. The third hardware
+key never goes on the owner's account: it gets an account of its own. Remove the
+key from one of the two.
+
 **58. InstanceUnknown (stop).** There is not exactly one instance file, so the
 check cannot name the desk socket's path. Put exactly one instance file in
 place, as the install steps say, and run the check again.
 
-**59. UnreadableInput (stop).** The check could not read or list something it
-needs, or could not read the password class of a desk account. Run it as root,
-and fix the path or file it names.
+**59. UnreadableInput (stop).** The check could not read a path it needs, or could
+not read the password class of a desk account. Run it as root, and fix the path
+or file it names.
 
 **60. UnparsedLine (stop).** A line of the listing has a shape the check does not
-know, or an account or group name is twice in its file. Read what the stop
-names, and run the check again from a copy of the script that you have compared
-with the reviewed hash.
+know, an account or group name is twice in its file, a key line cannot be split
+into options, a type and a key, or something could not be listed or read safely
+(an entry whose name has a blank or a character that cannot be printed, a file
+that could not be read). Read what the stop names, and run the check again from
+a copy of the script that you have compared with the reviewed hash.
+
+**61. SshdUnavailable (stop).** sshd gave no effective settings for a desk account:
+its test mode failed or printed nothing, so nothing of its settings can be
+judged. Run sshd's test mode by hand for the account to see why, fix the sshd
+configuration, and run the check again.
 
 ## Limits
 
 - The kit judges what the host's files and tools say, in one run. It cannot
-  tell which hardware key a public key is, and it does not read keys' comments.
+  tell which hardware key a public key is, and it does not read keys' comments:
+  key 3 is recognized only by its key appearing on two desk accounts.
+- The `Match` check reads the text of `sshd_config` and its `sshd_config.d`
+  files, not what sshd includes from elsewhere, and a `Match` line written in
+  any other form than one criterion and one name is not found. sshd's effective
+  settings are for one probe address; the desk's `Match` block names only the
+  user, so the address does not change them.
 
 ## Exit status
 

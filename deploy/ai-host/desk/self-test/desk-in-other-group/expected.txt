@@ -1,4 +1,4 @@
 finding: DeskInOtherGroup: ataniq-desk-owner is in the group agent, which is not its own or ataniq-desk
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
 exit: 1
