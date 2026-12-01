@@ -1,6 +1,18 @@
 - passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
++ passwd ataniq-desk-other:986:986:/usr/lib/ataniq/ataniq-desk
 - deskhome ataniq-desk-owner /var/empty/ataniq-desk
++ deskhome ataniq-desk-other /var/empty/ataniq-desk
 - pwclass ataniq-desk-owner star
++ pwclass ataniq-desk-other star
+- sshd ataniq-desk-owner usepam yes
++ sshd ataniq-desk-other usepam yes
 - group ataniq-desk-owner:986:
++ group ataniq-desk-other:986:
 - group ataniq-desk:983:ataniq-desk-owner
-+ group ataniq-desk:983:
++ group ataniq-desk:983:ataniq-desk-other
+- stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
++ stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-other
+- stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
++ stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-other
+- deskmap 2 986 ataniq-desk-owner desk:owner owner
++ deskmap 2 986 ataniq-desk-other desk:owner owner

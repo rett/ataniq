@@ -1,0 +1,1 @@
++ stat l 0 0 777 /var/empty/ataniq-desk/.profile

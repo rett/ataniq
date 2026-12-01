@@ -1,0 +1,9 @@
+- stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
++ stat missing - - - /etc/systemd/system/ataniqd-desk.socket
+- sockunit ListenStream /run/ataniq/0123456789abcdef/desk/desk.sock
+- sockunit SocketUser root
+- sockunit SocketGroup ataniq-desk
+- sockunit SocketMode 0660
+- sockunit FileDescriptorName ataniq-desk
+- unit f /etc/systemd/system/ataniqd-desk.socket
+- unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket

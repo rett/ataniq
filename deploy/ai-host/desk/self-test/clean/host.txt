@@ -1,5 +1,6 @@
 # A host that passes: one instance, the service accounts, and the desk
-# account with its group and its home.
+# account with its group, its home, its files, its socket, the desk map and
+# desk.conf.
 instance 0123456789abcdef
 passwd root:0:0:/bin/bash
 passwd daemon:1:1:/usr/bin/nologin
@@ -12,7 +13,6 @@ passwd ataniq-w01:987:987:/usr/bin/nologin
 passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
 deskhome ataniq-desk-owner /var/empty/ataniq-desk
 pwclass ataniq-desk-owner star
-sshd ataniq-desk-owner usepam yes
 group root:0:
 group daemon:1:
 group wheel:10:agent
@@ -26,3 +26,42 @@ group ataniq-desk-owner:986:
 group ataniq-homegate:985:ataniqd
 group ataniq-launch:984:ataniqd
 group ataniq-desk:983:ataniq-desk-owner
+stat d 0 0 755 /
+stat d 0 0 755 /etc
+stat d 0 0 755 /etc/ataniq
+stat f 0 0 644 /etc/ataniq/desk.conf
+stat f 0 989 640 /etc/ataniq/desks
+stat d 0 0 755 /etc/ssh
+stat d 0 0 755 /etc/ssh/authorized_keys
+stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
+stat d 0 0 755 /etc/systemd
+stat d 0 0 755 /etc/systemd/system
+stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
+stat d 0 0 755 /run
+stat d 0 0 755 /run/ataniq
+stat d 0 0 755 /run/ataniq/0123456789abcdef
+stat d 0 983 750 /run/ataniq/0123456789abcdef/desk
+stat s 0 983 660 /run/ataniq/0123456789abcdef/desk/desk.sock
+stat d 0 0 755 /var
+stat d 0 0 755 /var/empty
+stat d 0 0 755 /var/empty/ataniq-desk
+stat d 0 0 755 /var/lib
+stat d 0 0 755 /var/lib/ataniq-desk
+stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
+deskmapsize 61
+deskmapeof lf
+deskmapbad 0
+deskmap 1 #
+deskmap 2 986 ataniq-desk-owner desk:owner owner
+deskconfsize 94
+deskconf 1 #
+deskconf 2 socket=/run/ataniq/0123456789abcdef/desk/desk.sock
+deskconf 3 uid=989
+sockunit ListenStream /run/ataniq/0123456789abcdef/desk/desk.sock
+sockunit SocketUser root
+sockunit SocketGroup ataniq-desk
+sockunit SocketMode 0660
+sockunit FileDescriptorName ataniq-desk
+unit f /etc/systemd/system/ataniqd-desk.socket
+unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket
+sshd ataniq-desk-owner usepam yes

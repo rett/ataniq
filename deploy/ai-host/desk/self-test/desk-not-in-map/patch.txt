@@ -1,0 +1,9 @@
++ passwd ataniq-desk-spare:982:982:/usr/lib/ataniq/ataniq-desk
++ deskhome ataniq-desk-spare /var/empty/ataniq-desk
++ pwclass ataniq-desk-spare star
++ sshd ataniq-desk-spare usepam yes
++ group ataniq-desk-spare:982:
+- group ataniq-desk:983:ataniq-desk-owner
++ group ataniq-desk:983:ataniq-desk-owner,ataniq-desk-spare
++ stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-spare
++ stat d 982 982 700 /var/lib/ataniq-desk/ataniq-desk-spare

@@ -1,0 +1,4 @@
+finding: DotfileWritable: /var/empty/ataniq-desk/.profile is a link, and the check does not follow links
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files)
+exit: 1

@@ -1,0 +1,4 @@
+finding: DeskSocketNotFromManager: /run/ataniq/0123456789abcdef/desk/desk.sock has mode 666, not 0660
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files)
+exit: 1

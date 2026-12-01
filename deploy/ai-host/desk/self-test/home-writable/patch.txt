@@ -1,0 +1,2 @@
+- stat d 0 0 755 /var/empty/ataniq-desk
++ stat d 986 986 755 /var/empty/ataniq-desk

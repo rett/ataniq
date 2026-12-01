@@ -1,0 +1,4 @@
+finding: DesksMapWorldReadable: /etc/ataniq/desks can be read by others (mode 644)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files)
+exit: 1

@@ -11,12 +11,14 @@ package tests
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -42,7 +44,7 @@ var deskKitCases = []deskKitCase{
 	{"DeskShellIsAShell", "DeskShellIsAShell", false, []string{"desk-shell-is-a-shell"}},
 	{"LockedWithoutPam", "LockedWithoutPam", false, []string{"locked-without-pam"}},
 	{"DeskAccountHasPassword", "DeskAccountHasPassword", false, []string{"desk-account-has-password", "desk-account-has-password-missing"}},
-	{"DeskUIDIsServiceUID", "DeskUIDIsServiceUID", false, []string{"desk-uid-is-service-uid"}},
+	{"DeskUIDIsServiceUID", "DeskUIDIsServiceUID", false, []string{"desk-uid-is-service-uid", "desk-map-names-daemon-uid"}},
 	{"SharedAccount", "SharedAccount", false, []string{"shared-account", "shared-account-group"}},
 	{"DeskPrimaryGroup", "DeskPrimaryGroup", false, []string{"desk-primary-group-not-own"}},
 	{"DeskNotInDeskGroup", "DeskNotInDeskGroup", false, []string{"desk-not-in-desk-group"}},
@@ -51,6 +53,22 @@ var deskKitCases = []deskKitCase{
 	{"DeskInServiceGroup", "DeskInServiceGroup", false, []string{"desk-in-holder-group", "desk-in-workload-group", "desk-in-daemon-group", "desk-in-home-group"}},
 	{"DeskInSudoGroup", "DeskInSudoGroup", false, []string{"desk-in-sudo-group"}},
 	{"DeskInOtherGroup", "DeskInOtherGroup", false, []string{"desk-in-other-group"}},
+	{"KeyFileWritable", "KeyFileWritable", false, []string{"key-file-writable", "key-file-link", "key-file-missing", "key-file-folder-writable"}},
+	{"HomeWritable", "HomeWritable", false, []string{"home-writable", "home-folder-writable"}},
+	{"DotfileWritable", "DotfileWritable", false, []string{"dotfile-writable", "dotfile-link", "dotfile-group-writable"}},
+	{"DeskStateFolder", "DeskStateFolder", false, []string{"desk-state-folder", "desk-state-parent-mode"}},
+	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
+	{"DeskSocketFolderGroup", "DeskSocketFolderGroup", false, []string{"desk-socket-folder-group"}},
+	{"DeskSocketFolderMode", "DeskSocketFolderMode", false, []string{"desk-socket-folder-mode"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy"}},
+	{"DesksMapWorldReadable", "DesksMapWorldReadable", false, []string{"desks-map-world-readable", "desks-map-n4-mode"}},
+	{"DesksMapMode", "DesksMapMode", false, []string{"desks-map-root-group", "desks-map-link", "desks-map-group-writable"}},
+	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
+	{"DesksMapAccountMismatch", "DesksMapAccountMismatch", false, []string{"desks-map-uid-mismatch", "desk-not-in-map", "desks-map-owner-name"}},
+	{"DeskConfMode", "DeskConfMode", false, []string{"desk-conf-mode", "desk-conf-writable"}},
+	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar"}},
+	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket"}},
+	{"DeskConfTarget", "DeskConfTarget", false, []string{"desk-conf-wrong-socket", "desk-conf-wrong-uid"}},
 	{"InstanceUnknown", "InstanceUnknown", true, []string{"instance-none", "instance-many"}},
 	{"UnreadableInput", "UnreadableInput", true, []string{"shadow-unreadable"}},
 	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name"}},
@@ -220,6 +238,13 @@ func TestDeskKit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("DesksMapIs0640RootDaemonGroup", deskKitDesksMapIs0640RootDaemonGroup)
+	t.Run("DesksMapWorldReadableRefused", deskKitDesksMapWorldReadableRefused)
+	t.Run("DeskConfIs0644", deskKitDeskConfIs0644)
+	t.Run("DevSocketRefused", deskKitDevSocketRefused)
+	t.Run("AbsentSocketIsANote", deskKitAbsentSocketIsANote)
+	t.Run("DeskMapGrammarMatchesDaemon", deskKitDeskMapGrammarMatchesDaemon)
+	t.Run("DeskConfGrammarMatchesBroker", deskKitDeskConfGrammarMatchesBroker)
 	t.Run("TreeListing", deskKitTreeListing)
 	t.Run("TreeNeverPrintsSecrets", deskKitTreeNeverPrintsSecrets)
 	t.Run("TreeRefusesFilesystemRoot", deskKitTreeRefusesFilesystemRoot)
@@ -583,9 +608,54 @@ const (
 	deskKitLockedHash = "!$6$lockedsalt$FAKELOCKEDHASHTEXT"
 )
 
+// deskKitSockAt makes a unix socket in the tree with the given mode; it lives
+// until the test ends.
+func deskKitSockAt(tr *deskKitTree, p string, mode os.FileMode) {
+	tr.t.Helper()
+	deskKitDirAt(tr, filepath.Dir(p), 0o755)
+	l, err := net.Listen("unix", deskKitPath(tr, p))
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	tr.t.Cleanup(func() { l.Close() })
+	if err := os.Chmod(deskKitPath(tr, p), mode); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+// deskKitLinkAt makes a link in the tree.
+func deskKitLinkAt(tr *deskKitTree, target, p string) {
+	tr.t.Helper()
+	deskKitDirAt(tr, filepath.Dir(p), 0o755)
+	if err := os.Symlink(target, deskKitPath(tr, p)); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+// deskKitModeOctal is the mode as stat -c %a writes it: the permission bits
+// and the setuid, setgid and sticky bits, in octal.
+func deskKitModeOctal(m os.FileMode) string {
+	v := uint32(m.Perm())
+	if m&os.ModeSetuid != 0 {
+		v |= 0o4000
+	}
+	if m&os.ModeSetgid != 0 {
+		v |= 0o2000
+	}
+	if m&os.ModeSticky != 0 {
+		v |= 0o1000
+	}
+	return fmt.Sprintf("%o", v)
+}
+
+const deskKitUnitText = "[Unit]\nDescription=x\n\n[Socket]\nListenStream=/run/ataniq/" + deskKitInst + "/desk/desk.sock\nSocketUser=root\nSocketGroup = ataniq-desk\nSocketMode=\n\n[Install]\nWantedBy=sockets.target\nSocketMode=0600\n"
+
 // deskKitFill makes the tree the listing tests read: accounts (with a comment
 // and a home folder that must not be printed, but a desk account's), a shadow
-// file with fake hashes, groups and the instance file.
+// file with fake hashes, groups, the instance file, the desk map and
+// desk.conf, the desk folder with a socket, a home with a dotfile, a deep file
+// and a link, the state folders, key files, and the socket unit with its
+// links, drop-in folder and a copy in a folder systemd reads first.
 func deskKitFill(tr *deskKitTree) {
 	deskKitFileAt(tr, "etc/passwd", "root:x:0:0:Private Person,,,:/home/someone/root:/bin/bash\n"+
 		"agent:x:1000:1000:Private Person,,,:/home/someone:/bin/bash\n"+
@@ -598,6 +668,21 @@ func deskKitFill(tr *deskKitTree) {
 		"ataniq-desk-spare:"+deskKitLockedHash+":19000::::::\n", 0o600)
 	deskKitFileAt(tr, "etc/group", "root:x:0:\nagent:x:1000:\nataniqd:x:989:\nataniq-desk-owner:x:986:\nataniq-desk:x:983:ataniq-desk-owner,ataniq-desk-spare\n", 0o644)
 	deskKitFileAt(tr, "etc/ataniq/launcher/instances/"+deskKitInst+".conf", "authority "+deskKitInst+strings.Repeat("0", 48)+"\n", 0o644)
+	deskKitFileAt(tr, "etc/ataniq/desks", "# A private comment\n986 ataniq-desk-owner desk:owner owner\n\n", 0o640)
+	deskKitFileAt(tr, "etc/ataniq/desk.conf", "# A private comment\n  socket = /run/ataniq/"+deskKitInst+"/desk/desk.sock  \n\nuid=989\n", 0o644)
+	deskKitDirAt(tr, "run/ataniq/"+deskKitInst+"/desk", 0o750)
+	deskKitSockAt(tr, "run/ataniq/"+deskKitInst+"/desk/desk.sock", 0o660)
+	deskKitDirAt(tr, "var/lib/ataniq-desk/ataniq-desk-owner", 0o700)
+	deskKitFileAt(tr, "etc/ssh/authorized_keys/ataniq-desk-owner", "# a comment\n", 0o644)
+	deskKitFileAt(tr, "etc/ssh/authorized_keys/ataniq-desk-spare", "", 0o644)
+	deskKitFileAt(tr, "var/empty/ataniq-desk/.bashrc", "x", 0o664)
+	deskKitFileAt(tr, "var/empty/ataniq-desk/sub/deep/er/file", "x", 0o644)
+	deskKitLinkAt(tr, "/etc/passwd", "var/empty/ataniq-desk/.profile")
+	deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", deskKitUnitText, 0o644)
+	deskKitLinkAt(tr, "/etc/systemd/system/ataniqd-desk.socket", "etc/systemd/system/sockets.target.wants/ataniqd-desk.socket")
+	deskKitDirAt(tr, "etc/systemd/system/ataniqd-desk.socket.d", 0o755)
+	deskKitFileAt(tr, "run/systemd/system.control/ataniqd-desk.socket", "[Socket]\n", 0o644)
+	deskKitFileAt(tr, "etc/systemd/system/other.socket", "[Socket]\n", 0o644)
 }
 
 // deskKitListing runs --tree on the tree and returns its text and lines.
@@ -621,13 +706,72 @@ func deskKitWant(t *testing.T, lines []string, want ...string) {
 	}
 }
 
-// The tree listing is the listing --check would make if the tree were /: the
-// records say what the tree holds, and only the home of a desk account is
-// named among the passwd fields it leaves out.
+// The tree listing is the listing --check would make if the tree were /: its
+// stat records agree with os.Lstat and a link is not followed, every ancestor
+// of a listed path is listed, and the other records say what the tree holds,
+// leaving out what is private (a comment of the desk map or of desk.conf, the
+// comment of an account, a home that is not a desk account's).
 func deskKitTreeListing(t *testing.T) {
 	tr := deskKitNewTree(t)
 	deskKitFill(tr)
-	_, lines := deskKitListing(t, tr)
+	out, lines := deskKitListing(t, tr)
+	paths := map[string]bool{}
+	for _, l := range lines {
+		f := strings.SplitN(l, " ", 6)
+		if f[0] != "stat" {
+			continue
+		}
+		paths[f[5]] = true
+		if f[1] == "missing" {
+			if _, err := os.Lstat(deskKitPath(tr, f[5])); err == nil {
+				t.Errorf("%s: listed as missing, and it is there", f[5])
+			}
+			continue
+		}
+		info, err := os.Lstat(deskKitPath(tr, f[5]))
+		if err != nil {
+			t.Errorf("%s: %v", f[5], err)
+			continue
+		}
+		sys := info.Sys().(*syscall.Stat_t)
+		kind := "o"
+		switch m := info.Mode(); {
+		case m.IsDir():
+			kind = "d"
+		case m&os.ModeSymlink != 0:
+			kind = "l"
+		case m&os.ModeSocket != 0:
+			kind = "s"
+		case m.IsRegular():
+			kind = "f"
+		}
+		want := fmt.Sprintf("%s %d %d %s", kind, sys.Uid, sys.Gid, deskKitModeOctal(info.Mode()))
+		if got := strings.Join(f[1:5], " "); got != want {
+			t.Errorf("%s: listed %q, Lstat says %q", f[5], got, want)
+		}
+	}
+	for p := range paths {
+		for d := filepath.Dir(p); d != "/"; d = filepath.Dir(d) {
+			if !paths[d] {
+				t.Errorf("%s is listed, but not its folder %s", p, d)
+			}
+		}
+	}
+	for _, p := range []string{
+		"/", "/etc/ataniq/desks", "/etc/ataniq/desk.conf", "/etc/systemd/system/ataniqd-desk.socket",
+		"/run/ataniq/" + deskKitInst + "/desk", "/run/ataniq/" + deskKitInst + "/desk/desk.sock",
+		"/var/lib/ataniq-desk", "/var/lib/ataniq-desk/ataniq-desk-owner", "/var/lib/ataniq-desk/ataniq-desk-spare",
+		"/etc/ssh/authorized_keys/ataniq-desk-owner", "/etc/ssh/authorized_keys/ataniq-desk-spare",
+		"/var/empty/ataniq-desk", "/var/empty/ataniq-desk/.bashrc", "/var/empty/ataniq-desk/.profile",
+		"/var/empty/ataniq-desk/sub/deep/er/file",
+	} {
+		if !paths[p] {
+			t.Errorf("no stat record for %s", p)
+		}
+	}
+	if !strings.Contains(out, "stat l ") || !strings.Contains(out, " /var/empty/ataniq-desk/.profile\n") {
+		t.Errorf("the link in the home is not listed as a link")
+	}
 	deskKitWant(t, lines,
 		"instance "+deskKitInst,
 		"passwd root:0:0:/bin/bash",
@@ -637,10 +781,27 @@ func deskKitTreeListing(t *testing.T) {
 		"deskhome ataniq-desk-spare /var/empty/ataniq-desk",
 		"pwclass ataniq-desk-owner star", "pwclass ataniq-desk-spare hash",
 		"group ataniq-desk:983:ataniq-desk-owner,ataniq-desk-spare",
+		"deskmapsize 60", "deskmapeof lf", "deskmapbad 0",
+		"deskmap 1 #", "deskmap 2 986 ataniq-desk-owner desk:owner owner", "deskmap 3 ",
+		"deskconfsize 86",
+		"deskconf 1 #", "deskconf 2   socket = /run/ataniq/"+deskKitInst+"/desk/desk.sock  ", "deskconf 3", "deskconf 4 uid=989",
+		"sockunit ListenStream /run/ataniq/"+deskKitInst+"/desk/desk.sock", "sockunit SocketUser root", "sockunit SocketGroup ataniq-desk", "sockunit SocketMode -",
+		"unit f /etc/systemd/system/ataniqd-desk.socket",
+		"unit d /etc/systemd/system/ataniqd-desk.socket.d",
+		"unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket",
+		"unit f /run/systemd/system.control/ataniqd-desk.socket",
 	)
 	for _, l := range lines {
 		if strings.HasPrefix(l, "deskhome ") && !strings.Contains(l, "ataniq-desk-") {
 			t.Errorf("a home that is not a desk account's: %s", l)
+		}
+		if strings.Contains(l, "other.socket") {
+			t.Errorf("a unit that is not the desk socket's: %s", l)
+		}
+	}
+	for _, bad := range []string{"A private comment", "sockunit SocketMode 0600", "WantedBy"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the listing holds %q", bad)
 		}
 	}
 }
@@ -651,7 +812,7 @@ func deskKitTreeNeverPrintsSecrets(t *testing.T) {
 	tr := deskKitNewTree(t)
 	deskKitFill(tr)
 	out, lines := deskKitListing(t, tr)
-	for _, bad := range []string{deskKitFakeHash, deskKitLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999", "Private Person", "/home/someone", "/var/lib/ataniqd"} {
+	for _, bad := range []string{deskKitFakeHash, deskKitLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999", "Private Person", "/home/someone", "/var/lib/ataniqd", "A private comment"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("the listing holds %q:\n%s", bad, out)
 		}
@@ -687,5 +848,271 @@ func deskKitTreeRefusesFilesystemRoot(t *testing.T) {
 	out, code := deskKitRun(t, "--self-test", "--fixtures", "/")
 	if code != 2 || !strings.Contains(out, "--fixtures must not be the filesystem root") {
 		t.Errorf("--fixtures /: exit %d\n%s", code, out)
+	}
+}
+
+// --- the named checks of the files ------------------------------------------
+
+// deskKitCleanHost returns the clean listing.
+func deskKitCleanHost(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), deskKitDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// deskKitJudge writes a listing as the host.txt of a case folder of the test's
+// own and runs the self-test on it.
+func deskKitJudge(t *testing.T, listing string) (string, int) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "host.txt"), []byte(listing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return deskKitRun(t, "--self-test", "--fixtures", dir)
+}
+
+// deskKitSplice returns the listing without the lines whose first word is one
+// of drop, and with the lines add after them.
+func deskKitSplice(listing string, drop []string, add []string) string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimSuffix(listing, "\n"), "\n") {
+		if w, _, _ := strings.Cut(l, " "); !slices.Contains(drop, w) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(append(out, add...), "\n") + "\n"
+}
+
+// deskKitCaseKinds checks that the cases run with the exit status and trip
+// exactly the kind.
+func deskKitCaseKinds(t *testing.T, kind string, cases ...string) {
+	t.Helper()
+	deskKitUnprivileged(t)
+	for _, c := range cases {
+		out, code := deskKitCaseRun(t, c)
+		if code != 1 || !slices.Equal(deskKitKinds(out), []string{kind}) {
+			t.Errorf("%s: exit %d, kinds %v, want 1 and only %s\n%s", c, code, deskKitKinds(out), kind, out)
+		}
+	}
+}
+
+// The desk map is root:ataniqd 0640: the clean listing says so and passes, and
+// a map of root:root 0640 is refused as a mode, nothing else.
+func deskKitDesksMapIs0640RootDaemonGroup(t *testing.T) {
+	deskKitUnprivileged(t)
+	clean := deskKitCleanHost(t)
+	for _, want := range []string{"\nstat f 0 989 640 /etc/ataniq/desks\n", "\ngroup ataniqd:989:\n"} {
+		if !strings.Contains(clean, want) {
+			t.Errorf("the clean listing lacks %q", want)
+		}
+	}
+	if out, code := deskKitCaseRun(t, "clean"); code != 0 {
+		t.Errorf("the clean case: exit %d\n%s", code, out)
+	}
+	deskKitCaseKinds(t, "DesksMapMode", "desks-map-root-group")
+}
+
+// A desk map that others can read is refused as that, whatever else it is: the
+// layout's mode, and not N4's older root:root 0644.
+func deskKitDesksMapWorldReadableRefused(t *testing.T) {
+	deskKitCaseKinds(t, "DesksMapWorldReadable", "desks-map-world-readable", "desks-map-n4-mode")
+}
+
+// desk.conf is root:root 0644, which the desk binary, running as the desk
+// account, can read: the clean listing says so and passes, and a group-only
+// mode or a group-writable one is refused as a mode of that file.
+func deskKitDeskConfIs0644(t *testing.T) {
+	deskKitUnprivileged(t)
+	if !strings.Contains(deskKitCleanHost(t), "\nstat f 0 0 644 /etc/ataniq/desk.conf\n") {
+		t.Error("the clean listing does not say desk.conf is root:root 0644")
+	}
+	if out, code := deskKitCaseRun(t, "clean"); code != 0 {
+		t.Errorf("the clean case: exit %d\n%s", code, out)
+	}
+	deskKitCaseKinds(t, "DeskConfMode", "desk-conf-mode", "desk-conf-writable")
+}
+
+// A desk.conf that names a socket under a dev launch run folder is refused as
+// dev residue, for the socket of the case and for each dev run folder of the
+// layout of the dev build.
+func deskKitDevSocketRefused(t *testing.T) {
+	deskKitUnprivileged(t)
+	deskKitCaseKinds(t, "DeskConfDevSocket", "desk-conf-dev-socket")
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	clean := deskKitCleanHost(t)
+	const line = "deskconf 2 socket=/run/ataniq/" + deskKitInst + "/desk/desk.sock"
+	if !strings.Contains(clean, "\n"+line+"\n") {
+		t.Fatalf("the clean listing lacks %q", line)
+	}
+	for _, f := range []string{"InstanceRun", "HomeGate", "LauncherRun", "LauncherSock"} {
+		if dev[f] == "" {
+			t.Fatalf("the dev layout has no %s", f)
+		}
+		host := strings.Replace(clean, line, "deskconf 2 socket="+dev[f]+"/"+deskKitInst+"/desk/desk.sock", 1)
+		out, code := deskKitJudge(t, host)
+		if code != 1 || !slices.Equal(deskKitKinds(out), []string{"DeskConfDevSocket"}) {
+			t.Errorf("%s: exit %d, kinds %v\n%s", f, code, deskKitKinds(out), out)
+		}
+	}
+}
+
+// An absent desk socket is a note, not a finding: it appears when the socket
+// unit first listens.
+func deskKitAbsentSocketIsANote(t *testing.T) {
+	deskKitUnprivileged(t)
+	dir := t.TempDir()
+	patch := "- stat s 0 983 660 /run/ataniq/" + deskKitInst + "/desk/desk.sock\n+ stat missing - - - /run/ataniq/" + deskKitInst + "/desk/desk.sock\n"
+	if err := os.WriteFile(filepath.Join(dir, "patch.txt"), []byte(patch), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := deskKitRun(t, "--self-test", "--fixtures", dir)
+	if code != 0 || !strings.Contains(out, "\nnote: /run/ataniq/"+deskKitInst+"/desk/desk.sock is not there yet: it appears when the socket unit first listens\n") || len(deskKitKinds(out)) != 0 {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// deskKitTreeRecords returns the lines of the tree's listing whose first word
+// is one of words, for a tree that holds only the file rel with the data.
+func deskKitTreeRecords(t *testing.T, rel, data string, words ...string) []string {
+	t.Helper()
+	tr := deskKitNewTree(t)
+	deskKitFileAt(tr, rel, data, 0o640)
+	_, lines := deskKitListing(t, tr)
+	var out []string
+	for _, l := range lines {
+		if w, _, _ := strings.Cut(l, " "); slices.Contains(words, w) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// deskKitMapEntries returns n valid, distinct desk map lines.
+func deskKitMapEntries(n int) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "%d ataniq-desk-n%d desk:n%d owner\n", 2000+i, i, i)
+	}
+	return b.String()
+}
+
+// The listing of a desk map file is judged as the daemon's ParseDeskMap judges
+// the file: the corpus is written from its rules and the cases of its test, and
+// each file is made into a listing by the collector (--tree) and then judged;
+// the kit says DesksMapGrammar exactly when the daemon would refuse the file.
+func deskKitDeskMapGrammarMatchesDaemon(t *testing.T) {
+	deskKitUnprivileged(t)
+	const ok = "986 ataniq-desk-owner desk:owner owner\n"
+	corpus := []struct {
+		name   string
+		text   string
+		refuse bool
+	}{
+		{"one entry", ok, false},
+		{"comments and blank lines", "# a comment\n\n" + ok + "# another\n", false},
+		{"account of one byte", "1 a desk:o owner\n", false},
+		{"account of 32 bytes", "1 a" + strings.Repeat("b", 31) + " desk:o owner\n", false},
+		{"inner dash and digits in the name", "1 a desk:my-desk-2 owner\n", false},
+		{"uid 4294967294", "4294967294 a desk:o owner\n", false},
+		{"uid 1", "1 a desk:o owner\n", false},
+		{"leading-zero uid", "0986 ataniq-desk-owner desk:owner owner\n", true},
+		{"uid 0", "0 a desk:o owner\n", true},
+		{"uid 4294967295", "4294967295 a desk:o owner\n", true},
+		{"uid with a sign", "+986 a desk:o owner\n", true},
+		{"account of 33 bytes", "1 a" + strings.Repeat("b", 32) + " desk:o owner\n", true},
+		{"upper-case account", "1 Account desk:o owner\n", true},
+		{"account that starts with a digit", "1 9a desk:o owner\n", true},
+		{"upper-case name", "1 a desk:Owner owner\n", true},
+		{"name that ends with a dash", "1 a desk:owner- owner\n", true},
+		{"name that starts with a dash", "1 a desk:-owner owner\n", true},
+		{"name of 33 bytes", "1 a desk:" + strings.Repeat("b", 33) + " owner\n", true},
+		{"no desk: prefix", "1 a owner owner\n", true},
+		{"two spaces", "986  ataniq-desk-owner desk:owner owner\n", true},
+		{"a tab", "986\tataniq-desk-owner desk:owner owner\n", true},
+		{"a leading space", " " + ok, true},
+		{"a line of one space", ok + " \n", true},
+		{"a fifth field", "986 ataniq-desk-owner desk:owner owner extra\n", true},
+		{"three fields", "986 ataniq-desk-owner desk:owner\n", true},
+		{"role admin", "986 ataniq-desk-owner desk:owner admin\n", true},
+		{"no final line feed", strings.TrimSuffix(ok, "\n"), true},
+		{"a carriage return", "986 ataniq-desk-owner desk:owner owner\r\n", true},
+		{"byte 0x7f", "# a\x7f\n" + ok, true},
+		{"a non-ASCII byte in a comment", "# caf\xc3\xa9\n" + ok, true},
+		{"a repeated uid", ok + "986 other desk:other owner\n", true},
+		{"a repeated account", ok + "987 ataniq-desk-owner desk:other owner\n", true},
+		{"a repeated name", ok + "987 other desk:owner owner\n", true},
+		{"64 entries", deskKitMapEntries(64), false},
+		{"65 entries", deskKitMapEntries(65), true},
+		{"an empty file", "", true},
+		{"comments only", "# one\n# two\n\n", true},
+		{"over 16 KiB", ok + "# " + strings.Repeat("x", 16384) + "\n", true},
+		{"16 KiB exactly", ok + "# " + strings.Repeat("x", 16384-len(ok)-3) + "\n", false},
+	}
+	clean := deskKitCleanHost(t)
+	drop := []string{"deskmap", "deskmapsize", "deskmapeof", "deskmapbad"}
+	for _, c := range corpus {
+		records := deskKitTreeRecords(t, "etc/ataniq/desks", c.text, drop...)
+		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))
+		got := slices.Contains(deskKitKinds(out), "DesksMapGrammar")
+		if got != c.refuse {
+			t.Errorf("%s: the kit says refuse=%v, the daemon says %v\n%s", c.name, got, c.refuse, out)
+		}
+	}
+}
+
+// The listing of desk.conf is judged as the desk binary's parseConf and
+// readConf judge the file, in the same way: the kit says DeskConfGrammar
+// exactly when the broker would refuse the file.
+func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
+	deskKitUnprivileged(t)
+	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
+	corpus := []struct {
+		name   string
+		text   string
+		refuse bool
+	}{
+		{"socket and uid", "socket=" + sock + "\nuid=989\n", false},
+		{"spaces around the equals sign", "socket = " + sock + "\nuid\t=\t989\n", false},
+		{"comments, blank lines and an indented comment", "# a\n\n   # b\nsocket=" + sock + "\nuid=989\n", false},
+		{"carriage returns", "socket=" + sock + "\r\nuid=989\r\n", false},
+		{"no final line feed", "socket=" + sock + "\nuid=989", false},
+		{"uid with a leading zero", "socket=" + sock + "\nuid=0989\n", false},
+		{"uid 4294967295", "socket=" + sock + "\nuid=4294967295\n", false},
+		{"a path of 107 bytes", "socket=/" + strings.Repeat("a", 106) + "\nuid=989\n", false},
+		{"a path with an equals sign", "socket=/run/a=b\nuid=989\n", false},
+		{"an unknown key", "socket=" + sock + "\nuid=989\nowner=1\n", true},
+		{"a key twice", "socket=" + sock + "\nsocket=" + sock + "\nuid=989\n", true},
+		{"uid twice", "socket=" + sock + "\nuid=989\nuid=989\n", true},
+		{"a line with no equals sign", "socket=" + sock + "\nuid=989\nsocket\n", true},
+		{"uid 0", "socket=" + sock + "\nuid=0\n", true},
+		{"uid of zeros", "socket=" + sock + "\nuid=000\n", true},
+		{"uid over 32 bits", "socket=" + sock + "\nuid=4294967296\n", true},
+		{"uid with a sign", "socket=" + sock + "\nuid=+989\n", true},
+		{"uid that is not a number", "socket=" + sock + "\nuid=abc\n", true},
+		{"a relative socket", "socket=run/desk.sock\nuid=989\n", true},
+		{"a dot-dot element", "socket=/run/../desk.sock\nuid=989\n", true},
+		{"a dot element", "socket=/run/./desk.sock\nuid=989\n", true},
+		{"an empty element", "socket=/run//desk.sock\nuid=989\n", true},
+		{"a trailing slash", "socket=/run/desk/\nuid=989\n", true},
+		{"the root alone", "socket=/\nuid=989\n", true},
+		{"an empty socket", "socket=\nuid=989\n", true},
+		{"a path of 108 bytes", "socket=/" + strings.Repeat("a", 107) + "\nuid=989\n", true},
+		{"no uid", "socket=" + sock + "\n", true},
+		{"no socket", "uid=989\n", true},
+		{"an empty file", "", true},
+		{"over 4 KiB", "# " + strings.Repeat("x", 4096) + "\nsocket=" + sock + "\nuid=989\n", true},
+	}
+	clean := deskKitCleanHost(t)
+	drop := []string{"deskconf", "deskconfsize"}
+	for _, c := range corpus {
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
+		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))
+		got := slices.Contains(deskKitKinds(out), "DeskConfGrammar")
+		if got != c.refuse {
+			t.Errorf("%s: the kit says refuse=%v, the broker says %v\n%s", c.name, got, c.refuse, out)
+		}
 	}
 }

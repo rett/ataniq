@@ -1,4 +1,4 @@
 stop: UnparsedLine: agent is twice in /etc/passwd
 findings: 0; stops: 1
-result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account)
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account, files)
 exit: 3

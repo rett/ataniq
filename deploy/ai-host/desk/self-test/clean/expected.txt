@@ -1,6 +1,7 @@
 == listing
   | # A host that passes: one instance, the service accounts, and the desk
-  | # account with its group and its home.
+  | # account with its group, its home, its files, its socket, the desk map and
+  | # desk.conf.
   | instance 0123456789abcdef
   | passwd root:0:0:/bin/bash
   | passwd daemon:1:1:/usr/bin/nologin
@@ -13,7 +14,6 @@
   | passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
   | deskhome ataniq-desk-owner /var/empty/ataniq-desk
   | pwclass ataniq-desk-owner star
-  | sshd ataniq-desk-owner usepam yes
   | group root:0:
   | group daemon:1:
   | group wheel:10:agent
@@ -27,15 +27,63 @@
   | group ataniq-homegate:985:ataniqd
   | group ataniq-launch:984:ataniqd
   | group ataniq-desk:983:ataniq-desk-owner
-unjudged: this build has no judge of: files sshd keys session kernel, so its clean result covers only what it judges
+  | stat d 0 0 755 /
+  | stat d 0 0 755 /etc
+  | stat d 0 0 755 /etc/ataniq
+  | stat f 0 0 644 /etc/ataniq/desk.conf
+  | stat f 0 989 640 /etc/ataniq/desks
+  | stat d 0 0 755 /etc/ssh
+  | stat d 0 0 755 /etc/ssh/authorized_keys
+  | stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
+  | stat d 0 0 755 /etc/systemd
+  | stat d 0 0 755 /etc/systemd/system
+  | stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
+  | stat d 0 0 755 /run
+  | stat d 0 0 755 /run/ataniq
+  | stat d 0 0 755 /run/ataniq/0123456789abcdef
+  | stat d 0 983 750 /run/ataniq/0123456789abcdef/desk
+  | stat s 0 983 660 /run/ataniq/0123456789abcdef/desk/desk.sock
+  | stat d 0 0 755 /var
+  | stat d 0 0 755 /var/empty
+  | stat d 0 0 755 /var/empty/ataniq-desk
+  | stat d 0 0 755 /var/lib
+  | stat d 0 0 755 /var/lib/ataniq-desk
+  | stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
+  | deskmapsize 61
+  | deskmapeof lf
+  | deskmapbad 0
+  | deskmap 1 #
+  | deskmap 2 986 ataniq-desk-owner desk:owner owner
+  | deskconfsize 94
+  | deskconf 1 #
+  | deskconf 2 socket=/run/ataniq/0123456789abcdef/desk/desk.sock
+  | deskconf 3 uid=989
+  | sockunit ListenStream /run/ataniq/0123456789abcdef/desk/desk.sock
+  | sockunit SocketUser root
+  | sockunit SocketGroup ataniq-desk
+  | sockunit SocketMode 0660
+  | sockunit FileDescriptorName ataniq-desk
+  | unit f /etc/systemd/system/ataniqd-desk.socket
+  | unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket
+  | sshd ataniq-desk-owner usepam yes
+unjudged: this build has no judge of: sshd keys session kernel, so its clean result covers only what it judges
 == shape of the listing
-check: 26 records, every one of a shape this check knows
+check: 64 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed, and the instance is named
 == accounts and groups (N4 section 5.1, N2 section 4.1)
 check: the desk owner account exists
 check: each desk account: shell /usr/lib/ataniq/ataniq-desk, no password, a user number of its own, its own group, the desk group and no other
+check: no line of the desk map has the user number of a service account
+== files, folders, sockets, the desk map and desk.conf (N4 section 5.4, N2 sections 4.1 to 4.3 and 6)
+check: each desk account has its key file: a regular file of root, mode 0644, in folders only root can write
+check: each desk home is a root-owned folder nobody else can write, and holds nothing the desk account can write
+check: the desk state folder is root:root 0755, and each desk account has its own folder in it, mode 0700
+check: the desk socket folder is root:ataniq-desk 0750, and the desk socket is made by the system manager
+check: the desk map is a regular file of root, group ataniqd, mode 0640, in folders only root can write, and its text is what the daemon reads
+check: the desk map holds only lines of the grammar of the daemon, and each names a desk account
+check: desk.conf is a regular file root:root 0644 in folders only root can write, its text is what the desk binary reads, and it names this instance
 == summary
 findings: 0; stops: 0
-result: clean: the desk accounts hold on this host, as far as this check looks (judged: account)
+result: clean: the desk accounts hold on this host, as far as this check looks (judged: account, files)
 exit: 0

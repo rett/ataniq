@@ -1,2 +1,6 @@
 - passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
 + passwd ataniq-desk-owner:988:986:/usr/lib/ataniq/ataniq-desk
+- deskmap 2 986 ataniq-desk-owner desk:owner owner
++ deskmap 2 988 ataniq-desk-owner desk:owner owner
+- stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
++ stat d 988 986 700 /var/lib/ataniq-desk/ataniq-desk-owner

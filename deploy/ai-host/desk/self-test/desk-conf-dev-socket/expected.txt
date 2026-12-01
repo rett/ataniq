@@ -1,0 +1,4 @@
+finding: DeskConfDevSocket: desk.conf names the socket /run/ataniq-devlaunch-instance/0123456789abcdef/desk/desk.sock, under /run/ataniq-devlaunch-, which is a dev launch folder: remove what the dev launch left
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files)
+exit: 1

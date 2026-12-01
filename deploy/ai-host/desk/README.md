@@ -45,7 +45,9 @@ Agents never run `--check`; they run only `--self-test`.
   and runs on Linux only.
 - **Know what it reads.** `/etc/passwd`, `/etc/group`, `/etc/shadow` (only the
   class of each desk account's password field, never the field), the instance
-  file of the launcher, and the home folder of each desk account.
+  file of the launcher, the stat of each checked path and of every folder above
+  it, the whole tree of each desk home, the desk map and `desk.conf` (their
+  lines, with comments left out), the socket unit and the system unit folders.
 
 ## Steps
 
@@ -105,6 +107,26 @@ never clean (exit 3), whatever else it says.
   primary group, membership of the desk group, and no other group: not the
   launch or home gate group, not a service account's group, not `wheel`, `sudo`
   or `admin`, not a lead's.
+- **The files (N4 section 5.4, N2 sections 4.1, 4.2, 4.3 and 6).** Each desk
+  account's key file in `/etc/ssh/authorized_keys` is a regular file of root,
+  mode 0644, in folders only root can write. Each desk home is a root-owned
+  folder that group and others cannot write, and nothing below it (found at any
+  depth, links not followed) is owned by the desk account, writable by a group
+  it is in or by others, or a link. The state folder is `root:root` 0755 and
+  each desk account has its own folder in it, owned by it, mode 0700. The desk
+  folder in the instance's runtime folder is root's, has the desk group and
+  mode 0750; the desk socket, when it is there, is root's with the desk group
+  and mode 0660, and it is made by the system manager: the socket unit is
+  there, root's, and sets its listen path, user, group, mode and descriptor name
+  once each as the layout says, with no drop-in folder and no copy in a folder
+  systemd reads first. The desk map is a regular file `root:ataniqd` 0640 (N4's
+  older `root:root` 0644 is refused, as readable by others), in folders only
+  root can write, and its text is what the daemon reads; each of its lines
+  names a desk account with that account's user number, and the desk owner is
+  `desk:owner`. `desk.conf` is a regular file `root:root` 0644, in folders only
+  root can write, its text is what the desk binary reads, and it names this
+  instance's desk socket and the daemon's user number, never a socket under the
+  dev launch run folders.
 
 ## The listing
 
@@ -118,6 +140,12 @@ with `#` are ignored):
 | `deskhome ACCOUNT PATH` | the home folder of each desk account |
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
+| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), and every folder above each of them |
+| `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
+| `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
+| `deskconfsize BYTES`, `deskconf N TEXT` | the size of `desk.conf`, and its lines the same way (tabs and carriage returns kept, as the desk binary trims them) |
+| `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit (an empty value as `-`) |
+| `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, or like its drop-in folder, in the system unit search paths, two levels down |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
 
 ## What the kit refuses
@@ -125,24 +153,63 @@ with `#` are ignored):
 One line for each refusal, with its source (N4 section 5.4 and the others
 named), the case of `self-test/` that trips it, and the kind it prints:
 
-1. [N4 5.4] a locked `!` password with sshd's effective `usepam` not `yes` (case `locked-without-pam`: `LockedWithoutPam`)
-2. [N4 5.4] a desk account whose login shell is a shell (case `desk-shell-is-a-shell`: `DeskShellIsAShell`)
-3. [N4 5.4] the desk in the group of a holder (case `desk-in-holder-group`: `DeskInServiceGroup`)
-4. [N4 5.4] the desk in the group of a workload (case `desk-in-workload-group`: `DeskInServiceGroup`)
-5. [N4 5.4] the desk in the daemon's group (case `desk-in-daemon-group`: `DeskInServiceGroup`)
-6. [N4 5.4] the desk in the home's group (case `desk-in-home-group`: `DeskInServiceGroup`)
-7. [N4 5.4] the desk in the group `wheel`, `sudo` or `admin` (case `desk-in-sudo-group`: `DeskInSudoGroup`)
-8. [N4 5.4] the desk in a group of any other kind, a lead's for one (case `desk-in-other-group`: `DeskInOtherGroup`)
-9. [N4 5.4] a shared account: its user number is another account's (case `shared-account`: `SharedAccount`)
-10. [N4 5.4] a shared account: another account is in the desk account's own group (case `shared-account-group`: `SharedAccount`)
-11. [N2 4.1] the desk in the launch group (case `desk-in-launch-group`: `DeskInLaunchGroup`)
-12. [N2 4.1] the desk in the home gate group (case `desk-in-homegate-group`: `DeskInHomegateGroup`)
-13. [N2 4.1] a desk account with a service account's user number, in passwd and in the map (case `desk-uid-is-service-uid`: `DeskUIDIsServiceUID`)
-14. [N2 4.1] a desk account whose primary group is not its own (case `desk-primary-group-not-own`: `DeskPrimaryGroup`)
-15. [N2 4.1] a desk account that is not in the desk group (case `desk-not-in-desk-group`: `DeskNotInDeskGroup`)
-16. [N4 5.1] no desk owner account (case `desk-owner-missing`: `DeskOwnerMissing`)
-17. [N4 5.1] a desk account with a password field of a hash (case `desk-account-has-password`: `DeskAccountHasPassword`)
-18. [N4 5.1] a desk account with no shadow entry (case `desk-account-has-password-missing`: `DeskAccountHasPassword`)
+1. [N4 5.4] a key file, home or dotfile the desk user can write: the key file is not a regular file of root, mode 0644 (case `key-file-writable`: `KeyFileWritable`)
+2. [N4 5.4] the key file is a link (case `key-file-link`: `KeyFileWritable`)
+3. [N4 5.4] the key file is missing (case `key-file-missing`: `KeyFileWritable`)
+4. [N4 5.4] a folder above the key file that its group or others can write (case `key-file-folder-writable`: `KeyFileWritable`)
+5. [N4 5.4] the home of a desk account owned by the desk account, or not root's (case `home-writable`: `HomeWritable`)
+6. [N4 5.4] a folder above the home that others can write (case `home-folder-writable`: `HomeWritable`)
+7. [N4 5.4] a dotfile in the home owned by the desk account (case `dotfile-writable`: `DotfileWritable`)
+8. [N4 5.4] a link in the home (case `dotfile-link`: `DotfileWritable`)
+9. [N4 5.4] a file in the home that a group of the desk account can write (case `dotfile-group-writable`: `DotfileWritable`)
+10. [N4 5.4] the desk socket folder not owned by root (case `desk-socket-folder-not-root-owned`: `DeskSocketFolderNotRootOwned`)
+11. [N4 5.4] the desk socket folder is a link (case `desk-socket-folder-link`: `DeskSocketFolderNotRootOwned`)
+12. [N4 5.4] the desk socket folder with a group other than the desk group (case `desk-socket-folder-group`: `DeskSocketFolderGroup`)
+13. [N4 5.4] the desk socket folder with a mode other than 0750 (case `desk-socket-folder-mode`: `DeskSocketFolderMode`)
+14. [N4 5.4] the desk map with the group root, not the daemon's (root:root 0640) (case `desks-map-root-group`: `DesksMapMode`)
+15. [N4 5.4] the desk map is a link (case `desks-map-link`: `DesksMapMode`)
+16. [N4 5.4] the desk map that its group can write (case `desks-map-group-writable`: `DesksMapMode`)
+17. [N4 5.4] desk.conf not exactly root:root 0644, here root:ataniqd 0640, which the desk binary could not read (case `desk-conf-mode`: `DeskConfMode`)
+18. [N4 5.4] a locked `!` password with sshd's effective `usepam` not `yes` (case `locked-without-pam`: `LockedWithoutPam`)
+19. [N4 5.4] a desk account whose login shell is a shell (case `desk-shell-is-a-shell`: `DeskShellIsAShell`)
+20. [N4 5.4] the desk in the group of a holder (case `desk-in-holder-group`: `DeskInServiceGroup`)
+21. [N4 5.4] the desk in the group of a workload (case `desk-in-workload-group`: `DeskInServiceGroup`)
+22. [N4 5.4] the desk in the daemon's group (case `desk-in-daemon-group`: `DeskInServiceGroup`)
+23. [N4 5.4] the desk in the home's group (case `desk-in-home-group`: `DeskInServiceGroup`)
+24. [N4 5.4] the desk in the group `wheel`, `sudo` or `admin` (case `desk-in-sudo-group`: `DeskInSudoGroup`)
+25. [N4 5.4] the desk in a group of any other kind, a lead's for one (case `desk-in-other-group`: `DeskInOtherGroup`)
+26. [N4 5.4] a shared account: its user number is another account's (case `shared-account`: `SharedAccount`)
+27. [N4 5.4] a shared account: another account is in the desk account's own group (case `shared-account-group`: `SharedAccount`)
+28. [N2 6.3] the desk map that others can read, here root:ataniqd 0644 (case `desks-map-world-readable`: `DesksMapWorldReadable`)
+29. [N2 6.3] the desk map of N4's older rule, root:root 0644, which others can read (case `desks-map-n4-mode`: `DesksMapWorldReadable`)
+30. [N2 6.3] desk.conf that its group can write, here root:root 0664 (case `desk-conf-writable`: `DeskConfMode`)
+31. [N2 4.1] the desk in the launch group (case `desk-in-launch-group`: `DeskInLaunchGroup`)
+32. [N2 4.1] the desk in the home gate group (case `desk-in-homegate-group`: `DeskInHomegateGroup`)
+33. [N2 4.1] a desk account with a service account's user number, in passwd and in the map (case `desk-uid-is-service-uid`: `DeskUIDIsServiceUID`)
+34. [N2 4.1] a line of the desk map with the daemon's user number (case `desk-map-names-daemon-uid`: `DeskUIDIsServiceUID`)
+35. [N2 4.1] a desk account whose primary group is not its own (case `desk-primary-group-not-own`: `DeskPrimaryGroup`)
+36. [N2 4.1] a desk account that is not in the desk group (case `desk-not-in-desk-group`: `DeskNotInDeskGroup`)
+37. [N2 4.2] the desk socket with the mode 0666 (case `desk-socket-mode`: `DeskSocketNotFromManager`)
+38. [N2 4.2] the socket unit missing (case `desk-socket-unit-missing`: `DeskSocketNotFromManager`)
+39. [N2 4.2] the socket unit with another mode than 0660 (case `desk-socket-unit-options`: `DeskSocketNotFromManager`)
+40. [N2 4.2] the socket unit that sets a key twice (case `desk-socket-unit-twice`: `DeskSocketNotFromManager`)
+41. [N2 4.2] a drop-in folder of the socket unit (case `desk-socket-dropin`: `DeskSocketNotFromManager`)
+42. [N2 4.2] a copy of the socket unit in a folder systemd reads first (case `desk-socket-shadow-copy`: `DeskSocketNotFromManager`)
+43. [N4 1.4] the desk map with a leading-zero user number (case `desks-map-grammar`: `DesksMapGrammar`)
+44. [N4 1.4] the desk map with no entry (case `desks-map-no-entry`: `DesksMapGrammar`)
+45. [N4 1.4] the desk map whose last line has no line feed (case `desks-map-no-final-lf`: `DesksMapGrammar`)
+46. [N4 1.4] a map line whose user number is not the account's (case `desks-map-uid-mismatch`: `DesksMapAccountMismatch`)
+47. [N4 1.4] a desk account with no line in the map (case `desk-not-in-map`: `DesksMapAccountMismatch`)
+48. [N4 1.4] the desk owner's line that is not desk:owner (case `desks-map-owner-name`: `DesksMapAccountMismatch`)
+49. [N4 1.4] desk.conf with a uid of 0 (case `desk-conf-grammar`: `DeskConfGrammar`)
+50. [N4 1.4] desk.conf that names another instance's socket (case `desk-conf-wrong-socket`: `DeskConfTarget`)
+51. [N4 1.4] desk.conf that names another uid than the daemon's (case `desk-conf-wrong-uid`: `DeskConfTarget`)
+52. [dev 4.3] desk.conf that names a socket under the dev launch run folders (case `desk-conf-dev-socket`: `DeskConfDevSocket`)
+53. [N4 5.1] no desk owner account (case `desk-owner-missing`: `DeskOwnerMissing`)
+54. [N4 5.1] a desk account with a password field of a hash (case `desk-account-has-password`: `DeskAccountHasPassword`)
+55. [N4 5.1] a desk account with no shadow entry (case `desk-account-has-password-missing`: `DeskAccountHasPassword`)
+56. [N4 5.1] a state folder of a desk account with a mode other than 0700 (case `desk-state-folder`: `DeskStateFolder`)
+57. [N4 5.1] the state folder that others can write (case `desk-state-parent-mode`: `DeskStateFolder`)
 
 ## When the kit stops
 
@@ -209,6 +276,91 @@ out. (The sudo rules of the desk account are AP14's check, not this kit's.)
 
 **13. DeskInOtherGroup.** A desk account is in a group other than its own and
 the desk group (a lead's group, for one). Take it out.
+
+**14. KeyFileWritable.** A desk account's key file in `/etc/ssh/authorized_keys`
+is missing, is a link or not a regular file, is not `root:root` with mode 0644,
+or stands below a folder that is not root's or that its group or others can
+write. The desk account must never be able to change its own keys: make the
+file a regular file of root, mode 0644, in folders only root can write.
+
+**15. HomeWritable.** The home folder of a desk account is missing, is a link, is
+not owned by root, or can be written by its group or by others, or a folder
+above it can. Make the home a folder of root that nobody else can write.
+
+**16. DotfileWritable.** Something in a desk home is owned by the desk account,
+can be written by a group the account is in or by others, or is a link. The home
+should hold nothing the account can change, so that no rc file or startup file
+can be planted: remove it as root, or make it root's and not writable by the
+account.
+
+**17. DeskStateFolder.** The desk state folder is not `root:root` with mode 0755,
+or the folder of a desk account in it is missing, is not owned by that account,
+or has a mode other than 0700. Make it so.
+
+**18. DeskSocketFolderNotRootOwned.** The desk folder in the instance's runtime
+folder is missing, is a link, is not a folder, or is not owned by root, so a
+desk account could replace the socket in it. Make it a folder of root.
+
+**19. DeskSocketFolderGroup.** The desk folder has a group other than the desk
+group. Give it the desk group.
+
+**20. DeskSocketFolderMode.** The desk folder has a mode other than 0750. Make it
+0750.
+
+**21. DeskSocketNotFromManager.** The desk socket is not made by the system
+manager as the layout says: the socket is not owned by root with the desk group
+and mode 0660; or the socket unit is missing, is not a regular file of root that
+others cannot write, or does not set `ListenStream` to the desk socket's path,
+`SocketUser` to root, `SocketGroup` to the desk group, `SocketMode` to 0660 and
+`FileDescriptorName` to the descriptor name, once each (and no other way to
+listen); or a drop-in folder of the unit, or a copy or a link of it in a folder
+systemd reads before `/etc/systemd/system`, stands in a unit path. Fix the unit
+as root, and have the system manager make the socket again. An absent socket is
+only a note: it appears when the unit first listens.
+
+**22. DesksMapWorldReadable.** The desk map can be read by others. N4's older
+rule (`root:root`, mode 0644) is refused: the layout is group of the daemon, mode
+0640. Make it so.
+
+**23. DesksMapMode.** The desk map is missing, is a link or not a regular file,
+is not owned by root, has a group other than the daemon's, can be written by its
+group or by others, has a set-id or sticky bit, has a mode other than 0640, or
+stands below a folder that is not root's or that others can write. Make it a
+regular file of root, the daemon's group, mode 0640.
+
+**24. DesksMapGrammar.** The desk map breaks the grammar the daemon reads, and
+the daemon would refuse the whole file: printable ASCII only, every line ending
+in a line feed (the last too), at most 16 KiB and 64 entries, each line empty, a
+comment, or exactly a user number (1 to 4294967294, no leading zero), an account
+name, `desk:` and a name, and `owner`, with single spaces, at least one entry,
+and no user number, account or name twice. The finding names the first line that
+breaks it. Correct that line.
+
+**25. DesksMapAccountMismatch.** A line of the desk map names an account that is
+not in `/etc/passwd` or does not start with the desk prefix, or gives an account
+a user number other than its own; or a desk account has no line; or the line of
+the desk owner is not `desk:owner`. Make the map and the accounts agree. (When
+the map breaks the grammar, only that is reported, until it is fixed.)
+
+**26. DeskConfMode.** `desk.conf` is missing, is a link or not a regular file, is
+not exactly `root:root` with mode 0644 (the desk binary runs as the desk account
+and must read it, and nobody may write it), or stands below a folder that is not
+root's or that others can write. Make it so.
+
+**27. DeskConfGrammar.** `desk.conf` breaks the grammar the desk binary reads:
+lines of `key=value` (blanks around both trimmed), blank lines and comments, the
+keys `socket` and `uid` once each and nothing else, a socket that is an absolute
+path of at most 107 bytes with no empty, `.` or `..` element and no trailing
+slash, a `uid` that is a positive number that fits 32 bits, at most 4 KiB. The
+finding names the reason. Correct the file.
+
+**28. DeskConfDevSocket.** `desk.conf` names a socket under the dev launch run
+folders: residue of a dev launch on a production host. Remove what the dev
+launch left, and write `desk.conf` again with this instance's socket.
+
+**29. DeskConfTarget.** `desk.conf` does not name this instance's desk socket, or
+a user number other than the daemon's. Write it again with the socket path the
+socket unit listens on and the daemon's user number.
 
 **58. InstanceUnknown (stop).** There is not exactly one instance file, so the
 check cannot name the desk socket's path. Put exactly one instance file in
