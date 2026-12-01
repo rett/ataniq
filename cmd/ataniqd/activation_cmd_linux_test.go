@@ -5,15 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"ataniq/internal/activation"
 	awire "ataniq/internal/assignment/wire"
@@ -22,16 +26,47 @@ import (
 	"ataniq/internal/leaddaemon"
 )
 
-// activationRig is a managed rig whose reader returns state. Every call is
-// counted.
+// activationRig is a managed rig whose seams answer: the config seam returns
+// the golden config and records the path, the hasher returns a made-up hash
+// per path and records it, the clock is fixed, the user is the config's
+// daemon user, and the reader returns state. Every call is counted.
 type activationRig struct {
 	*managedRig
-	state activation.State
+	configPaths, hashed []string
+	state               activation.State
+	hashErr             error
+}
+
+// draftClock is the fixed time of the drafts, with a fraction that the draft
+// drops.
+var draftClock = time.Date(2026, 12, 1, 9, 30, 15, 500, time.FixedZone("test", 3600))
+
+// fakeHash is the made-up hash of the executable at path.
+func fakeHash(path string) string {
+	sum := sha256.Sum256([]byte("executable bytes of " + path))
+	return hex.EncodeToString(sum[:])
 }
 
 func newActivationRig(t *testing.T) *activationRig {
 	t.Helper()
 	r := &activationRig{managedRig: newManagedRig(t)}
+	r.readManagedConfig = func(p string) (managedConfig, error) {
+		r.seamCalls["readManagedConfig"]++
+		r.configPaths = append(r.configPaths, p)
+		return goldenWant(), nil
+	}
+	r.hashExe = func(p string) (string, error) {
+		r.seamCalls["hashExe"]++
+		r.hashed = append(r.hashed, p)
+		if r.hashErr != nil {
+			return "", r.hashErr
+		}
+		return fakeHash(p), nil
+	}
+	r.now = func() time.Time {
+		r.seamCalls["now"]++
+		return draftClock
+	}
 	r.loadActivation = func() activation.State {
 		r.seamCalls["loadActivation"]++
 		return r.state
@@ -39,7 +74,50 @@ func newActivationRig(t *testing.T) *activationRig {
 	return r
 }
 
+// noReads checks that none of the config, the hasher and the reader was
+// called.
+func (r *activationRig) noReads(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"readManagedConfig", "hashExe", "loadActivation"} {
+		if r.seamCalls[name] != 0 {
+			t.Errorf("the seam %s was called %d times", name, r.seamCalls[name])
+		}
+	}
+}
+
+// draftArgs is a full draft command line, the projects, the profiles and the
+// providers given out of order.
+func draftArgs(config string) []string {
+	return []string{"activation", "draft", "--config", config,
+		"--project", "zeta-app", "--project", "alpha-app",
+		"--phase", "1", "--epoch", "2", "--release", "0.0.14",
+		"--profile-digest", strings.Repeat("9", 64), "--profile-digest", strings.Repeat("1", 64),
+		"--report-digest", strings.Repeat("5", 64),
+		"--provider", "pack-b=build-1", "--provider", "pack-a=build-2", "--provider", "pack-a=build-1",
+	}
+}
+
+// layoutExes are the six executables the draft hashes, in the order of the
+// record's builds.
+func layoutExes() []string {
+	l := hostlayout.Current()
+	var out []string
+	for _, name := range []string{l.DaemonExe, l.HolderExe, l.LauncherExe, l.ProbeExe, l.HookExe, l.HomeExe} {
+		out = append(out, filepath.Join(l.LibDir, name))
+	}
+	return out
+}
+
 const devBuild = hostlayout.Mode != "release"
+
+// devDraftRefusal checks the refusal of a draft in a dev launch build.
+func devDraftRefusal(t *testing.T, r *activationRig, code int) {
+	t.Helper()
+	if code != leaddaemon.ExitUsage || !strings.Contains(r.err.String(), "in a dev launch build the waiver is written by hand") || r.out.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q; want the dev refusal", code, r.out.String(), r.err.String())
+	}
+	r.noReads(t)
+}
 
 // seatpairWords reads the 256 words of the seat fingerprint from the source
 // of internal/approval/seatpair, the wordList variable, without importing the
@@ -97,6 +175,203 @@ func pinFor(pub ed25519.PublicKey) []byte {
 }
 
 func TestActivationCmd(t *testing.T) {
+	t.Run("DraftFromPins", func(t *testing.T) {
+		r := newActivationRig(t)
+		code := r.run(draftArgs(r.config))
+		if devBuild {
+			devDraftRefusal(t, r, code)
+			return
+		}
+		if code != leaddaemon.ExitOK {
+			t.Fatalf("exit %d, stderr %q", code, r.err.String())
+		}
+		cfg := goldenWant()
+		exes := layoutExes()
+		want := activation.Record{
+			Format: activation.Format, Schema: activation.Schema, ActivationEpoch: 2,
+			Instance: activation.Instance{Authority: testAuthority, Incarnation: testIncarnation},
+			Home: activation.Home{
+				KeyID: homegate.KeyID(testHomeKey), LedgerID: testLedgerID, Store: "home-store", Incarnation: testLedgerInc,
+			},
+			Witness: activation.Witness{
+				Slot:      activation.Slot{Witness: "witness-1", Authority: "witness authority", Store: "witness-store"},
+				SlotEpoch: 3, PublicKeySHA256: activation.WitnessKeySHA256(cfg.Witness.PublicKey),
+			},
+			Scope: []activation.Scope{{Home: testLedgerAuth, Project: "alpha-app"}, {Home: testLedgerAuth, Project: "zeta-app"}},
+			Phase: 1,
+			Builds: activation.Builds{
+				Release: "0.0.14", Ataniqd: fakeHash(exes[0]), Holder: fakeHash(exes[1]), Launcher: fakeHash(exes[2]),
+				Probe: fakeHash(exes[3]), Hook: fakeHash(exes[4]), Home: fakeHash(exes[5]),
+			},
+			ProfileDigests: []string{strings.Repeat("1", 64), strings.Repeat("9", 64)},
+			ReportDigest:   strings.Repeat("5", 64),
+			Providers:      []activation.Provider{{Pack: "pack-a", Build: "build-1"}, {Pack: "pack-a", Build: "build-2"}, {Pack: "pack-b", Build: "build-1"}},
+			SignedAt:       "2026-12-01T08:30:15Z",
+		}
+		file, err := activation.Encode(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.out.String() != string(file) {
+			t.Errorf("stdout\n%q\nwant\n%q", r.out.String(), file)
+		}
+		if !strings.HasSuffix(r.out.String(), "}\n") || strings.Count(r.out.String(), "\n") != 1 {
+			t.Errorf("stdout is not one line ending in one LF: %q", r.out.String())
+		}
+		got, err := activation.Decode(r.out.Bytes())
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("Decode: %+v %v", got, err)
+		}
+		sum := sha256.Sum256(r.out.Bytes())
+		wantErr := "sha256 " + hex.EncodeToString(sum[:]) + "\n" + draftReminder + "\n"
+		if r.err.String() != wantErr {
+			t.Errorf("stderr %q, want %q", r.err.String(), wantErr)
+		}
+	})
+
+	t.Run("DraftReadsOnly", func(t *testing.T) {
+		r := newActivationRig(t)
+		before := managedTree(t, r.base)
+		code := r.run(draftArgs(r.config))
+		if devBuild {
+			devDraftRefusal(t, r, code)
+			r.out.Reset()
+			r.seamCalls = map[string]int{}
+			r.untouched(t, before)
+			return
+		}
+		if code != leaddaemon.ExitOK {
+			t.Fatalf("exit %d, stderr %q", code, r.err.String())
+		}
+		if !slices.Equal(r.configPaths, []string{r.config}) {
+			t.Errorf("the config seam read %q, want %q once", r.configPaths, r.config)
+		}
+		if !slices.Equal(r.hashed, layoutExes()) {
+			t.Errorf("hashed %q, want exactly %q", r.hashed, layoutExes())
+		}
+		if r.seamCalls["loadActivation"] != 0 {
+			t.Errorf("the reader was called %d times", r.seamCalls["loadActivation"])
+		}
+		if r.managerCalls != 0 {
+			t.Errorf("the manager factory was called %d times", r.managerCalls)
+		}
+		// Nothing was written in the tree or in the XDG folders.
+		r.out.Reset()
+		r.seamCalls = map[string]int{}
+		r.untouched(t, before)
+
+		// Without --config the draft reads the layout's config.
+		r = newActivationRig(t)
+		args := draftArgs(r.config)
+		args = slices.Delete(args, 2, 4)
+		if code := r.run(args); code != leaddaemon.ExitOK || !slices.Equal(r.configPaths, []string{hostlayout.Current().ManagedConfig}) {
+			t.Errorf("default config: exit %d, read %q", code, r.configPaths)
+		}
+
+		// An executable that cannot be hashed: exit 10 and nothing on
+		// standard output.
+		r = newActivationRig(t)
+		r.hashErr = errors.New("not a regular file")
+		if code := r.run(draftArgs(r.config)); code != leaddaemon.ExitConfig || r.out.Len() != 0 ||
+			!strings.Contains(r.err.String(), "executable "+hostlayout.Current().DaemonExe+": not a regular file") {
+			t.Errorf("hash failure: exit %d, stdout %q, stderr %q", code, r.out.String(), r.err.String())
+		}
+		// A config the reader refuses: exit 10, nothing hashed.
+		r = newActivationRig(t)
+		r.readManagedConfig = func(string) (managedConfig, error) {
+			return managedConfig{}, configRefusal("version", "expected the integer 1")
+		}
+		if code := r.run(draftArgs(r.config)); code != leaddaemon.ExitConfig || r.out.Len() != 0 || len(r.hashed) != 0 {
+			t.Errorf("config refused: exit %d, stdout %q, hashed %q", code, r.out.String(), r.hashed)
+		}
+		// A record that Encode refuses (a release name it does not take):
+		// exit 10, nothing on standard output.
+		r = newActivationRig(t)
+		args = draftArgs(r.config)
+		args[slices.Index(args, "0.0.14")] = "Release 1"
+		if code := r.run(args); code != leaddaemon.ExitConfig || r.out.Len() != 0 || !strings.Contains(r.err.String(), "builds.release") {
+			t.Errorf("record refused: exit %d, stdout %q, stderr %q", code, r.out.String(), r.err.String())
+		}
+	})
+
+	t.Run("DraftNeedsTypedFlags", func(t *testing.T) {
+		full := draftArgs("/etc/managed/managed.json")
+		var cases [][]string
+		// Each typed flag missing.
+		for _, name := range []string{"--project", "--phase", "--epoch", "--release", "--profile-digest", "--report-digest", "--provider"} {
+			var args []string
+			for i := 0; i < len(full); i++ {
+				if full[i] == name {
+					i++
+					continue
+				}
+				args = append(args, full[i])
+			}
+			cases = append(cases, args)
+		}
+		with := func(extra ...string) []string { return append(slices.Clone(full), extra...) }
+		cases = append(cases,
+			// Each duplicate.
+			with("--project", "alpha-app"), with("--profile-digest", strings.Repeat("1", 64)),
+			with("--provider", "pack-a=build-1"), with("--phase", "1"), with("--epoch", "2"),
+			with("--release", "0.0.14"), with("--report-digest", strings.Repeat("5", 64)),
+			with("--config", "/etc/managed/managed.json"),
+			// Bad values.
+			with("--phase", "3"), with("--provider", "pack-c"), with("--provider", "pack-c=build=1"),
+			with("extra"),
+		)
+		for _, phase := range []string{"0", "3", "01", "one"} {
+			args := slices.Clone(full)
+			args[slices.Index(args, "--phase")+1] = phase
+			cases = append(cases, args)
+		}
+		for _, epoch := range []string{"0", "01", "+1", "-1", "1.0"} {
+			args := slices.Clone(full)
+			args[slices.Index(args, "--epoch")+1] = epoch
+			cases = append(cases, args)
+		}
+		for _, config := range []string{"", "etc/managed.json", "/", "/etc/../managed.json"} {
+			args := slices.Clone(full)
+			args[slices.Index(args, "--config")+1] = config
+			cases = append(cases, args)
+		}
+		for _, args := range cases {
+			r := newActivationRig(t)
+			if code := r.run(args); code != leaddaemon.ExitUsage || r.out.Len() != 0 {
+				t.Errorf("%q: exit %d, stdout %q; want 2", args, code, r.out.String())
+			}
+			for name, n := range r.seamCalls {
+				if n != 0 {
+					t.Errorf("%q: the seam %s was called %d times", args, name, n)
+				}
+			}
+		}
+		r := newActivationRig(t)
+		args := slices.Clone(full)
+		i := slices.Index(args, "--phase")
+		args = slices.Delete(args, i, i+2)
+		r.run(args)
+		if !strings.Contains(r.err.String(), "--phase is required; it has no default") {
+			t.Errorf("a missing flag is not named: %q", r.err.String())
+		}
+	})
+
+	t.Run("DraftRefusedAsRoot", func(t *testing.T) {
+		r := newActivationRig(t)
+		r.geteuid = func() int {
+			r.seamCalls["geteuid"]++
+			return 0
+		}
+		if code := r.run(draftArgs(r.config)); code != leaddaemon.ExitConfig || r.out.Len() != 0 ||
+			!strings.Contains(r.err.String(), "refusing to draft as root") {
+			t.Errorf("exit %d, stdout %q, stderr %q", code, r.out.String(), r.err.String())
+		}
+		if r.seamCalls["geteuid"] != 1 {
+			t.Errorf("the user seam was called %d times", r.seamCalls["geteuid"])
+		}
+		r.noReads(t)
+	})
+
 	t.Run("CheckOk", func(t *testing.T) {
 		if devBuild {
 			t.Skip("a dev launch build reads the waiver, which has no signature; the signed record is the release profile's")
@@ -186,7 +461,7 @@ func TestActivationCmd(t *testing.T) {
 			}
 		}
 		// Anything but no argument is usage.
-		for _, args := range [][]string{{"activation", "check", "now"}, {"activation", "check", "--json"}, {"activation"}, {"activation", "show"}, {"activation", "draft"}} {
+		for _, args := range [][]string{{"activation", "check", "now"}, {"activation", "check", "--json"}, {"activation"}, {"activation", "show"}, {"activation", "draft", "extra"}} {
 			r := newActivationRig(t)
 			if code := r.run(args); code != leaddaemon.ExitUsage || r.out.Len() != 0 || r.seamCalls["loadActivation"] != 0 {
 				t.Errorf("%q: exit %d, stdout %q", args, code, r.out.String())
@@ -226,16 +501,40 @@ func TestActivationCmd(t *testing.T) {
 
 	t.Run("ReaderIsLoad", func(t *testing.T) {
 		a := newApp([]string{"activation", "check"})
-		if a.loadActivation != nil || a.readManagedConfig != nil {
+		if a.loadActivation != nil || a.readManagedConfig != nil || a.hashExe != nil || a.now != nil || a.geteuid != nil {
 			t.Fatal("newApp set a seam of managed mode")
 		}
 		if reflect.ValueOf(a.activationReader()).Pointer() != reflect.ValueOf(activation.Load).Pointer() {
 			t.Error("the production reader of activation check is not activation.Load")
 		}
-		if reflect.ValueOf(a.managedConfigReader()).Pointer() != reflect.ValueOf(readManagedConfigFile).Pointer() {
+		if reflect.ValueOf(a.managedConfigReader()).Pointer() != reflect.ValueOf(readManagedConfigFile).Pointer() ||
+			reflect.ValueOf(a.exeHasher()).Pointer() != reflect.ValueOf(hashExecutable).Pointer() ||
+			reflect.ValueOf(a.wallClock()).Pointer() != reflect.ValueOf(time.Now).Pointer() ||
+			reflect.ValueOf(a.effectiveUID()).Pointer() != reflect.ValueOf(os.Geteuid).Pointer() {
 			t.Error("a production seam is not the real function")
 		}
 	})
 
-
+	t.Run("HashExecutable", func(t *testing.T) {
+		dir := shortDir(t)
+		exe := filepath.Join(dir, "exe")
+		if err := os.WriteFile(exe, []byte("executable bytes"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte("executable bytes"))
+		if got, err := hashExecutable(exe); err != nil || got != hex.EncodeToString(sum[:]) {
+			t.Errorf("a regular file: %q %v", got, err)
+		}
+		if err := os.Symlink("exe", filepath.Join(dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"link", "fifo", ".", "missing"} {
+			if got, err := hashExecutable(filepath.Join(dir, name)); err == nil {
+				t.Errorf("%s: hashed %q", name, got)
+			}
+		}
+	})
 }

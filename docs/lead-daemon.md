@@ -41,8 +41,8 @@ nothing was read`. So the daemon stays read-only in every build: managed mode
 will make it manage leads only once a later change composes it and the owner
 has signed the activation record (see [the managed configuration and the
 activation record](#the-managed-configuration-and-the-activation-record)). The
-owner's command of that record, `ataniqd activation check`, only reads and
-prints.
+owner's two commands of that record, `ataniqd activation draft` and `ataniqd
+activation check`, only read and print.
 
 **The exception is canary mode.** In a build with the `ataniq_canary` tag, and
 only under `ataniqd run --canary CONFIG`, the daemon serves five more
@@ -81,7 +81,7 @@ imports the injection library's message rules.
 
 | Package or command | What it is | What the daemon does with it today |
 | --- | --- | --- |
-| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, which every build refuses), `status`, `version` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
+| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, which every build refuses), `status`, `version`, `activation draft` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
 | [`internal/leaddaemon`](../internal/leaddaemon/doc.go) | Start-up order, shutdown, exit codes, the status handler and the status client. | All of it. |
 | [`internal/clientapi`](../internal/clientapi/doc.go) | The client protocol `ataniq.client/1`: socket, server, client. | Serves `hello` and `status`. |
 | [`internal/leadregistry`](../internal/leadregistry/doc.go) | The durable journal of lead roles. | Opens it and reads it. The reconcile at start writes what it finds about a role; nothing defines a role or launches one. |
@@ -126,6 +126,9 @@ ataniqd run [--state-dir DIR] [--runtime-dir DIR] [--owner-channel [--seat-gate 
 ataniqd run --managed CONFIG
 ataniqd status [--socket PATH] [--json]
 ataniqd version
+ataniqd activation draft [--config CONFIG] --project P [--project P]... --phase 1|2
+        --epoch N --release NAME --profile-digest HEX [--profile-digest HEX]...
+        --report-digest HEX --provider PACK=BUILD [--provider PACK=BUILD]...
 ataniqd activation check
 ataniqd seat-gate init|pins [--state-dir DIR]
 ataniqd genesis list [--state-dir DIR]
@@ -146,6 +149,14 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `run --seat-gate ADDR` | off | Tagged build only, with `--owner-channel`: also serve the seat gate on ADDR. See [the seat gate](#the-seat-gate). |
 | `status --socket PATH` | `$XDG_RUNTIME_DIR/ataniq/daemon.sock` | The socket to ask. |
 | `status --json` | off | Print the status result as JSON. |
+| `activation draft --config CONFIG` | the build's fixed path of the managed configuration (`/etc/ataniq/managed.json` in a release build) | The managed configuration the draft reads. |
+| `activation draft --project P` | none, required | A project of the scope, under the home's ledger authority. Give it once per project; the same project twice is refused. |
+| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (adds send and interrupt). |
+| `activation draft --epoch N` | none, required | The activation epoch, a decimal of at least 1 without sign or leading zero; one higher than the installed record's. |
+| `activation draft --release NAME` | none, required | The release name of the executables. |
+| `activation draft --profile-digest HEX` | none, required | A qualified managed sandbox profile digest; once per digest. |
+| `activation draft --report-digest HEX` | none, required | The digest of the verified probe report on that profile. |
+| `activation draft --provider PACK=BUILD` | none, required | A provider pack and the build qualified for it, with exactly one `=`; once per pair. |
 
 A `$XDG_STATE_HOME`, `$HOME` or `$XDG_RUNTIME_DIR` that is not an absolute
 path is ignored. There is no default runtime folder without an absolute
@@ -242,10 +253,10 @@ completed. It writes no log file.
 | --- | --- |
 | 0 | Done: clean shutdown, or `status` was answered. |
 | 1 | A failure with no code of its own: a `status` call that timed out, or an unsupported platform. |
-| 2 | Usage: the command line is not valid; also `run --managed` in a tagged build or with another flag of `run`. |
+| 2 | Usage: the command line is not valid; also `run --managed` in a tagged build or with another flag of `run`, and `activation draft` in a dev launch build or without one of its required flags. |
 | 3 | `activation check`: no activation record is installed (`activation off reason absent`). |
 | 4 | `activation check`: the record, its signature or its signer pin is not valid or not trusted (`activation invalid reason DETAIL`). |
-| 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2); also `run --managed` in any other build (`managed-not-ready`). |
+| 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2); also `run --managed` in any other build (`managed-not-ready`); `activation draft` as root, or with a config it refuses, an executable it cannot hash or a record that is not valid. |
 | 11 | State folder: cannot be made, not the caller's, or open to group or others. |
 | 12 | The daemon lock is held by another process. |
 | 13 | The daemon lock could not be taken for another reason. |
@@ -364,6 +375,49 @@ namespace `ataniq.managed.activation.v1`, and the pin holds exactly one
 `off`; anything else that is wrong (an untrusted owner or mode, a link, a
 damaged or non-canonical file, a signature that does not verify) is
 `invalid`.
+
+`ataniqd activation draft` prints the unsigned record of this host. It reads the
+managed configuration once (`--config`, by default the layout's path) and hashes
+the six executables of the build's folder (`ataniqd`, `ataniq-holder`,
+`ataniq-launcher`, `ataniq-probe`, `ataniq-hook` and `ataniq-home`), and reads
+nothing else: no state folder, no activation file, no socket. Every other input
+is a flag with no default, so no project, phase, epoch, release, profile,
+report or provider is ever guessed. The record's `instance`, `home` (its
+`key_id` is the OpenSSH fingerprint of the home's public key) and `witness` (its
+`public_key_sha256` is the SHA-256 of the witness's key) come from the config;
+`scope` is one entry per `--project` under the home's ledger authority, sorted;
+the lists are sorted; `signed_at` is the time of the draft in UTC, to the
+second, for information only. It writes the exact file bytes, and nothing else,
+on standard output, and on standard error the plain SHA-256 of those bytes
+(`sha256 HEX`) and a reminder that the draft is unsigned and comes from this
+host. It refuses to run as root (exit 10). In a dev launch build it is refused
+(exit 2): there the waiver is written by hand.
+
+The owner's steps:
+
+1. As the daemon user, run `ataniqd activation draft --project P --phase 1
+   --epoch N --release NAME --profile-digest HEX --report-digest HEX --provider
+   PACK=BUILD`, each list flag once per entry, and save its standard output as
+   `managed-activation.json`. The config's `log_id` may still be absent.
+2. Copy the file to the laptop and compare each member with a source that is not
+   this host's draft: the `builds` hashes with the release's published
+   checksums, `profile_digests`, `report_digest` and `providers` with the
+   sitting records, `home` with what `ataniq-home pins` printed at the home's
+   sitting, `witness` with the witness's printed identity, `instance` with
+   `ataniqd identity export`, and `scope`, `phase` and the epoch by reading
+   them. A member with nothing to compare it with is not signed.
+3. Sign the file as it is: `ssh-keygen -Y sign -n ataniq.managed.activation.v1
+   -f KEY managed-activation.json`, and note `sha256sum
+   managed-activation.json`. **The installed file must be the draft's exact
+   bytes: RFC 8785 and exactly one final LF.** A copy that loses or gains a
+   newline, or any other byte, is refused, and the signature would not verify
+   over it anyway.
+4. Root installs the record and its signature and, the first time, the signer
+   pin, root-owned and not writable by group or others.
+5. Once the home has made its launch log, root writes the `log_id` that
+   `ataniq-home pins` prints into the managed configuration.
+6. Run `ataniqd activation check` and compare its `sha256` with the one noted
+   in step 3.
 
 `ataniqd activation check` takes no flag and no argument. It reads and verifies
 the installed record, as the daemon's own reader does, and prints one line on

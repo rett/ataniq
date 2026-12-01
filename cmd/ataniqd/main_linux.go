@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/leaddaemon"
@@ -60,6 +61,13 @@ managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
            --managed CONFIG   managed mode, whose roots and mode are the
                               config's (no other flag is taken with it);
                               refused in this build, see above
+  activation draft  print the unsigned managed activation record of this
+                    host (exactly the file bytes) on standard output, and
+                    its sha256 and a reminder on standard error; it reads
+                    the managed configuration (default the build's fixed
+                    path) and hashes the six executables of the build's
+                    folder, and nothing else; never as root. Every input
+                    but --config is required: nothing is guessed
   activation check  read and verify the installed activation record and
                     print one line, activation ok epoch N sha256 HEX
                     digest WORDS (exit 0), activation off reason absent
@@ -89,11 +97,16 @@ type app struct {
 	// The seams of managed mode. Each is nil in production and read through
 	// one accessor that falls back to the real function, so a test counts
 	// its calls. readManagedConfig reads the managed configuration
-	// (managedConfigReader, managed_config_linux.go); loadActivation reads
-	// the installed activation record (activationReader,
-	// activation_cmd_linux.go).
+	// (managedConfigReader, managed_config_linux.go); the other four are
+	// read in activation_cmd_linux.go: loadActivation reads the installed
+	// activation record (activationReader), hashExe hashes an executable
+	// (exeHasher), now is the clock of a draft (wallClock) and geteuid the
+	// effective user (effectiveUID).
 	readManagedConfig func(path string) (managedConfig, error)
 	loadActivation    func() activation.State
+	hashExe           func(path string) (string, error)
+	now               func() time.Time
+	geteuid           func() int
 }
 
 func main() {

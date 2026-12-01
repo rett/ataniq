@@ -4,25 +4,49 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/homegate"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
 )
 
-// This file is the owner's read-only command of the managed activation
-// record: activation check, which reads the installed record and prints one
-// line the owner compares with the hash noted when signing. It writes no
-// file, takes no lock, opens no socket and starts nothing.
+// This file is the owner's two read-only commands of the managed activation
+// record: activation draft, which prints the unsigned record of this host for
+// the owner to compare and sign, and activation check, which reads the
+// installed record and prints one line the owner compares with the hash noted
+// when signing. Neither writes a file, takes a lock, opens a socket or starts
+// anything.
 
-const activationUsage = `ataniqd activation check`
+const activationUsage = `ataniqd activation draft [--config CONFIG] --project P [--project P]...
+           --phase 1|2 --epoch N --release NAME --profile-digest HEX
+           [--profile-digest HEX]... --report-digest HEX
+           --provider PACK=BUILD [--provider PACK=BUILD]...
+       ataniqd activation check`
 
 // The exit codes of activation check beyond 0 (a valid record) and 2 (usage).
 const (
 	exitActivationOff     = 3
 	exitActivationInvalid = 4
 )
+
+// maxExeBytes is the longest executable activation draft hashes.
+const maxExeBytes = 1 << 30
+
+// draftReminder is the line activation draft writes to standard error after
+// the hash: the draft comes from this host, so nothing in it is trusted yet.
+const draftReminder = "unsigned draft from this host: compare every member with its own source before you sign"
 
 // activationReader is the reader of the installed record: the seam of app, or
 // the production reader, which is activation.Load and nothing else.
@@ -33,13 +57,264 @@ func (a *app) activationReader() func() activation.State {
 	return activation.Load
 }
 
-// activationCmd runs "ataniqd activation check".
+// exeHasher hashes an executable: the seam of app, or hashExecutable.
+func (a *app) exeHasher() func(string) (string, error) {
+	if a.hashExe != nil {
+		return a.hashExe
+	}
+	return hashExecutable
+}
+
+// wallClock is the clock of a draft's signed_at: the seam of app, or the
+// real one.
+func (a *app) wallClock() func() time.Time {
+	if a.now != nil {
+		return a.now
+	}
+	return time.Now
+}
+
+// effectiveUID is the effective user: the seam of app, or the process's.
+func (a *app) effectiveUID() func() int {
+	if a.geteuid != nil {
+		return a.geteuid
+	}
+	return os.Geteuid
+}
+
+// hashExecutable returns the lower hex SHA-256 of the regular file at path,
+// opened without following a link and read through its descriptor, of at
+// most maxExeBytes.
+func hashExecutable(path string) (string, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", errors.New("missing, not openable, or a symlink")
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return "", errors.New("not readable")
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return "", errors.New("not a regular file")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxExeBytes+1))
+	if err != nil {
+		return "", errors.New("not readable")
+	}
+	if n > maxExeBytes {
+		return "", fmt.Errorf("over %d bytes", maxExeBytes)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// activationCmd runs "ataniqd activation draft|check".
 func (a *app) activationCmd(args []string) int {
-	if len(args) > 0 && args[0] == "check" {
-		return a.activationCheck(args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "draft":
+			return a.activationDraft(args[1:])
+		case "check":
+			return a.activationCheck(args[1:])
+		}
 	}
 	fmt.Fprintln(a.stderr, "usage:", activationUsage)
 	return leaddaemon.ExitUsage
+}
+
+// draftFlags are the typed inputs of activation draft. None has a default but
+// --config: no project, phase, epoch, release, profile, report or provider is
+// ever guessed.
+type draftFlags struct {
+	config, release, report          string
+	configSet, releaseSet, reportSet bool
+	projects, profiles               []string
+	phase                            int
+	epoch                            uint64
+	providers                        []activation.Provider
+}
+
+// once is a flag that may be given once.
+func once(fs *flag.FlagSet, name, help string, set *bool, dst *string) {
+	fs.Func(name, help, func(s string) error {
+		if *set {
+			return fmt.Errorf("--%s is given more than once", name)
+		}
+		*set, *dst = true, s
+		return nil
+	})
+}
+
+// list is a flag that may be given many times, each value once.
+func list(fs *flag.FlagSet, name, help string, dst *[]string) {
+	fs.Func(name, help, func(s string) error {
+		if slices.Contains(*dst, s) {
+			return fmt.Errorf("--%s: the same value is given twice", name)
+		}
+		*dst = append(*dst, s)
+		return nil
+	})
+}
+
+func (d *draftFlags) define(fs *flag.FlagSet) {
+	once(fs, "config", "the managed configuration (default the layout's)", &d.configSet, &d.config)
+	list(fs, "project", "a project of the scope, under the home's ledger authority", &d.projects)
+	fs.Func("phase", "the phase, 1 or 2", func(s string) error {
+		if d.phase != 0 {
+			return errors.New("--phase is given more than once")
+		}
+		if s != "1" && s != "2" {
+			return errors.New("--phase must be 1 or 2")
+		}
+		d.phase = int(s[0] - '0')
+		return nil
+	})
+	fs.Func("epoch", "the activation epoch, a decimal of at least 1", func(s string) error {
+		if d.epoch != 0 {
+			return errors.New("--epoch is given more than once")
+		}
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil || n < 1 || s != strconv.FormatUint(n, 10) {
+			return errors.New("--epoch must be a decimal of at least 1, without sign or leading zero")
+		}
+		d.epoch = n
+		return nil
+	})
+	once(fs, "release", "the release name", &d.releaseSet, &d.release)
+	list(fs, "profile-digest", "a qualified sandbox profile digest", &d.profiles)
+	once(fs, "report-digest", "the digest of the verified probe report", &d.reportSet, &d.report)
+	fs.Func("provider", "a provider pack and the build qualified for it, PACK=BUILD", func(s string) error {
+		pack, build, ok := strings.Cut(s, "=")
+		if !ok || strings.Contains(build, "=") {
+			return errors.New("--provider must be PACK=BUILD, with one =")
+		}
+		p := activation.Provider{Pack: pack, Build: build}
+		if slices.Contains(d.providers, p) {
+			return errors.New("--provider: the same value is given twice")
+		}
+		d.providers = append(d.providers, p)
+		return nil
+	})
+}
+
+// missing names the first typed flag that was not given, or "".
+func (d *draftFlags) missing() string {
+	for _, f := range []struct {
+		name  string
+		given bool
+	}{
+		{"--project", len(d.projects) > 0}, {"--phase", d.phase != 0}, {"--epoch", d.epoch != 0},
+		{"--release", d.releaseSet}, {"--profile-digest", len(d.profiles) > 0}, {"--report-digest", d.reportSet},
+		{"--provider", len(d.providers) > 0},
+	} {
+		if !f.given {
+			return f.name
+		}
+	}
+	return ""
+}
+
+// activationDraft runs "ataniqd activation draft": it reads the managed
+// configuration once and hashes the six executables of the layout, and
+// nothing else, and prints the record file the owner signs.
+func (a *app) activationDraft(args []string) int {
+	var d draftFlags
+	fs := flag.NewFlagSet("ataniqd activation draft", flag.ContinueOnError)
+	fs.SetOutput(a.stderr)
+	fs.Usage = func() { fmt.Fprintln(a.stderr, "usage:", activationUsage) }
+	d.define(fs)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return leaddaemon.ExitOK
+		}
+		return leaddaemon.ExitUsage
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(a.stderr, "ataniqd activation draft: unexpected argument %q\n", leaddaemon.SafeText(fs.Arg(0)))
+		fs.Usage()
+		return leaddaemon.ExitUsage
+	}
+	if name := d.missing(); name != "" {
+		fmt.Fprintf(a.stderr, "ataniqd activation draft: %s is required; it has no default\n", name)
+		return leaddaemon.ExitUsage
+	}
+	if !d.configSet {
+		d.config = hostlayout.Current().ManagedConfig
+	}
+	if !managedConfigPath(d.config) {
+		fmt.Fprintln(a.stderr, "ataniqd activation draft: --config must be a clean absolute path, not the root")
+		return leaddaemon.ExitUsage
+	}
+	if a.effectiveUID()() == 0 {
+		fmt.Fprintln(a.stderr, "ataniqd activation draft: refusing to draft as root; run it as the daemon user")
+		return leaddaemon.ExitConfig
+	}
+	if hostlayout.Mode != "release" {
+		fmt.Fprintln(a.stderr, "ataniqd activation draft: in a dev launch build the waiver is written by hand")
+		return leaddaemon.ExitUsage
+	}
+	cfg, err := a.managedConfigReader()(d.config)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd activation draft: %s\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitConfig
+	}
+	l := hostlayout.Current()
+	var sums [6]string
+	for i, name := range []string{l.DaemonExe, l.HolderExe, l.LauncherExe, l.ProbeExe, l.HookExe, l.HomeExe} {
+		if sums[i], err = a.exeHasher()(filepath.Join(l.LibDir, name)); err != nil {
+			fmt.Fprintf(a.stderr, "ataniqd activation draft: executable %s: %s\n", leaddaemon.SafeText(name), leaddaemon.SafeText(err.Error()))
+			return leaddaemon.ExitConfig
+		}
+	}
+	scope := make([]activation.Scope, 0, len(d.projects))
+	for _, p := range slices.Sorted(slices.Values(d.projects)) {
+		scope = append(scope, activation.Scope{Home: cfg.Home.Ledger.Authority, Project: p})
+	}
+	providers := slices.SortedFunc(slices.Values(d.providers), func(p, q activation.Provider) int {
+		if c := strings.Compare(p.Pack, q.Pack); c != 0 {
+			return c
+		}
+		return strings.Compare(p.Build, q.Build)
+	})
+	file, err := activation.Encode(activation.Record{
+		Format:          activation.Format,
+		Schema:          activation.Schema,
+		ActivationEpoch: d.epoch,
+		Instance:        cfg.Instance,
+		Home: activation.Home{
+			KeyID:       homegate.KeyID(cfg.Home.PublicKey),
+			LedgerID:    cfg.Home.Ledger.LedgerID,
+			Store:       cfg.Home.Ledger.Store,
+			Incarnation: cfg.Home.Ledger.Incarnation,
+		},
+		Witness: activation.Witness{
+			Slot:            cfg.Witness.Slot,
+			SlotEpoch:       cfg.Witness.SlotEpoch,
+			PublicKeySHA256: activation.WitnessKeySHA256(cfg.Witness.PublicKey),
+		},
+		Scope: scope,
+		Phase: d.phase,
+		Builds: activation.Builds{
+			Release: d.release, Ataniqd: sums[0], Holder: sums[1], Launcher: sums[2],
+			Probe: sums[3], Hook: sums[4], Home: sums[5],
+		},
+		ProfileDigests: slices.Sorted(slices.Values(d.profiles)),
+		ReportDigest:   d.report,
+		Providers:      providers,
+		SignedAt:       a.wallClock()().UTC().Format("2006-01-02T15:04:05Z"),
+	})
+	if err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd activation draft: %s\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitConfig
+	}
+	if _, err := a.stdout.Write(file); err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd activation draft: %s\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitFailure
+	}
+	fmt.Fprintf(a.stderr, "sha256 %x\n%s\n", sha256.Sum256(file), draftReminder)
+	return leaddaemon.ExitOK
 }
 
 // activationCheck runs "ataniqd activation check": it reads the installed

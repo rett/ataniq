@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/leaddaemon"
@@ -57,6 +58,18 @@ func newManagedRig(t *testing.T) *managedRig {
 	r.loadActivation = func() activation.State {
 		r.seamCalls["loadActivation"]++
 		return activation.State{Status: activation.Invalid}
+	}
+	r.hashExe = func(string) (string, error) {
+		r.seamCalls["hashExe"]++
+		return "", errors.New("the test's hasher")
+	}
+	r.now = func() time.Time {
+		r.seamCalls["now"]++
+		return time.Time{}
+	}
+	r.geteuid = func() int {
+		r.seamCalls["geteuid"]++
+		return 61001
 	}
 	return r
 }
@@ -279,7 +292,7 @@ func TestManagedFlags(t *testing.T) {
 	})
 
 	t.Run("UsageNamesManaged", func(t *testing.T) {
-		for _, want := range []string{"run --managed CONFIG", "activation check", "managed-not-ready", "read-only", "no flag"} {
+		for _, want := range []string{"run --managed CONFIG", "activation draft", "activation check", "managed-not-ready", "read-only", "no flag"} {
 			if !strings.Contains(usage, want) {
 				t.Errorf("the usage lacks %q", want)
 			}
