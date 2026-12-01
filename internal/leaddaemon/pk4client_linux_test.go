@@ -192,6 +192,9 @@ type pk4Fake struct {
 	sealAs func(wire.LaunchBinding) wire.LaunchBinding
 	// specAnswer, when set, answers a spec that agrees instead of ok.
 	specAnswer *wire.Response
+	// answer, when set, is the raw payload the holder answers the frame after
+	// a verified proof with, whatever the frame is.
+	answer func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte
 }
 
 func pk4NewFake(t *testing.T) *pk4Fake {
@@ -262,6 +265,11 @@ func (f *pk4Fake) peer(conn net.Conn, r *wire.Reader, s *pk4Seen) {
 	s.proved = true
 	last, ok := s.next(r)
 	if !ok {
+		return
+	}
+	if f.answer != nil {
+		pk4Write(conn, f.answer(offer, proof))
+		s.next(r)
 		return
 	}
 	if req, err := wire.DecodeRequest(last); err == nil {
@@ -379,6 +387,7 @@ func TestPK4(t *testing.T) {
 	t.Run("HelloForOtherLaunchRefused", pk4TestHelloForOtherLaunchRefused)
 	t.Run("HolderRefusalsMapped", pk4TestHolderRefusalsMapped)
 	t.Run("MalformedHelloRefused", pk4TestMalformedHelloRefused)
+	t.Run("PeerTextNotEchoed", pk4TestPeerTextNotEchoed)
 	t.Run("NonceFreshAndRequired", pk4TestNonceFreshAndRequired)
 	t.Run("DeadlineBoundsExchange", pk4TestDeadlineBoundsExchange)
 	t.Run("ConfigRefusedBeforeDial", pk4TestConfigRefusedBeforeDial)
@@ -409,6 +418,7 @@ var pk4Battery = []struct {
 	{"HelloForOtherLaunchRefused", pk4TestHelloForOtherLaunchRefused},
 	{"HolderRefusalsMapped", pk4TestHolderRefusalsMapped},
 	{"MalformedHelloRefused", pk4TestMalformedHelloRefused},
+	{"PeerTextNotEchoed", pk4TestPeerTextNotEchoed},
 	{"NonceFreshAndRequired", pk4TestNonceFreshAndRequired},
 	{"DeadlineBoundsExchange", pk4TestDeadlineBoundsExchange},
 	{"ConfigRefusedBeforeDial", pk4TestConfigRefusedBeforeDial},
@@ -582,8 +592,11 @@ func pk4TestHolderRefusalsMapped(t *testing.T) {
 				}
 			case "some-other-code":
 				var re *pk4RefusalError
-				if !errors.As(err, &re) || re.Code != code {
-					t.Fatalf("err %v, want a refusal with %s", err, code)
+				if !errors.As(err, &re) || re.Code != pk4UnknownRefusal {
+					t.Fatalf("err %v, want a refusal with %s", err, pk4UnknownRefusal)
+				}
+				if strings.Contains(err.Error(), code) {
+					t.Fatalf("err %v repeats the holder's unrecognized code", err)
 				}
 			default:
 				var nr wire.NegotiationRefusal
@@ -644,6 +657,92 @@ func pk4TestMalformedHelloRefused(t *testing.T) {
 			}
 			seen := n.wait(t)
 			pk4OnlyOffer(t, seen[0])
+			pk4Collected.add(err)
+			pk4Collected.addSeen(seen)
+		})
+	}
+}
+
+// pk4ReflectOffer answers the offer with a refusal whose code is the daemon's
+// nonce, or with an answer whose member name is.
+func pk4ReflectOffer(shape func(nonce string) []byte) pk4Peer {
+	return func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+		first, ok := s.next(r)
+		if !ok {
+			return
+		}
+		o, err := wire.DecodeLaunchAuthOffer(first)
+		if err != nil {
+			return
+		}
+		pk4Write(conn, shape(o.DaemonNonce))
+		s.next(r)
+	}
+}
+
+// pk4TestPeerTextNotEchoed: whatever the holder sends back, as a refusal code
+// or as a member name, the daemon's nonce and MAC do not reach an error.
+func pk4TestPeerTextNotEchoed(t *testing.T) {
+	refusal := func(code string) []byte {
+		p, err := wire.EncodeResponse(wire.Response{Code: code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	member := func(name string) []byte { return []byte(`{"ok":true,"` + name + `":1}`) }
+	cases := map[string]struct {
+		peer func(f *pk4Fake) pk4Peer
+	}{
+		"nonce as the offer's refusal": {
+			peer: func(*pk4Fake) pk4Peer {
+				return pk4ReflectOffer(func(n string) []byte { return refusal(n) })
+			},
+		},
+		"nonce as a member of the hello": {
+			peer: func(*pk4Fake) pk4Peer {
+				return pk4ReflectOffer(func(n string) []byte { return member(n) })
+			},
+		},
+		"MAC as the status refusal": {
+			peer: func(f *pk4Fake) pk4Peer {
+				f.answer = func(_ wire.LaunchAuthOffer, p wire.LaunchAuthProof) []byte { return refusal(p.DaemonMAC) }
+				return f.peer
+			},
+		},
+		"MAC as a member of the response": {
+			peer: func(f *pk4Fake) pk4Peer {
+				f.answer = func(_ wire.LaunchAuthOffer, p wire.LaunchAuthProof) []byte { return member(p.DaemonMAC) }
+				return f.peer
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			n := pk4NewNet(tc.peer(pk4NewFake(t)))
+			h := pk4MustHolder(t, pk4Config0(n.dial))
+			_, _, _, err := h.pk4Status(context.Background())
+			if err == nil {
+				t.Fatal("the status call succeeded")
+			}
+			seen := n.wait(t)
+			var taboo []string
+			for _, f := range seen[0].frames {
+				if o, e := wire.DecodeLaunchAuthOffer(f); e == nil {
+					taboo = append(taboo, o.DaemonNonce)
+				}
+				if p, e := wire.DecodeLaunchAuthProof(f); e == nil {
+					taboo = append(taboo, p.DaemonMAC)
+				}
+			}
+			if len(taboo) == 0 {
+				t.Fatal("no daemon nonce or MAC was seen")
+			}
+			for _, bad := range taboo {
+				if strings.Contains(strings.ToLower(err.Error()), bad) {
+					t.Fatalf("err %q holds a daemon nonce or MAC", err)
+				}
+			}
 			pk4Collected.add(err)
 			pk4Collected.addSeen(seen)
 		})

@@ -139,8 +139,9 @@ func (e *pk4UnauthenticatedError) Error() string {
 }
 
 // pk4RefusalError is a refusal from the holder whose code is no negotiation
-// refusal of the wire package. Code is the holder's code; the holder's text is
-// not kept.
+// refusal of the wire package. Code is the holder's code when it is one the
+// control protocol names, and pk4UnknownRefusal otherwise; the holder's text
+// is not kept.
 type pk4RefusalError struct {
 	Code string
 }
@@ -190,6 +191,11 @@ var pk4KnownRefusals = map[wire.NegotiationRefusal]bool{
 	wire.RefuseBindingMismatch: true, wire.RefuseAuthFailed: true,
 }
 
+// pk4UnknownRefusal is the code an error carries for a refusal whose code the
+// client does not recognize. The holder's own word is never kept: it is
+// peer-controlled text, and a holder could make it the daemon's MAC.
+const pk4UnknownRefusal = "unknown-refusal"
+
 // pk4Refusal maps a holder's refusal code. At the offer, a holder that cannot
 // authenticate is one kind of its own.
 func pk4Refusal(code string, atOffer bool) error {
@@ -199,7 +205,23 @@ func pk4Refusal(code string, atOffer bool) error {
 	if r := wire.NegotiationRefusal(code); pk4KnownRefusals[r] {
 		return r
 	}
-	return &pk4RefusalError{Code: code}
+	switch code {
+	case wire.CodeDisabled, wire.CodeWrongEpoch, wire.CodeBusy, wire.CodeBadRequest,
+		wire.CodeWriterRefused, wire.CodeWrongLaunch, wire.CodeFenced:
+		return &pk4RefusalError{Code: code}
+	}
+	return &pk4RefusalError{Code: pk4UnknownRefusal}
+}
+
+// pk4Malformed is what an answer the wire decoders refuse becomes: a fixed
+// diagnostic. The decoders' own text can quote the peer's member names and
+// values, which a holder could set to the daemon's nonce or MAC, so it is
+// never kept. The kind stays testable with errors.Is(err, wire.ErrInvalid).
+func pk4Malformed(err error) error {
+	if errors.Is(err, wire.ErrInvalid) {
+		return fmt.Errorf("%w (the detail is not kept)", wire.ErrInvalid)
+	}
+	return errors.New("the answer cannot be decoded")
 }
 
 // pk4Conn is one open connection: the offer sent and, once verified, the
@@ -311,7 +333,7 @@ func (h *pk4Holder) pk4Open(ctx context.Context) (*pk4Conn, error) {
 		c.close()
 		resp, rerr := wire.DecodeResponse(answer)
 		if rerr != nil {
-			return nil, &pk4ProtocolError{Step: "hello", Err: herr}
+			return nil, &pk4ProtocolError{Step: "hello", Err: pk4Malformed(herr)}
 		}
 		if resp.OK {
 			return nil, &pk4ProtocolError{Step: "hello", Err: errors.New("an ok response where the hello belongs")}
@@ -365,7 +387,7 @@ func (h *pk4Holder) pk4Call(ctx context.Context, req wire.Request) (wire.Respons
 	}
 	resp, err := wire.DecodeResponse(answer)
 	if err != nil {
-		return wire.Response{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: err}
+		return wire.Response{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: pk4Malformed(err)}
 	}
 	return resp, c.hello.Build, append([]wire.PackIdentity(nil), c.hello.Packs...), nil
 }
@@ -470,7 +492,7 @@ func (h *pk4Holder) pk4ShowV2(ctx context.Context) (d pk4Display, legacy bool, e
 		resp, rerr := wire.DecodeResponse(answer)
 		switch {
 		case rerr != nil:
-			return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: herr}
+			return pk4Display{}, false, &pk4ProtocolError{Step: "display", Err: pk4Malformed(herr)}
 		case !resp.OK && resp.Code == wire.CodeBadRequest:
 			return pk4Display{}, true, nil
 		case !resp.OK:
@@ -500,7 +522,7 @@ func (h *pk4Holder) pk4ShowV1(ctx context.Context) (pk4Display, error) {
 	}
 	resp, err := wire.DecodeResponse(answer)
 	if err != nil {
-		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: err}
+		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: pk4Malformed(err)}
 	}
 	if !resp.OK {
 		return pk4Display{}, pk4Refusal(resp.Code, false)
@@ -669,7 +691,7 @@ func (h *pk4Holder) pk4Launch(ctx context.Context, in pk4LaunchInput) (pk4Agreem
 	}
 	resp, err := wire.DecodeResponse(answer)
 	if err != nil {
-		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: err}
+		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: pk4Malformed(err)}
 	}
 	if !resp.OK {
 		return pk4Agreement{}, pk4Refusal(resp.Code, false)
