@@ -302,7 +302,7 @@ func TestHeldText(t *testing.T) {
 		now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 		b := command.DeskBinding{
 			Principal: command.DeskPrincipal{Issuer: "instance", ClientID: "desk:owner"}, Epoch: 1,
-			Target: "t2:a", Launch: "launch-a-1", BoundSession: "7:key-1", AdmissionID: strings.Repeat("ab", 16),
+			Target: "lead2/4:auth1:a4:lead1:12:b1", Launch: "launch-a-1", BoundSession: "7:key-1", AdmissionID: strings.Repeat("ab", 16),
 		}
 		msg := command.Message{ID: "d1", From: command.Daemon(), To: command.LeadTarget("a"), Kind: "send", Body: "short"}
 		adm, err := m.SubmitDesk(msg, b, now)

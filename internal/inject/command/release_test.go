@@ -2,7 +2,6 @@ package command
 
 import (
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -131,14 +130,47 @@ func init() {
 		}
 	})
 
+	// A desk send is queued in the queue of its Target and the gate is asked
+	// about the target of its binding (N4 2.6, 3.3): admission and replay take
+	// only a binding whose target v2 names the lead of that queue.
+	n4("DeskSendBoundToItsQueuesLead", func(t *testing.T) {
+		leadC := LeadTarget("c")
+		for name, c := range map[string]struct {
+			to     Target
+			target string
+		}{
+			"another project":   {leadA, lead2("b", 1, "b1")},
+			"a longer project":  {leadA, lead2("pa", 1, "b1")},
+			"the supervisor":    {SupervisorTarget(), lead2("supervisor", 1, "b1")},
+			"an opaque target":  {leadA, "t2:lead:a"},
+			"bytes after it":    {leadA, lead2("a", 1, "b1") + "x"},
+			"the lead of a, to": {leadC, lead2("a", 1, "b1")},
+		} {
+			r := newDesk(t)
+			b := bind(deskP, 1, leadA, "d1")
+			b.Target = c.target
+			_, err := r.m.SubmitDesk(deskMsg("d1", c.to), b, at(0))
+			ref := wantRefusal(t, err, ReasonBadBinding)
+			if len(r.j.recs) != 1 || r.j.recs[0].To != StateRefused || r.j.recs[0].V != formDesk || len(r.texts.m) != 0 {
+				t.Errorf("%s: wrote %+v, texts %v", name, r.j.recs, r.texts.m)
+			}
+			if strings.Contains(ref.Detail, c.target) || !strings.Contains(ref.Detail, "target") {
+				t.Errorf("%s: detail %q", name, ref.Detail)
+			}
+		}
+		// Replay refuses a creation record bound to another lead.
+		r := newDesk(t)
+		r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+		recs := copyRecords(r.j.recs)
+		recs[0].Desk.Target = lead2("b", 1, "b1")
+		wantDeskRestoreError(t, "a creation bound to another lead", recs, 1)
+	})
+
 	// A release keeps the logical lead of the held send (N4 2.6, 3.3): the
 	// replacement stays in the queue of the held send's target, so the binding
-	// the gate is asked about must name that lead.
+	// the gate is asked about must name that lead, and the replacement is
+	// dispatched to that queue.
 	n4("ReleaseKeepsTheLogicalLead", func(t *testing.T) {
-		lead2 := func(project string, gen uint64, binding string) string {
-			f := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
-			return "lead2/" + f("auth") + f(project) + f("lead") + f(strconv.FormatUint(gen, 10)) + f(binding)
-		}
 		heldAs := func(t *testing.T, reason Reason, target string) *deskRig {
 			t.Helper()
 			r := newDesk(t)
@@ -155,29 +187,47 @@ func init() {
 			b.Target, b.Launch = target, launch
 			return r.release(t, "d1", "d1r", b, at(2))
 		}
+		// dispatched begins the dispatch of the replacement and checks that the
+		// gate was asked about target and launch and the text goes to leadA.
+		dispatched := func(t *testing.T, r *deskRig, target, launch string) {
+			t.Helper()
+			n := len(r.gate.inputs)
+			d := mustBegin(t, r.m, leadA, at(3))
+			if d.ID != "d1r" || d.Target != leadA {
+				t.Fatalf("dispatched %s to %s", d.ID, d.Target)
+			}
+			if len(r.gate.inputs) != n+1 || r.gate.inputs[n].Target != target || r.gate.inputs[n].Launch != launch {
+				t.Fatalf("the gate was asked %+v, want target %s at %s", r.gate.inputs[n:], target, launch)
+			}
+			if !leadsQueue(r.gate.inputs[n].Target, d.Target.String()) {
+				t.Fatalf("the gate's target %s is not the lead of %s", r.gate.inputs[n].Target, d.Target)
+			}
+		}
 		// Held launch-changed: only the launch may change, never the lead.
-		held := lead2("pa", 1, "b1")
+		held := lead2("a", 1, "b1")
 		r := heldAs(t, ReasonLaunchChanged, held)
-		_, err := release(r, lead2("pb", 1, "b1"), "launch-b-1")
+		_, err := release(r, lead2("b", 1, "b1"), "launch-b-1")
 		wantRefusal(t, err, ReasonBadRelease)
-		_, err = release(r, lead2("pa", 2, "b2"), "launch-a-2")
+		_, err = release(r, lead2("a", 2, "b2"), "launch-a-2")
 		wantRefusal(t, err, ReasonBadRelease)
 		wantHeldSend(t, r.m, "d1", ReasonLaunchChanged)
 		if _, err := release(r, held, "launch-a-2"); err != nil {
 			t.Fatalf("the same lead at another launch: %v", err)
 		}
+		dispatched(t, r, held, "launch-a-2")
 		// Held target-changed: the generation and the binding move, the
 		// authority, project and role stay.
 		for name, target := range map[string]string{
 			"same target":       held,
-			"other project":     lead2("pb", 2, "b2"),
-			"other role":        strings.Replace(lead2("pa", 2, "b2"), "4:lead", "4:ldr2", 1),
+			"other project":     lead2("b", 2, "b2"),
+			"longer project":    lead2("pa", 2, "b2"),
+			"other role":        strings.Replace(lead2("a", 2, "b2"), "4:lead", "4:ldr2", 1),
 			"opaque target":     "t2:other",
 			"empty target":      "",
-			"truncated":         lead2("pa", 2, "b2")[:len(lead2("pa", 2, "b2"))-1],
-			"trailing bytes":    lead2("pa", 2, "b2") + "x",
+			"truncated":         lead2("a", 2, "b2")[:len(lead2("a", 2, "b2"))-1],
+			"trailing bytes":    lead2("a", 2, "b2") + "x",
 			"huge length":       "lead2/99999999999999999999:x",
-			"authority changed": strings.Replace(lead2("pa", 2, "b2"), "4:auth", "4:oth!", 1),
+			"authority changed": strings.Replace(lead2("a", 2, "b2"), "4:auth", "4:oth!", 1),
 		} {
 			r := heldAs(t, ReasonTargetChanged, held)
 			if _, err := release(r, target, "launch-a-1"); err == nil {
@@ -188,8 +238,15 @@ func init() {
 			wantHeldSend(t, r.m, "d1", ReasonTargetChanged)
 		}
 		r = heldAs(t, ReasonTargetChanged, held)
-		if _, err := release(r, lead2("pa", 2, "b2"), "launch-a-1"); err != nil {
+		moved := lead2("a", 2, "b2")
+		if _, err := release(r, moved, "launch-a-1"); err != nil {
 			t.Fatalf("the same lead under a new ownership: %v", err)
+		}
+		dispatched(t, r, moved, "launch-a-1")
+		// The replayed replacement is in the same queue under the same binding.
+		n := r.restore(t, at(3))
+		if c, _ := n.m.Command("d1r"); c.Desk == nil || c.Desk.Binding.Target != moved || !reflect.DeepEqual(ids(n.m, leadA), []string{"d1r"}) {
+			t.Fatalf("replayed replacement %+v in %v", c, ids(n.m, leadA))
 		}
 	})
 

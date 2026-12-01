@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -149,8 +150,16 @@ func (r *deskRig) restore(t *testing.T, now time.Time) *deskRig {
 	return n
 }
 
-// v2 is the target v2 of a target in these tests.
-func v2(to Target) string { return "t2:" + to.String() }
+// lead2 is the target v2 (clientapi.DirectoryTarget.ID) of the lead of
+// project under the authority "auth" and the role "lead", at the generation
+// and binding ID.
+func lead2(project string, gen uint64, binding string) string {
+	f := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
+	return "lead2/" + f("auth") + f(project) + f("lead") + f(strconv.FormatUint(gen, 10)) + f(binding)
+}
+
+// v2 is the target v2 of a target in these tests: its lead at generation 1.
+func v2(to Target) string { return lead2(to.Project(), 1, "b1") }
 
 // bind is a valid binding of p under epoch for the target, with an admission
 // ID made from the command id.

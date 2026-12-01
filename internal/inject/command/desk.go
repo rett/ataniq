@@ -39,8 +39,9 @@ type Turn struct {
 // (N4 2.6): the principal, the control window's epoch, the target as the
 // directory names it (target v2), the full launch ID, the home session bound
 // at admission, the turn the lead was at, and the control admission's ID. The
-// target, launch and session are opaque and compared whole; the queue of the
-// send is still its rendered Target.
+// launch and session are opaque and compared whole; the target is compared
+// whole and must be a well-formed target v2 whose project is that of the
+// send's rendered Target, which stays its queue (leadsQueue).
 type DeskBinding struct {
 	Principal    DeskPrincipal
 	Epoch        uint64
@@ -220,9 +221,10 @@ func deskRateKey(p DeskPrincipal) string { return "desk:" + p.String() }
 // SubmitDesk admits a desk send, or refuses it. The rules are those of Submit,
 // in its order, with three changes: the sender must be Daemon (the header
 // renders from=ataniq; the principal is in the binding), anything else is
-// refused as edge-refused; the binding is checked right after the edge
-// (ReasonBadBinding); and the rate window is the principal's, so desk sends
-// neither spend nor meet the daemon's own budget. A refusal is journaled as a
+// refused as edge-refused; the binding is checked right after the edge, and
+// its target must name the lead of msg.To (ReasonBadBinding); and the rate
+// window is the principal's, so desk sends neither spend nor meet the
+// daemon's own budget. A refusal is journaled as a
 // form-2 record whose detail names the principal and the admission ID, each
 // only when it is valid (a refusal for a bad member never copies it).
 //
@@ -312,6 +314,9 @@ func (m *Machine) checkNewDesk(r Record) error {
 	d := r.Desk
 	if p := d.binding().problem(); p != "" {
 		return fmt.Errorf("the desk binding's %s is not valid", p)
+	}
+	if !leadsQueue(d.Target, r.Target) {
+		return fmt.Errorf("the desk binding's target does not name the lead %q", safeField(r.Target, 70))
 	}
 	if !lowerHex(d.Digest, 64) {
 		return errors.New("a desk send carries the digest of its text")

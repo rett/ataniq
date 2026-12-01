@@ -64,26 +64,37 @@ func sameLead(a, b string) bool {
 	return oka && okb && fa[0] == fb[0] && fa[1] == fb[1] && fa[2] == fb[2]
 }
 
+// leadsQueue reports whether target, a target v2, names the lead whose queue
+// is queue (a rendered Target): it is well formed and its project is the
+// queue's project. The supervisor has no target v2. A desk send is queued,
+// gated, dispatched and released in the queue of its Target, while the gate is
+// asked about the target of its binding, so the two must be one lead (N4 2.6,
+// 3.3).
+func leadsQueue(target, queue string) bool {
+	f, ok := leadOf(target)
+	return ok && queue == leadPrefix+f[1]
+}
+
 // releaseRule checks the new binding against the held send c: a send held by
 // a window end needs a later epoch, any other the same epoch or a later one;
 // a send held launch-changed needs another launch of the same target, one held
 // target-changed a changed target of the same lead (sameLead), and every other
 // the same target and launch. The replacement is queued in the target of c, so
-// its binding must name that lead: the gate, the turn rule and the delivery
-// all follow it.
+// its binding must name that lead (leadsQueue): the gate, the turn rule and
+// the delivery all follow it.
 func releaseRule(c *command, b DeskBinding) *Refusal {
 	held := c.desk.b
 	if windowEnds[c.reason] && b.Epoch <= held.Epoch || b.Epoch < held.Epoch {
 		return refusal(ReasonEpochNotLater, c.id, "send %q is held %s under epoch %d; a release under epoch %d", c.id, c.reason, held.Epoch, b.Epoch)
 	}
-	var bad bool
+	bad := !leadsQueue(b.Target, c.target.String())
 	switch c.reason {
 	case ReasonLaunchChanged:
-		bad = b.Target != held.Target || b.Launch == held.Launch
+		bad = bad || b.Target != held.Target || b.Launch == held.Launch
 	case ReasonTargetChanged:
-		bad = b.Target == held.Target || !sameLead(held.Target, b.Target)
+		bad = bad || b.Target == held.Target || !sameLead(held.Target, b.Target)
 	default:
-		bad = b.Target != held.Target || b.Launch != held.Launch
+		bad = bad || b.Target != held.Target || b.Launch != held.Launch
 	}
 	if bad {
 		return refusal(ReasonBadRelease, c.id, "send %q is held %s; the release names target %q at launch %q", c.id, c.reason, safeField(b.Target, 70), safeField(b.Launch, 70))
