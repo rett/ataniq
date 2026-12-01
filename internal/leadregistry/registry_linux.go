@@ -98,13 +98,15 @@ type Registry struct {
 	pins *HomePins
 	// launchSeq is the highest launch sequence of a recorded binding.
 	launchSeq uint64
-	seq       uint64
-	prev      [sha256.Size]byte
-	recovery  Recovery
-	now       func() time.Time
-	rand      io.Reader
-	closed    bool
-	broken    error
+	// disp is the dispatch index of a managed registry, by role.
+	disp     map[leadrole.Role][]DispatchEntry
+	seq      uint64
+	prev     [sha256.Size]byte
+	recovery Recovery
+	now      func() time.Time
+	rand     io.Reader
+	closed   bool
+	broken   error
 }
 
 // Open opens the registry in dir, creating dir (mode 0700) and the journal
@@ -439,6 +441,13 @@ func (r *Registry) start(dirFD int, syncFile func(int) error) error {
 			return err
 		}
 	}
+	if r.pins != nil {
+		// The units of an earlier boot are gone: the entries of the dispatch
+		// index that were open in it are closed, before the one sync.
+		if err := r.endBoot(); err != nil {
+			return err
+		}
+	}
 	// The header and its directory entry may only be visible in cache after
 	// a previous failed Open. Establish both durability boundaries on retry.
 	if err := syncFile(int(r.f.Fd())); err != nil {
@@ -537,6 +546,13 @@ func (r *Registry) replayLine(n int, line []byte) error {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		r.recordAssignment(rec.role.Project(), &p.ProjectAssignment)
+	case rec.kind == kindDispatch:
+		p := rec.payload.(*dispatchPayload)
+		i, err := r.admitDispatch(rec.role, p)
+		if err != nil {
+			return &CorruptError{Line: n, Reason: err.Error()}
+		}
+		r.applyDispatch(rec.role, i, p)
 	case rec.kind == kindRecovered || rec.kind == kindRecoveryAck:
 		next, err := applyRecovery(r.recovery, rec)
 		if err != nil {
@@ -762,6 +778,9 @@ func (r *Registry) existing(role leadrole.Role) (Entry, error) {
 // A profile that sets Pack is refused with ErrInvalid, writing nothing:
 // provider packs are not wired in this build. (A define record that a later
 // build wrote with a pack replays; see BeginLaunch.)
+//
+// A managed registry (version 3) refuses Define and DefineAt with
+// ErrCrossMode: it defines with DefineBound.
 func (r *Registry) Define(role leadrole.Role, manager Manager, requested Requested) (Entry, error) {
 	return r.define(role, manager, requested, nil)
 }
@@ -821,6 +840,10 @@ func (r *Registry) SetDesired(role leadrole.Role, desired Desired) (Entry, error
 // ErrLaunchProfile: it replays, but this build does not launch a profile it
 // cannot read whole. So is a role whose recorded profile names a pack
 // (Requested.Pack): this build does not launch packs.
+//
+// A managed registry (version 3) refuses BeginLaunch and BeginLaunchWith with
+// ErrCrossMode, reading no randomness: it allocates nothing and records the
+// home's signed launch with BeginLaunchBound.
 func (r *Registry) BeginLaunch(role leadrole.Role) (Intent, error) {
 	return r.BeginLaunchWith(role, LaunchOptions{})
 }

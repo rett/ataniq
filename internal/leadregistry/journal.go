@@ -45,6 +45,8 @@ const (
 	kindOwnerDecision = "owner-decision"
 	kindRecovered     = "recovered"
 	kindRecoveryAck   = "recovery-acknowledged"
+	// kindDispatch is a record of version 3: one move of the dispatch index.
+	kindDispatch = "dispatch"
 )
 
 // roleless reports whether records of the kind belong to no role.
@@ -533,6 +535,8 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 		p = &recoveredPayload{}
 	case kindRecoveryAck:
 		p = &ackPayload{}
+	case kindDispatch:
+		p = &dispatchPayload{}
 	default:
 		return record{}, zero, fmt.Errorf("unknown record kind %q", env.Kind)
 	}

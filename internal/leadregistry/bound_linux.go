@@ -203,5 +203,6 @@ func (r *Registry) install(rec record, next Entry) {
 	r.roles[rec.role] = next
 	if p, ok := rec.payload.(*beginPayload); ok && p.Binding != "" {
 		r.launchSeq = p.rec.Sequence
+		r.indexLaunch(rec.role, p)
 	}
 }

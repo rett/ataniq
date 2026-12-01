@@ -10,6 +10,7 @@ import (
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/unitid"
 )
 
 func init() {
@@ -39,11 +40,23 @@ func init() {
 		if e.Intent.Outcome != OutcomeAbandoned || e.Intent.OutcomeReason != OutcomeReasonNeverSent {
 			t.Fatalf("intent %+v", e.Intent)
 		}
+		// Nothing was requested of the launcher, so both entries of the launch
+		// are still bound and nothing is open; a reopen gives the same.
+		dispatchless := func() {
+			t.Helper()
+			g.wantStage(b, in, unitid.Holder, StageBound)
+			g.wantStage(b, in, unitid.Workload, StageBound)
+			if open := g.openNames(); len(open) != 0 {
+				t.Fatalf("open entries: %v", open)
+			}
+		}
+		dispatchless()
 		want := snapshot(t, g.r)
 		g.reopen()
 		if head, _ := g.r.LaunchHead(); head != 4 || !sameEntries(snapshot(t, g.r), want) {
 			t.Fatalf("a reopen gives head %d and %+v", head, snapshot(t, g.r))
 		}
+		dispatchless()
 
 		// The next binding supersedes {epoch, intent, abandoned}.
 		next := g.record(bindSpec{role: b, seq: 5, epoch: 3,
