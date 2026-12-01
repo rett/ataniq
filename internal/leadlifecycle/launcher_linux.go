@@ -16,10 +16,11 @@ import (
 var ErrCrossMode = fmt.Errorf("leadlifecycle: options of the other mode: %w", leadregistry.ErrCrossMode)
 
 // ErrManagedNotBuilt means the operation is not built for a managed registry:
-// a managed role is started by the bound start of its own row (a binding
-// recorded first, then the launcher's start), and nothing here starts or
-// settles one. It is returned before any registry write and any launcher
-// call.
+// a managed role is started by [Controller.StartBound] (a binding recorded
+// first, then the launcher's start), which itself refuses with it on a
+// controller built without a [Home], and Start, StartAt, SettleLaunch,
+// MarkStalled and ClearStalled neither start nor settle one. It is returned
+// before any registry write and any launcher call.
 var ErrManagedNotBuilt = errors.New("leadlifecycle: this operation is not built for a managed registry")
 
 // LaunchUnits is the daemon's handle on one launch of a managed role: the
@@ -98,6 +99,8 @@ func checkMode(o Options) error {
 		return fmt.Errorf("%w: a managed registry takes no Options.Manager: a managed daemon builds no user-scope manager", ErrCrossMode)
 	case !managed && o.Launcher != nil:
 		return fmt.Errorf("%w: a scratch registry takes no Options.Launcher", ErrCrossMode)
+	case !managed && o.Home != nil:
+		return fmt.Errorf("%w: a scratch registry takes no Options.Home: a scratch daemon builds no home client", ErrCrossMode)
 	case !managed && o.Manager == nil:
 		return errors.New("leadlifecycle: Options.Manager is required")
 	}
