@@ -41,8 +41,9 @@ const (
 	CodeIO       = "io-error"
 
 	// Findings about a folder, of build and check.
-	CodeNotRegular = "not-regular"
-	CodeBadName    = "bad-name"
+	CodeNotRegular  = "not-regular"
+	CodeBadName     = "bad-name"
+	CodeEmptyFolder = "empty-folder"
 
 	// Findings of check about the folder.
 	CodeFolder       = "folder-invalid"
@@ -51,6 +52,7 @@ const (
 	CodeUnsafeMode   = "unsafe-mode"
 	CodeTopLevel     = "top-level"
 	CodeNotExec      = "not-executable"
+	CodeExecOutside  = "exec-outside-bin"
 	CodeSumsMissing  = "sums-missing"
 	CodeSumsInvalid  = "sums-invalid"
 	CodeSumsUnlisted = "sums-unlisted"
@@ -110,12 +112,13 @@ var reasons = map[string]string{
 	CodeOutExists:     "the output folder exists already",
 	CodeNoDefaultDeny: "the nft listing does not deny every hook by default, and --require-default-deny is given",
 
-	CodeExists:   "that release folder exists already",
+	CodeExists:   "that release folder or archive exists already",
 	CodeTooLarge: "the release is over a size or entry limit",
 	CodeIO:       "a file could not be read or written",
 
-	CodeNotRegular: "not a folder or a regular file",
-	CodeBadName:    "a name is not letters, digits and ._@+-",
+	CodeNotRegular:  "not a folder or a regular file",
+	CodeBadName:     "a path is not names of letters, digits and ._@+-, or is too long or too deep for a release archive",
+	CodeEmptyFolder: "a folder other than bin, etc and share is empty",
 
 	CodeFolder:       "not a real folder named <counter>-<short commit>",
 	CodeEntryLimit:   "too many entries or nested too deep",
@@ -123,6 +126,7 @@ var reasons = map[string]string{
 	CodeUnsafeMode:   "writable by group or others, or set-user-id, set-group-id or sticky",
 	CodeTopLevel:     "not a part of a release",
 	CodeNotExec:      "has no execute bit",
+	CodeExecOutside:  "has an execute bit outside bin/, which the switch refuses (bad-mode)",
 	CodeSumsMissing:  "SHA256SUMS is missing",
 	CodeSumsInvalid:  "SHA256SUMS is not in the format of sha256sum",
 	CodeSumsUnlisted: "a file is not listed in SHA256SUMS",

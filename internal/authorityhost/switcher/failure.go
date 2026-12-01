@@ -27,6 +27,8 @@ const (
 	CodeManifestMismatch   = "manifest-mismatch"  // MANIFEST does not describe the folder
 	CodeSignatureMissing   = "signature-missing"  // signed mode and no SHA256SUMS.sig
 	CodeSignatureBad       = "signature-bad"      // the signature does not verify
+	CodeSignatureBrought   = "signature-brought"  // stage: the incoming folder holds a SHA256SUMS.sig, which is made on the authority host after the stage, never brought
+	CodeNotPrintable       = "not-printable"      // stage: MANIFEST or SHA256SUMS holds a byte that is not printable ASCII
 	CodeListMissing        = "list-missing"       // a required command list is missing
 	CodeListInvalid        = "list-invalid"       // a command list does not parse
 	CodeReadFailed         = "read-failed"        // a file could not be read
@@ -38,6 +40,7 @@ const (
 	CodeFileTooLarge       = "file-too-large"     // a file of a release is larger than the limit
 	CodeTimeBudget         = "time-budget"        // the import and the hashing took longer than the limit
 	CodeCounterNotAbove    = "counter-not-above"  // the counter is not above the highest
+	CodeCounterJump        = "counter-jump"       // the counter is more than MaxCounterStep above the highest, and --counter-jump does not name it
 	CodeCounterInvalid     = "counter-invalid"    // highest-counter does not hold a counter
 	CodeCounterMissing     = "counter-missing"    // highest-counter is missing on a host that has a current release
 	CodeInterrupted        = "interrupted"        // a switch was interrupted and has been put back
@@ -64,7 +67,23 @@ const (
 	CodeStopFailed         = "stop-failed"         // a stop command did not exit 0
 	CodeProvenanceMissing  = "provenance-missing"  // a release folder without the record of the import that made it
 	CodeProvenanceMismatch = "provenance-mismatch" // a release folder that is not the tree its import made
+	CodeBadName            = "bad-name"            // a path of a release breaks the path rules (ValidPath, WithinDepth)
+	CodeEmptyFolder        = "empty-folder"        // a folder of a release other than bin, etc and share holds nothing
+	CodeArchiveInvalid     = "archive-invalid"     // a release archive is not in the canonical form ah-release build writes
+	CodeBadMode            = "bad-mode"            // a file of a release outside bin/ has an execute bit
+	CodeCompareFailed      = "compare-failed"      // stage: the comparison with the live release could not be made whole (a read, a bound or a write failed), or a change is neither one of the fixed changes nor explained by a matching second build, so nothing may be signed
 )
+
+// CodeBuilderDigestMismatch: a stage's archive does not have the SHA-256
+// --second-builder-digest gives, so it is not the archive the second
+// builder made.
+const CodeBuilderDigestMismatch = "builder-digest-mismatch"
+
+// CodeFirstReleaseNeedsBuilder: a stage on a host with no live release (no
+// current) and no --second-builder-digest. With nothing to compare it with,
+// no change of a first release could be shown, so a first release is only
+// checked by a matching second build.
+const CodeFirstReleaseNeedsBuilder = "first-release-needs-builder"
 
 // failure is an error with a stable code and a detail made only of fixed
 // words and identifiers quoted by q.
@@ -96,6 +115,16 @@ func codeOf(err error) (string, string) {
 	return CodeIOError, q(err.Error())
 }
 
+// FailureCode is the code of err when it is a failure of this package (an
+// error of ArchiveWriter, say), and "" for any other error.
+func FailureCode(err error) string {
+	var f *failure
+	if errors.As(err, &f) {
+		return f.code
+	}
+	return ""
+}
+
 // maxField bounds an identifier in output and in deploy.json.
 const maxField = 160
 
@@ -104,10 +133,19 @@ const maxField = 160
 // other than a space, a quote or a backslash, quoted with Go's escapes, so a
 // planted name can neither forge a line nor carry a control sequence.
 func q(s string) string {
-	cut := false
 	if len(s) > maxField {
-		s, cut = s[:maxField], true
+		return qWhole(s[:maxField]) + "..."
 	}
+	return qWhole(s)
+}
+
+// qWhole is q without its bound: s whole, quoted with Go's escapes when it
+// holds anything but printable ASCII other than a space, a quote or a
+// backslash. It is for a path of a release in a comparison and a service
+// name in a stage's summary, which must be shown whole (the path rules bound
+// one to MaxPath bytes): two paths that differ only past maxField must never
+// read as one.
+func qWhole(s string) string {
 	quote := s == ""
 	for i := 0; i < len(s) && !quote; i++ {
 		if b := s[i]; b <= ' ' || b >= 0x7f || b == '"' || b == '\\' {
@@ -115,10 +153,7 @@ func q(s string) string {
 		}
 	}
 	if quote {
-		s = strconv.QuoteToASCII(s)
-	}
-	if cut {
-		s += "..."
+		return strconv.QuoteToASCII(s)
 	}
 	return s
 }

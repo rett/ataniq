@@ -248,6 +248,16 @@ func TestChangelogFoldRefusesBadFragments(t *testing.T) {
 		{"heading", "added-x.md", "- X.\n### Added\n"},
 		{"carriage return", "added-x.md", "- X.\r\n  More.\r\n"},
 		{"blank in the name", "added-a b.md", "- X.\n"},
+		{"line starting with <", "added-x.md", "- X.\n<file> y.\n"},
+		{"continuation starting with <", "added-x.md", "- X is\n  <file>.\n"},
+		{"tab before <", "added-x.md", "- X is\n\t<b>.\n"},
+		{"< after the list marker", "added-x.md", "- <widget> was removed.\n"},
+		{"< after a quote marker", "added-x.md", "- X.\n> <widget>\n"},
+		{"< after a quote marker without a space", "added-x.md", "- X.\n><widget>\n"},
+		{"< after a numbered marker", "added-x.md", "- X.\n1. <widget>\n"},
+		{"< after a numbered marker with )", "added-x.md", "- X.\n12) <widget>\n"},
+		{"< after other list markers", "added-x.md", "- X.\n  * <a>\n"},
+		{"< after nested markers", "added-x.md", "- X.\n  - > <x>\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := changelogRoot(t, changelogBase, map[string]string{
@@ -272,6 +282,58 @@ func TestChangelogFoldRefusesBadFragments(t *testing.T) {
 				t.Errorf("dry run exit %d, want 2: %s", code, out)
 			}
 		})
+	}
+}
+
+// A line that starts with "<" after its leading spaces and any list or quote
+// markers can begin a raw HTML block in the site's Markdown, so the fold
+// refuses the fragment and names the line, with or without --into, and
+// changes nothing.
+func TestChangelogFoldRefusesAngleLine(t *testing.T) {
+	for _, args := range [][]string{nil, {"--into", "0.0.2"}} {
+		dir := changelogRoot(t, changelogDated, map[string]string{
+			"added-good.md":  "- Good.\n",
+			"fixed-angle.md": "- Report `HIT incomplete env-xdg\n  <file>` as a finding.\n",
+		})
+		out, code := runFold(t, dir, args...)
+		if code != 2 {
+			t.Fatalf("%q: exit %d, want 2: %s", args, code, out)
+		}
+		if !strings.Contains(out, "changelog.d/fixed-angle.md: line 2 starts with <") {
+			t.Errorf("%q: output does not name the fragment and line: %s", args, out)
+		}
+		if !strings.Contains(out, "nothing was changed") {
+			t.Errorf("%q: no refusal in the output: %s", args, out)
+		}
+		if got := readFile(t, filepath.Join(dir, "CHANGELOG.md")); got != changelogDated {
+			t.Errorf("%q: CHANGELOG.md changed:\n%s", args, got)
+		}
+		if names := fragmentNames(t, dir); len(names) != 2 {
+			t.Errorf("%q: fragments changed: %v", args, names)
+		}
+		if got := entriesOf(t, dir); len(got) != 3 {
+			t.Errorf("%q: files left in the root: %v", args, got)
+		}
+	}
+}
+
+// A "<" anywhere but first in a line, after its white space and markers, is
+// plain text to the site's Markdown, so such a fragment is folded.
+func TestChangelogFoldKeepsAngleInsideALine(t *testing.T) {
+	frag := "- Report `HIT incomplete env-xdg <file>` as a finding.\n  A <b> tag and a < sign\n  stay.\n  - a <b> c\n"
+	dir := changelogRoot(t, changelogBase, map[string]string{"fixed-angle.md": frag})
+	if out, code := runFold(t, dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	want := strings.Replace(changelogBase, "## [0.0.1]", "### Fixed\n\n"+frag+"\n## [0.0.1]", 1)
+	if got := readFile(t, filepath.Join(dir, "CHANGELOG.md")); got != want {
+		t.Errorf("CHANGELOG.md:\n%s\nwant:\n%s", got, want)
+	}
+	if names := fragmentNames(t, dir); len(names) != 0 {
+		t.Errorf("fragments left: %v", names)
+	}
+	if out, code := runFold(t, dir, "--check"); code != 0 {
+		t.Errorf("check after the fold: exit %d: %s", code, out)
 	}
 }
 
@@ -352,6 +414,112 @@ func TestChangelogCheck(t *testing.T) {
 	}
 	if out, code := runFold(t, dir, "--check"); code != 0 {
 		t.Errorf("without the directory: exit %d: %s", code, out)
+	}
+}
+
+// --check fails on a line of CHANGELOG.md that starts with "<" after its
+// leading spaces and any list or quote markers, an entry edited there by hand, naming each such line, also
+// when no fragment is left, and changes nothing.
+func TestChangelogCheckAngleLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, changelog string
+		lines           []string
+	}{
+		{"at the start", strings.Replace(changelogBase, "Intro.\n", "<b>Intro.</b>\n", 1), []string{"CHANGELOG.md:3:"}},
+		{"after spaces", strings.Replace(changelogBase, "  Wrapped.\n", "  <file>` wrapped.\n", 1), []string{"CHANGELOG.md:10:"}},
+		{"after a tab", strings.Replace(changelogBase, "  Wrapped.\n", "\t<file>.\n", 1), []string{"CHANGELOG.md:10:"}},
+		{"two lines", strings.Replace(strings.Replace(changelogBase, "Intro.\n", "<b>Intro.</b>\n", 1), "- Released.\n", "- Released\n  <here>.\n", 1), []string{"CHANGELOG.md:3:", "CHANGELOG.md:21:"}},
+		{"last line without a newline", strings.TrimSuffix(changelogBase, "\n") + "\n   <end>", []string{"CHANGELOG.md:21:"}},
+		{"after a list marker", strings.Replace(changelogBase, "- Old changed.\n", "- <widget> was removed.\n", 1), []string{"CHANGELOG.md:14:"}},
+		{"after a quote marker", strings.Replace(changelogBase, "Intro.\n", "> <widget>\n", 1), []string{"CHANGELOG.md:3:"}},
+		{"after a numbered marker", strings.Replace(changelogBase, "Intro.\n", "1. <widget>\n", 1), []string{"CHANGELOG.md:3:"}},
+		{"after nested markers", strings.Replace(changelogBase, "  Wrapped.\n", "  - > <x>\n", 1), []string{"CHANGELOG.md:10:"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := changelogRoot(t, tc.changelog, nil)
+			out, code := runFold(t, dir, "--check")
+			if code != 1 {
+				t.Fatalf("exit %d, want 1: %s", code, out)
+			}
+			for _, line := range tc.lines {
+				if !strings.Contains(out, "error: "+line+" the line starts with <") {
+					t.Errorf("output does not name %s: %s", line, out)
+				}
+			}
+			if got := strings.Count(out, "starts with <"); got != len(tc.lines) {
+				t.Errorf("%d lines named, want %d: %s", got, len(tc.lines), out)
+			}
+			if got := readFile(t, filepath.Join(dir, "CHANGELOG.md")); got != tc.changelog {
+				t.Errorf("check changed CHANGELOG.md:\n%s", got)
+			}
+		})
+	}
+
+	// With a fragment left as well, both are reported.
+	bad := strings.Replace(changelogBase, "  Wrapped.\n", "  <file>.\n", 1)
+	dir := changelogRoot(t, bad, map[string]string{"added-a.md": "- A.\n"})
+	out, code := runFold(t, dir, "--check")
+	if code != 1 || !strings.Contains(out, "changelog.d/added-a.md") || !strings.Contains(out, "CHANGELOG.md:10:") {
+		t.Errorf("with a fragment: exit %d: %s", code, out)
+	}
+
+	// A "<" inside a line is plain text, also after a marker, and so is a
+	// marker without the white space that makes it one.
+	for _, line := range []string{"  Wrapped `HIT x <file>`, a <b> tag.", "- a <b> c", "> a <b> c", "  -<x>", "  1.<x>", "  2026 <x>"} {
+		good := strings.Replace(changelogBase, "  Wrapped.\n", line+"\n", 1)
+		dir = changelogRoot(t, good, nil)
+		if out, code := runFold(t, dir, "--check"); code != 0 {
+			t.Errorf("%q: exit %d: %s", line, code, out)
+		}
+	}
+}
+
+// --check is refused, with no success line, when CHANGELOG.md is missing or
+// is not a regular file: it cannot vouch for a file it did not read.
+func TestChangelogCheckMissingChangelog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(path string) error
+	}{
+		{"missing", os.Remove},
+		{"a directory", func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Mkdir(path, 0755)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := changelogRoot(t, changelogBase, nil)
+			path := filepath.Join(dir, "CHANGELOG.md")
+			if err := tc.make(path); err != nil {
+				t.Fatal(err)
+			}
+			out, code := runFold(t, dir, "--check")
+			if code != 2 {
+				t.Fatalf("exit %d, want 2: %s", code, out)
+			}
+			if !strings.Contains(out, "error: "+path+" is missing or is not a regular file") {
+				t.Errorf("output does not name the path: %s", out)
+			}
+			if strings.Contains(out, "no line starts with <") || strings.Contains(out, "none unfolded") {
+				t.Errorf("a success line was printed: %s", out)
+			}
+		})
+	}
+}
+
+// The repository's CHANGELOG.md has no line that the site's Markdown reads as
+// raw HTML. It is checked in a throwaway root, so that a fragment waiting to
+// be folded does not fail the check.
+func TestRepositoryChangelogHasNoAngleLine(t *testing.T) {
+	dir := changelogRoot(t, readFile(t, filepath.Join(root(t), "CHANGELOG.md")), nil)
+	out, code := runFold(t, dir, "--check")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "CHANGELOG.md: no line starts with <") {
+		t.Errorf("output: %s", out)
 	}
 }
 

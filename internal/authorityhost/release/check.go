@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -67,7 +68,9 @@ var topLevel = map[string]bool{
 // Check reads the built release folder dir back and returns what is wrong
 // with it, in the order it found it; an empty result is a pass. It checks
 // the folder's name, shape and modes (no link, no special file, nothing
-// writable by group or others), SHA256SUMS against the files and in its
+// writable by group or others, no execute bit outside bin/, no empty folder
+// other than bin, etc and share: the rules the switch's import and ah-switch
+// stage hold), SHA256SUMS against the files and in its
 // canonical form, the MANIFEST (the switch's own reader, and that it
 // describes the folder), the coverage of the command lists (see
 // checkCoverage) and, unless NoNoAICheck, the shipped no-AI check, which
@@ -125,12 +128,17 @@ func Check(dir string, o CheckOptions) []Finding {
 	return c.findings
 }
 
-// shape checks every entry (kind, name, links, modes) and returns the
-// regular files by path.
+// shape checks every entry (kind, name, links, modes, an execute bit
+// outside bin/, an empty folder) and returns the regular files by path.
 func (c *checker) shape(ents []entry) map[string]entry {
 	files := map[string]entry{}
+	// filled is each folder that holds an entry.
+	filled := map[string]bool{}
 	for _, e := range ents {
-		if !validPath(e.path) {
+		filled[path.Dir(e.path)] = true
+	}
+	for _, e := range ents {
+		if !switcher.ValidPath(e.path) {
 			c.add(CodeBadName, "")
 			continue
 		}
@@ -139,10 +147,16 @@ func (c *checker) shape(ents []entry) map[string]entry {
 		}
 		switch {
 		case e.dir():
+			if !filled[e.path] && !switcher.EmptyFolderAllowed(e.path) {
+				c.add(CodeEmptyFolder, e.path)
+			}
 		case e.regular():
 			files[e.path] = e
 			if e.nlink > 1 {
 				c.add(CodeHardLink, e.path)
+			}
+			if e.mode&0o111 != 0 && !switcher.ExecutablePath(e.path) {
+				c.add(CodeExecOutside, e.path)
 			}
 		default:
 			c.add(CodeNotRegular, e.path)
@@ -224,7 +238,7 @@ func (c *checker) sums(root *os.Root, files map[string]entry) {
 		c.add(CodeSumsAbsent, p)
 		bad = true
 	}
-	if !bad && !bytes.Equal(data, sumsText(computed)) {
+	if !bad && !bytes.Equal(data, switcher.CanonicalSums(computed)) {
 		c.add(CodeSumsForm, "")
 	}
 	c.digests = computed

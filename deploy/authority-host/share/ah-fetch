@@ -1,0 +1,427 @@
+#!/bin/sh
+# ah-fetch: pull a release of the authority host from the AI host, stage it
+# with the installed switch, sign it and switch to it. The owner runs it as
+# root, in his own session on the authority host, inside tmux:
+#
+#   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] ID
+#   sudo ah-fetch [--counter-jump N] [--second-builder-digest HEX] --local FILE.tar ID
+#   sudo ah-fetch --fetch-only ID  fetch only, for a baseline: keep the archive
+#                                  root's alone, print its path and SHA-256
+#   sudo ah-fetch --resume ID      go on with the stage kept for ID
+#   sudo ah-fetch --drop ID        remove what is kept for ID
+#   sudo ah-fetch --clean          remove every kept or left stage
+#   sh ah-fetch --self-test        print the pinned unit line and tools; run nothing
+#
+# It orchestrates; every check of the fetched bytes is the installed switch's,
+# /usr/local/sbin/ah-switch (claims C1, C3 and C4 of the pull design):
+#  1. It refuses unless it runs as root with a terminal, sets a fixed PATH,
+#     umask 077, LC_ALL=C and no core files, checks ID against the switch's
+#     grammar, takes a single-run lock (flock on /var/lib/ah-fetch) and, for a
+#     pull, needs systemd 257 or newer (PrivateTmp=disconnected). Its config,
+#     /etc/authority-host/fetch.conf, root-owned and not group or other
+#     writable, is read line by line as KEY=VALUE, never sourced, and each
+#     value is checked: AI_HOST (an IPv4 or IPv6 address, never a name: the
+#     unit's network rule is that address), AI_PORT (default 22), EXPORT (the
+#     folder of the archives on the AI host, default /releases), SIGN_KEY
+#     (default /root/ataniq-signing/owner_ed25519) and SIGNERS (default
+#     /etc/authority-host/allowed_signers).
+#  2. It fetches one file, EXPORT/ID.tar, with sftp in a transient systemd
+#     unit (systemd's service sandbox: a dynamic user, no capability, no
+#     terminal, a read-only system, its own /tmp, /dev and IPC, no /run or /var
+#     but the fetch folder, address filters that let through only AI_HOST, and
+#     limits of memory, tasks, file size and time; the fetch key, known_hosts
+#     and the sftp batch are credentials of the unit). The fetch folder is a
+#     tmpfs of FETCH_MAX bytes and 16 inodes mounted at /run/ah-fetch/in, in
+#     the root-only folder /run/ah-fetch (0700): outside every home, and
+#     reachable by the unit only through its bind, so it is mode 0777 and
+#     needs no chown to the dynamic user. What the unit leaves there does not
+#     matter: root copies the one archive once the unit is gone, and the
+#     switch's stage is the snapshot every check reads.
+#  3. The unit's first process is a gate: it waits, at most GATE_WAIT seconds,
+#     for one byte on its input and only then execs sftp. Before it, the unit
+#     checks its own sandbox (its one ExecStartPre=, unprivileged: seccomp,
+#     no new privileges, no capability, /proc of its own, and a connect
+#     outside the allow rule, over IPv4 and IPv6, refused). The unit has no
+#     privileged step: one with + would run in the unit's mount namespace,
+#     where /var and /run are read-only and empty, and could write nothing.
+#     systemd starts the gate only after that check exited 0, and its own
+#     record says so: the helper waits until `systemctl show` gives
+#     ActiveState=active, SubState=running and the check's ExecStartPre
+#     record with code=exited and status=0 (anything else, a field missing
+#     or unknown included, is "not yet"), runs `ah-switch netproof UNIT
+#     --allow AI_HOST` (the kernel's word that the address filters are
+#     attached), and sends the byte only when it exits 0; otherwise it stops
+#     the unit and the run, showing systemd's last record of the unit and the
+#     unit's own words. The fetch log is root-only, bounded to MAX_LOG bytes
+#     and shown only made visible (cat -v), as the AI host's words once the
+#     gate is open; the helper adds no guess of its own to it.
+#  4. Root copies the archive into its own work folder, the unit being gone,
+#     and runs `ah-switch stage ID --from ARCHIVE [--counter-jump N]
+#     [--second-builder-digest HEX]`; its output is shown made visible. A
+#     non-zero exit stops the run before anything is signed. HEX is the
+#     archive's SHA-256 as a second builder printed it, 64 lowercase hex
+#     digits; the helper checks only its shape, the stage compares it with
+#     the archive. Without a matching HEX the stage refuses every change but
+#     the fixed ones (MANIFEST's id, counter and commit lines, a unit that
+#     differs only by the release id), so in practice every pull carries the
+#     digest of an independent rebuild of the tag.
+#  5. It signs the stage's SHA256SUMS with a cleared environment: the
+#     passphrase prompt of ssh-keygen is the owner's consent. Then it verifies
+#     the signature against SIGNERS for release-signer.
+#  6. It shows `ah-switch --dry --from STAGE [--counter-jump N] ID`, asks for
+#     a yes, and runs `ah-switch --from STAGE [--counter-jump N] ID` with
+#     hangup, interrupt and terminate ignored, then prints `ah-switch status`:
+#     the switch applies the stage's counter rule again, so the owner's jump
+#     is passed to both. The owner types the ack himself; the
+#     helper never prints, types or logs it, and never echoes or logs what was
+#     typed. After a healthy switch it prints one notice line when the
+#     installed helper differs from the live release's share/ah-fetch, or the
+#     release has none; it never copies, replaces or runs that copy (DEPLOY.md
+#     step 2 installs it by hand).
+#  7. A stage that was not switched to (no yes, a failed signature or dry
+#     run) is kept: the stage folder under /var/lib/authority-host/stage, the
+#     archive /var/lib/ah-fetch/ID.tar and the root-only marker ID.kept, which
+#     holds the archive's SHA-256, the stage's name and the flags. --resume
+#     refuses unless the archive still has that digest, stages it again (every
+#     check of stage, against the live release of now), and reuses the kept
+#     stage's signature only when it verifies on the new stage. --local takes
+#     an absolute path of a regular file, not a link, and skips the fetch only.
+#     An interrupt before the switch (Ctrl-C at the passphrase prompt) is not
+#     a refusal: the run ends (130) and removes the stage, the archive and
+#     its work folder; nothing is kept. On --resume it removes the kept
+#     archive and marker too, so that a new pull of ID is not refused.
+#     --counter-jump and --second-builder-digest with an empty value are
+#     usage errors (2), never a pull without them.
+#  8. --fetch-only ID, for a baseline (README.md, "Filling the allowlists"),
+#     runs steps 1 to 3 as a pull does, the gate and netproof included, then
+#     moves root's copy to /var/lib/ah-fetch/ID.tar (root's alone), prints
+#     that path and the archive's SHA-256, and stops: it stages, signs and
+#     switches nothing. --drop ID removes the archive. An archive of ID
+#     already in /var/lib/ah-fetch with no marker (from an earlier
+#     --fetch-only, or a run that could not write its marker) is never
+#     replaced: every run but --resume refuses until --drop ID.
+#
+# Test mode: --root DIR puts every host path below DIR and takes its tools
+# from DIR/usr/bin (the tests' stubs); it is refused as root, by the host's
+# /usr/bin/id, before any program is taken from DIR.
+# POSIX sh only.
+
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset CDPATH ENV BASH_ENV
+set -fu
+umask 077
+NL='
+'
+ID_RE='^[0-9]{4,18}-[0-9a-f]{7,40}$' MIN_SYSTEMD=257 EXPORT_USER=ah-releases
+# FETCH_MAX bounds the fetch folder and a file of the unit; COPY_MAX the
+# archive root copies (the switch's own limit is 2 GiB of files).
+FETCH_MAX=536870912 COPY_MAX=2281701376 FETCH_TIME=600 GATE_WAIT=60 MAX_LOG=65536
+SIGN_NS=authority-host-release SIGN_ID=release-signer
+TOOLS='systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount mkfifo mktemp mkdir mv rm find grep sed cat head wc cut sha256sum env id date sleep'
+
+say() { printf '%s\n' "$@" 2>/dev/null || :; }
+die() { printf 'ah-fetch: %s\n' "$*" >&2; exit 2; }
+usage() { die "usage: ah-fetch [--counter-jump N] [--second-builder-digest HEX] [--local FILE.tar] ID | --fetch-only ID | --resume ID | --drop ID | --clean | --self-test"; }
+# vis shows its input with control bytes made visible; when the terminal is
+# gone it reads on, so that a writer never gets a broken pipe from it.
+vis() { cat -v 2>/dev/null; cat >/dev/null; }
+
+R='' MODE=pull SRC='' JUMP='' SBD='' ID='' HAS_ID=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --self-test) MODE=selftest ;;
+    --root) [ $# -ge 2 ] || usage; R=$2; shift ;;
+    --local) [ $# -ge 2 ] || usage; [ "$MODE" = pull ] || usage; MODE=local SRC=$2; shift ;;
+    --fetch-only | --resume | --drop | --clean) [ "$MODE" = pull ] || usage; MODE=${1#--} ;;
+    --counter-jump) [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; JUMP=$2; shift ;;
+    --second-builder-digest) [ $# -ge 2 ] || usage; [ -n "$2" ] || usage; SBD=$2; shift ;;
+    -*) usage ;;
+    *) [ "$HAS_ID" = 0 ] || usage; ID=$1 HAS_ID=1 ;;
+  esac
+  shift
+done
+[ -z "$R" ] || printf '%s\n' "$R" | grep -Eqx '(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+' || die "--root takes a plain absolute path"
+TOOL_DIR=$R/usr/bin STATE=$R/var/lib/ah-fetch STAGES=$R/var/lib/authority-host/stage RUNDIR=$R/run/ah-fetch
+IN=$R/run/ah-fetch/in SWITCH=$R/usr/local/sbin/ah-switch CONF=$R/etc/authority-host/fetch.conf
+KEYF=$R/etc/authority-host/fetch/fetch-key KNOWN=$R/etc/authority-host/fetch/known_hosts
+HELPER=$R/usr/local/sbin/ah-fetch HCOPY=$R/opt/authority-host/current/share/ah-fetch
+GUIDE='DEPLOY.md, "2. Set the host up, once: bootstrap, dry then apply"'
+[ -z "$R" ] || PATH=$TOOL_DIR
+
+# The sftp options: the key and known_hosts are the unit's credentials, read
+# by the shell of the unit through $CREDENTIALS_DIRECTORY.
+# shellcheck disable=SC2016
+SFTP_OPTS='-F /dev/null -b "$CREDENTIALS_DIRECTORY/batch" -i "$CREDENTIALS_DIRECTORY/fetch-key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$CREDENTIALS_DIRECTORY/known_hosts" -o ProxyCommand=none -o ProxyJump=none -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no'
+
+# probe is the unit's check of its own sandbox, run inside it before the
+# gate: seccomp, no new privileges, no capability, no PID 1 in its /proc, and
+# a connect outside the allow rule refused over IPv4 and IPv6 (the whole line
+# ssh prints for a blocked connect; an AI host at 127.0.0.1 or ::1 fails it).
+# ssh ends each line it logs with a carriage return: sed strips the control
+# bytes of each line before the whole-line match (tr -d would need a
+# backslash). It holds no $, %, backslash or double quote: systemd reads it
+# first. Each printf repeats its format for every group of its arguments.
+probe() {
+  _g=$TOOL_DIR/grep _s=$R/proc/self/status
+  printf "%s -Eqx '%s:[[:space:]]+%s' %s || { echo 'ah-fetch probe: %s is not in force' >&2; exit 1; }; " "$_g" Seccomp 2 "$_s" Seccomp "$_g" NoNewPrivs 1 "$_s" NoNewPrivs "$_g" CapBnd 0+ "$_s" CapBnd "$_g" CapEff 0+ "$_s" CapEff
+  printf "[ ! -e %s/proc/1 ] || { echo 'ah-fetch probe: PID 1 is visible' >&2; exit 1; }; " "$R"
+  printf "%s -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -P 9 %s 2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)' || { echo 'ah-fetch probe: a connect to %s was not refused' >&2; exit 1; }; " "$TOOL_DIR/sftp" 127.0.0.1 "$TOOL_DIR/sed" "$_g" 127.0.0.1 127.0.0.1 "$TOOL_DIR/sftp" "'[::1]'" "$TOOL_DIR/sed" "$_g" ::1 ::1
+}
+
+# unit show|run UNIT ADDR HOST PORT WORK: the one line of the fetch, its
+# input the gate's FIFO. The gate waits for one byte g, then execs sftp.
+unit() {
+  _gate="_b=\$($TOOL_DIR/timeout $GATE_WAIT $TOOL_DIR/head -c 1) && [ \"\$_b\" = g ] || { echo 'ah-fetch gate: closed, sftp not started' >&2; exit 1; }; exec $TOOL_DIR/sftp $SFTP_OPTS \"\$@\" </dev/null"
+  _m=$1 _a=$3 _h=$4 _p=$5 _w=$6
+  set -- --wait --pipe --collect --quiet --expand-environment=no "--unit=$2" -p DynamicUser=yes -p KeyringMode=private -p PrivateTmp=disconnected -p PrivateIPC=yes -p PrivateDevices=yes \
+    -p "InaccessiblePaths=-$R/dev/shm -$R/dev/mqueue -$R/dev/hugepages" -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$IN" -p "BindPaths=$IN" \
+    -p "TemporaryFileSystem=$R/run:ro $R/var:ro" -p "BindReadOnlyPaths=$R/run/systemd/userdb/io.systemd.DynamicUser" -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities= \
+    -p RestrictNamespaces=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes -p MemoryDenyWriteExecute=yes -p RestrictRealtime=yes -p SystemCallFilter=@system-service \
+    -p "SystemCallFilter=~@keyring io_uring_setup io_uring_enter io_uring_register" -p SystemCallArchitectures=native -p SystemCallErrorNumber=EPERM -p ProtectKernelTunables=yes \
+    -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p ProtectHostname=yes -p ProtectProc=invisible -p ProcSubset=pid \
+    -p MemoryMax=1G -p TasksMax=32 -p "LimitFSIZE=$FETCH_MAX" -p "RuntimeMaxSec=$FETCH_TIME" -p TimeoutStopSec=10 -p IPAddressDeny=any -p "IPAddressAllow=$_a" \
+    -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" -p "LoadCredential=fetch-key:$KEYF" -p "LoadCredential=known_hosts:$KNOWN" -p "LoadCredential=batch:$_w/batch" \
+    -p "ExecStartPre=$TOOL_DIR/sh -c \"$(probe)\"" -- "$TOOL_DIR/sh" -c "$_gate" ah-fetch-gate -o "Port=$_p" "$EXPORT_USER@$_h"
+  [ "$_m" = show ] || { setsid -w systemd-run "$@"; return; }
+  for _x in setsid -w systemd-run "$@"; do case $_x in *[\ \"\'\$]*) printf "'%s' " "$_x" ;; *) printf '%s ' "$_x" ;; esac; done
+  printf '<GATE-FIFO\n'
+}
+
+if [ "$MODE" = selftest ]; then
+  say "ah-fetch --self-test: nothing was run, read or written" "fetch: $(unit show ah-fetch-SUFFIX AI-HOST-ADDR AI-HOST-ADDR AI-PORT WORK)" \
+    "batch (a credential): get EXPORT/ID.tar $IN/ID.tar; fetch folder: tmpfs $IN of $FETCH_MAX bytes, in the root-only $RUNDIR" \
+    "gate: $SWITCH netproof ah-fetch-SUFFIX.service --allow AI-HOST-ADDR, then one byte; systemd $MIN_SYSTEMD or newer" "stage: $SWITCH stage ID --from ARCHIVE [--counter-jump N] [--second-builder-digest HEX]" \
+    "sign: env -i PATH=$PATH LC_ALL=C ssh-keygen -Y sign -f SIGN_KEY -n $SIGN_NS STAGE/SHA256SUMS" "verify: ssh-keygen -Y verify -f SIGNERS -I $SIGN_ID -n $SIGN_NS -s STAGE/SHA256SUMS.sig < STAGE/SHA256SUMS" \
+    "switch: $SWITCH --dry --from STAGE [--counter-jump N] ID, a yes, $SWITCH --from STAGE [--counter-jump N] ID, $SWITCH status" \
+    "fetch-only: the fetch and its gate as above, then root's copy kept as $STATE/ID.tar and its path and SHA-256 printed; nothing staged, signed or switched" \
+    "helper: after a healthy switch, one notice when $HELPER differs from $HCOPY or that copy is missing; the release's copy is never copied, replaced or run (install it by hand: $GUIDE)" \
+    "id grammar: $ID_RE" "tools: $TOOLS"
+  exit 0
+fi
+
+# The test mode is refused as root before any program is taken from DIR
+# (the self-test above runs none): the host's own /usr/bin/id says who runs
+# it, real and effective uid, and an answer that is not a number above 0
+# refuses too.
+[ -z "$R" ] || case $(/usr/bin/id -ru 2>/dev/null):$(/usr/bin/id -u 2>/dev/null) in [1-9]*:[1-9]*) ;; *) die "--root is a test mode and is refused as root" ;; esac
+ME=$(id -u)
+[ -n "$R" ] || { [ "$ME" = 0 ] && [ -t 0 ] && [ -t 1 ]; } || die "run it as root, with a terminal: sudo ah-fetch ID, in your own session, inside tmux"
+# shellcheck disable=SC3045
+ulimit -c 0 2>/dev/null || :
+for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || die "missing tool: $_t"; done
+{ [ "$MODE" = clean ] && [ "$HAS_ID" = 0 ]; } || { [ "$MODE" != clean ] && [ "$HAS_ID" = 1 ]; } || usage
+case $ID in *"$NL"*) ID=x ;; esac
+case $JUMP$SBD in *"$NL"*) usage ;; esac
+[ "$MODE" = clean ] || printf '%s\n' "$ID" | grep -Eqx -- "$ID_RE" || die "bad release id: it must match $ID_RE, the switch's own grammar"
+[ -z "$JUMP$SBD" ] || [ "$MODE" = pull ] || [ "$MODE" = local ] || die "--counter-jump and --second-builder-digest are for a pull or --local (--resume takes them from its marker)"
+[ -z "$JUMP" ] || printf '%s\n' "$JUMP" | grep -Eqx '[1-9][0-9]{0,17}' || die "--counter-jump takes the release's counter, a number"
+[ -z "$SBD" ] || printf '%s\n' "$SBD" | grep -Eqx '[0-9a-f]{64}' || die "--second-builder-digest takes the archive's SHA-256 a second builder printed: 64 lowercase hex digits"
+[ "$MODE" != local ] || { case $SRC in /*) [ -f "$SRC" ] && [ ! -L "$SRC" ] ;; *) false ;; esac; } || die "--local FILE.tar: FILE must be an absolute path of a regular file, not a link"
+
+# root_only PATH TYPE PERM: PATH is of TYPE (never a link), owned by root (the
+# tester in the test mode) and has none of the bits PERM (/022 or /077).
+root_only() { [ -n "$(find "$1" -maxdepth 0 -type "$2" -user "$ME" ! -perm "$3" -print 2>/dev/null)" ]; }
+plain_path() { printf '%s\n' "$1" | grep -Eqx '(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+'; }
+valid_addr() { printf '%s\n' "$1" | grep -Eqx '((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}'; }
+
+AI_ADDR='' AI_PORT=22 EXPORT=/releases SIGN_KEY=/root/ataniq-signing/owner_ed25519 SIGNERS=/etc/authority-host/allowed_signers
+if [ -e "$CONF" ] || [ -L "$CONF" ]; then
+  root_only "$CONF" f /022 || die "$CONF must be a root-owned file, not a link, not writable by group or others"
+  _n=0
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    _n=$((_n + 1)) _v=${_l#*=}
+    case $_l in
+      '' | '#'*) continue ;;
+      AI_HOST=*) valid_addr "$_v" && AI_ADDR=$_v ;;
+      AI_PORT=*) printf '%s\n' "$_v" | grep -Eqx '[1-9][0-9]{0,4}' && [ "$_v" -le 65535 ] && AI_PORT=$_v ;;
+      EXPORT=*) plain_path "$_v" && EXPORT=$_v ;;
+      SIGN_KEY=*) plain_path "$_v" && SIGN_KEY=$_v ;;
+      SIGNERS=*) plain_path "$_v" && SIGNERS=$_v ;;
+      *) false ;;
+    esac || die "fetch.conf line $_n: not AI_HOST, AI_PORT, EXPORT, SIGN_KEY or SIGNERS with a valid value"
+  done <"$CONF"
+fi
+if [ "$MODE" = pull ] || [ "$MODE" = fetch-only ]; then
+  [ -n "$AI_ADDR" ] || die "no AI_HOST in $CONF: write AI_HOST=ADDRESS there (an address, never a name)"
+  _sv=$(systemctl --version 2>/dev/null | head -n 1 | sed -n 's/^systemd \([0-9]\{1,6\}\)\( .*\)\{0,1\}$/\1/p')
+  { [ -n "$_sv" ] && [ "$_sv" -ge "$MIN_SYSTEMD" ]; } || die "the fetch unit needs systemd $MIN_SYSTEMD or newer (systemctl --version): nothing was started"
+fi
+
+[ -e "$STATE" ] || [ -L "$STATE" ] || mkdir -m 0700 "$STATE" || die "cannot make $STATE"
+root_only "$STATE" d /077 || die "$STATE must be a root-owned folder of mode 0700"
+exec 9<"$STATE" || die "cannot open $STATE"
+flock -n 9 || die "another ah-fetch is running: wait until it has ended"
+if [ "$MODE" = drop ] || [ "$MODE" = clean ]; then
+  _p=${ID:-*}
+  find "$STAGES" -mindepth 1 -maxdepth 1 -name "$_p.*" -exec rm -rf -- {} + 2>/dev/null
+  find "$STATE" -mindepth 1 -maxdepth 1 \( -name "$_p.tar" -o -name "$_p.kept" -o -name 'work.*' \) -exec rm -rf -- {} +
+  say "removed the kept and left stages of ${ID:-every release}, in $STAGES and $STATE"
+  exit 0
+fi
+
+WORK='' STAGE='' UNIT='' MOUNTED=0 KEEP=0 FPID='' DIG=- RESULT=refused
+# end_unit stops the fetch unit (which ends every process in it), closes the
+# gate and waits for the fetch's job.
+end_unit() {
+  [ -z "$UNIT" ] || timeout 60 systemctl stop "$UNIT.service" >/dev/null 2>&1
+  exec 8>&-
+  [ -z "$FPID" ] || wait "$FPID" 2>/dev/null
+  FPID=''
+}
+# shellcheck disable=SC2317,SC2329
+finish() {
+  _rc=$?
+  trap '' HUP INT TERM
+  end_unit
+  [ "$MOUNTED" = 0 ] || umount "$IN" || say "ah-fetch: could not unmount $IN: umount it by hand"
+  [ "$KEEP" = 1 ] || [ -z "$STAGE" ] || rm -rf -- "$STAGE"
+  [ -z "$WORK" ] || rm -rf -- "$WORK"
+  # An interrupted --resume keeps nothing either, so a new pull is not refused.
+  [ "$RESULT" != interrupted ] || [ "$MODE" != resume ] || { rm -f -- "$STATE/$ID.tar" "$STATE/$ID.kept"; find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" -exec rm -rf -- {} + 2>/dev/null; }
+  case ${SUDO_USER:-} in [a-z_]*[!a-z0-9_-]* | [!a-z_]* | '') _u=unknown ;; *) _u=$SUDO_USER ;; esac
+  printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT" >>"$STATE/log" 2>/dev/null
+  exit "$_rc"
+}
+trap finish EXIT
+trap 'RESULT=interrupted; exit 130' HUP INT TERM
+stop() { RESULT=${2:-refused}; printf 'ah-fetch: %s\n' "$1" >&2; exit 1; }
+# show_log TITLE FILE: TITLE, then FILE made visible, each line marked.
+show_log() { say "$1"; cat -v "$2" 2>/dev/null | sed 's/^/| /'; say ""; }
+# run_vis CMD...: runs CMD with no input and without the lock, shows its
+# output made visible, and returns its status. The status file of the step
+# before is removed first: a step that dies before it writes its own reads as
+# a failure (1), never as an earlier step's 0.
+run_vis() {
+  rm -f -- "$WORK/rc" || return 1
+  { "$@" </dev/null 2>&1 8>&- 9>&-; echo "$?" >"$WORK/rc"; } | vis
+  _vr=$(cat "$WORK/rc" 2>/dev/null)
+  return "${_vr:-1}"
+}
+verify() { ssh-keygen -Y verify -f "$SIGNF" -I "$SIGN_ID" -n "$SIGN_NS" -s "$STAGE/SHA256SUMS.sig" <"$STAGE/SHA256SUMS" >/dev/null 2>&1 8>&- 9>&-; }
+# keep keeps the stage on purpose for --resume: its folder, the archive and
+# the marker (the archive's SHA-256, the stage's name, the counter jump or 0
+# and the second builder's digest or -).
+keep() {
+  { [ "$ARC" = "$STATE/$ID.tar" ] || mv -- "$ARC" "$STATE/$ID.tar"; } &&
+    printf '%s %s %s %s\n' "$DIG" "${STAGE##*/}" "${JUMP:-0}" "${SBD:--}" >"$STATE/$ID.kept" && KEEP=1 && return 0
+  say "ah-fetch: the stage could not be kept"
+}
+
+if [ -e "$R/opt/authority-host/releases/$ID" ] || [ -L "$R/opt/authority-host/releases/$ID" ]; then stop "releases/$ID exists: nothing to pull (ah-switch status says what is live)"; fi
+KEPT=$STATE/$ID.kept KEY=$R$SIGN_KEY SIGNF=$R$SIGNERS
+if [ "$MODE" = resume ]; then
+  { root_only "$KEPT" f /077 && root_only "$STATE/$ID.tar" f /077; } || stop "no kept stage of $ID: its marker and archive in $STATE are missing or not root's alone"
+elif [ -e "$KEPT" ] || [ -n "$(find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" 2>/dev/null)" ]; then
+  stop "a stage of $ID is kept or left: ah-fetch --resume $ID goes on with a kept one, ah-fetch --drop $ID removes it"
+elif [ -e "$STATE/$ID.tar" ] || [ -L "$STATE/$ID.tar" ]; then
+  stop "$STATE/$ID.tar is there already, with no marker (from an earlier --fetch-only or an interrupted run): nothing replaces it; ah-fetch --drop $ID removes it"
+fi
+root_only "$KEY" f /077 || stop "the signing key $SIGN_KEY must be a regular file, root-owned, with no access for group or others"
+root_only "$SIGNF" f /022 || stop "the signers file $SIGNERS must be a regular file, root-owned, not writable by group or others"
+{ [ -f "$SWITCH" ] && [ ! -L "$SWITCH" ] && [ -x "$SWITCH" ]; } || stop "no installed switch at $SWITCH"
+WORK=$(mktemp -d "$STATE/work.XXXXXXXX") || stop "cannot make a work folder in $STATE"
+ARC=$WORK/$ID.tar
+
+fetch() {
+  { root_only "$KEYF" f /077 && root_only "$KNOWN" f /022; } || stop "the fetch key $KEYF (no access for others) and $KNOWN (not writable by others) must be root's regular files"
+  { { [ -d "$RUNDIR" ] || mkdir -m 0700 "$RUNDIR"; } && root_only "$RUNDIR" d /077; } || stop "$RUNDIR must be a root-owned folder of mode 0700"
+  { { [ -d "$IN" ] || mkdir "$IN"; } && mount -t tmpfs -o "size=$FETCH_MAX,nr_inodes=16,mode=0777,nosuid,nodev,noexec" tmpfs "$IN"; } || stop "cannot mount the fetch folder $IN"
+  MOUNTED=1 UNIT=ah-fetch-${WORK##*.} _h=$AI_ADDR
+  case $_h in *:*) _h="[$_h]" ;; esac
+  printf 'get %s/%s.tar %s/%s.tar\n' "$EXPORT" "$ID" "$IN" "$ID" >"$WORK/batch" || stop "cannot write the batch"
+  { mkfifo "$WORK/gate" && exec 8<>"$WORK/gate"; } || stop "cannot make the gate"
+  say "fetching $EXPORT/$ID.tar from $AI_ADDR in the unit $UNIT.service (no terminal, at most $FETCH_TIME s)"
+  { { unit run "$UNIT" "$AI_ADDR" "$_h" "$AI_PORT" "$WORK" <"$WORK/gate" 2>&1; echo "$?" >"$WORK/fetch.rc"; } | head -c "$MAX_LOG" >"$WORK/fetch.out"; } 8>&- 9>&- &
+  FPID=$! _i=0
+  # systemd's own record of the unit, read into WORK/show: the unit's one
+  # ExecStartPre, its own check, exited 0 and the gate runs (active,
+  # running). A field missing or unknown, or a second step, is "not yet".
+  until systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNIT.service" >"$WORK/show" 2>/dev/null && grep -qx ActiveState=active "$WORK/show" && grep -qx SubState=running "$WORK/show" &&
+    [ "$(grep -c '^ExecStartPre=' "$WORK/show")" = 1 ] && grep -Eqx "ExecStartPre=\\{ path=$TOOL_DIR/sh ; argv\\[\\]=.* ; ignore_errors=no ; start_time=\\[[^]]*] ; stop_time=\\[[^]]*] ; pid=[1-9][0-9]* ; code=exited ; status=0 \\}" "$WORK/show"; do
+    { [ ! -s "$WORK/fetch.rc" ] && [ $((_i += 1)) -le $((GATE_WAIT * 2)) ]; } || {
+      end_unit
+      show_log "systemd's last record of the unit (its state and its own check's ExecStartPre; a collected unit has none):" "$WORK/show"
+      show_log "the unit's own check of its sandbox said:" "$WORK/fetch.out"
+      stop "the fetch unit failed its own check of its sandbox, ended, or did not start its gate in time: sftp never started" fetch-failed
+    }
+    sleep 0.5
+  done
+  "$SWITCH" netproof "$UNIT.service" --allow "$AI_ADDR" >"$WORK/proof.out" 2>&1 </dev/null 8>&- 9>&- ||
+    { end_unit; vis <"$WORK/proof.out"; stop "ah-switch netproof gave no proof that the fetch unit reaches only $AI_ADDR: the gate's byte was not sent, sftp never started" fetch-failed; }
+  vis <"$WORK/proof.out"
+  (printf g >&8) 2>/dev/null
+  exec 8>&-
+  wait "$FPID"
+  FPID='' _rc=$(cat "$WORK/fetch.rc" 2>/dev/null)
+  case $(systemctl is-active "$UNIT.service" 2>/dev/null) in inactive | failed) UNIT='' ;; *) stop "the fetch unit $UNIT.service is still there after the fetch: nothing is read from it" fetch-failed ;; esac
+  [ "${_rc:-1}" = 0 ] || { show_log "the fetch's output, the AI host's words, made visible:" "$WORK/fetch.out"; stop "the fetch failed (exit ${_rc:-unknown}): nothing was staged" fetch-failed; }
+  { [ -f "$IN/$ID.tar" ] && [ ! -L "$IN/$ID.tar" ]; } || stop "the fetch left no regular file $ID.tar" fetch-failed
+  SRC=$IN/$ID.tar
+}
+
+if [ "$MODE" = resume ]; then
+  ARC=$STATE/$ID.tar
+  read -r DIG _ks JUMP SBD _x <"$KEPT" || :
+  { printf '%s %s %s %s\n' "$DIG" "$_ks" "$JUMP" "$SBD" | grep -Eqx "[0-9a-f]{64} $ID\\.[0-9a-f]{16} (0|[1-9][0-9]{0,17}) (-|[0-9a-f]{64})" && [ -z "$_x" ]; } || stop "$KEPT is not a marker this helper wrote"
+  [ "$SBD" != - ] || SBD=''
+  [ "$(sha256sum <"$ARC" | cut -c1-64)" = "$DIG" ] || stop "the kept archive changed since it was kept: its SHA-256 is not the one in its marker"
+  [ ! -f "$STAGES/$_ks/SHA256SUMS.sig" ] || [ -L "$STAGES/$_ks/SHA256SUMS.sig" ] || cat "$STAGES/$_ks/SHA256SUMS.sig" >"$WORK/sig" || stop "cannot read the kept signature"
+  find "$STAGES" -mindepth 1 -maxdepth 1 -name "$ID.*" -exec rm -rf -- {} + 2>/dev/null
+  say "resuming $ID: the kept archive has the SHA-256 $DIG of its marker; it is staged again"
+else
+  [ "$MODE" = local ] || fetch
+  timeout "$FETCH_TIME" head -c "$((COPY_MAX + 1))" -- "$SRC" >"$ARC" || stop "cannot copy the archive into $WORK"
+  [ "$(wc -c <"$ARC")" -le "$COPY_MAX" ] || stop "the archive is larger than $COPY_MAX bytes"
+  [ "$MOUNTED" = 0 ] || { umount "$IN" && MOUNTED=0; } || stop "cannot unmount the fetch folder $IN"
+  DIG=$(sha256sum <"$ARC" | cut -c1-64)
+fi
+if [ "$MODE" = fetch-only ]; then
+  mv -- "$ARC" "$STATE/$ID.tar" || stop "cannot keep the archive in $STATE" fetch-failed
+  RESULT=fetched
+  say "fetched: $STATE/$ID.tar (root's alone) sha256 $DIG" "nothing was staged, signed or switched: ah-switch stage $ID --from $STATE/$ID.tar --second-builder-digest HEX stages it (HEX typed from an independent rebuild's own output, never copied from the sha256 above: the stage compares the two), ah-fetch --drop $ID removes it"
+  exit 0
+fi
+
+set -- stage "$ID" --from "$ARC"
+[ "${JUMP:-0}" = 0 ] || set -- "$@" --counter-jump "$JUMP"
+[ -z "$SBD" ] || set -- "$@" --second-builder-digest "$SBD"
+say "staging: ah-switch $*"
+run_vis "$SWITCH" "$@" || stop "ah-switch stage refused the release (exit $?): nothing was signed"
+STAGE=$(find "$STAGES" -mindepth 1 -maxdepth 1 -type d -name "$ID.*" 2>/dev/null)
+case $STAGE in *"$NL"* | '') STAGE='' ;; esac
+printf '%s\n' "${STAGE#"$STAGES/"}" | grep -Eqx "$ID\\.[0-9a-f]{16}" || stop "ah-switch stage did not leave exactly one stage of $ID in $STAGES: nothing was signed"
+
+[ ! -f "$WORK/sig" ] || { cat "$WORK/sig" >"$STAGE/SHA256SUMS.sig" && verify && say "the kept stage's signature verifies on the new stage"; } || rm -f -- "$STAGE/SHA256SUMS.sig"
+if [ ! -f "$STAGE/SHA256SUMS.sig" ]; then
+  say "signing $STAGE/SHA256SUMS with $SIGN_KEY: ssh-keygen asks for its passphrase, and typing it is your consent to this release"
+  env -i PATH="$PATH" LC_ALL=C ssh-keygen -Y sign -f "$KEY" -n "$SIGN_NS" "$STAGE/SHA256SUMS" 8>&- 9>&- ||
+    { rm -f -- "$STAGE/SHA256SUMS.sig"; keep; stop "nothing was signed; the stage is kept: ah-fetch --resume $ID signs it, ah-fetch --drop $ID removes it" kept; }
+fi
+verify || { rm -f -- "$STAGE/SHA256SUMS.sig"; keep; stop "the signature does not verify against $SIGNERS for $SIGN_ID: it was removed and the stage is kept for ah-fetch --resume $ID" kept; }
+# The switch checks the counter rule again: the jump the owner named goes to
+# the dry run and the switch as it went to the stage.
+set -- --from "$STAGE"
+[ "${JUMP:-0}" = 0 ] || set -- "$@" --counter-jump "$JUMP"
+say "signature verified against $SIGNERS for $SIGN_ID" "dry run: ah-switch --dry $* $ID"
+run_vis "$SWITCH" --dry "$@" "$ID" ||
+  { _r=$?; keep; stop "the dry run failed (ah-switch exit $_r): nothing changed; the signed stage is kept for ah-fetch --resume $ID" kept; }
+printf 'switch to %s now? type yes (anything else keeps the signed stage for ah-fetch --resume %s): ' "$ID" "$ID"
+IFS= read -r _a || _a=''
+[ "$_a" = yes ] || { _a=''; keep; stop "not switched: the signed stage is kept for ah-fetch --resume $ID (or ah-fetch --drop $ID)" kept; }
+trap '' HUP INT TERM
+RESULT=switch-failed
+say "switching: ah-switch $* $ID (hangup, interrupt and terminate are ignored until it ends)"
+run_vis "$SWITCH" "$@" "$ID"
+_r=$?
+rm -f -- "$STATE/$ID.tar" "$KEPT"
+say "ah-switch status:"
+run_vis "$SWITCH" status
+[ "$_r" = 0 ] || stop "the switch failed (ah-switch exit $_r): read its output and the status above" switch-failed
+RESULT=switched
+say "switched to $ID: type the ack that status asks for yourself; this helper never types it"
+# The installed helper against the live release's copy: a notice only; the
+# copy is read for its digest, never copied, installed or run.
+_hc=$({ [ -f "$HCOPY" ] && sha256sum <"$HCOPY"; } 2>/dev/null | cut -c1-64)
+case $_hc in '') _w="cannot be compared: the live release has no copy at $HCOPY" ;; "$({ sha256sum <"$HELPER"; } 2>/dev/null | cut -c1-64)") _w='' ;; *) _w="differs from the live release's copy $HCOPY" ;; esac
+[ -z "$_w" ] || say "notice: the installed helper $HELPER $_w; a pull never replaces it: read the diff and install it by hand, as $GUIDE says"
+exit 0

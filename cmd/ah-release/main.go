@@ -1,6 +1,9 @@
 // Command ah-release makes the authority host's release folder, the one
-// ah-switch imports, and checks a built one. See
-// deploy/authority-host/README.md, "The release builder".
+// ah-switch imports, and beside it the release archive <id>.tar that
+// ah-switch stage reads (one canonical USTAR file whose SHA-256, which
+// build prints, a second builder of the same inputs must match), and
+// checks a built folder. See deploy/authority-host/README.md, "The release
+// builder".
 //
 //	ah-release build --out DIR --counter N --commit SHA --go-version V --built-on CLASS --package-snapshot S --bin FILE... --src deploy/authority-host [--components static]
 //	ah-release check [--no-noaicheck] [--root DIR] [--require-policy] DIR/<id>
@@ -92,7 +95,7 @@ func build(args []string, stdout, stderr io.Writer, bad func(string) int) int {
 	if err != nil {
 		n = 0 // refused as counter by Build
 	}
-	id, files, err := release.Build(release.Options{
+	b, err := release.BuildRelease(release.Options{
 		Out: *out, Counter: n, Commit: *commit,
 		GoVersion: *goVersion, BuiltOn: *builtOn, PackageSnapshot: *snapshot,
 		Bins: bins, Src: *src, Components: *components,
@@ -109,7 +112,8 @@ func build(args []string, stdout, stderr io.Writer, bad func(string) int) int {
 		fmt.Fprintln(stdout, r.Finding)
 		return exitFailed
 	}
-	fmt.Fprintf(stdout, "built release %s (%d files)\n", id, files)
+	fmt.Fprintf(stdout, "built release %s (%d files)\n", b.ID, b.Files)
+	fmt.Fprintf(stdout, "archive %s (%d bytes) sha256 %s\n", filepath.Base(b.Archive), b.ArchiveBytes, b.ArchiveSum)
 	return exitOK
 }
 
