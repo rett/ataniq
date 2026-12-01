@@ -168,7 +168,11 @@ func (c *Client) snapshot(ctx context.Context, conn *homegate.Conn, sess Witness
 	ok, why := c.judgeView(conn, sess, body.Witness, nonce[:])
 	c.mu.Lock()
 	s := body
-	c.snap = &s
+	// The snapshot is published not caught up: until the catch-up has
+	// compared its head with the registry's, a start or a live read is
+	// refused registry-behind rather than judged against a head no one
+	// checked.
+	c.snap, c.caughtUp = &s, false
 	c.viewOK, c.viewWhy = ok, why
 	c.viewSentNS = uint64(body.Witness.SentBoottimeNS)
 	c.mu.Unlock()

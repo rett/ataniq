@@ -460,6 +460,55 @@ func TestLiveSource(t *testing.T) {
 		}
 	})
 
+	t.Run("ForkedSnapshotRefusedDuringCatchUp", func(t *testing.T) {
+		l := newLive(t, nil)
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		// The home answers with a snapshot at the registry's sequence but
+		// with another chain hash, under the same session and a fresh view.
+		seq := l.h.headSeq()
+		l.h.mu.Lock()
+		l.h.head = &homegate.LaunchHead{Sequence: frame.Counter(seq), ChainHash: hex64("0badf00d")}
+		l.h.mu.Unlock()
+		// The catch-up's first read of the registry comes after the snapshot
+		// is published and before the hashes are compared: a live read then
+		// must not take the forked snapshot.
+		var during error
+		read := false
+		l.r.reg.beforeNextLaunches(func() {
+			read = true
+			_, during = l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		})
+		wantReason(t, l.c.Refresh(bg), ErrRegistryAhead)
+		if !read {
+			t.Fatal("the catch-up did not read the registry")
+		}
+		if during == nil {
+			t.Fatal("a live read admitted the forked snapshot before the catch-up compared it")
+		}
+		wantReason(t, during, ErrRegistryBehind)
+		st, d := l.start(startRequest(l.v, headOf(l.key)), targetPtr(TargetOf(l.v)))
+		l.wantStart(t, st, d, false, 0, "live snapshot unavailable")
+	})
+
+	t.Run("ForkedRegistryRefused", func(t *testing.T) {
+		l := newLive(t, nil)
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		// The registry is put back with another record at the snapshot's
+		// sequence: same sequence, another chain hash.
+		fork := seal(t, tHomeKey, recSpec{Key: l.key, Seq: l.v.Sequence, RequestID: requestIDOf("fork")}.build())
+		if launchrec.ChainHash(fork) == launchrec.ChainHash(l.v.Line) {
+			t.Fatal("the fork is the bound record")
+		}
+		l.r.reg.truncate(0)
+		l.r.reg.add(fork)
+		_, err := l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		wantReason(t, err, ErrRegistryAhead)
+	})
+
 	t.Run("ReadOnlyWhenCurrent", func(t *testing.T) {
 		l := newLive(t, nil)
 		if err := l.c.Refresh(bg); err != nil {
