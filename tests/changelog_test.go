@@ -974,8 +974,10 @@ func TestChangelogFoldRefusesExistingTemporaryName(t *testing.T) {
 			dir := changelogRoot(t, changelogBase, map[string]string{"added-a.md": "- A added.\n"})
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			script := tc.make + `; exec /bin/sh "$1/scripts/changelog-fold.sh" --root "$1"`
-			cmd := exec.CommandContext(ctx, testShPath, "-c", script, "sh", dir)
+			// The test shell runs the fold too: it comes as $2, so that
+			// exec keeps the process id the object was made under.
+			script := tc.make + `; exec "$2" "$1/scripts/changelog-fold.sh" --root "$1"`
+			cmd := exec.CommandContext(ctx, testShPath, "-c", script, "sh", dir, testShPath)
 			cmd.Dir = t.TempDir()
 			cmd.WaitDelay = time.Second
 			out, err := cmd.CombinedOutput()
