@@ -11,12 +11,16 @@ import (
 	"go/token"
 	"io/fs"
 	"math/big"
+	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -605,6 +609,13 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"NoDevConfigRefused", devLaunchDeployNoDevConfigRefused},
 		{"StageRefusals", devLaunchDeployStageRefusals},
 		{"DestinationsOnlyDevLayout", devLaunchDeployDestinationsOnlyDevLayout},
+		{"WritesOnlyDigestsAndBuilds", devLaunchDeployWritesOnlyDigestsAndBuilds},
+		{"WaiverRewriteChecked", devLaunchDeployWaiverRewriteChecked},
+		{"SetBuildsNeverAsRoot", devLaunchDeploySetBuildsNeverAsRoot},
+		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
+		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
+		{"ReadmeSudoRule", devLaunchDeployReadmeSudoRule},
+		{"NoPrivateNames", devLaunchDeployNoPrivateNames},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -1004,4 +1015,579 @@ func devLaunchDeployDestinationsOnlyDevLayout(t *testing.T) {
 		t.Error("the helper's file changed")
 	}
 	devLaunchDeployEmptyFolders(f, "an install")
+}
+
+func devLaunchDeployWritesOnlyDigestsAndBuilds(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.digests), []byte(strings.Repeat("1", 64)+"  other\n"), 0o644)
+	others := map[string][]byte{
+		f.n.pins:                                 []byte("SHA256:" + strings.Repeat("A", 43) + "\n"),
+		f.n.managed:                              []byte("{}\n"),
+		f.n.instances + "/0123456789abcdef.conf": []byte("instance\n"),
+	}
+	for p, b := range others {
+		devLaunchDeployMkdirs(f, filepath.Dir(p))
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, p), b, 0o644)
+	}
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	cfgBefore := devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.config))
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 0 || !devLaunchDeployHas(out, "pin digests written") || !devLaunchDeployHas(out, "pin waiver written") {
+		t.Fatalf("install: exit %d\n%s", rc, out)
+	}
+	if got, want := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.digests)), devLaunchDeployRead(t, filepath.Join(f.stageDir, "MANIFEST")); !bytes.Equal(got, want) {
+		t.Errorf("the digests are\n%s\nwant the manifest\n%s", got, want)
+	}
+	if got, want := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver)), devLaunchDeployRewrite(f, old, 1); !bytes.Equal(got, want) {
+		t.Errorf("the waiver is\n%s\nwant\n%s", got, want)
+	}
+	for p, mode := range map[string]os.FileMode{f.n.digests: 0o644, f.n.waiver: 0o640} {
+		if info, err := os.Stat(devLaunchDeployInRoot(f, p)); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v, want mode %o", p, info, err, mode)
+		}
+	}
+	d := devLaunchDeployDiff(cfgBefore, devLaunchDeploySnapshot(t, devLaunchDeployInRoot(f, f.n.config)))
+	wantD := []string{strings.TrimPrefix(f.n.digests, f.n.config+"/"), strings.TrimPrefix(f.n.waiver, f.n.config+"/")}
+	slices.Sort(wantD)
+	if !slices.Equal(d, wantD) {
+		t.Errorf("under the dev config folder the install changed %v, want only %v", d, wantD)
+	}
+	for p, b := range others {
+		if !bytes.Equal(devLaunchDeployRead(t, devLaunchDeployInRoot(f, p)), b) {
+			t.Errorf("%s changed", p)
+		}
+	}
+
+	// With no digests file, the new one has mode 0644.
+	g := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(g)
+	out, rc = devLaunchDeployHelperRun(g, "install")
+	if rc != 0 {
+		t.Fatalf("install with no pins: exit %d\n%s", rc, out)
+	}
+	if info, err := os.Stat(devLaunchDeployInRoot(g, g.n.digests)); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("a new digests file: %v %v, want mode 0644", info, err)
+	}
+
+	// Statically: the helper writes the waiver and the digests only by its two
+	// renames.
+	devLaunchDeployStaticWrites(t)
+}
+
+var (
+	devLaunchDeployPinRef   = regexp.MustCompile(`\$\{?L_(WAIVER|DIGESTS)\b`)
+	devLaunchDeployWriteCmd = regexp.MustCompile(`(^|[\s;&|(])(cp|mv|install|tee|ln|rm|chown|chmod|mkdir)\s[^#]*\$\{?L_(CONFIG|WAIVER|DIGESTS)\b|>>?\s*"?\$\{?L_(CONFIG|WAIVER|DIGESTS)\b`)
+	devLaunchDeployRebase   = regexp.MustCompile(`^\s*(L_[A-Z_]+=\$ROOT\$L_[A-Z_]+\s*)+$`)
+)
+
+// devLaunchDeployStaticWrites holds the helper's writes of the two pins to its
+// two renames. Outside the names block and the
+// self-test's section (which writes under its own temporary folder only), a
+// line of the helper that names L_WAIVER or L_DIGESTS is a read (a <
+// redirection, stat, [ or test, or safe_dir, which stats), a mktemp in its
+// folder, the self-test's rebase of the paths under its sample root, or one
+// of exactly the two renames.
+func devLaunchDeployStaticWrites(t *testing.T) {
+	_, _, other := devLaunchDeploySplit(t, devLaunchDeployHelper)
+	inSelfTest := false
+	renames := map[string]int{}
+	lines := make([]int, 0, len(other))
+	for i := range other {
+		lines = append(lines, i)
+	}
+	slices.Sort(lines)
+	for _, i := range lines {
+		line := other[i]
+		switch {
+		case strings.HasPrefix(line, "# --- the built-in self-test"):
+			inSelfTest = true
+		case strings.HasPrefix(line, "# --- "):
+			inSelfTest = false
+		}
+		if !devLaunchDeployCode(line) {
+			continue
+		}
+		if devLaunchDeployWriteCmd.MatchString(line) {
+			if m := regexp.MustCompile(`^\s*mv -f -- "\$[A-Z_]+" "\$(L_DIGESTS|L_WAIVER)"( \|\| failed .*)?$`).FindStringSubmatch(line); m != nil {
+				renames[m[1]]++
+				continue
+			}
+			t.Errorf("deploy-root.sh:%d writes the dev config, the waiver or the digests: %s", i, line)
+			continue
+		}
+		if inSelfTest {
+			if strings.Contains(line, ">") && devLaunchDeployPinRef.MatchString(line) && !regexp.MustCompile(`>\s*"\$STDIR/`).MatchString(line) {
+				t.Errorf("deploy-root.sh:%d: the self-test writes outside its folder: %s", i, line)
+			}
+			continue
+		}
+		if !devLaunchDeployPinRef.MatchString(line) {
+			continue
+		}
+		read := strings.Contains(line, "<") || strings.Contains(line, "stat ") || strings.Contains(line, "[ ") ||
+			strings.Contains(line, "test ") || strings.Contains(line, "safe_dir ")
+		mk := regexp.MustCompile(`mktemp "\$\{L_(DIGESTS|WAIVER)%/\*\}/\.`).MatchString(line)
+		if !read && !mk && !devLaunchDeployRebase.MatchString(line) {
+			t.Errorf("deploy-root.sh:%d names the waiver or the digests and is no read, mktemp or rename: %s", i, line)
+		}
+	}
+	if renames["L_DIGESTS"] != 1 || renames["L_WAIVER"] != 1 {
+		t.Errorf("the helper renames onto the digests %d times and onto the waiver %d times, want once each", renames["L_DIGESTS"], renames["L_WAIVER"])
+	}
+}
+
+// --- the waiver ---------------------------------------------------------------------
+
+func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	waiverPath := n.waiver
+
+	// A correct output is written, for three epochs.
+	for _, c := range []struct{ old, new string }{{"", "4"}, {"9", "10"}, {"9007199254740993", "9007199254740994"}} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		old := devLaunchDeployFixtureWaiver(t, c.old)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+		want := devLaunchDeployRewrite(f, old, 1)
+		if !bytes.Contains(want, []byte(`"activation_epoch":"`+c.new+`"`)) {
+			t.Fatalf("the expected waiver has not the epoch %s", c.new)
+		}
+		devLaunchDeployCtlFile(f, "out", string(want))
+		out, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 0 || !devLaunchDeployHas(out, "pin waiver written") {
+			t.Errorf("epoch %q: exit %d\n%s", c.old, rc, out)
+			continue
+		}
+		if got := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver)); !bytes.Equal(got, want) {
+			t.Errorf("epoch %q: the waiver written is\n%s\nwant\n%s", c.old, got, want)
+		}
+		h := devLaunchDeployHashes(f)
+		wantArgv := []string{"activation", "set-builds", "--ataniqd", h[0], "--ataniq-holder", h[1], "--ataniq-launcher", h[2],
+			"--ataniq-probe", h[4], "--ataniq-hook", h[5], "--ataniq-home", h[3]}
+		if argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "argv"))), "\n"), "\n"); !slices.Equal(argv, wantArgv) {
+			t.Errorf("epoch %q: set-builds got %q, want %q", c.old, argv, wantArgv)
+		}
+		if stdin := devLaunchDeployRead(t, filepath.Join(f.ctl, "stdin")); !bytes.Equal(stdin, old) {
+			t.Errorf("epoch %q: set-builds' standard input was not the waiver", c.old)
+		}
+	}
+
+	// A daemon that prints the right output and leaves a process behind, which
+	// holds the output file and writes it once the waiver is in place: the
+	// waiver in place stays the bytes the helper checked.
+	{
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		live := devLaunchDeployInRoot(f, f.n.waiver)
+		devLaunchDeploySetExe(f, n.exes[0], devLaunchDeployGoodBody(n, n.exes[0], strings.NewReplacer("CTL", f.ctl, "LIVE", live).Replace(shStub(`#!/bin/sh
+cat 'CTL/out'
+( i=0
+  while [ "$i" -lt 20 ] && [ "$(cat 'LIVE')" != "$(cat 'CTL/out')" ]; do sleep 1; i=$((i + 1)); done
+  printf 'TAMPERED BY LEAD CODE\n'
+  : > 'CTL/lingered' ) &
+exit 0
+`))))
+		devLaunchDeployStageAll(f)
+		old := devLaunchDeployFixtureWaiver(t, "")
+		devLaunchDeployWrite(t, live, old, 0o640)
+		want := devLaunchDeployRewrite(f, old, 1)
+		devLaunchDeployCtlFile(f, "out", string(want))
+		out, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 0 || !devLaunchDeployHas(out, "pin waiver written") {
+			t.Errorf("a daemon that leaves a process behind: exit %d\n%s", rc, out)
+		}
+		for i := 0; i < 300; i++ {
+			if _, err := os.Stat(filepath.Join(f.ctl, "lingered")); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if _, err := os.Stat(filepath.Join(f.ctl, "lingered")); err != nil {
+			t.Errorf("a daemon that leaves a process behind: the process did not write: %v", err)
+		}
+		if got := devLaunchDeployRead(t, live); !bytes.Equal(got, want) {
+			t.Errorf("a daemon that leaves a process behind changed the waiver after the check:\n%s\nwant\n%s", got, want)
+		}
+		if e, err := os.ReadDir(filepath.Dir(live)); err != nil || slices.ContainsFunc(e, func(d os.DirEntry) bool { return strings.HasPrefix(d.Name(), ".") }) {
+			t.Errorf("a daemon that leaves a process behind: a temporary file is left beside the waiver: %v %v", e, err)
+		}
+	}
+
+	// Refused outputs: nothing renamed, every temporary file removed.
+	refused := func(name string, old []byte, out string, rcText string, want string, ran bool) {
+		t.Helper()
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.digests), []byte(strings.Repeat("1", 64)+"  other\n"), 0o644)
+		devLaunchDeployCtlFile(f, "out", out)
+		devLaunchDeployCtlFile(f, "rc", rcText)
+		before := devLaunchDeploySnapshot(t, f.rootDir)
+		got, rc := devLaunchDeployHelperRun(f, "install")
+		if rc != 2 || !strings.Contains(got, "\nrefused: "+want) {
+			t.Errorf("%s: exit %d, want 2 and refused: %s\n%s", name, rc, want, got)
+		}
+		if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+			t.Errorf("%s: the tree changed: %v", name, d)
+		}
+		if _, err := os.Stat(filepath.Join(f.ctl, "argv")); (err == nil) != ran {
+			t.Errorf("%s: the daemon ran is %v, want %v", name, err == nil, ran)
+		}
+	}
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	good := string(devLaunchDeployRewrite(f, old, 1))
+	edit := func(from, to string) string {
+		if !strings.Contains(good, from) {
+			t.Fatalf("the expected waiver does not hold %q", from)
+		}
+		return strings.Replace(good, from, to, 1)
+	}
+	holder := devLaunchDeploySha(f.exeBody[n.exes[1]])
+	for _, c := range []struct{ name, out, rc, want string }{
+		{"one byte of reason changed", edit(`"reason":"trial`, `"reason":"Trial`), "0", "waiver changed"},
+		{"builds.release changed", edit(`"release":"0.1.0-test"`, `"release":"0.1.0-tesT"`), "0", "waiver changed"},
+		{"the epoch not raised", edit(`"activation_epoch":"4"`, `"activation_epoch":"3"`), "0", "waiver changed"},
+		{"the epoch raised by two", edit(`"activation_epoch":"4"`, `"activation_epoch":"5"`), "0", "waiver changed"},
+		{"the epoch with a leading zero", edit(`"activation_epoch":"4"`, `"activation_epoch":"04"`), "0", "waiver changed"},
+		{"a hash not the installed one", edit(holder, strings.Repeat("0", 64)), "0", "waiver changed"},
+		{"a trailing space", strings.TrimSuffix(good, "\n") + " \n", "0", "waiver changed"},
+		{"a second line", good + "{}\n", "0", "waiver changed"},
+		{"an empty output", "", "0", "waiver set-builds"},
+		{"set-builds exits 1", good, "1", "waiver set-builds"},
+	} {
+		refused(c.name, old, c.out, c.rc, c.want, true)
+	}
+	twice := bytes.Replace(old, []byte(`"reason":"trial`), []byte(`"reason":"trial "builds":{"ataniq-holder":"`), 1)
+	refused("builds twice in the waiver", twice, string(twice), "0", "waiver changed", true)
+	refused("the largest epoch", devLaunchDeployFixtureWaiver(t, "18446744073709551615"), good, "0", "waiver epoch-max", false)
+
+	// A waiver that breaks the reader's rule: the daemon never runs.
+	for _, c := range []struct {
+		name  string
+		setup func(f *devLaunchDeployFix)
+	}{
+		{"a symbolic link", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, filepath.Join(f.ctl, "real-waiver"), old, 0o640)
+			if err := os.Symlink(filepath.Join(f.ctl, "real-waiver"), devLaunchDeployInRoot(f, f.n.waiver)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"hard-linked", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+			if err := os.Link(devLaunchDeployInRoot(f, f.n.waiver), filepath.Join(f.ctl, "waiver-link")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"mode 0664", func(f *devLaunchDeployFix) {
+			devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o664)
+		}},
+	} {
+		g := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(g)
+		c.setup(g)
+		devLaunchDeployCtlFile(g, "out", good)
+		before := devLaunchDeploySnapshot(t, g.rootDir)
+		got, rc := devLaunchDeployHelperRun(g, "install")
+		if rc != 2 || !devLaunchDeployHas(got, "refused: unsafe-file "+waiverPath) {
+			t.Errorf("a waiver that is %s: exit %d\n%s", c.name, rc, got)
+		}
+		if _, err := os.Stat(filepath.Join(g.ctl, "argv")); err == nil {
+			t.Errorf("a waiver that is %s: the daemon ran", c.name)
+		}
+		if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, g.rootDir)); len(d) != 0 {
+			t.Errorf("a waiver that is %s: the tree changed: %v", c.name, d)
+		}
+	}
+
+	// No waiver: none is made, and the daemon never runs.
+	g := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(g)
+	out, rc := devLaunchDeployHelperRun(g, "install")
+	if rc != 0 || !devLaunchDeployHas(out, "pin waiver absent") || !devLaunchDeployHas(out, "pin digests written") {
+		t.Errorf("no waiver: exit %d\n%s", rc, out)
+	}
+	if _, err := os.Lstat(devLaunchDeployInRoot(g, g.n.waiver)); err == nil {
+		t.Error("no waiver: one appeared")
+	}
+	if _, err := os.Stat(filepath.Join(g.ctl, "argv")); err == nil {
+		t.Error("no waiver: the daemon ran")
+	}
+}
+
+func devLaunchDeploySetBuildsNeverAsRoot(t *testing.T) {
+	_, _, other := devLaunchDeploySplit(t, devLaunchDeployHelper)
+	const rootPrefix = `cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs --`
+	var rootLines, selfLines int
+	for i, line := range other {
+		if !devLaunchDeployCode(line) {
+			continue
+		}
+		trim := strings.TrimSpace(line)
+		if regexp.MustCompile(`activation\s+set-builds`).MatchString(line) {
+			switch {
+			case strings.HasPrefix(trim, rootPrefix):
+				rootLines++
+			case !regexp.MustCompile(`(^|\s)(setpriv|sudo|su|runuser)(\s|$)`).MatchString(trim):
+				selfLines++
+			default:
+				t.Errorf("deploy-root.sh:%d runs set-builds otherwise: %s", i, line)
+			}
+			continue
+		}
+		// No other line runs a file by a variable: no command word is an
+		// expansion.
+		if devLaunchDeployRunsExpansion(line) && !strings.HasSuffix(strings.TrimSpace(other[i-1]), "\\") {
+			t.Errorf("deploy-root.sh:%d runs a file by a variable: %s", i, line)
+		}
+	}
+	if rootLines != 1 || selfLines != 1 {
+		t.Errorf("set-builds runs on %d root-mode lines and %d self-test lines, want one each", rootLines, selfLines)
+	}
+	text := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	for _, v := range []string{"SUDO_UID", "SUDO_GID"} {
+		if !strings.Contains(text, "case ${"+v+"-} in '' | 0* | *[!0-9]*) _ok=0 ;; esac") {
+			t.Errorf("not-sudo does not refuse a missing, zero or non-decimal %s", v)
+		}
+	}
+	// install as an unprivileged user is not-sudo, before anything.
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	for _, mode := range []string{"install", "check"} {
+		out, rc := devLaunchDeployRunScript(f, f.helper, mode)
+		if rc != 2 || !strings.Contains(out, "refused: not-sudo") {
+			t.Errorf("the helper's %s as a plain user: exit %d\n%s", mode, rc, out)
+		}
+	}
+}
+
+var (
+	devLaunchDeploySegment = regexp.MustCompile(`\$\(|;|&&|\|\||\||\(|\)|\bthen\b|\bdo\b|\belse\b`)
+	devLaunchDeployAssign  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'[^']*'|\S*)\s*`)
+)
+
+// devLaunchDeployRunsExpansion reports whether a command of the line has an
+// expansion as its command word, after any leading assignments. $0 is left
+// out: it is an awk field in the helper's awk programs, and as a command it
+// would be the helper itself, no file of the dev folder or the stage.
+func devLaunchDeployRunsExpansion(line string) bool {
+	for _, seg := range devLaunchDeploySegment.Split(line, -1) {
+		seg = strings.TrimSpace(seg)
+		for {
+			m := devLaunchDeployAssign.FindString(seg)
+			if m == "" {
+				break
+			}
+			seg = seg[len(m):]
+		}
+		seg = strings.TrimPrefix(seg, `"`)
+		if strings.HasPrefix(seg, "$") && !strings.HasPrefix(seg, "$0") {
+			return true
+		}
+	}
+	return false
+}
+
+// --- units, the lock -----------------------------------------------------------------
+
+func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 0 {
+		t.Fatalf("install: exit %d\n%s", rc, out)
+	}
+	for _, want := range []string{
+		"unit " + f.n.homeUnit + " inactive inactive not-active",
+		"unit " + f.n.launcherUnit + " inactive inactive not-installed",
+		"unit " + f.n.daemonUnit + " active active would-restart",
+		"startline " + f.n.launcherUnit + " not-restarted",
+	} {
+		if !devLaunchDeployHas(out, want) {
+			t.Errorf("no line %q\n%s", want, out)
+		}
+	}
+	if c := strings.Count(out, "would-restart"); c != 1 {
+		t.Errorf("%d would-restart, want 1", c)
+	}
+	// The order of the unit lines: home, launcher, daemon.
+	if !(strings.Index(out, "unit "+f.n.homeUnit) < strings.Index(out, "unit "+f.n.launcherUnit) &&
+		strings.Index(out, "unit "+f.n.launcherUnit) < strings.Index(out, "unit "+f.n.daemonUnit)) {
+		t.Errorf("the unit lines are not in the order home, launcher, daemon\n%s", out)
+	}
+	// A running launcher is restarted and its start line looked for.
+	devLaunchDeployCtlFile(f, "units", f.n.launcherUnit+" loaded active\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" ok") {
+		t.Errorf("a running launcher with a start line\n%s", out)
+	}
+	devLaunchDeployCtlFile(f, "journal", "another line\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" missing") {
+		t.Errorf("a running launcher without a start line\n%s", out)
+	}
+	for _, s := range []string{devLaunchDeployHelper} {
+		for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), "\n") {
+			if !devLaunchDeployCode(line) {
+				continue
+			}
+			for _, m := range regexp.MustCompile(`systemctl(\s+\S+)?`).FindAllStringSubmatch(line, -1) {
+				if w := strings.TrimSpace(m[1]); w != "show" && w != "try-restart" {
+					t.Errorf("%s:%d runs systemctl %s: %s", s, i+1, w, line)
+				}
+			}
+			if strings.Contains(line, "/etc/systemd") || strings.Contains(line, "/run/systemd") {
+				t.Errorf("%s:%d names a folder of unit files: %s", s, i+1, line)
+			}
+		}
+	}
+}
+
+func devLaunchDeployOneDeployAtATime(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	h, err := os.Open(f.helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if err := syscall.Flock(int(h.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	before := devLaunchDeploySnapshot(t, f.rootDir)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 2 || !strings.Contains(out, "\nrefused: busy") {
+		t.Errorf("install while the lock is held: exit %d\n%s", rc, out)
+	}
+	if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)); len(d) != 0 {
+		t.Errorf("the tree changed: %v", d)
+	}
+	if err := syscall.Flock(int(h.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if out, rc := devLaunchDeployHelperRun(f, "install"); rc != 0 {
+		t.Errorf("install after the lock was let go: exit %d\n%s", rc, out)
+	}
+}
+
+// --- the documents -------------------------------------------------------------------
+
+func devLaunchDeployReadmeSudoRule(t *testing.T) {
+	n := devLaunchDeployLayout(t)
+	readme := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployDir, "README.md")))
+	helper := n.lib + "/" + devLaunchDeployHelp
+	for _, want := range []string{
+		"LEAD ALL=(root) NOPASSWD: " + helper + " check, " + helper + " install",
+		"visudo -f /etc/sudoers.d/" + devLaunchDeployHelp,
+		"install -d -o root -g root -m 0755 " + n.lib + " " + n.config + " " + filepath.Dir(n.digests),
+		"install -o root -g root -m 0755 " + devLaunchDeployHelper + " " + helper,
+		"never on the authority host or the AI host",
+		"every start still needs the seat decision",
+		n.digests,
+		n.waiver,
+		"rm /etc/sudoers.d/" + devLaunchDeployHelp,
+		"- 0: deployed",
+		"- 1: something was installed",
+		"- 2: refused before any install",
+		"epoch-max",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("the README does not say: %s", want)
+		}
+	}
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver busy usage self-test-as-root") {
+		if !strings.Contains(readme, "`"+code+"`") {
+			t.Errorf("the README does not name the refusal code %s", code)
+		}
+	}
+	flat := strings.Join(strings.Fields(readme), " ")
+	if regexp.MustCompile(`(?i)after each deploy[^.]*the owner updates`).MatchString(flat) {
+		t.Error("the README gives the owner a step after each deploy")
+	}
+}
+
+// No file of the kit names a real host, user, home path or address.
+func devLaunchDeployNoPrivateNames(t *testing.T) {
+	var private []string
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		private = append(private, home)
+	}
+	words := map[string]bool{}
+	if u, err := user.Current(); err == nil {
+		words[u.Username] = true
+	}
+	if h, err := os.Hostname(); err == nil {
+		words[h] = true
+		words[strings.SplitN(h, ".", 2)[0]] = true
+	}
+	for w := range words {
+		if len(w) < 3 || w == "root" || w == "agent" || w == "lead" || w == "scratch" || w == "localhost" {
+			delete(words, w)
+		}
+	}
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`/home/|/Users/|/var/home/`),
+		regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`),
+		regexp.MustCompile(`\b[A-Za-z0-9-]+\.(lan|local|internal|home\.arpa|localdomain)\b`),
+	}
+	ipv4 := regexp.MustCompile(`\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b`)
+	docNets := []*net.IPNet{}
+	for _, c := range []string{"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"} {
+		_, nw, _ := net.ParseCIDR(c)
+		docNets = append(docNets, nw)
+	}
+	files := 0
+	err := filepath.WalkDir(filepath.Join(root(t), devLaunchDeployDir), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		files++
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root(t), p)
+		for _, s := range []string{rel, string(data)} {
+			for _, re := range patterns {
+				if m := re.FindString(s); m != "" {
+					t.Errorf("%s holds %q", rel, m)
+				}
+			}
+			for _, priv := range private {
+				if strings.Contains(s, priv) {
+					t.Errorf("%s names the home folder of this machine", rel)
+				}
+			}
+			for w := range words {
+				if regexp.MustCompile(`\b` + regexp.QuoteMeta(w) + `\b`).MatchString(s) {
+					t.Errorf("%s names this machine or its user", rel)
+				}
+			}
+			for _, m := range ipv4.FindAllString(s, -1) {
+				ip := net.ParseIP(m)
+				if ip == nil {
+					continue
+				}
+				if !slices.ContainsFunc(docNets, func(nw *net.IPNet) bool { return nw.Contains(ip) }) {
+					t.Errorf("%s holds the address %s", rel, m)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The helper and the README at least.
+	if files < 2 {
+		t.Fatalf("only %d files in %s", files, devLaunchDeployDir)
+	}
 }
