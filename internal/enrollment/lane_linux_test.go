@@ -1,12 +1,14 @@
 package enrollment
 
 import (
+	"bytes"
 	"context"
 	"runtime"
 	"slices"
 	"sync"
 	"testing"
 
+	"ataniq/internal/assignment/launchrec"
 	cp "ataniq/internal/checkpoint"
 )
 
@@ -350,31 +352,64 @@ func testWitnessViewInstalled(t *testing.T) {
 	if f.state(t).Head.Sequence != 0 {
 		t.Fatal("a read changed the witness")
 	}
+
+	// The next launch record is issued on the installed view.
+	l := newLfix(t)
+	ls := l.readyOpen(t, nil)
+	view, err := ls.WitnessView(l.ctx, cp.ID{})
+	check(t, err)
+	r := l.bindOK(t, ls, reqID(1), "project")
+	if r.WitnessView != (launchrec.WitnessView{FreshReceiptDigest: view.FreshReceiptDigest, SentBoottimeNS: fakeBoot, SentRealtimeNS: fakeReal}) ||
+		r.Session.WitnessRevision != view.View.Current.Revision {
+		t.Fatalf("record %+v %+v is not issued on the view", r.WitnessView, r.Session)
+	}
+	// The view the issuing code is shown is the installed one.
+	var shown WitnessRead
+	inner := l.issuer("other", nil)
+	_, err = ls.BindLaunch(l.ctx, LaunchRequest{ID: reqID(2), Body: l.body(reqID(2))}, func(v IssueView) (launchrec.Record, error) {
+		shown = v.Witness
+		return inner(v)
+	})
+	check(t, err)
+	if shown.Challenge != view.Challenge || shown.FreshReceiptDigest != view.FreshReceiptDigest {
+		t.Fatal("the issuing code saw another view")
+	}
 }
 
 func testWitnessViewFencedStops(t *testing.T) {
-	f := enrolled(t)
-	p := newProbe(t, f)
-	s := f.open(t, nil)
-	s.clock = newFakeClock(p)
-	e := f.seed(t, s, "project")
-	_, err := s.WitnessView(f.ctx, cp.ID{})
-	check(t, err)
+	l := newLfix(t)
+	p := newProbe(t, l.fixture)
+	s := l.readyOpen(t, nil)
+	e := l.seed(t, s, "second")
+	line := l.bindOK(t, s, reqID(1), "project").Line
 
 	// The owner releases the session and another key claims it.
-	old := f.session
-	f.release(t)
-	if f.session.Equal(old) {
+	old := l.session
+	l.release(t)
+	if l.session.Equal(old) {
 		t.Fatal("the fixture did not change the session key")
 	}
-	v, err := f.client.Read(f.ctx, cp.ReadRequest{Slot: f.slot, Challenge: id()})
+	v, err := l.client.Read(l.ctx, cp.ReadRequest{Slot: l.slot, Challenge: id()})
 	check(t, err)
-	_, err = f.client.Claim(f.ctx, cp.Claim{Mutation: cp.Mutation{ID: id(), Expected: v.Current}, NewSessionPublicKey: pub(f.session)})
+	_, err = l.client.Claim(l.ctx, cp.Claim{Mutation: cp.Mutation{ID: id(), Expected: v.Current}, NewSessionPublicKey: pub(l.session)})
 	check(t, err)
+	_ = p
 
-	_, err = s.WitnessView(f.ctx, cp.ID{})
+	_, err = s.WitnessView(l.ctx, cp.ID{})
 	want(t, err, WitnessFenced)
+	// The store is stopped. A bind answers the fence, with no record and no
+	// call for a draft, even for a request it has no record of.
+	calls := 0
+	_, err = l.tryBind(s, reqID(2), "project", &calls)
+	want(t, err, WitnessFenced)
+	if calls != 0 || l.records(t) != 1 {
+		t.Fatal("a fenced store issued")
+	}
 	_, err = s.Ledger()
 	want(t, err, Closed)
-	want(t, appendOnly(f.ctx, s, e), Closed)
+	want(t, appendOnly(l.ctx, s, e), Closed)
+	// What it recorded is still its own, signed and readable.
+	if got, _, found, err := s.LookupLaunch(l.ctx, reqID(1)); err != nil || !found || !bytes.Equal(got, line) {
+		t.Fatal("lookup on a fenced store", err)
+	}
 }

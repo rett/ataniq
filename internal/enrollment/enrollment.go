@@ -145,6 +145,22 @@ const (
 	LaunchLogFork     Reason = "launch log and head file disagree"
 	LaunchHeadMissing Reason = "launch head file missing"
 	LaunchLogMissing  Reason = "launch log missing"
+
+	// The refusals of BindLaunch and the reads of the log. The store speaks no
+	// transport; each comment names the code homegate maps the reason to.
+
+	// RequestConflict: the request ID is known and the request differs
+	// (request-conflict). Nothing was written.
+	RequestConflict Reason = "request ID reused with another request"
+	// WitnessStale: no witness view is installed (witness-stale). The
+	// freshness of an installed one is the home service's to judge.
+	WitnessStale Reason = "no witness view"
+	// EpochExhausted: the role's epoch counter is at its maximum
+	// (epoch-exhausted).
+	EpochExhausted Reason = "role epoch exhausted"
+	// InvalidLaunch: the request or the draft is malformed (malformed), or the
+	// log refused the record. Nothing was written.
+	InvalidLaunch Reason = "invalid launch request"
 )
 
 type Error struct {

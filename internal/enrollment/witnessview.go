@@ -36,6 +36,14 @@ func (w WitnessRead) clone() WitnessRead {
 	return w
 }
 
+// boottime reads CLOCK_BOOTTIME from the store's Clock or the kernel's.
+func (s *Store) boottime() uint64 {
+	if s.clock != nil {
+		return s.clock.Boottime()
+	}
+	return kernelBoottime()
+}
+
 // readClock reads boot time, then real time, from the store's Clock or the
 // kernel's.
 func (s *Store) readClock() (boot, real uint64) {

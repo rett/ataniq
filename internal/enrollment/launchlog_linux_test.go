@@ -401,15 +401,27 @@ func testTornTailMovedAside(t *testing.T) {
 	l, complete, tail := tornFixture(t, false)
 	s := l.open(t, nil)
 	checkTornMoved(t, l, s, complete, tail)
+	// The next record is the third.
+	l.ready(t, s)
+	if v := l.bindOK(t, s, reqID(30), "project"); v.Sequence != 3 {
+		t.Fatalf("the next sequence is %d", v.Sequence)
+	}
 }
 
 func testTornTailDecodableMovedAside(t *testing.T) {
 	l, complete, tail := tornFixture(t, true)
-	if _, err := launchrec.Decode(append(bytes.Clone(tail), '\n')); err != nil {
+	torn, err := launchrec.Decode(append(bytes.Clone(tail), '\n'))
+	if err != nil {
 		t.Fatal("the tail was meant to be a whole record", err)
 	}
 	s := l.open(t, nil)
 	checkTornMoved(t, l, s, complete, tail)
+	// The sequence is reissued, and its launch is another one.
+	l.ready(t, s)
+	v := l.bindOK(t, s, reqID(3), "project")
+	if v.Sequence != 3 || v.LaunchIntent == torn.LaunchIntent {
+		t.Fatalf("the reissued record %d has the intent of the moved one", v.Sequence)
+	}
 }
 
 func testTornCopyCollision(t *testing.T) {
@@ -442,6 +454,26 @@ func testHeadFileOneBehindRepaired(t *testing.T) {
 	check(t, err)
 	if head.Sequence != 2 || string(contents(t, l.headPath())) != string(formatLaunchHead(head)) {
 		t.Fatalf("head %+v, head file %q", head, contents(t, l.headPath()))
+	}
+
+	// The same state made by a crash between the append and the head file.
+	l = newLfix(t)
+	fault := &armedCut{point: "launch-append.dir-synced"}
+	s = l.readyOpen(t, fault)
+	l.bindOK(t, s, reqID(1), "project")
+	fault.armed = true
+	_, err = l.tryBind(s, reqID(2), "project", nil)
+	want(t, err, Interrupted)
+	if !errors.Is(err, errCut) || l.records(t) != 2 || l.headFile(t).Sequence != 1 {
+		t.Fatal("the cut did not leave the head file one behind")
+	}
+	s = l.reopen(t, s)
+	if head, err := s.LaunchHead(); err != nil || head.Sequence != 2 || l.headFile(t) != head {
+		t.Fatal("the head file was not repaired", head, err)
+	}
+	l.ready(t, s)
+	if v := l.bindOK(t, s, reqID(3), "project"); v.Sequence != 3 {
+		t.Fatal("the next sequence is", v.Sequence)
 	}
 
 	// Record 1's chain hash must be the one the head file names.
