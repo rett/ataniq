@@ -17,9 +17,10 @@
 // request; a failure refuses that request with trust-root and never says what
 // the file held. Nothing in a request sets any of it: the executable, the
 // arguments, the account, the slice, the limits, the environment, the home
-// key, the log ID, the authority and the incarnation all come from there (the
-// instance file's authority is also the ledger's, N1 1.1, so it is one key
-// only). A digest is checked before every start, and so are the build tags of
+// key, the log ID, the authority and the incarnation all come from there. The
+// instance file's authority is also the ledger's (N1 1.1), so the ledger
+// authority is not a key of its own, and the slice is not a key either: it is
+// hostlayout's Slice of the instance. A digest is checked before every start, and so are the build tags of
 // the executable that is about to be named in the unit, of the peer daemon's
 // executable and, at serve start, of the launcher's own: a release launcher
 // refuses a canary, owner-channel or dev launch build and a binary that
