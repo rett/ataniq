@@ -150,6 +150,7 @@ var reasonWords = map[string]string{
 	"holder-bad-request":    "the holder did not accept the request; nothing was written",
 	"holder-writer-refused": "a managed lead's holder has no writer; nothing was written",
 	"holder-wrong-launch":   "the ticket is for another launch of this lead; read the list and try again",
+	"holder-fenced":         "the desk connection was drained; open a new view",
 	"inject-off":            "messages are off for this lead",
 	"bad-message":           "the message was not accepted",
 	"bad-id":                "the message id was not accepted",
