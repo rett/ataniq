@@ -202,9 +202,12 @@
 // ReleaseHeld, after the console showed its text again (the release names
 // the text's digest) and under the current control window: a later window
 // epoch for a send held by a window end, the same window or a later one for a
-// send held within a window, another launch for launch-changed, another target
-// for target-changed, and the held target and launch for every other reason;
-// and the binding's expected turn must be the lead's turn now. A release is one
+// send held within a window, another launch of the same target for
+// launch-changed, another target of the same lead (same authority, project and
+// role of target v2, another generation or binding) for target-changed, and the
+// held target and launch for every other reason, so the replacement is queued,
+// gated and delivered for the lead the held send was for; and the binding's
+// expected turn must be the lead's turn now. A release is one
 // record (held-release): the held send is resolved as operator-resend and a
 // new command, with a new id, the held body under a new header and the new
 // binding, is queued at the tail of its target's queue with "of" naming the

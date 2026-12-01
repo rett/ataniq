@@ -2,6 +2,7 @@ package command
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,6 @@ func init() {
 			bad, good func(*DeskBinding)
 		}{
 			{ReasonLaunchChanged, func(*DeskBinding) {}, func(b *DeskBinding) { b.Launch = "launch-a-2" }},
-			{ReasonTargetChanged, func(*DeskBinding) {}, func(b *DeskBinding) { b.Target = "t2:other" }},
 			{ReasonSessionChanged, func(b *DeskBinding) { b.Launch = "launch-a-2" }, func(b *DeskBinding) { b.BoundSession = "8:key-2" }},
 			{ReasonSessionChanged, func(b *DeskBinding) { b.Target = "t2:other" }, func(*DeskBinding) {}},
 		} {
@@ -128,6 +128,68 @@ func init() {
 			b = bind(deskP, 1, leadA, "d1r")
 			c.good(&b)
 			r.mustRelease(t, "d1", "d1r", b, at(3))
+		}
+	})
+
+	// A release keeps the logical lead of the held send (N4 2.6, 3.3): the
+	// replacement stays in the queue of the held send's target, so the binding
+	// the gate is asked about must name that lead.
+	n4("ReleaseKeepsTheLogicalLead", func(t *testing.T) {
+		lead2 := func(project string, gen uint64, binding string) string {
+			f := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
+			return "lead2/" + f("auth") + f(project) + f("lead") + f(strconv.FormatUint(gen, 10)) + f(binding)
+		}
+		heldAs := func(t *testing.T, reason Reason, target string) *deskRig {
+			t.Helper()
+			r := newDesk(t)
+			b := bind(deskP, 1, leadA, "d1")
+			b.Target = target
+			if _, err := r.m.SubmitDesk(deskMsg("d1", leadA), b, at(0)); err != nil {
+				t.Fatal(err)
+			}
+			r.holdAll(t, deskP, 1, "", reason, at(1), "d1")
+			return r
+		}
+		release := func(r *deskRig, target, launch string) (Admission, error) {
+			b := bind(deskP, 1, leadA, "d1r")
+			b.Target, b.Launch = target, launch
+			return r.release(t, "d1", "d1r", b, at(2))
+		}
+		// Held launch-changed: only the launch may change, never the lead.
+		held := lead2("pa", 1, "b1")
+		r := heldAs(t, ReasonLaunchChanged, held)
+		_, err := release(r, lead2("pb", 1, "b1"), "launch-b-1")
+		wantRefusal(t, err, ReasonBadRelease)
+		_, err = release(r, lead2("pa", 2, "b2"), "launch-a-2")
+		wantRefusal(t, err, ReasonBadRelease)
+		wantHeldSend(t, r.m, "d1", ReasonLaunchChanged)
+		if _, err := release(r, held, "launch-a-2"); err != nil {
+			t.Fatalf("the same lead at another launch: %v", err)
+		}
+		// Held target-changed: the generation and the binding move, the
+		// authority, project and role stay.
+		for name, target := range map[string]string{
+			"same target":       held,
+			"other project":     lead2("pb", 2, "b2"),
+			"other role":        strings.Replace(lead2("pa", 2, "b2"), "4:lead", "4:ldr2", 1),
+			"opaque target":     "t2:other",
+			"empty target":      "",
+			"truncated":         lead2("pa", 2, "b2")[:len(lead2("pa", 2, "b2"))-1],
+			"trailing bytes":    lead2("pa", 2, "b2") + "x",
+			"huge length":       "lead2/99999999999999999999:x",
+			"authority changed": strings.Replace(lead2("pa", 2, "b2"), "4:auth", "4:oth!", 1),
+		} {
+			r := heldAs(t, ReasonTargetChanged, held)
+			if _, err := release(r, target, "launch-a-1"); err == nil {
+				t.Errorf("%s: the release was taken", name)
+			} else if ref := asRefusal(t, err); ref.Reason != ReasonBadRelease && ref.Reason != ReasonBadBinding {
+				t.Errorf("%s: refused %s", name, ref.Reason)
+			}
+			wantHeldSend(t, r.m, "d1", ReasonTargetChanged)
+		}
+		r = heldAs(t, ReasonTargetChanged, held)
+		if _, err := release(r, lead2("pa", 2, "b2"), "launch-a-1"); err != nil {
+			t.Fatalf("the same lead under a new ownership: %v", err)
 		}
 	})
 
