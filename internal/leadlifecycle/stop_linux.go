@@ -390,7 +390,7 @@ func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregis
 // launch are not recognised. A pending intent has been settled by now, so this
 // needs no outcome. It reads the registry only for a unit of an older epoch.
 func (c *Controller) stopsAsOurs(st leadunit.State, e leadregistry.Entry) (bool, error) {
-	if st.Loaded && st.Ours && st.Epoch < e.Epoch {
+	if olderEpoch := st.Epoch < e.Epoch; st.Loaded && st.Ours && olderEpoch {
 		late, err := c.reg.LateStarts(e.Role)
 		if err != nil {
 			return false, fmt.Errorf("leadlifecycle: %w", err)
