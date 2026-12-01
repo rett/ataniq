@@ -404,6 +404,7 @@ func TestPK4(t *testing.T) {
 	t.Run("CapabilityMissing", pk4TestCapabilityMissing)
 	t.Run("SpecForOtherLaunchRefused", pk4TestSpecForOtherLaunchRefused)
 	t.Run("HolderRefusesSpec", pk4TestHolderRefusesSpec)
+	t.Run("AgreementIsABareOk", pk4TestAgreementIsABareOk)
 	t.Run("AgreementIsNotGo", pk4TestAgreementIsNotGo)
 	t.Run("SecretNeverInErrors", pk4TestSecretNeverInErrors)
 	t.Run("FileUntaggedNoPathsNoDial", pk4TestFileUntaggedNoPathsNoDial)
@@ -434,6 +435,7 @@ var pk4Battery = []struct {
 	{"CapabilityMissing", pk4TestCapabilityMissing},
 	{"SpecForOtherLaunchRefused", pk4TestSpecForOtherLaunchRefused},
 	{"HolderRefusesSpec", pk4TestHolderRefusesSpec},
+	{"AgreementIsABareOk", pk4TestAgreementIsABareOk},
 }
 
 func pk4TestOfferAndProofGolden(t *testing.T) {

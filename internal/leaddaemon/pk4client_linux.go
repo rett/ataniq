@@ -696,7 +696,7 @@ func (h *pk4Holder) pk4Launch(ctx context.Context, in pk4LaunchInput) (pk4Agreem
 	if !resp.OK {
 		return pk4Agreement{}, pk4Refusal(resp.Code, false)
 	}
-	if resp.Status != nil || resp.Inject != nil {
+	if resp.Status != nil || resp.Inject != nil || resp.Drain != nil {
 		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: errors.New("the agreement is not a bare ok")}
 	}
 	return pk4Agreement{
