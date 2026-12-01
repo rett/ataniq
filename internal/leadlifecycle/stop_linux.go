@@ -108,6 +108,9 @@ import (
 // order, and signals the ones above. A unit of a newer epoch, of the same
 // epoch with another intent, or that is not ours is never signalled.
 func (c *Controller) Stop(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
+	if c.managed {
+		return leadregistry.Entry{}, c.notBuilt("stop")
+	}
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
 		return leadregistry.Entry{}, err

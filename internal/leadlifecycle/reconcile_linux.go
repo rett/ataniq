@@ -144,6 +144,9 @@ func (r Report) Find(role leadrole.Role) (RoleReport, bool) {
 // context; the report then holds the roles done so far. Each line of the report
 // carries the kind of the role and, for a coordinator, its feature and parent.
 func (c *Controller) Reconcile(ctx context.Context) (Report, error) {
+	if c.managed {
+		return Report{}, c.notBuilt("reconcile")
+	}
 	rec := c.reg.Recovery()
 	c.mu.Lock()
 	cut := rec.Cut() && !c.recovered

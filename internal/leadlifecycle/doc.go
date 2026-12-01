@@ -3,6 +3,21 @@
 // three other packages: leadregistry, the durable record; leadunit, the
 // manager of one transient unit per role; and leadrole, the role names.
 //
+// # Two modes
+//
+// The registry's header version picks the mode of a [Controller], and no
+// option does. A scratch registry (version 1 or 2) is run through a user-scope
+// [leadunit.Manager] ([Options].Manager) with the legacy unit names, as
+// described below. A managed registry (version 3) is run through the root
+// launcher ([Options].Launcher, the seam of [Launcher] and [LaunchUnits]) with
+// the derived unit names of its dispatch index; it takes no Manager, and a
+// scratch registry takes no Launcher, so [New] refuses either mix with an error
+// that wraps [ErrCrossMode]. This package never imports the launcher client:
+// the composer adapts it with [LauncherFuncs]. In managed mode every operation
+// refuses with [ErrManagedNotBuilt] before anything is read or written: the
+// managed start is the bound start's, and the managed stop and reconcile
+// follow.
+//
 // # What it does
 //
 // A [Controller] has three operations.

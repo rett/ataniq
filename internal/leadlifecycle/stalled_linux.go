@@ -47,6 +47,9 @@ var ErrInstanceChanged = errors.New("leadlifecycle: the unit is not the stalled 
 // leadregistry.ErrStaleState when the registry shows the coordinator
 // differently by then: the newer decision stands and the caller judges again.
 func (c *Controller) MarkStalled(ctx context.Context, role leadrole.Role, reason string) (leadregistry.Entry, error) {
+	if c.managed {
+		return leadregistry.Entry{}, c.notBuilt("mark a coordinator stalled")
+	}
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
 		return leadregistry.Entry{}, err
@@ -103,6 +106,9 @@ func (c *Controller) markStalledFrom(e leadregistry.Entry, reason string) (leadr
 // parent is neither live nor ended as far as is known: nothing is changed and
 // the error says so.
 func (c *Controller) ClearStalled(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
+	if c.managed {
+		return leadregistry.Entry{}, c.notBuilt("clear a coordinator's stall")
+	}
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
 		return leadregistry.Entry{}, err
