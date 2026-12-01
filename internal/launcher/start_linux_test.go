@@ -204,6 +204,9 @@ func init() {
 			t.Errorf("detail %q", ref.Detail)
 		}
 		rg.nothingHappened(before, rec)
+		ok, ref = rg.startWorkload(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodeActivationOff)
+		rg.nothingHappened(before, rec)
 		// A query still answers.
 		ok, ref = rg.consumed(rec.Unit.Name)
 		if a := rg.mustOK(ok, ref); a.Consumed == nil || *a.Consumed != (brokerwire.ConsumedBody{}) {
