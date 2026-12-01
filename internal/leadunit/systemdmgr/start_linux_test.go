@@ -14,7 +14,7 @@ import (
 )
 
 func TestStartArgvGolden(t *testing.T) {
-	got, err := startArgv(validSpec(), DefaultTimeout)
+	got, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestStartArgvDashLeadingWordsFollowTheTerminator(t *testing.T) {
 	s := validSpec()
 	s.Argv = []string{"/usr/bin/lead", "--ignore-term", "-q", "--system", "--address=unix:path=/x", "-H", "host", "--", "--expect-reply=no", "--json=short"}
 	s.Intent = "-intent"
-	got, err := startArgv(s, DefaultTimeout)
+	got, err := startArgv(Scope{}, s, DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestStartArgvDashLeadingWordsFollowTheTerminator(t *testing.T) {
 // The systemctl calls put the unit after "--", and the unit is the only caller
 // text in them.
 func TestSystemctlArgvGolden(t *testing.T) {
-	mustEqual(t, showArgv(unitName),
+	mustEqual(t, showArgv(Scope{}, unitName),
 		[]string{"systemctl", "--user", "show", "--all", "--property=" + showProperties, "--", unitName})
 	mustEqual(t, userManagerGroupArgv(),
 		[]string{"systemctl", "--user", "show", "--all", "--property=ControlGroup", "--", "-.slice"})
@@ -102,7 +102,7 @@ func TestUnitNameWithALeadingDashIsRefusedBeforeAnyCall(t *testing.T) {
 // The command's arguments reach the call as single elements and the
 // expansion of $VAR is switched off with the flag, in the rendered arguments.
 func TestStartArgvExecStartExDisablesExpansion(t *testing.T) {
-	argv, err := startArgv(validSpec(), DefaultTimeout)
+	argv, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestStartArgvExecStartExDisablesExpansion(t *testing.T) {
 func TestStartArgvBoundGolden(t *testing.T) {
 	s := validSpec()
 	s.Parent = "ataniq-lead-parent.service"
-	got, err := startArgv(s, DefaultTimeout)
+	got, err := startArgv(Scope{}, s, DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestStartArgvBoundGolden(t *testing.T) {
 	mustEqual(t, got, want)
 
 	// Without a parent none of the three is in the call.
-	plain, err := startArgv(validSpec(), DefaultTimeout)
+	plain, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestStartArgvBoundGolden(t *testing.T) {
 func TestStartArgvCarriesEveryBoundProperty(t *testing.T) {
 	s := validSpec()
 	s.Parent = "ataniq-lead-parent.service"
-	argv, err := startArgv(s, DefaultTimeout)
+	argv, err := startArgv(Scope{}, s, DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestStartArgvEmptyEnvironmentAndTimeout(t *testing.T) {
 	s := validSpec()
 	s.Env = nil
 	s.Argv = []string{"/bin/x"}
-	argv, err := startArgv(s, 1500*time.Millisecond)
+	argv, err := startArgv(Scope{}, s, 1500*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestStartArgvEmptyEnvironmentAndTimeout(t *testing.T) {
 }
 
 func TestStartArgvCarriesEveryFixedProperty(t *testing.T) {
-	argv, err := startArgv(validSpec(), DefaultTimeout)
+	argv, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,5 @@
-// Package systemdmgr is the [leadunit.Manager] for the systemd user manager.
+// Package systemdmgr is the [leadunit.Manager] for the systemd user manager,
+// and, for the root launcher alone, for the system manager (see "Scopes").
 // It has no D-Bus library: it runs "busctl --user" for the one call that
 // starts a unit and "systemctl --user" for everything else, through a small
 // [Runner]. The default runner ([ExecRunner]) runs the two tools by absolute
@@ -84,6 +85,60 @@
 // sees such a process and none is attempted; it is a limit of what the user
 // manager can prove for processes of the same user, to be known by whoever
 // relies on "ended".
+//
+// # Scopes
+//
+// A [Scope] says which manager a [Manager] and an [ExecRunner] talk to. The
+// zero Scope is the user manager and is everything described above: every
+// caller that passes no scope gets today's argv, environment and name rules,
+// byte for byte. [SystemScope] is the system manager and is for the root
+// launcher alone.
+//
+// At system scope:
+//
+//   - [New] needs the effective user id 0 and fails with [ErrScope] otherwise,
+//     before it resolves a tool. A runner of the other scope is refused with
+//     [ErrScope] at either scope.
+//   - The calls are "busctl --system" and "systemctl --system", with the same
+//     start properties as at user scope (the launcher's own properties are not
+//     here) and an inspection that also asks for Names, FragmentPath,
+//     SourcePath, DropInPaths, Slice and User. The runner's environment is
+//     "LANG=C" and "LC_ALL=C" and nothing else: no HOME and no bus address of
+//     the caller. Every runner refuses, with [ErrNotLaunched] and before it
+//     starts anything, an argv whose second word is not its own scope flag.
+//   - Every entry point refuses, with [leadunit.ErrInvalidSpec] and before any
+//     tool is run, a unit name that is not a syntactically well-formed
+//     "ataniq-m2-" name as internal/unitid parses it (a legacy name, upper-case
+//     hex, a wrong length and an unknown purpose included). The parse proves
+//     syntax only: it does not say that any launch has the name. The user
+//     scope's rule neither requires nor refuses such a name.
+//   - [Manager.InspectSystem] returns the State and the parsed [SystemFields].
+//     An alias (a loaded unit whose Names are not exactly its own name) is
+//     [ErrAlias], and [Manager.Signal] and [Manager.Empty] inherit that refusal
+//     through their inspection. Values are parsed by shape and judged by the
+//     caller.
+//   - The description is never parsed: State.Description is the text as the
+//     manager reports it, and Epoch, Intent and Ours stay zero, empty and
+//     false, for a transient unit too.
+//   - Empty has no search: its case 3, a State that records no invocation and
+//     no control group, is [ErrScope], never true, because a managed name that
+//     was never observed is fenced by the launcher, not searched for.
+//     Signal is as at user scope, pinned to the control group the State
+//     recorded.
+//
+// At neither scope does this package build an argv that kills, stops,
+// restarts or resets a unit ("systemctl kill", "KillUnit" and the like); a
+// test refuses such a word, as a string literal of a non-test file and in
+// every recorded argv.
+//
+// What of the system scope is unverified, as for the user scope (see "What it
+// does not prove"): it has had no run against a real system manager. The
+// property list of the inspection, the format of Names and DropInPaths as
+// systemctl prints them (single spaces between entries), that a unit with no
+// slice or user prints them empty, that "busctl --system" starts a transient
+// unit with the same properties as at user scope, and the environment that
+// suffices for the tools to find the system bus, are written from the
+// documentation and checked against canned output only.
 //
 // # Status
 //

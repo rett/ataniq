@@ -17,7 +17,7 @@ func limitSpec() leadunit.Spec {
 }
 
 func TestStartArgvLimitsGolden(t *testing.T) {
-	got, err := startArgv(limitSpec(), DefaultTimeout)
+	got, err := startArgv(Scope{}, limitSpec(), DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestStartArgvLimitsGolden(t *testing.T) {
 func TestStartArgvLimitsAfterTheBoundProperties(t *testing.T) {
 	s := limitSpec()
 	s.Parent = "ataniq-lead-parent.service"
-	got, err := startArgv(s, DefaultTimeout)
+	got, err := startArgv(Scope{}, s, DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestStartArgvLimitsAfterTheBoundProperties(t *testing.T) {
 }
 
 func TestStartArgvWithoutLimitsCarriesNoneOfThem(t *testing.T) {
-	got, err := startArgv(validSpec(), DefaultTimeout)
+	got, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestStartArgvWithoutLimitsCarriesNoneOfThem(t *testing.T) {
 
 func TestStartArgvCarriesEveryLimitProperty(t *testing.T) {
 	s := limitSpec()
-	argv, err := startArgv(s, DefaultTimeout)
+	argv, err := startArgv(Scope{}, s, DefaultTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}

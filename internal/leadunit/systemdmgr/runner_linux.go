@@ -58,6 +58,7 @@ type Runner interface {
 type ExecRunner struct {
 	paths map[string]string
 	env   []string
+	scope Scope
 }
 
 var _ Runner = (*ExecRunner)(nil)
@@ -66,8 +67,25 @@ var _ Runner = (*ExecRunner)(nil)
 // match of each) and fixes the user-manager environment. A match is a regular
 // file with an execute bit that group and others cannot write. It fails when
 // a tool is not found. dirs must be absolute; pass [DefaultToolDirs] normally.
+// The runner is of the user scope: it runs only argv whose second word is
+// "--user".
 func NewExecRunner(dirs []string) (*ExecRunner, error) {
-	r := &ExecRunner{paths: map[string]string{}, env: systemd.UserManagerEnvironment()}
+	return newExecRunner(dirs, Scope{})
+}
+
+// systemEnvironment is the whole environment of the tools at system scope: a
+// fixed locale and nothing else. Neither HOME nor a bus address of the caller
+// reaches them; the tools find the system bus at its fixed place.
+func systemEnvironment() []string { return []string{"LANG=C", "LC_ALL=C"} }
+
+// newExecRunner is [NewExecRunner] for either scope. A runner of the system
+// scope has the environment of [systemEnvironment] and runs only argv whose
+// second word is "--system".
+func newExecRunner(dirs []string, scope Scope) (*ExecRunner, error) {
+	r := &ExecRunner{paths: map[string]string{}, env: systemd.UserManagerEnvironment(), scope: scope}
+	if scope.system {
+		r.env = systemEnvironment()
+	}
 	for _, tool := range []string{toolBusctl, toolSystemctl} {
 		p, err := resolveTool(dirs, tool)
 		if err != nil {
@@ -97,7 +115,9 @@ func resolveTool(dirs []string, tool string) (string, error) {
 // not one of the two.
 func (r *ExecRunner) Path(tool string) string { return r.paths[tool] }
 
-// Run implements [Runner]. It refuses any tool but the two and returns the
+// Run implements [Runner]. It refuses any tool but the two, and an argv whose
+// second word is not the runner's own scope flag ("--user" or "--system"), with
+// an error wrapping [ErrNotLaunched] before it starts anything. It returns the
 // context's error at once when ctx is done before the tool starts. Once the
 // tool runs, Run does not return before the tool has ended, even when ctx
 // ends first: the tool is cut off at the deadline it was given (ctx's
@@ -110,6 +130,9 @@ func (r *ExecRunner) Path(tool string) string { return r.paths[tool] }
 func (r *ExecRunner) Run(ctx context.Context, argv []string) (string, error) {
 	if len(argv) == 0 || r.paths[argv[0]] == "" {
 		return "", fmt.Errorf("%w: unknown tool", ErrNotLaunched)
+	}
+	if len(argv) < 2 || argv[1] != r.scope.flag() {
+		return "", fmt.Errorf("%w: the runner is of the %s scope", ErrNotLaunched, r.scope)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotLaunched, err)
