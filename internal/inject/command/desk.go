@@ -375,11 +375,29 @@ func RestoreDesk(limits Limits, journal Journal, records []Record, parts DeskPar
 }
 
 // deskDispatch is the part of BeginDispatch for a queued desk send at the
-// head: it reads the text and checks it against its record. A text that is
-// missing or does not match resolves the send as text-lost, and the call is
-// refused with ReasonTextLost; any other store error is returned and nothing
-// is written.
+// head. It computes the turn rule and asks the gate once. A verdict that names
+// one of the nine reasons holds the send (one record) and the call is refused
+// with ReasonHeadHeld; a contradictory verdict writes nothing and is refused
+// with ReasonBadVerdict. On a pass it reads the text and checks it against its
+// record. A text that is missing or does not match resolves the send as
+// text-lost, and the call is refused with ReasonTextLost; any other store
+// error is returned and nothing is written.
 func (m *Machine) deskDispatch(head *command, now time.Time) (string, error) {
+	b := head.desk.b
+	v := m.parts.Gate.GateDispatch(GateInput{
+		Principal: b.Principal, Epoch: b.Epoch, Target: b.Target, Launch: b.Launch,
+		BoundSession: b.BoundSession, TurnHolds: m.turnHolds(head),
+	})
+	switch {
+	case v.Pass && v.Hold == "":
+	case !v.Pass && holdReasons[v.Hold]:
+		if err := m.hold(head, v.Hold, "held by the dispatch gate", now); err != nil {
+			return "", err
+		}
+		return "", refusal(ReasonHeadHeld, head.id, "desk send %q is held (%s); the next head may dispatch", head.id, v.Hold)
+	default:
+		return "", refusal(ReasonBadVerdict, head.id, "the dispatch gate answered pass %v with %q", v.Pass, safeField(string(v.Hold), 40))
+	}
 	text, lost, err := m.sideText(head)
 	if err != nil {
 		return "", err

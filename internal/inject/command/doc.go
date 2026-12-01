@@ -182,6 +182,20 @@
 // result or late evidence about a desk send so resolved is noted and holds its
 // queue, as for any operator decision.
 //
+// The dispatch gate. Before every paste of a desk send at the head,
+// BeginDispatch computes the turn rule and asks the DispatchGate once with the
+// binding. A verdict that names one of the nine reasons holds the send and the
+// call is refused with head-held (the daemon calls again for the next head); a
+// contradictory verdict writes nothing (bad-verdict); on a pass the text is
+// read and checked, and only then is the dispatching record written. A head
+// that is not a desk send never meets the gate. Lock order: the daemon
+// serialises every Machine call under one lock, and BeginDispatch calls the
+// gate, which takes deskcontrol's control mutex, inside it; deskcontrol calls
+// Sends.Hold only after it released its mutex, and the composition calls
+// HoldSends under the machine lock, never from inside GateDispatch. So a close
+// comes either before the gate (the send is held) or after it (the dispatch
+// that passed finishes under its control admission), and never deadlocks.
+//
 // RestoreDesk replays as Restore does and makes the same completions. Then it
 // holds every queued desk send as daemon-restart (the epochs of an earlier
 // process are never asked about, and no turn from before is known), resolves

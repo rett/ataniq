@@ -182,6 +182,12 @@ const (
 	// ReasonDeskNoResend: Resolve with DecisionResend for a desk send. A desk
 	// send is never sent again; the owner sends again through a new admission.
 	ReasonDeskNoResend Reason = "desk-no-resend"
+	// ReasonHeadHeld: BeginDispatch held the desk send at the head of the
+	// queue on the gate's verdict; the next head may dispatch on the next call.
+	ReasonHeadHeld Reason = "head-held"
+	// ReasonBadVerdict: the dispatch gate answered a pass with a hold reason,
+	// or a reason that is not one of the nine. Nothing is written.
+	ReasonBadVerdict Reason = "bad-verdict"
 	// ReasonNotYours: a call about a held desk send by another principal.
 	ReasonNotYours Reason = "not-yours"
 )

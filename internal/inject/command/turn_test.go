@@ -50,21 +50,24 @@ func init() {
 		if r.holds("d1") {
 			t.Fatal("the turn after a missed end is not foreign")
 		}
-		// A turn the log no longer holds counts against the send.
+		// A turn the log no longer holds counts against the send, and the
+		// gate then holds it.
+		same := &command{target: leadA, desk: &deskInfo{b: bind(deskP, 1, leadA, "d0")}}
 		for _, n := range []int{maxTurnLog - 1, maxTurnLog} {
 			r = newDesk(t)
+			r.gate.answer = likeDeskControl
 			r.observe(t, TurnStarted)
-			r.send(t, "d0", deskP, 1, leadA, Turn{InProgress: true}, at(0))
 			r.send(t, "d1", deskP, 1, leadA, Turn{InProgress: true}, at(1))
 			r.observe(t, TurnEnded)
 			for i := 0; i < n; i++ {
-				r.m.noteEnter(r.m.cmds["d0"])
+				r.m.noteEnter(same)
 				r.observe(t, TurnStarted, TurnEnded)
 			}
 			if got, want := r.holds("d1"), n < maxTurnLog; got != want {
 				t.Fatalf("after %d desk turns the rule says %v", n, got)
 			}
 		}
+		r.wantHeadHeld(t, leadA, "d1", ReasonTurnMoved, at(2))
 		// Another launch starts a new count; a bad launch changes nothing.
 		if err := r.m.ObserveTurn(leadA, "launch-a-2", TurnStarted); err != nil {
 			t.Fatal(err)
