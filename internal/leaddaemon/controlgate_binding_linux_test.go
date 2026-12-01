@@ -287,6 +287,31 @@ func init() {
 			t.Fatalf("%d cards raised for two requests", n)
 		}
 	})
+
+	// A desk whose brake the seat switched off, unlocked, has its unlock
+	// card: it names the seat, and its approval brings the brake back.
+	cgCase("BrakeOffAloneHasItsUnlockCard", func(t *testing.T) {
+		r := newCGRig(t)
+		r.seatUp()
+		if _, code := r.act(ownerwire.ControlActBrakeOff, cgOwner, 0); code != "" {
+			t.Fatal(code)
+		}
+		id, code := r.act(ownerwire.ControlActUnlock, cgOwner, 0)
+		if code != "" || id == "" {
+			t.Fatalf("an unlock of a desk without its brake: %q %s", id, code)
+		}
+		shown, _ := r.show(id)
+		card, err := controlcard.Decode(shown.Card)
+		if err != nil || card.Unlock == nil || card.Unlock.LockedBy != controlcard.LockedBySeat || card.Unlock.LockedAt != "2026-11-28T10:40:00Z" {
+			t.Fatalf("card %+v %v", card.Unlock, err)
+		}
+		if out, code := r.decideCard(id, "approve"); code != "" || out.State != "approved" {
+			t.Fatalf("approve: %+v %s", out, code)
+		}
+		if st := r.desk.State(cgOwner); st.BrakeOff || st.Locked {
+			t.Fatalf("the brake is not back: %+v", st)
+		}
+	})
 }
 
 // cgOverlapReader is a random source that notes two reads at the same time.

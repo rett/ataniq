@@ -622,7 +622,8 @@ func (s *ControlCards) RaiseStart(p deskcontrol.Principal, conn deskcontrol.Conn
 }
 
 // raiseUnlock raises the unlock card of a principal, for the seat's act: a
-// locked desk, or one whose brake is off, whose lock the service saw. It
+// locked desk, or one whose brake is off, whose lock or brake off the service
+// saw. It
 // replaces the principal's unlock card that waits, which is withdrawn.
 func (s *ControlCards) raiseUnlock(d ControlDeskName) (CardRef, error) {
 	p := d.Principal
@@ -1013,6 +1014,14 @@ func (s *ControlCards) act(p ownerwire.SeatControlParams) (ownerwire.SeatControl
 		if err := s.cfg.Desk.BrakeOff(d.Principal); err != nil {
 			return ownerwire.SeatControlActed{}, err
 		}
+		// The brake comes back only with the unlock card (N4 2.3), which
+		// names what took it away: on a desk that is not locked, the seat.
+		// A lock seen before keeps its own name.
+		s.mu.Lock()
+		if _, ok := s.locks[d.Principal]; !ok {
+			s.locks[d.Principal] = lockSeen{at: s.cfg.Now(), by: controlcard.LockedBySeat}
+		}
+		s.mu.Unlock()
 	case ownerwire.ControlActUnlock:
 		ref, err := s.raiseUnlock(d)
 		if err != nil {
