@@ -1,6 +1,7 @@
 package ownerwire
 
 import (
+	"encoding/json"
 	"strconv"
 
 	"ataniq/internal/approval/record"
@@ -307,10 +308,28 @@ var (
 
 // DecodeSeatControlParams reads the params of seat.control: a verb of the six
 // and exactly the members that verb takes, each within its grammar (a decide's
-// as its envelope). Params over [MaxSeatControlParamsBytes] are refused
+// as its envelope); a member another verb owns is refused when it is written,
+// even as 0. Params over [MaxSeatControlParamsBytes] are refused
 // record-too-large; anything else that is wrong, record-invalid.
 func DecodeSeatControlParams(data []byte) (SeatControlParams, error) {
-	return seatControlParamsForm.decode(data)
+	p, err := seatControlParamsForm.decode(data)
+	if err != nil {
+		return SeatControlParams{}, err
+	}
+	// The record decoder leaves an integer written 0 and an absent one the
+	// same, so what a verb is given is read here, from the member names of
+	// data, which the strict reader has just accepted as one JSON object.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return SeatControlParams{}, &record.Error{Code: record.CodeRecordInvalid, Detail: "seat control: the params are not an object"}
+	}
+	if _, ok := members["epoch"]; ok && p.Verb != ControlVerbAct {
+		return SeatControlParams{}, &record.Error{Code: record.CodeRecordInvalid, Detail: "seat control: control.epoch is given for a " + p.Verb}
+	}
+	if _, ok := members["after"]; ok && p.Verb != ControlVerbNotices {
+		return SeatControlParams{}, &record.Error{Code: record.CodeRecordInvalid, Detail: "seat control: control.after is given for a " + p.Verb}
+	}
+	return p, nil
 }
 
 // EncodeSeatControlParams writes the params of seat.control, with the checks

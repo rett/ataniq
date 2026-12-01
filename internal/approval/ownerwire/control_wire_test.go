@@ -223,6 +223,17 @@ func TestControlWire(t *testing.T) {
 			`{"verb":"notices","after":-1}`,
 			`{"verb":"notices","after":1.5}`,
 			`{"verb":"notices","after":null}`,
+			// A member of another verb written as its zero value is still
+			// given: presence, not the value, decides.
+			`{"verb":"state","epoch":0}`,
+			`{"verb":"state","after":0}`,
+			`{"verb":"show","card":"` + ctlCard + `","epoch":0}`,
+			`{"verb":"show","card":"` + ctlCard + `","after":0}`,
+			`{"verb":"act","act":"lock","principal":"desk:owner","after":0}`,
+			`{"verb":"act","act":"close","principal":"desk:owner","epoch":3,"after":0}`,
+			`{"verb":"notices","epoch":0}`,
+			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","epoch":0}`,
+			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","after":0}`,
 		} {
 			if _, err := DecodeSeatControlParams([]byte(p)); err == nil {
 				t.Errorf("%s was read", p)
