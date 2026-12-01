@@ -109,6 +109,17 @@ const (
 	StageOtherSession Reason = "staged advance belongs to another session"
 	LeaseTooShort     Reason = "witness lease too short for the freshness bound"
 	InvalidRestart    Reason = "invalid restart statement"
+
+	// The refusals of the launch paths. The comment of each names the code
+	// the home's service maps it to; the store itself speaks no transport.
+
+	// Busy: the store lock or the witness-call lane was not free in time
+	// (homegate busy). Nothing was called and nothing was written.
+	Busy Reason = "store busy"
+	// WitnessFenced: the witness shows another session, or a higher fence,
+	// than this store's (homegate witness-fenced). The store has stopped and
+	// the caller closes it and exits.
+	WitnessFenced Reason = "witness session fenced"
 )
 
 type Error struct {

@@ -19,15 +19,16 @@ import (
 // Include the field types so an existing name cannot become a function.
 // Methods are the effective method sets, including promoted methods.
 var admittedSurface = map[string]string{
-	"const": "Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidRestart LaunchHeadBehind LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged Retired StageOtherSession Truncated Unknown Unreachable",
+	"const": "Busy Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidRestart LaunchHeadBehind LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged Retired StageOtherSession Truncated Unknown Unreachable WitnessFenced",
 	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart Action",
-	"type":  "AdvanceReceipt Binding Error Fault FileRoot Identity LedgerStore Prepared Reason Restart Restarted Store",
+	"type":  "AdvanceReceipt Binding Clock Error Fault FileRoot Identity LedgerStore Prepared Reason Restart Restarted Store WitnessRead",
 
 	"method *Prepared":       "UnmarshalJSON",
 	"method *Error":          "Error Unwrap",
+	"method Clock":           "Boottime Realtime",
 	"method Fault":           "After",
 	"method stagedSubmitter": "SubmitAdvance",
-	"method *Store":          "Close LastReceipt Ledger RetryAdvance Restarted Shutdown",
+	"method *Store":          "Close LastReceipt LastWitnessView Ledger RetryAdvance Restarted Shutdown WitnessView",
 
 	"field AdvanceReceipt ataniq/internal/checkpoint.ID":             "ID",
 	"field AdvanceReceipt ataniq/internal/checkpoint.Receipt":        "Receipt",
@@ -61,6 +62,10 @@ var admittedSurface = map[string]string{
 	"field Restart func(ctx context.Context, d time.Duration) error": "Sleep",
 	"field Restarted *AdvanceReceipt":                                "Resumed",
 	"field Restarted *ataniq/internal/checkpoint.Receipt":            "Reclaim",
+	"field WitnessRead ataniq/internal/checkpoint.View":              "View",
+	"field WitnessRead ataniq/internal/checkpoint.ID":                "Challenge",
+	"field WitnessRead uint64":                                       "SentBoottimeNS SentRealtimeNS",
+	"field WitnessRead string":                                       "FreshReceiptDigest",
 	"field staged []byte":                                            "Intent Proof Record",
 	"field staged crypto/ed25519.PublicKey":                          "Session",
 }

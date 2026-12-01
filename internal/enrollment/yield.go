@@ -17,7 +17,9 @@ const yieldTimeout = 20 * time.Second
 //
 //  1. Stop issuing. It takes the store's lock, which waits for an advance in
 //     flight to finish its sync, and from then on AppendAndAdvance and Ledger
-//     report the store closed.
+//     report the store closed. It then takes the witness-call lane, which waits
+//     for a read of the home's own in flight (its deadline bounds the wait), and
+//     holds it to the end, so the yield is the only call at the witness.
 //  2. A pending stage means no yield. The home retries the staged advance in
 //     this process, which still holds the session key; whether or not that
 //     settles it, it then closes without yielding, so the witness still shows
@@ -33,13 +35,19 @@ const yieldTimeout = 20 * time.Second
 // path; the error says why, and the store is closed all the same. yielded
 // is true only when the witness's signed receipt for the yield was verified.
 func (s *Store) Shutdown(ctx context.Context, launch checkpoint.LaunchHead) (yielded bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	if s.files == nil {
 		return false, nil
 	}
 	s.stopped = true
 	defer func() { err = errors.Join(err, s.closeLocked()) }()
+	// The lane is held to the end, as an advance holds it: a read of the
+	// home's own in flight finishes first, and the yield is the only call.
+	if err := s.enterLane(ctx); err != nil {
+		return false, err
+	}
+	defer s.leaveLane()
 
 	stage, serr := s.files.stage()
 	if serr != nil {

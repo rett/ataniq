@@ -87,8 +87,8 @@ func StartRestart(ctx context.Context, root LedgerStore, b Binding, client check
 
 // Restarted returns what the startup did. It is zero after an ordinary claim.
 func (s *Store) Restarted() Restarted {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	return Restarted{Resumed: s.resumed.clone(), Reclaim: s.reclaimed}
 }
 
@@ -183,11 +183,18 @@ func rootDigest(i Identity) string {
 // It renews nothing unless that key is the current session, and reports L, the
 // remaining lease, the policy and the hold from the witness's signed view.
 func (s *Store) sessionInfo(ctx context.Context) (checkpoint.SlotInfo, checkpoint.View, error) {
+	return s.sessionRead(ctx, checkpoint.ReadRequest{Slot: s.b.Slot, Challenge: id()})
+}
+
+// sessionRead is sessionInfo for a challenge the caller chose.
+func (s *Store) sessionRead(ctx context.Context, q checkpoint.ReadRequest) (checkpoint.SlotInfo, checkpoint.View, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.SlotInfo{}, checkpoint.View{}, err
+	}
 	sc, ok := s.client.(checkpoint.SessionClient)
 	if !ok {
 		return checkpoint.SlotInfo{}, checkpoint.View{}, refuse(Unknown, errors.New("witness client cannot read the session lease"))
 	}
-	q := checkpoint.ReadRequest{Slot: s.b.Slot, Challenge: id()}
 	v, err := sc.SessionRead(ctx, q)
 	if err != nil {
 		return checkpoint.SlotInfo{}, v, sessionReadError(ctx, err)
@@ -230,6 +237,9 @@ func (s *Store) leaseInfo(ctx context.Context) (checkpoint.SlotInfo, error) {
 // still the current one and its stored proof verifies at the witness. Nothing
 // else makes the stage safe to submit, so any other state is the owner's.
 func (s *Store) resume(ctx context.Context, p staged, q checkpoint.Advance, v checkpoint.View) error {
+	if err := s.needLane(); err != nil {
+		return err
+	}
 	if v.Current != q.Expected {
 		return refuse(StageOtherSession, checkpoint.ErrStale)
 	}
@@ -254,6 +264,9 @@ func (s *Store) resume(ctx context.Context, p staged, q checkpoint.Advance, v ch
 // claim takes a free session. A restarting home also records its boot and its
 // launch head in the claim.
 func (s *Store) claim(ctx context.Context, v checkpoint.View) (checkpoint.State, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.State{}, err
+	}
 	q := checkpoint.Claim{Mutation: checkpoint.Mutation{ID: id(), Expected: v.Current}, NewSessionPublicKey: s.session.Public().(ed25519.PublicKey)}
 	if s.restart != nil {
 		head := s.restart.Launch
@@ -274,6 +287,9 @@ func (s *Store) claim(ctx context.Context, v checkpoint.View) (checkpoint.State,
 // minute, sends at most one reclaim a minute and gives the owner the case after
 // fifteen minutes: another process is renewing, so suspect a copy.
 func (s *Store) reclaim(ctx context.Context, head assignment.Checkpoint) (checkpoint.State, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.State{}, err
+	}
 	sc, ok := s.client.(checkpoint.SessionClient)
 	if !ok {
 		return checkpoint.State{}, refuse(Unknown, errors.New("witness client cannot reclaim"))

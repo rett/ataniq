@@ -9,16 +9,24 @@ import (
 	"io"
 	"reflect"
 	"slices"
-	"sync"
+	"sync/atomic"
+	"time"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/wire"
 	"ataniq/internal/checkpoint"
 )
 
-// Store owns the local writer lock and the admitted witness session.
+// Store owns the local writer lock and the admitted witness session. Its mu
+// is the store lock and its lane the witness-call lane (see latch).
 type Store struct {
-	mu               sync.Mutex
+	mu               latch
+	lane             latch
+	timer            func(time.Duration) <-chan time.Time
+	shut             atomic.Bool
+	clock            Clock
+	view             *WitnessRead
+	fenced           bool
 	files            lockedLedger
 	b                Binding
 	client           checkpoint.Client
@@ -38,8 +46,8 @@ type Store struct {
 
 // Ledger returns the last admitted projection, for preparing a signed event.
 func (s *Store) Ledger() (assignment.Ledger, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	if s.stopped || s.files == nil {
 		return assignment.Ledger{}, refuse(Closed, nil)
 	}
@@ -47,13 +55,14 @@ func (s *Store) Ledger() (assignment.Ledger, error) {
 }
 
 func (s *Store) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	return s.closeLocked()
 }
 
 func (s *Store) closeLocked() error {
 	s.stopped = true
+	s.shut.Store(true)
 	if s.files == nil {
 		return nil
 	}
@@ -64,6 +73,9 @@ func (s *Store) closeLocked() error {
 }
 
 func (s *Store) read(ctx context.Context, prior checkpoint.ID) (checkpoint.View, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.View{}, err
+	}
 	q := checkpoint.ReadRequest{Slot: s.b.Slot, Challenge: id(), ReceiptID: prior}
 	v, err := s.client.Read(ctx, q)
 	if err == nil {
@@ -161,8 +173,13 @@ func start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.C
 		return nil, err
 	}
 	b.WitnessPin = slices.Clone(b.WitnessPin)
-	s := &Store{files: f, b: b, client: client, session: slices.Clone(session), verifier: verifier, fault: fault, restart: restart}
-	if err := s.start(ctx, q.HeaderBytes); err != nil {
+	s := &Store{mu: newLatch(), lane: newLatch(), timer: time.After, files: f, b: b, client: client, session: slices.Clone(session), verifier: verifier, fault: fault, restart: restart}
+	// The store is not shared yet, so the lane is free. Its calls go through
+	// it all the same, and it is free again before anyone else can ask.
+	s.lane <- struct{}{}
+	err = s.start(ctx, q.HeaderBytes)
+	s.leaveLane()
+	if err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil

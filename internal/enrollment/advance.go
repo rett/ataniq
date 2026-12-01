@@ -141,8 +141,8 @@ func (s *Store) inspectStage(ctx context.Context, raw, last []byte, head assignm
 // caller may publish the result only after success. An uncertain write or CAS
 // disables the handle. Close it and start again to inspect the durable state.
 func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*AdvanceReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	if s.stopped || s.files == nil {
 		return nil, refuse(Closed, nil)
 	}
@@ -166,6 +166,14 @@ func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*A
 	if err != nil {
 		return nil, ledgerError(err)
 	}
+	// The advance holds the lane from here to its settlement, so that no read
+	// of the home's own is in flight at the witness while it stages, appends and
+	// advances: the link admits one call at a time. A read in flight has a
+	// deadline, so the wait is bounded.
+	if err := s.enterLane(ctx); err != nil {
+		return nil, err
+	}
+	defer s.leaveLane()
 	// Read the slot before anything is staged or appended. Under the advance
 	// hold the witness refuses the advance, and a refusal that leaves a record
 	// behind would let a later restart commit a command that was refused. The
@@ -290,14 +298,25 @@ type pendingAdvance struct {
 // the store as it was: still stopped, the stage still on disk for the next
 // process to resume. It applies only to an advance whose record was appended.
 func (s *Store) RetryAdvance(ctx context.Context) (*AdvanceReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
+	if s.files == nil {
+		return nil, refuse(Closed, nil)
+	}
+	if err := s.enterLane(ctx); err != nil {
+		return nil, err
+	}
+	defer s.leaveLane()
 	return s.retryLocked(ctx)
 }
 
+// retryLocked runs with the store lock and the lane held.
 func (s *Store) retryLocked(ctx context.Context) (*AdvanceReceipt, error) {
 	if s.files == nil {
 		return nil, refuse(Closed, nil)
+	}
+	if err := s.needLane(); err != nil {
+		return nil, err
 	}
 	p := s.pending
 	if p == nil {
