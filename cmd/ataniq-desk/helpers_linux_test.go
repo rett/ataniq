@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/peercred"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -136,7 +138,9 @@ func shortDir(t *testing.T) string {
 	return dir
 }
 
-// daemonStub is a unix socket server that records what the broker sends it.
+// daemonStub is a unix socket server that greets each connection as the
+// daemon does, with this process's credentials, and records what the broker
+// sends it.
 type daemonStub struct {
 	path  string
 	mu    sync.Mutex
@@ -167,6 +171,9 @@ func newDaemonStub(t *testing.T) *daemonStub {
 			d.mu.Unlock()
 			go func() {
 				defer c.Close()
+				if err := peercred.SendCredentials(c, []byte(daemonGreeting)); err != nil {
+					return
+				}
 				b := make([]byte, 512)
 				for {
 					n, err := c.Read(b)
@@ -207,8 +214,14 @@ func writeConf(t *testing.T, socket string, uid uint32) string {
 	return p
 }
 
-// testDeps is a deps with fakes for the process-wide steps and the real
-// terminal, socket and credential readers, over the given terminal files.
+// rootSocket is the peer reader of a socket that the system manager made: its
+// listener's credentials are root's. A test cannot make such a socket, so the
+// stub's are reported as root's; the greeting's are real.
+func rootSocket() peercred.Reader { return &peercred.Fake{Cred: peercred.Cred{UID: 0, PID: 1}} }
+
+// testDeps is a deps with fakes for the process-wide steps and the socket's
+// peer credentials (root's, see rootSocket), and the real terminal, socket
+// and greeting, over the given terminal files.
 func testDeps(t *testing.T, stdin, stdout *os.File, stub *daemonStub, uid uint32) (*deps, *strings.Builder, *[]string) {
 	t.Helper()
 	var errs strings.Builder
@@ -222,7 +235,7 @@ func testDeps(t *testing.T, stdin, stdout *os.File, stub *daemonStub, uid uint32
 		isTerminal: isTerminal,
 		confOwner:  uint32(os.Getuid()),
 		dial:       dialUnix,
-		peers:      realPeers(),
+		peers:      rootSocket(),
 		signals:    watchSignals,
 		trace: func(s string) {
 			smu.Lock()
@@ -263,4 +276,26 @@ func runChild(t *testing.T, mode string, env []string) map[string][]string {
 		lines[k] = append(lines[k], v)
 	}
 	return lines
+}
+
+// socketPair makes a connected pair of unix connections: the daemon's end and
+// the broker's.
+func socketPair(t *testing.T) (daemon, broker *net.UnixConn) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns [2]*net.UnixConn
+	for i, fd := range fds {
+		f := os.NewFile(uintptr(fd), "desk-pair")
+		c, err := net.FileConn(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns[i] = c.(*net.UnixConn)
+		t.Cleanup(func() { conns[i].Close() })
+	}
+	return conns[0], conns[1]
 }

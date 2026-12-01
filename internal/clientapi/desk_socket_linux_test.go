@@ -45,6 +45,10 @@ type fakeSockSys struct {
 	// lstat of every path that nodes does not name.
 	files *fakeDeskSys
 
+	greetMu  sync.Mutex
+	greeted  []net.Conn // every connection SendGreeting was given
+	greetErr error      // what SendGreeting returns
+
 	lstats    []string // every path Lstat was asked for, in order
 	newFiles  int
 	listeners int
@@ -122,6 +126,30 @@ func (s *fakeSockSys) Lstat(path string) (statInfo, error) {
 		return statInfo{}, &os.PathError{Op: "lstat", Path: path, Err: unix.ENOENT}
 	}
 	return st, nil
+}
+
+// SendGreeting records the connection: a net.Pipe has no credentials to send,
+// and the real sending is tested over a real socket.
+func (s *fakeSockSys) SendGreeting(c net.Conn, b []byte) error {
+	s.greetMu.Lock()
+	defer s.greetMu.Unlock()
+	if string(b) != DeskGreeting {
+		return errors.New("not the desk greeting")
+	}
+	s.greeted = append(s.greeted, c)
+	return s.greetErr
+}
+
+// wasGreeted reports whether SendGreeting was given c.
+func (s *fakeSockSys) wasGreeted(c net.Conn) bool {
+	s.greetMu.Lock()
+	defer s.greetMu.Unlock()
+	for _, g := range s.greeted {
+		if g == c {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *fakeSockSys) NewFile(fd int, name string) *os.File {
@@ -472,6 +500,15 @@ func testNeverBindsOrUnlinks(t *testing.T) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
+	// The first frame is the greeting, sent with the daemon's own
+	// credentials: here this process's.
+	greeting, sender, err := peercred.ReadCredentialed(c, len(DeskGreeting))
+	if err != nil || string(greeting) != DeskGreeting {
+		t.Fatalf("greeting = %q, %v", greeting, err)
+	}
+	if want := (peercred.Sender{PID: os.Getpid(), UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}); sender != want {
+		t.Fatalf("the greeting's sender is %+v, want %+v", sender, want)
+	}
 	if _, err := c.Write([]byte(openControl + "\n")); err != nil {
 		t.Fatal(err)
 	}

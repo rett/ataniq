@@ -276,7 +276,13 @@
 // map. A map that names any of those UIDs refuses the listener itself. A
 // refused peer gets one "unauthorized" line in version 2 with an empty request
 // ID, then the bounded drain; the handler, the gate and the callbacks are
-// never called for it. An admitted connection is given to a [ManagedServer]
+// never called for it. An admitted connection is first sent [DeskGreeting], one
+// line written with the daemon's own credentials (SCM_CREDENTIALS, which the
+// kernel checks), and is closed unserved, as a peer error, when that cannot
+// be sent. The desk broker cannot learn the daemon's user from the connection
+// itself, whose peer credentials are those of the system manager that called
+// listen(2), so it waits for this line and checks its sender before it writes
+// a byte. An admitted connection is then given to a [ManagedServer]
 // with the principal {Issuer: the instance authority of [DeskOptions], ClientID:
 // "desk:" and the name of its map entry}. The authority is the only source of
 // an issuer, and a frame that names a principal is refused. The listener has no
@@ -288,8 +294,9 @@
 // The package defines its own wire structs and imports no other package of
 // this repository except the peercred leaf, which holds itself to the
 // standard library and golang.org/x/sys and through which the desk ingress
-// reads peer credentials. The caller supplies values through
+// reads peer credentials and sends its own. The caller supplies values through
 // [Handler]. The server bounds connections, request size, idle time and write
-// time; it does not bound what a handler does. It does not authenticate the
-// daemon to the client: a client trusts the path it dials.
+// time; it does not bound what a handler does. Apart from the desk greeting,
+// it does not authenticate the daemon to the client: a client trusts the path
+// it dials.
 package clientapi

@@ -12,6 +12,15 @@ import (
 	"ataniq/internal/peercred"
 )
 
+// DeskGreeting is the first frame of every admitted desk connection: one line
+// that the listener sends with its own credentials (SCM_CREDENTIALS) before it
+// reads a byte of the peer. The socket is made by the system manager, so a
+// client's SO_PEERCRED names root (the caller of listen(2)), not the daemon;
+// the desk broker authenticates the daemon by the kernel-checked sender of
+// this line instead, and sends nothing until it has it. A refused peer never
+// gets it. The broker holds the same bytes.
+const DeskGreeting = `{"protocol":"ataniq.client/2","greeting":"ataniq-desk"}` + "\n"
+
 // DeskListener serves the desk's local ingress. It owns the inherited
 // listener, the desk principal map and the [ManagedServer] that every admitted
 // connection goes to. It has no [Handler], no extension and no version 1 path:
@@ -24,6 +33,8 @@ type DeskListener struct {
 	service   map[uint32]string
 	peer      peercred.Reader
 	onRefused func(uid uint32, reason string)
+	// greet sends the greeting with the process's credentials.
+	greet func(c net.Conn, b []byte) error
 
 	mu      sync.Mutex
 	serving bool
@@ -108,11 +119,12 @@ func (d *DeskListener) refuse(conn net.Conn, uid uint32, reason string) {
 }
 
 // Serve accepts connections until ctx ends, admits each by its peer's
-// credentials ([DeskOptions]) and gives the admitted ones to the managed
-// server, each in its own goroutine with a context that ends with ctx. It
-// retries the transient accept errors that [Serve] retries. It closes the
-// listener, ends every connection, and returns only after every admitted
-// ServeConn has returned, so that OnClose has run for each. It returns nil when
+// credentials ([DeskOptions]), and in its own goroutine, with a context that
+// ends with ctx, sends each admitted one [DeskGreeting] with the process's
+// credentials and gives it to the managed server. It retries the transient
+// accept errors that [Serve] retries. It closes the listener, ends every
+// connection, and returns only after every admitted ServeConn has returned,
+// so that OnClose has run for each greeted connection. It returns nil when
 // ctx ended or [DeskListener.Close] was called, and the accept error
 // otherwise. A listener serves once.
 func (d *DeskListener) Serve(ctx context.Context) error {
@@ -169,9 +181,29 @@ func (d *DeskListener) Serve(ctx context.Context) error {
 		d.wg.Add(1)
 		go func() {
 			defer d.wg.Done()
+			if !d.sendGreeting(conn) {
+				return
+			}
 			d.m.ServeConn(ctx, &deskConn{Conn: conn, entry: e})
 		}()
 	}
+}
+
+// sendGreeting sends [DeskGreeting] to an admitted connection, with the
+// process's credentials, under a write deadline of at most a second. A
+// connection that cannot be greeted is counted as a peer error and closed
+// unserved: the broker would refuse it, and nothing reaches the handler.
+func (d *DeskListener) sendGreeting(conn net.Conn) bool {
+	s := d.m.s
+	conn.SetWriteDeadline(time.Now().Add(minDuration(s.write, time.Second)))
+	if err := d.greet(conn, []byte(DeskGreeting)); err != nil {
+		s.counters.accepted.Add(1)
+		s.counters.peerErrors.Add(1)
+		conn.Close()
+		return false
+	}
+	conn.SetWriteDeadline(time.Time{})
+	return true
 }
 
 func (d *DeskListener) isClosed() bool {

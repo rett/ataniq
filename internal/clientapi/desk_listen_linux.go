@@ -320,7 +320,7 @@ func listenDesk(sys deskSys, h ManagedHandler, mopts ManagedOptions, opts DeskOp
 	if peer == nil {
 		peer = peercred.New()
 	}
-	d := &DeskListener{l: l, dm: dm, authority: opts.Authority, service: service, peer: peer, onRefused: opts.OnRefused}
+	d := &DeskListener{l: l, dm: dm, authority: opts.Authority, service: service, peer: peer, onRefused: opts.OnRefused, greet: sys.SendGreeting}
 	mopts.ResolvePrincipal = d.resolve
 	d.m = NewManagedServer(h, mopts)
 	return d, nil

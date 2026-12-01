@@ -100,6 +100,8 @@ type deskPeer struct {
 	c     net.Conn
 	lines chan []byte
 	ended chan struct{} // closed when ServeConn returned
+	// server is the listener's end, when a desk harness made the pair.
+	server net.Conn
 }
 
 func serveDesk(t *testing.T, ctx context.Context, m *ManagedServer) *deskPeer {

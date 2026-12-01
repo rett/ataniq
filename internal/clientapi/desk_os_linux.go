@@ -9,6 +9,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/peercred"
 )
 
 // statInfo is what the desk checks read of a file: the raw st_mode, so that
@@ -56,6 +58,9 @@ type deskSys interface {
 	// leaves f open. The listener must be a Unix listener, and closing it must
 	// never unlink the socket's path.
 	FileListener(f *os.File) (net.Listener, error)
+	// SendGreeting writes b to an accepted connection as one message with
+	// the process's own credentials (SCM_CREDENTIALS).
+	SendGreeting(c net.Conn, b []byte) error
 }
 
 // realSys is the system itself.
@@ -136,3 +141,7 @@ func (realSys) FileListener(f *os.File) (net.Listener, error) {
 	ul.SetUnlinkOnClose(false)
 	return ul, nil
 }
+
+// SendGreeting sends b with the credentials of this process, which the kernel
+// checks, so that the desk broker learns which process serves it.
+func (realSys) SendGreeting(c net.Conn, b []byte) error { return peercred.SendCredentials(c, b) }

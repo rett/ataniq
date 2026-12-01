@@ -112,6 +112,7 @@ func testN4DeskIngress(t *testing.T) {
 	t.Run("SocketModeAndGroupChecked", testSocketModeAndGroupChecked)
 	t.Run("NeverBindsOrUnlinks", testNeverBindsOrUnlinks)
 	t.Run("InheritedFromUnsearchableFolder", testInheritedFromUnsearchableFolder)
+	t.Run("GreetingFailureUnserved", testGreetingFailureUnserved)
 	t.Run("MapModeIs0640", testMapModeIs0640)
 	t.Run("WritableMapRefused", testWritableMapRefused)
 	t.Run("RootUIDRefused", func(t *testing.T) {

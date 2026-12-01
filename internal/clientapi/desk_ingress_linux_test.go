@@ -202,7 +202,7 @@ func (h *deskHarness) connect(uid uint32) *deskPeer {
 	h.t.Helper()
 	serverEnd, peerEnd := net.Pipe()
 	h.reader.set(serverEnd, uid)
-	d := &deskPeer{t: h.t, c: peerEnd, lines: make(chan []byte, 64), ended: make(chan struct{})}
+	d := &deskPeer{t: h.t, c: peerEnd, lines: make(chan []byte, 64), ended: make(chan struct{}), server: serverEnd}
 	go func() {
 		defer close(d.ended)
 		defer close(d.lines)
@@ -237,6 +237,9 @@ func (h *deskHarness) wantRefused(peer *deskPeer, uid uint32, reason string) {
 	r, line := peer.response()
 	if r.Protocol != ProtocolV2 || r.RequestID != "" || r.OK || r.Error == nil || r.Error.Code != CodeUnauthorized {
 		h.t.Fatalf("refusal = %s", line)
+	}
+	if h.sys.wasGreeted(peer.server) {
+		h.t.Fatal("a refused peer was sent the greeting")
 	}
 	// An open frame that the peer writes after connecting is never answered.
 	peer.c.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -285,7 +288,29 @@ func (h *deskHarness) openAs(uid uint32) *deskPeer {
 	if r := peer.ask(openControl); !r.OK {
 		h.t.Fatalf("open = %+v", r)
 	}
+	if !h.sys.wasGreeted(peer.server) {
+		h.t.Fatal("an admitted peer was served without the greeting")
+	}
 	return peer
+}
+
+// testGreetingFailureUnserved: an admitted connection that cannot be sent the
+// greeting is closed unserved, as a peer error.
+func testGreetingFailureUnserved(t *testing.T) {
+	h := startDesk(t, deskCfg{sys: func(s *fakeSockSys) { s.greetErr = errors.New("no credentials sent") }})
+	peer := h.connect(uidOwner)
+	select {
+	case line, ok := <-peer.lines:
+		if ok {
+			t.Fatalf("the peer got a line: %s", line)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connection stayed open")
+	}
+	if snap := h.d.Counters(); snap.PeerErrors != 1 || snap.RefusedUID != 0 {
+		t.Fatalf("counters = %+v", snap)
+	}
+	h.wantUntouched()
 }
 
 func testServiceUIDRefused(t *testing.T, role, reason string, uids []uint32, withService bool) {
