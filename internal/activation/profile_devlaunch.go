@@ -3,8 +3,17 @@
 package activation
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"os"
+	"path"
 	"slices"
+	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/hostlayout"
 )
@@ -179,8 +188,157 @@ func (r Record) validateWaiver() *Error {
 	return nil
 }
 
+// The reasons only the dev profile has. Each has one sentinel; the status is
+// Invalid for all of them, so a launcher shows the word in its detail.
+const (
+	// ReasonProductionPinsMissing: the production pins file is absent, holds no
+	// pin or a malformed line, or is not the file the waiver names.
+	ReasonProductionPinsMissing Reason = "production-pins-missing"
+	// ReasonMachineMismatch: the machine is not the waiver's, or cannot be told.
+	ReasonMachineMismatch Reason = "machine-mismatch"
+	// ReasonWaiverNotYetValid: the clock is before the waiver's signing window.
+	ReasonWaiverNotYetValid Reason = "waiver-not-yet-valid"
+	// ReasonWaiverExpired: the clock is at or after not_after.
+	ReasonWaiverExpired Reason = "waiver-expired"
+	// ReasonSunset: the clock is at or after the compiled sunset date.
+	ReasonSunset Reason = "devlaunch-sunset"
+)
+
+// The sentinels of those reasons.
+var (
+	ErrProductionPinsMissing error = &Error{Reason: ReasonProductionPinsMissing}
+	ErrMachineMismatch       error = &Error{Reason: ReasonMachineMismatch}
+	ErrWaiverNotYetValid     error = &Error{Reason: ReasonWaiverNotYetValid}
+	ErrWaiverExpired         error = &Error{Reason: ReasonWaiverExpired}
+	ErrSunset                error = &Error{Reason: ReasonSunset}
+)
+
+const (
+	// maxPinsBytes is the longest production pins file.
+	maxPinsBytes = 4 << 10
+	// clockSkew is how far before signed_at a clock may read and still be inside
+	// the window: the signing host's clock may run a little ahead.
+	clockSkew = 5 * time.Minute
+	// devFileBits are the mode bits a dev file may not have: no execute bit, no
+	// setuid, setgid or sticky bit, and no group or other write.
+	devFileBits = 0o7133
+)
+
 func init() {
-	// Until the dev reader is built, a dev build reads nothing and starts
-	// nothing: every Load is Invalid.
-	layoutAgrees = func(hostlayout.Layout) *Error { return invalid("dev reader not built") }
+	// A dev build reads the waiver and the production pins file, and nothing
+	// else: no signature, no signer pin.
+	layoutAgrees = devLayout
+	readRecord = readWaiver
+}
+
+// devLayout requires the dev layout's shape: no signature or signers file, and
+// the production pins file in the waiver's folder.
+func devLayout(l hostlayout.Layout) *Error {
+	if l.RecordPath == "" || l.RecordSigPath != "" || l.RecordSignersPath != "" ||
+		l.ProductionPinsPath == "" || path.Dir(l.ProductionPinsPath) != path.Dir(l.RecordPath) {
+		return invalid("layout: expected a waiver with no signature and the production pins file in its folder")
+	}
+	return nil
+}
+
+// devFileTrust is the rule of a file of a dev tree: the reader's own rule, and
+// root-owned 0644 or stricter, with no execute, setuid, setgid or sticky bit. A
+// folder is judged by the reader's own rule alone.
+func devFileTrust(trust func(unix.Stat_t) error) func(unix.Stat_t) error {
+	return func(st unix.Stat_t) error {
+		if err := trust(st); err != nil {
+			return err
+		}
+		if st.Mode&devFileBits != 0 {
+			return errUntrusted
+		}
+		return nil
+	}
+}
+
+// readWaiver reads the waiver and the production pins file, in this order,
+// and checks the waiver against the pins, the machine and the clock. The first
+// failure wins. It opens no signature file and no signers file, whatever the
+// folder holds.
+func readWaiver(dir int, l hostlayout.Layout, base string, trust func(unix.Stat_t) error, now func() time.Time) State {
+	fileTrust := devFileTrust(trust)
+	file, bad := readFile(dir, path.Base(l.RecordPath), "waiver file", MaxRecordBytes, fileTrust)
+	if bad == errMissing {
+		return off()
+	}
+	if bad != nil {
+		return invalidState(bad)
+	}
+	pins, bad := readFile(dir, path.Base(l.ProductionPinsPath), "production pins file", maxPinsBytes, fileTrust)
+	if bad == errMissing {
+		return invalidState(refuse(ReasonProductionPinsMissing, "the file is absent"))
+	}
+	if bad != nil {
+		return invalidState(bad)
+	}
+	rec, err := Decode(file)
+	if err != nil {
+		var e *Error
+		if !errors.As(err, &e) {
+			e = invalid("waiver file: not readable")
+		}
+		return invalidState(e)
+	}
+	// The pins that were read, and no other read of the file: they hold a pin,
+	// and they are the file the waiver names.
+	if err := hostlayout.CheckPins(pinsFS{name: strings.TrimPrefix(l.ProductionPinsPath, "/"), data: pins}, nil); err != nil {
+		return invalidState(refuse(ReasonProductionPinsMissing, "%s", refusalText(err)))
+	}
+	if sum := sha256.Sum256(pins); hex.EncodeToString(sum[:]) != rec.Waiver.ProductionPinsSHA256 {
+		return invalidState(refuse(ReasonProductionPinsMissing, "production_pins_sha256: differs from the pins file"))
+	}
+	if err := hostlayout.CheckMachine(os.DirFS(base), rec.Waiver.Machine); err != nil {
+		return invalidState(refuse(ReasonMachineMismatch, "%s", refusalText(err)))
+	}
+	at := now().UTC()
+	signed, _ := time.Parse(signedAtLayout, rec.SignedAt)
+	end, _ := time.Parse(signedAtLayout, rec.Waiver.NotAfter)
+	switch {
+	case at.Before(signed.Add(-clockSkew)):
+		return invalidState(refuse(ReasonWaiverNotYetValid, "the clock is before signed_at"))
+	case !at.Before(end):
+		return invalidState(refuse(ReasonWaiverExpired, "the clock is at or after not_after"))
+	}
+	if err := hostlayout.CheckSunset(at); err != nil {
+		return invalidState(refuse(ReasonSunset, "%s", refusalText(err)))
+	}
+	return State{Status: Valid, Verified: &Verified{Record: rec, Digest: Digest(file)}}
+}
+
+// refusalText is a layout refusal without its code: the marker and the
+// detail, which never hold a machine identity or a file's content.
+func refusalText(err error) string {
+	var r *hostlayout.Refusal
+	if !errors.As(err, &r) {
+		return "refused"
+	}
+	if r.Detail == "" {
+		return r.Marker
+	}
+	return r.Marker + ": " + r.Detail
+}
+
+// pinsFS is a file system of one file: the bytes of the production pins file as
+// the reader read them, so the pins are checked without a second open.
+type pinsFS struct {
+	name string
+	data []byte
+}
+
+// Open is never used: ReadFile answers for the one name.
+func (pinsFS) Open(name string) (fs.File, error) {
+	return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+}
+
+// ReadFile returns the bytes of the one file.
+func (p pinsFS) ReadFile(name string) ([]byte, error) {
+	if name != p.name {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	return slices.Clone(p.data), nil
 }

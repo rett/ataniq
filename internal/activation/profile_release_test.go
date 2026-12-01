@@ -7,9 +7,27 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func init() {
+	register("ReleaseReadsNoClock", func(t *testing.T) {
+		noClock := func() time.Time {
+			t.Fatal("the release reader read the clock")
+			return time.Time{}
+		}
+		st := loadAt(installTree(t), ownerIsMe, noClock)
+		wantState(t, st, Valid, "")
+		if st.Verified.Digest != goldenDigest {
+			t.Fatalf("digest %s", st.Verified.Digest)
+		}
+		base := installTree(t)
+		if err := os.Remove(filepath.Join(base, recordRel)); err != nil {
+			t.Fatal(err)
+		}
+		wantState(t, loadAt(base, ownerIsMe, noClock), Off, ReasonAbsent)
+	})
+
 	register("DevRecordRefusedInRelease", func(t *testing.T) {
 		waiver := readFixture(t, "waiver.json")
 		// The release decoder refuses the dev waiver, naming a member the

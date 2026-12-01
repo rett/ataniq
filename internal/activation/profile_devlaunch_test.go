@@ -3,13 +3,19 @@
 package activation
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/hostlayout"
 )
@@ -321,6 +327,14 @@ func init() {
 		if e, ok := err.(*Error); !ok || e.Reason != ReasonInvalid {
 			t.Fatalf("the dev decoder gave %v for a release record", err)
 		}
+		// The dev reader looks at no release path: a tree with only the release
+		// record, its signature and its pin is not an installed waiver.
+		base := installTree(t)
+		before := listing(t, base)
+		wantState(t, loadDev(base, devNow), Off, ReasonAbsent)
+		if !reflect.DeepEqual(before, listing(t, base)) {
+			t.Fatal("the tree changed")
+		}
 	})
 }
 
@@ -331,3 +345,433 @@ func emitWith(t *testing.T, file []byte, change func(root any)) []byte {
 	change(root)
 	return emit(t, root)
 }
+
+// The files of a dev tree, below its base.
+const (
+	waiverRel     = "etc/ataniq-devlaunch/waiver.json"
+	devPinsRel    = "etc/ataniq-devlaunch/production-pins"
+	devSigRel     = "etc/ataniq-devlaunch/waiver.json.sig"
+	devSignersRel = "etc/ataniq-devlaunch/waiver-signers"
+	machineIDRel  = "etc/machine-id"
+)
+
+// devNow is a clock inside the fixture's window: an hour after signed_at.
+var devNow = time.Date(2026, 1, 2, 4, 4, 5, 0, time.UTC)
+
+// devSigned is the fixture's signed_at; devEnd its not_after.
+var (
+	devSigned = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	devEnd    = devSigned.Add(maxLifetime)
+)
+
+func loadDev(base string, now time.Time) State {
+	return loadAt(base, ownerIsMe, func() time.Time { return now })
+}
+
+// installDevTree makes a temporary tree with the good waiver, the pins file
+// and the machine's identity, mode 0644 in directories of mode 0755.
+func installDevTree(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "etc/ataniq-devlaunch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"", "etc", "etc/ataniq-devlaunch"} {
+		if err := os.Chmod(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, base, waiverRel, readFixture(t, "waiver.json"))
+	put(t, base, devPinsRel, readFixture(t, "production-pins"))
+	put(t, base, machineIDRel, []byte(waiverMachineID+"\n"))
+	return base
+}
+
+// waiverWith returns the fixture waiver's file with a change to its record.
+func waiverWith(t *testing.T, change func(*Record)) []byte {
+	t.Helper()
+	r := devRecord()
+	change(&r)
+	b, err := Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// wantDevReason fails unless st is invalid with reason, and its detail holds no
+// element of never.
+func wantDevReason(t *testing.T, st State, reason Reason, never ...string) {
+	t.Helper()
+	wantState(t, st, Invalid, reason)
+	for _, n := range never {
+		if strings.Contains(st.Reason.Detail, n) {
+			t.Fatalf("detail %q holds %q", st.Reason.Detail, n)
+		}
+	}
+}
+
+func init() {
+	registerDev("ValidTree", func(t *testing.T) {
+		st := loadDev(installDevTree(t), devNow)
+		wantState(t, st, Valid, "")
+		if st.Verified.Digest != waiverGoldenDigest || st.Verified.KeyID != "" || !reflect.DeepEqual(st.Verified.Record, devRecord()) {
+			t.Fatalf("verified %+v", st.Verified)
+		}
+		// The first and last moments of the window.
+		wantState(t, loadDev(installDevTree(t), devSigned), Valid, "")
+		wantState(t, loadDev(installDevTree(t), devEnd.Add(-time.Second)), Valid, "")
+	})
+
+	registerDev("AbsentIsOff", func(t *testing.T) {
+		empty := t.TempDir()
+		onlyEtc := t.TempDir()
+		if err := os.Mkdir(filepath.Join(onlyEtc, "etc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		onlyPins := installDevTree(t)
+		if err := os.Remove(filepath.Join(onlyPins, waiverRel)); err != nil {
+			t.Fatal(err)
+		}
+		for name, base := range map[string]string{"empty tree": empty, "no etc/ataniq-devlaunch": onlyEtc, "pins file only": onlyPins} {
+			before := listing(t, base)
+			wantState(t, loadDev(base, devNow), Off, ReasonAbsent)
+			if !reflect.DeepEqual(before, listing(t, base)) {
+				t.Fatalf("%s: the tree changed", name)
+			}
+		}
+	})
+
+	registerDev("NoSignatureRead", func(t *testing.T) {
+		base := installDevTree(t)
+		put(t, base, devSigRel, []byte("not a signature"))
+		put(t, base, devSignersRel, []byte("not a pin"))
+		wantState(t, loadDev(base, devNow), Valid, "")
+		// A FIFO at either name must not block the reader: it is never opened.
+		for _, rel := range []string{devSigRel, devSignersRel} {
+			base := installDevTree(t)
+			if err := unix.Mkfifo(filepath.Join(base, rel), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan State, 1)
+			go func() { done <- loadDev(base, devNow) }()
+			select {
+			case st := <-done:
+				wantState(t, st, Valid, "")
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s: the reader blocked on a FIFO", rel)
+			}
+		}
+	})
+
+	registerDev("Expired", func(t *testing.T) {
+		for _, at := range []time.Time{devEnd, devEnd.Add(time.Second), devEnd.Add(48 * time.Hour)} {
+			wantDevReason(t, loadDev(installDevTree(t), at), ReasonWaiverExpired)
+		}
+		wantState(t, loadDev(installDevTree(t), devEnd.Add(-time.Second)), Valid, "")
+		if st := loadDev(installDevTree(t), devEnd); !errors.Is(st.Reason, ErrWaiverExpired) {
+			t.Fatalf("%v is not the sentinel", st.Reason)
+		}
+	})
+
+	registerDev("SignedInFutureRefused", func(t *testing.T) {
+		wantDevReason(t, loadDev(installDevTree(t), devSigned.Add(-5*time.Minute-time.Second)), ReasonWaiverNotYetValid)
+		wantState(t, loadDev(installDevTree(t), devSigned.Add(-5*time.Minute)), Valid, "")
+		if st := loadDev(installDevTree(t), devSigned.Add(-time.Hour)); !errors.Is(st.Reason, ErrWaiverNotYetValid) {
+			t.Fatalf("%v is not the sentinel", st.Reason)
+		}
+	})
+
+	registerDev("SunsetRefused", func(t *testing.T) {
+		base := installDevTree(t)
+		signed := hostlayout.Sunset.Add(-24 * time.Hour)
+		put(t, base, waiverRel, waiverWith(t, func(r *Record) {
+			r.SignedAt = signed.Format(signedAtLayout)
+			r.Waiver.NotAfter = signed.Add(maxLifetime).Format(signedAtLayout)
+		}))
+		wantState(t, loadDev(base, hostlayout.Sunset.Add(-time.Second)), Valid, "")
+		for _, at := range []time.Time{hostlayout.Sunset, hostlayout.Sunset.Add(time.Hour)} {
+			st := loadDev(base, at)
+			wantDevReason(t, st, ReasonSunset)
+			if !errors.Is(st.Reason, ErrSunset) {
+				t.Fatalf("%v is not the sentinel", st.Reason)
+			}
+		}
+	})
+
+	registerDev("MachineMismatch", func(t *testing.T) {
+		other := "ffeeddccbbaa99887766554433221100"
+		for _, content := range map[string][]byte{
+			"another machine": []byte(other + "\n"),
+			"malformed":       []byte("not-a-machine-id\n"),
+			"upper case":      []byte(strings.ToUpper(waiverMachineID) + "\n"),
+			"two lines":       []byte(waiverMachineID + "\n\n"),
+			"empty":           nil,
+			"short":           []byte(waiverMachineID[:31]),
+		} {
+			base := installDevTree(t)
+			put(t, base, machineIDRel, content)
+			wantDevReason(t, loadDev(base, devNow), ReasonMachineMismatch, other, waiverMachineID, strings.ToUpper(waiverMachineID))
+		}
+		base := installDevTree(t)
+		if err := os.Remove(filepath.Join(base, machineIDRel)); err != nil {
+			t.Fatal(err)
+		}
+		wantDevReason(t, loadDev(base, devNow), ReasonMachineMismatch, waiverMachineID)
+		if st := loadDev(base, devNow); !errors.Is(st.Reason, ErrMachineMismatch) {
+			t.Fatalf("%v is not the sentinel", st.Reason)
+		}
+	})
+
+	registerDev("PinsFileMissingRefused", func(t *testing.T) {
+		good := string(readFixture(t, "production-pins"))
+		for name, content := range map[string]*string{
+			"absent":      nil,
+			"empty":       ptr(""),
+			"comments":    ptr("# only a comment\n# and another\n"),
+			"malformed":   ptr(good + "SHA256:short\n"),
+			"not a pin":   ptr("hello\n"),
+			"blank lines": ptr("\n\n"),
+		} {
+			base := installDevTree(t)
+			if content == nil {
+				if err := os.Remove(filepath.Join(base, devPinsRel)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				put(t, base, devPinsRel, []byte(*content))
+			}
+			st := loadDev(base, devNow)
+			wantDevReason(t, st, ReasonProductionPinsMissing)
+			if !errors.Is(st.Reason, ErrProductionPinsMissing) {
+				t.Fatalf("%s: %v is not the sentinel", name, st.Reason)
+			}
+		}
+	})
+
+	registerDev("PinsHashMismatchRefused", func(t *testing.T) {
+		good := string(readFixture(t, "production-pins"))
+		extra := "SHA256:" + strings.Repeat("A", 43) + "\n"
+		changed := strings.Replace(good, "SHA256:M", "SHA256:N", 1)
+		if changed == good {
+			t.Fatal("the fixture changed under the test")
+		}
+		for name, content := range map[string]string{
+			"one more pin":     good + extra,
+			"one byte changed": changed,
+			"no final newline": strings.TrimSuffix(good, "\n"),
+			"comment changed":  strings.Replace(good, "made-up", "made-up!", 1),
+		} {
+			base := installDevTree(t)
+			put(t, base, devPinsRel, []byte(content))
+			st := loadDev(base, devNow)
+			wantDevReason(t, st, ReasonProductionPinsMissing)
+			if !strings.Contains(st.Reason.Detail, "production_pins_sha256") {
+				t.Fatalf("%s: detail %q does not name the hash", name, st.Reason.Detail)
+			}
+		}
+	})
+
+	registerDev("WritableRefused", func(t *testing.T) {
+		for _, rel := range []string{waiverRel, devPinsRel} {
+			for _, mode := range []os.FileMode{0o664, 0o646, 0o666, 0o744, 0o645, 0o755, os.ModeSetuid | 0o644, os.ModeSetgid | 0o644, os.ModeSticky | 0o644} {
+				base := installDevTree(t)
+				if err := os.Chmod(filepath.Join(base, rel), mode); err != nil {
+					t.Fatal(err)
+				}
+				wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+			}
+			for _, mode := range []os.FileMode{0o600, 0o640, 0o444, 0o644} {
+				base := installDevTree(t)
+				if err := os.Chmod(filepath.Join(base, rel), mode); err != nil {
+					t.Fatal(err)
+				}
+				wantState(t, loadDev(base, devNow), Valid, "")
+			}
+			// A second hard link.
+			base := installDevTree(t)
+			if err := os.Link(filepath.Join(base, rel), filepath.Join(base, "second-name")); err != nil {
+				t.Fatal(err)
+			}
+			wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+			// A FIFO and a directory at the name do not block and are invalid.
+			base = installDevTree(t)
+			p := filepath.Join(base, rel)
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := unix.Mkfifo(p, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan State, 1)
+			go func() { done <- loadDev(base, devNow) }()
+			select {
+			case st := <-done:
+				// A FIFO where the waiver belongs is not an absent waiver.
+				wantState(t, st, Invalid, ReasonInvalid)
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s: the reader blocked on a FIFO", rel)
+			}
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+		}
+		// Damage and size limits of the waiver.
+		file := readFixture(t, "waiver.json")
+		for name, content := range map[string][]byte{
+			"empty":           nil,
+			"extra newline":   append(bytes.Clone(file), '\n'),
+			"oversize":        bytes.Repeat([]byte("#"), MaxRecordBytes+1),
+			"release file":    readFixture(t, "record.json"),
+			"project renamed": bytes.Replace(file, []byte("gamma"), []byte("gammb"), 1),
+		} {
+			base := installDevTree(t)
+			put(t, base, waiverRel, content)
+			st := loadDev(base, devNow)
+			if name == "project renamed" {
+				// Another project name is still a canonical waiver; the clock and
+				// the pins decide, and they are good.
+				wantState(t, st, Valid, "")
+				continue
+			}
+			wantState(t, st, Invalid, ReasonInvalid)
+		}
+		base := installDevTree(t)
+		put(t, base, devPinsRel, bytes.Repeat([]byte("#"), maxPinsBytes+1))
+		wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+	})
+
+	registerDev("AncestorWritableRefused", func(t *testing.T) {
+		for _, rel := range []string{"etc/ataniq-devlaunch", "etc", "."} {
+			for _, bits := range []os.FileMode{0o020, 0o002} {
+				base := installDevTree(t)
+				p := filepath.Join(base, rel)
+				info, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(p, info.Mode().Perm()|bits); err != nil {
+					t.Fatal(err)
+				}
+				wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+			}
+		}
+		base := installDevTree(t)
+		if err := os.RemoveAll(filepath.Join(base, "etc")); err != nil {
+			t.Fatal(err)
+		}
+		put(t, base, "etc", []byte("x"))
+		wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+	})
+
+	registerDev("SymlinkRefused", func(t *testing.T) {
+		for _, rel := range []string{waiverRel, devPinsRel} {
+			base := installDevTree(t)
+			target := filepath.Join(base, "good-copy")
+			if err := os.Rename(filepath.Join(base, rel), target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(base, rel)); err != nil {
+				t.Fatal(err)
+			}
+			wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+		}
+		for _, dir := range []string{"etc/ataniq-devlaunch", "etc"} {
+			base := installDevTree(t)
+			real := filepath.Join(base, "real-dir")
+			if err := os.Rename(filepath.Join(base, dir), real); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, filepath.Join(base, dir)); err != nil {
+				t.Fatal(err)
+			}
+			wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+		}
+		// A dangling link at the waiver name is not an absent waiver.
+		base := installDevTree(t)
+		if err := os.Remove(filepath.Join(base, waiverRel)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(base, "nowhere"), filepath.Join(base, waiverRel)); err != nil {
+			t.Fatal(err)
+		}
+		wantState(t, loadDev(base, devNow), Invalid, ReasonInvalid)
+	})
+
+	registerDev("NotRootOwnedRefused", func(t *testing.T) {
+		stat := func(uid, gid uint32, mode uint32) unix.Stat_t {
+			return unix.Stat_t{Uid: uid, Gid: gid, Mode: mode}
+		}
+		for _, c := range []struct {
+			name string
+			st   unix.Stat_t
+			ok   bool
+		}{
+			{"file 0644", stat(0, 0, unix.S_IFREG|0o644), true},
+			{"dir 0755", stat(0, 0, unix.S_IFDIR|0o755), true},
+			{"file uid 1000", stat(1000, 0, unix.S_IFREG|0o644), false},
+			{"file gid 1000", stat(0, 1000, unix.S_IFREG|0o644), false},
+			{"dir uid 1000", stat(1000, 0, unix.S_IFDIR|0o755), false},
+			{"dir gid 1000", stat(0, 1000, unix.S_IFDIR|0o755), false},
+		} {
+			if err := rootOnly(c.st); (err == nil) != c.ok {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		}
+		// The dev mode rule is the file's own, over the reader's: root owns
+		// these, and they are refused.
+		rule := devFileTrust(rootOnly)
+		for _, c := range []struct {
+			name string
+			st   unix.Stat_t
+			ok   bool
+		}{
+			{"0644", stat(0, 0, unix.S_IFREG|0o644), true},
+			{"0600", stat(0, 0, unix.S_IFREG|0o600), true},
+			{"0444", stat(0, 0, unix.S_IFREG|0o444), true},
+			{"0744", stat(0, 0, unix.S_IFREG|0o744), false},
+			{"0645", stat(0, 0, unix.S_IFREG|0o645), false},
+			{"0654", stat(0, 0, unix.S_IFREG|0o654), false},
+			{"04644", stat(0, 0, unix.S_IFREG|unix.S_ISUID|0o644), false},
+			{"02644", stat(0, 0, unix.S_IFREG|unix.S_ISGID|0o644), false},
+			{"01644", stat(0, 0, unix.S_IFREG|unix.S_ISVTX|0o644), false},
+			{"0664", stat(0, 0, unix.S_IFREG|0o664), false},
+			{"uid 1000", stat(1000, 0, unix.S_IFREG|0o644), false},
+		} {
+			if err := rule(c.st); (err == nil) != c.ok {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		}
+		// This host's tree of the test user is not root's: on an unprivileged
+		// run the real rule refuses the temporary tree.
+		if os.Geteuid() != 0 {
+			wantState(t, loadAt(installDevTree(t), rootOnly, func() time.Time { return devNow }), Invalid, ReasonInvalid)
+		}
+	})
+
+	registerDev("LayoutShape", func(t *testing.T) {
+		l := hostlayout.Current()
+		if err := devLayout(l); err != nil {
+			t.Fatal(err)
+		}
+		for name, change := range map[string]func(*hostlayout.Layout){
+			"signature":      func(l *hostlayout.Layout) { l.RecordSigPath = "/etc/ataniq-devlaunch/waiver.json.sig" },
+			"signers":        func(l *hostlayout.Layout) { l.RecordSignersPath = "/etc/ataniq-devlaunch/signers" },
+			"no pins":        func(l *hostlayout.Layout) { l.ProductionPinsPath = "" },
+			"pins elsewhere": func(l *hostlayout.Layout) { l.ProductionPinsPath = "/etc/elsewhere/production-pins" },
+			"no record":      func(l *hostlayout.Layout) { l.RecordPath = "" },
+		} {
+			l := l
+			change(&l)
+			if err := devLayout(l); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+	})
+}
+
+func ptr[T any](v T) *T { return &v }

@@ -14,8 +14,21 @@
 // them, and no exported function takes a path, so no config, flag or
 // assignment can point two consumers at different files.
 //
-// The package reads three files and calls nothing else: it starts no process,
-// opens no socket and makes no network, systemd or clock call. It is a leaf:
+// The package has two profiles, chosen by the dev launch build tag. The release
+// profile is the record above, signed by the owner. The dev profile
+// (profile_devlaunch.go) is the dev waiver of a dev launch build: a root-owned
+// file with no signature, which names the machine it is for and the time it
+// ends, and the checks of the managed path that build lacks. Both share one
+// decoder, one digest function (over their own namespace), one epoch, scope,
+// phase and build-hash check, and one reader of root-owned files; the profile
+// files supply the values and the extra rules. A release build is compiled
+// without the dev profile, and its reader never reads a clock.
+//
+// The package reads the files of its profile (the release record, its signature
+// and its pin; or the waiver and the production pins file) and the machine
+// identity under a dev tag, and calls nothing else: it starts no process,
+// opens no socket and makes no network or systemd call, and only the dev
+// reader reads the clock, through a function the tests replace. It is a leaf:
 // its non-test files import only the standard library, golang.org/x/sys/unix,
 // ataniq/internal/assignment, ataniq/internal/assignment/wire,
 // ataniq/internal/hostlayout and ataniq/internal/leadrole. The consumers pass
