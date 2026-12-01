@@ -67,6 +67,7 @@ type Journal struct {
 	runID     string
 	n         uint64 // the number of the last line
 	recov     int64
+	cmds      *cmdTable
 	broken    bool
 	closed    bool
 	fault     func(op string) error // test seam; nil in production
@@ -129,7 +130,7 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 	if s.size > opts.MaxSize {
 		return nil, fmt.Errorf("%w: the file of %d bytes is over the bound of %d", ErrCorrupt, s.size, opts.MaxSize)
 	}
-	p := &replayer{}
+	p := &replayer{cmds: newCmdTable()}
 	valid, err := replay(s.reader(), opts.MaxLine, p)
 	if err != nil {
 		return nil, err
@@ -141,7 +142,7 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 			return nil, err
 		}
 	}
-	j := &Journal{s: s, opts: opts, journalID: p.journalID, n: p.n, recov: recovered, fault: fault}
+	j := &Journal{s: s, opts: opts, journalID: p.journalID, n: p.n, cmds: p.cmds, recov: recovered, fault: fault}
 	run, err := randomHex(opts.Rand, 16)
 	if err != nil {
 		return nil, err
@@ -154,6 +155,7 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 	if err != nil {
 		return nil, err
 	}
+	j.cmds.run = run
 	return j, nil
 }
 
@@ -163,6 +165,7 @@ type replayer struct {
 	journalID string
 	n         uint64
 	runs      int
+	cmds      *cmdTable
 }
 
 func (p *replayer) accept(r Record) error {
@@ -178,8 +181,20 @@ func (p *replayer) accept(r Record) error {
 		p.journalID = r.JournalID
 	case r.Kind == KindRun:
 		p.runs++
+		p.cmds.run = r.RunID
 	case p.runs == 0:
 		return fmt.Errorf("a %s record before the first run record", r.Kind)
+	case r.Kind == KindAdmitted:
+		if err := p.cmds.checkAdmit(r.CommandID); err != nil {
+			return err
+		}
+		p.cmds.admit(admittedOf(r), r.N)
+	case r.Kind == KindOutcome:
+		o := Outcome{CommandID: r.CommandID, Result: r.Result, Reason: r.Reason, LaunchID: r.LaunchID}
+		if err := p.cmds.checkOutcome(o); err != nil {
+			return err
+		}
+		p.cmds.settle(o)
 	}
 	p.n = r.N
 	return nil
@@ -322,4 +337,68 @@ func (j *Journal) Event(r Record) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.appendLocked(r)
+}
+
+// Admitted appends the `admitted` record of a control admission and returns
+// nil only after the file's sync: the caller runs the effect after that, never
+// before. A second record for a known command ID is refused with a
+// *[DuplicateError] that carries the earlier command, and nothing is written.
+// A broken journal refuses every admission, which is how control stops once a
+// record may have been lost.
+func (j *Journal) Admitted(a Admitted) error {
+	r := a.record()
+	r.At = j.opts.Now().UTC()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.usable(); err != nil {
+		return err
+	}
+	if err := j.cmds.checkAdmit(a.CommandID); err != nil {
+		return err
+	}
+	if err := j.appendLocked(r); err != nil {
+		return err
+	}
+	j.cmds.admit(a, j.n)
+	return nil
+}
+
+// Outcome appends the outcome of a command and moves it along the transition
+// table: pending to done, not-done or uncertain; uncertain to done or
+// not-done. An unknown command is [ErrUnknownCommand] and any other move is
+// [ErrBadTransition]; nothing is written then.
+func (j *Journal) Outcome(o Outcome) error {
+	r := o.record()
+	r.At = j.opts.Now().UTC()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.usable(); err != nil {
+		return err
+	}
+	if err := j.cmds.checkOutcome(o); err != nil {
+		return err
+	}
+	if err := j.appendLocked(r); err != nil {
+		return err
+	}
+	j.cmds.settle(o)
+	return nil
+}
+
+// Lookup returns the command of an ID, as it stands in this run.
+func (j *Journal) Lookup(commandID string) (Command, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.cmds.lookup(commandID)
+}
+
+// Uncertain lists, in admission order, every command that is uncertain: the
+// ones a restart left without an outcome and the ones with an explicit
+// uncertain outcome. The next login shows them, and the caller recovers each
+// by ID (a start through the lookup of its launch). The journal replays and
+// resends nothing.
+func (j *Journal) Uncertain() []Command {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.cmds.uncertain()
 }

@@ -100,45 +100,89 @@ func init() {
 		dir := newDir(t)
 		o := testOpts()
 		j := mustCreate(t, dir, o)
-		for i := uint64(1); i <= 2; i++ {
-			if err := j.Event(event(KindClosed, i)); err != nil {
+		if err := j.Event(event(KindClosed, 1)); err != nil {
+			t.Fatal(err)
+		}
+		mustAdmit(t, j, "cmd-1", 2)
+		mustSettle(t, j, "cmd-1", ResultDone, "", "")
+		mustAdmit(t, j, "cmd-2", 3)
+		_ = j.Close()
+		ls := lines(fileBytes(t, dir))
+		hd, run, ev, ad1, out1, ad2 := ls[0], ls[1], ls[2], ls[3], ls[4], ls[5]
+		good := join(ls...)
+		edit := func(line []byte, old, new string) []byte {
+			t.Helper()
+			if strings.Count(string(line), old) != 1 {
+				t.Fatalf("%q in %q", old, line)
+			}
+			return []byte(strings.Replace(string(line), old, new, 1))
+		}
+		renum := func(line []byte, n int) []byte {
+			t.Helper()
+			r, err := Decode(line)
+			if err != nil {
 				t.Fatal(err)
 			}
+			r.N = uint64(n)
+			b, err := Encode(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
 		}
-		_ = j.Close()
-		ls := lines(fileBytes(t, dir)) // header, run, event, event
-		str := func(i int) string { return string(ls[i]) }
+		outcome := func(n int, id string, res Result) []byte {
+			t.Helper()
+			b, err := Encode(Record{N: uint64(n), Kind: KindOutcome, At: testAt, CommandID: id, Result: res})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		run2 := func(n int) []byte {
+			t.Helper()
+			b, err := Encode(Record{N: uint64(n), Kind: KindRun, At: testAt, RunID: hex32a})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		smallLine, smallSize := o, o
+		smallLine.MaxLine = 200
+		smallSize.MaxSize = int64(len(good)) - 1
 		cases := []struct {
 			name string
 			file []byte
-			o    *Options
+			o    Options
 		}{
-			{"unknown key", join(ls[0], ls[1], []byte(strings.Replace(str(2), `"desk_seq"`, `"extra":1,"desk_seq"`, 1)), ls[3]), nil},
-			{"unknown kind", join(ls[0], ls[1], []byte(strings.Replace(str(2), `"closed"`, `"mystery"`, 1)), ls[3]), nil},
-			{"field not allowed for the kind", join(ls[0], []byte(strings.Replace(str(1), `"run_id"`, `"desk_seq":1,"run_id"`, 1)), ls[2], ls[3]), nil},
-			{"missing required field", join(ls[0], ls[1], []byte(strings.Replace(str(2), `"desk_seq":1,`, "", 1)), ls[3]), nil},
-			{"re-encoding not identical", join(ls[0], ls[1], []byte(strings.Replace(str(2), `"n":3,`, `"n": 3,`, 1)), ls[3]), nil},
-			{"duplicate key", join(ls[0], ls[1], []byte(strings.Replace(str(2), `"desk_seq":1,`, `"desk_seq":1,"desk_seq":1,`, 1)), ls[3]), nil},
-			{"gap in n", join(ls[0], ls[1], ls[3]), nil},
-			{"repeat of n", join(ls[0], ls[1], ls[2], ls[2]), nil},
-			{"a record before the first run", join(ls[0], ls[2], ls[1], ls[3]), nil},
-			{"an empty line", join(ls[0], ls[1], []byte("\n"), ls[2]), nil},
-			{"an empty line at the end", join(ls[0], ls[1], ls[2], ls[3], []byte("\n")), nil},
-			{"text that is no record", join(ls[0], ls[1], ls[2], []byte("not a record\n")), nil},
-			{"a missing header", join(ls[1], ls[2], ls[3]), nil},
-			{"a second header", join(ls[0], ls[0], ls[1]), nil},
-			{"no header, only a run", join(ls[1]), nil},
-			{"a header that is not the first line", join(ls[1], ls[0]), nil},
-			{"a complete over-long line", join(ls[0], ls[1], ls[2], ls[3]), func() *Options { s := o; s.MaxLine = 200; return &s }()},
-			{"a file above MaxSize", join(ls[0], ls[1], ls[2], ls[3]), func() *Options { s := o; s.MaxSize = int64(len(fileBytes(t, dir))) - 1; return &s }()},
+			{"unknown key", join(hd, run, edit(ev, `"desk_seq"`, `"extra":1,"desk_seq"`), ad1), o},
+			{"unknown kind", join(hd, run, edit(ev, `"closed"`, `"mystery"`), ad1), o},
+			{"field not allowed for the kind", join(hd, edit(run, `"run_id"`, `"desk_seq":1,"run_id"`), ev), o},
+			{"missing required field", join(hd, run, edit(ev, `"desk_seq":1,`, "")), o},
+			{"re-encoding not identical", join(hd, run, edit(ev, `"n":3,`, `"n": 3,`)), o},
+			{"duplicate key", join(hd, run, edit(ev, `"desk_seq":1,`, `"desk_seq":1,"desk_seq":1,`)), o},
+			{"gap in n", join(hd, run, ad1), o},
+			{"repeat of n", join(hd, run, ev, ev), o},
+			{"a record before the first run", join(hd, ev, run), o},
+			{"an empty line", join(hd, run, []byte("\n"), ev), o},
+			{"an empty line at the end", join(hd, run, ev, []byte("\n")), o},
+			{"text that is no record", join(hd, run, ev, []byte("not a record\n")), o},
+			{"a missing header", join(run, ev), o},
+			{"a second header", join(hd, hd, run), o},
+			{"no header, only a run", join(run), o},
+			{"a header that is not the first line", join(run, hd), o},
+			{"an outcome for an unknown command", join(hd, run, ev, ad1, out1, ad2, outcome(7, "nobody", ResultDone)), o},
+			{"an outcome before its admission", join(hd, run, outcome(3, "cmd-1", ResultDone), renum(ad1, 4)), o},
+			{"an illegal transition: a second terminal outcome", join(hd, run, ev, ad1, out1, outcome(6, "cmd-1", ResultNotDone)), o},
+			{"an illegal transition: uncertain after uncertain", join(hd, run, ad1, outcome(4, "cmd-1", ResultUncertain), outcome(5, "cmd-1", ResultUncertain)), o},
+			{"an illegal transition: uncertain after a restart made it so", join(hd, run, renum(ad1, 3), run2(4), outcome(5, "cmd-1", ResultUncertain)), o},
+			{"a duplicate command_id", join(hd, run, ev, ad1, renum(ad1, 5)), o},
+			{"a duplicate command_id in a later run", join(hd, run, renum(ad1, 3), run2(4), renum(ad1, 5)), o},
+			{"a complete over-long line", good, smallLine},
+			{"a file above MaxSize", good, smallSize},
 		}
 		for _, c := range cases {
 			writeFile(t, dir, c.file)
-			opts := o
-			if c.o != nil {
-				opts = *c.o
-			}
-			j, err := Open(dir, opts)
+			j, err := Open(dir, c.o)
 			if !errors.Is(err, ErrCorrupt) {
 				t.Errorf("%s: %v", c.name, err)
 			}
@@ -149,9 +193,16 @@ func init() {
 				t.Errorf("%s: the file was changed", c.name)
 			}
 		}
-		// The file the cases were made from is good.
-		writeFile(t, dir, join(ls[0], ls[1], ls[2], ls[3]))
-		_ = mustOpen(t, dir, o)
+		// The file the cases were made from is good, and so are the allowed
+		// neighbours of the transition cases: uncertain, then done, across a
+		// restart.
+		writeFile(t, dir, good)
+		_ = mustOpen(t, dir, o).Close()
+		writeFile(t, dir, join(hd, run, renum(ad1, 3), run2(4), outcome(5, "cmd-1", ResultDone)))
+		j = mustOpen(t, dir, o)
+		if c, _ := j.Lookup("cmd-1"); c.State != StateDone {
+			t.Fatalf("%+v", c)
+		}
 	})
 
 	n4("CreateExistingRefused", func(t *testing.T) {

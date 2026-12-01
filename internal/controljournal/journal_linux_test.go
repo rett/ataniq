@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -105,6 +106,18 @@ func event(kind Kind, seq uint64) Record {
 	return r
 }
 
+// admitted returns a valid admission of the command ID.
+func admitted(id string, seq uint64) Admitted {
+	return admittedOf(sample(KindAdmitted, 0)).with(id, seq)
+}
+
+func (a Admitted) with(id string, seq uint64) Admitted {
+	a.CommandID, a.DeskSeq = id, seq
+	return a
+}
+
+func cmdID(i uint64) string { return "cmd-" + strconv.FormatUint(i, 10) }
+
 // crashAt returns a fault hook that fails at op.
 func crashAt(op string) func(string) error {
 	return func(got string) error {
@@ -119,9 +132,19 @@ func init() {
 	n4("AppendSyncs", func(t *testing.T) {
 		appends := []struct {
 			name string
+			kind Kind
+			prep func(*Journal, uint64) // runs without the fault, so that the call under test is the one that fails
 			do   func(*Journal, uint64) error
 		}{
-			{"Event", func(j *Journal, i uint64) error { return j.Event(event(KindClosed, i)) }},
+			{"Event", KindClosed, nil, func(j *Journal, i uint64) error { return j.Event(event(KindClosed, i)) }},
+			{"Admitted", KindAdmitted, nil, func(j *Journal, i uint64) error { return j.Admitted(admitted(cmdID(i), i)) }},
+			{"Outcome", KindOutcome,
+				func(j *Journal, i uint64) {
+					if err := j.Admitted(admitted(cmdID(i), i)); err != nil && !errors.Is(err, ErrBroken) {
+						panic(err)
+					}
+				},
+				func(j *Journal, i uint64) error { return j.Outcome(Outcome{CommandID: cmdID(i), Result: ResultDone}) }},
 		}
 		for _, a := range appends {
 			t.Run(a.name, func(t *testing.T) {
@@ -130,9 +153,18 @@ func init() {
 				if err != nil {
 					t.Fatal(err)
 				}
+				prep := func(i uint64) {
+					if a.prep != nil {
+						saved := j.fault
+						j.fault = nil
+						a.prep(j, i)
+						j.fault = saved
+					}
+				}
 				// The cuts come in order, and the call returns after the last.
 				var seen []string
 				returned := false
+				prep(1)
 				j.fault = func(op string) error {
 					if returned {
 						t.Errorf("%s after the call returned", op)
@@ -150,29 +182,43 @@ func init() {
 				// A crash at either cut leaves the journal broken, and the
 				// reopened file shows the record: it reached the file at
 				// both cuts.
-				for _, cut := range []string{"append.written", "append.synced"} {
+				count := func() (n int) {
+					for _, r := range records(t, dir) {
+						if r.Kind == a.kind {
+							n++
+						}
+					}
+					return n
+				}
+				for i, cut := range []string{"append.written", "append.synced"} {
+					id := uint64(2 + i*2)
+					prep(id)
 					j.fault = crashAt(cut)
-					before := len(records(t, dir))
-					if err := a.do(j, 2); !errors.Is(err, ErrBroken) {
+					before := count()
+					if err := a.do(j, id); !errors.Is(err, ErrBroken) {
 						t.Fatalf("%s: %v", cut, err)
 					}
-					if err := a.do(j, 3); !errors.Is(err, ErrBroken) {
+					prep(id + 1)
+					if err := a.do(j, id+1); !errors.Is(err, ErrBroken) {
 						t.Fatalf("after %s: %v", cut, err)
 					}
-					if got := len(records(t, dir)); got != before+1 {
-						t.Fatalf("%s: %d records, want %d", cut, got, before+1)
+					if got := count(); got != before+1 {
+						t.Fatalf("%s: %d records of the kind, want %d", cut, got, before+1)
 					}
 					_ = j.Close()
-					o := testOpts()
-					j2 := mustOpen(t, dir, o)
-					if got := len(records(t, dir)); got != before+2 { // the record and a run record
-						t.Fatalf("%s: reopened with %d records", cut, got)
+					j = mustOpen(t, dir, testOpts())
+					if got := count(); got != before+1 {
+						t.Fatalf("%s: reopened with %d records of the kind", cut, got)
 					}
-					j2.fault = nil
-					j = j2
 				}
-				if rs := records(t, dir); rs[2].Kind != KindClosed || rs[2].DeskSeq != 1 {
-					t.Fatalf("the earlier record changed: %+v", rs[2])
+				// The earlier records are intact.
+				rs := records(t, dir)
+				first := rs[2]
+				if a.prep != nil {
+					first = rs[3]
+				}
+				if first.Kind != a.kind {
+					t.Fatalf("the earlier record changed: %+v", first)
 				}
 			})
 		}
@@ -184,12 +230,16 @@ func init() {
 		if err := j.Event(event(KindClosed, 1)); err != nil {
 			t.Fatal(err)
 		}
+		if err := j.Admitted(admitted("cmd-known", 2)); err != nil {
+			t.Fatal(err)
+		}
 		j.s.syncFile = func(*os.File) error { return syscall.EIO }
-		err := j.Event(event(KindClosed, 2))
+		err := j.Admitted(admitted("cmd-failed", 3))
 		if !errors.Is(err, ErrBroken) || !errors.Is(err, syscall.EIO) {
 			t.Fatalf("failed sync: %v", err)
 		}
-		// Every kind refuses after it, and nothing is written.
+		// Every kind refuses after it, and nothing is written. No further
+		// admission is possible, so no further control effect is admitted.
 		j.s.syncFile = (*os.File).Sync
 		size := len(fileBytes(t, dir))
 		for _, k := range append(DeskKinds(), KindBreakGlass) {
@@ -197,13 +247,25 @@ func init() {
 				t.Fatalf("%s after the failure: %v", k, err)
 			}
 		}
+		if err := j.Admitted(admitted("cmd-after", 4)); !errors.Is(err, ErrBroken) {
+			t.Fatalf("Admitted after the failure: %v", err)
+		}
+		if err := j.Admitted(admitted("cmd-known", 2)); !errors.Is(err, ErrBroken) {
+			t.Fatalf("a duplicate Admitted after the failure: %v", err)
+		}
+		if err := j.Outcome(Outcome{CommandID: "cmd-known", Result: ResultDone}); !errors.Is(err, ErrBroken) {
+			t.Fatalf("Outcome after the failure: %v", err)
+		}
+		if err := j.Outcome(Outcome{CommandID: "cmd-nobody", Result: ResultDone}); !errors.Is(err, ErrBroken) {
+			t.Fatalf("Outcome of an unknown command after the failure: %v", err)
+		}
 		if got := len(fileBytes(t, dir)); got != size {
 			t.Fatalf("the file grew from %d to %d bytes", size, got)
 		}
-		// The reopen replays what the file proves.
+		// The reopen replays what the file proves, and takes appends again.
 		_ = j.Close()
 		j2 := mustOpen(t, dir, testOpts())
-		if err := j2.Event(event(KindClosed, 4)); err != nil {
+		if err := j2.Admitted(admitted("cmd-again", 5)); err != nil {
 			t.Fatalf("after a reopen: %v", err)
 		}
 	})
@@ -272,28 +334,58 @@ func init() {
 	})
 
 	n4("ReplayRoundTrip", func(t *testing.T) {
+		// One record of every kind: header, run, the 14 desk words,
+		// break-glass, admitted and the three outcomes. Closed and reopened,
+		// the file replays to equal records and the command states that a
+		// restart derives.
 		dir := newDir(t)
 		o := testOpts()
 		j := mustCreate(t, dir, o)
 		var want []Record
-		for i, k := range append(DeskKinds(), KindBreakGlass) {
-			r := event(k, uint64(i+1))
-			if err := j.Event(r); err != nil {
-				t.Fatalf("%s: %v", k, err)
+		add := func(err error, r Record) {
+			t.Helper()
+			if err != nil {
+				t.Fatalf("%s: %v", r.Kind, err)
 			}
 			want = append(want, r)
+		}
+		for i, k := range append(DeskKinds(), KindBreakGlass) {
+			r := event(k, uint64(i+1))
+			add(j.Event(r), r)
+		}
+		for i, id := range []string{"c-done", "c-notdone", "c-uncertain", "c-pending", "c-recovered"} {
+			a := admitted(id, uint64(20+i))
+			add(j.Admitted(a), a.record())
+		}
+		for _, o := range []Outcome{
+			{CommandID: "c-done", Result: ResultDone},
+			{CommandID: "c-notdone", Result: ResultNotDone, Reason: "window-closed"},
+			{CommandID: "c-uncertain", Result: ResultUncertain, Reason: "receipt-deadline"},
+			{CommandID: "c-recovered", Result: ResultUncertain},
+			{CommandID: "c-recovered", Result: ResultDone, Reason: "found", LaunchID: "L2"},
+		} {
+			add(j.Outcome(o), o.record())
+		}
+		ids := []string{"c-done", "c-notdone", "c-uncertain", "c-pending", "c-recovered"}
+		wantStates := map[string]State{
+			"c-done": StateDone, "c-notdone": StateNotDone, "c-uncertain": StateUncertain,
+			"c-pending": StatePending, "c-recovered": StateDone,
+		}
+		if got := states(j, ids...); !reflect.DeepEqual(got, wantStates) {
+			t.Fatalf("states before the restart: %v", got)
 		}
 		first := j.Info()
 		_ = j.Close()
 		j2 := mustOpen(t, dir, o)
 		got := records(t, dir)
-		// header, run, the 15 events, and the run of the second open.
+		// header, run, the records above, and the run of the second open.
 		if len(got) != 2+len(want)+1 {
 			t.Fatalf("%d records", len(got))
 		}
 		if got[0].Kind != KindHeader || got[0].JournalID != first.JournalID || got[1].Kind != KindRun || got[1].RunID != first.RunID {
 			t.Fatalf("header and run: %+v %+v", got[0], got[1])
 		}
+		kinds := map[Kind]int{}
 		for i, w := range want {
 			g := got[2+i]
 			if g.N != uint64(3+i) || g.At.IsZero() {
@@ -303,6 +395,30 @@ func init() {
 			if !reflect.DeepEqual(g, w) {
 				t.Fatalf("%s:\n got %+v\nwant %+v", w.Kind, g, w)
 			}
+			kinds[g.Kind]++
+		}
+		for _, k := range allKinds() {
+			if k != KindHeader && k != KindRun && kinds[k] == 0 {
+				t.Errorf("no %s record", k)
+			}
+		}
+		if kinds[KindOutcome] != 5 {
+			t.Errorf("outcomes: %d", kinds[KindOutcome])
+		}
+		wantStates["c-pending"] = StateUncertain // admitted in an earlier run with no outcome
+		if got := states(j2, ids...); !reflect.DeepEqual(got, wantStates) {
+			t.Fatalf("states after the restart: %v", got)
+		}
+		c, _ := j2.Lookup("c-recovered")
+		if c.State != StateDone || c.Reason != "found" || c.OutcomeLaunchID != "L2" || c.Admitted != admitted("c-recovered", 24) || c.N != 22 {
+			t.Fatalf("recovered command: %+v", c)
+		}
+		var uncertain []string
+		for _, u := range j2.Uncertain() {
+			uncertain = append(uncertain, u.CommandID)
+		}
+		if !reflect.DeepEqual(uncertain, []string{"c-uncertain", "c-pending"}) {
+			t.Fatalf("Uncertain: %v", uncertain)
 		}
 		if info := j2.Info(); info.JournalID != first.JournalID || info.RunID == first.RunID || info.RecoveredBytes != 0 {
 			t.Fatalf("info %+v after %+v", info, first)
