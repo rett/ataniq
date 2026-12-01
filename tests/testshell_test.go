@@ -1,0 +1,133 @@
+package tests
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The shell the shell tests use.
+//
+// Many tests write a stub or a helper script and run it, or run one of the
+// repository's scripts. CI's /bin/sh is dash, and a development host's may be
+// bash, which lets through what POSIX does not (a background command keeps
+// its stdin under bash and gets /dev/null under dash, for one). So the shell
+// of those tests is a setting: $ATANIQ_TEST_SH when it is set (an absolute
+// path to an executable; `make test-dash` sets it to dash), else /bin/sh.
+// No test names a shell of its own: a stub starts with testShebang, a script
+// runs with testShPath as its program, and a tools folder that holds an `sh`
+// links it to testShPath.
+//
+// What a test must not change is a check of the product: a repository
+// script's own first line is #!/bin/sh whatever shell the tests use, and a
+// test that pins it reads that line as it is.
+const testShEnv = "ATANIQ_TEST_SH"
+
+var (
+	// testShPath is the shell the shell tests run scripts with and name in
+	// the first line of their stubs.
+	testShPath string
+	// testShebang is the first line of a stub script, with its newline.
+	testShebang string
+	// testShErr is set when $ATANIQ_TEST_SH is not usable; TestMain then
+	// stops the run before any test starts.
+	testShErr error
+)
+
+func init() {
+	testShPath, testShErr = testShellFrom(os.Getenv(testShEnv))
+	testShebang = "#!" + testShPath + "\n"
+}
+
+// testShellFrom is the shell for a value of $ATANIQ_TEST_SH: /bin/sh when it
+// is empty, else the value when it is an absolute path to an executable file.
+func testShellFrom(value string) (string, error) {
+	if value == "" {
+		return "/bin/sh", nil
+	}
+	if !filepath.IsAbs(value) || filepath.Clean(value) != value {
+		return "/bin/sh", fmt.Errorf("%s=%q is not a clean absolute path", testShEnv, value)
+	}
+	if strings.ContainsAny(value, " \t\n'\"\\$`") {
+		return "/bin/sh", fmt.Errorf("%s=%q holds a space or a shell metacharacter, which a shebang line cannot carry", testShEnv, value)
+	}
+	st, err := os.Stat(value)
+	if err != nil {
+		return "/bin/sh", fmt.Errorf("%s=%q: %v", testShEnv, value, err)
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+		return "/bin/sh", fmt.Errorf("%s=%q is not an executable file", testShEnv, value)
+	}
+	return value, nil
+}
+
+// shStub returns a stub script's text with the test shell as its program: a
+// text that starts with #!/bin/sh and a newline gets testShebang instead; any
+// other text is returned as it is.
+func shStub(body string) string {
+	if rest, ok := strings.CutPrefix(body, "#!/bin/sh\n"); ok {
+		return testShebang + rest
+	}
+	return body
+}
+
+// shLookPath is exec.LookPath, except that `sh` is the test shell: the tools
+// folders tests build as a PATH link what it returns.
+func shLookPath(name string) (string, error) {
+	if name == "sh" {
+		return testShPath, nil
+	}
+	return exec.LookPath(name)
+}
+
+func TestTestShellFrom(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "shell")
+	plain := filepath.Join(dir, "plain")
+	spaced := filepath.Join(dir, "a shell")
+	for _, f := range []struct {
+		path string
+		mode os.FileMode
+	}{{exe, 0o755}, {plain, 0o644}, {spaced, 0o755}} {
+		if err := os.WriteFile(f.path, []byte("#!/bin/sh\n"), f.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name, value, want, err string
+	}{
+		{"unset", "", "/bin/sh", ""},
+		{"an executable", exe, exe, ""},
+		{"relative", "dash", "", "not a clean absolute path"},
+		{"not clean", dir + "/../" + filepath.Base(dir) + "/shell", "", "not a clean absolute path"},
+		{"missing", filepath.Join(dir, "none"), "", "no such file"},
+		{"not executable", plain, "", "not an executable file"},
+		{"a folder", dir, "", "not an executable file"},
+		{"a space", spaced, "", "shebang line cannot carry"},
+	} {
+		got, err := testShellFrom(c.value)
+		if c.err == "" {
+			if err != nil || got != c.want {
+				t.Errorf("%s: got %q, %v; want %q", c.name, got, err, c.want)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.err) || !strings.Contains(err.Error(), testShEnv) {
+			t.Errorf("%s: error %v; want one naming %s and %q", c.name, err, testShEnv, c.err)
+		}
+	}
+}
+
+func TestShStub(t *testing.T) {
+	if got := shStub("#!/bin/sh\necho x\n"); got != testShebang+"echo x\n" {
+		t.Errorf("shStub of a /bin/sh stub: %q", got)
+	}
+	for _, body := range []string{"echo x\n", "#!/bin/bash\necho x\n", "#!/bin/sh -e\necho x\n", ""} {
+		if got := shStub(body); got != body {
+			t.Errorf("shStub(%q) = %q, want it unchanged", body, got)
+		}
+	}
+}

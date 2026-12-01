@@ -1556,7 +1556,7 @@ esac
 		t.Fatal(err)
 	}
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := exec.Command(filepath.Join(path, "make"), "ownerchannel-build")
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, "ownerchannel-build")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "PATH="+path, "LOG="+log)
 	out, err := cmd.CombinedOutput()
@@ -1621,7 +1621,7 @@ esac
 		t.Fatal(err)
 	}
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := exec.Command(filepath.Join(path, "make"), "test-ownerchannel")
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, "test-ownerchannel")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix)
 	out, err := cmd.CombinedOutput()

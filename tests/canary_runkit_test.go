@@ -137,7 +137,7 @@ func canaryScript(t *testing.T, args ...string) (string, int) {
 			t.Fatal(err)
 		}
 	}
-	stub := "#!/bin/sh\necho \"$0 $*\" >>'" + calls + "'\nexit 97\n"
+	stub := testShebang + "echo \"$0 $*\" >>'" + calls + "'\nexit 97\n"
 	for _, name := range canaryStubTools {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
@@ -150,7 +150,7 @@ func canaryScript(t *testing.T, args ...string) (string, int) {
 	}
 	before := canaryTree(t, dir)
 
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(t), canaryRunScript)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), canaryRunScript)}, args...)...)
 	cmd.Dir = work
 	cmd.Env = []string{"PATH=" + bin, "HOME=" + home, "XDG_RUNTIME_DIR=" + filepath.Join(dir, "run")}
 	cmd.Stdin = strings.NewReader("")
@@ -446,7 +446,7 @@ func TestCanaryRunKitScriptIsPlainShell(t *testing.T) {
 func canaryPlainShell(t *testing.T, rel string, runnable bool) {
 	t.Helper()
 	path := filepath.Join(root(t), rel)
-	if out, err := exec.Command("/bin/sh", "-n", path).CombinedOutput(); err != nil {
+	if out, err := exec.Command(testShPath, "-n", path).CombinedOutput(); err != nil {
 		t.Fatalf("sh -n %s: %v\n%s", rel, err, out)
 	}
 	data, err := os.ReadFile(path)
@@ -1642,7 +1642,7 @@ func startCanaryKeyWait(t *testing.T) *canaryKeyWait {
 // collected.
 func startCanaryKit(t *testing.T, rel, dir string, env []string, args ...string) *canaryKeyWait {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(t), rel)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), rel)}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
@@ -1844,14 +1844,14 @@ case $line in
   *) exit 1 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ataniq-canary"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ataniq-canary"), []byte(shStub(stub)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(dir, "events.jsonl")
 	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, err := exec.LookPath("sh")
+	path, err := shLookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
 	}
@@ -1921,7 +1921,7 @@ func TestCanaryRunKitStep8ExpectsMirrorInside(t *testing.T) {
 // words. It returns the output without the last line feed.
 func canaryRead(t *testing.T, args ...string) string {
 	t.Helper()
-	path, err := exec.LookPath("sh")
+	path, err := shLookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
 	}
@@ -2502,7 +2502,7 @@ func canaryDef(t *testing.T, script, name string) string {
 // exit with code. It returns the output, then the number of findings.
 func canaryStepPair(t *testing.T, pair string, code int) string {
 	t.Helper()
-	sh, err := exec.LookPath("sh")
+	sh, err := shLookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
 	}
@@ -2510,7 +2510,7 @@ func canaryStepPair(t *testing.T, pair string, code int) string {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	for _, name := range []string{"git", "systemctl"} {
-		canaryWrite(t, bin, name, fmt.Sprintf("#!/bin/sh\nexit %d\n", code))
+		canaryWrite(t, bin, name, fmt.Sprintf(testShebang+"exit %d\n", code))
 		if err := os.Chmod(filepath.Join(bin, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -2641,7 +2641,7 @@ func TestCanaryRunKitHelpersRunByBareName(t *testing.T) {
 			"relative with a dir": {filepath.Dir(runDir), "run/" + c.script},
 		} {
 			t.Run(c.script+" "+how, func(t *testing.T) {
-				cmd := exec.Command("/bin/sh", append([]string{dirAndName[1]}, c.args...)...)
+				cmd := exec.Command(testShPath, append([]string{dirAndName[1]}, c.args...)...)
 				cmd.Dir = dirAndName[0]
 				cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
 				out, _ := cmd.CombinedOutput()
@@ -2731,7 +2731,7 @@ func canaryStubKit(t *testing.T) canaryHelperEnv {
 			t.Fatal(err)
 		}
 	}
-	record := "#!/bin/sh\necho \"$(basename \"$0\") $*\" >>'" + e.calls + "'\n"
+	record := testShebang + "echo \"$(basename \"$0\") $*\" >>'" + e.calls + "'\n"
 	stubs := map[string]string{
 		"ataniq-intake": record + `[ "$1" = init ] || exit 97
 mkdir -p "$3/mirrors"
@@ -2750,7 +2750,7 @@ esac
 			body = record + "exit 97\n"
 		}
 		if name == "ataniq-canary-standin" {
-			body = "#!/bin/sh\n# stand-in stub\n" + record + "exit 97\n"
+			body = testShebang + "# stand-in stub\n" + record + "exit 97\n"
 		}
 		if err := os.WriteFile(filepath.Join(e.bin, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
@@ -2758,7 +2758,7 @@ esac
 	}
 	// A systemctl that records and reports the units in the file "units".
 	units := filepath.Join(dir, "units")
-	sysctl := "#!/bin/sh\necho \"systemctl $*\" >>'" + e.calls + "'\ncase $* in\n  *list-units*) [ -f '" + units + "-fail' ] && exit 1; [ -f '" + units + "' ] && cat '" + units + "'; exit 0 ;;\nesac\nexit 97\n"
+	sysctl := testShebang + "echo \"systemctl $*\" >>'" + e.calls + "'\ncase $* in\n  *list-units*) [ -f '" + units + "-fail' ] && exit 1; [ -f '" + units + "' ] && cat '" + units + "'; exit 0 ;;\nesac\nexit 97\n"
 	if err := os.WriteFile(filepath.Join(e.tools, "systemctl"), []byte(sysctl), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -2770,7 +2770,7 @@ esac
 func (e canaryHelperEnv) run(t *testing.T, rel string, stdin string, args ...string) (string, int) {
 	t.Helper()
 	home := filepath.Join(e.dir, "home")
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(t), rel)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), rel)}, args...)...)
 	cmd.Dir = e.dir
 	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + t.TempDir(), "XDG_RUNTIME_DIR=" + filepath.Join(e.dir, "run")}
 	cmd.Stdin = strings.NewReader(stdin)
@@ -2799,7 +2799,7 @@ func (e canaryHelperEnv) callLines(t *testing.T) []string {
 func (e canaryHelperEnv) pasta(t *testing.T) string {
 	t.Helper()
 	p := filepath.Join(e.dir, "pasta-file")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 97\n"), 0o700); err != nil {
+	if err := os.WriteFile(p, []byte(testShebang+"exit 97\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -3087,7 +3087,7 @@ func TestCanaryRunKitPrepareFailureLeavesNoMarker(t *testing.T) {
 	if err := os.MkdirAll(r, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	failing := "#!/bin/sh\necho \"ataniq-canary $*\" >>'" + e.calls + "'\nexit 1\n"
+	failing := testShebang + "echo \"ataniq-canary $*\" >>'" + e.calls + "'\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(e.bin, "ataniq-canary"), []byte(failing), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -3099,7 +3099,7 @@ func TestCanaryRunKitPrepareFailureLeavesNoMarker(t *testing.T) {
 		t.Error("a failed prepare wrote its marker")
 	}
 	// A digest that is not 64 hex digits is no digest.
-	bad := "#!/bin/sh\necho not-a-digest\n"
+	bad := testShebang + "echo not-a-digest\n"
 	if err := os.WriteFile(filepath.Join(e.bin, "ataniq-canary"), []byte(bad), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -3799,7 +3799,7 @@ func TestCanaryRunKitResetSwapAfterTheSecondCheck(t *testing.T) {
 				return b.String()
 			}
 			before := modes()
-			sysctl := "#!/bin/sh\necho \"systemctl $*\" >>'" + e.calls + "'\n" + c.swap(r, outside) + "exit 0\n"
+			sysctl := testShebang + "echo \"systemctl $*\" >>'" + e.calls + "'\n" + c.swap(r, outside) + "exit 0\n"
 			out, err := canaryTyped(t, scriptCmd, e, r, "reset", func() {
 				tmp := filepath.Join(e.tools, "systemctl.new")
 				if err := os.WriteFile(tmp, []byte(sysctl), 0o700); err != nil {
@@ -3882,9 +3882,9 @@ func TestCanaryRunKitResetSwapDuringTheMakeAgain(t *testing.T) {
 			realMkdir := "PATH=/usr/bin:/bin\n"
 			var stub string
 			if c.after {
-				stub = "#!/bin/sh\n" + realMkdir + "mkdir \"$@\" || exit $?\ncase \" $* \" in *' ./state '*)\n" + c.swap(r, outside) + ";;\nesac\n"
+				stub = testShebang + realMkdir + "mkdir \"$@\" || exit $?\ncase \" $* \" in *' ./state '*)\n" + c.swap(r, outside) + ";;\nesac\n"
 			} else {
-				stub = "#!/bin/sh\n" + realMkdir + "case \" $* \" in *' ./state '*)\n" + c.swap(r, outside) + ";;\nesac\nexec mkdir \"$@\"\n"
+				stub = testShebang + realMkdir + "case \" $* \" in *' ./state '*)\n" + c.swap(r, outside) + ";;\nesac\nexec mkdir \"$@\"\n"
 			}
 			out, err := canaryTyped(t, scriptCmd, e, r, "reset", func() {
 				tmp := filepath.Join(e.tools, "mkdir.new")
@@ -4103,7 +4103,7 @@ fi
 if [ %[3]d -ne 0 ] && [ "$n" -ge %[3]d ]; then exit 20; fi
 exit 0
 `, count, mode, at)
-	if err := os.WriteFile(filepath.Join(bin, "ataniqd"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ataniqd"), []byte(shStub(stub)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return canaryDaemonKit{dir: dir}
@@ -4224,7 +4224,7 @@ func TestCanaryRunKitWaitDefaultsAndVariables(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := newCanaryDaemonKit(t, "up", 0)
-			cmd := exec.Command("/bin/sh", filepath.Join(root(t), canaryRunScript), "--self-test", "wait-daemon")
+			cmd := exec.Command(testShPath, filepath.Join(root(t), canaryRunScript), "--self-test", "wait-daemon")
 			cmd.Dir = k.dir
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + k.dir, env}
 			out, err := cmd.CombinedOutput()
@@ -4240,7 +4240,7 @@ func TestCanaryRunKitWaitDefaultsAndVariables(t *testing.T) {
 	// A real run (and a dry run) does not read them: a bad value there is
 	// not even looked at, so nothing in the environment shortens the wait.
 	k := newCanaryDaemonKit(t, "up", 0)
-	cmd := exec.Command("/bin/sh", filepath.Join(root(t), canaryRunScript), "--pass", "A", "--config", "/nonexistent/sample/canary.json", "--dry")
+	cmd := exec.Command(testShPath, filepath.Join(root(t), canaryRunScript), "--pass", "A", "--config", "/nonexistent/sample/canary.json", "--dry")
 	cmd.Dir = k.dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + k.dir, "CANARY_RUN_WAIT_TRIES=many", "CANARY_RUN_WAIT_INTERVAL=soon", "CANARY_RUN_STATUS_TIMEOUT=soon"}
 	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "CANARY_RUN_") || !strings.Contains(string(out), "every second for up to 60 s") {
@@ -4501,7 +4501,7 @@ func TestCanaryRunKitKeepsTheUnitJournal(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(tools, "journalctl"), []byte("#!/bin/sh\n"+c.stub), 0o700); err != nil {
+			if err := os.WriteFile(filepath.Join(tools, "journalctl"), []byte(testShebang+c.stub), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			for _, tool := range []string{"awk", "date", "sed", "cat", "printf"} {
@@ -4509,7 +4509,7 @@ func TestCanaryRunKitKeepsTheUnitJournal(t *testing.T) {
 					os.Symlink(real, filepath.Join(tools, tool))
 				}
 			}
-			cmd := exec.Command("/bin/sh", filepath.Join(root(t), canaryRunScript), "--self-test", "journal-save", ev, c.start, "ataniq-lead-throwaway-one.service")
+			cmd := exec.Command(testShPath, filepath.Join(root(t), canaryRunScript), "--self-test", "journal-save", ev, c.start, "ataniq-lead-throwaway-one.service")
 			cmd.Dir = dir
 			cmd.Env = []string{"PATH=" + tools, "HOME=" + dir, "CALLS=" + calls}
 			o, err := cmd.CombinedOutput()
@@ -4581,7 +4581,7 @@ case $line in
   *) exit 1 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ataniq-canary"), []byte(stub), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "ataniq-canary"), []byte(shStub(stub)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	count := func(lines []string, pairs ...string) string {
@@ -4616,7 +4616,7 @@ esac
 // canaryCount runs the count-lines test entry in the folder work.
 func canaryCount(t *testing.T, work, home string, args ...string) string {
 	t.Helper()
-	path, err := exec.LookPath("sh")
+	path, err := shLookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
 	}
@@ -4860,7 +4860,7 @@ func TestCanaryRunKitStepsWatchWhatTheOwnerDoes(t *testing.T) {
 func canaryRunWith(t *testing.T, stdin string, args ...string) (string, int) {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(t), canaryRunScript), "--self-test"}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), canaryRunScript), "--self-test"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
 	cmd.Stdin = strings.NewReader(stdin)
@@ -5061,7 +5061,7 @@ func TestCanaryRunKitAnswerRecordsHintOrTyped(t *testing.T) {
 			b.WriteString(canaryDef(t, script, name))
 		}
 		b.WriteString("ask_path 'Lead: the path of the report' unit-report\necho \"got=$ANSWER from=$ANSWER_SRC\"\n")
-		cmd := exec.Command("/bin/sh", "-c", b.String())
+		cmd := exec.Command(testShPath, "-c", b.String())
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
 		cmd.Stdin = strings.NewReader(c.stdin)
@@ -5191,7 +5191,7 @@ func newCanaryFilesKit(t *testing.T) canaryFilesKit {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	stub := "#!/bin/sh\n[ \"$1\" = fields ] && [ \"$2\" = --file ] || exit 97\n[ -f \"$3.fields\" ] || { echo 'not one JSON object' >&2; exit 1; }\ncat \"$3.fields\"\n"
+	stub := testShebang + "[ \"$1\" = fields ] && [ \"$2\" = --file ] || exit 97\n[ -f \"$3.fields\" ] || { echo 'not one JSON object' >&2; exit 1; }\ncat \"$3.fields\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "ataniq-canary"), []byte(stub), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -5514,7 +5514,7 @@ cat '`+p.dir+`/version-extra' 2>/dev/null || :
 
 	// The tools: real ones linked, the rest stubs that record their calls.
 	for _, name := range canaryPFTools {
-		if real, err := exec.LookPath(name); err == nil {
+		if real, err := shLookPath(name); err == nil {
 			if err := os.Symlink(real, filepath.Join(p.tools, name)); err != nil {
 				t.Fatal(err)
 			}
@@ -5543,7 +5543,7 @@ cat '`+p.dir+`/qargi-list'
 // stub writes an executable shell script that records its call.
 func (p *canaryPF) stub(dir, name, body string) {
 	p.t.Helper()
-	text := "#!/bin/sh\necho \"" + name + " $*\" >>'" + p.calls + "'\n" + body
+	text := testShebang + "echo \"" + name + " $*\" >>'" + p.calls + "'\n" + body
 	path := canaryWrite(p.t, dir, name, text)
 	if err := os.Chmod(path, 0o700); err != nil {
 		p.t.Fatal(err)
