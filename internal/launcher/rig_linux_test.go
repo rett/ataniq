@@ -112,14 +112,12 @@ type rig struct {
 
 type rigOption func(*rig)
 
-// noActivation leaves the gate nil, as the command does.
+// noActivation leaves the reader nil.
 func noActivation() rigOption { return func(rg *rig) { rg.cfg.Activation = nil } }
 
 // newRig makes a host, a fake manager and a server over them. The activation
-// gate passes every record unless the option removes it. The rig also holds the
-// activation fixture's reader, with its record of epoch 1 (which the default
-// test lines bind and whose builds are the executables of the host); the
-// server does not call it yet.
+// reader holds the fixture's record of epoch 1, which the default test lines
+// bind; the executables of the host are the ones that record names.
 func newRig(t *testing.T, opts ...rigOption) *rig {
 	t.Helper()
 	tr := newTree(t)
@@ -135,8 +133,9 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	rg.cfg = *tr.config(rg.clock)
 	rg.cfg.Units = rg.units
 	rg.cfg.Peers = rg.peers
-	rg.act = &actReader{state: makeActivation(t, actSpec{}).state()} // not wired yet
-	rg.cfg.Activation = func(launchrec.Verified) error { return nil }
+	rg.act = &actReader{state: makeActivation(t, actSpec{}).state()}
+	rg.cfg.Activation = rg.act.read
+	rg.cfg.SelfSHA256 = testSelfSHA
 	rg.cfg.PeerExe = func(peercred.Peer) (*os.File, error) { return os.Open(rg.peerExe) }
 	rg.cfg.Chown = func(f *os.File, uid, gid int) error {
 		rg.mu.Lock()

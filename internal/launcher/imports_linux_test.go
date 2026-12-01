@@ -20,6 +20,7 @@ const module = "ataniq"
 // the daemon's.
 var closureRepoDeps = []string{
 	"ataniq/cmd/ataniq-launcher",
+	"ataniq/internal/activation",           // the managed activation record, its reader and its checks
 	"ataniq/internal/assignment",           // the types of a launch record (launchrec)
 	"ataniq/internal/assignment/launchrec", // VerifyForStart, VerifyForStop
 	"ataniq/internal/assignment/wire",      // canonical JSON and the home key's reader
@@ -31,6 +32,7 @@ var closureRepoDeps = []string{
 	"ataniq/internal/launcher/brokerwire",  // the broker wire
 	"ataniq/internal/launcher/client",      // the daemon's client (in the closure of ./internal/launcher/...)
 	"ataniq/internal/leadholder/wire",      // the peer file's codec
+	"ataniq/internal/leadrole",             // the project names the activation record's scope holds
 	"ataniq/internal/leadunit",             // Manager, Spec, State, MatchBound
 	"ataniq/internal/leadunit/systemdmgr",  // the system-scope manager
 	"ataniq/internal/peercred",             // the peer of a connection
@@ -228,7 +230,9 @@ func TestImports(t *testing.T) {
 	t.Run("ClientNeverImportsServer", func(t *testing.T) {
 		paths, dirs := closure(t, "", "./internal/launcher/client/")
 		for _, p := range paths {
-			if rel(p) == "internal/launcher" || underFolder(p, "internal/leadunit/systemdmgr") {
+			// The client checks nothing a daemon could vouch for: it never reads
+			// the activation record.
+			if rel(p) == "internal/launcher" || underFolder(p, "internal/leadunit/systemdmgr") || underFolder(p, "internal/activation") {
 				t.Errorf("the client's closure holds %s", p)
 			}
 		}

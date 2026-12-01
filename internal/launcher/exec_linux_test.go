@@ -30,7 +30,7 @@ func TestCheckExecutable(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &Config{Root: tr.root, Layout: tr.lay, Mode: modeRelease}
-			r := checkExecutable(cfg, trust, tr.lay.HolderExe)
+			_, r := checkExecutable(cfg, trust, tr.lay.HolderExe)
 			if name == buildtagstest.Untagged {
 				if r != nil {
 					t.Fatalf("untagged: %v", r)
@@ -57,24 +57,24 @@ func TestCheckExecutable(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := &Config{Root: tr.root, Layout: tr.lay, Mode: modeRelease}
-		if r := checkExecutable(cfg, trust, tr.lay.HolderExe); r != nil {
+		if _, r := checkExecutable(cfg, trust, tr.lay.HolderExe); r != nil {
 			t.Fatal(r)
 		}
 		// Bytes that differ from the pinned ones.
 		tr.write(path.Join(tr.lay.LibDir, tr.lay.HolderExe), "changed", 0o755)
-		if r := checkExecutable(cfg, trust, tr.lay.HolderExe); r == nil || r.Code != brokerwire.CodeDigestMismatch {
+		if _, r := checkExecutable(cfg, trust, tr.lay.HolderExe); r == nil || r.Code != brokerwire.CodeDigestMismatch {
 			t.Errorf("changed bytes: %v", r)
 		}
 		// A group-writable executable, a symlink in its place.
 		tr.install(tr.lay.HolderExe, []byte("holder bytes"))
 		os.Chmod(tr.abs(path.Join(tr.lay.LibDir, tr.lay.HolderExe)), 0o775)
-		if r := checkExecutable(cfg, trust, tr.lay.HolderExe); r == nil || r.Code != brokerwire.CodeTrustRoot {
+		if _, r := checkExecutable(cfg, trust, tr.lay.HolderExe); r == nil || r.Code != brokerwire.CodeTrustRoot {
 			t.Errorf("group-writable: %v", r)
 		}
 		full := tr.abs(path.Join(tr.lay.LibDir, tr.lay.HolderExe))
 		os.Remove(full)
 		os.Symlink(filepath.Join(tr.root, tr.lay.LibDir, tr.lay.ProbeExe), full)
-		if r := checkExecutable(cfg, trust, tr.lay.HolderExe); r == nil || r.Code != brokerwire.CodeTrustRoot {
+		if _, r := checkExecutable(cfg, trust, tr.lay.HolderExe); r == nil || r.Code != brokerwire.CodeTrustRoot {
 			t.Errorf("symlink: %v", r)
 		}
 	})

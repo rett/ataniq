@@ -8,7 +8,7 @@ import (
 	"path"
 	"syscall"
 
-	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/peercred"
@@ -80,11 +80,18 @@ type Config struct {
 	Chown func(f *os.File, uid, gid int) error
 	// GoFiles is the go-file store; nil means the disk store.
 	GoFiles GoFiles
-	// Activation is the activation gate. A nil gate refuses every start with
-	// activation-off. The command passes nil and has no flag or file that
-	// sets it; only a test passes a function. The row launcher-activation
-	// replaces the nil case with the check of N6 3.3.
-	Activation func(launchrec.Verified) error
+	// Activation reads the installed managed activation record: the command
+	// passes activation.Load, which verifies the record's signature against
+	// the root-owned pin itself; a test passes a function returning a State it
+	// built. It is called exactly once by each start-holder and start-workload
+	// and by nothing else, so a stop never consults it. A nil reader refuses
+	// every start with activation-off.
+	Activation func() activation.State
+	// SelfSHA256 is the SHA-256 (64 lower hex digits) of the launcher's own
+	// running executable, which the command takes from the descriptor of its
+	// own tag check. An empty or malformed value is not a New failure (the
+	// stops must work); it refuses every start with build-mismatch.
+	SelfSHA256 string
 }
 
 // ErrConfig is returned by [New] and [Settle] for a Config that is not fit.

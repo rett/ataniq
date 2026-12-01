@@ -4,9 +4,15 @@ import (
 	"bytes"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/buildtags/buildtagstest"
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/peercred"
 )
 
 // digestN is a made-up activation digest: 64 lower hex digits of the digit c.
@@ -31,6 +37,99 @@ func appendRaw(t *testing.T, tr *tree, st *consumedState, r record) {
 	if _, err := f.Write(line); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// offState is the reader's answer when no record is installed.
+func offState() activation.State {
+	return activation.State{Status: activation.Off, Reason: &activation.Error{Reason: activation.ReasonAbsent, Detail: "no managed activation record is installed"}}
+}
+
+// countPeerExe counts the calls of the rig's PeerExe seam.
+func countPeerExe(n *atomic.Int32) rigOption {
+	return func(rg *rig) {
+		old := rg.cfg.PeerExe
+		rg.cfg.PeerExe = func(p peercred.Peer) (*os.File, error) {
+			n.Add(1)
+			return old(p)
+		}
+	}
+}
+
+// refusedAt asserts a refusal with the code whose detail starts with detail.
+func (rg *rig) refusedAt(ok *brokerwire.OK, ref *brokerwire.Refused, code, detail string) {
+	rg.t.Helper()
+	rg.mustRefuse(ok, ref, code)
+	if !strings.HasPrefix(ref.Detail, detail) {
+		rg.t.Errorf("%s: detail %q, want it to start with %q", code, ref.Detail, detail)
+	}
+}
+
+// unchanged asserts that a refused start sent no start, appended no record and
+// left no go-file.
+func (rg *rig) unchanged(before snapshot) {
+	rg.t.Helper()
+	if got := rg.snap(); got != before {
+		rg.t.Errorf("starts and records %+v, were %+v", got, before)
+	}
+	if g := rg.goFiles(); len(g) != 0 {
+		rg.t.Errorf("go-files %v", g)
+	}
+}
+
+// refusedHolder starts the holder of line and asserts a refusal that changed
+// nothing: no start, no append, no go-file and no folder of the launch.
+func (rg *rig) refusedHolder(line string, rec launchrec.Record, code, detail string) {
+	rg.t.Helper()
+	before := rg.snap()
+	ok, ref := rg.startHolder(line)
+	rg.refusedAt(ok, ref, code, detail)
+	rg.unchanged(before)
+	if rg.launchFolderExists(rec) {
+		rg.t.Error("a launch folder exists")
+	}
+}
+
+// refusedWorkload is refusedHolder for the workload of a launch that runs.
+func (rg *rig) refusedWorkload(l started, code, detail string) {
+	rg.t.Helper()
+	before := rg.snap()
+	ok, ref := rg.startWorkload(l.line)
+	rg.refusedAt(ok, ref, code, detail)
+	rg.unchanged(before)
+}
+
+// closeLead fences both names of a running launch, so that the role can start
+// again.
+func (rg *rig) closeLead(l started) {
+	rg.t.Helper()
+	rg.fence(l.line, l.holder)
+	rg.fake.Crash(l.holder)
+	for _, n := range []string{l.holder, l.workload} {
+		ok, ref := rg.fence(l.line, n)
+		rg.mustOK(ok, ref)
+	}
+}
+
+// activationLines returns the epochs of the activation lines of the record.
+func (rg *rig) activationLines() []string {
+	var out []string
+	for _, k := range rg.recordKinds() {
+		if strings.HasPrefix(k, "activation ") {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// ownTag is the build the daemon's peer file is replaced with when a test needs
+// an executable that passes the build rule and is not the fixture's.
+func untaggedBuild(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile(buildtagstest.Fixtures(t)[buildtagstest.Untagged])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func init() {
@@ -121,10 +220,63 @@ func init() {
 			}
 		})
 
+		t.Run("StartAppendsOnce", func(t *testing.T) {
+			rg := newRig(t)
+			var syncs []int // the number of lines of the record at each sync of it
+			old := syncFile
+			syncFile = func(f *os.File) error {
+				if f.Name() == consumedFileName {
+					syncs = append(syncs, len(rg.tree.recordLines()))
+				}
+				return old(f)
+			}
+			t.Cleanup(func() { syncFile = old })
+			l := rg.startLead(1, 'a')
+			kinds := rg.recordKinds()
+			if len(kinds) < 2 || kinds[0] != "activation 1" || kinds[1] != "consumed" {
+				t.Fatalf("the first start wrote %q", kinds)
+			}
+			// The record was synced with the activation line as its last line
+			// (line 2) before the consumed line (line 3) was written and synced.
+			at := map[int]int{}
+			for i, n := range syncs {
+				if _, ok := at[n]; !ok {
+					at[n] = i
+				}
+			}
+			if _, ok := at[2]; !ok || at[3] <= at[2] {
+				t.Errorf("syncs at line counts %v", syncs)
+			}
+			// A second start under the same record appends none.
+			rg.closeLead(l)
+			rg.startLead(2, 'b')
+			if got := strings.Join(rg.activationLines(), "|"); got != "activation 1" {
+				t.Errorf("activation records %q", got)
+			}
+		})
+
+		t.Run("LaterLowerLineIsRecordRollback", func(t *testing.T) {
+			rg := newRig(t)
+			l := rg.startLead(1, 'a')
+			rg.closeLead(l)
+			rg.srv.Close()
+			st, err := replay([]byte(readFile(t, rg.tree.recordPath())))
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendRaw(t, rg.tree, st, &activationRec{Digest: digestN('2'), Epoch: 1})
+			rg.start()
+			if deg, _ := rg.srv.Degraded(); !deg {
+				t.Fatal("the record is not degraded")
+			}
+			next, rec := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+			rg.refusedHolder(next, rec, brokerwire.CodeRecordRollback, "")
+		})
+
 		t.Run("SettleIgnoresIt", func(t *testing.T) {
 			rg := newRig(t)
 			rg.seed(func(c *consumedStore) {
-				if err := c.noteActivation(3, digestN('1')); err != nil {
+				if err := c.noteActivation(1, makeActivation(t, actSpec{}).digest); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -156,3 +308,9 @@ func init() {
 		})
 	})
 }
+
+// atomicCount is a counter a test seam may bump from the server's goroutine.
+type atomicCount struct{ n atomic.Int32 }
+
+func (c *atomicCount) get() int  { return int(c.n.Load()) }
+func (c *atomicCount) set(v int) { c.n.Store(int32(v)) }

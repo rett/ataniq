@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/buildtags/buildtagstest"
@@ -40,9 +41,8 @@ func init() {
 				rg.cfg.Activation = nil
 				rg.start()
 			}},
-			{name: "an activation check that says no", code: brokerwire.CodeActivationOff, setup: func(rg *rig) {
-				rg.cfg.Activation = func(launchrec.Verified) error { return os.ErrPermission }
-				rg.start()
+			{name: "an activation record that is not installed", code: brokerwire.CodeActivationOff, setup: func(rg *rig) {
+				rg.act.set(activation.State{Status: activation.Off, Reason: &activation.Error{Reason: activation.ReasonAbsent}})
 			}},
 			{name: "unknown project", code: brokerwire.CodeUnknownProject, setup: func(rg *rig) {
 				rg.tree.writeProjects(strings.Replace(rg.tree.projectsText(), "project=p ", "project=q ", 1))
@@ -272,10 +272,10 @@ func init() {
 			t.Fatalf("%+v", specs)
 		}
 		ls := rg3.recordKinds()
-		if !strings.HasPrefix(ls[4], "consumed") {
+		if !strings.HasPrefix(ls[5], "consumed") {
 			t.Errorf("records %q", ls)
 		}
-		cons, _ := decodeRecord([]byte(rg3.tree.recordLines()[5]))
+		cons, _ := decodeRecord([]byte(rg3.tree.recordLines()[6]))
 		if c := cons.(*consumedRec); c.Parent == nil || c.Parent.Intent != hexOf('a', 32) || c.Parent.RoleEpoch != 1 || c.Role != "p/coord/f" {
 			t.Errorf("coordinator's consumed record %+v", c)
 		}
@@ -307,13 +307,15 @@ func init() {
 	addCase("policy", "IncarnationFromInstanceFile", func(t *testing.T) {
 		rg := newRig(t)
 		other := hexOf('c', 32)
-		line, rec := testRecord(t, recOpts{incarn: other})
+		line, rec := testRecord(t, recOpts{incarn: other, act: actFor(1, other)})
 		before := rg.snap()
 		ok, ref := rg.startHolder(line)
 		rg.mustRefuse(ok, ref, brokerwire.CodeForeignInstance)
 		rg.nothingHappened(before, rec)
-		// Root changes the instance file; the same record is now this daemon's.
+		// Root changes the instance file, and the owner signs the activation
+		// record of that incarnation; the same line is now this daemon's.
 		rg.tree.writeInstance(rg.tree.instanceWith("incarnation", other))
+		rg.useActivation(actFor(1, other))
 		ok, ref = rg.startHolder(line)
 		rg.mustOK(ok, ref)
 		// A record of the old incarnation is now foreign.
@@ -416,12 +418,14 @@ func init() {
 		}
 		// An untagged build, pinned, passes in all three places.
 		rg := newRig(t)
+		untagged := read(buildtagstest.Untagged)
 		for _, name := range []string{"ataniq-holder", "ataniq-probe"} {
-			rg.tree.install(name, read(buildtagstest.Untagged))
+			rg.tree.install(name, untagged)
 		}
-		if err := os.WriteFile(rg.peerExe, read(buildtagstest.Untagged), 0o755); err != nil {
+		if err := os.WriteFile(rg.peerExe, untagged, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		rg.useActivation(actSpec{holder: untagged, starter: untagged, daemon: untagged})
 		rg.startLead(1, 'a')
 	})
 

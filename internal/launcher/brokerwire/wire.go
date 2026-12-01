@@ -89,8 +89,23 @@ const (
 	CodeNameMismatch    = "name-mismatch"
 	CodeDecisionMissing = "decision-missing"
 
-	// CodeActivationOff: the activation check is not built, so no unit starts.
+	// CodeActivationOff: no managed activation record is installed (or the
+	// launcher has no reader of it, or its layout names another record), so no
+	// unit starts. It is the daemon's own word of N6 3.2.
 	CodeActivationOff = "activation-off"
+	// CodeActivationInvalid: the installed record, its signature or its pin is
+	// damaged or untrusted, or its epoch is lower than the highest one the
+	// launcher accepted, or reuses it.
+	CodeActivationInvalid = "activation-invalid"
+	// CodeActivationMismatch: the record does not match the launch: another
+	// instance, a home or project outside its scope, or a launch record that
+	// binds another activation digest than the installed one.
+	CodeActivationMismatch = "activation-mismatch"
+	// CodeBuildMismatch: an executable the start involves (the peer daemon's,
+	// the launcher's own, the holder's or the starter's) does not hash to the
+	// build the activation record names. It is distinct from digest-mismatch,
+	// which is the trust root's digest file.
+	CodeBuildMismatch = "build-mismatch"
 	// CodeTrustRoot: a path of root's trust root fails its rules.
 	CodeTrustRoot = "trust-root"
 	// CodeUnknownProject: the record's project is not in root's projects file.
@@ -154,7 +169,8 @@ func Codes() []string {
 	return []string{
 		CodeMalformed, CodeBadSignature, CodeForeignLog, CodeForeignInstance, CodeOtherBoot, CodeExpired,
 		CodeNameMismatch, CodeDecisionMissing,
-		CodeActivationOff, CodeTrustRoot, CodeUnknownProject, CodeSupervisorRefused, CodeDigestMismatch,
+		CodeActivationOff, CodeActivationInvalid, CodeActivationMismatch, CodeBuildMismatch,
+		CodeTrustRoot, CodeUnknownProject, CodeSupervisorRefused, CodeDigestMismatch,
 		CodeTaggedExecutable, CodeDevResidue, CodeLayoutMismatch, CodeNameUsed, CodeNameCollision,
 		CodeOpenPredecessor, CodeParentNotLive, CodeNotNewest, CodeWorkloadSent, CodeHolderNotLive,
 		CodeGoFilePresent, CodeFolderExists, CodePtyLost, CodeRecordRollback, CodeNotConsumed, CodeNotSent,

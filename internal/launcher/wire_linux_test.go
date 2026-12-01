@@ -21,7 +21,7 @@ import (
 // sectionThreeCodes is the closed list of refusal codes as the design writes it.
 var sectionThreeCodes = []string{
 	"malformed", "bad-signature", "foreign-log", "foreign-instance", "other-boot", "expired", "name-mismatch", "decision-missing",
-	"activation-off", "trust-root", "unknown-project", "supervisor-refused", "digest-mismatch", "tagged-executable", "dev-residue",
+	"activation-off", "activation-invalid", "activation-mismatch", "build-mismatch", "trust-root", "unknown-project", "supervisor-refused", "digest-mismatch", "tagged-executable", "dev-residue",
 	"layout-mismatch", "name-used", "name-collision", "open-predecessor", "parent-not-live", "not-newest", "workload-sent",
 	"holder-not-live", "go-file-present", "folder-exists", "pty-lost", "record-rollback", "not-consumed", "not-sent", "not-observed",
 	"invocation-changed", "unbound", "not-loaded", "still-open", "unavailable", "start-lost",
