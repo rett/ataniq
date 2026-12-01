@@ -31,8 +31,10 @@
 // and the control group; without it by the bound the role is unknown. Stop
 // never signals a unit that is not ours, and never types into a session. A
 // unit of ours that the record does not name is signalled only when its epoch
-// is older than the registry's: that is a start request that landed late, and
-// epochs only grow, so it cannot be newer work.
+// is older than the registry's and its epoch and intent are a launch the
+// registry recorded and left pending or abandoned: that is a start request that
+// landed late, after its reply was lost. A unit of an older epoch with an intent
+// the registry never recorded is never signalled.
 //
 // Reconcile compares the registry with the manager for every role the daemon
 // runs. It starts nothing and signals nothing, ever. It adopts a running unit
@@ -172,8 +174,10 @@
 //     when the boot changed (the next bullet); a unit that lands afterwards is
 //     stale, is reported by Reconcile, and Reconcile never signals it. An
 //     explicit Stop does: it ends a stale unit of ours that has the
-//     record's epoch and intent or an older epoch, which is the owner's way
-//     out when the window did not hold.
+//     record's epoch and intent, or an older epoch whose launch the registry
+//     recorded and left pending or abandoned, which is the owner's way out when
+//     the window did not hold. A unit of an older epoch with an intent the
+//     registry never recorded gets no signal.
 //   - A launch intent carries the boot identity. Every launch journals the boot
 //     identity the manager reported before the intent
 //     ([leadregistry.Registry.BeginLaunchWith]), and the intent uses it for
@@ -230,9 +234,11 @@
 // one per user by assumption; nothing in this package enforces that (the
 // daemon's own lock is another package's). An explicit Stop of a unit of ours
 // with an older epoch than the registry's, which is how a start request that
-// landed late is ended, therefore assumes one installation: with a second one a
-// running unit of the other installation can look like such a stale unit, and
-// Stop would signal it. The behaviour is as described; it is a limit, not a
+// landed late is ended, signals it only when its epoch and intent are a launch
+// this registry recorded as pending or abandoned. A second installation
+// therefore looks like a stale unit only if its epoch and intent happen to be
+// ones this registry recorded, which random intents make negligible; the
+// description is still not proof of origin, so the behaviour is a limit, not a
 // guard.
 //
 // # Status

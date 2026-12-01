@@ -1534,10 +1534,12 @@ early or hold it open; the margin covers a small step only.
 
 The **stale-unit path** is what handles a late landing. Reconcile reports a
 unit of ours that landed after its intent was abandoned, and never signals it.
-An explicit stop ends a unit of ours that has the record's epoch and intent or
-an older epoch, since epochs only grow and an older one cannot be newer work.
-A unit of a newer epoch, of the same epoch with another intent, or that is not
-ours is never signalled.
+An explicit stop ends a unit of ours that has the record's epoch and intent, or
+an older epoch whose launch the registry recorded and left pending or abandoned
+(a start whose reply was lost). A unit of an older epoch with an intent the
+registry never recorded is shown `unknown` (`stale-unit`) and gets no signal,
+and neither does a unit of a newer epoch, of the same epoch with another intent,
+or that is not ours.
 
 A request of an abandoned launch can also land after the timer has settled the
 role to `stopped`. Until then the role is not told of it: the list shows the
