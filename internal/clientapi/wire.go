@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -156,6 +158,9 @@ type HelloResult struct {
 	Mutations bool `json:"mutations"`
 	// Version is the daemon's version string.
 	Version string `json:"version"`
+	// DevLaunch is present only on a daemon built for the dev launch mode, and
+	// never on a release daemon. See [DevLaunch].
+	DevLaunch *DevLaunch `json:"dev_launch,omitempty"`
 }
 
 // TargetCapabilities maps each visible target ID to the operations the
@@ -425,6 +430,9 @@ type StatusResult struct {
 	// Leads are the entries the registry holds: leads, the supervisor and
 	// coordinators, told apart by their Kind.
 	Leads []LeadStatus `json:"leads"`
+	// DevLaunch is present only on a daemon built for the dev launch mode, and
+	// never on a release daemon. See [DevLaunch].
+	DevLaunch *DevLaunch `json:"dev_launch,omitempty"`
 }
 
 // Handler supplies the scratch inventory for the local version 1 listener.
@@ -603,4 +611,212 @@ func pairedSurrogates(raw []byte) bool {
 		}
 		raw = raw[6:]
 	}
+}
+
+// DevLaunch is the banner of a daemon in the dev launch mode: the waiver that
+// stands in for the signed go on a scratch machine, as the daemon read it when
+// it started. It is the `dev_launch` member of the hello and the status result.
+//
+// It is set only by a daemon built with the dev launch tag, from its verified
+// waiver; a release daemon never sets it. A client that shows a daemon's state
+// shows it whenever it is present and cannot hide it. A client that decodes
+// the member decodes it strictly: a member that is malformed in any way fails
+// the whole call, so a malformed banner is never dropped. The waiver's reason
+// text is not on the wire; it is in the daemon's log line only.
+//
+// The methods are on this type and never on the two results: the console's
+// client embeds [HelloResult] in a type of its own and decodes it through a
+// method it would otherwise promote.
+type DevLaunch struct {
+	// WaiverSHA256 is the waiver's digest: exactly 64 lower-case hex digits.
+	WaiverSHA256 string
+	// Words is the digest as the owner reads it: exactly eight words, one space
+	// between them, each 1 to 16 bytes of a-z.
+	Words string
+	// NotAfter is when the waiver ends: in UTC, a whole second. On the wire it
+	// is the 20 bytes YYYY-MM-DDTHH:MM:SSZ.
+	NotAfter time.Time
+	// Epoch is the waiver's activation epoch, at least 1.
+	Epoch uint64
+	// Projects are the projects the waiver covers: 1 to 64 names, sorted in
+	// byte order, none twice, each the grammar of a project name (1 to 63 bytes
+	// of a-z, 0-9 and hyphen, not starting or ending with a hyphen).
+	Projects []string
+}
+
+// The limits and the layout of the banner.
+const (
+	devLaunchWords       = 8
+	devLaunchWordMax     = 16
+	devLaunchProjectsMax = 64
+	devLaunchProjectMax  = 63
+	devLaunchTimeLayout  = "2006-01-02T15:04:05Z"
+	devLaunchTimeLen     = len(devLaunchTimeLayout)
+)
+
+// The fixed texts of a refusal. They name the member and the rule, never a
+// value.
+var (
+	errDevLaunchObject   = errors.New("clientapi: dev_launch: expected one object with exactly the members waiver_sha256, words, not_after, epoch and projects, each once")
+	errDevLaunchDigest   = errors.New("clientapi: dev_launch.waiver_sha256: expected 64 lower-case hex digits")
+	errDevLaunchWords    = errors.New("clientapi: dev_launch.words: expected eight words of 1 to 16 letters a-z, one space apart")
+	errDevLaunchNotAfter = errors.New("clientapi: dev_launch.not_after: expected a whole second in UTC, YYYY-MM-DDTHH:MM:SSZ")
+	errDevLaunchEpoch    = errors.New("clientapi: dev_launch.epoch: expected an integer of at least 1")
+	errDevLaunchProjects = errors.New("clientapi: dev_launch.projects: expected 1 to 64 sorted project names with no duplicate")
+)
+
+// Validate checks every rule of the member. Its errors are fixed texts that
+// name the member and the rule and never a value.
+func (d DevLaunch) Validate() error {
+	if len(d.WaiverSHA256) != 64 || !lowerHex(d.WaiverSHA256) {
+		return errDevLaunchDigest
+	}
+	words := strings.Split(d.Words, " ")
+	if len(words) != devLaunchWords {
+		return errDevLaunchWords
+	}
+	for _, w := range words {
+		if len(w) < 1 || len(w) > devLaunchWordMax || !lowerLetters(w) {
+			return errDevLaunchWords
+		}
+	}
+	if d.NotAfter.Location() != time.UTC || d.NotAfter.Nanosecond() != 0 ||
+		len(d.NotAfter.Format(devLaunchTimeLayout)) != devLaunchTimeLen {
+		return errDevLaunchNotAfter
+	}
+	if d.Epoch < 1 {
+		return errDevLaunchEpoch
+	}
+	if len(d.Projects) < 1 || len(d.Projects) > devLaunchProjectsMax {
+		return errDevLaunchProjects
+	}
+	for i, p := range d.Projects {
+		if !validDevLaunchProject(p) || i > 0 && d.Projects[i-1] >= p {
+			return errDevLaunchProjects
+		}
+	}
+	return nil
+}
+
+// Clone returns a deep copy; nil gives nil.
+func (d *DevLaunch) Clone() *DevLaunch {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	c.Projects = slices.Clone(d.Projects)
+	return &c
+}
+
+// devLaunchWire is the member as it is written, the names and the order of the
+// wire.
+type devLaunchWire struct {
+	WaiverSHA256 string   `json:"waiver_sha256"`
+	Words        string   `json:"words"`
+	NotAfter     string   `json:"not_after"`
+	Epoch        uint64   `json:"epoch"`
+	Projects     []string `json:"projects"`
+}
+
+// MarshalJSON refuses a value that does not [DevLaunch.Validate], so that a
+// server answers "internal" rather than send a malformed banner.
+func (d DevLaunch) MarshalJSON() ([]byte, error) {
+	if err := d.Validate(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(devLaunchWire{
+		WaiverSHA256: d.WaiverSHA256,
+		Words:        d.Words,
+		NotAfter:     d.NotAfter.Format(devLaunchTimeLayout),
+		Epoch:        d.Epoch,
+		Projects:     d.Projects,
+	})
+}
+
+// UnmarshalJSON reads the member strictly: one object with exactly the five
+// names, spelled exactly, none repeated, none null, each of its JSON type, then
+// [DevLaunch.Validate]. It changes the receiver only when all of that holds.
+func (d *DevLaunch) UnmarshalJSON(raw []byte) error {
+	fields, ok := strictObject(raw, "waiver_sha256", "words", "not_after", "epoch", "projects")
+	if !ok {
+		return errDevLaunchObject
+	}
+	var v DevLaunch
+	var err error
+	if v.WaiverSHA256, ok = strictString(fields["waiver_sha256"]); !ok {
+		return errDevLaunchDigest
+	}
+	if v.Words, ok = strictString(fields["words"]); !ok {
+		return errDevLaunchWords
+	}
+	at, ok := strictString(fields["not_after"])
+	if !ok {
+		return errDevLaunchNotAfter
+	}
+	// time.Parse takes a fraction after the seconds and this layout has none:
+	// the round trip refuses what is not exactly the 20 bytes.
+	if v.NotAfter, err = time.Parse(devLaunchTimeLayout, at); err != nil ||
+		v.NotAfter.Format(devLaunchTimeLayout) != at {
+		return errDevLaunchNotAfter
+	}
+	if v.Epoch, ok = strictUint(fields["epoch"]); !ok {
+		return errDevLaunchEpoch
+	}
+	if raw := fields["projects"]; len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &v.Projects) != nil {
+		return errDevLaunchProjects
+	}
+	if err := v.Validate(); err != nil {
+		return err
+	}
+	*d = v
+	return nil
+}
+
+// strictUint reads a JSON integer written as digits only: no sign, fraction or
+// exponent.
+func strictUint(raw json.RawMessage) (uint64, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || len(raw) > 20 {
+		return 0, false
+	}
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseUint(string(raw), 10, 64)
+	return n, err == nil
+}
+
+func lowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func lowerLetters(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 'a' || c > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// validDevLaunchProject is the grammar of a project name (the lead role's),
+// written out here because this package imports no other package of the module:
+// 1 to 63 bytes of a-z, 0-9 and hyphen, not starting or ending with a hyphen.
+func validDevLaunchProject(p string) bool {
+	if len(p) < 1 || len(p) > devLaunchProjectMax || p[0] == '-' || p[len(p)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
