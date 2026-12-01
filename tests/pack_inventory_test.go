@@ -192,7 +192,7 @@ func validInventoryTag(tag string) bool {
 	const words = "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos " +
 		"386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm " +
 		"unix cgo race gc gccgo ignore"
-	return tag == canaryTag || tag == ownerTag || goReleaseTag.MatchString(tag) || slices.Contains(strings.Fields(words), tag)
+	return tag == canaryTag || tag == ownerTag || tag == devLaunchTag || goReleaseTag.MatchString(tag) || slices.Contains(strings.Fields(words), tag)
 }
 
 // An unselected file has no types. Refuse candidate declarations conservatively,
@@ -264,6 +264,11 @@ func mentions(n ast.Node, name string) bool {
 func (s *inventoryTree) checkUnselected(configs []string) error {
 	for name, src := range s.files {
 		if src.selected {
+			continue
+		}
+		// The go command never selects a testdata folder with ./..., and
+		// builds its programs only by their folder (the buildtags fixture).
+		if slices.Contains(strings.Split(name, "/"), "testdata") {
 			continue
 		}
 		if item := s.untypedItem(path.Dir(name), src.file); item != "" {
