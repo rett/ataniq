@@ -86,6 +86,15 @@ func init() {
 				t.Errorf("record %d: DeriveUnit is %+v (%v)", i+1, u, err)
 			}
 		}
+		// The fixture parses and replays, and its head is the third record's.
+		log, err := launchrec.Replay(want, fxPub(t), fxLedgerHeader(t), fxAt())
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq, hash := log.Head()
+		if seq != 3 || hash != goldenChain[2] {
+			t.Errorf("Head is %d %s, want 3 %s", seq, hash, goldenChain[2])
+		}
 		// The pin file is the fixture key's.
 		pin, err := os.ReadFile("testdata/allowed_signers")
 		if err != nil {

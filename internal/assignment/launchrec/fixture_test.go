@@ -292,3 +292,6 @@ func writeFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// readGolden returns the fixture log file.
+func readGolden() ([]byte, error) { return os.ReadFile(filepath.Join("testdata", "launches.v1.jsonl")) }
