@@ -40,6 +40,11 @@ func TestStartArgvGolden(t *testing.T) {
 		}
 		mustEqual(t, got, want)
 	})
+	t.Run("SeparateUIDs", testSeparateUIDs)
+	t.Run("PrivateHandoff", testPrivateHandoff)
+	t.Run("NoLegacyListeners", testNoLegacyListeners)
+	t.Run("GoFileCondition", testGoFileCondition)
+	t.Run("WorkloadBoundToHolder", testWorkloadBoundToHolder)
 	t.Run("BoundSpecScopeChecked", testBoundSpecScopeChecked)
 }
 
