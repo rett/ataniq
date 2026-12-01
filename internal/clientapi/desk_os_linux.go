@@ -1,3 +1,5 @@
+//go:build linux
+
 package clientapi
 
 import (
@@ -39,6 +41,7 @@ type deskSys interface {
 	// effective user, for the socket-activation variables.
 	LookupEnv(key string) (string, bool)
 	Getpid() int
+	Geteuid() uint32
 	// FstatFD is fstat of a descriptor.
 	FstatFD(fd int) (statInfo, error)
 	// SockInt is getsockopt of an integer option at SOL_SOCKET.
@@ -88,6 +91,7 @@ func statOf(sys any) (statInfo, error) {
 
 func (realSys) LookupEnv(key string) (string, bool) { return os.LookupEnv(key) }
 func (realSys) Getpid() int                         { return os.Getpid() }
+func (realSys) Geteuid() uint32                     { return uint32(os.Geteuid()) }
 
 func (realSys) FstatFD(fd int) (statInfo, error) {
 	var st unix.Stat_t

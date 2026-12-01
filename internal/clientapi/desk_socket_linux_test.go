@@ -1,6 +1,9 @@
 package clientapi
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -12,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/peercred"
 )
 
 const (
@@ -35,6 +40,9 @@ type fakeSockSys struct {
 	nameErr  error
 	nodes    map[string]statInfo
 	file     *os.File // what NewFile returns
+	// files, when set, answers the open and the stat of the map file and the
+	// lstat of every path that nodes does not name.
+	files *fakeDeskSys
 
 	newFiles  int
 	listeners int
@@ -96,8 +104,18 @@ func (s *fakeSockSys) SockName(fd int) (string, error) {
 	return s.name, s.nameErr
 }
 
+func (s *fakeSockSys) StatFile(f *os.File) (statInfo, error) {
+	if s.files != nil {
+		return s.files.StatFile(f)
+	}
+	return s.realSys.StatFile(f)
+}
+
 func (s *fakeSockSys) Lstat(path string) (statInfo, error) {
 	st, ok := s.nodes[path]
+	if !ok && s.files != nil {
+		return s.files.Lstat(path)
+	}
 	if !ok {
 		return statInfo{}, &os.PathError{Op: "lstat", Path: path, Err: unix.ENOENT}
 	}
@@ -402,42 +420,65 @@ func testNeverBindsOrUnlinks(t *testing.T) {
 	}
 	t.Cleanup(func() { f.Close() })
 
-	// The real file-listener half of the seam; the stat half reports what
-	// the system manager's layout would show, root ownership included. The
+	// The real file-listener half of the seam; the stat half reports what the
+	// system manager's layout would show, root ownership included. The
 	// descriptor's own answers are the real ones.
+	mapPath := writeDeskMap(t, deskLineOwner)
 	sys := &realFileSys{fakeDeskSys: newFakeDeskSys(testDeskGID), f: f, pid: os.Getpid()}
 	sys.fixes[path] = modeFix(unix.S_IFSOCK | 0o660)
 	sys.fixes[dir] = modeFix(unix.S_IFDIR | 0o750)
-	got, err := takeDeskSocket(sys, deskFDName, path, testDeskGID)
+	sys.fixes[mapPath] = gidFix(testDaemonGID)
+	gate := &fakeGate{}
+	var logs closeLog
+	d, err := listenDesk(sys, &n4Handler{}, ManagedOptions{Gate: gate, OnClose: logs.add}, DeskOptions{
+		Authority: testAuthority, MapPath: mapPath, DaemonGID: testDaemonGID, SocketPath: path, DeskGID: testDeskGID,
+		Peer: &peercred.Fake{Cred: peercred.Cred{UID: 1001}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := got.(*net.UnixListener); !ok {
-		t.Fatalf("listener is a %T", got)
+	if _, ok := d.l.(*net.UnixListener); !ok {
+		t.Fatalf("listener is a %T", d.l)
 	}
 	if err := f.Close(); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("the file handed to the seam was not closed: %v", err)
 	}
 
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		if c, err := got.Accept(); err == nil {
-			accepted <- c
-		}
-	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- d.Serve(ctx) }()
 	c, err := net.DialTimeout("unix", path, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	select {
-	case sc := <-accepted:
-		sc.Close()
-	case <-time.After(5 * time.Second):
-		t.Fatal("no connection accepted")
-	}
-	if err := got.Close(); err != nil {
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write([]byte(openControl + "\n")); err != nil {
 		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	var resp Response
+	if err != nil || json.Unmarshal(line, &resp) != nil || !resp.OK {
+		t.Fatalf("open response = %q, %v", line, err)
+	}
+	if got := gate.opened(); len(got) != 1 || got[0].p != (Principal{Issuer: testAuthority, ClientID: "desk:owner"}) {
+		t.Fatalf("gate opens = %+v", got)
+	}
+	for i := 0; i < 2; i++ {
+		d.Close()
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("Serve = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after Close")
+	}
+	d.Close()
+	if recs := logs.all(); len(recs) != 1 || recs[0].kind != KindControl {
+		t.Fatalf("OnClose calls = %+v", recs)
 	}
 	if fi, err := os.Lstat(path); err != nil || fi.Mode().Type() != os.ModeSocket {
 		t.Fatalf("the socket path is gone after Close: %v", err)
@@ -457,8 +498,9 @@ func (s *realFileSys) LookupEnv(k string) (string, bool) {
 	v, ok := map[string]string{"LISTEN_PID": strconv.Itoa(s.pid), "LISTEN_FDS": "1", "LISTEN_FDNAMES": deskFDName}[k]
 	return v, ok
 }
-func (s *realFileSys) Getpid() int { return s.pid }
-func (s *realFileSys) realFD() int { return int(s.f.Fd()) }
+func (s *realFileSys) Getpid() int     { return s.pid }
+func (s *realFileSys) Geteuid() uint32 { return 4300 }
+func (s *realFileSys) realFD() int     { return int(s.f.Fd()) }
 func (s *realFileSys) FstatFD(fd int) (statInfo, error) {
 	return s.fakeDeskSys.realSys.FstatFD(s.realFD())
 }

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/peercred"
 )
 
 // Test accounts of the desk tests: small fixed IDs, none of them real.
@@ -118,7 +120,46 @@ func testN4DeskIngress(t *testing.T) {
 				t.Fatalf("a map line with UID 0 gave %d entries, %v", m.Len(), err)
 			}
 		})
+		t.Run("peer", func(t *testing.T) {
+			h := startDesk(t, deskCfg{})
+			h.wantRefused(h.connect(0), 0, "root")
+		})
 	})
+	t.Run("PeerErrorRefused", func(t *testing.T) {
+		for name, err := range map[string]error{"no pidfd": peercred.ErrNoPidfd, "not unix": peercred.ErrNotUnix} {
+			t.Run(name, func(t *testing.T) {
+				h := startDesk(t, deskCfg{})
+				h.reader.fail(err)
+				h.wantRefused(h.connect(uidOwner), 0, "peer-error")
+			})
+		}
+	})
+	t.Run("LeadUIDRefused", func(t *testing.T) {
+		testServiceUIDRefused(t, ServiceLead, "service:lead", []uint32{uidLead}, true)
+	})
+	t.Run("HolderUIDRefused", func(t *testing.T) {
+		testServiceUIDRefused(t, ServiceHolder, "service:holder", []uint32{uidHolder}, true)
+	})
+	t.Run("HomeUIDRefused", func(t *testing.T) {
+		testServiceUIDRefused(t, ServiceHome, "service:home", []uint32{uidHome}, true)
+	})
+	t.Run("WorkloadUIDRefused", func(t *testing.T) {
+		testServiceUIDRefused(t, ServiceWorkload, "service:workload", []uint32{uidWorkload, uidWorkload + 1}, true)
+	})
+	t.Run("DaemonUIDRefused", func(t *testing.T) {
+		// ServiceUIDs is empty: the effective UID is a daemon all the same.
+		testServiceUIDRefused(t, ServiceDaemon, "service:daemon", []uint32{testEUID}, false)
+	})
+	t.Run("UnknownUIDRefused", func(t *testing.T) {
+		h := startDesk(t, deskCfg{service: map[uint32]string{uidLead: ServiceLead}})
+		h.wantRefused(h.connect(uidStranger), uidStranger, "unmapped")
+	})
+	t.Run("V1Refused", testV1Refused)
+	t.Run("PrincipalFromMap", testPrincipalFromMap)
+	t.Run("IssuerIsInstanceAuthority", testIssuerIsInstanceAuthority)
+	t.Run("MapNamingServiceUIDRefused", testMapNamingServiceUIDRefused)
+	t.Run("ConfigRefused", testDeskConfigRefused)
+	t.Run("ServeEndsWithContext", testServeEndsWithContext)
 }
 
 func testMapModeIs0640(t *testing.T) {

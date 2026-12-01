@@ -1,3 +1,5 @@
+//go:build linux
+
 package clientapi
 
 import (
@@ -8,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/peercred"
 )
 
 // The desk's local socket is made by the system manager, not by the daemon:
@@ -189,4 +193,133 @@ func takeDeskSocket(sys deskSys, name, socketPath string, deskGID uint32) (net.L
 		return nil, fmt.Errorf("clientapi: the inherited descriptor is not a usable listener: %w", err)
 	}
 	return l, nil
+}
+
+// The roles of the accounts that the daemon refuses at the desk, besides root:
+// the daemon's own account, the home account, the holder, a project's workload
+// account, and any other account that runs lead processes.
+const (
+	ServiceDaemon   = "daemon"
+	ServiceHome     = "home"
+	ServiceHolder   = "holder"
+	ServiceWorkload = "workload"
+	ServiceLead     = "lead"
+)
+
+func validServiceRole(role string) bool {
+	switch role {
+	case ServiceDaemon, ServiceHome, ServiceHolder, ServiceWorkload, ServiceLead:
+		return true
+	}
+	return false
+}
+
+// DeskOptions configure [ListenDesk]. There is no bind path: the desk socket
+// is made by the system manager and only inherited.
+type DeskOptions struct {
+	// Authority is the instance authority, exactly 64 lower-case hex digits.
+	// It is the Issuer of every desk principal, and the only source of an
+	// issuer: the map file carries none.
+	Authority string
+	// MapPath is the root-owned desk principal map, such as the host's
+	// /etc/ataniq/desks, and DaemonGID the group it must have.
+	MapPath   string
+	DaemonGID uint32
+	// SocketPath is the path of the desk socket that the system manager
+	// made, folder plus "desk.sock", and DeskGID the group that owns it and
+	// its folder.
+	SocketPath string
+	DeskGID    uint32
+	// ServiceUIDs maps the UID of every account of the managed layout that
+	// must never be admitted as a desk to its role, one of [ServiceDaemon],
+	// [ServiceHome], [ServiceHolder], [ServiceWorkload] and [ServiceLead]
+	// (any account that runs lead processes besides the workload accounts).
+	// The process's own effective UID is always a daemon, listed or not. A
+	// map entry that names any of these UIDs, or UID 0, refuses the listener.
+	ServiceUIDs map[uint32]string
+	// Peer reads each peer's credentials; nil means [peercred.New], which
+	// refuses a kernel without a pidfd.
+	Peer peercred.Reader
+	// OnRefused, when set, is called for each refused connection with the
+	// peer's UID (0 when it could not be read) and the reason: "peer-error",
+	// "root", "service:" and the role, or "unmapped". It runs in the accept
+	// loop; a panic in it is dropped.
+	OnRefused func(uid uint32, reason string)
+}
+
+// validAuthority reports whether s is exactly 64 lower-case hex digits.
+func validAuthority(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ListenDesk serves the desk's local ingress: the socket that the system
+// manager made and passed in under the name "ataniq-desk" (see the Desk
+// ingress section of the package documentation). It reads the desk principal
+// map once, takes and checks the inherited descriptor, and returns a listener
+// that has not accepted anything yet; [DeskListener.Serve] does. It never
+// binds, creates, changes or removes a file, never starts a managed lead, and
+// leaves the activation variables in the environment.
+//
+// It refuses a nil handler, a gate that is nil (desk streams always have
+// kinds), a ResolvePrincipal in mopts (the listener supplies it), an
+// authority that is not 64 lower-case hex digits, a role of ServiceUIDs that
+// is not in the closed set, and a map entry whose UID is 0, the process's
+// effective UID or a key of ServiceUIDs. A map with no entry is
+// [ErrNoDesks]. Nothing is made when it refuses.
+func ListenDesk(h ManagedHandler, mopts ManagedOptions, opts DeskOptions) (*DeskListener, error) {
+	return listenDesk(realSys{}, h, mopts, opts)
+}
+
+func listenDesk(sys deskSys, h ManagedHandler, mopts ManagedOptions, opts DeskOptions) (*DeskListener, error) {
+	switch {
+	case h == nil:
+		return nil, errors.New("clientapi: the desk listener needs a handler")
+	case mopts.ResolvePrincipal != nil:
+		return nil, errors.New("clientapi: the desk listener supplies ResolvePrincipal itself")
+	case mopts.Gate == nil:
+		return nil, errors.New("clientapi: the desk listener needs a control gate")
+	case !validAuthority(opts.Authority):
+		return nil, errors.New("clientapi: the authority is not 64 lower-case hex digits")
+	}
+	service := map[uint32]string{}
+	for uid, role := range opts.ServiceUIDs {
+		if !validServiceRole(role) {
+			return nil, fmt.Errorf("clientapi: the service role %q of UID %d is not known", role, uid)
+		}
+		service[uid] = role
+	}
+	euid := sys.Geteuid()
+	service[euid] = ServiceDaemon
+	dm, err := readDeskMap(sys, opts.MapPath, opts.DaemonGID)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range dm.entries {
+		if e.UID == 0 {
+			return nil, errors.New("clientapi: the desk map names UID 0")
+		}
+		if role, ok := service[e.UID]; ok {
+			return nil, fmt.Errorf("clientapi: the desk map names UID %d, which is a %s account", e.UID, role)
+		}
+	}
+	l, err := takeDeskSocket(sys, deskFDName, opts.SocketPath, opts.DeskGID)
+	if err != nil {
+		return nil, err
+	}
+	peer := opts.Peer
+	if peer == nil {
+		peer = peercred.New()
+	}
+	d := &DeskListener{l: l, dm: dm, authority: opts.Authority, service: service, peer: peer, onRefused: opts.OnRefused}
+	mopts.ResolvePrincipal = d.resolve
+	d.m = NewManagedServer(h, mopts)
+	return d, nil
 }
