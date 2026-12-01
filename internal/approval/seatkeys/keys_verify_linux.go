@@ -1,4 +1,4 @@
-package ownerjournal
+package seatkeys
 
 import (
 	"errors"
@@ -57,7 +57,7 @@ var verifyKeysAfterHead func()
 // checked), and a check run again afterwards reads the list whole.
 func VerifyKeys(path string) (_ KeysSnapshot, err error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
-		return KeysSnapshot{}, errors.New("ownerjournal: the path must be absolute and clean")
+		return KeysSnapshot{}, errors.New("seatkeys: the path must be absolute and clean")
 	}
 	k := &KeyFile{path: path}
 	defer func() { err = errors.Join(err, k.release()) }()
@@ -71,7 +71,7 @@ func VerifyKeys(path string) (_ KeysSnapshot, err error) {
 	case errors.Is(err, unix.ELOOP):
 		return KeysSnapshot{}, fmt.Errorf("%w: the file is a symbolic link", ErrNotPrivate)
 	case err != nil:
-		return KeysSnapshot{}, fmt.Errorf("ownerjournal: the file of keys: %w", err)
+		return KeysSnapshot{}, fmt.Errorf("seatkeys: the file of keys: %w", err)
 	}
 	k.file = os.NewFile(uintptr(fd), path)
 	if k.identity, err = k.file.Stat(); err != nil {
@@ -111,7 +111,7 @@ func VerifyKeys(path string) (_ KeysSnapshot, err error) {
 		return KeysSnapshot{}, err
 	}
 	if stampOf(info) != stamp {
-		return KeysSnapshot{}, errors.New("ownerjournal: the file of keys changed while it was checked; check it again")
+		return KeysSnapshot{}, errors.New("seatkeys: the file of keys changed while it was checked; check it again")
 	}
 	if err := k.checkPath(); err != nil {
 		return KeysSnapshot{}, err
