@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/deskcontrol"
 )
 
@@ -166,6 +167,45 @@ func init() {
 		}
 		if len(got) != 1 || got[0].CardSHA256 != d {
 			t.Fatalf("the decider got %+v; the seat signed %s", got, d)
+		}
+	})
+
+	// An unlock card lifts the lock it was raised for and no later one: a
+	// lock lifted another way and set again before the decision commits
+	// (the service not hearing of either in time) makes the approval void,
+	// and the desk stays locked.
+	cgCase("UnlockCardLiftsItsOwnLock", func(t *testing.T) {
+		r := newCGRig(t)
+		r.seatUp()
+		if _, code := r.act(ownerwire.ControlActLock, cgOwner, 0); code != "" {
+			t.Fatal(code)
+		}
+		id, code := r.act(ownerwire.ControlActUnlock, cgOwner, 0)
+		if code != "" {
+			t.Fatal(code)
+		}
+		d := r.digest(id)
+		ch, code := r.challenge(id, d, "approve")
+		if code != "" {
+			t.Fatal(code)
+		}
+		r.mu.Lock()
+		r.fanout = func(deskcontrol.Event) {}
+		r.mu.Unlock()
+		if err := r.desk.Unlock(cgOwner); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.desk.LockFromSeat(cgOwner); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := r.decide(ch.ChallengeID, id, d, "approve", cgSign(t, r.phone, ch.Challenge)); code != "approval-void" {
+			t.Fatalf("an approval of an earlier lock: %s", code)
+		}
+		if st := r.desk.State(cgOwner); !st.Locked {
+			t.Fatalf("the later lock was lifted: %+v", st)
+		}
+		if got := r.showState(id); got != "void" {
+			t.Fatalf("the unlock card is %s", got)
 		}
 	})
 }

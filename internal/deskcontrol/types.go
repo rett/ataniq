@@ -172,6 +172,7 @@ var (
 	ErrRate           = errors.New("deskcontrol: over the rate limit")
 	ErrBrakeOff       = errors.New("deskcontrol: the brake is switched off for this desk")
 	ErrNotLocked      = errors.New("deskcontrol: the desk is neither locked nor without its brake")
+	ErrLockChanged    = errors.New("deskcontrol: the desk is under another lock than the one named")
 	ErrUnknownToken   = errors.New("deskcontrol: unknown view token")
 	ErrTooManyTokens  = errors.New("deskcontrol: too many view tokens outstanding")
 	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")

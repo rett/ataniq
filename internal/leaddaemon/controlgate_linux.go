@@ -56,7 +56,7 @@ type ControlDesk interface {
 	CloseFromSeat(p deskcontrol.Principal)
 	LockFromSeat(p deskcontrol.Principal) error
 	BrakeOff(p deskcontrol.Principal) error
-	Unlock(p deskcontrol.Principal) error
+	UnlockAt(p deskcontrol.Principal, gen uint64) error
 }
 
 var _ ControlDesk = (*deskcontrol.Desk)(nil)
@@ -258,6 +258,9 @@ type heldCard struct {
 	// epoch or a start's window epoch.
 	request deskcontrol.RequestID
 	epoch   uint64
+	// lock is an unlock card's lock instance ([deskcontrol.State].LockGen):
+	// its approval lifts that lock and no later one.
+	lock uint64
 	// asked and expires are the clock's readings; their wall parts are shown.
 	asked, expires time.Time
 	state          string
@@ -630,7 +633,7 @@ func (s *ControlCards) raiseUnlock(d ControlDeskName) (CardRef, error) {
 		return CardRef{}, err
 	}
 	card.Unlock = &controlcard.Unlock{LockedAt: record.FormatTime(seen.at), LockedBy: seen.by, Held: s.held(p), BrakeRestored: true}
-	h := &heldCard{principal: p, asked: now, expires: now.Add(cgUnlockLife)}
+	h := &heldCard{principal: p, lock: st.LockGen, asked: now, expires: now.Add(cgUnlockLife)}
 	var replaced []CardEvent
 	ref, err := s.store(h, card, func() error {
 		for _, o := range s.cards {

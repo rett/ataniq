@@ -21,7 +21,7 @@ import (
 // which verifies the owner's passkey assertion over it in the steps and with
 // the burn rule of the owner channel's seat decision (ownerchannel
 // SeatChallenge and SeatDecide), and then commits it into the desk's control
-// state, rechecked there (deskcontrol's Decide, Unlock) or, for a start, at
+// state, rechecked there (deskcontrol's Decide, UnlockAt) or, for a start, at
 // the window's epoch and then by the start's own decider. A decision whose commit the desk voids has no effect, and the
 // card is void.
 
@@ -254,7 +254,9 @@ func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
 		if !approve {
 			return "the unlock was denied; the desk stays locked", nil
 		}
-		if err := s.cfg.Desk.Unlock(h.principal); err != nil {
+		// The lock the card was raised for, checked and lifted in one step
+		// of the desk: an unlock and a new lock since make it void.
+		if err := s.cfg.Desk.UnlockAt(h.principal, h.lock); err != nil {
 			return "", err
 		}
 		return "the desk is unlocked and its brake is back on", nil

@@ -299,6 +299,7 @@ func init() {
 			"LockFromSeat": func(d *Desk, p Principal) error { return d.LockFromSeat(p) },
 			"BrakeOff":     func(d *Desk, p Principal) error { return d.BrakeOff(p) },
 			"Unlock":       func(d *Desk, p Principal) error { return d.Unlock(p) },
+			"UnlockAt":     func(d *Desk, p Principal) error { return d.UnlockAt(p, 1) },
 		}
 		for call, f := range calls {
 			for name, p := range bad {
@@ -321,5 +322,50 @@ func init() {
 		wantErr(t, r.d.LockFromSeat(deskP), nil)
 		wantErr(t, r.d.BrakeOff(deskP), nil)
 		wantErr(t, r.d.Unlock(deskP), nil)
+	})
+
+	// UnlockAt lifts the lock it names and no later one: the lock instance
+	// rises when a desk neither locked nor without its brake becomes either,
+	// and not while it stays so.
+	n4("UnlockAtNamesTheLock", func(t *testing.T) {
+		r := newRig(t)
+		wantErr(t, r.d.UnlockAt(deskP, 0), ErrNotLocked)
+		wantErr(t, r.d.LockFromSeat(deskP), nil)
+		first := r.d.State(deskP).LockGen
+		// A second lock and a brake off under the same lock keep it.
+		wantErr(t, r.d.LockFromSeat(deskP), nil)
+		wantErr(t, r.d.BrakeOff(deskP), nil)
+		if got := r.d.State(deskP).LockGen; got != first || first == 0 {
+			t.Fatalf("the lock moved from %d to %d under one lock", first, got)
+		}
+		// Lifted another way and set again: the first lock's unlock lifts
+		// nothing.
+		wantErr(t, r.d.Unlock(deskP), nil)
+		wantErr(t, r.d.LockFromSeat(deskP), nil)
+		second := r.d.State(deskP).LockGen
+		if second == first {
+			t.Fatal("a new lock kept the old instance")
+		}
+		ev, h := r.mark()
+		wantErr(t, r.d.UnlockAt(deskP, first), ErrLockChanged)
+		r.noneSince(ev, h)
+		if st := r.d.State(deskP); !st.Locked {
+			t.Fatalf("an earlier lock's unlock lifted the later one: %+v", st)
+		}
+		wantErr(t, r.d.UnlockAt(deskP, second), nil)
+		if st := r.d.State(deskP); st.Locked || st.BrakeOff {
+			t.Fatalf("still locked: %+v", st)
+		}
+		// A brake off alone is a lock instance of its own.
+		wantErr(t, r.d.BrakeOff(deskP), nil)
+		third := r.d.State(deskP).LockGen
+		if third == second {
+			t.Fatal("a brake off on an open desk kept the old instance")
+		}
+		wantErr(t, r.d.UnlockAt(deskP, second), ErrLockChanged)
+		wantErr(t, r.d.UnlockAt(deskP, third), nil)
+		if st := r.d.State(deskP); st.BrakeOff {
+			t.Fatalf("the brake is still off: %+v", st)
+		}
 	})
 }
