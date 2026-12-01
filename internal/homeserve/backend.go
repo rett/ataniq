@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/checkpoint"
@@ -47,6 +48,11 @@ type Config struct {
 	// Clock reads CLOCK_BOOTTIME and CLOCK_REALTIME: KernelClock, or the
 	// store's own clock.
 	Clock enrollment.Clock
+	// Activation reads the managed activation record. Nil means the
+	// activation package's Load.
+	Activation func() activation.State
+	// Epochs keeps the highest activation epoch the home accepted.
+	Epochs EpochStore
 	// Ticks returns the channel of a ticker and its stop function. Nil means
 	// a time.Ticker.
 	Ticks func(time.Duration) (<-chan time.Time, func())
@@ -59,8 +65,9 @@ var ErrFenced = errors.New("homeserve: the witness shows another session or a hi
 // Backend serves the gate over the store. Its methods may run at the same
 // time for two connections.
 type Backend struct {
-	cfg   Config
-	ticks func(time.Duration) (<-chan time.Time, func())
+	cfg        Config
+	activation func() activation.State
+	ticks      func(time.Duration) (<-chan time.Time, func())
 
 	fenced    chan struct{}
 	done      chan struct{}
@@ -81,6 +88,8 @@ func New(cfg Config) (*Backend, error) {
 		return nil, errors.New("homeserve: no store")
 	case cfg.Clock == nil:
 		return nil, errors.New("homeserve: no clock")
+	case cfg.Epochs == nil:
+		return nil, errors.New("homeserve: no store of the seen activation epoch")
 	case cfg.BootID == "":
 		return nil, errors.New("homeserve: no boot identity")
 	case cfg.Daemon.Authority != cfg.Binding.Header.Authority:
@@ -89,11 +98,15 @@ func New(cfg Config) (*Backend, error) {
 		return nil, errors.New("homeserve: the daemon pin's store is not " + launchrec.DaemonStore)
 	}
 	b := &Backend{
-		cfg:      cfg,
-		ticks:    cfg.Ticks,
-		fenced:   make(chan struct{}),
-		done:     make(chan struct{}),
-		watchers: make(map[*watcher]struct{}),
+		cfg:        cfg,
+		activation: cfg.Activation,
+		ticks:      cfg.Ticks,
+		fenced:     make(chan struct{}),
+		done:       make(chan struct{}),
+		watchers:   make(map[*watcher]struct{}),
+	}
+	if b.activation == nil {
+		b.activation = activation.Load
 	}
 	if b.ticks == nil {
 		b.ticks = func(d time.Duration) (<-chan time.Time, func()) {

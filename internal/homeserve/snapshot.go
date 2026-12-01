@@ -16,7 +16,7 @@ import (
 
 // Snapshot serves the rows of the keys asked for ("all", or a list), the
 // ledger and launch log heads, the latest launch of each role, the witness view
-// and the activation (N1 section 2.5). It is
+// and whether a valid activation record is installed (N1 section 2.5). It is
 // served whatever the view's age, and without a view at all, so the daemon's
 // catch-up runs whenever the home answers (N1 section 2.8). With a nonce, and a
 // read left in the bucket, the view is a fresh read bound to the connection's
@@ -90,8 +90,7 @@ func (b *Backend) Snapshot(ctx context.Context, s homegate.Session, req homegate
 		LaunchLog:    wireHead(head),
 		LatestLaunch: latest,
 		Witness:      b.wireView(view, hasView, bound),
-		// No activation record is read yet: nothing managed may start.
-		Activation: homegate.Activation{Present: false, Digest: ""},
+		Activation:   b.snapshotActivation(),
 	}, nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/assignment/wire"
@@ -143,6 +144,38 @@ func (s *spyStore) WitnessView(ctx context.Context, challenge checkpoint.ID) (en
 	return r, err
 }
 
+// memEpochs is the seen activation epoch in memory.
+type memEpochs struct {
+	mu        sync.Mutex
+	seen      activation.Seen
+	seenErr   error
+	acceptErr error
+	accepted  []activation.Seen
+}
+
+func (m *memEpochs) Seen() (activation.Seen, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.seen, m.seenErr
+}
+
+func (m *memEpochs) Accept(s activation.Seen) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.acceptErr != nil {
+		return m.acceptErr
+	}
+	m.accepted = append(m.accepted, s)
+	m.seen = s
+	return nil
+}
+
+func (m *memEpochs) acceptCalls() []activation.Seen {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]activation.Seen(nil), m.accepted...)
+}
+
 // rig is a real store, enrolled at a checkpoint.Memory witness, with managed
 // rows seeded through homeproject, and a backend over it.
 type rig struct {
@@ -161,8 +194,14 @@ type rig struct {
 	spy     *spyStore
 	signer  assignment.Signer
 	pin     homegate.DaemonPin
+	epochs  *memEpochs
 	ticks   chan time.Time
 	be      *Backend
+
+	actMu    sync.Mutex
+	act      activation.State
+	actCalls int
+	record   activation.Record
 
 	srvOnce sync.Once
 	srv     *homegate.Server
@@ -174,7 +213,7 @@ func newRig(t *testing.T, projects ...string) *rig {
 		projects = []string{"alpha"}
 	}
 	r := &rig{t: t, ctx: t.Context(), clock: &fakeClock{boot: startBoot, real: startReal},
-		home: newKey(t), witKey: newKey(t), daemon: newKey(t), ticks: make(chan time.Time)}
+		home: newKey(t), witKey: newKey(t), daemon: newKey(t), epochs: &memEpochs{}, ticks: make(chan time.Time)}
 	r.root, r.bindDir = t.TempDir(), t.TempDir()
 	must(t, os.Chmod(r.root, 0o700))
 	must(t, os.Chmod(r.bindDir, 0o700))
@@ -198,7 +237,10 @@ func newRig(t *testing.T, projects ...string) *rig {
 	r.spy = &spyStore{Store: r.store, refreshed: make(chan struct{}, 1)}
 	r.pin = homegate.DaemonPin{UID: testUID, Authority: testAuthority, Incarnation: testIncarnation,
 		Store: launchrec.DaemonStore, PublicKey: pubOf(r.daemon)}
-	r.be, err = New(Config{Store: r.spy, Binding: r.b, Daemon: r.pin, BootID: testBoot, Clock: r.clock, Ticks: r.tickSource})
+	r.record = r.validRecord()
+	r.setRecord(r.record)
+	r.be, err = New(Config{Store: r.spy, Binding: r.b, Daemon: r.pin, BootID: testBoot, Clock: r.clock,
+		Activation: r.readActivation, Epochs: r.epochs, Ticks: r.tickSource})
 	must(t, err)
 	t.Cleanup(func() { r.be.Close() })
 	for _, p := range projects {
@@ -288,6 +330,71 @@ func (r *rig) unchanged(before logState) {
 	if after.seq != before.seq || !bytes.Equal(after.file, before.file) {
 		r.t.Fatalf("a record was written: sequence %d, was %d", after.seq, before.seq)
 	}
+}
+
+// The activation record of the rig: valid, naming this daemon, home and
+// witness, with alpha and beta in scope.
+func (r *rig) validRecord() activation.Record {
+	h := r.b.Header
+	return activation.Record{
+		Format: activation.Format, Schema: activation.Schema, ActivationEpoch: 5,
+		Instance: activation.Instance{Authority: testAuthority, Incarnation: testIncarnation},
+		Home:     activation.Home{KeyID: h.KeyID, LedgerID: h.LedgerID, Store: h.Store, Incarnation: h.Incarnation},
+		Witness: activation.Witness{Slot: activation.Slot{Witness: r.b.Slot.Witness, Authority: r.b.Slot.Authority, Store: r.b.Slot.Store},
+			SlotEpoch: r.b.Epoch, PublicKeySHA256: activation.WitnessKeySHA256(r.b.WitnessPin)},
+		Scope: []activation.Scope{{Home: testAuthority, Project: "alpha"}, {Home: testAuthority, Project: "beta"}},
+		Phase: 1,
+		Builds: activation.Builds{Release: "0.1.0-test", Ataniqd: hexOf("ataniqd", 64), Holder: hexOf("holder", 64),
+			Launcher: hexOf("launcher", 64), Probe: hexOf("probe", 64), Hook: hexOf("hook", 64), Home: hexOf("home", 64)},
+		ProfileDigests: []string{hexOf("profile", 64)},
+		ReportDigest:   hexOf("report", 64),
+		Providers:      []activation.Provider{{Pack: "pack-a", Build: "build-1"}},
+		SignedAt:       "2026-12-01T10:00:00Z",
+	}
+}
+
+// stateOf is the valid state of a record: its encoding and the digest of
+// those bytes, as the reader computes it.
+func (r *rig) stateOf(rec activation.Record) activation.State {
+	r.t.Helper()
+	file, err := activation.Encode(rec)
+	must(r.t, err)
+	return activation.State{Status: activation.Valid,
+		Verified: &activation.Verified{Record: rec, Digest: activation.Digest(file), KeyID: "SHA256:" + hexOf("signer", 43)}}
+}
+
+func (r *rig) setRecord(rec activation.Record) activation.State {
+	st := r.stateOf(rec)
+	r.setState(st)
+	return st
+}
+
+func (r *rig) setState(st activation.State) {
+	r.actMu.Lock()
+	defer r.actMu.Unlock()
+	r.act = st
+}
+
+func (r *rig) readActivation() activation.State {
+	r.actMu.Lock()
+	defer r.actMu.Unlock()
+	r.actCalls++
+	return r.act
+}
+
+func (r *rig) activationCalls() int {
+	r.actMu.Lock()
+	defer r.actMu.Unlock()
+	return r.actCalls
+}
+
+func (r *rig) digest() string {
+	r.actMu.Lock()
+	defer r.actMu.Unlock()
+	if r.act.Verified == nil {
+		return ""
+	}
+	return r.act.Verified.Digest
 }
 
 func (r *rig) session() homegate.Session { return homegate.Session{ID: 1} }

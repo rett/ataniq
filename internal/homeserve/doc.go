@@ -16,4 +16,10 @@
 // reads, one more every 10 s of CLOCK_BOOTTIME. With the bucket empty the
 // installed view is served with nonce_bound false. The refresh never draws on
 // it.
+//
+// The activation record is read only through the injected reader, whose
+// default is the activation package's Load, once per snapshot. The backend
+// checks the members that are the home's (instance, home, witness, phase,
+// epoch and, for a bind, scope) and keeps the highest epoch it accepted
+// through the EpochStore port.
 package homeserve

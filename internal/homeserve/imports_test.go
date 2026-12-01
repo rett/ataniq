@@ -56,7 +56,7 @@ func TestImports(t *testing.T) {
 				}
 			}
 		}
-		for _, want := range []string{"ataniq/internal/enrollment", "ataniq/internal/homegate"} {
+		for _, want := range []string{"ataniq/internal/enrollment", "ataniq/internal/homegate", "ataniq/internal/activation"} {
 			if !slices.Contains(paths, want) {
 				t.Errorf("the dependency list lacks %s: the check did not read the package", want)
 			}
@@ -85,6 +85,38 @@ func TestImports(t *testing.T) {
 			if regexp.MustCompile(`(?m)^(//go:build|// \+build)`).Match(texts[name]) {
 				t.Errorf("%s has a build constraint", name)
 			}
+		}
+	})
+
+	// The activation record is read only through activation.Load, named once.
+	t.Run("ActivationThroughLoadOnly", func(t *testing.T) {
+		files, texts := sourceFiles(t)
+		forbidden := []string{"Verify", "ParseSigners", "Decode", "RecordPath", "SignaturePath", "SignersPath"}
+		loads := 0
+		for name, f := range files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if id, ok := sel.X.(*ast.Ident); ok && id.Name == "activation" {
+					if sel.Sel.Name == "Load" {
+						loads++
+					}
+					if slices.Contains(forbidden, sel.Sel.Name) {
+						t.Errorf("%s names activation.%s", name, sel.Sel.Name)
+					}
+				}
+				return true
+			})
+			for _, word := range forbidden {
+				if regexp.MustCompile(`activation\.` + word + `\b`).Match(texts[name]) {
+					t.Errorf("%s mentions activation.%s", name, word)
+				}
+			}
+		}
+		if loads != 1 {
+			t.Errorf("activation.Load is named %d times, want once", loads)
 		}
 	})
 }

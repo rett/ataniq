@@ -299,9 +299,10 @@ func (f *fakeStore) LaunchesSince(_ context.Context, seq uint64, limit int) ([][
 
 func fakeBackend(t *testing.T, s Store) *Backend {
 	t.Helper()
+	r := &rig{t: t}
 	be, err := New(Config{Store: s, Binding: enrollment.Binding{Header: assignment.Header{Authority: testAuthority}},
 		Daemon: homegate.DaemonPin{Authority: testAuthority, Store: "ataniqd"}, BootID: testBoot,
-		Clock: &fakeClock{boot: startBoot, real: startReal}})
+		Clock: &fakeClock{boot: startBoot, real: startReal}, Epochs: &memEpochs{}, Activation: r.readActivation})
 	must(t, err)
 	return be
 }
