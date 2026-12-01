@@ -21,6 +21,7 @@ import (
 	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/checkpoint/durable"
 	"ataniq/internal/checkpoint/link"
+	"ataniq/internal/hostlayout"
 )
 
 const usage = `usage: ataniq-witness run|check|status|acknowledge|init|recover|complete-publication --config FILE
@@ -170,7 +171,7 @@ func execute(ctx context.Context, hostRoot string, cmd command, out io.Writer) (
 		if err := decisionguard.Check(guardDir); err != nil && !(errors.As(err, &guardErr) && guardErr.Code == decisionguard.CodeInhibited) {
 			return errFiles
 		}
-		address, err := noaicheck.WitnessEgressAddress(hostRoot, noaicheck.WitnessService, op == "check")
+		address, err := noaicheck.WitnessEgressAddress(hostRoot, hostlayout.Current().WitnessUnit, op == "check")
 		want, _ := noaicheck.WitnessHomeAddress(c.Home)
 		if err != nil || address.IsValid() && address != want {
 			return errEgress
