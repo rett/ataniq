@@ -20,5 +20,7 @@
 // it opened is the one it examined; a missing text is command.ErrTextMissing.
 // Remove of a missing text is not an error, and syncs the folder otherwise.
 // List returns the names that match command.ValidName, never a ".tmp-" one,
-// and ignores every other name.
+// and ignores every other name. SweepTemp removes every ".tmp-" file, which a
+// crash between the sync and the rename leaves; command.RestoreDesk calls it
+// (command.TempSweeper) with its sweep of the texts no send needs.
 package heldtext

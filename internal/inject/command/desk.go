@@ -75,6 +75,21 @@ func (b DeskBinding) problem() string {
 	return ""
 }
 
+// detailPrefix is what a refusal of a desk send says of who sent it: "desk",
+// the principal and "admission" with the admission ID. A member that is not
+// valid (problem) is left out, never copied: the refusal may be for that very
+// member, and its bytes are the caller's, not checked.
+func (b DeskBinding) detailPrefix() string {
+	p := "desk"
+	if journalSafe(b.Principal.Issuer, maxDeskField) && journalSafe(b.Principal.ClientID, maxDeskField) {
+		p += " " + b.Principal.String()
+	}
+	if lowerHex(b.AdmissionID, 32) {
+		p += " admission " + b.AdmissionID
+	}
+	return p
+}
+
 // journalSafe reports whether s is 1 to limit bytes of 0x21 to 0x7e without a
 // quote or a backslash: the identifier grammar of the control journal.
 func journalSafe(s string, limit int) bool {
@@ -208,7 +223,8 @@ func deskRateKey(p DeskPrincipal) string { return "desk:" + p.String() }
 // refused as edge-refused; the binding is checked right after the edge
 // (ReasonBadBinding); and the rate window is the principal's, so desk sends
 // neither spend nor meet the daemon's own budget. A refusal is journaled as a
-// form-2 record whose detail names the principal and the admission ID.
+// form-2 record whose detail names the principal and the admission ID, each
+// only when it is valid (a refusal for a bad member never copies it).
 //
 // On admission the text is put in the text store first: an error there is
 // returned and nothing is journaled. Then the accepted record (form 2, with

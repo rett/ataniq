@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,14 @@ type TextStore interface {
 	Remove(id string) error
 	// List returns the ids that have a text.
 	List() ([]string, error)
+}
+
+// TempSweeper is what a TextStore may also offer: removal of what a crash left
+// of a text that was being written, which List does not name. RestoreDesk calls
+// it with the sweep of the orphan texts, so a text that never became a send's
+// is not kept (N4 3.3).
+type TempSweeper interface {
+	SweepTemp() error
 }
 
 // dropText removes the side text of a desk send whose ending record is
@@ -60,7 +69,8 @@ func (m *Machine) retryTexts() {
 }
 
 // sideText reads the text of the desk send c and checks it against the digest
-// and size of its creation record. lost says why the text is lost (missing or
+// and size of its creation record and by the rules of admission (its header,
+// then CheckBody on the body). lost says why the text is lost (missing or
 // not matching), and is empty when the text is good. err is any other error of
 // the store.
 func (m *Machine) sideText(c *command) (text, lost string, err error) {
@@ -72,6 +82,16 @@ func (m *Machine) sideText(c *command) (text, lost string, err error) {
 		return "", "", err
 	case len(text) != c.desk.size || textDigest(text) != c.desk.digest:
 		return "", "the side text does not match its digest and size", nil
+	}
+	// A digest only says the text is the one the record names: the record
+	// can be written by anyone who can write both. The text must also be one
+	// admission could have made, its header and a body of the body rule.
+	header := HeaderLine(c.id, c.sender, c.kind) + "\n"
+	if !strings.HasPrefix(text, header) {
+		return "", "the side text does not start with the header of the command", nil
+	}
+	if reason, detail := CheckBody(text[len(header):]); reason != "" {
+		return "", "the side text's body is refused (" + string(reason) + "): " + detail, nil
 	}
 	return text, "", nil
 }
@@ -111,6 +131,11 @@ func (m *Machine) sweepTexts() error {
 		}
 		if err := m.parts.Texts.Remove(id); err != nil {
 			return fmt.Errorf("command: remove the side text of %q: %w", safeField(id, 70), err)
+		}
+	}
+	if ts, ok := m.parts.Texts.(TempSweeper); ok {
+		if err := ts.SweepTemp(); err != nil {
+			return fmt.Errorf("command: sweep the partly written side texts: %w", err)
 		}
 	}
 	m.textsLeft = nil

@@ -57,6 +57,71 @@ func init() {
 		}
 	})
 
+	// The digest and size only say the text is the one a record names; the
+	// text must also be one admission could have made (N4 3.3).
+	n4("SideTextBodyCheckedLikeAdmission", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"one space":     " ",
+			"blank lines":   "\n \n",
+			"control char":  "a\x01b",
+			"invalid UTF-8": "a\xffb",
+			"forged header": "x ataniq-msg y",
+		} {
+			header := HeaderLine("d1", Daemon(), "send") + "\n"
+			bad := header + body
+			if reason, _ := CheckBody(body); reason == "" {
+				t.Fatalf("%s: admission takes this body", name)
+			}
+			// A creation record and a side text that agree on a bad body: the
+			// restore resolves the held send as text-lost.
+			r := newDesk(t)
+			r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+			recs := copyRecords(r.j.recs)
+			recs[0].Desk.Digest, recs[0].Desk.Size = textDigest(bad), len(bad)
+			r.texts.m["d1"] = bad
+			n, err := RestoreDesk(testLimits(), &fakeJournal{}, recs, DeskParts{Gate: r.gate, Texts: r.texts}, at(time.Hour))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if c, _ := n.Command("d1"); c.State != StateResolved || c.Reason != ReasonTextLost {
+				t.Errorf("%s: restored d1 is %s %s", name, c.State, c.Reason)
+			}
+			if _, ok := r.texts.m["d1"]; ok {
+				t.Errorf("%s: the bad text is kept", name)
+			}
+			// The same text met by held.show, held.release and the dispatch.
+			for _, step := range []string{"show", "release", "dispatch"} {
+				r := heldDesk(t, testLimits(), "", ReasonWindowClosed)
+				d := r.m.cmds["d1"].desk
+				d.digest, d.size = textDigest(bad), len(bad)
+				r.texts.m["d1"] = bad
+				rel := Release{ID: "d1", NewID: "d1r", Operator: "alice", Shown: d.digest, Binding: bind(deskP, 2, leadA, "d1r")}
+				var err error
+				switch step {
+				case "show":
+					_, err = r.m.HeldText("d1", deskP)
+				case "release":
+					_, err = r.m.ReleaseHeld(rel, at(3))
+				case "dispatch":
+					r = newDesk(t)
+					r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+					d := r.m.cmds["d1"].desk
+					d.digest, d.size = textDigest(bad), len(bad)
+					r.texts.m["d1"] = bad
+					_, err = r.m.BeginDispatch(leadA, at(1))
+				}
+				wantRefusal(t, err, ReasonTextLost)
+				if _, ok := r.m.Command("d1r"); ok {
+					t.Errorf("%s %s: the bad text was requeued", name, step)
+				}
+				// held.show only reads: it refuses and writes nothing.
+				if c, _ := r.m.Command("d1"); step != "show" && (c.State != StateResolved || c.Reason != ReasonTextLost) {
+					t.Errorf("%s %s: d1 is %s %s", name, step, c.State, c.Reason)
+				}
+			}
+		}
+	})
+
 	n4("TextRemovalRetried", func(t *testing.T) {
 		r := newDesk(t)
 		r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))

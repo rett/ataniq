@@ -263,6 +263,32 @@ func TestHeldText(t *testing.T) {
 		}
 	})
 
+	// A crash after the sync of ".tmp-<id>" and before its rename leaves a
+	// plaintext no id names: the restore sweep removes it.
+	t.Run("RestoreSweepsPartlyWrittenTexts", func(t *testing.T) {
+		d, dir := open(t)
+		mustPut(t, d, "orphan", "x")
+		writeRaw(t, dir, ".tmp-d9", "secret held text", 0o600)
+		writeRaw(t, dir, ".tmp-d8", "wider mode", 0o644)
+		l := command.DefaultLimits()
+		l.QueueTimeLimit = time.Minute
+		now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+		if _, err := command.RestoreDesk(l, &journal{}, nil, command.DeskParts{Gate: passGate{}, Texts: d}, now); err != nil {
+			t.Fatal(err)
+		}
+		names, err := os.ReadDir(dir)
+		if err != nil || len(names) != 0 {
+			t.Fatalf("after the restore the folder holds %v, %v", names, err)
+		}
+		// A store with nothing to sweep is not touched, and a later Put works.
+		syncs := 0
+		d.synced = func(string) { syncs++ }
+		if err := d.SweepTemp(); err != nil || syncs != 0 {
+			t.Fatalf("SweepTemp of a clean folder: %v after %d syncs", err, syncs)
+		}
+		mustPut(t, d, "d9", "fresh")
+	})
+
 	t.Run("SatisfiesTextStore", func(t *testing.T) {
 		d, dir := open(t)
 		var store command.TextStore = d

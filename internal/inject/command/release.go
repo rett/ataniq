@@ -25,10 +25,52 @@ type Release struct {
 	Binding                    DeskBinding
 }
 
+// leadOf splits the target of version 2 of a lead ("lead2/", then the
+// authority, project, role, generation and binding ID, each a decimal byte
+// length, a colon and its bytes: clientapi.DirectoryTarget.ID) into its five
+// fields. ok is false for anything else, including bytes after the fifth field.
+func leadOf(target string) (f [5]string, ok bool) {
+	rest, found := strings.CutPrefix(target, "lead2/")
+	if !found {
+		return f, false
+	}
+	for i := range f {
+		colon := strings.IndexByte(rest, ':')
+		if colon < 1 || colon > 4 || colon > 1 && rest[0] == '0' {
+			return f, false
+		}
+		n := 0
+		for _, c := range []byte(rest[:colon]) {
+			if c < '0' || c > '9' {
+				return f, false
+			}
+			n = n*10 + int(c-'0')
+		}
+		rest = rest[colon+1:]
+		if n > len(rest) {
+			return f, false
+		}
+		f[i], rest = rest[:n], rest[n:]
+	}
+	return f, rest == ""
+}
+
+// sameLead reports whether two targets of version 2 are one lead under two
+// ownership commits: both well formed, and the authority, project and role
+// equal (the generation and the binding ID are what a commit moves).
+func sameLead(a, b string) bool {
+	fa, oka := leadOf(a)
+	fb, okb := leadOf(b)
+	return oka && okb && fa[0] == fb[0] && fa[1] == fb[1] && fa[2] == fb[2]
+}
+
 // releaseRule checks the new binding against the held send c: a send held by
 // a window end needs a later epoch, any other the same epoch or a later one;
-// a send held launch-changed needs another launch, one held target-changed
-// another target, and every other the same target and launch.
+// a send held launch-changed needs another launch of the same target, one held
+// target-changed a changed target of the same lead (sameLead), and every other
+// the same target and launch. The replacement is queued in the target of c, so
+// its binding must name that lead: the gate, the turn rule and the delivery
+// all follow it.
 func releaseRule(c *command, b DeskBinding) *Refusal {
 	held := c.desk.b
 	if windowEnds[c.reason] && b.Epoch <= held.Epoch || b.Epoch < held.Epoch {
@@ -37,9 +79,9 @@ func releaseRule(c *command, b DeskBinding) *Refusal {
 	var bad bool
 	switch c.reason {
 	case ReasonLaunchChanged:
-		bad = b.Launch == held.Launch
+		bad = b.Target != held.Target || b.Launch == held.Launch
 	case ReasonTargetChanged:
-		bad = b.Target == held.Target
+		bad = b.Target == held.Target || !sameLead(held.Target, b.Target)
 	default:
 		bad = b.Target != held.Target || b.Launch != held.Launch
 	}
@@ -75,7 +117,9 @@ func (m *Machine) queueRoom(id string, to Target, size int) *Refusal {
 // after the record.
 //
 // It refuses, journaling nothing and in this order: no such command; not held
-// (ReasonWrongState); another principal's (ReasonNotYours); a bad operator; a
+// (ReasonWrongState); another principal's (ReasonNotYours); held HeldTTL or
+// more before now, which a Tick has not yet resolved as held-expired
+// (ReasonWrongState; the TTL is the owner's 8 hours, Q6); a bad operator; a
 // bad binding; Shown is not the digest of the held text (ReasonTextNotShown:
 // the console shows the text again first); the epoch or the target and launch
 // do not fit the reason it is held for (ReasonEpochNotLater, ReasonBadRelease,
@@ -92,6 +136,8 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 	switch {
 	case ref != nil:
 		return Admission{}, ref
+	case !now.Before(c.desk.heldAt.Add(m.limits.HeldTTL)):
+		return Admission{}, refusal(ReasonWrongState, c.id, "held send %q expired at %s; the next Tick resolves it as held-expired", c.id, c.desk.heldAt.Add(m.limits.HeldTTL).UTC().Format(time.RFC3339))
 	case !validOperator(rel.Operator):
 		return Admission{}, refusal(ReasonBadOperator, c.id, "a release names its operator, printable and at most %d bytes", maxOperatorBytes)
 	case b.problem() != "":
@@ -113,9 +159,6 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 	}
 	held, lost, err := m.sideText(c)
 	header := HeaderLine(c.id, c.sender, c.kind) + "\n"
-	if err == nil && lost == "" && !strings.HasPrefix(held, header) {
-		lost = "the side text does not start with the header of the command"
-	}
 	switch {
 	case err != nil:
 		return Admission{}, err
