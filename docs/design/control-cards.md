@@ -26,7 +26,10 @@ passkey assertion, the way a decision is made on [the seat gate](seat-gate.md).
 The common fields are the card's id (`cc-` and a name), its short code, the home
 and its gate fingerprint, the desk's account and principal, the time it was
 raised and the number of paired credentials. A card that comes from a desk
-connection also carries that connection: the SHA-256 of the connection id, the
+connection also carries that connection: its connection hash (the SHA-256 of
+the domain string `ataniq-desk-conn/1`, a zero byte and the 16 bytes of the
+connection id, the value an attach ticket binds, so the card and the ticket
+name a connection alike; the id itself never goes on the wire in clear), the
 request's nonce, when the desk session opened and the number of control
 connections. An unlock has no connection. A card with a block of another kind,
 two kinds' blocks, or a block missing is refused. The times keep their order: a
