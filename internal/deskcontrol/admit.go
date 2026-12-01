@@ -156,13 +156,8 @@ func validDigest(s string) bool {
 
 func (r AdmitRequest) valid() bool {
 	if !validCommandID(r.CommandID) || r.Epoch == 0 || !validDigest(r.PayloadDigest) ||
-		!validID(string(r.Ref.Target), false) || !validID(string(r.Ref.Launch), true) ||
+		!validTarget(r.Ref.Target) || !validLaunch(r.Ref.Launch, true) ||
 		!slices.Contains(opOrder, r.Op) {
-		return false
-	}
-	// The journal records the target and the launch too: an empty launch is
-	// the one case it takes empty, and a quote or backslash it never takes.
-	if !journalSafe(string(r.Ref.Target), maxIDLen) || (r.Ref.Launch != "" && !journalSafe(string(r.Ref.Launch), maxIDLen)) {
 		return false
 	}
 	return (r.ExpectedTurn != nil) == (r.Op == OpSend)

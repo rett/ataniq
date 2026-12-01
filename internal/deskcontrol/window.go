@@ -60,7 +60,7 @@ func (d *Desk) validTargets(refs []TargetRef) bool {
 		return false
 	}
 	for i, r := range refs {
-		if !validID(string(r.Target), false) || !validID(string(r.Launch), true) {
+		if !validTarget(r.Target) || !validLaunch(r.Launch, true) {
 			return false
 		}
 		for _, o := range refs[:i] {

@@ -85,7 +85,7 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 // connection holds at most [Limits].MaxViewTokens tokens that no stream has
 // used.
 func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
-	if !validID(string(t), false) {
+	if !validTarget(t) {
 		return "", ErrBadRequest
 	}
 	d.lock()

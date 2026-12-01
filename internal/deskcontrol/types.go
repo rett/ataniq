@@ -63,6 +63,22 @@ func validID(s string, empty bool) bool {
 	return true
 }
 
+// validTarget reports whether t can be named by a request that may reach the
+// control journal: a target of the desk's grammar that the journal can also
+// encode as an identifier (no quote, no backslash).
+func validTarget(t Target) bool {
+	return validID(string(t), false) && journalSafe(string(t), maxIDLen)
+}
+
+// validLaunch is validTarget for a launch ID; empty is the one value taken
+// only when empty is true.
+func validLaunch(l LaunchID, empty bool) bool {
+	if l == "" {
+		return empty
+	}
+	return validID(string(l), false) && journalSafe(string(l), maxIDLen)
+}
+
 // RequestID names a request for a window or a renewal. It is drawn at random
 // by the process that took the request, so no other process can know it.
 type RequestID string
