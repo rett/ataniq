@@ -92,6 +92,9 @@ func cf01Binding() wire.LaunchBinding {
 func newRig(t *testing.T, mods ...func(*Config)) *rig {
 	t.Helper()
 	cfg, spec := preStartConfig(t)
+	// The spec is the one the daemon renders for the bound launch: its intent
+	// is the binding's, and the holder expects that spec's digest.
+	spec, cfg.Launch.SpecDigest = boundSpec(spec, cf01Binding().Intent)
 	r := &rig{secret: cf01Secret(), binding: cf01Binding(), spec: spec, want: cfg.Launch, dnonce: bytes.Repeat([]byte{0x41, 0x42}, 16)}
 	r.e = newEnv(t, "raw; say READY; wait", func(o *envOpts) {
 		o.cfg = func(c *Config) {
