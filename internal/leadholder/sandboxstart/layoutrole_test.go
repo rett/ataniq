@@ -13,9 +13,9 @@ import (
 // TestCanaryRefusesAForeignLayoutRole shows the layout role of canary mode is
 // the project's lead: another one is refused before any step.
 func TestCanaryRefusesAForeignLayoutRole(t *testing.T) {
-	for _, role := range []string{"other-lead", sampleProject + "-lead2", sampleProject, sampleProject + "-member"} {
+	for _, role := range []string{"other-lead", canaryProject + "-lead2", canaryProject, canaryProject + "-member"} {
 		t.Run(role, func(t *testing.T) {
-			w := newWorld(t)
+			w := newCanaryWorld(t)
 			w.in.LayoutRole = role
 			_, err := w.run_()
 			if err == nil {

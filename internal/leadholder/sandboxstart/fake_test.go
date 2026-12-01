@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -15,17 +15,16 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"ataniq/internal/leadholder/canaryroot"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
-// world is a fake host under a temporary folder: real state and runtime roots
-// (the root check of canary mode reads them), a marker, and the inputs that
-// name paths below them. The sources of the profile are names only: the fake
-// system never looks at them.
+// world is a fake host under a temporary folder: real state and runtime roots,
+// the inputs that name paths below them, and the holder's options, whose
+// record store answers assertion 10. The sources of the profile are names
+// only: the fake system never looks at them.
 type world struct {
 	t     *testing.T
 	base  string
@@ -35,13 +34,14 @@ type world struct {
 	sys   *fakeSystem
 	lch   *fakeLauncher
 	// rec is the fake record store, and opts the options every start of the
-	// world is given. opts has no record store until a test gives it rec.
+	// world is given: opts.Records is rec until a test takes it away.
 	rec  *fakeRecords
 	opts Options
 }
 
-// newWorld builds the fake host. The inputs are in canary mode and valid; the
-// tests change them.
+// newWorld builds the fake host. The inputs are valid and not in canary mode,
+// and the record store holds a current record for every start; the tests
+// change them.
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	base := realpath(t, t.TempDir())
@@ -49,15 +49,13 @@ func newWorld(t *testing.T) *world {
 	mkdir(t, w.state, 0o700)
 	mkdir(t, w.run, 0o700)
 	mkdir(t, RuntimeFolder(w.run, sampleRole), 0o700)
-	if err := canaryroot.WriteMarker(w.state, sampleProject); err != nil {
-		t.Fatal(err)
-	}
 	w.in = sampleInputs(base)
 	w.in.AuthorityTag = "0123456789abcdef"
 	w.in.AgentArgv = []string{"/ataniq/agent/bin/stand-in"}
 	w.sys = newFakeSystem(w)
 	w.lch = &fakeLauncher{w: w}
 	w.rec = &fakeRecords{s: w.sys}
+	w.opts = Options{Records: w.rec}
 	return w
 }
 

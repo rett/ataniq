@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 

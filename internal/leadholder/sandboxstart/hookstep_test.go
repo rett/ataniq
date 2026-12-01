@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -325,6 +325,36 @@ func TestHookStep(t *testing.T) {
 		}
 	})
 
+	t.Run("RefusalBeforeAnyStepOpensNoPort", func(t *testing.T) {
+		// Canary inputs are refused before any step in both builds: without
+		// the tag by modeGate, which takes no canary inputs, and with it by
+		// the root check, which a plain world does not pass. The canary
+		// refusals of a canary world are TestCanaryRefusalBeforeAnyStepOpensNoPort.
+		for name, set := range map[string]func(w *world){
+			"canary inputs": func(w *world) { w.in.Canary = true },
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := newWorld(t)
+				set(w)
+				h := newFakeHookPorts(w)
+				_, err := w.runHook(h)
+				var se *StepError
+				if err == nil || errors.As(err, &se) {
+					t.Fatalf("error %v, want a refusal before any step", err)
+				}
+				if !strings.Contains(err.Error(), "before any step") {
+					t.Errorf("the refusal does not say it was before any step: %v", err)
+				}
+				if calls := w.sys.callList(); len(calls) != 0 || len(h.ports) != 0 {
+					t.Errorf("calls %v, ports %d", calls, len(h.ports))
+				}
+				if n := w.lch.launches(); n != 0 {
+					t.Errorf("%d launches", n)
+				}
+			})
+		}
+	})
+
 	// The failures of the steps after hook-port, with the injections of
 	// TestEachFailedStepRefusesTheStartWithItsName.
 	later := []struct {
@@ -583,9 +613,10 @@ func TestHookStep(t *testing.T) {
 		if n := countCalls(w.sys.callList(), "HookPort.Open"); n != 0 {
 			t.Errorf("%d opens without hook ports", n)
 		}
-		// Options with no ports is the start of Run.
+		// Options with no ports is the start of Run, here with the world's
+		// record store and nothing else.
 		w2 := newWorld(t)
-		st2, err := RunWith(context.Background(), w2.in, w2.sys, w2.lch, Options{})
+		st2, err := RunWith(context.Background(), w2.in, w2.sys, w2.lch, Options{Records: w2.opts.Records})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -46,7 +46,7 @@ func TestRunRefusesBeforeAnyStep(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newCanaryWorld(t)
 			c.set(w)
 			_, err := w.run_()
 			var re *canaryroot.RefusedError
@@ -71,7 +71,7 @@ func TestRunRefusesBeforeAnyStep(t *testing.T) {
 // check is not made here: a project without the prefix and a root without the
 // marker go on to the steps (and fail at assertion 10, see the waiver tests).
 func TestRunWithoutCanaryChecksNoRoot(t *testing.T) {
-	w := newWorld(t)
+	w := newCanaryWorld(t)
 	w.in.Canary = false
 	w.in.Project = "plain-one"
 	// The marker is for the other project; with canary false nobody reads it.
@@ -94,7 +94,7 @@ func TestRunWithoutCanaryChecksNoRoot(t *testing.T) {
 // place of the canary marker.
 func scratchWorld(t *testing.T) *world {
 	t.Helper()
-	w := newWorld(t)
+	w := newCanaryWorld(t)
 	const project, role = "scratch-alpha", "scratch-alpha-lead"
 	if err := os.Remove(filepath.Join(w.state, canaryroot.MarkerName)); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestRunScratchRefusals(t *testing.T) {
 			if err := os.Remove(filepath.Join(w.state, canaryroot.ScratchMarkerName)); err != nil {
 				t.Fatal(err)
 			}
-			if err := canaryroot.WriteMarker(w.state, sampleProject); err != nil {
+			if err := canaryroot.WriteMarker(w.state, canaryProject); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -161,7 +161,7 @@ func TestRunScratchRefusals(t *testing.T) {
 			}
 		}},
 		{"a throwaway project on a scratch root", canaryroot.CodeWrongKind, func(t *testing.T, w *world) {
-			w.in.Project, w.in.LayoutRole = sampleProject, sampleRole
+			w.in.Project, w.in.LayoutRole = canaryProject, canaryRole
 		}},
 		{"a root marker with another content", canaryroot.CodeBadMarker, func(t *testing.T, w *world) {
 			p := filepath.Join(w.state, canaryroot.ScratchMarkerName)
@@ -215,7 +215,7 @@ func TestRunScratchRefusals(t *testing.T) {
 // unchanged by the scratch marker, apart from the refusal of a root that is
 // the other kind's.
 func TestRunThrowawayProjectRefusesAScratchRoot(t *testing.T) {
-	w := newWorld(t)
+	w := newCanaryWorld(t)
 	if err := os.WriteFile(filepath.Join(w.state, canaryroot.ScratchMarkerName), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestCanaryRefusalBeforeAnyStepOpensNoPort(t *testing.T) {
 		"project":     func(w *world) { w.in.Project = "plain" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newCanaryWorld(t)
 			set(w)
 			h := newFakeHookPorts(w)
 			_, err := w.runHook(h)

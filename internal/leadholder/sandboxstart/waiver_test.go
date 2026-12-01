@@ -16,7 +16,7 @@ import (
 // TestWaiverInCanaryMode shows the start that succeeds with the waiver: Started
 // says so, carries the text in full, and keeps the true result of assertion 10.
 func TestWaiverInCanaryMode(t *testing.T) {
-	w := newWorld(t)
+	w := newCanaryWorld(t)
 	st, err := w.run_()
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestWaiverInCanaryMode(t *testing.T) {
 // TestNoWaiverWithoutCanary shows that with canary false the waiver is not
 // applied and the start fails at assertion 10, and only there.
 func TestNoWaiverWithoutCanary(t *testing.T) {
-	w := newWorld(t)
+	w := newCanaryWorld(t)
 	w.in.Canary = false
 	st, err := w.run_()
 	var se *StepError
@@ -80,10 +80,10 @@ func TestNoWaiverWithoutCanary(t *testing.T) {
 // TestWaiverWithARecordStore gives the canary world a record store
 // (Options.Records): a current record passes assertion 10 with no waiver, and
 // a record that is missing or stale fails it, which the waiver does not
-// excuse. Without a store (newWorld) the waiver applies, as above.
+// excuse. Without a store (the canary world) the waiver applies, as above.
 func TestWaiverWithARecordStore(t *testing.T) {
 	t.Run("a current record needs no waiver", func(t *testing.T) {
-		w := newWorld(t)
+		w := newCanaryWorld(t)
 		w.opts.Records = w.rec
 		st, err := w.run_()
 		if err != nil {
@@ -109,7 +109,7 @@ func TestWaiverWithARecordStore(t *testing.T) {
 		"a record dated after now is not excused":     func(r *fakeRecords) { r.stale = "future" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newCanaryWorld(t)
 			w.opts.Records = w.rec
 			set(w.rec)
 			st, err := w.run_()
@@ -167,7 +167,7 @@ func TestWaiverExcusesOnlyAssertionTen(t *testing.T) {
 	)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			w := newWorld(t)
+			w := newCanaryWorld(t)
 			c.set(w)
 			st, err := w.run_()
 			if err == nil {
@@ -196,37 +196,24 @@ func TestWaiverExcusesOnlyAssertionTen(t *testing.T) {
 	}
 }
 
-// specOf is the spec a start of the world wrote.
-func specOf(t *testing.T, w *world) assert.Spec {
-	t.Helper()
-	if _, err := w.run_(); err != nil {
-		t.Fatal(err)
-	}
-	spec, err := assert.DecodeSpecBytes(w.sys.bounds[0].spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return spec
-}
-
-// fullReport is the whole report of a start that succeeded, as a test can
-// change it.
-func fullReport(t *testing.T, w *world, spec assert.Spec) assert.Report {
-	t.Helper()
-	st, err := w.run_()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return assert.Report{Version: assert.ReportVersion, Digest: spec.Digest, Results: st.Results}
-}
-
 // TestJudge tests the judgement on its own, on reports built from a real start.
 func TestJudge(t *testing.T) {
-	w := newWorld(t)
+	w := newCanaryWorld(t)
 	spec := specOf(t, w)
-	good := fullReport(t, newWorld(t), spec)
+	good := fullReport(t, newCanaryWorld(t), spec)
 	if good.Digest != spec.Digest {
 		t.Fatal("test bug: digests differ")
+	}
+	// judge is the judgement of the step outside-checks, modeJudge, for inputs
+	// in canary mode or not: whether a waiver was applied, which must then be
+	// the waiver's text in full, and the problems.
+	judge := func(rep assert.Report, spec assert.Spec, canary bool) (bool, []string) {
+		t.Helper()
+		waiver, probs := modeJudge(rep, spec, Inputs{Canary: canary})
+		if waiver != "" && waiver != canaryroot.WaiverText {
+			t.Errorf("the waiver is %q, not the waiver's text", waiver)
+		}
+		return waiver != "", probs
 	}
 	only10 := func(problems []string) bool {
 		for _, p := range problems {
@@ -321,38 +308,4 @@ func TestJudge(t *testing.T) {
 			}
 		}
 	}
-}
-
-// resultIDs are the ids of the results of one assertion (the inside and the
-// outside half).
-func resultIDs(rep assert.Report, number int) []string {
-	var out []string
-	for _, r := range rep.Results {
-		if r.Number == number {
-			out = append(out, r.ID)
-		}
-	}
-	return out
-}
-
-func withResult(rep assert.Report, number int, st assert.Status) assert.Report {
-	out := rep
-	out.Results = append([]assert.Result(nil), rep.Results...)
-	for i := range out.Results {
-		if out.Results[i].Number == number {
-			out.Results[i].Status = st
-		}
-	}
-	return out
-}
-
-func withResultID(rep assert.Report, id string, st assert.Status) assert.Report {
-	out := rep
-	out.Results = append([]assert.Result(nil), rep.Results...)
-	for i := range out.Results {
-		if out.Results[i].ID == id {
-			out.Results[i].Status = st
-		}
-	}
-	return out
 }
