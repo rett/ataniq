@@ -175,11 +175,11 @@ func svcUsersSource(t *testing.T) {
 	}
 }
 
-// The agent rule: AGENTS.md and CLAUDE.md name the script, say an agent runs it
-// only with --self-test and never with --check, and name the targeted check;
-// AGENTS.md links the README.
+// The agent rule: the agent instruction files name the script, say an agent
+// runs it only with --self-test and never with --check, and name the targeted
+// check; AGENTS.md links the README.
 func svcUsersAgentRule(t *testing.T) {
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+	for _, name := range aiHostInstructionFiles() {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
@@ -213,7 +213,7 @@ func svcUsersAgentRule(t *testing.T) {
 		t.Error("AGENTS.md does not link the kit's README")
 	}
 	// The AP14 bullet keeps its own line, which TestAiHostAP14AgentRule scans.
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+	for _, name := range aiHostInstructionFiles() {
 		data, _ := os.ReadFile(filepath.Join(root(t), name))
 		for _, l := range strings.Split(string(data), "\n") {
 			if strings.Contains(l, "svc-users") && strings.Contains(l, "ap14-level1") {
