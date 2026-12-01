@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -361,11 +362,13 @@ func (r *rig) validRecord() activation.Record {
 	}
 }
 
-// stateOf is the valid state of a record: its encoding and the digest of
-// those bytes, as the reader computes it.
+// stateOf is the valid state of a record, as the reader hands it over. The
+// backend never encodes a record and treats its digest as opaque, so the rig
+// digests a stand-in of the record's fields rather than activation.Encode,
+// whose rules differ between the release and the dev build profiles.
 func (r *rig) stateOf(rec activation.Record) activation.State {
 	r.t.Helper()
-	file, err := activation.Encode(rec)
+	file, err := json.Marshal(rec)
 	must(r.t, err)
 	return activation.State{Status: activation.Valid,
 		Verified: &activation.Verified{Record: rec, Digest: activation.Digest(file), KeyID: "SHA256:" + hexOf("signer", 43)}}
