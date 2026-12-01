@@ -421,3 +421,20 @@ new incarnation, so its hello is refused and every row names the old holder:
 re-pin the daemon with `client enroll --replace`, and enroll its projects
 again. There is no command yet that retires one project at the home; until
 then, retire the home and enroll a fresh one for the new incarnation.
+
+**Check the activation record.** The home issues nothing until root installs
+the owner's signed activation record, its signature and, the first time, the
+signer pin, at the fixed paths of the build (no configuration member or flag
+names them). After the installation, run `ataniqd activation check` as the
+daemon account and `ataniq-home activation show --config FILE` as the home
+account. Each reads the record once and prints `activation ok epoch N sha256
+HEX digest WORDS`, exit 0. Compare the `sha256` with the one you noted when
+you signed, and the two lines with each other. `activation off reason absent`
+(exit 3) means no record is installed; `activation invalid reason DETAIL`
+(exit 4) names what is damaged or untrusted. `activation show` checks no
+member against the home and writes nothing: the home checks the record's
+instance, home, witness, phase, scope and epoch at each `bind-launch`.
+
+**Deactivation.** Root removes the record and its signature. The home answers
+`activation-off` at the next `bind-launch` and issues nothing more; lookups
+and snapshots go on, and running leads keep running and can be stopped.

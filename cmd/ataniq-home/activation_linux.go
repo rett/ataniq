@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 
@@ -52,6 +53,20 @@ func activationLine(st activation.State) (string, int) {
 		}
 	}
 	return invalidLine(detail)
+}
+
+// activationShow is activation show: it reads the installed record once and
+// prints the one line ataniqd activation check prints, exit 0, 3 (off) or 4
+// (invalid). It writes nothing.
+func activationShow(env *managedEnv, _ config, out io.Writer) error {
+	line, code := activationLine(env.activation())
+	if _, err := fmt.Fprintln(out, line); err != nil {
+		return err
+	}
+	if code != 0 {
+		return exitStatus(code)
+	}
+	return nil
 }
 
 func invalidLine(detail string) (string, int) {

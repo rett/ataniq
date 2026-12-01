@@ -18,7 +18,8 @@ const usage = `usage: ataniq-home identity-init|pins|check|status|retire --confi
        ataniq-home enroll prepare|resume --config FILE --out FILE
        ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
        ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]
-       ataniq-home project seed|confirm|open --config FILE --project NAME --actor WORD --authorization WORD`
+       ataniq-home project seed|confirm|open --config FILE --project NAME --actor WORD --authorization WORD
+       ataniq-home activation show --config FILE`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
@@ -63,6 +64,11 @@ func parseCommand(args []string) (command, bool) {
 		}
 		c.step, args = args[0], args[1:]
 		files["--project"], files["--actor"], files["--authorization"] = &c.project, &c.actor, &c.authorization
+	case "activation":
+		if len(args) == 0 || args[0] != "show" {
+			return c, false
+		}
+		c.op, args = "activation-show", args[1:]
 	case "observe":
 		files["--events"], files["--archive"] = &count, &c.archive
 	case "enroll":
@@ -130,12 +136,23 @@ func runEnv(env *managedEnv, args []string, out, diag io.Writer, uid int) int {
 	if env == nil {
 		env = productionEnv()
 	}
-	if err := execute(env, cmd, out, diag, uid); err != nil {
+	err := execute(env, cmd, out, diag, uid)
+	var status exitStatus
+	if errors.As(err, &status) {
+		return int(status)
+	}
+	if err != nil {
 		fmt.Fprintln(diag, err)
 		return 1
 	}
 	return 0
 }
+
+// exitStatus is an exit code other than 1 whose output the command printed
+// itself.
+type exitStatus int
+
+func (s exitStatus) Error() string { return "exit status " + strconv.Itoa(int(s)) }
 
 // commandName is how the usage names the command.
 func commandName(cmd command) string {
@@ -175,6 +192,13 @@ func execute(env *managedEnv, cmd command, out, diag io.Writer, uid int) error {
 			return err
 		}
 		return projectCommand(env, cmd, c, out, diag)
+	}
+	if cmd.op == "activation-show" {
+		c, err := loadConfig(cmd.configPath, identityPhase)
+		if err != nil {
+			return err
+		}
+		return activationShow(env, c, out)
 	}
 	if cmd.op == "serve" && cmd.managed {
 		c, err := loadConfig(cmd.configPath, fullPhase)
