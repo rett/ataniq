@@ -27,8 +27,8 @@ package main
 //  5. The launch folder's name against the verified record, and the installed
 //     activation record against the launch (binding-mismatch,
 //     activation-mismatch).
-//
-// The executables the sandbox will use follow in a later change.
+//  6. The probe and hook executables the sandbox will use, hashed and compared
+//     with the record's builds (executable, build-mismatch).
 //
 // A refusal is one line, "ataniq-holder: refused: CODE: reason". The reason
 // names the check and the rule, never a path, a file's content, a key or the
@@ -36,6 +36,8 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -79,6 +81,8 @@ const (
 const (
 	// maxInstanceFile is the longest instance file, the launcher's bound.
 	maxInstanceFile = 64 << 10
+	// maxExecutable is the most bytes of an executable that is hashed.
+	maxExecutable = 256 << 20
 	// maxBootID bounds the read of the boot identity.
 	maxBootID = 128
 )
@@ -101,6 +105,8 @@ const (
 	codeInstanceFile       = "instance-file"
 	codeLaunchRecord       = "launch-record"
 	codeBindingMismatch    = "binding-mismatch"
+	codeExecutable         = "executable"
+	codeBuildMismatch      = "build-mismatch"
 )
 
 // managedNotReadyText is the reason of the refusal every build ends in. It is
@@ -255,6 +261,9 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 		return bad.say(out)
 	}
 	if bad := bindLaunch(place, rec, act); bad != nil {
+		return bad.say(out)
+	}
+	if bad := checkBuilds(d.managed.root, lay, act.Record.Builds); bad != nil {
 		return bad.say(out)
 	}
 	// Every check passed, and no build has a release path yet.
@@ -523,6 +532,53 @@ func bindLaunch(place launchPlace, rec launchrec.Verified, act activation.Verifi
 	return nil
 }
 
+// checkBuilds hashes the probe and the hook executable the sandbox will use,
+// from the layout's library folder, and compares them with the record's builds,
+// the probe first.
+func checkBuilds(root string, lay hostlayout.Layout, builds activation.Builds) *managedFault {
+	for _, e := range []struct {
+		exe  activation.Executable
+		name string
+		what string
+	}{
+		{activation.ExeProbe, lay.ProbeExe, "the probe executable"},
+		{activation.ExeHook, lay.HookExe, "the hook executable"},
+	} {
+		sum, rule := hashExecutable(root, path.Join(lay.LibDir, e.name))
+		if rule != "" {
+			return fault(codeExecutable, "%s: %s", e.what, rule)
+		}
+		if err := builds.Check(e.exe, sum); err != nil {
+			return fault(codeBuildMismatch, "%s does not hash to the record's build", e.what)
+		}
+	}
+	return nil
+}
+
+// hashExecutable opens an executable of the trust root, checks its rules and
+// returns its SHA-256, in lower hex, read through the descriptor. The rule text
+// of a fault is returned in place of the hash.
+func hashExecutable(root, abs string) (sum, rule string) {
+	f, rule := openTrustedFile(root, abs)
+	if rule != "" {
+		return "", rule
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return "", "cannot be inspected"
+	}
+	if rule := judgeExecutable(&st, managedOwner); rule != "" {
+		return "", rule
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxExecutable+1))
+	if err != nil || n > maxExecutable {
+		return "", "cannot be read within its size bound"
+	}
+	return hex.EncodeToString(h.Sum(nil)), ""
+}
+
 // openTrustedFile opens the file abs, a clean absolute path of the host layout,
 // below root ("/" when empty), component by component from a descriptor of the
 // root with O_NOFOLLOW: the root and every folder on the way must be owned by
@@ -649,6 +705,25 @@ func judgeRecordCopy(st *unix.Stat_t, owner, group uint32) string {
 		return "the record copy has more than one link"
 	case st.Size < 1 || st.Size > launchrec.MaxRecordBytes+1:
 		return "the record copy is empty or over its size bound"
+	}
+	return ""
+}
+
+// judgeExecutable is the rule for an executable that is hashed: a regular file
+// of the trusted owner that neither its group nor others can write, with no
+// setuid or setgid bit, within its size bound.
+func judgeExecutable(st *unix.Stat_t, owner uint32) string {
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		return "is not a regular file"
+	case st.Uid != owner:
+		return "is not owned by the trusted owner"
+	case st.Mode&0o022 != 0:
+		return "can be written by its group or others"
+	case st.Mode&(unix.S_ISUID|unix.S_ISGID) != 0:
+		return "has a setuid or setgid bit"
+	case st.Size > maxExecutable:
+		return "is over its size bound"
 	}
 	return ""
 }

@@ -3,6 +3,9 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -17,6 +20,9 @@ import (
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadholder/eventlog"
+	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/session"
 )
 
 // TestManagedHolder holds the cases of the managed command line. Every case
@@ -596,6 +602,100 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	// The probe and the hook executable are hashed and compared with the
+	// record's builds, the probe first.
+	t.Run("ProbeHashMismatchZeroSteps", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		f.flipByte(f.probe)
+		// The hook is not read after the probe's fault.
+		if err := os.Remove(f.hook); err != nil {
+			t.Fatal(err)
+		}
+		f.expect(codeBuildMismatch, "probe")
+	})
+
+	t.Run("HookHashMismatchZeroSteps", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		f.flipByte(f.hook)
+		f.expect(codeBuildMismatch, "hook")
+	})
+
+	t.Run("ExecutableTrustRefused", func(t *testing.T) {
+		for _, which := range []string{"probe", "hook"} {
+			for _, c := range []struct {
+				name string
+				// folder is a fault of the library folder, which the probe, the
+				// first executable, meets first.
+				folder bool
+				set    func(f *mfix, p string)
+			}{
+				{"group-writable", false, func(f *mfix, p string) { os.Chmod(p, 0o775) }},
+				{"world-writable", false, func(f *mfix, p string) { os.Chmod(p, 0o757) }},
+				{"a setuid bit", false, func(f *mfix, p string) { os.Chmod(p, os.ModeSetuid|0o755) }},
+				{"a setgid bit", false, func(f *mfix, p string) { os.Chmod(p, os.ModeSetgid|0o755) }},
+				{"a symbolic link", false, func(f *mfix, p string) { f.linkInstead(p) }},
+				{"missing", false, func(f *mfix, p string) { os.Remove(p) }},
+				{"a fifo", false, func(f *mfix, p string) {
+					os.Remove(p)
+					if err := syscall.Mkfifo(p, 0o755); err != nil {
+						f.t.Fatal(err)
+					}
+				}},
+				{"the library folder group-writable", true, func(f *mfix, p string) { os.Chmod(f.libDir, 0o775) }},
+				{"the library folder a symbolic link", true, func(f *mfix, p string) { f.linkInstead(f.libDir) }},
+			} {
+				t.Run(which+" "+c.name, func(t *testing.T) {
+					f := newMFix(t)
+					if f.underTag(f.lineArgs()...) {
+						return
+					}
+					p := f.probe
+					if which == "hook" {
+						p = f.hook
+					}
+					c.set(f, p)
+					want := which
+					if c.folder {
+						want = "probe"
+					}
+					f.expect(codeExecutable, want)
+				})
+			}
+		}
+		// A mode stricter than 0755 is fine, and the owner and the bits of any
+		// stat are judged.
+		t.Run("the judge", func(t *testing.T) {
+			ok := unix.Stat_t{Mode: unix.S_IFREG | 0o755, Uid: 5, Nlink: 1, Size: 100}
+			if rule := judgeExecutable(&ok, 5); rule != "" {
+				t.Fatalf("a good executable is refused: %s", rule)
+			}
+			for name, mod := range map[string]func(*unix.Stat_t){
+				"another owner":  func(s *unix.Stat_t) { s.Uid = 6 },
+				"group-writable": func(s *unix.Stat_t) { s.Mode |= 0o020 },
+				"setuid":         func(s *unix.Stat_t) { s.Mode |= unix.S_ISUID },
+				"setgid":         func(s *unix.Stat_t) { s.Mode |= unix.S_ISGID },
+				"a directory":    func(s *unix.Stat_t) { s.Mode = unix.S_IFDIR | 0o755 },
+				"too large":      func(s *unix.Stat_t) { s.Size = maxExecutable + 1 },
+			} {
+				st := ok
+				mod(&st)
+				if judgeExecutable(&st, 5) == "" {
+					t.Errorf("%s is not refused", name)
+				}
+			}
+			dir := unix.Stat_t{Mode: unix.S_IFDIR | 0o755, Uid: 5}
+			if judgeFolder(&dir, 5) != "" || judgeFolder(&dir, 6) == "" {
+				t.Error("a folder's owner is not judged")
+			}
+		})
+	})
+
 	// Every check passed, and there is no release path: the one line, with the
 	// launch it names in the record's own words.
 	t.Run("RefusedBeforeLaunchWithoutRelease", func(t *testing.T) {
@@ -610,6 +710,176 @@ func TestManagedHolder(t *testing.T) {
 		}
 		if out != f.notReady() {
 			t.Errorf("stderr %q is not the fixture's own line %q", out, f.notReady())
+		}
+	})
+
+	// The refusal starts, locks and writes nothing: no seam of the scratch start
+	// is called (the host's seams fail the test), the tree is what it was, and no
+	// descriptor is left open.
+	t.Run("ZeroLauncherCallsWithoutRelease", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		f.refusedWith(codeNotReady, f.lineArgs()...)
+		if f.actCalls != 1 {
+			t.Errorf("the activation record was read %d times, want once", f.actCalls)
+		}
+		for _, p := range allPaths(t, f.root) {
+			switch filepath.Base(p) {
+			case StateFileName, eventlog.FileName, session.FinalName, "role.lock", "daemon.lock", serve.AttachSocket, serve.ControlSocket, "ctl":
+				t.Errorf("the refusal left %s", p)
+			}
+		}
+	})
+
+	// Two faults report the earlier check's code.
+	t.Run("RefusalOrder", func(t *testing.T) {
+		cases := []struct {
+			name, code string
+			set        func(f *mfix)
+		}{
+			{"activation before the record", codeActivationOff, func(f *mfix) {
+				f.act = nil
+				f.writeRecord([]byte("not a record\n"))
+			}},
+			{"activation before the instance file", codeActivationInvalid, func(f *mfix) {
+				f.installActivation(actSpec{flip: true})
+				os.Remove(f.instFile)
+			}},
+			{"the instance file before the record", codeInstanceFile, func(f *mfix) {
+				os.Remove(f.instFile)
+				f.writeRecord([]byte("not a record\n"))
+			}},
+			{"the record before the probe", codeLaunchRecord, func(f *mfix) {
+				f.writeRecord(f.seal(nil, testOtherHomeKey()))
+				f.flipByte(f.probe)
+			}},
+			{"the binding before the probe", codeBindingMismatch, func(f *mfix) {
+				other := f.launchDir(f.inst16, stemPrefix+hexOf('c', 32))
+				if err := os.Rename(f.dir, other); err != nil {
+					f.t.Fatal(err)
+				}
+				f.dir = other
+				f.flipByte(f.probe)
+			}},
+			{"the activation digest before the probe", codeActivationMismatch, func(f *mfix) {
+				f.installActivation(actSpec{mutate: func(r *activation.Record) { r.ActivationEpoch = 2 }})
+				f.flipByte(f.probe)
+			}},
+			{"the probe before the hook", codeBuildMismatch, func(f *mfix) {
+				f.flipByte(f.probe)
+				f.flipByte(f.hook)
+			}},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				c.set(f)
+				f.refusedWith(c.code, managedFlag, launchDirFlag, f.dir)
+			})
+		}
+		// The place of the launch folder is checked before anything is read.
+		t.Run("the place before everything", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			f.act = nil
+			f.removeAllFiles()
+			f.refusedBeforeRead(codeLaunchDir, managedFlag, launchDirFlag, filepath.Join(f.root, "elsewhere"))
+		})
+	})
+
+	// A refusal names the check and the rule and nothing of what was read: no
+	// path of the tree, no key or its hex, no signature text, and no member of
+	// the record but the three of the not-ready line.
+	t.Run("NoContentInRefusals", func(t *testing.T) {
+		faults := []struct {
+			name string
+			set  func(f *mfix)
+		}{
+			{"activation absent", func(f *mfix) { f.act = nil }},
+			{"activation invalid", func(f *mfix) { f.installActivation(actSpec{signer: testOtherActKey()}) }},
+			{"activation digest", func(f *mfix) {
+				f.installActivation(actSpec{mutate: func(r *activation.Record) { r.ActivationEpoch = 2 }})
+			}},
+			{"instance file missing", func(f *mfix) { os.Remove(f.instFile) }},
+			{"instance file loose", func(f *mfix) { os.Chmod(f.instFile, 0o666) }},
+			{"instance file form", func(f *mfix) {
+				f.writeInstanceFile(func(l []string) []string { return append(l, "extra 1") })
+			}},
+			{"instance home key", func(f *mfix) {
+				f.writeInstanceFile(func(l []string) []string { l[3] = "home-key ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ"; return l })
+			}},
+			{"record missing", func(f *mfix) { os.Remove(filepath.Join(f.dir, recordFile)) }},
+			{"record mode", func(f *mfix) { os.Chmod(filepath.Join(f.dir, recordFile), 0o444) }},
+			{"record garbage", func(f *mfix) { f.writeRecord([]byte("not a record\n")) }},
+			{"record signature", func(f *mfix) { f.writeRecord(f.seal(nil, testOtherHomeKey())) }},
+			{"record log", func(f *mfix) {
+				f.writeRecord(f.seal(func(r *launchrec.Record) { r.LogID = hexOf('9', 32) }, testHomeKey()))
+			}},
+			{"record instance", func(f *mfix) {
+				f.writeRecord(f.seal(func(r *launchrec.Record) { r.Holder.Incarnation = hexOf('9', 32) }, testHomeKey()))
+			}},
+			{"record boot", func(f *mfix) {
+				f.writeFile(filepath.Join(f.root, "proc", "sys", "kernel", "random", "boot_id"), []byte("00000000-1111-2222-3333-444444444444\n"), 0o644)
+			}},
+			{"record window", func(f *mfix) { f.boot = f.base.NotAfterBoottimeNS + 1 }},
+			{"binding", func(f *mfix) {
+				other := f.launchDir(f.inst16, stemPrefix+hexOf('c', 32))
+				if err := os.Rename(f.dir, other); err != nil {
+					f.t.Fatal(err)
+				}
+				f.dir = other
+			}},
+			{"probe hash", func(f *mfix) { f.flipByte(f.probe) }},
+			{"hook hash", func(f *mfix) { f.flipByte(f.hook) }},
+			{"probe trust", func(f *mfix) { os.Chmod(f.probe, 0o775) }},
+			{"hook missing", func(f *mfix) { os.Remove(f.hook) }},
+			{"not ready", func(f *mfix) {}},
+		}
+		for _, c := range faults {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				c.set(f)
+				f.run(managedFlag, launchDirFlag, f.dir)
+				out := f.stderr()
+				lay := hostlayout.Current()
+				secrets := []string{
+					f.root, filepath.Dir(f.root), f.dir, f.stem, strings.TrimPrefix(f.stem, stemPrefix), f.inst16,
+					lay.InstanceRun, lay.LauncherInstances, lay.LibDir, lay.ProbeExe, lay.HookExe,
+					recordFile, confSuffix, "boot_id",
+					hex.EncodeToString(testHomeKey().Public().(ed25519.PublicKey)), hex.EncodeToString(testHomeKey().Seed()),
+					hex.EncodeToString(testActKey().Seed()), "fixture home key", "fixture act key",
+					base64.StdEncoding.EncodeToString(testHomeKey().Public().(ed25519.PublicKey)),
+					sshKeyLine(testHomeKey().Public().(ed25519.PublicKey))[len("ssh-ed25519 "):],
+					"SIGNATURE", "BEGIN",
+					testAuthority, f.base.LogID, f.base.Holder.Incarnation, testBootID, f.base.Key.Home, f.base.RequestID,
+					f.base.PublicDigest, f.base.ProfileDigest, f.base.ActivationDigest, f.digest, f.base.Unit.Name, f.base.Unit.TupleDigest,
+					f.base.LaunchIntent[6:], f.base.Decision.CardID, f.base.Session.SessionKeyID, f.base.Head.BindingID,
+					f.base.Ledger.Digest, f.base.PreviousHash,
+				}
+				for _, secret := range secrets {
+					if secret != "" && strings.Contains(out, secret) {
+						t.Errorf("stderr %q holds %q", out, secret)
+					}
+				}
+				if strings.Count(out, "\n") != 1 {
+					t.Errorf("stderr %q is not one line", out)
+				}
+				// Only the not-ready line holds a member of the record: its role,
+				// its epoch and the first 6 hex of its intent.
+				if strings.Contains(out, f.base.Role) && !strings.HasPrefix(out, "ataniq-holder: refused: "+codeNotReady+": launch "+f.base.Role+" epoch 1 intent "+f.intent6()+": ") {
+					t.Errorf("a refusal other than the not-ready one names the role: %q", out)
+				}
+			})
 		}
 	})
 }

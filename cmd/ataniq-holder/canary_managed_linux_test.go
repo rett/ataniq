@@ -37,6 +37,9 @@ func TestTaggedHolderRefusesManaged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newMHost(t)
 			h.refusedWith(codeManagedTag, args...)
+			if h.actCalls != 0 {
+				t.Errorf("the activation record was read %d times", h.actCalls)
+			}
 			if got := h.stderr(); got != tagRefusal {
 				t.Errorf("stderr %q, want %q", got, tagRefusal)
 			}
@@ -47,5 +50,11 @@ func TestTaggedHolderRefusesManaged(t *testing.T) {
 	h.refusedWith(codeManagedTag, managedFlag, launchDirFlag, dir)
 	if got := h.stderr(); got != tagRefusal {
 		t.Errorf("stderr %q, want %q", got, tagRefusal)
+	}
+	// A whole valid launch gives the same answer, and reads nothing of it.
+	f := newMFix(t)
+	f.refusedWith(codeManagedTag, f.lineArgs()...)
+	if got := f.stderr(); got != tagRefusal || f.actCalls != 0 {
+		t.Errorf("stderr %q after %d reads of the activation record, want %q after none", got, f.actCalls, tagRefusal)
 	}
 }

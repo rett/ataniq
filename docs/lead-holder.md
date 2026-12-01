@@ -352,8 +352,8 @@ path comes from `internal/hostlayout`; none is written in the holder.
 
 After that place check the holder reads, in this order and with nothing
 written, opened for writing or started, the installed managed activation record
-(through `internal/activation`), the launcher's instance file for the instance
-and the launch record copy in `DIR`. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
+(through `internal/activation`), the launcher's instance file for the instance,
+the launch record copy in `DIR` and the executables of the sandbox. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
 names the check and the rule and never a path, a key or a file's content, and a
 command line with two faults reports the first.
 
@@ -384,11 +384,18 @@ command line with two faults reports the first.
 - `activation-mismatch`: the installed record is not for the record's
   instance, does not list its home and project, or is not the record the launch
   record's `activation_digest` names.
+- `executable`, `build-mismatch`: the probe or the hook executable, in the host
+  layout's library folder, breaks a rule of the trust root (every folder on
+  the way and the file owned by root and not writable by group or others, the
+  file regular and with no setuid or setgid bit), or does not hash (SHA-256) to
+  the activation record's build for it. The probe is read first.
 
 No build starts a managed lead yet: there is no release path (no release
-descriptor, no signed go, no per-launch secret delivered to a holder). So the
-managed mode ends in a refusal in every build, `managed-not-ready`, exit 2,
-after one line on stderr. It takes no role lock, writes no state file or event
+descriptor, no signed go, no per-launch secret delivered to a holder). So when
+every check has passed the managed mode ends in a refusal in every build,
+`managed-not-ready`, exit 2, after one line on stderr that names the launch the
+record serves (its role, role epoch and the first 6 hex digits of its intent,
+nothing secret). It takes no role lock, writes no state file or event
 log, makes no socket, opens no session, runs no sandbox start sequence and
 starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
 it reads anything (`managed-tag`).
