@@ -118,9 +118,12 @@ func testShDir(t *testing.T) string {
 // environWithoutTestSh is os.Environ() without $ATANIQ_TEST_SH, for a test
 // that runs scripts/go-tool.sh on a stub go and reads the arguments it got:
 // with the variable set the wrapper adds -count=1 to a test, which is the
-// run's own setting and not what such a test checks. The stub and the
-// recipes still run under the test shell: its path is in their first line
-// and in make's SHELL, not in the variable.
+// run's own setting and not what such a test checks. A test that runs a
+// nested make also passes it the empty assignment ATANIQ_TEST_SH= on its
+// command line: make test ATANIQ_TEST_SH=... forwards the assignment in
+// MAKEFLAGS, which this keeps, and the nested make would set it again. The
+// stub and the recipes still run under the test shell: its path is in their
+// first line and in make's SHELL, not in the variable.
 func environWithoutTestSh() []string {
 	var env []string
 	for _, kv := range os.Environ() {
