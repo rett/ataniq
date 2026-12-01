@@ -61,6 +61,28 @@
 // target must be at the launch the window holds it at, for the request and
 // again at the decision.
 //
+// # Admission
+//
+// A control operation passes [Desk.Admit], under the same mutex that closes
+// a window, locks the desk and (later) answers the dispatch gate, so an
+// operation is either admitted under the open window or refused: there is no
+// third case. The checks run in one order (a well-formed request; a command ID
+// already admitted; not locked; the live control connection; the window at
+// the epoch the console named; the target held at the exact launch ID, which
+// is also the directory's; an operation the window allows; a home session for
+// start, send and interrupt; the rate) and the first that fails refuses, with
+// nothing written or spent. A pass appends one record to the
+// [Config].Admissions log, durably, before the mutex is released; a log that
+// fails admits nothing. The record holds the full launch ID the console
+// named and the home session at admission ([Session], opaque), so that what
+// runs later is bound to what the owner saw. The package keeps a bounded
+// memory of command IDs: the same ID with the same binding answers its
+// earlier [Admission] and [ErrAlreadyAdmitted] with no second record, a
+// changed binding is [ErrCommandConflict]. An admitted operation stays
+// admitted when its window then expires, closes or is locked: [Desk.Effected]
+// finds no window and moves nothing, and the reply is a receipt
+// ([Admission.Receipt]), never a refusal.
+//
 // # Lock and brake
 //
 // A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,

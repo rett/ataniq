@@ -246,6 +246,12 @@ type Limits struct {
 	// MaxViewTokens caps the view tokens a control connection has not yet
 	// used. Default 16.
 	MaxViewTokens int
+	// StopsPerMinute caps the admitted stops of a principal in any minute.
+	// Default 10.
+	StopsPerMinute int
+	// MaxCommandIDs is how many admitted command IDs the package remembers
+	// per principal, the oldest dropped first. Default 4096.
+	MaxCommandIDs int
 }
 
 // The defaults of [Limits].
@@ -257,11 +263,14 @@ const (
 	DefaultBrakePerHour    = 6
 	DefaultBrakePerTarget  = time.Minute
 	DefaultMaxViewTokens   = 16
+	DefaultStopsPerMinute  = 10
+	DefaultMaxCommandIDs   = 4096
 )
 
 func (l Limits) withDefaults() (Limits, error) {
 	if l.IdleTimeout < 0 || l.AbsoluteTimeout < 0 || l.RequestTTL < 0 || l.RequestsPerHour < 0 ||
-		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 {
+		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 || l.StopsPerMinute < 0 ||
+		l.MaxCommandIDs < 0 {
 		return l, errNegativeLimits
 	}
 	if l.IdleTimeout == 0 {
@@ -284,6 +293,12 @@ func (l Limits) withDefaults() (Limits, error) {
 	}
 	if l.MaxViewTokens == 0 {
 		l.MaxViewTokens = DefaultMaxViewTokens
+	}
+	if l.StopsPerMinute == 0 {
+		l.StopsPerMinute = DefaultStopsPerMinute
+	}
+	if l.MaxCommandIDs == 0 {
+		l.MaxCommandIDs = DefaultMaxCommandIDs
 	}
 	return l, nil
 }
@@ -309,6 +324,12 @@ type Config struct {
 	// The caller later sees the end through OnClose, which finds nothing left
 	// to do. It is required: a lock must always end every connection.
 	EndConn func(p Principal, id ConnID)
+	// Home answers which home session the daemon holds. It is called with the
+	// package's lock held. Required.
+	Home Home
+	// Admissions records each control admission durably. It is called with the
+	// package's lock held. Required.
+	Admissions AdmissionLog
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op

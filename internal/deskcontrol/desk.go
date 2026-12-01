@@ -80,15 +80,17 @@ type State struct {
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now     func() time.Time
-	rand    io.Reader
-	dir     Directory
-	sends   Sends
-	sink    func(Event)
-	endConn func(Principal, ConnID)
-	ops     []Op
-	lim     Limits
-	coder   *controlcard.Coder
+	now        func() time.Time
+	rand       io.Reader
+	dir        Directory
+	sends      Sends
+	sink       func(Event)
+	endConn    func(Principal, ConnID)
+	home       Home
+	admissions AdmissionLog
+	ops        []Op
+	lim        Limits
+	coder      *controlcard.Coder
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
@@ -112,6 +114,10 @@ type principal struct {
 	requests  []time.Time // window requests, for the hourly cap
 	brakes    []time.Time // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
+
+	stops []time.Time // admitted stops, for the per-minute cap
+	// cmds are the command IDs admitted for the principal, kept in memory.
+	cmds commands
 }
 
 type controlConn struct {
@@ -159,6 +165,10 @@ func New(cfg Config) (*Desk, error) {
 		return nil, errNilDirectory
 	case cfg.EndConn == nil:
 		return nil, errNilEndConn
+	case cfg.Home == nil:
+		return nil, errNilHome
+	case cfg.Admissions == nil:
+		return nil, errNilAdmissions
 	}
 	lim, err := cfg.Limits.withDefaults()
 	if err != nil {
@@ -170,7 +180,7 @@ func New(cfg Config) (*Desk, error) {
 	}
 	return &Desk{
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
-		endConn: cfg.EndConn, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
+		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{},
 	}, nil
 }
