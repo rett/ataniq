@@ -89,6 +89,11 @@ func (b *Backend) form(req homegate.BindLaunchBody) (request, *homegate.Refusal)
 	if q.supersedes, ok = decodeNullable[launchrec.Supersedes](req.Supersedes); !ok {
 		return q, malformed("supersedes: not null or a launch")
 	}
+	// The home signs only an outcome the registry records, so the home client
+	// can write it back when it recovers a lost outcome (N1 section 1.4).
+	if q.supersedes != nil && !launchrec.SupersededOutcome(q.supersedes.Outcome) {
+		return q, malformed("supersedes.outcome: not an outcome the registry records")
+	}
 	role, err := leadrole.Parse(req.Role)
 	if err != nil || role.String() != req.Role {
 		return q, malformed("role: not a canonical role")
