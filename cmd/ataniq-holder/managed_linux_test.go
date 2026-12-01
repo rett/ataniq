@@ -360,6 +360,16 @@ func TestManagedHolder(t *testing.T) {
 			{"a short incarnation", func(f *mfix) { f.writeInstanceFile(withLine(1, "incarnation "+hexOf('d', 31))) }},
 			{"a short log-id", func(f *mfix) { f.writeInstanceFile(withLine(2, "log-id "+hexOf('d', 31))) }},
 			{"a home-key of another type", func(f *mfix) { f.writeInstanceFile(withLine(3, "home-key ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ")) }},
+			{"a relative daemon-cgroup", func(f *mfix) { f.writeInstanceFile(withLine(6, "daemon-cgroup test.slice/test.service")) }},
+			{"a daemon-cgroup that is no service", func(f *mfix) { f.writeInstanceFile(withLine(6, "daemon-cgroup /test.slice/test.scope")) }},
+			{"a daemon-cgroup with a dot element", func(f *mfix) { f.writeInstanceFile(withLine(6, "daemon-cgroup /test.slice/../test.service")) }},
+			{"a daemon-uid of zero", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 0")) }},
+			{"a daemon-uid in the dynamic range", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 61184")) }},
+			{"a daemon-uid with a leading zero", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 04242")) }},
+			{"a daemon-uid with a sign", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid +4242")) }},
+			{"a daemon-uid over the maximum", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 2147483648")) }},
+			{"a daemon-gid of zero", func(f *mfix) { f.writeInstanceFile(withLine(5, "daemon-gid 0")) }},
+			{"a daemon-gid that is no number", func(f *mfix) { f.writeInstanceFile(withLine(5, "daemon-gid x")) }},
 			{"a home-key that is no key", func(f *mfix) { f.writeInstanceFile(withLine(3, "home-key ssh-ed25519 AAAA")) }},
 		}
 		_ = valid

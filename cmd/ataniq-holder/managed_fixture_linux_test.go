@@ -493,7 +493,7 @@ func (f *mfix) writeInstanceFile(edit func(lines []string) []string) {
 		"home-key " + sshKeyLine(testHomeKey().Public().(ed25519.PublicKey)),
 		"daemon-uid 4242",
 		"daemon-gid 4243",
-		"daemon-cgroup test.slice/test.service",
+		"daemon-cgroup /test.slice/test.service",
 	}
 	if edit != nil {
 		lines = edit(lines)

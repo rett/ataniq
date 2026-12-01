@@ -51,6 +51,7 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
+	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/unitid"
 )
 
@@ -404,7 +405,48 @@ func parseInstanceFile(inst16 string, b []byte) (instanceFile, error) {
 		return zero, errors.New("has a home-key that is not an ssh-ed25519 public key")
 	}
 	inst.homeKey = key
+	// The three daemon fields are checked as the launcher checks them
+	// (internal/launcher/parse.go): the holder does not use them, but a file
+	// the launcher refuses is not an instance file.
+	uid, ok := parseInstanceID(kv["daemon-uid"])
+	if !ok {
+		return zero, errors.New("has a daemon-uid that is not a canonical id from 1 to 2147483647 outside 61184 to 65519")
+	}
+	gid, ok := parseInstanceID(kv["daemon-gid"])
+	if !ok {
+		return zero, errors.New("has a daemon-gid that is not a canonical id from 1 to 2147483647 outside 61184 to 65519")
+	}
+	if _, err := holderwire.EncodeEnrolledPeer(holderwire.EnrolledPeer{Version: 1, UID: uid, GID: gid, Cgroup: kv["daemon-cgroup"]}); err != nil {
+		return zero, errors.New("has a daemon-cgroup that is not the cgroup of a daemon unit")
+	}
 	return inst, nil
+}
+
+// The id bounds of the launcher's parseID (internal/launcher/names.go).
+const (
+	maxInstanceID     = 1<<31 - 1
+	dynamicInstanceLo = 61184
+	dynamicInstanceHi = 65519
+)
+
+// parseInstanceID reads a canonical decimal id of an instance file: no sign,
+// no leading zero, at most ten digits, from 1 to 2147483647 and outside the
+// dynamic range 61184 to 65519. It is the launcher's parseID.
+func parseInstanceID(s string) (uint32, bool) {
+	if s == "" || len(s) > 10 || (len(s) > 1 && s[0] == '0') {
+		return 0, false
+	}
+	var n uint64
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + uint64(s[i]-'0')
+	}
+	if n < 1 || n > maxInstanceID || (n >= dynamicInstanceLo && n <= dynamicInstanceHi) {
+		return 0, false
+	}
+	return uint32(n), true
 }
 
 // readLaunchRecord reads the root-written copy of the launch record in the
