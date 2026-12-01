@@ -18,10 +18,11 @@
 // clock moved with the boot clock to within ClockSkewLimit (5 s), its status
 // is active and it equals the ledger's checkpoint. Run refreshes it every
 // RefreshEvery (60 s). A view that shows another session or a higher fence
-// stops the store, and a read that finds the slot retired ends the home's
-// authority as well; the backend then refuses every request, and every bind
-// still waiting on the store, with witness-fenced and closes Fenced, and the
-// command closes the store and exits.
+// stops the store, and a read that finds the slot retired stops it as well,
+// under the store lock, so a bind already issuing commits before the
+// retirement is decided and none after it; the backend then refuses every
+// request, and every bind still waiting on the store, with witness-fenced and
+// closes Fenced, and the command closes the store and exits.
 //
 // The witness reads the daemon causes (the one of ready and the one of a
 // snapshot with a nonce) draw on one token bucket for the whole backend: 6

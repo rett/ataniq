@@ -24,6 +24,9 @@ type Store interface {
 	LatestLaunches(ctx context.Context) ([][]byte, checkpoint.LaunchHead, error)
 	LaunchHead() (checkpoint.LaunchHead, error)
 	Ledger() (assignment.Ledger, error)
+	// Heads reads the ledger's checkpoint and the launch head in one hold
+	// of the store lock: a watch is sent only a pair the home held.
+	Heads() (assignment.Checkpoint, checkpoint.LaunchHead, error)
 	WitnessView(ctx context.Context, challenge checkpoint.ID) (enrollment.WitnessRead, error)
 	LastWitnessView() (enrollment.WitnessRead, bool)
 }
@@ -148,10 +151,10 @@ func (b *Backend) fence() {
 
 // observe fences the backend when err shows the home's witness session lost:
 // the store's fenced refusal, or a read that found the slot retired. A
-// retirement clears the session and raises the fence, but the store refuses
-// the read before it compares them and keeps its installed view, so the
-// backend latches it here: a young view of a retired slot must issue nothing
-// (N1 section 2.4).
+// retirement clears the session and raises the fence; the store refuses the
+// read before it compares them and keeps its installed view, but stops under
+// its lock before it answers, and the backend latches it here: a young view
+// of a retired slot must issue nothing (N1 section 2.4).
 func (b *Backend) observe(err error) {
 	var e *enrollment.Error
 	if errors.As(err, &e) && (e.Reason == enrollment.WitnessFenced || e.Reason == enrollment.Retired) {

@@ -30,7 +30,7 @@ var admittedSurface = map[string]string{
 	"method LaunchReader":    "Head Latest",
 	"method *launchView":     "Head Latest",
 	"method stagedSubmitter": "SubmitAdvance",
-	"method *Store":          "BindLaunch Close LastReceipt LastWitnessView LatestLaunches LaunchesSince LaunchHead Ledger LookupLaunch RetryAdvance Restarted Shutdown WitnessView",
+	"method *Store":          "BindLaunch Close Heads LastReceipt LastWitnessView LatestLaunches LaunchesSince LaunchHead Ledger LookupLaunch RetryAdvance Restarted Shutdown WitnessView",
 
 	"field AdvanceReceipt ataniq/internal/checkpoint.ID":             "ID",
 	"field AdvanceReceipt ataniq/internal/checkpoint.Receipt":        "Receipt",

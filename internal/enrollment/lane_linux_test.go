@@ -5,6 +5,7 @@ import (
 	"context"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -29,6 +30,7 @@ func init() {
 		launchLogCase{"RefreshDuringAdvance", testRefreshDuringAdvance},
 		launchLogCase{"WitnessViewInstalled", testWitnessViewInstalled},
 		launchLogCase{"WitnessViewFencedStops", testWitnessViewFencedStops},
+		launchLogCase{"WitnessViewRetiredStops", testWitnessViewRetiredStops},
 	)
 }
 
@@ -411,5 +413,32 @@ func testWitnessViewFencedStops(t *testing.T) {
 	// What it recorded is still its own, signed and readable.
 	if got, _, found, err := s.LookupLaunch(l.ctx, reqID(1)); err != nil || !found || !bytes.Equal(got, line) {
 		t.Fatal("lookup on a fenced store", err)
+	}
+}
+
+// testWitnessViewRetiredStops: a read that finds the slot retired stops the
+// store before it answers, though the installed view is still the old active
+// one: no bind reaches the issuing code after it (N1 section 2.4).
+func testWitnessViewRetiredStops(t *testing.T) {
+	l := newLfix(t)
+	s := l.readyOpen(t, nil)
+	line := l.bindOK(t, s, reqID(1), "project").Line
+	m := cp.Mutation{ID: id(), Expected: l.state(t)}
+	_, err := l.w.Administration().Retire(l.ctx, cp.Retirement{Mutation: m, DispositionDigest: strings.Repeat("b", 64)})
+	check(t, err)
+
+	_, err = s.WitnessView(l.ctx, cp.ID{})
+	want(t, err, Retired)
+	if _, ok := s.LastWitnessView(); !ok {
+		t.Fatal("the case needs the old view still installed")
+	}
+	calls := 0
+	_, err = l.tryBind(s, reqID(2), "project", &calls)
+	want(t, err, WitnessFenced)
+	if calls != 0 || l.records(t) != 1 {
+		t.Fatal("a retired store issued")
+	}
+	if got, _, found, err := s.LookupLaunch(l.ctx, reqID(1)); err != nil || !found || !bytes.Equal(got, line) {
+		t.Fatal("lookup on a retired store", err)
 	}
 }
