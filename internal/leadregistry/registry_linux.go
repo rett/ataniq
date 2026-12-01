@@ -936,10 +936,12 @@ func (r *Registry) RecordOutcomeAt(role leadrole.Role, intentID string, epoch ui
 // OutcomeOptions are the optional inputs of RecordOutcomeWith. The zero value
 // is what RecordOutcome uses.
 type OutcomeOptions struct {
-	// Reason says why the outcome was recorded: OutcomeReasonNeverSent or
-	// OutcomeReasonRecoveredFromLog. It is a note of a managed registry only;
-	// a registry of version 1 or 2 refuses it with ErrCrossMode. Empty
-	// records none.
+	// Reason says why the outcome was recorded: OutcomeReasonNeverSent,
+	// OutcomeReasonRecoveredFromLog, or a reason of a desk start's failed
+	// recheck (OutcomeReasonDeskLocked, OutcomeReasonWindowClosed,
+	// OutcomeReasonLaunchChanged), which goes with OutcomeAbandoned only. It
+	// is a note of a managed registry only; a registry of version 1 or 2
+	// refuses it with ErrCrossMode. Empty records none.
 	Reason OutcomeReason
 	// Expected is RecordOutcomeAt's expectation of the shown value.
 	Expected Expectation
@@ -950,7 +952,9 @@ type OutcomeOptions struct {
 // its start window: no unit was started) and carries the reason of the
 // options; both are refused in a registry of version 1 or 2 with ErrCrossMode,
 // writing nothing. The registry does not decide which outcome and which
-// reason belong together: the caller does.
+// reason belong together, the caller does, with one exception: a reason of a
+// desk start's failed recheck with an outcome other than abandoned is refused
+// with ErrInvalid, writing nothing, and is damage in a journal.
 func (r *Registry) RecordOutcomeWith(role leadrole.Role, intentID string, epoch uint64, outcome Outcome, unit UnitEvidence, opts OutcomeOptions) (Entry, error) {
 	return r.mutateAtState(kindLaunchOutcome, role, epoch, opts.Expected, &outcomePayload{IntentID: intentID, Epoch: epoch, Outcome: outcome, Unit: unit, Reason: opts.Reason})
 }

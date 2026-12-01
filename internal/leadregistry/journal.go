@@ -247,6 +247,9 @@ func (o *outcomePayload) validate() error {
 	if err := o.Reason.validate(); err != nil {
 		return err
 	}
+	if o.Reason.abandonedOnly() && o.Outcome != OutcomeAbandoned {
+		return invalid("outcome reason %q with the outcome %q: it is a reason of an abandoned outcome only", string(o.Reason), string(o.Outcome))
+	}
 	return o.Unit.validate()
 }
 

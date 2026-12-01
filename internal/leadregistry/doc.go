@@ -177,7 +177,9 @@
 // home's ledger holds the project's home. A launch whose binding came back too
 // late, or was never sent, is recorded as such by its outcome (expired-unsent,
 // and the reasons never-sent and recovered-from-log of RecordOutcomeWith),
-// which only version 3 has.
+// and a desk start abandoned because its recheck failed after the home bound
+// it by the outcome abandoned with the reason desk-locked, window-closed or
+// launch-changed (N4 2.6); only version 3 has these.
 //
 // The dispatch index (version 3 only) says, for each launch and each of its
 // two units (holder and workload), how far the daemon's start of the unit got,
