@@ -4,3 +4,4 @@ usage: ataniq-home identity-init|pins|check|status|retire --config FILE
        ataniq-home enroll prepare|resume --config FILE --out FILE
        ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
        ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]
+       ataniq-home project seed|confirm|open --config FILE --project NAME --actor WORD --authorization WORD

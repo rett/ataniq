@@ -17,7 +17,8 @@ const usage = `usage: ataniq-home identity-init|pins|check|status|retire --confi
        ataniq-home serve --config FILE [--check]
        ataniq-home enroll prepare|resume --config FILE --out FILE
        ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
-       ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]`
+       ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]
+       ataniq-home project seed|confirm|open --config FILE --project NAME --actor WORD --authorization WORD`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
@@ -31,6 +32,8 @@ type command struct {
 	// The daemon's pin file, its user ID and its unit's control group, of
 	// client enroll.
 	daemonPin, uid, cgroup string
+	// The step, the project and the owner's words of a project command.
+	step, project, actor, authorization string
 }
 
 func parseCommand(args []string) (command, bool) {
@@ -54,6 +57,12 @@ func parseCommand(args []string) (command, bool) {
 		c.op, args = "client-enroll", args[1:]
 		files["--daemon-pin"], files["--uid"], files["--cgroup"] = &c.daemonPin, &c.uid, &c.cgroup
 		flags["--replace"] = &c.replace
+	case "project":
+		if len(args) == 0 || (args[0] != "seed" && args[0] != "confirm" && args[0] != "open") {
+			return c, false
+		}
+		c.step, args = args[0], args[1:]
+		files["--project"], files["--actor"], files["--authorization"] = &c.project, &c.actor, &c.authorization
 	case "observe":
 		files["--events"], files["--archive"] = &count, &c.archive
 	case "enroll":
@@ -103,6 +112,12 @@ func parseCommand(args []string) (command, bool) {
 }
 
 func run(args []string, out, diag io.Writer, uid int) int {
+	return runEnv(nil, args, out, diag, uid)
+}
+
+// runEnv is run with the seams of the managed commands; nil is the
+// production environment.
+func runEnv(env *managedEnv, args []string, out, diag io.Writer, uid int) int {
 	if len(args) == 1 && (args[0] == "help" || args[0] == "--help") {
 		fmt.Fprintln(out, usage)
 		return 0
@@ -112,21 +127,46 @@ func run(args []string, out, diag io.Writer, uid int) int {
 		fmt.Fprintln(diag, usage)
 		return 2
 	}
-	if err := execute(cmd, out, uid); err != nil {
+	if env == nil {
+		env = productionEnv()
+	}
+	if err := execute(env, cmd, out, diag, uid); err != nil {
 		fmt.Fprintln(diag, err)
 		return 1
 	}
 	return 0
 }
 
-func execute(cmd command, out io.Writer, uid int) error {
+// commandName is how the usage names the command.
+func commandName(cmd command) string {
+	switch cmd.op {
+	case "client-enroll":
+		return "client enroll"
+	case "project":
+		return "project " + cmd.step
+	}
+	return cmd.op
+}
+
+func execute(env *managedEnv, cmd command, out, diag io.Writer, uid int) error {
 	if uid == 0 {
 		switch cmd.op {
 		case "identity-init":
 			return errors.New("home_key: identity-init requires the unprivileged home account (refusing root)")
-		case "client-enroll":
-			return errors.New("client enroll requires the unprivileged home account (refusing root)")
+		case "client-enroll", "project":
+			return fmt.Errorf("%s requires the unprivileged home account (refusing root)", commandName(cmd))
 		}
+	}
+	if cmd.op == "project" {
+		// Check the words before any file is read.
+		if err := projectArguments(cmd); err != nil {
+			return err
+		}
+		c, err := loadConfig(cmd.configPath, fullPhase)
+		if err != nil {
+			return err
+		}
+		return projectCommand(env, cmd, c, out, diag)
 	}
 	if cmd.op == "client-enroll" {
 		// Check the arguments before any file is read.

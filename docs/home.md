@@ -318,3 +318,40 @@ a peer with the enrolled daemon's user ID and control group.
    unchanged`. A home serves one daemon: another pin is refused unless you
    pass `--replace`, which replaces it atomically under the exclusive
    installation lock, so it is refused while any home command runs.
+
+2. **Enroll each project.** With the home stopped, as the home account, run
+   the three steps of each project in order:
+
+   ```sh
+   ataniq-home project seed --config FILE --project NAME --actor WORD --authorization WORD
+   ataniq-home project confirm --config FILE --project NAME --actor WORD --authorization WORD
+   ataniq-home project open --config FILE --project NAME --actor WORD --authorization WORD
+   ```
+
+   NAME is a lead's project name (lowercase letters, digits and hyphens, at
+   most 63 bytes); WORD is one word of printable ASCII: the owner and the
+   reference of the approval, the same for the three steps. Each step serves
+   the witness link, claims a fresh session, records the enrolled daemon as
+   the managed holder of the project's lead row (binding `ataniqd-` and the
+   first 16 characters of its incarnation, conversation `managed/NAME`),
+   advances the witness, yields the session and prints `project NAME STEP done
+   generation G revision R`. A step the ledger already holds prints `project
+   NAME STEP already applied` and changes nothing. The steps hold the exclusive
+   installation lock, so they are refused while the home serves, and they are
+   refused before any witness call without `daemon.pin`. The first managed
+   command of a home creates its launch log.
+
+   A claim that follows a yield takes the witness's advance hold, so every
+   step but the first prints `project NAME STEP waiting` and retries every 10
+   s until you acknowledge: on the authority host, read `slot-status` and run
+   `slot-reclaim-ack` with its `seen_count` and `seen_digest` (see
+   [Yield, reclaim and the advance hold](authority-host-witness.md#yield-reclaim-and-the-advance-hold)).
+   Interrupt the command to stop waiting; it yields all the same.
+
+3. **Give the daemon the home's pins.** After the first managed command, run
+   `ataniq-home pins --config FILE`. With a valid binding it prints, after
+   `home_tls_pin` and `home_public_key`, the lines `home_key_id`,
+   `ledger_authority`, `ledger_store`, `ledger_incarnation`, `ledger_id` and
+   `log_id` for the daemon's managed configuration. `log_id=absent` means the
+   launch log does not exist yet. A binding that does not match the
+   configuration, or a damaged `launches.head`, is refused.
