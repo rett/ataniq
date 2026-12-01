@@ -626,6 +626,8 @@ func TestSystemScope(t *testing.T) {
 		}
 	})
 
+	t.Run("OnlyLauncherConstructs", testOnlyLauncherConstructs)
+
 	t.Run("NewNeedsRoot", func(t *testing.T) {
 		old := geteuid
 		t.Cleanup(func() { geteuid = old })

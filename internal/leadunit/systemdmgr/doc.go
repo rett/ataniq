@@ -92,7 +92,9 @@
 // zero Scope is the user manager and is everything described above: every
 // caller that passes no scope gets today's argv, environment and name rules,
 // byte for byte. [SystemScope] is the system manager and is for the root
-// launcher alone.
+// launcher alone: a test of this package fails when a package other than
+// internal/launcher and cmd/ataniq-launcher (not their subfolders, such as the
+// daemon's launcher client) and this package refers to SystemScope.
 //
 // At system scope:
 //
