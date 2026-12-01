@@ -29,10 +29,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"slices"
+	"strings"
 	"time"
 
+	"ataniq/internal/launchpolicy"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/pack"
 )
 
 // pk4Config is what one managed launch's control client is made from. The
@@ -508,4 +513,172 @@ func (h *pk4Holder) pk4ShowV1(ctx context.Context) (pk4Display, error) {
 		return pk4Display{}, &pk4ProtocolError{Step: "display", Err: err}
 	}
 	return pk4Display{Version: v, Status: resp.Status}, nil
+}
+
+// pk4LaunchInput is what the launch sends and what it is checked against. It
+// has no recognizer member: the fence's recognizer is the one the daemon's
+// own recheck returns, never a copy the caller passes.
+type pk4LaunchInput struct {
+	// Spec is the exact spec bytes, as the renderer encoded them once.
+	Spec []byte
+	// Want is what the launch record and the build expect of the holder: its
+	// build, the pack identity, the spec digest, the hook frame and session.
+	Want wire.LaunchRequirements
+	// Rendered is the spec the renderer judged: its role and transport, and
+	// the argv, environment and profile digest the bytes must carry.
+	Rendered launchpolicy.Spec
+	Policy   *launchpolicy.Policy
+	Snapshot launchpolicy.Snapshot
+	Intent   launchpolicy.Intent
+}
+
+// pk4Agreement is the holder's agreement on the exact spec bytes. Agreement
+// authorizes nothing to start: the go is the signed go's (G-12), and nothing
+// here starts a unit or a lead.
+type pk4Agreement struct {
+	// Version is the selected version (3).
+	Version uint16
+	// Build is the hello's build; Pack and SpecDigest are the agreed ones.
+	Build      wire.HolderBuild
+	Pack       wire.PackIdentity
+	SpecDigest string
+	// Class and PolicyDigest are the recheck's verdict.
+	Class        pack.ModeClass
+	PolicyDigest string
+	// FenceRecognizer is the recognizer the fence uses: Verdict.Recognizer of
+	// the daemon's recheck of the bytes it sent, and nothing else.
+	FenceRecognizer string
+}
+
+// pk4SpecError refuses spec bytes before anything is dialled: bytes that are
+// too large, that do not decode or do not have the launch record's digest,
+// or that name another pack, launch or profile, or another argv, environment
+// or profile digest, than the rendered spec. Member names what differs.
+type pk4SpecError struct {
+	Member string
+	Err    error
+}
+
+func (e *pk4SpecError) Error() string {
+	return "leaddaemon: the launch spec is refused before any dial: " + e.Member + ": " + e.Err.Error()
+}
+func (e *pk4SpecError) Unwrap() error { return e.Err }
+
+// pk4RecheckError is the recheck's refusal of the decoded spec. Nothing is
+// dialled.
+type pk4RecheckError struct {
+	Refusal *launchpolicy.Refusal
+}
+
+func (e *pk4RecheckError) Error() string {
+	return "leaddaemon: the recheck refused the launch spec: " + e.Refusal.Error()
+}
+func (e *pk4RecheckError) Unwrap() error { return e.Refusal }
+
+// pk4Recheck is every step of the launch before the dial, and is pure: the
+// bytes are bounded and decoded against the record's digest (the digest of
+// the bytes as given, never of a re-encoding), compared with the binding, the
+// snapshot and the rendered spec, and rechecked on a decoded copy.
+func (h *pk4Holder) pk4Recheck(in pk4LaunchInput) (launchpolicy.Verdict, error) {
+	bad := func(member string, err error) (launchpolicy.Verdict, error) {
+		return launchpolicy.Verdict{}, &pk4SpecError{Member: member, Err: err}
+	}
+	if len(in.Spec) > wire.MaxControlPayload {
+		return bad("spec", wire.ErrTooLarge)
+	}
+	spec, err := wire.DecodeLaunchSpec(in.Spec, in.Want.SpecDigest)
+	if err != nil {
+		return bad("spec", err)
+	}
+	if spec.Pack != in.Want.Pack {
+		return bad("pack", wire.RefusePack)
+	}
+	if name, _, _ := strings.Cut(spec.Pack.Name, "@"); name != string(in.Snapshot.Pack) {
+		return bad("pack name", wire.RefusePack)
+	}
+	if spec.Epoch != h.binding.Epoch {
+		return bad("epoch", errors.New("not the binding's role epoch"))
+	}
+	if spec.IntentID != h.binding.Intent {
+		return bad("intent_id", errors.New("not the binding's launch intent"))
+	}
+	if !bytes.Equal(spec.RequestedProfile, in.Snapshot.Requested) {
+		return bad("requested_profile", errors.New("not the snapshot's requested profile"))
+	}
+	if !slices.Equal(spec.Argv, in.Rendered.Argv) {
+		return bad("argv", errors.New("not the rendered argv"))
+	}
+	env := make(map[string]string, len(spec.Env))
+	for _, e := range spec.Env {
+		env[e.Name] = e.Value
+	}
+	if !maps.Equal(env, in.Rendered.Env) {
+		return bad("env", errors.New("not the rendered environment"))
+	}
+	if spec.ProfileDigest != in.Rendered.ProfileDigest {
+		return bad("profile_digest", errors.New("not the rendered profile digest"))
+	}
+	decoded := launchpolicy.Spec{
+		Role: in.Rendered.Role, Transport: in.Rendered.Transport,
+		Argv: slices.Clone(spec.Argv), Env: env, ProfileDigest: spec.ProfileDigest,
+	}
+	v, r := launchpolicy.Recheck(in.Policy, decoded, in.Snapshot, in.Intent)
+	if r != nil {
+		return launchpolicy.Verdict{}, &pk4RecheckError{Refusal: r}
+	}
+	return v, nil
+}
+
+// pk4Launch sends the launch spec with its digest:
+//
+//  1. before any dial, the bytes are bounded, decoded against the record's
+//     digest, compared with the binding, the snapshot and the rendered spec,
+//     and rechecked with launchpolicy.Recheck on a decoded copy;
+//  2. the offer and the hello check, as every connection;
+//  3. before the proof, wire.NegotiateLaunchAuth checks the hello's build,
+//     packs, capabilities and spec digest against Want and the bytes: the
+//     daemon never proves itself for a launch it will not send;
+//  4. the proof, then the bytes exactly as given, one frame; one answer; close.
+//     Nothing is written after the spec.
+//
+// The agreement's fence recognizer is the recheck's Verdict.Recognizer. The
+// client never reads Snapshot.Recognizer (Recheck compares it). Agreement
+// authorizes nothing to start.
+func (h *pk4Holder) pk4Launch(ctx context.Context, in pk4LaunchInput) (pk4Agreement, error) {
+	verdict, err := h.pk4Recheck(in)
+	if err != nil {
+		return pk4Agreement{}, err
+	}
+	c, err := h.pk4Open(ctx)
+	if err != nil {
+		return pk4Agreement{}, err
+	}
+	defer c.close()
+	if _, err := wire.NegotiateLaunchAuth(h.local, &c.hello, in.Want, in.Spec); err != nil {
+		return pk4Agreement{}, &pk4HelloError{Err: err}
+	}
+	if err := h.pk4Prove(c); err != nil {
+		return pk4Agreement{}, err
+	}
+	if err := c.pk4Write("spec", in.Spec); err != nil {
+		return pk4Agreement{}, err
+	}
+	answer, err := c.pk4Read("spec answer")
+	if err != nil {
+		return pk4Agreement{}, err
+	}
+	resp, err := wire.DecodeResponse(answer)
+	if err != nil {
+		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: err}
+	}
+	if !resp.OK {
+		return pk4Agreement{}, pk4Refusal(resp.Code, false)
+	}
+	if resp.Status != nil || resp.Inject != nil {
+		return pk4Agreement{}, &pk4ProtocolError{Step: "spec answer", Err: errors.New("the agreement is not a bare ok")}
+	}
+	return pk4Agreement{
+		Version: c.hello.Selected, Build: c.hello.Build, Pack: in.Want.Pack, SpecDigest: in.Want.SpecDigest,
+		Class: verdict.Class, PolicyDigest: verdict.PolicyDigest, FenceRecognizer: verdict.Recognizer,
+	}, nil
 }

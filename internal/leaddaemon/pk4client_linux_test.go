@@ -190,6 +190,8 @@ type pk4Fake struct {
 	// sealAs, when set, changes the binding the hello is sealed for, so the
 	// hello names another launch.
 	sealAs func(wire.LaunchBinding) wire.LaunchBinding
+	// specAnswer, when set, answers a spec that agrees instead of ok.
+	specAnswer *wire.Response
 }
 
 func pk4NewFake(t *testing.T) *pk4Fake {
@@ -278,8 +280,24 @@ func (f *pk4Fake) peer(conn net.Conn, r *wire.Reader, s *pk4Seen) {
 	s.next(r)
 }
 
+// pk4Spec checks a spec as serve/prestart_linux.go does: the agreement, then
+// the epoch and the intent.
 func (f *pk4Fake) pk4Spec(offer wire.LaunchAuthOffer, hello wire.LaunchAuthHello, payload []byte) wire.Response {
-	return wire.Response{Code: wire.CodeBadRequest}
+	spec, err := wire.NegotiateLaunchAuth(offer.Range, &hello, f.want, payload)
+	var r wire.NegotiationRefusal
+	switch {
+	case errors.As(err, &r):
+		return wire.Response{Code: string(r)}
+	case err != nil:
+		return wire.Response{Code: wire.CodeBadRequest}
+	case spec.Epoch != f.binding.Epoch:
+		return wire.Response{Code: wire.CodeWrongEpoch}
+	case spec.IntentID != f.binding.Intent:
+		return wire.Response{Code: string(wire.RefuseBindingMismatch)}
+	case f.specAnswer != nil:
+		return *f.specAnswer
+	}
+	return wire.Response{OK: true}
 }
 
 func pk4Config0(dial func(context.Context) (net.Conn, error)) pk4Config {
@@ -367,6 +385,17 @@ func TestPK4(t *testing.T) {
 	t.Run("DisplayAuthenticated", pk4TestDisplayAuthenticated)
 	t.Run("DisplayV2Holder", pk4TestDisplayV2Holder)
 	t.Run("DisplayV1Holder", pk4TestDisplayV1Holder)
+	t.Run("DisplayGrantsNoLaunch", pk4TestDisplayGrantsNoLaunch)
+	t.Run("SpecAgreed", pk4TestSpecAgreed)
+	t.Run("RecheckedRecognizer", pk4TestRecheckedRecognizer)
+	t.Run("RecheckRefusesBeforeDial", pk4TestRecheckRefusesBeforeDial)
+	t.Run("SpecDigestMismatch", pk4TestSpecDigestMismatch)
+	t.Run("BuildSkew", pk4TestBuildSkew)
+	t.Run("PackMismatch", pk4TestPackMismatch)
+	t.Run("CapabilityMissing", pk4TestCapabilityMissing)
+	t.Run("SpecForOtherLaunchRefused", pk4TestSpecForOtherLaunchRefused)
+	t.Run("HolderRefusesSpec", pk4TestHolderRefusesSpec)
+	t.Run("AgreementIsNotGo", pk4TestAgreementIsNotGo)
 	t.Run("SecretNeverInErrors", pk4TestSecretNeverInErrors)
 	t.Run("FileUntaggedNoPathsNoDial", pk4TestFileUntaggedNoPathsNoDial)
 }
@@ -386,6 +415,15 @@ var pk4Battery = []struct {
 	{"DisplayAuthenticated", pk4TestDisplayAuthenticated},
 	{"DisplayV2Holder", pk4TestDisplayV2Holder},
 	{"DisplayV1Holder", pk4TestDisplayV1Holder},
+	{"DisplayGrantsNoLaunch", pk4TestDisplayGrantsNoLaunch},
+	{"SpecAgreed", pk4TestSpecAgreed},
+	{"RecheckRefusesBeforeDial", pk4TestRecheckRefusesBeforeDial},
+	{"SpecDigestMismatch", pk4TestSpecDigestMismatch},
+	{"BuildSkew", pk4TestBuildSkew},
+	{"PackMismatch", pk4TestPackMismatch},
+	{"CapabilityMissing", pk4TestCapabilityMissing},
+	{"SpecForOtherLaunchRefused", pk4TestSpecForOtherLaunchRefused},
+	{"HolderRefusesSpec", pk4TestHolderRefusesSpec},
 }
 
 func pk4TestOfferAndProofGolden(t *testing.T) {
