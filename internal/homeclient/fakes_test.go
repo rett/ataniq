@@ -251,12 +251,16 @@ type fakeRegistry struct {
 	mu       sync.Mutex
 	hdr      RegistryHeader
 	launches []RecordedLaunch
+	recs     []launchrec.Record // the decoded records, by index
 	inh      []Inhibition
 	ops      []string
 
 	headerCalls, launchCalls, inhibitionCalls int
 	errHeader, errLaunches, errInhibitions    error
 	errBegin, errOutcome, errInhibit          error
+	// failBeginFrom, when set, refuses the launch-begin of that sequence and
+	// every later one, as a disk that fills part way.
+	failBeginFrom uint64
 }
 
 func newRegistry() *fakeRegistry {
@@ -295,7 +299,11 @@ func (r *fakeRegistry) BeginLaunchBound(line []byte) error {
 	if err != nil {
 		return err
 	}
+	if r.failBeginFrom != 0 && rec.Sequence >= r.failBeginFrom {
+		return errors.New("fake registry: disk full")
+	}
 	r.launches = append(r.launches, RecordedLaunch{Line: bytes.Clone(line)})
+	r.recs = append(r.recs, rec)
 	r.ops = append(r.ops, "begin:"+itoa(rec.Sequence))
 	return nil
 }
@@ -306,11 +314,8 @@ func (r *fakeRegistry) RecordOutcome(o Outcome) error {
 	if r.errOutcome != nil {
 		return r.errOutcome
 	}
-	for i, l := range r.launches {
-		rec, err := launchrec.Decode(l.Line)
-		if err != nil {
-			return err
-		}
+	for i := range r.launches {
+		rec := r.recs[i]
 		if rec.Key == o.Key && rec.Role == o.Role && rec.LaunchID() == o.Launch {
 			r.launches[i].Outcome, r.launches[i].Reason = o.Outcome, o.Reason
 			tag := "outcome:" + itoa(rec.Sequence) + ":" + o.Outcome
@@ -350,7 +355,12 @@ func (r *fakeRegistry) add(lines ...[]byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, l := range lines {
+		rec, err := launchrec.Decode(l)
+		if err != nil {
+			rec = launchrec.Record{} // a line a test made bad on purpose
+		}
 		r.launches = append(r.launches, RecordedLaunch{Line: bytes.Clone(l)})
+		r.recs = append(r.recs, rec)
 	}
 }
 
@@ -358,7 +368,7 @@ func (r *fakeRegistry) add(lines ...[]byte) {
 func (r *fakeRegistry) truncate(n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.launches = r.launches[:n]
+	r.launches, r.recs = r.launches[:n], r.recs[:n]
 }
 
 // setOutcome gives the launch at index i an outcome, as the daemon would.

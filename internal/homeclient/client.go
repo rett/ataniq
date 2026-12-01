@@ -93,20 +93,22 @@ type Client struct {
 	cache    map[string]launchrec.Verified
 	laneBind bool // the lane is held by a Bind
 
-	conn       *homegate.Conn
-	session    WitnessSession
-	haveSess   bool
-	failed     *Error // why the last attempt did not get through step 6
-	snap       *homegate.SnapshotBody
-	viewOK     bool
-	viewWhy    string
-	viewSentNS uint64
-	caughtUp   bool
-	ahead      bool
-	aheadNote  string
-	pending    *pendingBind
-	activation LocalActivation
-	closed     bool
+	conn        *homegate.Conn
+	session     WitnessSession
+	haveSess    bool
+	failed      *Error // why the last attempt did not get through step 6
+	snap        *homegate.SnapshotBody
+	viewOK      bool
+	viewWhy     string
+	viewSentNS  uint64
+	caughtUp    bool
+	ahead       bool
+	aheadNote   string
+	aheadRaised string // the evidence the owner was last told of
+	pending     *pendingBind
+	owed        []owedOutcome // caught-up records whose outcome is not written yet
+	activation  LocalActivation
+	closed      bool
 }
 
 // New checks that the registry is a managed registry for these pins and

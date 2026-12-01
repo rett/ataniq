@@ -23,6 +23,7 @@ type rig struct {
 	witness  *fakeWitness
 	notices  *fakeNotices
 	peers    *peercred.Fake
+	home     *homeRig // set by attachHome
 	cfg      Config
 	c        *Client
 
