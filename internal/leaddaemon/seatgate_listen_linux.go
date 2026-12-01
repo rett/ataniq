@@ -284,6 +284,11 @@ type SeatGateListener struct {
 	Log func(format string, a ...any)
 	// Listen opens the listener; nil means net.Listen.
 	Listen func(network, address string) (net.Listener, error)
+	// Presence, when set, is told when a seat's connection is up (its hello
+	// answered) and when it ends ([seatgate.ServerConfig].Presence): the
+	// control cards' PeerUp, which knows from it whether a seat is reachable.
+	// It runs in the connection's goroutine and must return quickly.
+	Presence func(seatgate.Peer, bool)
 
 	serve    func(context.Context, net.Listener, seatgate.ServerConfig, seatgate.Handler) error // tests; nil means seatgate.Serve
 	stopWait time.Duration                                                                      // tests; 0 means seatGateStopWait
@@ -372,6 +377,7 @@ func (l *SeatGateListener) Serve(h seatgate.Handler, caps []string, serves strin
 		AcceptFailed: func() {
 			l.logf("seat gate: accepting a connection failed; retrying until one succeeds")
 		},
+		Presence: l.Presence,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
