@@ -24,6 +24,11 @@ func (r InstanceRefusal) Error() string { return string(r) }
 const (
 	ErrForeignInstance InstanceRefusal = "registry belongs to another authority or store incarnation"
 	ErrUnbound         InstanceRefusal = "registry has no instance binding; run ataniqd init --state-dir DIR"
+	// ErrForeignHome is the refusal of a managed registry that was made for
+	// another home key, ledger or launch log than the pins of the open. A
+	// re-enrolled home has a new launch log, so it needs a fresh registry;
+	// the old one is kept as evidence.
+	ErrForeignHome InstanceRefusal = "registry belongs to another home key, ledger or launch log"
 )
 
 func journalHeader(b instanceid.Binding) *headerPayload {
@@ -33,8 +38,14 @@ func journalHeader(b instanceid.Binding) *headerPayload {
 	return &headerPayload{Format: formatName, Version: boundFormatVersion, Authority: b.Authority, Incarnation: b.Incarnation}
 }
 
+// managedHeader is the header of a new managed registry.
+func managedHeader(b instanceid.Binding, p HomePins) *headerPayload {
+	return &headerPayload{Format: formatName, Version: managedFormatVersion, Authority: b.Authority, Incarnation: b.Incarnation,
+		HomeKeyID: p.keyID(), LedgerID: p.LedgerID, LaunchLogID: p.LaunchLogID}
+}
+
 func (h *headerPayload) match(b instanceid.Binding) error {
-	if h.Version == boundFormatVersion && b.Authority == "" {
+	if h.Version >= boundFormatVersion && b.Authority == "" {
 		return instanceid.ErrMissing
 	}
 	if h.Version == formatVersion && b.Authority != "" {
@@ -42,6 +53,23 @@ func (h *headerPayload) match(b instanceid.Binding) error {
 	}
 	if h.Authority != b.Authority || h.Incarnation != b.Incarnation {
 		return ErrForeignInstance
+	}
+	return nil
+}
+
+// matchHeader checks the header of the journal being replayed against the
+// mode of the open (the mode first, so that a journal of the other mode is
+// refused before anything else about it), the instance and, for a managed
+// registry, the pins.
+func (r *Registry) matchHeader(h *headerPayload) error {
+	if (h.Version == managedFormatVersion) != (r.pins != nil) {
+		return ErrCrossMode
+	}
+	if err := h.match(r.binding); err != nil {
+		return err
+	}
+	if p := r.pins; p != nil && (h.HomeKeyID != p.keyID() || h.LedgerID != p.LedgerID || h.LaunchLogID != p.LaunchLogID) {
+		return ErrForeignHome
 	}
 	return nil
 }
@@ -181,7 +209,9 @@ func InitInstanceAt(root *os.File, registryName, label string) (InitResult, erro
 	empty := offset == 0
 	if !empty {
 		h := header.payload.(*headerPayload)
-		if h.Version == boundFormatVersion {
+		if h.Version >= boundFormatVersion {
+			// A version 3 journal is never migrated or rewritten here: it is
+			// either this root's, or another instance's.
 			id, err := instanceid.LoadAt(int(root.Fd()))
 			if err != nil {
 				return zero, err

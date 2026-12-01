@@ -20,6 +20,18 @@ func init() {
 		if err := h.validate(); err != nil {
 			t.Fatalf("the frozen reader refuses a version 2 header: %v", err)
 		}
+
+		// The header of a managed journal is refused as an unknown version, in
+		// these words: an older daemon never opens a registry it cannot read.
+		g := newV3Rig(t)
+		g.r.Close()
+		h = frozenHeaderOf(t, g.dir)
+		if h.Version != managedFormatVersion {
+			t.Fatalf("a fresh managed journal has header version %d", h.Version)
+		}
+		if err := h.validate(); err == nil || err.Error() != "unsupported format version 3" {
+			t.Fatalf("the frozen reader on a version 3 header: %v", err)
+		}
 	})
 }
 

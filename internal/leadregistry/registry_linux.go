@@ -94,13 +94,17 @@ type Registry struct {
 	homes        map[string]ProjectAssignment
 	foreignHomes map[string]string // most recent foreign home ever recorded per project
 	roles        map[leadrole.Role]Entry
-	seq          uint64
-	prev         [sha256.Size]byte
-	recovery     Recovery
-	now          func() time.Time
-	rand         io.Reader
-	closed       bool
-	broken       error
+	// pins is set for a managed registry (version 3) and only then.
+	pins *HomePins
+	// launchSeq is the highest launch sequence of a recorded binding.
+	launchSeq uint64
+	seq       uint64
+	prev      [sha256.Size]byte
+	recovery  Recovery
+	now       func() time.Time
+	rand      io.Reader
+	closed    bool
+	broken    error
 }
 
 // Open opens the registry in dir, creating dir (mode 0700) and the journal
@@ -110,12 +114,41 @@ type Registry struct {
 // with ErrCorrupt (a *CorruptError naming the line) for any damage other than
 // an unfinished final line. An unfinished final line is cut off and counted
 // in Recovery.
+//
+// Open reads and writes the registries of scratch mode (versions 1 and 2). A
+// journal of version 3, the managed one, is refused with ErrCrossMode before
+// anything is written; OpenManaged opens it.
 func Open(dir string, opts Options) (*Registry, error) {
 	return open(dir, opts, syncFD)
 }
 
 func open(dir string, opts Options, syncFile func(int) error) (*Registry, error) {
-	r := &Registry{homes: make(map[string]ProjectAssignment), roles: map[leadrole.Role]Entry{}, now: opts.Now, rand: opts.Rand}
+	return openMode(dir, opts, nil, syncFile)
+}
+
+// OpenManaged opens the managed registry (header version 3) in dir, as Open
+// opens a scratch one: the folder and the file are made when missing, the
+// exclusive lock is taken, the journal is replayed and an unfinished tail is
+// cut and journaled. A new or empty journal gets a version 3 header naming
+// the instance of the state root above dir and the home of pins. An existing
+// one must match both: another authority or incarnation is
+// ErrForeignInstance, another home key, ledger or launch log is
+// ErrForeignHome. A state root without an instance is instanceid.ErrMissing,
+// and a journal of version 1 or 2 is ErrCrossMode: both are refused before a
+// byte is written or a file mode is changed. A pin that is empty or malformed
+// is ErrInvalid before anything is created. Every binding the registry
+// records is verified against pins.Key; the registry never allocates a launch
+// in this mode and never decides one (see the package documentation).
+func OpenManaged(dir string, opts Options, pins HomePins) (*Registry, error) {
+	if err := pins.validate(); err != nil {
+		return nil, err
+	}
+	pins = pins.clone()
+	return openMode(dir, opts, &pins, syncFD)
+}
+
+func openMode(dir string, opts Options, pins *HomePins, syncFile func(int) error) (*Registry, error) {
+	r := &Registry{homes: make(map[string]ProjectAssignment), roles: map[leadrole.Role]Entry{}, now: opts.Now, rand: opts.Rand, pins: pins}
 	if r.now == nil {
 		r.now = time.Now
 	}
@@ -127,31 +160,46 @@ func open(dir string, opts Options, syncFile func(int) error) (*Registry, error)
 		return nil, err
 	}
 	defer unix.Close(dirFD)
+	var id instanceid.Identity
+	if pins != nil {
+		// A managed registry has an instance or none: the instance is read
+		// before the journal is opened, so that a refusal leaves no file.
+		if id, err = loadParentInstance(dirFD); err != nil {
+			return nil, err
+		}
+	}
 	f, err := openFile(dirFD, filepath.Join(dir, FileName))
 	if err != nil {
 		return nil, err
 	}
 	r.f = f
-	// Resolve the state root from the locked journal's directory. A standalone
-	// registry with no instance key retains its v1 format.
-	parent, err := unix.Openat(dirFD, "..", unix.O_PATH|dirFlags, 0)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	id, err := instanceid.LoadAt(parent)
-	unix.Close(parent)
-	if err != nil && !errors.Is(err, instanceid.ErrMissing) {
-		f.Close()
-		return nil, err
+	if pins == nil {
+		// Resolve the state root from the locked journal's directory. A
+		// standalone registry with no instance key retains its v1 format.
+		id, err = loadParentInstance(dirFD)
+		if err != nil && !errors.Is(err, instanceid.ErrMissing) {
+			f.Close()
+			return nil, err
+		}
 	}
 	r.binding = id.Binding
-	r.standaloneV1 = opts.standaloneV1 && id.Authority == ""
+	r.standaloneV1 = opts.standaloneV1 && id.Authority == "" && pins == nil
 	if err := r.start(dirFD, syncFile); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return r, nil
+}
+
+// loadParentInstance reads the instance of the state root above the registry
+// folder dirFD.
+func loadParentInstance(dirFD int) (instanceid.Identity, error) {
+	parent, err := unix.Openat(dirFD, "..", unix.O_PATH|dirFlags, 0)
+	if err != nil {
+		return instanceid.Identity{}, err
+	}
+	defer unix.Close(parent)
+	return instanceid.LoadAt(parent)
 }
 
 func syncFD(fd int) error {
@@ -370,8 +418,11 @@ func (r *Registry) start(dirFD int, syncFile func(int) error) error {
 		}
 	}
 	if lines == 0 {
-		line, sum, err := encodeLine(genesis, 0, r.now(), kindHeader, leadrole.Role{},
-			journalHeader(r.binding))
+		header := journalHeader(r.binding)
+		if r.pins != nil {
+			header = managedHeader(r.binding, *r.pins)
+		}
+		line, sum, err := encodeLine(genesis, 0, r.now(), kindHeader, leadrole.Role{}, header)
 		if err != nil {
 			return err
 		}
@@ -462,7 +513,7 @@ func applyRecovery(cur Recovery, rec record) (Recovery, error) {
 
 // replayLine applies the n-th line (1-based, newline removed) of the file.
 func (r *Registry) replayLine(n int, line []byte) error {
-	rec, sum, err := decodeLine(r.prev, uint64(n-1), line)
+	rec, sum, err := decodeLineIn(r.v3(), r.prev, uint64(n-1), line)
 	if err != nil {
 		return &CorruptError{Line: n, Reason: err.Error()}
 	}
@@ -471,7 +522,7 @@ func (r *Registry) replayLine(n int, line []byte) error {
 	}
 	switch {
 	case rec.kind == kindHeader:
-		if err := rec.payload.(*headerPayload).match(r.binding); err != nil {
+		if err := r.matchHeader(rec.payload.(*headerPayload)); err != nil {
 			return err
 		}
 	case rec.kind == kindProjectHome:
@@ -554,7 +605,7 @@ func (r *Registry) prepare(kind string, role leadrole.Role, body payload) (recor
 	if err != nil {
 		return record{}, nil, sum, err
 	}
-	rec, _, err := decodeLine(r.prev, seq, line[:len(line)-1])
+	rec, _, err := decodeLineIn(r.v3(), r.prev, seq, line[:len(line)-1])
 	if err != nil {
 		return record{}, nil, sum, fmt.Errorf("leadregistry: internal: record does not read back: %w", err)
 	}

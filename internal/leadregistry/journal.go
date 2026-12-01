@@ -21,12 +21,13 @@ const (
 	// FileName is the name of the journal file inside the registry folder.
 	FileName = "registry.jsonl"
 
-	formatName         = "ataniq-lead-registry"
-	formatVersion      = 1 // standalone and legacy journals
-	boundFormatVersion = 2
-	timeLayout         = "2006-01-02T15:04:05.000000000Z"
-	hashHexLen         = 2 * sha256.Size
-	hashSuffixLen      = len(`,"hash":"`) + hashHexLen + len(`"}`)
+	formatName           = "ataniq-lead-registry"
+	formatVersion        = 1 // standalone and legacy journals
+	boundFormatVersion   = 2
+	managedFormatVersion = 3 // the managed journal: see the package documentation
+	timeLayout           = "2006-01-02T15:04:05.000000000Z"
+	hashHexLen           = 2 * sha256.Size
+	hashSuffixLen        = len(`,"hash":"`) + hashHexLen + len(`"}`)
 )
 
 // Record kinds. Each is one journal line.
@@ -65,6 +66,11 @@ type headerPayload struct {
 	Version     int    `json:"version"`
 	Authority   string `json:"authority,omitempty"`
 	Incarnation string `json:"incarnation,omitempty"`
+	// The three members of version 3 and no other version: the home's key
+	// (wire.KeyID), its ledger and its launch log.
+	HomeKeyID   string `json:"home_key_id,omitempty"`
+	LedgerID    string `json:"ledger_id,omitempty"`
+	LaunchLogID string `json:"launch_log_id,omitempty"`
 }
 
 // recoveredPayload says what Open cut off the end of the journal.
@@ -158,15 +164,21 @@ func (h *headerPayload) validate() error {
 	if h.Format != formatName {
 		return fmt.Errorf("not a lead registry (format %q)", h.Format)
 	}
+	if h.Version != managedFormatVersion && (h.HomeKeyID != "" || h.LedgerID != "" || h.LaunchLogID != "") {
+		return fmt.Errorf("home members in a header of version %d", h.Version)
+	}
 	switch h.Version {
 	case formatVersion:
 		if h.Authority != "" || h.Incarnation != "" {
 			return fmt.Errorf("instance fields in a legacy header")
 		}
-	case boundFormatVersion:
+	case boundFormatVersion, managedFormatVersion:
 		if !validAuthority(h.Authority) ||
 			len(h.Incarnation) != 32 || !isLowerHex([]byte(h.Incarnation)) {
 			return fmt.Errorf("invalid instance binding")
+		}
+		if h.Version == managedFormatVersion && !validHomeMembers(h.HomeKeyID, h.LedgerID, h.LaunchLogID) {
+			return fmt.Errorf("invalid home binding")
 		}
 	default:
 		return fmt.Errorf("unsupported format version %d", h.Version)
@@ -431,8 +443,14 @@ func foldName(name string) string {
 
 // decodeLine verifies one journal line (without its newline) against the
 // chain value before it and the sequence number it must carry, and returns the
-// validated record and the new chain value.
+// validated record and the new chain value. It reads the line as a record of a
+// version 1 or 2 journal; decodeLineIn says which.
 func decodeLine(prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [sha256.Size]byte, error) {
+	return decodeLineIn(false, prev, wantSeq, line)
+}
+
+// decodeLineIn is decodeLine for a journal of version 3 when v3 is true.
+func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [sha256.Size]byte, error) {
 	var zero [sha256.Size]byte
 	if len(line) <= hashSuffixLen || !bytes.HasPrefix(line[len(line)-hashSuffixLen:], []byte(`,"hash":"`)) ||
 		!bytes.HasSuffix(line, []byte(`"}`)) {
@@ -490,6 +508,9 @@ func decodeLine(prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [s
 		p = &ackPayload{}
 	default:
 		return record{}, zero, fmt.Errorf("unknown record kind %q", env.Kind)
+	}
+	if v3 && (env.Kind == kindProjectHome || env.Kind == kindReplaceHome) {
+		return record{}, zero, fmt.Errorf("%s record in a version 3 registry", env.Kind)
 	}
 	if err := decodeRecord(env.Payload, p); err != nil {
 		return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
