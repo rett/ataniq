@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadrole"
 )
 
@@ -21,15 +22,21 @@ const (
 	Format = "ataniq-managed-activation"
 	// Schema is the record's schema member.
 	Schema = 1
-	// RecordPath, SignaturePath and SignersPath are the fixed paths of the
-	// three files, root:root, not writable by group or others.
-	RecordPath    = "/etc/ataniq/managed-activation.json"
-	SignaturePath = "/etc/ataniq/managed-activation.json.sig"
-	SignersPath   = "/etc/ataniq/activation-signers"
 	// MaxRecordBytes is the longest record file.
 	MaxRecordBytes = 16 << 10
 	// MaxScope is the most entries of the scope list.
 	MaxScope = 64
+)
+
+// RecordPath, SignaturePath and SignersPath are the paths of the three files,
+// as the build's layout (internal/hostlayout) names them: root:root, not
+// writable by group or others. The reader never reads these variables: it takes
+// the paths from the layout itself, so assigning one cannot redirect Load. They
+// exist so that a caller can compare its own layout with the record's.
+var (
+	RecordPath    = hostlayout.Current().RecordPath
+	SignaturePath = hostlayout.Current().RecordSigPath
+	SignersPath   = hostlayout.Current().RecordSignersPath
 )
 
 // The list bounds and identifier lengths of the record.

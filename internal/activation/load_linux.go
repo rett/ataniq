@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/hostlayout"
 )
 
 // Status is the state of the installed record, as the daemon keeps it: absent,
@@ -97,7 +99,8 @@ func load(base string, trust func(unix.Stat_t) error) (state State) {
 		unix.Close(fd)
 		return invalidState(bad)
 	}
-	for _, name := range strings.Split(strings.Trim(path.Dir(RecordPath), "/"), "/") {
+	l := hostlayout.Current()
+	for _, name := range strings.Split(strings.Trim(path.Dir(l.RecordPath), "/"), "/") {
 		next, err := unix.Openat(fd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		unix.Close(fd)
 		if err == unix.ENOENT {
@@ -114,21 +117,21 @@ func load(base string, trust func(unix.Stat_t) error) (state State) {
 	}
 	defer unix.Close(fd)
 
-	record, bad := readFile(fd, path.Base(RecordPath), "record file", MaxRecordBytes, trust)
+	record, bad := readFile(fd, path.Base(l.RecordPath), "record file", MaxRecordBytes, trust)
 	if bad == errMissing {
 		return off()
 	}
 	if bad != nil {
 		return invalidState(bad)
 	}
-	sig, bad := readFile(fd, path.Base(SignaturePath), "signature file", maxSignatureBytes, trust)
+	sig, bad := readFile(fd, path.Base(l.RecordSigPath), "signature file", maxSignatureBytes, trust)
 	if bad == errMissing {
 		return invalidState(invalid("signature file: missing"))
 	}
 	if bad != nil {
 		return invalidState(bad)
 	}
-	pin, bad := readFile(fd, path.Base(SignersPath), "signer pin file", maxPinBytes, trust)
+	pin, bad := readFile(fd, path.Base(l.RecordSignersPath), "signer pin file", maxPinBytes, trust)
 	if bad == errMissing {
 		return invalidState(invalid("signer pin file: missing"))
 	}

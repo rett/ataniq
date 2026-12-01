@@ -632,7 +632,6 @@ var devLaunchHostPrefixes = []string{"/etc/ataniq", "/usr/lib/ataniq", "/var/lib
 // test fails when a file of the list is not in the tree.
 var devLaunchHostPathAllowed = []string{
 	"cmd/ataniq-desk/conf_linux.go", // the desk reads one fixed path (design R2); untagged, on the desk's closure
-	"internal/activation/record.go", // debt: moves to internal/hostlayout (design R2)
 }
 
 // devLaunchCheckHostPaths is check (7): no non-test Go file outside

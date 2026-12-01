@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"ataniq/internal/assignment/wire"
+	"ataniq/internal/hostlayout"
 )
 
 // The cases of TestActivation are registered by the files of the package, so
@@ -28,6 +29,9 @@ func register(name string, run func(*testing.T)) {
 }
 
 func TestActivation(t *testing.T) {
+	if hostlayout.Mode != "release" {
+		t.Skip("the cases of TestActivation are the release profile's; TestDevWaiver is the dev profile's")
+	}
 	for _, c := range activationCases {
 		t.Run(c.name, c.run)
 	}

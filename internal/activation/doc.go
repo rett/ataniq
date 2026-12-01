@@ -7,15 +7,19 @@
 // witness, scope, phase, builds, profiles, providers). Four parts each verify
 // it themselves, at the same fixed paths: the home, the daemon, the root
 // launcher and the holder. Before the owner signs one, no record exists, and
-// nothing managed starts. The paths are constants of this package
-// (RecordPath, SignaturePath, SignersPath); no exported function takes a path,
-// so no config or flag can point two consumers at different files.
+// nothing managed starts. The paths are the build's layout
+// (internal/hostlayout): the reader takes them from hostlayout.Current and
+// nowhere else. RecordPath, SignaturePath and SignersPath are variables that
+// hold the layout's values for a caller's comparison; the reader never reads
+// them, and no exported function takes a path, so no config, flag or
+// assignment can point two consumers at different files.
 //
 // The package reads three files and calls nothing else: it starts no process,
 // opens no socket and makes no network, systemd or clock call. It is a leaf:
 // its non-test files import only the standard library, golang.org/x/sys/unix,
-// ataniq/internal/assignment, ataniq/internal/assignment/wire and
-// ataniq/internal/leadrole. The consumers pass their own values in as strings.
+// ataniq/internal/assignment, ataniq/internal/assignment/wire,
+// ataniq/internal/hostlayout and ataniq/internal/leadrole. The consumers pass
+// their own values in as strings.
 //
 // A file is the RFC 8785 bytes of the record followed by exactly one LF.
 // Decode refuses anything else, so a record has one byte form, and Digest, the
