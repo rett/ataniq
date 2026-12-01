@@ -141,7 +141,9 @@ func decodeConfigObject(data []byte, where string, members []configMember) error
 			}
 		}
 		if m == nil {
-			return configRefusal(name, "unknown member")
+			// The key is data of the file, and a refusal never holds a value:
+			// it names the object the key is in.
+			return configRefusal(self, "unknown member")
 		}
 		if seen[key] {
 			return configRefusal(name, "duplicate member")

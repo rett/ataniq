@@ -200,8 +200,12 @@ func TestManagedConfig(t *testing.T) {
 		for _, c := range []struct {
 			name, config, member, value string
 		}{
-			{"unknown top", replaceOnce(t, g, `"version": 1,`, `"version": 1, "extra_member": "x",`), "extra_member", ""},
-			{"unknown nested", replaceOnce(t, g, `"slot_epoch": "3"`, `"slot_epoch": "3", "weight": 2`), "witness.weight", ""},
+			{"unknown top", replaceOnce(t, g, `"version": 1,`, `"version": 1, "extra_member": "x",`), "file", "extra_member"},
+			{"unknown nested", replaceOnce(t, g, `"slot_epoch": "3"`, `"slot_epoch": "3", "weight": 2`), "witness", "weight"},
+			// A name in key position is data of the file, never a member of the
+			// form: the refusal names the object it is in and not the key.
+			{"unknown top, secret as the name", replaceOnce(t, g, `"version": 1,`, `"version": 1, "pw-0123456789abcdefSECRET": "x",`), "file", "pw-0123456789abcdefSECRET"},
+			{"unknown nested, secret as the name", replaceOnce(t, g, `"slot_epoch": "3"`, `"slot_epoch": "3", "pw-0123456789abcdefSECRET": 2`), "witness", "pw-0123456789abcdefSECRET"},
 			{"missing top", dropLine(t, g, `"home_uid"`), "home_uid", ""},
 			{"missing nested", replaceOnce(t, g, `"store": "home-store", `, ``), "home.ledger.store", ""},
 			{"duplicate top", replaceOnce(t, g, `"daemon_uid": 61001,`, `"daemon_uid": 61001, "daemon_uid": 61003,`), "daemon_uid", "61003"},
