@@ -7,7 +7,7 @@ var guardListFlags = []string{"-tags", canaryTag}
 
 // canaryRepoDeps are the packages of this repository that canary mode adds to
 // the scratch dependencies: the start sequence, the bridge, the screen recorder,
-// the root check, the role names, the packages of the lead sandbox the start
+// the root check, the packages of the lead sandbox the start
 // sequence drives, the packages of the injection library the bridge needs, and
 // the hook port with its frames and its filter installer.
 var canaryRepoDeps = []string{
@@ -15,7 +15,6 @@ var canaryRepoDeps = []string{
 	"ataniq/internal/leadholder/injectbridge",
 	"ataniq/internal/leadholder/screenrec",
 	"ataniq/internal/leadholder/canaryroot",
-	"ataniq/internal/leadrole",
 	"ataniq/internal/leadsandbox/profile",
 	"ataniq/internal/leadsandbox/plan",
 	"ataniq/internal/leadsandbox/mountpoints",

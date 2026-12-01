@@ -9,20 +9,39 @@ package main
 //
 // No build starts a managed lead yet: there is no release path (no release
 // descriptor, no signed go, no per-launch secret delivered to a holder). So the
-// managed mode ends in a refusal, managed-not-ready, exit 2, in every build. It
-// takes no role lock, writes no state file or event log, makes no socket,
-// opens no session, runs no sandbox start sequence and executes nothing: no
-// code path leads from here to any of those, and the DONE check of the row
-// greps this file for them.
+// managed mode reads and checks, and then ends in a refusal, managed-not-ready,
+// exit 2, in every build. It takes no role lock, writes no state file or event
+// log, makes no socket, opens no session, runs no sandbox start sequence and
+// executes nothing: no code path leads from here to any of those, and the DONE
+// check of the row greps this file for them.
+//
+// The checks, in this order, the first fault being the one reported:
+//
+//  1. The launch folder's place in the host layout (launch-dir); nothing is read.
+//  2. The installed managed activation record, through internal/activation
+//     (activation-off, activation-invalid, activation-mismatch for its phase).
+//  3. The launcher's root-owned instance file, which pins the home key
+//     (instance-file).
+//
+// The launch record copy and the executables follow in later changes.
 //
 // A refusal is one line, "ataniq-holder: refused: CODE: reason". The reason
 // names the check and the rule, never a path, a file's content, a key or the
 // record's line.
 
 import (
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
+	"ataniq/internal/activation"
+	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/unitid"
 )
@@ -39,7 +58,23 @@ const (
 	// stemPrefix starts the stem of a holder unit's name, which names the
 	// launch folder.
 	stemPrefix = "ataniq-m2-"
+	// holderUnitSuffix follows the stem in the holder unit's name.
+	holderUnitSuffix = "-holder.service"
+	// confSuffix ends the name of an instance file, the launcher's
+	// (internal/launcher/parse.go).
+	confSuffix = ".conf"
 )
+
+// The bounds of what is read.
+const (
+	// maxInstanceFile is the longest instance file, the launcher's bound.
+	maxInstanceFile = 64 << 10
+)
+
+// managedOwner is the user that owns every file and folder the managed mode
+// trusts: root, in production. It is a variable only for tests, which replace it
+// and put it back, never in parallel (as serve's launcherUID).
+var managedOwner uint32 = 0
 
 // The codes of a managed refusal.
 const (
@@ -47,6 +82,11 @@ const (
 	codeManagedUsage = "managed-usage"
 	codeLaunchDir    = "launch-dir"
 	codeNotReady     = "managed-not-ready"
+
+	codeActivationOff      = "activation-off"
+	codeActivationInvalid  = "activation-invalid"
+	codeActivationMismatch = "activation-mismatch"
+	codeInstanceFile       = "instance-file"
 )
 
 // managedNotReadyText is the reason of the refusal every build ends in. It is
@@ -70,6 +110,9 @@ type managedDeps struct {
 	// root is the prefix joined to every host-layout path; empty is "/". It
 	// never comes from the command line.
 	root string
+	// activation reads the installed activation record; nil is
+	// activation.Load.
+	activation func() activation.State
 }
 
 // managedRefusal is the refusal parse makes of a line that carries --managed:
@@ -158,22 +201,265 @@ func placeOf(dir, root string, lay hostlayout.Layout) (launchPlace, *managedFaul
 	if !lowerHexN(inst16, 16) {
 		return bad("the instance folder is not 16 lower-case hex digits")
 	}
-	hex, purpose, err := unitid.ParseName(stem + "-holder.service")
-	if err != nil || purpose != unitid.Holder || stem != stemPrefix+hex {
+	stemHex, purpose, err := unitid.ParseName(stem + holderUnitSuffix)
+	if err != nil || purpose != unitid.Holder || stem != stemPrefix+stemHex {
 		return bad("the launch folder's name is not the stem of a holder unit")
 	}
 	return launchPlace{inst16: inst16, stem: stem}, nil
 }
 
+// say writes the refusal of a fault and returns the exit status.
+func (f *managedFault) say(out holderOut) int {
+	out.line("refused: %s: %s", f.code, f.reason)
+	return exitRefuse
+}
+
+func fault(code, format string, args ...any) *managedFault {
+	return &managedFault{code, fmt.Sprintf(format, args...)}
+}
+
 // runManaged is the managed mode. It returns the exit status, 2, after one
 // line on stderr.
 func runManaged(m managedConfig, d deps, out holderOut) int {
-	refuse := func(code, reason string) int {
-		out.line("refused: %s: %s", code, reason)
-		return exitRefuse
+	lay := hostlayout.Current()
+	place, bad := placeOf(m.launchDir, d.managed.root, lay)
+	if bad != nil {
+		return bad.say(out)
 	}
-	if _, bad := placeOf(m.launchDir, d.managed.root, hostlayout.Current()); bad != nil {
-		return refuse(bad.code, bad.reason)
+	if _, bad := installedActivation(d.managed); bad != nil {
+		return bad.say(out)
 	}
-	return refuse(codeNotReady, managedNotReadyText)
+	if _, bad := readInstanceFile(d.managed.root, lay, place.inst16); bad != nil {
+		return bad.say(out)
+	}
+	// Every check passed, and no build has a release path yet.
+	return fault(codeNotReady, "%s", managedNotReadyText).say(out)
+}
+
+// installedActivation reads the installed managed activation record, through
+// internal/activation, and requires it to be valid and to allow a start. The
+// holder keeps no Seen: the epoch rule is the home's and the launcher's.
+func installedActivation(m managedDeps) (activation.Verified, *managedFault) {
+	load := m.activation
+	if load == nil {
+		load = activation.Load
+	}
+	st := load()
+	word := func() string {
+		if st.Reason == nil {
+			return "no reason"
+		}
+		return string(st.Reason.Reason)
+	}
+	switch st.Status {
+	case activation.Valid:
+	case activation.Off:
+		return activation.Verified{}, fault(codeActivationOff, "no managed activation record is installed (%s)", word())
+	default:
+		return activation.Verified{}, fault(codeActivationInvalid, "the installed managed activation record is not valid (%s)", word())
+	}
+	if st.Verified == nil {
+		return activation.Verified{}, fault(codeActivationInvalid, "the installed managed activation record is not valid (no record)")
+	}
+	if err := st.Verified.Record.CheckPhase(activation.OpStart); err != nil {
+		return activation.Verified{}, fault(codeActivationMismatch, "the installed record's phase does not allow a start (phase)")
+	}
+	return *st.Verified, nil
+}
+
+// instanceFile is what the holder uses of the launcher's instance file: the
+// instance's authority and incarnation, the log, and the home key.
+type instanceFile struct {
+	authority, incarnation, logID string
+	homeKey                       ed25519.PublicKey
+}
+
+// instanceKeys are the keys of an instance file, each exactly once: the
+// launcher's list (internal/launcher/parse.go), of which the holder uses four.
+var instanceKeys = []string{"authority", "incarnation", "log-id", "home-key", "daemon-uid", "daemon-gid", "daemon-cgroup"}
+
+// readInstanceFile reads <LauncherInstances>/<inst16>.conf, the root-owned file
+// that pins the home key, the log and the instance for the launcher, with the
+// launcher's rules: every folder on the way and the file owned by the trusted
+// owner and not group- or other-writable; the file regular, one link, mode
+// 0644 or stricter, within 64 KiB; and its form.
+func readInstanceFile(root string, lay hostlayout.Layout, inst16 string) (instanceFile, *managedFault) {
+	bad := func(rule string) (instanceFile, *managedFault) {
+		return instanceFile{}, fault(codeInstanceFile, "the launcher's instance file: %s", rule)
+	}
+	f, rule := openTrustedFile(root, path.Join(lay.LauncherInstances, inst16+confSuffix))
+	if rule != "" {
+		return bad(rule)
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return bad("cannot be inspected")
+	}
+	if rule := judgeInstanceFile(&st, managedOwner); rule != "" {
+		return bad(rule)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxInstanceFile+1))
+	if err != nil || len(b) > maxInstanceFile {
+		return bad("cannot be read within its size bound")
+	}
+	inst, err := parseInstanceFile(inst16, b)
+	if err != nil {
+		return bad(err.Error())
+	}
+	return inst, nil
+}
+
+// parseInstanceFile reads the form of an instance file: LF-terminated lines of
+// a key, one blank and a value; no CR or NUL; no empty value, no key twice, no
+// unknown key; the seven keys once each. The errors name rules, never a value.
+func parseInstanceFile(inst16 string, b []byte) (instanceFile, error) {
+	var zero instanceFile
+	if len(b) == 0 {
+		return zero, errors.New("is empty")
+	}
+	if strings.ContainsAny(string(b), "\r\x00") {
+		return zero, errors.New("holds a CR or a NUL")
+	}
+	s := string(b)
+	if !strings.HasSuffix(s, "\n") {
+		return zero, errors.New("has a last line without an LF")
+	}
+	kv := map[string]string{}
+	for i, l := range strings.Split(strings.TrimSuffix(s, "\n"), "\n") {
+		key, val, ok := strings.Cut(l, " ")
+		if !ok || key == "" {
+			return zero, fmt.Errorf("line %d is not a key, one blank and a value", i+1)
+		}
+		known := false
+		for _, k := range instanceKeys {
+			known = known || k == key
+		}
+		if !known {
+			return zero, fmt.Errorf("line %d has an unknown key", i+1)
+		}
+		if _, dup := kv[key]; dup {
+			return zero, fmt.Errorf("line %d repeats a key", i+1)
+		}
+		if val == "" || val[0] == ' ' || val[len(val)-1] == ' ' || strings.Contains(val, "\t") {
+			return zero, fmt.Errorf("line %d has an empty value, a leading or trailing blank or a tab", i+1)
+		}
+		kv[key] = val
+	}
+	for _, k := range instanceKeys {
+		if _, ok := kv[k]; !ok {
+			return zero, errors.New("lacks one of the seven keys")
+		}
+	}
+	inst := instanceFile{authority: kv["authority"], incarnation: kv["incarnation"], logID: kv["log-id"]}
+	if !lowerHexN(inst.authority, 64) || inst.authority[:16] != inst16 {
+		return zero, errors.New("has an authority that is not 64 lower-case hex digits starting with the file's name")
+	}
+	if !lowerHexN(inst.incarnation, 32) {
+		return zero, errors.New("has an incarnation that is not 32 lower-case hex digits")
+	}
+	if !lowerHexN(inst.logID, 32) {
+		return zero, errors.New("has a log-id that is not 32 lower-case hex digits")
+	}
+	key, _, err := awire.LoadPublicKey(kv["home-key"])
+	if err != nil || !strings.HasPrefix(kv["home-key"], "ssh-ed25519 ") {
+		return zero, errors.New("has a home-key that is not an ssh-ed25519 public key")
+	}
+	inst.homeKey = key
+	return inst, nil
+}
+
+// openTrustedFile opens the file abs, a clean absolute path of the host layout,
+// below root ("/" when empty), component by component from a descriptor of the
+// root with O_NOFOLLOW: the root and every folder on the way must be owned by
+// the trusted owner and not writable by group or others. It returns the opened
+// last component, which the caller judges, or the rule it broke (never a path).
+func openTrustedFile(root, abs string) (*os.File, string) {
+	if root == "" {
+		root = "/"
+	}
+	if !strings.HasPrefix(abs, "/") || path.Clean(abs) != abs || abs == "/" {
+		return nil, "has no clean place in the host layout"
+	}
+	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, "cannot be reached: the root folder cannot be opened"
+	}
+	if rule := folderRule(fd); rule != "" {
+		unix.Close(fd)
+		return nil, "cannot be reached: the root folder " + rule
+	}
+	comps := strings.Split(abs[1:], "/")
+	for i, c := range comps {
+		last := i == len(comps)-1
+		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
+		if !last {
+			flags |= unix.O_DIRECTORY
+		}
+		next, err := unix.Openat(fd, c, flags, 0)
+		unix.Close(fd)
+		if err != nil {
+			switch {
+			case errors.Is(err, unix.ENOENT):
+				return nil, "does not exist"
+			case errors.Is(err, unix.ELOOP):
+				return nil, "is, or lies below, a symbolic link"
+			case errors.Is(err, unix.ENOTDIR):
+				return nil, "lies below something that is not a folder"
+			}
+			return nil, "cannot be opened"
+		}
+		fd = next
+		if !last {
+			if rule := folderRule(fd); rule != "" {
+				unix.Close(fd)
+				return nil, "cannot be reached: a folder on its way " + rule
+			}
+		}
+	}
+	return os.NewFile(uintptr(fd), "trusted"), ""
+}
+
+// folderRule judges one folder on the way to a trusted file: owned by the
+// trusted owner and not writable by group or others. It returns the broken
+// rule, or "".
+func folderRule(fd int) string {
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil {
+		return "cannot be inspected"
+	}
+	return judgeFolder(&st, managedOwner)
+}
+
+// The judges below take the result of an fstat and the owner (and group) the
+// file must have, and return the rule it breaks, or "". They read nothing, so
+// a test can give them any owner.
+
+func judgeFolder(st *unix.Stat_t, owner uint32) string {
+	switch {
+	case st.Uid != owner:
+		return "is not owned by the trusted owner"
+	case st.Mode&0o022 != 0:
+		return "can be written by its group or others"
+	}
+	return ""
+}
+
+// judgeInstanceFile is the launcher's rule for its instance file: a regular
+// file of the trusted owner, one link, mode 0644 or stricter with no setuid,
+// setgid or sticky bit, within 64 KiB.
+func judgeInstanceFile(st *unix.Stat_t, owner uint32) string {
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		return "is not a regular file"
+	case st.Uid != owner:
+		return "is not owned by the trusted owner"
+	case st.Nlink != 1:
+		return "has more than one link"
+	case st.Mode&0o7777&^0o644 != 0:
+		return "has a mode looser than 0644, or a setuid, setgid or sticky bit"
+	case st.Size > maxInstanceFile:
+		return "is over its size bound"
+	}
+	return ""
 }

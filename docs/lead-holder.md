@@ -350,6 +350,25 @@ no argument.
 `-holder.service`). Otherwise the holder refuses as `launch-dir`. Every host
 path comes from `internal/hostlayout`; none is written in the holder.
 
+After that place check the holder reads, in this order and with nothing
+written, opened for writing or started, the installed managed activation record
+(through `internal/activation`) and the launcher's instance file for the
+instance. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
+names the check and the rule and never a path, a key or a file's content, and a
+command line with two faults reports the first.
+
+- `activation-off`, `activation-invalid`: no record is installed, or the
+  installed one does not verify. `activation-mismatch`: its phase does not
+  allow a start.
+- `instance-file`: the launcher's instance file `INSTANCE.conf`, in the host
+  layout's folder of the launcher's instances, breaks a rule. It pins the home
+  key, the log, the instance authority and its incarnation for the launcher,
+  and the holder reads it with the launcher's rules: every folder on the way
+  and the file owned by root and not writable by group or others, the file
+  regular, with one link, mode 0644 or stricter, within 64 KiB, and written in
+  the launcher's form (seven keys, each once). The holder's user must be able
+  to read it, so the install makes it mode 0644, not 0600.
+
 No build starts a managed lead yet: there is no release path (no release
 descriptor, no signed go, no per-launch secret delivered to a holder). So the
 managed mode ends in a refusal in every build, `managed-not-ready`, exit 2,

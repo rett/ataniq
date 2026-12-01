@@ -22,6 +22,9 @@ const module = "ataniq"
 // in a build without the ataniq_canary tag, directly or indirectly.
 // A build with the tag adds the written-out list in imports_canary_test.go.
 var scratchRepoDeps = []string{
+	"ataniq/internal/activation",            // the managed command line reads the installed managed activation record through its one reader and its checks (managed_linux.go).
+	"ataniq/internal/assignment",            // the launch record's members (key, launch ID) and the activation record's digest rules come through it (internal/assignment/launchrec, internal/activation).
+	"ataniq/internal/assignment/wire",       // the home key of the launcher's instance file is read through the SSH key loader (managed_linux.go).
 	"ataniq/internal/cgroupsig",             // the holder's process host (leadholder/ptyhost) signals and kills its control group through this leaf, which imports only the standard library and golang.org/x/sys/unix.
 	"ataniq/internal/agentsession",          // D35: the holder codec uses the shared agent session types.
 	"ataniq/internal/agentsession/protocol", // D35: the holder parts use the shared protocol codec interface.
@@ -32,6 +35,7 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/leadholder/serve",
 	"ataniq/internal/leadholder/session",
 	"ataniq/internal/leadholder/wire",
+	"ataniq/internal/leadrole", // the activation record's scope names projects by their role rules (internal/activation); canary mode uses it for its own role checks.
 	"ataniq/internal/pack",     // D35: the registry supplies the carried pack names and their built-in identities.
 	"ataniq/internal/peercred", // the managed holder reads its one peer through the shared leaf (leadholder/serve).
 	"ataniq/internal/terminalconsole/sessionpane",
@@ -56,6 +60,8 @@ func forbiddenRepoDep(pkg string) string {
 		return "only the daemon loads the instance key"
 	case under(module + "/internal/leaddaemon"):
 		return "the holder does not depend on the daemon"
+	case under(module + "/internal/launcher"):
+		return "the holder never links the root launcher; it reads its root-owned files"
 	case under(module + "/internal/leadholder/fakeagent"):
 		return "the fake agent runs a script and may start processes: only tests import it"
 	}
@@ -223,7 +229,8 @@ func TestImportGuardCheck(t *testing.T) {
 		{module + "/internal/leadholder/fakeagent", "fake agent"},
 		{module + "/internal/leadholder/sandboxstart", "not on the written-out list"},
 		{module + "/internal/inject", "not on the written-out list"},
-		{module + "/internal/leadrole", "not on the written-out list"},
+		{module + "/internal/launcher", "root launcher"},
+		{module + "/internal/launcher/brokerwire", "root launcher"},
 	} {
 		p := checkRepoDeps(append(append([]string(nil), base...), c.extra), scratchRepoDeps)
 		if len(p) != 1 || !strings.Contains(p[0], c.extra) || !strings.Contains(p[0], c.want) {

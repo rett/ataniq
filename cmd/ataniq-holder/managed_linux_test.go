@@ -3,12 +3,17 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
+	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 )
 
@@ -41,14 +46,25 @@ func TestManagedHolder(t *testing.T) {
 			t.Error(`the launcher's instance file is not inst16 + ".conf"`)
 		}
 
-		h := newMHost(t)
-		line := []string{managedFlag, launchDirFlag, h.launchDir(testInst16, testStem)}
-		if h.underTag(line...) {
+		keys := regexp.MustCompile(`var instanceKeys = \[\]string\{([^}]*)\}`).FindStringSubmatch(readLauncherSource(t, "parse.go"))
+		if keys == nil {
+			t.Fatal("the instance file's keys are not in the launcher's source in the form this test reads")
+		}
+		if want := `"` + strings.Join(instanceKeys, `", "`) + `"`; keys[1] != want {
+			t.Errorf("the launcher reads the keys %s, the holder %s", keys[1], want)
+		}
+
+		// The holder accepts exactly that line: it reaches the checks, and the
+		// activation record is read once.
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
 			return
 		}
-		out := h.refusedWith(codeNotReady, line...)
-		if !strings.Contains(out, managedNotReadyText) {
-			t.Errorf("stderr %q does not say why", out)
+		if out := f.refusedWith(codeNotReady, f.lineArgs()...); out != f.notReady() {
+			t.Errorf("stderr %q, want %q", out, f.notReady())
+		}
+		if f.actCalls != 1 {
+			t.Errorf("the activation record was read %d times, want once", f.actCalls)
 		}
 	})
 
@@ -98,7 +114,7 @@ func TestManagedHolder(t *testing.T) {
 				if h.underTag(args...) {
 					return
 				}
-				out := h.refusedWith(codeManagedUsage, args...)
+				out := h.refusedBeforeRead(codeManagedUsage, args...)
 				if strings.Contains(out, marker) || strings.Contains(out, dir) {
 					t.Errorf("stderr names an argument: %q", out)
 				}
@@ -123,7 +139,7 @@ func TestManagedHolder(t *testing.T) {
 			if h.underTag(args...) {
 				return
 			}
-			out := h.refusedWith(codeManagedUsage, args...)
+			out := h.refusedBeforeRead(codeManagedUsage, args...)
 			for _, e := range c.extra {
 				if strings.Contains(out, e) {
 					t.Errorf("stderr names %q: %q", e, out)
@@ -178,7 +194,7 @@ func TestManagedHolder(t *testing.T) {
 				}
 				// The managed mode of this build can only mark an empty
 				// folder name as usage, never read one.
-				out := h.refusedWith(codeLaunchDir, args...)
+				out := h.refusedBeforeRead(codeLaunchDir, args...)
 				for _, p := range []string{h.root, dir} {
 					if p != "" && strings.Contains(out, p) {
 						t.Errorf("stderr names the path %q: %q", p, out)
@@ -189,9 +205,160 @@ func TestManagedHolder(t *testing.T) {
 		if h.underTag(managedFlag, launchDirFlag, good) {
 			return
 		}
-		// A launch folder of the layout passes the place rule (and is then
-		// refused as not ready).
-		h.refusedWith(codeNotReady, managedFlag, launchDirFlag, good)
+		// A launch folder of the layout passes the place rule: the next check,
+		// the installed activation record, is then read (once), and the host has none.
+		h.refusedWith(codeActivationOff, managedFlag, launchDirFlag, good)
+		if h.actCalls != 1 {
+			t.Errorf("the activation record was read %d times, want once", h.actCalls)
+		}
+	})
+
+	// With no installed activation record, or one that does not verify, the
+	// holder refuses before it opens anything else: the instance file, the
+	// launch folder and the executables are gone in these cases, and the
+	// refusal is the same.
+	t.Run("ActivationAbsentZeroSteps", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		f.act = nil
+		f.removeAllFiles()
+		f.expect(codeActivationOff, "absent")
+	})
+
+	t.Run("ActivationBadSignatureZeroSteps", func(t *testing.T) {
+		for name, s := range map[string]actSpec{
+			"signed by another key":        {signer: testOtherActKey()},
+			"a byte changed after signing": {flip: true},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				f.installActivation(s)
+				if f.act.Status != activation.Invalid {
+					t.Fatalf("the fixture's state is %v, want invalid", f.act.Status)
+				}
+				f.removeAllFiles()
+				f.expect(codeActivationInvalid, "invalid")
+			})
+		}
+	})
+
+	// The launcher's instance file is read by its rules: its place, its owner
+	// and mode, its form and its values. The launch record is never read after a
+	// fault of it (it is removed in these cases).
+	t.Run("InstanceFileRulesRefused", func(t *testing.T) {
+		valid := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
+		withLine := func(i int, l string) func([]string) []string {
+			return func(lines []string) []string { lines[i] = l; return lines }
+		}
+		cases := []struct {
+			name string
+			set  func(f *mfix)
+		}{
+			{"missing", func(f *mfix) { os.Remove(f.instFile) }},
+			{"a symbolic link", func(f *mfix) { f.linkInstead(f.instFile) }},
+			{"the folder is a symbolic link", func(f *mfix) { f.linkInstead(f.instDir) }},
+			{"group-writable", func(f *mfix) { os.Chmod(f.instFile, 0o664) }},
+			{"mode 0666", func(f *mfix) { os.Chmod(f.instFile, 0o666) }},
+			{"mode 0755", func(f *mfix) { os.Chmod(f.instFile, 0o755) }},
+			{"a setuid bit", func(f *mfix) { os.Chmod(f.instFile, os.ModeSetuid|0o644) }},
+			{"another owner", func(f *mfix) { managedOwner++ }},
+			{"two links", func(f *mfix) {
+				if err := os.Link(f.instFile, f.instFile+".twin"); err != nil {
+					f.t.Fatal(err)
+				}
+			}},
+			{"a folder group-writable", func(f *mfix) { os.Chmod(f.instDir, 0o775) }},
+			{"a fifo", func(f *mfix) {
+				os.Remove(f.instFile)
+				if err := syscall.Mkfifo(f.instFile, 0o644); err != nil {
+					f.t.Fatal(err)
+				}
+			}},
+			{"over 64 KiB", func(f *mfix) {
+				f.writeFile(f.instFile, []byte(strings.Repeat("x", maxInstanceFile+1)+"\n"), 0o644)
+			}},
+			{"empty", func(f *mfix) { f.writeFile(f.instFile, nil, 0o644) }},
+			{"no final LF", func(f *mfix) {
+				b, _ := os.ReadFile(f.instFile)
+				f.writeFile(f.instFile, b[:len(b)-1], 0o644)
+			}},
+			{"a CR", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 4242\r")) }},
+			{"a NUL", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 42\x0042")) }},
+			{"an unknown key", func(f *mfix) {
+				f.writeInstanceFile(func(l []string) []string { return append(l, "extra 1") })
+			}},
+			{"a key twice", func(f *mfix) {
+				f.writeInstanceFile(func(l []string) []string { return append(l, "daemon-uid 4242") })
+			}},
+			{"a key missing", func(f *mfix) {
+				f.writeInstanceFile(func(l []string) []string { return l[:len(l)-1] })
+			}},
+			{"an empty value", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid ")) }},
+			{"a tab in a value", func(f *mfix) { f.writeInstanceFile(withLine(4, "daemon-uid 4\t2")) }},
+			{"a blank line", func(f *mfix) {
+				f.writeInstanceFile(func(l []string) []string { return append(l, "") })
+			}},
+			{"an authority of another instance", func(f *mfix) {
+				f.writeInstanceFile(withLine(0, "authority f"+testAuthority[1:]))
+			}},
+			{"an authority of 63 digits", func(f *mfix) { f.writeInstanceFile(withLine(0, "authority "+testAuthority[1:])) }},
+			{"an upper-case authority", func(f *mfix) {
+				f.writeInstanceFile(withLine(0, "authority "+strings.ToUpper(testAuthority)))
+			}},
+			{"a short incarnation", func(f *mfix) { f.writeInstanceFile(withLine(1, "incarnation "+hexOf('d', 31))) }},
+			{"a short log-id", func(f *mfix) { f.writeInstanceFile(withLine(2, "log-id "+hexOf('d', 31))) }},
+			{"a home-key of another type", func(f *mfix) { f.writeInstanceFile(withLine(3, "home-key ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ")) }},
+			{"a home-key that is no key", func(f *mfix) { f.writeInstanceFile(withLine(3, "home-key ssh-ed25519 AAAA")) }},
+		}
+		_ = valid
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				if err := os.RemoveAll(f.dir); err != nil {
+					t.Fatal(err)
+				}
+				c.set(f)
+				f.expect(codeInstanceFile, "the launcher's instance file")
+			})
+		}
+		// Stricter than the launcher's own mode is not a fault.
+		t.Run("mode 0600 is accepted", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			os.Chmod(f.instFile, 0o600)
+			f.refusedWith(codeNotReady, f.lineArgs()...)
+		})
+		// The rules of the file's own stat, for owners the test user cannot be.
+		t.Run("the judge", func(t *testing.T) {
+			ok := unix.Stat_t{Mode: unix.S_IFREG | 0o644, Uid: 5, Nlink: 1, Size: 100}
+			if rule := judgeInstanceFile(&ok, 5); rule != "" {
+				t.Fatalf("a good file is refused: %s", rule)
+			}
+			for name, mod := range map[string]func(*unix.Stat_t){
+				"another owner": func(s *unix.Stat_t) { s.Uid = 6 },
+				"a setgid bit":  func(s *unix.Stat_t) { s.Mode |= unix.S_ISGID },
+				"a sticky bit":  func(s *unix.Stat_t) { s.Mode |= unix.S_ISVTX },
+				"a directory":   func(s *unix.Stat_t) { s.Mode = unix.S_IFDIR | 0o644 },
+				"two links":     func(s *unix.Stat_t) { s.Nlink = 2 },
+				"too large":     func(s *unix.Stat_t) { s.Size = maxInstanceFile + 1 },
+			} {
+				st := ok
+				mod(&st)
+				if judgeInstanceFile(&st, 5) == "" {
+					t.Errorf("%s is not refused", name)
+				}
+			}
+		})
 	})
 }
 
@@ -203,4 +370,18 @@ func readLauncherSource(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// allPaths lists every path below dir.
+func allPaths(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		out = append(out, p)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
