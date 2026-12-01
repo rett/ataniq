@@ -53,7 +53,7 @@ import (
 type ControlDesk interface {
 	State(p deskcontrol.Principal) deskcontrol.State
 	Decide(id deskcontrol.RequestID, approve bool) (deskcontrol.Outcome, error)
-	CloseFromSeat(p deskcontrol.Principal)
+	CloseFromSeatAt(p deskcontrol.Principal, epoch uint64) error
 	LockFromSeat(p deskcontrol.Principal) error
 	BrakeOff(p deskcontrol.Principal) error
 	UnlockAt(p deskcontrol.Principal, gen uint64) error
@@ -974,14 +974,18 @@ func (s *ControlCards) act(p ownerwire.SeatControlParams) (ownerwire.SeatControl
 	}
 	switch p.Act {
 	case ownerwire.ControlActClose:
-		// The check and the close are two calls of the desk: a window
-		// opened between them, under a newer epoch, is the one closed. A
-		// close only reduces what the desk can do, so that is no harm.
-		st := s.cfg.Desk.State(d.Principal)
-		if st.Window == nil || p.Epoch < 1 || st.Window.Epoch != uint64(p.Epoch) {
+		// The desk compares the epoch and closes in one step under its
+		// mutex: a window that a renewal put in the place of the one the
+		// seat read is not closed, and the seat is told window-changed.
+		if p.Epoch < 1 {
 			return ownerwire.SeatControlActed{}, errWindowChanged
 		}
-		s.cfg.Desk.CloseFromSeat(d.Principal)
+		if err := s.cfg.Desk.CloseFromSeatAt(d.Principal, uint64(p.Epoch)); err != nil {
+			if errors.Is(err, deskcontrol.ErrWindowChanged) {
+				return ownerwire.SeatControlActed{}, errWindowChanged
+			}
+			return ownerwire.SeatControlActed{}, err
+		}
 	case ownerwire.ControlActLock:
 		// The desk ends every desk connection of the principal (its
 		// EndConn), after its mutex is released.

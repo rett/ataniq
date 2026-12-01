@@ -208,4 +208,63 @@ func init() {
 			t.Fatalf("the unlock card is %s", got)
 		}
 	})
+
+	// The seat's close names an epoch, and closes only a window at that
+	// epoch: a renewal that lands between the seat's read and the close
+	// leaves the renewed window open, and the answer is window-changed.
+	cgCase("SeatCloseRacesRenewal", func(t *testing.T) {
+		r := newCGRig(t)
+		r.seatUp()
+		conn, epoch := r.openWindow(cgOwner, "tools")
+		renew := func() {
+			info, err := r.desk.RenewRequest(cgOwner, conn, deskcontrol.RenewRequest{Nonce: cgNonce})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if _, err := r.desk.Decide(info.ID, true); err != nil {
+				t.Error(err)
+			}
+		}
+		r.svc.cfg.Desk = &cgRenewingDesk{Desk: r.desk, before: renew}
+		if _, code := r.act(ownerwire.ControlActClose, cgOwner, int(epoch)); code != ownerwire.CodeWindowChanged {
+			t.Fatalf("a close of the epoch a renewal replaced: %q", code)
+		}
+		r.svc.cfg.Desk = r.desk
+		w := r.desk.State(cgOwner).Window
+		if w == nil || w.Epoch == epoch {
+			t.Fatalf("the renewed window %+v", w)
+		}
+		if _, code := r.act(ownerwire.ControlActClose, cgOwner, int(w.Epoch)); code != "" {
+			t.Fatalf("a close of the renewed epoch: %s", code)
+		}
+		if r.desk.State(cgOwner).Window != nil {
+			t.Fatal("the renewed window is open after its close")
+		}
+	})
+}
+
+// cgRenewingDesk is the desk with a call of before once, at its first read of
+// a state (after the read) or its first close.
+type cgRenewingDesk struct {
+	*deskcontrol.Desk
+	before func()
+}
+
+func (d *cgRenewingDesk) fire() {
+	if f := d.before; f != nil {
+		d.before = nil
+		f()
+	}
+}
+
+func (d *cgRenewingDesk) State(p deskcontrol.Principal) deskcontrol.State {
+	st := d.Desk.State(p)
+	d.fire()
+	return st
+}
+
+func (d *cgRenewingDesk) CloseFromSeatAt(p deskcontrol.Principal, epoch uint64) error {
+	d.fire()
+	return d.Desk.CloseFromSeatAt(p, epoch)
 }

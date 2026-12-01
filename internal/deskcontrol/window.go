@@ -390,3 +390,25 @@ func (d *Desk) CloseFromSeat(p Principal) {
 	d.closeWindow(ps, CloseSeat)
 	d.withdraw(ps, string(CloseSeat))
 }
+
+// CloseFromSeatAt is "close window" from the seat for the window the seat
+// read at epoch: as [Desk.CloseFromSeat] when the window open now is at that
+// epoch, compared and closed in one step under the mutex. When no window is
+// open, or the one open is at another epoch (a renewal replaced it, or it
+// closed and another opened), it changes nothing and returns
+// [ErrWindowChanged].
+func (d *Desk) CloseFromSeatAt(p Principal, epoch uint64) error {
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil {
+		return ErrWindowChanged
+	}
+	d.expire(ps)
+	if ps.window == nil || epoch == 0 || ps.window.epoch != epoch {
+		return ErrWindowChanged
+	}
+	d.closeWindow(ps, CloseSeat)
+	d.withdraw(ps, string(CloseSeat))
+	return nil
+}

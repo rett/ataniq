@@ -165,6 +165,7 @@ var (
 	ErrLocked         = errors.New("deskcontrol: the principal is locked")
 	ErrWindowOpen     = errors.New("deskcontrol: a control window is open")
 	ErrNoWindow       = errors.New("deskcontrol: no control window is open on this connection")
+	ErrWindowChanged  = errors.New("deskcontrol: no control window is open at that epoch")
 	ErrNoTarget       = errors.New("deskcontrol: no such target for this principal")
 	ErrTargetNotHeld  = errors.New("deskcontrol: the window does not hold the target at that launch")
 	ErrOpNotAllowed   = errors.New("deskcontrol: the window does not allow the operation")
