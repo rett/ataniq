@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/leadrole"
 )
 
@@ -21,12 +22,13 @@ const (
 	// FileName is the name of the journal file inside the registry folder.
 	FileName = "registry.jsonl"
 
-	formatName         = "ataniq-lead-registry"
-	formatVersion      = 1 // standalone and legacy journals
-	boundFormatVersion = 2
-	timeLayout         = "2006-01-02T15:04:05.000000000Z"
-	hashHexLen         = 2 * sha256.Size
-	hashSuffixLen      = len(`,"hash":"`) + hashHexLen + len(`"}`)
+	formatName           = "ataniq-lead-registry"
+	formatVersion        = 1 // standalone and legacy journals
+	boundFormatVersion   = 2
+	managedFormatVersion = 3 // the managed journal: see the package documentation
+	timeLayout           = "2006-01-02T15:04:05.000000000Z"
+	hashHexLen           = 2 * sha256.Size
+	hashSuffixLen        = len(`,"hash":"`) + hashHexLen + len(`"}`)
 )
 
 // Record kinds. Each is one journal line.
@@ -43,6 +45,8 @@ const (
 	kindOwnerDecision = "owner-decision"
 	kindRecovered     = "recovered"
 	kindRecoveryAck   = "recovery-acknowledged"
+	// kindDispatch is a record of version 3: one move of the dispatch index.
+	kindDispatch = "dispatch"
 )
 
 // roleless reports whether records of the kind belong to no role.
@@ -65,6 +69,11 @@ type headerPayload struct {
 	Version     int    `json:"version"`
 	Authority   string `json:"authority,omitempty"`
 	Incarnation string `json:"incarnation,omitempty"`
+	// The three members of version 3 and no other version: the home's key
+	// (wire.KeyID), its ledger and its launch log.
+	HomeKeyID   string `json:"home_key_id,omitempty"`
+	LedgerID    string `json:"ledger_id,omitempty"`
+	LaunchLogID string `json:"launch_log_id,omitempty"`
 }
 
 // recoveredPayload says what Open cut off the end of the journal.
@@ -109,6 +118,16 @@ type beginPayload struct {
 	Identity    string `json:"identity,omitempty"`
 	// BootID is the boot identity the caller gave, if any.
 	BootID string `json:"boot_id,omitempty"`
+	// Binding is the home's signed launch record, the exact line of its launch
+	// log, in standard padded base64. It is set in version 3 and only there;
+	// every other member of the record is then the binding's own (see
+	// [beginPayload.checkMode]) and Assignment is absent.
+	Binding string `json:"binding,omitempty"`
+
+	// The binding as it was decoded by [beginPayload.checkMode], never encoded.
+	rec      launchrec.Record
+	line     []byte
+	workload string
 }
 
 type outcomePayload struct {
@@ -116,6 +135,8 @@ type outcomePayload struct {
 	Epoch    uint64       `json:"epoch"`
 	Outcome  Outcome      `json:"outcome"`
 	Unit     UnitEvidence `json:"unit"`
+	// Reason is a note of version 3 and only there.
+	Reason OutcomeReason `json:"reason,omitempty"`
 }
 
 type statePayload struct {
@@ -147,6 +168,13 @@ type roleChecker interface {
 	checkRole(role leadrole.Role) error
 }
 
+// modeChecker is implemented by a payload whose members depend on the
+// version of the journal: checkMode refuses the payload that v3 (a journal of
+// version 3) does not admit, or that only version 3 admits.
+type modeChecker interface {
+	checkMode(v3 bool) error
+}
+
 func checkRole(p payload, role leadrole.Role) error {
 	if c, ok := p.(roleChecker); ok {
 		return c.checkRole(role)
@@ -158,15 +186,21 @@ func (h *headerPayload) validate() error {
 	if h.Format != formatName {
 		return fmt.Errorf("not a lead registry (format %q)", h.Format)
 	}
+	if h.Version != managedFormatVersion && (h.HomeKeyID != "" || h.LedgerID != "" || h.LaunchLogID != "") {
+		return fmt.Errorf("home members in a header of version %d", h.Version)
+	}
 	switch h.Version {
 	case formatVersion:
 		if h.Authority != "" || h.Incarnation != "" {
 			return fmt.Errorf("instance fields in a legacy header")
 		}
-	case boundFormatVersion:
+	case boundFormatVersion, managedFormatVersion:
 		if !validAuthority(h.Authority) ||
 			len(h.Incarnation) != 32 || !isLowerHex([]byte(h.Incarnation)) {
 			return fmt.Errorf("invalid instance binding")
+		}
+		if h.Version == managedFormatVersion && !validHomeMembers(h.HomeKeyID, h.LedgerID, h.LaunchLogID) {
+			return fmt.Errorf("invalid home binding")
 		}
 	default:
 		return fmt.Errorf("unsupported format version %d", h.Version)
@@ -209,6 +243,9 @@ func (o *outcomePayload) validate() error {
 	}
 	if o.Outcome == OutcomePending {
 		return invalid("outcome pending")
+	}
+	if err := o.Reason.validate(); err != nil {
+		return err
 	}
 	return o.Unit.validate()
 }
@@ -431,8 +468,14 @@ func foldName(name string) string {
 
 // decodeLine verifies one journal line (without its newline) against the
 // chain value before it and the sequence number it must carry, and returns the
-// validated record and the new chain value.
+// validated record and the new chain value. It reads the line as a record of a
+// version 1 or 2 journal; decodeLineIn says which.
 func decodeLine(prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [sha256.Size]byte, error) {
+	return decodeLineIn(false, prev, wantSeq, line)
+}
+
+// decodeLineIn is decodeLine for a journal of version 3 when v3 is true.
+func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [sha256.Size]byte, error) {
 	var zero [sha256.Size]byte
 	if len(line) <= hashSuffixLen || !bytes.HasPrefix(line[len(line)-hashSuffixLen:], []byte(`,"hash":"`)) ||
 		!bytes.HasSuffix(line, []byte(`"}`)) {
@@ -471,7 +514,11 @@ func decodeLine(prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [s
 	case kindReplaceHome:
 		p = &replaceHomePayload{}
 	case kindDefine:
-		p = &definePayload{}
+		if v3 {
+			p = &defineBoundPayload{}
+		} else {
+			p = &definePayload{}
+		}
 	case kindDesired:
 		p = &desiredPayload{}
 	case kindLaunchBegin:
@@ -488,25 +535,39 @@ func decodeLine(prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [s
 		p = &recoveredPayload{}
 	case kindRecoveryAck:
 		p = &ackPayload{}
+	case kindDispatch:
+		p = &dispatchPayload{}
 	default:
 		return record{}, zero, fmt.Errorf("unknown record kind %q", env.Kind)
 	}
+	if v3 && (env.Kind == kindProjectHome || env.Kind == kindReplaceHome) {
+		return record{}, zero, fmt.Errorf("%s record in a version 3 registry", env.Kind)
+	}
 	if err := decodeRecord(env.Payload, p); err != nil {
 		return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
+	}
+	if mc, ok := p.(modeChecker); ok {
+		if err := mc.checkMode(v3); err != nil {
+			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
+		}
 	}
 	if env.Kind == kindHeader || env.Kind == kindProjectHome || env.Kind == kindReplaceHome {
 		if repeated, err := repeatsMember(line); repeated || err != nil {
 			return record{}, zero, fmt.Errorf("ambiguous %s", env.Kind)
 		}
 	}
-	if d, ok := p.(*definePayload); ok {
+	if d, ok := p.(profiled); ok {
 		var stored struct {
-			Requested json.RawMessage `json:"requested"`
+			Requested  json.RawMessage `json:"requested"`
+			Assignment json.RawMessage `json:"assignment"`
 		}
 		if err := json.Unmarshal(env.Payload, &stored); err != nil || len(stored.Requested) == 0 {
 			return record{}, zero, fmt.Errorf("bad %s payload: no requested profile", env.Kind)
 		}
-		digest, foreign, err := requestedDigest(stored.Requested, d.Requested)
+		if !v3 && boundShaped(stored.Assignment) {
+			return record{}, zero, fmt.Errorf("bad %s payload: an assignment of version 3 in a journal of version 1 or 2", env.Kind)
+		}
+		digest, foreign, err := requestedDigest(stored.Requested, d.requested())
 		if err != nil {
 			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
 		}
@@ -524,7 +585,7 @@ func decodeLine(prev [sha256.Size]byte, wantSeq uint64, line []byte) (record, [s
 		if err != nil {
 			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
 		}
-		d.digest, d.foreign = digest, foreign || repeated
+		d.setProfile(digest, foreign || repeated)
 	}
 	if err := p.validate(); err != nil {
 		return record{}, zero, fmt.Errorf("bad %s payload: %w", env.Kind, err)
