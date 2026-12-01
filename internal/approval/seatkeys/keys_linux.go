@@ -1134,6 +1134,12 @@ func encodeKeyRecord(prev [sha256.Size]byte, r keyRecord) ([]byte, [sha256.Size]
 	return line, sum, nil
 }
 
+// appendHook, when set, is called by write at two points of an append: with
+// "record-synced" once the records are on the disk and the head still counts the
+// earlier number, and with "head-synced" once the head is written and synced.
+// Only a test sets it, to look at the files at those points.
+var appendHook func(point string)
+
 // write appends the records, which must already pass [KeyFile.apply] in order,
 // in one write that is on the disk before it returns, and moves the list. The
 // caller holds mu. A failure of the write or of the sync leaves it open whether
@@ -1170,6 +1176,9 @@ func (k *KeyFile) write(rs []keyRecord) error {
 		k.broken = true
 		return errors.Join(ErrUncertain, err)
 	}
+	if appendHook != nil {
+		appendHook("record-synced")
+	}
 	k.size += int64(len(buf))
 	k.prev = prev
 	// The head follows the record, which is on the disk. A failure here leaves
@@ -1178,6 +1187,9 @@ func (k *KeyFile) write(rs []keyRecord) error {
 	if err := k.writeHead(k.list.records+len(rs), prev); err != nil {
 		k.broken = true
 		return errors.Join(ErrUncertain, err)
+	}
+	if appendHook != nil {
+		appendHook("head-synced")
 	}
 	info, err = k.file.Stat()
 	if err != nil {
