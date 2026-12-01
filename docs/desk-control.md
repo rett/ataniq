@@ -32,8 +32,15 @@ lead, and accepts only a grid back.
 4. Reads `/etc/ataniq/desk.conf`: lines `socket=ABSOLUTE_PATH` and `uid=NUMBER`,
    each once, `#` comments allowed. The file must be a regular file, opened
    without following a link, owned by root and writable by no one else.
-5. Connects to the socket and reads the peer's user from the kernel through
-   `internal/peercred`. It sends nothing unless that user is the configured one.
+5. Connects to the socket and reads the socket's own credentials from the kernel
+   through `internal/peercred`. The socket must be root's: the system manager
+   makes it and the daemon only inherits it, so the kernel names root, not the
+   daemon. The daemon proves itself by its first frame, a fixed greeting line
+   sent with its credentials (SCM_CREDENTIALS), which the kernel checks. The
+   broker sends nothing until that greeting has come, with exactly those bytes,
+   from the user `desk.conf` names. A socket that is not root's, a greeting
+   without credentials, from another user, or after any other byte, or no
+   greeting within five seconds, ends the run with nothing sent.
 6. Runs the screen until the terminal hangs up or fails (SIGHUP, a read error),
    it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D), or the daemon's end
    goes away.
@@ -75,7 +82,10 @@ kept to 4 KiB and never drawn.
 
 The account kit sets up the desk account, `/etc/ataniq/desk.conf` and the login
 shell. The renderer needs a kernel with Landlock enabled; the broker needs
-Linux 6.5 or newer for the daemon's peer credentials (`SO_PEERPIDFD`).
+Linux 6.5 or newer to read the socket's credentials (`SO_PEERPIDFD`). The desk
+socket must be made by the system manager (root) and served by the daemon's
+user, which sends the greeting to each desk it admits and nothing to one it
+refuses.
 
 ## Checks
 
