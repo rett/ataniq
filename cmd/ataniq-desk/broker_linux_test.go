@@ -168,10 +168,21 @@ func init() {
 			t.Error("a failed dial was accepted")
 		}
 		// The real reader over a real socket that this user made, greeting
-		// and all: refused, because its listener is not root's.
+		// and all: refused, because its listener is not root's. Run as root,
+		// the listener is root's and the same socket is the admitted case.
 		me := uint32(os.Getuid())
 		stub := newDaemonStub(t)
-		if _, err := connectDaemon(dialUnix, peercred.New(), conf{socket: stub.path, uid: me}); me != 0 && !errors.Is(err, errNotSystemSocket) {
+		conn, err := connectDaemon(dialUnix, peercred.New(), conf{socket: stub.path, uid: me})
+		if conn != nil {
+			defer conn.Close()
+		}
+		if me == 0 {
+			if err != nil || conn == nil {
+				t.Fatalf("a socket root made, with root's greeting: %v", err)
+			}
+			return
+		}
+		if !errors.Is(err, errNotSystemSocket) {
 			t.Fatalf("a socket this user made: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)

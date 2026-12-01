@@ -429,6 +429,18 @@ func TestLauncherClient(t *testing.T) {
 		if _, err := l.Inspect(ctx, holder); !errors.Is(err, leadunit.ErrUnavailable) {
 			t.Errorf("the state of another unit: %v", err)
 		}
+		// After a start was sent, an answer with no state of the unit is a lost
+		// reply: it does not say that nothing started.
+		reply = func() (*brokerwire.OK, *brokerwire.Refused, bool) { return &brokerwire.OK{}, nil, false }
+		if _, err := l.Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
+			t.Errorf("an empty answer to start: %v", err)
+		}
+		reply = func() (*brokerwire.OK, *brokerwire.Refused, bool) {
+			return &brokerwire.OK{State: stateBody(workload, true)}, nil, false
+		}
+		if _, err := l.Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
+			t.Errorf("the state of another unit to start: %v", err)
+		}
 		// A context that ends is the context's error.
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()

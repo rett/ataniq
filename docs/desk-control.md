@@ -84,8 +84,9 @@ The account kit sets up the desk account, `/etc/ataniq/desk.conf` and the login
 shell. The renderer needs a kernel with Landlock enabled; the broker needs
 Linux 6.5 or newer to read the socket's credentials (`SO_PEERPIDFD`). The desk
 socket must be made by the system manager (root) and served by the daemon's
-user, which sends the greeting to each desk it admits and nothing to one it
-refuses.
+user. The daemon sends the greeting only to a desk it admits; a peer it does
+not admit gets one version 2 `unauthorized`
+line and the connection closes, with no greeting.
 
 ## Checks
 

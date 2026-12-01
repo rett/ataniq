@@ -104,7 +104,12 @@ func (l *Launch) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State,
 	if err != nil {
 		return leadunit.State{}, err
 	}
-	return l.stateAnswer(ok, spec.Unit)
+	// The request was sent: an answer that holds no state of the unit does not
+	// say nothing started, so it is a lost reply, not an unavailable launcher.
+	if ok.State == nil || ok.State.Unit != spec.Unit {
+		return leadunit.State{}, fmt.Errorf("%w: the start answer holds no state of %s", leadunit.ErrReplyLost, spec.Unit)
+	}
+	return stateOf(ok.State), nil
 }
 
 // Inspect returns the state of one of the launch's units.
