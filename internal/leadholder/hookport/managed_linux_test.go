@@ -1,12 +1,22 @@
 package hookport
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+// defaultLauncherUID is read before any case replaces launcherUID.
+var defaultLauncherUID = launcherUID
 
 const (
 	managedHex      = "0123456789abcdef0123456789abcdef"
@@ -260,7 +270,49 @@ func TestManagedHookPeer(t *testing.T) {
 		if err := admit(nil, p, m.Unit); !errors.Is(err, errPeer) {
 			t.Fatal("the workload uid passed the scratch rule in its own unit", err)
 		}
+		private := t.TempDir()
+		if err := os.Chmod(private, 0700); err != nil {
+			t.Fatal(err)
+		}
+		l, err := Listen(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		if st, err := os.Lstat(filepath.Join(private, "port")); err != nil || st.Mode() != os.ModeSocket|0600 {
+			t.Fatal(st, err)
+		}
+		for _, mode := range []os.FileMode{0750, 0750 | os.ModeSetgid} {
+			dir := t.TempDir()
+			setFolderMode(t, dir, mode)
+			if l, err := Listen(dir); err == nil {
+				l.Close()
+				t.Fatalf("Listen accepted a %v folder", mode)
+			}
+		}
 	})
+	managedListenCases(t, m)
+}
+
+// folderMode converts the numeric mode of a folder, setgid bit included.
+func folderMode(mode uint32) os.FileMode {
+	fm := os.FileMode(mode & 0o777)
+	if mode&0o2000 != 0 {
+		fm |= os.ModeSetgid
+	}
+	return fm
+}
+
+// setFolderMode sets a mode and fails when the file system does not keep it.
+func setFolderMode(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil || st.Mode() != os.ModeDir|mode {
+		t.Fatalf("cannot make a %v folder here: %v %v", mode, st, err)
+	}
 }
 
 func refuseManaged(t *testing.T, m Managed) {
@@ -277,4 +329,242 @@ func refuseManaged(t *testing.T, m Managed) {
 	if err := AdmitManaged(nil, peer, m); err == nil || len(peer.trace) != 0 {
 		t.Fatalf("AdmitManaged accepted %+v: %v", m, peer.trace)
 	}
+}
+
+// launcherIsMe makes the test's own uid the launcher, for one case.
+func launcherIsMe(t *testing.T) {
+	t.Helper()
+	was := launcherUID
+	launcherUID = os.Geteuid()
+	t.Cleanup(func() { launcherUID = was })
+}
+
+// hookFolder makes a parent of mode 0755 and in it the folder named after the
+// fixed stem with mode 02750 and the workload's group.
+func hookFolder(t *testing.T, m Managed) (parent, folder string) {
+	t.Helper()
+	parent = filepath.Join(t.TempDir(), "hook")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setFolderMode(t, parent, 0o755)
+	return parent, hookSubfolder(t, parent, m.Stem(), m.GID, 0o2750)
+}
+
+func hookSubfolder(t *testing.T, parent, name string, gid uint32, mode uint32) string {
+	t.Helper()
+	folder := filepath.Join(parent, name)
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(folder, -1, int(gid)); err != nil {
+		t.Fatal(err)
+	}
+	setFolderMode(t, folder, folderMode(mode))
+	return folder
+}
+
+func entries(t *testing.T, dir string) []string {
+	t.Helper()
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range list {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// dial connects to a socket of the folder through the folder's descriptor,
+// since the temporary folder's full path can exceed the socket path limit.
+func dial(t *testing.T, folder, name string) net.Conn {
+	t.Helper()
+	d, err := os.Open(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	c, err := net.DialTimeout("unix", fmt.Sprintf("/proc/self/fd/%d/%s", d.Fd(), name), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func managedListenCases(t *testing.T, m Managed) {
+	refuses := func(t *testing.T, folder, name string, m Managed) {
+		t.Helper()
+		if l, err := ListenManaged(folder, name, m); err == nil {
+			l.Close()
+			t.Fatalf("ListenManaged accepted %q in %q", name, folder)
+		}
+	}
+	t.Run("LauncherFolderAccepted", func(t *testing.T) {
+		launcherIsMe(t)
+		_, folder := hookFolder(t, m)
+		l, err := ListenManaged(folder, HookSocket, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		c := dial(t, folder, HookSocket)
+		defer c.Close()
+		l.(*net.UnixListener).SetDeadline(time.Now().Add(time.Second))
+		a, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+	})
+	t.Run("SocketModeAndGroup", func(t *testing.T) {
+		launcherIsMe(t)
+		_, folder := hookFolder(t, m)
+		l, err := ListenManaged(folder, StartSocket, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		var st unix.Stat_t
+		if err := unix.Lstat(filepath.Join(folder, StartSocket), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode&(unix.S_IFMT|07777) != unix.S_IFSOCK|0660 || int(st.Uid) != os.Geteuid() || st.Gid != m.GID {
+			t.Fatalf("mode %o owner %d group %d", st.Mode, st.Uid, st.Gid)
+		}
+	})
+	t.Run("BothSocketsInOneFolder", func(t *testing.T) {
+		launcherIsMe(t)
+		_, folder := hookFolder(t, m)
+		for _, name := range []string{HookSocket, StartSocket} {
+			l, err := ListenManaged(folder, name, m)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			defer l.Close()
+		}
+		if got := entries(t, folder); !slices.Equal(got, []string{HookSocket, StartSocket}) {
+			t.Fatal(got)
+		}
+	})
+	t.Run("NameOutsideClosedSetRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		parent, folder := hookFolder(t, m)
+		for _, name := range []string{"port", "../hook.sock", "hook.sock/", "x", ""} {
+			refuses(t, folder, name, m)
+		}
+		if got := entries(t, folder); len(got) != 0 {
+			t.Fatal("an entry was made", got)
+		}
+		if got := entries(t, parent); !slices.Equal(got, []string{m.Stem()}) {
+			t.Fatal("an entry was made in the parent", got)
+		}
+	})
+	t.Run("FolderModeRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		for _, mode := range []uint32{0o700, 0o750, 0o2770, 0o2755, 0o2700} {
+			_, folder := hookFolder(t, m)
+			setFolderMode(t, folder, folderMode(mode))
+			refuses(t, folder, HookSocket, m)
+			if got := entries(t, folder); len(got) != 0 {
+				t.Fatalf("%o: an entry was made %v", mode, got)
+			}
+		}
+	})
+	t.Run("FolderGroupRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		_, folder := hookFolder(t, m)
+		other := m
+		other.GID++
+		refuses(t, folder, HookSocket, other)
+	})
+	t.Run("FolderSymlinkRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		parent, folder := hookFolder(t, m)
+		real := filepath.Join(parent, "real")
+		if err := os.Rename(folder, real); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, folder); err != nil {
+			t.Fatal(err)
+		}
+		refuses(t, folder, HookSocket, m)
+		if got := entries(t, real); len(got) != 0 {
+			t.Fatal("an entry was made through the link", got)
+		}
+	})
+	t.Run("ParentWritableRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		for _, mode := range []os.FileMode{0o775, 0o757} {
+			parent, folder := hookFolder(t, m)
+			setFolderMode(t, parent, mode)
+			refuses(t, folder, HookSocket, m)
+		}
+	})
+	t.Run("ParentNotLauncherOwnedRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		launcherUID = os.Geteuid() + 1
+		_, folder := hookFolder(t, m)
+		refuses(t, folder, HookSocket, m)
+	})
+	t.Run("LauncherOwnerIsRoot", func(t *testing.T) {
+		if defaultLauncherUID != 0 {
+			t.Fatal("launcherUID is", defaultLauncherUID)
+		}
+		if os.Geteuid() != 0 {
+			// The parent is the test's own, so root's check refuses it.
+			if launcherUID != 0 {
+				t.Fatal("a case left launcherUID replaced")
+			}
+			_, folder := hookFolder(t, m)
+			refuses(t, folder, HookSocket, m)
+		}
+	})
+	t.Run("StemMismatchRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		parent, _ := hookFolder(t, m)
+		other := hookSubfolder(t, parent, "ataniq-m2-"+managedOtherHex, m.GID, 0o2750)
+		refuses(t, other, HookSocket, m)
+		refuses(t, "relative/"+m.Stem(), HookSocket, m)
+		refuses(t, filepath.Join(parent, m.Stem())+"/", HookSocket, m)
+		if got := entries(t, other); len(got) != 0 {
+			t.Fatal("an entry was made", got)
+		}
+	})
+	t.Run("ForeignEntryRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		_, folder := hookFolder(t, m)
+		if err := os.WriteFile(filepath.Join(folder, "x"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refuses(t, folder, HookSocket, m)
+		if got := entries(t, folder); !slices.Equal(got, []string{"x"}) {
+			t.Fatal(got)
+		}
+	})
+	t.Run("ExistingEntryRefused", func(t *testing.T) {
+		launcherIsMe(t)
+		_, folder := hookFolder(t, m)
+		file := filepath.Join(folder, HookSocket)
+		if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refuses(t, folder, HookSocket, m)
+		if b, err := os.ReadFile(file); err != nil || !bytes.Equal(b, []byte("mine")) {
+			t.Fatal("the file was touched", b, err)
+		}
+		_, folder = hookFolder(t, m)
+		l, err := ListenManaged(folder, HookSocket, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		refuses(t, folder, HookSocket, m)
+		c := dial(t, folder, HookSocket) // the live socket is still the first one
+		c.Close()
+		if st, err := os.Lstat(filepath.Join(folder, HookSocket)); err != nil || st.Mode()&os.ModeSocket == 0 {
+			t.Fatal(st, err)
+		}
+	})
 }
