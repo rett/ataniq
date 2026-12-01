@@ -283,6 +283,29 @@ func TestServerPresence(t *testing.T) {
 		r.quiet(300 * time.Millisecond)
 	})
 
+	t.Run("UnansweredHelloNeverUp", func(t *testing.T) {
+		// The peer sends a hello and never reads the answer: the write of the
+		// answer fails at its deadline, so the hello was not answered, and
+		// the connection is not told up (nor down).
+		r := newPresRig(t, func(c *ServerConfig) { c.WriteTimeout = 200 * time.Millisecond })
+		tc, err := r.raw(r.seat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := writeFrame(tc, []byte(presHello)); err != nil {
+			t.Fatal(err)
+		}
+		r.quiet(1 * time.Second)
+		// The server ended the connection (the peer's read now fails), and a
+		// good hello after it is the first up.
+		r.client()
+		if e := r.next("the up call"); !e.up {
+			t.Fatalf("event %+v", e)
+		}
+		r.quiet(200 * time.Millisecond)
+	})
+
 	t.Run("RefusedHelloNeverUp", func(t *testing.T) {
 		r := newPresRig(t, nil)
 		for _, hello := range []string{

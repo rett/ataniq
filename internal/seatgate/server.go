@@ -495,12 +495,13 @@ func (c *srvConn) kill() {
 	c.raw.Close()
 }
 
-// reply writes one response. A write that fails ends the connection.
-func (c *srvConn) reply(r response) {
+// reply writes one response and reports whether it was written. A write that
+// fails ends the connection.
+func (c *srvConn) reply(r response) bool {
 	payload := r.frame()
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	c.write(payload)
+	return c.write(payload)
 }
 
 // answer writes the response to a request handed to the handler and then
@@ -632,8 +633,12 @@ func (c *srvConn) hello(req request) bool {
 		c.reply(response{ID: req.ID, Code: code})
 		return false
 	}
+	// The hello is answered only when its reply is written: a peer that is
+	// gone is not announced as up, and is not told down either.
+	if !c.reply(response{ID: req.ID, Result: hello{Proto: ProtoMajor, Caps: c.s.cfg.Caps}.encode()}) {
+		return false
+	}
 	c.helloDone = true
-	c.reply(response{ID: req.ID, Result: hello{Proto: ProtoMajor, Caps: c.s.cfg.Caps}.encode()})
 	if f := c.s.cfg.Presence; f != nil {
 		f(c.peer, true)
 	}
