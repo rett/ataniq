@@ -145,6 +145,22 @@
 // any command, but never sent again through Resolve (desk-no-resend): the
 // owner sends again through a new admission. Nothing is resent by itself.
 //
+// The turn rule (N4 3.3, F2.4, F2.5, F2.7). The machine keeps the turn
+// sequence of each target's lead in memory, never in the journal: ObserveTurn
+// takes the lead's turn starts and ends, NoteOtherInput an input the daemon
+// wrote that is not a dispatch of this machine, and Turn gives the state the
+// composition records as the expected turn at control admission. The Enter of
+// a desk send attributes the next turn start to its principal and window epoch;
+// the Enter of any other command, other input and a start with nothing pending
+// make it foreign; a missed end or start fails closed (it counts a turn, and a
+// missed start counts a foreign one). A desk send may be dispatched while no
+// foreign turn has completed since its admission, apart from the turn in
+// progress at admission, so sends of one principal queued behind a busy turn
+// all go out and a lead idle at admission lets no unseen turn pass. The rule
+// is a correctness guard, not a boundary: the turns come from the lead's own
+// hook reports through a helper that fails silent, and a missed report can let
+// a stale send pass.
+//
 // RestoreDesk replays as Restore does and makes the same completions; then a
 // queued desk send whose text is missing or changed is resolved as text-lost,
 // and every stored text that no live desk send needs is removed.
@@ -193,6 +209,9 @@
 //     message may never have reached the lead, and the audit loses the result.
 //     Whether it should be kept as a note and also hold the queue is an open
 //     question for the owner.
+//   - The turn source: the daemon feeds ObserveTurn from the hook port's
+//     observation stream (g08-hookport-wire) and calls NoteOtherInput for an
+//     interrupt it writes. Until then a desk send's turn rule sees no turn.
 //   - The folder of the side texts of desk sends comes from internal/hostlayout;
 //     the store (heldtext) takes it as an argument and names no path.
 //   - The adapter from deskcontrol's dispatch gate to DispatchGate is a copy of

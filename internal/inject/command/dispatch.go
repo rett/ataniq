@@ -219,6 +219,9 @@ func (m *Machine) RecordFence(id string, res FenceResult, now time.Time) (FenceU
 	if err := m.commit(r); err != nil {
 		return FenceUpdate{}, err
 	}
+	if r.Reason == ReasonEnterWritten {
+		m.noteEnter(c)
+	}
 	up := FenceUpdate{ID: id, Target: c.target, State: c.state, Reason: r.Reason}
 	if r.Reason == ReasonBlocked && !wasBlocked {
 		up.Notice = NoticeBlocked

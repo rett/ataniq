@@ -97,6 +97,9 @@ type Machine struct {
 
 	parts     *DeskParts // nil on a machine made by New or Restore
 	textsLeft []string   // ids whose side text removal failed, oldest first
+	// turnSeq are the turn sequences of the targets, by rendered target, for
+	// the turn rule of desk sends. They are memory only, never journaled.
+	turnSeq map[string]*turns
 }
 
 // New returns an empty Machine that writes to journal. It returns an error
@@ -118,6 +121,7 @@ func New(limits Limits, journal Journal) (*Machine, error) {
 		heldSeq: map[string]uint64{},
 		rates:   map[string][]time.Time{},
 		blocked: map[string]bool{},
+		turnSeq: map[string]*turns{},
 	}, nil
 }
 
