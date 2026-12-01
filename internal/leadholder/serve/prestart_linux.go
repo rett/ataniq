@@ -93,9 +93,14 @@ const cntControlAuth = "control_refused_auth"
 // authenticated offer is refused as unavailable. A holder started by a daemon
 // that has a per-launch secret has one; nothing else sets it yet.
 type LaunchAuth struct {
-	// Binding is what this launch is bound to. Its Role must be Config.Lead and
-	// its Epoch Config.Epoch. An offer for any other binding is refused before
-	// the holder says anything.
+	// Binding is what this launch is bound to, launch included: Epoch is the
+	// launch record's role epoch and Intent its launch intent (32 lower-case
+	// hexadecimal characters), and the two together name the launch. Its Role
+	// must be Config.Lead and its Epoch Config.Epoch. An offer for any other
+	// binding, another intent or another role epoch included, is refused before
+	// the holder says anything, and a spec for another intent is refused after
+	// the proof. Until the managed holder mode feeds it from the verified launch
+	// record, only tests set it.
 	Binding wire.LaunchBinding
 	// Secret is the per-launch secret: exactly wire.LaunchAuthSecretSize bytes,
 	// not all zero. It is never logged, counted or put in an answer.
@@ -162,15 +167,20 @@ func (s *Server) launchAuthClosed(err error) {
 //  2. With one, anything but an authenticated offer is refused
 //     (launch-auth-required) and nothing is dispatched.
 //  3. The offer must include version 3 and carry exactly this holder's
-//     binding; otherwise it is refused (no-common-version, launch-binding-mismatch) and
-//     the holder says nothing else.
-//  4. The holder draws its nonce and sends its hello with its MAC. A failure
-//     to draw is refused and no hello is sent.
+//     binding, launch intent and role epoch included; otherwise it is refused
+//     (no-common-version, launch-binding-mismatch) and the holder says nothing
+//     else.
+//  4. The holder draws its nonce and sends its hello, which names its launch
+//     (role epoch and intent), with its MAC. A failure to draw is refused and
+//     no hello is sent.
 //  5. It reads exactly one frame, which must be the daemon's proof. Anything
 //     else, or a proof that does not verify, is refused (launch-auth-failed)
 //     and the connection ends without a spec being read.
 //  6. After a proof that verifies it accepts exactly one more frame: the spec,
-//     or one legacy request.
+//     or one legacy request. A spec for another role epoch is refused
+//     (wrong-epoch), and so is a spec whose intent_id is not the bound launch
+//     intent (launch-binding-mismatch): a holder never takes a spec rendered
+//     for another launch.
 //
 // The whole exchange is inside the deadline controlExchange set. The secret,
 // the nonces and the MACs never reach a log, an event, an error or an answer.
@@ -250,6 +260,11 @@ func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.Laun
 		s.count(cntControlEpoch)
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "wrong-epoch"})
 		s.respond(conn, refusal(wire.CodeWrongEpoch, "the request is for another epoch"))
+		return
+	}
+	if spec.IntentID != la.Binding.Intent {
+		// The refusal is the code alone: the intent is in no text or event.
+		s.launchAuthRefusal(conn, wire.RefuseBindingMismatch)
 		return
 	}
 	// Agreement on these bytes does not authorize starting an agent.

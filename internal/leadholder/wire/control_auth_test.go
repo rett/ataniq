@@ -65,12 +65,12 @@ func (v authVector) input(t *testing.T) wire.LaunchAuthInput {
 // canonicalOf builds the canonical bytes a second time, from the rule written
 // in the design, without the package's code.
 func canonicalOf(endpoint string, v authVector) []byte {
-	b := []byte("ataniq.holder.launch-auth.v1\x00")
+	b := []byte("ataniq.holder.launch-auth.v2\x00")
 	for _, m := range [][]byte{
 		[]byte(endpoint), []byte(strconv.Itoa(int(v.Version))),
 		[]byte(v.Binding.Role), []byte(v.Binding.Home), []byte(v.Binding.BindingID),
 		[]byte(v.Binding.Holder.Authority), []byte(v.Binding.Holder.Store), []byte(v.Binding.Holder.Incarnation),
-		[]byte(strconv.FormatUint(v.Binding.Epoch, 10)),
+		[]byte(strconv.FormatUint(v.Binding.Epoch, 10)), []byte(v.Binding.Intent),
 		mustHexNoT(v.DaemonNonce), mustHexNoT(v.HolderNonce), []byte(v.SpecDigest),
 	} {
 		var n [4]byte
@@ -411,6 +411,7 @@ func TestCF01(t *testing.T) {
 			{"store", same, func(in *wire.LaunchAuthInput) { in.Binding.Holder.Store = "store-2" }},
 			{"incarnation", same, func(in *wire.LaunchAuthInput) { in.Binding.Holder.Incarnation = strings.Repeat("34", 16) }},
 			{"epoch", same, func(in *wire.LaunchAuthInput) { in.Binding.Epoch = 8 }},
+			{"intent", same, func(in *wire.LaunchAuthInput) { in.Binding.Intent = strings.Repeat("45", 16) }},
 			{"daemon nonce", same, func(in *wire.LaunchAuthInput) { in.DaemonNonce = flip(in.DaemonNonce) }},
 			{"holder nonce", same, func(in *wire.LaunchAuthInput) { in.HolderNonce = flip(in.HolderNonce) }},
 			{"spec digest", same, func(in *wire.LaunchAuthInput) { in.SpecDigest = strings.Repeat("ab", 32) }},
@@ -419,6 +420,14 @@ func TestCF01(t *testing.T) {
 			// one member to the next are another message.
 			{"role into binding id", same, func(in *wire.LaunchAuthInput) {
 				in.Binding.Role, in.Binding.BindingID = "project/lea", "d"+in.Binding.BindingID
+			}},
+			// The intent has a fixed length, so a byte cannot move between it
+			// and the epoch without leaving its form: the nearest valid move
+			// takes the intent's first character into the epoch and makes
+			// up the intent's length at its end.
+			{"epoch into intent", same, func(in *wire.LaunchAuthInput) {
+				in.Binding.Epoch = 74
+				in.Binding.Intent = in.Binding.Intent[1:] + "4"
 			}},
 			{"store into incarnation", same, func(in *wire.LaunchAuthInput) {
 				in.Binding.Holder.Store = "store-"
