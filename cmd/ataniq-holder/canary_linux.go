@@ -95,6 +95,7 @@ import (
 	"ataniq/internal/inject/osc7501"
 	"ataniq/internal/leadholder/canaryroot"
 	"ataniq/internal/leadholder/eventlog"
+	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/injectbridge"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/screenrec"
@@ -265,6 +266,22 @@ type canaryDeps struct {
 	// are for tests.
 	tweakRecorder   func(*screenrec.Config)
 	recorderStarted func(*screenrec.Recorder)
+	// hookBuild is the selected build's hook table, session form and decoder
+	// (canary_hookport_linux.go). With it the start opens the hook port at
+	// the step hook-port; nil means no hook port, and the start is the start
+	// without one. No production code sets it yet: a seam for tests.
+	hookBuild *hookBuild
+	// hookPeers reads the hook port's kernel evidence, the holder's own
+	// control group among it; nil is the kernel. A seam for tests.
+	hookPeers hookport.PeerReader
+	// hookServe serves the opened port once the service's listeners exist;
+	// nil installs the holder filter (hookport.InstallFilter), whose failure
+	// comes back marked errHookFilter, and serves the attempt. A seam for
+	// tests, which must not install the filter in the test process.
+	hookServe func(context.Context, *hookport.Attempt) error
+	// hookInvalidated is told the result of the one invalidation of the hook
+	// port that does its work. A seam for tests.
+	hookInvalidated func(error)
 }
 
 // leadHasRunMark is the durable mark in the holder's state folder that says a
@@ -300,6 +317,20 @@ type canaryMode struct {
 	// watched is closed when the recorder's Watch has returned, its writer
 	// done; nil when nothing watches the pane.
 	watched chan struct{}
+
+	// The hook port (canary_hookport_linux.go): the opener given to the start
+	// sequence, nil without a hook build, and the port the start handed over.
+	hookPorts *canaryHookPorts
+	hookPort  *canaryHookPort
+	// hookCancel and hookDone are the serving goroutine's; hookFinishing is
+	// set once finish has begun.
+	hookCancel    context.CancelFunc
+	hookDone      chan struct{}
+	hookMu        sync.Mutex
+	hookFinishing bool
+	// log and epoch are the start's, for the hook port's events.
+	log   *eventlog.Log
+	epoch string
 }
 
 // recordWait is how long the holder waits, once the session is over, for the
@@ -561,6 +592,8 @@ func (m *canaryMode) start(sc startContext) (*session.Session, int) {
 	// fail ends a start that did not succeed: no agent, no lock held by a
 	// session, no state file, and the refusal in the event log.
 	fail := func(code int, reason, format string, args ...any) (*session.Session, int) {
+		// A port the start handed over is the holder's to invalidate.
+		m.dropHookPort(out)
 		if m.rec != nil {
 			// Nothing was made: the folder is made once the start succeeded.
 			m.rec.Close()
@@ -593,6 +626,13 @@ func (m *canaryMode) start(sc startContext) (*session.Session, int) {
 		// The recording is the holder's, like its sockets: assertion 1 holds
 		// that the sandbox does not show it.
 		in.HolderPaths = append(in.HolderPaths, cfg.mode.recordDir)
+	}
+	// The hook port, only with a hook build: its folder is the holder's too.
+	m.log, m.epoch = sc.log, epoch
+	var opts sandboxstart.Options
+	if hp := m.newHookPorts(); hp != nil {
+		m.hookPorts, opts.HookPorts = hp, hp
+		in.HolderPaths = append(in.HolderPaths, hp.folder())
 	}
 	// The sequence hides the layout's holder folder itself, which --state-dir
 	// is exactly (vetMode).
@@ -630,7 +670,7 @@ func (m *canaryMode) start(sc startContext) (*session.Session, int) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		st, err := sandboxstart.Run(ctx, in, m.sys, launch)
+		st, err := sandboxstart.RunWith(ctx, in, m.sys, launch, opts)
 		done <- result{st, err}
 	}()
 	var stop *syscall.Signal
@@ -645,6 +685,11 @@ wait:
 			}
 		case res = <-done:
 			break wait
+		}
+	}
+	if res.err == nil {
+		if err := m.takeHookPort(res.st.HookPort); err != nil {
+			return fail(exitSandbox, "sandbox-start-failed", "%s; the agent was stopped", err.Error())
 		}
 	}
 	if stop != nil {
@@ -774,12 +819,14 @@ func (m *canaryMode) startRecording(sess *session.Session) {
 	}()
 }
 
-// finish waits, at most recordWait, for the recorder: when the session is over
+// finish ends the hook port's serving and invalidates the port (finishHook),
+// then waits, at most recordWait, for the recorder: when the session is over
 // Watch takes its last look at the pane and the writer writes what is queued,
 // so the screen shown at the end and the last payloads are on disk before the
 // holder exits. A recorder that does not finish in time is said in one line,
 // and the holder exits all the same.
 func (m *canaryMode) finish() {
+	m.finishHook()
 	if m.watched == nil {
 		return
 	}

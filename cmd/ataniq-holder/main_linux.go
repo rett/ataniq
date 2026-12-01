@@ -155,6 +155,9 @@ type holderMode interface {
 	// serve completes the configuration of the attach and control service for
 	// the started session.
 	serve(sess *session.Session, vcfg *serve.Config)
+	// listenersReady runs once the service has made its attach and control
+	// listeners, before it serves them (the hook port of canary mode).
+	listenersReady()
 	// finish runs once the session is over, before run returns: it waits, for
 	// a bounded time, for what the mode still does with the session (the
 	// recorder of canary mode).
@@ -198,6 +201,8 @@ func (scratchMode) start(sc startContext) (*session.Session, int) {
 }
 
 func (scratchMode) serve(*session.Session, *serve.Config) {}
+
+func (scratchMode) listenersReady() {}
 
 func (scratchMode) finish() {}
 
@@ -472,6 +477,7 @@ func run(args []string, d deps) int {
 		return exitFail
 	}
 	defer srv.Close()
+	mode.listenersReady()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve() }()
 	out.line("ready: role %q epoch %d, agent pid %d, sockets in the runtime folder", cfg.role, cfg.epoch, sess.Pid())
