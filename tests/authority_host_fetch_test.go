@@ -184,7 +184,7 @@ case $1 in
     # A failed stage here leaves its folder, so that only the exit status
     # can stop the helper.
     if [ -f "$CTL/stage-fail" ]; then printf 'stage: FAILED: counter\033]0;title\007\r\n'; exit 1; fi
-    printf '@SHEBANG@\necho RAN >>%s\n' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
+    printf '%s\necho RAN >>%s\n' '@SHEBANG@' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
     printf 'stage: summary of %s\033[31m red\n' "$2"
     exit 0 ;;
   status) echo "status: nothing owed"; exit 0 ;;
@@ -267,6 +267,19 @@ func ahfWrite(t *testing.T, path, data string, mode os.FileMode) {
 	}
 }
 
+// ahfStubText is the text of a stub as newAhf writes it: a first line of
+// #!/bin/sh becomes shebang (a first line with its newline), and the stub's
+// name, the fixture's folders and @SHEBANG@ (shebang without its newline,
+// which the stubs never put in a printf format: the test shell's path may
+// hold a %) are filled in.
+func ahfStubText(body, name, shebang, ctl, calls, stages string) string {
+	if rest, ok := strings.CutPrefix(body, "#!/bin/sh\n"); ok {
+		body = shebang + rest
+	}
+	fill := strings.NewReplacer("@CTL@", ctl, "@CALLS@", calls, "@STAGES@", stages, "@SHEBANG@", strings.TrimSuffix(shebang, "\n"))
+	return fill.Replace(strings.ReplaceAll(body, "@NAME@", name))
+}
+
 func newAhf(t *testing.T) *ahfFix {
 	t.Helper()
 	base := t.TempDir()
@@ -304,9 +317,8 @@ func newAhf(t *testing.T) *ahfFix {
 			t.Fatal(err)
 		}
 	}
-	fill := strings.NewReplacer("@CTL@", f.ctl, "@CALLS@", f.calls, "@STAGES@", f.stages, "@SHEBANG@", strings.TrimSuffix(testShebang, "\n"))
 	stub := func(path, name, body string) {
-		ahfWrite(t, path, fill.Replace(strings.ReplaceAll(shStub(body), "@NAME@", name)), 0o755)
+		ahfWrite(t, path, ahfStubText(body, name, testShebang, f.ctl, f.calls, f.stages), 0o755)
 	}
 	stub(filepath.Join(bin, "systemd-run"), "systemd-run", ahfStubSystemdRun)
 	stub(filepath.Join(bin, "systemctl"), "systemctl", ahfStubSystemctl)

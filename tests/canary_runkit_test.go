@@ -2497,6 +2497,13 @@ func canaryDef(t *testing.T, script, name string) string {
 	return script[m[0] : m[1]+end+3]
 }
 
+// canaryExitStub is the text of a stub that exits with code, with the first
+// line shebang. The shebang is never part of a format string: the test
+// shell's path may hold a % (see TestShellPathWithPercentSign).
+func canaryExitStub(shebang string, code int) string {
+	return shebang + fmt.Sprintf("exit %d\n", code)
+}
+
 // canaryStepPair runs a runcap line and the check line after it, as a step
 // has them, under the script's own helpers, with git and systemctl stubs that
 // exit with code. It returns the output, then the number of findings.
@@ -2510,7 +2517,7 @@ func canaryStepPair(t *testing.T, pair string, code int) string {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	for _, name := range []string{"git", "systemctl"} {
-		canaryWrite(t, bin, name, fmt.Sprintf(testShebang+"exit %d\n", code))
+		canaryWrite(t, bin, name, canaryExitStub(testShebang, code))
 		if err := os.Chmod(filepath.Join(bin, name), 0o700); err != nil {
 			t.Fatal(err)
 		}

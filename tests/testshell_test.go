@@ -184,3 +184,75 @@ func TestShStub(t *testing.T) {
 		}
 	}
 }
+
+// A shell whose path holds a % is a usable setting, and the stubs whose
+// text is made from a format keep it as it is: the path is an argument of
+// the format, never part of it. The shell here is a link named dash%s%d to
+// the test shell.
+func TestShellPathWithPercentSign(t *testing.T) {
+	dir := t.TempDir()
+	shell := filepath.Join(dir, "dash%s%d")
+	if err := os.Symlink(testShPath, shell); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := testShellFrom(shell); err != nil || got != shell {
+		t.Fatalf("testShellFrom(%q) = %q, %v", shell, got, err)
+	}
+	shebang := "#!" + shell + "\n"
+	firstLine := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, _, _ := strings.Cut(string(data), "\n")
+		return line
+	}
+
+	// The run kit's stub that exits with a code.
+	exit := filepath.Join(dir, "exit-stub")
+	if err := os.WriteFile(exit, []byte(canaryExitStub(shebang, 3)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := firstLine(exit); got != "#!"+shell {
+		t.Errorf("the exit stub's first line is %q", got)
+	}
+	err := exec.Command(exit).Run()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 {
+		t.Errorf("the exit stub ended with %v, want exit status 3", err)
+	}
+
+	// The fetch helper's switch stub: its stage writes a program whose
+	// first line is the shell's.
+	ctl, stages := filepath.Join(dir, "ctl"), filepath.Join(dir, "stages")
+	calls := filepath.Join(ctl, "calls")
+	if err := os.MkdirAll(ctl, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sw := filepath.Join(dir, "ah-switch")
+	if err := os.WriteFile(sw, []byte(ahfStubText(ahfStubSwitch, "ah-switch", shebang, ctl, calls, stages)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := firstLine(sw); got != "#!"+shell {
+		t.Errorf("the switch stub's first line is %q", got)
+	}
+	input := filepath.Join(dir, "release.tar")
+	if err := os.WriteFile(input, []byte("sample release\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(sw, "stage", "rel", "x", input)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the switch stub's stage: %v\n%s", err, out)
+	}
+	runMe := filepath.Join(stages, "rel."+fmt.Sprintf("%016x", 1), "bin", "run-me")
+	if got := firstLine(runMe); got != "#!"+shell {
+		t.Errorf("the staged program's first line is %q, want %q", got, "#!"+shell)
+	}
+	if out, err := exec.Command(runMe).CombinedOutput(); err != nil {
+		t.Fatalf("the staged program: %v\n%s", err, out)
+	}
+	if data, err := os.ReadFile(calls); err != nil || !strings.Contains(string(data), "RAN\n") {
+		t.Errorf("the staged program did not run: %q, %v", data, err)
+	}
+}
