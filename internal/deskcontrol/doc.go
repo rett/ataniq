@@ -98,6 +98,16 @@
 // start request that this package decides: the window, the target at its
 // launch ID, the operation and one request per target per two minutes.
 //
+// # Start rechecks
+//
+// A start is admitted, then the daemon asks the home to bind the launch, and a
+// lock or a close can land in between. [Desk.RecheckStart] is the one check
+// the caller makes twice, before the bind (a) and after its reply, before the
+// launcher (b): not locked, the window of the admission still open on its
+// connection at its epoch, the target still held at the admitted launch. It
+// writes nothing; the caller turns a failure at (a) into "not done" with no
+// home call, and at (b) into an abandoned launch with the reason.
+//
 // # Lock and brake
 //
 // A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,
