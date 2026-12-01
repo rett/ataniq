@@ -1,5 +1,27 @@
 package leaddaemon
 
+// The daemon's half of the authenticated pre-start control exchange with one
+// managed holder (PK-4; the holder's half is serve/prestart_linux.go). Every
+// control connection to a managed holder is authenticated, a status poll
+// included:
+//
+//  1. the daemon draws a fresh nonce, dials through its caller's function and
+//     sends the authenticated offer (wire.NewLaunchAuthOffer);
+//  2. it reads exactly one answer: an authenticated hello, which it checks
+//     (wire.VerifyLaunchAuthHello: the selection, the launch the hello names
+//     and the holder's MAC), or a refusal, which ends the connection;
+//  3. only for a hello it has verified, it sends its proof
+//     (wire.SealLaunchAuthProof), then exactly one frame: one legacy request,
+//     or the launch spec with its digest.
+//
+// The client computes no MAC of its own: wire's halves do. It never sends its
+// proof for a hello it has not verified, never retries on its own, never falls
+// back to an unauthenticated exchange for anything but the display of an N-1
+// holder, and closes every connection it opened before it returns. It knows no
+// path and dials only through the function its caller passes; it opens no
+// file, starts nothing and decides nothing. No error, result or formatted value
+// holds the secret, a nonce or a MAC.
+
 import (
 	"bytes"
 	"context"
@@ -93,4 +115,268 @@ func pk4NewHolder(c pk4Config) (*pk4Holder, error) {
 		dial: c.Dial, binding: c.Binding, secret: bytes.Clone(c.Secret),
 		nonce: src, local: c.Local, timeout: c.Timeout,
 	}, nil
+}
+
+// pk4ErrNonce is a nonce that could not be drawn, or was drawn all zero.
+// Nothing is dialled.
+var pk4ErrNonce = errors.New("leaddaemon: the daemon nonce could not be drawn")
+
+// pk4UnauthenticatedError is a holder that answered the authenticated offer as
+// a holder that cannot authenticate: launch-auth-unavailable (it has no launch
+// secret) or bad-request (it predates the authenticated offer). Code is the
+// holder's code. Such a holder gets no proof, no spec and no request.
+type pk4UnauthenticatedError struct {
+	Code string
+}
+
+func (e *pk4UnauthenticatedError) Error() string {
+	return "leaddaemon: the holder is not authenticated (" + e.Code + "); nothing was sent"
+}
+
+// pk4RefusalError is a refusal from the holder whose code is no negotiation
+// refusal of the wire package. Code is the holder's code; the holder's text is
+// not kept.
+type pk4RefusalError struct {
+	Code string
+}
+
+func (e *pk4RefusalError) Error() string { return "leaddaemon: the holder refused: " + e.Code }
+
+// Is makes a wrong-epoch refusal match pk4ErrWrongEpoch.
+func (e *pk4RefusalError) Is(target error) bool {
+	return target == pk4ErrWrongEpoch && e.Code == wire.CodeWrongEpoch
+}
+
+// pk4ErrWrongEpoch matches a holder's wrong-epoch refusal.
+var pk4ErrWrongEpoch = errors.New("leaddaemon: the holder refused another epoch")
+
+// pk4ProtocolError is an answer the client cannot use: a frame the reader
+// refuses, an answer of the wrong kind, the end of the connection, a timeout.
+// Nothing more is sent after it.
+type pk4ProtocolError struct {
+	Step string
+	Err  error
+}
+
+func (e *pk4ProtocolError) Error() string {
+	return "leaddaemon: holder control " + e.Step + ": " + e.Err.Error()
+}
+func (e *pk4ProtocolError) Unwrap() error { return e.Err }
+
+// pk4HelloError is an authenticated hello that does not verify: the MAC
+// (wire.RefuseAuthFailed), the launch it names (wire.RefuseBindingMismatch),
+// its selection, or an agreement that does not hold (build, packs,
+// capabilities, spec digest). No proof is sent.
+type pk4HelloError struct {
+	Err error
+}
+
+func (e *pk4HelloError) Error() string {
+	return "leaddaemon: the holder's hello is refused: " + e.Err.Error()
+}
+func (e *pk4HelloError) Unwrap() error { return e.Err }
+
+// pk4KnownRefusals are the codes that come back as a wire.NegotiationRefusal.
+var pk4KnownRefusals = map[wire.NegotiationRefusal]bool{
+	wire.RefuseRange: true, wire.RefuseNoVersion: true, wire.RefuseSelection: true,
+	wire.RefuseHelloRequired: true, wire.RefuseLaunchVersion: true, wire.RefuseBuild: true,
+	wire.RefusePack: true, wire.RefuseCapability: true, wire.RefuseSpecDigest: true,
+	wire.RefuseAuthRequired: true, wire.RefuseAuthUnavailable: true,
+	wire.RefuseBindingMismatch: true, wire.RefuseAuthFailed: true,
+}
+
+// pk4Refusal maps a holder's refusal code. At the offer, a holder that cannot
+// authenticate is one kind of its own.
+func pk4Refusal(code string, atOffer bool) error {
+	if atOffer && (code == string(wire.RefuseAuthUnavailable) || code == wire.CodeBadRequest) {
+		return &pk4UnauthenticatedError{Code: code}
+	}
+	if r := wire.NegotiationRefusal(code); pk4KnownRefusals[r] {
+		return r
+	}
+	return &pk4RefusalError{Code: code}
+}
+
+// pk4Conn is one open connection: the offer sent and, once verified, the
+// hello. It holds nonces and a MAC and is never returned to a caller.
+type pk4Conn struct {
+	conn   net.Conn
+	reader *wire.Reader
+	ctx    context.Context
+	offer  wire.LaunchAuthOffer
+	hello  wire.LaunchAuthHello
+	stop   func() bool
+}
+
+func (c *pk4Conn) close() {
+	c.stop()
+	c.conn.Close()
+}
+
+// pk4Dial dials one connection with one deadline over the whole of it: the
+// earlier of the timeout and the context's deadline. A context that ends sets
+// a past deadline.
+func (h *pk4Holder) pk4Dial(ctx context.Context) (*pk4Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, h.timeout)
+	defer cancel()
+	conn, err := h.dial(dctx)
+	if err != nil {
+		return nil, &pk4ProtocolError{Step: "dial", Err: err}
+	}
+	if conn == nil {
+		return nil, &pk4ProtocolError{Step: "dial", Err: errors.New("no connection")}
+	}
+	until, _ := dctx.Deadline()
+	if err := conn.SetDeadline(until); err != nil {
+		conn.Close()
+		return nil, &pk4ProtocolError{Step: "dial", Err: err}
+	}
+	// Registered after the deadline above, so a context that has already
+	// ended overrides it.
+	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Unix(1, 0)) })
+	return &pk4Conn{conn: conn, reader: wire.NewReader(conn, wire.ControlResponses), ctx: ctx, stop: stop}, nil
+}
+
+// pk4Offer draws the daemon's nonce and makes the offer's payload. It is pure
+// but for the draw, and runs before anything is dialled.
+func (h *pk4Holder) pk4Offer() (wire.LaunchAuthOffer, []byte, error) {
+	n := make([]byte, wire.LaunchAuthNonceSize)
+	if _, err := io.ReadFull(h.nonce, n); err != nil {
+		return wire.LaunchAuthOffer{}, nil, pk4ErrNonce
+	}
+	offer, err := wire.NewLaunchAuthOffer(h.local, h.binding, n)
+	if err != nil {
+		// An all-zero draw; NewLaunchAuthOffer refuses it.
+		return wire.LaunchAuthOffer{}, nil, pk4ErrNonce
+	}
+	p, err := wire.EncodeLaunchAuthOffer(offer)
+	if err != nil {
+		return wire.LaunchAuthOffer{}, nil, err
+	}
+	return offer, p, nil
+}
+
+// pk4Fail wraps an error of the connection, with the context's when it ended.
+func (c *pk4Conn) pk4Fail(step string, err error) error {
+	if cerr := c.ctx.Err(); cerr != nil {
+		err = errors.Join(cerr, err)
+	}
+	return &pk4ProtocolError{Step: step, Err: err}
+}
+
+func (c *pk4Conn) pk4Write(step string, payload []byte) error {
+	if err := wire.Write(c.conn, wire.ControlRequests, wire.TypeRequest, payload); err != nil {
+		return c.pk4Fail(step, err)
+	}
+	return nil
+}
+
+func (c *pk4Conn) pk4Read(step string) ([]byte, error) {
+	f, err := c.reader.Next()
+	if err != nil {
+		return nil, c.pk4Fail(step, err)
+	}
+	return f.Payload, nil
+}
+
+// pk4Open draws the nonce, dials, sends the offer and checks the hello. On
+// success the caller owns the connection; on any error it is closed and
+// nothing but the offer was sent.
+func (h *pk4Holder) pk4Open(ctx context.Context) (*pk4Conn, error) {
+	offer, payload, err := h.pk4Offer()
+	if err != nil {
+		return nil, err
+	}
+	c, err := h.pk4Dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.offer = offer
+	if err := c.pk4Write("offer", payload); err != nil {
+		c.close()
+		return nil, err
+	}
+	answer, err := c.pk4Read("hello")
+	if err != nil {
+		c.close()
+		return nil, err
+	}
+	hello, herr := wire.DecodeLaunchAuthHello(answer)
+	if herr != nil {
+		c.close()
+		resp, rerr := wire.DecodeResponse(answer)
+		if rerr != nil {
+			return nil, &pk4ProtocolError{Step: "hello", Err: herr}
+		}
+		if resp.OK {
+			return nil, &pk4ProtocolError{Step: "hello", Err: errors.New("an ok response where the hello belongs")}
+		}
+		return nil, pk4Refusal(resp.Code, true)
+	}
+	if err := wire.VerifyLaunchAuthHello(h.secret, offer, hello); err != nil {
+		c.close()
+		return nil, &pk4HelloError{Err: err}
+	}
+	c.hello = hello
+	return c, nil
+}
+
+// pk4Prove sends the daemon's proof on a connection whose hello is verified.
+func (h *pk4Holder) pk4Prove(c *pk4Conn) error {
+	proof, err := wire.SealLaunchAuthProof(h.secret, c.offer, c.hello)
+	if err != nil {
+		return &pk4HelloError{Err: err}
+	}
+	p, err := wire.EncodeLaunchAuthProof(proof)
+	if err != nil {
+		return &pk4HelloError{Err: err}
+	}
+	return c.pk4Write("proof", p)
+}
+
+// pk4Call is the authenticated call: offer, hello check, proof, one legacy
+// request, one response. Every control request to a managed holder goes this
+// way, status polls included. The response is returned as the holder gave it,
+// a refusal included; the hello's build and packs are returned with it.
+func (h *pk4Holder) pk4Call(ctx context.Context, req wire.Request) (wire.Response, wire.HolderBuild, []wire.PackIdentity, error) {
+	payload, err := wire.EncodeRequest(req)
+	if err != nil {
+		return wire.Response{}, wire.HolderBuild{}, nil, err
+	}
+	c, err := h.pk4Open(ctx)
+	if err != nil {
+		return wire.Response{}, wire.HolderBuild{}, nil, err
+	}
+	defer c.close()
+	if err := h.pk4Prove(c); err != nil {
+		return wire.Response{}, wire.HolderBuild{}, nil, err
+	}
+	if err := c.pk4Write("request", payload); err != nil {
+		return wire.Response{}, wire.HolderBuild{}, nil, err
+	}
+	answer, err := c.pk4Read("response")
+	if err != nil {
+		return wire.Response{}, wire.HolderBuild{}, nil, err
+	}
+	resp, err := wire.DecodeResponse(answer)
+	if err != nil {
+		return wire.Response{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: err}
+	}
+	return resp, c.hello.Build, append([]wire.PackIdentity(nil), c.hello.Packs...), nil
+}
+
+// pk4Status is the authenticated status poll: the holder's status, or an
+// error for a refusal or an answer without one.
+func (h *pk4Holder) pk4Status(ctx context.Context) (wire.Status, wire.HolderBuild, []wire.PackIdentity, error) {
+	resp, build, packs, err := h.pk4Call(ctx, wire.Request{Op: wire.OpStatus, Epoch: h.binding.Epoch})
+	if err != nil {
+		return wire.Status{}, wire.HolderBuild{}, nil, err
+	}
+	if !resp.OK {
+		return wire.Status{}, wire.HolderBuild{}, nil, pk4Refusal(resp.Code, false)
+	}
+	if resp.Status == nil {
+		return wire.Status{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: errors.New("a status answer without a status")}
+	}
+	return *resp.Status, build, packs, nil
 }
