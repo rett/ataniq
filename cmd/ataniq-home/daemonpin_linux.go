@@ -144,8 +144,11 @@ func checkIdentity(version int, authority, incarnation, store, publicKey, ledger
 	if authority != ledgerAuthority {
 		return nil, errors.New("daemon_pin: authority is not the ledger's (the slot's authority): this home serves another daemon")
 	}
-	if !gateToken(incarnation) {
-		return nil, errors.New("daemon_pin: incarnation is not 1 to 128 printable ASCII bytes without spaces")
+	// The daemon's exporter always writes its 16-byte incarnation as 32
+	// lowercase hex digits (internal/instanceid); any other token is one the
+	// enrolled daemon could never present.
+	if !lowerHex(incarnation, 32) {
+		return nil, errors.New("daemon_pin: incarnation is not 32 lowercase hex digits")
 	}
 	return ed25519.PublicKey(key), nil
 }

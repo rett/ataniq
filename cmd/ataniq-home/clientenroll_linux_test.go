@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -116,6 +117,10 @@ func TestClientEnroll(t *testing.T) {
 			"store other":              func(e map[string]any) { e["store"] = "other" },
 			"version 2":                func(e map[string]any) { e["version"] = 2 },
 			"unknown member":           func(e map[string]any) { e["extra"] = "x" },
+			"incarnation x":            func(e map[string]any) { e["incarnation"] = "x" },
+			"incarnation upper-case":   func(e map[string]any) { e["incarnation"] = strings.ToUpper(testIncarnation) },
+			"incarnation 31 digits":    func(e map[string]any) { e["incarnation"] = testIncarnation[1:] },
+			"incarnation 33 digits":    func(e map[string]any) { e["incarnation"] = testIncarnation + "0" },
 		} {
 			e := m.export()
 			edit(e)
@@ -146,6 +151,21 @@ func TestClientEnroll(t *testing.T) {
 			t.Errorf("authority not the ledger's: %q", diag)
 		}
 		foreign.noPin(t)
+	})
+	t.Run("StoredPinIncarnationIsHex", func(t *testing.T) {
+		m := newManagedPilot(t)
+		good := storedPin{Authority: m.authority, Cgroup: testCgroup, Incarnation: testIncarnation,
+			PublicKey: hex.EncodeToString(m.daemon.Public().(ed25519.PublicKey)), Store: "ataniqd", UID: testDaemonUID, Version: 1}
+		if _, err := decodeStoredPin(good.encode(), m.authority); err != nil {
+			t.Fatalf("the canonical pin: %v", err)
+		}
+		for _, inc := range []string{"x", strings.ToUpper(testIncarnation), testIncarnation[1:], testIncarnation + "0"} {
+			bad := good
+			bad.Incarnation = inc
+			if _, err := decodeStoredPin(bad.encode(), m.authority); err == nil || !strings.Contains(err.Error(), "incarnation") {
+				t.Errorf("incarnation %q in daemon.pin: %v", inc, err)
+			}
+		}
 	})
 	t.Run("NeverOpensDaemonRoot", func(t *testing.T) {
 		m := newManagedPilot(t)
