@@ -35,6 +35,7 @@ const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ataniqd status [--socket PATH] [--json]
        ataniqd version
        ` + activationUsage + `
+       ` + adminUsage + `
 
 This build is read-only. The daemon answers hello and status; it starts,
 stops and manages no unit and defines no lead, and no flag changes that.
@@ -72,6 +73,16 @@ managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
                     print one line, activation ok epoch N sha256 HEX
                     digest WORDS (exit 0), activation off reason absent
                     (exit 3) or activation invalid reason DETAIL (exit 4)
+  admin    root's commands of a managed daemon's admin socket, run as root
+           on a managed host (refused in a tagged build): break-glass list
+           shows the live desk control connections; break-glass open opens
+           a window of 1 to 30 minutes on one of them that allows the ops
+           given, never start; pair shows a one-time pairing code only as a
+           QR drawing and confirms the first seat credential on a typed yes;
+           desk unlock and desk brake-off act on the desk with that account.
+           Exit codes: 3 refused by the daemon, 10 not root, no managed
+           configuration or a refused socket path, 20 no admin socket, 22
+           protocol error
   status   ask a running daemon for its status
            --socket PATH      default $XDG_RUNTIME_DIR/ataniq/daemon.sock
            --json             print the status result as JSON
@@ -164,6 +175,8 @@ func (a *app) run(args []string) int {
 		return a.identityCmd(args[1:])
 	case "activation":
 		return a.activationCmd(args[1:])
+	case "admin":
+		return a.adminCmd(args[1:])
 	case "run":
 		return a.runCmd(args[1:])
 	case "status":
