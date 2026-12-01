@@ -39,8 +39,23 @@ type fakeHome struct {
 
 func newRow(authority, project, name string, epoch uint64, launched bool) clientapi.DirectoryRow {
 	id := clientapi.DirectoryTarget{Authority: authority, ProjectID: project, LeadRole: project + "/lead",
-		HomeGeneration: 1, Revision: 2, LaunchEpoch: epoch}
-	return clientapi.DirectoryRow{DirectoryTarget: id, Target: id.ID(), Launched: launched, DisplayName: name}
+		Generation: 1, BindingID: "bind-" + project}
+	row := clientapi.DirectoryRow{DirectoryTarget: id, Target: id.ID(), DisplayName: name}
+	if launched {
+		row.Launch = &clientapi.DirectoryLaunch{Epoch: epoch, Intent: rowIntent}
+	}
+	return row
+}
+
+// rowIntent is the made-up launch intent of every launched fixture row.
+const rowIntent = "5eed0f1a5eed0f1a5eed0f1a5eed0f1a"
+
+// launchEpoch is the epoch of a row's launch, 0 for none.
+func launchEpoch(row clientapi.DirectoryRow) uint64 {
+	if row.Launch == nil {
+		return 0
+	}
+	return row.Launch.Epoch
 }
 
 func (f *fakeHome) dir() string {
@@ -180,7 +195,7 @@ func TestCF02Client(t *testing.T) {
 		for i, p := range v.Projects {
 			ops, ok := h.Capabilities[p.Lead.Target]
 			if !ok || len(ops) != 0 || p.Lead.Target != f.rows[i].Target || p.HomeID != h.ID || !p.HasLead ||
-				p.Lead.Kind != KindLead || p.Lead.Name != f.rows[i].LeadRole || p.Lead.Epoch != f.rows[i].LaunchEpoch {
+				p.Lead.Kind != KindLead || p.Lead.Name != f.rows[i].LeadRole || p.Lead.Epoch != launchEpoch(f.rows[i]) {
 				t.Fatalf("project %d = %+v, capabilities %v", i, p, h.Capabilities)
 			}
 		}
@@ -354,9 +369,12 @@ func TestCF02Client(t *testing.T) {
 		if !fresh.NeverLaunched || fresh.Epoch != 0 || going.NeverLaunched || going.Epoch != 1 {
 			t.Fatalf("fresh = %+v, going = %+v", fresh, going)
 		}
-		// A row whose two facts disagree is not shown, and is counted.
+		// A row whose launch is not a launch is not shown, and is counted:
+		// epoch 0, and an intent that is not 32 lower-case hex digits.
+		notHex := newRow(homeA, "a", "Lead", 5, true)
+		notHex.Launch.Intent = strings.ToUpper(rowIntent)
 		g := &fakeHome{authority: homeA, rows: []clientapi.DirectoryRow{
-			newRow(homeA, "a", "Lead", 5, false), newRow(homeA, "b", "Lead", 0, true), newRow(homeA, "c", "Lead", 2, true)}}
+			notHex, newRow(homeA, "b", "Lead", 0, true), newRow(homeA, "c", "Lead", 2, true)}}
 		w := mustView(t, func() Result { r, _ := readHome(t, g); return r }())
 		if len(w.Projects) != 1 || w.Projects[0].Lead.Epoch != 2 || w.LeftOut != 2 || w.Homes[0].LeftOut != 2 {
 			t.Fatalf("contradictory rows = %+v", w)

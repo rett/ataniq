@@ -2,31 +2,42 @@ package leaddaemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 )
 
+// directoryFixture is the registry and the home's snapshot of a directory
+// test. Its entries are those of a managed registry (version 3): each lead has
+// its define's assignment and its launch-begin's intent; its snapshot holds
+// the ledger row of each, held by this daemon.
 type directoryFixture struct {
 	entries []leadregistry.Entry
-	homes   map[string]leadregistry.ProjectAssignment
+	snap    DirectorySnapshot
 	scope   DirectoryScope
 	onList  func()
 	// revision stands for the journal sequence; a test that changes the
 	// fixture between two reads also moves it, as a real change does.
 	revision uint64
-	// afterList runs once List has copied its entries, where a registry change
-	// could fall between List and ProjectHome.
+	// afterList runs once List has copied its entries, where a registry
+	// change could fall between List and the second Revision.
 	afterList func()
+	// snapCalls counts the reads of the snapshot port.
+	snapCalls int
 }
 
 func (f *directoryFixture) Revision() (uint64, error) { return f.revision, nil }
@@ -42,11 +53,67 @@ func (f *directoryFixture) List() ([]leadregistry.Entry, error) {
 	return out, nil
 }
 
-func (f *directoryFixture) ProjectHome(project string) (leadregistry.ProjectAssignment, error) {
-	if a, ok := f.homes[project]; ok {
-		return a, nil
+func (f *directoryFixture) DirectorySnapshot() DirectorySnapshot {
+	f.snapCalls++
+	s := f.snap
+	s.Rows = slices.Clone(s.Rows)
+	return s
+}
+
+// entry is the registry entry of project's lead.
+func (f *directoryFixture) entry(t *testing.T, project string) *leadregistry.Entry {
+	t.Helper()
+	for i := range f.entries {
+		if f.entries[i].Role.Kind() == leadrole.KindLead && f.entries[i].Role.Project() == project {
+			return &f.entries[i]
+		}
 	}
-	return leadregistry.ProjectAssignment{}, leadregistry.ErrHomeMissing
+	t.Fatalf("no entry for %s", project)
+	return nil
+}
+
+// row is the snapshot row of project's lead.
+func (f *directoryFixture) row(t *testing.T, project string) *DirectoryLedgerRow {
+	t.Helper()
+	for i := range f.snap.Rows {
+		if f.snap.Rows[i].Head.Key.Project == project {
+			return &f.snap.Rows[i]
+		}
+	}
+	t.Fatalf("no snapshot row for %s", project)
+	return nil
+}
+
+// dropRow removes project's row from the snapshot.
+func (f *directoryFixture) dropRow(project string) {
+	f.snap.Rows = slices.DeleteFunc(f.snap.Rows, func(r DirectoryLedgerRow) bool { return r.Head.Key.Project == project })
+}
+
+// The made-up store incarnation of the fixture's daemon.
+const dv2Incarnation = "1c0ffee51c0ffee51c0ffee51c0ffee5"
+
+// dv2Intent is a made-up launch intent of 32 lower-case hex digits.
+func dv2Intent(project string, epoch uint64) string {
+	sum := sha256.Sum256([]byte("directory fixture intent " + project + " " + strconv.FormatUint(epoch, 10)))
+	return hex.EncodeToString(sum[:16])
+}
+
+// dv2Head is the ledger head of project's lead row at authority.
+func dv2Head(authority, project string, generation uint64, binding string) assignment.Head {
+	return assignment.Head{
+		BindingID: binding, Generation: generation, Phase: assignment.PhaseConfirmed, Revision: 3,
+		Key: assignment.Key{Home: authority, Project: project, Role: "lead"},
+	}
+}
+
+// dv2Holder is this daemon holding head.
+func dv2Holder(authority string, head assignment.Head) launchrec.Holder {
+	return launchrec.Holder{Authority: authority, BindingID: head.BindingID, Incarnation: dv2Incarnation, Store: launchrec.DaemonStore}
+}
+
+// dv2Launch is the registry's intent of a launch-begin at epoch.
+func dv2Launch(project string, epoch uint64) *leadregistry.Intent {
+	return &leadregistry.Intent{ID: dv2Intent(project, epoch), Epoch: epoch, Binding: []byte("launch record of the fixture\n")}
 }
 
 var directoryReader = clientapi.Principal{Issuer: "fixture", ClientID: "reader"}
@@ -58,8 +125,8 @@ func newDirectoryFixture(t *testing.T) (*DirectoryHandler, *directoryFixture) {
 
 func newDirectoryFixtureAt(t *testing.T, authority string) (*DirectoryHandler, *directoryFixture) {
 	t.Helper()
-	id := instanceid.Identity{Binding: instanceid.Binding{Authority: authority}}
-	f := &directoryFixture{homes: map[string]leadregistry.ProjectAssignment{}, scope: DirectoryScope{
+	id := instanceid.Identity{Binding: instanceid.Binding{Authority: authority, Incarnation: dv2Incarnation}}
+	f := &directoryFixture{snap: DirectorySnapshot{Present: true}, scope: DirectoryScope{
 		"alpha": "Lead", "beta": "Lead",
 	}}
 	for _, project := range []string{"alpha", "beta", "private"} {
@@ -67,14 +134,14 @@ func newDirectoryFixtureAt(t *testing.T, authority string) (*DirectoryHandler, *
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.entries = append(f.entries, leadregistry.Entry{Role: role, Epoch: 7})
-		f.homes[project] = leadregistry.ProjectAssignment{
-			ProjectVersion: leadregistry.ProjectVersion{HomeGeneration: 2, Revision: 3},
-			HomeAuthority:  id.Authority, ExecutingInstance: id.Authority,
-			Holder: &leadregistry.LeadRef{Authority: id.Authority, Role: role},
-		}
+		head := dv2Head(id.Authority, project, 2, "bind-"+project)
+		f.entries = append(f.entries, leadregistry.Entry{
+			Role: role, Epoch: 7, Intent: dv2Launch(project, 7),
+			Assignment: &leadregistry.Assignment{Head: head},
+		})
+		f.snap.Rows = append(f.snap.Rows, DirectoryLedgerRow{Head: head, Holder: dv2Holder(id.Authority, head)})
 	}
-	return NewDirectoryHandler(f, id, func(p clientapi.Principal) DirectoryScope {
+	return NewDirectoryHandler(f, f, id, func(p clientapi.Principal) DirectoryScope {
 		if p == directoryReader {
 			return f.scope
 		}
@@ -161,6 +228,11 @@ func (s directoryStream) list(t *testing.T) []clientapi.DirectoryRow {
 		if ops, ok := s.caps[row.Target]; !ok || len(ops) != 0 || row.Target != row.DirectoryTarget.ID() {
 			t.Fatalf("row target %q, capabilities %v", row.Target, s.caps)
 		}
+		// No row leaves the handler stale without a reason, or fresh with
+		// one.
+		if row.Stale == (row.StaleReason == "") || (row.Launch != nil && !row.Launch.Valid()) {
+			t.Fatalf("row %+v", row)
+		}
 	}
 	if len(s.caps) != len(result.Rows)+1 {
 		t.Fatalf("hello/list disagreement: %v, %+v", s.caps, result)
@@ -180,9 +252,10 @@ func TestCF02(t *testing.T) {
 			t.Fatalf("reader sees %+v", rows)
 		}
 		for _, row := range rows {
-			if row.ConversationAvailable || row.ConversationID != "" || row.LaunchEpoch != 7 ||
-				row.Revision != 3 || row.HomeGeneration != 2 || row.Authority != h.authority ||
-				row.LeadRole != row.ProjectID+"/lead" {
+			if row.ConversationAvailable || row.ConversationID != "" || row.Launch == nil || row.Launch.Epoch != 7 ||
+				row.Launch.Intent != dv2Intent(row.ProjectID, 7) || row.Generation != 2 ||
+				row.BindingID != "bind-"+row.ProjectID || row.Authority != h.authority ||
+				row.LeadRole != row.ProjectID+"/lead" || row.Stale || row.StaleReason != "" {
 				t.Fatalf("directory row = %+v", row)
 			}
 		}
@@ -219,41 +292,44 @@ func TestCF02(t *testing.T) {
 		s := openDirectoryStream(t, h)
 		before := s.list(t)
 		slices.Reverse(f.entries)
+		slices.Reverse(f.snap.Rows)
 		after := s.list(t)
-		if len(before) != 2 || !slices.Equal(before, after) {
+		if len(before) != 2 || !slices.EqualFunc(before, after, dv2SameRow) {
 			t.Fatalf("reorder: %+v => %+v", before, after)
 		}
 	})
 
 	t.Run("MissingProjectDropped", func(t *testing.T) {
+		// alpha has no define of a managed registry; beta's ledger row has
+		// no holder.
 		h, f := newDirectoryFixture(t)
-		delete(f.homes, "alpha")
-		a := f.homes["beta"]
-		a.Holder, a.ExecutingInstance = nil, ""
-		f.homes["beta"] = a
+		f.entry(t, "alpha").Assignment = nil
+		f.row(t, "beta").Holder = launchrec.Holder{}
 		if rows := openDirectoryStream(t, h).list(t); len(rows) != 0 {
 			t.Fatalf("missing and vacant assignments = %+v", rows)
 		}
 	})
 
-	// Each of the four checks of a visible row fails alone: the others hold.
+	// Each check of a visible row fails alone: the others hold.
 	t.Run("ForeignHomeHidden", func(t *testing.T) {
 		foreign := strings.Repeat("b", 64)
-		for name, change := range map[string]func(*leadregistry.ProjectAssignment){
-			"HomeAuthority":     func(a *leadregistry.ProjectAssignment) { a.HomeAuthority = foreign },
-			"HolderAuthority":   func(a *leadregistry.ProjectAssignment) { a.Holder.Authority = foreign },
-			"ExecutingInstance": func(a *leadregistry.ProjectAssignment) { a.ExecutingInstance = foreign },
-			"NoHolder":          func(a *leadregistry.ProjectAssignment) { a.Holder = nil },
+		for name, change := range map[string]func(*testing.T, *directoryFixture){
+			"KeyHome": func(t *testing.T, f *directoryFixture) {
+				// The define and the ledger agree on a key of another home.
+				f.entry(t, "beta").Assignment.Head.Key.Home = foreign
+				f.row(t, "beta").Head.Key.Home = foreign
+			},
+			"HolderAuthority":   func(t *testing.T, f *directoryFixture) { f.row(t, "beta").Holder.Authority = foreign },
+			"HolderIncarnation": func(t *testing.T, f *directoryFixture) { f.row(t, "beta").Holder.Incarnation = strings.Repeat("0", 32) },
+			"HolderStore":       func(t *testing.T, f *directoryFixture) { f.row(t, "beta").Holder.Store = "ataniq-home" },
+			"HolderBindingID":   func(t *testing.T, f *directoryFixture) { f.row(t, "beta").Holder.BindingID = "bind-other" },
+			"NoSnapshotRow":     func(t *testing.T, f *directoryFixture) { f.dropRow("beta") },
 		} {
 			t.Run(name, func(t *testing.T) {
 				h, f := newDirectoryFixture(t)
-				a := f.homes["beta"]
-				if a.Holder != nil {
-					held := *a.Holder
-					a.Holder = &held
-				}
-				change(&a)
-				f.homes["beta"] = a
+				a := *f.entry(t, "beta").Assignment
+				f.entry(t, "beta").Assignment = &a
+				change(t, f)
 				if rows := openDirectoryStream(t, h).list(t); len(rows) != 1 || rows[0].ProjectID != "alpha" {
 					t.Fatalf("%s: assignment = %+v", name, rows)
 				}
@@ -262,14 +338,12 @@ func TestCF02(t *testing.T) {
 	})
 
 	t.Run("HolderRoleMismatchHidden", func(t *testing.T) {
+		// beta's define names the key of alpha's row, which this daemon
+		// holds: a row held for another role is not beta's.
 		h, f := newDirectoryFixture(t)
-		other, err := leadrole.Lead("alpha")
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := f.homes["beta"]
-		a.Holder = &leadregistry.LeadRef{Authority: h.authority, Role: other}
-		f.homes["beta"] = a
+		a := *f.entry(t, "beta").Assignment
+		a.Head = f.row(t, "alpha").Head
+		f.entry(t, "beta").Assignment = &a
 		if rows := openDirectoryStream(t, h).list(t); len(rows) != 1 || rows[0].ProjectID != "alpha" {
 			t.Fatalf("holder of another role = %+v", rows)
 		}
@@ -281,8 +355,13 @@ func TestCF02(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.entries = append(f.entries, leadregistry.Entry{Role: coordinator, Epoch: 4}, leadregistry.Entry{Role: leadrole.Supervisor(), Epoch: 1})
-		// The coordinator shares its project's home, which is visible.
+		// The coordinator and the supervisor carry a define and a launch as
+		// a lead does; the coordinator shares its project's row, which is
+		// visible.
+		alpha := f.entry(t, "alpha").Assignment
+		f.entries = append(f.entries,
+			leadregistry.Entry{Role: coordinator, Epoch: 4, Intent: dv2Launch("alpha-coordinator", 4), Assignment: alpha},
+			leadregistry.Entry{Role: leadrole.Supervisor(), Epoch: 1, Intent: dv2Launch("supervisor", 1), Assignment: alpha})
 		rows := openDirectoryStream(t, h).list(t)
 		if len(rows) != 2 || rows[0].LeadRole != "alpha/lead" || rows[1].LeadRole != "beta/lead" {
 			t.Fatalf("kinds listed = %+v", rows)
@@ -291,18 +370,19 @@ func TestCF02(t *testing.T) {
 
 	t.Run("NeverLaunchedLeadIsNotEpochZero", func(t *testing.T) {
 		h, f := newDirectoryFixture(t)
-		f.entries[1].Epoch = 0
+		beta := f.entry(t, "beta")
+		beta.Epoch, beta.Intent = 0, nil
 		rows := openDirectoryStream(t, h).list(t)
-		if len(rows) != 2 || !rows[0].Launched || rows[0].LaunchEpoch != 7 || rows[1].Launched || rows[1].LaunchEpoch != 0 {
+		if len(rows) != 2 || rows[0].Launch == nil || rows[0].Launch.Epoch != 7 || rows[1].Launch != nil {
 			t.Fatalf("launched and never launched = %+v", rows)
 		}
 	})
 
 	t.Run("RowsFromOneRegistryState", func(t *testing.T) {
 		h, f := newDirectoryFixture(t)
-		// A launch of alpha and a new revision of its assignment land between
-		// List and ProjectHome, once. The first read has the old epoch with
-		// the new revision; the handler must not return that row.
+		// A launch of alpha lands between List and the second Revision,
+		// once. The first read has the old launch; the handler must not
+		// return it.
 		moved := false
 		f.afterList = func() {
 			if moved {
@@ -310,19 +390,30 @@ func TestCF02(t *testing.T) {
 			}
 			moved = true
 			f.revision++
-			f.entries[0].Epoch = 8
-			a := f.homes["alpha"]
-			a.Revision = 4
-			f.homes["alpha"] = a
+			alpha := f.entry(t, "alpha")
+			alpha.Epoch, alpha.Intent = 8, dv2Launch("alpha", 8)
 		}
-		rows := openDirectoryStream(t, h).list(t)
-		if !moved || len(rows) != 2 || rows[0].LaunchEpoch != 8 || rows[0].Revision != 4 {
-			t.Fatalf("rows after a change between the reads = %+v", rows)
+		f.snapCalls = 0
+		rows, err := h.rows(f.scope)
+		if err != nil || !moved || len(rows) != 2 || rows[0].Launch == nil || rows[0].Launch.Epoch != 8 ||
+			rows[0].Launch.Intent != dv2Intent("alpha", 8) {
+			t.Fatalf("rows after a change between the reads = %+v, %v", rows, err)
+		}
+		// The snapshot is read once for the whole read, rereads included.
+		if f.snapCalls != 1 {
+			t.Fatalf("snapshot read %d times", f.snapCalls)
 		}
 		// A registry that changes during every attempt gives no rows.
 		f.afterList = func() { f.revision++ }
 		if _, err := h.rows(f.scope); !errors.Is(err, errDirectoryMoving) {
 			t.Fatalf("rows of a moving registry: %v", err)
+		}
+		f.afterList = nil
+		s := openDirectoryStream(t, h)
+		f.afterList = func() { f.revision++ }
+		res := s.ask(s.target, clientapi.OpDirectoryList)
+		if res.OK || res.Error == nil || res.Error.Code != clientapi.CodeInternal {
+			t.Fatalf("directory.list of a moving registry = %+v", res)
 		}
 	})
 
@@ -352,4 +443,13 @@ func TestCF02(t *testing.T) {
 			t.Fatalf("fresh directory.list = %+v", rows)
 		}
 	})
+}
+
+// dv2SameRow compares two rows, the launch by value.
+func dv2SameRow(a, b clientapi.DirectoryRow) bool {
+	if (a.Launch == nil) != (b.Launch == nil) || (a.Launch != nil && *a.Launch != *b.Launch) {
+		return false
+	}
+	a.Launch, b.Launch = nil, nil
+	return a == b
 }
