@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/checkpoint"
 	"ataniq/internal/enrollment"
 	"ataniq/internal/homegate"
@@ -16,6 +17,7 @@ func init() {
 	addCases(
 		homeCase{"RetiredStopsIssuing", testRetiredStopsIssuing},
 		homeCase{"RetiredStopsQueuedBind", testRetiredStopsQueuedBind},
+		homeCase{"ActivationReadUnderStoreLock", testActivationReadUnderStoreLock},
 	)
 }
 
@@ -109,4 +111,33 @@ func testRetiredStopsQueuedBind(t *testing.T) {
 		t.Fatal("witness-fenced with retry")
 	}
 	r.unchanged(before)
+}
+
+// testActivationReadUnderStoreLock: the activation record is read when the
+// store asks for a new record, not before the bind waits for the store lock.
+// A record removed, or a waiver that expired, while a bind waits issues
+// nothing (N1 section 1.3 condition 5); a known request ID reads no record.
+func testActivationReadUnderStoreLock(t *testing.T) {
+	r := newRig(t)
+	for n, gone := range []activation.State{offState(), invalidState()} {
+		before := r.logState()
+		r.setRecord(r.record)
+		be := r.queued(func() { r.setState(gone) })
+		_, err := be.BindLaunch(r.ctx, r.session(), r.body(reqID(n+1), "alpha"))
+		if ref := refused(t, err, homegate.CodeActivationOff); ref.Retry {
+			t.Fatal("activation-off with retry")
+		}
+		r.unchanged(before)
+	}
+	r.setRecord(r.record)
+	b := r.body(reqID(10), "alpha")
+	line, err := r.bind(b)
+	must(t, err)
+	r.setState(offState())
+	calls := r.activationCalls()
+	again, err := r.bind(b)
+	must(t, err)
+	if string(again) != string(line) || r.activationCalls() != calls {
+		t.Fatal("a known request ID read the activation record or lost its stored record")
+	}
 }

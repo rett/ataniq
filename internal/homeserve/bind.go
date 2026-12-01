@@ -12,22 +12,23 @@ import (
 	"ataniq/internal/leadrole"
 )
 
-// BindLaunch serves bind-launch. It reads the activation record once, then asks
-// the store to bind: the store answers a known request ID from its log first,
-// whatever has changed since, and only for a new ID calls the issue function,
-// under its lock, which judges the conditions of N1 section 1.3 in order. The
-// reply is the stored line without its LF.
+// BindLaunch serves bind-launch. It asks the store to bind: the store answers
+// a known request ID from its log first, whatever has changed since, and only
+// for a new ID calls the issue function, under its lock, which reads the
+// activation record once and judges the conditions of N1 section 1.3 in
+// order. The reply is the stored line without its LF.
 func (b *Backend) BindLaunch(ctx context.Context, s homegate.Session, req homegate.BindLaunchBody) (homegate.Raw, error) {
 	if b.isFenced() {
 		return nil, refusedFenced()
 	}
-	// Read before the bind, so a removed record answers at the very next one.
-	st := b.activation()
 	body, err := frame.Marshal(req, frame.MaxFrame)
 	if err != nil {
 		return nil, refusal(homegate.CodeMalformed, "bind-launch: the request does not encode", false, 0)
 	}
-	issue := func(v enrollment.IssueView) (launchrec.Record, error) { return b.issue(v, req, st) }
+	// The record is read under the store lock, after the lookup of the
+	// request ID: a record removed, or a waiver expired, while the bind waited
+	// for the lock answers this very bind.
+	issue := func(v enrollment.IssueView) (launchrec.Record, error) { return b.issue(v, req, b.activation()) }
 	line, err := b.cfg.Store.BindLaunch(ctx, enrollment.LaunchRequest{ID: req.RequestID, Body: body}, issue)
 	if err != nil {
 		return nil, b.refuse(err)

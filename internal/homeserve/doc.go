@@ -31,7 +31,7 @@
 //
 // The activation record is read only through the injected reader, whose
 // default is the activation package's Load, once per snapshot and once per
-// bind-launch. The backend checks the members that are the home's (instance,
+// new bind-launch request, under the store lock. The backend checks the members that are the home's (instance,
 // home, witness, phase, epoch and, for a bind, scope) and keeps the highest
 // epoch it accepted through the EpochStore port.
 package homeserve
