@@ -51,12 +51,17 @@ type homeRig struct {
 	head   cp.LaunchHead
 	// beforeShutdown, when set, runs at the start of the shutdown seam.
 	beforeShutdown func()
+
+	// The seams of serving: the activation state the reader returns, the
+	// refresh ticks, the gate peers and the gate listener.
+	gating
 }
 
 func newHomeRig(t *testing.T) *homeRig {
 	t.Helper()
 	r := &homeRig{managedPilot: newManagedPilot(t), t: t,
 		clock: &fakeClock{boot: 9_000_000_000_000, real: 1_800_000_000_000_000_000}}
+	r.gating = newGating()
 	t.Cleanup(r.polls.Wait)
 	r.enrolled(t)
 	return r
@@ -182,6 +187,7 @@ func (r *homeRig) env() *managedEnv {
 		}
 		return shutdown(ctx, s)
 	}
+	r.serving(e)
 	// The owner acknowledges the claim after a yield while the command waits.
 	e.awaitHold = func(context.Context) error {
 		r.record("hold-wait")

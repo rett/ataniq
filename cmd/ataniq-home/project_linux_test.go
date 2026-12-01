@@ -98,24 +98,33 @@ func TestProjectCommands(t *testing.T) {
 	})
 	t.Run("BusyWhileServing", func(t *testing.T) {
 		r := newHomeRig(t)
-		// A running serve holds the shared installation lock.
-		lock, err := lockInstallation(r.c.Binding, false)
+		s := r.startServe()
+		ledger, err := s.store().Ledger()
 		must(t, err)
-		defer lock.Close()
+		r.recorded()
 		before := r.witness()
 		_, diag := r.run(1, r.projectArgs("seed", "alpha")...)
 		if !strings.Contains(diag, "busy") || r.witness() != before {
 			t.Fatalf("refusal %q", diag)
 		}
 		r.expectCalls()
+		after, err := s.store().Ledger()
+		must(t, err)
+		if after.Checkpoint() != ledger.Checkpoint() {
+			t.Fatal("a refused step appended")
+		}
+		s.stop()
 	})
 	t.Run("YieldsAtEnd", func(t *testing.T) {
 		r := newHomeRig(t)
 		r.run(0, r.projectArgs("seed", "alpha")...)
 		r.yielded()
 		r.expectCalls("link-listen", "witness-connect", "store-start", "store-shutdown", "link-closed")
-		r.run(0, r.projectArgs("confirm", "alpha")...)
+		s := r.startServe()
 		r.ordinaryClaim()
+		if code, out, _ := s.stop(); code != 0 || !strings.HasSuffix(out, "yielded=true\n") {
+			t.Fatalf("serve --managed after a project step: exit %d, %q", code, out)
+		}
 		r.yielded()
 	})
 }

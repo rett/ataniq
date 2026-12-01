@@ -63,7 +63,7 @@ func projectCommand(env *managedEnv, cmd command, c config, out, diag io.Writer)
 		return err
 	}
 	defer s.close()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(env.ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	m, err := openManaged(ctx, env, c, s)
 	if err != nil {

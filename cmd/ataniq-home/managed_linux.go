@@ -16,7 +16,9 @@ import (
 	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/checkpoint/link"
 	"ataniq/internal/enrollment"
+	"ataniq/internal/homegate"
 	"ataniq/internal/homeserve"
+	"ataniq/internal/peercred"
 	"ataniq/internal/pidfd"
 )
 
@@ -53,6 +55,18 @@ type managedEnv struct {
 	// awaitHold waits before a project step retries an advance the
 	// witness held, or returns the context's error.
 	awaitHold func(ctx context.Context) error
+
+	// ctx is the parent of the context a command stops on: SIGTERM and an
+	// interrupt end it, and so does a test.
+	ctx context.Context
+	// peers reads a gate peer's user ID and control group before any byte.
+	peers peercred.Reader
+	// ticks drives the backend's witness refresh; nil is a ticker.
+	ticks func(time.Duration) (<-chan time.Time, func())
+	// listenGate checks the gate folder and listens on the gate socket.
+	listenGate func(path string) (homegate.Listener, error)
+	// serveGate serves the gate until ctx ends and every connection ended.
+	serveGate func(ctx context.Context, srv *homegate.Server, l homegate.Listener) error
 }
 
 // holdRetry is how often a project step retries an advance under the
@@ -83,6 +97,12 @@ func productionEnv() *managedEnv {
 		},
 		shutdown: func(ctx context.Context, s *enrollment.Store) (bool, error) {
 			return s.Shutdown(ctx, cp.LaunchHead{})
+		},
+		ctx:        context.Background(),
+		peers:      peercred.New(),
+		listenGate: listenGate,
+		serveGate: func(ctx context.Context, srv *homegate.Server, l homegate.Listener) error {
+			return srv.Serve(ctx, l)
 		},
 		awaitHold: func(ctx context.Context) error {
 			t := time.NewTimer(holdRetry)
@@ -159,6 +179,7 @@ func managedPreflight(c config, name string, exclusive bool) (*managedSetup, err
 // over.
 type managedHome struct {
 	env     *managedEnv
+	bootID  string
 	store   *enrollment.Store
 	session ed25519.PrivateKey
 	stop    context.CancelFunc
@@ -190,7 +211,7 @@ func openManaged(ctx context.Context, env *managedEnv, c config, s *managedSetup
 		return nil, fmt.Errorf("listen: %w", err)
 	}
 	linkCtx, stop := context.WithCancel(context.Background())
-	m := &managedHome{env: env, stop: stop, done: make(chan error, 1)}
+	m := &managedHome{env: env, bootID: bootID, stop: stop, done: make(chan error, 1)}
 	go func() { m.done <- serve(linkCtx, ep, l, io.Discard) }()
 	defer func() {
 		if err != nil {

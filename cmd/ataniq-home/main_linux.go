@@ -14,7 +14,7 @@ import (
 
 const usage = `usage: ataniq-home identity-init|pins|check|status|retire --config FILE
        ataniq-home observe --config FILE [--events N] [--archive FILE]
-       ataniq-home serve --config FILE [--check]
+       ataniq-home serve --config FILE [--check | --managed]
        ataniq-home enroll prepare|resume --config FILE --out FILE
        ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
        ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]
@@ -26,7 +26,7 @@ func main() {
 
 type command struct {
 	op, configPath, output, prepared, receipt string
-	check, replace                            bool
+	check, managed, replace                   bool
 	events                                    int
 	archive                                   string
 	// The daemon's pin file, its user ID and its unit's control group, of
@@ -49,7 +49,7 @@ func parseCommand(args []string) (command, bool) {
 	switch c.op {
 	case "identity-init", "pins", "check", "status", "retire":
 	case "serve":
-		flags["--check"] = &c.check
+		flags["--check"], flags["--managed"] = &c.check, &c.managed
 	case "client":
 		if len(args) == 0 || args[0] != "enroll" {
 			return c, false
@@ -108,7 +108,7 @@ func parseCommand(args []string) (command, bool) {
 	if c.op == "check" {
 		c.op, c.check = "serve", true
 	}
-	return c, len(files) == 0
+	return c, len(files) == 0 && !(c.check && c.managed)
 }
 
 func run(args []string, out, diag io.Writer, uid int) int {
@@ -144,6 +144,10 @@ func commandName(cmd command) string {
 		return "client enroll"
 	case "project":
 		return "project " + cmd.step
+	case "serve":
+		if cmd.managed {
+			return "serve --managed"
+		}
 	}
 	return cmd.op
 }
@@ -155,6 +159,10 @@ func execute(env *managedEnv, cmd command, out, diag io.Writer, uid int) error {
 			return errors.New("home_key: identity-init requires the unprivileged home account (refusing root)")
 		case "client-enroll", "project":
 			return fmt.Errorf("%s requires the unprivileged home account (refusing root)", commandName(cmd))
+		case "serve":
+			if cmd.managed {
+				return fmt.Errorf("%s requires the unprivileged home account (refusing root)", commandName(cmd))
+			}
 		}
 	}
 	if cmd.op == "project" {
@@ -167,6 +175,13 @@ func execute(env *managedEnv, cmd command, out, diag io.Writer, uid int) error {
 			return err
 		}
 		return projectCommand(env, cmd, c, out, diag)
+	}
+	if cmd.op == "serve" && cmd.managed {
+		c, err := loadConfig(cmd.configPath, fullPhase)
+		if err != nil {
+			return err
+		}
+		return serveManaged(env, c, out, diag)
 	}
 	if cmd.op == "client-enroll" {
 		// Check the arguments before any file is read.

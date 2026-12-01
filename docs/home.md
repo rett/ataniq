@@ -355,3 +355,69 @@ a peer with the enrolled daemon's user ID and control group.
    `log_id` for the daemon's managed configuration. `log_id=absent` means the
    launch log does not exist yet. A binding that does not match the
    configuration, or a damaged `launches.head`, is refused.
+
+4. **Serve.** Run `ataniq-home serve --managed --config FILE` under the home's
+   unit. It takes the shared installation lock as `serve` does, refuses root,
+   an internal or mismatched binding and a missing `daemon.pin` before it
+   listens, then serves the witness link, claims a session, opens the store,
+   starts the witness refresh and only then opens the gate. It prints `home
+   serve managed started log_id=L sequence=N` and the activation line of
+   `activation show`, which refuses nothing: each `bind-launch` checks the
+   record. The gate serves `bind-launch`, `lookup-launch` and `snapshot` to the
+   enrolled daemon only, and closes any other peer before reading a byte. A
+   bind needs a fresh witness view and a valid record whose epoch is not below
+   the one in `activation.seen`; otherwise the home refuses it with
+   `witness-stale` or `activation-off` and writes no record. Lookups and
+   snapshots are answered whatever the view. Plain `serve` stays the witness
+   poll server of the pilot and never opens the store.
+
+**Install assumptions.** The home measures the age of its witness view on
+`CLOCK_BOOTTIME` and compares it with `CLOCK_REALTIME`; a disagreement above 5
+s makes the view stale. Neither clock reliably counts a hypervisor pause, a
+live migration or a snapshot resume, so do not pause, migrate or snapshot and
+resume the AI host while managed mode runs, and run the home and the daemon in
+one time namespace. A view is fresh for F = 5 minutes from the instant its
+challenge was sent; the home refreshes it every 60 s.
+
+**Stop.** On SIGTERM or an interrupt the home stops the gate and waits for
+every connection, stops the refresh, then yields its witness session (a bind
+in flight finishes its sync first) while the link is still served, waiting at
+most 20 s for the witness's receipt, and closes the link. It prints `home serve
+managed stopped yielded=true` and exits 0; the next start makes an ordinary
+claim. A failed yield prints its reason and the owner's step and still exits
+0: the store is closed, and the next start reclaims the session once the
+witness's lease ran out. Give the unit `TimeoutStopSec=30`. A pending staged
+advance is retried and never yielded.
+
+**When the home stays down.** It prints the owner's step and exits non-zero:
+- `witness-fenced`: the witness shows another session or a higher fence. The
+  home issues nothing more, closes its store without a yield and exits 1. Read
+  `slot-status`, stop and fence any other process or copy of the home's files
+  that holds the slot, then start the home again.
+- The reclaim policy is off, or the reclaims since the last acknowledgement
+  reach the cap: read `slot-status`, explain each reclaim, then acknowledge
+  with `slot-reclaim-ack` or release the session with `slot-release`.
+- A live lease for more than 15 minutes: another process is renewing it;
+  suspect a copy of the home.
+- A stage of another session, `HomeBehind`, `HomeAhead`, `Fork`,
+  `ClaimUncertain`, any refusal of the launch log or `launches.head`, an
+  identity mismatch or a retirement: keep the state root and the binding
+  directory as evidence and reconcile; never edit the files by hand.
+- A witness inhibited after an unclean stop: follow the
+  [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
+
+Before the next ownership change, acknowledge each reclaim and each claim after
+a yield with `slot-reclaim-ack`, which lifts the advance hold; turn the policy
+off after a reclaim you cannot explain.
+
+**Lost roots.** An older `ataniq-home` opens a managed root's ledger, ignores
+the launch log and issues nothing. A lost or rolled-back home root cannot be
+repaired in place: retire it and enroll a fresh root, as in
+[Retire the local home](#retire-the-local-home) and the epoch 2 step above.
+The new root has a new launch log and `log_id`, so run `ataniq-home pins`,
+put the new pins in the daemon's managed configuration and start a fresh
+registry, keeping the old one read-only. A lost or restored daemon root has a
+new incarnation, so its hello is refused and every row names the old holder:
+re-pin the daemon with `client enroll --replace`, and enroll its projects
+again. There is no command yet that retires one project at the home; until
+then, retire the home and enroll a fresh one for the new incarnation.
