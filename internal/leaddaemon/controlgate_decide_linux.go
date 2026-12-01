@@ -269,6 +269,10 @@ func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// The decider gets the digest the seat signed, or nothing.
+		if d.CardSHA256 != h.digest {
+			return "", ErrCardInvalid
+		}
 		if err := h.decider(approve, d); err != nil {
 			return "", err
 		}

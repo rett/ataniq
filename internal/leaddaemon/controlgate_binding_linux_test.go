@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"ataniq/internal/approval/controlcard"
@@ -129,6 +130,42 @@ func init() {
 		}
 		if calls != 0 {
 			t.Fatalf("the decider was called %d times", calls)
+		}
+	})
+
+	// A start card holds its own copy of what it was raised with: a change
+	// of the caller's supersedes after the raise changes neither the card
+	// shown nor the digest the decider receives, which is the digest the
+	// seat signed.
+	cgCase("StartCardOwnsItsValues", func(t *testing.T) {
+		r := newCGRig(t)
+		r.seatUp()
+		conn, epoch := r.openWindow(cgOwner, "tools")
+		sup := &controlcard.Supersedes{RoleEpoch: "11", Intent: strings.Repeat("a3", 16), Outcome: "stopped"}
+		start := cgStartBlock()
+		start.Supersedes = sup
+		var got []controlcard.Decision
+		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, start, func(_ bool, d controlcard.Decision) error {
+			got = append(got, d)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := r.digest(ref.ID)
+		ch, code := r.challenge(ref.ID, d, "approve")
+		if code != "" {
+			t.Fatal(code)
+		}
+		*sup = controlcard.Supersedes{RoleEpoch: "10", Intent: strings.Repeat("7c", 16), Outcome: "failed"}
+		if again := r.digest(ref.ID); again != d {
+			t.Fatalf("the shown digest moved from %s to %s", d, again)
+		}
+		if out, code := r.decide(ch.ChallengeID, ref.ID, d, "approve", cgSign(t, r.phone, ch.Challenge)); code != "" || out.State != "approved" {
+			t.Fatalf("approve: %+v %s", out, code)
+		}
+		if len(got) != 1 || got[0].CardSHA256 != d {
+			t.Fatalf("the decider got %+v; the seat signed %s", got, d)
 		}
 	})
 }

@@ -583,6 +583,12 @@ func (s *ControlCards) RaiseStart(p deskcontrol.Principal, conn deskcontrol.Conn
 	}
 	card.Desk.Conn = &controlcard.Conn{Hash: deskcontrol.HashConn(conn), Nonce: nonce, Opened: record.FormatTime(st.ConnOpened), Count: 1}
 	start.WindowOpened, start.WindowEpoch = record.FormatTime(st.Window.OpenedAt), int(epoch)
+	// The card keeps its own copy of the caller's supersedes: its digest is
+	// computed again at the decision, and must be the one the seat signed.
+	if start.Supersedes != nil {
+		prior := *start.Supersedes
+		start.Supersedes = &prior
+	}
 	card.Start = &start
 	h := &heldCard{principal: p, epoch: epoch, asked: now, expires: now.Add(cgStartLife), decider: decide}
 	return s.store(h, card, func() error {
