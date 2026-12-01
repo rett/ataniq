@@ -60,6 +60,18 @@ func (s *Store) Shutdown(ctx context.Context, launch checkpoint.LaunchHead) (yie
 		_, rerr := s.retryLocked(ctx)
 		return false, rerr
 	}
+	if s.launch != nil {
+		// With a launch log the yield names the log's own head: a zero head
+		// means it, and no other is accepted.
+		if s.launch.broken {
+			return false, refuse(Interrupted, errors.New("the launch log write was not completed"))
+		}
+		head := s.launchHead()
+		if launch != (checkpoint.LaunchHead{}) && launch != head {
+			return false, refuse(InvalidRestart, errors.New("launch log head is not the log's"))
+		}
+		launch = head
+	}
 	if !launchOK(launch) {
 		return false, refuse(InvalidRestart, errors.New("launch log head"))
 	}

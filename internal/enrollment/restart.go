@@ -82,7 +82,7 @@ func StartRestart(ctx context.Context, root LedgerStore, b Binding, client check
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
-	return start(ctx, root, b, client, session, fault, &r)
+	return start(ctx, root, b, client, session, fault, &r, nil)
 }
 
 // Restarted returns what the startup did. It is zero after an ordinary claim.
@@ -123,7 +123,11 @@ func launchOK(h checkpoint.LaunchHead) bool {
 // validate applies the witness's identifier grammar before anything is sent
 // or locked: 1 to 128 bytes of printable ASCII without a space, so nothing
 // the home chooses can end a line the owner reads or start an escape sequence.
-func (r Restart) validate() error {
+func (r Restart) validate() error { return r.validateFor(false) }
+
+// validateFor is validate for a home that keeps a launch log. A zero Launch is
+// then allowed, and means the log's head, which the store fills in.
+func (r Restart) validateFor(launchLog bool) error {
 	bad := func(what string) error { return refuse(InvalidRestart, errors.New(what)) }
 	switch {
 	case !identifierOK(r.BootID):
@@ -132,7 +136,7 @@ func (r Restart) validate() error {
 		return bad("invocation identifier")
 	case r.Process.PID == 0:
 		return bad("process ID")
-	case !launchOK(r.Launch):
+	case !launchOK(r.Launch) && !(launchLog && r.Launch == checkpoint.LaunchHead{}):
 		return bad("launch log head")
 	case r.Freshness < 0:
 		return bad("freshness bound")
@@ -393,6 +397,20 @@ var actions = map[Reason]string{
 	Fork:               "the home and the witness have forked: keep the old root as evidence and reconcile with the owner record",
 	IdentityMismatch:   "the root is not the enrolled one: this may be a copy; keep it as evidence",
 	Retired:            "this identity is retired: enroll afresh in a new empty root",
+
+	// The launch log's refusals are all the owner's. Keep the state root, the
+	// binding directory and the registry as they are, compare launches.head with
+	// the log and the registry, and reconcile; never edit either file by hand.
+	LaunchLogCorrupt:  launchOwnerStep("the launch log does not replay"),
+	LaunchLogBehind:   launchOwnerStep("the launch log is behind its head file: a backup of the state root was restored"),
+	LaunchLogAhead:    launchOwnerStep("the launch log is ahead of its head file by more than one record"),
+	LaunchLogFork:     launchOwnerStep("the launch log and its head file name different histories"),
+	LaunchHeadMissing: launchOwnerStep("the head file is absent from the binding directory, though the log holds records"),
+	LaunchLogMissing:  launchOwnerStep("the head file is present and the launch log is absent from the state root"),
+}
+
+func launchOwnerStep(what string) string {
+	return what + ": keep the state root, the binding directory and the registry as evidence, compare launches.head with the launch log and the registry, and reconcile; never edit either file by hand"
 }
 
 // Action is the owner's next step for a refusal that keeps the home down, or ""

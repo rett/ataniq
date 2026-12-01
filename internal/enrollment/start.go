@@ -27,6 +27,8 @@ type Store struct {
 	clock            Clock
 	view             *WitnessRead
 	fenced           bool
+	cfg              *LaunchLog
+	launch           *launchState
 	files            lockedLedger
 	b                Binding
 	client           checkpoint.Client
@@ -69,7 +71,10 @@ func (s *Store) closeLocked() error {
 	err := s.files.close()
 	s.files = nil
 	clear(s.session)
-	return err
+	if s.cfg != nil {
+		clear(s.cfg.HomeKey)
+	}
+	return errors.Join(err, s.launch.close())
 }
 
 func (s *Store) read(ctx context.Context, prior checkpoint.ID) (checkpoint.View, error) {
@@ -143,10 +148,10 @@ func (s *Store) confirm(ctx context.Context, op string, q checkpoint.Intent, r c
 // Start authenticates the ledger and any staged evidence before claiming a
 // fresh session. A committed advance can be verified by its historical receipt.
 func Start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.Client, session ed25519.PrivateKey, fault Fault) (*Store, error) {
-	return start(ctx, root, b, client, session, fault, nil)
+	return start(ctx, root, b, client, session, fault, nil, nil)
 }
 
-func start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.Client, session ed25519.PrivateKey, fault Fault, restart *Restart) (*Store, error) {
+func start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.Client, session ed25519.PrivateKey, fault Fault, restart *Restart, launch *LaunchLog) (*Store, error) {
 	if c := reflect.ValueOf(client); !c.IsValid() || (c.Kind() == reflect.Pointer && c.IsNil()) {
 		return nil, refuse(Unreachable, errors.New("missing witness client"))
 	}
@@ -173,7 +178,10 @@ func start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.C
 		return nil, err
 	}
 	b.WitnessPin = slices.Clone(b.WitnessPin)
-	s := &Store{mu: newLatch(), lane: newLatch(), timer: time.After, files: f, b: b, client: client, session: slices.Clone(session), verifier: verifier, fault: fault, restart: restart}
+	s := &Store{mu: newLatch(), lane: newLatch(), timer: time.After, files: f, b: b, client: client, session: slices.Clone(session), verifier: verifier, fault: fault, restart: restart, cfg: launch}
+	if launch != nil {
+		s.clock = launch.Clock
+	}
 	// The store is not shared yet, so the lane is free. Its calls go through
 	// it all the same, and it is free again before anyone else can ask.
 	s.lane <- struct{}{}
@@ -200,6 +208,21 @@ func (s *Store) start(ctx context.Context, header []byte) error {
 	stage, err := s.files.stage()
 	if err != nil {
 		return err
+	}
+	// The launch log is read, and judged, before the witness is asked for
+	// anything. It is written only after the witness comparison below.
+	var plan *launchPlan
+	if s.cfg != nil {
+		if plan, err = s.planLaunchLog(ledger.Checkpoint()); err != nil {
+			return err
+		}
+		if s.restart != nil {
+			if s.restart.Launch == (checkpoint.LaunchHead{}) {
+				s.restart.Launch = plan.head
+			} else if s.restart.Launch != plan.head {
+				return refuse(InvalidRestart, errors.New("launch log head is not the log's"))
+			}
+		}
 	}
 	v, err := s.read(ctx, s.b.EnrollmentID)
 	if err != nil {
@@ -247,6 +270,12 @@ func (s *Store) start(ctx context.Context, header []byte) error {
 	}
 	if err := s.files.check(); err != nil {
 		return err
+	}
+	if plan != nil {
+		// After the comparison with the witness, and before its first change.
+		if err := s.applyLaunchPlan(plan); err != nil {
+			return err
+		}
 	}
 	if s.restart != nil && v.Current.SessionKeyID != "" {
 		s.state, err = s.reclaim(ctx, ledger.Checkpoint())

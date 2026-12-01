@@ -53,6 +53,20 @@ func newProbe(t *testing.T, f *fixture) *probe {
 	return p
 }
 
+// rekey gives the fixture a new session key, as a new process has, and makes
+// the probe wrap its new client.
+func (p *probe) rekey(t *testing.T, f *fixture) {
+	t.Helper()
+	f.session = key(t)
+	f.connect(t)
+	sc, ok := f.client.(cp.SessionClient)
+	if !ok {
+		t.Fatalf("%T is not a session client", f.client)
+	}
+	p.SessionClient = sc
+	f.client = p
+}
+
 func (p *probe) log(event string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

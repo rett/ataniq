@@ -19,16 +19,16 @@ import (
 // Include the field types so an existing name cannot become a function.
 // Methods are the effective method sets, including promoted methods.
 var admittedSurface = map[string]string{
-	"const": "Busy Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidRestart LaunchHeadBehind LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged Retired StageOtherSession Truncated Unknown Unreachable WitnessFenced",
-	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart Action",
-	"type":  "AdvanceReceipt Binding Clock Error Fault FileRoot Identity LedgerStore Prepared Reason Restart Restarted Store WitnessRead",
+	"const": "Busy Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidRestart LaunchHeadBehind LaunchHeadMissing LaunchLogAhead LaunchLogBehind LaunchLogCorrupt LaunchLogFork LaunchLogMissing LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged Retired StageOtherSession Truncated Unknown Unreachable WitnessFenced",
+	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart StartWithLaunchLog Action",
+	"type":  "AdvanceReceipt Binding Clock Error Fault FileRoot Identity LaunchLog LedgerStore Prepared Reason Restart Restarted Store WitnessRead",
 
 	"method *Prepared":       "UnmarshalJSON",
 	"method *Error":          "Error Unwrap",
 	"method Clock":           "Boottime Realtime",
 	"method Fault":           "After",
 	"method stagedSubmitter": "SubmitAdvance",
-	"method *Store":          "Close LastReceipt LastWitnessView Ledger RetryAdvance Restarted Shutdown WitnessView",
+	"method *Store":          "Close LastReceipt LastWitnessView LaunchHead Ledger RetryAdvance Restarted Shutdown WitnessView",
 
 	"field AdvanceReceipt ataniq/internal/checkpoint.ID":             "ID",
 	"field AdvanceReceipt ataniq/internal/checkpoint.Receipt":        "Receipt",
@@ -55,6 +55,9 @@ var admittedSurface = map[string]string{
 	"field Error error":                                              "Err",
 	"field FileRoot string":                                          "Path",
 	"field Identity uint64":                                          "LedgerDevice LedgerInode RootDevice RootInode",
+	"field LaunchLog string":                                         "BindingDir",
+	"field LaunchLog crypto/ed25519.PrivateKey":                      "HomeKey",
+	"field LaunchLog Clock":                                          "Clock",
 	"field Restart string":                                           "BootID",
 	"field Restart ataniq/internal/checkpoint.Process":               "Process",
 	"field Restart ataniq/internal/checkpoint.LaunchHead":            "Launch",

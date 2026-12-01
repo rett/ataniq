@@ -55,6 +55,18 @@
 // interrupted advance in the same process, which still holds the session key.
 // Shutdown is the clean stop: it stops issuing, yields the session to the
 // witness, then closes, and with a stage pending it never yields.
+//
+// StartWithLaunchLog opens the home's launch log beside the ledger, under the
+// same lock. The log (launches.v1.jsonl) lives in the state root; its head file
+// (launches.head) lives in the installation binding directory, outside the
+// root's restore domain, so a restored root meets a head file that is ahead of
+// it. At start a torn tail is moved aside, the log is replayed and compared
+// with the head file, and the refusals of that comparison keep the home down for
+// the owner. BindLaunch is the log's only writer. The store fills the members of
+// a record that are its own and copies the others, activation digest and
+// decision included, from its caller's draft: it checks none of the conditions
+// of a launch, which are the home service's. It reads no activation record, no
+// boot ID and no clock but the one it was given.
 package enrollment
 
 import (
@@ -120,6 +132,19 @@ const (
 	// than this store's (homegate witness-fenced). The store has stopped and
 	// the caller closes it and exits.
 	WitnessFenced Reason = "witness session fenced"
+
+	// The refusals of the launch log at start. Each one keeps the home down
+	// for the owner, who keeps the root, the binding directory and the
+	// registry as evidence (see Action). Homegate names them
+	// launch-log-corrupt (the owner's "invalid launch log"), launch-log-behind,
+	// launch-log-ahead, launch-log-fork, launch-head-missing and
+	// launch-log-missing.
+	LaunchLogCorrupt  Reason = "invalid launch log"
+	LaunchLogBehind   Reason = "launch log behind its head file"
+	LaunchLogAhead    Reason = "launch log ahead of its head file"
+	LaunchLogFork     Reason = "launch log and head file disagree"
+	LaunchHeadMissing Reason = "launch head file missing"
+	LaunchLogMissing  Reason = "launch log missing"
 )
 
 type Error struct {
