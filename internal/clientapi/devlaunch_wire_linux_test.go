@@ -188,6 +188,9 @@ func TestDevLaunchWire(t *testing.T) {
 			t.Errorf("status: %s %v", sb, err)
 		}
 
+		// A plain decode of the result type, which is all this checks: a null
+		// member drops the banner there. The client refuses a null on the
+		// wire (TestDevLaunchMemberOnTheWholeResult), so none reaches it.
 		for name, doc := range map[string]string{
 			"absent": docHello,
 			"null":   inHello("null"),
@@ -505,4 +508,92 @@ func TestDevLaunchWire(t *testing.T) {
 func devValueJSON(t *testing.T) string {
 	t.Helper()
 	return devObject(devMembers())
+}
+
+// TestDevLaunchMemberOnTheWholeResult: the client reads the member from the
+// result as a whole. encoding/json clears a pointer on a null without calling
+// the member's decoder and keeps the last of two equal keys, so a valid banner
+// followed by a null would otherwise decode to no banner at all.
+func TestDevLaunchMemberOnTheWholeResult(t *testing.T) {
+	helloWith := func(members string) string {
+		return `{"protocols":["ataniq.client/1"],"limits":{"max_request_bytes":1,"max_response_bytes":1,"idle_timeout_seconds":1,"max_connections":1},` +
+			`"operations":["hello","status"],"mutations":false,"version":"0.0.0-dev"` + members + `}`
+	}
+	statusWith := func(members string) string {
+		return `{"daemon":{"pid":1,"started_at":"2026-01-01T00:00:00Z","registry_revision":1,"boot_id":"b","last_reconcile_completed":true,"last_reconcile_at":null},` +
+			`"leads":[]` + members + `}`
+	}
+	banner := `"dev_launch":` + devGolden
+	cases := []struct {
+		name    string
+		members string
+		accept  bool
+		banner  bool
+	}{
+		{"absent", ``, true, false},
+		{"one banner", `,` + banner, true, true},
+		{"a key written with an escape", `,"dev_launch":` + devGolden, true, true},
+		{"a banner then null", `,` + banner + `,"dev_launch":null`, false, false},
+		{"null then a banner", `,"dev_launch":null,` + banner, false, false},
+		{"null alone", `,"dev_launch":null`, false, false},
+		{"a banner twice", `,` + banner + `,` + banner, false, false},
+		{"a banner then an escaped twin", `,` + banner + `,"dev_launch":` + devGolden, false, false},
+		{"an array", `,"dev_launch":[]`, false, false},
+		{"a string", `,"dev_launch":"x"`, false, false},
+		{"a number", `,"dev_launch":1`, false, false},
+		{"a bool", `,"dev_launch":false`, false, false},
+		{"another case", `,"Dev_Launch":` + devGolden, false, false},
+		{"a banner and another case", `,` + banner + `,"DEV_LAUNCH":null`, false, false},
+		{"a malformed banner", `,"dev_launch":` + devWith("epoch", `0`), false, false},
+	}
+	for _, op := range []string{OpHello, OpStatus} {
+		for _, c := range cases {
+			t.Run(op+"/"+c.name, func(t *testing.T) {
+				result := helloWith(c.members)
+				if op == OpStatus {
+					result = statusWith(c.members)
+				}
+				path := fakeServer(t, func(r Request) []byte {
+					return []byte(`{"protocol":"` + Protocol + `","request_id":"` + r.RequestID + `","ok":true,"result":` + result + `}` + "\n")
+				})
+				cl, err := Dial(context.Background(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cl.Close()
+				var got *DevLaunch
+				if op == OpHello {
+					var h HelloResult
+					h, err = cl.Hello(context.Background())
+					got = h.DevLaunch
+				} else {
+					var s StatusResult
+					s, err = cl.Status(context.Background())
+					got = s.DevLaunch
+				}
+				if c.accept {
+					if err != nil || (got != nil) != c.banner {
+						t.Fatalf("banner %+v, err %v; want banner %v", got, err, c.banner)
+					}
+					return
+				}
+				if !errors.Is(err, ErrBadResponse) {
+					t.Fatalf("banner %+v, err %v; want ErrBadResponse", got, err)
+				}
+				if strings.Contains(err.Error(), "0.0.0-dev") {
+					t.Errorf("the error repeats a value: %v", err)
+				}
+				// The stream is no longer trusted.
+				var again error
+				if op == OpHello {
+					_, again = cl.Hello(context.Background())
+				} else {
+					_, again = cl.Status(context.Background())
+				}
+				if !errors.Is(again, ErrClosed) {
+					t.Errorf("after a bad result: %v", again)
+				}
+			})
+		}
+	}
 }
