@@ -32,20 +32,20 @@ var (
 	// (ownerwire.CodeAssertionInvalid). The error wraps the check that
 	// failed, an error of package credkind or a fixed one of this package,
 	// for the log; it never holds a byte of the assertion.
-	ErrAssertionInvalid = errors.New("ownerchannel: the assertion was not accepted")
+	ErrAssertionInvalid = gateErr("ownerchannel: the assertion was not accepted")
 	// ErrKeyRevoked says the credential is on the list of deciding keys and
 	// revoked (ownerwire.CodeKeyRevoked).
-	ErrKeyRevoked = errors.New("ownerchannel: the credential was revoked")
+	ErrKeyRevoked = gateErr("ownerchannel: the credential was revoked")
 	// ErrKindRefused says the credential's stored kind is not a kind the
 	// verifier knows ("unverified" included), or not one the card's project
 	// accepts (ownerwire.CodeKindRefused).
-	ErrKindRefused = errors.New("ownerchannel: the credential's kind is not accepted")
+	ErrKindRefused = gateErr("ownerchannel: the credential's kind is not accepted")
 	// ErrSeatParams says params of the seat gate are not of their form: an
 	// envelope (a challenge id, an assertion's lengths) the gate should not
 	// have passed on, which burns nothing, or a frame whose content is wrong,
 	// found after the challenge was taken and burnt. The gate answers it
 	// bad-params.
-	ErrSeatParams = errors.New("ownerchannel: the params are not of their form")
+	ErrSeatParams = gateErr("ownerchannel: the params are not of their form")
 	// errGate says the gate's own values are not of their form. It is a
 	// mistake of the daemon, never of a seat.
 	errGate = errors.New("ownerchannel: the gate's instance, origin or relying party id is not of its form")

@@ -30,37 +30,37 @@ var (
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list
 	// is never taken for an empty one.
-	ErrKeysUnavailable = errors.New("ownerchannel: the list of deciding keys cannot be used")
+	ErrKeysUnavailable = gateErr("ownerchannel: the list of deciding keys cannot be used")
 	// ErrKeysFull says the list holds as many credentials as it may, revoked
 	// ones included.
-	ErrKeysFull = errors.New("ownerchannel: the list of deciding keys is full")
+	ErrKeysFull = gateErr("ownerchannel: the list of deciding keys is full")
 	// ErrKeyUnknown says no credential has the id named.
-	ErrKeyUnknown = errors.New("ownerchannel: no credential has this id")
+	ErrKeyUnknown = gateErr("ownerchannel: no credential has this id")
 	// ErrKeyAmbiguous says the id named is the start of more than one
 	// credential's id.
-	ErrKeyAmbiguous = errors.New("ownerchannel: the id names more than one credential")
+	ErrKeyAmbiguous = gateErr("ownerchannel: the id names more than one credential")
 	// ErrPairingOpen says a pairing is open and the start was not asked to
 	// replace it.
-	ErrPairingOpen = errors.New("ownerchannel: a pairing is already open")
+	ErrPairingOpen = gateErr("ownerchannel: a pairing is already open")
 	// ErrNoPairing says no credential waits at the desk to be confirmed or
 	// rejected.
-	ErrNoPairing = errors.New("ownerchannel: no credential waits at the desk")
+	ErrNoPairing = gateErr("ownerchannel: no credential waits at the desk")
 	// ErrPairingExpired says the credential waited for its ten minutes and
 	// no longer; the pairing is over.
-	ErrPairingExpired = errors.New("ownerchannel: the pending credential expired")
+	ErrPairingExpired = gateErr("ownerchannel: the pending credential expired")
 	// ErrPairingChanged says the credential the owner's word named (by its
 	// pending id) is not the one pending now: the pairing was replaced, or
 	// ran out and another took its place. Nothing was changed.
-	ErrPairingChanged = errors.New("ownerchannel: the pending credential is not the one named")
+	ErrPairingChanged = gateErr("ownerchannel: the pending credential is not the one named")
 	// ErrPairRefused says the seat's presentation was refused for the code
 	// or for the state of the pairing: a wrong, used, burnt or expired code,
 	// no pairing, or a credential already pending. It never says which.
-	ErrPairRefused = errors.New("ownerchannel: the pairing code was refused")
+	ErrPairRefused = gateErr("ownerchannel: the pairing code was refused")
 	// ErrCredentialInvalid says the credential is not one that can be put
 	// on the list: its id or its key is not of the form, its registration
 	// does not hold (see [Service.PairPresent]), or it is on the list
 	// already.
-	ErrCredentialInvalid = errors.New("ownerchannel: the credential cannot be used")
+	ErrCredentialInvalid = gateErr("ownerchannel: the credential cannot be used")
 	// ErrNotSeat says the call did not come from a seat.
 	ErrNotSeat = errors.New("ownerchannel: the call is not from a seat")
 )

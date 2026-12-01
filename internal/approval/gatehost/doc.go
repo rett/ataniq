@@ -1,7 +1,10 @@
 // Package gatehost is the daemon's side of the seat gate: the
 // [seatgate.Handler] that gives the operations a seat sends over the gate
-// their meaning, by handing them to the owner channel's service
-// ([ownerchannel.Service], through the small [Port] it needs).
+// their meaning, by handing them to the owner channel's service, through the
+// small [Port] it needs. The package does not import the service: the values
+// its ports name are in package ownerwire, and the service's own package
+// holds the adapter that gives its errors the words this package reads (see
+// Codes).
 //
 // The package carries no build tag, but only code behind the
 // ataniq_ownerchannel tag imports it (the daemon's gate listener), which the
@@ -17,7 +20,7 @@
 // is refused not-pinned whatever its connection says. Every call is handed to
 // the service with the source
 //
-//	Surface: ownerchannel.SurfaceSeat   ("seat")
+//	Surface: ownerwire.SurfaceSeat      ("seat")
 //	Session: the first 16 hexadecimal digits of the peer's key fingerprint
 //	Decider: false
 //
@@ -54,7 +57,7 @@
 // not listed (owner.keys, owner.pair-status, owner.limit). The daemon makes a
 // deciding handler only when the seat origin is configured; the four are
 // handed to the service ([SeatPort]) with the gate's own values
-// ([ownerchannel.Gate]: its key fingerprint, the seat origin and its relying
+// ([ownerwire.Gate]: its key fingerprint, the seat origin and its relying
 // party id), never with anything of the params.
 //
 // # The wait
@@ -68,7 +71,7 @@
 // ends with it. The handler holds at most [MaxWaitsPerPeer] (2) waits at once
 // for each peer, across its connections: the seat holds one, and the second
 // is room for a reconnect while its predecessor unwinds. A third, or a call
-// the service itself refuses with [ownerchannel.ErrWaitFull], is answered
+// the service itself refuses with [ownerwire.CodeWaitFull], is answered
 // wait-full before anything is looked at. A slot is held for exactly the life
 // of the call, and the handler starts no goroutine of its own. A wait takes
 // one of the gate's handler places while it is held, as any request does.
@@ -77,7 +80,7 @@
 // cursor of the leads the desk switched on. The handler lists wait-chat, last,
 // only when it serves the wait and the chat, its service answers the extended
 // wait ([ChatWaitPort]) and its chat port gives a cursor
-// ([ownerchannel.ChatCursor]); without it, the extended params are bad-params,
+// ([ownerwire.ChatCursorSource]); without it, the extended params are bad-params,
 // as at a gate of an earlier build. With it the plain params are answered
 // exactly as before. The extended wait holds the same slots.
 //
@@ -143,7 +146,17 @@
 // # Codes
 //
 // A refusal is told to the seat as a code and nothing else (package seatgate
-// sends no text). Each error of the service has a fixed code:
+// sends no text). Each error of the service that has a code of its own carries
+// it as a word, in a method
+//
+//	GateCode() string
+//
+// found through [errors.As], as the genesis and chat ports' refusals do; the
+// adapter in the service's package (ownerchannel, gate.go) gives the errors
+// below their words. The handler answers a word only if it is one of the
+// twenty of the table; a word outside them, an empty word and an error with no
+// word are failed, and for a word the log holds a fixed cause that does not
+// name it.
 //
 //	the service's error                         code
 //	ErrPairRefused                              pairing-refused

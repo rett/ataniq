@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 )
 
@@ -13,7 +12,7 @@ import (
 // opt-in on both sides. The handler lists [CapWaitChat] only when it serves
 // the wait and the chat, its service can answer the extended wait
 // ([ChatWaitPort], which the owner channel's service is) and its chat port
-// gives a cursor ([ownerchannel.ChatCursor], which the trial's stand-in and
+// gives a cursor ([ownerwire.ChatCursorSource], which the trial's stand-in and
 // the scratch leads' port give); a seat sends the extended params only to a
 // gate that lists it.
 //
@@ -31,16 +30,14 @@ import (
 const CapWaitChat = "wait-chat"
 
 // ChatWaitPort is what the handler needs of the service for the extended
-// wait. [*ownerchannel.Service] is the real one.
+// wait. The owner channel's service is the real one.
 type ChatWaitPort interface {
-	WaitPendingChat(ctx context.Context, since string, chat int64, src ownerchannel.ChatCursor) (ownerwire.SeatWaitResult, error)
+	WaitPendingChat(ctx context.Context, since string, chat int64, src ownerwire.ChatCursorSource) (ownerwire.SeatWaitResult, error)
 }
 
-var _ ChatWaitPort = (*ownerchannel.Service)(nil)
-
 // chatCursorOf is the chat port's cursor, or nil when it gives none.
-func chatCursorOf(p ChatPort) ownerchannel.ChatCursor {
-	if c, ok := p.(ownerchannel.ChatCursor); ok {
+func chatCursorOf(p ChatPort) ownerwire.ChatCursorSource {
+	if c, ok := p.(ownerwire.ChatCursorSource); ok {
 		return c
 	}
 	return nil

@@ -7,47 +7,40 @@ import (
 	"sync"
 	"time"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/seatgate"
 )
 
 // Port is what the handler needs of the owner channel's service: the seat's
-// pairing call and the four reads. [*ownerchannel.Service] is the real one; a
-// test gives a fake.
+// pairing call and the four reads. The service is the real one; a test gives
+// a fake.
 type Port interface {
-	PairPresent(ctx context.Context, src ownerchannel.Source, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error)
+	PairPresent(ctx context.Context, src ownerwire.Source, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error)
 	List(ctx context.Context) (ownerwire.Listing, error)
 	Show(ctx context.Context, id string) (ownerwire.ShowResult, error)
 	Paths(ctx context.Context, p ownerwire.PageParams) (ownerwire.PathsPage, error)
 	Patch(ctx context.Context, p ownerwire.PageParams) (ownerwire.PatchPage, error)
 }
 
-var _ Port = (*ownerchannel.Service)(nil)
-
 // SeatPort is what the handler needs of the service for a login and a
 // decision from the phone: the four operations only the gate serves, each
-// with the gate's own values. [*ownerchannel.Service] is the real one; a test
-// gives a fake.
+// with the gate's own values. The service is the real one; a test gives a
+// fake.
 type SeatPort interface {
-	SeatLoginChallenge(ctx context.Context, src ownerchannel.Source, g ownerchannel.Gate) (ownerwire.SeatLoginChallengeResult, error)
-	SeatLogin(ctx context.Context, src ownerchannel.Source, g ownerchannel.Gate, p ownerwire.SeatLoginParams) (ownerwire.SeatLoginResult, error)
-	SeatChallenge(ctx context.Context, src ownerchannel.Source, g ownerchannel.Gate, p ownerwire.SeatChallengeParams) (ownerwire.SeatChallengeResult, error)
-	SeatDecide(ctx context.Context, src ownerchannel.Source, g ownerchannel.Gate, p ownerwire.SeatDecideParams) (ownerwire.DecideResult, error)
+	SeatLoginChallenge(ctx context.Context, src ownerwire.Source, g ownerwire.Gate) (ownerwire.SeatLoginChallengeResult, error)
+	SeatLogin(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatLoginParams) (ownerwire.SeatLoginResult, error)
+	SeatChallenge(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatChallengeParams) (ownerwire.SeatChallengeResult, error)
+	SeatDecide(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatDecideParams) (ownerwire.DecideResult, error)
 }
 
-var _ SeatPort = (*ownerchannel.Service)(nil)
-
 // WaitPort is what the handler needs of the service for seat.wait, the long
-// wait for a change of the pending cards. [*ownerchannel.Service] is the real
-// one. A handler serves the operation, and lists [CapWatch] in its hello,
+// wait for a change of the pending cards. The service is the real one. A
+// handler serves the operation, and lists [CapWatch] in its hello,
 // only when the service it was made with is a WaitPort: it is looked for
 // once, in [New], so that a service that cannot wait is simply not asked.
 type WaitPort interface {
 	WaitPending(ctx context.Context, since string) (ownerwire.SeatWaitResult, error)
 }
-
-var _ WaitPort = (*ownerchannel.Service)(nil)
 
 // GenesisPort is what the handler needs of the daemon for seat.genesis, the
 // guided new-project interview: one call that takes the params as the wire's
@@ -148,7 +141,7 @@ type Handler struct {
 	// decision, and the gate's own values handed to them. seat is nil for a
 	// handler made with New.
 	seat SeatPort
-	gate ownerchannel.Gate
+	gate ownerwire.Gate
 	// wait is the service's wait, or nil when it cannot wait (CapWatch is
 	// then not served).
 	wait  WaitPort
@@ -162,7 +155,7 @@ type Handler struct {
 	// cursor, each nil when absent; with both, and the wait and the chat
 	// port, the handler lists CapWaitChat (see waitchat.go).
 	chatWait ChatWaitPort
-	cursor   ownerchannel.ChatCursor
+	cursor   ownerwire.ChatCursorSource
 	caps     map[string]bool
 	// counts holds how often each code was answered, in memory.
 	cmu    sync.Mutex
@@ -220,7 +213,7 @@ func New(svc Port, pinned func(fingerprint string) bool, log func(format string,
 // read once when the gate started. The daemon makes one only when the origin
 // is configured and its service can decide; the service checks g on every
 // call. The rest is as for [New]; seat is required.
-func NewDeciding(svc Port, seat SeatPort, g ownerchannel.Gate, pinned func(fingerprint string) bool, log func(format string, a ...any), opts ...Option) (*Handler, error) {
+func NewDeciding(svc Port, seat SeatPort, g ownerwire.Gate, pinned func(fingerprint string) bool, log func(format string, a ...any), opts ...Option) (*Handler, error) {
 	if seat == nil {
 		return nil, errors.New("gatehost: a deciding handler needs the service's seat operations")
 	}
@@ -453,8 +446,8 @@ func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, para
 // seatSource is the source every call of a seat is handed to the service
 // with: the seat's surface, a session named by the peer's key, and never the
 // decider. peer's fingerprint has been checked to be 64 hexadecimal digits.
-func seatSource(peer seatgate.Peer) ownerchannel.Source {
-	return ownerchannel.Source{Surface: ownerchannel.SurfaceSeat, Session: peer.Fingerprint[:16]}
+func seatSource(peer seatgate.Peer) ownerwire.Source {
+	return ownerwire.Source{Surface: ownerwire.SurfaceSeat, Session: peer.Fingerprint[:16]}
 }
 
 // decodeParams reads params, absent ones as {}, by the gate's strict rules
@@ -489,11 +482,16 @@ func decodeNothing(b []byte) (ownerwire.Nothing, error) {
 // service's error into its code.
 func answer[T any](v T, err error, enc func(T) ([]byte, error)) outcome {
 	if err != nil {
-		code := codeOf(err)
+		code, cause := codeAndCause(err)
 		switch code {
 		case CodeFailed, CodeKeysUnavailable:
-			// The cause, which may name a path, is for the log.
-			return outcome{code: code, cause: err}
+			// The cause, which may name a path, is for the log; the fixed
+			// one stands in for an error whose word is not one of the
+			// service's.
+			if cause == nil {
+				cause = err
+			}
+			return outcome{code: code, cause: cause}
 		case ownerwire.CodeAssertionInvalid:
 			// The cause names the check that failed, from the verifier's
 			// fixed list; it holds no byte of the assertion.

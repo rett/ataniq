@@ -33,10 +33,10 @@ var (
 	// session has the id given (it is unknown, used, expired, of another
 	// session, or was dropped by a restart), or the frame is not the one
 	// the challenge was drawn for (ownerwire.CodeChallengeStale).
-	ErrChallengeStale = errors.New("ownerchannel: no outstanding challenge has this id, or the frame is not the one it was drawn for")
+	ErrChallengeStale = gateErr("ownerchannel: no outstanding challenge has this id, or the frame is not the one it was drawn for")
 	// ErrChallengesFull says every room for a decision challenge is taken
 	// and none can be replaced (ownerwire.CodeChallengesFull).
-	ErrChallengesFull = errors.New("ownerchannel: every decision challenge is taken")
+	ErrChallengesFull = gateErr("ownerchannel: every decision challenge is taken")
 )
 
 // challengeKind is what a challenge is for.
