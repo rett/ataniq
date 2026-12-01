@@ -394,8 +394,11 @@ func TestDevLaunchWire(t *testing.T) {
 			"one-byte word":    devWith("words", devQuoted(strings.Replace(devWords, "acorn", "q", 1))),
 			"epoch large":      devWith("epoch", `18446744073709551615`),
 			"white space":      " " + strings.Replace(devValueJSON(t), ",", " , ", 1) + " ",
-			"unicode-escaped":  strings.Replace(devValueJSON(t), `"epoch"`, `"epoch"`, 1),
+			"unicode-escaped":  strings.Replace(devValueJSON(t), `"epoch"`, `"\u0065poch"`, 1),
 			"a time far later": devWith("not_after", `"9999-12-31T23:59:59Z"`),
+		}
+		if !strings.Contains(ok["unicode-escaped"], `"\u0065poch"`) {
+			t.Fatal("the unicode-escaped case holds no escape")
 		}
 		for name, doc := range ok {
 			var v DevLaunch
