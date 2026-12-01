@@ -122,13 +122,18 @@
 //
 // A holder started with a per-launch secret speaks [LaunchAuthVersion] on the
 // same frames and refuses everything else on its control socket. The daemon
-// opens with a [LaunchAuthOffer] (the lead role, home, binding, holder and epoch
-// it means, and a daemon nonce), the holder answers with a [LaunchAuthHello]
-// (the v2 hello members, its own nonce and an HMAC-SHA256 over both nonces and
-// the binding), and the daemon ends with a [LaunchAuthProof] (the same
+// opens with a [LaunchAuthOffer] (the lead role, home, binding, holder, role
+// epoch and launch intent it means, and a daemon nonce), the holder answers
+// with a [LaunchAuthHello] (the v2 hello members, the [LaunchID] it is for, its
+// own nonce and an HMAC-SHA256 over both nonces and the binding, intent
+// included), and the daemon ends with a [LaunchAuthProof] (the same
 // construction under the other endpoint label). Only then does the holder
 // accept one more frame, the spec or one legacy request. The secret is exactly
-// [LaunchAuthSecretSize] bytes; [LaunchAuthMAC] says what a MAC covers, and the
+// [LaunchAuthSecretSize] bytes. The role epoch alone does not name a launch (a
+// re-enrolled home restarts role epochs at 1), so the launch intent is in the
+// binding, in the MAC (label "ataniq.holder.launch-auth.v2") and in the hello,
+// and a hello that names another launch than the offer's is refused before any
+// MAC is computed. [LaunchAuthMAC] says what a MAC covers, and the
 // four halves ([SealLaunchAuthHello], [VerifyLaunchAuthProof],
 // [VerifyLaunchAuthHello], [SealLaunchAuthProof]) are the code both ends share.
 // The v2 payloads, decoders and fixtures are unchanged, so a scratch holder or

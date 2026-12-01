@@ -91,7 +91,7 @@ func TestCF01(t *testing.T) {
 		offer, err := wire.NewLaunchAuthOffer(wire.VersionRange{Min: 1, Max: 3}, wire.LaunchBinding{
 			Role: "scratch/t", Home: strings.Repeat("ab", 32), BindingID: "binding-1:test",
 			Holder: wire.LaunchHolder{Authority: strings.Repeat("cd", 32), Store: "store-1", Incarnation: strings.Repeat("ef", 16)},
-			Epoch:  testEpoch,
+			Epoch:  testEpoch, Intent: strings.Repeat("5a", 16),
 		}, []byte("0123456789abcdef0123456789abcdef"))
 		if err != nil {
 			t.Fatal(err)

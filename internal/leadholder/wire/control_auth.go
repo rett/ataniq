@@ -19,8 +19,11 @@ import (
 // itself over the same canonical bytes, a label naming the endpoint apart, so a
 // MAC of one side never verifies as the other's. The bytes bind the endpoint,
 // the selected version, the lead role, the home, the binding, the holder, the
-// epoch, both nonces and the hello's spec digest, so a MAC cannot be moved to
-// another launch, another connection or another holder.
+// launch (its role epoch and its launch intent), both nonces and the hello's
+// spec digest, so a MAC cannot be moved to another launch, another connection
+// or another holder. The role epoch alone does not name a launch: a re-enrolled
+// home restarts role epochs at 1, so the launch intent is bound too, and the
+// holder's hello names the launch ([LaunchID]).
 //
 // The exchange is
 //
@@ -43,8 +46,8 @@ const (
 	LaunchAuthNonceSize = 32
 
 	// launchAuthLabel starts the canonical bytes. It names the construction and
-	// its version.
-	launchAuthLabel = "ataniq.holder.launch-auth.v1\x00"
+	// its version; v2 adds the launch intent after the epoch.
+	launchAuthLabel = "ataniq.holder.launch-auth.v2\x00"
 )
 
 // ErrLaunchSecret is returned for a secret that is not exactly
@@ -87,6 +90,33 @@ type LaunchHolder struct {
 	Incarnation string `json:"incarnation" wire:"required"`
 }
 
+// launchIntentSize is the length of a launch intent: 128 bits as lower-case
+// hexadecimal text, as the launch record writes it.
+const launchIntentSize = 32
+
+// LaunchID names one launch: the record's role epoch and its 128-bit launch
+// intent. The role epoch alone is never enough: a re-enrolled home restarts
+// role epochs at 1. It mirrors the shape of the daemon's launch identity
+// without importing it.
+type LaunchID struct {
+	// Epoch is the record's role epoch, from 1.
+	Epoch uint64 `json:"role_epoch" wire:"required"`
+	// Intent is the record's launch intent: 32 lower-case hexadecimal
+	// characters. An all-zero intent is not refused here, as the record's own
+	// checks do not refuse it.
+	Intent string `json:"launch_intent" wire:"required"`
+}
+
+func (l LaunchID) validate() error {
+	if err := checkEpoch(l.Epoch); err != nil {
+		return err
+	}
+	return checkHex("launch_intent", l.Intent, launchIntentSize)
+}
+
+// Validate checks both members of the launch.
+func (l LaunchID) Validate() error { return l.validate() }
+
 // LaunchBinding is what one launch is bound to. Two bindings are the same
 // when they are equal as values.
 type LaunchBinding struct {
@@ -97,9 +127,16 @@ type LaunchBinding struct {
 	// BindingID is 1 to 128 bytes of letters, digits and . _ : -
 	BindingID string       `json:"binding_id" wire:"required"`
 	Holder    LaunchHolder `json:"holder" wire:"required"`
-	// Epoch is the holder's epoch, from 1.
+	// Epoch is the launch record's role epoch, which is the holder's epoch,
+	// from 1.
 	Epoch uint64 `json:"epoch" wire:"required"`
+	// Intent is the launch record's launch intent: 32 lower-case hexadecimal
+	// characters.
+	Intent string `json:"launch_intent" wire:"required"`
 }
+
+// Launch returns the launch the binding names: its role epoch and intent.
+func (b LaunchBinding) Launch() LaunchID { return LaunchID{Epoch: b.Epoch, Intent: b.Intent} }
 
 const (
 	alnum = lower + upper + digits
@@ -131,7 +168,7 @@ func (b LaunchBinding) validate() error {
 	if err := b.Holder.validate(); err != nil {
 		return err
 	}
-	return checkEpoch(b.Epoch)
+	return b.Launch().validate()
 }
 
 // Validate checks every member of the binding.
@@ -217,8 +254,10 @@ func DecodeLaunchAuthOffer(payload []byte) (LaunchAuthOffer, error) {
 }
 
 // LaunchAuthHello is the holder's answer to a [LaunchAuthOffer]: the members
-// of the v2 [ControlHello], the holder's nonce and the holder's MAC. Its
-// Version and Selected are [LaunchAuthVersion].
+// of the v2 [ControlHello], the launch the holder is for, the holder's nonce
+// and the holder's MAC. Its Version and Selected are [LaunchAuthVersion]. Its
+// Launch is the offer's binding's launch: the holder has already compared the
+// binding with its own, and the daemon refuses a hello that names another.
 type LaunchAuthHello struct {
 	Version     uint16         `json:"version" wire:"required"`
 	Range       VersionRange   `json:"range" wire:"required"`
@@ -228,6 +267,7 @@ type LaunchAuthHello struct {
 	HookFrames  []uint16       `json:"hook_frames" wire:"required"`
 	Session     bool           `json:"session" wire:"required"`
 	SpecDigest  string         `json:"spec_digest" wire:"required"`
+	Launch      LaunchID       `json:"launch" wire:"required"`
 	HolderNonce string         `json:"holder_nonce" wire:"required"`
 	HolderMAC   string         `json:"holder_mac" wire:"required"`
 }
@@ -247,6 +287,9 @@ func (h *LaunchAuthHello) validate() error {
 	}
 	c := h.control()
 	if err := c.validateAs(LaunchAuthVersion); err != nil {
+		return err
+	}
+	if err := h.Launch.validate(); err != nil {
 		return err
 	}
 	if _, err := checkNonce("holder_nonce", h.HolderNonce); err != nil {
@@ -301,7 +344,7 @@ type LaunchAuthInput struct {
 
 // LaunchAuthMAC computes the MAC of one endpoint: HMAC-SHA256 under the secret
 // over the canonical bytes. The canonical bytes are the label
-// "ataniq.holder.launch-auth.v1" and a zero byte, then each of these members as
+// "ataniq.holder.launch-auth.v2" and a zero byte, then each of these members as
 // a 4-byte big-endian length and its bytes, in this order:
 //
 //	the endpoint label ("holder" or "daemon");
@@ -312,7 +355,8 @@ type LaunchAuthInput struct {
 //	the holder's authority;
 //	the holder's store;
 //	the holder's incarnation;
-//	the epoch, in decimal;
+//	the epoch (the record's role epoch), in decimal;
+//	the launch intent (32 lower-case hexadecimal characters, the text);
 //	the daemon nonce, raw;
 //	the holder nonce, raw;
 //	the spec digest (empty, or 64 lower-case hexadecimal characters).
@@ -366,6 +410,7 @@ func launchAuthBytes(endpoint LaunchAuthEndpoint, in LaunchAuthInput) []byte {
 	member([]byte(b2.Holder.Store))
 	member([]byte(b2.Holder.Incarnation))
 	member([]byte(strconv.FormatUint(b2.Epoch, 10)))
+	member([]byte(b2.Intent))
 	member(in.DaemonNonce)
 	member(in.HolderNonce)
 	member([]byte(in.SpecDigest))
@@ -403,7 +448,8 @@ func checkMAC(endpoint LaunchAuthEndpoint, secret []byte, in LaunchAuthInput, go
 }
 
 // SealLaunchAuthHello is the holder's half, the first step: it answers the
-// offer with the v2 hello h, the holder's nonce and the holder's MAC. It
+// offer with the v2 hello h, the launch of the offer's binding, the holder's
+// nonce and the holder's MAC. It
 // refuses an offer whose range lacks [LaunchAuthVersion]. The offer is the one
 // decoded from the wire; the holder has already compared its binding with its
 // own.
@@ -421,7 +467,7 @@ func SealLaunchAuthHello(secret []byte, offer LaunchAuthOffer, h ControlHello, h
 	out := LaunchAuthHello{
 		Version: LaunchAuthVersion, Range: VersionRange{Min: ControlVersion, Max: LaunchAuthVersion}, Selected: LaunchAuthVersion,
 		Build: h.Build, Packs: h.Packs, HookFrames: h.HookFrames, Session: h.Session, SpecDigest: h.SpecDigest,
-		HolderNonce: hn,
+		Launch: offer.Binding.Launch(), HolderNonce: hn,
 	}
 	if v, err := NegotiateVersion(offer.Range, out.Range); err != nil || v != LaunchAuthVersion {
 		return LaunchAuthHello{}, RefuseNoVersion
@@ -490,14 +536,18 @@ func SealLaunchAuthProof(secret []byte, offer LaunchAuthOffer, hello LaunchAuthH
 	return LaunchAuthProof{Version: LaunchAuthVersion, DaemonMAC: hex.EncodeToString(mac)}, nil
 }
 
-// checkedInput validates the offer and the hello and checks that the hello's
-// selection is the one the two ranges give.
+// checkedInput validates the offer and the hello, checks that the hello names
+// the launch of the offer's binding (before any MAC is computed) and that the
+// hello's selection is the one the two ranges give.
 func checkedInput(offer LaunchAuthOffer, hello LaunchAuthHello) (LaunchAuthInput, error) {
 	if err := offer.validate(); err != nil {
 		return LaunchAuthInput{}, err
 	}
 	if err := hello.validate(); err != nil {
 		return LaunchAuthInput{}, err
+	}
+	if hello.Launch != offer.Binding.Launch() {
+		return LaunchAuthInput{}, RefuseBindingMismatch
 	}
 	v, err := NegotiateVersion(offer.Range, hello.Range)
 	if err != nil {
