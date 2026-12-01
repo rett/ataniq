@@ -1,0 +1,4 @@
+- deskhome ataniq-desk-owner /var/empty/ataniq-desk
++ deskhome ataniq-desk-owner /var/empty/ataniq+desk
+- stat d 0 0 755 /var/empty/ataniq-desk
++ stat d 986 986 777 /var/empty/ataniq+desk

@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner trustedusercakeys none
++ sshd ataniq-desk-owner trustedusercakeys /etc/ssh/ca.pub

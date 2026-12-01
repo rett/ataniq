@@ -1,0 +1,2 @@
+- stat f 0 0 644 /etc/ataniq/desk.conf
++ stat f 0 989 640 /etc/ataniq/desk.conf

@@ -1,0 +1,2 @@
+- stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
++ stat missing - - - /etc/ssh/authorized_keys/ataniq-desk-owner

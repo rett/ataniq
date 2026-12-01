@@ -1,0 +1,2 @@
+- atallow ataniq-desk-owner nofile
++ atallow ataniq-desk-owner yes

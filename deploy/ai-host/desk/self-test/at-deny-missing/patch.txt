@@ -1,0 +1,2 @@
+- atdeny ataniq-desk-owner yes
++ atdeny ataniq-desk-owner no

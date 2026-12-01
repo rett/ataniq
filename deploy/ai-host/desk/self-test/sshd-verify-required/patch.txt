@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner pubkeyauthoptions verify-required
++ sshd ataniq-desk-owner pubkeyauthoptions none

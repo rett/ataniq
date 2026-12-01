@@ -1,0 +1,2 @@
+- stat d 0 0 755 /etc/ssh/authorized_keys
++ stat d 0 0 775 /etc/ssh/authorized_keys

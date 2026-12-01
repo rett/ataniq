@@ -1,0 +1,2 @@
+- stat f 0 989 640 /etc/ataniq/desks
++ stat unreadable - - - /etc/ataniq/desks

@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner permituserrc no
++ sshd ataniq-desk-owner permituserrc yes

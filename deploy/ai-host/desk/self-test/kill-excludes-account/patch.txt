@@ -1,0 +1,1 @@
++ logind 4 /etc/systemd/logind.conf.d/50-other.conf KillExcludeUsers ataniq-desk-owner

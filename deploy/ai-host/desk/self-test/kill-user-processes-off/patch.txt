@@ -1,0 +1,4 @@
+- logind 1 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillUserProcesses yes
++ logind 1 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillUserProcesses no
+- logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
++ logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers (empty)

@@ -1,0 +1,4 @@
+finding: SshdMaxSessions: ataniq-desk-owner: sshd's effective settings have no maxsessions, which must be 1
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
+exit: 1

@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
++ sshd ataniq-desk-owner pubkeyacceptedalgorithms ssh-ed25519,sk-ssh-ed25519+openssh.com

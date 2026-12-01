@@ -1,0 +1,1 @@
+- sysctl 1 /etc/sysctl.d/40-ataniq-yama.conf 2

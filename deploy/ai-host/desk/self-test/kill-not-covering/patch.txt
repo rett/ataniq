@@ -1,0 +1,2 @@
+- logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
++ logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers -

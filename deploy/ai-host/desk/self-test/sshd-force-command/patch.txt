@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk
++ sshd ataniq-desk-owner forcecommand /bin/bash
