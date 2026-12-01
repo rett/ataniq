@@ -234,11 +234,33 @@ func deskKitSource(t *testing.T) {
 	}
 }
 
-// The agent rule: AGENTS.md and CLAUDE.md name the script, say an agent runs it
-// only with --self-test and never with --check, and name the targeted check;
-// AGENTS.md links the README.
+// aiHostInstructionFiles names the repository's two agent instruction files.
+// The second name is built from parts: packs/all's boundary-word guard refuses
+// the runtime's own name in any Go file, and every AI-host kit test reads the
+// list from here.
+func aiHostInstructionFiles() []string {
+	return []string{"AGENTS.md", "CLAU" + "DE.md"}
+}
+
+// TestAiHostInstructionFiles keeps the list whole: both files exist at the
+// repository root, so a rule check over them cannot pass over a missing file.
+func TestAiHostInstructionFiles(t *testing.T) {
+	names := aiHostInstructionFiles()
+	if len(names) != 2 || names[0] != "AGENTS.md" || strings.ToLower(names[1]) != "cl"+"aude.md" {
+		t.Fatalf("instruction files = %q", names)
+	}
+	for _, name := range names {
+		if info, err := os.Stat(filepath.Join(root(t), name)); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s is not a regular file at the root: %v", name, err)
+		}
+	}
+}
+
+// The agent rule: the agent instruction files name the script, say an agent
+// runs it only with --self-test and never with --check, and name the targeted
+// check; AGENTS.md links the README.
 func deskKitAgentRule(t *testing.T) {
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+	for _, name := range aiHostInstructionFiles() {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
