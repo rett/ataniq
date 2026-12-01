@@ -74,6 +74,7 @@ owner-channel	seat.chat	internal/approval/gatehost.Handler	internal/approval/gat
 owner-channel	seat.chat	internal/approval/gatehost.Handler	map:internal/approval/gatehost.opCaps=chat	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.chat	internal/approval/ownerwire.GateOperations	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.chat	internal/approval/ownerwire.OpSeatChat	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+owner-channel	seat.control	internal/approval/ownerwire.OpSeatControl	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.decide	internal/approval/gatehost.Handler	internal/approval/gatehost.Handler.serve	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.decide	internal/approval/gatehost.Handler	map:internal/approval/gatehost.opCaps=decide	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.decide	internal/approval/ownerwire.GateOperations	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary

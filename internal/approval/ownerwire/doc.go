@@ -51,6 +51,12 @@
 //	seat.genesis          SeatGenesisParams    SeatGenesisResult
 //	seat.chat             SeatChatParams       SeatChatResult
 //
+// One more is the managed control gate's own, the desk's control cards; it is
+// not in [GateOperations], and only a gate given a control port serves it
+// (control.go):
+//
+//	seat.control          SeatControlParams    SeatControlResult (by verb)
+//
 // # Strict decoding
 //
 // A payload is read under the rules of the approval records (package
