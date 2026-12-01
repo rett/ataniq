@@ -185,16 +185,20 @@ func testDevWaiverShapeAccepted(t *testing.T) {
 }
 
 // testActivationReaderDetailNotForwarded: the detail of a record the reader
-// refused can name what the file holds, such as an unknown member's name,
-// so the home forwards the reason word alone; the details of its own checks
+// refused could name what the file holds (the decoder no longer echoes an
+// unknown member's name, and a later reader might), so the home forwards
+// the reason word alone; the details of its own checks
 // name schema members only and are forwarded.
 func testActivationReaderDetailNotForwarded(t *testing.T) {
 	const marker = "zz-secret-marker-7f3a"
 	r := newRig(t)
 	_, decodeErr := activation.Decode([]byte(`{"` + marker + `":"x"}` + "\n"))
 	var decoded *activation.Error
-	if !errors.As(decodeErr, &decoded) || !strings.Contains(decoded.Detail, marker) {
-		t.Fatalf("the case needs a decoder error naming the member: %v", decodeErr)
+	if !errors.As(decodeErr, &decoded) {
+		t.Fatalf("the case needs a decoder error: %v", decodeErr)
+	}
+	if strings.Contains(decoded.Detail, marker) {
+		t.Fatalf("the decoder echoes the unknown member's name: %q", decoded.Detail)
 	}
 	states := []activation.State{
 		{Status: activation.Invalid, Reason: decoded},
