@@ -1,4 +1,4 @@
-package ownerjournal
+package seatkeys
 
 import (
 	"bytes"

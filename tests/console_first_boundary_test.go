@@ -55,6 +55,7 @@ const (
 	pkgDoor         = "internal/approval/door"
 	pkgDoorTest     = "internal/approval/door/doortest"
 	pkgOwnerJournal = "internal/approval/ownerjournal"
+	pkgSeatKeys     = "internal/approval/seatkeys"
 	pkgOwnerChannel = "internal/approval/ownerchannel"
 	pkgDemo         = "internal/approval/demo"
 	pkgClientAPI    = "internal/clientapi"
@@ -95,7 +96,8 @@ var boundaryTable = map[string][]string{
 	pkgMergeBuild:   {pkgRecord, pkgGitEnv, pkgBoundedExec},
 	pkgDoor:         {pkgRecord},
 	pkgDoorTest:     {pkgRecord, pkgDoor},
-	pkgOwnerJournal: {pkgRecord},
+	pkgOwnerJournal: {pkgRecord, pkgSeatKeys},
+	pkgSeatKeys:     {pkgRecord},
 	pkgOwnerChannel: {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgDoor, pkgOwnerJournal, pkgOwnerWire, pkgSeatPair, pkgCredKind},
 	pkgDemo:         {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgLeadText},
 	pkgConsoleView:  {pkgClientAPI, pkgOwnerWire, pkgRecord, pkgCard, pkgLimits, pkgLeadWire},

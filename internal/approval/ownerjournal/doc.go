@@ -192,74 +192,19 @@
 // # The list of deciding keys
 //
 // The credentials of the phones the owner paired are a file of their own
-// beside the journal, [OpenKeys] and [KeyFile], not entries of it: the journal's
-// layout is a checked statement of its schema, and this list has a different
-// owner, whose file the design means to put out of the daemon's user's reach one
-// day. It is the same in style. It only grows: a credential is added
-// ([KeyFile.AddKey]), revoked ([KeyFile.RevokeKeys]; a revoked credential stays
-// listed and is never made good again), and a rejected pairing is noted
-// ([KeyFile.AppendRejected]) with its display id and words and no key. A
-// credential carries its kind and what its authenticator claimed at the
-// pairing (the AAGUID, the backup flags and the sign counter), optional on
-// disk: a credential written without them reads as one with none. Its highest
-// sign counter is raised by [KeyFile.RaiseCounter] and never lowered. Every
-// append is on the disk when it returns, the file is read and checked from its
-// first record when it is opened (a chain of digests, the numbers, and the
-// rules of the list), and the same trust checks hold: the folder and the file
-// are the user's own with modes 0700 and 0600, the file has one name and is not
-// a link, and one open at a time holds it. A file that does not hold is refused
-// with [ErrDamaged] and never repaired, started again or taken for an empty
-// list. The display id of a credential, [KeyDisplayID], is the first 8 bytes
-// of the SHA-256 of its id, in hexadecimal. At most [MaxKeys] credentials are
-// held, revoked ones included.
-//
-// Two checks keep the chain honest beyond the open. While the list is open the
-// file is read again and its whole chain checked before every append, and by
-// [KeyFile.Keys] when the file's size, times or inode (or the head's) are not
-// what they were when last checked; a list that fails is marked damaged and
-// refuses every call with [ErrDamaged], so damage in place of the same length
-// is found and a record is never appended to a damaged chain. And a second
-// small file beside the list, keys.head ([KeysHeadFileName]), keeps the head of
-// the chain, the number of records and the digest of the last, written after
-// each record is on the disk (a temporary name, synced, renamed over, the folder
-// synced) and held to the list's own trust checks. At open a file with fewer
-// records than the head, or whose digest at the head's count differs, is
-// damaged ("suffix lost"): records lost from the end, a revocation among them,
-// are found and no key is made good again by it. A file ahead of the head by
-// records that chain from it is a crash between the two writes (one record, or
-// the several of one revocation of many credentials): it is accepted and the
-// head is made right. A head missing for a list that has records is damage; for
-// a list with none it is made.
-//
-// [VerifyKeys] is the same checks read only, for a check from outside the
-// daemon (the scratch daemon's run --check of the key list): the folder, the
-// file and the head under the trust checks above, on the descriptors it
-// holds, and the file's bytes under the replay of the open, with a head that
-// must be exact. It creates, repairs, locks and writes nothing: where the open
-// would make a list or a head, or make a lagging head right, it refuses
-// ([ErrNoKeys], [ErrDamaged], [ErrHeadBehind]). It takes no lock, so it can run
-// while a daemon holds the list; a record appended while it reads is refused,
-// and it is run again.
-//
-// What remains, for the owner to know: whoever can write both files, the user
-// or root, can rewrite them consistently (the digests are not a signature, and
-// the head is a file in the same folder); the checks find damage and loss, not
-// a forger who holds the folder. The fix in design is the one the list's folder
-// mode already points to, to make both files root's and read-only to the daemon.
-//
-// A list that fails a check is left as it is. A torn last line (a crash in the
-// middle of an append, or a disk that lost its tail) makes the file damaged for
-// good until the owner repairs it by hand, as follows: stop the daemon; keep a
-// copy of keys.log and keys.head; read keys.head, whose second-to-last field
-// is the number of records the list had when it last wrote the head, and count
-// the whole lines of keys.log after its header; if the torn line is a partial
-// line after as many whole records as the head says (or one more, which a crash
-// between the append and the head would make), remove that partial line only,
-// and start the daemon, which then repairs the head if it is one behind; if the
-// file has fewer whole records than the head says, records were lost and the
-// list must not be trusted: look at the copy, and put back the last good copy
-// of both files, or start a new list and pair the phones again. Never edit
-// keys.head to make a list open.
+// beside the journal, not entries of it, and the list lives in package
+// seatkeys (internal/approval/seatkeys): its file format, its trust checks, its
+// bounds and the steps to repair a list by hand are described there. This
+// package keeps its names for it, [OpenKeys], [VerifyKeys], [KeyFile] and the
+// types, constants and errors around them, as thin wrappers: they only call
+// seatkeys, so the owner channel and the daemon that import this package
+// are unchanged and the files on the disk are the same bytes. [KeyDisplayID],
+// [FingerprintWords], [MaxKeys] and the others are seatkeys's values. The five
+// errors that name a fact of the list ([ErrKeysFull], [ErrKeyExists],
+// [ErrKeyUnknown], [ErrHeadBehind] and [ErrNoKeys]) are seatkeys's own values.
+// The five of the store ([ErrLocked], [ErrNotPrivate], [ErrDamaged],
+// [ErrClosed] and [ErrUncertain]) are this store's and are not seatkeys's: an
+// error from the list that is one of seatkeys's matches both with errors.Is.
 //
 // The package is built for Linux only, like the dispatch journal: both rely
 // on the same file locks, and one process may hold both stores.

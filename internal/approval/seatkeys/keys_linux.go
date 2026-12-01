@@ -1,4 +1,4 @@
-package ownerjournal
+package seatkeys
 
 import (
 	"bytes"
@@ -80,24 +80,25 @@ import (
 
 // The errors of the key list that are not those of the journal's store, found
 // with errors.Is. [ErrLocked], [ErrNotPrivate], [ErrDamaged], [ErrClosed] and
-// [ErrUncertain] are the store's, with the same meaning.
+// [ErrUncertain] (in store_linux.go of this package) have the meaning the same
+// names have in the journal's store, and are this package's own values.
 var (
 	// ErrKeysFull says the list holds [MaxKeys] credentials, revoked ones
 	// included, or the file holds [MaxKeyRecords] records.
-	ErrKeysFull = errors.New("ownerjournal: the list of keys is full")
+	ErrKeysFull = errors.New("seatkeys: the list of keys is full")
 	// ErrKeyExists says that a credential with this id is on the list.
-	ErrKeyExists = errors.New("ownerjournal: the credential is on the list already")
+	ErrKeyExists = errors.New("seatkeys: the credential is on the list already")
 	// ErrKeyUnknown says that no credential on the list has this display id.
-	ErrKeyUnknown = errors.New("ownerjournal: no credential has this id")
+	ErrKeyUnknown = errors.New("seatkeys: no credential has this id")
 	// ErrHeadBehind says, from [VerifyKeys], that the list is ahead of its
 	// head by records that chain from it: what a crash between an append and
 	// the head's write leaves, and what an append between the two reads of
 	// the check shows. [OpenKeys] makes such a head right; VerifyKeys writes
 	// nothing and refuses it, since it is not the head of the list.
-	ErrHeadBehind = errors.New("ownerjournal: the head of the list does not count the whole list")
+	ErrHeadBehind = errors.New("seatkeys: the head of the list does not count the whole list")
 	// ErrNoKeys says, from [VerifyKeys], that there is no file of the list,
 	// where [OpenKeys] would make a new, empty one.
-	ErrNoKeys = errors.New("ownerjournal: there is no list of keys")
+	ErrNoKeys = errors.New("seatkeys: there is no list of keys")
 )
 
 const (
@@ -108,8 +109,8 @@ const (
 	MaxKeys = 64
 	// FingerprintWords is the number of words of a credential's fingerprint
 	// that a record holds. It is this package's own copy of
-	// seatpair.FingerprintWords (this package imports only record), and a
-	// test of the service holds the two equal. A list written when a
+	// seatpair.FingerprintWords (this package imports only record and
+	// x/sys/unix), and a test of the service holds the two equal. A list written when a
 	// fingerprint was shorter is not read: nothing was paired in production
 	// before the change, so there is no migration.
 	FingerprintWords = 8
@@ -122,8 +123,10 @@ const (
 	// The bounds of what a record holds. A credential id is at most 1023
 	// bytes, as WebAuthn level 3, section 4, says (the wire's
 	// MaxCredentialIDBytes; a test of the service holds the two equal).
-	minCredentialIDLen = 16
-	maxCredentialIDLen = 1023
+	// MinCredentialIDLen and MaxCredentialIDLen are exported for the
+	// journal's wrappers and for the next package that reads the wire.
+	MinCredentialIDLen = 16
+	MaxCredentialIDLen = 1023
 	maxPublicKeyLen    = 512
 
 	keysHeader = "ataniq-ownerkeys 1"
@@ -328,7 +331,7 @@ func (l keyList) clone() keyList {
 // rules of the list is refused with [ErrDamaged] and left as it is.
 func OpenKeys(path string) (_ *KeyFile, err error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
-		return nil, errors.New("ownerjournal: the path must be absolute and clean")
+		return nil, errors.New("seatkeys: the path must be absolute and clean")
 	}
 	k := &KeyFile{path: path}
 	defer func() {
@@ -355,7 +358,7 @@ func OpenKeys(path string) (_ *KeyFile, err error) {
 		case errors.Is(e, unix.ELOOP):
 			return nil, fmt.Errorf("%w: the file is a symbolic link", ErrNotPrivate)
 		case e != nil:
-			return nil, fmt.Errorf("ownerjournal: the file of keys: %w", e)
+			return nil, fmt.Errorf("seatkeys: the file of keys: %w", e)
 		default:
 			f := os.NewFile(uintptr(fd), path)
 			if e := k.lockExisting(f); e != nil {
@@ -386,7 +389,7 @@ func (k *KeyFile) openDir() error {
 	name := filepath.Dir(k.path)
 	fd, err := unix.Open(name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("ownerjournal: the folder of the keys: %w", err)
+		return fmt.Errorf("seatkeys: the folder of the keys: %w", err)
 	}
 	k.dir = os.NewFile(uintptr(fd), name)
 	info, err := k.dir.Stat()
@@ -444,7 +447,7 @@ func (k *KeyFile) create() (_ *os.File, err error) {
 		return nil, fmt.Errorf("%w: %s is a symbolic link", ErrNotPrivate, base+keysNewSuffix)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ownerjournal: the new file of keys: %w", err)
+		return nil, fmt.Errorf("seatkeys: the new file of keys: %w", err)
 	}
 	f := os.NewFile(uintptr(fd), k.path+keysNewSuffix)
 	mine := false
@@ -500,7 +503,7 @@ func (k *KeyFile) create() (_ *os.File, err error) {
 		return nil, errRetry
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ownerjournal: naming the new file of keys: %w", err)
+		return nil, fmt.Errorf("seatkeys: naming the new file of keys: %w", err)
 	}
 	mine = false
 	if err = k.dir.Sync(); err != nil {
@@ -517,7 +520,7 @@ func (k *KeyFile) checkPath() error {
 		return err
 	}
 	if k.identity != nil && !os.SameFile(info, k.identity) {
-		return errors.New("ownerjournal: the path names another file than the one that was locked")
+		return errors.New("seatkeys: the path names another file than the one that was locked")
 	}
 	if !privateFile(info) {
 		return fmt.Errorf("%w: the file must be a plain file of the user with mode 0600 and one name", ErrNotPrivate)
@@ -738,7 +741,7 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 	switch r.Type {
 	case keyAdded:
 		aaguid, aaguidOK := parseAAGUID(r.AAGUID)
-		if len(r.CredentialID) < minCredentialIDLen || len(r.CredentialID) > maxCredentialIDLen ||
+		if len(r.CredentialID) < MinCredentialIDLen || len(r.CredentialID) > MaxCredentialIDLen ||
 			len(r.PublicKey) < 1 || len(r.PublicKey) > maxPublicKeyLen ||
 			!validKind(r.Kind) || !validWords(r.Words) || !aaguidOK ||
 			(r.BackupState && !r.BackupEligible) || r.Counter < 0 || r.Counter > maxCounter ||
@@ -958,7 +961,7 @@ func (k *KeyFile) readHeadData() (h head, data []byte, present bool, err error) 
 	case errors.Is(err, unix.ELOOP):
 		return head{}, nil, false, fmt.Errorf("%w: the head of the list is a symbolic link", ErrNotPrivate)
 	case err != nil:
-		return head{}, nil, false, fmt.Errorf("ownerjournal: the head of the list: %w", err)
+		return head{}, nil, false, fmt.Errorf("seatkeys: the head of the list: %w", err)
 	}
 	f := os.NewFile(uintptr(fd), k.headPath())
 	defer f.Close()
@@ -1026,7 +1029,7 @@ func (k *KeyFile) writeHead(count int, digest [sha256.Size]byte) error {
 	tmp := name + ".new"
 	fd, err := unix.Openat(dirfd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
 	if err != nil {
-		return fmt.Errorf("ownerjournal: the new head of the list: %w", err)
+		return fmt.Errorf("seatkeys: the new head of the list: %w", err)
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(filepath.Dir(k.path), tmp))
 	defer f.Close()
@@ -1055,7 +1058,7 @@ func (k *KeyFile) writeHead(count int, digest [sha256.Size]byte) error {
 		return err
 	}
 	if err := unix.Renameat(dirfd, tmp, dirfd, name); err != nil {
-		return fmt.Errorf("ownerjournal: naming the new head of the list: %w", err)
+		return fmt.Errorf("seatkeys: naming the new head of the list: %w", err)
 	}
 	if err := k.dir.Sync(); err != nil {
 		return err
@@ -1131,6 +1134,12 @@ func encodeKeyRecord(prev [sha256.Size]byte, r keyRecord) ([]byte, [sha256.Size]
 	return line, sum, nil
 }
 
+// appendHook, when set, is called by write at two points of an append: with
+// "record-synced" once the records are on the disk and the head still counts the
+// earlier number, and with "head-synced" once the head is written and synced.
+// Only a test sets it, to look at the files at those points.
+var appendHook func(point string)
+
 // write appends the records, which must already pass [KeyFile.apply] in order,
 // in one write that is on the disk before it returns, and moves the list. The
 // caller holds mu. A failure of the write or of the sync leaves it open whether
@@ -1167,6 +1176,9 @@ func (k *KeyFile) write(rs []keyRecord) error {
 		k.broken = true
 		return errors.Join(ErrUncertain, err)
 	}
+	if appendHook != nil {
+		appendHook("record-synced")
+	}
 	k.size += int64(len(buf))
 	k.prev = prev
 	// The head follows the record, which is on the disk. A failure here leaves
@@ -1175,6 +1187,9 @@ func (k *KeyFile) write(rs []keyRecord) error {
 	if err := k.writeHead(k.list.records+len(rs), prev); err != nil {
 		k.broken = true
 		return errors.Join(ErrUncertain, err)
+	}
+	if appendHook != nil {
+		appendHook("head-synced")
 	}
 	info, err = k.file.Stat()
 	if err != nil {
@@ -1197,7 +1212,7 @@ func (k *KeyFile) commit(rs []keyRecord) error {
 	probe := k.list.clone()
 	for i := range rs {
 		if err := probe.apply(&rs[i], rs[i].Seq); err != nil {
-			return errors.New("ownerjournal: the record is against the rules of the list")
+			return errors.New("seatkeys: the record is against the rules of the list")
 		}
 		probe.records++
 	}
@@ -1213,11 +1228,11 @@ func (k *KeyFile) commit(rs []keyRecord) error {
 // and one whose id, key, kind or words are not of the form a record holds. The
 // record is on the disk when it returns.
 func (k *KeyFile) AddKey(n NewKey) (StoredKey, error) {
-	if len(n.CredentialID) < minCredentialIDLen || len(n.CredentialID) > maxCredentialIDLen ||
+	if len(n.CredentialID) < MinCredentialIDLen || len(n.CredentialID) > MaxCredentialIDLen ||
 		len(n.PublicKey) < 1 || len(n.PublicKey) > maxPublicKeyLen ||
 		!validKind(n.Kind) || !validWords(n.Words) || !validTime(n.PairedAt) ||
 		(n.BackupState && !n.BackupEligible) || (n.Principal != "" && !record.ValidPrincipalID(n.Principal)) {
-		return StoredKey{}, errors.New("ownerjournal: the credential is not one a record can hold")
+		return StoredKey{}, errors.New("seatkeys: the credential is not one a record can hold")
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -1293,7 +1308,7 @@ const maxSpare = MaxKeyRecords - 2*MaxKeys
 // keeps room for.
 func (k *KeyFile) AppendRejected(r RejectedPairing) error {
 	if !record.IsLowerHex(r.ID, DisplayIDLength) || !validWords(r.Words) || !validTime(r.At) {
-		return errors.New("ownerjournal: the rejected pairing is not one a record can hold")
+		return errors.New("seatkeys: the rejected pairing is not one a record can hold")
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -1321,7 +1336,7 @@ func (k *KeyFile) AppendRejected(r RejectedPairing) error {
 // then tells the operator once and keeps the counter in memory).
 func (k *KeyFile) RaiseCounter(id string, counter uint32, at time.Time) error {
 	if !record.IsLowerHex(id, DisplayIDLength) || !validTime(at) {
-		return errors.New("ownerjournal: the counter is not one a record can hold")
+		return errors.New("seatkeys: the counter is not one a record can hold")
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
