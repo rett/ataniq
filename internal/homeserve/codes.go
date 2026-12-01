@@ -50,7 +50,7 @@ func refusalOf(err error) *homegate.Refusal {
 	switch e.Reason {
 	case enrollment.Busy:
 		return refusal(homegate.CodeBusy, detail, true, BusyRetryAfter)
-	case enrollment.WitnessFenced:
+	case enrollment.WitnessFenced, enrollment.Retired:
 		return refusal(homegate.CodeWitnessFenced, detail, false, 0)
 	case enrollment.WitnessStale:
 		return refusal(homegate.CodeWitnessStale, detail, true, 0)

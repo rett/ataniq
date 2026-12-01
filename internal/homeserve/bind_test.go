@@ -27,6 +27,7 @@ func init() {
 		homeCase{"UnitFromClientRefused", testUnitFromClientRefused},
 		homeCase{"RowConditionsRefused", testRowConditionsRefused},
 		homeCase{"SupersedesMustBeLatest", testSupersedesMustBeLatest},
+		homeCase{"SupersedesOutcomeRegistryWord", testSupersedesOutcomeRegistryWord},
 		homeCase{"RegistryBehindRefused", testRegistryBehindRefused},
 		homeCase{"RoleOutsideKeyRefused", testRoleOutsideKeyRefused},
 		homeCase{"BootIDMismatchRefused", testBootIDMismatchRefused},
@@ -294,6 +295,30 @@ func testSupersedesMustBeLatest(t *testing.T) {
 	b = r.body(reqID(6), "beta")
 	supersede(t, &b, first)
 	r.bindRefused(b, homegate.CodePredecessorOpen)
+}
+
+// testSupersedesOutcomeRegistryWord: the home signs, in supersedes, only an
+// outcome the registry records, so the home client can write it back when
+// it recovers a lost outcome from the log (N1 section 1.4).
+func testSupersedesOutcomeRegistryWord(t *testing.T) {
+	r := newRig(t)
+	prev := r.bindOK(r.body(reqID(1), "alpha"))
+	n := 1
+	for _, word := range []string{"unrecognized", "stopped", "pending", "", "Launched", "launched-"} {
+		n++
+		b := r.body(reqID(n), "alpha")
+		supersedeWith(t, &b, prev, word)
+		r.bindRefused(b, homegate.CodeMalformed)
+	}
+	for _, word := range []string{"launched", "adopted", "failed", "abandoned", "expired-unsent"} {
+		n++
+		b := r.body(reqID(n), "alpha")
+		supersedeWith(t, &b, prev, word)
+		prev = r.bindOK(b)
+		if prev.Supersedes == nil || prev.Supersedes.Outcome != word {
+			t.Fatalf("the record does not name the outcome %q", word)
+		}
+	}
 }
 
 func testRegistryBehindRefused(t *testing.T) {

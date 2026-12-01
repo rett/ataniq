@@ -444,9 +444,15 @@ func (r *rig) coordBody(id, project, feature string, parent *launchrec.Parent) h
 	return b
 }
 
-// supersede names a record in supersedes, with a stopped outcome.
+// supersede names a record in supersedes, with a launched outcome, one the
+// registry records.
 func supersede(t *testing.T, b *homegate.BindLaunchBody, rec launchrec.Record) {
-	b.Supersedes = raw(t, launchrec.Supersedes{LaunchIntent: rec.LaunchIntent, Outcome: "stopped", RoleEpoch: rec.RoleEpoch})
+	supersedeWith(t, b, rec, "launched")
+}
+
+// supersedeWith names a record in supersedes with the given outcome.
+func supersedeWith(t *testing.T, b *homegate.BindLaunchBody, rec launchrec.Record, outcome string) {
+	b.Supersedes = raw(t, launchrec.Supersedes{LaunchIntent: rec.LaunchIntent, Outcome: outcome, RoleEpoch: rec.RoleEpoch})
 }
 
 func (r *rig) session() homegate.Session { return homegate.Session{ID: 1} }

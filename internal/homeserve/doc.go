@@ -18,8 +18,10 @@
 // clock moved with the boot clock to within ClockSkewLimit (5 s), its status
 // is active and it equals the ledger's checkpoint. Run refreshes it every
 // RefreshEvery (60 s). A view that shows another session or a higher fence
-// stops the store; the backend then refuses every request with witness-fenced
-// and closes Fenced, and the command closes the store and exits.
+// stops the store, and a read that finds the slot retired ends the home's
+// authority as well; the backend then refuses every request, and every bind
+// still waiting on the store, with witness-fenced and closes Fenced, and the
+// command closes the store and exits.
 //
 // The witness reads the daemon causes (the one of ready and the one of a
 // snapshot with a nonce) draw on one token bucket for the whole backend: 6
@@ -29,7 +31,7 @@
 //
 // The activation record is read only through the injected reader, whose
 // default is the activation package's Load, once per snapshot and once per
-// bind-launch. The backend checks the members that are the home's (instance,
+// new bind-launch request, under the store lock. The backend checks the members that are the home's (instance,
 // home, witness, phase, epoch and, for a bind, scope) and keeps the highest
 // epoch it accepted through the EpochStore port.
 package homeserve

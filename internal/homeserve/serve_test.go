@@ -3,10 +3,12 @@ package homeserve
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,9 @@ func init() {
 		homeCase{"StoreReasonsMapped", testStoreReasonsMapped},
 		homeCase{"LookupPageFitsFrame", testLookupPageFitsFrame},
 		homeCase{"WatchWakesOnChanged", testWatchWakesOnChanged},
+		homeCase{"WatchSendsOnlyHeldPairs", testWatchSendsOnlyHeldPairs},
+		homeCase{"ReceiptTextExact", testReceiptTextExact},
+		homeCase{"BudgetClockUnderLock", testBudgetClockUnderLock},
 	)
 }
 
@@ -327,6 +332,7 @@ func testStoreReasonsMapped(t *testing.T) {
 		{cause, homegate.CodeHomeClosed, true, 0},
 		{&homegate.Refusal{Code: homegate.CodeBusy, Detail: "as it was", Retry: true, RetryAfter: time.Second}, homegate.CodeBusy, true, time.Second},
 		{&enrollment.Error{Reason: enrollment.WitnessFenced}, homegate.CodeWitnessFenced, false, 0},
+		{&enrollment.Error{Reason: enrollment.Retired, Err: cause}, homegate.CodeWitnessFenced, false, 0},
 	} {
 		be := fakeBackend(t, &fakeStore{err: c.err})
 		_, err := be.LookupLaunch(t.Context(), homegate.Session{}, homegate.LookupLaunchRequest{RequestID: reqID(1)})
@@ -444,4 +450,109 @@ func testWatchWakesOnChanged(t *testing.T) {
 	}
 	_, err = r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{})
 	refused(t, err, homegate.CodeHomeClosed)
+}
+
+// testWatchSendsOnlyHeldPairs: a watch whose after pair is ahead of the
+// home in one member is woken by the other, and gets the pair the home
+// holds, never one made of the caller's cursor; a later move of the member
+// the caller was ahead in still wakes it (N1 section 2.5).
+func testWatchSendsOnlyHeldPairs(t *testing.T) {
+	r := newRig(t)
+	r.bindOK(r.body(reqID(1), "alpha"))
+	at := frame.Counter(r.ledger().Checkpoint().Sequence)
+	w, err := r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{AfterLedger: at + 100, AfterLaunch: 0})
+	must(t, err)
+	if got := recv(t, w); got != (homegate.Change{Ledger: at, Launch: 1}) {
+		t.Fatalf("a watch ahead in the ledger got %+v", got)
+	}
+	r.seed("beta")
+	r.be.Changed()
+	next := frame.Counter(r.ledger().Checkpoint().Sequence)
+	if got := recv(t, w); got != (homegate.Change{Ledger: next, Launch: 1}) {
+		t.Fatalf("after an advance of the ledger %+v", got)
+	}
+	r.be.Changed()
+	empty(t, w, "a pair sent twice")
+}
+
+// testReceiptTextExact: ParseReceipt takes only the text FormatReceipt
+// writes. The base64 decoder skips CR and LF, so a line break anywhere is
+// refused before it decodes.
+func testReceiptTextExact(t *testing.T) {
+	sig := base64.RawURLEncoding.EncodeToString([]byte("a signature of some length"))
+	text := FormatReceipt(checkpoint.Receipt{Body: []byte(`{"a receipt body":"of some length"}`), Signature: []byte(sig)})
+	if _, err := ParseReceipt(text); err != nil {
+		t.Fatalf("the formatted text: %v", err)
+	}
+	dot := strings.IndexByte(text, '.')
+	for _, at := range []int{0, 4, dot, dot + 1, dot + 5, len(text)} {
+		for _, br := range []string{"\n", "\r", "\r\n"} {
+			bad := text[:at] + br + text[at:]
+			if _, err := ParseReceipt(bad); err == nil {
+				t.Errorf("ParseReceipt accepted %q", bad)
+			}
+		}
+	}
+}
+
+// gatedClock is a fake clock whose first boot-time reading, once armed,
+// waits after it read the time until it is let go.
+type gatedClock struct {
+	fakeClock
+	armed   atomic.Bool
+	sampled chan struct{}
+	release chan struct{}
+}
+
+func (c *gatedClock) Boottime() uint64 {
+	v := c.fakeClock.Boottime()
+	if c.armed.CompareAndSwap(true, false) {
+		close(c.sampled)
+		<-c.release
+	}
+	return v
+}
+
+// testBudgetClockUnderLock: a read delayed after it read the boot clock
+// cannot rewind the bucket behind a newer read, so one interval refills it
+// once (N1 section 2.4).
+func testBudgetClockUnderLock(t *testing.T) {
+	clock := &gatedClock{fakeClock: fakeClock{boot: startBoot, real: startReal},
+		sampled: make(chan struct{}), release: make(chan struct{})}
+	be, err := New(Config{Store: &fakeStore{}, Binding: enrollment.Binding{Header: assignment.Header{Authority: testAuthority}},
+		Daemon: homegate.DaemonPin{Authority: testAuthority, Store: "ataniqd"}, BootID: testBoot,
+		Clock: clock, Epochs: &memEpochs{}, Activation: offState})
+	must(t, err)
+	for i := range ReadBudget {
+		if !be.takeRead() {
+			t.Fatalf("read %d of a full bucket refused", i+1)
+		}
+	}
+	var took atomic.Int64
+	take := func() {
+		if be.takeRead() {
+			took.Add(1)
+		}
+	}
+	// A reads the clock one interval on, then waits; B reads it two on.
+	clock.advance(ReadRefill, ReadRefill)
+	clock.armed.Store(true)
+	a := make(chan struct{})
+	go func() { take(); close(a) }()
+	<-clock.sampled
+	clock.advance(ReadRefill, ReadRefill)
+	b := make(chan struct{})
+	go func() { take(); close(b) }()
+	// B finishes first unless A holds the bucket while it reads the clock.
+	select {
+	case <-b:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(clock.release)
+	<-a
+	<-b
+	take()
+	if n := took.Load(); n != 2 {
+		t.Fatalf("%d reads in two intervals of an empty bucket, want 2", n)
+	}
 }

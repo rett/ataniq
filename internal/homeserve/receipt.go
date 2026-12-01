@@ -29,10 +29,12 @@ func FormatReceipt(r checkpoint.Receipt) string {
 var errReceiptText = errors.New("homeserve: fresh_receipt is not BODY.SIGNATURE in unpadded base64url")
 
 // ParseReceipt reads the fresh_receipt text back into the receipt. It accepts
-// only the exact form FormatReceipt writes.
+// only the exact form FormatReceipt writes. The base64 decoder skips CR and
+// LF even in strict mode, so a line break is refused before it decodes: no
+// second spelling of a receipt parses.
 func ParseReceipt(text string) (checkpoint.Receipt, error) {
 	body, sig, ok := strings.Cut(text, ".")
-	if !ok || body == "" || sig == "" || strings.Contains(sig, ".") {
+	if !ok || body == "" || sig == "" || strings.Contains(sig, ".") || strings.ContainsAny(text, "\r\n") {
 		return checkpoint.Receipt{}, errReceiptText
 	}
 	raw, err := base64.RawURLEncoding.Strict().DecodeString(body)

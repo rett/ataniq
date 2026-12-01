@@ -47,10 +47,12 @@ func (k *bucket) take(now uint64) bool {
 	return true
 }
 
-// takeRead draws one read from the backend's bucket.
+// takeRead draws one read from the backend's bucket. It reads the clock
+// under the bucket's lock, so the instants the bucket sees never go back: a
+// caller delayed after it read the clock cannot rewind the bucket behind a
+// newer one and have one interval refill it twice.
 func (b *Backend) takeRead() bool {
-	now := b.cfg.Clock.Boottime()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.bucket.take(now)
+	return b.bucket.take(b.cfg.Clock.Boottime())
 }
