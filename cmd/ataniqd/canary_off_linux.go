@@ -15,6 +15,10 @@ import (
 // canaryUsage is the part of the usage text that only a tagged build has.
 const canaryUsage = ""
 
+// canaryBuild reports whether this build has the ataniq_canary tag: it has
+// not. A build with the tag refuses run --managed (managed_flags_linux.go).
+const canaryBuild = false
+
 // canaryFlags are the flags of run that only a tagged build has.
 type canaryFlags struct{}
 

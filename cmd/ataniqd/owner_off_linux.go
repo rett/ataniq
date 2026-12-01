@@ -12,6 +12,11 @@ import (
 // owner_linux.go has the same names for a build with the ataniq_ownerchannel
 // tag.
 
+// ownerChannelBuild reports whether this build has the ataniq_ownerchannel
+// tag: it has not. A build with the tag refuses run --managed
+// (managed_flags_linux.go).
+const ownerChannelBuild = false
+
 // ownerFlags are the flags of run that only a build with the tag has.
 type ownerFlags struct{}
 
