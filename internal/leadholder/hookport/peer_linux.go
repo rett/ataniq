@@ -18,6 +18,17 @@
 // or write memory through that file where ptrace permissions, including the
 // host's Yama policy, allow it. The filter also leaves perf_event_open,
 // kcmp and signals to same-uid processes subject to host access controls.
+//
+// The holder makes no datagram or packet socket (L2): the port and its
+// identity probe are stream sockets, and Listen and ListenManaged, which make
+// them, are called before InstallFilter, which denies socket and connect.
+//
+// Snapshot.Bound is the first session the port saw (L6). Any admitted process
+// can claim that first binding (HP-9), so it is never the agent's session and
+// nothing may read it as one.
+//
+// A scratch holder opens its port with OpenScratch, on its own control group
+// (L4, SelfGroup), and ends it with the Attempt's Invalidate.
 package hookport
 
 import (
