@@ -52,6 +52,9 @@ type config struct {
 	// mode is what the flags of canary mode select. It is empty in a build
 	// without the ataniq_canary tag.
 	mode modeConfig
+	// managed is set, and nothing else is, by the managed command line
+	// (--managed --launch-dir DIR); every other member is then empty.
+	managed *managedConfig
 }
 
 // value is one string flag: it knows whether it was given, and refuses a second
@@ -143,11 +146,21 @@ func splitDash(args []string) (before, after []string, found bool) {
 	return args, nil, false
 }
 
-// parse reads the command line. The error is a usageError, a helpRequest or a
-// notScratch.
+// parse reads the command line. The error is a usageError, a helpRequest, a
+// notScratch or, for a line that carries the managed flag, a managedRefusal.
 func parse(args []string) (config, error) {
 	var cfg config
 	before, after, found := splitDash(args)
+	// The managed command line is not the scratch flag set's: it is looked
+	// for first, and a line that carries its flag is never read as anything
+	// else (managed_linux.go).
+	if hasManagedToken(before) {
+		m, err := parseManaged(before, found)
+		if err != nil {
+			return cfg, err
+		}
+		return config{managed: &m}, nil
+	}
 	p := newParser()
 	addModeFlags(p)
 	if err := p.fs.Parse(before); err != nil {

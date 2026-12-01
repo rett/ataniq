@@ -27,8 +27,10 @@ queries and updating its emulator.
 
 Three commands take part:
 
-- `ataniq-holder`, the holder. It refuses to run without `--scratch`; a build
-  with the `ataniq_canary` tag has a second mode, `--canary`, in place of it
+- `ataniq-holder`, the holder. It refuses to run without `--scratch`, except
+  for the one other command line it reads, `--managed --launch-dir DIR`, which
+  every build refuses (see [Managed mode](#managed-mode)); a build with the
+  `ataniq_canary` tag has a second mode, `--canary`, in place of `--scratch`
   (see [the canary slice guide](canary-slice.md)). In that mode only,
   `--record-dir DIR` records the agent's screens, window titles and OSC 7501
   payloads, raw, for the owner who makes fixtures by hand; DIR must be the
@@ -329,6 +331,36 @@ With its default folders, `ataniqd` uses `$XDG_STATE_HOME/ataniq` and
 folders lie inside them. Neither command uses the other's files: `ataniqd`
 reads nothing under `scratch`, and the `daemon.lock` and `control.sock` above
 are not its lock and not its socket.
+
+## Managed mode
+
+`ataniq-holder --managed --launch-dir DIR` is the command line the root
+launcher builds for the holder unit of a managed launch: exactly those three
+arguments, in that order, with the launch folder `DIR` as the working
+directory. No `--role`, `--epoch` or other flag goes with it, because the
+launch it serves comes from the record in `DIR`, never from a flag. Anything
+else with `--managed` (a fourth argument, `--` and a command, `--scratch`,
+`--canary`, `--record-dir`, `--inject`, `--daemon-lock`, `--managed=true`,
+`--launch-dir=DIR`) is refused as `managed-usage`, exit 2, and the refusal names
+no argument.
+
+`DIR` must be below the host layout's run folder of the instances, as
+`INSTANCE/holder/STEM`: `INSTANCE` is 16 lower-case hex digits and `STEM` is
+`ataniq-m2-` and 32 lower-case hex digits (the holder unit's name without
+`-holder.service`). Otherwise the holder refuses as `launch-dir`. Every host
+path comes from `internal/hostlayout`; none is written in the holder.
+
+No build starts a managed lead yet: there is no release path (no release
+descriptor, no signed go, no per-launch secret delivered to a holder). So the
+managed mode ends in a refusal in every build, `managed-not-ready`, exit 2,
+after one line on stderr. It takes no role lock, writes no state file or event
+log, makes no socket, opens no session, runs no sandbox start sequence and
+starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
+it reads anything (`managed-tag`).
+
+Not in this version: the state file and event log of a managed holder, the
+delivery of the per-launch secret and the service that needs it, the release
+descriptor and the go, the workload starter's frames, and a dev-local release.
 
 ## Input rules
 

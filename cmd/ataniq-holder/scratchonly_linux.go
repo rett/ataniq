@@ -3,9 +3,16 @@
 package main
 
 // This file is the counterpart, in a build without the ataniq_canary tag, of
-// canary_linux.go: the command knows --scratch only. The flags of canary mode
-// are not registered, so they are unknown flags, and nothing here can waive an
-// assertion or give the service a deliverer.
+// canary_linux.go: the command hosts a scratch agent (--scratch) and takes the
+// managed command line (--managed --launch-dir DIR), which it refuses
+// (managed_linux.go). The flags of canary mode are not registered, so they are
+// unknown flags, and nothing here can waive an assertion or give the service a
+// deliverer.
+
+// managedBuild is true in a build that reads the managed command line: it
+// checks the launch and then refuses it. The build with the ataniq_canary tag
+// sets it false and refuses the line before it reads anything.
+const managedBuild = true
 
 // versionSuffix follows the version in the line of --version: nothing.
 const versionSuffix = ""
@@ -13,8 +20,9 @@ const versionSuffix = ""
 // modeUsageText follows the usage text: nothing.
 const modeUsageText = ""
 
-// notScratchText is the refusal of a command line without --scratch.
-const notScratchText = "this build can host only a scratch agent (--scratch): the sandbox is not built"
+// notScratchText is the refusal of a command line without --scratch and
+// without --managed.
+const notScratchText = "this build can host only a scratch agent (--scratch), and --managed --launch-dir DIR is the one other line it takes, which it refuses: the sandbox is not built"
 
 // modeFlags, modeConfig and canaryDeps are empty: there is no other mode.
 type (

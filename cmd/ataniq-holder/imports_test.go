@@ -25,6 +25,7 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/cgroupsig",             // the holder's process host (leadholder/ptyhost) signals and kills its control group through this leaf, which imports only the standard library and golang.org/x/sys/unix.
 	"ataniq/internal/agentsession",          // D35: the holder codec uses the shared agent session types.
 	"ataniq/internal/agentsession/protocol", // D35: the holder parts use the shared protocol codec interface.
+	"ataniq/internal/hostlayout",            // the managed command line takes every host path from the layout (managed_linux.go).
 	"ataniq/internal/leadholder/buildid",
 	"ataniq/internal/leadholder/eventlog",
 	"ataniq/internal/leadholder/ptyhost",
@@ -34,7 +35,8 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/pack",     // D35: the registry supplies the carried pack names and their built-in identities.
 	"ataniq/internal/peercred", // the managed holder reads its one peer through the shared leaf (leadholder/serve).
 	"ataniq/internal/terminalconsole/sessionpane",
-	"ataniq/packs/holder", // D35: the command registers the built-in holder parts for its hello.
+	"ataniq/internal/unitid", // the managed command line checks the launch folder's stem as a holder unit name (managed_linux.go).
+	"ataniq/packs/holder",    // D35: the command registers the built-in holder parts for its hello.
 }
 
 // forbiddenRepoDep says why a package of this repository may never be a
