@@ -96,13 +96,19 @@ func bState(s Spec) State {
 	}
 }
 
-// bReady makes a start of each spec able to run. It is a no-op until the fake
-// has a start condition to meet.
-func bReady(f *Fake, specs ...Spec) {}
+// bReady places the go-file of each spec, so that a start of it can run.
+func bReady(t *testing.T, f *Fake, specs ...Spec) {
+	t.Helper()
+	for _, s := range specs {
+		if err := f.PlaceGoFile(s.GoFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func bStart(t *testing.T, f *Fake, s Spec) State {
 	t.Helper()
-	bReady(f, s)
+	bReady(t, f, s)
 	st, err := f.Start(context.Background(), s)
 	if err != nil {
 		t.Fatalf("Start %s: %v", s.Unit, err)
