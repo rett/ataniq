@@ -90,6 +90,9 @@ const (
 	CloseConnection CloseReason = "connection-ended"
 	CloseSecondConn CloseReason = "second-connection"
 	CloseNoTargets  CloseReason = "no-targets"
+	// CloseRefusals: the principal's counted refusals reached
+	// [Limits].RefusalsToClose within [Limits].RefusalSpan.
+	CloseRefusals CloseReason = "refusals"
 )
 
 // HoldReason says why the sends queued under a window epoch become held.
@@ -252,6 +255,18 @@ type Limits struct {
 	// MaxCommandIDs is how many admitted command IDs the package remembers
 	// per principal, the oldest dropped first. Default 4096.
 	MaxCommandIDs int
+	// StartRequestSpacing is the spacing of start requests on one target,
+	// across the desk. Default 2 minutes.
+	StartRequestSpacing time.Duration
+	// InterruptSpacing is the spacing of admitted interrupts on one target,
+	// across the desk. Default 5 seconds.
+	InterruptSpacing time.Duration
+	// RefusalsToClose is how many counted refusals within RefusalSpan close
+	// the window. Default 5.
+	RefusalsToClose int
+	// RefusalSpan is the span the refusals are counted in. Default 10
+	// minutes.
+	RefusalSpan time.Duration
 }
 
 // The defaults of [Limits].
@@ -265,12 +280,18 @@ const (
 	DefaultMaxViewTokens   = 16
 	DefaultStopsPerMinute  = 10
 	DefaultMaxCommandIDs   = 4096
+
+	DefaultStartRequestSpacing = 2 * time.Minute
+	DefaultInterruptSpacing    = 5 * time.Second
+	DefaultRefusalsToClose     = 5
+	DefaultRefusalSpan         = 10 * time.Minute
 )
 
 func (l Limits) withDefaults() (Limits, error) {
 	if l.IdleTimeout < 0 || l.AbsoluteTimeout < 0 || l.RequestTTL < 0 || l.RequestsPerHour < 0 ||
 		l.BrakePerHour < 0 || l.BrakePerTarget < 0 || l.MaxViewTokens < 0 || l.StopsPerMinute < 0 ||
-		l.MaxCommandIDs < 0 {
+		l.MaxCommandIDs < 0 || l.StartRequestSpacing < 0 || l.InterruptSpacing < 0 || l.RefusalsToClose < 0 ||
+		l.RefusalSpan < 0 {
 		return l, errNegativeLimits
 	}
 	if l.IdleTimeout == 0 {
@@ -299,6 +320,18 @@ func (l Limits) withDefaults() (Limits, error) {
 	}
 	if l.MaxCommandIDs == 0 {
 		l.MaxCommandIDs = DefaultMaxCommandIDs
+	}
+	if l.StartRequestSpacing == 0 {
+		l.StartRequestSpacing = DefaultStartRequestSpacing
+	}
+	if l.InterruptSpacing == 0 {
+		l.InterruptSpacing = DefaultInterruptSpacing
+	}
+	if l.RefusalsToClose == 0 {
+		l.RefusalsToClose = DefaultRefusalsToClose
+	}
+	if l.RefusalSpan == 0 {
+		l.RefusalSpan = DefaultRefusalSpan
 	}
 	return l, nil
 }

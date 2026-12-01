@@ -15,6 +15,10 @@ var digest = strings.Repeat("ab", 32)
 // allOps is a config that lets a window allow every operation.
 func allOps(c *Config) { c.Ops = []Op{OpStop, OpStart, OpSend, OpInterrupt} }
 
+// manyRefusals lifts the refusal count that closes a window, for a case that
+// refuses more than it is about.
+func manyRefusals(c *Config) { c.Limits.RefusalsToClose = 1000 }
+
 // windowOps is [rig.window] for the given operations.
 func (r *rig) windowOps(p Principal, conn ConnID, ops []Op, refs ...TargetRef) *Window {
 	r.t.Helper()
@@ -215,7 +219,7 @@ func init() {
 	// The same command ID with another target, launch, operation, payload
 	// digest or window epoch is a conflict, and nothing is written.
 	n4("ChangedBindingConflicts", func(t *testing.T) {
-		r := newRig(t)
+		r := newRig(t, manyRefusals)
 		conn := r.connect(deskP)
 		w := r.window(deskP, conn, ref("a", "L1"), ref("b", "L1"))
 		r.admitOK(deskP, conn, areq("cmd-1", w.Epoch, ref("a", "L1"), OpStop))
@@ -323,7 +327,7 @@ func init() {
 
 	// At most ten stops per principal in any minute; a refusal spends nothing.
 	n4("StopRateLimited", func(t *testing.T) {
-		r := newRig(t)
+		r := newRig(t, manyRefusals)
 		conn := r.connect(deskP)
 		conn2 := r.connect(otherP)
 		w := r.window(deskP, conn, ref("a", "L1"), ref("b", "L1"))
@@ -383,7 +387,7 @@ func init() {
 	// The checks run in their order, and each refusal writes and spends
 	// nothing.
 	n4("AdmitChecksInOrder", func(t *testing.T) {
-		r := newRig(t)
+		r := newRig(t, manyRefusals)
 		conn := r.connect(deskP)
 		r.rows.set(deskP, "b", "L1")
 		w := r.window(deskP, conn, ref("a", "L1"))

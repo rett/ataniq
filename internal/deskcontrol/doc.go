@@ -83,6 +83,21 @@
 // finds no window and moves nothing, and the reply is a receipt
 // ([Admission.Receipt]), never a refusal.
 //
+// # Refusals
+//
+// A refusal spends nothing: no rate, no command ID, no record, no idle move,
+// no event. It is counted, as a separate signal: the principal's own refusals
+// (a malformed request, a changed binding, a window, target or operation that
+// does not fit, the rate, and the daemon's own through [Desk.NoteRefusal]) of
+// the live control connection, while a window is open on it. Five of them
+// within ten minutes close the window ([CloseRefusals]), in the call of the
+// fifth, which still returns its own error. A refusal about the host (no home
+// session, a failing log, a lock, another connection) does not count. The
+// count belongs to the window: it starts at zero with a window, passes to a
+// renewal and ends with the window. [Desk.StartRequest] is the part of a
+// start request that this package decides: the window, the target at its
+// launch ID, the operation and one request per target per two minutes.
+//
 // # Lock and brake
 //
 // A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,

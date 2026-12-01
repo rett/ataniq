@@ -236,7 +236,8 @@ func (c *commands) put(id string, e commandEntry, limit int) {
 //     stop does not, so a stop is admitted with the home down, and records
 //     whatever session there is, possibly none;
 //  9. the rate: at most [Limits].StopsPerMinute stops per principal in any
-//     minute ([ErrRate]);
+//     minute, and one interrupt per target (across the desk) in each
+//     [Limits].InterruptSpacing ([ErrRate]);
 //  10. the [AdmissionLog] appends the record ([ErrJournal], wrapping the log's
 //     error).
 //
@@ -254,15 +255,18 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 	if ps != nil {
 		d.expire(ps)
 	}
+	// counted is a refusal that is the principal's own and counts toward the
+	// close of its window; the others are about the host, not the principal.
+	counted := func(err error) (Admission, error) { return Admission{}, d.refuse(ps, conn, err) }
 	if !req.valid() {
-		return Admission{}, ErrBadRequest
+		return counted(ErrBadRequest)
 	}
 	if ps != nil {
 		if e, ok := ps.cmds.get(req.CommandID); ok {
 			if e.bind == req.binding() {
 				return e.adm.clone(), ErrAlreadyAdmitted
 			}
-			return Admission{}, ErrCommandConflict
+			return counted(ErrCommandConflict)
 		}
 	}
 	switch {
@@ -273,26 +277,31 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 	}
 	w := ps.window
 	if w == nil || w.conn != conn || w.epoch != req.Epoch {
-		return Admission{}, ErrNoWindow
+		return counted(ErrNoWindow)
 	}
 	if held := w.holds(req.Ref.Target); held == nil || held.Launch != req.Ref.Launch {
-		return Admission{}, ErrTargetNotHeld
+		return counted(ErrTargetNotHeld)
 	}
 	if cur, ok := d.dir.Launch(p, req.Ref.Target); !ok || cur != req.Ref.Launch {
-		return Admission{}, ErrTargetNotHeld
+		return counted(ErrTargetNotHeld)
 	}
 	if !slices.Contains(w.ops, req.Op) {
-		return Admission{}, ErrOpNotAllowed
+		return counted(ErrOpNotAllowed)
 	}
 	session := d.home.Current().Session
 	if req.Op != OpStop && session == "" {
 		return Admission{}, ErrNoHomeSession
 	}
 	now := d.now()
-	if req.Op == OpStop {
+	switch req.Op {
+	case OpStop:
 		ps.stops = pruneBefore(ps.stops, now.Add(-time.Minute))
 		if len(ps.stops) >= d.lim.StopsPerMinute {
-			return Admission{}, ErrRate
+			return counted(ErrRate)
+		}
+	case OpInterrupt:
+		if d.soon(d.interruptLast, req.Ref.Target, now, d.lim.InterruptSpacing) {
+			return counted(ErrRate)
 		}
 	}
 	id, err := d.random(16)
@@ -312,8 +321,11 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 		return Admission{}, fmt.Errorf("%w: %w", ErrJournal, err)
 	}
 	d.seq++
-	if req.Op == OpStop {
+	switch req.Op {
+	case OpStop:
 		ps.stops = append(ps.stops, now)
+	case OpInterrupt:
+		d.interruptLast[req.Ref.Target] = now
 	}
 	adm := Admission{
 		Record:        rec,
@@ -321,4 +333,16 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 	}
 	ps.cmds.put(req.CommandID, commandEntry{bind: req.binding(), adm: adm.clone()}, d.lim.MaxCommandIDs)
 	return adm.clone(), nil
+}
+
+// soon reports whether the target t was entered in last less than spacing
+// ago, and forgets the entries that are older.
+func (d *Desk) soon(last map[Target]time.Time, t Target, now time.Time, spacing time.Duration) bool {
+	for k, at := range last {
+		if now.Sub(at) >= spacing {
+			delete(last, k)
+		}
+	}
+	_, soon := last[t]
+	return soon
 }

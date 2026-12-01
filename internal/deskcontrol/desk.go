@@ -96,6 +96,9 @@ type Desk struct {
 	pr    map[Principal]*principal
 	after []func()
 	seq   uint64
+	// startLast and interruptLast are the last start request and the last
+	// admitted interrupt of each target, across every principal.
+	startLast, interruptLast map[Target]time.Time
 }
 
 type principal struct {
@@ -138,6 +141,10 @@ type window struct {
 	idle     time.Time
 	absolute time.Time
 	effects  int
+	// refusals are the times of the principal's counted refusals under this
+	// window, within the refusal span. A renewal carries them to the window
+	// that replaces this one; a close drops them with the window.
+	refusals []time.Time
 }
 
 type request struct {
@@ -181,7 +188,7 @@ func New(cfg Config) (*Desk, error) {
 	return &Desk{
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
 		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
-		pr: map[Principal]*principal{},
+		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
 	}, nil
 }
 

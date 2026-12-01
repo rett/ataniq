@@ -269,6 +269,7 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		if old == nil || old.epoch != r.epoch || old.conn != r.conn {
 			return fail(VoidWindow)
 		}
+		w.refusals = old.refusals
 		// A target the window holds stays at the launch the window holds it
 		// at; the directory alone is not enough.
 		for _, t := range r.targets {
