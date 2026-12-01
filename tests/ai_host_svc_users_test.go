@@ -270,7 +270,10 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("AbsentSocketIsNoteUnlessRequired", svcUsersAbsentSocket)
 	t.Run("PolkitReadAnswerMatchesDigest", svcUsersPolkitReadAnswer)
 	t.Run("GlobalDropinIsANote", svcUsersGlobalDropinIsANote)
+	t.Run("FixturesRefusals", svcUsersFixturesRefusals)
+	t.Run("SelfTestCatchesBadCases", svcUsersSelfTestCatchesBadCases)
 	t.Run("TreeListing", svcUsersTreeListing)
+	t.Run("TreeListingIsJudged", svcUsersTreeListingIsJudged)
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
@@ -956,6 +959,153 @@ func svcUsersTreeListing(t *testing.T) {
 		}
 	}
 	svcUsersWant(t, lines, "unit l /etc/systemd/system/sockets.target.wants/ataniq-launcher.service -> ../ataniq-launcher.service")
+}
+
+// svcUsersCaseFiles writes a case folder with the given files.
+func svcUsersCaseFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// --fixtures takes a host.txt or a patch.txt, never both, never a link, and a
+// patch must apply: each line it removes matches the clean listing exactly once.
+func svcUsersFixturesRefusals(t *testing.T) {
+	svcUsersUnprivileged(t)
+	host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := t.TempDir()
+	real := filepath.Join(t.TempDir(), "host.txt")
+	if err := os.WriteFile(real, host, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(link, "host.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		dir  string
+		msg  string
+	}{
+		{"both", svcUsersCaseFiles(t, map[string]string{"host.txt": string(host), "patch.txt": "+ yama 2\n"}), "give host.txt or patch.txt, never both"},
+		{"neither", svcUsersCaseFiles(t, map[string]string{"expected.txt": "x\n"}), "the case has neither host.txt nor patch.txt"},
+		{"link", link, "host.txt is a link; a fixture file must be a regular file of its case"},
+		{"removes a line that is not there", svcUsersCaseFiles(t, map[string]string{"patch.txt": "- yama 7\n"}), "the line to remove matches clean/host.txt 0 times, not once: yama 7"},
+		{"neither plus nor minus", svcUsersCaseFiles(t, map[string]string{"patch.txt": "yama 7\n"}), "a patch line is neither - LINE nor + LINE: yama 7"},
+		{"a missing folder", filepath.Join(t.TempDir(), "none"), "--fixtures must name a folder"},
+	} {
+		out, code := svcUsersRun(t, "--self-test", "--fixtures", tc.dir)
+		if code != 2 || !strings.Contains(out, tc.msg) {
+			t.Errorf("%s: exit %d, want 2 and %q\n%s", tc.name, code, tc.msg, out)
+		}
+	}
+	// A patch with blank and # lines applies; it is applied in memory, so the
+	// folder holds nothing but its patch afterwards.
+	dir := svcUsersCaseFiles(t, map[string]string{"patch.txt": "# a comment\n\n- yama 2\n+ yama 3\n"})
+	out, code := svcUsersRun(t, "--self-test", "--fixtures", dir)
+	if code != 0 || !strings.Contains(out, "  | yama 3\n") || strings.Contains(out, "  | yama 2\n") {
+		t.Errorf("a patch: exit %d\n%s", code, out)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Errorf("the case folder holds %d entries after the run", len(ents))
+	}
+}
+
+// The self-test fails a case that is not what it says: a copy of the kit with
+// one bad case beside the clean one reports it, and exits 1.
+func svcUsersSelfTestCatchesBadCases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	work := t.TempDir()
+	script, err := os.ReadFile(filepath.Join(root(t), svcUsersScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "svc-users.sh"), script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(work, "self-test", "clean"), os.DirFS(filepath.Join(root(t), svcUsersDir, "self-test", "clean"))); err != nil {
+		t.Fatal(err)
+	}
+	run := func(extra map[string]string) (string, int) {
+		bad := filepath.Join(work, "self-test", "bad")
+		os.RemoveAll(bad)
+		if err := os.Mkdir(bad, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range extra {
+			if err := os.WriteFile(filepath.Join(bad, name), []byte(data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env := svcUsersEnv(t)
+		cmd := exec.Command(testShPath, filepath.Join(work, "svc-users.sh"), "--self-test")
+		cmd.Dir = work
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		svcUsersEmpty(t, env)
+		if err == nil {
+			return string(out), 0
+		}
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatal(err)
+		}
+		return string(out), exit.ExitCode()
+	}
+	if out, code := run(map[string]string{"patch.txt": "# no change\n", "expected.txt": "findings: 0; stops: 0\nresult: clean: the service-user layout holds on this host, as far as this check looks\nexit: 0\n"}); code != 0 {
+		t.Fatalf("a good case fails: exit %d\n%s", code, out)
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		msg   string
+	}{
+		{"a report that differs", map[string]string{"patch.txt": "- yama 2\n+ yama 1\n", "expected.txt": "findings: 0; stops: 0\nresult: clean: the service-user layout holds on this host, as far as this check looks\nexit: 0\n"}, "self-test: FAIL bad: the report differs from expected.txt"},
+		{"a word of args.txt that is not allowed", map[string]string{"patch.txt": "# no change\n", "args.txt": "--user agent\n", "expected.txt": "x\n"}, "self-test: FAIL bad: args.txt may hold only --require-sockets and --polkit-read SHA256"},
+		{"a polkit answer that is not a digest", map[string]string{"patch.txt": "# no change\n", "args.txt": "--polkit-read abc\n", "expected.txt": "x\n"}, "self-test: FAIL bad: args.txt may hold only"},
+		{"no expected.txt", map[string]string{"patch.txt": "# no change\n"}, "self-test: FAIL bad: expected.txt is missing"},
+		{"a patch that does not apply", map[string]string{"patch.txt": "- yama 9\n", "expected.txt": "x\n"}, "self-test: FAIL bad: the line to remove matches clean/host.txt 0 times"},
+	} {
+		out, code := run(tc.files)
+		if code != 1 || !strings.Contains(out, tc.msg) || strings.Contains(out, "self-test: ok, ") {
+			t.Errorf("%s: exit %d, want 1 and %q\n%s", tc.name, code, tc.msg, out)
+		}
+	}
+}
+
+// The listing the collector makes is one the judges read: a tree's listing,
+// saved as the host.txt of a case, is judged without a stop on its shape, and
+// what the tree holds is found.
+func svcUsersTreeListingIsJudged(t *testing.T) {
+	tr := newSvcUsersTree(t)
+	tr.fill()
+	out, _ := svcUsersListing(t, tr)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "host.txt"), []byte(out), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, code := svcUsersRun(t, "--self-test", "--fixtures", dir)
+	if code != 3 {
+		t.Errorf("exit %d, want 3 (the tree has a name that cannot be listed and a polkit rule to read)\n%s", code, report)
+	}
+	kinds := svcUsersKinds(report)
+	for _, bad := range []string{"ListingLineUnparsed", "ListingRecordMissing", "DuplicateName", "UnreadableInput"} {
+		if slices.Contains(kinds, bad) {
+			t.Errorf("the judges stop on the collector's listing: %s\n%s", bad, report)
+		}
+	}
+	for _, want := range []string{"BadEntryName", "PolkitManageUnitsGrant", "PolkitUnjudgedRuleStops", "M2UnitFileOnDisk", "M2Alias", "SymlinkedTrustRoot", "DigestMismatch", "ServiceAccountHasPassword", "InstanceFileWithoutIncarnation", "DeskSocketNotFromManager", "LingerOn"} {
+		if !slices.Contains(kinds, want) {
+			t.Errorf("the judgement of the tree lacks %s:\n%s", want, report)
+		}
+	}
 }
 
 // The password field of an account never reaches the output: only its class.
