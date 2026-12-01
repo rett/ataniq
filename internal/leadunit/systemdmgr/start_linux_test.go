@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -434,7 +435,7 @@ func TestStartFailuresAfterTheRequestAreLostReplies(t *testing.T) {
 		r := newRig(t)
 		r.start = h
 		st, err := r.m.Start(context.Background(), validSpec())
-		if !errors.Is(err, leadunit.ErrReplyLost) || st != (leadunit.State{}) {
+		if !errors.Is(err, leadunit.ErrReplyLost) || !reflect.DeepEqual(st, leadunit.State{}) {
 			t.Fatalf("%s: %+v %v", name, st, err)
 		}
 		if errors.Is(err, leadunit.ErrUnitExists) || errors.Is(err, leadunit.ErrUnavailable) {
@@ -475,7 +476,7 @@ func TestStartInspectionFailureAfterAcceptedJobIsALostReply(t *testing.T) {
 		r := newRig(t)
 		setup(r)
 		st, err := r.m.Start(context.Background(), validSpec())
-		if !errors.Is(err, leadunit.ErrReplyLost) || st != (leadunit.State{}) {
+		if !errors.Is(err, leadunit.ErrReplyLost) || !reflect.DeepEqual(st, leadunit.State{}) {
 			t.Fatalf("%s: %+v %v", name, st, err)
 		}
 		if n := len(r.run.recorded()); n != 2 {

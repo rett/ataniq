@@ -965,7 +965,7 @@ func TestFakeStartDelayWithinContext(t *testing.T) {
 	}
 	r.clock.Advance(5 * time.Second)
 	res := <-done
-	if res.err != nil || !res.st.Live() || res.st != r.inspect(unitA) {
+	if res.err != nil || !res.st.Live() || !reflect.DeepEqual(res.st, r.inspect(unitA)) {
 		t.Fatalf("got %+v, %v", res.st, res.err)
 	}
 	// A delay of 0 is no delay, and a failed start is not delayed.
@@ -1005,7 +1005,7 @@ func TestFakeLateStartAfterNotLoaded(t *testing.T) {
 	if err != nil || !st.Live() || !st.Ours || st.Epoch != 7 {
 		t.Fatalf("landing: %+v, %v", st, err)
 	}
-	if got := r.inspect(unitA); got != st {
+	if got := r.inspect(unitA); !reflect.DeepEqual(got, st) {
 		t.Fatalf("inspect %+v, landed %+v", got, st)
 	}
 	specs := r.fake.StartedSpecs()
