@@ -205,6 +205,14 @@ type Config struct {
 	// The first pre-start hello reads them once. A nil function advertises no packs.
 	PackIdentities func(buildid.Identity) ([]wire.PackIdentity, error)
 
+	// LaunchAuth, when set, makes the control socket require the daemon's
+	// proof under a per-launch secret before it serves anything, and makes the
+	// holder prove itself first (see LaunchAuth). Nil keeps the control socket
+	// as it is for a scratch or canary holder. New refuses a secret of the
+	// wrong size, an invalid binding, and a binding whose epoch or role is not
+	// Epoch or Lead.
+	LaunchAuth *LaunchAuth
+
 	// holderHello supplies the compiled build, packs and capabilities.
 	// Tests can substitute a different build or protocol range.
 	holderHello func() (wire.ControlHello, error)
@@ -382,6 +390,9 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("serve: Config.DaemonLock is required")
 	case cfg.Epoch == 0:
 		return nil, errors.New("serve: Config.Epoch must not be 0")
+	}
+	if err := cfg.checkLaunchAuth(); err != nil {
+		return nil, err
 	}
 	// The welcome the service will send must encode: this checks the lead,
 	// the runtime and the version before any socket exists.

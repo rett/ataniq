@@ -3,7 +3,10 @@
 package serve
 
 import (
+	"bytes"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 
@@ -66,6 +69,179 @@ func (s *Server) preStart(conn net.Conn, reader *wire.Reader, offer wire.Control
 		return
 	}
 	spec, err := wire.NegotiateLaunch(offer.Range, &h, s.cfg.Launch, f.Payload)
+	if err != nil {
+		s.controlRefusal(conn, err)
+		return
+	}
+	if spec.Epoch != s.cfg.Epoch {
+		s.count(cntControlEpoch)
+		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "wrong-epoch"})
+		s.respond(conn, refusal(wire.CodeWrongEpoch, "the request is for another epoch"))
+		return
+	}
+	// Agreement on these bytes does not authorize starting an agent.
+	s.respond(conn, wire.Response{OK: true})
+}
+
+// cntControlAuth counts the control connections that the launch authentication
+// refused, for any reason.
+const cntControlAuth = "control_refused_auth"
+
+// LaunchAuth is what makes a holder prove itself and require the daemon's
+// proof on its control socket (wire.LaunchAuthVersion). Without it the holder
+// is as it was: a legacy request or a v2 exchange is served, and an
+// authenticated offer is refused as unavailable. A holder started by a daemon
+// that has a per-launch secret has one; nothing else sets it yet.
+type LaunchAuth struct {
+	// Binding is what this launch is bound to. Its Role must be Config.Lead and
+	// its Epoch Config.Epoch. An offer for any other binding is refused before
+	// the holder says anything.
+	Binding wire.LaunchBinding
+	// Secret is the per-launch secret: exactly wire.LaunchAuthSecretSize bytes,
+	// not all zero. It is never logged, counted or put in an answer.
+	Secret []byte
+	// Nonce is where the holder's nonce comes from; nil means crypto/rand.
+	Nonce io.Reader
+}
+
+// String and GoString keep the secret out of anything that formats a
+// LaunchAuth, a Config that holds one included.
+func (a LaunchAuth) String() string   { return "serve.LaunchAuth{redacted}" }
+func (a LaunchAuth) GoString() string { return a.String() }
+
+// checkLaunchAuth validates Config.LaunchAuth before any socket exists, and
+// replaces it with a private copy, so that the caller's slice is not shared. A
+// nil LaunchAuth is valid. No error text holds the secret.
+func (c *Config) checkLaunchAuth() error {
+	if c.LaunchAuth == nil {
+		return nil
+	}
+	a := *c.LaunchAuth
+	if err := wire.CheckLaunchAuthSecret(a.Secret); err != nil {
+		return fmt.Errorf("serve: Config.LaunchAuth.Secret: %w", err)
+	}
+	if err := a.Binding.Validate(); err != nil {
+		return fmt.Errorf("serve: Config.LaunchAuth.Binding: %w", err)
+	}
+	if a.Binding.Epoch != c.Epoch {
+		return errors.New("serve: Config.LaunchAuth.Binding.Epoch is not Config.Epoch")
+	}
+	if a.Binding.Role != c.Lead {
+		return errors.New("serve: Config.LaunchAuth.Binding.Role is not Config.Lead")
+	}
+	a.Secret = bytes.Clone(a.Secret)
+	c.LaunchAuth = &a
+	return nil
+}
+
+// launchAuthRefusal answers and counts a refusal of the authentication, with
+// an event that carries the reason and nothing else.
+func (s *Server) launchAuthRefusal(conn net.Conn, code wire.NegotiationRefusal) {
+	s.count(cntControlAuth)
+	s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: string(code)})
+	s.respond(conn, wire.Response{Code: string(code)})
+}
+
+// launchAuthClosed counts and logs a connection that ended, or sent a frame
+// the reader refuses, before the exchange was done. Nothing is answered: there
+// is no one to read it, or no frame to answer.
+func (s *Server) launchAuthClosed(err error) {
+	s.count(cntControlAuth)
+	reason := "control-bad-frame"
+	if errors.Is(err, io.EOF) {
+		reason = "launch-auth-closed"
+	}
+	s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: reason})
+}
+
+// launchAuth runs a control connection whose first frame was an authenticated
+// offer, or any first frame while the holder has a LaunchAuth. offer is the
+// decoded authenticated offer, or nil when the first frame was something else.
+//
+//  1. Without a LaunchAuth the offer is refused: launch-auth-unavailable.
+//  2. With one, anything but an authenticated offer is refused
+//     (launch-auth-required) and nothing is dispatched.
+//  3. The offer must include version 3 and carry exactly this holder's
+//     binding; otherwise it is refused (no-common-version, launch-binding-mismatch) and
+//     the holder says nothing else.
+//  4. The holder draws its nonce and sends its hello with its MAC. A failure
+//     to draw is refused and no hello is sent.
+//  5. It reads exactly one frame, which must be the daemon's proof. Anything
+//     else, or a proof that does not verify, is refused (launch-auth-failed)
+//     and the connection ends without a spec being read.
+//  6. After a proof that verifies it accepts exactly one more frame: the spec,
+//     or one legacy request.
+//
+// The whole exchange is inside the deadline controlExchange set. The secret,
+// the nonces and the MACs never reach a log, an event, an error or an answer.
+func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.LaunchAuthOffer) {
+	la := s.cfg.LaunchAuth
+	if la == nil {
+		s.launchAuthRefusal(conn, wire.RefuseAuthUnavailable)
+		return
+	}
+	if offer == nil {
+		s.launchAuthRefusal(conn, wire.RefuseAuthRequired)
+		return
+	}
+	if !offer.Offers() {
+		s.launchAuthRefusal(conn, wire.RefuseNoVersion)
+		return
+	}
+	if offer.Binding != la.Binding {
+		s.launchAuthRefusal(conn, wire.RefuseBindingMismatch)
+		return
+	}
+	nonce := make([]byte, wire.LaunchAuthNonceSize)
+	src := la.Nonce
+	if src == nil {
+		src = rand.Reader
+	}
+	if _, err := io.ReadFull(src, nonce); err != nil {
+		s.launchAuthRefusal(conn, wire.RefuseAuthFailed)
+		return
+	}
+	h, err := s.cfg.holderHello()
+	if err != nil {
+		s.controlRefusal(conn, err)
+		return
+	}
+	h.SpecDigest = s.cfg.Launch.SpecDigest
+	hello, err := wire.SealLaunchAuthHello(la.Secret, *offer, h, nonce)
+	if err != nil {
+		// An all-zero draw, or a hello that cannot encode.
+		s.launchAuthRefusal(conn, wire.RefuseAuthFailed)
+		return
+	}
+	p, err := wire.EncodeLaunchAuthHello(hello)
+	if err != nil {
+		s.launchAuthRefusal(conn, wire.RefuseAuthFailed)
+		return
+	}
+	if wire.Write(conn, wire.ControlResponses, wire.TypeResponse, p) != nil {
+		return
+	}
+	f, err := reader.Next()
+	if err != nil {
+		s.launchAuthClosed(err)
+		return
+	}
+	proof, err := wire.DecodeLaunchAuthProof(f.Payload)
+	if err != nil || wire.VerifyLaunchAuthProof(la.Secret, *offer, hello, proof) != nil {
+		s.launchAuthRefusal(conn, wire.RefuseAuthFailed)
+		return
+	}
+	// The daemon is proven. One more frame: a legacy request, or the spec.
+	f, err = reader.Next()
+	if err != nil {
+		s.launchAuthClosed(err)
+		return
+	}
+	if req, rerr := wire.DecodeRequest(f.Payload); rerr == nil {
+		s.respond(conn, s.dispatch(req))
+		return
+	}
+	spec, err := wire.NegotiateLaunchAuth(offer.Range, &hello, s.cfg.Launch, f.Payload)
 	if err != nil {
 		s.controlRefusal(conn, err)
 		return
