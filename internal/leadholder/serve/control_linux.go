@@ -15,6 +15,10 @@ import (
 // handleControl admits one daemon connection for a legacy command or a
 // pre-start exchange. Both consume the same bounded control slots.
 func (s *Server) handleControl(conn *net.UnixConn) {
+	if s.enrolled != nil {
+		s.serveEnrolledControl(conn)
+		return
+	}
 	cred, err := s.cfg.PeerCred(conn)
 	if err != nil || cred.UID != s.uid {
 		s.count(cntControlPeer)
@@ -27,6 +31,27 @@ func (s *Server) handleControl(conn *net.UnixConn) {
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "control-peer-" + code, ClientPID: cred.PID})
 		return
 	}
+	s.controlSlot(conn)
+}
+
+// serveEnrolledControl is the control connection of a managed holder: the peer
+// must be the enrolled daemon (admitEnrolled), decided before a byte is read
+// and before a slot is taken. Every admitted connection then goes through the
+// authenticated exchange, since a managed holder always has a LaunchAuth. The
+// scratch seams (PeerCred, PidfdPID) and the lock file are not used.
+func (s *Server) serveEnrolledControl(conn net.Conn) {
+	pid, code, ok := s.admitEnrolled(conn)
+	if !ok {
+		s.count(cntControlPeer)
+		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "control-peer-" + code, ClientPID: pid})
+		return
+	}
+	s.controlSlot(conn)
+}
+
+// controlSlot takes one of the bounded control slots for an admitted peer and
+// runs the exchange in it.
+func (s *Server) controlSlot(conn net.Conn) {
 	s.mu.Lock()
 	busy := s.controlBusy >= maxControlConns
 	if !busy {
