@@ -471,7 +471,9 @@ func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.
 // RaiseRequest raises the card of a window or renewal request that the desk
 // took ([deskcontrol.Desk.Request] and its renewal): a card with its own id,
 // the short code the desk drew (the one the console shows), the desk's
-// connection and the request's targets, ending with the request. It refuses,
+// connection and the request's targets, ending with the request. info names
+// the request (its ID and connection); every value the card shows is read
+// from the desk's pending request of that ID. It refuses,
 // leaving no card now or later, when no seat is reachable, the principal is
 // not a desk of the host, the request is not the principal's pending one any
 // longer (or the service saw it end), a target or a launch cannot be named,
@@ -491,6 +493,11 @@ func (s *ControlCards) RaiseRequest(info deskcontrol.RequestInfo) (CardRef, erro
 	if st.Pending == nil || st.Pending.ID != info.ID || !st.HasConn || st.Conn != info.Conn {
 		return CardRef{}, ErrRequestNotPending
 	}
+	// The card is built from the desk's own copy of the request, the one its
+	// decision installs by ID, never from the caller's: a copy with other
+	// operations, targets, code or connection would show a card that is not
+	// what the approval commits.
+	info = *st.Pending
 	now := s.cfg.Now()
 	id, err := s.cardID()
 	if err != nil {
