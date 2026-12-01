@@ -29,11 +29,33 @@ type guardedDaemon struct {
 	check func(string) error
 	// refused, when not nil, is told the fixed code of each refusal.
 	refused func(code string)
+	// ctl holds the seat journal's hooks of the control cards' decisions and
+	// acts (see controljournal.go). Without it, as in a guard that
+	// newGuardedDaemon made and nothing attached to, no control decision is
+	// relayed: the seat never relays a control decision it did not journal.
+	ctl *controlHook
 }
 
 // newGuardedDaemon puts d behind the guard of the state folder dir.
 func newGuardedDaemon(d seatapp.Daemon, dir string, refused func(string)) guardedDaemon {
 	return guardedDaemon{Daemon: d, dir: dir, check: decisionguard.Check, refused: refused}
+}
+
+// withControlJournal returns the guard with the journal's hooks for the
+// gate's control cards attached: one wrapper stays between the app and the
+// link, so every optional port the app asks for passes through it once.
+func (g guardedDaemon) withControlJournal(h *controlHook) guardedDaemon {
+	g.ctl = h
+	return g
+}
+
+// refuse is the refusal for the journal's code: the code is logged through
+// the same logger as the guard's, and nothing is sent.
+func (g guardedDaemon) refuse(code string) error {
+	if g.refused != nil {
+		g.refused(code)
+	}
+	return refusal(code)
 }
 
 // allowed asks the guard. Any error refuses: one that is not the package's
@@ -62,6 +84,11 @@ func (g guardedDaemon) Offer(id, bindingSHA256 string, r seatapp.Reading, now ti
 	if g.check(g.dir) != nil {
 		return seatapp.Offer{Inhibited: true}
 	}
+	// A control card is offered no decision while its decision could not be
+	// journaled.
+	if isControlID(id) && g.ctl.code() != "" {
+		return seatapp.Offer{Inhibited: true}
+	}
 	return g.Daemon.Offer(id, bindingSHA256, r, now)
 }
 
@@ -70,6 +97,9 @@ func (g guardedDaemon) Offer(id, bindingSHA256 string, r seatapp.Reading, now ti
 func (g guardedDaemon) DecideChallenge(ctx context.Context, r seatapp.DecideChallengeRequest) (seatapp.DecideChallenge, error) {
 	if err := g.allowed(); err != nil {
 		return seatapp.DecideChallenge{}, err
+	}
+	if isControlID(r.ID) {
+		return g.ctl.challenge(g, ctx, r)
 	}
 	return g.Daemon.DecideChallenge(ctx, r)
 }
@@ -83,13 +113,22 @@ func (g guardedDaemon) Decide(ctx context.Context, r seatapp.DecideRequest) (sea
 		g.DropChallenge(r.ChallengeID)
 		return seatapp.DecideResult{}, err
 	}
+	if isControlID(r.Frame.ID) {
+		return g.ctl.decide(g, ctx, r)
+	}
 	return g.Daemon.Decide(ctx, r)
 }
 
-// DropChallenge passes the drop on to a daemon port that keeps room for
-// challenges (seatapp.ChallengeDropper), and does nothing for one that does
-// not.
+// DropChallenge forgets the journal's pending entry of the challenge, and
+// passes the drop on to a daemon port that keeps room for challenges
+// (seatapp.ChallengeDropper), and does nothing more for one that does not.
 func (g guardedDaemon) DropChallenge(id string) {
+	g.ctl.forget(id)
+	g.innerDrop(id)
+}
+
+// innerDrop passes a drop to the daemon port alone.
+func (g guardedDaemon) innerDrop(id string) {
 	if d, ok := g.Daemon.(seatapp.ChallengeDropper); ok && id != "" {
 		d.DropChallenge(id)
 	}
@@ -161,7 +200,48 @@ func (g guardedDaemon) Chat(ctx context.Context, c seatapp.ChatCall) (seatapp.Ch
 	return seatapp.ChatView{}, seatapp.ErrNotOffered
 }
 
+// ControlOffered reports the connected link's offer, and is false for a
+// daemon port that has no control cards: then the app shows no banner, no
+// desk page and no control card. The reads of the control port decide
+// nothing and are not guarded.
+func (g guardedDaemon) ControlOffered() bool {
+	d, ok := g.Daemon.(seatapp.Control)
+	return ok && d.ControlOffered()
+}
+
+// ControlState passes the read of where the desks stand through.
+func (g guardedDaemon) ControlState(ctx context.Context) (seatapp.ControlState, error) {
+	if d, ok := g.Daemon.(seatapp.Control); ok {
+		return d.ControlState(ctx)
+	}
+	return seatapp.ControlState{}, seatapp.ErrNotOffered
+}
+
+// ControlCard passes the read of one control card through.
+func (g guardedDaemon) ControlCard(ctx context.Context, id string) (seatapp.ControlCard, error) {
+	if d, ok := g.Daemon.(seatapp.Control); ok {
+		return d.ControlCard(ctx, id)
+	}
+	return seatapp.ControlCard{}, seatapp.ErrNotOffered
+}
+
+// ControlAct passes one of the seat's own acts on a desk through, with no
+// decision guard: each act only lowers what a desk can do (a close, a lock,
+// the brake back on), and an unlock only raises a card that is then decided
+// like any card, so lowering never depends on the guard or on the journal.
+// The act is journaled after it, when the journal is usable.
+func (g guardedDaemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (seatapp.ControlActResult, error) {
+	d, ok := g.Daemon.(seatapp.Control)
+	if !ok {
+		return seatapp.ControlActResult{}, seatapp.ErrNotOffered
+	}
+	res, err := d.ControlAct(ctx, a)
+	g.ctl.act(a, res, err)
+	return res, err
+}
+
 var (
+	_ seatapp.Control     = guardedDaemon{}
 	_ seatlink.WatchPort  = guardedDaemon{}
 	_ seatapp.Watcher     = guardedDaemon{}
 	_ seatapp.ChatWatcher = guardedDaemon{}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/seatapp"
 )
 
 // fakeClock is the journal's and the hooks' clock: each reading is one second
@@ -541,6 +543,38 @@ func testDamageRefusesOpen(t *testing.T) {
 	mustOpen(t, dir, journalOptions{}).Close()
 	if !bytes.Equal(readJournal(t, dir), good) {
 		t.Error("a good file was changed by the open")
+	}
+	// A refused open makes control decisions refuse with seat-journal-unusable,
+	// and Qargi decisions still relay.
+	for name, data := range cases {
+		dir := writeFile(t, data)
+		var logged []string
+		j, closeJ := openRunJournal(dir, journalOptions{}, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
+		if j.status() != codeJournalUnusable || len(logged) != 1 || !strings.Contains(logged[0], codeJournalUnusable) {
+			t.Errorf("%s: status %q, logged %q", name, j.status(), logged)
+		}
+		if strings.Contains(logged[0], dir) {
+			t.Errorf("%s: the log line holds the path", name)
+		}
+		r := newRig(t)
+		r.attach(j, r.gate)
+		g := golden(t, controlcard.KindWindow)
+		r.show(g)
+		if o := r.g.Offer(g.card.ID, g.sha, seatapp.Reading{}, r.cur); !o.Inhibited {
+			t.Errorf("%s: a control card is offered a decision", name)
+		}
+		_, err := r.g.DecideChallenge(context.Background(), r.tapReq(g, true))
+		wantInhibited(t, name+": the challenge", err, codeJournalUnusable)
+		if _, err := r.g.DecideChallenge(context.Background(), seatapp.DecideChallengeRequest{ID: "ap-20261128-0001"}); err != nil {
+			t.Errorf("%s: a Qargi decision was refused: %v", name, err)
+		}
+		if c, _, _ := r.inner.counts(); c != 1 {
+			t.Errorf("%s: %d challenges relayed, want the Qargi one", name, c)
+		}
+		closeJ()
+		if !bytes.Equal(readJournal(t, dir), data) {
+			t.Errorf("%s: the file changed", name)
+		}
 	}
 	// A damaged byte that is only in a torn tail is not damage, but one before
 	// the last newline is.

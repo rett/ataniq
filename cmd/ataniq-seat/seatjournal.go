@@ -770,3 +770,17 @@ func openJournalFile(df *os.File, flags int, mode uint32, lock bool) (*os.File, 
 	}
 	return f, nil
 }
+
+// journalReason is the fixed reason a refused open is logged with: a word
+// of the refusal, never a path or a byte of the file.
+func journalReason(err error) string {
+	var oe *openError
+	var de *damageError
+	switch {
+	case errors.As(err, &oe):
+		return oe.reason
+	case errors.As(err, &de):
+		return "the file is damaged (" + de.why + ")"
+	}
+	return errOpenIO.reason
+}
