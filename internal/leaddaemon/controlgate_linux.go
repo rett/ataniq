@@ -731,8 +731,8 @@ func (s *ControlCards) isTombed(id deskcontrol.RequestID) bool {
 }
 
 // Observe is the desk's sink, or one branch of it: the events that end a
-// request, close a window, lock or unlock a desk withdraw the cards that rest
-// on them, and the brake, a second connection and a lock from the desk are
+// request, close, renew or narrow a window, lock or unlock a desk withdraw the
+// cards that rest on them, and the brake, a second connection and a lock from the desk are
 // queued as notices. It may run at the same time as anything else.
 func (s *ControlCards) Observe(ev deskcontrol.Event) {
 	var lead controlcard.Lead
@@ -757,6 +757,20 @@ func (s *ControlCards) Observe(ev deskcontrol.Event) {
 	case deskcontrol.EventOpened, deskcontrol.EventRenewed:
 		s.tombLocked(ev.Request)
 		end(func(h *heldCard) bool { return h.request == ev.Request }, cgApproved)
+		if ev.Kind == deskcontrol.EventRenewed {
+			// The renewal replaced the window: a start or renew card of an
+			// older epoch rests on a window that is gone (N4 2.3).
+			end(func(h *heldCard) bool {
+				return same(h) && h.epoch != ev.Epoch && (h.card.Kind == controlcard.KindStart || h.card.Kind == controlcard.KindRenew)
+			}, cgWithdrawn)
+		}
+	case deskcontrol.EventTargetDropped:
+		// A start card does not say which of the window's targets it starts,
+		// so a drop of any target of the window withdraws the start card of
+		// that window: the owner asks again for a lead that is still held.
+		end(func(h *heldCard) bool {
+			return same(h) && h.epoch == ev.Epoch && h.card.Kind == controlcard.KindStart
+		}, cgWithdrawn)
 	case deskcontrol.EventDenied:
 		s.tombLocked(ev.Request)
 		end(func(h *heldCard) bool { return h.request == ev.Request }, cgDenied)

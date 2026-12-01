@@ -21,8 +21,8 @@ import (
 // which verifies the owner's passkey assertion over it in the steps and with
 // the burn rule of the owner channel's seat decision (ownerchannel
 // SeatChallenge and SeatDecide), and then commits it into the desk's control
-// state, rechecked there (deskcontrol's Decide, Unlock) or by the start's
-// own decider. A decision whose commit the desk voids has no effect, and the
+// state, rechecked there (deskcontrol's Decide, Unlock) or, for a start, at
+// the window's epoch and then by the start's own decider. A decision whose commit the desk voids has no effect, and the
 // card is void.
 
 // errOtherCredential is the cause of an assertion made by another credential
@@ -259,6 +259,12 @@ func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
 		}
 		return "the desk is unlocked and its brake is back on", nil
 	case controlcard.KindStart:
+		// The card rests on the window it was raised under: a window that
+		// closed or was renewed since, heard by the service or not, makes
+		// the decision void, and the decider is not called.
+		if w := s.cfg.Desk.State(h.principal).Window; w == nil || w.Epoch != h.epoch {
+			return "", deskcontrol.ErrNoWindow
+		}
 		d, err := h.card.SeatStartDecision(s.cfg.Now())
 		if err != nil {
 			return "", err

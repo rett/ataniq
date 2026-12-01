@@ -53,4 +53,82 @@ func init() {
 			t.Fatalf("the window %+v", w)
 		}
 	})
+
+	// A start card rests on its window's epoch: a renewal that replaces the
+	// window, or a drop of a target of the window, withdraws it, and a
+	// decision whose commit finds the window at another epoch is void. In
+	// none of them is the decider called.
+	cgCase("StartCardEndsWithItsEpoch", func(t *testing.T) {
+		calls := 0
+		decider := func(bool, controlcard.Decision) error { calls++; return nil }
+		// The renewal, heard.
+		r := newCGRig(t)
+		r.seatUp()
+		conn, epoch := r.openWindow(cgOwner, "tools", "web")
+		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), decider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := r.digest(ref.ID)
+		ch, code := r.challenge(ref.ID, d, "approve")
+		if code != "" {
+			t.Fatal(code)
+		}
+		renew, err := r.desk.RenewRequest(cgOwner, conn, deskcontrol.RenewRequest{Nonce: cgNonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.desk.Decide(renew.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.showState(ref.ID); got != "withdrawn" {
+			t.Fatalf("after the renewal the start card is %s", got)
+		}
+		if _, code := r.decide(ch.ChallengeID, ref.ID, d, "approve", cgSign(t, r.phone, ch.Challenge)); code != "approval-void" {
+			t.Fatalf("a decision after the renewal: %s", code)
+		}
+		// The drop of another target of the window.
+		ref, err = r.svc.RaiseStart(cgOwner, conn, r.desk.State(cgOwner).Window.Epoch, cgNonce, cgStartBlock(), decider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.rows.set("web", "L9")
+		r.desk.LaunchChanged("web", "L9")
+		if w := r.desk.State(cgOwner).Window; w == nil || len(w.Targets) != 1 {
+			t.Fatalf("the window after the drop %+v", w)
+		}
+		if got := r.showState(ref.ID); got != "withdrawn" {
+			t.Fatalf("after the drop the start card is %s", got)
+		}
+		// The renewal, unheard by the service: the commit finds the window
+		// at another epoch.
+		r2 := newCGRig(t)
+		r2.seatUp()
+		conn2, epoch2 := r2.openWindow(cgOwner, "tools")
+		ref2, err := r2.svc.RaiseStart(cgOwner, conn2, epoch2, cgNonce, cgStartBlock(), decider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d2 := r2.digest(ref2.ID)
+		ch2, _ := r2.challenge(ref2.ID, d2, "approve")
+		r2.mu.Lock()
+		r2.fanout = func(deskcontrol.Event) {}
+		r2.mu.Unlock()
+		renew2, err := r2.desk.RenewRequest(cgOwner, conn2, deskcontrol.RenewRequest{Nonce: cgNonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r2.desk.Decide(renew2.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := r2.decide(ch2.ChallengeID, ref2.ID, d2, "approve", cgSign(t, r2.phone, ch2.Challenge)); code != "approval-void" {
+			t.Fatalf("a decision whose window was renewed unheard: %s", code)
+		}
+		if got := r2.showState(ref2.ID); got != "void" {
+			t.Fatalf("the start card is %s", got)
+		}
+		if calls != 0 {
+			t.Fatalf("the decider was called %d times", calls)
+		}
+	})
 }
