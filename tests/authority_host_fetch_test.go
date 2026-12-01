@@ -99,7 +99,11 @@ echo active >"$CTL/state"
 show active running
 CREDENTIALS_DIRECTORY=$CTL/cred
 export CREDENTIALS_DIRECTORY
-"$@" <&0 &
+# A background command of a shell without job control gets /dev/null as
+# its stdin before its own redirections (POSIX; dash does this, bash does
+# not), so <&0 would read /dev/null: keep the real stdin on fd 3 first.
+exec 3<&0
+"$@" <&3 3<&- &
 m=$!
 echo "$m" >"$CTL/main.pid"
 # ctl/unit-life: the unit ends after that many seconds, its gate still
