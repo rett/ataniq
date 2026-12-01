@@ -123,7 +123,9 @@ type Project struct {
 	// Name is the project's name.
 	Name string
 	// Stale tells that the project's home could not be refreshed, so that the
-	// project is what the last good read of the home showed.
+	// project is what the last good read of the home showed, or that the
+	// home's daemon answered with this row marked stale: taken from its
+	// registry, not confirmed by the home.
 	Stale bool
 	// HasLead tells whether the daemon listed a lead for the project. A
 	// project can be here for its coordinators alone.

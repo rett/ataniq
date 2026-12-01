@@ -298,6 +298,27 @@ func TestCF02Client(t *testing.T) {
 		}
 	})
 
+	// N1 2.8: a home whose daemon answers, with registry rows it could not
+	// confirm against the home, shows them stale. That is a successful list,
+	// told apart from a failed connection.
+	t.Run("StaleRowsOfAnAnsweringHomeStayStale", func(t *testing.T) {
+		stale := newRow(homeA, "alpha", "Lead", 7, true)
+		stale.Stale, stale.StaleReason = true, "home-down"
+		fresh := newRow(homeA, "beta", "Lead", 3, true)
+		f := &fakeHome{authority: homeA, rows: []clientapi.DirectoryRow{stale, fresh}}
+		r, _ := readHome(t, f)
+		v := mustView(t, r)
+		if len(v.Projects) != 2 || !v.Projects[0].Stale || v.Projects[1].Stale || len(v.OfflineHomes) != 0 || v.Homes[0].Offline {
+			t.Fatalf("a stale row of an answering home = %+v", v)
+		}
+		// The mark is read again with each answer: a refreshed row is fresh.
+		f.rows[0].Stale, f.rows[0].StaleReason = false, ""
+		r, _ = readHome(t, f)
+		if v = mustView(t, r); v.Projects[0].Stale || v.Projects[1].Stale {
+			t.Fatalf("a confirmed row is still stale: %+v", v.Projects)
+		}
+	})
+
 	t.Run("NoV1Fallback", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

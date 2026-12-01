@@ -150,7 +150,9 @@ func directoryAuthority(target string) (string, bool) {
 	return rest[:at], true
 }
 
-// buildManagedView turns the capabilities and rows of one home into a view.
+// buildManagedView turns the capabilities and rows of one home into a view. A
+// row the daemon marks Stale (taken from its registry while the home is down)
+// stays a Stale project: a fallback row is shown, and shown as not confirmed.
 // It reports false for an answer that contradicts itself.
 func buildManagedView(authority, dir string, caps clientapi.TargetCapabilities, rows []clientapi.DirectoryRow) (View, bool) {
 	if len(caps) != len(rows)+1 {
@@ -193,7 +195,7 @@ func buildManagedView(authority, dir string, caps clientapi.TargetCapabilities, 
 		}
 		v.Projects = append(v.Projects, Project{
 			HomeID: home.ID, ID: idOf("project", authority, row.ProjectID), Name: clean(row.DisplayName),
-			HasLead: true, Lead: lead,
+			HasLead: true, Lead: lead, Stale: row.Stale,
 		})
 	}
 	v.LeftOut = v.Homes[0].LeftOut

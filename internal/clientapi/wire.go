@@ -621,7 +621,10 @@ func pairedSurrogates(raw []byte) bool {
 // waiver; a release daemon never sets it. A client that shows a daemon's state
 // shows it whenever it is present and cannot hide it. A client that decodes
 // the member decodes it strictly: a member that is malformed in any way fails
-// the whole call, so a malformed banner is never dropped. The waiver's reason
+// the whole call, so a malformed banner is never dropped. [Client] does that
+// for the hello and status results: it refuses a result whose member is null,
+// not an object, spelled in another case or present twice before it decodes
+// the result, as a plain decode of a result would drop the member on a null. The waiver's reason
 // text is not on the wire; it is in the daemon's log line only.
 //
 // The methods are on this type and never on the two results: the console's
@@ -770,6 +773,51 @@ func (d *DevLaunch) UnmarshalJSON(raw []byte) error {
 	}
 	*d = v
 	return nil
+}
+
+// errDevLaunchMember is the fixed text of a refusal of the member as a member
+// of its result, before the member itself is read.
+var errDevLaunchMember = errors.New("clientapi: dev_launch: expected the member absent, or present once, spelled exactly, holding an object")
+
+// devLaunchMemberOK checks the `dev_launch` member of a hello or status result,
+// raw, on the result as a whole, which [DevLaunch.UnmarshalJSON] cannot do: it
+// is not called for a null, and sees one value of a repeated key. The member
+// may be absent; when it is there it is exactly "dev_launch", once, and its
+// value is a JSON object, never null. What is inside the object is the member's
+// own decoder's to check. A result that is not an object, or is not JSON, is
+// left to the decode that follows.
+func devLaunchMemberOK(raw []byte) bool {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return true
+	}
+	seen := false
+	for dec.More() {
+		tok, err := dec.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok {
+			return true
+		}
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return true
+		}
+		if !strings.EqualFold(key, "dev_launch") {
+			continue
+		}
+		if key != "dev_launch" || seen {
+			return false
+		}
+		seen = true
+		if v := bytes.TrimSpace(value); len(v) == 0 || v[0] != '{' {
+			return false
+		}
+	}
+	return true
 }
 
 // strictUint reads a JSON integer written as digits only: no sign, fraction or
