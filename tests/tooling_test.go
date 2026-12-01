@@ -348,6 +348,9 @@ esac
 // result of a run under another shell could stand for it. The wrapper puts
 // -count=1 before the arguments of a test (and only of a test) when the
 // variable is set and not empty, and passes them on unchanged otherwise.
+// Go takes -C DIR only as the first flag, so a leading -C DIR, --C DIR,
+// -C=DIR or --C=DIR stays ahead of the count, and a -C with no directory
+// goes to Go unchanged, for Go to refuse.
 func TestGoToolTestUncachedUnderSelectedShell(t *testing.T) {
 	dir, pin := fixture(t)
 	path := fakePath(t, `case "$1" in
@@ -366,6 +369,14 @@ printf '%s\n' "$@"
 		{"test with the shell unset", nil, []string{"test", "./tests/"}, "test\n./tests/\n"},
 		{"test with the shell empty", []string{testShEnv + "="}, []string{"test", "./tests/"}, "test\n./tests/\n"},
 		{"build with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"build", "-o", "x", "./cmd/ataniqd"}, "build\n-o\nx\n./cmd/ataniqd\n"},
+		{"test -C DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "-C", "d", "-run", "X", "./..."}, "test\n-C\nd\n-count=1\n-run\nX\n./...\n"},
+		{"test -C=DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "-C=d", "./..."}, "test\n-C=d\n-count=1\n./...\n"},
+		{"test --C DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "--C", "d", "./..."}, "test\n--C\nd\n-count=1\n./...\n"},
+		{"test --C=DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "--C=d", "./..."}, "test\n--C=d\n-count=1\n./...\n"},
+		{"test -C with no directory and the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "-C"}, "test\n-C\n"},
+		{"test without -C and the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "./x"}, "test\n-count=1\n./x\n"},
+		{"test -C DIR with the shell unset", nil, []string{"test", "-C", "d", "./..."}, "test\n-C\nd\n./...\n"},
+		{"build -C DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"build", "-C", "d", "./cmd/ataniqd"}, "build\n-C\nd\n./cmd/ataniqd\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cmd := exec.Command(testShPath, append([]string{filepath.Join(dir, "scripts/go-tool.sh")}, c.args...)...)

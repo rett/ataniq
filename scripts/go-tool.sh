@@ -115,8 +115,24 @@ case "${1-}" in
     # before Go starts recording what they consult, so Go's test cache does
     # not tell one shell from another and could replay the result of a run
     # under another shell. A test run that names a shell is never cached.
+    # Go takes -C DIR only as the first flag, so a leading one stays ahead
+    # of the count; a -C with no directory goes to Go unchanged, to refuse.
     if [ "$action" = test ] && [ -n "${ATANIQ_TEST_SH:-}" ]; then
-      set -- -count=1 "$@"
+      case ${1-} in
+        -C|--C)
+          if [ "$#" -ge 2 ]; then
+            chdir_flag=$1 chdir_dir=$2
+            shift 2
+            set -- "$chdir_flag" "$chdir_dir" -count=1 "$@"
+          fi
+          ;;
+        -C=*|--C=*)
+          chdir_flag=$1
+          shift
+          set -- "$chdir_flag" -count=1 "$@"
+          ;;
+        *) set -- -count=1 "$@" ;;
+      esac
     fi
     exec "$selected" "$action" "$@"
     ;;
