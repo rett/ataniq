@@ -81,9 +81,9 @@ type Config struct {
 	// GoFiles is the go-file store; nil means the disk store.
 	GoFiles GoFiles
 	// Activation reads the installed managed activation record: the command
-	// passes activation.Load, which verifies the record's signature against
-	// the root-owned pin itself; a test passes a function returning a State it
-	// built. It is called exactly once by each start-holder and start-workload
+	// passes the activation package's loader, which verifies the record's
+	// signature against the root-owned pin itself; a test passes a function
+	// returning a State it built. It is called exactly once by each start-holder and start-workload
 	// and by nothing else, so a stop never consults it. A nil reader refuses
 	// every start with activation-off.
 	Activation func() activation.State

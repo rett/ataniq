@@ -48,10 +48,10 @@
 // 3.3), which is the one check of the four a daemon cannot talk past. At every
 // start-holder and start-workload, right after the launch record is verified
 // and before anything else is read or written, the launcher calls
-// Config.Activation, once (the command passes activation.Load, which verifies
-// the record's signature against the root-owned pin itself), and checks, in
-// this order, stopping at the first failure with no unit, no append, no folder
-// and no go-file:
+// Config.Activation, once (the command passes the activation package's loader,
+// which verifies the record's signature against the root-owned pin itself), and
+// checks, in this order, stopping at the first failure with no unit, no append,
+// no folder and no go-file:
 //
 //   - the layout names the activation package's record, signature and pin, else
 //     activation-off (a dev launch layout, until the activation package follows
