@@ -1,18 +1,32 @@
 package homeserve
 
 import (
+	"context"
 	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/checkpoint"
 	"ataniq/internal/enrollment"
 	"ataniq/internal/homegate"
+	"ataniq/internal/homegate/frame"
 )
 
 func init() {
 	addCases(
 		homeCase{"FreshnessBounds", testFreshnessBounds},
 		homeCase{"ReadyServesSessionAndView", testReadyServesSessionAndView},
+		homeCase{"SnapshotRowsEveryKey", testSnapshotRowsEveryKey},
+		homeCase{"NonceViewVerifiesAtClient", testNonceViewVerifiesAtClient},
+		homeCase{"FencedStopsIssuing", testFencedStopsIssuing},
+		homeCase{"StoreReasonsMapped", testStoreReasonsMapped},
+		homeCase{"LookupPageFitsFrame", testLookupPageFitsFrame},
+		homeCase{"WatchWakesOnChanged", testWatchWakesOnChanged},
 	)
 }
 
@@ -148,4 +162,285 @@ func (r *rig) restart() {
 	must(t, err)
 	t.Cleanup(func() { r.be.Close() })
 	r.witness.reads.Store(0)
+}
+
+func testSnapshotRowsEveryKey(t *testing.T) {
+	r := newRig(t, "beta", "alpha")
+	body, err := r.be.Snapshot(r.ctx, r.session(), homegate.SnapshotRequest{Keys: homegate.Raw(`"all"`)})
+	must(t, err)
+	if len(body.Rows) != 2 {
+		t.Fatalf("%d rows, want 2", len(body.Rows))
+	}
+	for i, p := range []string{"alpha", "beta"} {
+		row := r.row(p)
+		got := body.Rows[i]
+		if string(got.Head) != string(raw(t, row.Head)) || string(got.Holder) != string(raw(t, row.Holder)) ||
+			got.PublicDigest != row.PublicDigest || got.Envelope != "" {
+			t.Fatalf("row %d is not %s's: %+v", i, p, got)
+		}
+	}
+	var holder assignment.Binding
+	must(t, frame.Unmarshal(body.Rows[0].Holder, &holder, frame.MaxFrame))
+	if holder != r.holder("alpha") {
+		t.Fatalf("the holder is not the daemon's whole binding: %+v", holder)
+	}
+	at := r.ledger().Checkpoint()
+	if uint64(body.Ledger.Sequence) != at.Sequence || body.Ledger.Digest != at.Digest {
+		t.Fatal("the snapshot's ledger is not the store's")
+	}
+
+	keys := raw(t, []assignment.Key{r.key("alpha"), r.key("gamma")})
+	body, err = r.be.Snapshot(r.ctx, r.session(), homegate.SnapshotRequest{Keys: keys})
+	must(t, err)
+	if len(body.Rows) != 1 || string(body.Rows[0].Head) != string(raw(t, r.row("alpha").Head)) {
+		t.Fatalf("a key list with an unknown key: %+v", body.Rows)
+	}
+	for _, bad := range []string{`{"home":"x"}`, `"some"`, `[{"home":"x"}]`, `null`} {
+		_, err = r.be.Snapshot(r.ctx, r.session(), homegate.SnapshotRequest{Keys: homegate.Raw(bad)})
+		refused(t, err, homegate.CodeMalformed)
+	}
+}
+
+func testNonceViewVerifiesAtClient(t *testing.T) {
+	r := newRig(t)
+	conn := r.mustDial()
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	body, err := conn.Snapshot(r.ctx, homegate.Raw(`"all"`), hex.EncodeToString(nonce))
+	must(t, err)
+	w := body.Witness
+	if !w.NonceBound || w.BootID != testBoot || w.State != checkpoint.Active {
+		t.Fatalf("the nonce snapshot's view %+v", w)
+	}
+	receipt, err := ParseReceipt(w.FreshReceipt)
+	must(t, err)
+	installed, _ := r.store.LastWitnessView()
+	if uint64(w.SentBoottimeNS) != installed.SentBoottimeNS {
+		t.Fatal("the view is not the read the store installed")
+	}
+	verify := func(nonce []byte) error {
+		q := checkpoint.ReadRequest{Slot: r.b.Slot, Challenge: checkpoint.ID(conn.Transcript().Challenge(nonce))}
+		_, err := checkpoint.VerifySlotView(r.b.WitnessPin, checkpoint.OpSessionRead, q,
+			checkpoint.View{Current: installed.View.Current, Fresh: receipt})
+		return err
+	}
+	must(t, verify(nonce))
+	other := slices.Clone(nonce)
+	other[0] ^= 1
+	if verify(other) == nil {
+		t.Fatal("the receipt verifies under another nonce's challenge")
+	}
+	if FormatReceipt(receipt) != w.FreshReceipt {
+		t.Fatal("the receipt text does not round-trip")
+	}
+	for _, bad := range []string{"", ".", "abc", "abc.", ".abc", "a=b.c", "abc.d.e", "ab+c.def"} {
+		if _, err := ParseReceipt(bad); err == nil {
+			t.Errorf("ParseReceipt accepted %q", bad)
+		}
+	}
+}
+
+func testFencedStopsIssuing(t *testing.T) {
+	r := newRig(t)
+	before := r.logState()
+	// The owner releases the slot: the home's session is gone.
+	q := checkpoint.ReadRequest{Slot: r.b.Slot}
+	rand.Read(q.Challenge[:])
+	v, err := r.w.Administration().Read(r.ctx, q)
+	must(t, err)
+	m := checkpoint.Mutation{Expected: v.Current}
+	rand.Read(m.ID[:])
+	_, err = r.w.Administration().Release(r.ctx, m)
+	must(t, err)
+	if err := r.be.Refresh(r.ctx); !errors.Is(err, ErrFenced) {
+		t.Fatalf("the refresh after the release: %v", err)
+	}
+	select {
+	case <-r.be.Fenced():
+	default:
+		t.Fatal("Fenced is not closed")
+	}
+	_, err = r.be.BindLaunch(r.ctx, r.session(), homegate.BindLaunchBody{RequestID: reqID(1)})
+	if ref := refused(t, err, homegate.CodeWitnessFenced); ref.Retry {
+		t.Fatal("witness-fenced with retry")
+	}
+	_, err = r.be.Snapshot(r.ctx, r.session(), homegate.SnapshotRequest{Keys: homegate.Raw(`"all"`), Nonce: hexOf("nonce", 64)})
+	refused(t, err, homegate.CodeWitnessFenced)
+	_, err = r.be.Ready(r.ctx, r.session())
+	refused(t, err, homegate.CodeWitnessFenced)
+	_, err = r.be.LookupLaunch(r.ctx, r.session(), homegate.LookupLaunchRequest{RequestID: reqID(1)})
+	refused(t, err, homegate.CodeWitnessFenced)
+	_, err = r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{})
+	refused(t, err, homegate.CodeWitnessFenced)
+	if err := r.be.Run(r.ctx); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Run of a fenced backend: %v", err)
+	}
+	r.unchanged(before)
+}
+
+// fakeStore answers every call with err, and a page of lines.
+type fakeStore struct {
+	Store
+	err   error
+	lines [][]byte
+	head  checkpoint.LaunchHead
+}
+
+func (f *fakeStore) LookupLaunch(context.Context, string) ([]byte, checkpoint.LaunchHead, bool, error) {
+	return nil, f.head, false, f.err
+}
+
+func (f *fakeStore) LaunchesSince(_ context.Context, seq uint64, limit int) ([][]byte, checkpoint.LaunchHead, error) {
+	if f.err != nil {
+		return nil, f.head, f.err
+	}
+	return f.lines[:min(limit, len(f.lines))], f.head, nil
+}
+
+func fakeBackend(t *testing.T, s Store) *Backend {
+	t.Helper()
+	be, err := New(Config{Store: s, Binding: enrollment.Binding{Header: assignment.Header{Authority: testAuthority}},
+		Daemon: homegate.DaemonPin{Authority: testAuthority, Store: "ataniqd"}, BootID: testBoot,
+		Clock: &fakeClock{boot: startBoot, real: startReal}})
+	must(t, err)
+	return be
+}
+
+func testStoreReasonsMapped(t *testing.T) {
+	cause := errors.New("cause with a value: 0123456789abcdef")
+	for _, c := range []struct {
+		err   error
+		code  string
+		retry bool
+		wait  time.Duration
+	}{
+		{&enrollment.Error{Reason: enrollment.Busy, Err: cause}, homegate.CodeBusy, true, 250 * time.Millisecond},
+		{&enrollment.Error{Reason: enrollment.WitnessStale}, homegate.CodeWitnessStale, true, 0},
+		{&enrollment.Error{Reason: enrollment.RequestConflict}, homegate.CodeRequestConflict, false, 0},
+		{&enrollment.Error{Reason: enrollment.EpochExhausted, Err: cause}, homegate.CodeEpochExhausted, false, 0},
+		{&enrollment.Error{Reason: enrollment.InvalidLaunch, Err: cause}, homegate.CodeMalformed, false, 0},
+		{&enrollment.Error{Reason: enrollment.Closed}, homegate.CodeHomeClosed, true, 0},
+		{&enrollment.Error{Reason: enrollment.Interrupted, Err: cause}, homegate.CodeHomeClosed, true, 0},
+		{&enrollment.Error{Reason: enrollment.IdentityMismatch}, homegate.CodeHomeClosed, true, 0},
+		{context.Canceled, homegate.CodeHomeClosed, true, 0},
+		{cause, homegate.CodeHomeClosed, true, 0},
+		{&homegate.Refusal{Code: homegate.CodeBusy, Detail: "as it was", Retry: true, RetryAfter: time.Second}, homegate.CodeBusy, true, time.Second},
+		{&enrollment.Error{Reason: enrollment.WitnessFenced}, homegate.CodeWitnessFenced, false, 0},
+	} {
+		be := fakeBackend(t, &fakeStore{err: c.err})
+		_, err := be.LookupLaunch(t.Context(), homegate.Session{}, homegate.LookupLaunchRequest{RequestID: reqID(1)})
+		ref := refused(t, err, c.code)
+		if ref.Retry != c.retry || ref.RetryAfter != c.wait || strings.Contains(ref.Detail, "0123456789abcdef") {
+			t.Errorf("%v: %+v", c.err, ref)
+		}
+		fenced := false
+		select {
+		case <-be.Fenced():
+			fenced = true
+		default:
+		}
+		if fenced != (c.code == homegate.CodeWitnessFenced) {
+			t.Errorf("%v: fenced %v", c.err, fenced)
+		}
+	}
+}
+
+func testLookupPageFitsFrame(t *testing.T) {
+	// 64 records of near 8 KiB: canonical JSON lines with their LF.
+	var lines [][]byte
+	for i := range homegate.MaxLookupLimit {
+		pad := strings.Repeat(string(rune('a'+i%26)), 8<<10-40)
+		lines = append(lines, []byte(`{"n":"`+reqID(i)+`","pad":"`+pad+`"}`+"\n"))
+	}
+	head := checkpoint.LaunchHead{LogID: hexOf("log", 32), Sequence: 64, ChainHash: hexOf("chain", 64)}
+	be := fakeBackend(t, &fakeStore{lines: lines, head: head})
+	since, limit := frame.Counter(0), frame.Counter(homegate.MaxLookupLimit)
+	req := homegate.LookupLaunchRequest{Seq: 7, Since: &since, Limit: &limit}
+	body, err := be.LookupLaunch(t.Context(), homegate.Session{}, req)
+	must(t, err)
+	n := len(body.Records)
+	if n < 1 || n >= homegate.MaxLookupLimit {
+		t.Fatalf("a page of %d records", n)
+	}
+	for i, rec := range body.Records {
+		if string(rec)+"\n" != string(lines[i]) {
+			t.Fatalf("record %d is not the stored line without its LF", i)
+		}
+	}
+	if uint64(body.Head.Sequence) != head.Sequence || body.Head.ChainHash != head.ChainHash {
+		t.Fatal("the page's head is not the log's")
+	}
+	// The whole signed reply fits a frame, and one record more would not.
+	sig, err := homegate.KeySigner(newKey(t)).Sign(homegate.NamespaceReply, []byte("a reply"))
+	must(t, err)
+	reply := homegate.LookupLaunchReply{LookupLaunchReplyBody: homegate.LookupLaunchReplyBody{Seq: req.Seq, LookupLaunchBody: body}, HomeSig: sig}
+	if _, err := frame.Marshal(reply, frame.MaxFrame); err != nil {
+		t.Fatalf("the reply does not fit a frame: %v", err)
+	}
+	body.Records = append(body.Records, lines[n][:len(lines[n])-1])
+	reply.LookupLaunchBody = body
+	if _, err := frame.Marshal(reply, frame.MaxFrame); err == nil {
+		t.Fatal("the page is not the longest that fits")
+	}
+}
+
+func recv(t *testing.T, ch <-chan homegate.Change) homegate.Change {
+	t.Helper()
+	c, ok := <-ch
+	if !ok {
+		t.Fatal("the watch is closed")
+	}
+	return c
+}
+
+func empty(t *testing.T, ch <-chan homegate.Change, what string) {
+	t.Helper()
+	select {
+	case c, ok := <-ch:
+		t.Fatalf("%s: got %+v (open %v)", what, c, ok)
+	default:
+	}
+}
+
+func testWatchWakesOnChanged(t *testing.T) {
+	r := newRig(t)
+	at := frame.Counter(r.ledger().Checkpoint().Sequence)
+	behind, err := r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{AfterLedger: at - 1})
+	must(t, err)
+	if got := recv(t, behind); got != (homegate.Change{Ledger: at}) {
+		t.Fatalf("a watch opened behind got %+v", got)
+	}
+	ctx, cancel := contextWithCancel(t)
+	current, err := r.be.Watch(ctx, r.session(), homegate.WatchRequest{AfterLedger: at})
+	must(t, err)
+	empty(t, current, "a watch at the current pair")
+
+	// Two owner advances, each followed by Changed; one watcher reads each,
+	// the other reads only at the end and gets the newest pair alone.
+	r.seed("beta")
+	r.be.Changed()
+	mid := frame.Counter(r.ledger().Checkpoint().Sequence)
+	if got := recv(t, behind); got != (homegate.Change{Ledger: mid}) {
+		t.Fatalf("after the first advance %+v", got)
+	}
+	r.seed("gamma")
+	r.be.Changed()
+	r.be.Changed()
+	end := frame.Counter(r.ledger().Checkpoint().Sequence)
+	if recv(t, behind) != (homegate.Change{Ledger: end}) || recv(t, current) != (homegate.Change{Ledger: end}) {
+		t.Fatal("the watchers did not get the newest pair")
+	}
+	empty(t, current, "a slow watcher")
+	empty(t, behind, "a pair sent twice")
+
+	cancel()
+	if _, ok := <-current; ok {
+		t.Fatal("the watch is open after its context ended")
+	}
+	r.be.Close()
+	if _, ok := <-behind; ok {
+		t.Fatal("the watch is open after Close")
+	}
+	_, err = r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{})
+	refused(t, err, homegate.CodeHomeClosed)
 }

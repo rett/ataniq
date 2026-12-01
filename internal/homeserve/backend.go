@@ -27,7 +27,10 @@ type Store interface {
 	LastWitnessView() (enrollment.WitnessRead, bool)
 }
 
-var _ Store = (*enrollment.Store)(nil)
+var (
+	_ Store            = (*enrollment.Store)(nil)
+	_ homegate.Backend = (*Backend)(nil)
+)
 
 // Config is what the command that serves the gate gives the backend.
 type Config struct {
@@ -64,8 +67,10 @@ type Backend struct {
 	fenceOnce sync.Once
 	closeOnce sync.Once
 
-	mu     sync.Mutex
-	bucket bucket
+	mu       sync.Mutex
+	bucket   bucket
+	watchers map[*watcher]struct{}
+	closed   bool // no watch is open or opens again
 }
 
 // New checks the configuration and returns a backend. It starts nothing: Run
@@ -84,10 +89,11 @@ func New(cfg Config) (*Backend, error) {
 		return nil, errors.New("homeserve: the daemon pin's store is not " + launchrec.DaemonStore)
 	}
 	b := &Backend{
-		cfg:    cfg,
-		ticks:  cfg.Ticks,
-		fenced: make(chan struct{}),
-		done:   make(chan struct{}),
+		cfg:      cfg,
+		ticks:    cfg.Ticks,
+		fenced:   make(chan struct{}),
+		done:     make(chan struct{}),
+		watchers: make(map[*watcher]struct{}),
 	}
 	if b.ticks == nil {
 		b.ticks = func(d time.Duration) (<-chan time.Time, func()) {
@@ -111,9 +117,12 @@ func (b *Backend) isFenced() bool {
 	}
 }
 
-// fence marks the home fenced.
+// fence marks the home fenced and ends every watch.
 func (b *Backend) fence() {
-	b.fenceOnce.Do(func() { close(b.fenced) })
+	b.fenceOnce.Do(func() {
+		close(b.fenced)
+		b.closeWatchers()
+	})
 }
 
 // observe fences the backend when err is the store's fenced refusal.
@@ -124,8 +133,11 @@ func (b *Backend) observe(err error) {
 	}
 }
 
-// Close stops Run. It does not close the store.
+// Close stops Run and closes every watch channel. It does not close the store.
 func (b *Backend) Close() error {
-	b.closeOnce.Do(func() { close(b.done) })
+	b.closeOnce.Do(func() {
+		close(b.done)
+		b.closeWatchers()
+	})
 	return nil
 }

@@ -1,12 +1,16 @@
 package homeserve
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,7 +22,9 @@ import (
 	"ataniq/internal/checkpoint"
 	"ataniq/internal/enrollment"
 	"ataniq/internal/homegate"
+	"ataniq/internal/homegate/frame"
 	"ataniq/internal/homeproject"
+	"ataniq/internal/peercred"
 )
 
 // homeCase is one case of TestHomeBackend. Each file adds its cases.
@@ -63,6 +69,8 @@ func hexOf(seed string, n int) string {
 	return s[:n]
 }
 
+func reqID(n int) string { return fmt.Sprintf("%032x", n) }
+
 func newKey(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	_, k, err := ed25519.GenerateKey(nil)
@@ -79,6 +87,13 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func raw(t *testing.T, v any) homegate.Raw {
+	t.Helper()
+	b, err := frame.Marshal(v, frame.MaxFrame)
+	must(t, err)
+	return b
 }
 
 // fakeClock is the clock of the store and of the backend.
@@ -148,6 +163,9 @@ type rig struct {
 	pin     homegate.DaemonPin
 	ticks   chan time.Time
 	be      *Backend
+
+	srvOnce sync.Once
+	srv     *homegate.Server
 }
 
 func newRig(t *testing.T, projects ...string) *rig {
@@ -233,6 +251,45 @@ func (r *rig) ledger() assignment.Ledger {
 	return l
 }
 
+func (r *rig) row(project string) assignment.Row {
+	row, ok := r.ledger().Row(r.key(project))
+	if !ok {
+		r.t.Fatalf("no row for %s", project)
+	}
+	return row
+}
+
+func (r *rig) head() checkpoint.LaunchHead {
+	h, err := r.store.LaunchHead()
+	must(r.t, err)
+	return h
+}
+
+// logBytes is the launch log file as it is on disk.
+func (r *rig) logBytes() []byte {
+	b, err := os.ReadFile(filepath.Join(r.root, "launches.v1.jsonl"))
+	must(r.t, err)
+	return b
+}
+
+// logState is what "zero records" is checked on: the store's launch head and
+// the log file.
+type logState struct {
+	seq  uint64
+	file []byte
+}
+
+func (r *rig) logState() logState { return logState{r.head().Sequence, r.logBytes()} }
+
+// unchanged fails unless the log is as it was.
+func (r *rig) unchanged(before logState) {
+	r.t.Helper()
+	after := r.logState()
+	if after.seq != before.seq || !bytes.Equal(after.file, before.file) {
+		r.t.Fatalf("a record was written: sequence %d, was %d", after.seq, before.seq)
+	}
+}
+
 func (r *rig) session() homegate.Session { return homegate.Session{ID: 1} }
 
 // refused fails unless err is a refusal with the code.
@@ -246,4 +303,56 @@ func refused(t *testing.T, err error, code string) *homegate.Refusal {
 		t.Fatalf("detail of %d bytes", len(ref.Detail))
 	}
 	return ref
+}
+
+// server is a homegate server in front of the backend.
+func (r *rig) server() *homegate.Server {
+	r.srvOnce.Do(func() {
+		h := r.b.Header
+		srv, err := homegate.NewServer(homegate.ServerConfig{
+			Peers: &peercred.Fake{Cred: peercred.Cred{UID: testUID, Cgroup: testCgroup}}, Cgroup: testCgroup,
+			Daemon: r.pin, Ledger: homegate.Ledger{Authority: h.Authority, Store: h.Store, Incarnation: h.Incarnation, LedgerID: h.LedgerID},
+			LogID: r.head().LogID, HomeKey: pubOf(r.home), HomeSigner: homegate.KeySigner(r.home), Backend: r.be,
+		})
+		must(r.t, err)
+		r.srv = srv
+	})
+	return r.srv
+}
+
+// dial makes one gate connection over net.Pipe and runs the handshake.
+func (r *rig) dial() (*homegate.Conn, error) {
+	srv := r.server()
+	h := r.b.Header
+	cl, err := homegate.NewClient(homegate.ClientConfig{
+		Identity: homegate.Identity{Authority: testAuthority, Incarnation: testIncarnation, Store: launchrec.DaemonStore, PublicKey: pubOf(r.daemon)},
+		Signer:   homegate.KeySigner(r.daemon),
+		Home: homegate.HomePin{PublicKey: pubOf(r.home), LogID: r.head().LogID,
+			Ledger: homegate.Ledger{Authority: h.Authority, Store: h.Store, Incarnation: h.Incarnation, LedgerID: h.LedgerID}},
+	})
+	must(r.t, err)
+	sc, cc := net.Pipe()
+	ctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan struct{})
+	go func() { srv.ServeConn(ctx, sc); close(done) }()
+	r.t.Cleanup(func() { cancel(); <-done })
+	conn, err := cl.Handshake(r.ctx, cc)
+	if err != nil {
+		return nil, err
+	}
+	r.t.Cleanup(func() { conn.Close() })
+	return conn, nil
+}
+
+func (r *rig) mustDial() *homegate.Conn {
+	r.t.Helper()
+	conn, err := r.dial()
+	must(r.t, err)
+	return conn
+}
+
+func contextWithCancel(t *testing.T) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	return ctx, cancel
 }

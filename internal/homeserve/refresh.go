@@ -22,8 +22,9 @@ func (b *Backend) Refresh(ctx context.Context) error {
 	return err
 }
 
-// Run refreshes the witness view at once and then every RefreshEvery. It
-// returns nil after Close, the context's error when ctx ends and ErrFenced
+// Run refreshes the witness view at once and then every RefreshEvery, and
+// after each refresh wakes the watches whose ledger or launch sequence moved.
+// It returns nil after Close, the context's error when ctx ends and ErrFenced
 // once the home is fenced.
 func (b *Backend) Run(ctx context.Context) error {
 	ticks, stop := b.ticks(RefreshEvery)
@@ -33,6 +34,7 @@ func (b *Backend) Run(ctx context.Context) error {
 		if b.isFenced() {
 			return ErrFenced
 		}
+		b.Changed()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
