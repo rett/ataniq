@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -123,12 +126,26 @@ func TestBuildPrintsOnlyTheIDAndRefusesTwice(t *testing.T) {
 	a, b := bins(t)
 	args := buildArgs(out, source(t), a, b)
 	code, stdout, errOut := call(args...)
-	if code != 0 || stdout != "built release 0003-0123456 (10 files)\n" || errOut != "" {
-		t.Fatalf("exit %d, %q, %q", code, stdout, errOut)
+	archive, err := os.ReadFile(filepath.Join(out, "0003-0123456.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(archive)
+	want := fmt.Sprintf("built release 0003-0123456 (10 files)\narchive 0003-0123456.tar (%d bytes) sha256 %s\n", len(archive), hex.EncodeToString(sum[:]))
+	if code != 0 || stdout != want || errOut != "" {
+		t.Fatalf("exit %d, %q, %q, want %q", code, stdout, errOut, want)
 	}
 	code, stdout, errOut = call(args...)
-	if code != 1 || stdout != "FAIL: exists that release folder exists already: 0003-0123456\n" || errOut != "" {
+	if code != 1 || stdout != "FAIL: exists that release folder or archive exists already: 0003-0123456\n" || errOut != "" {
 		t.Errorf("second build: exit %d, %q, %q", code, stdout, errOut)
+	}
+	// The archive alone, left from an earlier build, is refused too.
+	if err := os.RemoveAll(filepath.Join(out, "0003-0123456")); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, errOut = call(args...)
+	if code != 1 || stdout != "FAIL: exists that release folder or archive exists already: 0003-0123456.tar\n" || errOut != "" {
+		t.Errorf("build over an archive: exit %d, %q, %q", code, stdout, errOut)
 	}
 }
 
@@ -147,7 +164,7 @@ func TestBuildRefusesWhatItCannotCopy(t *testing.T) {
 	os.Remove(filepath.Join(src, "etc/link"))
 	write(t, filepath.Join(src, "etc/bad\nname"), "x", 0o644)
 	code, stdout, _ = call(buildArgs(out, src, a, b)...)
-	if code != 1 || stdout != "FAIL: bad-name a name is not letters, digits and ._@+-\n" {
+	if code != 1 || stdout != "FAIL: bad-name a path is not names of letters, digits and ._@+-, or is too long or too deep for a release archive\n" {
 		t.Errorf("exit %d, %q", code, stdout)
 	}
 	entries, _ := os.ReadDir(out)
@@ -261,7 +278,7 @@ func TestCheckFailsWithFixedLines(t *testing.T) {
 		t.Fatalf("exit %d, %q", code, errOut)
 	}
 	for _, want := range []string{
-		"FAIL: bad-name a name is not letters, digits and ._@+-\n",
+		"FAIL: bad-name a path is not names of letters, digits and ._@+-, or is too long or too deep for a release archive\n",
 		"FAIL: validator-missing no validator for a shipped file: etc/caddy/Caddyfile\n",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -275,6 +292,28 @@ func TestCheckFailsWithFixedLines(t *testing.T) {
 	}
 	if strings.Contains(stdout, "SECRET") {
 		t.Errorf("a file's content is printed:\n%s", stdout)
+	}
+}
+
+// TestCheckModeRules: check reports the rules the switch's import and
+// ah-switch stage hold: an execute bit outside bin/ and an empty folder
+// other than bin, etc and share, each named.
+func TestCheckModeRules(t *testing.T) {
+	dir := builtRelease(t, nil)
+	if err := os.Chmod(filepath.Join(dir, "share/health.cmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "share/empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, errOut := call("check", "--no-noaicheck", dir)
+	if code != 1 || errOut != "" {
+		t.Fatalf("exit %d, %q, %q", code, stdout, errOut)
+	}
+	want := "FAIL: empty-folder a folder other than bin, etc and share is empty: share/empty\n" +
+		"FAIL: exec-outside-bin has an execute bit outside bin/, which the switch refuses (bad-mode): share/health.cmd\n"
+	if stdout != want {
+		t.Errorf("stdout\n%s\nwant\n%s", stdout, want)
 	}
 }
 

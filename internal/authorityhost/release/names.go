@@ -2,10 +2,13 @@ package release
 
 import (
 	"regexp"
-	"strings"
+
+	"ataniq/internal/authorityhost/switcher"
 )
 
-// Limits on what a release holds, the switch's own (see the README, "Limits").
+// Limits on what a release holds, the switch's own (see the README, "Limits");
+// the path rules (names, length and depth) are the switch's too, in
+// switcher.ValidPath and switcher.MaxDepth.
 const (
 	// MaxEntries bounds the folders and files of a release.
 	MaxEntries = 20000
@@ -13,43 +16,15 @@ const (
 	MaxFileBytes = 512 << 20
 	// MaxTotalBytes bounds the bytes of all files.
 	MaxTotalBytes = 2 << 30
-	// maxDepth bounds the folders below the top of a release.
-	maxDepth = 16
 	// maxSmallFile bounds the files read whole: the sums, the manifest, the
 	// lists and the units.
 	maxSmallFile = 4 << 20
-	// maxPath bounds a path inside a release.
-	maxPath = 512
 )
-
-// namePattern is the bytes of a name inside a release: letters, digits and
-// ._@+-, which covers unit names (foo@.service) and every file this tree
-// ships. A newline, a space, a quote, a backslash or a control byte is never
-// in one, so a name can be printed and listed in SHA256SUMS as it is.
-var namePattern = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,128}$`)
-
-// validName reports whether name is one element of a path inside a release.
-func validName(name string) bool {
-	return name != "." && name != ".." && namePattern.MatchString(name)
-}
-
-// validPath reports whether p is a clean relative path of valid names.
-func validPath(p string) bool {
-	if p == "" || len(p) > maxPath {
-		return false
-	}
-	for _, el := range strings.Split(p, "/") {
-		if !validName(el) {
-			return false
-		}
-	}
-	return true
-}
 
 // shown is p fit to print: itself when it is a valid path, a fixed phrase
 // otherwise, so no planted name reaches a line.
 func shown(p string) string {
-	if validPath(p) {
+	if switcher.ValidPath(p) {
 		return p
 	}
 	return "(name not shown)"

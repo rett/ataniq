@@ -838,7 +838,9 @@ func listHostDir(r *os.Root, abs string) ([]string, error) {
 // units refers to a variable nothing sets. On a rollback the old release is
 // going back to a host that may have moved on, and an unset variable only
 // makes the health check say so: it prints what it found as a warning and
-// goes on.
+// goes on. What it could not check (a note: an EnvironmentFile= whose
+// specifier it does not resolve, so the variables are not checked) a switch
+// prints and goes on with, and a stage refuses with CodeUnitEnv.
 func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 	problems, notes, checked, err := s.unitEnvProblems(rel)
 	if err != nil {
@@ -852,6 +854,12 @@ func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 		s.step(1, "unit environment: %s", n)
 	}
 	if len(problems) == 0 {
+		if s.staging && len(notes) > 0 {
+			// A stage comes before the owner's signature, and a step that
+			// is incomplete stops before it: a check the stage could not
+			// finish fails it. A switch prints the note and goes on.
+			return failf(CodeUnitEnv, "the unit environment could not be checked whole: %s; nothing is kept or signed: give every EnvironmentFile= of the units a path the switch resolves, and stage again", boundedList(notes))
+		}
 		if checked > 0 {
 			s.step(1, "unit environment: %d variable(s) of the units' command lines are set", checked)
 		}
@@ -863,11 +871,17 @@ func (s *Switcher) checkUnitEnv(a *attempt, rel *release) error {
 		}
 		return nil
 	}
-	shown := problems
+	return failf(CodeUnitEnv, "%s; nothing was stopped or changed: fix the file on the host and switch again", boundedList(problems))
+}
+
+// boundedList joins the lines of a refusal with "; ", at most maxEnvProblems
+// of them, and says how many more there are.
+func boundedList(lines []string) string {
+	shown := lines
 	more := ""
 	if len(shown) > maxEnvProblems {
 		more = fmt.Sprintf("; and %d more", len(shown)-maxEnvProblems)
 		shown = shown[:maxEnvProblems]
 	}
-	return failf(CodeUnitEnv, "%s%s; nothing was stopped or changed: fix the file on the host and switch again", strings.Join(shown, "; "), more)
+	return strings.Join(shown, "; ") + more
 }

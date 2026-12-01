@@ -8,13 +8,15 @@ import (
 	"path"
 	"sort"
 	"syscall"
+
+	"ataniq/internal/authorityhost/switcher"
 )
 
 // readDirBatch is how many entries of a folder are read at a time.
 const readDirBatch = 256
 
 // errTooMany is returned by walk when a tree holds more than MaxEntries
-// entries or is nested deeper than maxDepth.
+// entries or is nested deeper than switcher.MaxDepth.
 var errTooMany = errors.New("too many entries or too deep")
 
 // entry is one folder or file of a tree, as Lstat saw it.
@@ -37,7 +39,7 @@ func walk(root *os.Root, start string, n *int) ([]entry, error) {
 	var out []entry
 	var rec func(dir string, depth int) error
 	rec = func(dir string, depth int) error {
-		if depth > maxDepth {
+		if depth > switcher.MaxDepth {
 			return errTooMany
 		}
 		before, err := root.Lstat(dir)
