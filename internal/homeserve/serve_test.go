@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ func init() {
 		homeCase{"WatchWakesOnChanged", testWatchWakesOnChanged},
 		homeCase{"WatchSendsOnlyHeldPairs", testWatchSendsOnlyHeldPairs},
 		homeCase{"ReceiptTextExact", testReceiptTextExact},
+		homeCase{"BudgetClockUnderLock", testBudgetClockUnderLock},
 	)
 }
 
@@ -490,5 +492,67 @@ func testReceiptTextExact(t *testing.T) {
 				t.Errorf("ParseReceipt accepted %q", bad)
 			}
 		}
+	}
+}
+
+// gatedClock is a fake clock whose first boot-time reading, once armed,
+// waits after it read the time until it is let go.
+type gatedClock struct {
+	fakeClock
+	armed   atomic.Bool
+	sampled chan struct{}
+	release chan struct{}
+}
+
+func (c *gatedClock) Boottime() uint64 {
+	v := c.fakeClock.Boottime()
+	if c.armed.CompareAndSwap(true, false) {
+		close(c.sampled)
+		<-c.release
+	}
+	return v
+}
+
+// testBudgetClockUnderLock: a read delayed after it read the boot clock
+// cannot rewind the bucket behind a newer read, so one interval refills it
+// once (N1 section 2.4).
+func testBudgetClockUnderLock(t *testing.T) {
+	clock := &gatedClock{fakeClock: fakeClock{boot: startBoot, real: startReal},
+		sampled: make(chan struct{}), release: make(chan struct{})}
+	be, err := New(Config{Store: &fakeStore{}, Binding: enrollment.Binding{Header: assignment.Header{Authority: testAuthority}},
+		Daemon: homegate.DaemonPin{Authority: testAuthority, Store: "ataniqd"}, BootID: testBoot,
+		Clock: clock, Epochs: &memEpochs{}, Activation: offState})
+	must(t, err)
+	for i := range ReadBudget {
+		if !be.takeRead() {
+			t.Fatalf("read %d of a full bucket refused", i+1)
+		}
+	}
+	var took atomic.Int64
+	take := func() {
+		if be.takeRead() {
+			took.Add(1)
+		}
+	}
+	// A reads the clock one interval on, then waits; B reads it two on.
+	clock.advance(ReadRefill, ReadRefill)
+	clock.armed.Store(true)
+	a := make(chan struct{})
+	go func() { take(); close(a) }()
+	<-clock.sampled
+	clock.advance(ReadRefill, ReadRefill)
+	b := make(chan struct{})
+	go func() { take(); close(b) }()
+	// B finishes first unless A holds the bucket while it reads the clock.
+	select {
+	case <-b:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(clock.release)
+	<-a
+	<-b
+	take()
+	if n := took.Load(); n != 2 {
+		t.Fatalf("%d reads in two intervals of an empty bucket, want 2", n)
 	}
 }
