@@ -353,6 +353,18 @@ func TestStopDispatch(t *testing.T) {
 			d.wantOutcome(role, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonNeverSent)
 			quiet(t, d)
 		})
+		t.Run("a record that is sent and never-sent proves nothing", func(t *testing.T) {
+			d, role := lead(t)
+			l := d.bind(role)
+			d.request(l, unitid.Holder)
+			d.fl.consumedAs = func(string) (bool, bool, string) { return true, true, "never-sent" }
+			d.restart()
+			e, err := d.stop(role)
+			isErr(t, err, ErrStopUnproven)
+			d.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+			wantUnknown(t, e, "stop-unproven")
+			d.wantOutcome(role, leadregistry.OutcomePending, "")
+		})
 		t.Run("sent and loaded", func(t *testing.T) {
 			d, role := lead(t)
 			l := d.bind(role)

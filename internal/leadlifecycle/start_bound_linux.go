@@ -590,8 +590,10 @@ func (c *Controller) startObserved(ctx context.Context, run *boundRun, h LaunchU
 
 // startRefused asks the launcher's consumed record of a holder whose start was
 // refused. A name that was never consumed, or closed refused, is the entry
-// refused; consumed and never sent is never-sent; either way the outcome is
-// failed and the role stopped. Anything else is uncertain.
+// refused; consumed and never sent is never-sent (a name the launcher closed
+// never-sent is never sent, so a reply of sent and never-sent contradicts the
+// launcher's own ledger and proves nothing); either way the outcome is failed
+// and the role stopped. Anything else is uncertain.
 func (c *Controller) startRefused(ctx context.Context, run *boundRun, ent leadregistry.DispatchEntry, cause error) dispatch.StartStatus {
 	role, v := run.role, run.v
 	type answer struct {
@@ -610,7 +612,7 @@ func (c *Controller) startRefused(ctx context.Context, run *boundRun, ent leadre
 		return dispatch.StartUnknown
 	case a.closed == "refused" || (a.closed == "" && !a.consumed):
 		stage, how = leadregistry.StageRefused, "the launcher refused the start before it consumed the name"
-	case a.closed == "never-sent" || (a.closed == "" && !a.sent):
+	case a.consumed && !a.sent && (a.closed == "never-sent" || a.closed == ""):
 		stage, how = leadregistry.StageNeverSent, "the launcher consumed the name and never sent its start"
 	default:
 		run.entry, run.err = c.launchUnknown(role, "launch-unproven",

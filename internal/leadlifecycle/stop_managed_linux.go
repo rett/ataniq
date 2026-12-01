@@ -181,14 +181,26 @@ func (r *stopRun) fail(code, name, why string, err error) {
 	r.failures = append(r.failures, stopFailure{code: code, name: name, why: why, err: sealed(err)})
 }
 
-// sealedError is an error of the launcher or the manager kept for errors.Is
-// and errors.As and shown as fixed words. The text of such an error may carry
-// what a held send held, and neither the error a stop returns nor the
-// registry's reason may.
-type sealedError struct{ err error }
+// sealedError is an error of the launcher or the manager shown as fixed words
+// and reachable by errors.Is only as the named kinds the stop classifies by
+// (safeKinds). The error itself is not kept reachable: its text and its fields
+// (an *os.PathError's Path, say) may carry what a held send held, and neither
+// the error a stop returns nor the registry's reason may.
+type sealedError struct{ kinds []error }
 
-func (e *sealedError) Error() string { return words(e.err) }
-func (e *sealedError) Unwrap() error { return e.err }
+func (e *sealedError) Error() string { return words(e) }
+
+// Unwrap is the safe kinds the sealed error was of, never the error itself.
+func (e *sealedError) Unwrap() []error { return e.kinds }
+
+// safeKinds are the sentinels of the launcher and the manager that a sealed
+// error stays matchable as.
+var safeKinds = []error{
+	context.Canceled, context.DeadlineExceeded,
+	leadunit.ErrUnavailable, leadunit.ErrUnbound, leadunit.ErrInvocationChanged,
+	leadunit.ErrControlGroupMismatch, leadunit.ErrPartialSignal, leadunit.ErrNotLoaded,
+	leadunit.ErrReplyLost, leadunit.ErrUnitExists, leadunit.ErrNoControlGroupID,
+}
 
 // sealed is err as a sealedError; nil stays nil.
 func sealed(err error) error {
@@ -198,7 +210,13 @@ func sealed(err error) error {
 	if _, ok := err.(*sealedError); ok {
 		return err
 	}
-	return &sealedError{err: err}
+	var kinds []error
+	for _, k := range safeKinds {
+		if errors.Is(err, k) {
+			kinds = append(kinds, k)
+		}
+	}
+	return &sealedError{kinds: kinds}
 }
 
 // words is the fixed text for an error of the launcher or the manager: a name
@@ -293,6 +311,12 @@ func (r *stopRun) resolveRequested(ctx context.Context, ent leadregistry.Dispatc
 			return ent, sealed(err)
 		}
 		r.fail("stop-unproven", ent.Name, "the launcher was not asked: "+words(err), err)
+		return ent, nil
+	}
+	if a.closed == "never-sent" && a.sent {
+		// The launcher's ledger refuses this record: a reply that says it
+		// proves nothing, and the name is not closed here.
+		r.fail("stop-unproven", ent.Name, "the launcher's record of the name is sent and closed never-sent", nil)
 		return ent, nil
 	}
 	if a.closed != "" {

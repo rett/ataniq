@@ -79,12 +79,21 @@ func TestManagedStopKeepsErrorTextOut(t *testing.T) {
 			role := dRole(t, "alpha", "")
 			d.define(role)
 			tc.prepare(d, role)
-			cause := errors.New("launcher said: " + heldMarker)
+			cause := &fs.PathError{Op: "open", Path: "/run/" + heldMarker, Err: errors.New("launcher said: " + heldMarker)}
 			d.fl.setFailure(tc.op, cause)
 			e, err := d.stop(role)
 			isErr(t, err, ErrStopUnproven)
-			isErr(t, err, cause)
 			wantUnknown(t, e, "stop-unproven")
+			// The cause itself is not reachable: errors.As would hand a caller
+			// the held text in its fields. Only the kinds the stop classifies by
+			// are.
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				t.Fatalf("the returned error reaches the launcher's own error: %v", pe.Path)
+			}
+			if errors.Is(err, cause) {
+				t.Fatal("the returned error matches the launcher's own error")
+			}
 			if strings.Contains(err.Error(), heldMarker) {
 				t.Fatalf("the returned error holds the marker: %v", err)
 			}
@@ -105,6 +114,9 @@ func TestManagedStopKeepsErrorTextOut(t *testing.T) {
 		e, err := d.stop(role)
 		isErr(t, err, ErrStopUnproven)
 		isErr(t, err, leadunit.ErrUnbound)
+		if errors.Is(err, cause) {
+			t.Fatal("the returned error matches the launcher's own error")
+		}
 		wantUnknown(t, e, codeUnbound)
 		if strings.Contains(err.Error(), heldMarker) {
 			t.Fatalf("the returned error holds the marker: %v", err)
