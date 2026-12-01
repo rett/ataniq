@@ -2762,6 +2762,9 @@ esac
 	if err := os.WriteFile(filepath.Join(e.tools, "systemctl"), []byte(sysctl), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The reset under script(1) is run as `sh canary-reset.sh`, and the
+	// prepare of pass B checks the netcheck script it wrote with sh -n.
+	linkTestSh(t, e.tools)
 	return e
 }
 
@@ -3565,7 +3568,9 @@ func canaryTyped(t *testing.T, scriptCmd string, e canaryHelperEnv, r, word stri
 	defer wr.Close()
 	cmd := exec.Command(scriptCmd, "-qec", run, "/dev/null")
 	cmd.Dir = e.dir
-	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + filepath.Join(e.dir, "home"), "TERM=dumb"}
+	// The `sh` of run is the test shell's link in e.tools, and SHELL is the
+	// shell script(1) runs the line with.
+	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + filepath.Join(e.dir, "home"), "TERM=dumb", "SHELL=" + testShPath}
 	cmd.Stdin = rd
 	var buf canaryLockedBuf
 	cmd.Stdout = &buf

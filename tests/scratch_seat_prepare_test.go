@@ -95,6 +95,8 @@ func newScratchSeatKit(t *testing.T) scratchSeatKit {
 			t.Fatal(err)
 		}
 	}
+	// --write checks the netcheck script it wrote with sh -n.
+	linkTestSh(t, k.tools)
 	return k
 }
 

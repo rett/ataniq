@@ -316,6 +316,9 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 	if err := os.Mkdir(ipStubs, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The script runs NETUP and the probe with SH=$(command -v sh), else
+	// /bin/sh: the stub folders hold the test shell's link.
+	linkTestSh(t, ipStubs)
 	ipArgs := filepath.Join(dir, "ip-args")
 	const gate = "198.51.100.7"
 	for _, c := range []struct {
@@ -381,11 +384,13 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 	}
 
 	// The probe itself, with a stub curl that records its arguments and
-	// answers as curl would; the stub is the only program on PATH.
+	// answers as curl would; the stub and the test shell are the only
+	// programs on PATH.
 	stubs := filepath.Join(dir, "stubs")
 	if err := os.Mkdir(stubs, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	linkTestSh(t, stubs)
 	argsFile := filepath.Join(dir, "curl-args")
 	for _, c := range []struct {
 		time string

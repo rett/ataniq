@@ -18,8 +18,9 @@ import (
 // of those tests is a setting: $ATANIQ_TEST_SH when it is set (an absolute
 // path to an executable; `make test-dash` sets it to dash), else /bin/sh.
 // No test names a shell of its own: a stub starts with testShebang, a script
-// runs with testShPath as its program, and a tools folder that holds an `sh`
-// links it to testShPath.
+// runs with testShPath as its program, a tools folder that holds an `sh`
+// links it to testShPath, and a script that runs `sh` by name has such a
+// folder first on its PATH (linkTestSh, testShDir).
 //
 // What a test must not change is a check of the product: a repository
 // script's own first line is #!/bin/sh whatever shell the tests use, and a
@@ -81,6 +82,29 @@ func shLookPath(name string) (string, error) {
 		return testShPath, nil
 	}
 	return exec.LookPath(name)
+}
+
+// linkTestSh puts `sh`, a link to the test shell, in the folder dir. A test
+// whose script runs `sh` by name (sh -n, sh -c, timeout 2 sh, a recipe's
+// sh, SH=$(command -v sh)) puts such a folder first on the script's PATH:
+// the host's /usr/bin/sh may be bash while the tests run under another.
+func linkTestSh(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(testShPath, filepath.Join(dir, "sh")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testShDir returns a new folder that holds nothing but the link of
+// linkTestSh, for the front of a PATH that has no tools folder of its own.
+func testShDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	linkTestSh(t, dir)
+	return dir
 }
 
 // environWithoutTestSh is os.Environ() without $ATANIQ_TEST_SH, for a test
