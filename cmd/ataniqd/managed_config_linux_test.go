@@ -367,8 +367,8 @@ func TestManagedConfig(t *testing.T) {
 		state := func(tr configTree) string { return filepath.Join(tr.base, "srv", "managed", "state") }
 		for _, marker := range []string{managedScratchMarkerName, managedCanaryMarkerName} {
 			for kind, mk := range map[string]func(string) error{
-				"file":            func(p string) error { return os.WriteFile(p, []byte("{}\n"), 0o600) },
-				"folder":          func(p string) error { return os.Mkdir(p, 0o700) },
+				"file":             func(p string) error { return os.WriteFile(p, []byte("{}\n"), 0o600) },
+				"folder":           func(p string) error { return os.Mkdir(p, 0o700) },
 				"dangling symlink": func(p string) error { return os.Symlink("nowhere", p) },
 			} {
 				tr := newConfigTree(t, goldenConfig())
