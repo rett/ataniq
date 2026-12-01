@@ -58,3 +58,13 @@
 + keyline ataniq-desk-other 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 - keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 + keyline ataniq-desk-other 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+- logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
++ logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-other
+- crondeny ataniq-desk-owner yes
++ crondeny ataniq-desk-other yes
+- cronallow ataniq-desk-owner nofile
++ cronallow ataniq-desk-other nofile
+- atdeny ataniq-desk-owner yes
++ atdeny ataniq-desk-other yes
+- atallow ataniq-desk-owner nofile
++ atallow ataniq-desk-other nofile

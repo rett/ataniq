@@ -4,3 +4,5 @@
 + deskmap 2 988 ataniq-desk-owner desk:owner owner
 - stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
 + stat d 988 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
+- stat l 0 0 777 /etc/systemd/system/user+986.service -> /dev/null
++ stat l 0 0 777 /etc/systemd/system/user+988.service -> /dev/null

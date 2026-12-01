@@ -37,6 +37,7 @@ stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
 stat d 0 0 755 /etc/systemd
 stat d 0 0 755 /etc/systemd/system
 stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
+stat l 0 0 777 /etc/systemd/system/user+986.service -> /dev/null
 stat d 0 0 755 /run
 stat d 0 0 755 /run/ataniq
 stat d 0 0 755 /run/ataniq/0123456789abcdef
@@ -86,3 +87,12 @@ sshd ataniq-desk-owner permittunnel no
 sshd ataniq-desk-owner permituserrc no
 keyline ataniq-desk-owner 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+logind 1 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillUserProcesses yes
+logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
+logind 3 /etc/systemd/logind.conf.d/40-ataniq-desk.conf RemoveIPC yes
+crondeny ataniq-desk-owner yes
+cronallow ataniq-desk-owner nofile
+atdeny ataniq-desk-owner yes
+atallow ataniq-desk-owner nofile
+yama 2
+sysctl 1 /etc/sysctl.d/40-ataniq-yama.conf 2

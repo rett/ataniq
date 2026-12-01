@@ -1,0 +1,2 @@
+- cronallow ataniq-desk-owner nofile
++ cronallow ataniq-desk-owner yes

@@ -1,4 +1,4 @@
 finding: DesksMapGrammar: the desk map is not acceptable: line 2: the user ID is not a canonical decimal from 1 to 4294967294
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
 exit: 1

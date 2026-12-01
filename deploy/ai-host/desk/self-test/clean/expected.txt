@@ -38,6 +38,7 @@
   | stat d 0 0 755 /etc/systemd
   | stat d 0 0 755 /etc/systemd/system
   | stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
+  | stat l 0 0 777 /etc/systemd/system/user+986.service -> /dev/null
   | stat d 0 0 755 /run
   | stat d 0 0 755 /run/ataniq
   | stat d 0 0 755 /run/ataniq/0123456789abcdef
@@ -87,9 +88,17 @@
   | sshd ataniq-desk-owner permituserrc no
   | keyline ataniq-desk-owner 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   | keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-unjudged: this build has no judge of: session kernel, so its clean result covers only what it judges
+  | logind 1 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillUserProcesses yes
+  | logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
+  | logind 3 /etc/systemd/logind.conf.d/40-ataniq-desk.conf RemoveIPC yes
+  | crondeny ataniq-desk-owner yes
+  | cronallow ataniq-desk-owner nofile
+  | atdeny ataniq-desk-owner yes
+  | atallow ataniq-desk-owner nofile
+  | yama 2
+  | sysctl 1 /etc/sysctl.d/40-ataniq-yama.conf 2
 == shape of the listing
-check: 85 records, every one of a shape this check knows
+check: 95 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed, and the instance is named
 == accounts and groups (N4 section 5.1, N2 section 4.1)
@@ -108,7 +117,11 @@ check: desk.conf is a regular file root:root 0644 in folders only root can write
 check: each desk account has a Match block of its own, and sshd's effective settings for it are the desk's
 == key lines (N4 sections 5.2 and 5.4)
 check: each key line is a security key that needs touch and PIN, with the desk's options and no others, on one desk account
+== the end of the session (N4 section 5.1 step 6 and section 5.4)
+check: each desk account is ended with its session: its processes killed, its IPC removed, no lingering, no user manager, no cron and no at
+== the kernel: Yama (N4 sections 1.3 and 5.1)
+check: Yama ptrace_scope is 2, which is 2 or more, and a sysctl.d file keeps it so
 == summary
 findings: 0; stops: 0
-result: clean: the desk accounts hold on this host, as far as this check looks (judged: account, files, sshd, keys)
+result: clean: the desk accounts hold on this host, as far as this check looks (judged: account, files, sshd, keys, session, kernel)
 exit: 0

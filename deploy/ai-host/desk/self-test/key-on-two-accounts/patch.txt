@@ -20,11 +20,18 @@
 + sshd ataniq-desk-spare authorizedkeysfile /etc/ssh/authorized_keys/%u
 + sshd ataniq-desk-spare permittunnel no
 + sshd ataniq-desk-spare permituserrc no
++ crondeny ataniq-desk-spare yes
++ cronallow ataniq-desk-spare nofile
++ atdeny ataniq-desk-spare yes
++ atallow ataniq-desk-spare nofile
 + group ataniq-desk-spare:982:
 - group ataniq-desk:983:ataniq-desk-owner
 + group ataniq-desk:983:ataniq-desk-owner,ataniq-desk-spare
 + stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-spare
 + stat d 982 982 700 /var/lib/ataniq-desk/ataniq-desk-spare
 + sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 3 Match User ataniq-desk-spare
++ stat l 0 0 777 /etc/systemd/system/user+982.service -> /dev/null
+- logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
++ logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner ataniq-desk-spare
 + deskmap 3 982 ataniq-desk-spare desk:spare owner
 + keyline ataniq-desk-spare 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

@@ -1,4 +1,4 @@
 finding: DeskConfMode: /etc/ataniq/desk.conf has group ataniqd (989), not root (0); mode 640, not 0644
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
 exit: 1

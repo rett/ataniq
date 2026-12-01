@@ -1,4 +1,4 @@
 finding: SshdAlgorithms: ataniq-desk-owner: sshd's effective pubkeyacceptedalgorithms is ssh-ed25519,sk-ssh-ed25519+openssh.com, not one security-key type
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
 exit: 1

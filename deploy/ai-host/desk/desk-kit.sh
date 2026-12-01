@@ -195,6 +195,14 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 47|finding|KeyType|a key line of a desk account has a key type other than the one security-key type sshd accepts for it. Replace the line with a key of that type.
 48|finding|KeyOptions|a key line of a desk account does not have exactly the options verify-required, restrict, pty and command naming the desk binary, once each. Write the line again with those options and no others.
 49|finding|KeyOnTwoAccounts|the same key is on two desk accounts. The third hardware key never goes on the owner'\''s account: it gets an account of its own. Remove the key from one of them.
+50|finding|KillNotCovering|the login manager would not end the processes of a desk account when its session ends: the account is in KillExcludeUsers, or KillOnlyUsers does not list it, or KillOnlyUsers is empty and KillUserProcesses is not yes. Put KillUserProcesses=yes and KillOnlyUsers naming the desk accounts in a logind.conf.d drop-in, and make sure no later drop-in changes it (to verify at the sitting against the installed systemd).
+51|finding|RemoveIPCOff|the login manager does not remove the shared memory and semaphores of a desk account when its last session ends (RemoveIPC is not yes). Put RemoveIPC=yes in a logind.conf.d drop-in.
+52|finding|LingerOn|a desk account is set to linger, so systemd would keep a user manager of its own running after the session ends. Turn lingering off for it.
+53|finding|UserManagerNotMasked|the user service manager of a desk account is not masked: the unit user@ followed by the account'\''s user number is not a link to the null device in /etc/systemd/system. Mask it. If logins then fail, a follow-up row of this kit will define what to do instead.
+54|finding|CronDenyMissing|a desk account is not a whole line of /etc/cron.deny, or it is in /etc/cron.allow (cron then reads only that file). Put the account in cron.deny and out of cron.allow.
+55|finding|AtDenyMissing|a desk account is not a whole line of /etc/at.deny, or it is in /etc/at.allow. Put the account in at.deny and out of at.allow.
+56|finding|YamaBelowTwo|kernel.yama.ptrace_scope is below 2, or Yama is not in the kernel. At 0 or 1 a process can read the memory of another process of its user. Set it to 2 in a sysctl.d file, after checking that nothing of the home, the daemon and the launcher needs an unprivileged ptrace.
+57|finding|YamaNotPersistent|no sysctl.d file or /etc/sysctl.conf sets kernel.yama.ptrace_scope to 2 or more as its last word, so the setting would be lost at the next boot. Put it in a sysctl.d file.
 58|stop|InstanceUnknown|there is not exactly one instance file, so this check cannot name the desk socket'\''s path. Judge one instance at a time: put exactly one instance file in place, as the install says.
 59|stop|UnreadableInput|the check could not read a path it needs, or could not read the password class of a desk account. Run it as root, and fix the path or the file it names.
 60|stop|UnparsedLine|a line of the listing, or of a file this check reads, has a shape this check does not know, a name is twice in a file of accounts, or something could not be listed or read safely, so the check could not read the host whole. Read what it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
@@ -226,10 +234,13 @@ kind_steps() {
 #   group NAME:GID:MEMBERS        every line of /etc/group
 #   badname PATH, badline WHAT N  something the collector could not list safely
 #                                 or parse
+#   (and the records of the files, sshd, the key lines, the session end and
+#   the kernel, below, in README.md)
 #
-# No record holds an at sign: in a value of sshd's settings and in a key line's
-# options and type it is written as a plus sign (a type such as the ed25519
-# security-key type, with its suffix, is then not taken for a mail address).
+# No record holds an at sign: in a value of sshd's settings, in a key line's
+# options and type and in the path of a user manager's unit it is written as a
+# plus sign (a name such as the ed25519 security-key type, with its suffix, is
+# then not taken for a mail address).
 #
 # Blank lines and lines that start with # are ignored.
 RT=
@@ -407,8 +418,9 @@ tf_find() {
   find "$RT$tf_d" -xdev -mindepth 1 $tf_depth "$@" -printf '%y\t%P\t%l\n' 2>/dev/null || printf 'badline find %s\n' "$tf_d"
 }
 
-# stat_one PATH prints the stat record of PATH (below RT), from one stat of it;
-# a link is not followed.
+# stat_one PATH [target] prints the stat record of PATH (below RT), from one
+# stat of it; a link is not followed, and with the word target its record ends
+# with the link's target.
 stat_one() {
   if so_s=$(stat -c '%u %g %a %F' -- "$RT$1" 2>/dev/null); then
     so_u=${so_s%% *}
@@ -423,11 +435,18 @@ stat_one() {
       socket) so_k=s ;;
       *) so_k=o ;;
     esac
-    printf 'stat %s %s %s %s %s\n' "$so_k" "$so_u" "$so_g" "$so_m" "$1"
+    so_p=$(printf '%s' "$1" | tr '@' '+')
+    if [ "$so_k" = l ] && [ "${2-}" = target ]; then
+      so_t=$(find "$RT$1" -maxdepth 0 -printf '%l' 2>/dev/null) || so_t=
+      so_t=$(shown "$so_t")
+      printf 'stat l %s %s %s %s -> %s\n' "$so_u" "$so_g" "$so_m" "$so_p" "${so_t:-?}"
+    else
+      printf 'stat %s %s %s %s %s\n' "$so_k" "$so_u" "$so_g" "$so_m" "$so_p"
+    fi
   elif [ -e "$RT$1" ] || [ -L "$RT$1" ]; then
-    printf 'stat unreadable - - - %s\n' "$1"
+    printf 'stat unreadable - - - %s\n' "$(printf '%s' "$1" | tr '@' '+')"
   else
-    printf 'stat missing - - - %s\n' "$1"
+    printf 'stat missing - - - %s\n' "$(printf '%s' "$1" | tr '@' '+')"
   fi
 }
 
@@ -439,9 +458,9 @@ paths_list() {
   if hex16 "$pl_i"; then
     printf '%s\n' "$L_INSTANCE_RUN/$pl_i/desk" "$L_INSTANCE_RUN/$pl_i/desk/desk.sock"
   fi
-  desk_accounts | while IFS=' ' read -r pl_k pl_n _ pl_h; do
+  desk_accounts | while IFS=' ' read -r pl_k pl_n pl_u pl_h; do
     [ "$pl_k" = ok ] || continue
-    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "$pl_h"
+    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "$pl_h" "/etc/systemd/system/user@$pl_u.service"
     if [ "$pl_h" = / ]; then
       say "badline home -"
       continue
@@ -462,6 +481,7 @@ rec_stat() {
   ' | sort -u | while IFS= read -r rs_p; do
     case $rs_p in
       'badname '* | 'badline '*) printf '%s\n' "$rs_p" ;;
+      /etc/systemd/system/user@*.service) stat_one "$rs_p" target ;;
       *) stat_one "$rs_p" ;;
     esac
   done
@@ -687,10 +707,183 @@ rec_keys() {
   done
 }
 
+# ordered_dropins DIR... prints the *.conf files of the folders (below RT) in
+# the order a tool that reads drop-ins applies them: by file name across all the
+# folders, a name in an earlier folder hiding the same name in a later one (and
+# a name that cannot be listed as badname).
+ordered_dropins() {
+  od_i=0
+  for od_d in "$@"; do
+    od_i=$((od_i + 1))
+    ent_names "$od_d" | OD_I=$od_i OD_D=$od_d awk '
+      /^badname / { print "B\t" $0; next }
+      /\.conf$/ { print $0 "\t" ENVIRON["OD_I"] "\t" ENVIRON["OD_D"] "/" $0 }
+    '
+  done | sort -t "$(printf '\t')" -k1,1 -k2,2n | awk -F'\t' '/^B\t/ { print $2; next } !seen[$1]++ { print $3 }'
+}
+
+# keep_names prints the names of the desk and service accounts, one a line.
+keep_names() {
+  desk_accounts | while IFS=' ' read -r kn_k kn_a _; do
+    [ "$kn_k" != ok ] || printf '%s\n' "$kn_a"
+  done
+  [ -r "$RT/etc/passwd" ] || return 0
+  awk -F: '
+    NF == 7 && ($1 == ENVIRON["L_DAEMON"] || $1 == ENVIRON["L_HOME"] || $1 ~ ("^" ENVIRON["L_HOLDER_PREFIX"] "[0-9][0-9]$") || $1 ~ ("^" ENVIRON["L_WORKLOAD_PREFIX"] "[0-9][0-9]$")) && $1 ~ /^[!-~]+$/ { print $1 }
+  ' "$RT/etc/passwd"
+}
+
+# rec_logind prints, in the order systemd applies them, the assignments of
+# KillUserProcesses, KillOnlyUsers, KillExcludeUsers and RemoveIPC in the
+# [Login] section of /etc/systemd/logind.conf and of the drop-ins of
+# logind.conf.d (the folders of /etc/systemd, /run/systemd,
+# /usr/local/lib/systemd and /usr/lib/systemd). A user name in a list that is
+# not a desk or service account is printed as -, an empty list as (empty).
+rec_logind() {
+  rl_keep=$(keep_names)
+  {
+    say /etc/systemd/logind.conf
+    ordered_dropins /etc/systemd/logind.conf.d /run/systemd/logind.conf.d /usr/local/lib/systemd/logind.conf.d /usr/lib/systemd/logind.conf.d
+  } | while IFS= read -r rl_p; do
+    case $rl_p in
+      'badname '*)
+        printf '%s\n' "$rl_p"
+        continue
+        ;;
+    esac
+    [ -f "$RT$rl_p" ] || continue
+    if ! [ -r "$RT$rl_p" ]; then
+      say "badline logind -"
+      continue
+    fi
+    KEEP=$rl_keep P=$rl_p awk '
+      BEGIN { n = split(ENVIRON["KEEP"], kk, "\n"); for (i = 1; i <= n; i++) if (kk[i] != "") keep[kk[i]] = 1 }
+      { t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t) }
+      t == "" || substr(t, 1, 1) == "#" || substr(t, 1, 1) == ";" { next }
+      substr(t, 1, 1) == "[" { sec = t; next }
+      sec != "[Login]" { next }
+      {
+        p = index(t, "=")
+        if (p == 0) next
+        k = substr(t, 1, p - 1)
+        v = substr(t, p + 1)
+        sub(/[ \t]+$/, "", k)
+        sub(/^[ \t]+/, "", v)
+        if (k != "KillUserProcesses" && k != "KillOnlyUsers" && k != "KillExcludeUsers" && k != "RemoveIPC") next
+        if (substr(v, length(v), 1) == "\\") { print "badline logind " NR; next }
+        gsub(/[^ -~]/, "?", v)
+        if (k == "KillOnlyUsers" || k == "KillExcludeUsers") {
+          n = split(v, w, /[ \t]+/)
+          o = ""
+          for (i = 1; i <= n; i++) if (w[i] != "") o = o (o == "" ? "" : " ") ((w[i] in keep) ? w[i] : "-")
+          v = (o == "" ? "(empty)" : o)
+        } else {
+          gsub(/[ \t]+/, " ", v)
+          if (v == "") v = "-"
+        }
+        print "logind @ " ENVIRON["P"] " " k " " v
+      }
+    ' "$RT$rl_p"
+  done | awk '$1 == "logind" && $2 == "@" { $2 = ++n } { print }'
+}
+
+# rec_linger prints each desk account that has a file in the lingering folder.
+rec_linger() {
+  desk_accounts | while IFS=' ' read -r rg_k rg_a _; do
+    [ "$rg_k" = ok ] || continue
+    if [ -e "$RT/var/lib/systemd/linger/$rg_a" ] || [ -L "$RT/var/lib/systemd/linger/$rg_a" ]; then
+      printf 'linger %s\n' "$rg_a"
+    fi
+  done
+}
+
+# rec_cron prints, for each desk account, whether it is a whole line of
+# /etc/cron.deny, /etc/cron.allow, /etc/at.deny and /etc/at.allow (and for an
+# allow file, whether there is none), and no other name of those files.
+rec_cron() {
+  desk_accounts | while IFS=' ' read -r rn_k rn_a _; do
+    [ "$rn_k" = ok ] || continue
+    for rn_w in crondeny:/etc/cron.deny cronallow:/etc/cron.allow atdeny:/etc/at.deny atallow:/etc/at.allow; do
+      rn_f=$RT${rn_w#*:}
+      if [ -e "$rn_f" ] || [ -L "$rn_f" ]; then
+        if [ -f "$rn_f" ] && [ -r "$rn_f" ]; then
+          RN_A=$rn_a RN_W=${rn_w%%:*} awk '
+            { t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t); if (t == ENVIRON["RN_A"]) f = 1 }
+            END { print ENVIRON["RN_W"] " " ENVIRON["RN_A"] " " (f ? "yes" : "no") }
+          ' "$rn_f"
+        else
+          printf '%s %s unreadable\n' "${rn_w%%:*}" "$rn_a"
+        fi
+      else
+        case ${rn_w%%:*} in
+          *allow) printf '%s %s nofile\n' "${rn_w%%:*}" "$rn_a" ;;
+          *) printf '%s %s no\n' "${rn_w%%:*}" "$rn_a" ;;
+        esac
+      fi
+    done
+  done
+}
+
+# rec_yama prints the Yama ptrace scope, or missing.
+rec_yama() {
+  ry_f=$RT/proc/sys/kernel/yama/ptrace_scope
+  if [ -r "$ry_f" ] && ry_v=$(cat -- "$ry_f" 2>/dev/null); then
+    case $ry_v in
+      '' | *[!0-9]*)
+        ry_v=$(shown "$ry_v")
+        [ -n "$ry_v" ] || ry_v='?'
+        ;;
+    esac
+    printf 'yama %s\n' "$ry_v"
+  else
+    say "yama missing"
+  fi
+}
+
+# rec_sysctl prints, in the order the settings are applied, each assignment of
+# kernel.yama.ptrace_scope in the sysctl.d folders (by file name across them,
+# an earlier folder hiding a file of the same name in a later one) and then in
+# /etc/sysctl.conf.
+rec_sysctl() {
+  {
+    ordered_dropins /etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d
+    say /etc/sysctl.conf
+  } | while IFS= read -r rc_p; do
+    case $rc_p in
+      'badname '*)
+        printf '%s\n' "$rc_p"
+        continue
+        ;;
+    esac
+    [ -f "$RT$rc_p" ] || continue
+    if ! [ -r "$RT$rc_p" ]; then
+      say "badline sysctl -"
+      continue
+    fi
+    P=$rc_p awk '
+      { t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t) }
+      t == "" || substr(t, 1, 1) == "#" || substr(t, 1, 1) == ";" { next }
+      {
+        p = index(t, "=")
+        if (p == 0) next
+        k = substr(t, 1, p - 1)
+        v = substr(t, p + 1)
+        sub(/[ \t]+$/, "", k)
+        sub(/^-/, "", k)
+        gsub(/\//, ".", k)
+        sub(/^[ \t]+/, "", v)
+        if (k != "kernel.yama.ptrace_scope") next
+        gsub(/[^!-~]/, "?", v)
+        print "sysctl @ " ENVIRON["P"] " " (v == "" ? "-" : v)
+      }
+    ' "$RT$rc_p"
+  done | awk '$1 == "sysctl" && $2 == "@" { $2 = ++n } { print }'
+}
+
 # host_list prints the listing of the host below RT. A collector that fails
 # says so in the listing, so that the check stops instead of judging less.
 host_list() {
-  for hl_f in rec_instance rec_passwd rec_deskhome rec_pwclass rec_group rec_stat rec_deskmap rec_deskconf rec_sockunit rec_units rec_sshdmatch rec_sshd rec_keys; do
+  for hl_f in rec_instance rec_passwd rec_deskhome rec_pwclass rec_group rec_stat rec_deskmap rec_deskconf rec_sockunit rec_units rec_sshdmatch rec_sshd rec_keys rec_logind rec_linger rec_cron rec_yama rec_sysctl; do
     "$hl_f" || printf 'badline %s -\n' "${hl_f#rec_}"
   done
 }
@@ -887,7 +1080,7 @@ $1 == "sshd" { if ($3 == "unavailable") sshdun[$2] = 1; else { v = $0; sub(/^ssh
 $1 == "sshdmatch" { t = $0; sub(/^sshdmatch [^ ]+ [0-9]+ ?/, "", t); matches[t] = 1 }
 $1 == "keyline" { nk++; kacct[nk] = $2; kline[nk] = $3; kopts[nk] = $4; ktype[nk] = $5; ksha[nk] = $6 }
 $1 == "group" { split($2, f, ":"); ngr++; gname[ngr] = f[1]; ggid[f[1]] = f[2] + 0; gmem[f[1]] = f[3]; if (!((f[2] + 0) in gnm)) gnm[f[2] + 0] = f[1] }
-$1 == "stat" { sk[$6] = $2; if ($2 != "missing" && $2 != "unreadable") { su[$6] = $3 + 0; sg[$6] = $4 + 0; sm[$6] = $5 } }
+$1 == "stat" { sk[$6] = $2; if ($2 != "missing" && $2 != "unreadable") { su[$6] = $3 + 0; sg[$6] = $4 + 0; sm[$6] = $5 }; if (NF == 8) starget[$6] = $8 }
 $1 == "deskmap" { t = $0; sub(/^deskmap [0-9]+ ?/, "", t); mtext[$2 + 0] = t; if ($2 + 0 > maxline) maxline = $2 + 0 }
 $1 == "deskmapsize" { mapsize = $2 + 0; havemap = 1 }
 $1 == "deskmapeof" { mapeof = $2 }
@@ -940,6 +1133,12 @@ judge_syntax() {
         if ($2 == "l") ok = NF >= 5 && $4 == "->" && $3 ~ /^\//
         else ok = NF == 3 && $2 ~ /^(d|f|s|o)$/ && $3 ~ /^\//
       }
+      else if (w == "logind") ok = NF >= 5 && isnum($2) && $3 ~ /^\// && ($4 == "KillUserProcesses" || $4 == "KillOnlyUsers" || $4 == "KillExcludeUsers" || $4 == "RemoveIPC")
+      else if (w == "linger") ok = NF == 2
+      else if (w == "crondeny" || w == "atdeny") ok = NF == 3 && $3 ~ /^(yes|no|unreadable)$/
+      else if (w == "cronallow" || w == "atallow") ok = NF == 3 && $3 ~ /^(yes|no|nofile|unreadable)$/
+      else if (w == "yama") { ok = NF == 2 && ($2 == "missing" || isnum($2)); nyama++ }
+      else if (w == "sysctl") ok = NF >= 4 && isnum($2) && $3 ~ /^\//
       else if (w == "sshdmatch") ok = NF >= 4 && $2 ~ /^\// && isnum($3)
       else if (w == "keyline") ok = NF == 6 && isnum($3) && hexn($6, 64)
       else if (w == "keybad") ok = NF == 3 && isnum($3)
@@ -950,6 +1149,7 @@ judge_syntax() {
     }
     END {
       if (ninst != 1) stop("UnparsedLine", "the listing has " ninst + 0 " instance records, not one")
+      if (nyama != 1) stop("UnparsedLine", "the listing has " nyama + 0 " yama records, not one")
       if (!nstop) print "check: " lines " records, every one of a shape this check knows"
       print "#meta"
       for (k in kinds) print "#kind " k
@@ -970,6 +1170,7 @@ judge_unseen() {
     $1 == "badline" && $2 != "find" { stop("UnparsedLine", "the check could not read or parse " $2 ($3 == "-" ? "" : " (line " $3 ")")) }
     $1 == "stat" && $2 == "unreadable" { stop("UnreadableInput", "the check could not read " $6) }
     $1 == "badname" { p = $0; sub(/^badname /, "", p); stop("UnparsedLine", "an entry whose name cannot be listed safely: " p) }
+    ($1 == "crondeny" || $1 == "cronallow" || $1 == "atdeny" || $1 == "atallow") && $3 == "unreadable" { stop("UnreadableInput", "the check could not read the cron or at file that " $1 " says: " $2) }
     $1 == "keybad" { stop("UnparsedLine", "line " $3 " of the key file of " $2 " could not be split into options, a key type and a key") }
     $1 == "sshd" && $3 == "unavailable" { stop("SshdUnavailable", "sshd gave no effective settings for " $2 ": nothing of its settings can be judged") }
     $1 == "pwclass" && $3 == "unreadable" { stop("UnreadableInput", "the check could not read the password class of " $2) }
@@ -1315,6 +1516,76 @@ judge_keys() {
   '
 }
 
+# judge_session LISTING: what ends with the session of a desk account (N4
+# section 5.1 step 6 and section 5.4 "session end").
+judge_session() {
+  printf '%s\n' "$1" | awk "$AWK_LIB"'
+    function isyes(v) { return v == "yes" || v == "y" || v == "true" || v == "t" || v == "on" || v == "1" }
+    $1 == "logind" { v = $0; sub(/^logind [0-9]+ [^ ]+ [^ ]+ ?/, "", v); lo[$2 + 0] = 1; lkey[$2 + 0] = $4; lval[$2 + 0] = v; if ($2 + 0 > lmax) lmax = $2 + 0 }
+    $1 == "linger" { lingered[$2] = 1 }
+    $1 ~ /^(crondeny|cronallow|atdeny|atallow)$/ { cr[$1, $2] = $3 }
+    END {
+      build()
+      kup = "no"
+      rip = "yes"
+      onlyany = 0
+      split("", only)
+      split("", excl)
+      for (o = 1; o <= lmax; o++) {
+        if (!(o in lo)) continue
+        k = lkey[o]
+        v = lval[o]
+        if (k == "KillUserProcesses") kup = isyes(v) ? "yes" : "no"
+        else if (k == "RemoveIPC") rip = isyes(v) ? "yes" : "no"
+        else {
+          if (v == "(empty)") { if (k == "KillOnlyUsers") { split("", only); onlyany = 0 } else split("", excl) }
+          else {
+            n = split(v, w, " ")
+            if (k == "KillOnlyUsers") onlyany = 1
+            for (i = 1; i <= n; i++) if (w[i] != "-") { if (k == "KillOnlyUsers") only[w[i]] = 1; else excl[w[i]] = 1 }
+          }
+        }
+      }
+      section("each desk account is ended with its session: its processes killed, its IPC removed, no lingering, no user manager, no cron and no at")
+      for (d = 1; d <= nd; d++) {
+        a = dk[d]
+        if (a in excl) finding("KillNotCovering", a " is in KillExcludeUsers, so its processes are not killed at the end of its session")
+        else if (onlyany && !(a in only)) finding("KillNotCovering", "KillOnlyUsers is set and does not list " a)
+        else if (!onlyany && kup != "yes") finding("KillNotCovering", "KillOnlyUsers is empty and KillUserProcesses is " kup ", not yes, so the processes of " a " are not killed")
+        if (a in lingered) finding("LingerOn", a " is set to linger")
+        um = "/etc/systemd/system/user+" puid[a] ".service"
+        if (!(here(um) && sk[um] == "l" && starget[um] == "/dev/null")) finding("UserManagerNotMasked", um " is not a link to /dev/null" (here(um) ? " (it is " kindname(sk[um]) (um in starget ? " to " starget[um] : "") ")" : " (it is missing)"))
+        if (cr["crondeny", a] == "unreadable") { }
+        else if (cr["crondeny", a] != "yes") finding("CronDenyMissing", a " is not a whole line of /etc/cron.deny")
+        else if (cr["cronallow", a] == "yes") finding("CronDenyMissing", a " is in /etc/cron.allow, and then cron reads only that file")
+        if (cr["atdeny", a] == "unreadable") { }
+        else if (cr["atdeny", a] != "yes") finding("AtDenyMissing", a " is not a whole line of /etc/at.deny")
+        else if (cr["atallow", a] == "yes") finding("AtDenyMissing", a " is in /etc/at.allow, and then at reads only that file")
+      }
+      if (rip != "yes") finding("RemoveIPCOff", "the effective RemoveIPC is not yes")
+      endsection()
+      finish()
+    }
+  '
+}
+
+# judge_kernel LISTING: Yama (N4 sections 1.3 and 5.1 step 5).
+judge_kernel() {
+  printf '%s\n' "$1" | awk "$AWK_LIB"'
+    $1 == "yama" { yama = $2 }
+    $1 == "sysctl" { nsy++; syv[nsy] = $0; sub(/^sysctl [0-9]+ [^ ]+ ?/, "", syv[nsy]); syp[nsy] = $3 }
+    END {
+      section("Yama ptrace_scope is " yama ", which is 2 or more, and a sysctl.d file keeps it so")
+      if (yama == "missing") finding("YamaBelowTwo", "Yama is not in the kernel (no kernel.yama.ptrace_scope)")
+      else if (yama + 0 < 2) finding("YamaBelowTwo", "kernel.yama.ptrace_scope is " yama ", below 2")
+      if (nsy == 0) finding("YamaNotPersistent", "no sysctl.d file or sysctl.conf sets kernel.yama.ptrace_scope")
+      else if (!(syv[nsy] ~ /^[0-9]+$/ && syv[nsy] + 0 >= 2)) finding("YamaNotPersistent", "the last setting of kernel.yama.ptrace_scope is " syv[nsy] " (in " syp[nsy] "), below 2")
+      endsection()
+      finish()
+    }
+  '
+}
+
 # --- the report ---------------------------------------------------------------------
 
 # quoted TEXT PREFIX prints each line of TEXT after PREFIX, a control
@@ -1367,6 +1638,8 @@ report() {
     run_judge "files, folders, sockets, the desk map and desk.conf (N4 section 5.4, N2 sections 4.1 to 4.3 and 6)" judge_files "$1"
     run_judge "the effective settings of sshd and the Match block (N4 sections 5.2 and 5.4)" judge_sshd "$1"
     run_judge "key lines (N4 sections 5.2 and 5.4)" judge_keys "$1"
+    run_judge "the end of the session (N4 section 5.1 step 6 and section 5.4)" judge_session "$1"
+    run_judge "the kernel: Yama (N4 sections 1.3 and 5.1)" judge_kernel "$1"
   fi
   if [ "$rp_f" -gt 0 ] || [ "$rp_s" -gt 0 ]; then
     say "== by hand, for the owner"

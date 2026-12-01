@@ -542,6 +542,29 @@ func deskKitEveryRefusalHasAFixture(t *testing.T) {
 	}
 }
 
+// The README lines named N4 5.4 name every kind of the list that N4 section
+// 5.4 gives (the 37 of deskKitN4List), and each of those kinds has a line.
+func deskKitN4ListComplete(t *testing.T) {
+	if len(deskKitN4List) != 37 {
+		t.Fatalf("the list written out in the test has %d kinds, not 37", len(deskKitN4List))
+	}
+	data, err := os.ReadFile(filepath.Join(root(t), deskKitDir, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]bool{}
+	for _, l := range deskKitReadmeList(t, string(data), "What the kit refuses") {
+		if l.source == "N4 5.4" {
+			named[l.kind] = true
+		}
+	}
+	for _, k := range deskKitN4List {
+		if !named[k] {
+			t.Errorf("no README line named N4 5.4 names the kind %s", k)
+		}
+	}
+}
+
 // deskKitLayoutFields parses a Go file of internal/hostlayout with go/parser
 // (it is not imported: the tests' closure never imports that package) and
 // returns the string fields of the composite literal assigned to the variable.

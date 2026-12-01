@@ -50,7 +50,12 @@ Agents never run `--check`; they run only `--self-test`.
   lines, with comments left out), the socket unit and the system unit folders,
   `/etc/ssh/sshd_config` and its `sshd_config.d` (only the `Match` lines), the key
   file of each desk account (only options, type and a digest of each key), and
-  sshd's effective settings for each desk account, from `sshd -T -C`.
+  sshd's effective settings for each desk account, from `sshd -T -C`, the
+  login manager's configuration and drop-ins (only the four settings it
+  judges), the lingering folder, `/etc/cron.deny`, `/etc/cron.allow`,
+  `/etc/at.deny` and `/etc/at.allow` (only whether each desk account is a line
+  of them), Yama's setting and the `sysctl.d` files and `sysctl.conf` (only the
+  Yama lines).
 
 ## Steps
 
@@ -99,6 +104,16 @@ an account or the home of an account that is not a desk account.
 Fix each finding by hand, from its step below, and run the check again until it
 is clean. A stop means the check could not see everything: a run with a stop is
 never clean (exit 3), whatever else it says.
+
+### D. Check again after the hardware-key sitting
+
+At sitting S5 the hardware keys may not have arrived: a desk account with a key
+file and no key line is then only a note (`NoKeyLine`). Once the key lines are
+in place (the sitting of N4 section 5.3), do, as root, the same as in step B:
+`/bin/sh /root/desk-kit-new/desk-kit.sh --check`
+
+This time no `NoKeyLine` note may remain, and the key lines are judged: the
+options, the type, no `no-touch-required`, and no key on two accounts.
 
 ## What the kit checks
 
@@ -154,6 +169,22 @@ never clean (exit 3), whatever else it says.
   and no key line yet is a note, `NoKeyLine`: at the first sitting the hardware
   keys may not have arrived. Run the check again after the hardware-key sitting,
   when no such note may remain.
+- **The end of the session (N4 section 5.1 step 6 and section 5.4).** From the
+  settings of the login manager (`logind.conf` and its drop-ins, in the order
+  systemd applies them) each desk account's processes are killed at the end of
+  its session: the account is not in `KillExcludeUsers`, and either
+  `KillOnlyUsers` lists it, or it is empty and `KillUserProcesses` is `yes`;
+  and `RemoveIPC` is `yes` (it is by default). No desk account lingers. The
+  user service manager of each desk account is masked: the unit of that
+  manager (the name `user`, an at sign, the account's user number and
+  `.service`) in `/etc/systemd/system` is a link to the null device. Each desk
+  account is a whole line of `/etc/cron.deny` and `/etc/at.deny` and of no allow
+  file (when an allow file exists, cron or at reads only it).
+- **The kernel (N4 section 1.3 and section 5.1 step 5).** Yama's ptrace scope is
+  2 or more, and a `sysctl.d` file (or `sysctl.conf`) keeps it so at the next
+  boot. The home, the daemon and the launcher need no unprivileged ptrace (joint
+  review, Q11): that is why 2 is safe for them; debuggers on the host would need
+  root. Check that nothing else on the AI host needs it.
 
 ## The listing
 
@@ -167,13 +198,18 @@ with `#` are ignored):
 | `deskhome ACCOUNT PATH` | the home folder of each desk account |
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
-| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), and every folder above each of them |
+| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
 | `deskconfsize BYTES`, `deskconf N TEXT` | the size of `desk.conf`, and its lines the same way (tabs and carriage returns kept, as the desk binary trims them) |
 | `sshdmatch PATH N TEXT` | line N of `/etc/ssh/sshd_config` or of a `sshd_config.d/*.conf` file whose first word is `Match` (in any case), with its blanks folded |
 | `sshd ACCOUNT KEY VALUE` | (no record holds an at sign: in these values, and in a key line's options and type, it is written as a plus sign) each key of sshd's effective settings for the account that the check keeps (all others are dropped: host keys, ciphers, listen addresses): `forcecommand`, `authenticationmethods`, `pubkeyauthoptions`, `pubkeyacceptedalgorithms`, `authorizedkeyscommand`, `authorizedkeyscommanduser`, `authorizedprincipalsfile`, `authorizedprincipalscommand`, `trustedusercakeys`, `acceptenv`, `permituserenvironment`, `strictmodes`, `maxsessions`, `disableforwarding`, `clientaliveinterval`, `clientalivecountmax`, `usepam`, `authorizedkeysfile`, `permittunnel`, `permituserrc`; `sshd ACCOUNT unavailable` when sshd failed or printed nothing |
 | `keyline ACCOUNT N OPTIONS TYPE BLOBSHA` | each key line of the account's key file: the options as written (`-` for none, a blank inside a quoted value shown as `?`), the key type, and the SHA-256 of the key's text; never the key and never its comment. `keybad ACCOUNT N` for a line that cannot be split |
+| `logind ORDER PATH KEY VALUE` | each assignment of `KillUserProcesses`, `KillOnlyUsers`, `KillExcludeUsers` and `RemoveIPC` in the `[Login]` section of `/etc/systemd/logind.conf` and of the `logind.conf.d/*.conf` drop-ins of `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd`, numbered in the order systemd applies them (the main file first; drop-ins by file name across the folders, a name in an earlier folder hiding the same name in a later one). In a list, every user name that is not a desk or service account is `-`, and an empty value is `(empty)` |
+| `linger ACCOUNT` | each desk account that has a file in `/var/lib/systemd/linger` |
+| `crondeny`, `cronallow`, `atdeny`, `atallow ACCOUNT yes`, `no`, `nofile` or `unreadable` | whether the desk account is a whole line of that file (`nofile`: an allow file that is not there); no other name of those files is printed |
+| `yama N` or `yama missing` | `/proc/sys/kernel/yama/ptrace_scope` |
+| `sysctl ORDER PATH VALUE` | each assignment of `kernel.yama.ptrace_scope` in `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/local/lib/sysctl.d` and `/usr/lib/sysctl.d` (by file name across them, an earlier folder hiding a file of the same name) and then in `/etc/sysctl.conf` |
 | `sockunit KEY VALUE` | the `[Socket]` lines of the socket unit (an empty value as `-`) |
 | `unit KIND PATH` or `unit l PATH -> TARGET` | each entry named like the socket unit, or like its drop-in folder, in the system unit search paths, two levels down |
 | `badname PATH`, `badline WHAT N` | something the collector could not list safely or parse: a stop |
@@ -262,6 +298,21 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 77. [N4 5.4] a key line of a type other than the security-key type sshd accepts (case `key-type`: `KeyType`)
 78. [N4 5.2] a key line without the options verify-required, restrict, pty and command exactly (case `key-options`: `KeyOptions`)
 79. [N4 5.4] the same key on two desk accounts (the third key never goes on the owner's account) (case `key-on-two-accounts`: `KeyOnTwoAccounts`)
+80. [N4 5.4] a desk account whose processes the login manager would not kill: KillOnlyUsers does not list it (case `kill-not-covering`: `KillNotCovering`)
+81. [N4 5.4] a desk account in KillExcludeUsers (case `kill-excludes-account`: `KillNotCovering`)
+82. [N4 5.4] KillOnlyUsers emptied and KillUserProcesses not yes (case `kill-user-processes-off`: `KillNotCovering`)
+83. [N4 5.1] RemoveIPC not yes (case `remove-ipc-off`: `RemoveIPCOff`)
+84. [N4 5.4] lingering on for a desk account (case `linger-on`: `LingerOn`)
+85. [N4 5.4] the user service manager of a desk account not masked (case `user-manager-not-masked`: `UserManagerNotMasked`)
+86. [N4 5.4] the user service manager of a desk account masked to something other than the null device (case `user-manager-masked-elsewhere`: `UserManagerNotMasked`)
+87. [N4 5.4] a desk account missing from the cron deny file (case `cron-deny-missing`: `CronDenyMissing`)
+88. [N4 5.4] a desk account in the cron allow file (case `cron-allow-lists-account`: `CronDenyMissing`)
+89. [N4 5.4] a desk account missing from the at deny file (case `at-deny-missing`: `AtDenyMissing`)
+90. [N4 5.4] a desk account in the at allow file (case `at-allow-lists-account`: `AtDenyMissing`)
+91. [N4 5.4] Yama's ptrace scope below 2 (case `yama-below-two`: `YamaBelowTwo`)
+92. [N4 5.4] Yama not in the kernel (case `yama-missing`: `YamaBelowTwo`)
+93. [N4 5.1] no sysctl.d file keeps Yama at 2 or more (case `yama-not-persistent`: `YamaNotPersistent`)
+94. [N4 5.1] the last setting of Yama's scope below 2 (case `yama-sysctl-below-two`: `YamaNotPersistent`)
 
 ## When the kit stops
 
@@ -275,6 +326,9 @@ see:
 5. [kit] an account name twice in the account file (case `duplicate-name`: `UnparsedLine`)
 6. [kit] sshd gave no effective settings for a desk account (case `sshd-unavailable`: `SshdUnavailable`)
 7. [kit] a key line that cannot be split into options, a type and a key (case `key-line-unparsed`: `UnparsedLine`)
+8. [kit] the desk map cannot be read (case `desks-map-unreadable`: `UnreadableInput`)
+9. [kit] a cron or at file cannot be read (case `cron-deny-unreadable`: `UnreadableInput`)
+10. [kit] the listing has no Yama record (case `record-missing`: `UnparsedLine`)
 
 ## What each finding means
 
@@ -496,6 +550,48 @@ each and nothing else. Write the line again with those options.
 key never goes on the owner's account: it gets an account of its own. Remove the
 key from one of the two.
 
+**50. KillNotCovering.** The login manager would not kill the processes of a desk
+account when its session ends: the account is in `KillExcludeUsers`, or
+`KillOnlyUsers` is set and does not list it, or `KillOnlyUsers` is empty and
+`KillUserProcesses` is not `yes`. Put `KillUserProcesses=yes` and `KillOnlyUsers`
+naming the desk accounts in a `logind.conf.d` drop-in, and make sure no later
+drop-in changes it. To verify at the sitting: read the whole effective
+configuration (`systemd-analyze cat-config systemd/logind.conf`) and check the
+rule against logind's source for the installed version; this kit applies the
+rule as the list above says.
+
+**51. RemoveIPCOff.** The login manager does not remove the shared memory and
+semaphores of a desk account when its last session ends (`RemoveIPC` is not
+`yes`). Put `RemoveIPC=yes` in a `logind.conf.d` drop-in. (It is `yes` unless
+something sets it otherwise.)
+
+**52. LingerOn.** A desk account is set to linger, so that systemd would keep a
+user manager of its own running after its session ends. Turn lingering off for
+it.
+
+**53. UserManagerNotMasked.** The user service manager of a desk account is not
+masked: its unit in `/etc/systemd/system` is not a link to the null device. Mask
+it. To verify at the sitting that logins still work with it masked; if they do
+not, a follow-up row of this kit will define what to do instead, and the kit
+accepts only the mask until then.
+
+**54. CronDenyMissing.** A desk account is not a whole line of `/etc/cron.deny`, or
+it is in `/etc/cron.allow` (and cron then reads only that file). Put the account
+in `cron.deny` and out of `cron.allow`.
+
+**55. AtDenyMissing.** A desk account is not a whole line of `/etc/at.deny`, or it
+is in `/etc/at.allow`. Put the account in `at.deny` and out of `at.allow`.
+
+**56. YamaBelowTwo.** `kernel.yama.ptrace_scope` is below 2, or Yama is not in the
+kernel. At 0 or 1 a process can read the memory of another process of its user.
+Set it to 2 in a `sysctl.d` file, after checking that nothing of the home, the
+daemon and the launcher needs an unprivileged ptrace (it does not: joint review,
+Q11) and that nothing else on the host does.
+
+**57. YamaNotPersistent.** No `sysctl.d` file, and not `sysctl.conf`, sets
+`kernel.yama.ptrace_scope` to 2 or more as its last word, so the setting would be
+lost at the next boot. Put it in a `sysctl.d` file.
+
 **58. InstanceUnknown (stop).** There is not exactly one instance file, so the
 check cannot name the desk socket's path. Put exactly one instance file in
 place, as the install steps say, and run the check again.
@@ -526,6 +622,20 @@ configuration, and run the check again.
   any other form than one criterion and one name is not found. sshd's effective
   settings are for one probe address; the desk's `Match` block names only the
   user, so the address does not change them.
+
+- The kit's rule for the login manager is to verify against the installed
+  systemd (`systemd-analyze cat-config systemd/logind.conf`, and logind's source
+  for that version). It reads `/etc/systemd/logind.conf` as the main file, and
+  the four `logind.conf.d` folders, only.
+- The sudo rules of a desk account are AP14's check (`deploy/ai-host/ap14-level1.sh`),
+  not this kit's. The trust root and the digest of the desk binary are the
+  service-user kit's (`deploy/ai-host/svc-users`). Whether sshd needs the desk
+  binary in `/etc/shells` (if `pam_shells` is on) is for the sitting to verify,
+  as N4 section 5.1 says.
+- The kit needs a POSIX `awk`; it was tested with GNU awk only.
+- A control character, or a byte that is not ASCII, in a file the kit reads shows
+  as `?` in the listing. For `desk.conf` that can only make the kit refuse more
+  than the desk binary does, never less.
 
 ## Exit status
 

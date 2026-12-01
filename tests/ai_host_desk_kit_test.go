@@ -91,9 +91,17 @@ var deskKitCases = []deskKitCase{
 	{"KeyType", "KeyType", false, []string{"key-type"}},
 	{"KeyOptions", "KeyOptions", false, []string{"key-options"}},
 	{"KeyOnTwoAccounts", "KeyOnTwoAccounts", false, []string{"key-on-two-accounts"}},
+	{"KillNotCovering", "KillNotCovering", false, []string{"kill-not-covering", "kill-excludes-account", "kill-user-processes-off"}},
+	{"RemoveIPCOff", "RemoveIPCOff", false, []string{"remove-ipc-off"}},
+	{"LingerOn", "LingerOn", false, []string{"linger-on"}},
+	{"UserManagerNotMasked", "UserManagerNotMasked", false, []string{"user-manager-not-masked", "user-manager-masked-elsewhere"}},
+	{"CronDenyMissing", "CronDenyMissing", false, []string{"cron-deny-missing", "cron-allow-lists-account"}},
+	{"AtDenyMissing", "AtDenyMissing", false, []string{"at-deny-missing", "at-allow-lists-account"}},
+	{"YamaBelowTwo", "YamaBelowTwo", false, []string{"yama-below-two", "yama-missing"}},
+	{"YamaNotPersistent", "YamaNotPersistent", false, []string{"yama-not-persistent", "yama-sysctl-below-two"}},
 	{"InstanceUnknown", "InstanceUnknown", true, []string{"instance-none", "instance-many"}},
-	{"UnreadableInput", "UnreadableInput", true, []string{"shadow-unreadable"}},
-	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name", "key-line-unparsed"}},
+	{"UnreadableInput", "UnreadableInput", true, []string{"shadow-unreadable", "desks-map-unreadable", "cron-deny-unreadable"}},
+	{"UnparsedLine", "UnparsedLine", true, []string{"unparsed-line", "duplicate-name", "key-line-unparsed", "record-missing"}},
 	{"SshdUnavailable", "SshdUnavailable", true, []string{"sshd-unavailable"}},
 }
 
@@ -273,6 +281,9 @@ func TestDeskKit(t *testing.T) {
 	t.Run("KeyTypeFollowsSshd", deskKitKeyTypeFollowsSshd)
 	t.Run("KeyLinesAreParsedAsSshdDoes", deskKitKeyLinesAreParsedAsSshdDoes)
 	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
+	t.Run("LogindSemantics", deskKitLogindSemantics)
+	t.Run("YamaPersistence", deskKitYamaPersistence)
+	t.Run("TreeSessionIsJudged", deskKitTreeSessionIsJudged)
 	t.Run("TreeListing", deskKitTreeListing)
 	t.Run("TreeNeverPrintsSecrets", deskKitTreeNeverPrintsSecrets)
 	t.Run("TreeRefusesFilesystemRoot", deskKitTreeRefusesFilesystemRoot)
@@ -285,6 +296,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("ShellSyntax", deskKitShellSyntax)
 	t.Run("ReadmeStepsMatchKinds", deskKitReadmeSteps)
 	t.Run("EveryRefusalHasAFixture", deskKitEveryRefusalHasAFixture)
+	t.Run("N4ListComplete", deskKitN4ListComplete)
 }
 
 // deskKitMyUid is the one line of the script that finds the user number.
@@ -728,6 +740,22 @@ func deskKitFill(tr *deskKitTree) {
 	deskKitDirAt(tr, "etc/systemd/system/ataniqd-desk.socket.d", 0o755)
 	deskKitFileAt(tr, "run/systemd/system.control/ataniqd-desk.socket", "[Socket]\n", 0o644)
 	deskKitFileAt(tr, "etc/systemd/system/other.socket", "[Socket]\n", 0o644)
+	deskKitFileAt(tr, "etc/systemd/logind.conf", "# c\n[Login]\nKillUserProcesses=no\n[Other]\nKillUserProcesses=yes\n", 0o644)
+	deskKitFileAt(tr, "etc/systemd/logind.conf.d/40-ataniq-desk.conf", "[Login]\nKillUserProcesses = yes\nKillOnlyUsers=ataniq-desk-owner someone-else  agent\nRemoveIPC=yes\nOtherKey=x\n", 0o644)
+	deskKitFileAt(tr, "run/systemd/logind.conf.d/40-ataniq-desk.conf", "[Login]\nKillExcludeUsers=ataniq-desk-owner\n", 0o644)
+	deskKitFileAt(tr, "usr/lib/systemd/logind.conf.d/10-x.conf", "[Login]\nKillExcludeUsers=\nKillOnlyUsers=ataniqd\n", 0o644)
+	deskKitFileAt(tr, "var/lib/systemd/linger/ataniq-desk-owner", "", 0o644)
+	deskKitFileAt(tr, "var/lib/systemd/linger/agent", "", 0o644)
+	deskKitFileAt(tr, "etc/cron.deny", "ataniq-desk-owner\nprivate-user\n", 0o644)
+	deskKitFileAt(tr, "etc/at.deny", "  ataniq-desk-spare\n", 0o644)
+	deskKitFileAt(tr, "etc/at.allow", "ataniq-desk-owner-x\nprivate-user\n", 0o644)
+	deskKitLinkAt(tr, "/dev/null", "etc/systemd/system/user@986.service")
+	deskKitFileAt(tr, "etc/systemd/system/user@982.service", "[Unit]\n", 0o644)
+	deskKitFileAt(tr, "etc/sysctl.d/40-ataniq-yama.conf", "# x\nkernel.yama.ptrace_scope = 2\n", 0o644)
+	deskKitFileAt(tr, "usr/lib/sysctl.d/40-ataniq-yama.conf", "kernel.yama.ptrace_scope=0\n", 0o644)
+	deskKitFileAt(tr, "usr/lib/sysctl.d/10-x.conf", "-kernel/yama/ptrace_scope=1\nvm.swappiness=1\n", 0o644)
+	deskKitFileAt(tr, "etc/sysctl.conf", "kernel.yama.ptrace_scope = 3\n", 0o644)
+	deskKitFileAt(tr, "proc/sys/kernel/yama/ptrace_scope", "2\n", 0o644)
 }
 
 // deskKitListing runs --tree on the tree and returns its text and lines.
@@ -766,7 +794,19 @@ func deskKitTreeListing(t *testing.T) {
 		if f[0] != "stat" {
 			continue
 		}
+		path, target, hasTarget := strings.Cut(f[5], " -> ")
+		// The listing writes an at sign as a plus sign.
+		if strings.HasPrefix(path, "/etc/systemd/system/user+") {
+			path = strings.Replace(path, "user+", "user@", 1)
+			if strings.Contains(l, "user@") {
+				t.Errorf("the listing holds an at sign: %s", l)
+			}
+		}
+		f[5] = path
 		paths[f[5]] = true
+		if hasTarget != (f[1] == "l" && strings.HasPrefix(f[5], "/etc/systemd/system/user@")) || (hasTarget && target != "/dev/null") {
+			t.Errorf("%s: listed with the target %q", f[5], target)
+		}
 		if f[1] == "missing" {
 			if _, err := os.Lstat(deskKitPath(tr, f[5])); err == nil {
 				t.Errorf("%s: listed as missing, and it is there", f[5])
@@ -844,6 +884,17 @@ func deskKitTreeListing(t *testing.T) {
 		"keyline ataniq-desk-owner 3 - sk-ssh-ed25519+openssh.com "+deskKitSha(deskKitBlobTwo),
 		"keyline ataniq-desk-owner 4 verify-required,command=\"a?b\" sk-ssh-ed25519+openssh.com "+deskKitSha(deskKitBlobTwo),
 		"keybad ataniq-desk-owner 5",
+		"logind 1 /etc/systemd/logind.conf KillUserProcesses no",
+		"logind 2 /usr/lib/systemd/logind.conf.d/10-x.conf KillExcludeUsers (empty)",
+		"logind 3 /usr/lib/systemd/logind.conf.d/10-x.conf KillOnlyUsers ataniqd",
+		"logind 4 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillUserProcesses yes",
+		"logind 5 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner - -",
+		"logind 6 /etc/systemd/logind.conf.d/40-ataniq-desk.conf RemoveIPC yes",
+		"linger ataniq-desk-owner",
+		"crondeny ataniq-desk-owner yes", "crondeny ataniq-desk-spare no", "cronallow ataniq-desk-owner nofile",
+		"atdeny ataniq-desk-owner no", "atdeny ataniq-desk-spare yes", "atallow ataniq-desk-owner no", "atallow ataniq-desk-spare no",
+		"yama 2",
+		"sysctl 1 /usr/lib/sysctl.d/10-x.conf 1", "sysctl 2 /etc/sysctl.d/40-ataniq-yama.conf 2", "sysctl 3 /etc/sysctl.conf 3",
 	)
 	for _, l := range lines {
 		if strings.HasPrefix(l, "deskhome ") && !strings.Contains(l, "ataniq-desk-") {
@@ -853,7 +904,7 @@ func deskKitTreeListing(t *testing.T) {
 			t.Errorf("a unit that is not the desk socket's: %s", l)
 		}
 	}
-	for _, bad := range []string{"A private comment", "sockunit SocketMode 0600", "WantedBy", "Match User nobody", "ForceCommand /x", "hostkey", "listenaddress", "ciphers", "chacha20", "port 22", "PRIVATE-KEY-COMMENT-1", "desk-key-3", deskKitBlobOne, deskKitBlobTwo} {
+	for _, bad := range []string{"A private comment", "sockunit SocketMode 0600", "WantedBy", "Match User nobody", "ForceCommand /x", "hostkey", "listenaddress", "ciphers", "chacha20", "port 22", "PRIVATE-KEY-COMMENT-1", "desk-key-3", deskKitBlobOne, deskKitBlobTwo, "someone-else", "private-user", "OtherKey", "vm.swappiness"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("the listing holds %q", bad)
 		}
@@ -866,7 +917,7 @@ func deskKitTreeNeverPrintsSecrets(t *testing.T) {
 	tr := deskKitNewTree(t)
 	deskKitFill(tr)
 	out, lines := deskKitListing(t, tr)
-	for _, bad := range []string{deskKitFakeHash, deskKitLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999", "Private Person", "/home/someone", "/var/lib/ataniqd", "A private comment", "PRIVATE-KEY-COMMENT-1", "desk-key-3", deskKitBlobOne, deskKitBlobTwo, "hostkey", "ssh_host_ed25519_key", "listenaddress", "chacha20", "Match User nobody"} {
+	for _, bad := range []string{deskKitFakeHash, deskKitLockedHash, "fakesalt", "FAKEHASH", "lockedsalt", "FAKELOCKED", "$6$", "19000", "99999", "Private Person", "/home/someone", "/var/lib/ataniqd", "A private comment", "PRIVATE-KEY-COMMENT-1", "desk-key-3", deskKitBlobOne, deskKitBlobTwo, "hostkey", "ssh_host_ed25519_key", "listenaddress", "chacha20", "Match User nobody", "someone-else", "private-user", "KillUserProcesses=yes", "OtherKey", "vm.swappiness", "ataniq-desk-owner-x"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("the listing holds %q:\n%s", bad, out)
 		}
@@ -1280,4 +1331,124 @@ func deskKitKeyFileLinkIsNotRead(t *testing.T) {
 	if strings.Contains(out, "keyline ataniq-desk-owner") || !strings.Contains(out, "stat l ") {
 		t.Errorf("a linked key file was read:\n%s", out)
 	}
+}
+
+// --- the session end and the kernel -------------------------------------------
+
+// deskKitJudged judges the clean listing with its lines that start with a word
+// of drop taken out, and the lines add put at the end.
+func deskKitJudged(t *testing.T, drop, add []string) (string, int) {
+	t.Helper()
+	deskKitUnprivileged(t)
+	return deskKitJudge(t, deskKitSplice(deskKitCleanHost(t), drop, add))
+}
+
+// The login manager's settings are applied as it applies them: a boolean's last
+// assignment wins, a list is the union of its assignments after its last empty
+// one, and an empty KillOnlyUsers puts the account in KillUserProcesses's care.
+func deskKitLogindSemantics(t *testing.T) {
+	const f = "/etc/systemd/logind.conf.d/40-ataniq-desk.conf"
+	const g = "/etc/systemd/logind.conf.d/50-later.conf"
+	for _, tc := range []struct {
+		name   string
+		lines  []string
+		covers bool
+	}{
+		{"the clean drop-in", []string{"logind 1 " + f + " KillUserProcesses yes", "logind 2 " + f + " KillOnlyUsers ataniq-desk-owner", "logind 3 " + f + " RemoveIPC yes"}, true},
+		{"a list of two assignments is their union", []string{"logind 1 " + f + " KillOnlyUsers ataniqd", "logind 2 " + g + " KillOnlyUsers ataniq-desk-owner", "logind 3 " + g + " RemoveIPC yes"}, true},
+		{"an empty assignment empties the list, KillUserProcesses yes covers", []string{"logind 1 " + f + " KillOnlyUsers -", "logind 2 " + g + " KillOnlyUsers (empty)", "logind 3 " + g + " KillUserProcesses yes"}, true},
+		{"an empty assignment empties the list, KillUserProcesses no does not", []string{"logind 1 " + f + " KillOnlyUsers ataniq-desk-owner", "logind 2 " + g + " KillOnlyUsers (empty)", "logind 3 " + g + " KillUserProcesses no"}, false},
+		{"the last boolean wins", []string{"logind 1 " + f + " KillUserProcesses yes", "logind 2 " + g + " KillUserProcesses no"}, false},
+		{"true is yes", []string{"logind 1 " + f + " KillUserProcesses true"}, true},
+		{"a list that names only others covers nobody", []string{"logind 1 " + f + " KillOnlyUsers -", "logind 2 " + g + " KillUserProcesses yes"}, false},
+		{"the exclude list wins", []string{"logind 1 " + f + " KillUserProcesses yes", "logind 2 " + g + " KillExcludeUsers ataniq-desk-owner"}, false},
+		{"the exclude list is emptied by an empty assignment", []string{"logind 1 " + f + " KillUserProcesses yes", "logind 2 " + f + " KillExcludeUsers ataniq-desk-owner", "logind 3 " + g + " KillExcludeUsers (empty)"}, true},
+		{"nothing set", nil, false},
+	} {
+		out, code := deskKitJudged(t, []string{"logind"}, tc.lines)
+		got := slices.Contains(deskKitKinds(out), "KillNotCovering")
+		if got == tc.covers {
+			t.Errorf("%s: KillNotCovering is %v, want %v\n%s", tc.name, got, !tc.covers, out)
+		}
+		if tc.covers && code != 0 && !strings.Contains(out, "RemoveIPCOff") {
+			t.Errorf("%s: exit %d\n%s", tc.name, code, out)
+		}
+	}
+	// RemoveIPC absent is the default, which is yes; the last assignment wins.
+	if out, code := deskKitJudged(t, []string{"logind"}, []string{"logind 1 " + f + " KillUserProcesses yes"}); code != 0 {
+		t.Errorf("RemoveIPC absent: exit %d\n%s", code, out)
+	}
+	if out, _ := deskKitJudged(t, []string{"logind"}, []string{"logind 1 " + f + " KillUserProcesses yes", "logind 2 " + f + " RemoveIPC no", "logind 3 " + g + " RemoveIPC yes"}); slices.Contains(deskKitKinds(out), "RemoveIPCOff") {
+		t.Errorf("RemoveIPC set back to yes is still refused\n%s", out)
+	}
+}
+
+// The last setting of Yama's scope wins, across the sysctl.d files and then
+// sysctl.conf, as the listing orders them.
+func deskKitYamaPersistence(t *testing.T) {
+	const a = "/etc/sysctl.d/40-a.conf"
+	for _, tc := range []struct {
+		name    string
+		lines   []string
+		refused bool
+	}{
+		{"one setting of 2", []string{"sysctl 1 " + a + " 2"}, false},
+		{"one setting of 3", []string{"sysctl 1 " + a + " 3"}, false},
+		{"the last of two is 2", []string{"sysctl 1 " + a + " 1", "sysctl 2 /etc/sysctl.conf 2"}, false},
+		{"the last of two is 1", []string{"sysctl 1 " + a + " 2", "sysctl 2 /etc/sysctl.conf 1"}, true},
+		{"a value that is not a number", []string{"sysctl 1 " + a + " two"}, true},
+		{"no setting", nil, true},
+	} {
+		out, _ := deskKitJudged(t, []string{"sysctl"}, tc.lines)
+		if got := slices.Contains(deskKitKinds(out), "YamaNotPersistent"); got != tc.refused {
+			t.Errorf("%s: YamaNotPersistent is %v, want %v\n%s", tc.name, got, tc.refused, out)
+		}
+	}
+}
+
+// The listing of the session end and the kernel is what the files say: the
+// collector (--tree) is judged in the same way, and a tree that is right passes
+// those judges.
+func deskKitTreeSessionIsJudged(t *testing.T) {
+	deskKitUnprivileged(t)
+	tr := deskKitNewTree(t)
+	deskKitFill(tr)
+	out, _ := deskKitListing(t, tr)
+	report, _ := deskKitJudge(t, out)
+	for _, bad := range []string{"UnparsedLine", "UnreadableInput"} {
+		for _, l := range deskKitLines(report, "stop: "+bad+": ") {
+			if strings.Contains(l, "logind") || strings.Contains(l, "sysctl") || strings.Contains(l, "yama") || strings.Contains(l, "cron") {
+				t.Errorf("the judges stop on the collector's session or kernel records: %s", l)
+			}
+		}
+	}
+	kinds := deskKitKinds(report)
+	for _, want := range []string{"LingerOn", "KillNotCovering", "UserManagerNotMasked", "CronDenyMissing", "AtDenyMissing", "UnparsedLine"} {
+		if !slices.Contains(kinds, want) {
+			t.Errorf("the judgement of the tree lacks %s:\n%s", want, report)
+		}
+	}
+	for _, bad := range []string{"YamaBelowTwo", "YamaNotPersistent", "RemoveIPCOff"} {
+		if slices.Contains(kinds, bad) {
+			t.Errorf("the judgement of the tree holds %s:\n%s", bad, report)
+		}
+	}
+}
+
+// The thirty-seven kinds N4 section 5.4 lists, which the lines of the README
+// named N4 5.4 must name together.
+var deskKitN4List = []string{
+	// sshd (14)
+	"SshdMatchMissing", "SshdForceCommand", "SshdAuthenticationMethods", "SshdVerifyRequired", "SshdAlgorithms", "SshdKeysCommand", "SshdPrincipalsFile",
+	"SshdUserCAKeys", "SshdAcceptEnv", "SshdUserEnvironment", "SshdStrictModes", "SshdMaxSessions", "SshdForwarding", "SshdClientAlive",
+	// key lines (3)
+	"KeyNoTouchRequired", "KeyType", "KeyOnTwoAccounts",
+	// files (8)
+	"KeyFileWritable", "HomeWritable", "DotfileWritable", "DeskSocketFolderNotRootOwned", "DeskSocketFolderGroup", "DeskSocketFolderMode", "DesksMapMode", "DeskConfMode",
+	// account (6)
+	"DeskShellIsAShell", "LockedWithoutPam", "DeskInServiceGroup", "DeskInSudoGroup", "DeskInOtherGroup", "SharedAccount",
+	// session end (5)
+	"KillNotCovering", "LingerOn", "UserManagerNotMasked", "CronDenyMissing", "AtDenyMissing",
+	// kernel (1)
+	"YamaBelowTwo",
 }

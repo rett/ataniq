@@ -1,4 +1,4 @@
 finding: DesksMapGrammar: the desk map is not acceptable: the desk map has no entry
 findings: 1; stops: 0
-result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys)
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
 exit: 1
