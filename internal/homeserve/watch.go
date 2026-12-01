@@ -12,18 +12,23 @@ import (
 // another or the bind path.
 type watcher struct {
 	ch chan homegate.Change
-	// sent is the pair last sent, at first the request's after pair.
+	// after is the request's after pair, the caller's filter. It is never
+	// sent: the caller may name sequences the home never held.
+	after homegate.Change
+	// sent is the pair last sent, zero before the first. Each of its members
+	// is a sequence the home read from its own ledger and launch log.
 	sent homegate.Change
 }
 
 // Watch opens a watch after the request's ledger and launch sequences. The
-// channel carries the current pair whenever either is above the pair last
-// sent. It is closed when ctx ends, on Close and when the home is fenced.
+// channel carries the pair the home holds whenever either member is above
+// the request's and the pair moved since it was last sent. It is closed when
+// ctx ends, on Close and when the home is fenced.
 func (b *Backend) Watch(ctx context.Context, s homegate.Session, req homegate.WatchRequest) (<-chan homegate.Change, error) {
 	if b.isFenced() {
 		return nil, refusedFenced()
 	}
-	w := &watcher{ch: make(chan homegate.Change, 1), sent: homegate.Change{Ledger: req.AfterLedger, Launch: req.AfterLaunch}}
+	w := &watcher{ch: make(chan homegate.Change, 1), after: homegate.Change{Ledger: req.AfterLedger, Launch: req.AfterLaunch}}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -60,12 +65,13 @@ func (b *Backend) Changed() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for w := range b.watchers {
-		if cur.Ledger <= w.sent.Ledger && cur.Launch <= w.sent.Launch {
+		// Never send a pair below one already sent, whatever the order of two
+		// wakes: each member is the highest the home read, never the caller's.
+		next := homegate.Change{Ledger: max(cur.Ledger, w.sent.Ledger), Launch: max(cur.Launch, w.sent.Launch)}
+		if next == w.sent || (next.Ledger <= w.after.Ledger && next.Launch <= w.after.Launch) {
 			continue
 		}
-		// Never send a pair below one already sent, whatever the order of two
-		// wakes.
-		w.sent = homegate.Change{Ledger: max(cur.Ledger, w.sent.Ledger), Launch: max(cur.Launch, w.sent.Launch)}
+		w.sent = next
 		select {
 		case <-w.ch:
 		default:

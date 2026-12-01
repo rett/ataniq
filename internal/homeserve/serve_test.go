@@ -27,6 +27,7 @@ func init() {
 		homeCase{"StoreReasonsMapped", testStoreReasonsMapped},
 		homeCase{"LookupPageFitsFrame", testLookupPageFitsFrame},
 		homeCase{"WatchWakesOnChanged", testWatchWakesOnChanged},
+		homeCase{"WatchSendsOnlyHeldPairs", testWatchSendsOnlyHeldPairs},
 	)
 }
 
@@ -445,4 +446,27 @@ func testWatchWakesOnChanged(t *testing.T) {
 	}
 	_, err = r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{})
 	refused(t, err, homegate.CodeHomeClosed)
+}
+
+// testWatchSendsOnlyHeldPairs: a watch whose after pair is ahead of the
+// home in one member is woken by the other, and gets the pair the home
+// holds, never one made of the caller's cursor; a later move of the member
+// the caller was ahead in still wakes it (N1 section 2.5).
+func testWatchSendsOnlyHeldPairs(t *testing.T) {
+	r := newRig(t)
+	r.bindOK(r.body(reqID(1), "alpha"))
+	at := frame.Counter(r.ledger().Checkpoint().Sequence)
+	w, err := r.be.Watch(r.ctx, r.session(), homegate.WatchRequest{AfterLedger: at + 100, AfterLaunch: 0})
+	must(t, err)
+	if got := recv(t, w); got != (homegate.Change{Ledger: at, Launch: 1}) {
+		t.Fatalf("a watch ahead in the ledger got %+v", got)
+	}
+	r.seed("beta")
+	r.be.Changed()
+	next := frame.Counter(r.ledger().Checkpoint().Sequence)
+	if got := recv(t, w); got != (homegate.Change{Ledger: next, Launch: 1}) {
+		t.Fatalf("after an advance of the ledger %+v", got)
+	}
+	r.be.Changed()
+	empty(t, w, "a pair sent twice")
 }
