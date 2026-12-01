@@ -160,7 +160,10 @@ func lost(what string, cause error) error {
 // not loaded should wait a short settle time and inspect again before it
 // treats that as final. After an accepted job the state of the unit is
 // returned as it is, including Loaded false for a unit that already ended and
-// was collected.
+// was collected. At system scope that State carries the system fields the
+// inspection read (Names, Transient, FragmentPath, SourcePath, DropInPaths,
+// Slice and User, beside Parent), as every State of [Manager.Inspect] there
+// does, so that the caller can judge it with [leadunit.MatchBound] as it is.
 //
 // The state is read once, right after the job was accepted, and the job
 // completes later: with Type=exec the unit can still be "activating", and what
@@ -236,7 +239,8 @@ func startFailure(unit, out string, err error) error {
 
 // Inspect implements [leadunit.Manager] with one "systemctl --user show" (at
 // system scope, one "systemctl --system show" with the longer property list of
-// [Manager.InspectSystem], whose refusals it shares).
+// [Manager.InspectSystem], whose refusals it shares and whose system fields
+// its State carries).
 //
 // LoadState=not-found (or an empty LoadState with no invocation and no
 // control group) is the positive answer Loaded false, provided the unit is
@@ -245,16 +249,20 @@ func startFailure(unit, out string, err error) error {
 // a loaded unit whose control group cannot be read and a failed read of the
 // boot identity are errors, never "not loaded". The description counts as
 // ours only for a unit that systemd reports as transient. State.Parent is the
-// unit's BindsTo when that is exactly one unit name, and empty otherwise. A
-// failure to reach the tool is [leadunit.ErrUnavailable].
+// unit's BindsTo when that is exactly one unit name, and empty otherwise; at
+// system scope a loaded unit whose BindsTo is not empty and not exactly one
+// service unit name is an error and no State, so that an empty Parent there
+// means a unit bound to nothing. A failure to reach the tool is
+// [leadunit.ErrUnavailable].
 func (m *Manager) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
 	st, _, err := m.inspect(ctx, unit)
 	return st, err
 }
 
 // InspectSystem is [Manager.Inspect] at system scope with the extended
-// properties it read, parsed by shape. It returns an error wrapping [ErrScope]
-// at user scope and runs nothing.
+// properties it read, parsed by shape. The State carries the same fields
+// (Names, Transient, FragmentPath, SourcePath, DropInPaths, Slice and User).
+// It returns an error wrapping [ErrScope] at user scope and runs nothing.
 //
 // The answer must carry exactly the properties of the user scope and Names,
 // FragmentPath, SourcePath, DropInPaths, Slice and User. The description is
@@ -304,6 +312,7 @@ func (m *Manager) inspect(ctx context.Context, unit string) (leadunit.State, Sys
 		if fields, err = parseSystemFields(unit, st.Loaded, p); err != nil {
 			return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
 		}
+		st = withSystemFields(st, fields)
 	}
 	if st.Loaded && st.ControlGroup != "" {
 		b, found, err := m.k.Lookup(st.ControlGroup)
@@ -370,6 +379,13 @@ func stateFromProperties(scope Scope, unit string, p map[string]string) (leaduni
 		st.SetDescription(p["Description"])
 	}
 	st.Parent = parentFromBindsTo(p["BindsTo"])
+	if scope.system && p["BindsTo"] != "" && st.Parent == "" {
+		// At system scope an empty Parent must mean "bound to nothing": a
+		// holder of a lead expects exactly that, so a list of several units,
+		// a unit that is not a service or a padded value would otherwise pass
+		// leadunit.MatchBound as no parent (N2 3.3).
+		return leadunit.State{}, fmt.Errorf("BindsTo is not exactly one service unit: %q", snippet(p["BindsTo"]))
+	}
 	if transient != "yes" {
 		// A unit file can carry any description; only a transient unit that
 		// the daemon started is ours.

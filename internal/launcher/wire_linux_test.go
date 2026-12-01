@@ -25,6 +25,7 @@ var sectionThreeCodes = []string{
 	"layout-mismatch", "name-used", "name-collision", "open-predecessor", "parent-not-live", "not-newest", "workload-sent",
 	"holder-not-live", "go-file-present", "folder-exists", "pty-lost", "record-rollback", "not-consumed", "not-sent", "not-observed",
 	"invocation-changed", "unbound", "not-loaded", "still-open", "unavailable", "start-lost",
+	"partial-signal",
 }
 
 func init() {

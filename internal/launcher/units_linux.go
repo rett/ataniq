@@ -19,7 +19,9 @@ type SystemUnits struct {
 // NewSystemUnits wraps a manager made with systemdmgr.SystemScope().
 func NewSystemUnits(m *systemdmgr.Manager) *SystemUnits { return &SystemUnits{m: m} }
 
-// Start starts the unit of the spec.
+// Start starts the unit of the spec. The State the manager returns after an
+// accepted job carries the system fields of its own inspection, so that
+// afterStart's leadunit.MatchBound judges it whole.
 func (u *SystemUnits) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
 	return u.m.Start(ctx, spec)
 }

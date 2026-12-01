@@ -153,7 +153,7 @@ func (rc *reqCtx) observe(line, name string) (*brokerwire.OK, *Refusal) {
 	if n.observed != nil && n.observed.invocationID != st.InvocationID {
 		return nil, refuse(brokerwire.CodeInvocationChanged, "the unit's invocation is not the one first observed")
 	}
-	if ref := rc.record(name, st); ref != nil {
+	if ref := rc.record(name, st, false); ref != nil {
 		return nil, ref
 	}
 	return stateReply(st), nil
@@ -209,7 +209,7 @@ func (rc *reqCtx) signal(req *brokerwire.SignalRequest) (*brokerwire.OK, *Refusa
 	case errors.Is(err, leadunit.ErrInvocationChanged), errors.Is(err, leadunit.ErrControlGroupMismatch), errors.Is(err, leadunit.ErrNoControlGroupID):
 		return nil, refuse(brokerwire.CodeInvocationChanged, "the control group is not the recorded one")
 	case errors.Is(err, leadunit.ErrPartialSignal):
-		return nil, refuse(brokerwire.CodeUnavailable, "the signal reached some processes only")
+		return nil, refuse(brokerwire.CodePartialSignal, "the signal reached some processes only")
 	}
 	return nil, refuse(brokerwire.CodeUnavailable, "the signal was not sent")
 }
@@ -279,7 +279,7 @@ func (rc *reqCtx) fence(line, name string) (*brokerwire.OK, *Refusal) {
 		return nil, refuse(brokerwire.CodeUnbound, "a unit of a name that was never sent is loaded")
 	}
 	if n.observed == nil {
-		if ref := rc.record(name, st); ref != nil {
+		if ref := rc.record(name, st, false); ref != nil {
 			return nil, ref
 		}
 	}

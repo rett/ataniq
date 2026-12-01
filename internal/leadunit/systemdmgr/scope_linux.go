@@ -107,6 +107,24 @@ type SystemFields struct {
 	Transient bool
 }
 
+// withSystemFields copies the system fields of an inspection into its State:
+// the names, the transient mark, the fragment and source paths, the drop-ins,
+// the slice and the user. Every inspection at system scope, the one that
+// [Manager.Start] makes after an accepted job included, returns its State
+// through it, so that a State of the system scope is always whole for
+// [leadunit.MatchBound]: a State whose Names are empty was not read, and
+// MatchBound refuses it. The slices are copies.
+func withSystemFields(st leadunit.State, f SystemFields) leadunit.State {
+	st.Names = append([]string(nil), f.Names...)
+	st.Transient = f.Transient
+	st.FragmentPath = f.FragmentPath
+	st.SourcePath = f.SourcePath
+	st.DropInPaths = append([]string(nil), f.DropInPaths...)
+	st.Slice = f.Slice
+	st.User = f.User
+	return st
+}
+
 // maxSliceName is the longest slice name, as for [leadunit.ValidateUnitName].
 const maxSliceName = 255
 

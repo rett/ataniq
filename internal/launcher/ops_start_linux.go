@@ -319,6 +319,14 @@ func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, maste
 // and the unit of the launch, its first observation: the invocation, the
 // control group and its identity, written once, and the go-file removed as soon
 // as it is recorded.
+//
+// Every failure here comes after a start that may have been delivered, so
+// none of them is unavailable, which the daemon's client reads as a start
+// that was never sent (leadunit.ErrUnavailable): a failure to write the
+// result, the first observation, or to remove the go-file is start-lost,
+// and the daemon inspects and fences. The one exception is a start the
+// manager refused before it ran anything, which is positive evidence that
+// nothing started: its failed result keeps unavailable.
 func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
 	s := rc.s
 	outcome := outcomeOK
@@ -330,7 +338,10 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 		outcome = outcomeRefused
 	}
 	if err := s.store.appendRec(&resultRec{Name: name, Outcome: outcome}, true); err != nil {
-		return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+		if outcome == outcomeRefused {
+			return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+		}
+		return nil, refuse(brokerwire.CodeStartLost, "the result of a start that may have been delivered cannot be written")
 	}
 	switch outcome {
 	case outcomeLost:
@@ -345,7 +356,7 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 	if err := leadunit.MatchBound(spec, state, nil); err != nil {
 		return nil, refuse(brokerwire.CodeUnbound, "the unit that was started is not shown to be the unit of the launch")
 	}
-	if ref := rc.record(name, state); ref != nil {
+	if ref := rc.record(name, state, true); ref != nil {
 		return nil, ref
 	}
 	return stateReply(state), nil
@@ -353,8 +364,10 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 
 // record writes the first observation of a loaded unit, once, and removes its
 // go-file after it. A name that has an observation of that invocation is left
-// as it is.
-func (rc *reqCtx) record(name string, state leadunit.State) *Refusal {
+// as it is. A failure to write the observation or to remove the go-file is
+// start-lost when started says that the call follows a start (afterStart), and
+// unavailable otherwise.
+func (rc *reqCtx) record(name string, state leadunit.State, started bool) *Refusal {
 	s := rc.s
 	if state.InvocationID == "" || state.ControlGroup == "" || state.ControlGroupID == "" {
 		return refuse(brokerwire.CodeUnbound, "the inspection names no invocation or control group")
@@ -362,13 +375,23 @@ func (rc *reqCtx) record(name string, state leadunit.State) *Refusal {
 	n := s.store.st.names[name]
 	if n != nil && n.observed == nil {
 		if err := s.store.appendRec(&observedRec{Name: name, InvocationID: state.InvocationID, CgroupPath: state.ControlGroup, CgroupID: state.ControlGroupID}, true); err != nil {
-			return refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+			return failedAfter(started, "the consumed record cannot be written")
 		}
 	}
 	if err := s.cfg.GoFiles.Remove(name); err != nil {
-		return refuse(brokerwire.CodeUnavailable, "the go-file cannot be removed")
+		return failedAfter(started, "the go-file cannot be removed")
 	}
 	return nil
+}
+
+// failedAfter is the refusal of a failure of the launcher's own files: after a
+// start that may have been delivered it is start-lost, never unavailable,
+// which the daemon reads as a start that was not sent.
+func failedAfter(started bool, why string) *Refusal {
+	if started {
+		return refuse(brokerwire.CodeStartLost, "%s", why)
+	}
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
 }
 
 // parentLive is the coordinator's check of step 5: its parent is the newest
