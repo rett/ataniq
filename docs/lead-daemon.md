@@ -378,12 +378,14 @@ paths of the build's layout, never named by a flag or by the config: in a
 release build `/etc/ataniq/managed-activation.json`,
 `/etc/ataniq/managed-activation.json.sig` and `/etc/ataniq/activation-signers`.
 The record file is one line of canonical JSON (RFC 8785) and exactly one final
-LF, at most 16 KiB. The signature is an SSHSIG over the exact file bytes in the
-namespace `ataniq.managed.activation.v1`, and the pin holds exactly one
-`ssh-ed25519` key line limited to that namespace. A record that is not there is
-`off`; anything else that is wrong (an untrusted owner or mode, a link, a
-damaged or non-canonical file, a signature that does not verify) is
-`invalid`.
+LF, at most 16 KiB. In a release build the signature is an SSHSIG over the
+exact file bytes in the namespace `ataniq.managed.activation.v1`, and the pin
+holds exactly one `ssh-ed25519` key line limited to that namespace. A record
+that is not there is `off`; anything else that is wrong (an untrusted owner or
+mode, a link, a damaged or non-canonical file, and in a release build a
+signature that does not verify) is `invalid`. A dev launch build has no
+signature and no signer pin: its record is the hand-written waiver, and the
+namespace `ataniq.devlaunch.waiver.v1` is only the domain of its digest.
 
 `ataniqd activation draft` prints the unsigned record of this host. It reads the
 managed configuration once (`--config`, by default the layout's path) and hashes
@@ -438,14 +440,17 @@ activation off reason absent
 activation invalid reason DETAIL
 ```
 
-It exits 0, 3 or 4 respectively. Only a record whose signature verified prints
-`ok`. `HEX` is the plain SHA-256 of the verified file bytes, the value
-`sha256sum` printed at signing. The eight words are the activation digest (the
-SHA-256 of `ataniq.managed.activation.v1`, one NUL byte and the file bytes) as
-the owner reads it: the first eight bytes of the digest, each the index of a
-word in the 256-word list of the seat fingerprint, lower case and one space
-apart. In a dev launch build the command reports the hand-written waiver the
-same way.
+It exits 0, 3 or 4 respectively. In a release build only a record whose
+signature verified prints `ok`. In a dev launch build `ok` means the
+hand-written waiver passed its own checks (its format, its machine, its pins
+file, its time window and the sunset), with no signature: nothing was signed
+or verified. `HEX` is the plain SHA-256 of the checked file bytes, the value
+`sha256sum` printed at signing in a release build. The eight words are the
+activation digest (the SHA-256 of the build's namespace, one NUL byte and the
+file bytes; `ataniq.managed.activation.v1` in a release build,
+`ataniq.devlaunch.waiver.v1` in a dev launch build) as the owner reads it: the
+first eight bytes of the digest, each the index of a word in the 256-word list
+of the seat fingerprint, lower case and one space apart.
 
 ## The owner channel (tagged build only)
 

@@ -1070,10 +1070,14 @@ var devLaunchBuildRecipe = []string{
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home",
 }
 
-// devLaunchTestRecipe is the recipe of make test-canary with the canary tag
-// replaced by the dev tag and nothing else changed.
+// devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
+// grep of make test-canary with the canary tag replaced by the dev tag; the
+// lines around the grep differ, since a failed scan (grep exits 2) must fail
+// the target while a scan that finds nothing (exit 1) falls back to ./tests/.
 var devLaunchTestRecipe = []string{
-	`@pkgs=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
+	`@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \`,
+	`[ "$$rc" -le 1 ] || exit "$$rc"; \`,
+	`pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \`,
 	"sh scripts/go-tool.sh test -tags ataniq_devlaunch $${pkgs:-./tests/}",
 }
 
@@ -1354,12 +1358,9 @@ func devLaunchCheckTestTarget(text string, tagged bool) []string {
 	}
 	problems = devLaunchRecipeProblems(text, devLaunchTestTarget, devLaunchTestRecipe)
 	if canary := devLaunchRecipeOf(text, "test-canary"); len(canary) > 0 {
-		replaced := make([]string, len(canary))
-		for i, line := range canary {
-			replaced[i] = strings.ReplaceAll(line, canaryTag, devLaunchTag)
-		}
-		if !slices.Equal(replaced, devLaunchTestRecipe) {
-			problems = append(problems, "the grep of "+devLaunchTestTarget+" is not the grep of test-canary: the recipe of test-canary with the dev tag in place of the canary tag is not the recipe of "+devLaunchTestTarget)
+		replaced := devLaunchGrepOf(strings.ReplaceAll(strings.Join(canary, "\n"), canaryTag, devLaunchTag))
+		if replaced == "" || replaced != devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")) {
+			problems = append(problems, "the grep of "+devLaunchTestTarget+" is not the grep of test-canary: the grep of test-canary with the dev tag in place of the canary tag is not the grep of "+devLaunchTestTarget)
 		}
 	}
 	return problems
@@ -1380,14 +1381,30 @@ func devLaunchExpectOne(t *testing.T, got []string, want string) {
 	}
 }
 
-// devLaunchCanaryRecipe is the recipe of make test-canary as the Makefile
-// holds it, derived from the dev recipe.
-func devLaunchCanaryRecipe() []string {
-	recipe := make([]string, len(devLaunchTestRecipe))
-	for i, line := range devLaunchTestRecipe {
-		recipe[i] = strings.ReplaceAll(line, devLaunchTag, canaryTag)
+// devLaunchGrepOf is the grep command of a recipe, from "grep -rl" to the
+// folder it scans (the first "' ." after the pattern), or "" when there is
+// none.
+func devLaunchGrepOf(recipe string) string {
+	start := strings.Index(recipe, "grep -rl")
+	if start < 0 {
+		return ""
 	}
-	return recipe
+	end := strings.Index(recipe[start:], "' .")
+	if end < 0 {
+		return ""
+	}
+	return recipe[start : start+end+len("' .")]
+}
+
+// devLaunchCanaryRecipe is the recipe of make test-canary as the Makefile
+// holds it: the dev recipe's grep with the canary tag, piped into the folder
+// list, in one command.
+func devLaunchCanaryRecipe() []string {
+	grep := strings.ReplaceAll(devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")), devLaunchTag, canaryTag)
+	return []string{
+		`@pkgs=$$(` + grep + ` | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
+		"sh scripts/go-tool.sh test -tags ataniq_canary $${pkgs:-./tests/}",
+	}
 }
 
 // devLaunchRule joins a rule line and its recipe lines, each after one tab.
@@ -1431,7 +1448,9 @@ func TestDevLaunchTagTestTargetCheck(t *testing.T) {
 		{"other_prerequisite", text(phony, devLaunchRule("test-devlaunch: doctor other", devLaunchTestRecipe)...), true, "nothing but \"test-devlaunch: doctor\" is allowed"},
 		{"recipe_drops_testdata_exclusion", text(phony, edit(0, " --exclude-dir=testdata", "")...), true, "the recipe of test-devlaunch"},
 		{"recipe_drops_plus_build_form", text(phony, edit(0, `|[[:space:]]*\+build`, "")...), true, "the recipe of test-devlaunch"},
-		{"recipe_without_fallback", text(phony, edit(1, ":-./tests/", "")...), true, "the recipe of test-devlaunch"},
+		{"recipe_without_fallback", text(phony, edit(3, ":-./tests/", "")...), true, "the recipe of test-devlaunch"},
+		{"recipe_scan_status_lost_to_a_pipe", text(phony, edit(0, ` .) || rc=$$?`, ` . || true)`)...), true, "the recipe of test-devlaunch"},
+		{"recipe_scan_status_not_held", text(phony, edit(1, "-le 1", "-le 2")...), true, "the recipe of test-devlaunch"},
 		{"recipe_extra_line", text(phony, append(slices.Clone(exact), "\t@echo extra")...), true, "the recipe of test-devlaunch"},
 		{"differs_from_test_canary", devLaunchMk(append(append([]string{phony, ""}, devLaunchRule("test-canary: doctor", differentCanary)...), append([]string{""}, exact...)...)...), true, "the grep of test-devlaunch is not the grep of test-canary"},
 	} {
@@ -1468,6 +1487,29 @@ func devLaunchLinkTool(t *testing.T, path, name string) {
 	}
 }
 
+// devLaunchGrepStub replaces the grep of a fake PATH folder with one that runs
+// the host's grep, except that it exits with the status in GREP_FAIL, when that
+// is set, for the scan that discovers the tagged files (the one that names the
+// tag), so that a failed scan can be seeded without a file mode, which root
+// reads past.
+func devLaunchGrepStub(t *testing.T, path string) {
+	t.Helper()
+	real, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(path, "grep")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	script := testShebang + `case "$*" in *` + devLaunchTag + `*) [ -z "$GREP_FAIL" ] || exit "$GREP_FAIL";; esac
+exec ` + real + ` "$@"
+`
+	if err := os.WriteFile(link, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // devLaunchRunTestTarget runs make test-devlaunch over a tree of the given
 // files with a fake Go tool, which logs each test run and fails a run whose
 // arguments start with failPrefix, when that is not empty. It returns the log
@@ -1493,6 +1535,7 @@ test) shift; printf '%s\n' "test $*" >> "$LOG"
 esac
 `)
 	devLaunchLinkTool(t, path, "sort")
+	devLaunchGrepStub(t, path)
 	log := filepath.Join(t.TempDir(), "log")
 	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", devLaunchTestTarget)
 	cmd.Dir = dir
@@ -1563,6 +1606,21 @@ func TestDevLaunchTagMakeTarget(t *testing.T) {
 		}
 		if want := run + "./cmd/ataniqd\n"; got != want {
 			t.Fatalf("go ran\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	// A scan that fails (grep exits 2, not 1) must fail the target and run
+	// nothing: it may not fall back to ./tests/ alone, which would omit the
+	// tagged packages' tests without a word. A scan that finds nothing (exit
+	// 1) keeps the fallback.
+	t.Run("failed_scan_fails_and_runs_nothing", func(t *testing.T) {
+		files := map[string]string{"cmd/ataniqd/o.go": tagged}
+		got, out, err := devLaunchRunTestTarget(t, files, "", "GREP_FAIL=2")
+		if err == nil {
+			t.Fatalf("make %s passed although the scan failed:\n%s", devLaunchTestTarget, out)
+		}
+		if got != "" {
+			t.Fatalf("go ran after a failed scan:\n%s", got)
 		}
 	})
 
