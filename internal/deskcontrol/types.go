@@ -186,6 +186,21 @@ var (
 	errNegativeLimits = errors.New("deskcontrol: a limit is negative")
 )
 
+// The refusals of a break-glass window ([Desk.BreakGlass] and the renewal of
+// one). None of them has changed anything.
+var (
+	// ErrStartNever: a break-glass window never allows start, in any phase.
+	ErrStartNever = errors.New("deskcontrol: break-glass never allows start")
+	// ErrBreakGlassDuration: a break-glass window lasts a whole number of
+	// minutes from 1 to 30.
+	ErrBreakGlassDuration = errors.New("deskcontrol: a break-glass window lasts 1 to 30 whole minutes")
+	// ErrBreakGlassLog: the record of a break-glass window could not be
+	// written, so no window opened. It wraps the cause.
+	ErrBreakGlassLog = errors.New("deskcontrol: the break-glass record was not written")
+	// ErrBreakGlassRenew: a break-glass window is not renewed.
+	ErrBreakGlassRenew = errors.New("deskcontrol: a break-glass window is not renewed")
+)
+
 // VoidError is the result of a decision that had no effect.
 type VoidError struct{ Reason VoidReason }
 

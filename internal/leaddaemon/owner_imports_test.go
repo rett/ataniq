@@ -62,10 +62,11 @@ func TestOwnerFilesCarryTheirConstraint(t *testing.T) {
 // ownerwire, and nothing else of internal/approval (see chatImportsAllowed).
 //
 // The other is the managed control gate (controlgate*_linux.go and its
-// tests), which carries no tag on purpose (N6 6.1 item 5): it may import the
-// packages of controlGateImportsAllowed, its tests also those of
+// tests) and the root admin service beside it (admin_*_linux.go and its
+// tests), which carry no tag on purpose (N6 6.1 item 5): they may import the
+// packages of controlGateImportsAllowed, their tests also those of
 // controlGateTestImportsAllowed, and nothing else of
-// internal/approval, so it never reaches the service, the journal, the host
+// internal/approval, so they never reach the service, the journal, the host
 // adapter or the stand-in for the door; the tag guard's check 7 holds the
 // same of the build.
 func TestNoUntaggedFileOfTheDaemonReachesTheOwnerChannel(t *testing.T) {
@@ -94,7 +95,7 @@ func TestNoUntaggedFileOfTheDaemonReachesTheOwnerChannel(t *testing.T) {
 			if chatFile(name) && p == modulePath+"/internal/approval/ownerwire" {
 				continue
 			}
-			if strings.HasPrefix(name, "controlgate") && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
+			if (strings.HasPrefix(name, "controlgate") || strings.HasPrefix(name, "admin_")) && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
 				continue
 			}
 			if strings.HasPrefix(p, modulePath+"/internal/approval") {

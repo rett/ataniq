@@ -122,6 +122,22 @@
 // admission. The package remembers, per principal and bounded, why each of its
 // windows ended, and per window why each target left it.
 //
+// # Break-glass
+//
+// Root may open a window without a card, from the daemon's root admin socket
+// ([Desk.BreakGlass]), on a principal's live control connection named by its
+// hash ([Desk.Connections] lists them, with hashes and never IDs). A
+// break-glass window never allows start, whatever the built phase holds,
+// allows only operations of the built phase, and lasts 1 to 30 whole minutes:
+// its idle and absolute deadlines are both that far from its opening. It is
+// refused while the desk is locked or while a window is open or a request
+// waits on the connection, and each target is held at the launch the
+// directory gives at the opening. The caller's log writes its record under
+// the mutex before the window is installed; a log that fails opens nothing,
+// and the opening reports no [Event]. After that it is an ordinary window
+// ([Window].BreakGlass says what opened it): it is authorized, admitted,
+// held and closed as any other, but it is never renewed.
+//
 // # Lock and brake
 //
 // A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,

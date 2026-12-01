@@ -103,8 +103,75 @@ func checkDeskSocket(sys deskSys, fd int, socketPath string, deskGID uint32) err
 	if deskGID == 0 {
 		return errors.New("clientapi: the desk group is 0")
 	}
+	if err := checkInheritedSocket(sys, fd, socketPath, "desk"); err != nil {
+		return err
+	}
+	dir := filepath.Dir(socketPath)
+	folder, err := sys.Lstat(dir)
+	switch {
+	case err != nil:
+		return err
+	case !folder.isType(unix.S_IFDIR):
+		return fmt.Errorf("clientapi: %s is not a real folder", dir)
+	case folder.UID != 0:
+		return fmt.Errorf("clientapi: %s is not owned by root", dir)
+	case folder.GID != deskGID:
+		return fmt.Errorf("clientapi: %s is not in the desk group", dir)
+	case folder.perm() != deskFolderMode:
+		return fmt.Errorf("clientapi: %s has mode %04o, not %04o", dir, folder.perm(), deskFolderMode)
+	}
+	if dir == "/" {
+		return nil
+	}
+	return checkRootAncestors(sys, filepath.Dir(dir))
+}
+
+// takeDeskSocket takes the descriptor named name from the environment,
+// checks it as [checkDeskSocket] does, and only then builds the listener on a
+// duplicate of it and closes the original. A refusal leaves the descriptor as
+// it was and makes no listener. The returned listener never unlinks the
+// root-made path.
+func takeDeskSocket(sys deskSys, name, socketPath string, deskGID uint32) (net.Listener, error) {
+	return takeInherited(sys, name, func(fd int) error { return checkDeskSocket(sys, fd, socketPath, deskGID) })
+}
+
+// takeInherited takes the descriptor named name from the environment, runs
+// check on it, and only then builds the listener on a duplicate of it and
+// closes the original. A refusal leaves the descriptor as it was and makes no
+// listener. The returned listener never unlinks the root-made path. The desk
+// socket and the admin socket share it.
+func takeInherited(sys deskSys, name string, check func(fd int) error) (net.Listener, error) {
+	fd, err := inheritedFD(sys, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := check(fd); err != nil {
+		return nil, err
+	}
+	f := sys.NewFile(fd, name)
+	if f == nil {
+		return nil, errors.New("clientapi: the inherited descriptor cannot be taken")
+	}
+	l, err := sys.FileListener(f)
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("clientapi: the inherited descriptor is not a usable listener: %w", err)
+	}
+	return l, nil
+}
+
+// checkInheritedSocket is the part of the checks of an inherited descriptor
+// that the desk socket and the admin socket share, all through the seam: the
+// expected path is clean, absolute and fits a Unix socket address; the
+// descriptor is a socket whose own inode root owns (the system manager made
+// it: a socket the daemon made itself is not root's); it is a listening Unix
+// stream socket; and its address is exactly that pathname. The descriptor's
+// own mode is never judged: the kernel reports its own bits for a socket
+// descriptor, not the mode of the path. role ("desk" or "admin") names the
+// socket in the errors.
+func checkInheritedSocket(sys deskSys, fd int, socketPath, role string) error {
 	if !filepath.IsAbs(socketPath) || filepath.Clean(socketPath) != socketPath || socketPath == "/" {
-		return fmt.Errorf("clientapi: the desk socket path %q is not a clean absolute path", socketPath)
+		return fmt.Errorf("clientapi: the %s socket path %q is not a clean absolute path", role, socketPath)
 	}
 	if err := checkPathLen(socketPath); err != nil {
 		return err
@@ -148,51 +215,9 @@ func checkDeskSocket(sys deskSys, fd int, socketPath string, deskGID uint32) err
 	case len(name) > maxSocketPath:
 		return errors.New("clientapi: the inherited socket's address is too long")
 	case name != socketPath:
-		return errors.New("clientapi: the inherited socket is not bound to the desk socket path")
+		return fmt.Errorf("clientapi: the inherited socket is not bound to the %s socket path", role)
 	}
-	dir := filepath.Dir(socketPath)
-	folder, err := sys.Lstat(dir)
-	switch {
-	case err != nil:
-		return err
-	case !folder.isType(unix.S_IFDIR):
-		return fmt.Errorf("clientapi: %s is not a real folder", dir)
-	case folder.UID != 0:
-		return fmt.Errorf("clientapi: %s is not owned by root", dir)
-	case folder.GID != deskGID:
-		return fmt.Errorf("clientapi: %s is not in the desk group", dir)
-	case folder.perm() != deskFolderMode:
-		return fmt.Errorf("clientapi: %s has mode %04o, not %04o", dir, folder.perm(), deskFolderMode)
-	}
-	if dir == "/" {
-		return nil
-	}
-	return checkRootAncestors(sys, filepath.Dir(dir))
-}
-
-// takeDeskSocket takes the descriptor named name from the environment,
-// checks it as [checkDeskSocket] does, and only then builds the listener on a
-// duplicate of it and closes the original. A refusal leaves the descriptor as
-// it was and makes no listener. The returned listener never unlinks the
-// root-made path.
-func takeDeskSocket(sys deskSys, name, socketPath string, deskGID uint32) (net.Listener, error) {
-	fd, err := inheritedFD(sys, name)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkDeskSocket(sys, fd, socketPath, deskGID); err != nil {
-		return nil, err
-	}
-	f := sys.NewFile(fd, name)
-	if f == nil {
-		return nil, errors.New("clientapi: the inherited descriptor cannot be taken")
-	}
-	l, err := sys.FileListener(f)
-	f.Close()
-	if err != nil {
-		return nil, fmt.Errorf("clientapi: the inherited descriptor is not a usable listener: %w", err)
-	}
-	return l, nil
+	return nil
 }
 
 // The roles of the accounts that the daemon refuses at the desk, besides root:

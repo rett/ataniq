@@ -29,6 +29,9 @@ type Window struct {
 	AbsoluteDeadline time.Time
 	// Effects counts the operations that had an effect on a lead.
 	Effects int
+	// BreakGlass says root opened the window with [Desk.BreakGlass]; no
+	// owner's card did.
+	BreakGlass bool
 }
 
 // RequestInfo is a request that waits for a decision, with what a card is
@@ -159,6 +162,9 @@ type window struct {
 	// dropped says why each target that left the window left it, for the
 	// dispatch gate.
 	dropped map[Target]HoldReason
+	// breakGlass marks a window root opened with [Desk.BreakGlass]: it is
+	// never renewed.
+	breakGlass bool
 }
 
 type request struct {
@@ -327,13 +333,17 @@ func (d *Desk) withdraw(ps *principal, why string) {
 
 // snapshot copies the window of ps.
 func (d *Desk) snapshot(ps *principal) *Window {
-	w := ps.window
-	if w == nil {
+	if ps.window == nil {
 		return nil
 	}
+	return copyWindow(ps.p, ps.window)
+}
+
+// copyWindow copies w, a window of p.
+func copyWindow(p Principal, w *window) *Window {
 	return &Window{
-		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
-		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects,
+		Principal: p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects, BreakGlass: w.breakGlass,
 	}
 }
 

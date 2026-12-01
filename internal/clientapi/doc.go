@@ -293,6 +293,23 @@
 // [Handler], no extension and no version 1 path: a version 1 line is refused as
 // the managed server refuses it.
 //
+// # Admin socket
+//
+// [ListenAdminSocket] takes the daemon's root admin socket the same way: the
+// system manager makes it (root, group 0, mode 0600, in a folder owned by
+// root, group 0, that group and others cannot write) and passes the
+// descriptor in under the name "ataniq-admin", read from the same
+// socket-activation variables, which it leaves set. Before a listener is made
+// the descriptor must be a listening Unix stream socket whose inode root owns,
+// bound to exactly the path given, and the path must pass
+// [CheckAdminSocketPath]: unlike the desk's, the admin socket's folder is
+// searchable, so its path is looked up without following a link and its
+// owner, group and mode are checked, then its folder's and every folder's
+// above. The descriptor's own mode is never judged, since the kernel reports
+// its own bits for a socket descriptor. Root's client runs the same path rule
+// before it dials. Nothing here serves the socket: the daemon's admin service
+// does, on the listener it is given.
+//
 // # Boundary
 //
 // The package defines its own wire structs and imports no other package of

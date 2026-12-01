@@ -313,6 +313,7 @@ func TestN4(t *testing.T) {
 	resolveAlice := func(context.Context, net.Conn) (Principal, error) { return alice, nil }
 
 	testN4DeskIngress(t)
+	testN4AdminSocket(t)
 
 	t.Run("ConnIDPerConn", func(t *testing.T) {
 		h := &n4Handler{}
