@@ -23,7 +23,20 @@ var (
 	// ErrNoCgroup means the peer's control group could not be read as a
 	// unified (version 2) path.
 	ErrNoCgroup = errors.New("peercred: no unified control group path for the peer")
+	// ErrNoSenderCredentials means data arrived without its sender's
+	// credentials (SCM_CREDENTIALS), or with the kernel's empty answer for
+	// data that was sent before the receiver asked for them.
+	ErrNoSenderCredentials = errors.New("peercred: the data came without its sender's credentials")
 )
+
+// Sender is who wrote a message, as the kernel checked it when the message
+// was sent: the sender's process ID (in the receiver's pid namespace), user
+// and group. Unlike a [Peer], it names the process that wrote, not the one
+// that made the connection or the listening socket.
+type Sender struct {
+	PID      int
+	UID, GID uint32
+}
 
 // Peer is the other end of one connection, as the kernel recorded it when the
 // connection was made.
