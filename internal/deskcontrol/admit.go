@@ -156,7 +156,7 @@ func validDigest(s string) bool {
 
 func (r AdmitRequest) valid() bool {
 	if !validCommandID(r.CommandID) || r.Epoch == 0 || !validDigest(r.PayloadDigest) ||
-		!validTarget(r.Ref.Target) || !validLaunch(r.Ref.Launch, true) ||
+		!validTarget(r.Ref.Target) || !validLaunch(r.Ref.Launch, r.Op == OpStart) ||
 		!slices.Contains(opOrder, r.Op) {
 		return false
 	}

@@ -321,6 +321,23 @@ func init() {
 		}
 	})
 
+	// A start may name no launch, for a target that never had one; the other
+	// operations may not, because the journal records a launch for them.
+	n4("StartMayNameNoLaunch", func(t *testing.T) {
+		r := newRig(t, allOps)
+		conn := r.connect(deskP)
+		w := r.windowOps(deskP, conn, []Op{OpStop, OpStart, OpSend, OpInterrupt}, ref("a", ""))
+		r.home.set(HomeView{Session: "S2"})
+		r.admitOK(deskP, conn, areq("cmd-start", w.Epoch, ref("a", ""), OpStart))
+		for _, op := range []Op{OpStop, OpSend, OpInterrupt} {
+			_, err := r.d.Admit(deskP, conn, areq("cmd-"+string(op), w.Epoch, ref("a", ""), op))
+			wantErr(t, err, ErrBadRequest)
+		}
+		if n := len(r.log.records()); n != 1 {
+			t.Fatalf("%d records, want the start's only", n)
+		}
+	})
+
 	// A stop works with the home down and never asks the home for more than
 	// what it has; it records whatever session there is.
 	n4("StopWithHomeDownAdmitted", func(t *testing.T) {
@@ -462,10 +479,12 @@ func init() {
 			"zero epoch":           mod(func(q *AdmitRequest) { q.Epoch = 0 }),
 			"empty target":         mod(func(q *AdmitRequest) { q.Ref.Target = "" }),
 			"bad launch":           mod(func(q *AdmitRequest) { q.Ref.Launch = "L 1" }),
-			"short digest":         mod(func(q *AdmitRequest) { q.PayloadDigest = "ab" }),
-			"upper digest":         mod(func(q *AdmitRequest) { q.PayloadDigest = strings.ToUpper(digest) }),
-			"unknown op":           mod(func(q *AdmitRequest) { q.Op = "lead.reboot" }),
-			"turn on a stop":       mod(func(q *AdmitRequest) { q.ExpectedTurn = &Turn{} }),
+			// Only a start may name no launch: the journal takes no other.
+			"no launch on a stop": mod(func(q *AdmitRequest) { q.Ref.Launch = "" }),
+			"short digest":        mod(func(q *AdmitRequest) { q.PayloadDigest = "ab" }),
+			"upper digest":        mod(func(q *AdmitRequest) { q.PayloadDigest = strings.ToUpper(digest) }),
+			"unknown op":          mod(func(q *AdmitRequest) { q.Op = "lead.reboot" }),
+			"turn on a stop":      mod(func(q *AdmitRequest) { q.ExpectedTurn = &Turn{} }),
 			"send without turn": mod(func(q *AdmitRequest) {
 				q.Op, q.ExpectedTurn = OpSend, nil
 			}),
@@ -488,7 +507,6 @@ func init() {
 			"old epoch":        {deskP, conn, mod(func(q *AdmitRequest) { q.Epoch = w.Epoch + 1 }), ErrNoWindow},
 			"not held":         {deskP, conn, mod(func(q *AdmitRequest) { q.Ref.Target = "b" }), ErrTargetNotHeld},
 			"other launch":     {deskP, conn, mod(func(q *AdmitRequest) { q.Ref.Launch = "L2" }), ErrTargetNotHeld},
-			"no launch":        {deskP, conn, mod(func(q *AdmitRequest) { q.Ref.Launch = "" }), ErrTargetNotHeld},
 			"op not allowed":   {deskP, conn, mod(func(q *AdmitRequest) { q.Op = OpInterrupt }), ErrOpNotAllowed},
 		} {
 			if _, err := r.d.Admit(c.p, c.conn, c.q); !errors.Is(err, c.want) {
