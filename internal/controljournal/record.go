@@ -1,0 +1,541 @@
+package controljournal
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// FileName is the journal's file in the daemon's state root.
+const FileName = "control.v1.jsonl"
+
+// Format is the header's format word.
+const Format = "ataniq.control-journal/1"
+
+// Size limits of a line and of the file.
+const (
+	DefaultMaxLine = 4096
+	DefaultMaxSize = 256 << 20
+
+	maxIDLen      = 256
+	maxReasonLen  = 64
+	maxTargets    = 64
+	atLayout      = "2006-01-02T15:04:05.000000000Z"
+	reasonRestart = "daemon-restart"
+)
+
+// Sentinel errors. Use errors.Is.
+var (
+	// ErrInvalid means an argument or a record is outside its rule. Nothing
+	// was written.
+	ErrInvalid = errors.New("controljournal: invalid argument")
+	// ErrCorrupt means the file cannot be trusted. It is not repaired.
+	ErrCorrupt = errors.New("controljournal: corrupt journal")
+)
+
+// Kind is the kind of a record.
+type Kind string
+
+// The kinds of record.
+const (
+	KindHeader Kind = "header"
+	KindRun    Kind = "run"
+
+	// The 14 events of the control desk, in the words of its Event kinds.
+	KindRequested     Kind = "requested"
+	KindWithdrawn     Kind = "withdrawn"
+	KindDenied        Kind = "denied"
+	KindVoid          Kind = "void"
+	KindOpened        Kind = "opened"
+	KindRenewed       Kind = "renewed"
+	KindClosed        Kind = "closed"
+	KindTargetDropped Kind = "target-dropped"
+	KindSecondConn    Kind = "second-connection"
+	KindRebound       Kind = "rebound"
+	KindLocked        Kind = "locked"
+	KindUnlocked      Kind = "unlocked"
+	KindBrakeOff      Kind = "brake-off"
+	KindBrake         Kind = "brake"
+
+	KindBreakGlass Kind = "break-glass"
+	KindAdmitted   Kind = "admitted"
+	KindOutcome    Kind = "outcome"
+)
+
+// DeskKinds lists the 14 desk event kinds.
+func DeskKinds() []Kind {
+	return []Kind{
+		KindRequested, KindWithdrawn, KindDenied, KindVoid, KindOpened, KindRenewed, KindClosed,
+		KindTargetDropped, KindSecondConn, KindRebound, KindLocked, KindUnlocked, KindBrakeOff, KindBrake,
+	}
+}
+
+// Op is an operation an `admitted` record names, and a break-glass window
+// allows.
+type Op string
+
+// The operations.
+const (
+	OpStop      Op = "stop"
+	OpStart     Op = "start"
+	OpSend      Op = "send"
+	OpInterrupt Op = "interrupt"
+)
+
+func knownOp(o Op) bool {
+	return o == OpStop || o == OpStart || o == OpSend || o == OpInterrupt
+}
+
+// Result is the word of an `outcome` record.
+type Result string
+
+// The results of a command.
+const (
+	ResultDone      Result = "done"
+	ResultNotDone   Result = "not-done"
+	ResultUncertain Result = "uncertain"
+)
+
+func knownResult(r Result) bool {
+	return r == ResultDone || r == ResultNotDone || r == ResultUncertain
+}
+
+// TargetLaunch is a target at one launch, as a break-glass window holds it.
+// The launch is empty for a target never launched.
+type TargetLaunch struct {
+	Target   string
+	LaunchID string
+}
+
+// Record is one line of the journal, of any kind. The zero value of a field
+// means that the line does not carry it. Which fields a kind carries, which
+// it requires and what each may hold is fixed by the format; [Encode] refuses
+// the rest.
+type Record struct {
+	N    uint64
+	Kind Kind
+	At   time.Time
+
+	Format    string // header
+	JournalID string // header
+	RunID     string // run
+
+	DeskSeq uint64 // desk events and admitted
+
+	CommandID   string // admitted, outcome
+	AdmissionID string // admitted
+
+	Issuer      string
+	ClientID    string
+	ConnHash    string
+	RequestID   string
+	WindowEpoch uint64
+	Target      string
+	Targets     []TargetLaunch // break-glass
+	LaunchID    string
+
+	Op            Op   // admitted
+	Ops           []Op // break-glass
+	PayloadDigest string
+	ExpectedTurn  string
+	BoundSession  string
+
+	Result Result // outcome
+	Reason string
+}
+
+// field is one optional key of a line; n, kind and at are on every line.
+type field uint32
+
+const (
+	fFormat field = 1 << iota
+	fJournalID
+	fRunID
+	fDeskSeq
+	fCommandID
+	fAdmissionID
+	fIssuer
+	fClientID
+	fConnHash
+	fRequestID
+	fWindowEpoch
+	fTarget
+	fTargets
+	fLaunchID
+	fOp
+	fOps
+	fPayload
+	fExpectedTurn
+	fBoundSession
+	fResult
+	fReason
+)
+
+var fieldNames = []string{
+	"format", "journal_id", "run_id", "desk_seq", "command_id", "admission_id", "issuer", "client_id",
+	"conn_hash", "request_id", "window_epoch", "target", "targets", "launch_id", "op", "ops",
+	"payload_digest", "expected_turn", "bound_session", "outcome", "reason",
+}
+
+func (f field) names() string {
+	var out []string
+	for i, n := range fieldNames {
+		if f&(1<<i) != 0 {
+			out = append(out, n)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+type kindSpec struct{ req, opt field }
+
+// deskSpec is the fields of the 14 desk events: the counter is required, and
+// the rest is there when the event has it.
+var deskSpec = kindSpec{
+	req: fDeskSeq,
+	opt: fIssuer | fClientID | fConnHash | fRequestID | fWindowEpoch | fTarget | fLaunchID | fReason,
+}
+
+var specs = func() map[Kind]kindSpec {
+	m := map[Kind]kindSpec{
+		KindHeader:     {req: fFormat | fJournalID},
+		KindRun:        {req: fRunID},
+		KindBreakGlass: {req: fIssuer | fClientID | fConnHash | fWindowEpoch | fTargets | fOps},
+		KindAdmitted: {
+			req: fCommandID | fAdmissionID | fDeskSeq | fIssuer | fClientID | fConnHash | fWindowEpoch | fTarget | fOp | fPayload,
+			opt: fLaunchID | fExpectedTurn | fBoundSession,
+		},
+		KindOutcome: {req: fCommandID | fResult, opt: fReason | fLaunchID},
+	}
+	for _, k := range DeskKinds() {
+		m[k] = deskSpec
+	}
+	return m
+}()
+
+// IsEvent reports whether k is one of the kinds that [Journal.Event] takes:
+// the 14 desk events and break-glass.
+func IsEvent(k Kind) bool {
+	if k == KindBreakGlass {
+		return true
+	}
+	for _, d := range DeskKinds() {
+		if d == k {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Record) present() field {
+	var f field
+	set := func(ok bool, bit field) {
+		if ok {
+			f |= bit
+		}
+	}
+	set(r.Format != "", fFormat)
+	set(r.JournalID != "", fJournalID)
+	set(r.RunID != "", fRunID)
+	set(r.DeskSeq != 0, fDeskSeq)
+	set(r.CommandID != "", fCommandID)
+	set(r.AdmissionID != "", fAdmissionID)
+	set(r.Issuer != "", fIssuer)
+	set(r.ClientID != "", fClientID)
+	set(r.ConnHash != "", fConnHash)
+	set(r.RequestID != "", fRequestID)
+	set(r.WindowEpoch != 0, fWindowEpoch)
+	set(r.Target != "", fTarget)
+	set(len(r.Targets) != 0, fTargets)
+	set(r.LaunchID != "", fLaunchID)
+	set(r.Op != "", fOp)
+	set(len(r.Ops) != 0, fOps)
+	set(r.PayloadDigest != "", fPayload)
+	set(r.ExpectedTurn != "", fExpectedTurn)
+	set(r.BoundSession != "", fBoundSession)
+	set(r.Result != "", fResult)
+	set(r.Reason != "", fReason)
+	return f
+}
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrInvalid}, args...)...)
+}
+
+// idOK is the grammar of an identifier: 1 to 256 bytes of printable ASCII
+// (0x21 to 0x7e) that are neither a quote nor a backslash, so that no field can
+// hold a space, a line break, a non-ASCII byte or a quote.
+func idOK(s string) bool {
+	if len(s) < 1 || len(s) > maxIDLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func hexOK(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func reasonOK(s string) bool {
+	if len(s) < 1 || len(s) > maxReasonLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// TurnToken is the form of `expected_turn`: the canonical decimal of the
+// completed turns, followed by "+" when one is in progress ("12", "12+").
+func TurnToken(completed uint64, inProgress bool) string {
+	s := strconv.FormatUint(completed, 10)
+	if inProgress {
+		s += "+"
+	}
+	return s
+}
+
+func turnOK(s string) bool {
+	if !idOK(s) {
+		return false
+	}
+	digits := strings.TrimSuffix(s, "+")
+	v, err := strconv.ParseUint(digits, 10, 64)
+	return err == nil && strconv.FormatUint(v, 10) == digits
+}
+
+// validate checks the record against the format: its kind, the fields the
+// kind allows and requires, and each value's rule.
+func (r *Record) validate() error {
+	sp, ok := specs[r.Kind]
+	if !ok {
+		return invalid("unknown kind %q", string(r.Kind))
+	}
+	if r.N == 0 {
+		return invalid("n must be at least 1")
+	}
+	if r.At.IsZero() {
+		return invalid("at is required")
+	}
+	if _, err := time.Parse(atLayout, r.At.UTC().Format(atLayout)); err != nil {
+		return invalid("at is out of range")
+	}
+	have := r.present()
+	if extra := have &^ (sp.req | sp.opt); extra != 0 {
+		return invalid("%s: field not allowed: %s", r.Kind, extra.names())
+	}
+	if miss := sp.req &^ have; miss != 0 {
+		return invalid("%s: missing field: %s", r.Kind, miss.names())
+	}
+	checks := []struct {
+		bit field
+		ok  bool
+	}{
+		{fFormat, r.Format == Format},
+		{fJournalID, hexOK(r.JournalID, 32)},
+		{fRunID, hexOK(r.RunID, 32)},
+		{fCommandID, idOK(r.CommandID)},
+		{fAdmissionID, hexOK(r.AdmissionID, 32)},
+		{fIssuer, idOK(r.Issuer)},
+		{fClientID, idOK(r.ClientID)},
+		{fConnHash, hexOK(r.ConnHash, 64)},
+		{fRequestID, idOK(r.RequestID)},
+		{fTarget, idOK(r.Target)},
+		{fLaunchID, idOK(r.LaunchID)},
+		{fOp, knownOp(r.Op)},
+		{fPayload, hexOK(r.PayloadDigest, 64)},
+		{fExpectedTurn, turnOK(r.ExpectedTurn)},
+		{fBoundSession, idOK(r.BoundSession)},
+		{fResult, knownResult(r.Result)},
+		{fReason, reasonOK(r.Reason)},
+	}
+	for _, c := range checks {
+		if have&c.bit != 0 && !c.ok {
+			return invalid("%s: %s is outside its rule", r.Kind, c.bit.names())
+		}
+	}
+	switch r.Kind {
+	case KindAdmitted:
+		if have&fLaunchID == 0 && r.Op != OpStart {
+			return invalid("admitted: launch_id may be empty only for a start")
+		}
+	case KindBreakGlass:
+		if err := r.validateBreakGlass(); err != nil {
+			return err
+		}
+	default:
+		if specs[r.Kind] == deskSpec && (have&fIssuer == 0) != (have&fClientID == 0) {
+			return invalid("%s: issuer and client_id come together", r.Kind)
+		}
+	}
+	return nil
+}
+
+func (r *Record) validateBreakGlass() error {
+	if len(r.Targets) > maxTargets {
+		return invalid("break-glass: more than %d targets", maxTargets)
+	}
+	seen := map[string]bool{}
+	for _, t := range r.Targets {
+		if !idOK(t.Target) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
+			return invalid("break-glass: a target is outside its rule")
+		}
+		if seen[t.Target] {
+			return invalid("break-glass: a target is named twice")
+		}
+		seen[t.Target] = true
+	}
+	ops := map[Op]bool{}
+	for _, o := range r.Ops {
+		if !knownOp(o) || ops[o] {
+			return invalid("break-glass: ops must be distinct operation words")
+		}
+		if o == OpStart {
+			return invalid("break-glass: start is never accepted")
+		}
+		ops[o] = true
+	}
+	return nil
+}
+
+// wire is the one struct a line is encoded from. Its field order is the
+// format's.
+type wire struct {
+	N             uint64       `json:"n"`
+	Kind          string       `json:"kind"`
+	At            string       `json:"at"`
+	Format        string       `json:"format,omitempty"`
+	JournalID     string       `json:"journal_id,omitempty"`
+	RunID         string       `json:"run_id,omitempty"`
+	DeskSeq       uint64       `json:"desk_seq,omitempty"`
+	CommandID     string       `json:"command_id,omitempty"`
+	AdmissionID   string       `json:"admission_id,omitempty"`
+	Issuer        string       `json:"issuer,omitempty"`
+	ClientID      string       `json:"client_id,omitempty"`
+	ConnHash      string       `json:"conn_hash,omitempty"`
+	RequestID     string       `json:"request_id,omitempty"`
+	WindowEpoch   uint64       `json:"window_epoch,omitempty"`
+	Target        string       `json:"target,omitempty"`
+	Targets       []wireTarget `json:"targets,omitempty"`
+	LaunchID      string       `json:"launch_id,omitempty"`
+	Op            string       `json:"op,omitempty"`
+	Ops           []string     `json:"ops,omitempty"`
+	PayloadDigest string       `json:"payload_digest,omitempty"`
+	ExpectedTurn  string       `json:"expected_turn,omitempty"`
+	BoundSession  string       `json:"bound_session,omitempty"`
+	Result        string       `json:"outcome,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
+}
+
+type wireTarget struct {
+	Target   string `json:"target"`
+	LaunchID string `json:"launch_id,omitempty"`
+}
+
+func (r *Record) wire() wire {
+	w := wire{
+		N: r.N, Kind: string(r.Kind), At: r.At.UTC().Format(atLayout),
+		Format: r.Format, JournalID: r.JournalID, RunID: r.RunID, DeskSeq: r.DeskSeq,
+		CommandID: r.CommandID, AdmissionID: r.AdmissionID, Issuer: r.Issuer, ClientID: r.ClientID,
+		ConnHash: r.ConnHash, RequestID: r.RequestID, WindowEpoch: r.WindowEpoch, Target: r.Target,
+		LaunchID: r.LaunchID, Op: string(r.Op), PayloadDigest: r.PayloadDigest,
+		ExpectedTurn: r.ExpectedTurn, BoundSession: r.BoundSession, Result: string(r.Result), Reason: r.Reason,
+	}
+	for _, t := range r.Targets {
+		w.Targets = append(w.Targets, wireTarget{t.Target, t.LaunchID})
+	}
+	for _, o := range r.Ops {
+		w.Ops = append(w.Ops, string(o))
+	}
+	return w
+}
+
+func (w *wire) record() (Record, error) {
+	at, err := time.Parse(atLayout, w.At)
+	if err != nil {
+		return Record{}, fmt.Errorf("at: %w", err)
+	}
+	r := Record{
+		N: w.N, Kind: Kind(w.Kind), At: at.UTC(),
+		Format: w.Format, JournalID: w.JournalID, RunID: w.RunID, DeskSeq: w.DeskSeq,
+		CommandID: w.CommandID, AdmissionID: w.AdmissionID, Issuer: w.Issuer, ClientID: w.ClientID,
+		ConnHash: w.ConnHash, RequestID: w.RequestID, WindowEpoch: w.WindowEpoch, Target: w.Target,
+		LaunchID: w.LaunchID, Op: Op(w.Op), PayloadDigest: w.PayloadDigest,
+		ExpectedTurn: w.ExpectedTurn, BoundSession: w.BoundSession, Result: Result(w.Result), Reason: w.Reason,
+	}
+	for _, t := range w.Targets {
+		r.Targets = append(r.Targets, TargetLaunch{t.Target, t.LaunchID})
+	}
+	for _, o := range w.Ops {
+		r.Ops = append(r.Ops, Op(o))
+	}
+	return r, nil
+}
+
+// Encode returns the line of r: one JSON object and its newline. It refuses
+// (with [ErrInvalid]) a record that is outside the format.
+func Encode(r Record) ([]byte, error) {
+	if err := r.validate(); err != nil {
+		return nil, err
+	}
+	w := r.wire()
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(&w); err != nil {
+		return nil, invalid("encode: %v", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// Decode reads one line, newline included, strictly: an unknown key, an
+// unknown kind, a field the kind does not allow, a missing required field, a
+// value outside its rule, bytes after the object, or a line that Encode would
+// not write byte for byte (duplicate keys, other spacing, other order) is
+// [ErrCorrupt].
+func Decode(line []byte) (Record, error) {
+	fail := func(format string, args ...any) (Record, error) {
+		return Record{}, fmt.Errorf("%w: "+format, append([]any{ErrCorrupt}, args...)...)
+	}
+	if len(line) == 0 || line[len(line)-1] != '\n' {
+		return fail("a line ends with a newline")
+	}
+	dec := json.NewDecoder(bytes.NewReader(line[:len(line)-1]))
+	dec.DisallowUnknownFields()
+	var w wire
+	if err := dec.Decode(&w); err != nil {
+		return fail("%v", err)
+	}
+	r, err := w.record()
+	if err != nil {
+		return fail("%v", err)
+	}
+	again, err := Encode(r)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if !bytes.Equal(again, line) {
+		return fail("the line is not in the canonical encoding")
+	}
+	return r, nil
+}
