@@ -43,8 +43,20 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // and no output. A returned error does not mean the command had no effect: if
 // it is a start request the caller inspects the unit and never retries. Run
 // does not check what the executable is; the caller is trusted to have
-// established that.
+// established that. The command gets no descriptor but its standard streams
+// (see [RunFiles]).
 func Run(path string, args []string, deadline time.Time, env []string, max int) (string, error) {
+	return RunFiles(path, args, deadline, env, max, nil)
+}
+
+// RunFiles is [Run] with open files handed to the command: files[i] is the
+// command's descriptor 3+i, so a file given twice is two descriptors. The
+// caller keeps ownership of the files and RunFiles does not close them. Go
+// opens its own descriptors close-on-exec, so the command inherits stdin,
+// stdout, stderr and exactly these files, and nothing else of the caller. A nil
+// entry is not checked here: the command sees a closed descriptor at that
+// number, and a caller that cannot allow it refuses it first.
+func RunFiles(path string, args []string, deadline time.Time, env []string, max int, files []*os.File) (string, error) {
 	if limit := time.Now().Add(MaxCall); limit.Before(deadline) {
 		deadline = limit
 	}
@@ -52,6 +64,7 @@ func Run(path string, args []string, deadline time.Time, env []string, max int) 
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
+	cmd.ExtraFiles = files
 	cmd.WaitDelay = time.Second
 	out := cappedBuffer{max: max}
 	cmd.Stdout = &out
