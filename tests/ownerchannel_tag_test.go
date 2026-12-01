@@ -56,6 +56,8 @@ var ownerAllowedPaths = []string{
 	"internal/leaddaemon/",
 	"cmd/ataniqd/",
 	"internal/approval/hostadapter/",
+	// The never-paired file of the dev launch tag names this tag only to fail the pairing.
+	"internal/hostlayout/devlaunch_conflict.go",
 }
 
 // ownerWholePaths hold packages that have no file outside the tag: an untagged

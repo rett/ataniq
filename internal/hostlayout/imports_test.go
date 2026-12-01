@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,15 +13,30 @@ import (
 
 // constraintOf maps every Go file of the package to the one go:build line it
 // carries, or "" for none. A file the package gains must be added here, in the
-// same change, with its line. Files of the dev launch tag are added with the
-// change that adds them.
+// same change, with its line.
 var constraintOf = map[string]string{
-	"doc.go":                 "",
-	"layout.go":              "",
-	"production.go":          "",
-	"imports_test.go":        "",
-	"layout_release.go":      "//go:build !ataniq_devlaunch",
-	"layout_release_test.go": "//go:build !ataniq_devlaunch",
+	"doc.go":                   "",
+	"layout.go":                "",
+	"production.go":            "",
+	"imports_test.go":          "",
+	"layout_release.go":        "//go:build !ataniq_devlaunch",
+	"layout_release_test.go":   "//go:build !ataniq_devlaunch",
+	"layout_devlaunch.go":      "//go:build linux && ataniq_devlaunch",
+	"layout_devlaunch_test.go": "//go:build linux && ataniq_devlaunch",
+	"devlaunch_conflict.go":    "//go:build linux && ataniq_devlaunch && (ataniq_canary || ataniq_ownerchannel)",
+}
+
+// stringFields returns the name and value of every string field of l.
+func stringFields(l Layout) map[string]string {
+	out := map[string]string{}
+	v := reflect.ValueOf(l)
+	for i := 0; i < v.NumField(); i++ {
+		if v.Field(i).Kind() != reflect.String {
+			continue
+		}
+		out[v.Type().Field(i).Name] = v.Field(i).String()
+	}
+	return out
 }
 
 // headerLines returns the lines of a Go file before its package clause.

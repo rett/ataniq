@@ -10,24 +10,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 )
-
-// stringFields returns the name and value of every string field of l.
-func stringFields(l Layout) map[string]string {
-	out := map[string]string{}
-	v := reflect.ValueOf(l)
-	for i := 0; i < v.NumField(); i++ {
-		if v.Field(i).Kind() != reflect.String {
-			continue
-		}
-		out[v.Type().Field(i).Name] = v.Field(i).String()
-	}
-	return out
-}
 
 // literalsOf returns the string literals of a Go file.
 func literalsOf(t *testing.T, name string) []string {
