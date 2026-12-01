@@ -53,10 +53,10 @@ import (
 type ControlDesk interface {
 	State(p deskcontrol.Principal) deskcontrol.State
 	Decide(id deskcontrol.RequestID, approve bool) (deskcontrol.Outcome, error)
-	CloseFromSeat(p deskcontrol.Principal)
+	CloseFromSeatAt(p deskcontrol.Principal, epoch uint64) error
 	LockFromSeat(p deskcontrol.Principal) error
 	BrakeOff(p deskcontrol.Principal) error
-	Unlock(p deskcontrol.Principal) error
+	UnlockAt(p deskcontrol.Principal, gen uint64) error
 }
 
 var _ ControlDesk = (*deskcontrol.Desk)(nil)
@@ -113,7 +113,8 @@ type ControlCardsConfig struct {
 	// Counts gives the held and queued sends; nil shows none.
 	Counts ControlCounts
 	// Now is the clock, with a monotonic reading; Rand the source of the
-	// card ids and of the codes of the start and unlock cards.
+	// card ids and of the codes of the start and unlock cards, which the
+	// service reads one call at a time.
 	Now  func() time.Time
 	Rand io.Reader
 	// Log receives one line for what the service did; nil discards it. No
@@ -258,6 +259,9 @@ type heldCard struct {
 	// epoch or a start's window epoch.
 	request deskcontrol.RequestID
 	epoch   uint64
+	// lock is an unlock card's lock instance ([deskcontrol.State].LockGen):
+	// its approval lifts that lock and no later one.
+	lock uint64
 	// asked and expires are the clock's readings; their wall parts are shown.
 	asked, expires time.Time
 	state          string
@@ -313,6 +317,9 @@ func NewControlCards(cfg ControlCardsConfig) (*ControlCards, error) {
 		seen[d.Principal.ClientID] = true
 	}
 	cfg.Desks = slices.Clone(cfg.Desks)
+	// The card ids and the coder's codes are drawn by raises that may run at
+	// once; the source is read by one of them at a time.
+	cfg.Rand = &lockedReader{r: cfg.Rand}
 	return &ControlCards{
 		cfg: cfg, coder: controlcard.NewCoder(cfg.Rand),
 		cards: map[string]*heldCard{}, tombs: map[deskcontrol.RequestID]bool{}, peers: map[string]int{},
@@ -407,6 +414,19 @@ func (s *ControlCards) seatKeys() ([]seatkeys.StoredKey, error) {
 	return out, nil
 }
 
+// lockedReader reads its source under a mutex: the service's random source
+// need not be safe for concurrent use.
+type lockedReader struct {
+	mu sync.Mutex
+	r  io.Reader
+}
+
+func (l *lockedReader) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.r.Read(p)
+}
+
 // cardID draws a card id: the prefix and 32 random lower-case hexadecimal
 // digits, never a request's id.
 func (s *ControlCards) cardID() (string, error) {
@@ -471,7 +491,9 @@ func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.
 // RaiseRequest raises the card of a window or renewal request that the desk
 // took ([deskcontrol.Desk.Request] and its renewal): a card with its own id,
 // the short code the desk drew (the one the console shows), the desk's
-// connection and the request's targets, ending with the request. It refuses,
+// connection and the request's targets, ending with the request. info names
+// the request (its ID and connection); every value the card shows is read
+// from the desk's pending request of that ID. It refuses,
 // leaving no card now or later, when no seat is reachable, the principal is
 // not a desk of the host, the request is not the principal's pending one any
 // longer (or the service saw it end), a target or a launch cannot be named,
@@ -491,6 +513,11 @@ func (s *ControlCards) RaiseRequest(info deskcontrol.RequestInfo) (CardRef, erro
 	if st.Pending == nil || st.Pending.ID != info.ID || !st.HasConn || st.Conn != info.Conn {
 		return CardRef{}, ErrRequestNotPending
 	}
+	// The card is built from the desk's own copy of the request, the one its
+	// decision installs by ID, never from the caller's: a copy with other
+	// operations, targets, code or connection would show a card that is not
+	// what the approval commits.
+	info = *st.Pending
 	now := s.cfg.Now()
 	id, err := s.cardID()
 	if err != nil {
@@ -576,6 +603,12 @@ func (s *ControlCards) RaiseStart(p deskcontrol.Principal, conn deskcontrol.Conn
 	}
 	card.Desk.Conn = &controlcard.Conn{Hash: deskcontrol.HashConn(conn), Nonce: nonce, Opened: record.FormatTime(st.ConnOpened), Count: 1}
 	start.WindowOpened, start.WindowEpoch = record.FormatTime(st.Window.OpenedAt), int(epoch)
+	// The card keeps its own copy of the caller's supersedes: its digest is
+	// computed again at the decision, and must be the one the seat signed.
+	if start.Supersedes != nil {
+		prior := *start.Supersedes
+		start.Supersedes = &prior
+	}
 	card.Start = &start
 	h := &heldCard{principal: p, epoch: epoch, asked: now, expires: now.Add(cgStartLife), decider: decide}
 	return s.store(h, card, func() error {
@@ -589,7 +622,8 @@ func (s *ControlCards) RaiseStart(p deskcontrol.Principal, conn deskcontrol.Conn
 }
 
 // raiseUnlock raises the unlock card of a principal, for the seat's act: a
-// locked desk, or one whose brake is off, whose lock the service saw. It
+// locked desk, or one whose brake is off, whose lock or brake off the service
+// saw. It
 // replaces the principal's unlock card that waits, which is withdrawn.
 func (s *ControlCards) raiseUnlock(d ControlDeskName) (CardRef, error) {
 	p := d.Principal
@@ -617,7 +651,7 @@ func (s *ControlCards) raiseUnlock(d ControlDeskName) (CardRef, error) {
 		return CardRef{}, err
 	}
 	card.Unlock = &controlcard.Unlock{LockedAt: record.FormatTime(seen.at), LockedBy: seen.by, Held: s.held(p), BrakeRestored: true}
-	h := &heldCard{principal: p, asked: now, expires: now.Add(cgUnlockLife)}
+	h := &heldCard{principal: p, lock: st.LockGen, asked: now, expires: now.Add(cgUnlockLife)}
 	var replaced []CardEvent
 	ref, err := s.store(h, card, func() error {
 		for _, o := range s.cards {
@@ -724,8 +758,8 @@ func (s *ControlCards) isTombed(id deskcontrol.RequestID) bool {
 }
 
 // Observe is the desk's sink, or one branch of it: the events that end a
-// request, close a window, lock or unlock a desk withdraw the cards that rest
-// on them, and the brake, a second connection and a lock from the desk are
+// request, close, renew or narrow a window, lock or unlock a desk withdraw the
+// cards that rest on them, and the brake, a second connection and a lock from the desk are
 // queued as notices. It may run at the same time as anything else.
 func (s *ControlCards) Observe(ev deskcontrol.Event) {
 	var lead controlcard.Lead
@@ -750,6 +784,20 @@ func (s *ControlCards) Observe(ev deskcontrol.Event) {
 	case deskcontrol.EventOpened, deskcontrol.EventRenewed:
 		s.tombLocked(ev.Request)
 		end(func(h *heldCard) bool { return h.request == ev.Request }, cgApproved)
+		if ev.Kind == deskcontrol.EventRenewed {
+			// The renewal replaced the window: a start or renew card of an
+			// older epoch rests on a window that is gone (N4 2.3).
+			end(func(h *heldCard) bool {
+				return same(h) && h.epoch != ev.Epoch && (h.card.Kind == controlcard.KindStart || h.card.Kind == controlcard.KindRenew)
+			}, cgWithdrawn)
+		}
+	case deskcontrol.EventTargetDropped:
+		// A start card does not say which of the window's targets it starts,
+		// so a drop of any target of the window withdraws the start card of
+		// that window: the owner asks again for a lead that is still held.
+		end(func(h *heldCard) bool {
+			return same(h) && h.epoch == ev.Epoch && h.card.Kind == controlcard.KindStart
+		}, cgWithdrawn)
 	case deskcontrol.EventDenied:
 		s.tombLocked(ev.Request)
 		end(func(h *heldCard) bool { return h.request == ev.Request }, cgDenied)
@@ -944,14 +992,18 @@ func (s *ControlCards) act(p ownerwire.SeatControlParams) (ownerwire.SeatControl
 	}
 	switch p.Act {
 	case ownerwire.ControlActClose:
-		// The check and the close are two calls of the desk: a window
-		// opened between them, under a newer epoch, is the one closed. A
-		// close only reduces what the desk can do, so that is no harm.
-		st := s.cfg.Desk.State(d.Principal)
-		if st.Window == nil || p.Epoch < 1 || st.Window.Epoch != uint64(p.Epoch) {
+		// The desk compares the epoch and closes in one step under its
+		// mutex: a window that a renewal put in the place of the one the
+		// seat read is not closed, and the seat is told window-changed.
+		if p.Epoch < 1 {
 			return ownerwire.SeatControlActed{}, errWindowChanged
 		}
-		s.cfg.Desk.CloseFromSeat(d.Principal)
+		if err := s.cfg.Desk.CloseFromSeatAt(d.Principal, uint64(p.Epoch)); err != nil {
+			if errors.Is(err, deskcontrol.ErrWindowChanged) {
+				return ownerwire.SeatControlActed{}, errWindowChanged
+			}
+			return ownerwire.SeatControlActed{}, err
+		}
 	case ownerwire.ControlActLock:
 		// The desk ends every desk connection of the principal (its
 		// EndConn), after its mutex is released.
@@ -962,6 +1014,14 @@ func (s *ControlCards) act(p ownerwire.SeatControlParams) (ownerwire.SeatControl
 		if err := s.cfg.Desk.BrakeOff(d.Principal); err != nil {
 			return ownerwire.SeatControlActed{}, err
 		}
+		// The brake comes back only with the unlock card (N4 2.3), which
+		// names what took it away: on a desk that is not locked, the seat.
+		// A lock seen before keeps its own name.
+		s.mu.Lock()
+		if _, ok := s.locks[d.Principal]; !ok {
+			s.locks[d.Principal] = lockSeen{at: s.cfg.Now(), by: controlcard.LockedBySeat}
+		}
+		s.mu.Unlock()
 	case ownerwire.ControlActUnlock:
 		ref, err := s.raiseUnlock(d)
 		if err != nil {
