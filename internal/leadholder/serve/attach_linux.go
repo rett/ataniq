@@ -89,7 +89,8 @@ func (s *Server) refuse(conn net.Conn, r wire.Reason, text, counter, code string
 // claimed it is checked with the Hello against the binding rule
 // (attachBindingCode): a managed holder refuses a writer ticket, a ticket or
 // a Hello without a binding, another desk connection and another launch; a
-// scratch holder refuses a Hello with a binding. A refusal is the
+// scratch holder refuses a Hello with a binding, and a managed holder one
+// whose desk connection has been drained. A refusal is the
 // refused-ticket notice and nothing else: no slot, no Welcome, no snapshot,
 // no Output and no PTY input. Its notice, counter and event carry the code
 // alone, never the desk connection hash, the ticket or the launch intent.
@@ -157,6 +158,9 @@ func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader)
 	if status == "" {
 		status = s.attachBindingCode(taken, hello)
 	}
+	if status == "" && taken.bind != nil {
+		c.deskConn = taken.bind.DeskConn // a drain finds the claimed viewer by it
+	}
 	ok := status == "" && !s.closed && !s.finishing && s.claimLocked(c, role)
 	s.mu.Unlock()
 	if status != "" {
@@ -223,6 +227,8 @@ func (s *Server) attachBindingCode(t ticketRec, hello wire.Hello) string {
 		return "attach-desk-conn"
 	case hello.Bind.Launch != t.bind.Launch || t.bind.Launch != s.cfg.LaunchAuth.Binding.Launch():
 		return "attach-launch"
+	case s.isFencedLocked(t.bind.DeskConn):
+		return "attach-fenced"
 	}
 	return ""
 }

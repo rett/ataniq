@@ -28,11 +28,19 @@ const (
 	// [CodeBusy], [CodeBadRequest]) when nothing was written. A holder that
 	// has no deliverer answers [CodeDisabled].
 	OpInject Operation = "inject"
+	// OpDrain fences the desk connections that a [DrainOrder] names. Only a
+	// managed holder takes it, from the enrolled daemon after the
+	// authenticated exchange: it refuses the connections' tickets and attaches
+	// from then on, voids their registered tickets and takes out their
+	// viewers, and answers with a [DrainReceipt] only after the sender of
+	// every viewer it took out has returned. A scratch holder answers
+	// [CodeBadRequest]; one for another launch answers [CodeWrongLaunch].
+	OpDrain Operation = "drain"
 )
 
 func (o Operation) check() error {
 	switch o {
-	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject:
+	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain:
 		return nil
 	}
 	return invalidf("op is %q", string(o))
@@ -57,6 +65,9 @@ const (
 	// CodeWrongLaunch answers a bound ticket whose launch is not the
 	// holder's: another role epoch or another launch intent.
 	CodeWrongLaunch = "wrong-launch"
+	// CodeFenced answers a ticket request whose binding names a desk
+	// connection that the holder has drained.
+	CodeFenced = "fenced"
 )
 
 // Request is the payload of a control request. Every request carries the
@@ -77,6 +88,13 @@ const (
 // control version stays 1, and it goes only to a managed holder after the
 // authenticated exchange. Its desk connection hash never goes into a log.
 //
+// Drain is on OpDrain only, and required there: the [DrainOrder] of the fence.
+// An OpDrain request carries no role, ticket, binding, message id or text,
+// and a present "drain": null is refused. The member and the operation are
+// additive: a request without them is written byte for byte as before and the
+// control version stays 1; a holder that predates them refuses the operation
+// as a bad request, which the daemon reads as no receipt.
+//
 // CommandID is optional for every operation: a token the daemon chooses for
 // the command, at most [MaxCommandID] bytes, that the holder writes in its
 // event log so that the command can be matched with the daemon's record.
@@ -95,6 +113,7 @@ type Request struct {
 	Role      Role           `json:"role,omitempty"`
 	Ticket    string         `json:"ticket,omitempty"`
 	Bind      *AttachBinding `json:"bind,omitempty"`
+	Drain     *DrainOrder    `json:"drain,omitempty"`
 	CommandID string         `json:"command_id,omitempty"`
 	MessageID string         `json:"message_id,omitempty"`
 	Text      string         `json:"text,omitempty"`
@@ -185,6 +204,18 @@ func (r *Request) validate() error {
 	if r.Bind != nil && r.Op != OpTicket {
 		return invalidf("bind is set for op %q", string(r.Op))
 	}
+	if r.Drain != nil && r.Op != OpDrain {
+		return invalidf("drain is set for op %q", string(r.Op))
+	}
+	if r.Op == OpDrain {
+		if r.Drain == nil {
+			return invalidf("a drain request has no drain order")
+		}
+		if r.Role != "" || r.Ticket != "" {
+			return invalidf("role or ticket is set for op %q", string(r.Op))
+		}
+		return r.Drain.validate()
+	}
 	if r.Op == OpTicket {
 		if err := r.Role.check("role"); err != nil {
 			return err
@@ -235,6 +266,9 @@ func DecodeRequest(payload []byte) (Request, error) {
 	}
 	if err == nil {
 		err = checkBind(r.Bind, hasMember(payload, "bind"))
+	}
+	if err == nil {
+		err = checkDrainOrder(r.Drain, hasMember(payload, "drain"))
 	}
 	return pick(r, err)
 }
@@ -288,7 +322,9 @@ func (s *Status) validate() error {
 // Response is the payload of a control response: OK, or a refusal with a
 // code and a short text. A status answer carries Status; the answer of a
 // delivery that was tried carries Inject; an answer to any other operation is
-// a bare OK. Inject is only on an ok response and never together with Status.
+// a bare OK. A drain answer carries Drain, the [DrainReceipt]. Inject and
+// Drain are only on an ok response and never together with each other or with
+// Status; a present "drain": null is refused.
 // Version is the control version of the frame, as on a [Request].
 type Response struct {
 	OK      bool          `json:"ok"`
@@ -296,6 +332,7 @@ type Response struct {
 	Text    string        `json:"text,omitempty"`
 	Status  *Status       `json:"status,omitempty"`
 	Inject  *InjectResult `json:"inject,omitempty"`
+	Drain   *DrainReceipt `json:"drain,omitempty"`
 	Version int           `json:"version,omitempty"`
 }
 
@@ -310,6 +347,12 @@ func (r *Response) validate() error {
 		if r.Status != nil && r.Inject != nil {
 			return invalidf("a response carries both a status and an inject result")
 		}
+		if r.Drain != nil {
+			if r.Status != nil || r.Inject != nil {
+				return invalidf("a response carries a drain receipt with a status or an inject result")
+			}
+			return r.Drain.validate()
+		}
 		if r.Inject != nil {
 			return r.Inject.Validate()
 		}
@@ -323,6 +366,9 @@ func (r *Response) validate() error {
 	}
 	if r.Inject != nil {
 		return invalidf("a refusal carries an inject result")
+	}
+	if r.Drain != nil {
+		return invalidf("a refusal carries a drain receipt")
 	}
 	if err := checkToken("code", r.Code, MaxToken); err != nil {
 		return err
@@ -353,6 +399,9 @@ func DecodeResponse(payload []byte) (Response, error) {
 	err := decodeMessage(&r, payload)
 	if err == nil {
 		err = checkControlVersion(r.Version, hasMember(payload, "version"))
+	}
+	if err == nil {
+		err = checkDrainReceipt(r.Drain, hasMember(payload, "drain"))
 	}
 	return pick(r, err)
 }

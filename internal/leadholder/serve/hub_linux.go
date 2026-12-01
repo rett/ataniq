@@ -65,6 +65,7 @@ type client struct {
 	done chan struct{} // closed when the sender returned
 
 	// Guarded by Server.mu.
+	deskConn     string // a managed holder's: the desk connection of the ticket's binding, set at the claim
 	role         wire.Role
 	q            []item
 	qBytes       int
