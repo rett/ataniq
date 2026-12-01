@@ -6,7 +6,14 @@ import (
 	"strings"
 )
 
-const WitnessUnit = "etc/systemd/system/ataniq-witness.service"
+// WitnessService is the release witness's service name. The checker of the
+// authority host always checks this one; a witness build passes its own name
+// to [WitnessEgressAddress].
+const WitnessService = "ataniq-witness.service"
+
+// WitnessUnit is the release witness's unit file under the root.
+const WitnessUnit = "etc/systemd/system/" + WitnessService
+
 const WitnessConfig = "/etc/authority-host/witness/config.json"
 
 // Keep the standalone checker independent of the candidate release and the
@@ -145,6 +152,23 @@ func (c *Checker) witnessExpected() bool {
 	if err != nil {
 		c.unreadable(WitnessUnit, err)
 		return false
+	}
+	return true
+}
+
+// validWitnessService reports whether name is a service name the egress check
+// accepts: at most 255 bytes, ending in ".service", with a first part of
+// lower-case letters, digits and dashes that starts with a letter and does not
+// end with a dash. It has no instance mark, path part or other dot.
+func validWitnessService(name string) bool {
+	base, ok := strings.CutSuffix(name, ".service")
+	if !ok || len(name) > 255 || base == "" || base[0] < 'a' || base[0] > 'z' || base[len(base)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(base); i++ {
+		if c := base[i]; c != '-' && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
 	}
 	return true
 }

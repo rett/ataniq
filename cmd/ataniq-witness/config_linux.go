@@ -18,11 +18,15 @@ import (
 	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/checkpoint/durable"
 	"ataniq/internal/checkpoint/link"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/seatgate"
 	"golang.org/x/sys/unix"
 )
 
-const guardDirectory = "/var/lib/authority-host"
+// guardDirectory is the witness's decision guard folder, as this build's layout
+// names it. No flag, file or environment variable sets it: a configuration
+// cannot move the guard.
+var guardDirectory = hostlayout.Current().WitnessGuard
 
 type config struct {
 	Identity   durable.Identity `json:"identity"`

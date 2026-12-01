@@ -17,6 +17,7 @@ import (
 
 	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/checkpoint/durable"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/seatgate"
 )
 
@@ -266,7 +267,7 @@ func TestWitnessHomeFirewallEndpoint(t *testing.T) {
 func TestWitnessCheckEgress(t *testing.T) {
 	c, configPath := fixture(t)
 	call(t, configPath, "init", 0)
-	dir := filepath.Join(filepath.Dir(configPath), "etc/systemd/system/ataniq-witness.service.d")
+	dir := filepath.Join(filepath.Dir(configPath), "etc/systemd/system", hostlayout.Current().WitnessUnit+".d")
 	must(t, os.MkdirAll(dir, 0755))
 	rule := filepath.Join(dir, "egress.conf")
 	must(t, os.WriteFile(rule, []byte("[Service]\nIPAddressAllow=192.0.2.4/32\n"), 0644))
@@ -366,7 +367,7 @@ func TestWitnessIdentityCharacters(t *testing.T) {
 func TestWitnessPinnedGuard(t *testing.T) {
 	_, configPath := fixture(t)
 	call(t, configPath, "init", 0)
-	dir := filepath.Join(filepath.Dir(configPath), "var/lib/authority-host")
+	dir := filepath.Join(filepath.Dir(configPath), strings.TrimPrefix(guardDirectory, "/"))
 	must(t, os.Remove(dir))
 	call(t, configPath, "check", 1)
 	must(t, os.WriteFile(dir, nil, 0644))
