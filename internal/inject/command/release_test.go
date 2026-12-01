@@ -193,6 +193,45 @@ func init() {
 		}
 	})
 
+	// A hold ends HeldTTL after it began (Q6), whether or not a Tick has
+	// resolved it yet: a release at or after that time is refused.
+	n4("ReleaseRefusedAfterHeldTTL", func(t *testing.T) {
+		l := testLimits()
+		l.QueueTimeLimit = 24 * time.Hour
+		h := at(time.Minute)
+		for name, restore := range map[string]bool{"tick not yet run": false, "after a restore": true} {
+			r := newDeskWith(t, l, &fakeJournal{})
+			r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+			r.holdAll(t, deskP, 1, "", ReasonWindowClosed, h, "d1")
+			if restore {
+				r = r.restore(t, h.Add(l.HeldTTL+time.Hour))
+				wantHeldSend(t, r.m, "d1", ReasonWindowClosed)
+			}
+			text := r.texts.m["d1"]
+			rel := Release{ID: "d1", NewID: "d1r", Operator: "alice", Shown: textDigest(text), Binding: bind(deskP, 2, leadA, "d1r")}
+			n := len(r.j.recs)
+			for _, at := range []time.Time{h.Add(l.HeldTTL), h.Add(l.HeldTTL + 8*time.Hour)} {
+				_, err := r.m.ReleaseHeld(rel, at)
+				wantRefusal(t, err, ReasonWrongState)
+				if len(r.j.recs) != n || r.texts.m["d1"] != text {
+					t.Fatalf("%s: a refused release changed something", name)
+				}
+				if _, ok := r.m.Command("d1r"); ok {
+					t.Fatalf("%s: the replacement exists", name)
+				}
+			}
+			recs, err := r.m.Tick(h.Add(l.HeldTTL + 8*time.Hour))
+			if err != nil || len(recs) != 1 || recs[0].Reason != ReasonHeldExpired {
+				t.Fatalf("%s: Tick: %v, %v", name, recs, err)
+			}
+		}
+		// One nanosecond before the TTL it still releases.
+		r := newDeskWith(t, l, &fakeJournal{})
+		r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+		r.holdAll(t, deskP, 1, "", ReasonWindowClosed, h, "d1")
+		r.mustRelease(t, "d1", "d1r", bind(deskP, 2, leadA, "d1r"), h.Add(l.HeldTTL-time.Nanosecond))
+	})
+
 	n4("ReleaseRefusalsChangeNothing", func(t *testing.T) {
 		long := strings.Repeat("x", 4096-len(HeaderLine("d1", Daemon(), "send"))-1)
 		full, small := testLimits(), testLimits()

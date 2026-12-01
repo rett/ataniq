@@ -117,7 +117,9 @@ func (m *Machine) queueRoom(id string, to Target, size int) *Refusal {
 // after the record.
 //
 // It refuses, journaling nothing and in this order: no such command; not held
-// (ReasonWrongState); another principal's (ReasonNotYours); a bad operator; a
+// (ReasonWrongState); another principal's (ReasonNotYours); held HeldTTL or
+// more before now, which a Tick has not yet resolved as held-expired
+// (ReasonWrongState; the TTL is the owner's 8 hours, Q6); a bad operator; a
 // bad binding; Shown is not the digest of the held text (ReasonTextNotShown:
 // the console shows the text again first); the epoch or the target and launch
 // do not fit the reason it is held for (ReasonEpochNotLater, ReasonBadRelease,
@@ -134,6 +136,8 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 	switch {
 	case ref != nil:
 		return Admission{}, ref
+	case !now.Before(c.desk.heldAt.Add(m.limits.HeldTTL)):
+		return Admission{}, refusal(ReasonWrongState, c.id, "held send %q expired at %s; the next Tick resolves it as held-expired", c.id, c.desk.heldAt.Add(m.limits.HeldTTL).UTC().Format(time.RFC3339))
 	case !validOperator(rel.Operator):
 		return Admission{}, refusal(ReasonBadOperator, c.id, "a release names its operator, printable and at most %d bytes", maxOperatorBytes)
 	case b.problem() != "":

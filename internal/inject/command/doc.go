@@ -207,7 +207,8 @@
 // role of target v2, another generation or binding) for target-changed, and the
 // held target and launch for every other reason, so the replacement is queued,
 // gated and delivered for the lead the held send was for; and the binding's
-// expected turn must be the lead's turn now. A release is one
+// expected turn must be the lead's turn now. A send held HeldTTL or more is
+// not released even before a Tick resolves it as held-expired. A release is one
 // record (held-release): the held send is resolved as operator-resend and a
 // new command, with a new id, the held body under a new header and the new
 // binding, is queued at the tail of its target's queue with "of" naming the
