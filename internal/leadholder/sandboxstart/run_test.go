@@ -45,32 +45,45 @@ func resultOf(t *testing.T, rs []assert.Result, number int) assert.Result {
 	return assert.Result{}
 }
 
-// TestRunStepsInTheHarnessOrder runs a start that succeeds and checks that the
-// steps ran in the harness's order, with its names, and that the system was
-// called in that order.
-func TestRunStepsInTheHarnessOrder(t *testing.T) {
-	w := newWorld(t)
-	st, err := w.run_()
-	if err != nil {
-		t.Fatal(err)
+// baseCalls are the calls of the fake system in a start that succeeds without a
+// hook port, in order.
+var baseCalls = []string{
+	"CheckHost", "ToolVersions", "CheckOwnClone", "PrepareMountPoints", "CheckMountPoints",
+	"DeriveResolv", "MakeBound", "WriteResolv", "ResolveSources", "OpenReport", "NewCanary",
+	"WriteSpec", "CheckMountPoints", "ResolveSources", "CheckBindSources", "ReadLine", "Trailing",
+	"Channel.Close", "Bound.Close",
+}
+
+// withHookCalls are baseCalls with the one call of the step hook-port, right
+// after WriteResolv and before ResolveSources.
+func withHookCalls() []string {
+	var out []string
+	for _, c := range baseCalls {
+		out = append(out, c)
+		if c == "WriteResolv" {
+			out = append(out, "HookPort.Open")
+		}
 	}
+	return out
+}
+
+// checkStartedInOrder checks a start that succeeded: the steps ran in the
+// harness's order with its names, every one ok but stop and, without a hook port,
+// hook-port, which are skipped, the system was called in order, and the child is
+// the holder's.
+func checkStartedInOrder(t *testing.T, w *world, st Started, hook bool, wantCalls []string) {
+	t.Helper()
 	if got, want := stepNames(st.Steps), StepNames(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("steps = %v, want %v", got, want)
 	}
 	for _, r := range st.Steps {
 		want := StepOK
-		if r.Name == StepStop {
+		if r.Name == StepStop || r.Name == StepHookPort && !hook {
 			want = StepSkipped
 		}
 		if r.Status != want {
 			t.Errorf("step %s is %s (%s), want %s", r.Name, r.Status, r.Error, want)
 		}
-	}
-	wantCalls := []string{
-		"CheckHost", "ToolVersions", "CheckOwnClone", "PrepareMountPoints", "CheckMountPoints",
-		"DeriveResolv", "MakeBound", "WriteResolv", "ResolveSources", "OpenReport", "NewCanary",
-		"WriteSpec", "CheckMountPoints", "ResolveSources", "CheckBindSources", "ReadLine", "Trailing",
-		"Channel.Close", "Bound.Close",
 	}
 	if got := w.sys.callList(); strings.Join(got, " ") != strings.Join(wantCalls, " ") {
 		t.Fatalf("calls = %v\nwant    %v", got, wantCalls)
@@ -91,6 +104,67 @@ func TestRunStepsInTheHarnessOrder(t *testing.T) {
 	}
 	// Nothing the sequence opened is left open.
 	assertNothingOpen(t, w)
+}
+
+// TestRunStepsInTheHarnessOrder runs a start that succeeded and checks that the
+// steps ran in the harness's order, with its names, and that the system was
+// called in that order, with the holder-only step hook-port after resolv-conf
+// when the holder gives a hook port and skipped when it does not.
+func TestRunStepsInTheHarnessOrder(t *testing.T) {
+	t.Run("WithHookPort", func(t *testing.T) {
+		w := newWorld(t)
+		h := newFakeHookPorts(w)
+		st, err := w.runHook(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkStartedInOrder(t, w, st, true, withHookCalls())
+		for _, c := range w.sys.callList() {
+			if c == "HookPort.Invalidate" {
+				t.Errorf("a start that succeeded invalidated the port it hands over")
+			}
+		}
+		if len(h.ports) != 1 || st.HookPort != HookPort(h.ports[0]) {
+			t.Errorf("Started.HookPort is %v, want the port the fake opened (%d opened)", st.HookPort, len(h.ports))
+		}
+	})
+	t.Run("WithoutHookPort", func(t *testing.T) {
+		w := newWorld(t)
+		st, err := w.run_()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkStartedInOrder(t, w, st, false, baseCalls)
+		if st.HookPort != nil {
+			t.Errorf("Started.HookPort is %v without a hook port", st.HookPort)
+		}
+		for _, r := range st.Steps {
+			if r.Name == StepHookPort && !strings.Contains(r.Error, "gave no hook port") {
+				t.Errorf("the skipped step says %q", r.Error)
+			}
+		}
+	})
+	t.Run("InvalidatedOnAbort", func(t *testing.T) {
+		w := newWorld(t)
+		w.sys.bindRep = problemReport("/ataniq/agent")
+		h := newFakeHookPorts(w)
+		_, err := w.runHook(h)
+		var se *StepError
+		if !errors.As(err, &se) || se.Step != StepBindSources {
+			t.Fatalf("error %v, want a refusal at %s", err, StepBindSources)
+		}
+		calls := w.sys.callList()
+		inv := indexOfCall(calls, "HookPort.Invalidate")
+		if n := countCalls(calls, "HookPort.Invalidate"); n != 1 {
+			t.Fatalf("%d invalidations in %v, want 1", n, calls)
+		}
+		for _, later := range []string{"Channel.Close", "Bound.Close"} {
+			if at := indexOfCall(calls, later); at < 0 || at < inv {
+				t.Errorf("%s (call %d) came before the invalidation (call %d): %v", later, at, inv, calls)
+			}
+		}
+		assertNothingOpen(t, w)
+	})
 }
 
 // assertNothingOpen checks that every folder, channel and canary the fake
