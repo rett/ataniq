@@ -405,6 +405,11 @@ func (h *pk4Holder) pk4Status(ctx context.Context) (wire.Status, wire.HolderBuil
 	if resp.Status == nil {
 		return wire.Status{}, wire.HolderBuild{}, nil, &pk4ProtocolError{Step: "response", Err: errors.New("a status answer without a status")}
 	}
+	if resp.Status.Epoch != h.binding.Epoch || resp.Status.Lead != h.binding.Role {
+		return wire.Status{}, wire.HolderBuild{}, nil, &pk4ProtocolError{
+			Step: "response", Err: errors.New("the status identifies another launch"),
+		}
+	}
 	return *resp.Status, build, packs, nil
 }
 

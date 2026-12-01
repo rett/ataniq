@@ -383,6 +383,7 @@ func TestPK4(t *testing.T) {
 	t.Run("OfferAndProofGolden", pk4TestOfferAndProofGolden)
 	t.Run("HandshakeWithHolderHalf", pk4TestHandshakeWithHolderHalf)
 	t.Run("AuthenticatedStatusCall", pk4TestAuthenticatedStatusCall)
+	t.Run("StatusOfAnotherLaunchRefused", pk4TestStatusOfAnotherLaunchRefused)
 	t.Run("ImpostorHolderRefused", pk4TestImpostorHolderRefused)
 	t.Run("HelloForOtherLaunchRefused", pk4TestHelloForOtherLaunchRefused)
 	t.Run("HolderRefusalsMapped", pk4TestHolderRefusalsMapped)
@@ -415,6 +416,7 @@ var pk4Battery = []struct {
 	name string
 	fn   func(*testing.T)
 }{
+	{"StatusOfAnotherLaunchRefused", pk4TestStatusOfAnotherLaunchRefused},
 	{"ImpostorHolderRefused", pk4TestImpostorHolderRefused},
 	{"HelloForOtherLaunchRefused", pk4TestHelloForOtherLaunchRefused},
 	{"HolderRefusalsMapped", pk4TestHolderRefusalsMapped},
@@ -532,6 +534,37 @@ func pk4TestAuthenticatedStatusCall(t *testing.T) {
 	req, err := wire.DecodeRequest(s.frames[2])
 	if err != nil || req.Op != wire.OpStatus || req.Epoch != 7 {
 		t.Fatalf("frame 3: %+v %v", req, err)
+	}
+}
+
+// pk4TestStatusOfAnotherLaunchRefused: a status that does not name the
+// connection's own role and epoch is no answer of this launch's holder, and
+// is not shown as authenticated.
+func pk4TestStatusOfAnotherLaunchRefused(t *testing.T) {
+	for name, edit := range map[string]func(*wire.Status){
+		"another epoch": func(s *wire.Status) { s.Epoch = 8 },
+		"another lead":  func(s *wire.Status) { s.Lead = "project/other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := pk4NewFake(t)
+			edit(&f.status)
+			n := pk4NewNet(f.peer)
+			h := pk4MustHolder(t, pk4Config0(n.dial))
+			d, err := h.pk4Show(context.Background())
+			var pe *pk4ProtocolError
+			if !errors.As(err, &pe) {
+				t.Fatalf("err %v (%T), want a protocol error", err, err)
+			}
+			if d.Authenticated || d.Status != nil {
+				t.Fatalf("display %+v shows the other launch's status", d)
+			}
+			if _, _, _, err := h.pk4Status(context.Background()); err == nil {
+				t.Fatal("pk4Status returned the other launch's status")
+			}
+			seen := n.wait(t)
+			pk4Collected.add(err)
+			pk4Collected.addSeen(seen)
+		})
 	}
 }
 
