@@ -1,0 +1,186 @@
+//go:build linux && ataniq_devlaunch
+
+package activation
+
+import (
+	"slices"
+	"time"
+
+	"ataniq/internal/hostlayout"
+)
+
+// The dev waiver profile is the record of a dev launch build: a root-owned
+// file with no signature (owner ruling Q2 (b)) that names the machine it is for
+// and the time it ends, and lists the checks of the managed path that this
+// build does not have yet. It shares the decoder, the digest, the epoch, the
+// scope, the phase and the build-hash checks with the release profile; it
+// differs in its namespace, its format, its five members and its rules.
+
+const (
+	// Namespace is the prefix of the waiver's digest. It is a digest domain
+	// only: no SSHSIG is made or checked in this profile.
+	Namespace = "ataniq.devlaunch.waiver.v1"
+	// Format is the waiver's format member.
+	Format = "ataniq-devlaunch-waiver"
+)
+
+// The limits of the waiver's own members.
+const (
+	maxReason   = 200
+	maxLifetime = 7 * 24 * time.Hour
+)
+
+// Waiver holds the five members of a dev waiver, the wire names in the tags.
+type Waiver struct {
+	// Machine is the hash of the machine's identity (hostlayout.MachineHash):
+	// 64 lower hex.
+	Machine string `json:"machine"`
+	// NotAfter ends the waiver: the form of signed_at, after it and at most 7
+	// days after it.
+	NotAfter string `json:"not_after"`
+	// Reason is 1 to 200 bytes of printable ASCII.
+	Reason string `json:"reason"`
+	// AbsentChecks lists the checks of the managed path that this build does
+	// not have, sorted, with no duplicate.
+	AbsentChecks []string `json:"absent_checks"`
+	// ProductionPinsSHA256 is the SHA-256 of the production pins file (64 lower
+	// hex).
+	ProductionPinsSHA256 string `json:"production_pins_sha256"`
+}
+
+// The checks a waiver may list. The list is sorted. The record's own check of
+// the launch authorization (cf01-4a) is not on it: its row is merged.
+const (
+	checkAssertion10 = "assertion-10"
+	checkG12Go       = "g12-go"
+	checkPK4Client   = "pk4-client"
+	checkS3Facts     = "s3-provider-facts"
+	checkS6Qualify   = "s6-qualification"
+	checkSB2Holder   = "sb2-holder"
+)
+
+var knownChecks = []string{checkAssertion10, checkG12Go, checkPK4Client, checkS3Facts, checkS6Qualify, checkSB2Holder}
+
+// compiledMissing is the set of checks this build does not have. A waiver must
+// list every one of them. Each later row removes its own entry.
+var compiledMissing = slices.Clone(knownChecks)
+
+func (w Waiver) lists(check string) bool { return slices.Contains(w.AbsentChecks, check) }
+
+// memberSet returns the member names the record's top level must have: the
+// release set and the five dev members, with report_digest only when the file
+// has one. Whether it must have one is a rule of the lists (validateLists): none
+// while s6-qualification is listed, one otherwise.
+func memberSet(v any) []string {
+	keys := append(slices.Clone(baseKeys), "machine", "not_after", "reason", "absent_checks", "production_pins_sha256")
+	if m, ok := v.(map[string]any); ok {
+		if _, has := m["report_digest"]; !has {
+			keys = slices.DeleteFunc(keys, func(k string) bool { return k == "report_digest" })
+		}
+	}
+	return keys
+}
+
+// waiver reads the five members.
+func (d *dec) waiver(top object) Waiver {
+	w := Waiver{
+		Machine:              d.str(top, "machine"),
+		NotAfter:             d.str(top, "not_after"),
+		Reason:               d.str(top, "reason"),
+		ProductionPinsSHA256: d.str(top, "production_pins_sha256"),
+	}
+	for i, e := range d.list(top, "absent_checks") {
+		s, ok := e.(string)
+		if !ok {
+			d.fail("absent_checks[%d]: expected a string", i)
+		}
+		w.AbsentChecks = append(w.AbsentChecks, s)
+	}
+	return w
+}
+
+// validatePhase holds the rule of phase: a waiver allows phase 1 only.
+func (r Record) validatePhase() *Error {
+	if r.Phase != 1 {
+		return invalid("phase: expected 1")
+	}
+	return nil
+}
+
+// validateChecks holds the rules of absent_checks.
+func (w Waiver) validateChecks() *Error {
+	for i, c := range w.AbsentChecks {
+		if !slices.Contains(knownChecks, c) {
+			return invalid("absent_checks[%d]: not a check a waiver may list", i)
+		}
+		if i > 0 && w.AbsentChecks[i-1] >= c {
+			return invalid("absent_checks[%d]: expected sorted entries without a duplicate", i)
+		}
+	}
+	for _, c := range compiledMissing {
+		if !w.lists(c) {
+			return invalid("absent_checks: expected every check this build lacks")
+		}
+	}
+	return nil
+}
+
+// validateLists holds the rules of the three lists. The checks come first,
+// because they decide which of the lists are empty.
+func (r Record) validateLists() *Error {
+	if err := r.Waiver.validateChecks(); err != nil {
+		return err
+	}
+	if r.Waiver.lists(checkS6Qualify) {
+		if len(r.ProfileDigests) != 0 {
+			return invalid("profile_digests: expected an empty list while s6-qualification is listed")
+		}
+		if r.ReportDigest != "" {
+			return invalid("report_digest: expected no member while s6-qualification is listed")
+		}
+	} else {
+		if err := r.validateProfileDigests(); err != nil {
+			return err
+		}
+		if err := r.validateReportDigest(); err != nil {
+			return err
+		}
+	}
+	if r.Waiver.lists(checkS3Facts) {
+		if len(r.Providers) != 0 {
+			return invalid("providers: expected an empty list while s3-provider-facts is listed")
+		}
+		return nil
+	}
+	return r.validateProviders()
+}
+
+// validateWaiver holds the rules of machine, not_after, reason and
+// production_pins_sha256. signed_at is already valid.
+func (r Record) validateWaiver() *Error {
+	w := r.Waiver
+	if !lowerHex(w.Machine, 64) {
+		return invalid("machine: expected 64 lower hex")
+	}
+	if !signedAt(w.NotAfter) {
+		return invalid("not_after: expected YYYY-MM-DDTHH:MM:SSZ, a valid UTC time")
+	}
+	signed, _ := time.Parse(signedAtLayout, r.SignedAt)
+	end, _ := time.Parse(signedAtLayout, w.NotAfter)
+	if !end.After(signed) || end.Sub(signed) > maxLifetime {
+		return invalid("not_after: expected after signed_at and at most 7 days after it")
+	}
+	if !printable(w.Reason, ' ', 1, maxReason) {
+		return invalid("reason: expected 1 to %d bytes of printable ASCII", maxReason)
+	}
+	if !lowerHex(w.ProductionPinsSHA256, 64) {
+		return invalid("production_pins_sha256: expected 64 lower hex")
+	}
+	return nil
+}
+
+func init() {
+	// Until the dev reader is built, a dev build reads nothing and starts
+	// nothing: every Load is Invalid.
+	layoutAgrees = func(hostlayout.Layout) *Error { return invalid("dev reader not built") }
+}

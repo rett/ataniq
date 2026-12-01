@@ -77,6 +77,22 @@ func rootOnly(st unix.Stat_t) error {
 	return nil
 }
 
+// layoutAgrees is the profile's check that the build's layout names the files
+// the profile reads. The release profile's is releaseLayout; a profile file may
+// replace it before the first Load.
+var layoutAgrees = releaseLayout
+
+// releaseLayout requires the signature and the signer pin to be named and to lie
+// in the record's folder, as the reader opens all three from one descriptor.
+func releaseLayout(l hostlayout.Layout) *Error {
+	dir := path.Dir(l.RecordPath)
+	if l.RecordPath == "" || l.RecordSigPath == "" || l.RecordSignersPath == "" ||
+		path.Dir(l.RecordSigPath) != dir || path.Dir(l.RecordSignersPath) != dir {
+		return invalid("layout: expected the record, its signature and its signer pin in one folder")
+	}
+	return nil
+}
+
 func invalidState(e *Error) State { return State{Status: Invalid, Reason: e} }
 
 func off() State {
@@ -91,6 +107,10 @@ func load(base string, trust func(unix.Stat_t) error) (state State) {
 			state = invalidState(invalid("reader: internal fault"))
 		}
 	}()
+	l := hostlayout.Current()
+	if bad := layoutAgrees(l); bad != nil {
+		return invalidState(bad)
+	}
 	fd, err := unix.Open(base, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return invalidState(invalid("directory root: not openable"))
@@ -99,7 +119,6 @@ func load(base string, trust func(unix.Stat_t) error) (state State) {
 		unix.Close(fd)
 		return invalidState(bad)
 	}
-	l := hostlayout.Current()
 	for _, name := range strings.Split(strings.Trim(path.Dir(l.RecordPath), "/"), "/") {
 		next, err := unix.Openat(fd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		unix.Close(fd)
