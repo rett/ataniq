@@ -39,6 +39,9 @@ func noteCode(code string) {
 type goStore struct {
 	*diskGoFiles
 	fake *leadunit.Fake
+	// failRemove, when it is set and returns an error, fails Remove with it
+	// before anything is removed.
+	failRemove func(name string) error
 }
 
 func (g *goStore) Place(name string) error {
@@ -49,6 +52,11 @@ func (g *goStore) Place(name string) error {
 }
 
 func (g *goStore) Remove(name string) error {
+	if g.failRemove != nil {
+		if err := g.failRemove(name); err != nil {
+			return err
+		}
+	}
 	if err := g.diskGoFiles.Remove(name); err != nil {
 		return err
 	}
@@ -108,6 +116,8 @@ type rig struct {
 	// the record it returns: startLead binds its lines to it.
 	act     *actReader
 	actSpec actSpec
+	// failRemove is the go-file store's failRemove (see goStore).
+	failRemove func(name string) error
 }
 
 type rigOption func(*rig)
@@ -177,7 +187,12 @@ func (rg *rig) start() {
 		rg.srv.Close()
 	}
 	cfg := rg.cfg
-	gs := &goStore{fake: rg.fake}
+	gs := &goStore{fake: rg.fake, failRemove: func(name string) error {
+		if rg.failRemove != nil {
+			return rg.failRemove(name)
+		}
+		return nil
+	}}
 	cfg.GoFiles = gs
 	srv, err := New(cfg)
 	if err != nil {

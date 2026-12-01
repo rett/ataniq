@@ -160,7 +160,10 @@ const (
 	CodeStillOpen = "still-open"
 	// CodeUnavailable: the manager, or the launcher's own files, did not answer.
 	CodeUnavailable = "unavailable"
-	// CodeStartLost: the reply of a start was lost, so its outcome is unknown.
+	// CodeStartLost: the outcome of a start is unknown: the manager's reply
+	// was lost, or the launcher failed (to write the result or the first
+	// observation, or to remove the go-file) after a start that may have been
+	// delivered. Never unavailable, which says the start was not sent.
 	CodeStartLost = "start-lost"
 )
 

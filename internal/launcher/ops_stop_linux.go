@@ -153,7 +153,7 @@ func (rc *reqCtx) observe(line, name string) (*brokerwire.OK, *Refusal) {
 	if n.observed != nil && n.observed.invocationID != st.InvocationID {
 		return nil, refuse(brokerwire.CodeInvocationChanged, "the unit's invocation is not the one first observed")
 	}
-	if ref := rc.record(name, st); ref != nil {
+	if ref := rc.record(name, st, false); ref != nil {
 		return nil, ref
 	}
 	return stateReply(st), nil
@@ -279,7 +279,7 @@ func (rc *reqCtx) fence(line, name string) (*brokerwire.OK, *Refusal) {
 		return nil, refuse(brokerwire.CodeUnbound, "a unit of a name that was never sent is loaded")
 	}
 	if n.observed == nil {
-		if ref := rc.record(name, st); ref != nil {
+		if ref := rc.record(name, st, false); ref != nil {
 			return nil, ref
 		}
 	}
