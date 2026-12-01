@@ -179,6 +179,28 @@ func TestTicketConsumedByAMalformedHello(t *testing.T) {
 	}
 }
 
+// A well-formed Hello of another protocol version decodes, is refused as a
+// version mismatch, and still uses its ticket up: the same ticket in a Hello of
+// this version is refused as unknown.
+func TestTicketConsumedByAVersionRefusal(t *testing.T) {
+	e := newEnv(t, "raw; say READY; echo; wait")
+	waitScreen(t, e.sess, "READY")
+	tk := e.newTicket(wire.RoleViewer)
+	conn := e.dialAttach()
+	c := e.newClient(conn)
+	raw := []byte(`{"version":2,"ticket":"` + tk + `","name":"x","columns":80,"rows":24}`)
+	if _, err := conn.Write(rawFrame(wire.TypeHello, uint32(len(raw)), raw)); err != nil {
+		t.Fatal(err)
+	}
+	c.waitNotice(wire.ReasonRefusedVersion)
+	c.waitEnd()
+	e.waitEvent("version refusal", named("refusal", "attach-version"))
+	late := e.attachWithNoWait(tk)
+	late.waitNotice(wire.ReasonRefusedTicket)
+	late.waitEnd()
+	e.waitEvent("the ticket is unknown", named("refusal", "attach-ticket-unknown"))
+}
+
 // A ticket is consumed by its first use even when the attach does not complete:
 // here the viewer's place was taken after the ticket was registered.
 func TestTicketConsumedWhenSlotBusy(t *testing.T) {
