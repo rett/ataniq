@@ -1,0 +1,601 @@
+//go:build linux
+
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
+	awire "ataniq/internal/assignment/wire"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/session"
+)
+
+// The made-up values of the managed tests. Every one is obvious test bytes.
+const (
+	testInst16 = "0123456789abcdef"
+	testHex32  = "00112233445566778899aabbccddeeff"
+	testStem   = "ataniq-m2-" + testHex32
+)
+
+// mhost is the temporary root of one managed test and the deps that run the
+// holder against it. Every seam the managed mode must never reach fails the
+// test when it is called.
+type mhost struct {
+	t      *testing.T
+	root   string
+	errbuf *syncBuf
+	// act is what the activation seam returns, and actCalls counts its calls;
+	// a host with no act has no seam, and the managed mode reads the real
+	// files of its (empty) root through none.
+	act      *activation.State
+	actCalls int
+	// boot and bootErr are what the boot clock seam returns.
+	boot    uint64
+	bootErr error
+}
+
+func newMHost(t *testing.T) *mhost {
+	t.Helper()
+	return newMHostIn(t, filepath.Join(t.TempDir(), "host"))
+}
+
+// newMHostIn makes the test root at root, a folder that does not exist yet.
+func newMHostIn(t *testing.T, root string) *mhost {
+	t.Helper()
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &mhost{t: t, root: root, errbuf: &syncBuf{}}
+}
+
+// launchDir is the launch folder of an instance and a stem, as the launcher
+// names it, below the test root.
+func (h *mhost) launchDir(inst16, stem string) string {
+	return hostJoin(h.root, hostlayout.Current().InstanceRun, inst16, holderFolder, stem)
+}
+
+// deps are the deps of a run: the managed root is the test root, and every
+// seam of the scratch start fails the test when called.
+func (h *mhost) deps() deps {
+	never := func(what string) {
+		h.t.Helper()
+		h.t.Errorf("the managed mode called %s", what)
+	}
+	return deps{
+		stderr:   h.errbuf,
+		procRoot: filepath.Join(h.root, "proc"),
+		now:      time.Now,
+		signals: func() (<-chan os.Signal, func()) {
+			never("d.signals")
+			return make(chan os.Signal), func() {}
+		},
+		ignoredSignals: func() ([]syscall.Signal, error) {
+			never("d.ignoredSignals")
+			return nil, nil
+		},
+		tweakSession:   func(*session.Config) { never("d.tweakSession") },
+		tweakServe:     func(*serve.Config) { never("d.tweakServe") },
+		beforeRoleLock: func() { never("d.beforeRoleLock") },
+		build: func() (buildid.Identity, error) {
+			never("d.build")
+			return buildid.Identity{}, nil
+		},
+		managed: managedDeps{
+			root: h.root,
+			activation: func() activation.State {
+				h.actCalls++
+				if h.act == nil {
+					return activation.State{Status: activation.Off, Reason: &activation.Error{Reason: activation.ReasonAbsent}}
+				}
+				return *h.act
+			},
+			boottime: func() (uint64, error) { return h.boot, h.bootErr },
+		},
+	}
+}
+
+// run runs the holder with args and returns its exit status. The stderr of the
+// run is h.errbuf.
+func (h *mhost) run(args ...string) int {
+	h.t.Helper()
+	h.actCalls = 0
+	h.errbuf.mu.Lock()
+	h.errbuf.b.Reset()
+	h.errbuf.mu.Unlock()
+	return run(args, h.deps())
+}
+
+// stderr is what the last run wrote.
+func (h *mhost) stderr() string { return h.errbuf.String() }
+
+// refusedWith runs args and requires exit 2 and exactly one line, the refusal
+// "ataniq-holder: refused: CODE: ..." that names the code, with the tree under
+// the test root and the process's descriptors unchanged. It returns the line.
+func (h *mhost) refusedWith(code string, args ...string) string {
+	h.t.Helper()
+	before, fdsBefore := treeSnapshot(h.t, h.root), openFDs(h.t)
+	got := h.run(args...)
+	if got != exitRefuse {
+		h.t.Errorf("exit %d, want %d; stderr: %q", got, exitRefuse, h.stderr())
+	}
+	line := h.stderr()
+	if want := "ataniq-holder: refused: " + code + ": "; !strings.HasPrefix(line, want) || strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
+		h.t.Errorf("stderr %q is not exactly one line that starts %q", line, want)
+	}
+	if diff := diffSnapshots(before, treeSnapshot(h.t, h.root)); diff != "" {
+		h.t.Errorf("a refusal changed the tree: %s", diff)
+	}
+	if after := openFDs(h.t); after != fdsBefore {
+		h.t.Errorf("the process had %d descriptors open before the run and %d after", fdsBefore, after)
+	}
+	return line
+}
+
+// tagRefusal is the line of a build with the ataniq_canary tag.
+const tagRefusal = "ataniq-holder: refused: managed-tag: a build with the tag ataniq_canary never runs managed; nothing was read\n"
+
+// underTag is what an untagged test file does in the build with the
+// ataniq_canary tag, which refuses --managed before it reads anything: it runs
+// args, requires exactly the tag refusal and returns true, and the case ends.
+// In a build without the tag it does nothing and returns false.
+func (h *mhost) underTag(args ...string) bool {
+	h.t.Helper()
+	if managedBuild {
+		return false
+	}
+	h.refusedWith(codeManagedTag, args...)
+	if h.actCalls != 0 {
+		h.t.Errorf("the tag refusal read the activation record")
+	}
+	if h.stderr() != tagRefusal {
+		h.t.Errorf("stderr %q, want %q", h.stderr(), tagRefusal)
+	}
+	return true
+}
+
+// treeSnapshot lists every entry below dir: its type, mode, size, link count
+// and, for a regular file, its content's hash.
+func treeSnapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		desc := fmt.Sprintf("%v %o size=%d", fi.Mode().Type(), fi.Mode().Perm(), fi.Size())
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			desc += fmt.Sprintf(" nlink=%d uid=%d gid=%d", st.Nlink, st.Uid, st.Gid)
+		}
+		if fi.Mode().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			desc += fmt.Sprintf(" sha=%x", sha256.Sum256(b))
+		}
+		out[rel] = desc
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// diffSnapshots describes the first difference of two snapshots, or "".
+func diffSnapshots(before, after map[string]string) string {
+	for p, d := range before {
+		if a, ok := after[p]; !ok {
+			return "removed " + p
+		} else if a != d {
+			return "changed " + p
+		}
+	}
+	for p := range after {
+		if _, ok := before[p]; !ok {
+			return "added " + p
+		}
+	}
+	return ""
+}
+
+// openFDs counts the descriptors this process has open.
+func openFDs(t *testing.T) int {
+	t.Helper()
+	ents, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ents)
+}
+
+// refusedBeforeRead is refusedWith for a refusal that comes before the
+// activation record is read: the activation seam is never called.
+func (h *mhost) refusedBeforeRead(code string, args ...string) string {
+	h.t.Helper()
+	line := h.refusedWith(code, args...)
+	if h.actCalls != 0 {
+		h.t.Errorf("the activation record was read %d times before a refusal that needs nothing read", h.actCalls)
+	}
+	return line
+}
+
+// The fixture of a whole valid launch, below the test root: a launch folder
+// with its record copy, the launcher's instance file, the two executables, the
+// boot identity, and the installed activation record as a State. Every value is
+// made up, and every key is a fixed test seed that nobody uses.
+
+const (
+	// testAuthority is the instance's authority: testInst16 and 48 more hex.
+	testAuthority = testInst16 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testBootID    = "0f8e7d6c-5b4a-4938-8271-605f4e3d2c1b"
+)
+
+// The test keys: the home key that signs launch records, the key of another
+// home, and the owner's activation key with a second, other one.
+func testHomeKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed([]byte("holder fixture home key, test!!!"))
+}
+
+func testOtherHomeKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed([]byte("another fixture home key, test!!"))
+}
+
+func testActKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed([]byte("holder fixture act key, test!!!!"))
+}
+
+func testOtherActKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed([]byte("other fixture act key, test!!!!!"))
+}
+
+// sshKeyLine is the OpenSSH public key line of pub.
+func sshKeyLine(pub ed25519.PublicKey) string {
+	blob := binary.BigEndian.AppendUint32(nil, uint32(len("ssh-ed25519")))
+	blob = append(blob, "ssh-ed25519"...)
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len(pub)))
+	blob = append(blob, pub...)
+	return "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func hexOf(c byte, n int) string { return strings.Repeat(string(c), n) }
+
+// The bytes of the two executables the fixture's activation record names.
+var (
+	testProbeBytes = []byte("obvious test bytes: the probe executable\n")
+	testHookBytes  = []byte("obvious test bytes: the hook executable\n")
+)
+
+// actSpec shapes the installed activation record of a fixture. The zero value
+// is epoch 1 of the fixture instance and scope, phase 1, signed by the
+// fixture's owner key and pinned to it.
+type actSpec struct {
+	mutate         func(*activation.Record)
+	signer, pinKey ed25519.PrivateKey
+	// flip changes one byte of the record after it was signed.
+	flip bool
+}
+
+// makeActivation builds the record of the spec for the fixture launch and
+// returns the State the installed record reads as and the record's digest.
+func makeActivation(t *testing.T, base launchrec.Record, s actSpec) (activation.State, string) {
+	t.Helper()
+	rec := activation.Record{
+		Format: activation.Format, Schema: activation.Schema, ActivationEpoch: 1,
+		Instance: activation.Instance{Authority: base.Holder.Authority, Incarnation: base.Holder.Incarnation},
+		Home: activation.Home{
+			KeyID: "SHA256:" + base64.RawStdEncoding.EncodeToString(make([]byte, sha256.Size)), LedgerID: hexOf('e', 32),
+			Store: "store-test", Incarnation: hexOf('d', 32),
+		},
+		Witness: activation.Witness{
+			Slot:      activation.Slot{Witness: "witness-test", Authority: "authority-test", Store: "store-test"},
+			SlotEpoch: 1, PublicKeySHA256: hexOf('c', 64),
+		},
+		Scope: []activation.Scope{{Home: base.Key.Home, Project: base.Key.Project}},
+		Phase: 1,
+		Builds: activation.Builds{
+			Release: "0.0.0-test", Ataniqd: hexOf('1', 64), Holder: hexOf('2', 64), Launcher: hexOf('3', 64),
+			Probe: sha256Hex(testProbeBytes), Hook: sha256Hex(testHookBytes), Home: hexOf('8', 64),
+		},
+		ProfileDigests: []string{hexOf('6', 64)}, ReportDigest: hexOf('5', 64),
+		Providers: []activation.Provider{{Pack: "pack-test", Build: "build-test"}},
+		SignedAt:  "2026-12-01T00:00:00Z",
+	}
+	if s.mutate != nil {
+		s.mutate(&rec)
+	}
+	file, err := activation.Encode(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, pinKey := s.signer, s.pinKey
+	if signer == nil {
+		signer = testActKey()
+	}
+	if pinKey == nil {
+		pinKey = testActKey()
+	}
+	sig, err := awire.SignNamespace(signer, activation.Namespace, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := activation.Digest(file)
+	if s.flip {
+		file = append([]byte(nil), file...)
+		file[len(file)/2] ^= 1
+	}
+	pin := []byte(`test namespaces="` + activation.Namespace + `" ` + sshKeyLine(pinKey.Public().(ed25519.PublicKey)) + "\n")
+	v, err := activation.Verify(file, sig, pin)
+	if err != nil {
+		ae, ok := err.(*activation.Error)
+		if !ok {
+			ae = &activation.Error{Reason: activation.ReasonInvalid, Detail: err.Error()}
+		}
+		return activation.State{Status: activation.Invalid, Reason: ae}, digest
+	}
+	return activation.State{Status: activation.Valid, Verified: &v}, digest
+}
+
+// mfix is a whole valid launch below a test root.
+type mfix struct {
+	*mhost
+	// inst16 and stem name the launch folder, dir its path, and instFile,
+	// probe and hook the files of the layout.
+	inst16, stem, dir     string
+	instFile, probe, hook string
+	// libDir and instDir are the folders of the executables and instance files.
+	libDir, instDir string
+	// base is the launch record as the fixture seals it, with no signature,
+	// and line the sealed line in the launch folder.
+	base launchrec.Record
+	line []byte
+	// digest is the installed activation record's digest.
+	digest string
+}
+
+// newMFix builds the fixture below its own test root. managedOwner is the test
+// user for the test.
+func newMFix(t *testing.T) *mfix { return newMFixIn(t, newMHost(t)) }
+
+// newMFixIn builds the fixture on an existing host. It does not run the holder.
+func newMFixIn(t *testing.T, h *mhost) *mfix {
+	t.Helper()
+	old := managedOwner
+	managedOwner = uint32(os.Getuid())
+	t.Cleanup(func() { managedOwner = old })
+
+	lay := hostlayout.Current()
+	f := &mfix{mhost: h}
+	f.base = firstLeadRecord(t)
+	f.base.Signature = ""
+	f.base.Holder.Authority = testAuthority
+	f.base.BootID = testBootID
+	f.digest = f.installActivation(actSpec{})
+	f.base.ActivationDigest = f.digest
+	unit, err := launchrec.DeriveUnit(f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.base.Unit = unit
+	f.inst16 = testInst16
+	f.stem = strings.TrimSuffix(unit.Name, holderUnitSuffix)
+	f.dir = h.launchDir(f.inst16, f.stem)
+	f.instDir = hostJoin(h.root, lay.LauncherInstances)
+	f.instFile = filepath.Join(f.instDir, f.inst16+confSuffix)
+	f.libDir = hostJoin(h.root, lay.LibDir)
+	f.probe = filepath.Join(f.libDir, lay.ProbeExe)
+	f.hook = filepath.Join(f.libDir, lay.HookExe)
+
+	for _, d := range []string{f.dir, f.instDir, f.libDir, filepath.Join(h.root, "proc", "sys", "kernel", "random")} {
+		mkdirs(t, h.root, d)
+	}
+	f.writeFile(f.probe, testProbeBytes, 0o755)
+	f.writeFile(f.hook, testHookBytes, 0o755)
+	f.writeInstanceFile(nil)
+	f.writeFile(filepath.Join(h.root, "proc", "sys", "kernel", "random", "boot_id"), []byte(testBootID+"\n"), 0o644)
+	f.line = f.seal(nil, testHomeKey())
+	f.writeRecord(f.line)
+	h.boot = f.base.IssuedBoottimeNS
+	return f
+}
+
+// installActivation replaces the installed record with a built one and returns
+// its digest. The launch record is not changed.
+func (f *mfix) installActivation(s actSpec) string {
+	st, digest := makeActivation(f.t, f.base, s)
+	f.act = &st
+	return digest
+}
+
+// firstLeadRecord is the first lead record of the launch log vectors, decoded:
+// a made-up lead launch that every member of the fixture follows.
+func firstLeadRecord(t *testing.T) launchrec.Record {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "assignment", "launchrec", "testdata", "launches.v1.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(b), "\n")
+	rec, err := launchrec.Decode([]byte(lines[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Role != "demo/lead" || rec.Decision == nil {
+		t.Fatalf("the first record of the vectors is not the lead launch the fixture expects")
+	}
+	return rec
+}
+
+// seal changes the fixture's record with mut (when not nil), derives its unit,
+// signs it with key and returns the line, with its LF.
+func (f *mfix) seal(mut func(*launchrec.Record), key ed25519.PrivateKey) []byte {
+	f.t.Helper()
+	rec := f.base
+	if mut != nil {
+		mut(&rec)
+	}
+	unit, err := launchrec.DeriveUnit(rec)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	rec.Unit = unit
+	line, err := launchrec.Seal(key, rec)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return line
+}
+
+// writeRecord replaces launch.record in the launch folder: mode 0440, in the
+// test user's group.
+func (f *mfix) writeRecord(line []byte) {
+	f.t.Helper()
+	f.writeFile(filepath.Join(f.dir, recordFile), line, 0o440)
+}
+
+// writeInstanceFile writes the launcher's instance file: the seven keys, with
+// the fixture's values, after edit changed them (the lines, in order).
+func (f *mfix) writeInstanceFile(edit func(lines []string) []string) {
+	f.t.Helper()
+	lines := []string{
+		"authority " + testAuthority,
+		"incarnation " + f.base.Holder.Incarnation,
+		"log-id " + f.base.LogID,
+		"home-key " + sshKeyLine(testHomeKey().Public().(ed25519.PublicKey)),
+		"daemon-uid 4242",
+		"daemon-gid 4243",
+		"daemon-cgroup test.slice/test.service",
+	}
+	if edit != nil {
+		lines = edit(lines)
+	}
+	f.writeFile(f.instFile, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+// writeFile replaces the file at p with data and mode (made exact with chmod,
+// whatever the umask).
+func (f *mfix) writeFile(p string, data []byte, mode os.FileMode) {
+	f.t.Helper()
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, data, mode); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// mkdirs makes dir and every missing folder between root and it, each with
+// mode 0755 whatever the umask.
+func mkdirs(t *testing.T, root, dir string) {
+	t.Helper()
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := root
+	for _, c := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, c)
+		if err := os.Mkdir(cur, 0o755); err != nil && !os.IsExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(cur, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// lineArgs is the command line of the fixture's launch folder.
+func (f *mfix) lineArgs() []string { return []string{managedFlag, launchDirFlag, f.dir} }
+
+// intent6 is the first 6 hex of the fixture's launch intent.
+func (f *mfix) intent6() string { return f.base.LaunchIntent[:6] }
+
+// notReady is the line of the refusal every build ends in, for the fixture.
+func (f *mfix) notReady() string {
+	return fmt.Sprintf("ataniq-holder: refused: %s: launch %s epoch %d intent %s: %s\n", codeNotReady, f.base.Role, f.base.RoleEpoch, f.intent6(), managedNotReadyText)
+}
+
+// expect runs the fixture's line and requires the refusal of code, which says
+// substr, with the activation record read once (every check below it is after
+// it). It returns the line.
+func (f *mfix) expect(code, substr string) string {
+	f.t.Helper()
+	out := f.refusedWith(code, f.lineArgs()...)
+	if !strings.Contains(out, substr) {
+		f.t.Errorf("stderr %q does not say %q", out, substr)
+	}
+	if f.actCalls != 1 {
+		f.t.Errorf("the activation record was read %d times, want once", f.actCalls)
+	}
+	return out
+}
+
+// flipByte changes one byte of the file at p, keeping its mode.
+func (f *mfix) flipByte(p string) {
+	f.t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	b[len(b)/2] ^= 1
+	f.writeFile(p, b, fi.Mode().Perm())
+}
+
+// linkInstead moves the file or folder at p aside and leaves a symbolic link to
+// it at p.
+func (f *mfix) linkInstead(p string) {
+	f.t.Helper()
+	if err := os.Rename(p, p+".real"); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Symlink(p+".real", p); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// removeAllFiles removes the launch folder, the instance folder and the
+// library folder: what every check after the activation record would read.
+func (f *mfix) removeAllFiles() {
+	f.t.Helper()
+	for _, p := range []string{f.dir, f.instDir, f.libDir} {
+		if err := os.RemoveAll(p); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}

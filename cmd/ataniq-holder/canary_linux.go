@@ -115,6 +115,10 @@ const canaryTag = "ataniq_canary"
 // refuses a holder whose line does not name the tag.
 const versionSuffix = " (build tag " + canaryTag + ")"
 
+// managedBuild is false in a build with the tag: it never runs managed, and
+// refuses the managed command line (--managed) before it reads anything.
+const managedBuild = false
+
 // notScratchText is the refusal of a command line with neither --scratch nor
 // --canary.
 const notScratchText = "neither --scratch nor --canary was given: outside canary mode this build can host only a scratch agent (--scratch), because for a real lead the sandbox is not built"
