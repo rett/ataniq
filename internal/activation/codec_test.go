@@ -2,6 +2,7 @@ package activation
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/wire"
 )
 
 func init() {
@@ -19,6 +21,11 @@ func init() {
 		pending := make(pendingGoldens)
 		file := fixtureFile(t)
 		pending.check(t, "record.json", file)
+		key := signerKey(t)
+		pin := pinFor(key.Public().(ed25519.PublicKey))
+		sig := signRecord(t, key, Namespace, file)
+		pending.check(t, "activation-signers", pin)
+		pending.check(t, "record.json.sig", []byte(sig))
 		if !*update {
 			got, err := Decode(readFixture(t, "record.json"))
 			if err != nil {
@@ -30,6 +37,11 @@ func init() {
 			if d := Digest(file); d != goldenDigest {
 				t.Fatalf("digest %s, want %s", d, goldenDigest)
 			}
+		}
+		// The signature is Ed25519 (deterministic), and the golden pin accepts it.
+		v, err := Verify(file, sig, pin)
+		if err != nil || v.Digest != goldenDigest || !reflect.DeepEqual(v.Record, fixtureRecord()) || v.KeyID != wire.KeyID(key.Public().(ed25519.PublicKey)) {
+			t.Fatalf("golden signature: %v", err)
 		}
 		// The digest is the one definition: namespace, NUL, exact bytes.
 		sum := sha256.Sum256(append([]byte(Namespace+"\x00"), file...))
@@ -392,6 +404,9 @@ func init() {
 					set(root, p, "changed", false)
 				}
 			})
+			if _, err := Verify(b, string(readFixture(t, "record.json.sig")), readFixture(t, "activation-signers")); err == nil {
+				t.Fatalf("%s: the fixture signature still verifies", p)
+			}
 			d := Digest(b)
 			if other, dup := seen[d]; dup {
 				t.Fatalf("%s: digest equals that of %s", p, other)
