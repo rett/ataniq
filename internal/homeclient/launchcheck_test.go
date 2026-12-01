@@ -447,7 +447,8 @@ func init() {
 		if o, why := r.reg.outcomeAt(0); o != "failed" || why != "" {
 			t.Fatalf("outcome of N: %q %q", o, why)
 		}
-		if ops := r.reg.opLog(); !containsOp(ops, "outcome:1:failed:recovered") || !containsOp(ops, "begin:2") {
+		// N's outcome comes first: the registry refuses N+1 while N is pending.
+		if ops := r.reg.opLog(); len(ops) < 2 || ops[0] != "outcome:1:failed:recovered" || ops[1] != "begin:2" {
 			t.Fatalf("ops %v", ops)
 		}
 		n := r.notices.kind(DispositionOutcomeRecovered)

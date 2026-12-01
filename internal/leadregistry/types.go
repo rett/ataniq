@@ -354,6 +354,20 @@ const (
 	// OutcomeReasonRecoveredFromLog: the outcome was written from the
 	// home's launch log, not observed by the daemon.
 	OutcomeReasonRecoveredFromLog OutcomeReason = "recovered-from-log"
+
+	// The reasons a desk start's recheck (b) fails after the home bound the
+	// launch, with which the launch is abandoned (N4 2.6). They are reasons
+	// of an abandoned outcome only: with any other outcome the record is
+	// refused, and is damage when found.
+
+	// OutcomeReasonDeskLocked: the principal's desk was locked.
+	OutcomeReasonDeskLocked OutcomeReason = "desk-locked"
+	// OutcomeReasonWindowClosed: the window the start was admitted under was
+	// no longer open on its connection at its epoch.
+	OutcomeReasonWindowClosed OutcomeReason = "window-closed"
+	// OutcomeReasonLaunchChanged: the window no longer held the target at the
+	// launch the start was admitted at.
+	OutcomeReasonLaunchChanged OutcomeReason = "launch-changed"
 )
 
 func (r OutcomeReason) validate() error {
@@ -361,7 +375,20 @@ func (r OutcomeReason) validate() error {
 	case "", OutcomeReasonNeverSent, OutcomeReasonRecoveredFromLog:
 		return nil
 	}
+	if r.abandonedOnly() {
+		return nil
+	}
 	return invalid("outcome reason %q", string(r))
+}
+
+// abandonedOnly reports whether the reason goes with an abandoned outcome and
+// no other: the reasons of a desk start's failed recheck.
+func (r OutcomeReason) abandonedOnly() bool {
+	switch r {
+	case OutcomeReasonDeskLocked, OutcomeReasonWindowClosed, OutcomeReasonLaunchChanged:
+		return true
+	}
+	return false
 }
 
 // validText checks a bounded text: valid UTF-8, no control character.
