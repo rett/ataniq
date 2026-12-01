@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 
+	"ataniq/internal/enrollment"
 	"ataniq/internal/seatgate"
 	"golang.org/x/sys/unix"
 )
@@ -172,6 +175,47 @@ func printPins(c config, out io.Writer) error {
 		return err
 	}
 	defer clear(id.key)
-	_, err = fmt.Fprintf(out, "home_tls_pin=%s\nhome_public_key=%x\n", id.tls.Fingerprint(), id.key.Public().(ed25519.PublicKey))
+	home := id.key.Public().(ed25519.PublicKey)
+	lines := fmt.Sprintf("home_tls_pin=%s\nhome_public_key=%x\n", id.tls.Fingerprint(), home)
+	ledger, err := ledgerPins(c, home)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, lines+ledger)
 	return err
+}
+
+// ledgerPins is what the daemon's managed configuration pins beside the home
+// key: the ledger header and the launch log's ID, from a valid binding. It is
+// empty when no binding is configured or its file is absent. The witness pin
+// is compared only when the configuration names it.
+func ledgerPins(c config, home ed25519.PublicKey) (string, error) {
+	if c.Binding == "" {
+		return "", nil
+	}
+	ok, err := exists(c.Binding)
+	if err != nil || !ok {
+		return "", err
+	}
+	b, err := enrollment.ReadBinding(c.Binding)
+	if err != nil {
+		return "", fmt.Errorf("binding: %w", err)
+	}
+	if b.RootPath != c.State || b.Slot != c.Slot || b.Epoch != c.Epoch || !bytes.Equal(b.HomePin, home) ||
+		(c.WitnessPublicKey != "" && hex.EncodeToString(b.WitnessPin) != c.WitnessPublicKey) {
+		return "", errors.New("binding differs from the configured ledger root, slot, epoch or keys")
+	}
+	logID := "absent"
+	if bindingOutsideState(c) {
+		head, found, err := enrollment.ReadLaunchHead(filepath.Dir(c.Binding))
+		if err != nil {
+			return "", fmt.Errorf("launches.head: %w", err)
+		}
+		if found {
+			logID = head.LogID
+		}
+	}
+	h := b.Header
+	return fmt.Sprintf("home_key_id=%s\nledger_authority=%s\nledger_store=%s\nledger_incarnation=%s\nledger_id=%s\nlog_id=%s\n",
+		h.KeyID, h.Authority, h.Store, h.Incarnation, h.LedgerID, logID), nil
 }
