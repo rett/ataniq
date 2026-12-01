@@ -45,10 +45,8 @@ func init() {
 			ok   bool
 		}{
 			{Seen{}, true},
-			{Seen{Epoch: 2}, true},
-			{Seen{Epoch: 2, Digest: "x"}, true},
+			{Seen{Epoch: 2, Digest: v.Digest}, true},
 			{Seen{Epoch: 3, Digest: v.Digest}, true},
-			{Seen{Epoch: 3}, true},
 			{Seen{Epoch: 4}, false},
 			{Seen{Epoch: 4, Digest: v.Digest}, false},
 			{Seen{Epoch: 1 << 63}, false},
@@ -71,10 +69,36 @@ func init() {
 		}
 	})
 
+	register("EpochStoredStateMalformedRefused", func(t *testing.T) {
+		// A stored state that is not the zero value must be a whole one: an epoch
+		// above 0 and the 64 lower-hex digest of the record that carried it. A
+		// partial or malformed one is refused whatever the record's epoch, so two
+		// records of one epoch can never both pass for want of a stored digest.
+		v := verifiedFixture(t)
+		v.Record.ActivationEpoch = 5
+		good := Seen{Epoch: 5, Digest: v.Digest}
+		if err := v.CheckEpoch(good); err != nil {
+			t.Fatal(err)
+		}
+		for name, seen := range map[string]Seen{
+			"epoch and no digest":      {Epoch: 5},
+			"a lower epoch, no digest": {Epoch: 4},
+			"a short digest":           {Epoch: 4, Digest: "x"},
+			"an upper-case digest":     {Epoch: 4, Digest: strings.ToUpper(v.Digest)},
+			"a long digest":            {Epoch: 4, Digest: v.Digest + "0"},
+			"a digest, epoch zero":     {Digest: v.Digest},
+			"a non-hex digest":         {Epoch: 5, Digest: strings.Repeat("g", 64)},
+		} {
+			t.Run(name, func(t *testing.T) {
+				wantDetail(t, v.CheckEpoch(seen), ReasonRollback, ErrRollback, "stored")
+			})
+		}
+	})
+
 	register("EpochReuseRefused", func(t *testing.T) {
 		v := verifiedFixture(t)
 		v.Record.ActivationEpoch = 5
-		err := v.CheckEpoch(Seen{Epoch: 5, Digest: "another digest"})
+		err := v.CheckEpoch(Seen{Epoch: 5, Digest: strings.Repeat("a", 64)})
 		wantDetail(t, err, ReasonRollback, ErrRollback, "epoch reused")
 		if err := v.CheckEpoch(Seen{Epoch: 5, Digest: v.Digest}); err != nil {
 			t.Fatal(err)

@@ -313,12 +313,17 @@ func init() {
 			}
 			return Verified{Record: r, Digest: Digest(file)}
 		}
-		wantDetail(t, at(4).CheckEpoch(Seen{Epoch: 5}), ReasonRollback, ErrRollback, "lower")
+		wantDetail(t, at(4).CheckEpoch(Seen{Epoch: 5, Digest: at(5).Digest}), ReasonRollback, ErrRollback, "lower")
 		wantDetail(t, at(5).CheckEpoch(Seen{Epoch: 5, Digest: at(4).Digest}), ReasonRollback, ErrRollback, "epoch reused")
-		for _, seen := range []Seen{{}, {Epoch: 5, Digest: at(5).Digest}, {Epoch: 5}, {Epoch: 4, Digest: "x"}} {
+		for _, seen := range []Seen{{}, {Epoch: 5, Digest: at(5).Digest}, {Epoch: 4, Digest: at(4).Digest}} {
 			if err := at(5).CheckEpoch(seen); err != nil {
 				t.Fatalf("seen %+v: %v", seen, err)
 			}
+		}
+		// A stored state that is partial or malformed is refused, not trusted: an
+		// epoch with no digest would let any record of that epoch pass.
+		for _, seen := range []Seen{{Epoch: 5}, {Epoch: 4, Digest: "x"}, {Digest: at(5).Digest}} {
+			wantDetail(t, at(5).CheckEpoch(seen), ReasonRollback, ErrRollback, "stored")
 		}
 	})
 

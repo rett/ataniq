@@ -20,11 +20,20 @@ type Seen struct {
 // (rollback), and a record that reuses the seen epoch with another digest
 // (rollback, "epoch reused": a second record signed with the same epoch). The
 // same record again passes, and so does a higher epoch.
+//
+// What was seen is either the zero value or a whole state: an epoch above 0
+// and the 64 lower-hex digest of the record that carried it. Any other stored
+// state (an epoch with no digest, a malformed digest, a digest with no epoch)
+// is refused as a rollback, whatever the record: with no digest to compare,
+// every record of the seen epoch would pass and could not be told apart.
 func (v Verified) CheckEpoch(seen Seen) error {
+	if seen != (Seen{}) && (seen.Epoch == 0 || !lowerHex(seen.Digest, 64)) {
+		return refuse(ReasonRollback, "activation_epoch: the stored epoch or digest is invalid")
+	}
 	switch e := v.Record.ActivationEpoch; {
 	case e < seen.Epoch:
 		return refuse(ReasonRollback, "activation_epoch: lower than the highest epoch accepted")
-	case e == seen.Epoch && seen.Digest != "" && seen.Digest != v.Digest:
+	case e == seen.Epoch && seen.Digest != v.Digest:
 		return refuse(ReasonRollback, "activation_epoch: epoch reused")
 	}
 	return nil
