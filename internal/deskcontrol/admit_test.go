@@ -118,6 +118,20 @@ func init() {
 		if again.Record.BoundSession != "key-7/fence-3" {
 			t.Fatalf("repeat after the session changed: %+v", again)
 		}
+		// The dispatch gate, given the record's session, sees the change; with
+		// the session of the record it passes.
+		in := DispatchInput{
+			Principal: deskP, Epoch: adm.Record.Epoch, Target: adm.Record.Target, Launch: adm.Record.Launch,
+			BoundSession: adm.Record.BoundSession, TurnHolds: true,
+		}
+		if v := r.d.GateDispatch(in); v.Pass || v.Hold != HoldSessionChanged {
+			t.Fatalf("gate after the session changed: %+v", v)
+		}
+		r.home.set(HomeView{Session: "key-7/fence-3", ViewFresh: true})
+		if v := r.d.GateDispatch(in); !v.Pass {
+			t.Fatalf("gate with the bound session: %+v", v)
+		}
+		r.home.set(HomeView{Session: "key-7/fence-4", ViewFresh: true})
 		// A new admission binds the new session.
 		w2 := r.admitOK(deskP, conn, areq("cmd-2", w.Epoch, ref("a", "L1"), OpStop))
 		if w2.Record.BoundSession != "key-7/fence-4" {

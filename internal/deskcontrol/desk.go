@@ -118,6 +118,10 @@ type principal struct {
 	brakes    []time.Time // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
 
+	// ended says why each of the principal's last windows ended, by epoch, for
+	// the dispatch gate.
+	ended endedEpochs
+
 	stops []time.Time // admitted stops, for the per-minute cap
 	// cmds are the command IDs admitted for the principal, kept in memory.
 	cmds commands
@@ -145,6 +149,9 @@ type window struct {
 	// window, within the refusal span. A renewal carries them to the window
 	// that replaces this one; a close drops them with the window.
 	refusals []time.Time
+	// dropped says why each target that left the window left it, for the
+	// dispatch gate.
+	dropped map[Target]HoldReason
 }
 
 type request struct {
@@ -295,6 +302,7 @@ func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
 	if why == CloseConnection {
 		held = HoldConnectionEnded
 	}
+	ps.ended.put(w.epoch, held)
 	d.hold(ps.p, w.epoch, "", held)
 	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
 	return true

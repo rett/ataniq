@@ -108,6 +108,16 @@ const (
 	// start under the window. HoldTargetChanged is the other drop: an
 	// ownership commit changed the target itself.
 	HoldLaunchChanged HoldReason = "launch-changed"
+	// The reasons of the dispatch gate ([Desk.GateDispatch]) that are not the
+	// end of a window or a dropped target. HoldDaemonRestart: the epoch is one
+	// that this process never opened. HoldTurnMoved: a foreign turn completed
+	// since the admission. HoldSessionChanged: the home session is not the one
+	// bound at admission, or there is none. HoldWitnessStale: the view is
+	// older than the limit.
+	HoldDaemonRestart  HoldReason = "daemon-restart"
+	HoldTurnMoved      HoldReason = "turn-moved"
+	HoldSessionChanged HoldReason = "session-changed"
+	HoldWitnessStale   HoldReason = "witness-stale"
 )
 
 // VoidReason says why a decision had no effect.

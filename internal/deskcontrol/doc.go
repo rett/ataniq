@@ -108,6 +108,20 @@
 // writes nothing; the caller turns a failure at (a) into "not done" with no
 // home call, and at (b) into an abandoned launch with the reason.
 //
+// # Dispatch gate
+//
+// A send is admitted under a window and pasted later, when the fence finds
+// the lead idle. Before the paste inject/command asks [Desk.GateDispatch]
+// (the [DispatchGate] interface), under the same mutex, whether the epoch of
+// the command is still the open window's, the target still in it at the
+// launch the command names, the home session still the bound one, the view
+// fresh and the turn rule satisfied (its verdict is an input: this package
+// does not count turns). The first check that fails names the hold, one of the
+// reasons of N4 3.3, and a pass is only an answer: the gate holds and pastes
+// nothing, and a close after a pass lets that dispatch finish under its
+// admission. The package remembers, per principal and bounded, why each of its
+// windows ended, and per window why each target left it.
+//
 // # Lock and brake
 //
 // A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,

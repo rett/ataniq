@@ -39,6 +39,10 @@ func (d *Desk) dropTarget(ps *principal, t Target, why string, held HoldReason) 
 	}
 	old := w.targets[i]
 	w.targets = slices.Delete(w.targets, i, i+1)
+	if w.dropped == nil {
+		w.dropped = map[Target]HoldReason{}
+	}
+	w.dropped[t] = held
 	d.hold(ps.p, w.epoch, t, held)
 	d.emit(Event{Kind: EventTargetDropped, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Target: t, Launch: old.Launch, Reason: why})
 	if len(w.targets) == 0 {
