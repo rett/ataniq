@@ -26,7 +26,7 @@ func TestInjectCapsAreTheSeamsValues(t *testing.T) {
 // wantImports is the exact set of packages the non-test files of the package
 // import. A new one, standard library or not, is a reviewed change to this
 // list.
-const wantImports = "bytes crypto/rand crypto/sha256 encoding/binary encoding/hex encoding/json errors fmt io reflect sort strconv strings sync unicode unicode/utf8"
+const wantImports = "bytes crypto/hmac crypto/rand crypto/sha256 encoding/binary encoding/hex encoding/json errors fmt io reflect sort strconv strings sync unicode unicode/utf8"
 
 func TestPackageImportSet(t *testing.T) {
 	seen := map[string]bool{}

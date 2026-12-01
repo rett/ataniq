@@ -55,9 +55,16 @@ func (s *Server) controlExchange(conn net.Conn) {
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "control-bad-frame"})
 		return
 	}
-	req, offer, err := wire.DecodeControlOpening(f.Payload)
+	req, offer, auth, err := wire.DecodeControlOpeningAuth(f.Payload)
 	if err != nil {
 		s.controlRefusal(conn, err)
+		return
+	}
+	// An authenticated offer is answered whatever the holder is configured
+	// for, and a holder with a LaunchAuth serves no other first frame
+	// (prestart_linux.go).
+	if auth != nil || s.cfg.LaunchAuth != nil {
+		s.launchAuth(conn, reader, auth)
 		return
 	}
 	if offer != nil {
