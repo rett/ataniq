@@ -20,6 +20,7 @@ func init() {
 		homeCase{"ActivationProjectOutsideScope", testActivationProjectOutsideScope},
 		homeCase{"ActivationDigestInRecord", testActivationDigestInRecord},
 		homeCase{"DevWaiverShapeAccepted", testDevWaiverShapeAccepted},
+		homeCase{"ActivationReaderDetailNotForwarded", testActivationReaderDetailNotForwarded},
 	)
 }
 
@@ -181,4 +182,37 @@ func testDevWaiverShapeAccepted(t *testing.T) {
 	if got := r.bindOK(r.body(reqID(1), "alpha")); got.ActivationDigest != digest {
 		t.Fatal("the record does not carry the waiver's digest")
 	}
+}
+
+// testActivationReaderDetailNotForwarded: the detail of a record the reader
+// refused can name what the file holds, such as an unknown member's name,
+// so the home forwards the reason word alone; the details of its own checks
+// name schema members only and are forwarded.
+func testActivationReaderDetailNotForwarded(t *testing.T) {
+	const marker = "zz-secret-marker-7f3a"
+	r := newRig(t)
+	_, decodeErr := activation.Decode([]byte(`{"` + marker + `":"x"}` + "\n"))
+	var decoded *activation.Error
+	if !errors.As(decodeErr, &decoded) || !strings.Contains(decoded.Detail, marker) {
+		t.Fatalf("the case needs a decoder error naming the member: %v", decodeErr)
+	}
+	states := []activation.State{
+		{Status: activation.Invalid, Reason: decoded},
+		{Status: activation.Invalid, Reason: &activation.Error{Reason: activation.ReasonInvalid, Detail: marker + ": unknown member"}},
+		{Status: activation.Invalid, Reason: &activation.Error{Reason: "devlaunch-sunset", Detail: marker}},
+		{Status: activation.Off, Reason: &activation.Error{Reason: activation.ReasonAbsent, Detail: marker}},
+		{Status: activation.Invalid, Reason: &activation.Error{Reason: activation.Reason(marker + " and more: words"), Detail: "x"}},
+	}
+	for i, st := range states {
+		r.setState(st)
+		ref := r.bindRefused(r.body(reqID(i+1), "alpha"), homegate.CodeActivationOff)
+		if strings.Contains(ref.Detail, marker) || strings.Contains(ref.Detail, ":") {
+			t.Errorf("state %d: the refusal forwards %q", i, ref.Detail)
+		}
+	}
+	// A check of the home's own still names its member.
+	rec := r.validRecord()
+	rec.Home.Store = "another-store"
+	r.setRecord(rec)
+	r.offRefused(len(states)+1, "alpha", "mismatch: home.store")
 }

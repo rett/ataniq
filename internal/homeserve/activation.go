@@ -93,11 +93,12 @@ func activationOff(detail string) *homegate.Refusal {
 	return refusal(homegate.CodeActivationOff, detail, false, 0)
 }
 
-// stateDetail is the detail of a record that is not valid: the reason word and
-// the reader's member detail.
+// stateDetail is the detail of a record that is not valid: the reason word
+// alone. The reader's detail can name what the file holds (a decoder names an
+// unknown member by the name the file gives it), so it is never forwarded.
 func stateDetail(st activation.State) string {
 	if st.Reason != nil {
-		return errorDetail(st.Reason)
+		return reasonWord(st.Reason)
 	}
 	switch st.Status {
 	case activation.Off:
@@ -108,14 +109,35 @@ func stateDetail(st activation.State) string {
 	return string(activation.ReasonInvalid)
 }
 
-// errorDetail is the reason word of an activation refusal, then its detail.
+// errorDetail is the reason word of a refusal of the home's own checks of a
+// verified record, then its detail. Those checks name schema members and
+// rules only, never a value of the record.
 func errorDetail(err error) string {
 	var e *activation.Error
-	if !errors.As(err, &e) {
+	if !errors.As(err, &e) || e.Detail == "" {
+		return reasonWord(err)
+	}
+	return reasonWord(err) + ": " + e.Detail
+}
+
+// reasonWord is the reason word of an activation refusal: 1 to 32 bytes of
+// a-z and hyphen, as every reason of the activation package is, or invalid.
+func reasonWord(err error) string {
+	var e *activation.Error
+	if !errors.As(err, &e) || !isWord(string(e.Reason)) {
 		return string(activation.ReasonInvalid)
 	}
-	if e.Detail == "" {
-		return string(e.Reason)
+	return string(e.Reason)
+}
+
+func isWord(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
 	}
-	return string(e.Reason) + ": " + e.Detail
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < 'a' || c > 'z') && c != '-' {
+			return false
+		}
+	}
+	return true
 }
