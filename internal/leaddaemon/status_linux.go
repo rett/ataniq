@@ -25,13 +25,16 @@ type handler struct {
 	reg     *leadregistry.Registry
 	version string
 	info    daemonInfo
+	// devLaunch is the daemon's own copy of the dev launch banner; nil in a
+	// release build. Each result carries a copy of it.
+	devLaunch *clientapi.DevLaunch
 }
 
 var _ clientapi.Handler = (*handler)(nil)
 
 // Hello supplies the version.
 func (h *handler) Hello(context.Context) clientapi.HelloResult {
-	return clientapi.HelloResult{Version: h.version}
+	return clientapi.HelloResult{Version: h.version, DevLaunch: h.devLaunch.Clone()}
 }
 
 // Status maps the registry to the wire. It returns as soon as the context
@@ -61,7 +64,8 @@ func (h *handler) Status(ctx context.Context) (clientapi.StatusResult, error) {
 			LastReconcileCompleted: h.info.completed,
 			LastReconcileAt:        &at,
 		},
-		Leads: make([]clientapi.LeadStatus, 0, len(entries)),
+		Leads:     make([]clientapi.LeadStatus, 0, len(entries)),
+		DevLaunch: h.devLaunch.Clone(),
 	}
 	for _, e := range entries {
 		res.Leads = append(res.Leads, leadStatus(e))

@@ -303,7 +303,16 @@ role=demo/lead kind=lead state=starting reason=launch-intent epoch=1 desired=run
 
 A coordinator line adds `parent=` and `instance=`; a reason detail adds
 `detail="..."`. `reconcile=` is `incomplete` when the reconcile did not
-complete. With `--json` it prints the `status` result alone, indented. Every
+complete. A daemon in the dev launch mode (see the protocol section) adds one
+line before the `daemon` line, which a release daemon never has:
+
+```text
+dev-launch epoch=3 expires=2026-01-08T00:00:00Z sha256=<64 hex digits> projects=alpha,beta words="acorn almond anchor anvil apple arrow aspen atlas"
+```
+
+The command prints it whenever the daemon sent it. `words` is the eight words
+of the waiver's digest, the same words `ataniqd activation check` prints for
+it. With `--json` it prints the `status` result alone, indented. Every
 string that came from the socket is escaped (see below), so a hostile or
 faulty daemon cannot put a control sequence on the terminal. `status` gives up
 after 10 s.
@@ -969,6 +978,19 @@ left out of the entry of a lead and of the supervisor. The shown states are
 `last_reconcile_at`; this daemon always sends a time, the time its one reconcile
 ended. Compare an `identity` whole; it is an identifier and never a path or
 ref component.
+
+A daemon built for the dev launch mode on a scratch machine adds one more
+member, `dev_launch`, to the `hello` and the `status` result; a release daemon
+never sends it, and the results are then as shown above. Its members, in this
+order, are `waiver_sha256` (the waiver's digest, 64 lower-case hex digits),
+`words` (that digest as eight words, one space apart), `not_after` (when the
+waiver ends, in UTC to the second, `2026-01-08T00:00:00Z`), `epoch` (an integer
+of at least 1) and `projects` (1 to 64 project names, sorted, none twice). The
+waiver's reason is not on the wire: it is in the daemon's log line only. A
+client decodes the member strictly: a member with another name, a repeated or
+`null` member, a value of another form or a rule broken fails the whole call
+as a bad response, so a client never shows a daemon without the banner it sent.
+A client that shows a daemon's state shows `dev_launch` whenever it is there.
 
 The wire has no place for the proof text of a `stopped` or `ended` state, for
 the unit evidence (invocation, control group and boot identity) or for the
