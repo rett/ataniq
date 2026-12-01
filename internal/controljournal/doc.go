@@ -11,6 +11,9 @@
 // failed write, sync or name check makes the journal broken: that call and
 // every later one return [ErrBroken], so once a record may have been lost no
 // further `admitted` is written and no further control effect is admitted. A
+// record that the journal refuses (outside the format, or past the bounds)
+// writes nothing and leaves the journal usable; a caller that depends on that
+// record, as the desk's event sink does, calls [Journal.Break]. A
 // reopen replays what the file proves.
 //
 // # Records
@@ -82,5 +85,8 @@
 // A line is at most [Options].MaxLine bytes, newline included (default 4096).
 // The file is at most [Options].MaxSize bytes (default 256 MiB); the append
 // that would pass it is refused with [ErrFull] and writes nothing, which stops
-// control admission, the fail-closed end. There is no rotation yet.
+// control admission, the fail-closed end. There is no rotation yet. [Open]
+// appends its run record through the same check, so a file within one run line
+// of the bound cannot be opened ([ErrFull]) and desk control stays off until
+// retention exists.
 package controljournal
