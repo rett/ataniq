@@ -1827,4 +1827,35 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			})
 		}
 	})
+
+	// Both instruction files say what the two targets do, and neither says
+	// that the witness is built with the tag.
+	t.Run("Instructions", func(t *testing.T) {
+		both := []string{
+			"`make devlaunch-build` is the one target that builds binaries with the `ataniq_devlaunch` tag",
+			"`build/devlaunch/`",
+			"`make test-devlaunch`",
+			"no release and no CI job uses it",
+			"an agent never runs a file of `build/devlaunch/`",
+			"While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`",
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			data, err := os.ReadFile(filepath.Join(root(t), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wants := both
+			if name == "AGENTS.md" {
+				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`")
+			}
+			for _, want := range wants {
+				if !strings.Contains(string(data), want) {
+					t.Errorf("%s does not hold %q", name, want)
+				}
+			}
+			if strings.Contains(string(data), "ataniq-witness-devlaunch") {
+				t.Errorf("%s says the witness is built with the tag", name)
+			}
+		}
+	})
 }
