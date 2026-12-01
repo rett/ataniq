@@ -390,6 +390,7 @@ func TestPK4(t *testing.T) {
 	t.Run("MalformedHelloRefused", pk4TestMalformedHelloRefused)
 	t.Run("PeerTextNotEchoed", pk4TestPeerTextNotEchoed)
 	t.Run("NonceFreshAndRequired", pk4TestNonceFreshAndRequired)
+	t.Run("NonceReaderSerialized", pk4TestNonceReaderSerialized)
 	t.Run("DeadlineBoundsExchange", pk4TestDeadlineBoundsExchange)
 	t.Run("ConfigRefusedBeforeDial", pk4TestConfigRefusedBeforeDial)
 	t.Run("DisplayAuthenticated", pk4TestDisplayAuthenticated)
@@ -926,6 +927,66 @@ func pk4TestConfigRefusedBeforeDial(t *testing.T) {
 	c.Secret[0] ^= 0xff
 	if !bytes.Equal(h.secret, pk4Secret) {
 		t.Fatal("the holder shares the caller's secret slice")
+	}
+}
+
+// pk4SlowReader is a nonce source that is not safe for concurrent use: it
+// notes a second Read that starts while one is under way, and hands out
+// distinct non-zero bytes.
+type pk4SlowReader struct {
+	inFlight atomic.Int32
+	overlap  atomic.Bool
+	next     byte
+}
+
+func (r *pk4SlowReader) Read(p []byte) (int, error) {
+	if r.inFlight.Add(1) > 1 {
+		r.overlap.Store(true)
+	}
+	defer r.inFlight.Add(-1)
+	time.Sleep(5 * time.Millisecond)
+	for i := range p {
+		r.next++
+		if r.next == 0 {
+			r.next++
+		}
+		p[i] = r.next
+	}
+	return len(p), nil
+}
+
+// pk4TestNonceReaderSerialized: a caller-supplied nonce source is read by one
+// call at a time, and every concurrent call gets its own bytes.
+func pk4TestNonceReaderSerialized(t *testing.T) {
+	src := &pk4SlowReader{}
+	c := pk4Config0((&pk4Counted{}).dial)
+	c.Nonce = src
+	h := pk4MustHolder(t, c)
+	const calls = 8
+	nonces := make([]string, calls)
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			offer, _, err := h.pk4Offer()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			nonces[i] = offer.DaemonNonce
+		}()
+	}
+	wg.Wait()
+	if src.overlap.Load() {
+		t.Fatal("the nonce source was read by two calls at once")
+	}
+	seen := map[string]bool{}
+	for _, n := range nonces {
+		if n == "" || seen[n] {
+			t.Fatalf("the daemon nonces are not distinct: %q", nonces)
+		}
+		seen[n] = true
 	}
 }
 

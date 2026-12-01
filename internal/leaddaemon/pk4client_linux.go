@@ -33,6 +33,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ataniq/internal/launchpolicy"
@@ -53,6 +54,8 @@ type pk4Config struct {
 	// bytes, not all zero. The holder value keeps a copy.
 	Secret []byte
 	// Nonce is where the daemon's nonces come from; nil means crypto/rand.
+	// The holder reads it one draw at a time, so it need not be safe for
+	// concurrent use.
 	Nonce io.Reader
 	// Local is the daemon's protocol range: exactly
 	// {wire.ControlVersion, wire.LaunchAuthVersion}.
@@ -70,6 +73,9 @@ type pk4Holder struct {
 	dial    func(context.Context) (net.Conn, error)
 	binding wire.LaunchBinding
 	secret  []byte
+	// nonceMu serializes the draw: a caller's reader need not be safe for
+	// concurrent use, and status polls run concurrently.
+	nonceMu sync.Mutex
 	nonce   io.Reader
 	local   wire.VersionRange
 	timeout time.Duration
@@ -268,7 +274,10 @@ func (h *pk4Holder) pk4Dial(ctx context.Context) (*pk4Conn, error) {
 // but for the draw, and runs before anything is dialled.
 func (h *pk4Holder) pk4Offer() (wire.LaunchAuthOffer, []byte, error) {
 	n := make([]byte, wire.LaunchAuthNonceSize)
-	if _, err := io.ReadFull(h.nonce, n); err != nil {
+	h.nonceMu.Lock()
+	_, err := io.ReadFull(h.nonce, n)
+	h.nonceMu.Unlock()
+	if err != nil {
 		return wire.LaunchAuthOffer{}, nil, pk4ErrNonce
 	}
 	offer, err := wire.NewLaunchAuthOffer(h.local, h.binding, n)
