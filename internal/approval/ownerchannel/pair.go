@@ -3,7 +3,6 @@ package ownerchannel
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/presence"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatpair"
 )
 
@@ -112,23 +112,11 @@ func (s *Service) keyStore() (KeyStore, error) {
 	return s.cfg.Keys, nil
 }
 
-// keysErr turns an error of the store into what the service answers. The
-// facts of the list keep their own error; anything else means the list cannot
-// be used, and the error is wrapped so that the log has it and the wire does
-// not.
-func keysErr(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, ownerjournal.ErrKeysFull):
-		return ErrKeysFull
-	case errors.Is(err, ownerjournal.ErrKeyUnknown):
-		return ErrKeyUnknown
-	case errors.Is(err, ownerjournal.ErrKeyExists):
-		return ErrCredentialInvalid
-	}
-	return fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
-}
+// keysErr turns an error of the store into what the service answers: package
+// seatauth's, as the service's own error ([mapAuth]). The facts of the list
+// keep their own error; anything else means the list cannot be used, and the
+// error is wrapped so that the log has it and the wire does not.
+func keysErr(err error) error { return mapAuth(seatauth.KeysErr(err)) }
 
 // usableKeys returns the list and its keys, or the error that says it cannot
 // be used. Reading the list is the check that it can be.
@@ -153,13 +141,7 @@ func keyItem(k ownerjournal.StoredKey) ownerwire.KeyItem {
 
 // formatAAGUID writes an AAGUID in the lower-case 8-4-4-4-12 form of the
 // wire, or "" when it is all zero.
-func formatAAGUID(id [16]byte) string {
-	if id == ([16]byte{}) {
-		return ""
-	}
-	h := hex.EncodeToString(id[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
+func formatAAGUID(id [16]byte) string { return seatauth.FormatAAGUID(id) }
 
 func keysView(keys []ownerjournal.StoredKey) ownerwire.KeysView {
 	v := ownerwire.KeysView{Keys: make([]ownerwire.KeyItem, 0, len(keys))}

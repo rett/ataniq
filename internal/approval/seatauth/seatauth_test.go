@@ -2,6 +2,8 @@ package seatauth_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -19,13 +21,6 @@ import (
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/seatgate"
 )
-
-// The cases of the leaf are run as subtests of one test, each in the file of
-// its own part.
-func TestSeatAuth(t *testing.T) {
-	t.Run("ErrorsCarryGateWords", errorsCarryGateWords)
-	t.Run("SeatSourceOnly", seatSourceOnly)
-}
 
 // The pinned peer of the tests' handlers: a key fingerprint of 64 lower-case
 // hexadecimal digits.
@@ -279,3 +274,8 @@ func seatSourceOnly(t *testing.T) {
 		t.Fatalf("only %d of the random strings were valid sessions: the corpus does not reach the rule", valid)
 	}
 }
+
+// hexOf and b64 are the two forms in which a seat's bytes might be written into
+// a text.
+func hexOf(b []byte) string { return hex.EncodeToString(b) }
+func b64(b []byte) string   { return base64.RawURLEncoding.EncodeToString(b) }

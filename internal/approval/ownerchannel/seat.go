@@ -69,12 +69,7 @@ func checkGate(g Gate) error { return mapAuth(seatauth.CheckGate(g)) }
 func seatOnly(src Source) error { return mapAuth(seatauth.SeatOnly(src)) }
 
 // credentialOf is a row of the list of keys as the verifier takes it.
-func credentialOf(k ownerjournal.StoredKey) credkind.Credential {
-	return credkind.Credential{
-		Kind: k.Kind, CredentialID: k.CredentialID, SPKI: k.PublicKey, AAGUID: k.AAGUID,
-		BackupEligible: k.BackupEligible, BackupState: k.BackupState && k.BackupEligible, SignCount: k.Counter,
-	}
-}
+func credentialOf(k ownerjournal.StoredKey) credkind.Credential { return seatauth.CredentialOf(k) }
 
 // seatKey finds the credential with this display id on the list, among the
 // credentials of a principal: one that is not on it is [ErrKeyUnknown], one
@@ -83,100 +78,8 @@ func credentialOf(k ownerjournal.StoredKey) credkind.Credential {
 // asked for by a principal, are not on it as far as the caller can tell: they
 // are [ErrKeyUnknown], whether they were revoked or not.
 func (s *Service) seatKey(principal, id string) (ownerjournal.StoredKey, error) {
-	_, keys, err := s.usableKeys()
-	if err != nil {
-		return ownerjournal.StoredKey{}, err
-	}
-	for _, k := range keys {
-		if k.ID == id && keyOf(k, principal) {
-			if k.Revoked {
-				return ownerjournal.StoredKey{}, ErrKeyRevoked
-			}
-			return k, nil
-		}
-	}
-	return ownerjournal.StoredKey{}, ErrKeyUnknown
-}
-
-// policyOf is the kind policy of a project: the one [Config].KindPolicy gives,
-// every kind when the service has none. ok is false for a project the policy
-// does not know, which accepts no kind.
-func (s *Service) policyOf(project string) (credkind.Policy, bool) {
-	if s.cfg.KindPolicy == nil {
-		return credkind.Policy{}, true
-	}
-	return s.cfg.KindPolicy(project)
-}
-
-// kindAccepted reports whether a stored kind is one the verifier knows and,
-// for a project (a login has none), one the project accepts.
-func (s *Service) kindAccepted(kind, project string) bool {
-	if _, ok := credkind.ByName(kind); !ok {
-		return false
-	}
-	if project == "" {
-		return true
-	}
-	p, ok := s.policyOf(project)
-	return ok && p.Accepts(kind)
-}
-
-// verified is what a verified assertion leaves: the counter it reported is
-// raised on the list, and a counter that did not grow while one of the two is
-// not zero is told as a possible clone. Neither refuses the assertion: a
-// counter is a claim, and the highest one stays.
-//
-// The compare and the raise are one step under cmu, against the highest
-// counter known now, not the one in k, the row read before the assertion was
-// verified: two verifications at once read the same row, and the second of
-// them, a copy that reports the counter the first raised, is told. The
-// highest is the larger of the list's, read again under cmu, and the one kept
-// in memory for the key. The memory keeps what the list cannot: the records
-// of the counters share the list's spare room with rejected pairings, and
-// once it is used up (ownerjournal.ErrKeysFull) the list's counter stays
-// where it was. Then the desk is told once for the key, by the notice, and
-// the counter is checked against the memory until the daemon restarts. A
-// passkey that reports 0 every time, as a synced one does, needs no record
-// and is never told.
-func (s *Service) verified(k ownerjournal.StoredKey, res credkind.Result, session string) {
-	s.cmu.Lock()
-	defer s.cmu.Unlock()
-	stored := k.Counter
-	if keys, err := s.cfg.Keys.Keys(); err == nil {
-		for _, fresh := range keys {
-			if fresh.ID == k.ID && fresh.Counter > stored {
-				stored = fresh.Counter
-			}
-		}
-	}
-	highest := max(stored, s.counters[k.ID])
-	if (res.Counter != 0 || highest != 0) && res.Counter <= highest {
-		s.noticeAbout(k.Principal, "the passkey "+k.ID+" reported a sign counter that did not grow, through gate session "+session+": it may have been copied; it was not refused")
-	}
-	if res.Counter > s.counters[k.ID] {
-		if s.counters == nil {
-			s.counters = map[string]uint32{}
-		}
-		s.counters[k.ID] = res.Counter
-	}
-	if res.Counter <= stored {
-		return
-	}
-	err := s.cfg.Keys.RaiseCounter(k.ID, res.Counter, s.now())
-	switch {
-	case err == nil:
-	case errors.Is(err, ownerjournal.ErrKeysFull):
-		if !s.roomTold[k.ID] {
-			if s.roomTold == nil {
-				s.roomTold = map[string]bool{}
-			}
-			s.roomTold[k.ID] = true
-			s.noticeAbout(k.Principal, "the list of deciding keys has no room left for the sign counter of the passkey "+k.ID+
-				": its highest counter is kept in memory only, until the daemon restarts, so after a restart a copy of it may go untold; a passkey that reports no counter, as a phone's synced passkey does, is not affected")
-		}
-	default:
-		s.noticeAbout(k.Principal, "the sign counter of the passkey "+k.ID+" could not be kept: "+keysErr(err).Error())
-	}
+	k, err := s.auth.SeatKey(principal, id)
+	return k, mapAuth(err)
 }
 
 // SeatLoginChallenge draws a login challenge for the seat's gate session
@@ -194,40 +97,8 @@ func (s *Service) SeatLoginChallenge(ctx context.Context, src Source, g Gate) (o
 		return ownerwire.SeatLoginChallengeResult{}, err
 	}
 	defer done()
-	if err := seatOnly(src); err != nil {
-		return ownerwire.SeatLoginChallengeResult{}, err
-	}
-	if err := checkGate(g); err != nil {
-		return ownerwire.SeatLoginChallengeResult{}, err
-	}
-	_, keys, err := s.usableKeys()
-	if err != nil {
-		return ownerwire.SeatLoginChallengeResult{}, err
-	}
-	allow := [][]byte{}
-	for i := len(keys) - 1; i >= 0 && len(allow) < ownerwire.MaxLoginAllow; i-- {
-		if k := keys[i]; !k.Revoked && keyOf(k, src.Principal) && s.kindAccepted(k.Kind, "") {
-			allow = append(allow, bytes.Clone(k.CredentialID))
-		}
-	}
-	nonce, err := s.seat.DrawNonce(ownerwire.NonceBytes)
-	if err != nil {
-		return ownerwire.SeatLoginChallengeResult{}, mapAuth(err)
-	}
-	ch, err := ownerwire.LoginChallenge(g.Instance, nonce)
-	if err != nil {
-		return ownerwire.SeatLoginChallengeResult{}, err
-	}
-	raw, wall := s.nowBoth()
-	e := &seatauth.Entry{Kind: seatauth.KindLogin, Session: src.Session, Principal: src.Principal, Nonce: nonce, Challenge: ch,
-		Ends: raw.Add(ChallengeLife), EndsWall: wall.Add(ChallengeLife)}
-	if err := s.seat.Add(e, raw); err != nil {
-		return ownerwire.SeatLoginChallengeResult{}, mapAuth(err)
-	}
-	return ownerwire.SeatLoginChallengeResult{
-		ChallengeID: e.ID, Challenge: bytes.Clone(ch), Nonce: bytes.Clone(nonce),
-		ExpiresAt: record.FormatTime(e.EndsWall), Allow: allow,
-	}, nil
+	res, err := s.auth.SeatLoginChallenge(ctx, src, g)
+	return res, mapAuth(err)
 }
 
 // SeatLogin takes an assertion over a login challenge (seat.login) and
@@ -247,39 +118,8 @@ func (s *Service) SeatLogin(ctx context.Context, src Source, g Gate, p ownerwire
 		return ownerwire.SeatLoginResult{}, err
 	}
 	defer done()
-	if err := seatOnly(src); err != nil {
-		return ownerwire.SeatLoginResult{}, err
-	}
-	if err := checkGate(g); err != nil {
-		return ownerwire.SeatLoginResult{}, err
-	}
-	if !record.IsLowerHex(p.ChallengeID, ownerwire.ChallengeIDLength) || !seatauth.AssertionShaped(p.Assertion) {
-		return ownerwire.SeatLoginResult{}, ErrSeatParams
-	}
-	raw, _ := s.nowBoth()
-	e, err := s.seat.Take(p.ChallengeID, seatauth.KindLogin, src.Session, raw)
-	if err != nil {
-		return ownerwire.SeatLoginResult{}, mapAuth(err)
-	}
-	if e.Principal != src.Principal {
-		return ownerwire.SeatLoginResult{}, ErrChallengeStale
-	}
-	k, err := s.seatKey(src.Principal, ownerjournal.KeyDisplayID(p.Assertion.CredentialID))
-	if err != nil {
-		return ownerwire.SeatLoginResult{}, err
-	}
-	if !bytes.Equal(k.CredentialID, p.Assertion.CredentialID) {
-		return ownerwire.SeatLoginResult{}, ErrKeyUnknown
-	}
-	if !s.kindAccepted(k.Kind, "") {
-		return ownerwire.SeatLoginResult{}, ErrKindRefused
-	}
-	res, err := credkind.Verify(credentialOf(k), seatauth.InputOf(p.Assertion), credkind.Expect{Challenge: e.Challenge, Origin: g.Origin, RPID: g.RPID})
-	if err != nil {
-		return ownerwire.SeatLoginResult{}, fmt.Errorf("%w: %w", ErrAssertionInvalid, err)
-	}
-	s.verified(k, res, src.Session)
-	return ownerwire.SeatLoginResult{Credential: k.ID, CredentialID: bytes.Clone(k.CredentialID), Kind: k.Kind}, nil
+	res, err := s.auth.SeatLogin(ctx, src, g, p)
+	return res, mapAuth(err)
 }
 
 // SeatChallenge draws the challenge for one decision of the owner on the
@@ -344,7 +184,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 		return ownerwire.SeatChallengeResult{}, err
 	}
 	project := pending.Binding.Project
-	if !s.kindAccepted(k.Kind, project) {
+	if !s.auth.KindAccepted(k.Kind, project) {
 		return ownerwire.SeatChallengeResult{}, ErrKindRefused
 	}
 	if f.BindingSHA256 != pending.BindingSHA256 {
@@ -383,7 +223,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 		c, _ := code(err)
 		return ownerwire.SeatChallengeResult{}, refuse(c, detailOf(err))
 	}
-	nonce, err := s.seat.DrawNonce(ownerwire.NonceBytes)
+	nonce, err := s.auth.Store().DrawNonce(ownerwire.NonceBytes)
 	if err != nil {
 		return ownerwire.SeatChallengeResult{}, mapAuth(err)
 	}
@@ -395,7 +235,7 @@ func (s *Service) SeatChallenge(ctx context.Context, src Source, g Gate, p owner
 	e := &seatauth.Entry{Kind: seatauth.KindDecision, Session: src.Session, Principal: src.Principal, Nonce: nonce, Challenge: ch,
 		Ends: raw.Add(ChallengeLife), EndsWall: wall.Add(ChallengeLife),
 		Credential: k.ID, Subject: pending.ID, Project: project}
-	if err := s.seat.Add(e, raw); err != nil {
+	if err := s.auth.Store().Add(e, raw); err != nil {
 		return ownerwire.SeatChallengeResult{}, mapAuth(err)
 	}
 	return ownerwire.SeatChallengeResult{
@@ -465,7 +305,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	}
 	// 2.
 	raw, _ := s.nowBoth()
-	e, err := s.seat.Take(p.ChallengeID, seatauth.KindDecision, src.Session, raw)
+	e, err := s.auth.Store().Take(p.ChallengeID, seatauth.KindDecision, src.Session, raw)
 	if err != nil {
 		return ownerwire.DecideResult{}, mapAuth(err)
 	}
@@ -488,7 +328,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	if !bytes.Equal(k.CredentialID, p.Assertion.CredentialID) {
 		return ownerwire.DecideResult{}, fmt.Errorf("%w: %w", ErrAssertionInvalid, errOtherCredential)
 	}
-	policy, ok := s.policyOf(e.Project)
+	policy, ok := s.auth.Policy(e.Project)
 	if _, known := credkind.ByName(k.Kind); !known || !ok || !policy.Accepts(k.Kind) {
 		return ownerwire.DecideResult{}, ErrKindRefused
 	}
@@ -505,7 +345,7 @@ func (s *Service) SeatDecide(ctx context.Context, src Source, g Gate, p ownerwir
 	case err != nil:
 		return ownerwire.DecideResult{}, fmt.Errorf("%w: %w", ErrAssertionInvalid, err)
 	}
-	s.verified(k, res, src.Session)
+	s.auth.Verified(k, res, src.Session)
 	if err := s.fault("seat-verified"); err != nil {
 		return ownerwire.DecideResult{}, err
 	}

@@ -1,6 +1,9 @@
 package ownerchannel
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,12 +12,20 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/approval/credkind"
+	"ataniq/internal/approval/ownerjournal"
+	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
 )
 
 // decisionChallenges is how many decision challenges the service's store holds
 // now, expired ones included: the one read of the store the tests make.
-func (s *Service) decisionChallenges() int { return s.seat.Len(seatauth.KindDecision) }
+func (s *Service) decisionChallenges() int { return s.auth.Store().Len(seatauth.KindDecision) }
+
+// verified is [seatauth.Auth.Verified] as the tests of the counter call it.
+func (s *Service) verified(k ownerjournal.StoredKey, res credkind.Result, session string) {
+	s.auth.Verified(k, res, session)
+}
 
 // leafErrVars are the exported error variables of package seatauth, by name,
 // read from its source files (not its tests).
@@ -125,6 +136,87 @@ func TestSeatAuthAdapter(t *testing.T) {
 		}
 		if mapAuth(nil) != nil {
 			t.Error("nil became an error")
+		}
+	})
+
+	t.Run("CauseKept", func(t *testing.T) {
+		store := errors.New("the store is down")
+		for _, c := range []struct {
+			name  string
+			leaf  error
+			svc   error
+			cause error
+			word  string
+		}{
+			{"assertion, credkind cause", seatauth.ErrAssertionInvalid, ErrAssertionInvalid, credkind.ErrOrigin, "assertion-invalid"},
+			{"assertion, other credential", seatauth.ErrAssertionInvalid, ErrAssertionInvalid, errOtherCredential, "assertion-invalid"},
+			{"keys, store cause", seatauth.ErrKeysUnavailable, ErrKeysUnavailable, store, "keys-unavailable"},
+		} {
+			wrapped := fmt.Errorf("%w: %w", c.leaf, c.cause)
+			got := mapAuth(wrapped)
+			if !errors.Is(got, c.svc) || !errors.Is(got, c.cause) {
+				t.Errorf("%s: %v lost the service's sentinel or the cause", c.name, got)
+			}
+			if errors.Is(got, c.leaf) {
+				t.Errorf("%s: %v is still the leaf's sentinel", c.name, got)
+			}
+			if want := c.svc.Error() + ": " + c.cause.Error(); got.Error() != want {
+				t.Errorf("%s: the text is %q, want %q", c.name, got, want)
+			}
+			// The gate answers it with the word it answered before, and the
+			// leaf's own error carries the same word.
+			if g := gateCodeOf(t, got); g != c.word {
+				t.Errorf("%s: the gate answers %q, want %q", c.name, g, c.word)
+			}
+			if g := gateCodeOf(t, wrapped); g != c.word {
+				t.Errorf("%s: the gate answers the leaf's error %q, want %q", c.name, g, c.word)
+			}
+		}
+		// An error that is not the leaf's, a refusal among them, passes as it is.
+		other := fmt.Errorf("%w: %w", errors.New("another error"), seatauth.ErrKeyUnknown)
+		if mapAuth(other) != other {
+			t.Error("an error that does not begin with a sentinel of the leaf was changed")
+		}
+		refusal := &record.Error{Code: record.CodeRecordInvalid, Detail: "x"}
+		if mapAuth(refusal) != error(refusal) {
+			t.Error("a refusal was changed")
+		}
+	})
+
+	t.Run("CauseKeptThroughTheService", func(t *testing.T) {
+		w := newSeatWorld(t)
+		w.phone.Origin = "https://evil.example"
+		err := w.login(w.phone)
+		if !errors.Is(err, ErrAssertionInvalid) || !errors.Is(err, credkind.ErrOrigin) || !strings.HasPrefix(err.Error(), ErrAssertionInvalid.Error()+": ") {
+			t.Fatalf("a login for another origin: %v", err)
+		}
+		w.keys.failRead = errStoreDown
+		_, err = w.svc.SeatLoginChallenge(context.Background(), gateSrc, testGate)
+		if !errors.Is(err, ErrKeysUnavailable) || !errors.Is(err, errStoreDown) || !strings.HasPrefix(err.Error(), ErrKeysUnavailable.Error()+": ") {
+			t.Fatalf("a login challenge on a list that cannot be read: %v", err)
+		}
+	})
+
+	t.Run("OneAuthPerService", func(t *testing.T) {
+		// The login and the decision of one service share one counter memory:
+		// a login that reports 5, then a decision by the same key that reports
+		// 5, is told as a clone. So the service holds one Auth, not one for each
+		// operation.
+		w := newSeatWorld(t)
+		w.phone.SignCount, w.phone.CounterStep = 5, 0
+		if err := w.login(w.phone); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.noticed(); len(got) != 0 {
+			t.Fatalf("the first use was told: %q", got)
+		}
+		p := w.card("feature-a")
+		if _, err := w.decide(gateSrc, w.signed(denyFrame(p, ""))); err != nil {
+			t.Fatal(err)
+		}
+		notes := w.noticed()
+		if len(notes) != 1 || !strings.Contains(notes[0], "may have been copied") || !strings.Contains(notes[0], w.key.ID) {
+			t.Fatalf("a decision that reports the counter the login did: %q", notes)
 		}
 	})
 }
