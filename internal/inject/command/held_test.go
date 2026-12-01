@@ -179,8 +179,8 @@ func init() {
 		r := newDesk(t)
 		r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
 		mustSubmit(t, r.m, "m1", Supervisor(), leadA, at(1))
-		r.send(t, "d3", deskP, 1, SupervisorTarget(), Turn{}, at(2))
-		mustBegin(t, r.m, SupervisorTarget(), at(3))
+		r.send(t, "d3", deskP, 1, LeadTarget("c"), Turn{}, at(2))
+		mustBegin(t, r.m, LeadTarget("c"), at(3))
 		recs := append([]Record(nil), r.j.recs...)
 		adm, err := r.m.SubmitDesk(deskMsg("d2", leadB), bind(deskP, 1, leadB, "d2"), at(4))
 		if err != nil || adm.ID != "d2" {

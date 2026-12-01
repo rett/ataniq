@@ -3,6 +3,7 @@ package command
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,7 +29,9 @@ type Release struct {
 // leadOf splits the target of version 2 of a lead ("lead2/", then the
 // authority, project, role, generation and binding ID, each a decimal byte
 // length, a colon and its bytes: clientapi.DirectoryTarget.ID) into its five
-// fields. ok is false for anything else, including bytes after the fifth field.
+// fields. ok is false for anything else, including bytes after the fifth field
+// and a generation that is not a uint64 in decimal without leading zeroes, the
+// one form DirectoryTarget.ID writes.
 func leadOf(target string) (f [5]string, ok bool) {
 	rest, found := strings.CutPrefix(target, "lead2/")
 	if !found {
@@ -52,6 +55,9 @@ func leadOf(target string) (f [5]string, ok bool) {
 		}
 		f[i], rest = rest[:n], rest[n:]
 	}
+	if g, err := strconv.ParseUint(f[3], 10, 64); err != nil || strconv.FormatUint(g, 10) != f[3] {
+		return f, false
+	}
 	return f, rest == ""
 }
 
@@ -64,26 +70,37 @@ func sameLead(a, b string) bool {
 	return oka && okb && fa[0] == fb[0] && fa[1] == fb[1] && fa[2] == fb[2]
 }
 
+// leadsQueue reports whether target, a target v2, names the lead whose queue
+// is queue (a rendered Target): it is well formed and its project is the
+// queue's project. The supervisor has no target v2. A desk send is queued,
+// gated, dispatched and released in the queue of its Target, while the gate is
+// asked about the target of its binding, so the two must be one lead (N4 2.6,
+// 3.3).
+func leadsQueue(target, queue string) bool {
+	f, ok := leadOf(target)
+	return ok && queue == leadPrefix+f[1]
+}
+
 // releaseRule checks the new binding against the held send c: a send held by
 // a window end needs a later epoch, any other the same epoch or a later one;
 // a send held launch-changed needs another launch of the same target, one held
 // target-changed a changed target of the same lead (sameLead), and every other
 // the same target and launch. The replacement is queued in the target of c, so
-// its binding must name that lead: the gate, the turn rule and the delivery
-// all follow it.
+// its binding must name that lead (leadsQueue): the gate, the turn rule and
+// the delivery all follow it.
 func releaseRule(c *command, b DeskBinding) *Refusal {
 	held := c.desk.b
 	if windowEnds[c.reason] && b.Epoch <= held.Epoch || b.Epoch < held.Epoch {
 		return refusal(ReasonEpochNotLater, c.id, "send %q is held %s under epoch %d; a release under epoch %d", c.id, c.reason, held.Epoch, b.Epoch)
 	}
-	var bad bool
+	bad := !leadsQueue(b.Target, c.target.String())
 	switch c.reason {
 	case ReasonLaunchChanged:
-		bad = b.Target != held.Target || b.Launch == held.Launch
+		bad = bad || b.Target != held.Target || b.Launch == held.Launch
 	case ReasonTargetChanged:
-		bad = b.Target == held.Target || !sameLead(held.Target, b.Target)
+		bad = bad || b.Target == held.Target || !sameLead(held.Target, b.Target)
 	default:
-		bad = b.Target != held.Target || b.Launch != held.Launch
+		bad = bad || b.Target != held.Target || b.Launch != held.Launch
 	}
 	if bad {
 		return refusal(ReasonBadRelease, c.id, "send %q is held %s; the release names target %q at launch %q", c.id, c.reason, safeField(b.Target, 70), safeField(b.Launch, 70))
@@ -192,12 +209,16 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 }
 
 // checkHeldRelease checks a release record by the rules of ReleaseHeld, except
-// the text shown and the turn, which are not journaled.
+// the text shown and the turn, which are not journaled. The deadline is
+// checked at the record's time: a release at or after HeldTTL from the hold is
+// refused, as ReleaseHeld refuses it.
 func (m *Machine) checkHeldRelease(r Record) error {
 	c := m.cmds[r.ID]
 	switch {
 	case c == nil || c.desk == nil || c.state != StateHeld:
 		return fmt.Errorf("a release of %q, which is not a held desk send", safeField(r.ID, 70))
+	case !r.At.Before(c.desk.heldAt.Add(m.limits.HeldTTL)):
+		return fmt.Errorf("a release of %q at or after its hold expired at %s", c.id, c.desk.heldAt.Add(m.limits.HeldTTL).UTC().Format(time.RFC3339))
 	case r.Target != c.target.String() || r.Sender != c.sender.String() || r.Kind != c.kind:
 		return fmt.Errorf("a release names a different sender, target or kind than %q", c.id)
 	case r.From != StateHeld || r.To != StateResolved || r.Reason != ReasonOperatorResend || r.Detail != "released as "+r.Replacement ||

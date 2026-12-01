@@ -300,6 +300,9 @@ func (m *Machine) admit(msg Message, now time.Time, desk *DeskBinding) *Refusal 
 		if p := desk.problem(); p != "" {
 			return ref(ReasonBadBinding, "the desk binding's %s is not valid", p)
 		}
+		if !leadsQueue(desk.Target, msg.To.String()) {
+			return ref(ReasonBadBinding, "the desk binding's target does not name the lead %s", msg.To)
+		}
 	}
 	if !ValidName(msg.ID) {
 		return ref(ReasonBadID, "id %q does not match the name grammar", safeField(msg.ID, 70))
