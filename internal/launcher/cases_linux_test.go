@@ -33,6 +33,7 @@ func runSuite(t *testing.T, suite string) {
 	}
 }
 
+func TestLauncherBound(t *testing.T)  { runSuite(t, "bound") }
 func TestLauncherPolicy(t *testing.T) { runSuite(t, "policy") }
 func TestConsumed(t *testing.T)       { runSuite(t, "consumed") }
 func TestLauncherPeer(t *testing.T)   { runSuite(t, "peer") }
