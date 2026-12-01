@@ -29,7 +29,7 @@ func WitnessHomeAddress(endpoint string) (netip.Addr, bool) {
 // WitnessEgressAddress checks the drop-ins. Owner preflight can also query
 // the running manager, including before the first installation of the unit.
 // unit is the witness's service name: the release witness passes
-// "ataniq-witness.service", a dev build "ataniq-dev-witness.service". This
+// [WitnessService], a dev build its own (ataniq-dev-witness.service). This
 // package does not choose it, and the authority host's checker always checks
 // the release name. A name that is not a plain service name is refused.
 func WitnessEgressAddress(root, unit string, queryManager bool) (netip.Addr, error) {
