@@ -14,7 +14,10 @@ import (
 	"ataniq/internal/terminalconsole/sessionpane"
 )
 
-// handleAttach is one attach connection, from accept to close.
+// handleAttach is one attach connection, from accept to close. A managed
+// holder serves only the enrolled daemon (serveEnrolledAttach), which presents
+// bound viewer tickets; a scratch holder serves its own user with unbound
+// tickets, writers included.
 func (s *Server) handleAttach(conn *net.UnixConn) {
 	if s.enrolled != nil {
 		s.serveEnrolledAttach(conn)
@@ -31,8 +34,9 @@ func (s *Server) handleAttach(conn *net.UnixConn) {
 
 // serveEnrolledAttach is the attach connection of a managed holder: the peer
 // must be the enrolled daemon (admitEnrolled), decided before a byte is read
-// and before a handshake slot or a ticket is taken. The handshake and the
-// ticket rule are then as for any attach connection.
+// and before a handshake slot or a ticket is taken, so a peer that is not
+// enrolled uses up no ticket. The handshake then takes only a bound viewer
+// ticket presented with the same binding (see handshake).
 func (s *Server) serveEnrolledAttach(conn net.Conn) {
 	pid, code, ok := s.admitEnrolled(conn)
 	if !ok {
@@ -80,6 +84,15 @@ func (s *Server) refuse(conn net.Conn, r wire.Reason, text, counter, code string
 // handshake reads the Hello, checks it and, when it is good, claims the slot,
 // sends the Welcome and registers the client. It leaves the handshake count
 // whatever happens. It returns nil when the connection is refused.
+//
+// The ticket is taken (used up) under the hub lock, and before the slot is
+// claimed it is checked with the Hello against the binding rule
+// (attachBindingCode): a managed holder refuses a writer ticket, a ticket or
+// a Hello without a binding, another desk connection and another launch; a
+// scratch holder refuses a Hello with a binding. A refusal is the
+// refused-ticket notice and nothing else: no slot, no Welcome, no snapshot,
+// no Output and no PTY input. Its notice, counter and event carry the code
+// alone, never the desk connection hash, the ticket or the launch intent.
 func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader) {
 	defer func() {
 		s.mu.Lock()
@@ -134,9 +147,13 @@ func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader)
 	}
 	// Release must see either the outstanding ticket or the claimed slot.
 	s.mu.Lock()
-	role, status := s.takeTicketLocked(hello.Ticket)
+	taken, status := s.takeTicketLocked(hello.Ticket)
+	role := taken.role
 	if s.cfg.afterTicketTake != nil {
 		s.cfg.afterTicketTake()
+	}
+	if status == "" {
+		status = s.attachBindingCode(taken, hello)
 	}
 	ok := status == "" && !s.closed && !s.finishing && s.claimLocked(c, role)
 	s.mu.Unlock()
@@ -177,6 +194,35 @@ func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader)
 	_ = conn.SetReadDeadline(time.Time{})
 	_ = conn.SetWriteDeadline(time.Time{})
 	return c, rd
+}
+
+// attachBindingCode checks a ticket that a Hello presented, and the Hello,
+// against the binding rule, before any slot is claimed. It returns the code of
+// the refusal, or "".
+//
+// A managed holder takes only a bound viewer ticket, presented with a binding
+// whose desk connection hash (compared in constant time) and launch are the
+// ticket's, and whose launch is the holder's own. The binding is the daemon's
+// assertion, which the holder compares but cannot verify. A scratch holder
+// refuses a Hello with a binding (it registers none).
+func (s *Server) attachBindingCode(t ticketRec, hello wire.Hello) string {
+	if s.enrolled == nil {
+		if hello.Bind != nil || t.bind != nil {
+			return "attach-unbound"
+		}
+		return ""
+	}
+	switch {
+	case t.role != wire.RoleViewer:
+		return "attach-writer-refused"
+	case t.bind == nil || hello.Bind == nil:
+		return "attach-unbound"
+	case !sameTicket(t.bind.DeskConn, hello.Bind.DeskConn):
+		return "attach-desk-conn"
+	case hello.Bind.Launch != t.bind.Launch || t.bind.Launch != s.cfg.LaunchAuth.Binding.Launch():
+		return "attach-launch"
+	}
+	return ""
 }
 
 // applyWriterHello sets the colours and the size of the session from the Hello

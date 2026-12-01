@@ -79,6 +79,20 @@
 // writer ticket is accepted only while there is no writer). Any request may
 // carry a command id, which the holder records in its event log.
 //
+// A managed holder takes only bound viewer tickets: an [OpTicket] request for
+// [RoleViewer] with an [AttachBinding] (the desk connection hash the daemon
+// asserts for the desk stream, and the [LaunchID]), and the Hello that
+// presents the ticket carries the same binding. The holder compares the two,
+// and the launch with its own, before it claims a slot or sends anything; it
+// cannot see the desk's TLS, so the binding is the daemon's assertion, which it
+// compares but cannot verify. A managed holder answers a writer ticket
+// [CodeWriterRefused] and a binding for another launch [CodeWrongLaunch]. A
+// binding refuses a writer on encode and on decode, a present "bind": null is
+// refused, and a scratch holder refuses a binding in a ticket request or a
+// Hello. The member is additive: a request or a Hello without it is the bytes
+// it was, and the control version and [ProtocolVersion] are unchanged. The desk
+// connection hash never goes into a log.
+//
 // An [OpInject] request carries a message id and a text ([CheckMessageID],
 // [CheckInjectText]), both or neither, and no other operation has them. The
 // answer of a delivery that was tried is an ok [Response] with an

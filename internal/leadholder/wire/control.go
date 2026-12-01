@@ -9,7 +9,12 @@ const (
 	// OpTicket gives the holder a single-use attach ticket that the caller
 	// minted (see [NewTicket]) for one attach role. The holder does not mint
 	// tickets: the daemon gives the holder the ticket and the console the
-	// same ticket (the lead-hosting design, section 2.1).
+	// same ticket (the lead-hosting design, section 2.1). A managed holder
+	// takes only bound viewer tickets: a viewer ticket with an
+	// [AttachBinding], which is the daemon's assertion of the desk stream and
+	// the launch, compared by the holder but not verifiable by it. It answers
+	// a writer ticket [CodeWriterRefused] and a binding for another launch
+	// [CodeWrongLaunch]. A scratch holder refuses a binding.
 	OpTicket Operation = "ticket"
 	// OpStatus asks for the holder's [Status].
 	OpStatus Operation = "status"
@@ -46,6 +51,12 @@ const (
 	CodeBusy = "busy"
 	// CodeBadRequest answers a request that does not make sense.
 	CodeBadRequest = "bad-request"
+	// CodeWriterRefused answers a writer ticket given to a managed holder,
+	// which issues no writer ticket and never has a writer.
+	CodeWriterRefused = "writer-refused"
+	// CodeWrongLaunch answers a bound ticket whose launch is not the
+	// holder's: another role epoch or another launch intent.
+	CodeWrongLaunch = "wrong-launch"
 )
 
 // Request is the payload of a control request. Every request carries the
@@ -56,6 +67,15 @@ const (
 // Role is the attach role it is for: [RoleWriter] or [RoleViewer]. The answer
 // is a [Response] that is ok, or a refusal such as [CodeBusy]. No other
 // operation has a Ticket or a Role.
+//
+// Bind is optional and only on OpTicket, and only with [RoleViewer]: a
+// writer ticket with a binding is refused on encode and on decode, and so is
+// a present "bind": null. A managed holder takes only bound viewer tickets;
+// the binding is the daemon's assertion, which the holder compares with the
+// Hello's but cannot verify, and a scratch holder refuses it. The member is
+// additive: a request without it is written byte for byte as before, the
+// control version stays 1, and it goes only to a managed holder after the
+// authenticated exchange. Its desk connection hash never goes into a log.
 //
 // CommandID is optional for every operation: a token the daemon chooses for
 // the command, at most [MaxCommandID] bytes, that the holder writes in its
@@ -70,14 +90,15 @@ const (
 // Version is the control version of the frame (see [ControlVersion]): 0, the
 // member left out, is version 1. [Request.FrameVersion] reads it.
 type Request struct {
-	Op        Operation `json:"op" wire:"required"`
-	Epoch     uint64    `json:"epoch" wire:"required"`
-	Role      Role      `json:"role,omitempty"`
-	Ticket    string    `json:"ticket,omitempty"`
-	CommandID string    `json:"command_id,omitempty"`
-	MessageID string    `json:"message_id,omitempty"`
-	Text      string    `json:"text,omitempty"`
-	Version   int       `json:"version,omitempty"`
+	Op        Operation      `json:"op" wire:"required"`
+	Epoch     uint64         `json:"epoch" wire:"required"`
+	Role      Role           `json:"role,omitempty"`
+	Ticket    string         `json:"ticket,omitempty"`
+	Bind      *AttachBinding `json:"bind,omitempty"`
+	CommandID string         `json:"command_id,omitempty"`
+	MessageID string         `json:"message_id,omitempty"`
+	Text      string         `json:"text,omitempty"`
+	Version   int            `json:"version,omitempty"`
 }
 
 // ControlVersion is the version of the control frames (a [Request] and a
@@ -161,9 +182,20 @@ func (r *Request) validate() error {
 	if r.Op != OpInject && (r.MessageID != "" || r.Text != "") {
 		return invalidf("message_id or text is set for op %q", string(r.Op))
 	}
+	if r.Bind != nil && r.Op != OpTicket {
+		return invalidf("bind is set for op %q", string(r.Op))
+	}
 	if r.Op == OpTicket {
 		if err := r.Role.check("role"); err != nil {
 			return err
+		}
+		if r.Bind != nil {
+			if r.Role != RoleViewer {
+				return invalidf("bind is set for a %s ticket; a binding is for a viewer ticket only", string(r.Role))
+			}
+			if err := r.Bind.validate(); err != nil {
+				return err
+			}
 		}
 		return CheckTicket(r.Ticket)
 	}
@@ -194,12 +226,15 @@ func EncodeRequest(r Request) ([]byte, error) {
 
 // DecodeRequest decodes and validates the payload of a control request frame.
 // A request without a version member is version 1; one of another version is
-// refused (see [ControlVersion]).
+// refused (see [ControlVersion]). A present "bind": null is refused.
 func DecodeRequest(payload []byte) (Request, error) {
 	var r Request
 	err := decodeMessage(&r, payload)
 	if err == nil {
 		err = checkControlVersion(r.Version, hasMember(payload, "version"))
+	}
+	if err == nil {
+		err = checkBind(r.Bind, hasMember(payload, "bind"))
 	}
 	return pick(r, err)
 }

@@ -45,6 +45,11 @@
 // expires. There is at most one writer and one viewer, and at most four
 // connections in handshake. After the Welcome the client gets a snapshot of
 // the emulator at a snapshot point, then Output frames from that position on.
+// A managed holder takes only bound viewer tickets and has no writer: the
+// Hello carries the ticket's binding (the desk connection hash the daemon
+// asserts, and the launch), which is compared, with the launch against the
+// holder's own, before a slot, a Welcome or a snapshot; the hash is never
+// logged. A scratch holder refuses a binding.
 //
 // A snapshot point is the end of a PTY chunk (or the gap between two) where
 // the emulator's parser is at ground. With mode 2026 set the service waits
@@ -225,7 +230,8 @@ type Config struct {
 
 	// Enrolled makes the holder a managed holder: its sockets are in the
 	// launcher's ctl/ folder and their one peer is the daemon the root-written
-	// peer file names. Nil keeps the scratch rule (Dir and DaemonLock).
+	// peer file names. It takes only bound viewer tickets and never has a
+	// writer. Nil keeps the scratch rule (Dir and DaemonLock).
 	Enrolled *Enrolled
 	// Peers reads a peer's credentials in managed mode; nil means
 	// peercred.New(). The scratch rule never uses it.
