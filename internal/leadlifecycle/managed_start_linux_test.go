@@ -1,6 +1,7 @@
 package leadlifecycle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/leadregistry"
@@ -169,6 +171,31 @@ func TestManagedStart(t *testing.T) {
 		}
 	})
 
+	t.Run("ExpiredUnsentNoUnit", func(t *testing.T) {
+		m, role := lead(t)
+		m.home.valid = homeErr(homeclient.ReasonExpired)
+		calls := m.fl.count()
+		e, err := m.start(m.req(role))
+		isErr(t, err, homeclient.ErrExpired)
+		isErr(t, err, ErrStartFailed)
+		first := m.launchOf(m.home.last())
+		m.wantUnsent(e, first, leadregistry.OutcomeExpiredUnsent, "")
+		if n := len(m.journalLines(`"kind":"launch-begin"`, first.id.Intent)); n != 1 {
+			t.Fatalf("%d launch-begin lines of the launch, want 1", n)
+		}
+		m.wantNoLauncher(calls)
+
+		m.home.valid = nil
+		_, err = m.start(m.req(role))
+		noErr(t, err)
+		next := m.home.last()
+		want := launchrec.Supersedes{RoleEpoch: first.id.Epoch, LaunchIntent: first.id.Intent, Outcome: string(leadregistry.OutcomeExpiredUnsent)}
+		if next.Supersedes == nil || *next.Supersedes != want {
+			t.Fatalf("the next record supersedes %+v, want %+v", next.Supersedes, want)
+		}
+		m.wantOutcome(role, leadregistry.OutcomeLaunched, "")
+	})
+
 	t.Run("ExpiredAtBindNoSecondWrite", func(t *testing.T) {
 		m, role := lead(t)
 		m.home.expireAtBind = true
@@ -188,6 +215,31 @@ func TestManagedStart(t *testing.T) {
 		}
 		wantStopped(t, e, "requested no unit")
 		m.wantNoLauncher(calls)
+	})
+
+	t.Run("ReplacedSessionRebinds", func(t *testing.T) {
+		m, role := lead(t)
+		m.home.valid = homeErr(homeclient.ReasonSessionReplaced)
+		calls := m.fl.count()
+		e, err := m.start(m.req(role))
+		isErr(t, err, homeclient.ErrSessionReplaced)
+		isErr(t, err, ErrStartFailed)
+		first := m.launchOf(m.home.last())
+		m.wantUnsent(e, first, leadregistry.OutcomeAbandoned, "")
+		m.wantNoLauncher(calls)
+
+		// The new session: the next start binds under it with no owner step.
+		sess := dSession(8, 9)
+		m.home.valid, m.home.session = nil, sess
+		m.src.session = sessionText(sess)
+		_, err = m.start(m.req(role))
+		noErr(t, err)
+		next := m.home.last()
+		want := launchrec.Supersedes{RoleEpoch: first.id.Epoch, LaunchIntent: first.id.Intent, Outcome: string(leadregistry.OutcomeAbandoned)}
+		if next.Supersedes == nil || *next.Supersedes != want || next.Session != sess {
+			t.Fatalf("the next record supersedes %+v under session %+v, want %+v under %+v", next.Supersedes, next.Session, want, sess)
+		}
+		m.wantOutcome(role, leadregistry.OutcomeLaunched, "")
 	})
 
 	t.Run("Launched", func(t *testing.T) {
@@ -216,6 +268,69 @@ func TestManagedStart(t *testing.T) {
 		}
 	})
 
+	t.Run("BindRequestFromRegistry", func(t *testing.T) {
+		m, role := lead(t)
+		req := m.req(role)
+		_, err := m.start(req)
+		noErr(t, err)
+		if len(m.home.binds) != 1 {
+			t.Fatalf("%d binds", len(m.home.binds))
+		}
+		got := m.home.binds[0]
+		e := m.get(role)
+		a := e.Assignment
+		if got.Key != a.Head.Key || got.Head != a.Head || got.PublicDigest != a.PublicDigest || got.Role != role.String() ||
+			got.Parent != nil || got.ProfileDigest != e.Requested.Digest() || got.RequestID != req.RequestID ||
+			!bytes.Equal(got.Decision, req.Decision) {
+			t.Fatalf("bind request %+v, want the define's key, head and digest, the role, no parent, the profile digest and the caller's ID and decision", got)
+		}
+	})
+
+	t.Run("CoordinatorUnderLead", func(t *testing.T) {
+		m, role := lead(t)
+		coord := dRole(t, "alpha", "feat")
+		m.define(coord)
+		ll, _ := m.mustLaunch(role)
+		e, err := m.start(m.req(coord))
+		noErr(t, err)
+		got := m.home.binds[len(m.home.binds)-1]
+		if got.Parent == nil || *got.Parent != ll.id || got.Role != coord.String() || got.Decision != nil {
+			t.Fatalf("the coordinator's bind names parent %v role %s decision %s, want %v", got.Parent, got.Role, got.Decision, ll.id)
+		}
+		if e.Intent == nil || e.Intent.Outcome != leadregistry.OutcomeLaunched || e.Intent.ParentEpoch != ll.id.Epoch {
+			t.Fatalf("the coordinator's intent %+v", e.Intent)
+		}
+
+		t.Run("lead not live", func(t *testing.T) {
+			for _, c := range []struct {
+				name  string
+				setup func(m *mRig, lead leadrole.Role)
+			}{
+				{"never launched", func(*mRig, leadrole.Role) {}},
+				{"launch pending", func(m *mRig, lead leadrole.Role) { m.bind(lead) }},
+				{"reply lost", func(m *mRig, lead leadrole.Role) {
+					m.setHow(sendLostReply)
+					_, err := m.start(m.req(lead))
+					isErr(t, err, ErrLaunchUncertain)
+					m.setHow("")
+				}},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					m, role := lead(t)
+					coord := dRole(t, "alpha", "feat")
+					m.define(coord)
+					c.setup(m, role)
+					rev, binds := m.revision(), m.home.counts()[0]
+					_, err := m.start(m.req(coord))
+					isErr(t, err, ErrParentNotLive)
+					if m.revision() != rev || m.home.counts()[0] != binds {
+						t.Fatal("a refused coordinator start wrote or asked the home")
+					}
+				})
+			}
+		})
+	})
+
 	t.Run("BeforeBindFailsNoRecord", func(t *testing.T) {
 		m, role := lead(t)
 		cause := errors.New("the window closed before the bind")
@@ -229,6 +344,350 @@ func TestManagedStart(t *testing.T) {
 			t.Fatal("a failed recheck (a) wrote or asked the home")
 		}
 		m.wantNoLauncher(0)
+	})
+
+	t.Run("PreChecksBeforeBind", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			setup func(t *testing.T, m *mRig, role leadrole.Role) BoundStart
+			want  error
+		}{
+			{"not defined", func(t *testing.T, m *mRig, _ leadrole.Role) BoundStart {
+				return m.req(dRole(t, "gamma", ""))
+			}, leadregistry.ErrNoRole},
+			{"not run by ataniq", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				_, err := m.reg.DefineBound(role, leadregistry.ManagerTmux, profile(), *m.get(role).Assignment)
+				noErr(t, err)
+				return m.req(role)
+			}, ErrNotManaged},
+			{"launch pending", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				m.bind(role)
+				return m.req(role)
+			}, leadregistry.ErrLaunchPending},
+			{"shown starting", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				m.mustLaunch(role)
+				return m.req(role)
+			}, leadregistry.ErrLaunchState},
+			{"open dispatch entry", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				l := m.bind(role)
+				m.request(l, unitid.Holder)
+				_, err := m.reg.RecordOutcomeWith(role, l.id.Intent, l.id.Epoch, leadregistry.OutcomeAbandoned, leadregistry.UnitEvidence{}, leadregistry.OutcomeOptions{})
+				noErr(t, err)
+				_, err = m.ctl.setProven(m.get(role), leadregistry.StateStopped, "test", "made up", "made up by the test")
+				noErr(t, err)
+				return m.req(role)
+			}, ErrPredecessorOpen},
+			{"coordinator under a lead launch that is pending", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				coord := dRole(t, "alpha", "feat")
+				m.define(coord)
+				m.bind(role)
+				return m.req(coord)
+			}, ErrParentNotLive},
+			{"lead with a coordinator holding an open entry", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				coord := dRole(t, "alpha", "feat")
+				m.define(coord)
+				l := m.bind(role)
+				_, err := m.reg.RecordOutcomeWith(role, l.id.Intent, l.id.Epoch, leadregistry.OutcomeLaunched, leadregistry.UnitEvidence{}, leadregistry.OutcomeOptions{})
+				noErr(t, err)
+				cl := m.bind(coord)
+				m.request(cl, unitid.Holder)
+				_, err = m.reg.RecordOutcomeWith(coord, cl.id.Intent, cl.id.Epoch, leadregistry.OutcomeAbandoned, leadregistry.UnitEvidence{}, leadregistry.OutcomeOptions{})
+				noErr(t, err)
+				_, err = m.ctl.setProven(m.get(coord), leadregistry.StateStopped, "test", "made up", "made up by the test")
+				noErr(t, err)
+				_, err = m.ctl.setProven(m.get(role), leadregistry.StateStopped, "test", "made up", "made up by the test")
+				noErr(t, err)
+				return m.req(role)
+			}, ErrCoordinatorNotStopped},
+			{"holder not managed", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				r := m.req(role)
+				r.Holder.Kind = "legacy"
+				return r
+			}, ErrHolderMismatch},
+			{"preflight", func(t *testing.T, m *mRig, role leadrole.Role) BoundStart {
+				m.pre.err = errors.New("no login")
+				return m.req(role)
+			}, ErrPreflight},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				m, role := lead(t)
+				req := c.setup(t, m, role)
+				rev, binds, calls := m.revision(), m.home.counts()[0], m.fl.count()
+				_, err := m.start(req)
+				isErr(t, err, c.want)
+				if m.revision() != rev {
+					t.Fatalf("the registry changed: revision %d, was %d", m.revision(), rev)
+				}
+				if m.home.counts()[0] != binds {
+					t.Fatal("the home was asked to bind")
+				}
+				m.wantNoLauncher(calls)
+			})
+		}
+		t.Run("request", func(t *testing.T) {
+			m, role := lead(t)
+			rev, pre := m.revision(), m.pre.calls
+			for _, req := range []BoundStart{
+				{Role: role, RequestID: "0123"},
+				{Role: role, RequestID: strings.Repeat("A", 32)},
+				{RequestID: strings.Repeat("a", 32)},
+			} {
+				if _, err := m.start(req); err == nil {
+					t.Fatalf("the start %+v was not refused", req)
+				}
+			}
+			if m.revision() != rev || m.home.counts()[0] != 0 || m.pre.calls != pre {
+				t.Fatal("a refused request read or wrote")
+			}
+		})
+	})
+
+	t.Run("HolderMismatchRefused", func(t *testing.T) {
+		before := []struct {
+			name string
+			edit func(*assignment.Binding)
+		}{
+			{"legacy kind", func(b *assignment.Binding) { b.Kind = "legacy" }},
+			{"another store", func(b *assignment.Binding) { b.Store = "home" }},
+			{"another binding ID", func(b *assignment.Binding) { b.ID = "bind-other" }},
+			{"launch members", func(b *assignment.Binding) { b.RoleEpoch, b.LaunchIntent = 1, strings.Repeat("ab", 16) }},
+			{"no conversation", func(b *assignment.Binding) { b.Conversation = "" }},
+			{"no authority", func(b *assignment.Binding) { b.Authority = "" }},
+			{"no incarnation", func(b *assignment.Binding) { b.Incarnation = "" }},
+		}
+		for _, c := range before {
+			t.Run("before the bind/"+c.name, func(t *testing.T) {
+				m, role := lead(t)
+				req := m.req(role)
+				c.edit(&req.Holder)
+				rev := m.revision()
+				_, err := m.start(req)
+				isErr(t, err, ErrHolderMismatch)
+				if m.revision() != rev || m.home.counts()[0] != 0 {
+					t.Fatal("a holder refused before the bind wrote or asked the home")
+				}
+				m.wantNoLauncher(0)
+			})
+		}
+		for _, c := range []struct {
+			name string
+			edit func(*assignment.Binding)
+		}{
+			{"another authority", func(b *assignment.Binding) { b.Authority = strings.Repeat("0f", 32) }},
+			{"another incarnation", func(b *assignment.Binding) { b.Incarnation = strings.Repeat("1e", 16) }},
+		} {
+			t.Run("after the bind/"+c.name, func(t *testing.T) {
+				m, role := lead(t)
+				req := m.req(role)
+				c.edit(&req.Holder)
+				e, err := m.start(req)
+				isErr(t, err, ErrHolderMismatch)
+				isErr(t, err, ErrStartFailed)
+				m.wantUnsent(e, m.launchOf(m.home.last()), leadregistry.OutcomeAbandoned, "")
+				m.wantNoLauncher(0)
+			})
+		}
+	})
+
+	t.Run("AdmissionRefusedNothingRequested", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			set  func(m *mRig)
+		}{
+			{"the live source refuses", func(m *mRig) { m.src.err = homeErr(homeclient.ReasonSnapshotBehind) }},
+			{"a moved head", func(m *mRig) {
+				m.src.head = func(h assignment.Head) assignment.Head { h.Revision++; return h }
+			}},
+			{"another session", func(m *mRig) { m.src.session = sessionText(dSession(9, 9)) }},
+			{"another holder", func(m *mRig) { m.src.holder.Conversation = "conv-other" }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, role := lead(t)
+				c.set(m)
+				e, err := m.start(m.req(role))
+				isErr(t, err, ErrAdmission)
+				isErr(t, err, ErrStartFailed)
+				l := m.launchOf(m.home.last())
+				m.wantUnsent(e, l, leadregistry.OutcomeAbandoned, "")
+				if !strings.Contains(e.Shown.Reason.Detail, "admission refused") {
+					t.Fatalf("the reason %q does not carry the denial", e.Shown.Reason.Detail)
+				}
+				m.wantNoLauncher(0)
+			})
+		}
+	})
+
+	t.Run("AdmitSeesRecordedLaunch", func(t *testing.T) {
+		m, role := lead(t)
+		_, err := m.start(m.req(role))
+		noErr(t, err)
+		first := m.home.last()
+		if len(m.src.seen) != 1 || m.src.seen[0] != first.LaunchID {
+			t.Fatalf("the live source saw %v, want the record's launch %v: the launch-begin came first", m.src.seen, first.LaunchID)
+		}
+		if _, err := m.stop(role); err != nil {
+			t.Fatal(err)
+		}
+		// A source that answers with the previous launch is refused by Admit:
+		// the request carries the record's launch.
+		m.src.launch = func(assignment.LaunchID) assignment.LaunchID { return first.LaunchID }
+		e, err := m.start(m.req(role))
+		isErr(t, err, ErrAdmission)
+		m.wantUnsent(e, m.launchOf(m.home.last()), leadregistry.OutcomeAbandoned, "")
+		if n := m.startCalls()[first.HolderUnit]; n != 1 || len(m.startCalls()) != 1 {
+			t.Fatalf("start calls %v, want only the first launch's", m.startCalls())
+		}
+	})
+
+	t.Run("ReplyLostStaysPending", func(t *testing.T) {
+		m, role := lead(t)
+		m.setHow(sendLostReply)
+		e, err := m.start(m.req(role))
+		isErr(t, err, ErrLaunchUncertain)
+		l := m.launchOf(m.home.last())
+		m.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+		m.wantStage(l, unitid.Workload, leadregistry.StageBound)
+		m.wantOutcome(role, leadregistry.OutcomePending, "")
+		wantUnknown(t, e, "launch-reply-lost")
+		if got := m.startCalls(); len(got) != 1 || got[l.name(unitid.Holder)] != 1 {
+			t.Fatalf("start calls %v", got)
+		}
+		calls := m.fl.calls
+		if last := calls[len(calls)-1]; last.op != "start" {
+			t.Fatalf("the launcher was called after the lost reply: %+v", last)
+		}
+	})
+
+	t.Run("ObserveFailsStaysPending", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			set  func(m *mRig)
+		}{
+			{"refused", func(m *mRig) { m.fl.setFailure("observe", errors.New("launcher refused: busy")) }},
+			{"unavailable to the bound", func(m *mRig) { m.fl.setUnavailable("observe", -1) }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, role := lead(t)
+				c.set(m)
+				e, err := m.start(m.req(role))
+				isErr(t, err, ErrLaunchUncertain)
+				l := m.launchOf(m.home.last())
+				m.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+				m.wantOutcome(role, leadregistry.OutcomePending, "")
+				wantUnknown(t, e, "launch-observe-failed")
+				if got := m.startCalls(); len(got) != 1 || got[l.name(unitid.Holder)] != 1 {
+					t.Fatalf("start calls %v", got)
+				}
+			})
+		}
+	})
+
+	t.Run("LauncherRefusedClosed", func(t *testing.T) {
+		t.Run("refused before consumption", func(t *testing.T) {
+			m, role := lead(t)
+			m.fl.setFailure("start", errors.New("launcher refused: predecessor-open"))
+			e, err := m.start(m.req(role))
+			isErr(t, err, ErrStartFailed)
+			l := m.launchOf(m.home.last())
+			m.wantStage(l, unitid.Holder, leadregistry.StageRefused)
+			m.wantStage(l, unitid.Workload, leadregistry.StageBound)
+			m.wantOutcome(role, leadregistry.OutcomeFailed, "")
+			wantStopped(t, e, "started no unit")
+		})
+		t.Run("consumed and never sent", func(t *testing.T) {
+			m, role := lead(t)
+			m.setHow(sendNotSent)
+			e, err := m.start(m.req(role))
+			isErr(t, err, ErrStartFailed)
+			l := m.launchOf(m.home.last())
+			m.wantStage(l, unitid.Holder, leadregistry.StageNeverSent)
+			m.wantOutcome(role, leadregistry.OutcomeFailed, "")
+			wantStopped(t, e, "started no unit")
+		})
+		t.Run("consumed and sent with an error", func(t *testing.T) {
+			m, role := lead(t)
+			m.setHow(sendSentFails)
+			e, err := m.start(m.req(role))
+			isErr(t, err, ErrLaunchUncertain)
+			l := m.launchOf(m.home.last())
+			m.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+			m.wantOutcome(role, leadregistry.OutcomePending, "")
+			wantUnknown(t, e, "launch-unproven")
+		})
+	})
+
+	t.Run("RestartZeroSecondStarts", func(t *testing.T) {
+		type crash struct{}
+		for _, c := range []struct {
+			name string
+			set  func(m *mRig)
+		}{
+			{"lost reply", func(m *mRig) { m.setHow(sendLostReply) }},
+			{"dropped start", func(m *mRig) { m.setHow(sendDropped) }},
+			{"crash between requested and the send", func(m *mRig) {
+				m.beforeStart = func(string) { panic(crash{}) }
+			}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, role := lead(t)
+				c.set(m)
+				m.drive(func() {
+					defer func() {
+						if r := recover(); r != nil {
+							if _, ok := r.(crash); !ok {
+								panic(r)
+							}
+						}
+					}()
+					m.ctl.StartBound(ctx, m.req(role)) //nolint:errcheck // the first start's error is not the point
+				})
+				m.beforeStart = nil
+				m.setHow("")
+				m.restart()
+				l := m.launchOf(m.home.last())
+				m.wantStage(l, unitid.Holder, leadregistry.StageRequested)
+				binds := m.home.counts()[0]
+				for i := 0; i < 2; i++ {
+					_, err := m.start(m.req(role))
+					isErr(t, err, leadregistry.ErrLaunchPending)
+				}
+				if m.home.counts()[0] != binds {
+					t.Fatal("a start after the restart asked the home")
+				}
+				for name, n := range m.startCalls() {
+					if n > 1 || name != l.name(unitid.Holder) {
+						t.Fatalf("start calls %v, want at most one of the holder", m.startCalls())
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("CancelledAfterBindStillRecorded", func(t *testing.T) {
+		for _, c := range []struct {
+			name   string
+			result func(ctx context.Context) error
+			want   error
+		}{
+			{"the recheck passes", func(context.Context) error { return nil }, ErrAdmission},
+			{"the recheck returns the context's error", func(ctx context.Context) error { return ctx.Err() }, ErrRecheck},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m, role := lead(t)
+				cctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				req := m.req(role)
+				req.AfterBind = func(ctx context.Context) error {
+					cancel()
+					return c.result(ctx)
+				}
+				e, err := m.startCtx(cctx, req)
+				isErr(t, err, c.want)
+				m.wantUnsent(e, m.launchOf(m.home.last()), leadregistry.OutcomeAbandoned, "")
+				m.wantNoLauncher(0)
+			})
+		}
 	})
 
 	t.Run("NoHomeRefused", func(t *testing.T) {
