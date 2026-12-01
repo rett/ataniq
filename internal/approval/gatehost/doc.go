@@ -32,7 +32,8 @@
 //
 // A handler made with [New] serves five operations, in two capabilities
 // ([Caps]); one made with [NewDeciding] serves four more, in two more
-// capabilities ([DecidingCaps]). Either serves seat.wait, seat.genesis and
+// capabilities ([DecidingCaps]); one made with [NewControl] serves three of
+// them, in two ([ControlCaps]). Either serves seat.wait, seat.genesis and
 // seat.chat as well when it has what each needs (below). [Handler.Caps] is
 // the list for the gate's hello, [seatgate.ServerConfig].Caps:
 //
@@ -59,6 +60,27 @@
 // handed to the service ([SeatPort]) with the gate's own values
 // ([ownerwire.Gate]: its key fingerprint, the seat origin and its relying
 // party id), never with anything of the params.
+//
+// # The control gate's handler
+//
+// A handler made with [NewControl] is the third kind, for the managed control
+// gate. It serves seat.pair, seat.login-challenge and seat.login and nothing
+// else ([ControlOperations], listed as [ControlCaps]: pair and login). It is
+// made with the service's pairing call ([PairPort]) and its login
+// ([LoginPort]) alone, and with the gate's own values, which are held to their
+// form when it is made. So it holds no read of the cards, no decision, no
+// wait, no interview and no chat, and it takes no [Option]. It never looks at
+// what else its ports are: a port that is also a [Port], a [SeatPort], a
+// [WaitPort], a [ChatWaitPort], a [ChatPort] or a [GenesisPort] gives it no
+// capability of any of them, and each of those operations is unknown-op,
+// before its params are read and without a call on any port. As for a
+// deciding handler, a seat.pair that relays a registration for another
+// relying party than the gate's is refused credential-invalid, the login
+// operations are handed the seat's source and the gate's values, the pin
+// check, the refusal bound, the log and the codes are the same, and the
+// handler names no host: it is the same gate protocol for every host. The
+// control-card operations of the managed gate are not served by it yet; they
+// come with the control cards' own change, with their params and words.
 //
 // # The wait
 //

@@ -255,6 +255,12 @@ func TestGateAdapter(t *testing.T) {
 		if _, ok := s.(gatehost.ChatWaitPort); !ok {
 			t.Error("*Service is not a gatehost.ChatWaitPort")
 		}
+		if _, ok := s.(gatehost.PairPort); !ok {
+			t.Error("*Service is not a gatehost.PairPort")
+		}
+		if _, ok := s.(gatehost.LoginPort); !ok {
+			t.Error("*Service is not a gatehost.LoginPort")
+		}
 		e := newEnv(t)
 		e.start()
 		gate := Gate{Instance: strings.Repeat("9f", 32), Origin: "https://seat.example", RPID: "seat.example"}
@@ -264,6 +270,20 @@ func TestGateAdapter(t *testing.T) {
 		}
 		if got, want := d.Caps(), []string{"pair", "read", "login", "decide", "watch"}; !slices.Equal(got, want) {
 			t.Errorf("a deciding handler over the service lists %v, want %v", got, want)
+		}
+		// The control handler over the same service serves pairing and login
+		// alone, though the service is every port the other handlers take.
+		c, err := gatehost.NewControl(e.svc, e.svc, gate, gatePinned, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := c.Caps(), []string{"pair", "login"}; !slices.Equal(got, want) {
+			t.Errorf("a control handler over the service lists %v, want %v", got, want)
+		}
+		out, herr := c.Handle(context.Background(), gatePeer, ownerwire.OpList, nil)
+		var ce seatgate.CodedError
+		if out != nil || !errors.As(herr, &ce) || ce.Code() != "unknown-op" {
+			t.Errorf("a control handler answered owner.list with %s, %v", out, herr)
 		}
 	})
 	t.Run("TextsUnchanged", func(t *testing.T) {

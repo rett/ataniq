@@ -22,6 +22,8 @@ var (
 	_ gatehost.SeatPort     = (*Service)(nil)
 	_ gatehost.WaitPort     = (*Service)(nil)
 	_ gatehost.ChatWaitPort = (*Service)(nil)
+	_ gatehost.PairPort     = (*Service)(nil)
+	_ gatehost.LoginPort    = (*Service)(nil)
 )
 
 // gateError is an error of the service that has a code of its own: its text

@@ -11,15 +11,32 @@ import (
 	"ataniq/internal/seatgate"
 )
 
+// PairPort is what the handler needs of the owner channel's service for the
+// seat's pairing call, seat.pair, and nothing else: the control gate's handler
+// ([NewControl]) is made with it, so that it holds no way to a read of the
+// cards. The service is the real one; a test gives a fake.
+type PairPort interface {
+	PairPresent(ctx context.Context, src ownerwire.Source, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error)
+}
+
 // Port is what the handler needs of the owner channel's service: the seat's
 // pairing call and the four reads. The service is the real one; a test gives
 // a fake.
 type Port interface {
-	PairPresent(ctx context.Context, src ownerwire.Source, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error)
+	PairPort
 	List(ctx context.Context) (ownerwire.Listing, error)
 	Show(ctx context.Context, id string) (ownerwire.ShowResult, error)
 	Paths(ctx context.Context, p ownerwire.PageParams) (ownerwire.PathsPage, error)
 	Patch(ctx context.Context, p ownerwire.PageParams) (ownerwire.PatchPage, error)
+}
+
+// LoginPort is what the handler needs of the service for a login from the
+// phone, the two operations seat.login-challenge and seat.login, each with the
+// gate's own values; [NewControl] is made with it and a [PairPort] alone. The
+// service is the real one; a test gives a fake.
+type LoginPort interface {
+	SeatLoginChallenge(ctx context.Context, src ownerwire.Source, g ownerwire.Gate) (ownerwire.SeatLoginChallengeResult, error)
+	SeatLogin(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatLoginParams) (ownerwire.SeatLoginResult, error)
 }
 
 // SeatPort is what the handler needs of the service for a login and a
@@ -27,8 +44,7 @@ type Port interface {
 // with the gate's own values. The service is the real one; a test gives a
 // fake.
 type SeatPort interface {
-	SeatLoginChallenge(ctx context.Context, src ownerwire.Source, g ownerwire.Gate) (ownerwire.SeatLoginChallengeResult, error)
-	SeatLogin(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatLoginParams) (ownerwire.SeatLoginResult, error)
+	LoginPort
 	SeatChallenge(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatChallengeParams) (ownerwire.SeatChallengeResult, error)
 	SeatDecide(ctx context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatDecideParams) (ownerwire.DecideResult, error)
 }
@@ -69,7 +85,8 @@ const (
 	// owner.paths and owner.patch.
 	CapRead = "read"
 	// CapLogin is a login from the phone: seat.login-challenge and
-	// seat.login. Only a handler made with [NewDeciding] serves it.
+	// seat.login. Only a handler made with [NewDeciding] or [NewControl]
+	// serves it.
 	CapLogin = "login"
 	// CapDecide is a decision from the phone: seat.challenge and
 	// seat.decide. Only a handler made with [NewDeciding] serves it.
@@ -106,6 +123,11 @@ func Caps() []string { return []string{CapPair, CapRead} }
 // [NewDeciding] over a service that cannot wait, in a new slice.
 func DecidingCaps() []string { return []string{CapPair, CapRead, CapLogin, CapDecide} }
 
+// ControlCaps returns the capability list of a handler made with
+// [NewControl], pairing and login, in a new slice. It is the whole list of
+// such a handler: [Handler.Caps] gives exactly it.
+func ControlCaps() []string { return []string{CapPair, CapLogin} }
+
 // opCaps maps each operation the handler may serve to its capability.
 var opCaps = map[string]string{
 	ownerwire.OpSeatPair:           CapPair,
@@ -129,19 +151,37 @@ func Operations() []string {
 	return []string{ownerwire.OpSeatPair, ownerwire.OpList, ownerwire.OpShow, ownerwire.OpPaths, ownerwire.OpPatch}
 }
 
+// ControlOperations returns the operations a handler made with [NewControl]
+// serves, in a new slice: seat.pair, seat.login-challenge and seat.login. It
+// serves no other: no read, no decision, no wait, no interview and no chat.
+func ControlOperations() []string {
+	return []string{ownerwire.OpSeatPair, ownerwire.OpSeatLoginChallenge, ownerwire.OpSeatLogin}
+}
+
 // Handler is the [seatgate.Handler] of the daemon's gate. Make one with
-// [New] or [NewDeciding]. It is safe for concurrent use, as the gate needs.
+// [New], [NewDeciding] or [NewControl]. It is safe for concurrent use, as the
+// gate needs.
 type Handler struct {
+	// pair is the service's pairing call, held by every handler. svc is its
+	// reads, nil for a handler made with NewControl, which holds none.
+	pair   PairPort
 	svc    Port
 	pinned func(fingerprint string) bool
 	log    func(format string, a ...any)
 	now    func() time.Time // the clock of the refusal bound
 	bound  bound
-	// seat and gate are a deciding handler's: the service's login and
-	// decision, and the gate's own values handed to them. seat is nil for a
-	// handler made with New.
-	seat SeatPort
-	gate ownerwire.Gate
+	// login is the service's login, held by a deciding handler and a control
+	// handler; seat is the service's login and decision, held by a deciding
+	// handler alone and nil for the others. gate is the gate's own values
+	// handed to them, and gated says the handler holds a gate (a deciding
+	// handler or a control one).
+	login LoginPort
+	seat  SeatPort
+	gate  ownerwire.Gate
+	gated bool
+	// control says the handler was made with NewControl: its capabilities
+	// are exactly ControlCaps, whatever its ports are also.
+	control bool
 	// wait is the service's wait, or nil when it cannot wait (CapWatch is
 	// then not served).
 	wait  WaitPort
@@ -191,7 +231,7 @@ func New(svc Port, pinned func(fingerprint string) bool, log func(format string,
 	if log == nil {
 		log = func(string, ...any) {}
 	}
-	h := &Handler{svc: svc, pinned: pinned, log: log, now: time.Now,
+	h := &Handler{pair: svc, svc: svc, pinned: pinned, log: log, now: time.Now,
 		caps: map[string]bool{CapPair: true, CapRead: true}, counts: map[string]int64{}}
 	if w, ok := svc.(WaitPort); ok {
 		h.wait = w
@@ -221,9 +261,49 @@ func NewDeciding(svc Port, seat SeatPort, g ownerwire.Gate, pinned func(fingerpr
 	if err != nil {
 		return nil, err
 	}
-	h.seat, h.gate = seat, g
+	h.login, h.seat, h.gate, h.gated = seat, seat, g, true
 	h.caps[CapLogin], h.caps[CapDecide] = true, true
 	return h, nil
+}
+
+// NewControl returns the handler of the control gate: it serves seat.pair,
+// seat.login-challenge and seat.login, and nothing else ([ControlOperations],
+// listed as [ControlCaps]). It is made with the pairing call and the login
+// alone, and with the gate's own values g (as for [NewDeciding], and held to
+// their form here: [ownerwire.Gate.Valid]), so it holds no read of the cards
+// and no decision. It never looks at what else its ports are: a port that
+// also is a [Port], a [SeatPort], a [WaitPort], a [ChatWaitPort], a [ChatPort]
+// or a [GenesisPort] gives the handler no capability of it, and each of those
+// operations is unknown-op, before its params are read and without a call on
+// any port. It takes no [Option].
+//
+// As for [NewDeciding], a seat.pair that relays a registration for another
+// relying party than the gate's is refused credential-invalid without the
+// port, and the login operations are handed seatSource and the gate's values,
+// never the decider. pinned, the refusal bound, the log and the codes are as
+// for [New]; every argument but log is required, and an error returns no
+// handler.
+//
+// The control-card operations of the managed control gate are not served
+// here: they come with the control cards' own change, with their params and
+// words.
+func NewControl(pair PairPort, login LoginPort, g ownerwire.Gate, pinned func(fingerprint string) bool, log func(format string, a ...any)) (*Handler, error) {
+	switch {
+	case pair == nil:
+		return nil, errors.New("gatehost: a control handler needs the service's pairing call")
+	case login == nil:
+		return nil, errors.New("gatehost: a control handler needs the service's login")
+	case pinned == nil:
+		return nil, errors.New("gatehost: the pin check is required")
+	case !g.Valid():
+		return nil, errors.New("gatehost: the gate's instance, origin or relying party id is not of its form")
+	}
+	if log == nil {
+		log = func(string, ...any) {}
+	}
+	return &Handler{pair: pair, login: login, gate: g, gated: true, control: true,
+		pinned: pinned, log: log, now: time.Now,
+		caps: map[string]bool{CapPair: true, CapLogin: true}, counts: map[string]int64{}}, nil
 }
 
 // Caps returns the capability list of the handler, for the gate's hello
@@ -231,8 +311,12 @@ func NewDeciding(svc Port, seat SeatPort, g ownerwire.Gate, pinned func(fingerpr
 // [CapWatch] after them when the handler's service can wait, [CapGenesis]
 // when the handler was given the thread store, [CapChat] when it was given
 // the chat port, and [CapWaitChat] last when it offers the extended wait
-// (waitchat.go).
+// (waitchat.go). A handler made with [NewControl] lists [ControlCaps] and
+// nothing else.
 func (h *Handler) Caps() []string {
+	if h.control {
+		return ControlCaps()
+	}
 	caps := Caps()
 	if h.seat != nil {
 		caps = DecidingCaps()
@@ -322,7 +406,7 @@ type outcome struct {
 // capability the handler does not serve is unknown-op, before its params
 // are read.
 func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, params json.RawMessage) outcome {
-	if c, ok := opCaps[op]; !ok || !h.caps[c] {
+	if c, ok := opCaps[op]; !ok || !h.caps[c] || !h.holds(c) {
 		return outcome{code: CodeUnknownOp}
 	}
 	switch op {
@@ -334,10 +418,10 @@ func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, para
 		// A gate with a seat origin registers a credential only for its own
 		// relying party, the one every login and decision is checked
 		// against: the service registers with the id the seat relayed.
-		if h.seat != nil && p.RPID != "" && p.RPID != h.gate.RPID {
+		if h.gated && p.RPID != "" && p.RPID != h.gate.RPID {
 			return outcome{code: CodeCredentialInvalid}
 		}
-		r, err := h.svc.PairPresent(ctx, seatSource(peer), p)
+		r, err := h.pair.PairPresent(ctx, seatSource(peer), p)
 		return answer(r, err, ownerwire.EncodeSeatPairResult)
 	case ownerwire.OpList:
 		if _, ok := decodeParams(params, decodeNothing); !ok {
@@ -370,7 +454,7 @@ func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, para
 		if _, ok := decodeParams(params, decodeNothing); !ok {
 			return outcome{code: CodeBadParams}
 		}
-		r, err := h.seat.SeatLoginChallenge(ctx, seatSource(peer), h.gate)
+		r, err := h.login.SeatLoginChallenge(ctx, seatSource(peer), h.gate)
 		o := answer(r, err, ownerwire.EncodeSeatLoginChallengeResult)
 		o.issued = o.code == ""
 		return o
@@ -381,7 +465,7 @@ func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, para
 		if !ok {
 			return outcome{code: CodeBadParams}
 		}
-		r, err := h.seat.SeatLogin(ctx, seatSource(peer), h.gate, p)
+		r, err := h.login.SeatLogin(ctx, seatSource(peer), h.gate, p)
 		return answer(r, err, ownerwire.EncodeSeatLoginResult)
 	case ownerwire.OpSeatChallenge:
 		p, ok := decodeParams(params, ownerwire.DecodeSeatChallengeParams)
@@ -441,6 +525,30 @@ func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, para
 		return h.serveChat(ctx, params)
 	}
 	return outcome{code: CodeUnknownOp}
+}
+
+// holds says the handler has the port the capability c needs, a second guard
+// behind the capability check: a route never dereferences a port that is not
+// there. It reads the capability and not the operation, so that serve stays
+// the one place the operations are told apart.
+func (h *Handler) holds(c string) bool {
+	switch c {
+	case CapPair:
+		return h.pair != nil
+	case CapRead:
+		return h.svc != nil
+	case CapLogin:
+		return h.login != nil
+	case CapDecide:
+		return h.seat != nil
+	case CapWatch:
+		return h.wait != nil
+	case CapGenesis:
+		return h.genesis != nil
+	case CapChat:
+		return h.chat != nil
+	}
+	return false
 }
 
 // seatSource is the source every call of a seat is handed to the service
