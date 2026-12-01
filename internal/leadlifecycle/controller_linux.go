@@ -113,8 +113,15 @@ type Options struct {
 	// Registry is the durable record. Required. The controller never closes
 	// it.
 	Registry *leadregistry.Registry
-	// Manager manages the units. Required.
+	// Manager manages the units of a scratch registry (version 1 or 2): a
+	// user-scope manager with the legacy unit names. Required for a scratch
+	// registry, and refused (ErrCrossMode) for a managed one.
 	Manager leadunit.Manager
+	// Launcher is how a managed registry (version 3) reaches the root
+	// launcher, through which every unit call goes. Required for a managed
+	// registry, and refused (ErrCrossMode) for a scratch one. The registry's
+	// header version picks the mode; no option does.
+	Launcher Launcher
 	// Clock is the time source; default leadunit.SystemClock. It must be the
 	// same source as the registry's Options.Now: the late-start window is
 	// measured from the time the registry stamped on the launch intent, and
@@ -165,15 +172,18 @@ type Options struct {
 type Controller struct {
 	reg    *leadregistry.Registry
 	mgr    leadunit.Manager
-	clock  leadunit.Clock
-	pre    Preflight
-	holder HolderCommand
-	quiet  Quiesce
-	limits func(role leadrole.Role) *leadunit.Limits
-	poll   time.Duration
-	bound  time.Duration
-	window time.Duration
-	margin time.Duration
+	launch Launcher
+	// managed is the mode of the registry, fixed at New: its header version.
+	managed bool
+	clock   leadunit.Clock
+	pre     Preflight
+	holder  HolderCommand
+	quiet   Quiesce
+	limits  func(role leadrole.Role) *leadunit.Limits
+	poll    time.Duration
+	bound   time.Duration
+	window  time.Duration
+	margin  time.Duration
 
 	mu        sync.Mutex
 	locks     map[leadrole.Role]chan struct{}
@@ -187,8 +197,6 @@ func New(o Options) (*Controller, error) {
 	switch {
 	case o.Registry == nil:
 		return nil, errors.New("leadlifecycle: Options.Registry is required")
-	case o.Manager == nil:
-		return nil, errors.New("leadlifecycle: Options.Manager is required")
 	case o.Preflight == nil:
 		return nil, errors.New("leadlifecycle: Options.Preflight is required")
 	case o.Holder == nil:
@@ -198,8 +206,11 @@ func New(o Options) (*Controller, error) {
 	case o.NoLateStartMargin && o.LateStartMargin != 0:
 		return nil, errors.New("leadlifecycle: Options.NoLateStartMargin and Options.LateStartMargin are both set")
 	}
+	if err := checkMode(o); err != nil {
+		return nil, err
+	}
 	c := &Controller{
-		reg: o.Registry, mgr: o.Manager, clock: o.Clock, pre: o.Preflight,
+		reg: o.Registry, mgr: o.Manager, launch: o.Launcher, managed: o.Registry.Managed(), clock: o.Clock, pre: o.Preflight,
 		holder: o.Holder, quiet: o.Quiesce, limits: o.Limits, poll: o.PollInterval, bound: o.ProofBound,
 		window: o.LateStartWindow, margin: o.LateStartMargin, locks: map[leadrole.Role]chan struct{}{},
 	}

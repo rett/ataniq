@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/leadrole"
 )
@@ -99,7 +100,10 @@ type Registry struct {
 	// launchSeq is the highest launch sequence of a recorded binding.
 	launchSeq uint64
 	// disp is the dispatch index of a managed registry, by role.
-	disp     map[leadrole.Role][]DispatchEntry
+	disp map[leadrole.Role][]DispatchEntry
+	// late holds, per role of a scratch registry, the launches whose start
+	// may still land late (see LateStarts).
+	late     map[leadrole.Role][]assignment.LaunchID
 	seq      uint64
 	prev     [sha256.Size]byte
 	recovery Recovery

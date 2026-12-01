@@ -142,51 +142,45 @@ func TestAdoptionMatchesExactEpochAndIntent(t *testing.T) {
 				r.auditClean()
 			})
 		}
-		// An explicit Stop signals a unit of an older epoch (a start that
-		// landed late); every other impostor it must refuse.
-		if imp.name != "an older epoch" {
-			t.Run("Stop, resolved launch, "+imp.name, func(t *testing.T) {
-				r := newRig(t)
-				role := secondEpoch(r)
-				r.mustStart(role)
-				signals := len(r.signalCalls())
-				r.fake.Crash(unitOf(role))
-				noErr(t, r.fake.AddForeign(unitOf(role), imp.desc(2)))
-				e, err := r.stop(role)
-				isErr(t, err, ErrForeignUnit)
-				isErr(t, err, ErrUnitLoaded)
-				if e.Shown.State != leadregistry.StateUnknown || e.Shown.Reason.Code != "stale-unit" {
-					t.Fatalf("entry %+v", e)
-				}
-				r.signalsSince(signals)
-				r.auditClean()
-			})
-		}
+		t.Run("Stop, resolved launch, "+imp.name, func(t *testing.T) {
+			r := newRig(t)
+			role := secondEpoch(r)
+			r.mustStart(role)
+			signals := len(r.signalCalls())
+			r.fake.Crash(unitOf(role))
+			noErr(t, r.fake.AddForeign(unitOf(role), imp.desc(2)))
+			e, err := r.stop(role)
+			isErr(t, err, ErrForeignUnit)
+			isErr(t, err, ErrUnitLoaded)
+			if e.Shown.State != leadregistry.StateUnknown || e.Shown.Reason.Code != "stale-unit" {
+				t.Fatalf("entry %+v", e)
+			}
+			r.signalsSince(signals)
+			r.auditClean()
+		})
 		// With the launch abandoned there is no recorded invocation to
 		// compare, so only the epoch and intent keep Stop from signalling.
-		if imp.name != "an older epoch" {
-			t.Run("Stop, abandoned launch, "+imp.name, func(t *testing.T) {
-				r := newRig(t)
-				role := secondEpoch(r)
-				signals := len(r.signalCalls())
-				r.fake.DropNextStart(unitOf(role))
-				_, err := r.start(role)
-				isErr(t, err, ErrLaunchUncertain)
-				r.advance(pastTheWindow)
-				rep := r.reconcile()
-				if rr, _ := rep.Find(role); rr.Action != ActionStopped {
-					t.Fatalf("report %+v", rr)
-				}
-				noErr(t, r.fake.AddForeign(unitOf(role), imp.desc(2)))
-				e, err := r.stop(role)
-				isErr(t, err, ErrForeignUnit)
-				if e.Shown.State != leadregistry.StateUnknown || e.Shown.Reason.Code != "stale-unit" {
-					t.Fatalf("entry %+v", e)
-				}
-				r.signalsSince(signals)
-				r.auditClean()
-			})
-		}
+		t.Run("Stop, abandoned launch, "+imp.name, func(t *testing.T) {
+			r := newRig(t)
+			role := secondEpoch(r)
+			signals := len(r.signalCalls())
+			r.fake.DropNextStart(unitOf(role))
+			_, err := r.start(role)
+			isErr(t, err, ErrLaunchUncertain)
+			r.advance(pastTheWindow)
+			rep := r.reconcile()
+			if rr, _ := rep.Find(role); rr.Action != ActionStopped {
+				t.Fatalf("report %+v", rr)
+			}
+			noErr(t, r.fake.AddForeign(unitOf(role), imp.desc(2)))
+			e, err := r.stop(role)
+			isErr(t, err, ErrForeignUnit)
+			if e.Shown.State != leadregistry.StateUnknown || e.Shown.Reason.Code != "stale-unit" {
+				t.Fatalf("entry %+v", e)
+			}
+			r.signalsSince(signals)
+			r.auditClean()
+		})
 		t.Run("Reconcile, resolved launch, "+imp.name, func(t *testing.T) {
 			r := newRig(t)
 			role := secondEpoch(r)

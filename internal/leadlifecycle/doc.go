@@ -3,6 +3,70 @@
 // three other packages: leadregistry, the durable record; leadunit, the
 // manager of one transient unit per role; and leadrole, the role names.
 //
+// # Two modes
+//
+// The registry's header version picks the mode of a [Controller], and no
+// option does. A scratch registry (version 1 or 2) is run through a user-scope
+// [leadunit.Manager] ([Options].Manager) with the legacy unit names, as
+// described below. A managed registry (version 3) is run through the root
+// launcher ([Options].Launcher, the seam of [Launcher] and [LaunchUnits]) with
+// the derived unit names of its dispatch index; it takes no Manager, and a
+// scratch registry takes no Launcher, so [New] refuses either mix with an error
+// that wraps [ErrCrossMode]. This package never imports the launcher client:
+// the composer adapts it with [LauncherFuncs]. In managed mode Stop and
+// Reconcile act on the dispatch index (see below), and Start, StartAt,
+// SettleLaunch, MarkStalled and ClearStalled refuse with [ErrManagedNotBuilt]
+// before anything is read or written: the managed start is the bound start's.
+//
+// # The managed stop
+//
+// Stop of a managed role acts only on the names the registry's dispatch index
+// holds: every open entry of the role (requested or observed) and both entries
+// of its current launch, oldest launch first, a launch's workload before its
+// holder, and for a lead the coordinators with an open entry under one of its
+// launches (a coordinator shown stopped may still hold one). Every unit call
+// goes through the handle bound to that entry's own signed record, so a name
+// the index does not hold cannot be addressed: an ataniq-m2- unit that no entry
+// names, and a unit of a legacy name, get no call and no signal, and the stop
+// never reads a unit's description, epoch, intent or ownership. It never asks
+// the home or the witness and never calls Admit.
+//
+// A name that was never asked of the launcher (bound) needs no call. A name
+// requested with nothing observed is first asked of the launcher: never
+// consumed or never sent is closed never-sent with no fence and no inspection;
+// consumed and sent is fenced, and closed fenced when nothing is loaded (its
+// go-file is gone, so a request still on its way can never run it), or, when
+// the unit is loaded, written observed before any signal. An observed name is
+// inspected: not loaded, its recorded control group is proven empty and the
+// entry written gone; loaded, it must be that name, alone, under the recorded
+// invocation, and then gets SIGTERM, a wait of TermWait, SIGKILL if needed, and
+// the proof (not loaded and the recorded control group empty) before gone is
+// written. A signal always names the recorded invocation. A loaded unit that is
+// not the recorded one (another invocation, a name that is not alone, a refusal
+// of the launcher as unbound) gets no further signal and one more inspection; its
+// entry stays open, so that the launcher keeps refusing a start while a
+// predecessor is open, and the role is shown unknown with the reason
+// unbound-unit. A launcher that stays unavailable for the proof bound leaves the
+// role unknown (stop-unproven). A pending launch intent is settled before the
+// role is stopped: adopted with the observed holder's evidence, or abandoned
+// when its holder closed without a unit. The role is stopped only when every
+// target is closed: the proof of an old launch's name never marks a role
+// stopped while a successor's name is open.
+//
+// # The managed reconcile
+//
+// Reconcile of a managed registry reports and does nothing else. Each role has
+// one line; a role that holds an open entry of the dispatch index lists each
+// name, its stage and what an inspection through its own handle shows (not
+// loaded, loaded and matching what the entry recorded, or unbound). It never
+// signals, fences, observes or starts, asks no consumed question, writes
+// nothing to the registry, acknowledges no cut of the journal and reads no unit
+// description; a launcher that does not answer gives ActionUnavailable for the
+// role. What is open is for an explicit Stop to close, and the launcher keeps
+// refusing a start of the role while it is. A unit that no entry names is not
+// looked for, since the launcher has no operation that lists units, and gets no
+// signal.
+//
 // # What it does
 //
 // A [Controller] has three operations.
@@ -31,8 +95,10 @@
 // and the control group; without it by the bound the role is unknown. Stop
 // never signals a unit that is not ours, and never types into a session. A
 // unit of ours that the record does not name is signalled only when its epoch
-// is older than the registry's: that is a start request that landed late, and
-// epochs only grow, so it cannot be newer work.
+// is older than the registry's and its epoch and intent are a launch the
+// registry recorded and left pending or abandoned: that is a start request that
+// landed late, after its reply was lost. A unit of an older epoch with an intent
+// the registry never recorded is never signalled.
 //
 // Reconcile compares the registry with the manager for every role the daemon
 // runs. It starts nothing and signals nothing, ever. It adopts a running unit
@@ -172,8 +238,10 @@
 //     when the boot changed (the next bullet); a unit that lands afterwards is
 //     stale, is reported by Reconcile, and Reconcile never signals it. An
 //     explicit Stop does: it ends a stale unit of ours that has the
-//     record's epoch and intent or an older epoch, which is the owner's way
-//     out when the window did not hold.
+//     record's epoch and intent, or an older epoch whose launch the registry
+//     recorded and left pending or abandoned, which is the owner's way out when
+//     the window did not hold. A unit of an older epoch with an intent the
+//     registry never recorded gets no signal.
 //   - A launch intent carries the boot identity. Every launch journals the boot
 //     identity the manager reported before the intent
 //     ([leadregistry.Registry.BeginLaunchWith]), and the intent uses it for
@@ -230,9 +298,11 @@
 // one per user by assumption; nothing in this package enforces that (the
 // daemon's own lock is another package's). An explicit Stop of a unit of ours
 // with an older epoch than the registry's, which is how a start request that
-// landed late is ended, therefore assumes one installation: with a second one a
-// running unit of the other installation can look like such a stale unit, and
-// Stop would signal it. The behaviour is as described; it is a limit, not a
+// landed late is ended, signals it only when its epoch and intent are a launch
+// this registry recorded as pending or abandoned. A second installation
+// therefore looks like a stale unit only if its epoch and intent happen to be
+// ones this registry recorded, which random intents make negligible; the
+// description is still not proof of origin, so the behaviour is a limit, not a
 // guard.
 //
 // # Status

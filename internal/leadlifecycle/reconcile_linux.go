@@ -67,7 +67,9 @@ func (r Report) Find(role leadrole.Role) (RoleReport, bool) {
 }
 
 // Reconcile compares the registry with the unit manager for every role and
-// returns what it found. It is called when the daemon starts and may be called
+// returns what it found. This describes the reconcile of a scratch registry; a
+// managed registry (version 3) is reported on through its dispatch index and
+// nothing else is done (see the package documentation and reconcileManaged). It is called when the daemon starts and may be called
 // at any time. It starts nothing and sends no signal, ever.
 //
 // If the registry's Recovery reports that the journal was cut, the first call
@@ -144,6 +146,9 @@ func (r Report) Find(role leadrole.Role) (RoleReport, bool) {
 // context; the report then holds the roles done so far. Each line of the report
 // carries the kind of the role and, for a coordinator, its feature and parent.
 func (c *Controller) Reconcile(ctx context.Context) (Report, error) {
+	if c.managed {
+		return c.reconcileManaged(ctx)
+	}
 	rec := c.reg.Recovery()
 	c.mu.Lock()
 	cut := rec.Cut() && !c.recovered

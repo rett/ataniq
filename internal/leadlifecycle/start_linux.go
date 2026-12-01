@@ -100,6 +100,11 @@ func (c *Controller) StartAt(ctx context.Context, role leadrole.Role, expected l
 }
 
 func (c *Controller) start(ctx context.Context, role leadrole.Role, expected *leadregistry.ProjectVersion) (leadregistry.Entry, error) {
+	if c.managed {
+		// The managed start is the bound start's (bind, then the launcher):
+		// nothing is read, written or asked here.
+		return leadregistry.Entry{}, c.notBuilt("start")
+	}
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
 		return leadregistry.Entry{}, err
