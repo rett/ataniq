@@ -41,8 +41,8 @@ const (
 // It refuses, with an error that names the reason and changes nothing (cfg is
 // untouched, nothing is written, nothing is started), a state that is not a
 // complete Valid one, a nil cfg.Log (the lines must go somewhere), a cfg that
-// already has a banner, a clock at or after the waiver's end and a banner that
-// does not validate. It reads the state it is given and nothing else: the
+// already has a banner, a clock at or after the waiver's end, a banner that
+// does not validate and a log that fails to take either of the two first lines. It reads the state it is given and nothing else: the
 // caller reads the waiver once, at the daemon's start, so that a renewal shows
 // after a restart; it opens no file or socket and starts no process.
 //
@@ -81,10 +81,16 @@ func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), e
 	}
 
 	own := banner.Clone()
-	cfg.DevLaunch = banner.Clone()
 	log := cfg.Log
-	log.Write([]byte(devLaunchPrefix + hostlayout.StartLine() + "\n"))
-	log.Write([]byte(devLaunchLine(*own, reason, now)))
+	// The warning must be on record before the daemon serves the banner: a log
+	// that cannot take the two lines refuses the run, and cfg stays as it was.
+	if _, err := log.Write([]byte(devLaunchPrefix + hostlayout.StartLine() + "\n")); err != nil {
+		return nil, errors.New("devlaunch-banner: the log refused the start line")
+	}
+	if _, err := log.Write([]byte(devLaunchLine(*own, reason, now))); err != nil {
+		return nil, errors.New("devlaunch-banner: the log refused the banner line")
+	}
+	cfg.DevLaunch = banner.Clone()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
