@@ -83,6 +83,19 @@ func shLookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
+// The shell of this run is the one $ATANIQ_TEST_SH names. Reading the
+// variable during a test, after Go has started recording what the tests
+// consult, also puts it in the key of Go's test cache for a run of go test
+// that does not go through scripts/go-tool.sh (which never caches a run
+// with the variable set), so a cached result under one shell does not
+// stand for a run under another.
+func TestTestShellIsTheSetting(t *testing.T) {
+	got, err := testShellFrom(os.Getenv(testShEnv))
+	if err != nil || got != testShPath {
+		t.Errorf("the shell of %s=%q is %q, %v; the tests use %q", testShEnv, os.Getenv(testShEnv), got, err, testShPath)
+	}
+}
+
 func TestTestShellFrom(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "shell")

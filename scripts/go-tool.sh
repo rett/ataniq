@@ -111,6 +111,13 @@ case "${1-}" in
     action=$1
     shift
     select_offline || { echo 'fail: selected Go unavailable or mismatched; run make bootstrap' >&2; exit 1; }
+    # The tests read $ATANIQ_TEST_SH, the shell they run their scripts with,
+    # before Go starts recording what they consult, so Go's test cache does
+    # not tell one shell from another and could replay the result of a run
+    # under another shell. A test run that names a shell is never cached.
+    if [ "$action" = test ] && [ -n "${ATANIQ_TEST_SH:-}" ]; then
+      set -- -count=1 "$@"
+    fi
     exec "$selected" "$action" "$@"
     ;;
   *) echo 'error: unknown tool action' >&2; exit 1 ;;
