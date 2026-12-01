@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -94,6 +95,24 @@ func (m *Manager) call(ctx context.Context, argv []string) (string, error) {
 	return m.run.Run(cctx, argv)
 }
 
+// fileRunner returns the runner as a [FileRunner], or an error wrapping
+// [leadunit.ErrUnavailable] and [ErrNotLaunched] when it cannot hand files to
+// the tool: nothing was started.
+func (m *Manager) fileRunner() (FileRunner, error) {
+	fr, ok := m.run.(FileRunner)
+	if !ok {
+		return nil, fmt.Errorf("%w: %w: the runner cannot hand descriptors to the tool", leadunit.ErrUnavailable, ErrNotLaunched)
+	}
+	return fr, nil
+}
+
+// callFiles is call with files handed to the tool as its descriptors 3 and up.
+func (m *Manager) callFiles(ctx context.Context, fr FileRunner, argv []string, files []*os.File) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
+	return fr.RunFiles(cctx, argv, files)
+}
+
 // validUnitName is [leadunit.ValidateUnitName] and, kept on its own, a refusal
 // of a name that starts with "-". [leadunit.ValidateUnitName] refuses that
 // itself, so the second check cannot fire today; it stays because the name is
@@ -119,6 +138,15 @@ func lost(what string, cause error) error {
 // fixed properties, the description, the working directory, the environment
 // and the command (environment expansion off), then one Inspect. It never
 // retries.
+//
+// A bound spec is started at system scope only, and a spec that is not bound
+// at user scope only; the other combination is refused with an error wrapping
+// [ErrScope] and [leadunit.ErrInvalidSpec] before any tool is run. A bound
+// start adds the account, the slice, the go-file condition and the stdio
+// descriptors (see "Scopes" in the package documentation), and hands the
+// descriptors to busctl through [FileRunner]; a runner that is not one makes it
+// fail, with nothing started, with an error wrapping [leadunit.ErrUnavailable]
+// and [ErrNotLaunched]. The inspection after an accepted job gets no files.
 //
 // A context that is done before the call, an invalid spec, an unreachable
 // manager ([leadunit.ErrUnavailable]) and a refusal because the name is taken
@@ -155,11 +183,27 @@ func (m *Manager) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State
 			return leadunit.State{}, fmt.Errorf("parent: %w", err)
 		}
 	}
+	if err := checkSpecScope(m.scope, spec); err != nil {
+		return leadunit.State{}, err
+	}
 	argv, err := startArgv(m.scope, spec, m.timeout)
 	if err != nil {
 		return leadunit.State{}, err
 	}
-	out, err := m.call(ctx, argv)
+	var out string
+	if spec.Bound == nil {
+		out, err = m.call(ctx, argv)
+	} else {
+		slots, serr := stdioSlots(spec)
+		if serr != nil {
+			return leadunit.State{}, serr
+		}
+		fr, ferr := m.fileRunner()
+		if ferr != nil {
+			return leadunit.State{}, ferr
+		}
+		out, err = m.callFiles(ctx, fr, argv, stdioFiles(slots))
+	}
 	if err != nil {
 		return leadunit.State{}, startFailure(spec.Unit, out, err)
 	}

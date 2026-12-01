@@ -14,27 +14,38 @@ import (
 	"ataniq/internal/leadunit"
 )
 
+// TestStartArgvGolden holds the written-out argv goldens of Start: the user
+// scope's, which never changed, and the system scope's of a bound spec (see
+// bound_fixture_linux_test.go).
 func TestStartArgvGolden(t *testing.T) {
-	got, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"busctl", "--user", "--timeout=5s", "--", "call",
-		"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-		"StartTransientUnit", "ssa(sv)a(sa(sv))", unitName, "fail", "9",
-		"Type", "s", "exec",
-		"CollectMode", "s", "inactive-or-failed",
-		"KillMode", "s", "control-group",
-		"Restart", "s", "no",
-		"TimeoutStopUSec", "t", "2000000",
-		"Description", "s", "ataniq lead epoch=3 intent=intent-7",
-		"WorkingDirectory", "s", "/srv/work",
-		"Environment", "as", "2", "A=1", "PATH=/usr/bin:/bin",
-		"ExecStartEx", "a(sasas)", "1", "/usr/bin/lead", "5", "/usr/bin/lead", "--name", "a b", "$HOME", "%h", "1", "no-env-expand",
-		"0",
-	}
-	mustEqual(t, got, want)
+	t.Run("UserScopeUnchanged", func(t *testing.T) {
+		got, err := startArgv(Scope{}, validSpec(), DefaultTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"busctl", "--user", "--timeout=5s", "--", "call",
+			"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+			"StartTransientUnit", "ssa(sv)a(sa(sv))", unitName, "fail", "9",
+			"Type", "s", "exec",
+			"CollectMode", "s", "inactive-or-failed",
+			"KillMode", "s", "control-group",
+			"Restart", "s", "no",
+			"TimeoutStopUSec", "t", "2000000",
+			"Description", "s", "ataniq lead epoch=3 intent=intent-7",
+			"WorkingDirectory", "s", "/srv/work",
+			"Environment", "as", "2", "A=1", "PATH=/usr/bin:/bin",
+			"ExecStartEx", "a(sasas)", "1", "/usr/bin/lead", "5", "/usr/bin/lead", "--name", "a b", "$HOME", "%h", "1", "no-env-expand",
+			"0",
+		}
+		mustEqual(t, got, want)
+	})
+	t.Run("SeparateUIDs", testSeparateUIDs)
+	t.Run("PrivateHandoff", testPrivateHandoff)
+	t.Run("NoLegacyListeners", testNoLegacyListeners)
+	t.Run("GoFileCondition", testGoFileCondition)
+	t.Run("WorkloadBoundToHolder", testWorkloadBoundToHolder)
+	t.Run("BoundSpecScopeChecked", testBoundSpecScopeChecked)
 }
 
 // Caller text that starts with a dash never reaches a tool as an option: the

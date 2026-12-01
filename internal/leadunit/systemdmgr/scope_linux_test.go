@@ -143,70 +143,48 @@ func TestSystemScope(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("StartArgvGolden", func(t *testing.T) {
-		plain, err := startArgv(SystemScope(), sysSpec(holderUnit, ""), DefaultTimeout)
+		f := newBoundFix(t)
+		wantHolder := f.wantLeadHolderArgv(t)
+		wantWorkload := f.wantLeadWorkloadArgv(t)
+		holder, err := startArgv(SystemScope(), f.leadHolder, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantPlain := []string{
-			"busctl", "--system", "--timeout=5s", "--", "call",
-			"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-			"StartTransientUnit", "ssa(sv)a(sa(sv))", "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service", "fail", "9",
-			"Type", "s", "exec",
-			"CollectMode", "s", "inactive-or-failed",
-			"KillMode", "s", "control-group",
-			"Restart", "s", "no",
-			"TimeoutStopUSec", "t", "2000000",
-			"Description", "s", "ataniq lead epoch=3 intent=intent-7",
-			"WorkingDirectory", "s", "/srv/work",
-			"Environment", "as", "2", "A=1", "PATH=/usr/bin:/bin",
-			"ExecStartEx", "a(sasas)", "1", "/usr/bin/lead", "5", "/usr/bin/lead", "--name", "a b", "$HOME", "%h", "1", "no-env-expand",
-			"0",
-		}
-		mustEqual(t, plain, wantPlain)
-
-		bound, err := startArgv(SystemScope(), sysSpec(workloadUnit, holderUnit), DefaultTimeout)
+		mustEqual(t, holder, wantHolder)
+		workload, err := startArgv(SystemScope(), f.leadWorkload, DefaultTimeout)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantBound := []string{
-			"busctl", "--system", "--timeout=5s", "--", "call",
-			"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-			"StartTransientUnit", "ssa(sv)a(sa(sv))", "ataniq-m2-0123456789abcdef0123456789abcdef-workload.service", "fail", "12",
-			"Type", "s", "exec",
-			"CollectMode", "s", "inactive-or-failed",
-			"KillMode", "s", "control-group",
-			"Restart", "s", "no",
-			"TimeoutStopUSec", "t", "2000000",
-			"BindsTo", "as", "1", "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service",
-			"PartOf", "as", "1", "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service",
-			"After", "as", "1", "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service",
-			"Description", "s", "ataniq lead epoch=3 intent=intent-7",
-			"WorkingDirectory", "s", "/srv/work",
-			"Environment", "as", "2", "A=1", "PATH=/usr/bin:/bin",
-			"ExecStartEx", "a(sasas)", "1", "/usr/bin/lead", "5", "/usr/bin/lead", "--name", "a b", "$HOME", "%h", "1", "no-env-expand",
-			"0",
-		}
-		mustEqual(t, bound, wantBound)
+		mustEqual(t, workload, wantWorkload)
 
-		// Start sends exactly that argv, and nothing before it.
+		// Start sends exactly that argv, with the descriptors of the spec,
+		// and then one inspection: nothing before it, nothing else after.
+		for _, c := range []struct {
+			spec leadunit.Spec
+			want []string
+		}{{f.leadHolder, wantHolder}, {f.leadWorkload, wantWorkload}} {
+			r := newSysRig(t)
+			r.show[c.spec.Unit] = sysShow(sysProps(c.spec.Unit))
+			if _, err := r.m.Start(ctx, c.spec); err != nil {
+				t.Fatal(err)
+			}
+			calls := r.run.recorded()
+			if len(calls) != 2 {
+				t.Fatalf("a start is the call and one inspection: %q", calls)
+			}
+			mustEqual(t, calls[0], c.want)
+			mustEqual(t, calls[1], showArgv(SystemScope(), c.spec.Unit))
+			if fc := r.run.fileCalls(); len(fc) != 1 {
+				t.Fatalf("%d calls with files", len(fc))
+			}
+		}
+
+		// A spec that is not bound is not started at system scope.
 		r := newSysRig(t)
-		if _, err := r.m.Start(ctx, sysSpec(holderUnit, "")); err != nil {
-			t.Fatal(err)
+		if _, err := r.m.Start(ctx, sysSpec(holderUnit, "")); !errors.Is(err, ErrScope) || !errors.Is(err, leadunit.ErrInvalidSpec) {
+			t.Fatalf("%v", err)
 		}
-		calls := r.run.recorded()
-		if len(calls) < 1 {
-			t.Fatal("no call")
-		}
-		mustEqual(t, calls[0], wantPlain)
-		if len(calls) != 2 || calls[1][0] != "systemctl" || calls[1][1] != "--system" {
-			t.Fatalf("a start is the call and one inspection: %q", calls)
-		}
-		r = newSysRig(t)
-		r.show[workloadUnit] = sysShow(sysProps(workloadUnit))
-		if _, err := r.m.Start(ctx, sysSpec(workloadUnit, holderUnit)); err != nil {
-			t.Fatal(err)
-		}
-		mustEqual(t, r.run.recorded()[0], wantBound)
+		r.noCalls()
 	})
 
 	t.Run("ShowArgvGolden", func(t *testing.T) {
@@ -411,7 +389,9 @@ func TestSystemScope(t *testing.T) {
 		u := newSignalRig(t, "321\n")
 		entries = append(entries, entry{u.m, u.run, unitName, validSpec(), u.st, func() { u.setUnit(notFoundProps()) }})
 		s := newSysRig(t)
-		entries = append(entries, entry{s.m, s.run, holderUnit, sysSpec(holderUnit, ""), s.state(), func() { s.set(sysNotFound(holderUnit)) }})
+		bound := newBoundFix(t).leadHolder
+		s.show[bound.Unit] = sysShow(sysProps(bound.Unit))
+		entries = append(entries, entry{s.m, s.run, holderUnit, bound, s.state(), func() { s.set(sysNotFound(holderUnit)) }})
 		for _, e := range entries {
 			e.m.Start(ctx, e.spec)
 			e.m.Inspect(ctx, e.unit)
@@ -502,6 +482,17 @@ func TestSystemScope(t *testing.T) {
 			check("Start", err)
 			_, err = r.m.Start(ctx, sysSpec(workloadUnit, name))
 			check("Start parent", err)
+			// A bound spec carries only the name its tuple derives, so
+			// another name is refused by the spec itself.
+			f := newBoundFix(t)
+			bound := f.leadHolder
+			bound.Unit = name
+			_, err = r.m.Start(ctx, bound)
+			check("Start bound", err)
+			bound = f.leadWorkload
+			bound.Parent = name
+			_, err = r.m.Start(ctx, bound)
+			check("Start bound parent", err)
 			_, err = r.m.Inspect(ctx, name)
 			check("Inspect", err)
 			_, _, err = r.m.InspectSystem(ctx, name)
