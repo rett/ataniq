@@ -160,7 +160,10 @@ func lost(what string, cause error) error {
 // not loaded should wait a short settle time and inspect again before it
 // treats that as final. After an accepted job the state of the unit is
 // returned as it is, including Loaded false for a unit that already ended and
-// was collected.
+// was collected. At system scope that State carries the system fields the
+// inspection read (Names, Transient, FragmentPath, SourcePath, DropInPaths,
+// Slice and User, beside Parent), as every State of [Manager.Inspect] there
+// does, so that the caller can judge it with [leadunit.MatchBound] as it is.
 //
 // The state is read once, right after the job was accepted, and the job
 // completes later: with Type=exec the unit can still be "activating", and what
@@ -236,7 +239,8 @@ func startFailure(unit, out string, err error) error {
 
 // Inspect implements [leadunit.Manager] with one "systemctl --user show" (at
 // system scope, one "systemctl --system show" with the longer property list of
-// [Manager.InspectSystem], whose refusals it shares).
+// [Manager.InspectSystem], whose refusals it shares and whose system fields
+// its State carries).
 //
 // LoadState=not-found (or an empty LoadState with no invocation and no
 // control group) is the positive answer Loaded false, provided the unit is
@@ -253,8 +257,9 @@ func (m *Manager) Inspect(ctx context.Context, unit string) (leadunit.State, err
 }
 
 // InspectSystem is [Manager.Inspect] at system scope with the extended
-// properties it read, parsed by shape. It returns an error wrapping [ErrScope]
-// at user scope and runs nothing.
+// properties it read, parsed by shape. The State carries the same fields
+// (Names, Transient, FragmentPath, SourcePath, DropInPaths, Slice and User).
+// It returns an error wrapping [ErrScope] at user scope and runs nothing.
 //
 // The answer must carry exactly the properties of the user scope and Names,
 // FragmentPath, SourcePath, DropInPaths, Slice and User. The description is
@@ -304,6 +309,7 @@ func (m *Manager) inspect(ctx context.Context, unit string) (leadunit.State, Sys
 		if fields, err = parseSystemFields(unit, st.Loaded, p); err != nil {
 			return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
 		}
+		st = withSystemFields(st, fields)
 	}
 	if st.Loaded && st.ControlGroup != "" {
 		b, found, err := m.k.Lookup(st.ControlGroup)

@@ -142,6 +142,9 @@
 //     syntax only: it does not say that any launch has the name. The user
 //     scope's rule neither requires nor refuses such a name.
 //   - [Manager.InspectSystem] returns the State and the parsed [SystemFields].
+//     Every State of the system scope, the one [Manager.Start] returns after
+//     an accepted job and that of [Manager.Inspect] included, carries those
+//     fields too, so a caller can judge it with leadunit.MatchBound as it is.
 //     An alias (a loaded unit whose Names are not exactly its own name) is
 //     [ErrAlias], and [Manager.Signal] and [Manager.Empty] inherit that refusal
 //     through their inspection. Values are parsed by shape and judged by the
