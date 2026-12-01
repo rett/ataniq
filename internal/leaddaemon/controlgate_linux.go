@@ -24,8 +24,9 @@ import (
 // This file is the gate's side of the desk's control cards (N4, sections 2.3
 // to 2.6, and 4.1), on the managed control gate: the service that raises a
 // card for a window, a renewal, a start or an unlock, withdraws it when the
-// desk's control state moves on, and serves the seat's reads and acts. The
-// decision of a card (the verbs challenge and decide) is not served yet. The
+// desk's control state moves on, serves the seat's reads and acts, and (in
+// controlgate_decide_linux.go) verifies the control challenge with the
+// owner's passkey and commits the decision into package deskcontrol. The
 // seat's side is package seatlink; the route is package gatehost's
 // seat.control.
 //
@@ -840,6 +841,14 @@ func (s *ControlCards) SeatControl(ctx context.Context, src ownerwire.Source, g 
 		var v ownerwire.SeatControlActed
 		v, err = s.act(p)
 		r.Acted = &v
+	case ownerwire.ControlVerbChallenge:
+		var v ownerwire.SeatControlChallenge
+		v, err = s.challenge(src, g, p)
+		r.Challenge = &v
+	case ownerwire.ControlVerbDecide:
+		var v ownerwire.SeatControlDecided
+		v, err = s.decide(src, g, p)
+		r.Decided = &v
 	case ownerwire.ControlVerbNotices:
 		var v ownerwire.SeatControlNotices
 		v = s.readNotices(p.After)
