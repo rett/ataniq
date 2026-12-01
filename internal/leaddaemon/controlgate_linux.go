@@ -113,7 +113,8 @@ type ControlCardsConfig struct {
 	// Counts gives the held and queued sends; nil shows none.
 	Counts ControlCounts
 	// Now is the clock, with a monotonic reading; Rand the source of the
-	// card ids and of the codes of the start and unlock cards.
+	// card ids and of the codes of the start and unlock cards, which the
+	// service reads one call at a time.
 	Now  func() time.Time
 	Rand io.Reader
 	// Log receives one line for what the service did; nil discards it. No
@@ -316,6 +317,9 @@ func NewControlCards(cfg ControlCardsConfig) (*ControlCards, error) {
 		seen[d.Principal.ClientID] = true
 	}
 	cfg.Desks = slices.Clone(cfg.Desks)
+	// The card ids and the coder's codes are drawn by raises that may run at
+	// once; the source is read by one of them at a time.
+	cfg.Rand = &lockedReader{r: cfg.Rand}
 	return &ControlCards{
 		cfg: cfg, coder: controlcard.NewCoder(cfg.Rand),
 		cards: map[string]*heldCard{}, tombs: map[deskcontrol.RequestID]bool{}, peers: map[string]int{},
@@ -408,6 +412,19 @@ func (s *ControlCards) seatKeys() ([]seatkeys.StoredKey, error) {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].PairedAt.After(out[j].PairedAt) })
 	return out, nil
+}
+
+// lockedReader reads its source under a mutex: the service's random source
+// need not be safe for concurrent use.
+type lockedReader struct {
+	mu sync.Mutex
+	r  io.Reader
+}
+
+func (l *lockedReader) Read(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.r.Read(p)
 }
 
 // cardID draws a card id: the prefix and 32 random lower-case hexadecimal

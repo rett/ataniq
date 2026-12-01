@@ -1,9 +1,14 @@
 package leaddaemon
 
 import (
+	"crypto/rand"
+	"io"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/approval/ownerwire"
@@ -242,6 +247,62 @@ func init() {
 			t.Fatal("the renewed window is open after its close")
 		}
 	})
+
+	// The random source is read by one raise at a time: raises of two
+	// desks at once never read it together, so a stateful source such as
+	// the tests' own is safe to hand the service.
+	cgCase("RaisesReadTheSourceInTurn", func(t *testing.T) {
+		r := newCGRig(t)
+		src := &cgOverlapReader{r: rand.Reader}
+		cfg := r.svc.cfg
+		cfg.Rand = src
+		svc, err := NewControlCards(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.svc = svc
+		r.seatUp()
+		connO, _ := r.connect(cgOwner)
+		connT, _ := r.connect(cgOther)
+		infos := []deskcontrol.RequestInfo{r.request(cgOwner, connO, "tools"), r.request(cgOther, connT, "web")}
+		var wg sync.WaitGroup
+		raised := make(chan string, 64)
+		for i := range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range 4 {
+					if ref, err := svc.RaiseRequest(infos[(i+j)%2]); err == nil {
+						raised <- ref.ID
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		close(raised)
+		if src.overlap.Load() {
+			t.Fatal("two raises read the random source at the same time")
+		}
+		if n := len(raised); n != 2 {
+			t.Fatalf("%d cards raised for two requests", n)
+		}
+	})
+}
+
+// cgOverlapReader is a random source that notes two reads at the same time.
+type cgOverlapReader struct {
+	r       io.Reader
+	in      atomic.Int32
+	overlap atomic.Bool
+}
+
+func (o *cgOverlapReader) Read(p []byte) (int, error) {
+	if o.in.Add(1) > 1 {
+		o.overlap.Store(true)
+	}
+	defer o.in.Add(-1)
+	time.Sleep(time.Millisecond)
+	return o.r.Read(p)
 }
 
 // cgRenewingDesk is the desk with a call of before once, at its first read of
