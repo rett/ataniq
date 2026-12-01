@@ -180,8 +180,12 @@ type Handler struct {
 	gate  ownerwire.Gate
 	gated bool
 	// control says the handler was made with NewControl: its capabilities
-	// are exactly ControlCaps, whatever its ports are also.
+	// are exactly ControlCaps, and CapControl when it was given the control
+	// cards, whatever its ports are also.
 	control bool
+	// cards is the daemon's control-card port, or nil (CapControl is then
+	// not served). Only NewControl takes it, with WithControlCards.
+	cards ControlPort
 	// wait is the service's wait, or nil when it cannot wait (CapWatch is
 	// then not served).
 	wait  WaitPort
@@ -284,10 +288,12 @@ func NewDeciding(svc Port, seat SeatPort, g ownerwire.Gate, pinned func(fingerpr
 // for [New]; every argument but log is required, and an error returns no
 // handler.
 //
-// The control-card operations of the managed control gate are not served
-// here: they come with the control cards' own change, with their params and
-// words.
-func NewControl(pair PairPort, login LoginPort, g ownerwire.Gate, pinned func(fingerprint string) bool, log func(format string, a ...any)) (*Handler, error) {
+// The control-card operation of the managed control gate, seat.control, is
+// served only with [WithControlCards], the one [ControlOption]: the handler
+// then serves [ControlCardOperations] and lists [ControlCardCaps], and hands
+// the operation to the port alone (control.go). Without it a control handler
+// serves exactly [ControlOperations], as before.
+func NewControl(pair PairPort, login LoginPort, g ownerwire.Gate, pinned func(fingerprint string) bool, log func(format string, a ...any), opts ...ControlOption) (*Handler, error) {
 	switch {
 	case pair == nil:
 		return nil, errors.New("gatehost: a control handler needs the service's pairing call")
@@ -301,9 +307,13 @@ func NewControl(pair PairPort, login LoginPort, g ownerwire.Gate, pinned func(fi
 	if log == nil {
 		log = func(string, ...any) {}
 	}
-	return &Handler{pair: pair, login: login, gate: g, gated: true, control: true,
+	h := &Handler{pair: pair, login: login, gate: g, gated: true, control: true,
 		pinned: pinned, log: log, now: time.Now,
-		caps: map[string]bool{CapPair: true, CapLogin: true}, counts: map[string]int64{}}, nil
+		caps: map[string]bool{CapPair: true, CapLogin: true}, counts: map[string]int64{}}
+	for _, o := range opts {
+		o(h)
+	}
+	return h, nil
 }
 
 // Caps returns the capability list of the handler, for the gate's hello
@@ -311,10 +321,13 @@ func NewControl(pair PairPort, login LoginPort, g ownerwire.Gate, pinned func(fi
 // [CapWatch] after them when the handler's service can wait, [CapGenesis]
 // when the handler was given the thread store, [CapChat] when it was given
 // the chat port, and [CapWaitChat] last when it offers the extended wait
-// (waitchat.go). A handler made with [NewControl] lists [ControlCaps] and
-// nothing else.
+// (waitchat.go). A handler made with [NewControl] lists [ControlCaps], and
+// [ControlCardCaps] when it was given the control cards, and nothing else.
 func (h *Handler) Caps() []string {
 	if h.control {
+		if h.cards != nil {
+			return ControlCardCaps()
+		}
 		return ControlCaps()
 	}
 	caps := Caps()
@@ -381,7 +394,12 @@ func (h *Handler) Handle(ctx context.Context, peer seatgate.Peer, op string, par
 		return o.out, nil
 	}
 	h.note(o.code)
-	if countedFor(op, o.code) && !h.bound.count(key, h.now()) {
+	counted := countedFor(op, o.code)
+	if o.control {
+		// seat.control counts by its verb (control.go).
+		counted = controlCounted(o.verb, o.code)
+	}
+	if counted && !h.bound.count(key, h.now()) {
 		// Past the bound, by requests admitted before it was reached: the
 		// peer is shut out from here, and the line was or will be written.
 		return nil, seatgate.NewCodedError(o.code)
@@ -400,13 +418,22 @@ type outcome struct {
 	cause error
 	// issued says a challenge was drawn, which the log tells.
 	issued bool
+	// control says the outcome is of a seat.control call that reached its
+	// route, and verb is its verb when the params were read: the refusal
+	// bound counts it by controlCounted.
+	control bool
+	verb    string
 }
 
 // serve runs one request that came from a pinned peer. An operation whose
 // capability the handler does not serve is unknown-op, before its params
 // are read.
 func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, params json.RawMessage) outcome {
-	if c, ok := opCaps[op]; !ok || !h.caps[c] || !h.holds(c) {
+	c, ok := opCaps[op]
+	if !ok {
+		c, ok = controlOpCaps[op]
+	}
+	if !ok || !h.caps[c] || !h.holds(c) {
 		return outcome{code: CodeUnknownOp}
 	}
 	switch op {
@@ -523,6 +550,9 @@ func (h *Handler) serve(ctx context.Context, peer seatgate.Peer, op string, para
 	case ownerwire.OpSeatChat:
 		// The route is in chat.go, and holds the chat port alone.
 		return h.serveChat(ctx, params)
+	case ownerwire.OpSeatControl:
+		// The route is in control.go, and holds the control port alone.
+		return h.serveControl(ctx, seatSource(peer), params)
 	}
 	return outcome{code: CodeUnknownOp}
 }
@@ -547,6 +577,8 @@ func (h *Handler) holds(c string) bool {
 		return h.genesis != nil
 	case CapChat:
 		return h.chat != nil
+	case CapControl:
+		return h.cards != nil
 	}
 	return false
 }
@@ -634,6 +666,9 @@ func (h *Handler) refused(peer seatgate.Peer, op string, o outcome) error {
 // or a fixed word for any other, which a peer chose.
 func (h *Handler) opName(op string) string {
 	if c, ok := opCaps[op]; ok && h.caps[c] {
+		return op
+	}
+	if c, ok := controlOpCaps[op]; ok && h.caps[c] {
 		return op
 	}
 	return "an unknown operation"

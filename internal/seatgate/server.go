@@ -95,6 +95,17 @@ type ServerConfig struct {
 	// in the accept loop, so it must return quickly.
 	AcceptFailed func()
 
+	// Presence, when not nil, is told when a connection is up and when it
+	// ends: with up true once the connection's hello is answered, and with up
+	// false exactly once when that same connection ends, for any reason (the
+	// peer closed it, it fell idle, a write failed, or the server shut down).
+	// A connection whose handshake or hello failed is never told, so every
+	// call with up false follows one with up true for the same connection.
+	// Two connections of one peer are two pairs of calls. It runs in the
+	// connection's own goroutine, so it must return quickly and must not call
+	// back into the server.
+	Presence func(p Peer, up bool)
+
 	// acceptWait, for tests, is given the backoff before the next accept after
 	// a failure and returns the wait to take instead.
 	acceptWait func(time.Duration) time.Duration
@@ -387,6 +398,15 @@ func (s *server) serveConn(raw net.Conn) {
 		}
 	}()
 	defer func() { cancel(); <-graceDone }()
+	// The connection is told down after the loop has finished it, once, and
+	// only when it was told up: its hello was answered.
+	if f := s.cfg.Presence; f != nil {
+		defer func() {
+			if c.helloDone {
+				f(c.peer, false)
+			}
+		}()
+	}
 	go c.reader()
 	c.loop()
 }
@@ -614,6 +634,9 @@ func (c *srvConn) hello(req request) bool {
 	}
 	c.helloDone = true
 	c.reply(response{ID: req.ID, Result: hello{Proto: ProtoMajor, Caps: c.s.cfg.Caps}.encode()})
+	if f := c.s.cfg.Presence; f != nil {
+		f(c.peer, true)
+	}
 	return true
 }
 

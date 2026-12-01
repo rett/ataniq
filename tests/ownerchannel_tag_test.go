@@ -27,7 +27,10 @@ package tests
 //     adapter or the stand-in for the door;
 //  4. with the tag, and with it and the canary tag, every package loads;
 //  5. the tagged builds use no module that the untagged build does not;
-//  6. the workflow names the make target and never the tag.
+//  6. the workflow names the make target and never the tag;
+//  7. the managed closure: without the tag the daemon's command holds the
+//     managed control gate's leaves (the gate handler, the list of keys and
+//     the control card) and still none of the packages of check 3.
 
 import (
 	"bytes"
@@ -76,6 +79,47 @@ var ownerForbiddenDeps = []string{
 	"internal/approval/ownerjournal",
 	"internal/approval/hostadapter",
 	"internal/approval/door/doortest",
+}
+
+// ownerManagedClosureLeaves are the packages the daemon's command depends on
+// without the tag, through the managed control gate (internal/leaddaemon,
+// controlgate_linux.go): its handler, its list of keys and its card. Check 7
+// holds that they are there while ownerForbiddenDeps are not, so the managed
+// path stays in the release build without the owner channel's service,
+// journal or host adapter.
+var ownerManagedClosureLeaves = []string{
+	"internal/approval/gatehost",
+	"internal/approval/seatkeys",
+	"internal/approval/controlcard",
+}
+
+// ownerManagedClosurePackage is the command whose closure check 7 reads.
+const ownerManagedClosurePackage = "./cmd/ataniqd"
+
+// ownerManagedClosureCheck is check (7): the listing, one import path a line
+// (go list -deps of the daemon's command, without the tag), holds every
+// package of ownerManagedClosureLeaves and none under ownerForbiddenDeps.
+func ownerManagedClosureCheck(module, listing string) []string {
+	have := map[string]bool{}
+	var problems []string
+	for _, line := range strings.Split(listing, "\n") {
+		p := strings.TrimSpace(line)
+		if p == "" {
+			continue
+		}
+		have[p] = true
+		for _, forbidden := range ownerForbiddenDeps {
+			if pathIsOrUnder(p, module+"/"+forbidden) {
+				problems = append(problems, fmt.Sprintf("the managed closure holds %s without the tag", p))
+			}
+		}
+	}
+	for _, leaf := range ownerManagedClosureLeaves {
+		if !have[module+"/"+leaf] {
+			problems = append(problems, fmt.Sprintf("the managed closure does not hold %s without the tag", module+"/"+leaf))
+		}
+	}
+	return problems
 }
 
 // ownerMakeTarget is the Makefile target whose recipe may name the tag to run
@@ -726,6 +770,59 @@ func TestOwnerChannelTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, checkOwnerWorkflow(files))
+	})
+
+	t.Run("7_managed_closure", func(t *testing.T) {
+		module := strings.TrimSpace(ownerGoList(t, "", nil, "-m"))
+		listing := ownerGoList(t, "", []string{"-deps"}, ownerManagedClosurePackage)
+		reportCanaryProblems(t, ownerManagedClosureCheck(module, listing))
+	})
+}
+
+func TestOwnerChannelTagManagedClosureCheck(t *testing.T) {
+	const module = "example.test/m"
+	lines := func(pkgs ...string) string {
+		var b strings.Builder
+		for _, p := range pkgs {
+			b.WriteString(module + "/" + p + "\n")
+		}
+		return b.String()
+	}
+	complete := []string{"cmd/ataniqd", "internal/leaddaemon", "internal/approval/gatehost", "internal/approval/seatkeys",
+		"internal/approval/controlcard", "internal/approval/seatauth", "internal/approval/ownerwire", "internal/approval/door"}
+	t.Run("Complete", func(t *testing.T) {
+		if got := ownerManagedClosureCheck(module, "fmt\n"+lines(complete...)); len(got) != 0 {
+			t.Fatalf("want no problem, got %q", got)
+		}
+	})
+	t.Run("MissingLeaf", func(t *testing.T) {
+		for _, leaf := range ownerManagedClosureLeaves {
+			var pkgs []string
+			for _, p := range complete {
+				if p != leaf {
+					pkgs = append(pkgs, p)
+				}
+			}
+			got := ownerManagedClosureCheck(module, lines(pkgs...))
+			if len(got) != 1 || !strings.Contains(got[0], "does not hold "+module+"/"+leaf) {
+				t.Errorf("without %s: %q", leaf, got)
+			}
+		}
+		if got := ownerManagedClosureCheck(module, ""); len(got) != len(ownerManagedClosureLeaves) {
+			t.Errorf("an empty listing: %q", got)
+		}
+	})
+	t.Run("ForbiddenDep", func(t *testing.T) {
+		for _, forbidden := range append(slices.Clone(ownerForbiddenDeps), "internal/approval/hostadapter/sub") {
+			got := ownerManagedClosureCheck(module, lines(append(slices.Clone(complete), forbidden)...))
+			if len(got) != 1 || !strings.Contains(got[0], "holds "+module+"/"+forbidden) {
+				t.Errorf("with %s: %q", forbidden, got)
+			}
+		}
+		// A package that only starts like a forbidden one is not one.
+		if got := ownerManagedClosureCheck(module, lines(append(slices.Clone(complete), "internal/approval/ownerchannelx")...)); len(got) != 0 {
+			t.Errorf("a look-alike: %q", got)
+		}
 	})
 }
 
