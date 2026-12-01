@@ -1471,7 +1471,7 @@ func TestPackInventoryRefusals(t *testing.T) {
 	// Each design case is a separate required input. Removing a tree must
 	// not silently turn its check green.
 	for _, required := range strings.Fields("seat-capability seat-dispatch computed-operations bool-configure capability-mode " +
-		"widening-import both-only desk-hook-on withdraw-body four-calls handler-func unknown-tag other-os nested-module excluded-capability hook-field session-tag plural-operation generic-extension multi-build grid-method unselected-testdata") {
+		"widening-import both-only desk-hook-on withdraw-body four-calls handler-func unknown-tag other-os nested-module excluded-capability hook-field session-tag plural-operation generic-extension multi-build grid-method") {
 		if !slices.ContainsFunc(cases, func(e fs.DirEntry) bool { return e.IsDir() && e.Name() == required }) {
 			t.Errorf("missing refusal fixture %s", required)
 		}
@@ -1529,5 +1529,34 @@ func TestPackInventoryRefusals(t *testing.T) {
 				t.Fatalf("want %q; got %q", strings.TrimSpace(string(want)), problems)
 			}
 		})
+	}
+}
+
+// A candidate declaration in a testdata folder is refused like any other
+// unselected file; only the production-selection check skips testdata. The
+// tree is written here, not kept as a fixture, because the walk skips the
+// fixtures folder and the guards forbid tagged Go files in testdata.
+func TestPackInventoryRefusesTestdataDeclaration(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"go.mod":                     "module inventory.test\n\ngo 1.21\n",
+		"pkg/testdata/helper.go":     "package helper\n\nfunc Handle() {}\n",
+		"pkg/testdata/nothing_go.go": "package helper\n\nfunc Quiet() {}\n",
+	} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, problems, err := checkInventory(dir, canaryGoTool(t), closureTagSets, inventoryInterfaces("inventory.test"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"unselected inventory declaration: pkg/testdata/helper.go: Handle"}
+	if !slices.Equal(problems, want) {
+		t.Fatalf("problems = %q, want %q", problems, want)
 	}
 }
