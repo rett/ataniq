@@ -38,12 +38,14 @@ func (wallClock) Now() time.Time { return time.Now() }
 
 func (wallClock) AfterFunc(d time.Duration, f func()) Timer { return time.AfterFunc(d, f) }
 
-// Config is fixed for one launch intent. Group is the holder's independently
-// verified unit path. Table and Decode belong to the selected build. Decode
+// Config is fixed for one launch intent. Exactly one of Group and Managed is
+// set. Group is the holder's independently verified unit path (the scratch
+// rule). Managed is the managed rule's peer, folder and workload unit. Table and Decode belong to the selected build. Decode
 // is a bounded, in-memory pack operation on complete events only. Its frame
 // aliases the port's read buffer and is valid only for the call.
 type Config struct {
 	Group       string
+	Managed     *Managed
 	Table       hookwire.Table
 	SessionForm agentsession.IDForm
 	Decode      func(pack.HookRow, hookwire.Request, []byte) (agentsession.HookReport, string, error)
@@ -97,7 +99,19 @@ type Port struct {
 }
 
 func New(cfg Config) (*Port, error) {
-	if !withinGroup(cfg.Group, cfg.Group) || cfg.Table == nil || cfg.Decode == nil {
+	if cfg.Managed != nil {
+		if cfg.Group != "" {
+			return nil, errors.New("hookport: both a scratch group and a managed workload")
+		}
+		if err := cfg.Managed.Validate(); err != nil {
+			return nil, err
+		}
+		m := *cfg.Managed
+		cfg.Managed = &m
+	} else if !withinGroup(cfg.Group, cfg.Group) {
+		return nil, errors.New("hookport: missing unit reference or pack decoder")
+	}
+	if cfg.Table == nil || cfg.Decode == nil {
 		return nil, errors.New("hookport: missing unit reference or pack decoder")
 	}
 	binding, err := agentsession.NewHookView(0, cfg.SessionForm)
@@ -218,7 +232,13 @@ func (p *Port) handle(ctx context.Context, c net.Conn, accepted time.Time) {
 }
 
 func (p *Port) exchange(c net.Conn, accepted, end time.Time) string {
-	if err := admit(c, p.cfg.Peers, p.cfg.Group); err != nil {
+	var err error
+	if p.cfg.Managed != nil {
+		err = walk(c, p.cfg.Peers, p.cfg.Managed.rule())
+	} else {
+		err = admit(c, p.cfg.Peers, p.cfg.Group)
+	}
+	if err != nil {
 		return "peer"
 	}
 	first := accepted.Add(firstByte)
