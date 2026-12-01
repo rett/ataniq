@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -319,6 +320,8 @@ func (rg *rig) recordKinds() []string {
 			k += " " + r.Name
 		case *bootEndedRec:
 			k += " " + r.Name
+		case *activationRec:
+			k += " " + strconv.FormatUint(uint64(r.Epoch), 10)
 		}
 		out = append(out, k)
 	}

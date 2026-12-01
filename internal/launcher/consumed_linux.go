@@ -415,6 +415,18 @@ func (c *consumedStore) appendRec(r record, anchor bool) error {
 	return nil
 }
 
+// noteActivation makes the highest accepted activation epoch durable: it appends
+// an activation record, synced and anchored, unless the record already holds
+// exactly this epoch and digest. An epoch that is not higher than the one held
+// is refused by the replay rules, never appended. start-holder calls it before
+// the consumed record of the launch it accepts.
+func (c *consumedStore) noteActivation(epoch uint64, digest string) error {
+	if epoch == c.st.seenEpoch && digest == c.st.seenDigest {
+		return nil
+	}
+	return c.appendRec(&activationRec{Digest: digest, Epoch: frame.Counter(epoch)}, true)
+}
+
 // Close releases the files and the lock.
 func (c *consumedStore) Close() {
 	if c == nil {

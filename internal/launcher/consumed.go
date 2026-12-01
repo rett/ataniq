@@ -37,6 +37,10 @@ const (
 	kindGone      = "gone"
 	kindNeverSent = "never-sent"
 	kindBootEnded = "boot-ended"
+	// kindActivation records the highest activation epoch a start accepted and
+	// the digest of the record that carried it. It is not about a name: only
+	// start-holder appends it, and settle replays it and ignores it.
+	kindActivation = "activation"
 )
 
 // The outcomes of a start call.
@@ -130,14 +134,26 @@ type bootEndedRec struct {
 	Name string `json:"name"`
 }
 
-func (*consumedRec) kind() string  { return kindConsumed }
-func (*sendRec) kind() string      { return kindSend }
-func (*resultRec) kind() string    { return kindResult }
-func (*observedRec) kind() string  { return kindObserved }
-func (*fencedRec) kind() string    { return kindFenced }
-func (*goneRec) kind() string      { return kindGone }
-func (*neverSentRec) kind() string { return kindNeverSent }
-func (*bootEndedRec) kind() string { return kindBootEnded }
+// activationRec is the launcher's highest accepted activation epoch (N6 3.2): the
+// epoch of the managed activation record that a start-holder accepted and its
+// digest, as internal/activation computes it. Its epoch is strictly higher than
+// the one of the activation record before it, so the replayed record can only
+// move the epoch up.
+type activationRec struct {
+	recBase
+	Digest string        `json:"activation_digest"`
+	Epoch  frame.Counter `json:"activation_epoch"`
+}
+
+func (*consumedRec) kind() string   { return kindConsumed }
+func (*sendRec) kind() string       { return kindSend }
+func (*resultRec) kind() string     { return kindResult }
+func (*observedRec) kind() string   { return kindObserved }
+func (*fencedRec) kind() string     { return kindFenced }
+func (*goneRec) kind() string       { return kindGone }
+func (*neverSentRec) kind() string  { return kindNeverSent }
+func (*bootEndedRec) kind() string  { return kindBootEnded }
+func (*activationRec) kind() string { return kindActivation }
 
 // newRecord returns an empty record of the kind.
 func newRecord(kind string) record {
@@ -158,6 +174,8 @@ func newRecord(kind string) record {
 		return &neverSentRec{}
 	case kindBootEnded:
 		return &bootEndedRec{}
+	case kindActivation:
+		return &activationRec{}
 	}
 	return nil
 }
@@ -262,6 +280,11 @@ type consumedState struct {
 	prevHash string
 	launches []*launchInfo
 	names    map[string]*nameInfo
+	// seenEpoch and seenDigest are the last activation record's: the highest
+	// activation epoch a start accepted and the digest that carried it. Zero
+	// and "" while the file holds none.
+	seenEpoch  uint64
+	seenDigest string
 }
 
 func newState(header []byte) (*consumedState, error) {
@@ -379,8 +402,24 @@ func (s *consumedState) acceptKind(r record) (func(), error) {
 		})
 	case *bootEndedRec:
 		return s.close(r.Name, stageBootEnded, func(n *nameInfo) error { return nil })
+	case *activationRec:
+		return s.acceptActivation(r)
 	}
 	return nil, errors.New("not a record")
+}
+
+// acceptActivation checks an activation record: a digest of 64 hex digits and an
+// epoch of at least 1 that is strictly higher than the one before.
+func (s *consumedState) acceptActivation(r *activationRec) (func(), error) {
+	switch {
+	case !isLowerHex(r.Digest, 64):
+		return nil, errors.New("activation_digest is not 64 hex digits")
+	case r.Epoch < 1:
+		return nil, errors.New("activation_epoch is not at least 1")
+	case uint64(r.Epoch) <= s.seenEpoch:
+		return nil, errors.New("activation_epoch is not higher than the one before")
+	}
+	return func() { s.seenEpoch, s.seenDigest = uint64(r.Epoch), r.Digest }, nil
 }
 
 // open returns the name, which must be known and open.
