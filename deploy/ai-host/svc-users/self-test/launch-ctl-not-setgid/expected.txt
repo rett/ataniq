@@ -1,0 +1,4 @@
+finding: LaunchFolderNotRootOwned: /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/ctl has mode 750, not 2750
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

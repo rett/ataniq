@@ -45,6 +45,14 @@ const (
 	CodeBadName     = "bad-name"
 	CodeEmptyFolder = "empty-folder"
 
+	// CodeTaggedBinary is the finding or refusal for a file of bin/ that is
+	// not a release build (see internal/buildtags): its Detail is the one
+	// word that says why, a refused build tag's name, "mark" or "unreadable".
+	// A binary swapped for another between the check of a build and its copy
+	// is caught by the check of the built folder and by the no-AI check at
+	// the switch, which look at the same bytes.
+	CodeTaggedBinary = "tagged-binary"
+
 	// Findings of check about the folder.
 	CodeFolder       = "folder-invalid"
 	CodeEntryLimit   = "entry-limit"
@@ -120,6 +128,8 @@ var reasons = map[string]string{
 	CodeBadName:     "a path is not names of letters, digits and ._@+-, or is too long or too deep for a release archive",
 	CodeEmptyFolder: "a folder other than bin, etc and share is empty",
 
+	CodeTaggedBinary: "a binary was built with a test or development build tag, carries the dev build's mark, or is an executable whose Go build information cannot be read",
+
 	CodeFolder:       "not a real folder named <counter>-<short commit>",
 	CodeEntryLimit:   "too many entries or nested too deep",
 	CodeHardLink:     "a file has more than one link",
@@ -168,8 +178,10 @@ var reasons = map[string]string{
 type Finding struct {
 	Code string
 	Name string // the file or unit it is about, shown only when it passes the name rules
-	// Detail is the operating system's own text of an error ("permission
-	// denied"), for an io-error: fixed words, never a path.
+	// Detail is fixed words, never a path: the operating system's own text
+	// of an error ("permission denied") for an io-error, and for a
+	// tagged-binary the one word that says why (a refused build tag, "mark"
+	// or "unreadable").
 	Detail string
 }
 

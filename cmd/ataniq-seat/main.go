@@ -5,8 +5,9 @@
 //	ataniq-seat (--origin https://HOST | --origin-file PATH) (--socket PATH | --listen 127.0.0.1:PORT)
 //	            [--rpid HOST] [--socket-mode 0660] [--client-addr-header NAME]
 //	            [--identity DIR (--gate HOST:PORT --gate-pin-file PATH | --gate-entry NAME,HOST:PORT,PIN_FILE ...)]
-//	            [--decision-guard DIR] [--notify-socket PATH]
+//	            [--decision-guard DIR] [--notify-socket PATH] [--seat-journal DIR]
 //	ataniq-seat gate-init --identity DIR
+//	ataniq-seat journal-check --seat-journal DIR [--card-sha256 HEX]
 //
 // The origin is the address the reverse proxy serves the app on, https on
 // port 443, and has no default: it comes from --origin or from the first line
@@ -77,6 +78,28 @@
 // notifier and keeps none. Without the flag nothing is told to anyone and
 // nothing changes.
 //
+// --seat-journal names the folder of the seat's own journal, an absolute path
+// in its clean form, and needs the gate link. The journal is the file
+// seat-journal.v1.jsonl in it, append-only, one record to a line, chained by
+// digest: for every control card decision the seat relays, the canonical bytes
+// of the card the phone was shown, their digest, the decision, the assertion's
+// credential id and the time, written and synced before the decision is sent,
+// and the outcome written after; and the seat's own acts on a desk (close,
+// lock, brake off, unlock). It is the seat's record on the authority host,
+// independent of the AI host: for a start card the digest is the card_sha256
+// that the home signs into the launch record. The folder is made with mode
+// 0700 when it is missing (its parent must exist), and the file with mode
+// 0600; a link, a file of another user, a wider mode or a second writer is
+// refused. A torn last line (a crash) is cut and noted; any other damage
+// refuses the journal. Without the flag, or while the journal is unusable,
+// failed or full, the seat relays no control card decision, and says so with
+// the fixed code seat-journal-off, seat-journal-unusable, seat-journal-failed
+// or seat-journal-full; pairing, login, the reading of cards and Qargi
+// decisions go on. The journal holds no signature, no authenticator or client
+// data, no challenge and no host line. "ataniq-seat journal-check
+// --seat-journal DIR [--card-sha256 HEX]" reads it, changes nothing and takes
+// no lock; see its usage.
+//
 // Nothing secret is printed or read from the command line. The pairing code
 // is never printed.
 package main
@@ -106,8 +129,8 @@ import (
 	"ataniq/internal/seatnotice"
 )
 
-const usageLine = "Usage: ataniq-seat (--origin https://HOST | --origin-file PATH) (--socket PATH | --listen LOOPBACK:PORT) [--rpid HOST] [--socket-mode MODE] [--client-addr-header NAME] [--identity DIR (--gate HOST:PORT --gate-pin-file PATH | --gate-entry NAME,HOST:PORT,PIN_FILE ...)] [--decision-guard DIR] [--notify-socket PATH]\n" +
-	"--origin and --origin-file exclude each other; --socket and --listen exclude each other; --socket needs --client-addr-header; --listen takes an IP literal of the loopback range; --gate, --gate-pin-file and --identity go together; --decision-guard is an absolute folder (default " + defaultGuardDir + "); --notify-socket is the absolute path of the separate notifier unit's socket and needs --gate."
+const usageLine = "Usage: ataniq-seat (--origin https://HOST | --origin-file PATH) (--socket PATH | --listen LOOPBACK:PORT) [--rpid HOST] [--socket-mode MODE] [--client-addr-header NAME] [--identity DIR (--gate HOST:PORT --gate-pin-file PATH | --gate-entry NAME,HOST:PORT,PIN_FILE ...)] [--decision-guard DIR] [--notify-socket PATH] [--seat-journal DIR]\n" +
+	"--origin and --origin-file exclude each other; --socket and --listen exclude each other; --socket needs --client-addr-header; --listen takes an IP literal of the loopback range; --gate, --gate-pin-file and --identity go together; --decision-guard is an absolute folder (default " + defaultGuardDir + "); --notify-socket is the absolute path of the separate notifier unit's socket and needs --gate; --seat-journal is the absolute, clean path of the seat journal's folder and needs the gate link (without it no control card decision is relayed)."
 
 const gateInitUsage = "Usage: ataniq-seat gate-init --identity DIR\n" +
 	"Makes the seat's key for the seat gate in DIR and prints its fingerprint; it never overwrites."
@@ -185,6 +208,9 @@ func dispatch(ctx context.Context, args []string, out, errout io.Writer) int {
 	if len(args) > 0 && args[0] == "gate-init" {
 		return gateInit(args[1:], out, errout)
 	}
+	if len(args) > 0 && args[0] == "journal-check" {
+		return journalCheck(args[1:], out, errout)
+	}
 	return run(ctx, args, errout, nil)
 }
 
@@ -239,6 +265,8 @@ type options struct {
 	guardDir string
 	// notifySocket is the notifier unit's socket, empty for no notices.
 	notifySocket string
+	// seatJournal is the folder of the seat journal, empty for none.
+	seatJournal string
 }
 
 // parse reads the flags. On failure it has printed the diagnostic and the
@@ -273,6 +301,7 @@ func parse(args []string, errout io.Writer) (o options, code int, ok bool) {
 	fs.StringVar(&o.identity, "identity", "", "folder of the seat's gate key, made by gate-init")
 	fs.StringVar(&o.guardDir, "decision-guard", defaultGuardDir, "the authority host's state folder, which holds decisions.inhibit")
 	fs.StringVar(&o.notifySocket, "notify-socket", "", "absolute path of the Unix socket of the notifier, a separate unit that sends the push; empty for no notices")
+	fs.StringVar(&o.seatJournal, "seat-journal", "", "absolute folder of the seat journal; without it no control card decision is relayed")
 	fail := func(msg string) (options, int, bool) {
 		fmt.Fprintf(errout, "ataniq-seat: %s\n%s\n", msg, usageLine)
 		return options{}, 2, false
@@ -349,6 +378,14 @@ func parse(args []string, errout io.Writer) (o options, code int, ok bool) {
 		}
 		o.gatePin = pin
 		o.entries = []gateEntry{{address: o.gate, pin: pin}}
+	}
+	if o.seatJournal != "" {
+		if !filepath.IsAbs(o.seatJournal) || filepath.Clean(o.seatJournal) != o.seatJournal {
+			return fail("--seat-journal must be an absolute folder path, in its clean form")
+		}
+		if len(o.entries) == 0 {
+			return fail("--seat-journal needs the gate link: the journal holds the decisions it relays")
+		}
 	}
 	return o, 0, true
 }
@@ -476,6 +513,25 @@ func listen(o options) (net.Listener, error) {
 	return l, err
 }
 
+// openRunJournal opens the seat journal of the folder the flag named, for the
+// run, and logs the one fixed line of the outcome: the count of the control
+// decisions that have no outcome, by count only, or the code and the fixed
+// reason of a refused open. A refused open gives the journal that refuses
+// every control decision; no folder gives none (a nil journal, which refuses
+// them as off). The function it returns closes the journal.
+func openRunJournal(dir string, o journalOptions, logf func(string, ...any)) (*seatJournal, func()) {
+	if dir == "" {
+		return nil, func() {}
+	}
+	j, err := openSeatJournal(dir, o)
+	if err != nil {
+		logf("ataniq-seat: %s: %s\n", codeJournalUnusable, journalReason(err))
+		return unusableJournal(), func() {}
+	}
+	logf("ataniq-seat: the seat journal is open, %d control decisions have no outcome\n", len(j.uncertainSeqs()))
+	return j, func() { j.Close() }
+}
+
 // run serves until ctx ends, then shuts down gracefully. ready, when not nil,
 // is called with the listener's address once it accepts. It returns the exit
 // code.
@@ -493,10 +549,18 @@ func run(ctx context.Context, args []string, errout io.Writer, ready func(net.Ad
 		defer logMu.Unlock()
 		fmt.Fprintf(errout, format, args...)
 	}
-	guard := func(d seatapp.Daemon) seatapp.Daemon {
-		return newGuardedDaemon(d, o.guardDir, func(code string) {
+	// The seat journal is opened once, before anything listens, and shared by
+	// every gate entry: one file, one seq. When its open is refused the seat
+	// still serves everything but the control card decisions.
+	journal, closeJournal := openRunJournal(o.seatJournal, journalOptions{}, logf)
+	defer closeJournal()
+	// guard puts a daemon port behind the guard of the state folder and the
+	// journal's hooks of the gate with the pin.
+	guard := func(d seatapp.Daemon, pin string) seatapp.Daemon {
+		g := newGuardedDaemon(d, o.guardDir, func(code string) {
 			logf("ataniq-seat: a decision was refused, decisions are paused on this host: %s\n", code)
 		})
+		return g.withControlJournal(newControlHook(journal, pin, logf))
 	}
 	var daemon seatapp.Daemon = unwiredDaemon{}
 	var clients []gateConnection
@@ -529,7 +593,7 @@ func run(ctx context.Context, args []string, errout io.Writer, ready func(net.Ad
 			if entry.name == "" {
 				daemon = link
 			} else {
-				gates = append(gates, seatapp.Gate{Name: entry.name, Instance: entry.pin, Daemon: guard(link)})
+				gates = append(gates, seatapp.Gate{Name: entry.name, Instance: entry.pin, Daemon: guard(link, entry.pin)})
 			}
 			if gateLinkHook != nil {
 				gateLinkHook(client)
@@ -537,7 +601,11 @@ func run(ctx context.Context, args []string, errout io.Writer, ready func(net.Ad
 		}
 	}
 	if len(gates) == 0 {
-		daemon = guard(daemon)
+		pin := ""
+		if len(o.entries) > 0 {
+			pin = o.entries[0].pin
+		}
+		daemon = guard(daemon, pin)
 		if daemonHook != nil {
 			daemonHook(daemon)
 		}

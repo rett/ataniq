@@ -213,4 +213,9 @@ type Started struct {
 	// release (so it is not known whether bubblewrap has --bind-fd). The
 	// holder records them with the start.
 	Notes []string
+	// HookPort is the hook port the step hook-port opened, or nil when that
+	// step did not run OK (the holder gave no HookPorts). The holder owns it
+	// from here, as it owns the child: Run has not invalidated it and will
+	// not. After any refusal the port has been invalidated and this is nil.
+	HookPort HookPort
 }

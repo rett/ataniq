@@ -9,18 +9,28 @@ import (
 	"testing"
 )
 
-// The package imports, of this repository, only the owner channel's service,
-// its words and its refusals, and the gate's transport; of the standard
-// library, nothing that opens a socket or a file or runs a program. No file
+// The package imports, of this repository, only the owner channel's words
+// (package ownerwire) and its refusals (package record), and the gate's
+// transport; of the standard library, nothing that opens a socket or a file or
+// runs a program. It imports neither the owner channel's service nor its
+// journal, in any file, tests included: the service's package imports this
+// one (its adapter, gate.go) and the journal is the service's, so a handler
+// that reached either would be a cycle or a second way to the journal. No file
 // carries a build line: the package is untagged, and only tagged code imports
 // it. Its tests may also use the network (the gate on the loopback address),
 // and the console's client for its words.
 func TestImportsAndNoBuildLine(t *testing.T) {
 	allowed := map[string]bool{
-		"ataniq/internal/approval/ownerchannel": true,
-		"ataniq/internal/approval/ownerwire":    true,
-		"ataniq/internal/approval/record":       true,
-		"ataniq/internal/seatgate":              true,
+		"ataniq/internal/approval/ownerwire": true,
+		"ataniq/internal/approval/record":    true,
+		"ataniq/internal/seatgate":           true,
+	}
+	// refused names the packages no file of this one imports, with the
+	// message that says why.
+	const approval = "ataniq/internal/approval/"
+	refused := map[string]string{
+		approval + "ownerchannel": "the owner channel's service imports gatehost: it holds the adapter",
+		approval + "ownerjournal": "the journal is the owner channel's, and the handler reaches the service through its ports only",
 	}
 	testAllowed := map[string]bool{
 		"ataniq/internal/consoleclient": true,
@@ -53,7 +63,9 @@ func TestImportsAndNoBuildLine(t *testing.T) {
 			first, _, _ := strings.Cut(path, "/")
 			switch {
 			case first == "ataniq":
-				if !allowed[path] && !(isTest && testAllowed[path]) {
+				if why, ok := refused[path]; ok {
+					t.Errorf("%s imports %s: %s", name, path, why)
+				} else if !allowed[path] && !(isTest && testAllowed[path]) {
 					t.Errorf("%s imports %s", name, path)
 				}
 			case strings.Contains(first, "."):

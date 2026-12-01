@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatgate"
@@ -31,13 +30,13 @@ var (
 )
 
 // theGate is the gate's own values the deciding handler hands the service.
-var theGate = ownerchannel.Gate{Instance: strings.Repeat("9f", 32), Origin: "https://seat.example", RPID: "seat.example"}
+var theGate = ownerwire.Gate{Instance: strings.Repeat("9f", 32), Origin: "https://seat.example", RPID: "seat.example"}
 
 // seatCall is one call of the seat's operations the fake received.
 type seatCall struct {
 	op     string
-	src    ownerchannel.Source
-	gate   ownerchannel.Gate
+	src    ownerwire.Source
+	gate   ownerwire.Gate
 	login  ownerwire.SeatLoginParams
 	ch     ownerwire.SeatChallengeParams
 	decide ownerwire.SeatDecideParams
@@ -76,28 +75,28 @@ var (
 	anID       = "0123456789abcdef"
 )
 
-func (f *fakeSeat) SeatLoginChallenge(_ context.Context, src ownerchannel.Source, g ownerchannel.Gate) (ownerwire.SeatLoginChallengeResult, error) {
+func (f *fakeSeat) SeatLoginChallenge(_ context.Context, src ownerwire.Source, g ownerwire.Gate) (ownerwire.SeatLoginChallengeResult, error) {
 	if err := f.record(seatCall{op: ownerwire.OpSeatLoginChallenge, src: src, gate: g}); err != nil {
 		return ownerwire.SeatLoginChallengeResult{}, err
 	}
 	return ownerwire.SeatLoginChallengeResult{ChallengeID: anID, Challenge: aChallenge, Nonce: aNonce, ExpiresAt: "2026-11-22T09:05:00Z", Allow: [][]byte{credID}}, nil
 }
 
-func (f *fakeSeat) SeatLogin(_ context.Context, src ownerchannel.Source, g ownerchannel.Gate, p ownerwire.SeatLoginParams) (ownerwire.SeatLoginResult, error) {
+func (f *fakeSeat) SeatLogin(_ context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatLoginParams) (ownerwire.SeatLoginResult, error) {
 	if err := f.record(seatCall{op: ownerwire.OpSeatLogin, src: src, gate: g, login: p}); err != nil {
 		return ownerwire.SeatLoginResult{}, err
 	}
 	return ownerwire.SeatLoginResult{Credential: displayIDOf(credID), CredentialID: credID, Kind: "vault-passkey"}, nil
 }
 
-func (f *fakeSeat) SeatChallenge(_ context.Context, src ownerchannel.Source, g ownerchannel.Gate, p ownerwire.SeatChallengeParams) (ownerwire.SeatChallengeResult, error) {
+func (f *fakeSeat) SeatChallenge(_ context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatChallengeParams) (ownerwire.SeatChallengeResult, error) {
 	if err := f.record(seatCall{op: ownerwire.OpSeatChallenge, src: src, gate: g, ch: p}); err != nil {
 		return ownerwire.SeatChallengeResult{}, err
 	}
 	return ownerwire.SeatChallengeResult{ChallengeID: anID, Challenge: aChallenge, Nonce: aNonce, ExpiresAt: "2026-11-22T09:05:00Z"}, nil
 }
 
-func (f *fakeSeat) SeatDecide(_ context.Context, src ownerchannel.Source, g ownerchannel.Gate, p ownerwire.SeatDecideParams) (ownerwire.DecideResult, error) {
+func (f *fakeSeat) SeatDecide(_ context.Context, src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatDecideParams) (ownerwire.DecideResult, error) {
 	if err := f.record(seatCall{op: ownerwire.OpSeatDecide, src: src, gate: g, decide: p}); err != nil {
 		return ownerwire.DecideResult{}, err
 	}
@@ -213,7 +212,7 @@ func TestNewDecidingNeedsTheSeatOperations(t *testing.T) {
 func TestADecidingHandlerServesLoginAndDecide(t *testing.T) {
 	s := &fakeSeat{}
 	h, lb, _ := newDeciding(t, &fakePort{}, s)
-	want := ownerchannel.Source{Surface: ownerchannel.SurfaceSeat, Session: seatFP[:16]}
+	want := ownerwire.Source{Surface: ownerwire.SurfaceSeat, Session: seatFP[:16]}
 	for _, op := range decidingOps() {
 		out, err := h.Handle(context.Background(), seat, op, seatParams(t, op))
 		if err != nil {
@@ -347,7 +346,7 @@ func TestTheSeatOperationsReadTheirParamsStrictly(t *testing.T) {
 	}
 	// A deny with a sign-off: the envelope is good, and the service judges
 	// the frame after it took the challenge.
-	s := &fakeSeat{err: ownerchannel.ErrSeatParams}
+	s := &fakeSeat{err: svcErrSeatParams}
 	h, _, _ := newDeciding(t, &fakePort{}, s)
 	wrong := `{"challenge_id":"` + anID + `","frame":` + strings.Replace(frame, `"approve"`, `"deny"`, 1) + `,"assertion":` + assertion("", nil) + `}`
 	if _, err := h.Handle(context.Background(), seat, ownerwire.OpSeatDecide, json.RawMessage(wrong)); codeOfErr(err) != CodeBadParams {
@@ -365,22 +364,22 @@ func TestTheSeatErrorsMapToTheirCodes(t *testing.T) {
 		err  error
 		code string
 	}{
-		{ownerchannel.ErrChallengeStale, "challenge-stale"},
-		{ownerchannel.ErrChallengesFull, "challenges-full"},
-		{fmt.Errorf("%w: %w", ownerchannel.ErrAssertionInvalid, errOriginCheck), "assertion-invalid"},
-		{ownerchannel.ErrKeyRevoked, "key-revoked"},
-		{ownerchannel.ErrKindRefused, "kind-refused"},
-		{ownerchannel.ErrKeyUnknown, "key-unknown"},
-		{ownerchannel.ErrKeysUnavailable, "keys-unavailable"},
-		{ownerchannel.ErrSeatParams, "bad-params"},
-		{ownerchannel.ErrNotSeat, "failed"},
+		{svcErrChallengeStale, "challenge-stale"},
+		{svcErrChallengesFull, "challenges-full"},
+		{fmt.Errorf("%w: %w", svcErrAssertionInvalid, errOriginCheck), "assertion-invalid"},
+		{svcErrKeyRevoked, "key-revoked"},
+		{svcErrKindRefused, "kind-refused"},
+		{svcErrKeyUnknown, "key-unknown"},
+		{svcErrKeysUnavailable, "keys-unavailable"},
+		{svcErrSeatParams, "bad-params"},
+		{svcErrNotSeat, "failed"},
 		{&record.Error{Code: record.CodeBindingMismatch, Detail: "marker detail"}, "binding-mismatch"},
 		{&record.Error{Code: record.CodeDecisionInvalid}, "decision-invalid"},
 		{&record.Error{Code: record.CodeApprovalExpired}, "approval-expired"},
 		{&record.Error{Code: record.CodeNotDecider}, "failed"},
 		{&record.Error{Code: record.CodeOwnerAway}, "failed"},
-		{ownerchannel.ErrDoorUnavailable, "door-unavailable"},
-		{ownerchannel.ErrJournalReopened, "journal-reopened"},
+		{svcErrDoorUnavailable, "door-unavailable"},
+		{svcErrJournalReopened, "journal-reopened"},
 		{context.DeadlineExceeded, "deadline-exceeded"},
 		{errors.New("something else"), "failed"},
 	}
@@ -419,22 +418,22 @@ func TestTheBoundCountsTheSeatRefusalsTheContractSays(t *testing.T) {
 	login := []string{ownerwire.OpSeatLoginChallenge, ownerwire.OpSeatLogin}
 	decide := []string{ownerwire.OpSeatChallenge, ownerwire.OpSeatDecide}
 	rows := []row{
-		{login, ownerchannel.ErrChallengeStale, false},
-		{login, fmt.Errorf("%w: %w", ownerchannel.ErrAssertionInvalid, errSignatureCheck), false},
-		{login, ownerchannel.ErrKeyUnknown, false},
-		{login, ownerchannel.ErrKeyRevoked, false},
-		{login, ownerchannel.ErrKindRefused, false},
-		{login, ownerchannel.ErrSeatParams, false},
-		{login, ownerchannel.ErrKeysUnavailable, false},
-		{decide, ownerchannel.ErrChallengeStale, false},
-		{decide, ownerchannel.ErrChallengesFull, false},
-		{decide, ownerchannel.ErrKeyRevoked, false},
-		{decide, ownerchannel.ErrKindRefused, false},
-		{decide, ownerchannel.ErrKeysUnavailable, false},
-		{decide, ownerchannel.ErrDoorUnavailable, false},
-		{decide, ownerchannel.ErrSeatParams, true},
-		{decide, ownerchannel.ErrKeyUnknown, true},
-		{decide, fmt.Errorf("%w: %w", ownerchannel.ErrAssertionInvalid, errUVCheck), true},
+		{login, svcErrChallengeStale, false},
+		{login, fmt.Errorf("%w: %w", svcErrAssertionInvalid, errSignatureCheck), false},
+		{login, svcErrKeyUnknown, false},
+		{login, svcErrKeyRevoked, false},
+		{login, svcErrKindRefused, false},
+		{login, svcErrSeatParams, false},
+		{login, svcErrKeysUnavailable, false},
+		{decide, svcErrChallengeStale, false},
+		{decide, svcErrChallengesFull, false},
+		{decide, svcErrKeyRevoked, false},
+		{decide, svcErrKindRefused, false},
+		{decide, svcErrKeysUnavailable, false},
+		{decide, svcErrDoorUnavailable, false},
+		{decide, svcErrSeatParams, true},
+		{decide, svcErrKeyUnknown, true},
+		{decide, fmt.Errorf("%w: %w", svcErrAssertionInvalid, errUVCheck), true},
 		{decide, &record.Error{Code: record.CodeBindingMismatch}, true},
 		{decide, &record.Error{Code: record.CodeDecisionInvalid}, true},
 		{decide, &record.Error{Code: record.CodeApprovalExpired}, true},
@@ -472,7 +471,7 @@ func TestTheBoundCountsTheSeatRefusalsTheContractSays(t *testing.T) {
 	}
 	// A shut-out peer's login is refused too, without the service, and is
 	// counted as such.
-	s := &fakeSeat{err: ownerchannel.ErrKeyUnknown}
+	s := &fakeSeat{err: svcErrKeyUnknown}
 	d, _, _ := newDeciding(t, &fakePort{}, s)
 	for i := 0; i < RefusalBound; i++ {
 		_, _ = d.Handle(context.Background(), seat, ownerwire.OpSeatDecide, seatParams(t, ownerwire.OpSeatDecide))

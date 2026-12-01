@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatgate"
@@ -123,9 +122,9 @@ func TestAFloodOfRefusalsIsBounded(t *testing.T) {
 // not-pinned, which are of the peer and not of a browser, count.
 func TestRefusedPairingsDoNotShutTheSeatOut(t *testing.T) {
 	for _, e := range []error{
-		ownerchannel.ErrPairRefused, ownerchannel.ErrCredentialInvalid, ownerchannel.ErrNoPairing,
-		ownerchannel.ErrPairingExpired, ownerchannel.ErrPairingOpen, ownerchannel.ErrPairingChanged,
-		ownerchannel.ErrKeyUnknown, ownerchannel.ErrKeyAmbiguous,
+		svcErrPairRefused, svcErrCredentialInvalid, svcErrNoPairing,
+		svcErrPairingExpired, svcErrPairingOpen, svcErrPairingChanged,
+		svcErrKeyUnknown, svcErrKeyAmbiguous,
 		&record.Error{Code: record.CodeRecordInvalid, Detail: "the parameters are not valid for this operation"},
 	} {
 		f := &fakePort{err: e}
@@ -242,9 +241,9 @@ func TestOnlyRefusalsOfWhatThePeerSentCount(t *testing.T) {
 		}
 	}
 	for _, e := range []error{
-		errors.Join(ownerchannel.ErrDoorUnavailable, errors.New("down")),
-		ownerchannel.ErrJournalReopened, ownerchannel.ErrClosed, ownerchannel.ErrStopped,
-		ownerchannel.ErrKeysUnavailable, ownerchannel.ErrKeysFull,
+		errors.Join(svcErrDoorUnavailable, errors.New("down")),
+		svcErrJournalReopened, svcErrClosed, svcErrStopped,
+		svcErrKeysUnavailable, svcErrKeysFull,
 		context.Canceled, context.DeadlineExceeded, errors.New("other"),
 	} {
 		f.mu.Lock()
@@ -278,8 +277,8 @@ func TestEveryCodeIsClassed(t *testing.T) {
 	}
 	load := map[string]bool{ownerwire.CodeWaitFull: true}
 	all := []string{CodeUnknownOp, CodeBadParams, CodeNotPinned}
-	for _, s := range sentinels {
-		all = append(all, s.code)
+	for w := range serviceWords {
+		all = append(all, w)
 	}
 	for c := range passedRefusals {
 		all = append(all, string(c))

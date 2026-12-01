@@ -1,0 +1,1 @@
++ stat l 0 0 777 /usr/lib/ataniq/extra-link

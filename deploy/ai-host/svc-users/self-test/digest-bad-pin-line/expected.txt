@@ -1,0 +1,4 @@
+finding: DigestMismatch: line 9 of the digest file is not in sha256sum form (64 hex digits, two blanks, a name)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

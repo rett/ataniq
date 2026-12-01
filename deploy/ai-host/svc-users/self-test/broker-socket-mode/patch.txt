@@ -1,0 +1,2 @@
+- stat s 0 984 660 /run/ataniq-launcher-sock/broker.sock
++ stat s 0 0 660 /run/ataniq-launcher-sock/broker.sock

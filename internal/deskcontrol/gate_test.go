@@ -96,20 +96,51 @@ func init() {
 
 	n4("NewRejectsMissingParts", func(t *testing.T) {
 		base := newRig(t)
-		good := Config{Now: base.clk.now, Rand: base.d.rand, Directory: base.rows, EndConn: func(Principal, ConnID) {}}
+		good := Config{
+			Now: base.clk.now, Rand: base.d.rand, Directory: base.rows, EndConn: func(Principal, ConnID) {},
+			Home: base.home, Admissions: base.log,
+		}
 		for name, mod := range map[string]func(*Config){
-			"clock":     func(c *Config) { c.Now = nil },
-			"rand":      func(c *Config) { c.Rand = nil },
-			"directory": func(c *Config) { c.Directory = nil },
-			"endconn":   func(c *Config) { c.EndConn = nil },
-			"limit":     func(c *Config) { c.Limits.MaxViewTokens = -1 },
-			"rate":      func(c *Config) { c.Limits.RequestsPerHour = -1 },
+			"clock":      func(c *Config) { c.Now = nil },
+			"rand":       func(c *Config) { c.Rand = nil },
+			"directory":  func(c *Config) { c.Directory = nil },
+			"endconn":    func(c *Config) { c.EndConn = nil },
+			"home":       func(c *Config) { c.Home = nil },
+			"admissions": func(c *Config) { c.Admissions = nil },
+			"limit":      func(c *Config) { c.Limits.MaxViewTokens = -1 },
+			"rate":       func(c *Config) { c.Limits.RequestsPerHour = -1 },
+			"stops":      func(c *Config) { c.Limits.StopsPerMinute = -1 },
+			"commands":   func(c *Config) { c.Limits.MaxCommandIDs = -1 },
 		} {
 			cfg := good
 			mod(&cfg)
 			if _, err := New(cfg); err == nil {
 				t.Errorf("New accepted a config without %s", name)
 			}
+		}
+		if _, err := New(good); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// A config without its home or its admission log is refused, each with
+	// its own error: nothing is admitted without a durable record, and the
+	// home session is part of every admission.
+	n4("NewRejectsMissingHomeOrAdmissions", func(t *testing.T) {
+		base := newRig(t)
+		good := Config{
+			Now: base.clk.now, Rand: base.d.rand, Directory: base.rows, EndConn: func(Principal, ConnID) {},
+			Home: base.home, Admissions: base.log,
+		}
+		noHome := good
+		noHome.Home = nil
+		if _, err := New(noHome); !errors.Is(err, errNilHome) {
+			t.Fatalf("New without Home: %v", err)
+		}
+		noLog := good
+		noLog.Admissions = nil
+		if _, err := New(noLog); !errors.Is(err, errNilAdmissions) {
+			t.Fatalf("New without Admissions: %v", err)
 		}
 		if _, err := New(good); err != nil {
 			t.Fatal(err)

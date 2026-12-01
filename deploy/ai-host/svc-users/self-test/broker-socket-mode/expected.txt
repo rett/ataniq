@@ -1,0 +1,4 @@
+finding: BrokerSocketMode: /run/ataniq-launcher-sock/broker.sock has group root (0), not ataniq-launch (984)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

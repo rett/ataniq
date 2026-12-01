@@ -80,20 +80,25 @@ type State struct {
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now     func() time.Time
-	rand    io.Reader
-	dir     Directory
-	sends   Sends
-	sink    func(Event)
-	endConn func(Principal, ConnID)
-	ops     []Op
-	lim     Limits
-	coder   *controlcard.Coder
+	now        func() time.Time
+	rand       io.Reader
+	dir        Directory
+	sends      Sends
+	sink       func(Event)
+	endConn    func(Principal, ConnID)
+	home       Home
+	admissions AdmissionLog
+	ops        []Op
+	lim        Limits
+	coder      *controlcard.Coder
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
 	after []func()
 	seq   uint64
+	// startLast and interruptLast are the last start request and the last
+	// admitted interrupt of each target, across every principal.
+	startLast, interruptLast map[Target]time.Time
 }
 
 type principal struct {
@@ -112,6 +117,14 @@ type principal struct {
 	requests  []time.Time // window requests, for the hourly cap
 	brakes    []time.Time // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
+
+	// ended says why each of the principal's last windows ended, by epoch, for
+	// the dispatch gate.
+	ended endedEpochs
+
+	stops []time.Time // admitted stops, for the per-minute cap
+	// cmds are the command IDs admitted for the principal, kept in memory.
+	cmds commands
 }
 
 type controlConn struct {
@@ -132,6 +145,13 @@ type window struct {
 	idle     time.Time
 	absolute time.Time
 	effects  int
+	// refusals are the times of the principal's counted refusals under this
+	// window, within the refusal span. A renewal carries them to the window
+	// that replaces this one; a close drops them with the window.
+	refusals []time.Time
+	// dropped says why each target that left the window left it, for the
+	// dispatch gate.
+	dropped map[Target]HoldReason
 }
 
 type request struct {
@@ -159,6 +179,10 @@ func New(cfg Config) (*Desk, error) {
 		return nil, errNilDirectory
 	case cfg.EndConn == nil:
 		return nil, errNilEndConn
+	case cfg.Home == nil:
+		return nil, errNilHome
+	case cfg.Admissions == nil:
+		return nil, errNilAdmissions
 	}
 	lim, err := cfg.Limits.withDefaults()
 	if err != nil {
@@ -170,8 +194,8 @@ func New(cfg Config) (*Desk, error) {
 	}
 	return &Desk{
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
-		endConn: cfg.EndConn, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
-		pr: map[Principal]*principal{},
+		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
+		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
 	}, nil
 }
 
@@ -278,6 +302,7 @@ func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
 	if why == CloseConnection {
 		held = HoldConnectionEnded
 	}
+	ps.ended.put(w.epoch, held)
 	d.hold(ps.p, w.epoch, "", held)
 	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
 	return true

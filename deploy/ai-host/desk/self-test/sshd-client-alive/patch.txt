@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner clientaliveinterval 15
++ sshd ataniq-desk-owner clientaliveinterval 0

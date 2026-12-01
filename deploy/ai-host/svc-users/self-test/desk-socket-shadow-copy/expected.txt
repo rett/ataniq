@@ -1,0 +1,4 @@
+finding: DeskSocketNotFromManager: /run/systemd/system.control/ataniqd-desk.socket is a copy or a link of ataniqd-desk.socket that systemd reads before /etc/systemd/system/ataniqd-desk.socket
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

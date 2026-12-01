@@ -1,0 +1,52 @@
+package hostlayout
+
+// production is the release column of the table. It is in every build,
+// because the dev build's refusals name production paths.
+var production = Layout{
+	LibDir:             "/usr/lib/ataniq",
+	ConfigDir:          "/etc/ataniq",
+	ManagedConfig:      "/etc/ataniq/managed.json",
+	RecordPath:         "/etc/ataniq/managed-activation.json",
+	RecordSigPath:      "/etc/ataniq/managed-activation.json.sig",
+	RecordSignersPath:  "/etc/ataniq/activation-signers",
+	ProductionPinsPath: "",
+	SeatPins:           "/etc/ataniq/seat-pins",
+	Desks:              "/etc/ataniq/desks",
+	RosterAnchor:       "/etc/ataniq/roster-anchor",
+	Ceilings:           "/etc/ataniq/ceilings",
+	RosterDeny:         "/etc/ataniq/roster-deny",
+	LauncherDigests:    "/etc/ataniq/launcher/digests",
+	LauncherInstances:  "/etc/ataniq/launcher/instances",
+	LauncherProjects:   "/etc/ataniq/launcher/projects",
+	LauncherState:      "/var/lib/ataniq-launcher",
+	LauncherRun:        "/run/ataniq-launcher",
+	LauncherSock:       "/run/ataniq-launcher-sock",
+	HomeGate:           "/run/ataniq-home",
+	InstanceRun:        "/run/ataniq",
+	DeskState:          "/var/lib/ataniq-desk",
+	WitnessGuard:       "/var/lib/authority-host",
+
+	DaemonExe:   "ataniqd",
+	HomeExe:     "ataniq-home",
+	LauncherExe: "ataniq-launcher",
+	HolderExe:   "ataniq-holder",
+	WitnessExe:  "ataniq-witness",
+	ProbeExe:    "ataniq-probe",
+	HookExe:     "ataniq-hook",
+	DeskExe:     "ataniq-desk",
+
+	DaemonUser:         "ataniqd",
+	HomeUser:           "ataniq-home",
+	WitnessUser:        "ataniq-witness",
+	HolderUserPrefix:   "ataniq-h",
+	WorkloadUserPrefix: "ataniq-w",
+	DeskUser:           "ataniq-desk-owner",
+
+	HomeGateGroup: "ataniq-homegate",
+	LaunchGroup:   "ataniq-launch",
+	DeskGroup:     "ataniq-desk",
+
+	UnitPrefix:  "ataniq-m2-",
+	SlicePrefix: "ataniq-",
+	WitnessUnit: "ataniq-witness.service",
+}

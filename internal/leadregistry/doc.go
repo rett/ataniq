@@ -141,7 +141,77 @@
 // which an older build refuses as damage, or a value of a known member that
 // an older build refuses, which has the same effect for that record.
 //
+// The managed journal (version 3). A daemon that runs managed leads opens the
+// registry with OpenManaged, and the journal has header version 3: the header
+// names, beside the instance's authority and incarnation, the home's key
+// (home_key_id, the key's OpenSSH fingerprint), the home's ledger (ledger_id)
+// and its launch log (launch_log_id). The caller passes those as HomePins,
+// with the boot's identity; the registry reads no file for them, reads no
+// /proc, starts no process and calls no systemd, and it holds no fixed host
+// path. A journal that names other pins is ErrForeignHome: a re-enrolled home
+// has a new launch log, so it needs a new registry, and the old one stays as
+// evidence.
+//
+// The two modes refuse each other, before anything is written (no header, no
+// cut of an unfinished tail, no record of one, no change of mode): Open
+// refuses a journal of version 3, and OpenManaged one of version 1 or 2, with
+// ErrCrossMode, as do the calls that exist for one mode only on a registry of
+// the other (Define, DefineAt, BeginLaunch and BeginLaunchWith in a managed
+// registry; DefineBound, BeginLaunchBound, RecordDispatch and the queries of the
+// dispatch index in a scratch one). An older daemon refuses version 3 as it
+// refuses any version it does not know, "unsupported format version 3".
+//
+// The registry never leads. In a managed registry it allocates nothing: the
+// intent and the role epoch of a launch are the home's, drawn in its launch
+// log and signed in its record (LaunchBound, the binding). BeginLaunchBound
+// embeds the binding in the launch-begin record, verifies it against the pinned
+// key and takes every member of the launch from it, the unit names included
+// (the holder unit is the intent's UnitName, the workload unit its
+// WorkloadUnit; the role's legacy name is never recorded), and checks that it
+// is this daemon's, this log's, this role's and the next of the role (see
+// there). It decides nothing the home's launch log decides: the shown state,
+// the manager and the profile do not gate it, so that a binding the home
+// signed can always be recorded and its units stopped. DefineBound records the
+// head and ledger checkpoint the daemon read, which may move only forward. The
+// project-home records are not written in version 3 and are damage in it: the
+// home's ledger holds the project's home. A launch whose binding came back too
+// late, or was never sent, is recorded as such by its outcome (expired-unsent,
+// and the reasons never-sent and recovered-from-log of RecordOutcomeWith),
+// and a desk start abandoned because its recheck failed after the home bound
+// it by the outcome abandoned with the reason desk-locked, window-closed or
+// launch-changed (N4 2.6); only version 3 has these.
+//
+// The dispatch index (version 3 only) says, for each launch and each of its
+// two units (holder and workload), how far the daemon's start of the unit got,
+// so that a stop acts on what was sent and on nothing else. The launch-begin
+// opens both entries in stage bound; a dispatch record moves one entry, and
+// only as this table says (anything else is ErrDispatchStage, written never
+// and damage when found):
+//
+//	from                 to                              open after
+//	bound                requested                       yes
+//	requested            refused, never-sent, fenced     no
+//	requested            observed (written once)         yes
+//	observed             gone (the observed invocation)  no
+//	requested, observed  boot-ended (OpenManaged only)   no
+//
+// RecordDispatch returns only when the record is synced, so a caller sends its
+// start after requested is durable, and requested is refused for a binding of
+// another boot (ErrOtherBoot). Nothing else closes an entry: not an outcome
+// (an abandoned launch can still have its unit), not a later launch of the
+// role, not the passing of time, not a reopen in the same boot, and not an
+// inspection that finds nothing (there is no stage for it). OpenManaged ends
+// the boot: after replay and the cut of an unfinished tail it appends one
+// boot-ended record for each open entry whose binding was issued on another
+// boot than the one it was given, and syncs them before it returns; entries
+// still in bound are left as they are. Memory holds every open entry and both
+// entries of each role's current launch; a closed entry of an older launch
+// stays in the journal only. Dispatches and OpenDispatches answer from it, with
+// each entry's binding. A registry of version 1 or 2 never builds or reads the
+// index, and a dispatch record in its journal is damage.
+//
 // This package is provisional and unqualified. Standalone journals use v1.
 // InitInstance migrates a daemon's v1 journal to the instance-bound v2
-// format. Both formats may change before release.
+// format, and never touches one of version 3. The formats may change before
+// release.
 package leadregistry

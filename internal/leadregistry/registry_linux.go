@@ -94,13 +94,19 @@ type Registry struct {
 	homes        map[string]ProjectAssignment
 	foreignHomes map[string]string // most recent foreign home ever recorded per project
 	roles        map[leadrole.Role]Entry
-	seq          uint64
-	prev         [sha256.Size]byte
-	recovery     Recovery
-	now          func() time.Time
-	rand         io.Reader
-	closed       bool
-	broken       error
+	// pins is set for a managed registry (version 3) and only then.
+	pins *HomePins
+	// launchSeq is the highest launch sequence of a recorded binding.
+	launchSeq uint64
+	// disp is the dispatch index of a managed registry, by role.
+	disp     map[leadrole.Role][]DispatchEntry
+	seq      uint64
+	prev     [sha256.Size]byte
+	recovery Recovery
+	now      func() time.Time
+	rand     io.Reader
+	closed   bool
+	broken   error
 }
 
 // Open opens the registry in dir, creating dir (mode 0700) and the journal
@@ -110,12 +116,41 @@ type Registry struct {
 // with ErrCorrupt (a *CorruptError naming the line) for any damage other than
 // an unfinished final line. An unfinished final line is cut off and counted
 // in Recovery.
+//
+// Open reads and writes the registries of scratch mode (versions 1 and 2). A
+// journal of version 3, the managed one, is refused with ErrCrossMode before
+// anything is written; OpenManaged opens it.
 func Open(dir string, opts Options) (*Registry, error) {
 	return open(dir, opts, syncFD)
 }
 
 func open(dir string, opts Options, syncFile func(int) error) (*Registry, error) {
-	r := &Registry{homes: make(map[string]ProjectAssignment), roles: map[leadrole.Role]Entry{}, now: opts.Now, rand: opts.Rand}
+	return openMode(dir, opts, nil, syncFile)
+}
+
+// OpenManaged opens the managed registry (header version 3) in dir, as Open
+// opens a scratch one: the folder and the file are made when missing, the
+// exclusive lock is taken, the journal is replayed and an unfinished tail is
+// cut and journaled. A new or empty journal gets a version 3 header naming
+// the instance of the state root above dir and the home of pins. An existing
+// one must match both: another authority or incarnation is
+// ErrForeignInstance, another home key, ledger or launch log is
+// ErrForeignHome. A state root without an instance is instanceid.ErrMissing,
+// and a journal of version 1 or 2 is ErrCrossMode: both are refused before a
+// byte is written or a file mode is changed. A pin that is empty or malformed
+// is ErrInvalid before anything is created. Every binding the registry
+// records is verified against pins.Key; the registry never allocates a launch
+// in this mode and never decides one (see the package documentation).
+func OpenManaged(dir string, opts Options, pins HomePins) (*Registry, error) {
+	if err := pins.validate(); err != nil {
+		return nil, err
+	}
+	pins = pins.clone()
+	return openMode(dir, opts, &pins, syncFD)
+}
+
+func openMode(dir string, opts Options, pins *HomePins, syncFile func(int) error) (*Registry, error) {
+	r := &Registry{homes: make(map[string]ProjectAssignment), roles: map[leadrole.Role]Entry{}, now: opts.Now, rand: opts.Rand, pins: pins}
 	if r.now == nil {
 		r.now = time.Now
 	}
@@ -127,31 +162,46 @@ func open(dir string, opts Options, syncFile func(int) error) (*Registry, error)
 		return nil, err
 	}
 	defer unix.Close(dirFD)
+	var id instanceid.Identity
+	if pins != nil {
+		// A managed registry has an instance or none: the instance is read
+		// before the journal is opened, so that a refusal leaves no file.
+		if id, err = loadParentInstance(dirFD); err != nil {
+			return nil, err
+		}
+	}
 	f, err := openFile(dirFD, filepath.Join(dir, FileName))
 	if err != nil {
 		return nil, err
 	}
 	r.f = f
-	// Resolve the state root from the locked journal's directory. A standalone
-	// registry with no instance key retains its v1 format.
-	parent, err := unix.Openat(dirFD, "..", unix.O_PATH|dirFlags, 0)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	id, err := instanceid.LoadAt(parent)
-	unix.Close(parent)
-	if err != nil && !errors.Is(err, instanceid.ErrMissing) {
-		f.Close()
-		return nil, err
+	if pins == nil {
+		// Resolve the state root from the locked journal's directory. A
+		// standalone registry with no instance key retains its v1 format.
+		id, err = loadParentInstance(dirFD)
+		if err != nil && !errors.Is(err, instanceid.ErrMissing) {
+			f.Close()
+			return nil, err
+		}
 	}
 	r.binding = id.Binding
-	r.standaloneV1 = opts.standaloneV1 && id.Authority == ""
+	r.standaloneV1 = opts.standaloneV1 && id.Authority == "" && pins == nil
 	if err := r.start(dirFD, syncFile); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return r, nil
+}
+
+// loadParentInstance reads the instance of the state root above the registry
+// folder dirFD.
+func loadParentInstance(dirFD int) (instanceid.Identity, error) {
+	parent, err := unix.Openat(dirFD, "..", unix.O_PATH|dirFlags, 0)
+	if err != nil {
+		return instanceid.Identity{}, err
+	}
+	defer unix.Close(parent)
+	return instanceid.LoadAt(parent)
 }
 
 func syncFD(fd int) error {
@@ -370,8 +420,11 @@ func (r *Registry) start(dirFD int, syncFile func(int) error) error {
 		}
 	}
 	if lines == 0 {
-		line, sum, err := encodeLine(genesis, 0, r.now(), kindHeader, leadrole.Role{},
-			journalHeader(r.binding))
+		header := journalHeader(r.binding)
+		if r.pins != nil {
+			header = managedHeader(r.binding, *r.pins)
+		}
+		line, sum, err := encodeLine(genesis, 0, r.now(), kindHeader, leadrole.Role{}, header)
 		if err != nil {
 			return err
 		}
@@ -385,6 +438,13 @@ func (r *Registry) start(dirFD int, syncFile func(int) error) error {
 		// that sync may keep the cut and lose the record; the cut is then not
 		// reported (see the package documentation).
 		if _, _, err := r.commitRecovered(&recoveredPayload{Lines: 1, Bytes: int64(tail), Offset: offset}); err != nil {
+			return err
+		}
+	}
+	if r.pins != nil {
+		// The units of an earlier boot are gone: the entries of the dispatch
+		// index that were open in it are closed, before the one sync.
+		if err := r.endBoot(); err != nil {
 			return err
 		}
 	}
@@ -462,7 +522,7 @@ func applyRecovery(cur Recovery, rec record) (Recovery, error) {
 
 // replayLine applies the n-th line (1-based, newline removed) of the file.
 func (r *Registry) replayLine(n int, line []byte) error {
-	rec, sum, err := decodeLine(r.prev, uint64(n-1), line)
+	rec, sum, err := decodeLineIn(r.v3(), r.prev, uint64(n-1), line)
 	if err != nil {
 		return &CorruptError{Line: n, Reason: err.Error()}
 	}
@@ -471,7 +531,7 @@ func (r *Registry) replayLine(n int, line []byte) error {
 	}
 	switch {
 	case rec.kind == kindHeader:
-		if err := rec.payload.(*headerPayload).match(r.binding); err != nil {
+		if err := r.matchHeader(rec.payload.(*headerPayload)); err != nil {
 			return err
 		}
 	case rec.kind == kindProjectHome:
@@ -486,6 +546,13 @@ func (r *Registry) replayLine(n int, line []byte) error {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		r.recordAssignment(rec.role.Project(), &p.ProjectAssignment)
+	case rec.kind == kindDispatch:
+		p := rec.payload.(*dispatchPayload)
+		i, err := r.admitDispatch(rec.role, p)
+		if err != nil {
+			return &CorruptError{Line: n, Reason: err.Error()}
+		}
+		r.applyDispatch(rec.role, i, p)
 	case rec.kind == kindRecovered || rec.kind == kindRecoveryAck:
 		next, err := applyRecovery(r.recovery, rec)
 		if err != nil {
@@ -493,7 +560,12 @@ func (r *Registry) replayLine(n int, line []byte) error {
 		}
 		r.recovery = next
 	default:
-		if err := r.checkRecordedAdmission(rec); err != nil {
+		if r.v3() {
+			err = r.admitV3(rec)
+		} else {
+			err = r.checkRecordedAdmission(rec)
+		}
+		if err != nil {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		cur, ok := r.roles[rec.role]
@@ -501,7 +573,7 @@ func (r *Registry) replayLine(n int, line []byte) error {
 		if err != nil {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
-		r.roles[rec.role] = next
+		r.install(rec, next)
 	}
 	r.seq = rec.seq
 	r.prev = sum
@@ -554,7 +626,7 @@ func (r *Registry) prepare(kind string, role leadrole.Role, body payload) (recor
 	if err != nil {
 		return record{}, nil, sum, err
 	}
-	rec, _, err := decodeLine(r.prev, seq, line[:len(line)-1])
+	rec, _, err := decodeLineIn(r.v3(), r.prev, seq, line[:len(line)-1])
 	if err != nil {
 		return record{}, nil, sum, fmt.Errorf("leadregistry: internal: record does not read back: %w", err)
 	}
@@ -610,9 +682,19 @@ func (r *Registry) mutateExpecting(kind string, role leadrole.Role, body payload
 	if err := expected.validate(); err != nil {
 		return Entry{}, err
 	}
+	if mc, ok := body.(modeChecker); ok {
+		if err := mc.checkMode(r.v3()); err != nil {
+			return Entry{}, fmt.Errorf("%w: %v", ErrCrossMode, err)
+		}
+	}
 	rec, line, sum, err := r.prepare(kind, role, body)
 	if err != nil {
 		return Entry{}, err
+	}
+	if r.v3() {
+		if err := r.admitV3(rec); err != nil {
+			return Entry{}, err
+		}
 	}
 	cur, ok := r.roles[role]
 	if expected.set {
@@ -633,7 +715,7 @@ func (r *Registry) mutateExpecting(kind string, role leadrole.Role, body payload
 	if err := r.commit(rec, line, sum); err != nil {
 		return Entry{}, err
 	}
-	r.roles[role] = next
+	r.install(rec, next)
 	return next.clone(), nil
 }
 
@@ -696,6 +778,9 @@ func (r *Registry) existing(role leadrole.Role) (Entry, error) {
 // A profile that sets Pack is refused with ErrInvalid, writing nothing:
 // provider packs are not wired in this build. (A define record that a later
 // build wrote with a pack replays; see BeginLaunch.)
+//
+// A managed registry (version 3) refuses Define and DefineAt with
+// ErrCrossMode: it defines with DefineBound.
 func (r *Registry) Define(role leadrole.Role, manager Manager, requested Requested) (Entry, error) {
 	return r.define(role, manager, requested, nil)
 }
@@ -755,6 +840,10 @@ func (r *Registry) SetDesired(role leadrole.Role, desired Desired) (Entry, error
 // ErrLaunchProfile: it replays, but this build does not launch a profile it
 // cannot read whole. So is a role whose recorded profile names a pack
 // (Requested.Pack): this build does not launch packs.
+//
+// A managed registry (version 3) refuses BeginLaunch and BeginLaunchWith with
+// ErrCrossMode, reading no randomness: it allocates nothing and records the
+// home's signed launch with BeginLaunchBound.
 func (r *Registry) BeginLaunch(role leadrole.Role) (Intent, error) {
 	return r.BeginLaunchWith(role, LaunchOptions{})
 }
@@ -841,7 +930,33 @@ func (r *Registry) RecordOutcome(role leadrole.Role, intentID string, epoch uint
 // *StaleStateError and appends nothing. RecordOutcome is RecordOutcomeAt
 // with NoExpectation.
 func (r *Registry) RecordOutcomeAt(role leadrole.Role, intentID string, epoch uint64, outcome Outcome, unit UnitEvidence, expected Expectation) (Entry, error) {
-	return r.mutateAtState(kindLaunchOutcome, role, epoch, expected, &outcomePayload{IntentID: intentID, Epoch: epoch, Outcome: outcome, Unit: unit})
+	return r.RecordOutcomeWith(role, intentID, epoch, outcome, unit, OutcomeOptions{Expected: expected})
+}
+
+// OutcomeOptions are the optional inputs of RecordOutcomeWith. The zero value
+// is what RecordOutcome uses.
+type OutcomeOptions struct {
+	// Reason says why the outcome was recorded: OutcomeReasonNeverSent,
+	// OutcomeReasonRecoveredFromLog, or a reason of a desk start's failed
+	// recheck (OutcomeReasonDeskLocked, OutcomeReasonWindowClosed,
+	// OutcomeReasonLaunchChanged), which goes with OutcomeAbandoned only. It
+	// is a note of a managed registry only; a registry of version 1 or 2
+	// refuses it with ErrCrossMode. Empty records none.
+	Reason OutcomeReason
+	// Expected is RecordOutcomeAt's expectation of the shown value.
+	Expected Expectation
+}
+
+// RecordOutcomeWith is RecordOutcomeAt with options. In a managed registry
+// the outcome may also be OutcomeExpiredUnsent (a binding that came back past
+// its start window: no unit was started) and carries the reason of the
+// options; both are refused in a registry of version 1 or 2 with ErrCrossMode,
+// writing nothing. The registry does not decide which outcome and which
+// reason belong together, the caller does, with one exception: a reason of a
+// desk start's failed recheck with an outcome other than abandoned is refused
+// with ErrInvalid, writing nothing, and is damage in a journal.
+func (r *Registry) RecordOutcomeWith(role leadrole.Role, intentID string, epoch uint64, outcome Outcome, unit UnitEvidence, opts OutcomeOptions) (Entry, error) {
+	return r.mutateAtState(kindLaunchOutcome, role, epoch, opts.Expected, &outcomePayload{IntentID: intentID, Epoch: epoch, Outcome: outcome, Unit: unit, Reason: opts.Reason})
 }
 
 // StateChange is one change of the shown state.

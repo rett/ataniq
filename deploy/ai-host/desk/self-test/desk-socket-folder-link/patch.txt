@@ -1,0 +1,2 @@
+- stat d 0 983 750 /run/ataniq/0123456789abcdef/desk
++ stat l 0 983 777 /run/ataniq/0123456789abcdef/desk

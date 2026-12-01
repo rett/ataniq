@@ -19,7 +19,7 @@ func init() {
 		wantErr(t, err, ErrTargetNotHeld)
 		_, err = r.d.Authorize(deskP, conn, ref("a", "L2"), OpStop) // the target does not come back
 		wantErr(t, err, ErrTargetNotHeld)
-		if got := r.holdList(); len(got) != 1 || got[0] != (hold{deskP, w.Epoch, "a", HoldTargetChanged}) {
+		if got := r.holdList(); len(got) != 1 || got[0] != (hold{deskP, w.Epoch, "a", HoldLaunchChanged}) {
 			t.Fatalf("holds: %+v", got)
 		}
 		dropped := r.events()[len(r.events())-1]
@@ -39,6 +39,32 @@ func init() {
 		}
 		if got := r.holdList(); len(got) != 3 || got[2] != (hold{deskP, w.Epoch, "", HoldWindowClosed}) {
 			t.Fatalf("holds: %+v", got)
+		}
+	})
+
+	// A launch change and an ownership commit drop a target for different
+	// reasons, and the owner names a different thing again after each: the
+	// sends are held launch-changed for the first, target-changed for the
+	// second.
+	n4("LaunchChangeHoldsLaunchChanged", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"), ref("b", "L1"), ref("c", "L1"))
+		r.d.LaunchChanged("a", "L2")
+		r.d.OwnershipChanged("b")
+		// An ownership commit drops the target whatever its launch, and a launch
+		// change after it finds nothing to drop.
+		r.d.LaunchChanged("b", "L9")
+		want := []hold{
+			{deskP, w.Epoch, "a", HoldLaunchChanged},
+			{deskP, w.Epoch, "b", HoldTargetChanged},
+		}
+		got := r.holdList()
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("holds: %+v, want %+v", got, want)
+		}
+		if HoldLaunchChanged != "launch-changed" || HoldTargetChanged != "target-changed" {
+			t.Fatalf("the words: %q %q", HoldLaunchChanged, HoldTargetChanged)
 		}
 	})
 

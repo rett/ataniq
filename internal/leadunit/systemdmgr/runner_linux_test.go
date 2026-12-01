@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -235,7 +236,7 @@ func TestStartContextEndsMidCallIsALostReplyAfterTheToolEnded(t *testing.T) {
 	time.AfterFunc(100*time.Millisecond, cancel)
 	ts.releaseAfter(400 * time.Millisecond)
 	st, err := m.Start(ctx, validSpec())
-	if !errors.Is(err, leadunit.ErrReplyLost) || st != (leadunit.State{}) {
+	if !errors.Is(err, leadunit.ErrReplyLost) || !reflect.DeepEqual(st, leadunit.State{}) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	if errors.Is(err, leadunit.ErrUnavailable) || errors.Is(err, leadunit.ErrUnitExists) || errors.Is(err, ErrNotLaunched) {

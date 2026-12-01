@@ -1,0 +1,4 @@
+stop: SshdUnavailable: sshd gave no effective settings for ataniq-desk-owner: nothing of its settings can be judged
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account, files, sshd, keys, session, kernel)
+exit: 3

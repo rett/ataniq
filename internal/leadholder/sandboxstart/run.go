@@ -13,7 +13,9 @@
 // outside read and effect, with a real implementation, NewSystem, and a fake in
 // tests) and a [Launcher] (which starts the plan's argument vector and returns
 // the child). Its steps carry the harness's names (steps.go), and a step that
-// fails refuses the start with a *StepError that names it. The order is:
+// fails refuses the start with a *StepError that names it. The one step with no
+// harness name is hook-port, which is holder-only (hookstep.go): it runs only
+// when RunWith is given Options.HookPorts. The order is:
 //
 //	validate-config   the inputs, the profile's own checks, the host
 //	tool-versions     the tools' versions; a bubblewrap too old for --bind-fd
@@ -21,6 +23,7 @@
 //	prepare           the mount points are made (only with Inputs.NoLeadHasRun)
 //	check             the start walk of the bind destinations (assertion 7)
 //	resolv-conf       the resolv.conf derived from the host's, and the bound folder
+//	hook-port         holder-only: the hook port over the holder's seam (skipped without one)
 //	resolve-sources   every bind source with its links evaluated
 //	report-channel    the report FIFO, its reading end opened first
 //	canary            the target of assertion 3
@@ -68,6 +71,14 @@
 // After a failure the child, if it was launched, is stopped (SIGTERM, a wait,
 // SIGKILL, a wait) and reaped through its handle; the FIFO and its folder, the
 // bound folder and the canary are removed or closed; no descriptor is left.
+//
+// # The hook port
+//
+// With Options.HookPorts the step hook-port opens the attempt's hook port over
+// the holder's seam, after resolv-conf and before resolve-sources. A refusal at
+// that step, or at any later one, invalidates the port, once, before the child
+// is stopped and before the channel, the canary and the bound folder are
+// closed. A start that succeeds hands the port to the holder in Started.
 package sandboxstart
 
 import (
@@ -101,6 +112,7 @@ type attempt struct {
 	in     Inputs
 	sys    System
 	launch Launcher
+	opts   Options
 	rec    recorder
 
 	uid, gid   uint32
@@ -134,6 +146,11 @@ type attempt struct {
 	waived  bool
 
 	closed bool
+
+	// hook is the port the step hook-port opened, kept before any check of it.
+	// hookEnded says it was invalidated (or handed over): it is ended once.
+	hook      HookPort
+	hookEnded bool
 }
 
 // stepDef is one step of the sequence.
@@ -159,6 +176,20 @@ type stepDef struct {
 // is left: the child, if one was launched, has been stopped and reaped, and the
 // folders and descriptors of the sequence are gone.
 func Run(ctx context.Context, in Inputs, sys System, launch Launcher) (Started, error) {
+	return RunWith(ctx, in, sys, launch, Options{})
+}
+
+// Options are what the holder passes to RunWith besides the three arguments of
+// Run. The zero value is the start of Run.
+type Options struct {
+	// HookPorts, when set, makes the step hook-port run over it. Without it the
+	// step is recorded skipped and nothing else changes.
+	HookPorts HookPorts
+}
+
+// RunWith is Run with the holder's options: see Run, and hookstep.go for the
+// step the options add.
+func RunWith(ctx context.Context, in Inputs, sys System, launch Launcher, opts Options) (Started, error) {
 	if sys == nil {
 		return Started{}, errors.New("sandboxstart: no system")
 	}
@@ -174,7 +205,7 @@ func Run(ctx context.Context, in Inputs, sys System, launch Launcher) (Started, 
 			return Started{}, fmt.Errorf("sandbox start refused before any step: in canary mode the layout role is %q (the project's lead), not %q", want, clipText(in.LayoutRole))
 		}
 	}
-	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch}
+	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch, opts: opts}
 	return a.execute()
 }
 
@@ -191,6 +222,7 @@ func (a *attempt) execute() (Started, error) {
 		}, a.prepare},
 		{StepCheck, nil, func() error { return a.checkMountPoints(StepCheck) }},
 		{StepResolv, nil, a.resolv},
+		{StepHookPort, a.hookSkip, a.hookPort},
 		{StepResolve, nil, a.resolveSources},
 		{StepChannel, nil, a.openChannel},
 		{StepCanary, nil, a.makeCanary},
@@ -235,6 +267,7 @@ func (a *attempt) execute() (Started, error) {
 		Versions:       a.versions,
 		Notes:          a.notes,
 		Plan:           a.pl,
+		HookPort:       a.hook,
 	}, nil
 }
 
@@ -250,9 +283,14 @@ func waiverText(waived bool) string {
 // abort ends a start that failed at a step: the child is stopped and reaped, the
 // sequence's own files and descriptors are released, and the refusal names the
 // step. A failure of the stop or of the clean-up is added to the reason; it never
-// replaces it.
+// replaces it. The hook port, if one was opened, is invalidated first, before the
+// child is stopped and before anything is closed, so that no peer can act while
+// the attempt is being taken down.
 func (a *attempt) abort(step string, cause error) (Started, error) {
 	err := cause
+	if herr := a.invalidateHook(); herr != nil {
+		err = fmt.Errorf("%w; hook port: %v", err, herr)
+	}
 	if a.child != nil {
 		stopErr := a.stopChild()
 		if stopErr != nil {

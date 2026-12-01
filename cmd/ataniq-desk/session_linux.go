@@ -77,8 +77,9 @@ func readKeys(f *os.File) <-chan keyMsg {
 }
 
 // watchConn reports when the daemon's end of conn is gone. Nothing is
-// expected from the daemon yet (the broker has sent it nothing), so a byte
-// is as much a violation as a close: either ends the session.
+// expected from the daemon after its greeting yet (the broker has sent it
+// nothing), so a byte is as much a violation as a close: either ends the
+// session.
 func watchConn(conn net.Conn) <-chan error {
 	ch := make(chan error, 1)
 	go func() {

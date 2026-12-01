@@ -51,6 +51,8 @@ var canaryAllowedPaths = []string{
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
 	"cmd/ataniq-hook/",
+	// The never-paired file of the dev launch tag names this tag only to fail the pairing.
+	"internal/hostlayout/devlaunch_conflict.go",
 }
 
 // Task 44 exercises the tagged renderer against the registered packs. Retire

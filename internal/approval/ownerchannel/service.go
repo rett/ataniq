@@ -11,26 +11,27 @@ import (
 	"ataniq/internal/approval/ownerjournal"
 	"ataniq/internal/approval/presence"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatauth"
 )
 
 // The errors of the service that are not refusals, found with errors.Is. A
 // refusal is a [*record.Error] with one of the design's codes.
 var (
 	// ErrClosed says the service was closed.
-	ErrClosed = errors.New("ownerchannel: the service is closed")
+	ErrClosed = gateErr("ownerchannel: the service is closed")
 	// ErrStopped says the service stopped at an injected fault, or after
 	// the journal could not be reopened. Every later call is refused; a
 	// new service on the same journal and door takes over.
-	ErrStopped = errors.New("ownerchannel: the service stopped")
+	ErrStopped = gateErr("ownerchannel: the service stopped")
 	// ErrJournalReopened says a write to the journal may or may not have
 	// been made. The service closed the journal, opened it again and
 	// finished what the journal says was under way, so nothing is lost or
 	// done twice, but it cannot say whether this call's own entry was
 	// written. The caller asks the owner to look at the card again.
-	ErrJournalReopened = errors.New("ownerchannel: the journal was reopened after a write that may not have been made; look at the card again")
+	ErrJournalReopened = gateErr("ownerchannel: the journal was reopened after a write that may not have been made; look at the card again")
 	// ErrDoorUnavailable says the door could not be reached. The decision
 	// is journaled and is handed over again at the next restart or tick.
-	ErrDoorUnavailable = errors.New("ownerchannel: the door could not be reached")
+	ErrDoorUnavailable = gateErr("ownerchannel: the door could not be reached")
 )
 
 // The largest number of presence trackers kept, one for each surface and
@@ -65,24 +66,18 @@ type Service struct {
 	// concurrent use.
 	tmu sync.Mutex
 	// pmu serialises the pairing operations and everything that changes the
-	// list of keys; pr is the one pairing, in memory, which pmu guards.
+	// list of keys. The one pairing, in memory, is the Auth's, which has its
+	// own lock for it, taken after this one.
 	pmu sync.Mutex
-	pr  pairing
-	// seat holds the outstanding challenges of the seat gate, in memory: a
-	// restart drops them.
-	seat *challengeStore
+	// auth is the seat's authentication (package seatauth): the store of the
+	// seat gate's outstanding challenges, the memory of the sign counters and
+	// the lookups of a key, in memory, so a restart drops them. The service
+	// keeps one, for the login and the decision both, so that their counters
+	// are compared in turn. Its own locks are taken after dmu and pmu, and
+	// nothing it calls out to takes a lock of the service.
+	auth *seatauth.Auth
 	// slot holds the one verification that may run at a time.
 	slot chan struct{}
-	// cmu makes the compare and the raise of a sign counter one step, so
-	// that verifications at once are compared in turn (see
-	// [Service.verified]). It guards counters and roomTold: by display id,
-	// the highest counter a verified assertion reported while the service
-	// ran, and the keys whose counter the list had no room left to keep,
-	// which the desk was told of. Both are in memory only. No code that
-	// holds cmu takes another lock of the service.
-	cmu      sync.Mutex
-	counters map[string]uint32
-	roomTold map[string]bool
 
 	wg   sync.WaitGroup
 	dead atomic.Bool
@@ -187,8 +182,14 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 	}
 	s.store = &pokeJournal{Journal: cfg.Journal, poke: s.poke}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.initPairing()
-	s.seat = newChallengeStore(cfg.ChallengeRand, cfg.SeatLog)
+	a, err := seatauth.New(seatauth.Config{
+		Keys: cfg.Keys, KindPolicy: cfg.KindPolicy, PairRand: cfg.PairRand, ChallengeRand: cfg.ChallengeRand,
+		Now: s.nowBoth, SeatLog: cfg.SeatLog, Notice: s.notice, NoticeAbout: s.noticeAbout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.auth = a
 	// A door that cannot be reached now does not stop the service: the next
 	// tick takes up what it could not.
 	if err := s.Tick(ctx); err != nil && !errors.Is(err, ErrDoorUnavailable) {

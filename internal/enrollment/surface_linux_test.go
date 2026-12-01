@@ -19,15 +19,18 @@ import (
 // Include the field types so an existing name cannot become a function.
 // Methods are the effective method sets, including promoted methods.
 var admittedSurface = map[string]string{
-	"const": "Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidRestart LaunchHeadBehind LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged Retired StageOtherSession Truncated Unknown Unreachable",
-	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart Action",
-	"type":  "AdvanceReceipt Binding Error Fault FileRoot Identity LedgerStore Prepared Reason Restart Restarted Store",
+	"const": "Busy Capacity CapReached ClassMismatch ClaimUncertain Closed Corrupt EnrollmentFailed EpochExhausted Fork HoldUnacknowledged HomeAhead HomeBehind IdentityMismatch Insecure Interrupted InvalidLaunch InvalidRestart LaunchHeadBehind LaunchHeadMissing LaunchLogAhead LaunchLogBehind LaunchLogCorrupt LaunchLogFork LaunchLogMissing LeaseLive LeaseTooShort Legacy MissingHeader NoticeNotReady Occupied PolicyOff ReclaimsChanged RequestConflict Retired StageOtherSession Truncated Unknown Unreachable WitnessFenced WitnessStale",
+	"func":  "AppendAndAdvance DecodeBinding EncodeBinding ReadBinding ValidateBinding WriteBinding DecodePrepared EncodePrepared Enroll Finalize Prepare ResumePrepared Start Submit WritePrepared WriteReceipt FormatArchiveHead WriteHeadArchive ReadLocalStatus PendingForRestart StartRestart StartWithLaunchLog Action",
+	"type":  "AdvanceReceipt Binding Clock Error Fault FileRoot Identity IssueFunc IssueView LaunchLog LaunchReader LaunchRequest LedgerStore Prepared Reason Restart Restarted Store WitnessRead",
 
 	"method *Prepared":       "UnmarshalJSON",
 	"method *Error":          "Error Unwrap",
+	"method Clock":           "Boottime Realtime",
 	"method Fault":           "After",
+	"method LaunchReader":    "Head Latest",
+	"method *launchView":     "Head Latest",
 	"method stagedSubmitter": "SubmitAdvance",
-	"method *Store":          "Close LastReceipt Ledger RetryAdvance Restarted Shutdown",
+	"method *Store":          "BindLaunch Close LastReceipt LastWitnessView LatestLaunches LaunchesSince LaunchHead Ledger LookupLaunch RetryAdvance Restarted Shutdown WitnessView",
 
 	"field AdvanceReceipt ataniq/internal/checkpoint.ID":             "ID",
 	"field AdvanceReceipt ataniq/internal/checkpoint.Receipt":        "Receipt",
@@ -54,6 +57,14 @@ var admittedSurface = map[string]string{
 	"field Error error":                                              "Err",
 	"field FileRoot string":                                          "Path",
 	"field Identity uint64":                                          "LedgerDevice LedgerInode RootDevice RootInode",
+	"field IssueView ataniq/internal/assignment.Ledger":              "Ledger",
+	"field IssueView WitnessRead":                                    "Witness",
+	"field IssueView LaunchReader":                                   "Launches",
+	"field LaunchRequest string":                                     "ID",
+	"field LaunchRequest []byte":                                     "Body",
+	"field LaunchLog string":                                         "BindingDir",
+	"field LaunchLog crypto/ed25519.PrivateKey":                      "HomeKey",
+	"field LaunchLog Clock":                                          "Clock",
 	"field Restart string":                                           "BootID",
 	"field Restart ataniq/internal/checkpoint.Process":               "Process",
 	"field Restart ataniq/internal/checkpoint.LaunchHead":            "Launch",
@@ -61,6 +72,10 @@ var admittedSurface = map[string]string{
 	"field Restart func(ctx context.Context, d time.Duration) error": "Sleep",
 	"field Restarted *AdvanceReceipt":                                "Resumed",
 	"field Restarted *ataniq/internal/checkpoint.Receipt":            "Reclaim",
+	"field WitnessRead ataniq/internal/checkpoint.View":              "View",
+	"field WitnessRead ataniq/internal/checkpoint.ID":                "Challenge",
+	"field WitnessRead uint64":                                       "SentBoottimeNS SentRealtimeNS",
+	"field WitnessRead string":                                       "FreshReceiptDigest",
 	"field staged []byte":                                            "Intent Proof Record",
 	"field staged crypto/ed25519.PublicKey":                          "Session",
 }

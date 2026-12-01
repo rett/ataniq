@@ -1,0 +1,1 @@
++ stat d 988 987 2750 /run/ataniq/0123456789abcdef/hook/evil

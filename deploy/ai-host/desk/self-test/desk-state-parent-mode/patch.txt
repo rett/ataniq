@@ -1,0 +1,2 @@
+- stat d 0 0 755 /var/lib/ataniq-desk
++ stat d 0 0 777 /var/lib/ataniq-desk

@@ -1,0 +1,441 @@
+//go:build linux && ataniq_devlaunch
+
+package hostlayout
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// root makes a temporary tree and returns its folder and a read-only view.
+func root(t *testing.T) (string, fs.FS) {
+	t.Helper()
+	dir := t.TempDir()
+	return dir, os.DirFS(dir)
+}
+
+// put writes a file, with its folders, under dir.
+func put(t *testing.T, dir, name, content string) {
+	t.Helper()
+	full := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantRefusal requires err to be a Refusal with this code and marker.
+func wantRefusal(t *testing.T, err error, code, marker string) *Refusal {
+	t.Helper()
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("err = %v, want a *Refusal with code %q and marker %q", err, code, marker)
+	}
+	if r.Code != code || (marker != "" && r.Marker != marker) {
+		t.Fatalf("refusal = {%q %q %q}, want code %q marker %q", r.Code, r.Marker, r.Detail, code, marker)
+	}
+	if !strings.Contains(r.Error(), r.Code) || !strings.Contains(r.Error(), r.Marker) {
+		t.Fatalf("Error() = %q does not name the code and the marker", r.Error())
+	}
+	return r
+}
+
+// fingerprint returns a well-formed fingerprint derived from seed.
+func fingerprint(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}
+
+const devExe = "/usr/lib/ataniq-devlaunch/ataniqd-devlaunch"
+
+func TestDevLayout(t *testing.T) {
+	t.Run("Golden", func(t *testing.T) {
+		want := Layout{
+			LibDir:             "/usr/lib/ataniq-devlaunch",
+			ConfigDir:          "/etc/ataniq-devlaunch",
+			ManagedConfig:      "/etc/ataniq-devlaunch/managed.json",
+			RecordPath:         "/etc/ataniq-devlaunch/waiver.json",
+			RecordSigPath:      "",
+			RecordSignersPath:  "",
+			ProductionPinsPath: "/etc/ataniq-devlaunch/production-pins",
+			SeatPins:           "/etc/ataniq-devlaunch/seat-pins",
+			Desks:              "/etc/ataniq-devlaunch/desks",
+			RosterAnchor:       "/etc/ataniq-devlaunch/roster-anchor",
+			Ceilings:           "/etc/ataniq-devlaunch/ceilings",
+			RosterDeny:         "/etc/ataniq-devlaunch/roster-deny",
+			LauncherDigests:    "/etc/ataniq-devlaunch/launcher/digests",
+			LauncherInstances:  "/etc/ataniq-devlaunch/launcher/instances",
+			LauncherProjects:   "/etc/ataniq-devlaunch/launcher/projects",
+			LauncherState:      "/var/lib/ataniq-devlaunch-launcher",
+			LauncherRun:        "/run/ataniq-devlaunch-launcher",
+			LauncherSock:       "/run/ataniq-devlaunch-launcher-sock",
+			HomeGate:           "/run/ataniq-devlaunch-home",
+			InstanceRun:        "/run/ataniq-devlaunch-instance",
+			DeskState:          "/var/lib/ataniq-devlaunch-desk",
+			WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+			DaemonExe:          "ataniqd-devlaunch",
+			HomeExe:            "ataniq-home-devlaunch",
+			LauncherExe:        "ataniq-launcher-devlaunch",
+			HolderExe:          "ataniq-holder-devlaunch",
+			WitnessExe:         "ataniq-witness-devlaunch",
+			ProbeExe:           "ataniq-probe",
+			HookExe:            "ataniq-hook",
+			DeskExe:            "ataniq-desk",
+			DaemonUser:         "ataniqd-dev",
+			HomeUser:           "ataniq-home-dev",
+			WitnessUser:        "ataniq-witness-dev",
+			HolderUserPrefix:   "ataniq-dev-h",
+			WorkloadUserPrefix: "ataniq-dev-w",
+			DeskUser:           "ataniq-desk-owner-dev",
+			HomeGateGroup:      "ataniq-homegate-dev",
+			LaunchGroup:        "ataniq-launch-dev",
+			DeskGroup:          "ataniq-desk-dev",
+			UnitPrefix:         "ataniq-dev-",
+			SlicePrefix:        "ataniq-dev-",
+			WitnessUnit:        "ataniq-dev-witness.service",
+		}
+		if got := Current(); got != want {
+			t.Errorf("Current() = %+v, want %+v", got, want)
+		}
+		if Mode != "devlaunch" {
+			t.Errorf("Mode = %q, want devlaunch", Mode)
+		}
+		// The text is built from two pieces so that no test file holds it whole.
+		if Mark != "ATANIQ-DEVLAUNCH"+"-BUILD-v1" {
+			t.Errorf("Mark = %q", Mark)
+		}
+		line := StartLine()
+		if !strings.Contains(line, Mark) || !strings.Contains(line, "2027-01-30T00:00:00Z") {
+			t.Errorf("StartLine() = %q, want the mark and the sunset", line)
+		}
+		if got, err := Current().HolderUser(7); err != nil || got != "ataniq-dev-h07" {
+			t.Errorf("HolderUser(7) = %q, %v", got, err)
+		}
+		if got, err := Current().WorkloadUser(12); err != nil || got != "ataniq-dev-w12" {
+			t.Errorf("WorkloadUser(12) = %q, %v", got, err)
+		}
+	})
+
+	t.Run("ResidueIsDevConfigDir", func(t *testing.T) {
+		if got, want := DevResidue(), Current().ConfigDir; got != want {
+			t.Errorf("DevResidue() = %q, want the dev ConfigDir %q", got, want)
+		}
+	})
+
+	t.Run("DisjointFromRelease", func(t *testing.T) {
+		d, p := stringFields(dev), stringFields(production)
+		isPath := func(v string) bool { return strings.HasPrefix(v, "/") }
+		for dn, dv := range d {
+			if !isPath(dv) {
+				continue
+			}
+			for pn, pv := range p {
+				if !isPath(pv) {
+					continue
+				}
+				if under(dv, pv) || under(pv, dv) {
+					t.Errorf("dev %s %q and release %s %q are equal or one is below the other", dn, dv, pn, pv)
+				}
+			}
+		}
+
+		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup"}
+		for _, dn := range accounts {
+			for _, pn := range accounts {
+				if d[dn] == p[pn] {
+					t.Errorf("dev %s and release %s are both %q", dn, pn, d[dn])
+				}
+			}
+		}
+		if dev.DeskUser == dev.DeskGroup {
+			t.Errorf("the dev desk account and group are both %q", dev.DeskUser)
+		}
+
+		tagged := []string{"DaemonExe", "HomeExe", "LauncherExe", "HolderExe", "WitnessExe"}
+		for _, n := range tagged {
+			if d[n] == p[n] {
+				t.Errorf("%s is %q in both layouts", n, d[n])
+			}
+		}
+		for _, n := range []string{"ProbeExe", "HookExe", "DeskExe"} {
+			if d[n] != p[n] {
+				t.Errorf("%s is %q in dev and %q in release, want equal", n, d[n], p[n])
+			}
+		}
+
+		if strings.HasPrefix(dev.UnitPrefix, production.UnitPrefix) || strings.HasPrefix(production.UnitPrefix, dev.UnitPrefix) {
+			t.Errorf("unit prefixes %q and %q are prefixes of each other", dev.UnitPrefix, production.UnitPrefix)
+		}
+		const inst = "0123456789abcdef"
+		ds, err := dev.Slice(inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps, err := production.Slice(inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ds == ps {
+			t.Errorf("both layouts name the slice %q", ds)
+		}
+		// A dev slice is no release slice: after the release prefix the rest
+		// is not sixteen hex digits.
+		if rest, ok := strings.CutPrefix(ds, production.SlicePrefix); ok {
+			if _, err := production.Slice(strings.TrimSuffix(rest, ".slice")); err == nil {
+				t.Errorf("the dev slice %q reads as a release slice", ds)
+			}
+		}
+		if dev.WitnessUnit == production.WitnessUnit || dev.WitnessUnit == ds || production.WitnessUnit == ps {
+			t.Errorf("a witness unit equals another unit name")
+		}
+	})
+
+	t.Run("AuthorityHostRefused", func(t *testing.T) {
+		_, emptyFS := root(t)
+		if err := CheckHost(emptyFS, devExe); err != nil {
+			t.Fatalf("an empty root: %v", err)
+		}
+		for _, name := range []string{"etc/authority-host", "opt/authority-host", "var/lib/authority-host"} {
+			for _, kind := range []string{"folder", "file", "dangling"} {
+				dir, fsys := root(t)
+				full := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				switch kind {
+				case "folder":
+					err = os.Mkdir(full, 0o755)
+				case "file":
+					err = os.WriteFile(full, nil, 0o644)
+				case "dangling":
+					err = os.Symlink(filepath.Join(dir, "nowhere"), full)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantRefusal(t, CheckHost(fsys, devExe), CodeProductionHost, name)
+			}
+		}
+	})
+
+	t.Run("ActivationRefused", func(t *testing.T) {
+		for _, name := range []string{"etc/ataniq/managed-activation.json", "etc/ataniq/managed-activation.json.sig", "etc/ataniq/activation-signers"} {
+			dir, fsys := root(t)
+			put(t, dir, name, "x")
+			wantRefusal(t, CheckHost(fsys, devExe), CodeProductionHost, name)
+		}
+		// The folder alone, where the desk's file lives, is no marker.
+		dir, fsys := root(t)
+		put(t, dir, "etc/ataniq/desk.conf", "x")
+		if err := CheckHost(fsys, devExe); err != nil {
+			t.Errorf("etc/ataniq with desk.conf: %v", err)
+		}
+	})
+
+	t.Run("LauncherInstanceRefused", func(t *testing.T) {
+		dir, fsys := root(t)
+		if err := os.MkdirAll(filepath.Join(dir, "etc/ataniq/launcher/instances"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckHost(fsys, devExe); err != nil {
+			t.Fatalf("the empty folder: %v", err)
+		}
+		put(t, dir, "etc/ataniq/launcher/instances/0123456789abcdef", "x")
+		wantRefusal(t, CheckHost(fsys, devExe), CodeProductionHost, "etc/ataniq/launcher/instances")
+	})
+
+	t.Run("UsrLibAtaniqRefused", func(t *testing.T) {
+		dir, fsys := root(t)
+		put(t, dir, "usr/lib/ataniq/ataniqd", "x")
+		wantRefusal(t, CheckHost(fsys, devExe), CodeProductionHost, "usr/lib/ataniq")
+
+		dir, fsys = root(t)
+		put(t, dir, "usr/lib/ataniq-devlaunch/ataniqd-devlaunch", "x")
+		if err := CheckHost(fsys, devExe); err != nil {
+			t.Errorf("a file under the dev folder: %v", err)
+		}
+
+		// Mode 0 does not stop root, so the row is left out for root.
+		if os.Geteuid() != 0 {
+			dir, fsys = root(t)
+			lib := filepath.Join(dir, "usr/lib/ataniq")
+			if err := os.MkdirAll(lib, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(lib, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(lib, 0o755) })
+			r := wantRefusal(t, CheckHost(fsys, devExe), CodeProductionHost, "usr/lib/ataniq")
+			if r.Detail != "unreadable" {
+				t.Errorf("detail = %q, want unreadable", r.Detail)
+			}
+		}
+	})
+
+	t.Run("RosterAnchorRefused", func(t *testing.T) {
+		dir, fsys := root(t)
+		put(t, dir, "etc/ataniq/roster-anchor", "x")
+		wantRefusal(t, CheckHost(fsys, devExe), CodeProductionHost, "etc/ataniq/roster-anchor")
+	})
+
+	t.Run("RootWithoutLstatRefused", func(t *testing.T) {
+		_, fsys := root(t)
+		// A struct that embeds only the interface hides the root's Lstat.
+		wantRefusal(t, CheckHost(struct{ fs.FS }{fsys}, devExe), CodeProductionHost, "root")
+	})
+
+	t.Run("OwnPathUnderUsrLibRefused", func(t *testing.T) {
+		_, fsys := root(t)
+		for _, exe := range []string{"/usr/lib/ataniq/ataniqd", "/usr/lib/ataniq/x/y", "/usr/lib/ataniq"} {
+			wantRefusal(t, CheckHost(fsys, exe), CodeProductionHost, "usr/lib/ataniq")
+		}
+		if err := CheckHost(fsys, devExe); err != nil {
+			t.Errorf("%s: %v", devExe, err)
+		}
+		for _, exe := range []string{"ataniqd-devlaunch", "", "/usr/lib/ataniq-devlaunch/../ataniq/ataniqd", "/usr/lib/ataniq-devlaunch//ataniqd-devlaunch", "/usr/lib/ataniq-devlaunch/"} {
+			wantRefusal(t, CheckHost(fsys, exe), CodeProductionHost, "own-path")
+		}
+	})
+
+	t.Run("ProductionPinRefused", func(t *testing.T) {
+		const pins = "etc/ataniq-devlaunch/production-pins"
+		a, b, c := fingerprint("a"), fingerprint("b"), fingerprint("c")
+
+		dir, fsys := root(t)
+		put(t, dir, pins, "# production keys\n\n"+a+"\n"+b+"\n")
+		r := wantRefusal(t, CheckPins(fsys, []string{c, b}), CodeProductionHost, "production-pins")
+		if r.Detail != b {
+			t.Errorf("detail = %q, want the fingerprint %q", r.Detail, b)
+		}
+		if err := CheckPins(fsys, []string{c}); err != nil {
+			t.Errorf("a key not in the file: %v", err)
+		}
+		if err := CheckPins(fsys, nil); err != nil {
+			t.Errorf("no key: %v", err)
+		}
+		wantRefusal(t, CheckPins(fsys, []string{"SHA256:short"}), CodePinsInvalid, "")
+		wantRefusal(t, CheckPins(fsys, []string{strings.TrimPrefix(c, "SHA256:")}), CodePinsInvalid, "")
+		wantRefusal(t, CheckPins(fsys, []string{c + "="}), CodePinsInvalid, "")
+		wantRefusal(t, CheckPins(fsys, []string{"SHA256:" + strings.Repeat("-", 43)}), CodePinsInvalid, "")
+
+		_, absent := root(t)
+		wantRefusal(t, CheckPins(absent, []string{c}), CodePinsMissing, "")
+
+		for _, content := range []string{"", "# only a comment\n\n# and another\n"} {
+			dir, fsys = root(t)
+			put(t, dir, pins, content)
+			wantRefusal(t, CheckPins(fsys, []string{c}), CodePinsMissing, "")
+		}
+		for _, line := range []string{"not a fingerprint", "SHA256:" + strings.Repeat("A", 42), a + " ", " " + a, "sha256:" + strings.TrimPrefix(a, "SHA256:")} {
+			dir, fsys = root(t)
+			put(t, dir, pins, a+"\n"+line+"\n")
+			wantRefusal(t, CheckPins(fsys, []string{c}), CodePinsInvalid, "")
+		}
+	})
+
+	t.Run("MachineMismatch", func(t *testing.T) {
+		// The golden value was computed outside Go:
+		//   printf 'ataniq.devlaunch.machine\0%s' 0123456789abcdef0123456789abcdef | sha256sum
+		const id = "0123456789abcdef0123456789abcdef"
+		const hash = "3f4632a710894b85c352626d765b0a67a98e7179372d765eb4296e43025385c1"
+		for _, content := range []string{id, id + "\n"} {
+			dir, fsys := root(t)
+			put(t, dir, "etc/machine-id", content)
+			got, err := MachineHash(fsys)
+			if err != nil || got != hash {
+				t.Errorf("MachineHash(%q) = %q, %v, want %s", content, got, err, hash)
+			}
+			if err := CheckMachine(fsys, hash); err != nil {
+				t.Errorf("CheckMachine(%q): %v", content, err)
+			}
+			wantRefusal(t, CheckMachine(fsys, strings.Repeat("0", 64)), CodeMachineMismatch, "")
+			wantRefusal(t, CheckMachine(fsys, strings.ToUpper(hash)), CodeMachineMismatch, "")
+			wantRefusal(t, CheckMachine(fsys, hash[:63]), CodeMachineMismatch, "")
+		}
+		for _, content := range []string{strings.ToUpper(id), id[:31], id + "0", id + "\n\n", id + "\r\n", " " + id, "\n" + id, ""} {
+			dir, fsys := root(t)
+			put(t, dir, "etc/machine-id", content)
+			if _, err := MachineHash(fsys); err == nil {
+				t.Errorf("MachineHash(%q) accepted the file", content)
+			}
+			r := wantRefusal(t, CheckMachine(fsys, hash), CodeMachineMismatch, "")
+			if strings.Contains(r.Error(), id) {
+				t.Errorf("the error holds the raw identity: %v", r)
+			}
+		}
+		_, absent := root(t)
+		wantRefusal(t, CheckMachine(absent, hash), CodeMachineMismatch, "")
+	})
+
+	t.Run("RunsOnlyFromDevTrustRoot", func(t *testing.T) {
+		for _, name := range []string{"ataniqd-devlaunch", "ataniq-home-devlaunch", "ataniq-launcher-devlaunch", "ataniq-holder-devlaunch", "ataniq-witness-devlaunch"} {
+			if err := CheckSelf("/usr/lib/ataniq-devlaunch/"+name, "run"); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		for _, exe := range []string{
+			"/usr/lib/ataniq-devlaunch/ataniqd",
+			"/usr/lib/ataniq-devlaunch/ataniq-probe",
+			"/usr/lib/ataniq-devlaunch/sub/ataniqd-devlaunch",
+			"/usr/local/bin/ataniqd-devlaunch",
+			"/tmp/x/ataniqd-devlaunch",
+			"/usr/lib/ataniq/ataniqd-devlaunch",
+			"/usr/lib/ataniq-devlaunch2/ataniqd-devlaunch",
+			"/usr/lib/ataniq-devlaunch/../ataniq-devlaunch/ataniqd-devlaunch",
+			"ataniqd-devlaunch",
+			"",
+		} {
+			wantRefusal(t, CheckSelf(exe, "run"), CodeOutsideTrustRoot, "")
+		}
+	})
+
+	t.Run("ReadOnlyCommandsExempt", func(t *testing.T) {
+		for _, exe := range []string{"/usr/local/bin/ataniqd", "/tmp/x/ataniqd-devlaunch", devExe} {
+			for _, cmd := range []string{"waiver-draft", "--version"} {
+				if err := CheckSelf(exe, cmd); err != nil {
+					t.Errorf("%s %s: %v", exe, cmd, err)
+				}
+			}
+		}
+		for _, cmd := range []string{"run", "waiver-check", "", "--Version", "--version ", "waiver-draft2"} {
+			wantRefusal(t, CheckSelf("/tmp/x/ataniqd-devlaunch", cmd), CodeOutsideTrustRoot, "")
+		}
+		// The exemption is from the location rule only: the host check still applies.
+		_, fsys := root(t)
+		wantRefusal(t, CheckHost(fsys, "/usr/lib/ataniq/ataniqd"), CodeProductionHost, "")
+	})
+
+	t.Run("SunsetRefusesStarts", func(t *testing.T) {
+		if err := CheckSunset(Sunset.Add(-time.Second)); err != nil {
+			t.Errorf("one second before: %v", err)
+		}
+		for _, at := range []time.Time{Sunset, Sunset.Add(time.Second), Sunset.Add(24 * time.Hour * 400)} {
+			wantRefusal(t, CheckSunset(at), CodeSunset, "")
+		}
+		// A time in another zone is compared as an instant.
+		if err := CheckSunset(Sunset.Add(-time.Second).In(time.FixedZone("x", 7*3600))); err != nil {
+			t.Errorf("one second before, in another zone: %v", err)
+		}
+	})
+}
+
+// TestDevLayoutNoEmptyField holds every field of the dev table set, but the
+// two the dev record has no file for, so a new field cannot be left empty.
+func TestDevLayoutNoEmptyField(t *testing.T) {
+	for name, v := range stringFields(dev) {
+		if v == "" && name != "RecordSigPath" && name != "RecordSignersPath" {
+			t.Errorf("dev field %s is empty", name)
+		}
+	}
+}

@@ -10,8 +10,11 @@ import (
 )
 
 // The package imports, of this repository, only the packages the seams note
-// lists for it, and nothing that opens a socket or runs a program. Its test
-// files may also import the stand-in door and the software authenticator.
+// lists for it, and nothing that opens a socket or runs a program, and
+// gatehost, the seat gate's handler, for its adapter (gate.go). Its test files
+// may also import the stand-in door, the software authenticator and the gate's
+// transport package (for the peer and the coded error the handler's tests
+// read).
 func TestImportsOnlyWhatTheSeamsNoteAllows(t *testing.T) {
 	allowed := map[string]bool{
 		"ataniq/internal/approval/record":       true,
@@ -23,6 +26,14 @@ func TestImportsOnlyWhatTheSeamsNoteAllows(t *testing.T) {
 		"ataniq/internal/approval/ownerwire":    true,
 		"ataniq/internal/approval/seatpair":     true,
 		"ataniq/internal/approval/credkind":     true,
+		// auth.go: the adapter to the seat's authentication (the login, the
+		// store of challenges, the counters and the pairing), which is a leaf.
+		"ataniq/internal/approval/seatauth": true,
+		// gate.go: the adapter of the service to the seat gate's handler,
+		// which imports nothing of this package. It gives the handler the
+		// words of the service's errors and holds the service to the
+		// handler's ports.
+		"ataniq/internal/approval/gatehost": true,
 	}
 	banned := map[string]bool{"net": true, "os/exec": true, "syscall": true, "os": true}
 	entries, err := os.ReadDir(".")
@@ -49,7 +60,8 @@ func TestImportsOnlyWhatTheSeamsNoteAllows(t *testing.T) {
 			first, _, _ := strings.Cut(path, "/")
 			switch {
 			case first == "ataniq":
-				testOnly := path == "ataniq/internal/approval/door/doortest" || path == "ataniq/internal/approval/webauthntest"
+				testOnly := path == "ataniq/internal/approval/door/doortest" || path == "ataniq/internal/approval/webauthntest" ||
+					path == "ataniq/internal/seatgate"
 				if !allowed[path] && !(isTest && testOnly) {
 					t.Errorf("%s imports %s", name, path)
 				}

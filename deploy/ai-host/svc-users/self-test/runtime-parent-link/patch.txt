@@ -1,0 +1,2 @@
+- stat d 0 0 755 /run/ataniq/0123456789abcdef/hook
++ stat l 0 0 777 /run/ataniq/0123456789abcdef/hook

@@ -1,0 +1,2 @@
++ passwd ataniq-extra:980:980:/usr/bin/nologin
++ pwclass ataniq-extra star

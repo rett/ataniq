@@ -20,11 +20,43 @@
 // no such property. [Fake.UnitLimits] shows a test the limits a unit was
 // started with.
 //
-// The package holds no systemd call, no process, no file and no socket. The
-// real manager lives elsewhere and implements [Manager]; [Fake] is an
+// The package holds no systemd call and no process, opens no file and no
+// socket, and a bound spec carries descriptors its caller opened. The real
+// manager lives elsewhere and implements [Manager]; [Fake] is an
 // in-memory implementation for tests, together with [Clock] and [FakeClock],
 // which a lifecycle that waits on the manager needs in order to be tested
 // without real time.
+//
+// # Bound units
+//
+// The managed launch of a role runs two one-use units, a holder and a
+// workload, that carry a [Bound]: the U1 tuple of the launch and the purpose.
+// Their names derive from the tuple through internal/unitid, and
+// [Spec.Validate] refuses any other name, so a name is valid because of the
+// tuple and no function here computes one. A bound spec also carries User,
+// Group, Slice, GoFile (the ConditionPathExists of the one-use unit) and the
+// descriptors of its [Stdio]; [ManagedProperties] lists the first four as
+// properties. A spec without Bound is a scratch lead's: it keeps its legacy
+// name and its v1 description, and a unit of a legacy name is never taken for a
+// managed one.
+//
+// The description of a bound spec is display text for people: it is never
+// parsed, [ParseDescription] gives ok false for it, and it proves nothing. What
+// shows a loaded unit to be the unit of a launch is [MatchBound], the check
+// before any signal: the name, the single name of the unit, a transient unit
+// without unit file or unallowed drop-in, the slice, the user and the parent,
+// each read from the [State] fields an inspection gives. A mismatch, or a
+// field the manager did not read, is [ErrUnbound]. The check of the invocation
+// and of the control group against a recorded identity stays with the caller.
+//
+// A [Fencer] removes the go-file of a one-use unit and inspects it: after it no
+// start job of that name that runs later can run the unit, and the inspection
+// says whether one already did. [Fake] implements it, models the go-file as a
+// condition of every start of a bound unit, and models the start that
+// BindsTo= pulls in for a parent that is being stopped (see [Fake]). That
+// model is written from the systemd documentation and from the design of the
+// launch; it proves that a caller follows the contract of the fence, and
+// nothing about what systemd does.
 //
 // # What it does not prove
 //

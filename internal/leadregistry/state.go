@@ -12,12 +12,25 @@ import (
 // all holds every role before the record; it is only read.
 func reduce(cur Entry, exists bool, all map[leadrole.Role]Entry, rec record) (Entry, error) {
 	if rec.kind == kindDefine {
-		p := rec.payload.(*definePayload)
+		var def definePayload
+		var asg *Assignment
+		switch p := rec.payload.(type) {
+		case *definePayload:
+			def = *p
+		case *defineBoundPayload:
+			def = definePayload{Manager: p.Manager, Requested: p.Requested, digest: p.digest, foreign: p.foreign}
+			a := p.Assignment
+			asg = &a
+		}
+		p := &def
 		if exists {
 			cur = cur.clone()
 			cur.Manager = p.Manager
 			cur.Requested = p.Requested
 			cur.profileDigest, cur.foreignProfile = p.digest, p.foreign
+			if asg != nil {
+				cur.Assignment = asg
+			}
 			return cur, nil
 		}
 		if len(all) >= MaxRoles {
@@ -29,6 +42,7 @@ func reduce(cur Entry, exists bool, all map[leadrole.Role]Entry, rec record) (En
 			Requested:      p.Requested,
 			profileDigest:  p.digest,
 			foreignProfile: p.foreign,
+			Assignment:     asg,
 			Desired:        DesiredStopped,
 			Shown: Shown{
 				State:    StateStopped,
@@ -46,6 +60,25 @@ func reduce(cur Entry, exists bool, all map[leadrole.Role]Entry, rec record) (En
 	case *desiredPayload:
 		e.Desired = p.Desired
 	case *beginPayload:
+		if p.Binding != "" {
+			// A launch of a managed registry. Admission was the home's and
+			// Registry.admitBound's: nothing is allocated here and no gate of
+			// scratch mode applies.
+			if p.Epoch <= e.Epoch {
+				return Entry{}, ErrStaleEpoch
+			}
+			e.Epoch = p.Epoch
+			e.Intent = p.boundIntent(rec)
+			e.Unit = UnitEvidence{}
+			e.Observed = Observed{}
+			e.Shown = Shown{
+				State:    StateStarting,
+				Reason:   Reason{Code: "launch-intent"},
+				At:       rec.at,
+				Evidence: EvidenceObservation,
+			}
+			return e, nil
+		}
 		if err := launchGate(e, all); err != nil {
 			return Entry{}, err
 		}
@@ -93,6 +126,7 @@ func reduce(cur Entry, exists bool, all map[leadrole.Role]Entry, rec record) (En
 		}
 		e.Intent.Outcome = p.Outcome
 		e.Intent.OutcomeAt = rec.at
+		e.Intent.OutcomeReason = p.Reason
 		e.Unit = p.Unit
 	case *statePayload:
 		if p.Epoch != e.Epoch {

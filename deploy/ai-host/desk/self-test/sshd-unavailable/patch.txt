@@ -1,0 +1,20 @@
+- sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk
+- sshd ataniq-desk-owner authenticationmethods publickey
+- sshd ataniq-desk-owner pubkeyauthoptions verify-required
+- sshd ataniq-desk-owner pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
+- sshd ataniq-desk-owner authorizedkeyscommand none
+- sshd ataniq-desk-owner authorizedkeyscommanduser none
+- sshd ataniq-desk-owner authorizedprincipalsfile none
+- sshd ataniq-desk-owner authorizedprincipalscommand none
+- sshd ataniq-desk-owner trustedusercakeys none
+- sshd ataniq-desk-owner permituserenvironment no
+- sshd ataniq-desk-owner strictmodes yes
+- sshd ataniq-desk-owner maxsessions 1
+- sshd ataniq-desk-owner disableforwarding yes
+- sshd ataniq-desk-owner clientaliveinterval 15
+- sshd ataniq-desk-owner clientalivecountmax 2
+- sshd ataniq-desk-owner usepam yes
+- sshd ataniq-desk-owner authorizedkeysfile /etc/ssh/authorized_keys/%u
+- sshd ataniq-desk-owner permittunnel no
+- sshd ataniq-desk-owner permituserrc no
++ sshd ataniq-desk-owner unavailable

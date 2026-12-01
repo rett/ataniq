@@ -1,0 +1,4 @@
+stop: UnparsedLine: line 3 of the key file of ataniq-desk-owner could not be split into options, a key type and a key
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again (judged: account, files, sshd, keys, session, kernel)
+exit: 3

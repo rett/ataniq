@@ -1,0 +1,4 @@
+stop: BadEntryName: an entry whose name cannot be listed safely: /run/ataniq/0123456789abcdef/holder/x?y
+findings: 0; stops: 1
+result: STOPPED: the check could not see everything, so it is not clean; fix what each stop says and run the check again
+exit: 3

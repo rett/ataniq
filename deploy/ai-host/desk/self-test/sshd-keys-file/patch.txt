@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner authorizedkeysfile /etc/ssh/authorized_keys/%u
++ sshd ataniq-desk-owner authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2

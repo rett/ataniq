@@ -13,7 +13,8 @@ import (
 // opening a connection ends what the first one held, and the seat is told
 // ([EventSecondConn]). The first connection stays. A locked principal may
 // open a control connection: it is the view tier and the brake, and it is how
-// the owner gets back in after a lock.
+// the owner gets back in after a lock. A principal with an empty part, or a
+// part outside the journal's identifier grammar, is [ErrBadRequest].
 func (d *Desk) OpenControl(ctx context.Context, p Principal, id ConnID) error {
 	if got, ok := clientapi.ConnFromContext(ctx); !ok || got != id {
 		return ErrConnContext
@@ -22,6 +23,11 @@ func (d *Desk) OpenControl(ctx context.Context, p Principal, id ConnID) error {
 }
 
 func (d *Desk) openControl(p Principal, id ConnID) error {
+	// A principal that the control journal cannot encode never holds a
+	// connection: its first event would break the journal.
+	if !validPrincipal(p) {
+		return ErrBadRequest
+	}
 	d.lock()
 	defer d.unlock()
 	ps := d.state(p)
@@ -79,7 +85,7 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 // connection holds at most [Limits].MaxViewTokens tokens that no stream has
 // used.
 func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
-	if !validID(string(t), false) {
+	if !validTarget(t) {
 		return "", ErrBadRequest
 	}
 	d.lock()

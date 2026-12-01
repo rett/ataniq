@@ -1,0 +1,2 @@
+- passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
++ passwd ataniq-desk-owner:986:983:/usr/lib/ataniq/ataniq-desk

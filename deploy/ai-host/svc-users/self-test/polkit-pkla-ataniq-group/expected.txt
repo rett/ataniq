@@ -1,0 +1,4 @@
+finding: PolkitManageUnitsGrant: /etc/polkit-1/localauthority/50-local.d/ataniq-launch.pkla names an Ataniq account or group: a rule for it that grants any action grants manage-units too, without mentioning org.freedesktop.systemd1
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

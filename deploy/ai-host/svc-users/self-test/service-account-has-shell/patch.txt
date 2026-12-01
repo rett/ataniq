@@ -1,0 +1,2 @@
+- passwd ataniq-w01:987:987:/usr/bin/nologin
++ passwd ataniq-w01:987:987:/bin/bash

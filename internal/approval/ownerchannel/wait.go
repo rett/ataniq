@@ -55,14 +55,14 @@ import (
 
 // ErrWaitFull says the service already holds as many waits as it may, see
 // [Config].WaitMax. The gate maps it to the wait-full code.
-var ErrWaitFull = errors.New("ownerchannel: too many waits are held")
+var ErrWaitFull = gateErr("ownerchannel: too many waits are held")
 
 // ErrWaitRecovery says that an extended wait's look found the journal
 // uncertain and left its recovery to the service's tick, which owns it: the
 // extended wait never reopens the journal or reconciles, since that may hand
 // over decisions and uses. The gate maps it to the unavailable code, and the
 // seat asks again after its pause.
-var ErrWaitRecovery = errors.New("ownerchannel: the journal must be recovered first; the service's tick recovers it")
+var ErrWaitRecovery = gateErr("ownerchannel: the journal must be recovered first; the service's tick recovers it")
 
 const (
 	// defaultWaitHold is the longest a wait is held: under the gate's 30

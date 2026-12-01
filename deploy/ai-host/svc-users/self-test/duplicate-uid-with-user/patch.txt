@@ -1,0 +1,2 @@
+- passwd agent:1000:1000:/bin/bash
++ passwd agent:989:1000:/bin/bash

@@ -1,0 +1,127 @@
+== listing
+  | # A host that passes: one instance, the service accounts, and the desk
+  | # account with its group, its home, its files, its socket, the desk map and
+  | # desk.conf.
+  | instance 0123456789abcdef
+  | passwd root:0:0:/bin/bash
+  | passwd daemon:1:1:/usr/bin/nologin
+  | passwd nobody:65534:65534:/usr/bin/nologin
+  | passwd agent:1000:1000:/bin/bash
+  | passwd ataniq-home:990:990:/usr/bin/nologin
+  | passwd ataniqd:989:989:/usr/bin/nologin
+  | passwd ataniq-h01:988:988:/usr/bin/nologin
+  | passwd ataniq-w01:987:987:/usr/bin/nologin
+  | passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
+  | deskhome ataniq-desk-owner /var/empty/ataniq-desk
+  | pwclass ataniq-desk-owner star
+  | group root:0:
+  | group daemon:1:
+  | group wheel:10:agent
+  | group nobody:65534:
+  | group agent:1000:
+  | group ataniq-home:990:
+  | group ataniqd:989:
+  | group ataniq-h01:988:
+  | group ataniq-w01:987:
+  | group ataniq-desk-owner:986:
+  | group ataniq-homegate:985:ataniqd
+  | group ataniq-launch:984:ataniqd
+  | group ataniq-desk:983:ataniq-desk-owner
+  | stat d 0 0 755 /
+  | stat d 0 0 755 /etc
+  | stat d 0 0 755 /etc/ataniq
+  | stat f 0 0 644 /etc/ataniq/desk.conf
+  | stat f 0 989 640 /etc/ataniq/desks
+  | stat d 0 0 755 /etc/ssh
+  | stat d 0 0 755 /etc/ssh/authorized_keys
+  | stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
+  | stat d 0 0 755 /etc/systemd
+  | stat d 0 0 755 /etc/systemd/system
+  | stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
+  | stat l 0 0 777 /etc/systemd/system/user+986.service -> /dev/null
+  | stat d 0 0 755 /run
+  | stat d 0 0 755 /run/ataniq
+  | stat d 0 0 755 /run/ataniq/0123456789abcdef
+  | stat d 0 983 750 /run/ataniq/0123456789abcdef/desk
+  | stat s 0 983 660 /run/ataniq/0123456789abcdef/desk/desk.sock
+  | stat d 0 0 755 /var
+  | stat d 0 0 755 /var/empty
+  | stat d 0 0 755 /var/empty/ataniq-desk
+  | stat d 0 0 755 /var/lib
+  | stat d 0 0 755 /var/lib/ataniq-desk
+  | stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
+  | deskmapsize 61
+  | deskmapeof lf
+  | deskmapbad 0
+  | deskmap 1 #
+  | deskmap 2 986 ataniq-desk-owner desk:owner owner
+  | deskconfsize 94
+  | deskconf 1 #
+  | deskconf 2 socket=/run/ataniq/0123456789abcdef/desk/desk.sock
+  | deskconf 3 uid=989
+  | sockunit ListenStream /run/ataniq/0123456789abcdef/desk/desk.sock
+  | sockunit SocketUser root
+  | sockunit SocketGroup ataniq-desk
+  | sockunit SocketMode 0660
+  | sockunit FileDescriptorName ataniq-desk
+  | unit f /etc/systemd/system/ataniqd-desk.socket
+  | unit l /etc/systemd/system/sockets.target.wants/ataniqd-desk.socket -> /etc/systemd/system/ataniqd-desk.socket
+  | sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-owner
+  | sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk
+  | sshd ataniq-desk-owner authenticationmethods publickey
+  | sshd ataniq-desk-owner pubkeyauthoptions verify-required
+  | sshd ataniq-desk-owner pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
+  | sshd ataniq-desk-owner authorizedkeyscommand none
+  | sshd ataniq-desk-owner authorizedkeyscommanduser none
+  | sshd ataniq-desk-owner authorizedprincipalsfile none
+  | sshd ataniq-desk-owner authorizedprincipalscommand none
+  | sshd ataniq-desk-owner trustedusercakeys none
+  | sshd ataniq-desk-owner permituserenvironment no
+  | sshd ataniq-desk-owner strictmodes yes
+  | sshd ataniq-desk-owner maxsessions 1
+  | sshd ataniq-desk-owner disableforwarding yes
+  | sshd ataniq-desk-owner clientaliveinterval 15
+  | sshd ataniq-desk-owner clientalivecountmax 2
+  | sshd ataniq-desk-owner usepam yes
+  | sshd ataniq-desk-owner authorizedkeysfile /etc/ssh/authorized_keys/%u
+  | sshd ataniq-desk-owner permittunnel no
+  | sshd ataniq-desk-owner permituserrc no
+  | keyline ataniq-desk-owner 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  | keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  | logind 1 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillUserProcesses yes
+  | logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
+  | logind 3 /etc/systemd/logind.conf.d/40-ataniq-desk.conf RemoveIPC yes
+  | crondeny ataniq-desk-owner yes
+  | cronallow ataniq-desk-owner nofile
+  | atdeny ataniq-desk-owner yes
+  | atallow ataniq-desk-owner nofile
+  | yama 2
+  | sysctl 1 /etc/sysctl.d/40-ataniq-yama.conf 2
+== shape of the listing
+check: 95 records, every one of a shape this check knows
+== what the check could not see
+check: every path and file this check needs could be read and listed, and the instance is named
+== accounts and groups (N4 section 5.1, N2 section 4.1)
+check: the desk owner account exists
+check: each desk account: shell /usr/lib/ataniq/ataniq-desk, no password, a user number of its own, its own group, the desk group and no other
+check: no line of the desk map has the user number of a service account
+== files, folders, sockets, the desk map and desk.conf (N4 section 5.4, N2 sections 4.1 to 4.3 and 6)
+check: each desk account has its key file: a regular file of root, mode 0644, in folders only root can write
+check: each desk home is a root-owned folder nobody else can write, and holds nothing the desk account can write
+check: the desk state folder is root:root 0755, and each desk account has its own folder in it, mode 0700
+check: the desk socket folder is root:ataniq-desk 0750, and the desk socket is made by the system manager
+check: the desk map is a regular file of root, group ataniqd, mode 0640, in folders only root can write, and its text is what the daemon reads
+check: the desk map holds only lines of the grammar of the daemon, and each names a desk account
+check: desk.conf is a regular file root:root 0644 in folders only root can write, its text is what the desk binary reads, and it names this instance
+== the effective settings of sshd and the Match block (N4 sections 5.2 and 5.4)
+check: each desk account has a Match block of its own, and sshd's effective settings for it are the desk's
+== key lines (N4 sections 5.2 and 5.4)
+check: each key line is a security key that needs touch and PIN, with the desk's options and no others, on one desk account
+== the end of the session (N4 section 5.1 step 6 and section 5.4)
+check: each desk account is ended with its session: its processes killed, its IPC removed, no lingering, no user manager, no cron and no at
+== the kernel: Yama (N4 sections 1.3 and 5.1)
+check: Yama ptrace_scope is 2, which is 2 or more, and a sysctl.d file keeps it so
+== summary
+findings: 0; stops: 0
+result: clean: the desk accounts hold on this host, as far as this check looks (judged: account, files, sshd, keys, session, kernel)
+exit: 0

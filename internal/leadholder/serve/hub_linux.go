@@ -58,7 +58,7 @@ func (it *item) payload() ([]byte, error) {
 // Server.mu.
 type client struct {
 	s    *Server
-	conn *net.UnixConn
+	conn net.Conn
 	name string
 	pid  int
 	cmd  string        // set before the client is claimed, and never changed

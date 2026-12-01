@@ -1,0 +1,4 @@
+finding: SshdKeysFile: ataniq-desk-owner: sshd's effective authorizedkeysfile is .ssh/authorized_keys .ssh/authorized_keys2, not /etc/ssh/authorized_keys/%u
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
+exit: 1

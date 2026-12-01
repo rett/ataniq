@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner disableforwarding yes
++ sshd ataniq-desk-owner disableforwarding no

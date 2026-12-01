@@ -190,7 +190,9 @@ func TestWriteJSONClean(t *testing.T) {
 // only the standard library, with os/exec confined to the fixed live systemctl
 // query. They import no network package except
 // net/netip (address values, no I/O), no cgo and no unsafe, and calls none
-// of the syscall package's ways to start a process or open a socket.
+// of the syscall package's ways to start a process or open a socket. The one
+// package of this repository they import is internal/buildtags, itself
+// standard library only and inert.
 func TestImportGuard(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -226,6 +228,7 @@ func TestImportGuard(t *testing.T) {
 				t.Errorf("%s imports the network package %s", name, p)
 			case strings.Contains(first, "."):
 				t.Errorf("%s imports %s from outside the standard library", name, p)
+			case p == "ataniq/internal/buildtags":
 			case strings.HasPrefix(p, "ataniq/"):
 				t.Errorf("%s imports %s; the check stands alone", name, p)
 			}

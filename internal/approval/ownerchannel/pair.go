@@ -1,25 +1,21 @@
 package ownerchannel
 
 import (
-	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
-	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/ownerjournal"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/presence"
 	"ataniq/internal/approval/record"
-	"ataniq/internal/approval/seatpair"
+	"ataniq/internal/approval/seatauth"
 )
 
 // SurfaceSeat is the surface name of the seat app's connection, the only
 // surface [Service.PairPresent] takes a call from.
-const SurfaceSeat = "seat"
+const SurfaceSeat = ownerwire.SurfaceSeat
 
 // The errors of the pairing and key operations, found with errors.Is. Each has
 // a fixed text that holds nothing a caller sent, no code, key or id; the
@@ -30,79 +26,40 @@ var (
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list
 	// is never taken for an empty one.
-	ErrKeysUnavailable = errors.New("ownerchannel: the list of deciding keys cannot be used")
+	ErrKeysUnavailable = gateErr("ownerchannel: the list of deciding keys cannot be used")
 	// ErrKeysFull says the list holds as many credentials as it may, revoked
 	// ones included.
-	ErrKeysFull = errors.New("ownerchannel: the list of deciding keys is full")
+	ErrKeysFull = gateErr("ownerchannel: the list of deciding keys is full")
 	// ErrKeyUnknown says no credential has the id named.
-	ErrKeyUnknown = errors.New("ownerchannel: no credential has this id")
+	ErrKeyUnknown = gateErr("ownerchannel: no credential has this id")
 	// ErrKeyAmbiguous says the id named is the start of more than one
 	// credential's id.
-	ErrKeyAmbiguous = errors.New("ownerchannel: the id names more than one credential")
+	ErrKeyAmbiguous = gateErr("ownerchannel: the id names more than one credential")
 	// ErrPairingOpen says a pairing is open and the start was not asked to
 	// replace it.
-	ErrPairingOpen = errors.New("ownerchannel: a pairing is already open")
+	ErrPairingOpen = gateErr("ownerchannel: a pairing is already open")
 	// ErrNoPairing says no credential waits at the desk to be confirmed or
 	// rejected.
-	ErrNoPairing = errors.New("ownerchannel: no credential waits at the desk")
+	ErrNoPairing = gateErr("ownerchannel: no credential waits at the desk")
 	// ErrPairingExpired says the credential waited for its ten minutes and
 	// no longer; the pairing is over.
-	ErrPairingExpired = errors.New("ownerchannel: the pending credential expired")
+	ErrPairingExpired = gateErr("ownerchannel: the pending credential expired")
 	// ErrPairingChanged says the credential the owner's word named (by its
 	// pending id) is not the one pending now: the pairing was replaced, or
 	// ran out and another took its place. Nothing was changed.
-	ErrPairingChanged = errors.New("ownerchannel: the pending credential is not the one named")
+	ErrPairingChanged = gateErr("ownerchannel: the pending credential is not the one named")
 	// ErrPairRefused says the seat's presentation was refused for the code
 	// or for the state of the pairing: a wrong, used, burnt or expired code,
 	// no pairing, or a credential already pending. It never says which.
-	ErrPairRefused = errors.New("ownerchannel: the pairing code was refused")
+	ErrPairRefused = gateErr("ownerchannel: the pairing code was refused")
 	// ErrCredentialInvalid says the credential is not one that can be put
 	// on the list: its id or its key is not of the form, its registration
 	// does not hold (see [Service.PairPresent]), or it is on the list
 	// already.
-	ErrCredentialInvalid = errors.New("ownerchannel: the credential cannot be used")
+	ErrCredentialInvalid = gateErr("ownerchannel: the credential cannot be used")
 	// ErrNotSeat says the call did not come from a seat.
 	ErrNotSeat = errors.New("ownerchannel: the call is not from a seat")
 )
-
-// pairing is the state of the one pairing the service holds, in memory. A
-// restart abandons it: the new service has none.
-type pairing struct {
-	p *seatpair.Pairing
-	// at is the time handed to the pairing's clock by the call that is
-	// running, so that the code's time and the time the service reports are
-	// one. It is the clock's own reading, monotonic part included (see
-	// [Service.nowBoth]): the pairing's deadlines are measured by it. What the
-	// service shows and journals is the wall reading of the same call.
-	at time.Time
-	// live is whether a pairing was started and not ended by a confirm, a
-	// reject or a replacement; with the phase none it reads as expired.
-	live bool
-	// ends is when the code ends while the pairing waits, and when the
-	// pending credential ends while one is pending; it is kept after.
-	ends time.Time
-	// id is the display id of the pending credential.
-	id string
-	// claim is the pending credential as package credkind registered it
-	// from the registration the seat relayed: its kind and what its
-	// authenticator claimed. It is nil for a credential presented without
-	// one, and whenever id is "".
-	claim *credkind.Credential
-	// principal is the principal of the seat that presented the pending
-	// credential, "" for the scratch owner channel's. The owner's confirm at
-	// the desk is what binds the credential to it: it is the attended step,
-	// and the desk shows the credential's words, never a principal a seat
-	// named in what it sent.
-	principal string
-}
-
-// drop forgets the pending credential: its display id, its claim and the
-// principal it was presented for.
-func (p *pairing) drop() { p.id, p.claim, p.principal = "", nil, "" }
-
-func (s *Service) initPairing() {
-	s.pr.p = seatpair.NewPairing(s.cfg.PairRand, func() time.Time { return s.pr.at })
-}
 
 // keyStore returns the list, or [ErrKeysUnavailable] when the service has none.
 func (s *Service) keyStore() (KeyStore, error) {
@@ -112,23 +69,11 @@ func (s *Service) keyStore() (KeyStore, error) {
 	return s.cfg.Keys, nil
 }
 
-// keysErr turns an error of the store into what the service answers. The
-// facts of the list keep their own error; anything else means the list cannot
-// be used, and the error is wrapped so that the log has it and the wire does
-// not.
-func keysErr(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, ownerjournal.ErrKeysFull):
-		return ErrKeysFull
-	case errors.Is(err, ownerjournal.ErrKeyUnknown):
-		return ErrKeyUnknown
-	case errors.Is(err, ownerjournal.ErrKeyExists):
-		return ErrCredentialInvalid
-	}
-	return fmt.Errorf("%w: %w", ErrKeysUnavailable, err)
-}
+// keysErr turns an error of the store into what the service answers: package
+// seatauth's, as the service's own error ([mapAuth]). The facts of the list
+// keep their own error; anything else means the list cannot be used, and the
+// error is wrapped so that the log has it and the wire does not.
+func keysErr(err error) error { return mapAuth(seatauth.KeysErr(err)) }
 
 // usableKeys returns the list and its keys, or the error that says it cannot
 // be used. Reading the list is the check that it can be.
@@ -153,13 +98,7 @@ func keyItem(k ownerjournal.StoredKey) ownerwire.KeyItem {
 
 // formatAAGUID writes an AAGUID in the lower-case 8-4-4-4-12 form of the
 // wire, or "" when it is all zero.
-func formatAAGUID(id [16]byte) string {
-	if id == ([16]byte{}) {
-		return ""
-	}
-	h := hex.EncodeToString(id[:])
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
-}
+func formatAAGUID(id [16]byte) string { return seatauth.FormatAAGUID(id) }
 
 func keysView(keys []ownerjournal.StoredKey) ownerwire.KeysView {
 	v := ownerwire.KeysView{Keys: make([]ownerwire.KeyItem, 0, len(keys))}
@@ -207,25 +146,15 @@ func (s *Service) PairStart(ctx context.Context, src Source, p ownerwire.PairSta
 	defer done()
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	mono, now := s.nowBoth()
+	_, now := s.nowBoth()
 	if err := s.pairGate(src, now, true); err != nil {
 		return ownerwire.PairStartResult{}, err
 	}
-	if _, _, err := s.usableKeys(); err != nil {
-		return ownerwire.PairStartResult{}, err
+	code, ends, err := s.auth.PairStart(p.Replace)
+	if err != nil {
+		return ownerwire.PairStartResult{}, mapAuth(err)
 	}
-	s.pr.at = mono
-	code, err := s.pr.p.Start(p.Replace)
-	switch {
-	case errors.Is(err, seatpair.ErrPairingOpen):
-		return ownerwire.PairStartResult{}, ErrPairingOpen
-	case err != nil:
-		return ownerwire.PairStartResult{}, fmt.Errorf("ownerchannel: the pairing could not start: %w", err)
-	}
-	s.pr.live = true
-	s.pr.drop()
-	s.pr.ends = now.Add(seatpair.CodeLifetime)
-	return ownerwire.PairStartResult{Code: code, ExpiresAt: record.FormatTime(s.pr.ends)}, nil
+	return ownerwire.PairStartResult{Code: code, ExpiresAt: record.FormatTime(ends)}, nil
 }
 
 // PairStatus says where the pairing stands (owner.pair-status): none; waiting
@@ -243,26 +172,7 @@ func (s *Service) PairStatus(ctx context.Context) (ownerwire.PairStatus, error) 
 	defer done()
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	mono, _ := s.nowBoth()
-	switch s.pr.p.Phase(mono) {
-	case seatpair.PhaseOpen:
-		return ownerwire.PairStatus{Phase: ownerwire.PairWaiting, ExpiresAt: record.FormatTime(s.pr.ends)}, nil
-	case seatpair.PhasePending:
-		fp, ok := s.pr.p.Pending(mono)
-		id, _ := s.pr.p.PendingID(mono)
-		if ok && id != "" {
-			st := ownerwire.PairStatus{Phase: ownerwire.PairPending, Words: append([]string(nil), fp[:]...), PendingID: id, ExpiresAt: record.FormatTime(s.pr.ends)}
-			if c := s.pr.claim; c != nil {
-				st.Kind, st.AAGUID = c.Kind, formatAAGUID(c.AAGUID)
-				st.BackupEligible, st.BackupState = c.BackupEligible, c.BackupState && c.BackupEligible
-			}
-			return st, nil
-		}
-	}
-	if s.pr.live {
-		return ownerwire.PairStatus{Phase: ownerwire.PairExpired, ExpiresAt: record.FormatTime(s.pr.ends)}, nil
-	}
-	return ownerwire.PairStatus{Phase: ownerwire.PairNone}, nil
+	return s.auth.PairStatus(), nil
 }
 
 // PairPresent is the seat app's call (seat.pair): the pairing code and the
@@ -298,76 +208,10 @@ func (s *Service) PairPresent(ctx context.Context, src Source, p ownerwire.SeatP
 		return ownerwire.SeatPairResult{}, err
 	}
 	defer done()
-	if src.Surface != SurfaceSeat {
-		return ownerwire.SeatPairResult{}, ErrNotSeat
-	}
-	if !presence.ValidSession(src.Session) {
-		return ownerwire.SeatPairResult{}, refuse(record.CodeRecordInvalid, "the session is not well formed")
-	}
-	if err := checkPrincipal(src.Principal); err != nil {
-		return ownerwire.SeatPairResult{}, err
-	}
-	if _, err := ownerwire.EncodeSeatPairParams(p); err != nil {
-		return ownerwire.SeatPairResult{}, refuse(record.CodeRecordInvalid, "the parameters are not valid for this operation")
-	}
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	mono, now := s.nowBoth()
-	// A list that cannot take the credential refuses before the code is
-	// spent on it.
-	_, listed, err := s.usableKeys()
-	if err != nil {
-		return ownerwire.SeatPairResult{}, err
-	}
-	// A registration that does not hold refuses before the code is spent on
-	// it, as a key that is not one does.
-	var claim *credkind.Credential
-	if p.AuthenticatorData != nil {
-		c, err := credkind.Register(credkind.RegistrationInput{
-			RPID: p.RPID, CredentialID: p.CredentialID, SPKI: p.PublicKey, AuthenticatorData: p.AuthenticatorData,
-		})
-		if err != nil {
-			return ownerwire.SeatPairResult{}, ErrCredentialInvalid
-		}
-		claim = &c
-	}
-	fp, err := s.pr.p.Present(p.Code, p.CredentialID, p.PublicKey, mono)
-	switch {
-	case err == nil:
-	case errors.Is(err, seatpair.ErrCredentialID), errors.Is(err, seatpair.ErrKeyFormat),
-		errors.Is(err, seatpair.ErrKeyAlgorithm), errors.Is(err, seatpair.ErrKeyPoint):
-		return ownerwire.SeatPairResult{}, ErrCredentialInvalid
-	case errors.Is(err, seatpair.ErrWrongCode), errors.Is(err, seatpair.ErrUsed), errors.Is(err, seatpair.ErrBurnt),
-		errors.Is(err, seatpair.ErrExpired), errors.Is(err, seatpair.ErrNoPairing), errors.Is(err, seatpair.ErrPending):
-		if errors.Is(err, seatpair.ErrWrongCode) && s.pr.live && s.pr.p.Phase(mono) == seatpair.PhaseNone {
-			// The try was the one that burnt the code. The pairing reads as
-			// expired from this moment, and the desk is told, once: nothing of
-			// the code or of the try is in the line.
-			s.pr.ends = now
-			s.notice("a pairing code was burnt by wrong tries; start the pairing again")
-		}
-		return ownerwire.SeatPairResult{}, ErrPairRefused
-	default:
-		return ownerwire.SeatPairResult{}, fmt.Errorf("ownerchannel: the pairing could not take the credential: %w", err)
-	}
-	id := ownerjournal.KeyDisplayID(p.CredentialID)
-	// A credential that is on the list already, revoked or not, could only
-	// fail at the confirm, after the pairing was spent and with the wrong
-	// advice. It is refused here, after the code was checked (so a wrong code
-	// still counted its try), and the pairing is ended: the code is used.
-	for _, k := range listed {
-		if k.ID == id {
-			if pid, ok := s.pr.p.PendingID(mono); ok {
-				_ = s.pr.p.Reject(pid)
-			}
-			s.pr.live = false
-			s.pr.drop()
-			return ownerwire.SeatPairResult{}, ErrCredentialInvalid
-		}
-	}
-	s.pr.id, s.pr.claim, s.pr.principal = id, claim, src.Principal
-	s.pr.ends = now.Add(seatpair.PendingLifetime)
-	return ownerwire.SeatPairResult{Words: append([]string(nil), fp[:]...)}, nil
+	res, err := s.auth.PairPresent(ctx, src, p)
+	return res, mapAuth(err)
 }
 
 // PairConfirm is the owner at the desk saying the eight words are the same on
@@ -393,49 +237,16 @@ func (s *Service) PairConfirm(ctx context.Context, src Source, p ownerwire.PairP
 	defer done()
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	mono, now := s.nowBoth()
+	_, now := s.nowBoth()
 	if err := s.pairGate(src, now, true); err != nil {
 		return ownerwire.KeyItem{}, err
 	}
 	if _, err := ownerwire.EncodePairPendingParams(p); err != nil {
 		return ownerwire.KeyItem{}, refuse(record.CodeRecordInvalid, "the parameters are not valid for this operation")
 	}
-	ks, keys, err := s.usableKeys()
+	stored, err := s.auth.PairConfirm(p.PendingID)
 	if err != nil {
-		return ownerwire.KeyItem{}, err
-	}
-	if len(keys) >= ownerjournal.MaxKeys {
-		return ownerwire.KeyItem{}, ErrKeysFull
-	}
-	cred, err := s.pr.p.Confirm(mono, p.PendingID)
-	switch {
-	case err == nil:
-	case errors.Is(err, seatpair.ErrNotPending):
-		return ownerwire.KeyItem{}, ErrNoPairing
-	case errors.Is(err, seatpair.ErrPendingID):
-		return ownerwire.KeyItem{}, ErrPairingChanged
-	case errors.Is(err, seatpair.ErrPendingExpired):
-		return ownerwire.KeyItem{}, ErrPairingExpired
-	default:
-		return ownerwire.KeyItem{}, fmt.Errorf("ownerchannel: the pairing could not be confirmed: %w", err)
-	}
-	claim, principal := s.pr.claim, s.pr.principal
-	s.pr.live = false
-	s.pr.drop()
-	key := ownerjournal.NewKey{
-		CredentialID: cred.ID, PublicKey: cred.SPKI, Kind: cred.Kind, PairedAt: cred.PairedAt.Round(0),
-		Words: cred.Fingerprint().String(), Principal: principal,
-	}
-	// The claim is the confirmed credential's: PairPresent kept it with the
-	// credential it made pending, and the pending id named that one.
-	if claim != nil && bytes.Equal(claim.CredentialID, cred.ID) {
-		key.Kind, key.AAGUID, key.Counter = claim.Kind, claim.AAGUID, claim.SignCount
-		key.BackupEligible, key.BackupState = claim.BackupEligible, claim.BackupState && claim.BackupEligible
-	}
-	stored, err := ks.AddKey(key)
-	if err != nil {
-		s.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
-		return ownerwire.KeyItem{}, keysErr(err)
+		return ownerwire.KeyItem{}, mapAuth(err)
 	}
 	return keyItem(stored), nil
 }
@@ -461,49 +272,14 @@ func (s *Service) PairReject(ctx context.Context, src Source, p ownerwire.PairPe
 	defer done()
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	mono, now := s.nowBoth()
+	_, now := s.nowBoth()
 	if err := s.pairGate(src, now, true); err != nil {
 		return err
 	}
 	if _, err := ownerwire.EncodePairPendingParams(p); err != nil {
 		return refuse(record.CodeRecordInvalid, "the parameters are not valid for this operation")
 	}
-	ks, _, err := s.usableKeys()
-	if err != nil {
-		return err
-	}
-	fp, ok := s.pr.p.Pending(mono)
-	id := s.pr.id
-	rejectErr := func() error {
-		switch err := s.pr.p.Reject(p.PendingID); {
-		case err == nil:
-			return nil
-		case errors.Is(err, seatpair.ErrPendingID):
-			return ErrPairingChanged
-		default:
-			return ErrNoPairing
-		}
-	}
-	if !ok {
-		// The pending credential's time may be over; it is still dropped
-		// (seatpair's Reject needs no time), but it has no words to journal.
-		if err := rejectErr(); err != nil {
-			return err
-		}
-		s.pr.live = false
-		s.pr.drop()
-		return nil
-	}
-	if err := rejectErr(); err != nil {
-		return err
-	}
-	s.pr.live = false
-	s.pr.drop()
-	if err := ks.AppendRejected(ownerjournal.RejectedPairing{ID: id, Words: strings.Join(fp[:], " "), At: now}); err != nil {
-		s.notice("a rejected pairing could not be journaled")
-		return keysErr(err)
-	}
-	return nil
+	return mapAuth(s.auth.PairReject(p.PendingID))
 }
 
 // Keys returns the list of deciding keys (owner.keys): every credential, in

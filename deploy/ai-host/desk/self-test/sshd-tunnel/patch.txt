@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner permittunnel no
++ sshd ataniq-desk-owner permittunnel yes

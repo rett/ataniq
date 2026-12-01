@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"ataniq/internal/approval/door"
-	"ataniq/internal/approval/ownerjournal"
 	"ataniq/internal/approval/record"
 )
 
@@ -106,12 +105,6 @@ func (s *Service) lookupAs(ctx context.Context, principal, id string) (door.Show
 		return door.Shown{}, record.Pending{}, voidRefusal()
 	}
 	return door.Shown{}, record.Pending{}, err
-}
-
-// keyOf reports whether a credential on the list belongs to the principal:
-// bound to it, or, for the scratch owner channel, bound to none.
-func keyOf(k ownerjournal.StoredKey, principal string) bool {
-	return k.Principal == principal
 }
 
 // noticeAbout tells the operator one line, and the notices of a principal when

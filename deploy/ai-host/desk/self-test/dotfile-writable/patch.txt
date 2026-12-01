@@ -1,0 +1,1 @@
++ stat f 986 986 644 /var/empty/ataniq-desk/.bashrc

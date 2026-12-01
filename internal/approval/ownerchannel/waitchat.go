@@ -48,9 +48,10 @@ import (
 //     (ChatCursorChanged panics) is no port at all for the rest of the wait:
 //     the plain wait's behaviour, with no chat in any answer. It fails closed.
 
-// ChatCursor is the chat port's cursor, as the extended wait reads it. The
-// daemon's chat ports (the trial's stand-in and the scratch leads' LeadChat)
-// are the real ones; a test gives a fake.
+// ChatCursor is the chat port's cursor, as the extended wait reads it
+// ([ownerwire.ChatCursorSource], which the seat gate's handler names without
+// importing this package). The daemon's chat ports (the trial's stand-in and
+// the scratch leads' LeadChat) are the real ones; a test gives a fake.
 //
 // ChatCursor answers the cursor of the leads the seat may read now
 // (ownerwire.ChatCursor over the desk-enabled leads alone), 1 to
@@ -59,10 +60,7 @@ import (
 // that never says so, which is then read on the wait's other wakes only. A
 // source must not wake for a lead whose chat is off; a wake that finds the
 // cursor unchanged answers nothing in any case.
-type ChatCursor interface {
-	ChatCursor(ctx context.Context) (int64, error)
-	ChatCursorChanged() <-chan struct{}
-}
+type ChatCursor = ownerwire.ChatCursorSource
 
 // WaitChatGap is the least time between the start of an extended wait and
 // an answer it gives for a change of the chat alone.

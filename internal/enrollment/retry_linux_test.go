@@ -145,4 +145,8 @@ func TestLaunchLog(t *testing.T) {
 			}
 		})
 	})
+
+	for _, c := range launchLogCases {
+		t.Run(c.name, c.run)
+	}
 }

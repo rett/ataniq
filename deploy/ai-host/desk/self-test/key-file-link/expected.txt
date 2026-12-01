@@ -1,0 +1,4 @@
+finding: KeyFileWritable: /etc/ssh/authorized_keys/ataniq-desk-owner is a link, not a regular file
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
+exit: 1

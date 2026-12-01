@@ -1,0 +1,2 @@
+- stat d 0 0 755 /usr/lib
++ stat d 0 0 775 /usr/lib

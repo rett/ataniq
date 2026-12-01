@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner authenticationmethods publickey
++ sshd ataniq-desk-owner authenticationmethods publickey,password

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,11 +32,17 @@ type Options struct {
 	// Timeout bounds each tool call, under the caller's context. Zero means
 	// [DefaultTimeout]; a larger value is cut to it.
 	Timeout time.Duration
+	// Scope is the manager the Manager talks to. The zero Scope is the user
+	// manager, as before. [SystemScope] is for the root launcher only (see
+	// "Scopes" in the package documentation).
+	Scope Scope
 }
 
-// Manager is the [leadunit.Manager] of the systemd user manager. It holds no
-// state between calls and is safe for concurrent use when its Runner is.
+// Manager is the [leadunit.Manager] of the systemd user manager, or, made with
+// [SystemScope], of the system manager. It holds no state between calls and is
+// safe for concurrent use when its Runner is.
 type Manager struct {
+	scope   Scope
 	run     Runner
 	k       kernel
 	pk      cgroupsig.Kernel // pidfd calls of Signal; nil means the host's
@@ -45,24 +52,40 @@ type Manager struct {
 var _ leadunit.Manager = (*Manager)(nil)
 
 // New returns a Manager. With no Runner in opts it resolves the tools once,
-// from [DefaultToolDirs], and fails when one is missing.
+// from [DefaultToolDirs], and fails when one is missing; the runner it builds
+// is of opts.Scope.
+//
+// At system scope New needs the effective user id 0 and returns an error
+// wrapping [ErrScope] otherwise, before it resolves any tool. A Runner that is
+// an [ExecRunner] of the other scope is refused at either scope with an error
+// wrapping [ErrScope].
 func New(opts Options) (*Manager, error) {
+	if opts.Scope.system && geteuid() != 0 {
+		return nil, fmt.Errorf("%w: the system scope needs root", ErrScope)
+	}
 	r := opts.Runner
 	if r == nil {
-		er, err := NewExecRunner(DefaultToolDirs)
+		er, err := newExecRunner(DefaultToolDirs, opts.Scope)
 		if err != nil {
 			return nil, err
 		}
 		r = er
 	}
-	return newManager(r, hostKernel{}, opts.Timeout), nil
+	if er, ok := r.(*ExecRunner); ok && er != nil && er.scope != opts.Scope {
+		return nil, fmt.Errorf("%w: the runner is of the %s scope, the manager of the %s scope", ErrScope, er.scope, opts.Scope)
+	}
+	return newScopedManager(opts.Scope, r, hostKernel{}, opts.Timeout), nil
 }
 
 func newManager(r Runner, k kernel, timeout time.Duration) *Manager {
+	return newScopedManager(Scope{}, r, k, timeout)
+}
+
+func newScopedManager(scope Scope, r Runner, k kernel, timeout time.Duration) *Manager {
 	if timeout <= 0 || timeout > DefaultTimeout {
 		timeout = DefaultTimeout
 	}
-	return &Manager{run: r, k: k, timeout: timeout}
+	return &Manager{scope: scope, run: r, k: k, timeout: timeout}
 }
 
 // call runs one tool under the per-call timeout.
@@ -70,6 +93,24 @@ func (m *Manager) call(ctx context.Context, argv []string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, m.timeout)
 	defer cancel()
 	return m.run.Run(cctx, argv)
+}
+
+// fileRunner returns the runner as a [FileRunner], or an error wrapping
+// [leadunit.ErrUnavailable] and [ErrNotLaunched] when it cannot hand files to
+// the tool: nothing was started.
+func (m *Manager) fileRunner() (FileRunner, error) {
+	fr, ok := m.run.(FileRunner)
+	if !ok {
+		return nil, fmt.Errorf("%w: %w: the runner cannot hand descriptors to the tool", leadunit.ErrUnavailable, ErrNotLaunched)
+	}
+	return fr, nil
+}
+
+// callFiles is call with files handed to the tool as its descriptors 3 and up.
+func (m *Manager) callFiles(ctx context.Context, fr FileRunner, argv []string, files []*os.File) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
+	return fr.RunFiles(cctx, argv, files)
 }
 
 // validUnitName is [leadunit.ValidateUnitName] and, kept on its own, a refusal
@@ -98,6 +139,15 @@ func lost(what string, cause error) error {
 // and the command (environment expansion off), then one Inspect. It never
 // retries.
 //
+// A bound spec is started at system scope only, and a spec that is not bound
+// at user scope only; the other combination is refused with an error wrapping
+// [ErrScope] and [leadunit.ErrInvalidSpec] before any tool is run. A bound
+// start adds the account, the slice, the go-file condition and the stdio
+// descriptors (see "Scopes" in the package documentation), and hands the
+// descriptors to busctl through [FileRunner]; a runner that is not one makes it
+// fail, with nothing started, with an error wrapping [leadunit.ErrUnavailable]
+// and [ErrNotLaunched]. The inspection after an accepted job gets no files.
+//
 // A context that is done before the call, an invalid spec, an unreachable
 // manager ([leadunit.ErrUnavailable]) and a refusal because the name is taken
 // ([leadunit.ErrUnitExists]) mean nothing was started. Any other failure,
@@ -110,7 +160,10 @@ func lost(what string, cause error) error {
 // not loaded should wait a short settle time and inspect again before it
 // treats that as final. After an accepted job the state of the unit is
 // returned as it is, including Loaded false for a unit that already ended and
-// was collected.
+// was collected. At system scope that State carries the system fields the
+// inspection read (Names, Transient, FragmentPath, SourcePath, DropInPaths,
+// Slice and User, beside Parent), as every State of [Manager.Inspect] there
+// does, so that the caller can judge it with [leadunit.MatchBound] as it is.
 //
 // The state is read once, right after the job was accepted, and the job
 // completes later: with Type=exec the unit can still be "activating", and what
@@ -125,14 +178,35 @@ func (m *Manager) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State
 	if err := spec.Validate(); err != nil {
 		return leadunit.State{}, err
 	}
-	if err := validUnitName(spec.Unit); err != nil {
+	if err := m.scope.checkName(spec.Unit); err != nil {
 		return leadunit.State{}, err
 	}
-	argv, err := startArgv(spec, m.timeout)
+	if spec.Parent != "" {
+		if err := m.scope.checkName(spec.Parent); err != nil {
+			return leadunit.State{}, fmt.Errorf("parent: %w", err)
+		}
+	}
+	if err := checkSpecScope(m.scope, spec); err != nil {
+		return leadunit.State{}, err
+	}
+	argv, err := startArgv(m.scope, spec, m.timeout)
 	if err != nil {
 		return leadunit.State{}, err
 	}
-	out, err := m.call(ctx, argv)
+	var out string
+	if spec.Bound == nil {
+		out, err = m.call(ctx, argv)
+	} else {
+		slots, serr := stdioSlots(spec)
+		if serr != nil {
+			return leadunit.State{}, serr
+		}
+		fr, ferr := m.fileRunner()
+		if ferr != nil {
+			return leadunit.State{}, ferr
+		}
+		out, err = m.callFiles(ctx, fr, argv, stdioFiles(slots))
+	}
 	if err != nil {
 		return leadunit.State{}, startFailure(spec.Unit, out, err)
 	}
@@ -163,7 +237,10 @@ func startFailure(unit, out string, err error) error {
 	return lost("start call failed: "+snippet(text), err)
 }
 
-// Inspect implements [leadunit.Manager] with one "systemctl --user show".
+// Inspect implements [leadunit.Manager] with one "systemctl --user show" (at
+// system scope, one "systemctl --system show" with the longer property list of
+// [Manager.InspectSystem], whose refusals it shares and whose system fields
+// its State carries).
 //
 // LoadState=not-found (or an empty LoadState with no invocation and no
 // control group) is the positive answer Loaded false, provided the unit is
@@ -172,51 +249,94 @@ func startFailure(unit, out string, err error) error {
 // a loaded unit whose control group cannot be read and a failed read of the
 // boot identity are errors, never "not loaded". The description counts as
 // ours only for a unit that systemd reports as transient. State.Parent is the
-// unit's BindsTo when that is exactly one unit name, and empty otherwise. A
-// failure to reach the tool is [leadunit.ErrUnavailable].
+// unit's BindsTo when that is exactly one unit name, and empty otherwise; at
+// system scope a loaded unit whose BindsTo is not empty and not exactly one
+// service unit name is an error and no State, so that an empty Parent there
+// means a unit bound to nothing. A failure to reach the tool is
+// [leadunit.ErrUnavailable].
 func (m *Manager) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
+	st, _, err := m.inspect(ctx, unit)
+	return st, err
+}
+
+// InspectSystem is [Manager.Inspect] at system scope with the extended
+// properties it read, parsed by shape. The State carries the same fields
+// (Names, Transient, FragmentPath, SourcePath, DropInPaths, Slice and User).
+// It returns an error wrapping [ErrScope] at user scope and runs nothing.
+//
+// The answer must carry exactly the properties of the user scope and Names,
+// FragmentPath, SourcePath, DropInPaths, Slice and User. The description is
+// never parsed: State.Description is the text as the manager reports it, and
+// Epoch, Intent and Ours stay zero, empty and false. Names is a
+// space-separated list: for a loaded unit it must be exactly one entry equal to
+// the unit, and any alias, second name or empty list is an error wrapping
+// [ErrAlias]; for a unit that is not loaded it must be empty or exactly the
+// unit. FragmentPath and SourcePath are empty or one absolute path, DropInPaths
+// is a space-separated list of absolute paths, Slice is empty or a name ending
+// in ".slice" of the characters of a unit name, and User is empty or printable
+// ASCII without a space. None may hold a NUL, a newline or another control
+// byte. Anything else is an error and no State. This package judges none of
+// the values beyond that: whether the unit has a fragment, which slice it is in
+// and which user it runs as is the caller's check.
+func (m *Manager) InspectSystem(ctx context.Context, unit string) (leadunit.State, SystemFields, error) {
+	if !m.scope.system {
+		return leadunit.State{}, SystemFields{}, fmt.Errorf("%w: InspectSystem is for the system scope", ErrScope)
+	}
+	return m.inspect(ctx, unit)
+}
+
+func (m *Manager) inspect(ctx context.Context, unit string) (leadunit.State, SystemFields, error) {
 	if err := ctx.Err(); err != nil {
-		return leadunit.State{}, err
+		return leadunit.State{}, SystemFields{}, err
 	}
-	if err := validUnitName(unit); err != nil {
-		return leadunit.State{}, err
+	if err := m.scope.checkName(unit); err != nil {
+		return leadunit.State{}, SystemFields{}, err
 	}
-	out, err := m.call(ctx, showArgv(unit))
+	out, err := m.call(ctx, showArgv(m.scope, unit))
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
-			return leadunit.State{}, cerr
+			return leadunit.State{}, SystemFields{}, cerr
 		}
-		return leadunit.State{}, fmt.Errorf("%w: systemctl show: %w", leadunit.ErrUnavailable, err)
+		return leadunit.State{}, SystemFields{}, fmt.Errorf("%w: systemctl show: %w", leadunit.ErrUnavailable, err)
 	}
-	p, err := systemd.ParseProperties(out, showProperties, maxOutput)
+	p, err := systemd.ParseProperties(out, m.scope.showProperties(), maxOutput)
 	if err != nil {
-		return leadunit.State{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
+		return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
 	}
-	st, err := stateFromProperties(unit, p)
+	st, err := stateFromProperties(m.scope, unit, p)
 	if err != nil {
-		return leadunit.State{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
+		return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
+	}
+	var fields SystemFields
+	if m.scope.system {
+		if fields, err = parseSystemFields(unit, st.Loaded, p); err != nil {
+			return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: %w", unit, err)
+		}
+		st = withSystemFields(st, fields)
 	}
 	if st.Loaded && st.ControlGroup != "" {
 		b, found, err := m.k.Lookup(st.ControlGroup)
 		if err != nil {
-			return leadunit.State{}, fmt.Errorf("systemdmgr: inspect %s: control group unreadable: %w", unit, err)
+			return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: control group unreadable: %w", unit, err)
 		}
 		if !found {
-			return leadunit.State{}, fmt.Errorf("systemdmgr: inspect %s: control group of a loaded unit does not exist", unit)
+			return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: control group of a loaded unit does not exist", unit)
 		}
 		st.ControlGroupID = groupID(b.Identity)
 	}
 	boot, err := m.k.BootID()
 	if err != nil {
-		return leadunit.State{}, fmt.Errorf("systemdmgr: inspect %s: boot identity: %w", unit, err)
+		return leadunit.State{}, SystemFields{}, fmt.Errorf("systemdmgr: inspect %s: boot identity: %w", unit, err)
 	}
 	st.BootID = boot
-	return st, nil
+	return st, fields, nil
 }
 
 // stateFromProperties builds the State of the properties, without the
-// control group identity and the boot identity.
-func stateFromProperties(unit string, p map[string]string) (leadunit.State, error) {
+// control group identity and the boot identity. At system scope the
+// description is kept as text and never parsed: Epoch, Intent and Ours stay
+// zero, empty and false.
+func stateFromProperties(scope Scope, unit string, p map[string]string) (leadunit.State, error) {
 	if p["Id"] != unit {
 		return leadunit.State{}, errors.New("answer is for another unit")
 	}
@@ -253,8 +373,19 @@ func stateFromProperties(unit string, p map[string]string) (leadunit.State, erro
 	st.InvocationID = inv
 	st.ControlGroup = cg
 	st.MainPID = pid
-	st.SetDescription(p["Description"])
+	if scope.system {
+		st.Description = p["Description"]
+	} else {
+		st.SetDescription(p["Description"])
+	}
 	st.Parent = parentFromBindsTo(p["BindsTo"])
+	if scope.system && p["BindsTo"] != "" && st.Parent == "" {
+		// At system scope an empty Parent must mean "bound to nothing": a
+		// holder of a lead expects exactly that, so a list of several units,
+		// a unit that is not a service or a padded value would otherwise pass
+		// leadunit.MatchBound as no parent (N2 3.3).
+		return leadunit.State{}, fmt.Errorf("BindsTo is not exactly one service unit: %q", snippet(p["BindsTo"]))
+	}
 	if transient != "yes" {
 		// A unit file can carry any description; only a transient unit that
 		// the daemon started is ours.
@@ -331,7 +462,7 @@ func (m *Manager) Signal(ctx context.Context, st leadunit.State, sig syscall.Sig
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validUnitName(st.Unit); err != nil {
+	if err := m.scope.checkName(st.Unit); err != nil {
 		return err
 	}
 	if sig != syscall.SIGTERM && sig != syscall.SIGKILL {
@@ -407,7 +538,9 @@ func signalError(unit string, err error) error {
 //     directory named like the unit exists below the control group of the user
 //     manager (the control group of its root slice, "-.slice"), whatever slice
 //     the unit was placed in. The search is bounded and an incomplete search
-//     is an error, not a "no".
+//     is an error, not a "no". At system scope this case is never true: it is
+//     an error wrapping [ErrScope] and runs no search, because a managed name
+//     that was never observed is fenced by the launcher, not searched for.
 //
 // Everything else is false, with an error when the cause is a failure or an
 // inconsistency and without one when the group is plainly still there. A new
@@ -421,7 +554,7 @@ func (m *Manager) Empty(ctx context.Context, st leadunit.State) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if err := validUnitName(st.Unit); err != nil {
+	if err := m.scope.checkName(st.Unit); err != nil {
 		return false, err
 	}
 	cur, err := m.Inspect(ctx, st.Unit)
@@ -429,6 +562,9 @@ func (m *Manager) Empty(ctx context.Context, st leadunit.State) (bool, error) {
 		return false, err
 	}
 	if st.InvocationID == "" && st.ControlGroup == "" && st.ControlGroupID == "" {
+		if m.scope.system {
+			return false, fmt.Errorf("%w: a managed unit that was never observed is fenced, not searched for", ErrScope)
+		}
 		return m.noGroupEmpty(ctx, st.Unit, cur)
 	}
 	if st.ControlGroup == "" || st.ControlGroupID == "" {

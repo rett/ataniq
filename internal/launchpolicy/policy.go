@@ -45,6 +45,9 @@ type document struct {
 	Env     []envRow  `json:"env"`
 	Refused []refused `json:"refused"`
 	Files   []fileRow `json:"files"`
+	// Managed is optional. Absent, the canonical bytes and the digest are
+	// those of a policy that has no such member.
+	Managed *managedRules `json:"managed,omitzero"`
 }
 type scope struct {
 	Scope string `json:"scope"`
@@ -420,7 +423,7 @@ func (p *Policy) validate(help []byte) error {
 		}
 		p.files[r.Role] = r
 	}
-	return nil
+	return p.validateManaged(check)
 }
 
 func scalar(s string) bool {

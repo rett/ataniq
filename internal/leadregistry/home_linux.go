@@ -126,6 +126,9 @@ func (r *Registry) SetProjectAssignment(project, home string, expected ProjectVe
 	if err := r.usable(); err != nil {
 		return err
 	}
+	if r.v3() {
+		return ErrCrossMode // the project's home is the ledger's, not a record of this registry
+	}
 	role, err := leadrole.Lead(project)
 	if err != nil {
 		return err
@@ -150,6 +153,9 @@ func (r *Registry) SetProjectAssignment(project, home string, expected ProjectVe
 
 // replaceHome runs only on the private, exclusively locked offline registry.
 func (r *Registry) replaceHome(role leadrole.Role, old ProjectAssignment, authority string) error {
+	if r.v3() {
+		return ErrCrossMode
+	}
 	p := &replaceHomePayload{PreviousHome: old.HomeAuthority, ProjectAssignment: ProjectAssignment{
 		ProjectVersion: ProjectVersion{HomeGeneration: old.HomeGeneration + 1, Revision: old.Revision + 1},
 		HomeAuthority:  authority, Holder: &LeadRef{Authority: authority, Role: role}, ExecutingInstance: authority,
@@ -234,6 +240,11 @@ func (r *Registry) checkProjectHome(role leadrole.Role, expected *ProjectVersion
 	if err := r.usable(); err != nil {
 		return zero, err
 	}
+	if r.v3() {
+		// The snapshot check of the home replaces the project's home row, and
+		// the scratch calls that need one write nothing here.
+		return zero, ErrCrossMode
+	}
 	if role.Project() == "" || r.standaloneV1 {
 		if expected != nil {
 			return zero, zero.compare(*expected)
@@ -286,6 +297,9 @@ func (r *Registry) checkRecordedAdmission(rec record) error {
 func (r *Registry) MissingHomeWarnings(configured []leadrole.Role) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.v3() {
+		return nil // a managed registry has no project home rows to miss
+	}
 	byProject := make(map[string][]string)
 	for _, role := range append(slices.Collect(maps.Keys(r.roles)), configured...) {
 		project := role.Project()

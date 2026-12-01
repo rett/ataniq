@@ -26,6 +26,18 @@
 // trustworthy by itself. The path is relative to the control group namespace
 // of the reader, which is the host's unless the reader runs in a container.
 //
+// The sender of a message. The peer of a connection is not always the process
+// that serves it: a client's peer is whoever called listen(2), and when the
+// system manager made the listening socket and passed it to a service, that is
+// root, not the service. [SendCredentials] and [ReadCredentialed] name the
+// process that wrote instead: the writer attaches its own credentials to a
+// message (SCM_CREDENTIALS), the kernel refuses any that are not the
+// writer's own (unless it is privileged), and the reader, which turns
+// SO_PASSCRED on ([PassCredentials], or [PassCredControl] before it connects),
+// gets them with the data as a [Sender]. Data written before the reader turned
+// the option on carries none, and is refused with [ErrNoSenderCredentials];
+// so is a message that passes descriptors, whose copies are closed.
+//
 // A kernel without SO_PEERPIDFD (before Linux 6.5) gives an error that
 // matches [ErrNoPidfd], and the peer is refused: the package never falls back
 // to a process id alone.

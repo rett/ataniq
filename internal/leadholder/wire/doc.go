@@ -120,6 +120,32 @@
 // carrying the [NegotiationRefusal] code on a negotiation failure. An OK
 // acknowledges agreement on the spec bytes. Starting the agent is separate.
 //
+// A holder started with a per-launch secret speaks [LaunchAuthVersion] on the
+// same frames and refuses everything else on its control socket. The daemon
+// opens with a [LaunchAuthOffer] (the lead role, home, binding, holder and epoch
+// it means, and a daemon nonce), the holder answers with a [LaunchAuthHello]
+// (the v2 hello members, its own nonce and an HMAC-SHA256 over both nonces and
+// the binding), and the daemon ends with a [LaunchAuthProof] (the same
+// construction under the other endpoint label). Only then does the holder
+// accept one more frame, the spec or one legacy request. The secret is exactly
+// [LaunchAuthSecretSize] bytes; [LaunchAuthMAC] says what a MAC covers, and the
+// four halves ([SealLaunchAuthHello], [VerifyLaunchAuthProof],
+// [VerifyLaunchAuthHello], [SealLaunchAuthProof]) are the code both ends share.
+// The v2 payloads, decoders and fixtures are unchanged, so a scratch holder or
+// daemon never sees the new forms. Nothing in this package holds a secret, a
+// nonce or a MAC in an error.
+//
+// # Peer file
+//
+// A managed holder's one control peer is the enrolled daemon, and the file that
+// names it is [EnrolledPeer]: the daemon's UID and GID and the exact cgroup of
+// its unit, in one canonical JSON line ([EncodeEnrolledPeer],
+// [DecodeEnrolledPeer], [PeerFileName], [MaxPeerFile]). The launcher writes it
+// as root into the launch folder, mode 0440 for root and the holder's group,
+// before the holder starts; the managed holder reads it once, at start. A
+// decoded peer file proves nothing about who wrote it: that is the reader's
+// checks of the folder, the file's owner, group and mode, not this package's.
+//
 // # Epochs
 //
 // Epochs are numbered from 1. Epoch 0 is invalid wherever an epoch is

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -30,11 +31,20 @@ var (
 	idB = systemd.FileIdentity{Device: 7, Inode: 200, UID: 1000}
 )
 
-// fakeRunner records every argv and answers from handle. No tool is run.
+// fakeRunner records every argv and answers from handle. No tool is run. It
+// is a [FileRunner]: RunFiles records the call as any other, and keeps the
+// files it was given, in order, beside it.
 type fakeRunner struct {
 	mu     sync.Mutex
 	calls  [][]string
+	files  []fileCall
 	handle func(argv []string) (string, error)
+}
+
+// fileCall is one RunFiles call: its argv and the files handed to the tool.
+type fileCall struct {
+	argv  []string
+	files []*os.File
 }
 
 func (r *fakeRunner) Run(ctx context.Context, argv []string) (string, error) {
@@ -46,6 +56,27 @@ func (r *fakeRunner) Run(ctx context.Context, argv []string) (string, error) {
 		return "", errors.New("no handler")
 	}
 	return h(argv)
+}
+
+func (r *fakeRunner) RunFiles(ctx context.Context, argv []string, files []*os.File) (string, error) {
+	r.mu.Lock()
+	r.files = append(r.files, fileCall{append([]string(nil), argv...), append([]*os.File(nil), files...)})
+	r.mu.Unlock()
+	return r.Run(ctx, argv)
+}
+
+// fileCalls returns the RunFiles calls so far.
+func (r *fakeRunner) fileCalls() []fileCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]fileCall(nil), r.files...)
+}
+
+// plainRunner is a Runner that is not a FileRunner: only Run is promoted.
+type plainRunner struct{ r Runner }
+
+func (p plainRunner) Run(ctx context.Context, argv []string) (string, error) {
+	return p.r.Run(ctx, argv)
 }
 
 func (r *fakeRunner) recorded() [][]string {

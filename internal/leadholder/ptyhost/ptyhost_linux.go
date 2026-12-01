@@ -104,15 +104,20 @@
 //
 // # What the child inherits
 //
-// Start gives the child exactly the slave as descriptors 0, 1 and 2 and
-// exactly Config.Env. Two other things cross fork and exec on their own:
+// Start gives the child exactly the slave as descriptors 0, 1 and 2, the
+// descriptors declared in Config.Inherit as 3, 4 and so on in order, and
+// exactly Config.Env. Nothing else of the holder's descriptors reaches it: just
+// before it forks, Start marks every descriptor from 3 close-on-exec
+// (CloseOnExecFrom), and refuses to start when it cannot. The fork then dups
+// each declared file into its place, which clears the mark on the copy only. So
+// a descriptor of 3 or above that the holder opened without close-on-exec (a
+// socket handed over by the service manager, a descriptor inherited from the
+// holder's own parent, a descriptor leaked after the holder's start-time sweep)
+// is not inherited, whenever it was opened. The holder still calls
+// CloseOnExecFrom(3) once at start, so that nothing it holds from before is
+// open to anything else it runs. One other thing crosses fork and exec on its
+// own:
 //
-//   - Descriptors of 3 or above that the holder opened without close-on-exec
-//     (a socket handed over by the service manager, a descriptor inherited from
-//     the holder's own parent). This package and the standard library open
-//     their descriptors close-on-exec, so these are the ones the process was
-//     started with. They are the holder's to close: it calls CloseOnExecFrom(3)
-//     once at start, before the first Start.
 //   - Signals the holder ignores. The Go runtime restores the default
 //     disposition in the child for every signal it handles itself, but an
 //     ignored signal (SIG_IGN) is kept across fork and exec; the runtime also
@@ -210,6 +215,14 @@ type Config struct {
 	// holder's group and the groups below it reads; zero means
 	// DefaultCgroupWalkLimit. A walk that hits it proves nothing, and counts.
 	CgroupWalkLimit int
+
+	// Inherit declares the files the child receives as descriptors 3, 4 and so
+	// on, in order, and nothing else above 2 (see "What the child inherits").
+	// At most MaxInherit entries; Start refuses, before it opens the terminal,
+	// a nil entry, a closed one, the same descriptor twice or too many. The
+	// files stay the caller's: Start gives the child its own copies and does
+	// not close or change the caller's files.
+	Inherit []*os.File
 }
 
 // Exit is how the direct child ended.
@@ -312,6 +325,11 @@ func Start(cfg Config) (*Host, error) {
 	if err := checkSize(cfg.Cols, cfg.Rows); err != nil {
 		return nil, err
 	}
+	declared, err := dupDeclared(cfg.Inherit)
+	if err != nil {
+		return nil, err
+	}
+	defer closeAll(declared)
 	h := &Host{
 		cfg:      cfg,
 		writeTmo: cfg.WriteTimeout,
@@ -360,14 +378,22 @@ func Start(cfg Config) (*Host, error) {
 	// The slave is the child's descriptors 0, 1 and 2, and Setctty makes
 	// descriptor 0 its controlling terminal after Setsid, unless
 	// NoControllingTerminal is set (Setsid alone: the child leads a new
-	// session with no controlling terminal). Every other descriptor of ours
-	// is close-on-exec (the master and the slave were opened so); descriptors
-	// a caller opened without it are the caller's.
+	// session with no controlling terminal). The declared files follow as 3 and
+	// above. Every other descriptor of ours is marked close-on-exec here, just
+	// before the fork, so that one that was opened without the mark after the
+	// holder's own sweep does not reach the child; the fork dups the declared
+	// copies into place, and a dup carries no mark.
+	if err := closeOnExecFrom(3); err != nil {
+		_ = unix.Close(masterFd)
+		_ = unix.Close(slaveFd)
+		return nil, fmt.Errorf("ptyhost: mark descriptors close-on-exec: %w", err)
+	}
+	files := append([]uintptr{uintptr(slaveFd), uintptr(slaveFd), uintptr(slaveFd)}, declared...)
 	sys := &syscall.SysProcAttr{Setsid: true, Setctty: !cfg.NoControllingTerminal, Ctty: 0}
 	pid, err := syscall.ForkExec(cfg.Argv[0], cfg.Argv, &syscall.ProcAttr{
 		Dir:   cfg.Dir,
 		Env:   env,
-		Files: []uintptr{uintptr(slaveFd), uintptr(slaveFd), uintptr(slaveFd)},
+		Files: files,
 		Sys:   sys,
 	})
 	_ = unix.Close(slaveFd)

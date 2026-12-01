@@ -1,0 +1,2 @@
+- stat f 0 0 644 /etc/ataniq/launcher/digests
++ stat f 0 0 666 /etc/ataniq/launcher/digests

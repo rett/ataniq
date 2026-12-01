@@ -1,0 +1,1 @@
+- stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner

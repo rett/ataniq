@@ -1,0 +1,2 @@
+- stat s 0 983 660 /run/ataniq/0123456789abcdef/desk/desk.sock
++ stat s 0 983 666 /run/ataniq/0123456789abcdef/desk/desk.sock
