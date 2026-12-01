@@ -53,9 +53,11 @@ func Run(path string, args []string, deadline time.Time, env []string, max int) 
 // command's descriptor 3+i, so a file given twice is two descriptors. The
 // caller keeps ownership of the files and RunFiles does not close them. Go
 // opens its own descriptors close-on-exec, so the command inherits stdin,
-// stdout, stderr and exactly these files, and nothing else of the caller. A nil
-// entry is not checked here: the command sees a closed descriptor at that
-// number, and a caller that cannot allow it refuses it first.
+// stdout, stderr and exactly these files, and nothing else of the caller.
+// Starting the command calls Fd on each file, which puts a file that was in
+// non-blocking mode into blocking mode. A nil entry is not checked here: the
+// command sees a closed descriptor at that number, and a caller that cannot
+// allow it refuses it first.
 func RunFiles(path string, args []string, deadline time.Time, env []string, max int, files []*os.File) (string, error) {
 	if limit := time.Now().Add(MaxCall); limit.Before(deadline) {
 		deadline = limit

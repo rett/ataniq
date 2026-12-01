@@ -2,11 +2,13 @@ package systemdmgr
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"ataniq/internal/leadunit"
+	"ataniq/internal/unitid"
 )
 
 // showProperties is the fixed property list of one inspection. The parser
@@ -51,9 +53,21 @@ func userManagerGroupArgv() []string {
 // so "--" ends the options before the verb: the terminator is harmless to a
 // parser that stops at the verb and protects against one that does not.
 //
-// The scope only chooses the manager's flag: the properties are the same at
-// both scopes.
+// The scope chooses the manager's flag and the kind of spec: a bound spec
+// (see [leadunit.Bound]) is started at system scope only and an unbound one at
+// user scope only, and either is refused at the other scope with an error
+// wrapping [ErrScope] and [leadunit.ErrInvalidSpec] ([checkSpecScope]). The
+// properties, in order, are [leadunit.FixedProperties]; BindsTo, PartOf and
+// After for a Parent; MemoryMax, MemorySwapMax and TasksMax for Limits; for a
+// bound spec [leadunit.ManagedProperties] (User, Group, Slice and the go-file
+// condition, see [managedProperty]) and then the stdio descriptors (see
+// [stdioSlots]); and the description, the working directory, the environment
+// and the command. The user-scope call of an unbound spec carries none of the
+// bound spec's properties and is byte for byte what it always was.
 func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string, error) {
+	if err := checkSpecScope(scope, spec); err != nil {
+		return nil, err
+	}
 	var props []string
 	n := 0
 	add := func(parts ...string) {
@@ -85,6 +99,22 @@ func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string
 			add(parts...)
 		}
 	}
+	if spec.Bound != nil {
+		for _, p := range leadunit.ManagedProperties(spec) {
+			parts, err := managedProperty(p)
+			if err != nil {
+				return nil, err
+			}
+			add(parts...)
+		}
+		slots, err := stdioSlots(spec)
+		if err != nil {
+			return nil, err
+		}
+		for _, parts := range stdioProperties(spec.Bound.Purpose, slots) {
+			add(parts...)
+		}
+	}
 	add("Description", "s", spec.Description())
 	add("WorkingDirectory", "s", spec.WorkDir)
 	env := append([]string{"Environment", "as", strconv.Itoa(len(spec.Env))}, spec.Env...)
@@ -102,6 +132,95 @@ func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string
 	argv = append(argv, props...)
 	return append(argv, "0"), nil
 }
+
+// checkSpecScope refuses a bound spec at user scope and an unbound spec at
+// system scope, with an error wrapping [ErrScope] and [leadunit.ErrInvalidSpec]
+// so that a caller reads it as "nothing started". A bound spec at user scope
+// would start with no user, slice or condition; an unbound one at system scope
+// would start as root with no condition and no terminal.
+func checkSpecScope(scope Scope, spec leadunit.Spec) error {
+	switch {
+	case spec.Bound != nil && !scope.system:
+		return fmt.Errorf("%w: %w: a bound spec is started at the system scope only", ErrScope, leadunit.ErrInvalidSpec)
+	case spec.Bound == nil && scope.system:
+		return fmt.Errorf("%w: %w: a spec that is not bound is started at the user scope only", ErrScope, leadunit.ErrInvalidSpec)
+	}
+	return nil
+}
+
+// stdioSlot is one descriptor a bound unit's call hands to busctl: the
+// property that names it and the open file behind it.
+type stdioSlot struct {
+	property string
+	file     *os.File
+}
+
+// stdioSlots lists the descriptor slots of a bound spec in a fixed order, which
+// is both the order of the call's "h" arguments and the order of the files
+// handed to busctl: slot i is busctl's descriptor 3+i. A holder has one slot,
+// StandardInputFileDescriptor with Stdio.Input. A workload has three:
+// StandardInputFileDescriptor, StandardOutputFileDescriptor and
+// StandardErrorFileDescriptor with Input, Output and Error. A file used in
+// several slots is one slot each. A missing Stdio, a nil file in a slot, a file
+// in a slot the purpose does not have and a spec that is not bound are errors
+// wrapping [leadunit.ErrInvalidSpec]; [leadunit.Spec.Validate] refuses the same
+// and this does not rely on it.
+func stdioSlots(spec leadunit.Spec) ([]stdioSlot, error) {
+	if spec.Bound == nil {
+		return nil, fmt.Errorf("%w: a spec that is not bound has no descriptor slots", leadunit.ErrInvalidSpec)
+	}
+	io := spec.Stdio
+	if io == nil {
+		return nil, fmt.Errorf("%w: stdio is not set", leadunit.ErrInvalidSpec)
+	}
+	switch spec.Bound.Purpose {
+	case unitid.Holder:
+		if io.Input == nil || io.Output != nil || io.Error != nil {
+			return nil, fmt.Errorf("%w: a holder has an stdio input and no output or error", leadunit.ErrInvalidSpec)
+		}
+		return []stdioSlot{{"StandardInputFileDescriptor", io.Input}}, nil
+	case unitid.Workload:
+		if io.Input == nil || io.Output == nil || io.Error == nil {
+			return nil, fmt.Errorf("%w: a workload has an stdio input, output and error", leadunit.ErrInvalidSpec)
+		}
+		return []stdioSlot{
+			{"StandardInputFileDescriptor", io.Input},
+			{"StandardOutputFileDescriptor", io.Output},
+			{"StandardErrorFileDescriptor", io.Error},
+		}, nil
+	}
+	return nil, fmt.Errorf("%w: bound purpose %q is not holder or workload", leadunit.ErrInvalidSpec, string(spec.Bound.Purpose))
+}
+
+// stdioFiles returns the files of the slots in order, as the call hands them
+// to busctl.
+func stdioFiles(slots []stdioSlot) []*os.File {
+	files := make([]*os.File, len(slots))
+	for i, s := range slots {
+		files[i] = s.file
+	}
+	return files
+}
+
+// stdioProperties renders the stdio block of a bound start: one property per
+// slot, "<name> h <3+i>", and for a holder, whose one input descriptor would
+// otherwise make systemd copy its input onto its output, the explicit
+// StandardOutput and StandardError "journal". The holder's output and error
+// are then never the terminal's master.
+func stdioProperties(purpose unitid.Purpose, slots []stdioSlot) [][]string {
+	var out [][]string
+	for i, s := range slots {
+		out = append(out, []string{s.property, "h", strconv.Itoa(firstFileDescriptor + i)})
+	}
+	if purpose == unitid.Holder {
+		out = append(out, []string{"StandardOutput", "s", "journal"}, []string{"StandardError", "s", "journal"})
+	}
+	return out
+}
+
+// firstFileDescriptor is the number of the first file handed to busctl:
+// descriptors 0 to 2 are its standard streams.
+const firstFileDescriptor = 3
 
 // fixedProperty renders one of [leadunit.FixedProperties] as the name, the
 // signature and the value the bus takes. TimeoutStopSec is TimeoutStopUSec on
@@ -154,6 +273,25 @@ func limitProperty(p leadunit.Property) ([]string, error) {
 		}
 	}
 	return nil, fmt.Errorf("systemdmgr: no bus rendering for limit property %s=%q", p.Name, p.Value)
+}
+
+// managedProperty renders one of [leadunit.ManagedProperties] as the name, the
+// signature and the value the bus takes: User, Group and Slice are strings, and
+// ConditionPathExists is the bus property Conditions of signature a(sbbs) with
+// one entry: the condition type, "trigger" false, "negate" false and the path
+// as its parameter. A property this table does not know, and an empty value,
+// are errors, as for [fixedProperty]: a property added to the managed set
+// cannot be dropped from the call.
+func managedProperty(p leadunit.Property) ([]string, error) {
+	if p.Value != "" {
+		switch p.Name {
+		case "User", "Group", "Slice":
+			return []string{p.Name, "s", p.Value}, nil
+		case "ConditionPathExists":
+			return []string{"Conditions", "a(sbbs)", "1", "ConditionPathExists", "false", "false", p.Value}, nil
+		}
+	}
+	return nil, fmt.Errorf("systemdmgr: no bus rendering for managed property %s=%q", p.Name, p.Value)
 }
 
 // parentFromBindsTo reads the BindsTo value of a show answer, a list of unit
