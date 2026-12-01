@@ -1,0 +1,279 @@
+package command
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// release releases the held send id as newID under b, with the text shown.
+func (r *deskRig) release(t *testing.T, id, newID string, b DeskBinding, now time.Time) (Admission, error) {
+	t.Helper()
+	text, err := r.m.HeldText(id, b.Principal)
+	if err != nil {
+		t.Fatalf("HeldText(%s): %v", id, err)
+	}
+	return r.m.ReleaseHeld(Release{ID: id, NewID: newID, Operator: "alice", Shown: textDigest(text), Binding: b}, now)
+}
+
+func (r *deskRig) mustRelease(t *testing.T, id, newID string, b DeskBinding, now time.Time) Admission {
+	t.Helper()
+	adm, err := r.release(t, id, newID, b, now)
+	if err != nil {
+		t.Fatalf("ReleaseHeld(%s): %v", id, err)
+	}
+	return adm
+}
+
+// heldDesk is a rig with the desk send d1 of deskP, epoch 1, held for reason.
+func heldDesk(t *testing.T, l Limits, body string, reason Reason) *deskRig {
+	t.Helper()
+	r := newDeskWith(t, l, &fakeJournal{})
+	m := deskMsg("d1", leadA)
+	if body != "" {
+		m.Body = body
+	}
+	if _, err := r.m.SubmitDesk(m, bind(deskP, 1, leadA, "d1"), at(0)); err != nil {
+		t.Fatal(err)
+	}
+	r.holdAll(t, deskP, 1, "", reason, at(1), "d1")
+	return r
+}
+
+func init() {
+	n4("TurnMovedReleaseSameWindow", func(t *testing.T) {
+		r := newDesk(t)
+		r.gate.answer = likeDeskControl
+		r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+		r.observe(t, TurnStarted, TurnEnded)
+		r.wantHeadHeld(t, leadA, "d1", ReasonTurnMoved, at(1))
+		mustSubmit(t, r.m, "m1", Supervisor(), leadA, at(2))
+		b := bind(deskP, 1, leadA, "d1r")
+		b.ExpectedTurn, _ = r.m.Turn(leadA, launchA)
+		adm := r.mustRelease(t, "d1", "d1r", b, at(3))
+		if c, _ := r.m.Command("d1r"); c.State != StateQueued || c.Of != "d1" || !reflect.DeepEqual(ids(r.m, leadA), []string{"m1", "d1r"}) {
+			t.Fatalf("d1r is %+v in %v", c, ids(r.m, leadA))
+		}
+		submitted(t, r.m, leadA, at(4))
+		if err := r.m.ConfirmDelivery("m1", "file:1", at(5)); err != nil {
+			t.Fatal(err)
+		}
+		if d := mustBegin(t, r.m, leadA, at(6)); d.ID != "d1r" || d.Text != adm.Text {
+			t.Fatalf("dispatched %+v", d)
+		}
+	})
+
+	n4("ReleaseLinksNewID", func(t *testing.T) {
+		r := heldDesk(t, testLimits(), "", ReasonWindowClosed)
+		n := len(r.j.recs)
+		b := bind(deskP, 2, leadA, "d1r")
+		b.BoundSession = "9:key-3"
+		adm := r.mustRelease(t, "d1", "d1r", b, at(2))
+		if len(r.j.recs) != n+1 {
+			t.Fatalf("a release wrote %d records", len(r.j.recs)-n)
+		}
+		rec := r.j.recs[n]
+		if rec.Type != RecordHeldRelease || rec.V != 2 || rec.ID != "d1" || rec.Replacement != "d1r" || rec.Desk == nil ||
+			rec.Desk.binding() != b || rec.Desk.Digest != textDigest(adm.Text) || rec.Desk.Size != len(adm.Text) || rec.Text != "" {
+			t.Fatalf("release record %+v", rec)
+		}
+		old, _ := r.m.Command("d1")
+		nw, _ := r.m.Command("d1r")
+		if old.State != StateResolved || old.Reason != ReasonOperatorResend || old.Replacement != "d1r" || old.Operator != "alice" {
+			t.Fatalf("held send %+v", old)
+		}
+		if nw.State != StateQueued || nw.Of != "d1" || nw.Desk == nil || nw.Desk.Binding != b {
+			t.Fatalf("new send %+v", nw)
+		}
+		if adm.Header != HeaderLine("d1r", Daemon(), "send") || adm.Text != RenderText("d1r", Daemon(), "send", "desk body d1") {
+			t.Fatalf("admission %+v", adm)
+		}
+		if _, ok := r.texts.m["d1"]; ok || r.texts.m["d1r"] != adm.Text {
+			t.Fatalf("texts %v", r.texts.m)
+		}
+	})
+
+	n4("WindowEndReleaseNeedsLaterEpoch", func(t *testing.T) {
+		for _, reason := range []Reason{ReasonWindowClosed, ReasonWindowRenewed, ReasonConnectionEnded, ReasonDaemonRestart} {
+			r := heldDesk(t, testLimits(), "", reason)
+			_, err := r.release(t, "d1", "d1r", bind(deskP, 1, leadA, "d1r"), at(2))
+			wantRefusal(t, err, ReasonEpochNotLater)
+			r.mustRelease(t, "d1", "d1r", bind(deskP, 2, leadA, "d1r"), at(3))
+		}
+		// Within a window the same window is enough, an earlier one is not.
+		r := newDesk(t)
+		r.send(t, "d1", deskP, 2, leadA, Turn{}, at(0))
+		r.holdAll(t, deskP, 2, "", ReasonWitnessStale, at(1), "d1")
+		_, err := r.release(t, "d1", "d1r", bind(deskP, 1, leadA, "d1r"), at(2))
+		wantRefusal(t, err, ReasonEpochNotLater)
+		r.mustRelease(t, "d1", "d1r", bind(deskP, 2, leadA, "d1r"), at(3))
+	})
+
+	n4("LaunchChangedReleaseNeedsNewLaunch", func(t *testing.T) {
+		for _, c := range []struct {
+			reason    Reason
+			bad, good func(*DeskBinding)
+		}{
+			{ReasonLaunchChanged, func(*DeskBinding) {}, func(b *DeskBinding) { b.Launch = "launch-a-2" }},
+			{ReasonTargetChanged, func(*DeskBinding) {}, func(b *DeskBinding) { b.Target = "t2:other" }},
+			{ReasonSessionChanged, func(b *DeskBinding) { b.Launch = "launch-a-2" }, func(b *DeskBinding) { b.BoundSession = "8:key-2" }},
+			{ReasonSessionChanged, func(b *DeskBinding) { b.Target = "t2:other" }, func(*DeskBinding) {}},
+		} {
+			r := heldDesk(t, testLimits(), "", c.reason)
+			b := bind(deskP, 1, leadA, "d1r")
+			c.bad(&b)
+			_, err := r.release(t, "d1", "d1r", b, at(2))
+			wantRefusal(t, err, ReasonBadRelease)
+			b = bind(deskP, 1, leadA, "d1r")
+			c.good(&b)
+			r.mustRelease(t, "d1", "d1r", b, at(3))
+		}
+	})
+
+	n4("ReleaseRefusalsChangeNothing", func(t *testing.T) {
+		long := strings.Repeat("x", 4096-len(HeaderLine("d1", Daemon(), "send"))-1)
+		full, small := testLimits(), testLimits()
+		full.MaxQueueMessages, small.MaxQueueBytes = 1, 100
+		for _, c := range []struct {
+			name   string
+			l      Limits
+			body   string
+			fill   bool
+			mod    func(*Release)
+			reason Reason
+		}{
+			{"no command", testLimits(), "", false, func(rel *Release) { rel.ID = "nope" }, ReasonNoCommand},
+			{"queued", testLimits(), "", false, func(rel *Release) { rel.ID = "d2" }, ReasonWrongState},
+			{"other principal", testLimits(), "", false, func(rel *Release) { rel.Binding.Principal = otherP }, ReasonNotYours},
+			{"no operator", testLimits(), "", false, func(rel *Release) { rel.Operator = "" }, ReasonBadOperator},
+			{"bad binding", testLimits(), "", false, func(rel *Release) { rel.Binding.AdmissionID = "x" }, ReasonBadBinding},
+			{"text not shown", testLimits(), "", false, func(rel *Release) { rel.Shown = textDigest("other") }, ReasonTextNotShown},
+			{"same epoch", testLimits(), "", false, func(rel *Release) { rel.Binding.Epoch = 1 }, ReasonEpochNotLater},
+			{"other launch", testLimits(), "", false, func(rel *Release) { rel.Binding.Launch = "launch-a-9" }, ReasonBadRelease},
+			{"turn changed", testLimits(), "", false, func(rel *Release) { rel.Binding.ExpectedTurn = Turn{Completed: 3} }, ReasonTurnChanged},
+			{"bad new id", testLimits(), "", false, func(rel *Release) { rel.NewID = "Bad id" }, ReasonBadID},
+			{"used new id", testLimits(), "", false, func(rel *Release) { rel.NewID = "d2" }, ReasonDuplicateID},
+			{"too long", testLimits(), long, false, func(*Release) {}, ReasonTooLong},
+			{"queue full", full, "", true, func(*Release) {}, ReasonQueueFull},
+			{"queue bytes", small, "", true, func(*Release) {}, ReasonQueueBytes},
+		} {
+			r := heldDesk(t, c.l, c.body, ReasonWindowClosed)
+			if c.fill {
+				mustSubmit(t, r.m, "s1", Supervisor(), leadA, at(2))
+			} else {
+				r.send(t, "d2", deskP, 3, leadB, Turn{}, at(2))
+			}
+			rel := Release{ID: "d1", NewID: "d1r", Operator: "alice", Shown: textDigest(r.texts.m["d1"]), Binding: bind(deskP, 2, leadA, "d1r")}
+			c.mod(&rel)
+			before, n, texts := snap(r.m), len(r.j.recs), r.texts.copy().m
+			_, err := r.m.ReleaseHeld(rel, at(3))
+			if ref := asRefusal(t, err); ref.Reason != c.reason {
+				t.Errorf("%s: refused %s (%s)", c.name, ref.Reason, ref.Detail)
+			}
+			sameSnap(t, c.name, before, snap(r.m))
+			if len(r.j.recs) != n || !reflect.DeepEqual(texts, r.texts.m) {
+				t.Errorf("%s: the journal or the store changed", c.name)
+			}
+		}
+		// A held text that is missing is lost: one record, and the refusal.
+		r := heldDesk(t, testLimits(), "", ReasonWindowClosed)
+		delete(r.texts.m, "d1")
+		n := len(r.j.recs)
+		_, err := r.m.ReleaseHeld(Release{ID: "d1", NewID: "d1r", Operator: "alice", Shown: r.m.cmds["d1"].desk.digest, Binding: bind(deskP, 2, leadA, "d1r")}, at(3))
+		wantRefusal(t, err, ReasonTextLost)
+		if c, _ := r.m.Command("d1"); len(r.j.recs) != n+1 || c.Reason != ReasonTextLost {
+			t.Fatalf("d1 is %+v after %d records", c, len(r.j.recs)-n)
+		}
+	})
+
+	n4("TextFileRemovedOnResolve", func(t *testing.T) {
+		// Each end returns the desk send it ended.
+		ends := map[string]func(*testing.T, *deskRig) string{
+			"delivered": func(t *testing.T, r *deskRig) string {
+				mustBegin(t, r.m, leadA, at(1))
+				r.deliver(t, "d1", at(2))
+				return "d1"
+			},
+			"refused not idle": func(t *testing.T, r *deskRig) string {
+				if recs, err := r.m.Tick(at(time.Hour)); err != nil || len(recs) != 1 {
+					t.Fatalf("Tick: %v, %v", recs, err)
+				}
+				return "d1"
+			},
+			"refused text": func(t *testing.T, r *deskRig) string {
+				mustBegin(t, r.m, leadA, at(1))
+				mustFence(t, r.m, "d1", WrittenNothing, OutcomeRefusedText, at(2))
+				return "d1"
+			},
+			"operator delivered": func(t *testing.T, r *deskRig) string { return r.uncertain(t, DecisionDelivered) },
+			"operator drop":      func(t *testing.T, r *deskRig) string { return r.uncertain(t, DecisionDrop) },
+			"withdrawn": func(t *testing.T, r *deskRig) string {
+				mustSubmit(t, r.m, "m1", Supervisor(), leadB, at(1))
+				mustBegin(t, r.m, leadB, at(2))
+				mustFence(t, r.m, "m1", WrittenPaste, OutcomeNotSubmitted, at(3))
+				if _, err := r.m.Resolve(Resolution{ID: "m1", Decision: DecisionDrop, Operator: "alice"}, at(4)); err != nil {
+					t.Fatal(err)
+				}
+				r.send(t, "d9", deskP, 1, leadB, Turn{}, at(5))
+				if err := r.m.ConfirmDelivery("m1", "file:late", at(6)); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.m.Withdraw("d9", "alice", at(7)); err != nil {
+					t.Fatal(err)
+				}
+				return "d9"
+			},
+			"held drop": func(t *testing.T, r *deskRig) string {
+				r.holdAll(t, deskP, 1, "", ReasonWindowClosed, at(1), "d1")
+				if err := r.m.DropHeld("d1", deskP, "alice", at(2)); err != nil {
+					t.Fatal(err)
+				}
+				return "d1"
+			},
+			"held expired": func(t *testing.T, r *deskRig) string {
+				r.holdAll(t, deskP, 1, "", ReasonWindowClosed, at(1), "d1")
+				if recs, err := r.m.Tick(at(time.Second + testLimits().HeldTTL)); err != nil || len(recs) != 1 {
+					t.Fatalf("Tick: %v, %v", recs, err)
+				}
+				return "d1"
+			},
+			"text lost": func(t *testing.T, r *deskRig) string {
+				r.texts.m["d1"] += "!"
+				_, err := r.m.BeginDispatch(leadA, at(1))
+				wantRefusal(t, err, ReasonTextLost)
+				return "d1"
+			},
+			"released": func(t *testing.T, r *deskRig) string {
+				r.holdAll(t, deskP, 1, "", ReasonWindowClosed, at(1), "d1")
+				r.mustRelease(t, "d1", "d1r", bind(deskP, 2, leadA, "d1r"), at(2))
+				if _, ok := r.texts.m["d1r"]; !ok {
+					t.Fatal("the new text is not stored")
+				}
+				return "d1"
+			},
+		}
+		for name, end := range ends {
+			r := newDesk(t)
+			r.send(t, "d1", deskP, 1, leadA, Turn{}, at(0))
+			id := end(t, r)
+			if c := r.m.cmds[id]; c.live() {
+				t.Errorf("%s: %s is still %s", name, id, c.state)
+			}
+			if _, ok := r.texts.m[id]; ok {
+				t.Errorf("%s: the text of %s is kept", name, id)
+			}
+		}
+	})
+}
+
+// uncertain makes d1 uncertain and resolves it with the decision.
+func (r *deskRig) uncertain(t *testing.T, d Decision) string {
+	t.Helper()
+	mustBegin(t, r.m, leadA, at(1))
+	mustFence(t, r.m, "d1", WrittenPaste, OutcomeNotSubmitted, at(2))
+	if _, err := r.m.Resolve(Resolution{ID: "d1", Decision: d, Operator: "alice"}, at(3)); err != nil {
+		t.Fatal(err)
+	}
+	return "d1"
+}

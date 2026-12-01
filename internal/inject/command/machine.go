@@ -43,6 +43,12 @@ type command struct {
 
 	of          string
 	replacement string
+
+	// desk is the binding of a desk send, nil for every other command. A desk
+	// send keeps no text: it is in the text store.
+	desk *deskInfo
+	// order is the sequence number of the record that created the command.
+	order uint64
 }
 
 // hold is the hold on one target's queue: the commands that late information
@@ -90,6 +96,13 @@ type Machine struct {
 	heldSeq map[string]uint64     // by rendered target; the hold counter, kept after a release
 	rates   map[string][]time.Time
 	blocked map[string]bool // a blocked spell has been announced for the target
+
+	held      map[string][]*command // held desk sends by rendered target, in order of holding
+	parts     *DeskParts            // nil on a machine made by New or Restore
+	textsLeft []string              // ids whose side text removal failed, oldest first
+	// turnSeq are the turn sequences of the targets, by rendered target, for
+	// the turn rule of desk sends. They are memory only, never journaled.
+	turnSeq map[string]*turns
 }
 
 // New returns an empty Machine that writes to journal. It returns an error
@@ -111,6 +124,8 @@ func New(limits Limits, journal Journal) (*Machine, error) {
 		heldSeq: map[string]uint64{},
 		rates:   map[string][]time.Time{},
 		blocked: map[string]bool{},
+		turnSeq: map[string]*turns{},
+		held:    map[string][]*command{},
 	}, nil
 }
 
@@ -119,7 +134,8 @@ func (m *Machine) Limits() Limits { return m.limits }
 
 // commit stamps the record with the next sequence number, checks that it
 // follows the state machine, appends it and, only when the append succeeded,
-// applies it.
+// applies it. When the record ends a desk send (or releases a held one), its
+// side text is removed after the record is durable.
 func (m *Machine) commit(r Record) error {
 	r.Seq = m.seq + 1
 	if err := m.check(r); err != nil {
@@ -128,8 +144,21 @@ func (m *Machine) commit(r Record) error {
 	if err := m.journal.Append(r); err != nil {
 		return &JournalError{Seq: r.Seq, Err: err}
 	}
+	ends := ""
+	if c := m.cmds[r.ID]; c != nil && c.desk != nil {
+		switch {
+		case r.Type == RecordHeldRelease:
+			ends = c.id
+		case r.Type == "" && r.From != "" && r.From != r.To &&
+			(r.To == StateDelivered || r.To == StateRefused || r.To == StateResolved):
+			ends = c.id
+		}
+	}
 	m.seq = r.Seq
 	m.apply(r)
+	if ends != "" {
+		m.dropText(ends)
+	}
 	return nil
 }
 
@@ -172,24 +201,8 @@ type Admission struct {
 // Restore) completes it, and until then it holds its place in the queue and
 // the queue cannot dispatch past it.
 func (m *Machine) Submit(msg Message, now time.Time) (Admission, error) {
-	if ref := m.admit(msg, now); ref != nil {
-		rec := Record{
-			At:     now,
-			ID:     safeField(msg.ID, maxFieldBytes),
-			Target: ref.Target,
-			Sender: ref.Sender,
-			Kind:   safeField(msg.Kind, maxFieldBytes),
-			To:     StateRefused,
-			Reason: ref.Reason,
-			Detail: ref.Detail,
-		}
-		if err := m.commit(rec); err != nil {
-			var je *JournalError
-			if errors.As(err, &je) {
-				ref.JournalErr = je
-			}
-		}
-		return Admission{}, ref
+	if ref := m.admit(msg, now, nil); ref != nil {
+		return Admission{}, m.refuseAdmission(msg, ref, 0, now)
 	}
 
 	header := HeaderLine(msg.ID, msg.From, msg.Kind)
@@ -213,24 +226,56 @@ func (m *Machine) Submit(msg Message, now time.Time) (Admission, error) {
 	return adm, nil
 }
 
+// refuseAdmission journals a refusal at admission, in record form v, and
+// returns the refusal.
+func (m *Machine) refuseAdmission(msg Message, ref *Refusal, v uint8, now time.Time) *Refusal {
+	rec := Record{
+		At:     now,
+		V:      v,
+		ID:     safeField(msg.ID, maxFieldBytes),
+		Target: ref.Target,
+		Sender: ref.Sender,
+		Kind:   safeField(msg.Kind, maxFieldBytes),
+		To:     StateRefused,
+		Reason: ref.Reason,
+		Detail: ref.Detail,
+	}
+	if err := m.commit(rec); err != nil {
+		var je *JournalError
+		if errors.As(err, &je) {
+			ref.JournalErr = je
+		}
+	}
+	return ref
+}
+
 func queuedRecord(c *command, now time.Time) Record {
 	r := base(c, now)
 	r.From, r.To = StateAccepted, StateQueued
 	return r
 }
 
-// base fills the identity fields of a record for an existing command.
+// base fills the identity fields of a record for an existing command, and the
+// form of a record about a desk send.
 func base(c *command, now time.Time) Record {
-	return Record{At: now, ID: c.id, Target: c.target.String(), Sender: c.sender.String(), Kind: c.kind}
+	r := Record{At: now, ID: c.id, Target: c.target.String(), Sender: c.sender.String(), Kind: c.kind}
+	if c.desk != nil {
+		r.V = formDesk
+	}
+	return r
 }
 
-// admit applies the admission rules. It reads the machine and changes
-// nothing.
-func (m *Machine) admit(msg Message, now time.Time) *Refusal {
+// admit applies the admission rules, and for a desk send (desk not nil) the
+// changes of SubmitDesk. It reads the machine and changes nothing.
+func (m *Machine) admit(msg Message, now time.Time, desk *DeskBinding) *Refusal {
 	ref := func(reason Reason, format string, args ...any) *Refusal {
+		detail := fmt.Sprintf(format, args...)
+		if desk != nil {
+			detail = "desk " + desk.Principal.String() + " admission " + desk.AdmissionID + ": " + detail
+		}
 		return &Refusal{
 			Reason:    reason,
-			Detail:    safeField(fmt.Sprintf(format, args...), maxDetailBytes),
+			Detail:    safeField(detail, maxDetailBytes),
 			CommandID: safeField(msg.ID, maxFieldBytes),
 			Sender:    safeField(msg.From.String(), maxFieldBytes),
 			Target:    safeField(msg.To.String(), maxFieldBytes),
@@ -247,6 +292,14 @@ func (m *Machine) admit(msg Message, now time.Time) *Refusal {
 	}
 	if !EdgeAllowed(msg.From, msg.To) {
 		return ref(ReasonEdge, "%s may not send to %s", msg.From, msg.To)
+	}
+	if desk != nil {
+		if msg.From != Daemon() {
+			return ref(ReasonEdge, "a desk send is from %s, not %s", Daemon(), msg.From)
+		}
+		if p := desk.problem(); p != "" {
+			return ref(ReasonBadBinding, "the desk binding's %s is not valid", p)
+		}
 	}
 	if !ValidName(msg.ID) {
 		return ref(ReasonBadID, "id %q does not match the name grammar", safeField(msg.ID, 70))
@@ -270,13 +323,17 @@ func (m *Machine) admit(msg Message, now time.Time) *Refusal {
 	}
 	bytes := size
 	for _, c := range q {
-		bytes += len(c.text)
+		bytes += c.bytes()
 	}
 	if bytes > m.limits.MaxQueueBytes {
 		return ref(ReasonQueueBytes, "the queue of %s would hold %d bytes, the limit is %d", msg.To, bytes, m.limits.MaxQueueBytes)
 	}
-	if n := countSince(m.rates[msg.From.String()], now.Add(-m.limits.RateWindow)); n >= m.limits.MaxPerWindow {
-		return ref(ReasonRate, "%s sent %d messages in the last %s, the limit is %d", msg.From, n, m.limits.RateWindow, m.limits.MaxPerWindow)
+	key, who := msg.From.String(), msg.From.String()
+	if desk != nil {
+		key, who = deskRateKey(desk.Principal), "the principal"
+	}
+	if n := countSince(m.rates[key], now.Add(-m.limits.RateWindow)); n >= m.limits.MaxPerWindow {
+		return ref(ReasonRate, "%s sent %d messages in the last %s, the limit is %d", who, n, m.limits.RateWindow, m.limits.MaxPerWindow)
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ var admissionReasons = map[Reason]bool{
 	ReasonBadKind: true, ReasonDuplicateID: true, ReasonEmptyBody: true,
 	ReasonInvalidUTF8: true, ReasonBadCharacter: true, ReasonForgedHeader: true,
 	ReasonTooLong: true, ReasonQueueFull: true, ReasonQueueBytes: true, ReasonRate: true,
+	ReasonBadBinding: true,
 }
 
 func in(r Reason, set ...Reason) bool {
@@ -27,6 +28,9 @@ func in(r Reason, set ...Reason) bool {
 // machine's current state. It is used for every record, live and restored,
 // and changes nothing.
 func (m *Machine) check(r Record) error {
+	if err := m.checkForm(r); err != nil {
+		return err
+	}
 	switch r.Type {
 	case "":
 		if r.Held != 0 || r.Piece != "" {
@@ -36,6 +40,8 @@ func (m *Machine) check(r Record) error {
 		return m.checkHold(r)
 	case RecordRelease:
 		return m.checkRelease(r)
+	case RecordHeldRelease:
+		return m.checkHeldRelease(r)
 	default:
 		return fmt.Errorf("unknown record type %q", r.Type)
 	}
@@ -60,6 +66,8 @@ func (m *Machine) check(r Record) error {
 			return errors.New("a command sent again carries the operator's decision")
 		case old == nil:
 			return fmt.Errorf("sent again from unknown command %q", r.Of)
+		case old.desk != nil:
+			return fmt.Errorf("desk send %q is never sent again", r.Of)
 		case old.state != StateUncertain:
 			return fmt.Errorf("sent again from command %q, which is %s", r.Of, old.state)
 		case old.target.String() != r.Target || old.sender.String() != r.Sender || old.kind != r.Kind:
@@ -155,6 +163,22 @@ func (m *Machine) check(r Record) error {
 			}
 		default:
 			return fmt.Errorf("uncertain with reason %q", r.Reason)
+		}
+	case (r.From == StateQueued || r.From == StateHeld) && r.To == StateResolved && r.Reason == ReasonTextLost,
+		r.From == StateHeld && r.To == StateResolved && r.Reason == ReasonHeldExpired:
+		// The text of a queued or held desk send was found missing or
+		// changed, or a held one expired. The elapsed time is not checked:
+		// HeldTTL is configuration.
+		if c.desk == nil || r.Operator != "" || r.Replacement != "" || r.EvidenceKind != "" {
+			return errors.New("only a desk send loses its text or expires, with no operator, replacement or evidence")
+		}
+	case (r.From == StateAccepted || r.From == StateQueued) && r.To == StateHeld:
+		if c.desk == nil || !holdReasons[r.Reason] || r.Operator != "" || r.Replacement != "" || r.EvidenceKind != "" {
+			return errors.New("only a desk send is held, accepted or queued, with one of the nine reasons")
+		}
+	case r.From == StateHeld && r.To == StateResolved:
+		if r.Reason != ReasonOperatorDrop || !validOperator(r.Operator) || r.EvidenceKind != EvidenceOwnerDecision || r.Evidence != droppedHeldEvidence || r.Replacement != "" {
+			return errors.New("an operator drops a held send with a named operator and an owner decision")
 		}
 	case r.From == StateQueued && r.To == StateResolved:
 		// An operator withdraws a queued command of a held queue.
@@ -271,6 +295,9 @@ func (m *Machine) checkNew(r Record) error {
 	if !ValidName(r.Kind) {
 		return fmt.Errorf("bad kind %q", safeField(r.Kind, 70))
 	}
+	if r.Desk != nil {
+		return m.checkNewDesk(r)
+	}
 	header := HeaderLine(r.ID, from, r.Kind) + "\n"
 	if len(r.Text) > m.limits.MaxTextBytes {
 		return fmt.Errorf("text is %d bytes, the limit is %d", len(r.Text), m.limits.MaxTextBytes)
@@ -370,6 +397,9 @@ func (m *Machine) apply(r Record) {
 	case RecordRelease:
 		delete(m.holds, r.Target)
 		return
+	case RecordHeldRelease:
+		m.applyHeldRelease(r)
+		return
 	}
 	switch {
 	case r.From == "" && r.To == StateRefused:
@@ -379,13 +409,17 @@ func (m *Machine) apply(r Record) {
 		to, _ := ParseTarget(r.Target)
 		c := &command{
 			id: r.ID, kind: r.Kind, sender: from, target: to, text: r.Text,
-			state: r.To, admitted: r.At, updated: r.At, of: r.Of,
+			state: r.To, admitted: r.At, updated: r.At, of: r.Of, order: r.Seq,
 		}
 		m.cmds[c.id] = c
-		key := r.Target
+		key, rateKey := r.Target, r.Sender
+		if r.Desk != nil {
+			c.desk = &deskInfo{b: r.Desk.binding(), digest: r.Desk.Digest, size: r.Desk.Size}
+			rateKey = deskRateKey(c.desk.b.Principal)
+		}
 		if r.To == StateAccepted {
 			m.queues[key] = append(m.queues[key], c)
-			rate := m.rates[r.Sender]
+			rate := m.rates[rateKey]
 			cut := r.At.Add(-m.limits.RateWindow)
 			kept := rate[:0:0]
 			for _, t := range rate {
@@ -393,7 +427,7 @@ func (m *Machine) apply(r Record) {
 					kept = append(kept, t)
 				}
 			}
-			m.rates[r.Sender] = append(kept, r.At)
+			m.rates[rateKey] = append(kept, r.At)
 		} else {
 			c.evidenceKind, c.evidence, c.operator = r.EvidenceKind, r.Evidence, r.Operator
 			c.reason, c.detail = ReasonOperatorResend, r.Detail
@@ -434,18 +468,32 @@ func (m *Machine) apply(r Record) {
 	if r.From == StateDispatching {
 		m.blocked[key] = r.To == StateQueued && r.Reason == ReasonBlocked
 	}
-	switch r.To {
-	case StateDelivered, StateRefused, StateResolved:
-		c.text = ""
-		q := m.queues[key]
-		for i, x := range q {
-			if x == c {
-				m.queues[key] = append(q[:i:i], q[i+1:]...)
-				break
-			}
+	if r.From == StateHeld {
+		m.held[key] = remove(m.held[key], c)
+		if len(m.held[key]) == 0 {
+			delete(m.held, key)
 		}
+	}
+	switch r.To {
+	case StateDelivered, StateRefused, StateResolved, StateHeld:
+		c.text = ""
+		m.queues[key] = remove(m.queues[key], c)
 		if len(m.queues[key]) == 0 {
 			delete(m.queues, key)
 		}
 	}
+	if r.To == StateHeld {
+		c.desk.heldAt = r.At
+		m.held[key] = append(m.held[key], c)
+	}
+}
+
+// remove returns q without c, keeping the order.
+func remove(q []*command, c *command) []*command {
+	for i, x := range q {
+		if x == c {
+			return append(q[:i:i], q[i+1:]...)
+		}
+	}
+	return q
 }

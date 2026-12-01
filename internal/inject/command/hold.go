@@ -65,10 +65,14 @@ func validPiece(s string) bool {
 // (TargetView.HeldPieces) even when the note for the call is refused. It is cut
 // to the detail bound and made safe.
 func holdRecord(c *command, reason Reason, held uint64, piece, what string, now time.Time) Record {
-	return Record{
+	r := Record{
 		At: now, Type: RecordHold, ID: c.id, Target: c.target.String(), Reason: reason,
 		Held: held, Piece: piece, Detail: safeField(what, maxDetailBytes),
 	}
+	if c.desk != nil {
+		r.V = formDesk
+	}
+	return r
 }
 
 // evidencePiece is the rendering of a call of late delivery evidence.

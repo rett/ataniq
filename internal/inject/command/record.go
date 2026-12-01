@@ -33,6 +33,11 @@ const (
 	// StateResolved: an operator decided that an uncertain command was not
 	// delivered, and either dropped it or sent it again as a new command.
 	StateResolved State = "resolved"
+	// StateHeld: a desk send that its control window, the dispatch gate or a
+	// restart held. It has left its queue and waits for its principal to
+	// release or drop it, or for HeldTTL to pass. Only desk sends are held,
+	// on form-2 records.
+	StateHeld State = "held"
 )
 
 // EvidenceKind keeps the three sorts of evidence of the design (1.7) apart.
@@ -64,6 +69,12 @@ const (
 	// names the target (Target) and the operator (Operator), and carries the
 	// owner's decision as its evidence. It changes no command.
 	RecordRelease RecordType = "queue-release"
+	// RecordHeldRelease: an owner released a held desk send as a new command
+	// (form 2). The record names the held send (ID), which it resolves as
+	// operator-resend, and the new command (Replacement) with its binding
+	// (Desk), which it queues at the tail of the target's queue with Of the
+	// held send's id.
+	RecordHeldRelease RecordType = "held-release"
 )
 
 // Record is one journal entry: one transition of one command, one refusal at
@@ -74,6 +85,10 @@ type Record struct {
 	// Seq is the sequence number, 1 for the first record and one more for
 	// each next record.
 	Seq uint64 `json:"seq"`
+	// V is the record form: absent (form 1) on every record that is not about
+	// a desk send, and 2 on every record about one and on the refusal at
+	// admission of a desk message. A form-2 record never carries Text.
+	V uint8 `json:"v,omitempty"`
 	// At is the time given to the call that made the record.
 	At time.Time `json:"at"`
 	// Type is empty for a command transition and for a refusal at admission,
@@ -119,8 +134,12 @@ type Record struct {
 	// (see pieceDigest), so that a call that repeats the last one byte for byte
 	// is told from a new piece of information.
 	Piece string `json:"piece,omitempty"`
+	// Desk is, on the record that creates a desk send, its binding with the
+	// digest and size of its text, which is kept in a side file and never in
+	// the journal (see DeskRecord).
+	Desk *DeskRecord `json:"desk,omitempty"`
 	// Text is the whole text to deliver, header included. It is only on the
-	// record that creates a command.
+	// record that creates a command that is not a desk send.
 	Text string `json:"text,omitempty"`
 }
 
