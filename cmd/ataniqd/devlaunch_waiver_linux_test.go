@@ -347,7 +347,7 @@ func TestDevSetBuilds(t *testing.T) {
 		}{
 			{"CR", "file: contains CR", bytes.Replace(fixture, []byte("\n"), []byte("\r\n"), 1)},
 			{"SecondLF", "file: expected one line", append(slices.Clone(fixture), '\n')},
-			{"ExtraMember", "zzz: unknown member", bytes.Replace(fixture, []byte("}\n"), []byte(`,"zzz":"x"}`+"\n"), 1)},
+			{"ExtraMember", "record: unknown member", bytes.Replace(fixture, []byte("}\n"), []byte(`,"zzz":"x"}`+"\n"), 1)},
 			{"NotCanonical", "file: not in RFC 8785 canonical form", spaced},
 			{"Empty", "file: expected one line", nil},
 			{"Over16KiB", "input: over 16384 bytes", bytes.Repeat([]byte("a"), activation.MaxRecordBytes+1)},

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -542,7 +543,8 @@ func TestHookWire(t *testing.T) {
 		if err := c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		// A close with unread bytes queued reaches the peer as a reset.
+		if _, err := c.Read(make([]byte, 1)); err != io.EOF && !errors.Is(err, syscall.ECONNRESET) {
 			t.Fatalf("the held connection was not closed: %v", err)
 		}
 		if _, err := os.Lstat(filepath.Join(dir, "port")); !errors.Is(err, os.ErrNotExist) {
