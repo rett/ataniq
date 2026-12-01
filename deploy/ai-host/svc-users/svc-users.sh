@@ -57,6 +57,8 @@ export LC_ALL
 umask 077
 
 ME=svc-users.sh
+NL='
+'
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -185,11 +187,11 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 51|stop|SecondInstanceStops|there is more than one instance file, and this check judges one instance (stage 1). Judge one instance at a time: this check does not read two.
 52|stop|AbsentSocketIsNoteUnlessRequired|a socket is absent, and --require-sockets said the home and the daemon had started. Start them as the install says, wait until they run, and run the check again; or run it without --require-sockets.'
 
-# kind_steps KINDS prints the owner's step for each kind of the list KINDS (one
-# a line), in the order of KIND_TABLE.
+# kind_steps OUTPUT prints the owner's step for each kind of the "#kind KIND"
+# lines of OUTPUT (the judges' output), in the order of KIND_TABLE.
 kind_steps() {
   printf '%s\n' "$KIND_TABLE" | R_KINDS=$1 awk -F'|' '
-    BEGIN { n = split(ENVIRON["R_KINDS"], k, "\n"); for (i = 1; i <= n; i++) want[k[i]] = 1 }
+    BEGIN { n = split(ENVIRON["R_KINDS"], k, "\n"); for (i = 1; i <= n; i++) if (substr(k[i], 1, 6) == "#kind ") want[substr(k[i], 7)] = 1 }
     ($3 in want) { print "- " $3 ": " $4 " (README, step " $1 ")" }
   '
 }
@@ -714,6 +716,7 @@ judge_syntax() {
       if (ninst != 1) stop("ListingRecordMissing", "the listing has " ninst + 0 " instance records, not one")
       if (nyama != 1) stop("ListingRecordMissing", "the listing has " nyama + 0 " yama records, not one")
       if (!nstop) print "check: " lines " records, every one of a shape this check knows"
+      print "#meta"
       for (k in kinds) print "#kind " k
       print "#tally 0 " nstop + 0
     }
@@ -739,6 +742,7 @@ judge_unseen() {
     $1 == "polkit" && $2 == "unreadable" { stop("UnreadableInput", "the check could not read the polkit file " $5) }
     END {
       if (!nstop) print "check: every path and file this check needs could be read and listed"
+      print "#meta"
       for (k in kinds) print "#kind " k
       print "#tally 0 " nstop + 0
     }
@@ -885,6 +889,7 @@ judge_accounts() {
       }
       if (!("ataniq-desk" in ggid)) finding("DeskGroupMissing", "the group ataniq-desk does not exist")
       if (!nfind) print "check: " (hashome + hasdaemon) " fixed service accounts and " nh " holder and " nw " workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members"
+      print "#meta"
       for (k in kinds) print "#kind " k
       print "#tally " nfind + 0 " 0"
     }
@@ -1135,6 +1140,7 @@ judge_paths() {
         }
       }
       endsection()
+      print "#meta"
       for (k in kinds) print "#kind " k
       print "#tally " nfind + 0 " " nstop + 0
     }
@@ -1153,14 +1159,16 @@ quoted() {
 # judge, and adds its tally and its kinds to rp_f, rp_s and rp_kinds.
 run_judge() {
   say "== $1"
-  rj_o=$("$2" "$3")
-  rj_t=$(printf '%s\n' "$rj_o" | awk '/^#tally [0-9]+ [0-9]+$/ { print $2 ":" $3 }')
-  rp_f=$((rp_f + ${rj_t%:*}))
-  rp_s=$((rp_s + ${rj_t#*:}))
+  rj_o=$NL$("$2" "$3")
+  rj_t=${rj_o##*"#tally "}
+  rp_f=$((rp_f + ${rj_t%% *}))
+  rp_s=$((rp_s + ${rj_t#* }))
+  rj_v=${rj_o%"$NL#meta"*}
+  rj_v=${rj_v#"$NL"}
   # A check: line holds for what the check read whole: none once it stopped.
-  printf '%s\n' "$rj_o" | S=$rp_s awk '!/^#/ && !(ENVIRON["S"] > 0 && /^check: /)'
-  rp_kinds="$rp_kinds
-$(printf '%s\n' "$rj_o" | awk '/^#kind / { print $2 }')"
+  if [ "$rp_s" -gt 0 ] && [ -n "$rj_v" ]; then rj_v=$(printf '%s\n' "$rj_v" | awk '!/^check: /'); fi
+  [ -z "$rj_v" ] || printf '%s\n' "$rj_v"
+  rp_kinds="$rp_kinds$rj_o"
 }
 
 # report LISTING prints the whole report and returns 0 (clean), 1 (findings)
@@ -1273,7 +1281,11 @@ fx_listing() {
     printf '%s\n' "the case has neither host.txt nor patch.txt" >&2
     return 1
   fi
-  fl_c=$(fx_file "$ST_BASE/clean" host.txt) || return 1
+  if [ -n "${ST_CLEAN_HOST-}" ]; then
+    fl_c=$ST_CLEAN_HOST
+  else
+    fl_c=$(fx_file "$ST_BASE/clean" host.txt) || return 1
+  fi
   fl_o=$(apply_patch "$fl_c" "$fl_p")
   case $fl_o in
     PATCHERR* | *'
@@ -1376,6 +1388,8 @@ exit: 1") exit 1 ;;
     say "self-test: FAIL clean: $st_clean"
     exit 1
   }
+  ST_CLEAN_HOST=$(fx_file "$ST_BASE/clean" host.txt)
+  st_base=$(printf '%s\n' "$st_clean" | awk '/^exit: [0-9]+$/ { next } { print }')
   for st_case in "$ST_BASE"/*/; do
     st_case=${st_case%/}
     st_c=${st_case##*/}
@@ -1402,7 +1416,7 @@ exit: 1") exit 1 ;;
       continue
     fi
     if [ "$st_c" != clean ]; then
-      st_got=$(printf '%s\n' "$st_got" | reduce "$(printf '%s\n' "$st_clean" | awk '/^exit: [0-9]+$/ { next } { print }')")
+      st_got=$(printf '%s\n' "$st_got" | reduce "$st_base")
     fi
     if [ "$st_got" = "$st_want" ]; then
       say "self-test: ok $st_c"

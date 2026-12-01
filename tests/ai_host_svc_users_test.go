@@ -411,6 +411,31 @@ func svcUsersCaseFolders(t *testing.T) []string {
 	return cases
 }
 
+// svcUsersFull is the result of one run of the whole self-test, from the
+// repository root by a relative path, with the kit's folder before and after.
+type svcUsersFull struct {
+	out           string
+	code          int
+	before, after []string
+}
+
+var svcUsersFullRun *svcUsersFull
+
+// svcUsersFullSelfTest runs the whole self-test once for the test run: it is
+// slow (a case is a run of the judges), and its result does not change.
+func svcUsersFullSelfTest(t *testing.T) *svcUsersFull {
+	t.Helper()
+	svcUsersUnprivileged(t)
+	if svcUsersFullRun == nil {
+		dir := filepath.Join(root(t), svcUsersDir)
+		r := &svcUsersFull{before: ahSnapshot(t, dir)}
+		r.out, r.code = svcUsersRelative(t, root(t), svcUsersScript, "--self-test")
+		r.after = ahSnapshot(t, dir)
+		svcUsersFullRun = r
+	}
+	return svcUsersFullRun
+}
+
 // The clean case passes with no finding and no stop and prints its saved
 // report; the whole self-test passes from the repository root by a relative
 // path and from another folder, with one ok line for each case.
@@ -443,8 +468,8 @@ func svcUsersCleanFixturePasses(t *testing.T) {
 			t.Errorf("%s: a FAIL line:\n%s", where, out)
 		}
 	}
-	out, code = svcUsersRelative(t, root(t), svcUsersScript, "--self-test")
-	check("from the repository root", out, code)
+	full := svcUsersFullSelfTest(t)
+	check("from the repository root", full.out, full.code)
 	out, code = svcUsersRelative(t, t.TempDir(), filepath.Join(root(t), svcUsersScript), "--self-test")
 	check("from another folder", out, code)
 }
@@ -499,8 +524,11 @@ func svcUsersAbsentSocket(t *testing.T) {
 func svcUsersSelfTestWritesNothing(t *testing.T) {
 	svcUsersUnprivileged(t)
 	dir := filepath.Join(root(t), svcUsersDir)
+	full := svcUsersFullSelfTest(t)
+	if !slices.Equal(full.before, full.after) {
+		t.Error("the whole self-test changed deploy/ai-host/svc-users")
+	}
 	before := ahSnapshot(t, dir)
-	svcUsersRun(t, "--self-test")
 	svcUsersRun(t, "--self-test", "--fixtures", filepath.Join(dir, "self-test", "unparsed-line"))
 	svcUsersRun(t, "--self-test", "--fixtures", filepath.Join(dir, "self-test", "clean"), "--require-sockets")
 	svcUsersRun(t, "--self-test", "--tree", t.TempDir())
