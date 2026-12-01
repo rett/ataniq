@@ -50,7 +50,6 @@ var canaryAllowedPaths = []string{
 	"cmd/ataniq-holder/",
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
-	"cmd/ataniq-hook/",
 	// The never-paired file of the dev launch tag names this tag only to fail the pairing.
 	"internal/hostlayout/devlaunch_conflict.go",
 }
@@ -71,7 +70,6 @@ var canaryWholePaths = []string{
 	"internal/leadchat/",
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
-	"cmd/ataniq-hook/",
 }
 
 // canaryRequiredFiles are single files outside the wholly tagged packages that
@@ -2387,6 +2385,7 @@ func TestCanaryTagListRefusesTaggedPackages(t *testing.T) {
 		{"internal/leadcanary/...", true},
 		{"example.test/m/internal/leadcanary/preflight", true},
 		{"./internal/leadholder/sandboxstart", false},
+		{"./cmd/ataniq-hook", false},
 		{"./internal/leadholder/injectbridge/...", true},
 		{"./internal/leadholder/screenrec", true},
 		{"./internal/leadholder/canaryroot", true},
