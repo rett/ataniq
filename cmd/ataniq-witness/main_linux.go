@@ -170,7 +170,7 @@ func execute(ctx context.Context, hostRoot string, cmd command, out io.Writer) (
 		if err := decisionguard.Check(guardDir); err != nil && !(errors.As(err, &guardErr) && guardErr.Code == decisionguard.CodeInhibited) {
 			return errFiles
 		}
-		address, err := noaicheck.WitnessEgressAddress(hostRoot, op == "check")
+		address, err := noaicheck.WitnessEgressAddress(hostRoot, noaicheck.WitnessService, op == "check")
 		want, _ := noaicheck.WitnessHomeAddress(c.Home)
 		if err != nil || address.IsValid() && address != want {
 			return errEgress
