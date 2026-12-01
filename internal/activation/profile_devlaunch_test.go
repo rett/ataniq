@@ -523,6 +523,86 @@ func init() {
 		}
 	})
 
+	registerDev("MachineIDUntrusted", func(t *testing.T) {
+		// The machine identity is evidence like the waiver: a file a group or
+		// others can write, a link, a file with more than one link, a folder
+		// that is not trusted, and a file over 33 bytes are all refused, though
+		// every one of them holds the right identity.
+		type tree func(t *testing.T, base string)
+		chmod := func(rel string, mode os.FileMode) tree {
+			return func(t *testing.T, base string) {
+				if err := os.Chmod(filepath.Join(base, rel), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for name, change := range map[string]tree{
+			"group-writable file": chmod(machineIDRel, 0o664),
+			"other-writable file": chmod(machineIDRel, 0o646),
+			"group-writable etc":  chmod("etc", 0o775),
+			"a link": func(t *testing.T, base string) {
+				put(t, base, "real-id", []byte(waiverMachineID+"\n"))
+				if err := os.Remove(filepath.Join(base, machineIDRel)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(base, "real-id"), filepath.Join(base, machineIDRel)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"a second link": func(t *testing.T, base string) {
+				if err := os.Link(filepath.Join(base, machineIDRel), filepath.Join(base, "elsewhere")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"etc as a link": func(t *testing.T, base string) {
+				if err := os.Rename(filepath.Join(base, "etc/machine-id"), filepath.Join(base, "machine-id")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(base, "real-etc"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(base, "machine-id"), filepath.Join(base, "real-etc/machine-id")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(base, "etc/ataniq-devlaunch"), filepath.Join(base, "real-etc/ataniq-devlaunch")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(base, "etc")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("real-etc", filepath.Join(base, "etc")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"over 33 bytes": func(t *testing.T, base string) {
+				put(t, base, machineIDRel, []byte(waiverMachineID+"\n"+strings.Repeat("0", 64)))
+			},
+			"a folder": func(t *testing.T, base string) {
+				if err := os.Remove(filepath.Join(base, machineIDRel)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(base, machineIDRel), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				base := installDevTree(t)
+				change(t, base)
+				st := loadDev(base, devNow)
+				if name == "etc as a link" || name == "group-writable etc" {
+					// The walk to the waiver's own folder refuses etc first.
+					wantState(t, st, Invalid, ReasonInvalid)
+					return
+				}
+				wantDevReason(t, st, ReasonMachineMismatch, waiverMachineID)
+				if !errors.Is(st.Reason, ErrMachineMismatch) {
+					t.Fatalf("%v is not the sentinel", st.Reason)
+				}
+			})
+		}
+	})
+
 	registerDev("PinsFileMissingRefused", func(t *testing.T) {
 		good := string(readFixture(t, "production-pins"))
 		for name, content := range map[string]*string{

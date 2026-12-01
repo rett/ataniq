@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -292,7 +291,7 @@ func readWaiver(dir int, l hostlayout.Layout, base string, trust func(unix.Stat_
 	if sum := sha256.Sum256(pins); hex.EncodeToString(sum[:]) != rec.Waiver.ProductionPinsSHA256 {
 		return invalidState(refuse(ReasonProductionPinsMissing, "production_pins_sha256: differs from the pins file"))
 	}
-	if err := hostlayout.CheckMachine(os.DirFS(base), rec.Waiver.Machine); err != nil {
+	if err := checkTrustedMachineID(base, trust, fileTrust, rec.Waiver.Machine); err != nil {
 		return invalidState(refuse(ReasonMachineMismatch, "%s", refusalText(err)))
 	}
 	at := now().UTC()
@@ -308,6 +307,46 @@ func readWaiver(dir int, l hostlayout.Layout, base string, trust func(unix.Stat_
 		return invalidState(refuse(ReasonSunset, "%s", refusalText(err)))
 	}
 	return State{Status: Valid, Verified: &Verified{Record: rec, Digest: Digest(file)}}
+}
+
+// checkTrustedMachineID reads the machine identity the way the waiver is read,
+// and not through a path: the root, then etc, then the file, each opened from
+// the descriptor before it without following a link; the folders are judged by
+// the reader's rule, and the file, a regular file with one link, by the file
+// rule and is read through its descriptor, at most 33 bytes. The hash is of
+// those bytes. Whatever fails, the machine cannot be told: the detail names the
+// rule and never the file's content.
+func checkTrustedMachineID(base string, trust, fileTrust func(unix.Stat_t) error, want string) error {
+	data, bad := readTrustedMachineID(base, trust, fileTrust)
+	if bad != nil {
+		return &hostlayout.Refusal{Code: hostlayout.CodeMachineMismatch, Marker: "etc/machine-id", Detail: bad.Detail}
+	}
+	return hostlayout.CheckMachineBytes(data, want)
+}
+
+func readTrustedMachineID(base string, trust, fileTrust func(unix.Stat_t) error) ([]byte, *Error) {
+	fd, err := unix.Open(base, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, invalid("directory root: not openable")
+	}
+	if bad := checkDir(fd, "root", trust); bad != nil {
+		unix.Close(fd)
+		return nil, bad
+	}
+	next, err := unix.Openat(fd, "etc", unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	unix.Close(fd)
+	if err != nil {
+		return nil, invalid("directory etc: absent, not a directory, or a symlink")
+	}
+	defer unix.Close(next)
+	if bad := checkDir(next, "etc", trust); bad != nil {
+		return nil, bad
+	}
+	data, bad := readFile(next, "machine-id", "machine identity file", hostlayout.MachineIDMaxBytes, fileTrust)
+	if bad == errMissing {
+		return nil, invalid("machine identity file: missing")
+	}
+	return data, bad
 }
 
 // refusalText is a layout refusal without its code: the marker and the

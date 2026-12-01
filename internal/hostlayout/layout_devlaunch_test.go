@@ -376,6 +376,28 @@ func TestDevLayout(t *testing.T) {
 		}
 		_, absent := root(t)
 		wantRefusal(t, CheckMachine(absent, hash), CodeMachineMismatch, "")
+
+		// The bytes a caller read itself give the same answers, and no more
+		// than MachineIDMaxBytes of them are accepted.
+		if MachineIDMaxBytes != 33 {
+			t.Errorf("MachineIDMaxBytes = %d", MachineIDMaxBytes)
+		}
+		for _, content := range []string{id, id + "\n"} {
+			if got, err := MachineHashOf([]byte(content)); err != nil || got != hash {
+				t.Errorf("MachineHashOf(%q) = %q, %v", content, got, err)
+			}
+			if err := CheckMachineBytes([]byte(content), hash); err != nil {
+				t.Errorf("CheckMachineBytes(%q): %v", content, err)
+			}
+			wantRefusal(t, CheckMachineBytes([]byte(content), strings.Repeat("0", 64)), CodeMachineMismatch, "")
+			wantRefusal(t, CheckMachineBytes([]byte(content), hash[:63]), CodeMachineMismatch, "")
+		}
+		for _, content := range []string{id + "\n" + strings.Repeat("0", 64), id + "0", id + "\n\n", ""} {
+			if _, err := MachineHashOf([]byte(content)); err == nil {
+				t.Errorf("MachineHashOf(%q) accepted the bytes", content)
+			}
+			wantRefusal(t, CheckMachineBytes([]byte(content), hash), CodeMachineMismatch, "")
+		}
 	})
 
 	t.Run("RunsOnlyFromDevTrustRoot", func(t *testing.T) {
