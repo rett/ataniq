@@ -758,6 +758,306 @@ do_dry() {
   say 'dry: nothing was written, installed or started'
 }
 
+# --- the write path ------------------------------------------------------------
+
+# check_out: OUT is an absolute clean path that does not exist, in an existing
+# folder, outside the checkout (the stand-in's copy and the rendered files never
+# land where they could be committed).
+check_out() {
+  case $OUT in
+    /*) ;;
+    *)
+      ERR='refused: out OUT is not an absolute path'
+      return 1
+      ;;
+  esac
+  if ! plain_path "$OUT"; then
+    ERR='refused: out OUT is not a clean path of letters, digits and . _ + - /'
+    return 1
+  fi
+  if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+    ERR='refused: out OUT exists'
+    return 1
+  fi
+  _par=${OUT%/*}
+  [ -n "$_par" ] || _par=/
+  if [ ! -d "$_par" ]; then
+    ERR='refused: out the parent of OUT is not an existing folder'
+    return 1
+  fi
+  _pp=$(cd "$_par" && pwd -P) || {
+    ERR='refused: out the parent of OUT cannot be entered'
+    return 1
+  }
+  case $_pp in
+    /) OUTP=/${OUT##*/} ;;
+    *) OUTP=$_pp/${OUT##*/} ;;
+  esac
+  if [ "$SAMPLE" = 1 ]; then
+    case $OUTP/ in
+      "$ROOT"/*) ;;
+      *)
+        ERR='refused: sample OUT is not below ROOT'
+        return 1
+        ;;
+    esac
+  fi
+  case $OUTP/ in
+    "$REPO"/*)
+      ERR='refused: out OUT lies in the checkout: the stand-in copy and the rendered files stay out of the repository'
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# host_checks: a production marker, then the dev folders, the probe, the stamp,
+# the tools, the stand-in and the upstream.
+host_checks() {
+  for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
+    if marker_hit "${_m%%:*}" "${_m#*:}"; then
+      ERR="refused: production-host ${_m#*:}"
+      return 1
+    fi
+  done
+  if [ ! -d "$ROOTP$N_CONFIG_DIR" ]; then
+    ERR='refused: no-dev-config the dev configuration folder is missing: the deploy kit'"'"'s one-time steps come first'
+    return 1
+  fi
+  if [ ! -d "$ROOTP$N_LIB_DIR" ]; then
+    ERR='refused: no-dev-libdir the dev executable folder is missing: the deploy kit'"'"'s one-time steps come first'
+    return 1
+  fi
+  if [ -L "$ROOTP$N_LIB_DIR/$N_PROBE_EXE" ] || [ ! -f "$ROOTP$N_LIB_DIR/$N_PROBE_EXE" ]; then
+    ERR='refused: no-probe the probe is not a regular file in the dev executable folder: the deploy kit comes first'
+    return 1
+  fi
+  if [ -e "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned" ] || [ -L "$ROOTP$L_SANDBOX_INPUTS/$S_PROJECT/lead.provisioned" ]; then
+    ERR='refused: provisioned the lead has its stamp: removing it is root'"'"'s deliberate act'
+    return 1
+  fi
+  if [ -L "$ROOTP$A_BWRAP" ] || [ ! -f "$ROOTP$A_BWRAP" ]; then
+    ERR='refused: tool --bwrap is not a regular file (a link is refused)'
+    return 1
+  fi
+  if [ ! -f "$ROOTP$A_PASTA" ]; then
+    ERR='refused: tool --pasta does not lead to a file'
+    return 1
+  fi
+  if [ -L "$STANDIN" ] || [ ! -f "$STANDIN" ] || [ ! -s "$STANDIN" ]; then
+    ERR='refused: standin --standin is not a regular, non-empty file (a link is refused; make canary-build builds it)'
+    return 1
+  fi
+  if [ ! -d "$ROOTP$A_UPSTREAM" ]; then
+    ERR='refused: upstream --upstream is not a folder'
+    return 1
+  fi
+  return 0
+}
+
+failed() {
+  printf 'failed: %s\n' "$1" >&2
+  exit 1
+}
+
+# do_write: the common code of --write and the sample write, after step 1.
+do_write() {
+  check_out || refuse_err
+  host_checks || refuse_err
+  mkdir -m 0700 -- "$OUT" || refuse out 'OUT could not be made'
+  cp -- "$STANDIN" "$OUT/$K_AGENT_NAME" && chmod 0600 -- "$OUT/$K_AGENT_NAME" || failed 'the copy of the stand-in could not be made'
+  render "$OUT/$K_AGENT_NAME"
+  S_OUT=$OUT
+  set_step_values
+  S_STEPS=$(all_steps)
+  for _f in $R_FILES; do
+    _nm=${_f%%:*}
+    eval "_ct=\$${_f#*:}"
+    if ! printf '%s\n' "$_ct" > "$OUT/$_nm" || ! chmod 0600 -- "$OUT/$_nm"; then
+      failed "the file $_nm could not be written"
+    fi
+    say "wrote $_nm sha256 $(sha_text "$_ct")"
+  done
+  say "wrote $K_AGENT_NAME sha256 $R_AHASH"
+  if ! printf '%s\n' "$R_SUMS" > "$OUT/SHA256SUMS" || ! chmod 0600 -- "$OUT/SHA256SUMS" ||
+    ! printf '%s\n' "$S_STEPS" > "$OUT/STEPS" || ! chmod 0600 -- "$OUT/STEPS"; then
+    failed 'SHA256SUMS or STEPS could not be written'
+  fi
+  say "$S_STEPS"
+  say 'write: ok'
+}
+
+# --- the sample write ----------------------------------------------------------
+
+# sample_write ROOT OUT: the write path over a sample tree.
+sample_write() {
+  ROOT=$1 OUT=$2
+  case $ROOT in
+    /) refuse sample 'ROOT is the root of the host' ;;
+  esac
+  if [ ! -d "$ROOT" ] || [ "$(cd "$ROOT" 2>/dev/null && pwd -P)" != "$ROOT" ]; then
+    refuse sample 'ROOT is not a folder at its physical path'
+  fi
+  if [ -L "$ROOT/.devlaunch-agent-kit-sample" ] || [ ! -f "$ROOT/.devlaunch-agent-kit-sample" ]; then
+    refuse sample 'ROOT holds no regular file .devlaunch-agent-kit-sample'
+  fi
+  ROOTP=$ROOT SAMPLE=1 LIVE=0 ST_MODE=1
+  PROJECTS_FILE=$ST/sample/projects STANDIN=$ST/sample/standin
+  judge_file "$ST/sample/args" || refuse_err
+  do_write
+}
+
+# --- --write -------------------------------------------------------------------
+
+real_write() {
+  OUT=${1-}
+  [ -n "$OUT" ] || usage
+  shift
+  ROOT=/ ROOTP='' SAMPLE=0 LIVE=1 ST_MODE=0
+  judge_all "$@" || refuse_err
+  do_write
+}
+
+# --- --self-test ---------------------------------------------------------------
+
+ST_N=0
+ST_FAIL=0
+st_ok() {
+  ST_N=$((ST_N + 1))
+  say "self-test: ok $*"
+}
+st_bad() {
+  ST_N=$((ST_N + 1))
+  ST_FAIL=$((ST_FAIL + 1))
+  say "FAIL $*"
+}
+
+# st_cmp NAME TEXT: TEXT and one LF are the golden NAME, byte for byte.
+st_cmp() {
+  _g=$ST/golden/$1
+  if [ -L "$_g" ] || [ ! -f "$_g" ]; then
+    st_bad "golden $1: there is no golden"
+    return 0
+  fi
+  _gsz=$(wc -c < "$_g")
+  if [ "$(cat "$_g")" != "$2" ] || [ $((_gsz + 0)) -ne $((${#2} + 1)) ]; then
+    st_bad "golden $1: differs from its golden"
+  else
+    st_ok "golden $1"
+  fi
+}
+
+# st_golden: renders the sample and compares every file with its golden.
+st_golden() {
+  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
+  PROJECTS_FILE=$ST/sample/projects STANDIN=$ST/sample/standin
+  if [ -L "$STANDIN" ] || [ ! -s "$STANDIN" ]; then
+    st_bad 'sample: the stand-in sample is missing or empty'
+    return 0
+  fi
+  if ! judge_file "$ST/sample/args"; then
+    st_bad "sample: the sample is refused: ${ERR#refused: }"
+    return 0
+  fi
+  render "$STANDIN"
+  S_OUT=OUT
+  set_step_values
+  _steps=$(all_steps)
+  _names=' '
+  for _f in $R_FILES; do
+    _nm=${_f%%:*}
+    eval "_ct=\$${_f#*:}"
+    _names="$_names$_nm "
+    st_cmp "$_nm" "$_ct"
+  done
+  _names="$_names""SHA256SUMS STEPS "
+  st_cmp SHA256SUMS "$R_SUMS"
+  st_cmp STEPS "$_steps"
+  set +f
+  for _g in "$ST"/golden/*; do
+    [ -e "$_g" ] || continue
+    case $_names in
+      *" ${_g##*/} "*) ;;
+      *) st_bad "the golden ${_g##*/} is no file the kit renders" ;;
+    esac
+  done
+  set -f
+}
+
+# st_bad_one DIR: one case folder: args, optionally projects, and expected.txt,
+# the one refusal line.
+st_bad_one() {
+  _d=${1%/}
+  _c=${_d##*/}
+  ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
+  PROJECTS_FILE=$ST/sample/projects STANDIN=$ST/sample/standin
+  [ ! -f "$_d/projects" ] || PROJECTS_FILE=$_d/projects
+  if [ ! -f "$_d/args" ] || [ ! -f "$_d/expected.txt" ]; then
+    st_bad "bad $_c: no args or no expected.txt"
+    return 0
+  fi
+  _want=$(cat "$_d/expected.txt")
+  if judge_file "$_d/args"; then
+    st_bad "bad $_c: not refused"
+  elif [ "$ERR" = "$_want" ]; then
+    st_ok "bad $_c"
+  else
+    st_bad "bad $_c: refused as ${ERR#refused: }"
+  fi
+}
+
+st_bad_cases() {
+  set +f
+  set -- "$ST"/bad/*/
+  set -f
+  for _d in "$@"; do
+    [ -d "$_d" ] || continue
+    st_bad_one "$_d"
+  done
+}
+
+# st_steps: K_WHO and steps() name the same steps in the same order.
+st_steps() {
+  set_placeholders
+  _want=$(printf '%s\n' "$K_WHO" | awk 'NF { print $1 }')
+  _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
+  if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 10 ]; then
+    st_ok 'steps: the 10 ids of K_WHO, in order'
+  else
+    st_bad 'steps: steps() and K_WHO differ'
+  fi
+}
+
+# st_markers: the marker list holds the nine rows of CheckHost.
+st_markers() {
+  _nm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
+  if [ "$_nm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_nm rows, want 9"; fi
+}
+
+# st_digest: the constant is 64 lower-case hex digits and equals the golden's.
+st_digest() {
+  case $K_PROFILE_DIGEST in
+    *[!0-9a-f]*) st_bad 'K_PROFILE_DIGEST is not lower-case hex' ;;
+    *)
+      if [ "${#K_PROFILE_DIGEST}" -eq 64 ]; then st_ok 'K_PROFILE_DIGEST: 64 lower-case hex digits'; else st_bad 'K_PROFILE_DIGEST is not 64 digits'; fi
+      ;;
+  esac
+}
+
+self_test() {
+  st_ok "names: dev.names read, MODE $N_MODE"
+  st_markers
+  st_steps
+  st_digest
+  st_golden
+  st_bad_cases
+  if [ "$ST_FAIL" -ne 0 ]; then
+    say "$ME self-test: $ST_FAIL of $ST_N checks failed"
+    exit 1
+  fi
+  say "$ME self-test: $ST_N checks passed"
+}
+
 # --- main ----------------------------------------------------------------------
 
 _uid=$(id -u 2>/dev/null) || _uid=''
@@ -777,6 +1077,22 @@ case ${1-} in
   --dry)
     [ $# -eq 1 ] || usage
     do_dry
+    ;;
+  --self-test)
+    if [ $# -eq 1 ]; then
+      self_test
+    elif [ $# -eq 3 ] && [ "$2" = case ]; then
+      st_bad_one "$3"
+      [ "$ST_FAIL" -eq 0 ] || exit 1
+    elif [ $# -eq 4 ] && [ "$2" = write ]; then
+      sample_write "$3" "$4"
+    else
+      usage
+    fi
+    ;;
+  --write)
+    shift
+    real_write "$@"
     ;;
   *) usage ;;
 esac

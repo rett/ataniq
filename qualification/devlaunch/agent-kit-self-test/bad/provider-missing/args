@@ -1,0 +1,12 @@
+--project
+sample
+--upstream
+/srv/ataniq-dev/upstream/sample.git
+--branch
+develop
+--revision
+1
+--pasta
+/usr/bin/pasta
+--bwrap
+/usr/bin/bwrap
