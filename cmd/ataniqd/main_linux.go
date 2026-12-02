@@ -25,6 +25,11 @@ var version = leaddaemon.DefaultVersion
 
 var usage = baseUsage + canaryUsage
 
+// usageText is what the daemon's own commands print as their usage: the usage,
+// and in the dev launch build its paragraph on run --managed
+// (devManagedUsage, empty in every other build).
+func usageText() string { return usage + devManagedUsage }
+
 const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHORITY [--replace] [--confirm-self] PROJECT"
 
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
@@ -168,7 +173,7 @@ func (a *app) unavailable(cause error) leadunit.Manager {
 
 func (a *app) run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(a.stderr, usage)
+		fmt.Fprint(a.stderr, usageText())
 		return leaddaemon.ExitUsage
 	}
 	switch args[0] {
@@ -188,13 +193,13 @@ func (a *app) run(args []string) int {
 		return a.statusCmd(args[1:])
 	case "version":
 		if len(args) != 1 {
-			fmt.Fprint(a.stderr, usage)
+			fmt.Fprint(a.stderr, usageText())
 			return leaddaemon.ExitUsage
 		}
 		fmt.Fprintf(a.stdout, "ataniqd %s\n", version)
 		return leaddaemon.ExitOK
 	case "-h", "--help":
-		fmt.Fprint(a.stdout, usage)
+		fmt.Fprint(a.stdout, usageText())
 		return leaddaemon.ExitOK
 	}
 	// The command that only a build with the ataniq_ownerchannel tag has.
@@ -219,7 +224,7 @@ func (a *app) run(args []string) int {
 	if code, ok := a.devLaunchCommand(args); ok {
 		return code
 	}
-	fmt.Fprint(a.stderr, usage)
+	fmt.Fprint(a.stderr, usageText())
 	return leaddaemon.ExitUsage
 }
 
@@ -228,7 +233,7 @@ func (a *app) run(args []string) int {
 func (a *app) flags(name string, args []string, define func(*flag.FlagSet)) int {
 	fs := flag.NewFlagSet("ataniqd "+name, flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
-	fs.Usage = func() { fmt.Fprint(a.stderr, usage) }
+	fs.Usage = func() { fmt.Fprint(a.stderr, usageText()) }
 	define(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

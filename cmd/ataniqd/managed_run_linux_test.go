@@ -230,6 +230,35 @@ func runComposed(t *testing.T, mc leaddaemon.ManagedConfig, anchor string, durin
 }
 
 func TestManagedRun(t *testing.T) {
+	t.Run("ReleaseNeverComposes", func(t *testing.T) {
+		r := newManagedRig(t)
+		runs := 0
+		r.runManaged = func(context.Context, leaddaemon.ManagedConfig) error { runs++; return nil }
+		code := r.run([]string{"run", "--managed", r.config})
+		switch {
+		case taggedBuild:
+			tagRefusal(t, code, r.err.String())
+		case managedComposes:
+			// The dev launch build composes: it reads the config (the rig's
+			// reader refuses it) and never prints the not-ready line.
+			if code != leaddaemon.ExitConfig || strings.Contains(r.err.String(), "managed-not-ready") || r.seamCalls["readManagedConfig"] != 1 {
+				t.Errorf("exit %d, stderr %q, reads %d", code, r.err.String(), r.seamCalls["readManagedConfig"])
+			}
+		default:
+			if code != leaddaemon.ExitConfig || r.err.String() != notReadyLine+"\n" || runs != 0 {
+				t.Errorf("exit %d, stderr %q, runs %d", code, r.err.String(), runs)
+			}
+			for name, n := range r.seamCalls {
+				if n != 0 {
+					t.Errorf("the seam %s was called %d times", name, n)
+				}
+			}
+		}
+		if runs != 0 {
+			t.Errorf("the daemon ran %d times", runs)
+		}
+	})
+
 	t.Run("ConfigBecomesTheManagedConfig", func(t *testing.T) {
 		r := newRunRig(t)
 		local := homeclient.LocalActivation{State: homeclient.ActivationValid, Digest: strings.Repeat("ab", 32)}
@@ -253,13 +282,16 @@ func TestManagedRun(t *testing.T) {
 		case mc.Drive != nil || mc.Plan != nil || mc.Secret != nil || mc.Cards != nil || mc.NewManager != nil || mc.ServeHook != nil:
 			t.Fatal("the command set a seam the release path leaves empty")
 		}
-		// The whole path, from the config to the call of the daemon.
-		r2 := newRunRig(t)
-		if code := r2.managedRun("/etc/managed.json"); code != leaddaemon.ExitOK || r2.runs != 1 {
-			t.Fatalf("exit %d, runs %d, stderr %q", code, r2.runs, r2.err.String())
-		}
-		if r2.got.Home.Activation.State != homeclient.ActivationAbsent || r2.got.Cards != nil {
-			t.Fatalf("activation %+v", r2.got.Home.Activation)
+		// The whole path, from the config to the call of the daemon (in the
+		// dev launch build its hook comes between: TestDevManagedComposes).
+		if !managedComposes {
+			r2 := newRunRig(t)
+			if code := r2.managedRun("/etc/managed.json"); code != leaddaemon.ExitOK || r2.runs != 1 {
+				t.Fatalf("exit %d, runs %d, stderr %q", code, r2.runs, r2.err.String())
+			}
+			if r2.got.Home.Activation.State != homeclient.ActivationAbsent || r2.got.Cards != nil {
+				t.Fatalf("activation %+v", r2.got.Home.Activation)
+			}
 		}
 	})
 

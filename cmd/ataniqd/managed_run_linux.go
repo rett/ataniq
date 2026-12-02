@@ -24,9 +24,10 @@ import (
 )
 
 // This file is run --managed CONFIG of a build that composes the managed
-// daemon: S1 to the call of leaddaemon.RunManaged. No build reaches it yet:
-// every build's managedParse refuses run --managed before this file is
-// called. It reads the configuration, checks the user, reads the
+// daemon: S1 to the call of leaddaemon.RunManaged. It is reached only through
+// managedComposes, which only the dev launch build sets (devlaunch_linux.go);
+// in every other build managedParse refuses with managed-not-ready before
+// this file is called. It reads the configuration, checks the user, reads the
 // instance and the activation record, calls the dev hook, and builds the
 // daemon's configuration from the config's values and the build's layout:
 // every fixed path is the layout's (dev R2), none is written here. It passes
