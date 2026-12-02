@@ -599,3 +599,31 @@ func (f *mfix) removeAllFiles() {
 		}
 	}
 }
+
+// parents lists the folders strictly between the test root and the launch
+// folder, from the top: the components of the layout's run folder of the
+// instances, the instance's folder and "holder". Each is a folder the walk to
+// the launch folder judges.
+func (f *mfix) parents() []string {
+	f.t.Helper()
+	var out []string
+	for p := filepath.Dir(f.dir); p != f.root; p = filepath.Dir(p) {
+		if len(p) <= len(f.root) {
+			f.t.Fatalf("the launch folder is not below the test root")
+		}
+		out = append([]string{p}, out...)
+	}
+	return out
+}
+
+// restoreModeAfter puts mode back on each folder when the test ends, so that
+// t.TempDir can remove the tree after a case made folders unreadable. It runs
+// before the cleanup of the test root, which the fixture registered first.
+func (f *mfix) restoreModeAfter(mode os.FileMode, dirs ...string) {
+	f.t.Helper()
+	f.t.Cleanup(func() {
+		for _, d := range dirs {
+			os.Chmod(d, mode)
+		}
+	})
+}

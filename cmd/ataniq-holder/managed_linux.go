@@ -22,8 +22,10 @@ package main
 //     (activation-off, activation-invalid, activation-mismatch for its phase).
 //  3. The launcher's root-owned instance file, which pins the home key
 //     (instance-file).
-//  4. The launch record copy in the launch folder, verified with the launcher's
-//     start check against the home key of the instance file (launch-record).
+//  4. The launch record copy in the launch folder, reached by the trust walk
+//     from the root (every folder on the way owned by the trusted owner and not
+//     writable by group or others, no link), verified with the launcher's start
+//     check against the home key of the instance file (launch-record).
 //  5. The launch folder's name against the verified record, and the installed
 //     activation record against the launch (binding-mismatch,
 //     activation-mismatch).
@@ -257,7 +259,7 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 	if bad != nil {
 		return bad.say(out)
 	}
-	rec, bad := readLaunchRecord(m.launchDir, inst, d)
+	rec, bad := readLaunchRecord(d.managed.root, lay, place, inst, d)
 	if bad != nil {
 		return bad.say(out)
 	}
@@ -451,9 +453,16 @@ func parseInstanceID(s string) (uint32, bool) {
 
 // readLaunchRecord reads the root-written copy of the launch record in the
 // launch folder and verifies it with the launcher's start check against the
-// instance file's home key, log and instance, this boot and the boot clock.
-func readLaunchRecord(dir string, inst instanceFile, d deps) (launchrec.Verified, *managedFault) {
-	line, bad := readRecordCopy(dir)
+// instance file's home key, log and instance, this boot and the boot clock. The
+// launch folder is reached only by the trust walk from the root, by the layout
+// and the checked place, never by the path given on the command line.
+func readLaunchRecord(root string, lay hostlayout.Layout, place launchPlace, inst instanceFile, d deps) (launchrec.Verified, *managedFault) {
+	dfd, rule := openLaunchFolder(root, lay, place)
+	if rule != "" {
+		return launchrec.Verified{}, fault(codeLaunchRecord, "the launch folder or its record copy: %s", rule)
+	}
+	line, bad := readRecordCopy(dfd)
+	unix.Close(dfd)
 	if bad != nil {
 		return launchrec.Verified{}, bad
 	}
@@ -483,25 +492,46 @@ func readLaunchRecord(dir string, inst instanceFile, d deps) (launchrec.Verified
 	return v, nil
 }
 
-// readRecordCopy reads launch.record in the launch folder: the folder a
-// directory of the trusted owner that neither its group nor others can write,
-// not a link; the file below it regular, of the trusted owner, in the holder's
-// own group, mode exactly 0440, one link, at most one record and its LF.
-func readRecordCopy(dir string) ([]byte, *managedFault) {
+// openLaunchFolder opens the launch folder through the trust walk from the
+// root, by the layout and the checked place (never by the argument string): every
+// folder from the root to the launch folder's parent is owned by the trusted
+// owner and not writable by group or others, and no step is a link. The launch
+// folder itself is judged by its own rule. It returns the descriptor of the
+// folder (the caller closes it), or the rule it broke (never a path or a name).
+func openLaunchFolder(root string, lay hostlayout.Layout, place launchPlace) (int, string) {
+	pfd, last, rule := walkTrusted(root, path.Join(lay.InstanceRun, place.inst16, holderFolder, place.stem))
+	if rule != "" {
+		return -1, rule
+	}
+	dfd, err := unix.Openat(pfd, last, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		rule := "the launch folder cannot be opened as a folder"
+		if isLink(pfd, last, err) {
+			rule = "the launch folder is a symbolic link"
+		}
+		unix.Close(pfd)
+		return -1, rule
+	}
+	unix.Close(pfd)
+	var st unix.Stat_t
+	if err := unix.Fstat(dfd, &st); err != nil {
+		unix.Close(dfd)
+		return -1, "the launch folder cannot be inspected"
+	}
+	if rule := judgeLaunchFolder(&st, managedOwner); rule != "" {
+		unix.Close(dfd)
+		return -1, rule
+	}
+	return dfd, ""
+}
+
+// readRecordCopy reads launch.record in the launch folder, given by the
+// descriptor of the trust walk, which it does not close: the file below it
+// regular, of the trusted owner, in the holder's own group, mode exactly 0440,
+// one link, at most one record and its LF.
+func readRecordCopy(dfd int) ([]byte, *managedFault) {
 	bad := func(rule string) ([]byte, *managedFault) {
 		return nil, fault(codeLaunchRecord, "the launch folder or its record copy: %s", rule)
-	}
-	dfd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return bad("the launch folder cannot be opened as a folder, or is a link")
-	}
-	defer unix.Close(dfd)
-	var dst unix.Stat_t
-	if err := unix.Fstat(dfd, &dst); err != nil {
-		return bad("the launch folder cannot be inspected")
-	}
-	if rule := judgeLaunchFolder(&dst, managedOwner); rule != "" {
-		return bad(rule)
 	}
 	fd, err := unix.Openat(dfd, recordFile, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -621,53 +651,91 @@ func hashExecutable(root, abs string) (sum, rule string) {
 	return hex.EncodeToString(h.Sum(nil)), ""
 }
 
-// openTrustedFile opens the file abs, a clean absolute path of the host layout,
-// below root ("/" when empty), component by component from a descriptor of the
-// root with O_NOFOLLOW: the root and every folder on the way must be owned by
-// the trusted owner and not writable by group or others. It returns the opened
-// last component, which the caller judges, or the rule it broke (never a path).
-func openTrustedFile(root, abs string) (*os.File, string) {
+// walkTrusted walks the clean absolute path abs of the host layout, below root
+// ("/" when empty), component by component from a descriptor of the root, every
+// step opened from the step before with O_NOFOLLOW: the root and every folder on
+// the way but the last component must be owned by the trusted owner and not
+// writable by group or others. Folders are opened with O_PATH, so each needs
+// search permission only. It returns the descriptor of the last folder (the
+// caller closes it), the last component, which the caller opens and judges, or
+// the rule it broke (never a path); on a rule the descriptor is -1.
+func walkTrusted(root, abs string) (int, string, string) {
 	if root == "" {
 		root = "/"
 	}
 	if !strings.HasPrefix(abs, "/") || path.Clean(abs) != abs || abs == "/" {
-		return nil, "has no clean place in the host layout"
+		return -1, "", "has no clean place in the host layout"
 	}
-	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	const folderFlags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(root, folderFlags, 0)
 	if err != nil {
-		return nil, "cannot be reached: the root folder cannot be opened"
+		return -1, "", "cannot be reached: the root folder cannot be opened"
 	}
 	if rule := folderRule(fd); rule != "" {
 		unix.Close(fd)
-		return nil, "cannot be reached: the root folder " + rule
+		return -1, "", "cannot be reached: the root folder " + rule
 	}
 	comps := strings.Split(abs[1:], "/")
-	for i, c := range comps {
-		last := i == len(comps)-1
-		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
-		if !last {
-			flags |= unix.O_DIRECTORY
-		}
-		next, err := unix.Openat(fd, c, flags, 0)
-		unix.Close(fd)
+	for _, c := range comps[:len(comps)-1] {
+		next, err := unix.Openat(fd, c, folderFlags, 0)
 		if err != nil {
+			rule := "cannot be opened"
 			switch {
 			case errors.Is(err, unix.ENOENT):
-				return nil, "does not exist"
-			case errors.Is(err, unix.ELOOP):
-				return nil, "is, or lies below, a symbolic link"
+				rule = "does not exist"
+			case isLink(fd, c, err):
+				rule = "is, or lies below, a symbolic link"
 			case errors.Is(err, unix.ENOTDIR):
-				return nil, "lies below something that is not a folder"
+				rule = "lies below something that is not a folder"
 			}
-			return nil, "cannot be opened"
+			unix.Close(fd)
+			return -1, "", rule
 		}
+		unix.Close(fd)
 		fd = next
-		if !last {
-			if rule := folderRule(fd); rule != "" {
-				unix.Close(fd)
-				return nil, "cannot be reached: a folder on its way " + rule
-			}
+		if rule := folderRule(fd); rule != "" {
+			unix.Close(fd)
+			return -1, "", "cannot be reached: a folder on its way " + rule
 		}
+	}
+	return fd, comps[len(comps)-1], ""
+}
+
+// isLink reports whether an open of name below dirfd failed because the entry is
+// a symbolic link: with O_PATH, O_DIRECTORY and O_NOFOLLOW a link fails with
+// ENOTDIR, as a file does, so the entry is looked at without following it.
+func isLink(dirfd int, name string, err error) bool {
+	if errors.Is(err, unix.ELOOP) {
+		return true
+	}
+	if !errors.Is(err, unix.ENOTDIR) {
+		return false
+	}
+	var st unix.Stat_t
+	return unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK
+}
+
+// openTrustedFile opens the file abs, a clean absolute path of the host layout,
+// below root through walkTrusted, with O_NOFOLLOW on the last component. It
+// returns the opened file, which the caller judges, or the rule it broke (never
+// a path).
+func openTrustedFile(root, abs string) (*os.File, string) {
+	dirfd, last, rule := walkTrusted(root, abs)
+	if rule != "" {
+		return nil, rule
+	}
+	fd, err := unix.Openat(dirfd, last, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	unix.Close(dirfd)
+	if err != nil {
+		switch {
+		case errors.Is(err, unix.ENOENT):
+			return nil, "does not exist"
+		case errors.Is(err, unix.ELOOP):
+			return nil, "is, or lies below, a symbolic link"
+		case errors.Is(err, unix.ENOTDIR):
+			return nil, "lies below something that is not a folder"
+		}
+		return nil, "cannot be opened"
 	}
 	return os.NewFile(uintptr(fd), "trusted"), ""
 }

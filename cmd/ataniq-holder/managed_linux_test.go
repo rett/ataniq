@@ -743,6 +743,77 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	// The launch folder's parents are walked with the rule of the other two
+	// reads: every folder from the root to the launch folder owned by the
+	// trusted owner, not writable by group or others, no link. The probe is
+	// flipped in every case, so a walk that lets a parent pass would go on to
+	// hash it and say build-mismatch.
+	t.Run("LaunchFolderParentsTrustWalked", func(t *testing.T) {
+		probe := newMFix(t)
+		parents := probe.parents()
+		if len(parents) < 3 {
+			t.Fatalf("only %d folders between the root and the launch folder", len(parents))
+		}
+		for i, p := range parents {
+			name, _ := filepath.Rel(probe.root, p)
+			for _, c := range []struct {
+				what string
+				set  func(f *mfix, p string)
+				want string
+			}{
+				{"group-writable", func(f *mfix, p string) { os.Chmod(p, 0o775) }, ""},
+				{"world-writable", func(f *mfix, p string) { os.Chmod(p, 0o757) }, ""},
+				{"a symbolic link", func(f *mfix, p string) { f.linkInstead(p) }, "symbolic link"},
+			} {
+				t.Run(name+" "+c.what, func(t *testing.T) {
+					f := newMFix(t)
+					if f.underTag(f.lineArgs()...) {
+						return
+					}
+					p := f.parents()[i]
+					c.set(f, p)
+					f.flipByte(f.probe)
+					out := f.expect(codeLaunchRecord, "the launch folder or its record copy")
+					if c.want != "" && !strings.Contains(out, c.want) {
+						t.Errorf("stderr %q does not say %q", out, c.want)
+					}
+				})
+			}
+		}
+		// The owner of a folder on the way, which the test user cannot change.
+		t.Run("the judge", func(t *testing.T) {
+			dir := unix.Stat_t{Mode: unix.S_IFDIR | 0o755, Uid: 5}
+			if judgeFolder(&dir, 5) != "" || judgeFolder(&dir, 6) == "" {
+				t.Error("a folder's owner is not judged")
+			}
+		})
+	})
+
+	// A folder on the way needs search permission only: the walk opens folders
+	// with O_PATH, as the path open of the launch folder did, and reads none. As
+	// root the case passes without proving the point.
+	t.Run("SearchOnlyFoldersAccepted", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		dirs := []string{filepath.Dir(f.dir), f.instDir, f.libDir}
+		f.restoreModeAfter(0o755, dirs...)
+		for _, d := range dirs {
+			if err := os.Chmod(d, 0o111); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fdsBefore := openFDs(t)
+		got := f.run(f.lineArgs()...)
+		if got != exitRefuse || f.stderr() != f.notReady() {
+			t.Errorf("exit %d, stderr %q; want exit %d and %q", got, f.stderr(), exitRefuse, f.notReady())
+		}
+		if after := openFDs(t); after != fdsBefore {
+			t.Errorf("the process had %d descriptors open before the run and %d after", fdsBefore, after)
+		}
+	})
+
 	// Two faults report the earlier check's code.
 	t.Run("RefusalOrder", func(t *testing.T) {
 		cases := []struct {
@@ -760,6 +831,15 @@ func TestManagedHolder(t *testing.T) {
 			{"the instance file before the record", codeInstanceFile, func(f *mfix) {
 				os.Remove(f.instFile)
 				f.writeRecord([]byte("not a record\n"))
+			}},
+			{"the instance file before the launch folder's parents", codeInstanceFile, func(f *mfix) {
+				os.Remove(f.instFile)
+				os.Chmod(f.parents()[0], 0o775)
+			}},
+			{"the launch folder's parents before the probe", codeLaunchRecord, func(f *mfix) {
+				ps := f.parents()
+				os.Chmod(ps[len(ps)-1], 0o775)
+				f.flipByte(f.probe)
 			}},
 			{"the record before the probe", codeLaunchRecord, func(f *mfix) {
 				f.writeRecord(f.seal(nil, testOtherHomeKey()))
@@ -825,6 +905,8 @@ func TestManagedHolder(t *testing.T) {
 			{"instance home key", func(f *mfix) {
 				f.writeInstanceFile(func(l []string) []string { l[3] = "home-key ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ"; return l })
 			}},
+			{"launch folder parent writable", func(f *mfix) { os.Chmod(f.parents()[1], 0o775) }},
+			{"launch folder parent link", func(f *mfix) { f.linkInstead(f.parents()[0]) }},
 			{"record missing", func(f *mfix) { os.Remove(filepath.Join(f.dir, recordFile)) }},
 			{"record mode", func(f *mfix) { os.Chmod(filepath.Join(f.dir, recordFile), 0o444) }},
 			{"record garbage", func(f *mfix) { f.writeRecord([]byte("not a record\n")) }},
@@ -862,7 +944,7 @@ func TestManagedHolder(t *testing.T) {
 				f.run(managedFlag, launchDirFlag, f.dir)
 				out := f.stderr()
 				lay := hostlayout.Current()
-				secrets := []string{
+				secrets := append(f.parents(), []string{
 					f.root, filepath.Dir(f.root), f.dir, f.stem, strings.TrimPrefix(f.stem, stemPrefix), f.inst16,
 					lay.InstanceRun, lay.LauncherInstances, lay.LibDir, lay.ProbeExe, lay.HookExe,
 					recordFile, confSuffix, "boot_id",
@@ -875,7 +957,7 @@ func TestManagedHolder(t *testing.T) {
 					f.base.PublicDigest, f.base.ProfileDigest, f.base.ActivationDigest, f.digest, f.base.Unit.Name, f.base.Unit.TupleDigest,
 					f.base.LaunchIntent[6:], f.base.Decision.CardID, f.base.Session.SessionKeyID, f.base.Head.BindingID,
 					f.base.Ledger.Digest, f.base.PreviousHash,
-				}
+				}...)
 				for _, secret := range secrets {
 					if secret != "" && strings.Contains(out, secret) {
 						t.Errorf("stderr %q holds %q", out, secret)
