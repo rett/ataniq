@@ -72,32 +72,18 @@ base root, lead
 daemon-init root, lead
 daemon-export root, lead
 instance root, lead
+project root, lead
 write-home lead
 home-config root, lead
 home-init root, lead
 witness owner
-write-witness lead
-home-config-full root, lead
-client-enroll root, lead
-project root, lead
-project-enroll root, lead
-home-pins root, lead
-production-pins root, owner
-write-full lead
-files root, lead
-managed-config root, lead
-seat-desk root, lead
-waiver root, owner
-enable root, lead
-check root, lead
-not-yet rule
-pair root, owner
 '
 
 ME=prepare.sh
 FIXED_CLOCK=2026-01-02T03:04:05Z
 NL='
 '
+SQ="'"
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
@@ -113,7 +99,6 @@ INPUTS_FILE=''
 EXPORT_FILE=''
 PINS_FILE=''
 F_PASSWD=''
-F_GROUP=''
 F_MACHINE_ID=''
 F_DIGESTS=''
 F_PPINS=''
@@ -841,65 +826,86 @@ build() {
 
 # --- the steps -----------------------------------------------------------------
 
-S_HOST=HOST
+# The values the steps print. Each goes through shq into a step; S_NNS, the
+# project numbers (two digits each, by the inputs judge), is printed as it is.
 S_INST16=INST16
 S_NNS=NN
-S_PNAMES=NAME
 S_OUT=OUT
 S_INPUTS=INPUTS
 S_EXPORT=EXPORT
-S_PINS=PINS
-S_HEX=HEX
-S_DUID=DAEMON_UID
-S_DGROUP=DAEMON_GROUP
 
-# step ID TEXT: one line of the steps, the who from K_WHO.
+# shq VALUE: VALUE as one single-quoted word of a POSIX shell: a quote, the value
+# with each quote in it written as quote, backslash, quote, quote, then a quote.
+# Parameter expansion and the printf builtin only: --dry runs no program.
+shq() {
+  _sq=$1
+  _so=''
+  while :; do
+    case $_sq in
+      *"$SQ"*)
+        _so=$_so${_sq%%"$SQ"*}$SQ\\$SQ$SQ
+        _sq=${_sq#*"$SQ"}
+        ;;
+      *) break ;;
+    esac
+  done
+  printf "'%s'" "$_so$_sq"
+}
+
+# step ID TEXT [COMMAND...]: the line `step ID (WHO): TEXT` and, each on its own
+# line after it, four blanks and one COMMAND, typed as it stands into a POSIX
+# shell (root's for a root step, the lead's own for a lead step). In a command a
+# word in capitals that is not quoted is the typist's placeholder.
 step() {
   _who=$(printf '%s\n' "$K_WHO" | while read -r _a _b; do
     if [ "$_a" = "$1" ]; then printf '%s\n' "$_b"; fi
   done)
   printf 'step %s (%s): %s\n' "$1" "$_who" "$2"
+  shift 2
+  for _c in "$@"; do
+    printf '    %s\n' "$_c"
+  done
 }
 
 steps() {
-step one-time "the deploy kit's one-time steps on the scratch machine, as root: the dev folders, the root helper, the lead's account and its sudo rule (qualification/devlaunch/README.md, The owner's one-time steps). Every step below comes after them."
-step deploy "qualification/devlaunch/deploy.sh --run $S_HOST, from the lead's checkout: it installs the dev executables in $N_LIB_DIR and pins them in $N_LAUNCHER_DIGESTS."
-step base "as root, from the root-owned copies of install.sh and dev.names (deploy/ai-host/svc-users/INSTALL.md): sh install.sh --run --names dev.names --phase base; read the plan; run it again with --confirm $S_HEX; then systemctl daemon-reload."
-step daemon-init "as root: runuser -u $N_DAEMON_USER -- $N_LIB_DIR/$N_DAEMON_EXE init --state-dir $N_DAEMON_STATE"
-step daemon-export "as root: runuser -u $N_DAEMON_USER -- $N_LIB_DIR/$N_DAEMON_EXE identity export --state-dir $N_DAEMON_STATE; save the one line it prints as $S_EXPORT (a file of the lead's, outside the checkout) and as $N_HOME_RECORDS/daemon-export.json (the home's, mode 0600)."
-step instance "as root: sh install.sh --run --names dev.names --phase instance --instance $S_INST16 (INST16 is the first 16 hex digits of the export's authority); read the plan; run it again with --confirm $S_HEX; then systemctl daemon-reload."
-step write-home "qualification/devlaunch/prepare.sh --write $S_OUT --inputs $S_INPUTS (add --daemon-export $S_EXPORT once saved): the home's first configuration, in its identity form, and the projects file. OUT is a new folder outside the checkout; every write needs a new one."
-step home-config "as root: install -o root -g root -m 0644 $S_OUT/home-config.json $N_HOME_CONFIG"
-step home-init "as root: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE identity-init --config $N_HOME_CONFIG; then the same account's pins --config $N_HOME_CONFIG, which prints the home's TLS pin and public key."
-step witness "the dev witness (the row devlaunch-witness-build): write its slot (slot_witness, slot_authority, slot_store), its epoch (slot_epoch), its public key and its TLS pin (witness_public_key, witness_tls_pin) into $S_INPUTS, and put its certificate at $N_HOME_ROOT/witness.pem (the home's, mode 0600)."
-step write-witness "qualification/devlaunch/prepare.sh --write $S_OUT --inputs $S_INPUTS again, with the witness inputs (a new OUT): the home's full configuration."
-step home-config-full "as root: install the full home-config.json as in home-config; then runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE check --config $N_HOME_CONFIG"
-step client-enroll "as root: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE client enroll --config $N_HOME_CONFIG --daemon-pin $N_HOME_RECORDS/daemon-export.json --uid $S_DUID --cgroup /system.slice/$N_DAEMON_UNIT (the home stopped)."
-step project "as root, once per project number ($S_NNS): sh install.sh --run --names dev.names --phase project --number NN; read the plan; run it again with --confirm $S_HEX."
-step project-enroll "as root, once per project ($S_PNAMES), the home stopped: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE project enroll --config $N_HOME_CONFIG --project NAME --actor WORD --authorization WORD; the one command seeds, confirms and opens in one session; when it prints project NAME STEP waiting, the slot-reclaim acknowledgement at the dev witness."
-step home-pins "as root: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE pins --config $N_HOME_CONFIG; save its eight lines as $S_PINS (a file of the lead's, outside the checkout)."
-step production-pins "the owner's act: $L_PRODUCTION_PINS, root:root 0644, with at least one line, the fingerprint of a production key (SHA256: and 43 base64 characters)."
-step write-full "qualification/devlaunch/prepare.sh --write $S_OUT --inputs $S_INPUTS --daemon-export $S_EXPORT --home-pins $S_PINS (a new OUT): the managed configuration, the instance file, the seat pins, the desk map, desk.conf and the waiver draft."
-step files "as root: copy $S_OUT/$S_INST16.conf and $S_OUT/projects into a fresh root-only folder (mkdir -m 0700, install -m 0400), compare their hashes with $S_OUT/SHA256SUMS; then sh install.sh --run --names dev.names --phase files --instance $S_INST16 --instance-file FILE --projects-file FILE; read the plan; run it again with --confirm $S_HEX."
-step managed-config "as root: install -o root -g root -m 0644 $S_OUT/managed.json $N_MANAGED_CONFIG"
-step seat-desk "as root: install $S_OUT/seat-pins ($L_SEAT_PINS, root:root 0644), $S_OUT/desks ($L_DESKS, root:$S_DGROUP 0640, the daemon account's primary group) and $S_OUT/desk.conf ($L_DESK_CONF, root:root 0644)."
-step waiver "the owner reads $S_OUT/waiver.draft.json on the laptop, changes it only if he means to, and installs it as root, root:root 0644, at $L_WAIVER; the kit never installs it."
-step enable "as root: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
-step check "as root: runuser -u $N_DAEMON_USER -- $N_LIB_DIR/$N_DAEMON_EXE activation check, and runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE activation show --config $N_HOME_CONFIG; compare the two lines."
-step not-yet "never enable $N_DESK_SOCKET_UNIT, $N_ADMIN_SOCKET_UNIT or $N_DAEMON_UNIT before the daemon's managed run exists (today run --managed ends in managed-not-ready); no step here starts a managed lead, and every start needs the seat decision."
-step pair "seat pairing through the root admin socket, once the managed run exists (the dev seat's own setup): the owner's act."
+step one-time "the owner's, once, as root on the scratch machine: the dev folders, the root helper and the sudo rule for its two modes, which he installs (qualification/devlaunch/README.md, The owner's one-time steps); and the root shell in which the lead types every root, lead step below, on this machine only, each logged. The helper's rule gives the lead nothing else."
+step deploy "from the lead's checkout on the dev host, HOST being the scratch machine's ssh name: it installs the dev executables in $(shq "$N_LIB_DIR") and pins them in $(shq "$N_LAUNCHER_DIGESTS")." \
+  "sh qualification/devlaunch/deploy.sh --run HOST"
+step base "INSTALL and NAMES are root's own copies of install.sh and dev.names of the deployed commit (deploy/ai-host/svc-users/INSTALL.md, its rules before a run); read the plan, then run it again with its digest as HEX; then reload the unit files." \
+  "/bin/sh INSTALL --run --names NAMES --phase base" \
+  "/bin/sh INSTALL --run --names NAMES --phase base --confirm HEX" \
+  "systemctl daemon-reload"
+step daemon-init "as the daemon account: the daemon makes its state." \
+  "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") init --state-dir $(shq "$N_DAEMON_STATE")"
+step daemon-export "as the daemon account: the lead saves the one line it prints, with its LF, as $(shq "$S_EXPORT"), a new file of the lead's own, outside the checkout; INST16 is the first 16 hex digits of its authority." \
+  "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") identity export --state-dir $(shq "$N_DAEMON_STATE")"
+step instance "as base: the plan, its digest, then the unit files." \
+  "/bin/sh INSTALL --run --names NAMES --phase instance --instance $(shq "$S_INST16")" \
+  "/bin/sh INSTALL --run --names NAMES --phase instance --instance $(shq "$S_INST16") --confirm HEX" \
+  "systemctl daemon-reload"
+step project "once per project number, NN each of: $S_NNS; the plan, then its digest. The accounts it makes are what the projects file of the next step needs." \
+  "/bin/sh INSTALL --run --names NAMES --phase project --number NN" \
+  "/bin/sh INSTALL --run --names NAMES --phase project --number NN --confirm HEX"
+step write-home "NEW_OUT is a new folder outside the checkout (every write needs a new one); it renders the home's first configuration, in its identity form, and the projects file." \
+  "sh qualification/devlaunch/prepare.sh --write NEW_OUT --inputs $(shq "$S_INPUTS") --daemon-export $(shq "$S_EXPORT")"
+step home-config "the home's first configuration, at its path." \
+  "install -o root -g root -m 0644 $(shq "$S_OUT/home-config.json") $(shq "$N_HOME_CONFIG")"
+step home-init "as the home account; the second command prints two lines, the home's TLS pin and public key, which go to the owner for the dev witness." \
+  "runuser -u $(shq "$N_HOME_USER") -- $(shq "$N_LIB_DIR/$N_HOME_EXE") identity-init --config $(shq "$N_HOME_CONFIG")" \
+  "runuser -u $(shq "$N_HOME_USER") -- $(shq "$N_LIB_DIR/$N_HOME_EXE") pins --config $(shq "$N_HOME_CONFIG")"
+step witness "the dev witness's keys are the owner's: its slot is the inputs' slot_witness, slot_authority (the daemon's authority), slot_store and slot_epoch; it takes the home's two pins and gives witness_public_key, witness_tls_pin and its certificate. No dev witness exists yet: make devlaunch-build builds none and the deploy kit installs none (the row devlaunch-witness-build); every later step needs it, so the kit prints none."
 }
 
-# all_steps: the steps and the note that closes them.
+# all_steps: the steps, the line where they stop and the note that closes them.
 all_steps() {
   steps
+  say "stop: the steps stop at witness until a dev witness exists; the steps after it are listed in qualification/devlaunch/README.md, After the dev witness, and come with the row devlaunch-witness-build."
   say "note: the workspace, the managed inputs, the agent copy, the prepare mode and the stamp are not steps of this kit: they are the agent kit's (devlaunch-agent-kit)."
 }
 
 # set_placeholders: the names of --dry, in capitals.
 set_placeholders() {
-  S_HOST=HOST S_INST16=INST16 S_NNS=NN S_PNAMES=NAME S_OUT=OUT S_INPUTS=INPUTS
-  S_EXPORT=EXPORT S_PINS=PINS S_HEX=HEX S_DUID=DAEMON_UID S_DGROUP=DAEMON_GROUP
+  S_INST16=INST16 S_NNS=NN S_OUT=OUT S_INPUTS=INPUTS S_EXPORT=EXPORT
 }
 
 # --- --dry ---------------------------------------------------------------------
@@ -1003,30 +1009,13 @@ seat_origin_real() {
   return 0
 }
 
-# group_name GID: the name of the group with that id.
-group_name() {
-  if [ "$LOOKUP" = getent ]; then
-    getent group "$1" | awk -F: '{ print $1; exit }'
-  else
-    awk -F: -v g="$1" '$3 == g { print $1; exit }' "$F_GROUP"
-  fi
-}
-
 # set_steps_values: what the written steps know.
 set_steps_values() {
   set_placeholders
   S_OUT=$OUTP S_INPUTS=$INPUTS_FILE
   [ -z "$EXPORT_FILE" ] || S_EXPORT=$EXPORT_FILE
-  [ -z "$PINS_FILE" ] || S_PINS=$PINS_FILE
   [ -z "$X_INST16" ] || S_INST16=$X_INST16
   S_NNS=$(ivs project | awk '{ s = s (NR > 1 ? " " : "") $2 } END { print s }')
-  S_PNAMES=$(ivs project | awk '{ s = s (NR > 1 ? " " : "") $1 } END { print s }')
-  if need_acct "$N_DAEMON_USER" base; then
-    S_DUID=$A_UID
-    _g=$(group_name "$A_GID")
-    [ -z "$_g" ] || S_DGROUP=$_g
-  fi
-  WHY=''
 }
 
 # do_write: the common code of --write and the sample write.
@@ -1088,7 +1077,7 @@ sample_write() {
     refuse sample 'ROOT holds no regular file .devlaunch-kit-sample'
   fi
   ROOTP=$ROOT SAMPLE=1 LOOKUP=files CLOCK=$FIXED_CLOCK
-  F_PASSWD=$ROOT/etc/passwd F_GROUP=$ROOT/etc/group F_MACHINE_ID=$ROOT/etc/machine-id
+  F_PASSWD=$ROOT/etc/passwd F_MACHINE_ID=$ROOT/etc/machine-id
   F_DIGESTS=$ROOT$N_LAUNCHER_DIGESTS F_PPINS=$ROOT$L_PRODUCTION_PINS
   case $OUT in
     "$ROOT"/*) ;;
@@ -1170,7 +1159,7 @@ st_golden() {
     early) _pd=$ST/early ;;
     *) _pd=$ST/full ;;
   esac
-  F_PASSWD=$_pd/passwd F_GROUP=$_pd/group F_MACHINE_ID=$ST/full/machine-id
+  F_PASSWD=$_pd/passwd F_MACHINE_ID=$ST/full/machine-id
   F_DIGESTS=$ST/full/digests F_PPINS=$ST/full/production-pins
   if ! judge_all; then
     st_bad "$_set: the sample is refused: ${ERR#refused: }"
@@ -1266,15 +1255,41 @@ st_bad_cases() {
   done
 }
 
-# st_steps: K_WHO and steps() name the same steps in the same order.
+# st_steps: K_WHO and steps() name the same steps in the same order: the eleven
+# of the bring-up, the last one the dev witness's.
 st_steps() {
   set_placeholders
   _want=$(printf '%s\n' "$K_WHO" | awk 'NF { print $1 }')
   _got=$(steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
-  if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 26 ]; then
-    st_ok 'steps: the 26 ids of K_WHO, in order'
+  _last=$(printf '%s\n' "$_want" | awk 'END { print $1 }')
+  if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 11 ] && [ "$_last" = witness ]; then
+    st_ok 'steps: the 11 ids of K_WHO, in order, witness last'
   else
     st_bad 'steps: steps() and K_WHO differ'
+  fi
+}
+
+# st_q VALUE WANT: shq of VALUE is the word WANT, written out here.
+st_q() {
+  _g=$(shq "$1")
+  if [ "$_g" != "$2" ]; then _qbad=$((_qbad + 1)); fi
+}
+
+# st_quote: shq on eight fixed values against their words.
+st_quote() {
+  _qbad=0
+  st_q "a'b" "'a'\\''b'"
+  st_q "''" "''\\'''\\'''"
+  st_q 'run[1]' "'run[1]'"
+  st_q '$(id)' "'\$(id)'"
+  st_q '`id`' "'\`id\`'"
+  st_q 'x;y' "'x;y'"
+  st_q '~u' "'~u'"
+  st_q 'a b' "'a b'"
+  if [ "$_qbad" = 0 ]; then
+    st_ok 'quote: 8 values'
+  else
+    st_bad "quote: $_qbad of 8 values are not quoted as written"
   fi
 }
 
@@ -1289,6 +1304,7 @@ self_test() {
   st_ok "names: dev.names read, MODE $N_MODE"
   st_markers
   st_steps
+  st_quote
   st_golden early
   st_golden full
   st_nolog

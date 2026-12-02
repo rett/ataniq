@@ -46,6 +46,10 @@ lead; its section is [The agent kit](#the-agent-kit).
   repository.
 - Any other agent runs `deploy.sh` only with `--dry` or `--self-test`, and
   `deploy-root.sh` only with `--self-test`.
+- The lead types the configuration kit's `root, lead` steps (the next kit
+  below) in the root shell the owner gives it on the scratch machine (step 3
+  below), on that machine only, each logged; the helper's sudo rule is for the
+  deploy alone.
 - The owner does the one-time setup below, installs and renews the dev
   waiver, and takes no step per deploy.
 
@@ -69,7 +73,10 @@ As root, on the scratch machine only:
    ```
 
 3. Give the lead a dedicated account, written `LEAD` here, with the lead's
-   ssh key and no other sudo right.
+   ssh key. The helper's rule of step 4 is its only `NOPASSWD` right. For the
+   configuration kit's `root, lead` steps (see [The configuration
+   kit](#the-configuration-kit)) give the lead a root shell on this machine
+   only, by your own means, never on the authority host or the AI host.
 4. Add the sudo rule with `visudo -f /etc/sudoers.d/ataniq-devlaunch-deploy`,
    exactly this line:
 
@@ -233,7 +240,8 @@ prints, a number the accounts get, a key the witness has. From the line
 `ataniqd identity export` prints and the lines `ataniq-home pins` prints (each
 saved to a file) and an inputs file the lead writes, `prepare.sh` renders them
 into a new folder, and prints the bring-up steps in order, each with who types
-it. It takes every path, account and unit name from
+it and each command on its own line, up to the dev witness, where it stops
+until one exists. It takes every path, account and unit name from
 `deploy/ai-host/names/dev.names` of its own checkout, and its few other paths
 from `internal/hostlayout`'s dev table and the desk's `confPath`.
 
@@ -245,10 +253,10 @@ and no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`,
 text of the printed steps. It touches no file that `install.sh`, the deploy kit
 or the desk kit writes, and it does not make the workspace, the managed
 inputs, the agent copy or the stamp: those are the agent kit's
-(`devlaunch-agent-kit`). No managed lead can start after it: `run --managed`
-still ends in `managed-not-ready`, the steps say to leave the daemon's unit and
-its two sockets disabled until the managed run exists, and every start still
-needs the seat decision.
+(`devlaunch-agent-kit`). No managed lead can start after it: the steps stop
+before the home is enrolled, the dev build's `run --managed` composes the
+managed path, serves its sockets and the seat gate and starts no lead, and every
+start still needs the seat decision.
 
 ### Modes and who runs each
 
@@ -263,9 +271,9 @@ prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
   authority host or the AI host. It writes only into a new folder `OUT` of its
   caller's.
 - Any other agent runs the kit only with `--dry` and `--self-test`. `--dry`
-  prints the steps with placeholders (`HOST`, `INST16`, `NN`, `NAME`, `OUT`,
-  `INPUTS`, `EXPORT`, `PINS`, `HEX`, `DAEMON_UID`, `DAEMON_GROUP`) and the file
-  table, reads only `dev.names` and runs no program but `id`. `--self-test`
+  prints the steps with placeholders (`HOST`, `INSTALL`, `NAMES`, `HEX`, `NN`,
+  `OUT`, `NEW_OUT`, `INPUTS`, `EXPORT`, `INST16`) and the file table, reads only
+  `dev.names` and runs no program but `id`. `--self-test`
   renders two sample sets of `prepare-self-test/` and compares every file with
   its golden, byte for byte, runs every case of `prepare-self-test/bad/`
   and prints `self-test: ok CASE` per check and `prepare.sh self-test: N checks
@@ -274,7 +282,7 @@ prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
 - `--self-test write ROOT OUT SET` is the write path itself over a sample tree:
   `ROOT` is a folder at its physical path that holds the sample's `etc/passwd`,
   `etc/group`, the dev folders and an empty file `.devlaunch-kit-sample`, and
-  `OUT` lies below it. The tests use it; the Go tests of `./tests/` run `--write`
+  `OUT` lies below it, its physical path too. The tests use it; the Go tests of `./tests/` run `--write`
   only where the host refuses it.
 - Every mode first refuses user id 0.
 
@@ -363,44 +371,50 @@ whose parent is not an existing folder.
 
 ### The steps
 
-The steps print as `step ID (WHO): TEXT`. By the owner's rulings, the waiver,
-the production pins file, seat pairing and teardown are the owner's, and so are
-the dev witness's keys. On the scratch machine the lead types every other root
-step of the bring-up (`root, lead`), each logged to the drafts, among them the
-phases of `install.sh` with the dev names file, as the install kit's own
-instruction line says.
+The steps print as one line `step ID (WHO): TEXT`, and each command the step
+names prints after it on its own line: four blanks, then the command exactly as
+it is typed into a POSIX shell, root's for a `root, ...` step and the lead's own
+for a `lead` step. Every value the kit prints (a path, a name, `INST16`) is one
+single-quoted word, so that nothing in it can reach a shell as more than the
+value; a word in capitals that is not quoted (`HOST`, `INSTALL`, `NAMES`, `HEX`,
+`NN`, `NEW_OUT`) is a placeholder the typist replaces. The `INPUTS`, `EXPORT`
+and `OUT` of `--dry` are quoted placeholders; `--write` prints the paths it was
+given and the physical path of `OUT`, and the project numbers as they are. The
+write also saves the lines in `STEPS`.
+
+By the owner's rulings, the waiver, the production pins file, seat pairing and
+teardown are the owner's, and so are the dev witness's keys. On the scratch
+machine the lead types every other root step of the bring-up (`root, lead`), in
+the root shell the owner gives it there (step 3 of the owner's one-time steps),
+each logged to the drafts, among them the phases of `install.sh` with the dev
+names file, as the install kit's own instruction line says.
+
+The steps stop at the dev witness, which does not exist yet:
+`make devlaunch-build` builds none and the deploy kit installs none (the row
+`devlaunch-witness-build` adds it), and every step after it needs its keys, its
+certificate or the enrollment it gives. So the kit prints the eleven steps
+below, then a `stop:` line (the steps stop at `witness` until a dev witness
+exists; the steps after it are listed in [After the dev
+witness](#after-the-dev-witness)), then the closing note. No step prints a word
+that starts a unit or a managed lead.
 
 | Step | Who | Text names |
 |---|---|---|
-| `one-time` | root, owner | the deploy kit's one-time steps, above |
+| `one-time` | root, owner | the deploy kit's one-time steps, above, and the root shell the owner gives the lead on this machine only; no command |
 | `deploy` | lead | `deploy.sh --run HOST` |
-| `base` | root, lead | the install kit's `--phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
+| `base` | root, lead | `INSTALL --phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
 | `daemon-init` | root, lead | `init` as the daemon account |
-| `daemon-export` | root, lead | `identity export`, saved as `EXPORT` and as the home's copy |
-| `instance` | root, lead | `--phase instance --instance INST16`, `--confirm`, `systemctl daemon-reload` |
-| `write-home` | lead | `prepare.sh --write OUT --inputs INPUTS` |
+| `daemon-export` | root, lead | `identity export`, saved as `EXPORT` (a new file of the lead's, outside the checkout) |
+| `instance` | root, lead | `--phase instance --instance INST16`, `--confirm HEX`, `systemctl daemon-reload` |
+| `project` | root, lead | `--phase project --number NN`, `--confirm HEX`, once per project: before `write-home`, because the projects file needs the accounts it makes |
+| `write-home` | lead | `prepare.sh --write NEW_OUT --inputs INPUTS --daemon-export EXPORT`: the first configuration and the projects file |
 | `home-config` | root, lead | `home-config.json` installed at the home's configuration path |
-| `home-init` | root, lead | `identity-init`, then `pins`, as the home account |
-| `witness` | owner | the dev witness's slot, epoch, public key, TLS pin and certificate |
-| `write-witness` | lead | `--write` again with the witness inputs |
-| `home-config-full` | root, lead | the full configuration installed, then `check` |
-| `client-enroll` | root, lead | `client enroll` with the daemon's pin, uid and cgroup |
-| `project` | root, lead | `--phase project --number NN`, once per project |
-| `project-enroll` | root, lead | `project enroll` (seed, confirm and open in one session), once per project, and the slot-reclaim acknowledgement when it waits |
-| `home-pins` | root, lead | `pins`, saved as `PINS` |
-| `production-pins` | root, owner | the production pins file, at least one line: the owner's act |
-| `write-full` | lead | `--write` with the export and the pins |
-| `files` | root, lead | the instance and projects files into a root-only folder, their hashes compared, `--phase files` |
-| `managed-config` | root, lead | `managed.json` installed |
-| `seat-desk` | root, lead | `seat-pins`, `desks` and `desk.conf` installed |
-| `waiver` | root, owner | the draft read, changed only by the owner, installed by him |
-| `enable` | root, lead | the launcher's socket and the home's unit |
-| `check` | root, lead | `activation check` and `activation show`, the two lines compared |
-| `not-yet` | rule | the daemon's unit and its two sockets stay disabled until the managed run exists |
-| `pair` | root, owner | seat pairing through the root admin socket: the owner's act |
+| `home-init` | root, lead | `identity-init`, then `pins`, as the home account: two lines, for the owner |
+| `witness` | owner | the dev witness's slot, epoch, public key, TLS pin and certificate; no command, and none is printed after it |
 
-The last line the steps print says that the workspace, the managed inputs, the
-agent copy, the prepare mode and the stamp are not steps of this kit.
+The last lines the steps print are the `stop:` line and a note that the
+workspace, the managed inputs, the agent copy, the prepare mode and the stamp
+are not steps of this kit.
 
 ### Refusals and exit codes
 
@@ -439,6 +453,73 @@ DevLaunchKit` after doctor, with the five readers' own tests
 (`-run TestDevKitGolden` in `cmd/ataniqd`, `cmd/ataniq-home`, `cmd/ataniq-desk`,
 `internal/launcher` and `internal/clientapi`) holding the goldens to the code
 that reads them on the host.
+
+### After the dev witness
+
+The steps below come after the dev witness, in this order, each with who types
+it and what it needs. The row `devlaunch-witness-build` prints them once a dev
+witness exists; none of them is printed today. They are prose here, not
+commands: that row writes the commands, with the same quoting.
+
+1. `write-witness` (lead): the owner gives the lead the dev witness's public
+   key and TLS pin; they go into the inputs file with the slot and its epoch,
+   and `--write` runs again into a new `OUT`: the home's full configuration.
+2. `home-config-full` (root, lead): the full `home-config.json` installed over
+   the first, the witness's certificate put in the home's folder (mode 0600),
+   then the home's `check` as the home account. `check` prints `home check ok`
+   and enrolls nothing.
+3. `enroll-prepare` (root, lead): the home's `enroll prepare` with its
+   configuration, into a new file. It contacts nothing and prints
+   `prepared_sha256`; the lead gives that digest to the owner.
+4. `enroll-receipt` (root, owner): at the dev witness, whose keys are the
+   owner's, as root, `enroll-submit` with the prepared file, a new receipt file
+   and that digest as the digest it expects. The receipt is the owner's act;
+   the owner gives the file to the lead.
+5. `enroll-finalize` (root, lead): the home's `enroll finalize` with the
+   prepared file and the receipt. Its `receipt_digest` is compared with the
+   owner's.
+6. `client-enroll` (root, lead): the daemon's export copied for the home
+   account (mode 0600), then the home's `client enroll` with that copy as the
+   daemon's pin, the daemon's user id and its cgroup, the home stopped. It
+   refuses before an enrollment is finalized, and an export whose authority is
+   not the ledger's, that is the slot's (the inputs' `slot_authority`).
+7. `project-enroll` (root, lead): the home's `project enroll`, once per
+   project, the home stopped; the one command seeds, confirms and opens in one
+   session. When it prints that it is waiting, the owner gives the
+   `slot-reclaim-ack` at the dev witness.
+8. `home-pins` (root, lead): the home's `pins` again, now eight lines, saved as
+   a file of the lead's outside the checkout.
+9. `production-pins` (root, owner): the production pins file, root-owned, mode
+   0644, with at least one line, the fingerprint of a production key: the
+   owner's act.
+10. `write-full` (lead): `--write` with the export and the pins into a new
+    `OUT`: the instance file, the managed configuration, the seat pins, the
+    desk map, `desk.conf` and the waiver draft.
+11. `files` (root, lead): the instance file and the projects file copied into
+    a fresh root-only folder, their hashes compared with `SHA256SUMS`, then the
+    install kit's `files` phase, the plan read and its digest confirmed.
+12. `managed-config` (root, lead): `managed.json` installed.
+13. `seat-desk` (root, lead): `seat-pins`, `desks` and `desk.conf` installed.
+14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
+    only if he means to, and installs the final file as root at the waiver's
+    path. He records its SHA-256 on the laptop (`sha256sum` of the final file)
+    and gives the lead that value. The waiver is the owner's, and the kit never
+    installs it.
+15. `check` (root, lead): `activation check` as the daemon account and
+    `activation show` as the home account must each exit 0 and print one same
+    line whose `sha256` is the owner's value; otherwise the lead stops, enables
+    nothing and tells the owner. Both readers take only the exact bytes of the
+    file, so the value of the owner's `sha256sum` is the one both must print.
+    There is no deploy between `waiver` and `check`, because a deploy rewrites
+    the waiver's builds and epoch.
+16. `enable` (root, lead): the launcher's socket and the home's unit.
+17. `daemon-units` (root, owner): the daemon's unit and its desk and admin
+    sockets. The dev build's `run --managed` serves them and the seat gate and
+    starts no lead. They are the owner's until he rules otherwise.
+18. `pair` (root, owner): seat pairing through the root admin socket, the dev
+    seat's own setup.
+
+Every start still needs the seat decision.
 
 ## The agent kit
 
