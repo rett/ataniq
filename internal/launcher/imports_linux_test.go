@@ -31,6 +31,7 @@ var closureRepoDeps = []string{
 	"ataniq/internal/launcher",             // this package
 	"ataniq/internal/launcher/brokerwire",  // the broker wire
 	"ataniq/internal/launcher/client",      // the daemon's client (in the closure of ./internal/launcher/...)
+	"ataniq/internal/launchhandoff",        // the ready and handoff messages to the holder
 	"ataniq/internal/leadholder/wire",      // the peer file's codec
 	"ataniq/internal/leadrole",             // the project names the activation record's scope holds
 	"ataniq/internal/leadunit",             // Manager, Spec, State, MatchBound

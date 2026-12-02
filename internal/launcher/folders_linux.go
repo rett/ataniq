@@ -19,6 +19,7 @@ import (
 //	holder/<stem>/              root, 0755: launch.record and peer (root, the
 //	                            holder's group, 0440), and ctl/
 //	holder/<stem>/ctl/          holder user, the daemon's group, 02750
+//	holder/<stem>/state/        holder user, the holder's group, 0700
 //	hook/<stem>/                holder user, the workload's group, 02750
 //
 // The four parents (the instance run folder, the instance, holder and hook)
@@ -191,6 +192,11 @@ func (lf *launchFolders) make(line []byte) (err error) {
 		return fmt.Errorf("the control folder: %w", err)
 	}
 	ctl.Close()
+	state, err := lf.mkdirOwned(launch, holderStateFolderName, int(lf.proj.HolderUID), int(lf.proj.HolderGID), holderStateFolderMode)
+	if err != nil {
+		return fmt.Errorf("the holder's state folder: %w", err)
+	}
+	state.Close()
 	hook, err := lf.mkdirOwned(hookParent, lf.stem, int(lf.proj.HolderUID), int(lf.proj.WorkloadGID), hookFolderMode)
 	if err != nil {
 		return fmt.Errorf("the hook folder: %w", err)

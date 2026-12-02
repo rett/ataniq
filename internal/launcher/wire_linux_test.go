@@ -2,11 +2,13 @@ package launcher
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -25,7 +27,7 @@ var sectionThreeCodes = []string{
 	"layout-mismatch", "name-used", "name-collision", "open-predecessor", "parent-not-live", "not-newest", "workload-sent",
 	"holder-not-live", "go-file-present", "folder-exists", "pty-lost", "record-rollback", "not-consumed", "not-sent", "not-observed",
 	"invocation-changed", "unbound", "not-loaded", "still-open", "unavailable", "start-lost",
-	"partial-signal",
+	"partial-signal", "ptrace-scope",
 }
 
 func init() {
@@ -36,7 +38,7 @@ func init() {
 		inv, cg := strings.Repeat("a", 32), "/system.slice/x.service"
 		// Each request is the bytes of its canonical form, and round trips.
 		reqs := map[byte]brokerwire.Request{
-			brokerwire.KindStartHolder:   &brokerwire.StartRequest{Seq: 1, Line: line},
+			brokerwire.KindStartHolder:   &brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret},
 			brokerwire.KindStartWorkload: &brokerwire.StartRequest{Seq: 2, Line: line},
 			brokerwire.KindRetire:        &brokerwire.StartRequest{Seq: 3, Line: line},
 			brokerwire.KindInspect:       &brokerwire.NameRequest{Seq: 4, Line: line, Name: name},
@@ -142,6 +144,117 @@ func init() {
 				t.Error("a reply with an unknown member was decoded")
 			}
 		}
+	})
+
+	// A start-workload or retire body with the secret is not a body of its
+	// kind: the strict decoder refuses the member as unknown.
+	withSecret := func(t *testing.T, line string) []byte {
+		t.Helper()
+		body, err := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret}, frame.MaxFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+
+	addCase("wire", "SecretOnWorkloadRefused", func(t *testing.T) {
+		rg := newRig(t)
+		l := rg.startLead(1, 'a')
+		body := withSecret(t, l.line)
+		if _, err := brokerwire.DecodeRequest(brokerwire.KindStartWorkload, body); !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("the decoder took the secret: %v", err)
+		}
+		before := rg.snap()
+		ok, ref, err := rg.rawCall(brokerwire.KindStartWorkload, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rg.mustRefuse(ok, ref, brokerwire.CodeMalformed)
+		if got := rg.snap(); got != before {
+			t.Errorf("starts and records %+v, were %+v", got, before)
+		}
+		// The same line without the member starts the workload.
+		rg.mustOK(rg.startWorkload(l.line))
+	})
+
+	addCase("wire", "SecretOnRetireRefused", func(t *testing.T) {
+		rg := newRig(t)
+		l := rg.startLead(1, 'a')
+		for _, n := range []string{l.holder, l.workload} {
+			ok, ref := rg.fence(l.line, n)
+			if n == l.holder {
+				rg.fake.Crash(l.holder)
+				ok, ref = rg.fence(l.line, n)
+			}
+			rg.mustOK(ok, ref)
+		}
+		body := withSecret(t, l.line)
+		if _, err := brokerwire.DecodeRequest(brokerwire.KindRetire, body); !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("the decoder took the secret: %v", err)
+		}
+		before := rg.snap()
+		ok, ref, err := rg.rawCall(brokerwire.KindRetire, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rg.mustRefuse(ok, ref, brokerwire.CodeMalformed)
+		if got := rg.snap(); got != before {
+			t.Errorf("starts and records %+v, were %+v", got, before)
+		}
+		launch, hook := rg.folders(l.rec)
+		for _, p := range []string{launch, hook} {
+			if _, err := os.Lstat(p); err != nil {
+				t.Errorf("a refused retire removed %s: %v", p, err)
+			}
+		}
+		rg.mustOK(rg.retire(l.line))
+	})
+
+	// badSecret sends a start-holder body whose secret member is v (absent
+	// when v is ""), and holds the refusal to its rules: malformed, before the
+	// record or the activation record is read, nothing written, and a detail
+	// with no digit of what was sent.
+	badSecret := func(t *testing.T, what, v string) {
+		t.Helper()
+		rg := newRig(t)
+		line, rec := testRecord(t, recOpts{})
+		base, err := frame.Marshal(map[string]any{"seq": "1", "line": line}, frame.MaxFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := base
+		if v != "" {
+			body = append([]byte(`{"holder_secret":`+v+`,`), base[1:]...)
+		}
+		rg.act.forbid = func() { t.Errorf("%s: the activation record was read", what) }
+		before := rg.snap()
+		ok, ref, err := rg.rawCall(brokerwire.KindStartHolder, body)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		rg.mustRefuse(ok, ref, brokerwire.CodeMalformed)
+		rg.nothingHappened(before, rec)
+		sent := strings.Trim(v, `"`)
+		if strings.ContainsAny(ref.Detail, "0123456789") || (len(sent) >= 8 && strings.Contains(strings.ToLower(ref.Detail), strings.ToLower(sent[:8]))) {
+			t.Errorf("%s: the detail %q holds a digit of what was sent", what, ref.Detail)
+		}
+	}
+
+	addCase("wire", "MissingSecretRefused", func(t *testing.T) {
+		digits := hex.EncodeToString(rigSecret[:])
+		for what, v := range map[string]string{
+			"no member":  "",
+			"null":       `null`,
+			"empty":      `""`,
+			"63 digits":  `"` + digits[:63] + `"`,
+			"upper-case": `"` + strings.ToUpper(digits) + `"`,
+		} {
+			badSecret(t, what, v)
+		}
+	})
+
+	addCase("wire", "ZeroSecretRefused", func(t *testing.T) {
+		badSecret(t, "64 zeros", `"`+strings.Repeat("0", 64)+`"`)
 	})
 
 	addCase("wire", "UnknownKindRefused", func(t *testing.T) {

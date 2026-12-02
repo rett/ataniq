@@ -131,7 +131,7 @@ func init() {
 				t.Fatal(err)
 			}
 			os.Chmod(rg.tree.abs(rg.tree.lay.LauncherProjects), 0o666)
-			_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartRequest{Seq: 2, Line: line})
+			_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret})
 			if err != nil || ref == nil || ref.Code != brokerwire.CodeTrustRoot {
 				t.Fatalf("%+v %v", ref, err)
 			}
@@ -164,7 +164,7 @@ func init() {
 			"env": []string{"A=B"}, "home_key": "ssh-ed25519 AAAA", "incarnation": hexOf('c', 32),
 		}
 		for name, v := range extras {
-			body, err := frame.Marshal(map[string]any{"seq": "1", "line": line, name: v}, frame.MaxFrame)
+			body, err := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret, name: v}, frame.MaxFrame)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,7 +211,7 @@ func init() {
 				c.change(rg)
 				line, rec := testRecord(t, recOpts{})
 				before := rg.snap()
-				_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartRequest{Seq: 2, Line: line})
+				_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret})
 				if err != nil || ref == nil || ref.Code != c.codes[0] {
 					t.Fatalf("%+v %v", ref, err)
 				}
@@ -325,7 +325,7 @@ func init() {
 		// The request has no member that sets the incarnation, the authority,
 		// the log or the key.
 		for _, m := range []string{"incarnation", "authority", "log_id", "home_key"} {
-			body, _ := frame.Marshal(map[string]any{"seq": "9", "line": old, m: other}, frame.MaxFrame)
+			body, _ := frame.Marshal(map[string]any{"seq": "9", "line": old, "holder_secret": rigSecret, m: other}, frame.MaxFrame)
 			_, ref, err := rg.rawCall(brokerwire.KindStartHolder, body)
 			if err != nil || ref == nil || ref.Code != brokerwire.CodeMalformed {
 				t.Errorf("%s: %+v %v", m, ref, err)
@@ -518,7 +518,7 @@ func init() {
 		}
 		want := [][2]int{
 			{os.Geteuid(), -1}, {os.Geteuid(), tHolderUID}, {os.Geteuid(), tHolderUID},
-			{tHolderUID, tDaemonGID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
+			{tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
 		}
 		if !reflect.DeepEqual(calls, want) {
 			t.Errorf("chown calls %v, want %v", calls, want)

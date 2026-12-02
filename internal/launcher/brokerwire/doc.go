@@ -10,8 +10,12 @@
 // the reply repeats.
 //
 // What a request can say is small on purpose. A launch request carries the
-// signed launch record line exactly as the home wrote it (without its LF); a
-// request about one unit adds the unit name; a signal or an emptiness proof
+// signed launch record line exactly as the home wrote it (without its LF).
+// start-holder also carries the launch's secret ([HolderSecret], 64 lower-case
+// hex digits, not all zero), which the daemon drew and which the launcher
+// hands only to the launch's holder; no reply ever carries it, every fmt verb
+// prints it as "redacted", and start-workload and retire refuse the member as
+// unknown. A request about one unit adds the unit name; a signal or an emptiness proof
 // adds the signal and the invocation and control group the daemon recorded;
 // the consumed-name query carries only a name. No request has a member for an
 // executable, an argument vector, a user, a group, a slice, an environment, a
