@@ -1,15 +1,18 @@
 // Command ataniq-probe is the static helper of the lead sandbox proposal. It
-// has two modes, and it is a proposal that awaits qualification and an owner
+// has three modes (the inside mode, the pass-through mode and the managed
+// start mode), and it is a proposal that awaits qualification and an owner
 // decision: nothing here says the sandbox is qualified, safe or supported, and
-// nothing uses the command yet. It states what it does and what it checks.
-// Only Linux is supported; on another system the command builds, says so on
-// standard error and exits 98. It is built without cgo (CGO_ENABLED=0) as a
-// static program, and imports only the standard library, golang.org/x/sys/unix
-// and, of this module, the lead sandbox packages assert, profile and safefile
-// (it uses assert, and safefile for the walks of the pass-through mode) and,
-// in the pass-through mode's file alone, the leaves sockpin and startwire (for
-// its gate connection). The design is the lead-hosting design, sections 1.1,
-// 3.6 and 3.8.
+// nothing starts a managed lead yet. It states what it does and what it
+// checks. Only Linux is supported; on another system the command builds, says
+// so on standard error and exits 98. It is built without cgo (CGO_ENABLED=0)
+// as a static program, and imports only the standard library,
+// golang.org/x/sys/unix and, of this module, the lead sandbox packages assert,
+// profile and safefile in every mode (it uses assert, and safefile for the
+// walks of the pass-through mode and the dial of the managed modes), the
+// leaves sockpin and startwire in the pass-through mode and the managed modes
+// (for the gate connection and the start connection), and sandboxstart in the
+// managed modes only. The design is the lead-hosting design, sections 1.1, 3.6
+// and 3.8, and for the managed modes the managed launch note.
 //
 // # Inside mode
 //
@@ -311,6 +314,73 @@
 // reaches the program at both numbers or at neither. --read and --write are
 // not changed by this option. Nothing passes --connect yet.
 //
+// # Managed modes
+//
+//	ataniq-probe --managed-start --hook-dir HOOKDIR --inputs INPUTS
+//
+// The start mode is the starter of a managed lead's workload unit. The
+// launcher fixes its command line, and the path of root's inputs file comes
+// from that command line and from nowhere else: the probe reads no
+// environment variable and takes no path from a layout or from the holder. The
+// two options come in either order, each once, with nothing else; HOOKDIR and
+// INPUTS are absolute and clean paths other than "/", a value never starts
+// with "--", and INPUTS ends in PROJECT/NAME.json below a folder (the text
+// only: the project and the lead role are judged by the sequence). Every
+// refusal before the connection is exit 98 with one line, sends nothing and
+// starts nothing. In order, the probe:
+//
+//  1. Reads the command line, then asks sandboxstart.LaunchFolderOf of
+//     HOOKDIR: its last element must be a stem under a folder named hook; the
+//     probe holds no stem grammar of its own. A refusal is a usage error and
+//     nothing has been asked of anything else.
+//  2. Makes itself not dumpable (prctl PR_SET_DUMPABLE), the first call that
+//     touches the process, then makes every descriptor above 2 close-on-exec,
+//     so nothing the unit inherited reaches a tool or the child.
+//  3. Reads its own control group from /proc/self/cgroup (the one line of
+//     cgroup version 2; anything else is refused). The group's leaf must be
+//     exactly STEM-workload.service, STEM being the last element of HOOKDIR
+//     (otherwise start-launch), and its cgroup.procs must hold this process
+//     and no other (otherwise check-failed). That says nothing ran in the
+//     unit before the probe; it proves nothing about an earlier launch.
+//  4. Dials start.sock, and every refusal of this step is start-peer. It opens
+//     HOOKDIR without following a link in any component
+//     (safefile.OpenRootNoLinks) and requires a folder of another user than
+//     its own, in its own group, of mode 2750. It pins the entry start.sock
+//     beneath the open folder (sockpin.Open: a socket, no link followed),
+//     connects through the pin, never by a path, and closes the pin and the
+//     folder. Before the first byte it asks the kernel who listens
+//     (SO_PEERCRED for the user, SO_PEERPIDFD for the process, its pid from
+//     the descriptor's own information, then its control group, the pid read
+//     again and the process polled for its end): the listener must be the hook
+//     folder's owner, in the control group of this probe's own with the leaf
+//     replaced by STEM-holder.service. A sibling holder that replaced the
+//     socket is refused here. Nothing is sent to a listener that is refused.
+//  5. Hands the connection and its own facts to sandboxstart.RunWorkload:
+//     HOOKDIR and INPUTS as they are, the identity the pin read, the
+//     identities of its working folder and of its own executable, its group,
+//     and root's read rule, set member by member (root "/", owner 0). Steps 5
+//     to 11 and 14 of the sequence are RunWorkload's, with the end it writes.
+//     The connection is close-on-exec and never reaches the child.
+//  6. Is the launcher and the child that RunWorkload asks for (steps 12 and 13
+//     of the sequence). It starts only a vector whose first element is an
+//     absolute, clean path of a regular file owned by root that group and
+//     others cannot write (no link followed). When it has a controlling
+//     terminal it gives it up first (TIOCNOTTY, with the hangup that follows a
+//     session leader's release caught and awaited, so it ends neither the probe
+//     nor the child). It catches SIGTERM, SIGINT, SIGHUP and SIGQUIT, then
+//     starts the vector in a new session, with the three standard streams and
+//     no other descriptor, an empty environment, "/" as its folder and no
+//     controlling terminal (the inside mode takes it). It forwards the four
+//     signals to the child, stops the child's process group on request
+//     (SIGTERM, then SIGKILL after the grace) and reports how it ended.
+//
+// The probe exits with the child's status, or 128 plus the signal number when
+// a signal ended it, with no line on standard error, when the sequence says
+// the child exited. Every other result is exit 98 with one line.
+//
+// Nothing starts a managed lead yet: the holder's release seam is empty in
+// every build, and no build runs this mode outside its tests.
+//
 // # Descriptors are closed by the exec
 //
 // Both modes close descriptors by close_range(2) with CLOSE_RANGE_CLOEXEC (and
@@ -348,8 +418,9 @@
 //
 // # Exit statuses and standard error
 //
-//   - 0 is never returned by the command itself: a successful execve replaces
-//     it.
+//   - 0 is never returned by the inside and pass-through modes: a successful
+//     execve replaces them. The start mode returns the child's status, 0
+//     included.
 //   - 95: the inside mode was given a release descriptor, and it reached
 //     end-of-file, broke off or did not match before a complete release
 //     frame (the bound one, with --release-expect), or could not be read. Standard error holds one line,
@@ -365,8 +436,9 @@
 //     K (ID): failed: DETAIL" (or "not checked", or "no result"), at most 40
 //     of them. Every line is escaped (assert.EscapeDetail) and at most 512
 //     bytes.
-//   - 98: a usage error, "ataniq-probe: usage: REASON" (inside mode) or
-//     "ataniq-probe: usage: pass-fds: REASON", or any other failure to do what
+//   - 98: a usage error, "ataniq-probe: usage: REASON" (inside mode),
+//     "ataniq-probe: usage: pass-fds: REASON" or "ataniq-probe: usage:
+//     managed-start: REASON", or any other failure to do what
 //     the command is for, "ataniq-probe: MESSAGE", always one line. With
 //     --release-expect, a release descriptor that is not the report
 //     descriptor's own connected unix stream socket ("cannot use the release
@@ -376,6 +448,16 @@
 //     --connect, and a missing or wrong admission byte, are 98 too, with
 //     "ataniq-probe: pass-fds: --connect FD,FD2: REASON (path PATH)", PATH
 //     quoted and cut to 150 bytes. Nothing was executed.
+//
+// The start mode's status is the child's own when the sequence says it exited
+// (its code, or 128 plus the signal that ended it); it is 98 otherwise, with
+// one line and no byte a peer sent: "ataniq-probe: managed-start: CODE:
+// REASON" for a refusal before the connection, CODE being check-failed,
+// start-launch or start-peer and REASON fixed words, and "ataniq-probe:
+// managed-start: CODE (step STEP)" for the sequence's result, CODE a code of
+// the end list and STEP one to 40 bytes of a-z, 0-9 and hyphen ("ataniq-probe:
+// managed-start: a code outside the list" when it is not, and the child's
+// status is never guessed).
 //
 // A parent that waited for the agent returns the agent's own status, which can
 // be 95 to 98 too.

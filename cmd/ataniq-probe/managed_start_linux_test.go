@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -82,6 +83,12 @@ func tripwire(t *testing.T) managedDeps {
 			trip("runWorkload")
 			return sandboxstart.WorkloadResult{}
 		},
+		startProcess: func(string, []string, *os.ProcAttr) (childProc, error) {
+			trip("startProcess")
+			return nil, nil
+		},
+		releaseTerminal: func() error { trip("releaseTerminal"); return nil },
+		childEnv:        func() []string { trip("childEnv"); return nil },
 	}
 }
 
@@ -113,10 +120,18 @@ type mdRig struct {
 	self     assert.FileIdentity
 	result   sandboxstart.WorkloadResult
 
-	mu    sync.Mutex
-	calls []string
-	cfg   *sandboxstart.WorkloadConfig
-	d     managedDeps
+	mu      sync.Mutex
+	calls   []string
+	cfg     *sandboxstart.WorkloadConfig
+	started []procStart
+	d       managedDeps
+}
+
+// procStart is what a fake process start was given.
+type procStart struct {
+	name string
+	argv []string
+	attr os.ProcAttr
 }
 
 func (r *mdRig) log(call string) {
@@ -187,6 +202,17 @@ func newMDRig(t *testing.T, listen bool) *mdRig {
 			cfg.Conn.Close()
 			return r.result
 		},
+		startProcess: func(name string, argv []string, attr *os.ProcAttr) (childProc, error) {
+			r.log("start")
+			r.mu.Lock()
+			r.started = append(r.started, procStart{name, slices.Clone(argv), *attr})
+			r.mu.Unlock()
+			p := &fakeProc{release: make(chan struct{})}
+			t.Cleanup(p.finish)
+			return p, nil
+		},
+		releaseTerminal: func() error { r.log("terminal"); return nil },
+		childEnv:        func() []string { r.log("env"); return []string{} },
 	}
 	return r
 }
@@ -227,6 +253,29 @@ func (r *mdRig) refused(code int, line, want string) {
 	if !strings.HasPrefix(line, "ataniq-probe: managed-start: "+want+": ") {
 		r.t.Errorf("stderr %q, want a line that starts with the code %s", line, want)
 	}
+}
+
+// fakeProc is a process that never started: Wait ends when it is released.
+type fakeProc struct {
+	release chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	groups  []syscall.Signal
+}
+
+func (p *fakeProc) finish() { p.once.Do(func() { close(p.release) }) }
+
+func (p *fakeProc) Wait() (startwire.Exit, error) {
+	<-p.release
+	return startwire.Exit{How: startwire.HowExited}, nil
+}
+func (p *fakeProc) Signal(os.Signal) error { return nil }
+func (p *fakeProc) SignalGroup(s syscall.Signal) error {
+	p.mu.Lock()
+	p.groups = append(p.groups, s)
+	p.mu.Unlock()
+	p.finish()
+	return nil
 }
 
 // eof says the accepted end reads end of file with no byte at all.
@@ -600,6 +649,102 @@ func TestProbeManagedStart(t *testing.T) {
 		}
 	})
 
+	// ---- OnlyPinnedToolsStarted ----
+
+	t.Run("OnlyPinnedToolsStarted", func(t *testing.T) {
+		dir := t.TempDir()
+		mk := func(name string, mode os.FileMode) string {
+			p := filepath.Join(dir, name)
+			must(t, os.WriteFile(p, []byte("tool\n"), 0o600))
+			must(t, os.Chmod(p, mode))
+			return p
+		}
+		good := mk("good", 0o755)
+		owner := uint32(os.Geteuid())
+		link := filepath.Join(dir, "link")
+		must(t, os.Symlink(good, link))
+		folder := filepath.Join(dir, "folder")
+		must(t, os.Mkdir(folder, 0o755))
+		launch := func(t *testing.T, ruleOwner uint32, argv []string) (*mdRig, sandboxstart.WorkloadChild, error) {
+			r := newMDRig(t, false)
+			r.d.ruleOwner = ruleOwner
+			c, err := managedLauncher{d: r.d}.Launch(argv)
+			if c != nil {
+				t.Cleanup(func() { c.Close() })
+			}
+			return r, c, err
+		}
+		t.Run("StartedOnceAsGiven", func(t *testing.T) {
+			argv := []string{good, "one", "two"}
+			r, c, err := launch(t, owner, argv)
+			must(t, err)
+			if c == nil {
+				t.Fatal("no child")
+			}
+			if log := r.callList(); !slices.Equal(log, []string{"terminal", "env", "start"}) {
+				t.Errorf("calls %v, want the terminal given up before the one start", log)
+			}
+			st := r.started[0]
+			if st.name != good || !slices.Equal(st.argv, argv) {
+				t.Errorf("started %q %q", st.name, st.argv)
+			}
+			a := st.attr
+			if !slices.Equal(a.Files, []*os.File{os.Stdin, os.Stdout, os.Stderr}) {
+				t.Errorf("files %v, want the three standard streams", a.Files)
+			}
+			if a.Env == nil || len(a.Env) != 0 || a.Dir != "/" {
+				t.Errorf("env %#v dir %q, want an empty, non-nil environment and /", a.Env, a.Dir)
+			}
+			sys := a.Sys
+			if sys == nil || !sys.Setsid || sys.Setctty {
+				t.Errorf("sys %+v, want a new session and no controlling terminal", sys)
+			}
+		})
+		for _, c := range []struct {
+			name  string
+			owner uint32
+			argv  []string
+		}{
+			{"mode 0775", owner, []string{mk("g", 0o775)}},
+			{"mode 0757", owner, []string{mk("o", 0o757)}},
+			{"another owner", owner + 1, []string{good}},
+			{"a relative path", owner, []string{"good"}},
+			{"an unclean path", owner, []string{dir + "/./good"}},
+			{"a symbolic link", owner, []string{link}},
+			{"a folder", owner, []string{folder}},
+			{"a missing file", owner, []string{filepath.Join(dir, "none")}},
+			{"an empty vector", owner, nil},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				r, child, err := launch(t, c.owner, c.argv)
+				if err == nil || child != nil {
+					t.Fatalf("started: %v %v", child, err)
+				}
+				if log := r.callList(); len(log) != 0 {
+					t.Errorf("calls %v: something was done before the refusal", log)
+				}
+			})
+		}
+	})
+
+	// ---- GivesUpAControllingTerminal ----
+
+	t.Run("GivesUpAControllingTerminal", func(t *testing.T) {
+		t.Run("InProcessOrder", func(t *testing.T) {
+			r := newMDRig(t, false)
+			good := filepath.Join(t.TempDir(), "tool")
+			must(t, os.WriteFile(good, []byte("x"), 0o755))
+			r.d.ruleOwner = uint32(os.Geteuid())
+			c, err := managedLauncher{d: r.d}.Launch([]string{good})
+			must(t, err)
+			c.Close()
+			log := r.callList()
+			if t0, s := slices.Index(log, "terminal"), slices.Index(log, "start"); t0 < 0 || s < t0 {
+				t.Errorf("calls %v: the terminal is not given up before the start", log)
+			}
+		})
+	})
+
 	// ---- ExitStatusIsTheChilds ----
 
 	t.Run("ExitStatusIsTheChilds", func(t *testing.T) {
@@ -678,6 +823,9 @@ func TestProbeManagedStart(t *testing.T) {
 		h := hostManagedDeps()
 		if got := (managedprovision.Rule{Root: h.ruleRoot, Owner: h.ruleOwner}); !reflect.DeepEqual(got, managedprovision.RootRule()) {
 			t.Errorf("the host's rule is %+v, want root's %+v", got, managedprovision.RootRule())
+		}
+		if env := h.childEnv(); env == nil || len(env) != 0 {
+			t.Errorf("the child environment is %#v, want empty and not nil", env)
 		}
 	})
 

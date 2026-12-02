@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -43,6 +47,9 @@ const (
 	// maxProcRead bounds what is read from one file of /proc or of the
 	// control group file system.
 	maxProcRead = 64 << 10
+	// hupWait bounds the wait for the hangup that follows a session leader's
+	// release of its controlling terminal.
+	hupWait = 2 * time.Second
 	// cgroupRoot is where the kernel shows the control group hierarchy.
 	cgroupRoot = "/sys/fs/cgroup"
 
@@ -80,6 +87,15 @@ type dialed struct {
 	Pinned startwire.FileID
 }
 
+// childProc is a started process of its own session.
+type childProc interface {
+	// Wait waits for the process and returns how it ended.
+	Wait() (startwire.Exit, error)
+	// Signal sends sig to the process; SignalGroup to its process group.
+	Signal(sig os.Signal) error
+	SignalGroup(sig syscall.Signal) error
+}
+
 // managedDeps is what the managed modes need from the world. The host's are
 // in hostManagedDeps; a test replaces what it needs through managedDepsFor.
 type managedDeps struct {
@@ -103,6 +119,10 @@ type managedDeps struct {
 	host      func() sandboxstart.WorkloadHost
 
 	runWorkload func(ctx context.Context, cfg sandboxstart.WorkloadConfig) sandboxstart.WorkloadResult
+
+	startProcess    func(path string, argv []string, attr *os.ProcAttr) (childProc, error)
+	releaseTerminal func() error
+	childEnv        func() []string
 }
 
 // managedDepsFor gives the deps of the managed modes, as newSystem gives the
@@ -111,19 +131,22 @@ var managedDepsFor = hostManagedDeps
 
 func hostManagedDeps() managedDeps {
 	return managedDeps{
-		setNotDumpable: func() error { return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) },
-		closeAbove2:    func() error { return hostCloseOnExecAbove2(nil) },
-		readCgroup:     func() (string, error) { return readSmall("/proc/self/cgroup") },
-		readProcs:      func(cg string) (string, error) { return readSmall(cgroupRoot + cg + "/cgroup.procs") },
-		pid:            unix.Getpid,
-		ids:            func() (uint32, uint32) { return uint32(unix.Geteuid()), uint32(unix.Getegid()) },
-		identities:     hostIdentities,
-		dial:           dialStart,
-		peer:           hostPeer,
-		ruleRoot:       "/",
-		ruleOwner:      0,
-		host:           sandboxstart.NewWorkloadHost,
-		runWorkload:    sandboxstart.RunWorkload,
+		setNotDumpable:  func() error { return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) },
+		closeAbove2:     func() error { return hostCloseOnExecAbove2(nil) },
+		readCgroup:      func() (string, error) { return readSmall("/proc/self/cgroup") },
+		readProcs:       func(cg string) (string, error) { return readSmall(cgroupRoot + cg + "/cgroup.procs") },
+		pid:             unix.Getpid,
+		ids:             func() (uint32, uint32) { return uint32(unix.Geteuid()), uint32(unix.Getegid()) },
+		identities:      hostIdentities,
+		dial:            dialStart,
+		peer:            hostPeer,
+		ruleRoot:        "/",
+		ruleOwner:       0,
+		host:            sandboxstart.NewWorkloadHost,
+		runWorkload:     sandboxstart.RunWorkload,
+		startProcess:    hostStartProcess,
+		releaseTerminal: hostReleaseTerminal,
+		childEnv:        func() []string { return []string{} },
 	}
 }
 
@@ -492,12 +515,174 @@ func (c *linkConn) CloseWrite() error {
 func (c *linkConn) Close() error { return c.f.Close() }
 
 // -------------------------------------------------------------------------
-// The launcher (steps 12 and 13, N7 2.7).
+// The launcher and the child (steps 12 and 13, N7 2.7).
 
 // managedLauncher starts the vector the sequence hands it.
 type managedLauncher struct{ d managedDeps }
 
-// Launch refuses every start: the launcher itself is the next change's.
-func (l managedLauncher) Launch([]string) (sandboxstart.WorkloadChild, error) {
-	return nil, errors.New("this build has no launcher yet")
+// Launch starts argv in a new session with the three standard streams and
+// nothing else, an empty environment and "/" as its folder. It starts only a
+// first element that is a regular file of the rule's owner that group and
+// others cannot write, and it gives up a controlling terminal first, so the
+// new session does not take it.
+func (l managedLauncher) Launch(argv []string) (sandboxstart.WorkloadChild, error) {
+	if len(argv) == 0 || !absolute(argv[0]) || path.Clean(argv[0]) != argv[0] {
+		return nil, errors.New("the first element of the vector is not an absolute, clean path")
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(argv[0], &st); err != nil {
+		return nil, fmt.Errorf("the first element of the vector cannot be inspected: %w", errno(err))
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != l.d.ruleOwner || st.Mode&0o022 != 0 {
+		return nil, errors.New("the first element of the vector is not a regular file of the trusted owner that only it can write")
+	}
+	if err := l.d.releaseTerminal(); err != nil {
+		return nil, fmt.Errorf("cannot give up the controlling terminal: %w", err)
+	}
+	// Before the start, so that a signal that comes early is held.
+	sigs := make(chan os.Signal, 8)
+	signal.Notify(sigs, forwarded...)
+	env := l.d.childEnv()
+	if env == nil {
+		env = []string{}
+	}
+	p, err := l.d.startProcess(argv[0], argv, &os.ProcAttr{
+		Dir:   "/",
+		Env:   env,
+		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+		Sys:   &syscall.SysProcAttr{Setsid: true},
+	})
+	if err != nil {
+		signal.Stop(sigs)
+		return nil, fmt.Errorf("cannot start the vector: %w", errno(err))
+	}
+	return newChild(p, sigs), nil
+}
+
+// hostStartProcess starts the process. It is the one place the file starts
+// one.
+func hostStartProcess(name string, argv []string, attr *os.ProcAttr) (childProc, error) {
+	p, err := os.StartProcess(name, argv, attr)
+	if err != nil {
+		return nil, err
+	}
+	return osProc{p}, nil
+}
+
+// osProc is a process started by the host.
+type osProc struct{ p *os.Process }
+
+func (o osProc) Wait() (startwire.Exit, error) {
+	st, err := o.p.Wait()
+	if err != nil {
+		return startwire.Exit{}, err
+	}
+	if ws, ok := st.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return startwire.Exit{How: startwire.HowSignaled, Signal: int(ws.Signal())}, nil
+	}
+	return startwire.Exit{How: startwire.HowExited, Code: st.ExitCode()}, nil
+}
+
+func (o osProc) Signal(sig os.Signal) error { return o.p.Signal(sig) }
+
+// SignalGroup signals the process group the process leads: it leads its own
+// session, so its group is its pid.
+func (o osProc) SignalGroup(sig syscall.Signal) error { return unix.Kill(-o.p.Pid, sig) }
+
+// hostReleaseTerminal gives up the controlling terminal when the probe has one
+// (/dev/tty opens): TIOCNOTTY. A session leader's release makes the kernel
+// send SIGHUP to the terminal's foreground group, which includes the probe, so
+// the hangup is caught first and awaited, and does not end the probe or reach
+// the child.
+func hostReleaseTerminal() error {
+	fd, err := unix.Open("/dev/tty", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	switch {
+	case err == nil:
+	case errors.Is(err, unix.ENXIO), errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENODEV):
+		return nil
+	default:
+		return fmt.Errorf("cannot tell whether there is a controlling terminal: %w", errno(err))
+	}
+	defer unix.Close(fd)
+	sid, _ := unix.Getsid(0)
+	leader := sid == unix.Getpid()
+	hup := make(chan os.Signal, 4)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	if err := unix.IoctlSetInt(fd, unix.TIOCNOTTY, 0); err != nil {
+		return errno(err)
+	}
+	if leader {
+		t := time.NewTimer(hupWait)
+		defer t.Stop()
+		select {
+		case <-hup:
+		case <-t.C:
+		}
+	}
+	return nil
+}
+
+// managedChild is the started vector's first process.
+type managedChild struct {
+	p      childProc
+	sigs   chan os.Signal
+	exited chan struct{}
+	done   chan struct{}
+	status startwire.Exit
+	once   sync.Once
+}
+
+func newChild(p childProc, sigs chan os.Signal) *managedChild {
+	c := &managedChild{p: p, sigs: sigs, exited: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		st, err := p.Wait()
+		if err != nil {
+			st = startwire.Exit{How: startwire.HowExited, Code: exitSetup}
+		}
+		c.status = st
+		close(c.exited)
+	}()
+	go func() {
+		for {
+			select {
+			case s := <-sigs:
+				p.Signal(s)
+			case <-c.done:
+				return
+			case <-c.exited:
+				return
+			}
+		}
+	}()
+	return c
+}
+
+func (c *managedChild) Exited() <-chan struct{} { return c.exited }
+
+// Status is how the child ended, once Exited is closed.
+func (c *managedChild) Status() startwire.Exit { return c.status }
+
+// Stop ends the child's group: SIGTERM, then SIGKILL when it has not exited
+// within grace, then it waits for the end.
+func (c *managedChild) Stop(grace time.Duration) {
+	c.p.SignalGroup(syscall.SIGTERM)
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-c.exited:
+		return
+	case <-t.C:
+	}
+	c.p.SignalGroup(syscall.SIGKILL)
+	<-c.exited
+}
+
+// Close stops catching the signals.
+func (c *managedChild) Close() error {
+	c.once.Do(func() {
+		signal.Stop(c.sigs)
+		close(c.done)
+	})
+	return nil
 }
