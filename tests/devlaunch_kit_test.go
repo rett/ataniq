@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +61,10 @@ var devLaunchKitForbidden = strings.Fields("systemctl busctl systemd-run loginct
 // devLaunchKitTools are the programs a mode may run: no stub for them is
 // failing in the modes that may run them.
 var devLaunchKitTools = strings.Fields("awk sed tr cat wc sha256sum base64 date getent mkdir stat ls")
+
+// devLaunchKitFiles are the eight files, in the order of the file table, with
+// the names a full sample write gives them.
+var devLaunchKitFiles = []string{"home-config.json", "projects", devLaunchKitInst16 + ".conf", "managed.json", "seat-pins", "desks", "desk.conf", "waiver.draft.json"}
 
 func devLaunchKitRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -250,6 +255,95 @@ func devLaunchKitEmpty(t *testing.T, dir, what string) {
 	}
 }
 
+// devLaunchKitSnapshot is every path under a folder with its type, mode and the
+// hash of a regular file.
+func devLaunchKitSnapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		v := info.Mode().String()
+		if info.Mode().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			v += " " + devLaunchKitSha(b)
+		}
+		m[rel] = v
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// devLaunchKitSetFiles maps a sample set to the files a sample ROOT holds.
+func devLaunchKitSetFiles(t *testing.T, set string) map[string]string {
+	t.Helper()
+	names := devLaunchKitNameMap(t)
+	l := devLaunchKitLLines(t, string(devLaunchKitRead(t, devLaunchKitScript)))
+	d := "full"
+	if set == "early" {
+		d = "early"
+	}
+	files := map[string]string{
+		"/etc/passwd": d + "/passwd",
+		"/etc/group":  d + "/group",
+	}
+	if set != "early" {
+		files["/etc/machine-id"] = "full/machine-id"
+		files[names["LAUNCHER_DIGESTS"]] = "full/digests"
+		files[l["L_PRODUCTION_PINS"][0]] = "full/production-pins"
+	}
+	return files
+}
+
+// devLaunchKitRoot makes a sample ROOT for a set of the samples (early, full or
+// nolog) under a new folder, at its physical path.
+func devLaunchKitRoot(t *testing.T, set string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := devLaunchKitNameMap(t)
+	for _, d := range []string{names["CONFIG_DIR"], names["LIB_DIR"], "/etc"} {
+		if err := os.MkdirAll(r+d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(r+"/.devlaunch-kit-sample", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for dst, src := range devLaunchKitSetFiles(t, set) {
+		if err := os.MkdirAll(filepath.Dir(r+dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(r+dst, devLaunchKitRead(t, devLaunchKitSamples+"/"+src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r
+}
+
+// devLaunchKitSampleRun runs the sample write of a set over a ROOT and an OUT,
+// with failing stubs for every forbidden program and getent.
+func devLaunchKitSampleRun(t *testing.T, root_, out, set string) (string, int, string) {
+	t.Helper()
+	stubs, called := devLaunchKitStubs(t, append(slices.Clone(devLaunchKitForbidden), "getent")...)
+	text, code := devLaunchKitRun(t, devLaunchKitRunOpts{stubs: stubs}, "--self-test", "write", root_, out, set)
+	return text, code, called
+}
+
 // devLaunchKitTree copies the kit, its samples and the names file into a new
 // repository-shaped folder and returns it.
 func devLaunchKitTree(t *testing.T) string {
@@ -295,10 +389,20 @@ func TestDevLaunchKit(t *testing.T) {
 		{"RefusesRoot", devLaunchKitRefusesRoot},
 		{"SelfTestCatchesDrift", devLaunchKitSelfTestCatchesDrift},
 		{"InputsRefusals", devLaunchKitInputsRefusals},
+		{"WriteRefusedForAgentsOutsideSample", devLaunchKitWriteRefused},
+		{"RefusesProductionMarkers", devLaunchKitRefusesMarkers},
+		{"NoDevConfigRefused", devLaunchKitNoDevConfig},
+		{"MarkerListIsHostlayouts", devLaunchKitMarkerList},
 		{"NamesFromHostlayout", devLaunchKitNamesFromHostlayout},
+		{"SampleWriteIsTheGoldens", devLaunchKitSampleWrite},
+		{"SkipsWhatItCannotRender", devLaunchKitSkips},
+		{"InstanceFileNeedsTheLogID", devLaunchKitNeedsLogID},
+		{"ExportAndPinsMustAgree", devLaunchKitMustAgree},
 		{"KeysAndHashesAgreeWithGo", devLaunchKitKeysAndHashes},
 		{"WaiverDraftHasTheFixturesMembers", devLaunchKitWaiverMembers},
 		{"SeatPinsAndDeskFilesFollowTheirRules", devLaunchKitSeatAndDesk},
+		{"PrintsRootSteps", devLaunchKitPrintsSteps},
+		{"NeverRunsAManagedExecutable", devLaunchKitNeverRuns},
 		{"NoPrivateNames", devLaunchKitNoPrivateNames},
 	}
 	for _, c := range cases {
@@ -432,13 +536,19 @@ func devLaunchKitRefusesRoot(t *testing.T) {
 	if err := os.WriteFile(script, devLaunchKitRead(t, devLaunchKitScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"--self-test"}} {
+	for _, args := range [][]string{
+		{"--dry"}, {"--self-test"}, {"--self-test", "write", "/x", "/x/out", "full"},
+		{"--write", filepath.Join(tree, "out"), "--inputs", filepath.Join(root(t), devLaunchKitSamples, "early/inputs")},
+	} {
 		out, code := devLaunchKitRun(t, devLaunchKitRunOpts{stubs: stubs, script: script}, args...)
 		if code != 2 || !strings.HasPrefix(out, "refused: root") {
 			t.Errorf("%v as root: exit %d: %s", args, code, out)
 		}
 	}
 	devLaunchKitNoCalls(t, called, "a mode run as root")
+	if _, err := os.Stat(filepath.Join(tree, "out")); err == nil {
+		t.Error("--write as root made OUT")
+	}
 }
 
 func devLaunchKitSelfTestCatchesDrift(t *testing.T) {
@@ -509,6 +619,200 @@ func devLaunchKitInputsRefusals(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "FAIL bad "+cases[0]) {
 		t.Errorf("a changed expected.txt: exit %d, want 1 and FAIL bad %s:\n%s", code, cases[0], out)
 	}
+	devLaunchKitInputsForms(t)
+}
+
+// devLaunchKitInputsForms are the inputs no committed file can hold (a CR, a
+// NUL, a file over 8 KiB) and an empty one, refused by --write before the host
+// is looked at.
+func devLaunchKitInputsForms(t *testing.T) {
+	dir := t.TempDir()
+	good := string(devLaunchKitRead(t, devLaunchKitSamples+"/early/inputs"))
+	forms := map[string]struct{ body, want string }{
+		"cr":    {strings.Replace(good, "slot_epoch 2\n", "slot_epoch 2\r\n", 1), "refused: inputs line "},
+		"nul":   {strings.Replace(good, "slot_epoch 2\n", "slot_epoch 2\x00\n", 1), "refused: inputs "},
+		"big":   {good + "# " + strings.Repeat("x", 9000) + "\n", "refused: inputs file: over 8192 bytes"},
+		"empty": {"", "refused: inputs file: no project line"},
+	}
+	for name, f := range forms {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(f.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		o := filepath.Join(dir, "out-"+name)
+		out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--write", o, "--inputs", p)
+		if code != 2 || !strings.HasPrefix(out, f.want) {
+			t.Errorf("the %s inputs: exit %d, want 2 and %q:\n%s", name, code, f.want, out)
+		}
+		if _, err := os.Stat(o); err == nil {
+			t.Errorf("the %s inputs made OUT", name)
+		}
+	}
+}
+
+// devLaunchKitHoldsDevFolders says whether this machine holds the configuration
+// or the library folder of the dev layout, as the scratch machine does. A real
+// --write is refused by the host checks only on a machine that lacks them, so no
+// test makes one where they exist.
+func devLaunchKitHoldsDevFolders(t *testing.T) bool {
+	t.Helper()
+	names := devLaunchKitNameMap(t)
+	for _, k := range []string{"CONFIG_DIR", "LIB_DIR"} {
+		if _, err := os.Lstat(names[k]); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func devLaunchKitWriteRefused(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	root_ := devLaunchKitRoot(t, "full")
+	other := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root_, link); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		root, out_ string
+	}{
+		{"root is /", "/", root_ + "/out"},
+		{"no marker file", other, other + "/out"},
+		{"root is a link", link, link + "/out"},
+		{"out outside root", root_, other + "/out2"},
+		{"out exists", root_, root_ + "/etc"},
+		{"out is relative", root_, "out"},
+	}
+	for _, c := range cases {
+		out, code, called := devLaunchKitSampleRun(t, c.root, c.out_, "full")
+		if code != 2 || !strings.HasPrefix(out, "refused: ") {
+			t.Errorf("%s: exit %d: %s", c.name, code, out)
+		}
+		devLaunchKitNoCalls(t, called, c.name)
+	}
+	for _, p := range []string{other + "/out", other + "/out2", root_ + "/out"} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("a refused sample write made %s", p)
+		}
+	}
+	// A sample write whose ROOT and OUT lie in a checkout is refused: out.
+	tree := devLaunchKitTree(t)
+	inTree := filepath.Join(tree, "sample-root")
+	if err := os.MkdirAll(inTree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := devLaunchKitNameMap(t)
+	for _, d := range []string{names["CONFIG_DIR"], names["LIB_DIR"]} {
+		if err := os.MkdirAll(inTree+d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(inTree+"/.devlaunch-kit-sample", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for dst, src := range devLaunchKitSetFiles(t, "early") {
+		if err := os.MkdirAll(filepath.Dir(inTree+dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(inTree+dst, devLaunchKitRead(t, devLaunchKitSamples+"/"+src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, code := devLaunchKitRun(t, devLaunchKitRunOpts{script: filepath.Join(tree, devLaunchKitScript)}, "--self-test", "write", inTree, inTree+"/out", "early")
+	if code != 2 || !strings.HasPrefix(out, "refused: out ") {
+		t.Errorf("a sample write in a checkout: exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(inTree + "/out"); err == nil {
+		t.Error("a sample write in a checkout made OUT")
+	}
+	// --write on this machine: refused by the host, and makes no OUT. A machine that
+	// holds the dev folders is the scratch machine itself, where the host would accept
+	// it: no test makes a real --write there, and the sample roots that lack a dev
+	// folder stand in for the host on every machine.
+	o := filepath.Join(t.TempDir(), "out")
+	if devLaunchKitHoldsDevFolders(t) {
+		t.Log("this machine holds the dev folders: no real --write here")
+	} else {
+		out, code = devLaunchKitRun(t, devLaunchKitRunOpts{}, "--write", o, "--inputs", filepath.Join(root(t), devLaunchKitSamples, "early/inputs"))
+		if code != 2 || !regexp.MustCompile(`^refused: (production-host|no-dev-config|no-dev-libdir)`).MatchString(out) {
+			t.Errorf("--write on this machine: exit %d: %s", code, out)
+		}
+		if _, err := os.Stat(o); err == nil {
+			t.Error("--write on this machine made OUT")
+		}
+	}
+	if out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--write", o); code != 2 || !strings.HasPrefix(out, "refused: usage") {
+		t.Errorf("--write without --inputs: exit %d: %s", code, out)
+	}
+}
+
+// devLaunchKitMarkerRows are the kit's marker rows, kind and name.
+func devLaunchKitMarkerRows(t *testing.T) [][2]string {
+	t.Helper()
+	var rows [][2]string
+	for _, m := range devLaunchKitBlock(string(devLaunchKitRead(t, devLaunchKitScript)), "L_MARKERS") {
+		if kind, name, ok := strings.Cut(m, " "); ok {
+			rows = append(rows, [2]string{kind, name})
+		}
+	}
+	return rows
+}
+
+func devLaunchKitRefusesMarkers(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	rows := devLaunchKitMarkerRows(t)
+	if len(rows) != 9 {
+		t.Fatalf("the kit has %d markers, want 9", len(rows))
+	}
+	for _, r := range rows {
+		root_ := devLaunchKitRoot(t, "full")
+		p := filepath.Join(root_, r[1])
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if r[0] == "dir" {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// An empty marker folder does not refuse.
+			out, code, _ := devLaunchKitSampleRun(t, root_, root_+"/out-empty", "full")
+			if code != 0 || !strings.HasSuffix(out, "write: ok\n") {
+				t.Errorf("an empty folder %s refused: exit %d\n%s", r[1], code, out)
+			}
+			if err := os.WriteFile(filepath.Join(p, "entry"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, code, called := devLaunchKitSampleRun(t, root_, root_+"/out", "full")
+		if code != 2 || !strings.HasPrefix(out, "refused: production-host "+r[1]) {
+			t.Errorf("marker %s: exit %d: %s", r[1], code, out)
+		}
+		devLaunchKitNoCalls(t, called, "marker "+r[1])
+		if _, err := os.Stat(root_ + "/out"); err == nil {
+			t.Errorf("marker %s: OUT was made", r[1])
+		}
+	}
+}
+
+func devLaunchKitNoDevConfig(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	names := devLaunchKitNameMap(t)
+	for _, c := range []struct{ drop, code string }{{names["CONFIG_DIR"], "no-dev-config"}, {names["LIB_DIR"], "no-dev-libdir"}} {
+		root_ := devLaunchKitRoot(t, "full")
+		if err := os.RemoveAll(root_ + c.drop); err != nil {
+			t.Fatal(err)
+		}
+		out, code, _ := devLaunchKitSampleRun(t, root_, root_+"/out", "full")
+		if code != 2 || !strings.HasPrefix(out, "refused: "+c.code) {
+			t.Errorf("without %s: exit %d: %s", c.drop, code, out)
+		}
+		if _, err := os.Stat(root_ + "/out"); err == nil {
+			t.Errorf("without %s: OUT was made", c.drop)
+		}
+	}
 }
 
 // devLaunchKitHostlayoutFields are the string fields of a table of
@@ -551,6 +855,101 @@ func devLaunchKitHostlayoutFields(t *testing.T, file, name string) map[string]st
 		t.Fatalf("%s has no table %s", file, name)
 	}
 	return out
+}
+
+// devLaunchKitCheckHostRows are the rows of CheckHost's marker list, in its
+// order, as `file NAME` and `dir NAME`.
+func devLaunchKitCheckHostRows(t *testing.T) []string {
+	t.Helper()
+	prod := devLaunchKitHostlayoutFields(t, "internal/hostlayout/production.go", "production")
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "CheckHost" {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			at, ok := lit.Type.(*ast.ArrayType)
+			if !ok {
+				return true
+			}
+			if _, ok := at.Elt.(*ast.StructType); !ok {
+				return true
+			}
+			for _, e := range lit.Elts {
+				el, ok := e.(*ast.CompositeLit)
+				if !ok || len(el.Elts) != 2 {
+					t.Fatalf("a marker row is not {name, folder}")
+				}
+				var name string
+				switch v := el.Elts[0].(type) {
+				case *ast.BasicLit:
+					name, err = strconv.Unquote(v.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+				case *ast.CallExpr:
+					sel, ok := v.Args[0].(*ast.SelectorExpr)
+					if !ok || len(v.Args) != 1 || prod[sel.Sel.Name] == "" {
+						t.Fatalf("a marker name is not rel(production.X)")
+					}
+					name = strings.TrimPrefix(prod[sel.Sel.Name], "/")
+				default:
+					t.Fatalf("a marker name of an unknown form")
+				}
+				kind := map[string]string{"false": "file", "true": "dir"}[devLaunchKitIdent(el.Elts[1])]
+				if kind == "" {
+					t.Fatalf("a marker's folder flag is not true or false")
+				}
+				rows = append(rows, kind+" "+name)
+			}
+			return false
+		})
+	}
+	return rows
+}
+
+// devLaunchKitIdent is the text of an identifier expression (true or false).
+func devLaunchKitIdent(e ast.Expr) string {
+	if id, ok := e.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+func devLaunchKitMarkerList(t *testing.T) {
+	rows := devLaunchKitCheckHostRows(t)
+	if len(rows) < 9 {
+		t.Fatalf("read %d marker rows of CheckHost, want at least 9", len(rows))
+	}
+	script := string(devLaunchKitRead(t, devLaunchKitScript))
+	var got []string
+	for _, m := range devLaunchKitBlock(script, "L_MARKERS") {
+		if m != "" {
+			got = append(got, m)
+		}
+	}
+	if !slices.Equal(got, rows) {
+		t.Errorf("the kit's markers are\n%s\nCheckHost's are\n%s", strings.Join(got, "\n"), strings.Join(rows, "\n"))
+	}
+	helper := string(devLaunchKitRead(t, "qualification/devlaunch/deploy-root.sh"))
+	if a, b := strings.Join(devLaunchKitBlock(helper, "L_MARKERS"), "\n"), strings.Join(devLaunchKitBlock(script, "L_MARKERS"), "\n"); a != b || a == "" {
+		t.Errorf("L_MARKERS differs from deploy-root.sh's")
+	}
+	if a, b := devLaunchKitFunc(helper, "marker_hit"), devLaunchKitFunc(script, "marker_hit"); a != b || a == "" {
+		t.Errorf("marker_hit differs from deploy-root.sh's")
+	}
+	if !strings.Contains(script, "# markers: hostlayout dev CheckHost, in its order\nL_MARKERS='\n") {
+		t.Error("the marker block has not its source comment")
+	}
 }
 
 func devLaunchKitNamesFromHostlayout(t *testing.T) {
@@ -646,6 +1045,206 @@ func devLaunchKitStepsStatic(t *testing.T, script string) {
 	}
 	if got := devLaunchKitBlock(script, "K_WHO"); len(got) != len(devLaunchKitWho) {
 		t.Errorf("K_WHO has %d lines", len(got))
+	}
+}
+
+// devLaunchKitWriteSample runs the full sample write and returns ROOT and OUT.
+func devLaunchKitWriteSample(t *testing.T, set string) (root_, out, text string) {
+	t.Helper()
+	devLaunchKitUnprivileged(t)
+	root_ = devLaunchKitRoot(t, set)
+	out = root_ + "/out"
+	text, code, called := devLaunchKitSampleRun(t, root_, out, set)
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("the %s sample write exited %d:\n%s", set, code, text)
+	}
+	devLaunchKitNoCalls(t, called, "the sample write")
+	return root_, out, text
+}
+
+func devLaunchKitSampleWrite(t *testing.T) {
+	root_ := devLaunchKitRoot(t, "full")
+	before := devLaunchKitSnapshot(t, root_)
+	out := root_ + "/out"
+	text, code, called := devLaunchKitSampleRun(t, root_, out, "full")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("the full sample write exited %d:\n%s", code, text)
+	}
+	devLaunchKitNoCalls(t, called, "the sample write")
+	info, err := os.Stat(out)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("OUT is %v %v, want mode 0700", info, err)
+	}
+	ents, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range ents {
+		got = append(got, e.Name())
+		fi, _ := e.Info()
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v, want 0600", e.Name(), fi.Mode().Perm())
+		}
+	}
+	want := append(slices.Clone(devLaunchKitFiles), "SHA256SUMS", "STEPS")
+	sort.Strings(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("OUT holds %v, want %v", got, want)
+	}
+	for _, f := range devLaunchKitFiles {
+		golden := devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/"+f)
+		b, err := os.ReadFile(filepath.Join(out, f))
+		if err != nil || !bytes.Equal(b, golden) {
+			t.Errorf("%s differs from its golden (%v)", f, err)
+		}
+		if !strings.Contains(text, "wrote "+f+" sha256 "+devLaunchKitSha(golden)+"\n") {
+			t.Errorf("the output does not say wrote %s with its hash", f)
+		}
+	}
+	c := exec.Command("sha256sum", "-c", "--quiet", "SHA256SUMS")
+	c.Dir = out
+	if o, err := c.CombinedOutput(); err != nil {
+		t.Errorf("sha256sum -c: %v\n%s", err, o)
+	}
+	sums := string(devLaunchKitReadPath(t, filepath.Join(out, "SHA256SUMS")))
+	var order []string
+	for _, line := range strings.Split(strings.TrimSpace(sums), "\n") {
+		order = append(order, strings.Fields(line)[1])
+	}
+	if !slices.Equal(order, devLaunchKitFiles) {
+		t.Errorf("SHA256SUMS lists %v, want the file table's order %v", order, devLaunchKitFiles)
+	}
+	steps := string(devLaunchKitReadPath(t, filepath.Join(out, "STEPS")))
+	for _, line := range strings.Split(strings.TrimSuffix(steps, "\n"), "\n") {
+		if !strings.Contains(text, line+"\n") {
+			t.Errorf("STEPS holds a line the write did not print: %s", line)
+		}
+	}
+	// Nothing else under ROOT changed.
+	after := devLaunchKitSnapshot(t, root_)
+	for p, v := range after {
+		if p == "out" || strings.HasPrefix(p, "out/") {
+			continue
+		}
+		if before[p] != v {
+			t.Errorf("%s changed: %q -> %q", p, before[p], v)
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			t.Errorf("%s was removed", p)
+		}
+	}
+}
+
+func devLaunchKitReadPath(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func devLaunchKitSkips(t *testing.T) {
+	_, out, text := devLaunchKitWriteSample(t, "early")
+	ents, _ := os.ReadDir(out)
+	var got []string
+	for _, e := range ents {
+		got = append(got, e.Name())
+	}
+	if want := []string{"SHA256SUMS", "STEPS", "home-config.json", "projects"}; !slices.Equal(got, want) {
+		t.Errorf("the early write made %v, want %v", got, want)
+	}
+	for _, f := range []string{"home-config.json", "projects"} {
+		b, err := os.ReadFile(filepath.Join(out, f))
+		if err != nil || !bytes.Equal(b, devLaunchKitRead(t, devLaunchKitSamples+"/golden/early/"+f)) {
+			t.Errorf("early %s differs from its golden (%v)", f, err)
+		}
+	}
+	skipped := map[string]bool{}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "skipped ") {
+			name, why, ok := strings.Cut(strings.TrimPrefix(line, "skipped "), ": ")
+			if !ok || why == "" {
+				t.Errorf("a skipped line without a reason: %s", line)
+			}
+			skipped[name] = true
+		}
+	}
+	for _, n := range []string{"INST16.conf", "managed.json", "seat-pins", "desks", "desk.conf", "waiver.draft.json"} {
+		if !skipped[n] {
+			t.Errorf("the early write does not skip %s: %v", n, skipped)
+		}
+	}
+	if len(skipped) != 6 {
+		t.Errorf("the early write skipped %d files, want 6", len(skipped))
+	}
+}
+
+func devLaunchKitNeedsLogID(t *testing.T) {
+	_, out, text := devLaunchKitWriteSample(t, "nolog")
+	if _, err := os.Stat(filepath.Join(out, devLaunchKitInst16+".conf")); err == nil {
+		t.Error("the nolog write made the instance file")
+	}
+	if n := strings.Count(text, "\nskipped "); n != 1 || !strings.Contains(text, "skipped "+devLaunchKitInst16+".conf: log_id absent") {
+		t.Errorf("the nolog write skipped %d files:\n%s", n, text)
+	}
+	for _, f := range devLaunchKitFiles {
+		if f == devLaunchKitInst16+".conf" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(out, f)); err != nil {
+			t.Errorf("the nolog write lacks %s", f)
+		}
+	}
+	got := string(devLaunchKitReadPath(t, filepath.Join(out, "managed.json")))
+	if strings.Contains(got, `"log_id"`) {
+		t.Error("the nolog managed.json has a log_id member")
+	}
+	golden := string(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/managed.json"))
+	var kept []string
+	for _, l := range strings.Split(golden, "\n") {
+		if !strings.Contains(l, `"log_id"`) {
+			kept = append(kept, l)
+		}
+	}
+	strip := func(s string) string {
+		return strings.ReplaceAll(strings.NewReplacer(" ", "", "\n", "").Replace(s), ",}", "}")
+	}
+	if strip(strings.Join(kept, "\n")) != strip(got) {
+		t.Errorf("the nolog managed.json is not the golden without log_id:\n%s", got)
+	}
+}
+
+func devLaunchKitMustAgree(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--self-test")
+	if code != 0 || !strings.Contains(out, "self-test: ok bad mismatch-two-authorities\n") {
+		t.Fatalf("the self-test does not run the mismatch case: exit %d\n%s", code, out)
+	}
+	exp := string(devLaunchKitRead(t, devLaunchKitSamples+"/bad/mismatch-two-authorities/expected.txt"))
+	if !strings.HasPrefix(exp, "refused: mismatch ") {
+		t.Errorf("the mismatch case expects %q", exp)
+	}
+	// The same pair through --write is refused before OUT, and before the host is looked at.
+	dir := t.TempDir()
+	o := filepath.Join(dir, "out")
+	bad := filepath.Join(root(t), devLaunchKitSamples, "bad/mismatch-two-authorities/daemon-export")
+	text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--write", o, "--inputs", filepath.Join(root(t), devLaunchKitSamples, "full/inputs"),
+		"--daemon-export", bad, "--home-pins", filepath.Join(root(t), devLaunchKitSamples, "full/home-pins"))
+	if code != 2 || !strings.HasPrefix(text, "refused: mismatch ") {
+		t.Errorf("--write with two authorities: exit %d: %s", code, text)
+	}
+	if _, err := os.Stat(o); err == nil {
+		t.Error("--write with two authorities made OUT")
+	}
+	// A source check: the judgment comes before the folder is made.
+	body := devLaunchKitFunc(string(devLaunchKitRead(t, devLaunchKitScript)), "do_write")
+	judge, mk := strings.Index(body, "judge_all || refuse_err"), strings.Index(body, `mkdir "$OUT"`)
+	if judge < 0 || mk < 0 || judge > mk {
+		t.Errorf("judge_all is at %d, the mkdir of OUT at %d in do_write", judge, mk)
 	}
 }
 
@@ -854,6 +1453,165 @@ func devLaunchKitSeatAndDesk(t *testing.T) {
 	want := "socket=" + names["INSTANCE_RUN"] + "/" + devLaunchKitInst16 + "/desk/desk.sock\nuid=" + uid(names["DAEMON_USER"]) + "\n"
 	if got := string(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/desk.conf")); got != want {
 		t.Errorf("desk.conf is %q, want %q", got, want)
+	}
+}
+
+func devLaunchKitPrintsSteps(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	script := string(devLaunchKitRead(t, devLaunchKitScript))
+	var table [][2]string
+	for _, l := range devLaunchKitBlock(script, "K_WHO") {
+		if id, who, ok := strings.Cut(l, " "); ok {
+			table = append(table, [2]string{id, who})
+		}
+	}
+	if !slices.Equal(table, devLaunchKitWho) {
+		t.Errorf("K_WHO is\n%v\nwant\n%v", table, devLaunchKitWho)
+	}
+	dry, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--dry")
+	if code != 0 {
+		t.Fatalf("--dry exited %d", code)
+	}
+	_, _, sample := devLaunchKitWriteSample(t, "full")
+	names := devLaunchKitNameMap(t)
+	for what, text := range map[string]string{"--dry": dry, "the sample write": sample} {
+		got := devLaunchKitStepLines(text)
+		if !slices.Equal(got, devLaunchKitWho) {
+			t.Errorf("the steps of %s are\n%v", what, got)
+		}
+		count := map[string]int{}
+		for _, s := range got {
+			count[s[1]]++
+			if (s[0] == "waiver" || s[0] == "production-pins" || s[0] == "pair") && s[1] != "root, owner" {
+				t.Errorf("%s: step %s is typed by %q, want root, owner", what, s[0], s[1])
+			}
+			if s[1] == "root, lead" && s[0] != "managed-config" {
+				t.Errorf("%s: step %s is root, lead", what, s[0])
+			}
+		}
+		if count["root, lead"] != 1 {
+			t.Errorf("%s has %d root, lead steps, want only managed-config", what, count["root, lead"])
+		}
+		// No step but not-yet names a start or the unit and socket units the daemon's run needs.
+		for _, line := range strings.Split(text, "\n") {
+			m := regexp.MustCompile(`^step ([a-z-]+) `).FindStringSubmatch(line)
+			if m == nil || m[1] == "not-yet" {
+				continue
+			}
+			for _, bad := range []string{"request-start", "run --managed", names["DESK_SOCKET_UNIT"], names["ADMIN_SOCKET_UNIT"]} {
+				if strings.Contains(line, bad) {
+					t.Errorf("%s: step %s names %q", what, m[1], bad)
+				}
+			}
+			if strings.Contains(strings.ReplaceAll(line, "/system.slice/"+names["DAEMON_UNIT"], ""), names["DAEMON_UNIT"]) {
+				t.Errorf("%s: step %s names the daemon's unit outside its cgroup path", what, m[1])
+			}
+			if regexp.MustCompile(`\bstart(s|ed)?\b`).MatchString(line) {
+				t.Errorf("%s: step %s says start: %s", what, m[1], line)
+			}
+		}
+	}
+	for _, want := range []string{devLaunchKitInst16, "01 02", "alpha beta"} {
+		if !strings.Contains(sample, want) {
+			t.Errorf("the steps of the sample write do not carry %q", want)
+		}
+	}
+	if !strings.Contains(sample, "the workspace, the managed inputs, the agent copy, the prepare mode and the stamp are not steps of this kit") {
+		t.Error("the steps do not end with the note on the agent kit")
+	}
+}
+
+// devLaunchKitNeverRunsList is the list of runs of NeverRuns, as argument lists.
+// holds says the machine holds the dev folders, where a real --write that names an
+// inputs file would not be refused by the host: the list then holds none. The
+// sample roots that lack a dev folder are in it on every machine.
+func devLaunchKitNeverRunsList(t *testing.T, holds bool, o string) [][]string {
+	t.Helper()
+	samples := filepath.Join(root(t), devLaunchKitSamples)
+	runs := [][]string{{"--dry"}, {"--self-test"}, {"--bogus"}}
+	for _, set := range []string{"early", "full", "nolog"} {
+		r := devLaunchKitRoot(t, set)
+		runs = append(runs, []string{"--self-test", "write", r, r + "/out", set})
+	}
+	names := devLaunchKitNameMap(t)
+	for _, drop := range []string{names["CONFIG_DIR"], names["LIB_DIR"]} {
+		r := devLaunchKitRoot(t, "full")
+		if err := os.RemoveAll(r + drop); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, []string{"--self-test", "write", r, r + "/out", "full"})
+	}
+	runs = append(runs, []string{"--write", o})
+	if holds {
+		return runs
+	}
+	runs = append(runs, []string{"--write", o, "--inputs", filepath.Join(samples, "early/inputs")})
+	for _, c := range devLaunchKitBadCases(t) {
+		dir := filepath.Join(samples, "bad", c)
+		args := []string{"--write", o, "--inputs", filepath.Join(samples, "full/inputs"),
+			"--daemon-export", filepath.Join(samples, "full/daemon-export"), "--home-pins", filepath.Join(samples, "full/home-pins")}
+		for file, at := range map[string]int{"inputs": 3, "daemon-export": 5, "home-pins": 7} {
+			if _, err := os.Stat(filepath.Join(dir, file)); err == nil {
+				args[at] = filepath.Join(dir, file)
+			}
+		}
+		runs = append(runs, args)
+	}
+	return runs
+}
+
+func devLaunchKitNeverRuns(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	names := devLaunchKitNameMap(t)
+	// The guard: on a machine that holds the dev folders (the scratch machine) the
+	// list holds no real --write that names an inputs file; on every other machine
+	// it holds them. The sample roots that lack a dev folder are refused, never
+	// written, on both.
+	t.Run("GuardKeepsRealWritesOffAScratchMachine", func(t *testing.T) {
+		o := filepath.Join(t.TempDir(), "out")
+		realWrites := func(runs [][]string) (n int) {
+			for _, args := range runs {
+				if args[0] == "--write" && slices.Contains(args, "--inputs") {
+					n++
+				}
+			}
+			return n
+		}
+		if n := realWrites(devLaunchKitNeverRunsList(t, true, o)); n != 0 {
+			t.Errorf("on a machine that holds the dev folders the list has %d real --write runs", n)
+		}
+		if n := realWrites(devLaunchKitNeverRunsList(t, false, o)); n == 0 {
+			t.Error("on a machine without the dev folders the list has no real --write run")
+		}
+		for _, drop := range []string{names["CONFIG_DIR"], names["LIB_DIR"]} {
+			r := devLaunchKitRoot(t, "full")
+			if err := os.RemoveAll(r + drop); err != nil {
+				t.Fatal(err)
+			}
+			out, code, called := devLaunchKitSampleRun(t, r, r+"/out", "full")
+			if code != 2 || !strings.HasPrefix(out, "refused: no-dev-") {
+				t.Errorf("a sample root without %s: exit %d: %s", drop, code, out)
+			}
+			devLaunchKitNoCalls(t, called, "a sample root without "+drop)
+			if _, err := os.Stat(r + "/out"); err == nil {
+				t.Errorf("a sample root without %s was written", drop)
+			}
+		}
+	})
+	all := slices.Clone(devLaunchKitForbidden)
+	for _, k := range []string{"DAEMON_EXE", "HOME_EXE", "LAUNCHER_EXE", "HOLDER_EXE", "PROBE_EXE", "HOOK_EXE", "DESK_EXE"} {
+		all = append(all, names[k])
+	}
+	all = append(all, "ataniq-seat")
+	stubs, called := devLaunchKitStubs(t, all...)
+	opts := devLaunchKitRunOpts{stubs: stubs}
+	o := filepath.Join(t.TempDir(), "out")
+	for _, args := range devLaunchKitNeverRunsList(t, devLaunchKitHoldsDevFolders(t), o) {
+		devLaunchKitRun(t, opts, args...)
+	}
+	devLaunchKitNoCalls(t, called, "the kit")
+	if _, err := os.Stat(o); err == nil {
+		t.Error("a refused --write made OUT")
 	}
 }
 
