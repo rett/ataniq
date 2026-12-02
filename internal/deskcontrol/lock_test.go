@@ -279,7 +279,7 @@ func init() {
 		}
 	})
 
-	// The seat's three principal-only entry points write a journaled event
+	// The seat's five principal-only entry points write a journaled event
 	// from a principal the caller names: one that the journal cannot encode
 	// is refused as malformed before any record or event, as the connection
 	// and the admission already do.
@@ -296,10 +296,11 @@ func init() {
 			"long client":         {Issuer: "instance", ClientID: strings.Repeat("c", 257)},
 		}
 		calls := map[string]func(*Desk, Principal) error{
-			"LockFromSeat": func(d *Desk, p Principal) error { return d.LockFromSeat(p) },
-			"BrakeOff":     func(d *Desk, p Principal) error { return d.BrakeOff(p) },
-			"Unlock":       func(d *Desk, p Principal) error { return d.Unlock(p) },
-			"UnlockAt":     func(d *Desk, p Principal) error { return d.UnlockAt(p, 1) },
+			"LockFromSeat":     func(d *Desk, p Principal) error { return d.LockFromSeat(p) },
+			"BrakeOff":         func(d *Desk, p Principal) error { return d.BrakeOff(p) },
+			"BrakeOffFromSeat": func(d *Desk, p Principal) error { return d.BrakeOffFromSeat(p) },
+			"Unlock":           func(d *Desk, p Principal) error { return d.Unlock(p) },
+			"UnlockAt":         func(d *Desk, p Principal) error { return d.UnlockAt(p, 1) },
 		}
 		for call, f := range calls {
 			for name, p := range bad {
@@ -317,10 +318,11 @@ func init() {
 				})
 			}
 		}
-		// A good principal still works through all three.
+		// A good principal still works through all of them.
 		r := newRig(t)
 		wantErr(t, r.d.LockFromSeat(deskP), nil)
 		wantErr(t, r.d.BrakeOff(deskP), nil)
+		wantErr(t, r.d.BrakeOffFromSeat(deskP), nil)
 		wantErr(t, r.d.Unlock(deskP), nil)
 	})
 
