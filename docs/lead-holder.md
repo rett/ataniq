@@ -353,9 +353,10 @@ path comes from `internal/hostlayout`; none is written in the holder.
 After that place check the holder reads, in this order and with nothing
 written, opened for writing or started, the installed managed activation record
 (through `internal/activation`), the launcher's instance file for the instance,
-the launch record copy in `DIR` and the executables of the sandbox. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
-names the check and the rule and never a path, a key or a file's content, and a
-command line with two faults reports the first.
+the launch record copy in `DIR` and the executables of the sandbox. Each fault
+is one refusal line, `CODE: reason`, exit 2; the reason names the check and the
+rule and never a path, a key or a file's content, and a command line with two
+faults reports the first.
 
 - `activation-off`, `activation-invalid`: no record is installed, or the
   installed one does not verify. `activation-mismatch`: its phase does not
@@ -374,10 +375,12 @@ command line with two faults reports the first.
   instance file, this boot (`/proc/sys/kernel/random/boot_id`) and the boot
   clock. The reason word is the check's: `bad-signature`, `foreign-log`,
   `foreign-instance`, `other-boot`, `expired`, `name-mismatch`,
-  `decision-missing` or `malformed`. The folder must be owned by root with no
-  group or other write bit, and the record copy a regular file of root, in the
-  holder's own group, mode 0440, with one link and at most one record and its
-  line feed.
+  `decision-missing` or `malformed`. Every folder from the root to the launch
+  folder must be owned by root, not writable by group or others and not a
+  symbolic link, and the launch folder is reached only through those folders
+  (each needs search permission only), never by the path given on the command
+  line. The record copy must be a regular file of root, in the holder's own
+  group, mode 0440, with one link and at most one record and its line feed.
 - `binding-mismatch`: the folder's name is not the verified record's holder
   unit (without `-holder.service`), or its instance folder is not the first 16
   hex digits of the record's authority.

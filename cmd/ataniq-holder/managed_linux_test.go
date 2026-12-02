@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -200,8 +202,8 @@ func TestManagedHolder(t *testing.T) {
 				if h.underTag(args...) {
 					return
 				}
-				// The managed mode of this build can only mark an empty
-				// folder name as usage, never read one.
+				// The place rule refuses each of them before anything is read,
+				// and no refusal names the argument.
 				out := h.refusedBeforeRead(codeLaunchDir, args...)
 				for _, p := range []string{h.root, dir} {
 					if p != "" && strings.Contains(out, p) {
@@ -294,11 +296,63 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	// The installed record's phase must allow a start. activation.Verify refuses
+	// every phase that would fail the holder's check today (release 1 or 2, the
+	// dev launch waiver 1), so the check is defence in depth against a later
+	// phase, and these cases reach it through the activation seam: the refusal
+	// comes before the instance file, the launch folder and the executables are
+	// opened (they are gone here).
+	t.Run("ActivationPhaseRefusedZeroSteps", func(t *testing.T) {
+		for _, phase := range []int{0, 3} {
+			t.Run(fmt.Sprintf("phase %d", phase), func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				f.installPhase(phase)
+				f.removeAllFiles()
+				f.expect(codeActivationMismatch, "(phase)")
+			})
+		}
+		// A record signed with phase 3 never gets so far: Verify refuses it.
+		t.Run("a record signed with phase 3 is invalid", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			f.installActivation(actSpec{editFile: func(b []byte) []byte {
+				if n := bytes.Count(b, []byte(`"phase":1`)); n != 1 {
+					t.Fatalf("the encoded record has %d phase members, want 1", n)
+				}
+				return bytes.Replace(b, []byte(`"phase":1`), []byte(`"phase":3`), 1)
+			}})
+			if f.act.Status != activation.Invalid {
+				t.Fatalf("the fixture's state is %v, want invalid", f.act.Status)
+			}
+			f.expect(codeActivationInvalid, "invalid")
+		})
+		// Phase 2 allows a start: the launch goes on to the end of the checks.
+		t.Run("a record signed with phase 2 reaches not-ready", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			digest := f.installActivation(actSpec{mutate: func(r *activation.Record) { r.Phase = 2 }})
+			if f.act.Status != activation.Valid {
+				t.Fatalf("the fixture's state is %v, want valid", f.act.Status)
+			}
+			f.line = f.seal(func(r *launchrec.Record) { r.ActivationDigest = digest }, testHomeKey())
+			f.writeRecord(f.line)
+			if out := f.refusedWith(codeNotReady, f.lineArgs()...); out != f.notReady() {
+				t.Errorf("stderr %q, want %q", out, f.notReady())
+			}
+		})
+	})
+
 	// The launcher's instance file is read by its rules: its place, its owner
 	// and mode, its form and its values. The launch record is never read after a
 	// fault of it (it is removed in these cases).
 	t.Run("InstanceFileRulesRefused", func(t *testing.T) {
-		valid := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
 		withLine := func(i int, l string) func([]string) []string {
 			return func(lines []string) []string { lines[i] = l; return lines }
 		}
@@ -372,7 +426,6 @@ func TestManagedHolder(t *testing.T) {
 			{"a daemon-gid that is no number", func(f *mfix) { f.writeInstanceFile(withLine(5, "daemon-gid x")) }},
 			{"a home-key that is no key", func(f *mfix) { f.writeInstanceFile(withLine(3, "home-key ssh-ed25519 AAAA")) }},
 		}
-		_ = valid
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				f := newMFix(t)
@@ -612,6 +665,25 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	// The guard of the authority's slice: a verified record whose authority is
+	// shorter than an instance's 16 hex digits is a binding mismatch, never a
+	// panic. VerifyForStart cannot make one today, so bindLaunch is called
+	// directly. It reads no tree and runs the same in a build with the tag.
+	t.Run("BindingShortAuthorityRefused", func(t *testing.T) {
+		place := launchPlace{inst16: testInst16, stem: testStem}
+		for name, authority := range map[string]string{"empty": "", "15 digits": testInst16[:15]} {
+			t.Run(name, func(t *testing.T) {
+				var rec launchrec.Verified
+				rec.HolderUnit = place.stem + holderUnitSuffix
+				rec.Holder.Authority = authority
+				bad := bindLaunch(place, rec, activation.Verified{})
+				if bad == nil || bad.code != codeBindingMismatch {
+					t.Errorf("bindLaunch gave %v, want a %s fault", bad, codeBindingMismatch)
+				}
+			})
+		}
+	})
+
 	// The probe and the hook executable are hashed and compared with the
 	// record's builds, the probe first.
 	t.Run("ProbeHashMismatchZeroSteps", func(t *testing.T) {
@@ -743,6 +815,77 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	// The launch folder's parents are walked with the rule of the other two
+	// reads: every folder from the root to the launch folder owned by the
+	// trusted owner, not writable by group or others, no link. The probe is
+	// flipped in every case, so a walk that lets a parent pass would go on to
+	// hash it and say build-mismatch.
+	t.Run("LaunchFolderParentsTrustWalked", func(t *testing.T) {
+		probe := newMFix(t)
+		parents := probe.parents()
+		if len(parents) < 3 {
+			t.Fatalf("only %d folders between the root and the launch folder", len(parents))
+		}
+		for i, p := range parents {
+			name, _ := filepath.Rel(probe.root, p)
+			for _, c := range []struct {
+				what string
+				set  func(f *mfix, p string)
+				want string
+			}{
+				{"group-writable", func(f *mfix, p string) { os.Chmod(p, 0o775) }, ""},
+				{"world-writable", func(f *mfix, p string) { os.Chmod(p, 0o757) }, ""},
+				{"a symbolic link", func(f *mfix, p string) { f.linkInstead(p) }, "symbolic link"},
+			} {
+				t.Run(name+" "+c.what, func(t *testing.T) {
+					f := newMFix(t)
+					if f.underTag(f.lineArgs()...) {
+						return
+					}
+					p := f.parents()[i]
+					c.set(f, p)
+					f.flipByte(f.probe)
+					out := f.expect(codeLaunchRecord, "the launch folder or its record copy")
+					if c.want != "" && !strings.Contains(out, c.want) {
+						t.Errorf("stderr %q does not say %q", out, c.want)
+					}
+				})
+			}
+		}
+		// The owner of a folder on the way, which the test user cannot change.
+		t.Run("the judge", func(t *testing.T) {
+			dir := unix.Stat_t{Mode: unix.S_IFDIR | 0o755, Uid: 5}
+			if judgeFolder(&dir, 5) != "" || judgeFolder(&dir, 6) == "" {
+				t.Error("a folder's owner is not judged")
+			}
+		})
+	})
+
+	// A folder on the way needs search permission only: the walk opens folders
+	// with O_PATH, as the path open of the launch folder did, and reads none. As
+	// root the case passes without proving the point.
+	t.Run("SearchOnlyFoldersAccepted", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		dirs := []string{filepath.Dir(f.dir), f.instDir, f.libDir}
+		f.restoreModeAfter(0o755, dirs...)
+		for _, d := range dirs {
+			if err := os.Chmod(d, 0o111); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fdsBefore := openFDs(t)
+		got := f.run(f.lineArgs()...)
+		if got != exitRefuse || f.stderr() != f.notReady() {
+			t.Errorf("exit %d, stderr %q; want exit %d and %q", got, f.stderr(), exitRefuse, f.notReady())
+		}
+		if after := openFDs(t); after != fdsBefore {
+			t.Errorf("the process had %d descriptors open before the run and %d after", fdsBefore, after)
+		}
+	})
+
 	// Two faults report the earlier check's code.
 	t.Run("RefusalOrder", func(t *testing.T) {
 		cases := []struct {
@@ -760,6 +903,19 @@ func TestManagedHolder(t *testing.T) {
 			{"the instance file before the record", codeInstanceFile, func(f *mfix) {
 				os.Remove(f.instFile)
 				f.writeRecord([]byte("not a record\n"))
+			}},
+			{"the phase before the instance file", codeActivationMismatch, func(f *mfix) {
+				f.installPhase(3)
+				os.Remove(f.instFile)
+			}},
+			{"the instance file before the launch folder's parents", codeInstanceFile, func(f *mfix) {
+				os.Remove(f.instFile)
+				os.Chmod(f.parents()[0], 0o775)
+			}},
+			{"the launch folder's parents before the probe", codeLaunchRecord, func(f *mfix) {
+				ps := f.parents()
+				os.Chmod(ps[len(ps)-1], 0o775)
+				f.flipByte(f.probe)
 			}},
 			{"the record before the probe", codeLaunchRecord, func(f *mfix) {
 				f.writeRecord(f.seal(nil, testOtherHomeKey()))
@@ -817,6 +973,7 @@ func TestManagedHolder(t *testing.T) {
 			{"activation digest", func(f *mfix) {
 				f.installActivation(actSpec{mutate: func(r *activation.Record) { r.ActivationEpoch = 2 }})
 			}},
+			{"activation phase", func(f *mfix) { f.installPhase(3) }},
 			{"instance file missing", func(f *mfix) { os.Remove(f.instFile) }},
 			{"instance file loose", func(f *mfix) { os.Chmod(f.instFile, 0o666) }},
 			{"instance file form", func(f *mfix) {
@@ -825,6 +982,8 @@ func TestManagedHolder(t *testing.T) {
 			{"instance home key", func(f *mfix) {
 				f.writeInstanceFile(func(l []string) []string { l[3] = "home-key ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ"; return l })
 			}},
+			{"launch folder parent writable", func(f *mfix) { os.Chmod(f.parents()[1], 0o775) }},
+			{"launch folder parent link", func(f *mfix) { f.linkInstead(f.parents()[0]) }},
 			{"record missing", func(f *mfix) { os.Remove(filepath.Join(f.dir, recordFile)) }},
 			{"record mode", func(f *mfix) { os.Chmod(filepath.Join(f.dir, recordFile), 0o444) }},
 			{"record garbage", func(f *mfix) { f.writeRecord([]byte("not a record\n")) }},
@@ -862,7 +1021,7 @@ func TestManagedHolder(t *testing.T) {
 				f.run(managedFlag, launchDirFlag, f.dir)
 				out := f.stderr()
 				lay := hostlayout.Current()
-				secrets := []string{
+				secrets := append(f.parents(), []string{
 					f.root, filepath.Dir(f.root), f.dir, f.stem, strings.TrimPrefix(f.stem, stemPrefix), f.inst16,
 					lay.InstanceRun, lay.LauncherInstances, lay.LibDir, lay.ProbeExe, lay.HookExe,
 					recordFile, confSuffix, "boot_id",
@@ -875,7 +1034,7 @@ func TestManagedHolder(t *testing.T) {
 					f.base.PublicDigest, f.base.ProfileDigest, f.base.ActivationDigest, f.digest, f.base.Unit.Name, f.base.Unit.TupleDigest,
 					f.base.LaunchIntent[6:], f.base.Decision.CardID, f.base.Session.SessionKeyID, f.base.Head.BindingID,
 					f.base.Ledger.Digest, f.base.PreviousHash,
-				}
+				}...)
 				for _, secret := range secrets {
 					if secret != "" && strings.Contains(out, secret) {
 						t.Errorf("stderr %q holds %q", out, secret)

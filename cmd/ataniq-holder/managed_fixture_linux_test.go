@@ -303,6 +303,9 @@ type actSpec struct {
 	signer, pinKey ed25519.PrivateKey
 	// flip changes one byte of the record after it was signed.
 	flip bool
+	// editFile changes the encoded file before it is signed and its digest is
+	// taken, for a file that Encode itself would refuse to make.
+	editFile func([]byte) []byte
 }
 
 // makeActivation builds the record of the spec for the fixture launch and
@@ -336,6 +339,9 @@ func makeActivation(t *testing.T, base launchrec.Record, s actSpec) (activation.
 	file, err := activation.Encode(rec)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.editFile != nil {
+		file = s.editFile(file)
 	}
 	signer, pinKey := s.signer, s.pinKey
 	if signer == nil {
@@ -598,4 +604,47 @@ func (f *mfix) removeAllFiles() {
 			f.t.Fatal(err)
 		}
 	}
+}
+
+// parents lists the folders strictly between the test root and the launch
+// folder, from the top: the components of the layout's run folder of the
+// instances, the instance's folder and "holder". Each is a folder the walk to
+// the launch folder judges.
+func (f *mfix) parents() []string {
+	f.t.Helper()
+	var out []string
+	for p := filepath.Dir(f.dir); p != f.root; p = filepath.Dir(p) {
+		if len(p) <= len(f.root) {
+			f.t.Fatalf("the launch folder is not below the test root")
+		}
+		out = append([]string{p}, out...)
+	}
+	return out
+}
+
+// restoreModeAfter puts mode back on each folder when the test ends, so that
+// t.TempDir can remove the tree after a case made folders unreadable. It runs
+// before the cleanup of the test root, which the fixture registered first.
+func (f *mfix) restoreModeAfter(mode os.FileMode, dirs ...string) {
+	f.t.Helper()
+	f.t.Cleanup(func() {
+		for _, d := range dirs {
+			os.Chmod(d, mode)
+		}
+	})
+}
+
+// installPhase replaces the installed state with a copy of the verified one
+// whose phase is phase, set after activation.Verify: a state that Verify itself
+// would not make, which the holder's own phase check must still refuse.
+func (f *mfix) installPhase(phase int) {
+	f.t.Helper()
+	if f.act == nil || f.act.Verified == nil {
+		f.t.Fatal("no verified activation record to copy")
+	}
+	v := *f.act.Verified
+	v.Record.Phase = phase
+	st := *f.act
+	st.Verified = &v
+	f.act = &st
 }
