@@ -101,6 +101,12 @@ type Registry struct {
 	launchSeq uint64
 	// disp is the dispatch index of a managed registry, by role.
 	disp map[leadrole.Role][]DispatchEntry
+	// launches lists every launch-begin of a managed registry in journal
+	// order, launchAt finds a launch in it, and inhibits holds its
+	// inhibitions in journal order.
+	launches []BoundLaunch
+	launchAt map[launchKey]int
+	inhibits []Inhibition
 	// late holds, per role of a scratch registry, the launches whose start
 	// may still land late (see LateStarts).
 	late     map[leadrole.Role][]assignment.LaunchID
@@ -557,6 +563,12 @@ func (r *Registry) replayLine(n int, line []byte) error {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		r.applyDispatch(rec.role, i, p)
+	case rec.kind == kindInhibit:
+		p := rec.payload.(*inhibitPayload)
+		if err := r.admitInhibit(p); err != nil {
+			return &CorruptError{Line: n, Reason: err.Error()}
+		}
+		r.applyInhibit(p)
 	case rec.kind == kindRecovered || rec.kind == kindRecoveryAck:
 		next, err := applyRecovery(r.recovery, rec)
 		if err != nil {
@@ -578,6 +590,7 @@ func (r *Registry) replayLine(n int, line []byte) error {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		r.install(rec, next)
+		r.trackLaunch(rec, next)
 	}
 	r.seq = rec.seq
 	r.prev = sum
@@ -720,6 +733,7 @@ func (r *Registry) mutateExpecting(kind string, role leadrole.Role, body payload
 		return Entry{}, err
 	}
 	r.install(rec, next)
+	r.trackLaunch(rec, next)
 	return next.clone(), nil
 }
 

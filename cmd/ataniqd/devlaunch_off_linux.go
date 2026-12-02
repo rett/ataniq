@@ -31,3 +31,17 @@ func (a *app) devLaunchCommand(args []string) (int, bool) {
 
 // devAdminExplain has no word of the dev launch build to explain.
 func devAdminExplain(string) string { return "" }
+
+// managedComposes is false: no build but the dev launch build composes run
+// --managed (dev R1); managedParse refuses it with managed-not-ready.
+const managedComposes = false
+
+// devManagedUsage is the dev launch build's paragraph of the usage: none here.
+const devManagedUsage = ""
+
+// devLaunchManaged is the dev launch build's part of run --managed
+// (devlaunch_linux.go). It is never reached here, since managedComposes is
+// false; it does nothing.
+func (a *app) devLaunchManaged(*leaddaemon.ManagedConfig, activation.State) (stop func(), code int) {
+	return func() {}, -1
+}

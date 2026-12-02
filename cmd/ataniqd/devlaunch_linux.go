@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -262,4 +264,111 @@ var devAdminExplanations = map[string]string{
 	leaddaemon.AdminDevRequestWaiting:    "a start card already waits; decide it on the seat or wait until it ends",
 	leaddaemon.AdminDevSeatUnreachable:   "no seat is connected; nothing was queued",
 	leaddaemon.AdminDevCardsFull:         "the seat already lists as many cards as it can; decide some first",
+}
+
+// managedComposes is true: the dev launch build composes run --managed on the
+// scratch machine (dev R1, Q6 (a)); no other build does.
+const managedComposes = true
+
+// devManagedUsage is the dev launch build's paragraph of the usage.
+const devManagedUsage = `
+This dev launch build composes run --managed CONFIG, on the scratch machine
+only and never in a release: after the host, sunset and waiver checks it
+serves the daemon socket (hello and status), the inherited desk and root
+admin sockets and the seat gate, checks the home and settles the launches a
+previous run left unsent. It starts no lead.
+`
+
+// The host and sunset checks of the dev run; a test replaces them.
+var (
+	devManagedSunset = hostlayout.CheckSunset
+	devManagedHost   = func() error {
+		exe, err := os.Executable()
+		if err != nil {
+			return errors.New("the daemon's own path cannot be read")
+		}
+		return hostlayout.CheckHost(os.DirFS("/"), exe)
+	}
+)
+
+// devLaunchManaged is the dev launch build's part of run --managed, after the
+// config, the instance and the activation record were read and before any
+// other file is: the sunset, the host (any production marker refuses), the
+// waiver (it must be valid), the banner (devLaunchBegin, whose stop the caller
+// defers until the daemon returns), and the dev request on the root admin
+// socket, composed as its service says (the root desk's wrapper given to the
+// control cards only). Each refusal is exit 10, naming its reason. It returns
+// -1 to go on.
+func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State) (stop func(), code int) {
+	refuse := func(format string, args ...any) (func(), int) {
+		fmt.Fprintf(a.stderr, "ataniqd run: "+format+"\n", args...)
+		return nil, leaddaemon.ExitConfig
+	}
+	if err := devManagedSunset(a.wallClock()()); err != nil {
+		return refuse("%s: %s", leaddaemon.AdminDevSunset, leaddaemon.SafeText(err.Error()))
+	}
+	if err := devManagedHost(); err != nil {
+		return refuse("%s: %s", leaddaemon.AdminDevProductionHost, leaddaemon.SafeText(err.Error()))
+	}
+	if st.Status != activation.Valid || st.Verified == nil {
+		return refuse("devlaunch-waiver: %s %s", st.Status, leaddaemon.SafeText(devLaunchReason(st)))
+	}
+	stop, err := devLaunchBegin(&mc.Config, st)
+	if err != nil {
+		return refuse("%s", leaddaemon.SafeText(err.Error()))
+	}
+	port := &leaddaemon.StartPort{}
+	starter := &devStarter{port: port}
+	dev, err := leaddaemon.NewDevRequests(leaddaemon.DevRequestsConfig{
+		Issuer: mc.Instance.Authority, Activation: a.activationReader(), Host: devManagedHost,
+		Planner: devPlanner{port}, Starter: starter, Now: time.Now, Rand: rand.Reader,
+		Log: func(format string, args ...any) { fmt.Fprintf(a.stderr, "ataniqd: "+format+"\n", args...) },
+	})
+	if err != nil {
+		stop()
+		return refuse("%s", leaddaemon.SafeText(err.Error()))
+	}
+	starter.root = dev.DeskName().Principal
+	mc.Starts = port
+	mc.Cards = func(desk leaddaemon.ControlDesk, desks []leaddaemon.ControlDeskName) (leaddaemon.ControlDesk, []leaddaemon.ControlDeskName, func(*leaddaemon.ControlCards, *leaddaemon.Admin) error) {
+		return dev.Desk(desk), append(desks, dev.DeskName()), func(cards *leaddaemon.ControlCards, admin *leaddaemon.Admin) error {
+			if err := dev.AttachCards(cards); err != nil {
+				return err
+			}
+			if admin == nil {
+				return errors.New("no admin service: the dev request is not served")
+			}
+			return admin.AttachDevRequests(dev)
+		}
+	}
+	return stop, -1
+}
+
+// devPlanner adapts the composed planner to the dev request's planner port:
+// the plan's members, and the planner's error as it is (the request answers
+// any other than its three words plan-invalid). It holds no logic.
+type devPlanner struct{ port *leaddaemon.StartPort }
+
+func (p devPlanner) PlanStart(project, role string) (leaddaemon.DevStartPlan, error) {
+	plan, err := p.port.PlanStart(project, role)
+	if err != nil {
+		return leaddaemon.DevStartPlan{}, err
+	}
+	return leaddaemon.DevStartPlan{Project: plan.Project, Role: plan.Role, Target: plan.Target, Launch: plan.Launch, Start: plan.Start}, nil
+}
+
+// devStarter adapts the composed starter to the dev request's start port: an
+// approval of the root desk's start card becomes a grant of the root desk,
+// whose window is the request (the card's epoch). It holds no logic.
+type devStarter struct {
+	port *leaddaemon.StartPort
+	root clientapi.Principal
+}
+
+func (s *devStarter) BeginStart(plan leaddaemon.DevStartPlan, d leaddaemon.StartDecision) error {
+	return s.port.Begin(leaddaemon.StartGrant{
+		Principal: s.root, Root: true, Epoch: uint64(plan.Start.WindowEpoch),
+		Target: plan.Target, Launch: plan.Launch, Project: plan.Project, Role: plan.Role, Start: plan.Start,
+		Approve: true, Decision: d,
+	})
 }
