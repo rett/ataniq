@@ -1493,6 +1493,11 @@ func devLaunchKitPrintsSteps(t *testing.T) {
 		if count["root, owner"] != 4 || count["owner"] != 1 || count["root, lead"] != 16 {
 			t.Errorf("%s: %d root, owner, %d owner and %d root, lead steps, want 4, 1 and 16", what, count["root, owner"], count["owner"], count["root, lead"])
 		}
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "step project-enroll ") && (!strings.Contains(line, " project enroll ") || strings.Contains(line, "project seed")) {
+				t.Errorf("%s: the project-enroll step is not the one command: %s", what, line)
+			}
+		}
 		// No step but not-yet names a start or the unit and socket units the daemon's run needs.
 		for _, line := range strings.Split(text, "\n") {
 			m := regexp.MustCompile(`^step ([a-z-]+) `).FindStringSubmatch(line)

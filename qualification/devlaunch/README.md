@@ -369,7 +369,7 @@ kit's own instruction line is not changed by this kit.
 | `home-config-full` | root, lead | the full configuration installed, then `check` |
 | `client-enroll` | root, lead | `client enroll` with the daemon's pin, uid and cgroup |
 | `project` | root, lead | `--phase project --number NN`, once per project |
-| `project-enroll` | root, lead | `project seed`, `confirm` and `open`, once per project, and the slot-reclaim acknowledgement |
+| `project-enroll` | root, lead | `project enroll` (seed, confirm and open in one session), once per project, and the slot-reclaim acknowledgement when it waits |
 | `home-pins` | root, lead | `pins`, saved as `PINS` |
 | `production-pins` | root, owner | the production pins file, at least one line: the owner's act |
 | `write-full` | lead | `--write` with the export and the pins |
