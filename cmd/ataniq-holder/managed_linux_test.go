@@ -1370,8 +1370,8 @@ func managedReadOnlyCases(t *testing.T) {
 			r.serving()
 			r.open(serve.ProvenAgreement)
 			r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
-			if r.hcfg == nil || r.hcfg.InputsPath != want || r.hcfg.Rule.Root != f.root {
-				t.Errorf("RunHolder was given %+v", r.hcfg)
+			if got := r.ranWith(); got == nil || got.InputsPath != want || got.Rule.Root != f.root {
+				t.Errorf("RunHolder was given %+v", got)
 			}
 		})
 	})
