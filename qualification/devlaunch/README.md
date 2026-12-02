@@ -528,15 +528,16 @@ commands: that row writes the commands, with the same quoting.
    daemon's pin, the daemon's user id and its cgroup, the home stopped. It
    refuses before an enrollment is finalized, and an export whose authority is
    not the ledger's, that is the slot's (the inputs' `slot_authority`).
-7. `project-enroll` (root, lead): the home's `project enroll`, once per
+7. `production-pins` (root, owner): the production pins file, root-owned, mode
+   0644, with at least one line, the fingerprint of a production key: the
+   owner's act. It comes before `project-enroll` because the dev home's
+   `project enroll` and `serve --managed` refuse while the file is absent.
+8. `project-enroll` (root, lead): the home's `project enroll`, once per
    project, the home stopped; the one command seeds, confirms and opens in one
    session. When it prints that it is waiting, the owner gives the
    `slot-reclaim-ack` at the dev witness.
-8. `home-pins` (root, lead): the home's `pins` again, now eight lines, saved as
+9. `home-pins` (root, lead): the home's `pins` again, now eight lines, saved as
    a file of the lead's outside the checkout.
-9. `production-pins` (root, owner): the production pins file, root-owned, mode
-   0644, with at least one line, the fingerprint of a production key: the
-   owner's act.
 10. `write-full` (lead): `--write` with the export and the pins into a new
     `OUT`: the instance file, the managed configuration, the seat pins, the
     desk map, `desk.conf` and the waiver draft.
