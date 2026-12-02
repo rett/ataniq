@@ -333,12 +333,15 @@ func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, maste
 // none of them is unavailable or unbound, which the daemon's client reads as
 // a start that was never sent (leadunit.ErrUnavailable, leadunit.ErrUnbound):
 // a failure to write the result, the first observation, or to remove the
-// go-file is start-lost, and so is a started unit that leadunit.MatchBound
-// does not accept or whose inspection names no invocation or control group
-// yet (a job still queued); the daemon inspects and fences. The one
-// exception is a start the manager refused before it ran anything, which is
-// positive evidence that nothing started: its failed result keeps its
-// refusal.
+// go-file is start-lost, and so is a started unit that is not loaded (it may
+// have run and been collected, or failed a condition or a dependency; its
+// go-file is removed first, and no observation is written), that
+// leadunit.MatchBound does not accept or whose inspection names no
+// invocation or control group yet (a job still queued); the daemon inspects
+// and fences. A start answers OK only for a loaded unit that MatchBound
+// accepts and whose first observation is recorded. The one exception is a
+// start the manager refused before it ran anything, which is positive
+// evidence that nothing started: its failed result keeps its refusal.
 func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
 	s := rc.s
 	outcome := outcomeOK
@@ -363,7 +366,11 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 		return nil, refusalOfStart(startErr)
 	}
 	if !state.Loaded {
-		return stateReply(state), nil
+		// The manager took the start, so the unit may have run and been
+		// collected: not loaded is no proof that nothing ran. The go-file goes
+		// first, so that no later pulled-in or queued start of the name runs.
+		s.cfg.GoFiles.Remove(name)
+		return nil, refuse(brokerwire.CodeStartLost, "the unit that was started is not loaded")
 	}
 	if err := leadunit.MatchBound(spec, state, nil); err != nil {
 		return nil, refuse(brokerwire.CodeStartLost, "the unit that was started is not shown to be the unit of the launch")

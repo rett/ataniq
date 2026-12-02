@@ -125,8 +125,9 @@
 //
 // Each unit's start is conditional on its go-file under Layout.LauncherRun. The
 // launcher places it just before the name's send, removes it as soon as the
-// name is observed and at a fence and by settle, and never sends a start for a
-// name whose go-file existed before it placed it. The system manager would
+// name is observed, after a start whose unit is not loaded (start-lost), at a
+// fence and by settle, and never sends a start for a name whose go-file
+// existed before it placed it. The system manager would
 // otherwise run a stopping holder a second time under its one-use name when a
 // bound workload's start pulls it in.
 //
