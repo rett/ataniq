@@ -54,7 +54,8 @@ const (
 	idleTimeout = 30 * time.Second
 	// frameTimeout bounds the rest of a frame once its first byte arrived.
 	frameTimeout = 5 * time.Second
-	// removeDepth is the deepest a retire goes below a launch folder.
+	// removeDepth is the most folders a retire holds open below a launch
+	// folder; a deeper one is moved up first.
 	removeDepth = 4
 )
 

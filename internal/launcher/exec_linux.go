@@ -73,9 +73,14 @@ func checkPeerExecutable(cfg *Config, f *os.File) (string, *Refusal) {
 	return hash, nil
 }
 
+// buildRefusalOf reads the build information of the size bytes of r and
+// applies the build rule of mode. Every error of the read refuses with
+// "unreadable", in both modes and before the rule is applied, an error that
+// wraps the end of the file included: a zero Result is never judged, so
+// nothing read is never a clean build.
 func buildRefusalOf(mode, what string, r io.ReaderAt, size int64) *Refusal {
 	res, err := buildtags.Inspect(r, size)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil {
 		return refuse(brokerwire.CodeTaggedExecutable, "%s: %s", what, buildtags.DetailUnreadable)
 	}
 	if word := buildRefusal(mode, res); word != "" {

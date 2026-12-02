@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher"
+	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadunit/systemdmgr"
 	"ataniq/internal/peercred"
 )
@@ -26,6 +28,8 @@ var (
 	lookupEnv = os.LookupEnv
 	// openSelf opens the command's own executable.
 	openSelf = func() (*os.File, error) { return os.Open("/proc/self/exe") }
+	// ownCheck checks the command's own executable and hashes it.
+	ownCheck = checkOwn
 )
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -88,12 +92,24 @@ func checkOwn() (string, error) {
 	return launcher.CheckExecutable(hostlayout.Mode, f)
 }
 
+// serve serves the broker socket. A build of its own executable that the rule
+// refuses (a tagged or unreadable build, an executable that cannot be opened)
+// exits before the socket is taken. A build the rule accepts but that cannot
+// be hashed is served with no hash: every start is then refused with
+// build-mismatch (Config.SelfSHA256), and stops, observations, fences and
+// retires keep working, since a stop must work with no record.
 func serve(stdout, stderr io.Writer) int {
 	if line := hostlayout.StartLine(); line != "" {
 		fmt.Fprintln(stdout, line)
 	}
-	self, err := checkOwn()
-	if err != nil {
+	self, err := ownCheck()
+	var ref *launcher.Refusal
+	switch {
+	case err == nil:
+	case errors.As(err, &ref) && ref.Code == brokerwire.CodeBuildMismatch:
+		fmt.Fprintf(stderr, "ataniq-launcher: %v: every start is refused with build-mismatch; stops are served\n", err)
+		self = ""
+	default:
 		fmt.Fprintf(stderr, "ataniq-launcher: %v\n", err)
 		return 1
 	}

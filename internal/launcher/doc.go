@@ -42,6 +42,15 @@
 // nothing. The drop-in allow-list is empty, so any drop-in makes a unit
 // unbound.
 //
+// The pseudo-terminal of a launch is opened at start-holder: the launcher
+// gives the slave to the workload's user and keeps it until start-workload,
+// and hands the master to the holder's unit. It hands the master non-blocking
+// and the slave blocking, each through a duplicate it wraps after setting the
+// mode, so that no Fd call, which os/exec makes for every file it hands down,
+// changes it. What the system manager does to the mode of a standard input
+// descriptor is still to verify (devlaunch-unit-proof), so the holder must
+// not rely on the mode it inherits.
+//
 // # The activation check
 //
 // A start is opened only by the owner-signed managed activation record (N6
@@ -53,9 +62,9 @@
 // checks, in this order, stopping at the first failure with no unit, no append,
 // no folder and no go-file:
 //
-//   - the layout names the activation package's record, signature and pin, else
-//     activation-off (a dev launch layout, until the activation package follows
-//     the dev table: it then refuses every start, fail closed);
+//   - the layout names the activation package's record, signature and pin (in
+//     a dev launch build the waiver's path and no signature or pin), as both
+//     the release and the dev layouts do, else activation-off;
 //   - the record is installed and valid: activation-off when absent,
 //     activation-invalid when untrusted, damaged or signed by another key;
 //   - its epoch is not lower than the highest epoch the launcher accepted, and
@@ -116,8 +125,9 @@
 //
 // Each unit's start is conditional on its go-file under Layout.LauncherRun. The
 // launcher places it just before the name's send, removes it as soon as the
-// name is observed and at a fence and by settle, and never sends a start for a
-// name whose go-file existed before it placed it. The system manager would
+// name is observed, after a start whose unit is not loaded (start-lost), at a
+// fence and by settle, and never sends a start for a name whose go-file
+// existed before it placed it. The system manager would
 // otherwise run a stopping holder a second time under its one-use name when a
 // bound workload's start pulls it in.
 //
@@ -131,11 +141,11 @@
 //
 // # What is not here
 //
-// The dev launch waiver and its marker checks (devlaunch-launcher), the dev
-// profile of the activation record (activation-dev-profile), the drop-in
-// allow-list and the transient fragment path, the PTY handoff and the go-file
-// condition of a transient system unit on a real manager (the qualification
-// cases of N2 section 8) are later rows or qualification. In a dev build the layout's unit
-// prefix is not the one internal/unitid derives, so every start is refused with
-// layout-mismatch until a dev row reconciles them.
+// The dev launch waiver and its marker checks (devlaunch-launcher), the
+// drop-in allow-list and the transient fragment path, the PTY handoff and the
+// go-file condition of a transient system unit on a real manager (the
+// qualification cases of N2 section 8) are later rows or qualification. In a
+// dev build the layout's unit prefix is not the one internal/unitid derives,
+// so every start is refused with layout-mismatch until a dev row reconciles
+// them.
 package launcher
