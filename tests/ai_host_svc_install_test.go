@@ -230,8 +230,14 @@ var svcInstallModes = []struct {
 func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("NamesFromHostLayout", svcInstallNamesFromHostLayout)
 	t.Run("DevNamesDisjointFromRelease", svcInstallDevNamesDisjoint)
+	t.Run("SocketNamesAgreeWithCode", svcInstallSocketNames)
 	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
 	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
+	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
+	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
+	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
+	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
+	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
 	t.Run("ShellSyntax", svcInstallShellSyntax)
@@ -426,6 +432,38 @@ func svcInstallWithUid(t *testing.T, uid string) string {
 	return path
 }
 
+// --- the code the kit is held to -------------------------------------------------------
+
+// Its descriptor names and broker socket name are the Go constants, and the
+// release desk socket unit is the name both read-only kits check.
+func svcInstallSocketNames(t *testing.T) {
+	code := svcInstallCodeLines(t)
+	for _, c := range []struct{ variable, file, constant string }{
+		{"FD_BROKER", "cmd/ataniq-launcher/main.go", "brokerName"},
+		{"FD_DESK", "internal/clientapi/desk_listen_linux.go", "deskFDName"},
+		{"FD_ADMIN", "internal/clientapi/admin_socket_linux.go", "adminFDName"},
+		{"BROKER_SOCK", "internal/launcher/names.go", "brokerSocketName"},
+	} {
+		want := c.variable + "=" + svcInstallGoConst(t, c.file, c.constant)
+		if !slices.Contains(code, want) {
+			t.Errorf("the script has no line %q (%s of %s)", want, c.constant, c.file)
+		}
+	}
+	unit := svcInstallValues(t, "release.names")["DESK_SOCKET_UNIT"]
+	for _, kit := range []string{svcUsersScript, "deploy/ai-host/desk/desk-kit.sh"} {
+		data, err := os.ReadFile(filepath.Join(root(t), kit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), unit) {
+			t.Errorf("%s does not check the unit %s", kit, unit)
+		}
+	}
+	if unit != "ataniqd-desk.socket" {
+		t.Errorf("the release desk socket unit is %s", unit)
+	}
+}
+
 // --- the names parser ------------------------------------------------------------------
 
 // svcInstallBadCases are the names-bad cases, and the rule of the grammar each
@@ -453,10 +491,30 @@ var svcInstallBadCases = map[string]string{
 
 // --- the self-test ---------------------------------------------------------------------
 
+// svcInstallGoldenFiles are the golden files of each mode, by mode.
+var svcInstallGoldenFiles = map[string][]string{
+	"release": {
+		"etc/systemd/system/ataniq.slice", "etc/systemd/system/ataniq-0123456789abcdef.slice",
+		"etc/systemd/system/ataniq-home.service", "etc/systemd/system/ataniq-launcher.socket",
+		"etc/systemd/system/ataniq-launcher.service", "etc/systemd/system/ataniqd-desk.socket",
+		"etc/systemd/system/ataniqd-admin.socket", "etc/systemd/system/ataniqd.service",
+		"etc/tmpfiles.d/ataniq.conf", "etc/tmpfiles.d/ataniq-0123456789abcdef.conf",
+		"etc/sysctl.d/60-ataniq-yama.conf",
+	},
+	"dev": {
+		"etc/systemd/system/ataniq-dev.slice", "etc/systemd/system/ataniq-dev-0123456789abcdef.slice",
+		"etc/systemd/system/ataniq-dev-home.service", "etc/systemd/system/ataniq-dev-launcher.socket",
+		"etc/systemd/system/ataniq-dev-launcher.service", "etc/systemd/system/ataniq-dev-desk.socket",
+		"etc/systemd/system/ataniq-dev-admin.socket", "etc/systemd/system/ataniq-dev-daemon.service",
+		"etc/tmpfiles.d/ataniq-dev.conf", "etc/tmpfiles.d/ataniq-dev-0123456789abcdef.conf",
+		"etc/sysctl.d/60-ataniq-dev-yama.conf",
+	},
+}
+
 var svcInstallSelfTestOK = regexp.MustCompile(`^self-test: ok, (\d+) checks; it read only the kit's own files, in place, ran nothing on the host and wrote nothing$`)
 
 // The self-test passes on the checkout, unprivileged, names both modes and
-// counts at least the names-bad cases.
+// counts at least the golden files and the names-bad cases.
 func svcInstallSelfTestPasses(t *testing.T) {
 	svcUsersUnprivileged(t)
 	out, code := svcInstallRun(t, "--self-test")
@@ -466,7 +524,7 @@ func svcInstallSelfTestPasses(t *testing.T) {
 		t.Fatalf("--self-test: exit %d\n%s", code, out)
 	}
 	n, _ := strconv.Atoi(m[1])
-	if min := len(svcInstallBadCases); n < min {
+	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases); n < min {
 		t.Errorf("the self-test made %d checks, want at least %d", n, min)
 	}
 	for _, w := range []string{"self-test: ok names release (MODE release)", "self-test: ok names dev (MODE devlaunch)"} {
@@ -491,6 +549,260 @@ func svcInstallSelfTestRefusesRoot(t *testing.T) {
 		if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") {
 			t.Errorf("as root: exit %d\n%s", code, out)
 		}
+	}
+}
+
+// svcInstallCopyKit copies the kit (the script, its self-test folder and the
+// names files) into a temporary tree and returns the copy's script path.
+func svcInstallCopyKit(t *testing.T) string {
+	t.Helper()
+	dst := t.TempDir()
+	for _, rel := range []string{svcInstallScript, svcInstallSelfTest, svcInstallNamesDir} {
+		src := filepath.Join(root(t), rel)
+		err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			r, _ := filepath.Rel(filepath.Join(root(t), "deploy/ai-host"), p)
+			to := filepath.Join(dst, r)
+			if d.IsDir() {
+				return os.MkdirAll(to, 0o755)
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(to, data, 0o644)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(dst, "svc-users", "install.sh")
+}
+
+// The self-test fails, naming the file, on one changed golden byte, on an
+// extra golden file and on a changed expected.txt.
+func svcInstallSelfTestCatchesDrift(t *testing.T) {
+	svcUsersUnprivileged(t)
+	for _, c := range []struct {
+		name, file string
+		change     func(path string) error
+	}{
+		{"golden byte", "golden/release/etc/systemd/system/ataniq-home.service", func(p string) error {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			data[10] ^= 0x20
+			return os.WriteFile(p, data, 0o644)
+		}},
+		{"extra golden file", "golden/dev/etc/systemd/system/ataniq-dev-extra.service", func(p string) error {
+			return os.WriteFile(p, []byte("[Unit]\n"), 0o644)
+		}},
+		{"expected.txt", "names-bad/crlf/expected.txt", func(p string) error {
+			return os.WriteFile(p, []byte("install.sh: refused: names file: something else\n"), 0o644)
+		}},
+	} {
+		script := svcInstallCopyKit(t)
+		if err := c.change(filepath.Join(filepath.Dir(script), "install-self-test", c.file)); err != nil {
+			t.Fatal(err)
+		}
+		out, code := svcInstallRunIn(t, script, "--self-test")
+		failed := false
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "FAIL ") && strings.Contains(l, c.file) {
+				failed = true
+			}
+		}
+		if code != 1 || !failed {
+			t.Errorf("%s: exit %d, want 1 and a FAIL line naming %s\n%s", c.name, code, c.file, out)
+		}
+	}
+}
+
+// --- the rendered files ----------------------------------------------------------------
+
+// svcInstallGolden reads the golden tree of a mode: relative path to text.
+func svcInstallGolden(t *testing.T, mode string) map[string]string {
+	t.Helper()
+	dir := filepath.Join(root(t), svcInstallSelfTest, "golden", mode)
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			t.Errorf("%s is not a regular file", p)
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		r, _ := filepath.Rel(dir, p)
+		out[r] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// svcInstallUnitLines returns the lines of a unit file.
+func svcInstallUnitLines(text string) []string {
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+// svcInstallTmpfilesWant returns the lines of the two tmpfiles files of a mode.
+func svcInstallTmpfilesWant(v map[string]string) (base, inst []string) {
+	run := v["INSTANCE_RUN"] + "/" + svcUsersInst
+	base = []string{
+		"# Ataniq managed layout: run folders (install.sh, phase base)",
+		"d " + v["HOME_GATE"] + " 2750 " + v["HOME_USER"] + " " + v["HOMEGATE_GROUP"] + " -",
+		"d " + v["LAUNCHER_SOCK"] + " 0750 root " + v["LAUNCH_GROUP"] + " -",
+		"d " + v["INSTANCE_RUN"] + " 0755 root root -",
+		"d " + v["DAEMON_RUN"] + " 0700 " + v["DAEMON_USER"] + " " + v["DAEMON_USER"] + " -",
+	}
+	inst = []string{
+		"# Ataniq managed layout: run folders of instance " + svcUsersInst + " (install.sh, phase instance)",
+		"d " + run + " 0755 root root -",
+		"d " + run + "/holder 0755 root root -",
+		"d " + run + "/hook 0755 root root -",
+		"d " + run + "/desk 0750 root " + v["DESK_GROUP"] + " -",
+	}
+	return base, inst
+}
+
+var svcInstallTmpfilesLine = regexp.MustCompile(`^d (/\S+) ([0-7]{4}) (\S+) (\S+) -$`)
+
+// svcInstallTmpfiles returns the two tmpfiles goldens of a mode.
+func svcInstallTmpfiles(t *testing.T, m string, v map[string]string) (base, inst []string) {
+	t.Helper()
+	g := svcInstallGolden(t, m)
+	stem := strings.TrimSuffix(v["SLICE_PREFIX"], "-")
+	return svcInstallUnitLines(g["etc/tmpfiles.d/"+stem+".conf"]), svcInstallUnitLines(g["etc/tmpfiles.d/"+v["SLICE_PREFIX"]+svcUsersInst+".conf"])
+}
+
+// The tmpfiles goldens are exactly the lines of the layout, each "d PATH MODE
+// USER GROUP -" after the comment.
+func svcInstallTmpfilesGolden(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		base, inst := svcInstallTmpfiles(t, m.golden, v)
+		wantBase, wantInst := svcInstallTmpfilesWant(v)
+		if !slices.Equal(base, wantBase) {
+			t.Errorf("%s base tmpfiles:\n%q\nwant\n%q", m.golden, base, wantBase)
+		}
+		if !slices.Equal(inst, wantInst) {
+			t.Errorf("%s instance tmpfiles:\n%q\nwant\n%q", m.golden, inst, wantInst)
+		}
+		for _, l := range append(base[1:], inst[1:]...) {
+			if !svcInstallTmpfilesLine.MatchString(l) {
+				t.Errorf("%s: %q is not d PATH MODE USER GROUP -", m.golden, l)
+			}
+		}
+	}
+}
+
+// The gate folder is setgid in the base tmpfiles of each mode, and no other
+// folder is.
+func svcInstallGateSetgid(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		base, inst := svcInstallTmpfiles(t, m.golden, v)
+		gate := "d " + v["HOME_GATE"] + " 2750 " + v["HOME_USER"] + " " + v["HOMEGATE_GROUP"] + " -"
+		if !slices.Contains(base, gate) {
+			t.Errorf("%s: the base tmpfiles lack %q", m.golden, gate)
+		}
+		for _, l := range append(base, inst...) {
+			sm := svcInstallTmpfilesLine.FindStringSubmatch(l)
+			if sm == nil || l == gate {
+				continue
+			}
+			if mode, _ := strconv.ParseUint(sm[2], 8, 32); mode&0o2000 != 0 {
+				t.Errorf("%s: %q is setgid", m.golden, l)
+			}
+		}
+	}
+}
+
+// The release tmpfiles lines agree with the clean listing svc-users.sh judges:
+// each folder (but the daemon's run folder) has a stat record with the mode,
+// owner and group of the line, and each folder of the listing at the gate, the
+// broker folder and the instance down to desk, holder and hook has a line.
+func svcInstallTmpfilesAgree(t *testing.T) {
+	v := svcInstallValues(t, "release.names")
+	base, inst := svcInstallTmpfiles(t, "release", v)
+	host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uids := map[string]string{"root": "0"}
+	gids := map[string]string{"root": "0"}
+	type rec struct{ uid, gid, mode string }
+	stats := map[string]rec{}
+	for _, l := range strings.Split(string(host), "\n") {
+		f := strings.Fields(l)
+		switch {
+		case len(f) == 2 && f[0] == "passwd":
+			p := strings.Split(f[1], ":")
+			uids[p[0]] = p[1]
+		case len(f) == 2 && f[0] == "group":
+			g := strings.Split(f[1], ":")
+			gids[g[0]] = g[1]
+		case len(f) == 6 && f[0] == "stat" && f[1] == "d":
+			stats[f[5]] = rec{f[2], f[3], f[4]}
+		}
+	}
+	lines := map[string]bool{}
+	for _, l := range append(base[1:], inst[1:]...) {
+		sm := svcInstallTmpfilesLine.FindStringSubmatch(l)
+		if sm == nil {
+			t.Errorf("%q is not a tmpfiles line", l)
+			continue
+		}
+		lines[sm[1]] = true
+		if sm[1] == v["DAEMON_RUN"] {
+			continue
+		}
+		r, ok := stats[sm[1]]
+		if !ok {
+			t.Errorf("the clean listing has no stat d record for %s", sm[1])
+			continue
+		}
+		want, _ := strconv.ParseUint(sm[2], 8, 32)
+		got, _ := strconv.ParseUint(r.mode, 8, 32)
+		if want != got || uids[sm[3]] != r.uid || gids[sm[4]] != r.gid {
+			t.Errorf("%s: tmpfiles %s %s:%s, the listing %s %s:%s", sm[1], sm[2], sm[3], sm[4], r.mode, r.uid, r.gid)
+		}
+	}
+	run := v["INSTANCE_RUN"] + "/" + svcUsersInst
+	for p := range stats {
+		if svcInstallUnder(p, v["HOME_GATE"]) || svcInstallUnder(p, v["LAUNCHER_SOCK"]) || p == run || filepath.Dir(p) == run {
+			if !lines[p] {
+				t.Errorf("the listing's folder %s has no tmpfiles line", p)
+			}
+		}
+	}
+}
+
+// The release desk socket golden, installed in a tree, passes the socket unit
+// judge of svc-users.sh.
+func svcInstallDeskSocketPasses(t *testing.T) {
+	svcUsersUnprivileged(t)
+	tr := newSvcUsersTree(t)
+	tr.fill()
+	unit := svcInstallGolden(t, "release")["etc/systemd/system/ataniqd-desk.socket"]
+	tr.file("etc/systemd/system/ataniqd-desk.socket", unit, 0o644)
+	_, lines := svcUsersListing(t, tr)
+	report, code := svcUsersSockunitJudged(t, lines)
+	if code != 0 || slices.Contains(svcUsersKinds(report), "DeskSocketNotFromManager") {
+		t.Errorf("exit %d\n%s", code, report)
 	}
 }
 

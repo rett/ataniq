@@ -1,0 +1,16 @@
+[Unit]
+Description=Ataniq home, managed serving
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=ataniq-home-dev
+Group=ataniq-home-dev
+ExecStart=/usr/lib/ataniq-devlaunch/ataniq-home-devlaunch serve --managed --config /etc/ataniq-devlaunch-home/config.json
+NoNewPrivileges=yes
+Restart=no
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -2,14 +2,18 @@
 # install.sh: the owner's install of the managed layout of N2 sections 3 and 4,
 # on an AI host with the release names, or on the scratch machine with the dev
 # names. It reads the layout's names from a names file (deploy/ai-host/names/),
-# never from code. This first part reads and checks the names files.
+# never from code, and renders the layout's files from them: the units, the
+# tmpfiles.d files and the sysctl.d file.
 #
 #   install.sh --self-test
 #
-#   --self-test  unprivileged only (it refuses root). It reads both names
-#                files beside the kit and runs the names parser on each case
-#                of install-self-test/names-bad/. It reads only the kit's own
-#                files, in place, runs nothing on the host and writes nothing.
+#   --self-test  unprivileged only (it refuses root). For both names files
+#                beside the kit, it renders every file for the sample instance
+#                and compares each with its golden copy in
+#                install-self-test/golden/, and runs the names parser on each
+#                case of install-self-test/names-bad/. It reads only the kit's
+#                own files, in place, runs nothing on the host and writes
+#                nothing.
 #
 # The kit never starts, stops, restarts, enables, disables, masks or reloads a
 # unit, and never runs systemctl, busctl, systemd-run, loginctl, sudo, su,
@@ -40,6 +44,20 @@ NL=$(printf '\n.')
 NL=${NL%.}
 CR=$(printf '\r')
 TAB=$(printf '\t')
+
+# The descriptor names the binaries take from the system manager, and the
+# launcher's socket file name (a test holds them equal to the Go constants).
+FD_BROKER=ataniq-broker
+FD_DESK=ataniq-desk
+FD_ADMIN=ataniq-admin
+BROKER_SOCK=broker.sock
+
+# The system's own folders of units, tmpfiles.d and sysctl.d files.
+UNIT_DIR=/etc/systemd/system
+TMPFILES_DIR=/etc/tmpfiles.d
+SYSCTL_DIR=/etc/sysctl.d
+# The instance the self-test renders.
+SAMPLE_INST=0123456789abcdef
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -223,7 +241,8 @@ read_text() {
   fi
 }
 
-# load_names FILE reads and checks a names file and sets the N_ values. On a refusal it sets ERR and returns 1.
+# load_names FILE reads and checks a names file and sets the N_ values and the
+# names derived from them. On a refusal it sets ERR and returns 1.
 load_names() {
   read_text 'names file' "$1" 8192 || return 1
   case $RB in
@@ -289,7 +308,203 @@ load_names() {
     esac
   done
   IFS=$_ifs
+  # The names derived from the file, never keys of it.
+  STEM=${N_SLICE_PREFIX%-}
+  TOP_SLICE=$STEM.slice
+  BROKER_PATH=$N_LAUNCHER_SOCK/$BROKER_SOCK
+  TMPFILES_BASE=$TMPFILES_DIR/$STEM.conf
+  SYSCTL_FILE=$SYSCTL_DIR/60-$STEM-yama.conf
+  LAUNCHER_CONFIG=$(dir_of "$N_LAUNCHER_DIGESTS")
+  HOME_CONFIG_DIR=$(dir_of "$N_HOME_CONFIG")
+  PROJECTS_DIR=$(dir_of "$N_LAUNCHER_PROJECTS")
+  for _d in "$LAUNCHER_CONFIG" "$HOME_CONFIG_DIR" "$PROJECTS_DIR"; do
+    if [ "$_d" = / ]; then
+      ERR='names file: a file of the layout lies in the root folder'
+      return 1
+    fi
+  done
   return 0
+}
+
+# dir_of PATH prints the folder of a path ("." for a bare name).
+dir_of() {
+  case $1 in
+    */*)
+      _p=${1%/*}
+      printf '%s\n' "${_p:-/}"
+      ;;
+    *) printf '.\n' ;;
+  esac
+}
+
+# set_instance INST16 sets the names that depend on the instance.
+set_instance() {
+  INST=$1
+  INST_SLICE=$N_SLICE_PREFIX$INST.slice
+  INST_RUN=$N_INSTANCE_RUN/$INST
+  DESK_PATH=$INST_RUN/desk/desk.sock
+  ADMIN_PATH=$INST_RUN/admin.sock
+  TMPFILES_INST=$TMPFILES_DIR/$N_SLICE_PREFIX$INST.conf
+}
+
+# --- the rendered files --------------------------------------------------------
+# Each r_ function sets T to the text of one file. The text is built one line
+# at a time (tx), so that no string of the script spans lines.
+T=
+tx() { T=$T$1$NL; }
+
+r_top_slice() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq managed leads'
+  tx ''
+  tx '[Slice]'
+}
+
+r_inst_slice() {
+  T=
+  tx '[Unit]'
+  tx "Description=Ataniq managed leads of instance $INST"
+  tx ''
+  tx '[Slice]'
+}
+
+r_home() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq home, managed serving'
+  tx 'Wants=network-online.target'
+  tx 'After=network-online.target'
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "User=$N_HOME_USER"
+  tx "Group=$N_HOME_USER"
+  tx "ExecStart=$N_LIB_DIR/$N_HOME_EXE serve --managed --config $N_HOME_CONFIG"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+  tx 'TimeoutStopSec=30'
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=multi-user.target'
+}
+
+r_launcher_socket() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq root launcher, broker socket'
+  tx ''
+  tx '[Socket]'
+  tx "ListenStream=$BROKER_PATH"
+  tx 'SocketUser=root'
+  tx "SocketGroup=$N_LAUNCH_GROUP"
+  tx 'SocketMode=0660'
+  tx "FileDescriptorName=$FD_BROKER"
+  tx 'Accept=no'
+  tx "Service=$N_LAUNCHER_UNIT"
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=sockets.target'
+}
+
+r_launcher() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq root launcher'
+  tx "Requires=$N_LAUNCHER_SOCKET"
+  tx "After=$N_LAUNCHER_SOCKET"
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "ExecStart=$N_LIB_DIR/$N_LAUNCHER_EXE serve"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+}
+
+# r_inst_socket WHAT PATH GROUP MODE NAME: a socket unit of the instance that
+# activates the daemon.
+r_inst_socket() {
+  T=
+  tx '[Unit]'
+  tx "Description=Ataniq $1 of instance $INST"
+  tx ''
+  tx '[Socket]'
+  tx "ListenStream=$2"
+  tx 'SocketUser=root'
+  tx "SocketGroup=$3"
+  tx "SocketMode=$4"
+  tx "FileDescriptorName=$5"
+  tx 'Accept=no'
+  tx "Service=$N_DAEMON_UNIT"
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=sockets.target'
+}
+r_desk_socket() { r_inst_socket 'desk socket' "$DESK_PATH" "$N_DESK_GROUP" 0660 "$FD_DESK"; }
+r_admin_socket() { r_inst_socket 'root admin socket' "$ADMIN_PATH" root 0600 "$FD_ADMIN"; }
+
+r_daemon() {
+  T=
+  tx '[Unit]'
+  tx "Description=Ataniq daemon, managed run of instance $INST"
+  tx "Requires=$N_DESK_SOCKET_UNIT $N_ADMIN_SOCKET_UNIT"
+  tx "After=$N_DESK_SOCKET_UNIT $N_ADMIN_SOCKET_UNIT $N_LAUNCHER_SOCKET $N_HOME_UNIT network-online.target"
+  tx 'Wants=network-online.target'
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "User=$N_DAEMON_USER"
+  tx "Group=$N_DAEMON_USER"
+  tx "Sockets=$N_DESK_SOCKET_UNIT $N_ADMIN_SOCKET_UNIT"
+  tx "ExecStart=$N_LIB_DIR/$N_DAEMON_EXE run --managed $N_MANAGED_CONFIG"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=multi-user.target'
+}
+
+r_tmpfiles_base() {
+  T=
+  tx '# Ataniq managed layout: run folders (install.sh, phase base)'
+  tx "d $N_HOME_GATE 2750 $N_HOME_USER $N_HOMEGATE_GROUP -"
+  tx "d $N_LAUNCHER_SOCK 0750 root $N_LAUNCH_GROUP -"
+  tx "d $N_INSTANCE_RUN 0755 root root -"
+  tx "d $N_DAEMON_RUN 0700 $N_DAEMON_USER $N_DAEMON_USER -"
+}
+
+r_tmpfiles_inst() {
+  T=
+  tx "# Ataniq managed layout: run folders of instance $INST (install.sh, phase instance)"
+  tx "d $INST_RUN 0755 root root -"
+  tx "d $INST_RUN/holder 0755 root root -"
+  tx "d $INST_RUN/hook 0755 root root -"
+  tx "d $INST_RUN/desk 0750 root $N_DESK_GROUP -"
+}
+
+r_sysctl() {
+  T=
+  tx '# Ataniq managed layout: Yama ptrace scope 2 (N4 1.3)'
+  tx 'kernel.yama.ptrace_scope = 2'
+}
+
+# text_for ID sets T to the text of the file step ID: the one place that maps a
+# step to its text, for the plan and for the apply.
+text_for() {
+  case $1 in
+    base.file.tmpfiles) r_tmpfiles_base ;;
+    base.file.sysctl) r_sysctl ;;
+    base.unit.top-slice) r_top_slice ;;
+    base.unit.home) r_home ;;
+    base.unit.launcher-socket) r_launcher_socket ;;
+    base.unit.launcher) r_launcher ;;
+    instance.file.tmpfiles) r_tmpfiles_inst ;;
+    instance.unit.slice) r_inst_slice ;;
+    instance.unit.desk-socket) r_desk_socket ;;
+    instance.unit.admin-socket) r_admin_socket ;;
+    instance.unit.daemon) r_daemon ;;
+    *) refuse "no text for the step $1" ;;
+  esac
 }
 
 # --- the self-test -----------------------------------------------------------------
@@ -305,11 +520,54 @@ st_bad() {
   say "FAIL $*"
 }
 
+# st_cmp MODE ID PATH compares the text of the file step ID with the golden
+# file of the mode.
+st_cmp() {
+  text_for "$2"
+  EXPECT=$EXPECT$1$3$NL
+  _g=$GOLDEN/$1$3
+  if [ -L "$_g" ] || [ ! -f "$_g" ]; then
+    st_bad "$_g: missing, a link, or not a regular file"
+    return 0
+  fi
+  _sz=$(stat -c %s -- "$_g")
+  rd "$_g" 2>/dev/null || RB=
+  if [ "${#RB}" -ne "$_sz" ] || [ "$RB" != "$T" ]; then
+    st_bad "$_g: differs from the file the kit renders"
+  else
+    st_ok "golden $1$3"
+  fi
+}
+
+# st_walk DIR REL fails each entry of the golden folder that the kit does not
+# render, and each link.
+st_walk() {
+  set +f
+  for _e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    set -f
+    [ -e "$_e" ] || [ -L "$_e" ] || continue
+    _r=${2:+$2/}${_e##*/}
+    if [ -L "$_e" ]; then
+      st_bad "$_e: a link in the golden folder"
+    elif [ -d "$_e" ]; then
+      st_walk "$_e" "$_r"
+    else
+      case $NL$EXPECT in
+        *"$NL$_r$NL"*) ;;
+        *) st_bad "$_e: a file the kit does not render" ;;
+      esac
+    fi
+  done
+  set -f
+}
+
 self_test() {
   case $0 in
     */*) KIT=${0%/*} ;;
     *) KIT=. ;;
   esac
+  GOLDEN=$KIT/install-self-test/golden
+  EXPECT=
   for _m in release dev; do
     if ! load_names "$KIT/../names/$_m.names"; then
       st_bad "$KIT/../names/$_m.names: $ERR"
@@ -319,7 +577,20 @@ self_test() {
       release:release | dev:devlaunch) st_ok "names $_m (MODE $N_MODE)" ;;
       *) st_bad "$KIT/../names/$_m.names: MODE is $N_MODE" ;;
     esac
+    set_instance "$SAMPLE_INST"
+    st_cmp "$_m" base.unit.top-slice "$UNIT_DIR/$TOP_SLICE"
+    st_cmp "$_m" base.unit.home "$UNIT_DIR/$N_HOME_UNIT"
+    st_cmp "$_m" base.unit.launcher-socket "$UNIT_DIR/$N_LAUNCHER_SOCKET"
+    st_cmp "$_m" base.unit.launcher "$UNIT_DIR/$N_LAUNCHER_UNIT"
+    st_cmp "$_m" instance.unit.slice "$UNIT_DIR/$INST_SLICE"
+    st_cmp "$_m" instance.unit.desk-socket "$UNIT_DIR/$N_DESK_SOCKET_UNIT"
+    st_cmp "$_m" instance.unit.admin-socket "$UNIT_DIR/$N_ADMIN_SOCKET_UNIT"
+    st_cmp "$_m" instance.unit.daemon "$UNIT_DIR/$N_DAEMON_UNIT"
+    st_cmp "$_m" base.file.tmpfiles "$TMPFILES_BASE"
+    st_cmp "$_m" instance.file.tmpfiles "$TMPFILES_INST"
+    st_cmp "$_m" base.file.sysctl "$SYSCTL_FILE"
   done
+  st_walk "$GOLDEN" ''
   set +f
   for _c in "$KIT"/install-self-test/names-bad/*; do
     set -f
