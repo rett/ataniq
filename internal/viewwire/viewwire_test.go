@@ -424,6 +424,67 @@ func TestViewWire(t *testing.T) {
 		}
 	})
 
+	t.Run("OpenAnswerConnIsADisplayID", func(t *testing.T) {
+		answer := func(conn string) []byte {
+			return []byte(`{"protocol":"ataniq.client/2","request_id":"v1","ok":true,"result":{"kind":"view-stream","conn":"` + conn + `"}}`)
+		}
+		for _, id := range []clientapi.ConnID{{0x0a, 0x1b, 0x2c, 0x3d}, {0xff, 0xff, 0xff, 0xff}, {0, 0, 0, 1}} {
+			if err := DecodeOpenAnswer(answer(id.Short()), "v1"); err != nil {
+				t.Errorf("conn %s: %v", id.Short(), err)
+			}
+		}
+		for _, conn := range []string{"x", "", "0A1B2C3D", "0a1b2c3", "0a1b2c3d0", "0a1b2c3g", " 0a1b2c3", `0a1b2c3\n`, strings.Repeat("0f", 16)} {
+			err := DecodeOpenAnswer(answer(conn), "v1")
+			var re *RefusedError
+			if !errors.Is(err, ErrLine) || errors.As(err, &re) {
+				t.Errorf("conn %q: %v, want ErrLine", conn, err)
+				continue
+			}
+			if conn != "" && strings.Contains(err.Error(), conn) {
+				t.Errorf("conn %q: the text holds it: %v", conn, err)
+			}
+		}
+	})
+
+	t.Run("OpenRefusalCodesClosed", func(t *testing.T) {
+		refusal := func(id, code string) []byte {
+			extra := ""
+			if code == "unsupported-protocol" {
+				extra = `,"supported_protocols":["ataniq.client/2"]`
+			}
+			return []byte(`{"protocol":"ataniq.client/2","request_id":"` + id + `","ok":false,"error":{"code":"` + code + `","message":"m"` + extra + `}}`)
+		}
+		for _, code := range []string{"forbidden", "invalid-request", "unsupported-protocol", "too-large", "busy", "unauthorized"} {
+			for _, id := range []string{"v1", ""} {
+				err := DecodeOpenAnswer(refusal(id, code), "v1")
+				var re *RefusedError
+				if !errors.As(err, &re) || re.Code != code || err.Error() != "viewwire: the daemon refused the view stream ("+code+")" {
+					t.Errorf("code %s, request ID %q: %v", code, id, err)
+				}
+			}
+		}
+		token := strings.Repeat("0f", 16)
+		for _, code := range []string{token, "view-busy", "attach-busy", "internal", "unsupported-operation", "refused", "forbidden-x", "busy2"} {
+			err := DecodeOpenAnswer(refusal("v1", code), "v1")
+			var re *RefusedError
+			if !errors.Is(err, ErrLine) || errors.As(err, &re) || strings.Contains(err.Error(), code) {
+				t.Errorf("code %s: %v, want ErrLine without the code", code, err)
+			}
+			if code == token {
+				for i := 0; i+8 <= len(token); i += 8 {
+					if strings.Contains(err.Error(), token[i:i+8]) {
+						t.Errorf("the text holds a piece of the token: %v", err)
+					}
+				}
+			}
+		}
+		// Through the reader.
+		r := NewReader(stream(refusal("v1", token)))
+		if err := r.OpenAnswer("v1"); !errors.Is(err, ErrLine) {
+			t.Fatalf("OpenAnswer of a refusal with a token for a code: %v", err)
+		}
+	})
+
 	t.Run("ViewOpenStrict", func(t *testing.T) {
 		if err := DecodeOpenParams(OpenParams()); err != nil {
 			t.Fatal(err)

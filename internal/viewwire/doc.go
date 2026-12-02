@@ -5,7 +5,10 @@
 //
 // A desk principal asks [OpViewOpen] on its live control connection and gets
 // a single-use view token ([OpenResult]); it opens a view stream with that
-// token ([EncodeOpen], answered as [DecodeOpenAnswer] reads it). The daemon
+// token ([EncodeOpen], answered as [DecodeOpenAnswer] reads it). The answer's
+// conn is the stream's eight-digit display ID, and a refusal is one of the six
+// codes clientapi sends on the first line of a desk stream; any other answer
+// is [ErrLine], whose text holds nothing of the line. The daemon
 // then copies the holder's frames onto the stream, in order and unparsed: each
 // holder-to-client frame becomes one or more JSON lines of the form
 //
