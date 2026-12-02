@@ -3261,13 +3261,14 @@ either.
 
 ### What it does
 
-- Only the user `--seat-user` (the seat's) is served on the socket: the
-  command looks the name up once at its start (it refuses to start when the
-  host does not know it) and the kernel's peer credentials decide for each
-  connection, not the socket's mode. A connection of any other user is
-  closed unread. One request and one answer per connection, 2 seconds at
-  most, except `notify`, which sends its pushes before it answers and has 15
-  seconds (the request is still read within the 2).
+- Only the user `--seat-user` (the seat's) is served the seat's operations
+  on the socket: the command looks the name up once at its start (it
+  refuses to start when the host does not know it) and the kernel's peer
+  credentials decide for each connection, not the socket's mode. A
+  connection of any other user but the witness's (below) is closed unread.
+  One request and one answer per connection, 2 seconds at most, except
+  `notify` and `witness`, which send their pushes before they answer and
+  have 15 seconds (the request is still read within the 2).
 - `info` answers the VAPID public key (what the phone subscribes with) and
   how many subscriptions it holds. `subscribe` keeps a subscription (at
   most 4; the same endpoint again replaces its keys; an endpoint that is not
@@ -3294,6 +3295,26 @@ either.
   unit does not pass it.
 - It logs fixed lines with counts (`notify: 2 of 2 pushes accepted, ...`)
   to the journal, and never an endpoint, a key or the subject.
+- With `--witness-notices on` (the default is `off`) the witness's account,
+  `ataniq-witness`, is served too, for the witness operation only: the
+  account's name is a constant of the command, never a flag value (no unit
+  but the witness's may name it in an `Exec` line), looked up once at the
+  start. The operations are split by peer: the seat's user may make `info`,
+  `notify`, `subscribe` and `unsubscribe` and never a witness notice; the
+  witness's user may make only `witness`, and so cannot read the key,
+  change a subscription or send a card count; any other user is closed
+  unread. A host without that account (a release without the witness's
+  part) serves the seat alone and logs
+  `witness notices off: the witness user is not a user of this host`; an
+  account whose id is the seat user's stops the start. A witness notice of
+  a kind (`test`, `reclaim`, `reclaim-resumed`, `claim-after-yield` or
+  `hold`) sends `{"w":"KIND"}` and nothing else to each subscription, with
+  the topic `witness-KIND`, urgency `high` (`normal` for `test`) and a TTL
+  of 24 hours, in the same turn as a `notify` (one sending at a time) and
+  within its own bound of 12 pushes in any hour, apart from the seat's 30,
+  so that neither can spend the other's. Its log line is
+  `witness notice KIND: S of N pushes accepted, ...`. `send-test` is still
+  the seat user's test, of a card count.
 
 ### Making the release with it
 

@@ -11,6 +11,7 @@
 //	ataniq-seat-notify run --socket PATH --seat-user NAME --vapid-key PATH
 //	                       --subscriptions PATH --vapid-subject SUBJECT
 //	                       [--push-hosts LIST] [--ttl DURATION]
+//	                       [--witness-notices on|off]
 //	ataniq-seat-notify send-test --socket PATH N
 //
 // vapid-init makes a new VAPID key (an ECDSA P-256 key) in a new file of mode
@@ -21,10 +22,12 @@
 //
 // run serves the seatnotice protocol (package seatnotice) on the Unix socket
 // --socket, an absolute path, made with mode 0660 (its group is the process's
-// group: the unit runs as its own group, seat-notify, which the seat's unit joins as a supplementary group). Only the user --seat-user, looked up
-// once at the start (the command refuses to start when the name is unknown),
-// is served: the kernel's peer credentials decide, the socket's mode is not
-// relied on. --vapid-key is the key file vapid-init made. --subscriptions is
+// group: the unit runs as its own group, seat-notify, which the seat's unit,
+// and the witness's, join as a supplementary group). Only the user
+// --seat-user, looked up once at the start (the command refuses to start when
+// the name is unknown), is served the seat's operations, and with
+// --witness-notices on only the witness's account the witness operation: the
+// kernel's peer credentials decide, the socket's mode is not relied on. --vapid-key is the key file vapid-init made. --subscriptions is
 // the file the subscriptions are kept in (mode 0600, in a folder this user
 // owns; read strictly, written atomically; at most 4 subscriptions, each with
 // an https endpoint on a host --push-hosts allows). --vapid-subject is the
@@ -34,6 +37,20 @@
 // web.push.apple.com by default: no other host is reachable, no wildcard, no
 // subdomain, no redirect. --ttl is how long a push service keeps a notice for
 // a phone it cannot reach, 1h by default.
+//
+// --witness-notices on serves a second peer, the authority host's witness,
+// for the witness operation only: its account is fixed in the command (the
+// account the witness unit runs as), never a flag value, and is looked up
+// once at the start. When this host has no such account the notifier logs
+// that witness notices are off and serves the seat alone; when the account
+// has the seat user's id the command refuses to start. A witness notice of a
+// KIND (test, reclaim, reclaim-resumed, claim-after-yield or hold) sends
+// {"w":"KIND"} and nothing else to each subscription, with the topic
+// witness-KIND, urgency high (normal for test) and a TTL of 24 hours, within
+// its own bound of 12 pushes in any hour, apart from the seat's 30. The seat's
+// peer cannot send a witness notice, and the witness's peer cannot make any
+// of the seat's operations. --witness-notices off, the default, is the
+// notifier without the witness.
 //
 // A notify of N sends {"n":N} to each subscription in turn, with the topic
 // "waiting", urgency normal and the TTL, within the connection's turn of 2
@@ -73,14 +90,20 @@ import (
 	"ataniq/internal/webpush"
 )
 
-const usageLine = "Usage: ataniq-seat-notify run --socket PATH --seat-user NAME --vapid-key PATH --subscriptions PATH --vapid-subject SUBJECT [--push-hosts LIST] [--ttl DURATION]\n" +
+const usageLine = "Usage: ataniq-seat-notify run --socket PATH --seat-user NAME --vapid-key PATH --subscriptions PATH --vapid-subject SUBJECT [--push-hosts LIST] [--ttl DURATION] [--witness-notices on|off]\n" +
 	"       ataniq-seat-notify vapid-init --key PATH\n" +
 	"       ataniq-seat-notify send-test --socket PATH N\n" +
-	"--socket, --vapid-key, --subscriptions and --key are absolute paths; --vapid-subject is a mailto: or https: value; --push-hosts defaults to " + defaultPushHosts + "; --ttl defaults to 1h."
+	"--socket, --vapid-key, --subscriptions and --key are absolute paths; --vapid-subject is a mailto: or https: value; --push-hosts defaults to " + defaultPushHosts + "; --ttl defaults to 1h; --witness-notices defaults to off."
 
 // defaultPushHosts is the one push service the notifier reaches unless the
 // owner says otherwise.
 const defaultPushHosts = "web.push.apple.com"
+
+// witnessUser is the account of the authority host's witness, the second
+// peer --witness-notices on serves: the User= of the witness unit. It is a
+// constant of the command and never a flag, since no unit but the witness's
+// may name that account in an Exec line (the release's no-AI check).
+const witnessUser = "ataniq-witness"
 
 // defaultTTL is how long a push service keeps a notice for a phone it cannot
 // reach.
@@ -210,6 +233,7 @@ type options struct {
 	socket, seatUser, vapidKey, subscriptions, subject string
 	hosts                                              []string
 	ttl                                                time.Duration
+	witnessNotices                                     bool
 }
 
 // parse reads the flags of run. On failure it has printed the diagnostic and
@@ -223,6 +247,7 @@ func parse(args []string, errout io.Writer) (o options, code int, ok bool) {
 	fs.StringVar(&o.subscriptions, "subscriptions", "", "the subscriptions file")
 	fs.StringVar(&o.subject, "vapid-subject", "", "mailto: or https: contact for the push service")
 	fs.DurationVar(&o.ttl, "ttl", defaultTTL, "how long a push service keeps a notice")
+	witness := fs.String("witness-notices", "off", "on serves the witness's notices too")
 	fail := func(msg string) (options, int, bool) {
 		fmt.Fprintf(errout, "ataniq-seat-notify: %s\n%s\n", msg, usageLine)
 		return options{}, 2, false
@@ -248,6 +273,13 @@ func parse(args []string, errout io.Writer) (o options, code int, ok bool) {
 	}
 	if o.ttl < 0 || o.ttl > webpush.MaxTTL {
 		return fail("--ttl is out of range (0 to 28 days)")
+	}
+	switch *witness {
+	case "on":
+		o.witnessNotices = true
+	case "off":
+	default:
+		return fail("--witness-notices is on or off")
 	}
 	for _, h := range strings.Split(*hosts, ",") {
 		h = strings.ToLower(strings.TrimSpace(h))
@@ -347,6 +379,20 @@ func run(ctx context.Context, args []string, errout io.Writer, ready func(net.Ad
 		logf("ataniq-seat-notify: --seat-user is not a user of this host\n")
 		return 2
 	}
+	serve := seatnotice.ServeConfig{AllowedUID: uid}
+	if o.witnessNotices {
+		// A host without the witness's account serves the seat alone: the
+		// witness then has no delivered notice, so its path stays not ready.
+		switch wuid, err := lookupUID(witnessUser); {
+		case err != nil:
+			logf("ataniq-seat-notify: witness notices off: the witness user is not a user of this host\n")
+		case wuid == uid:
+			logf("ataniq-seat-notify: the witness user is the seat user; the notifier serves two different users\n")
+			return 2
+		default:
+			serve.ServeWitness, serve.WitnessUID = true, wuid
+		}
+	}
 	key, err := webpush.LoadVAPIDKeyFile(o.vapidKey)
 	if err != nil {
 		logf("ataniq-seat-notify: --vapid-key: %v\n", err)
@@ -377,10 +423,13 @@ func run(ctx context.Context, args []string, errout io.Writer, ready func(net.Ad
 		return 1
 	}
 	logf("ataniq-seat-notify: serving the seat user on the socket, %d subscriptions held\n", st.count())
+	if serve.ServeWitness {
+		logf("ataniq-seat-notify: serving the witness user on the socket, for witness notices only\n")
+	}
 	if ready != nil {
 		ready(l.Addr())
 	}
-	if err := seatnotice.Serve(ctx, l, h, seatnotice.ServeConfig{AllowedUID: uid}); err != nil {
+	if err := seatnotice.Serve(ctx, l, h, serve); err != nil {
 		logf("ataniq-seat-notify: the socket failed\n")
 		return 1
 	}
