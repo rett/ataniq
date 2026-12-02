@@ -150,7 +150,7 @@ func TestAiHostAP14SelfTest(t *testing.T) {
 	out, code := ahRun(t, ap14Script, t.TempDir(), env, "--self-test")
 	check("absolute", out, code)
 	// By a relative path, from the repository root, as the DONE check runs it.
-	cmd := exec.Command("/bin/sh", ap14Script, "--self-test")
+	cmd := exec.Command(testShPath, ap14Script, "--self-test")
 	cmd.Dir = root(t)
 	cmd.Env = env
 	data, err := cmd.CombinedOutput()
@@ -696,7 +696,7 @@ func TestAiHostAP14SelfTestCatchesRemovedStops(t *testing.T) {
 		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("/bin/sh", path, "--self-test")
+		cmd := exec.Command(testShPath, path, "--self-test")
 		cmd.Dir = t.TempDir()
 		cmd.Env = ap14Env(t)
 		out, err := cmd.CombinedOutput()
@@ -917,7 +917,7 @@ func TestAiHostAP14NoPrivateNames(t *testing.T) {
 // it parses as sh in any case, and is executable.
 func TestAiHostAP14Shell(t *testing.T) {
 	script := filepath.Join(root(t), ap14Script)
-	if out, err := exec.Command("/bin/sh", "-n", script).CombinedOutput(); err != nil {
+	if out, err := exec.Command(testShPath, "-n", script).CombinedOutput(); err != nil {
 		t.Errorf("sh -n: %v\n%s", err, out)
 	}
 	info, err := os.Stat(script)

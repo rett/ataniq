@@ -1,0 +1,4 @@
+finding: AdminSocketMode: /run/ataniq/0123456789abcdef/admin.sock has mode 660, not 0600
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

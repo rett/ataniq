@@ -150,7 +150,9 @@ func directoryAuthority(target string) (string, bool) {
 	return rest[:at], true
 }
 
-// buildManagedView turns the capabilities and rows of one home into a view.
+// buildManagedView turns the capabilities and rows of one home into a view. A
+// row the daemon marks Stale (taken from its registry while the home is down)
+// stays a Stale project: a fallback row is shown, and shown as not confirmed.
 // It reports false for an answer that contradicts itself.
 func buildManagedView(authority, dir string, caps clientapi.TargetCapabilities, rows []clientapi.DirectoryRow) (View, bool) {
 	if len(caps) != len(rows)+1 {
@@ -166,22 +168,26 @@ func buildManagedView(authority, dir string, caps clientapi.TargetCapabilities, 
 			return View{}, false
 		}
 		seenTarget[row.Target] = true
-		// The epoch of a lead never launched is not known, and the two
-		// facts must agree: an epoch is at least 1 exactly when launched.
-		if row.Launched != (row.LaunchEpoch > 0) || seenProject[row.ProjectID] || len(v.Projects) >= MaxProjects {
+		// A lead never launched has no launch, and a launch a row names
+		// must be a launch: an epoch of at least 1 and a 128-bit intent.
+		if (row.Launch != nil && !row.Launch.Valid()) || seenProject[row.ProjectID] || len(v.Projects) >= MaxProjects {
 			v.Homes[0].LeftOut++
 			continue
 		}
 		seenProject[row.ProjectID] = true
 		v.Homes[0].Capabilities[row.Target] = slices.Clone(ops)
+		var epoch uint64
+		if row.Launch != nil {
+			epoch = row.Launch.Epoch
+		}
 		lead := Entry{
 			ID:            idOf("lead", authority, row.ProjectID, row.LeadRole),
 			Kind:          KindLead,
 			Name:          clean(row.LeadRole),
 			Project:       clean(row.ProjectID),
 			State:         EntryUnknown,
-			Epoch:         row.LaunchEpoch,
-			NeverLaunched: !row.Launched,
+			Epoch:         epoch,
+			NeverLaunched: row.Launch == nil,
 			Target:        row.Target,
 		}
 		if row.ConversationAvailable {
@@ -189,7 +195,7 @@ func buildManagedView(authority, dir string, caps clientapi.TargetCapabilities, 
 		}
 		v.Projects = append(v.Projects, Project{
 			HomeID: home.ID, ID: idOf("project", authority, row.ProjectID), Name: clean(row.DisplayName),
-			HasLead: true, Lead: lead,
+			HasLead: true, Lead: lead, Stale: row.Stale,
 		})
 	}
 	v.LeftOut = v.Homes[0].LeftOut

@@ -96,6 +96,29 @@
 // to register them. [Service.Decide] takes the frame type of the same
 // package.
 //
+// # The seat's authentication
+//
+// The authentication of the seat is package seatauth's, a leaf that a command
+// which may not import this package can import: the login challenge and the
+// login, the store of the outstanding challenges, the check of an assertion
+// against a stored key (through package credkind), the memory of the sign
+// counters and the pairing, whose seat side is redeemed through package
+// seatpair. The service builds one [seatauth.Auth] in [New], from its own
+// [Config] and its clock, notice and notice-about callbacks, and calls it for
+// the login, for the challenge, the key, the kind policy, the verification and
+// the counter of a decision, and for the five pairing operations. What the
+// leaf does not hold stays here: the frame of a decision and its checks
+// against the pending record, the journal and the door, the authorisation of
+// the desk's pairing writes ([Source].Decider and presence), the revocation
+// of a key, and the service's lifecycle. The leaf has errors of its own,
+// each with the word the gate answers it with; auth.go maps every one to the
+// error of this package of the same name, which keeps its identity, text and
+// word. Nothing changed for a caller of the service but the prefix of a few
+// texts that come from the leaf and have no sentinel of this package: the
+// random source's error, the errors of a pairing step that failed for a reason
+// of its own, and the notice that a sign counter could not be kept, which now
+// begin "seatauth:" where they began "ownerchannel:".
+//
 // # Pairing a phone and the list of deciding keys
 //
 // [Service.PairStart], [Service.PairStatus], [Service.PairPresent],

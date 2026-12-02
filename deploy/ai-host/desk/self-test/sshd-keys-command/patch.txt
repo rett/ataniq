@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner authorizedkeyscommand none
++ sshd ataniq-desk-owner authorizedkeyscommand /usr/local/bin/fetch-keys

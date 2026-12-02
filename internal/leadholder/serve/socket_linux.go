@@ -63,6 +63,29 @@ func listenIn(dirfd int, name string) (*net.UnixListener, error) {
 	default:
 		return nil, fmt.Errorf("serve: stat %s: %w", name, err)
 	}
+	return bindListen(dirfd, name, 0o600, nil)
+}
+
+// listenEnrolled makes the socket name in ctl/ (dirfd) for a managed holder:
+// mode 0660, owned by this user, in the group gid that the setgid folder gives
+// it. ctl/ was empty when it was opened, so the name is not removed first: a
+// name that exists is an error of the bind. As with listenIn, nothing listens
+// until the socket has been set to its mode and checked.
+func listenEnrolled(dirfd int, name string, gid uint32) (*net.UnixListener, error) {
+	return bindListen(dirfd, name, 0o660, func(st *unix.Stat_t) error {
+		if st.Mode&unix.S_IFMT != unix.S_IFSOCK || int(st.Uid) != os.Geteuid() || st.Gid != gid {
+			return fmt.Errorf("serve: the socket %s is not a socket of this user in the daemon's group", name)
+		}
+		return nil
+	})
+}
+
+// bindListen binds the socket name below dirfd through /proc/self/fd, sets it
+// to mode, checks its fstatat (and, when extra is not nil, with extra), and
+// only then listens. The socket file is unlinked on any failure after the
+// bind.
+func bindListen(dirfd int, name string, mode uint32, extra func(*unix.Stat_t) error) (*net.UnixListener, error) {
+	var st unix.Stat_t
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("serve: socket: %w", err)
@@ -76,11 +99,16 @@ func listenIn(dirfd int, name string) (*net.UnixListener, error) {
 		unix.Close(fd)
 		return nil, fmt.Errorf("serve: bind %s: %w", name, err)
 	}
-	if err := unix.Fchmodat(dirfd, name, 0o600, 0); err != nil {
+	if err := unix.Fchmodat(dirfd, name, mode, 0); err != nil {
 		return fail(fmt.Errorf("serve: chmod %s: %w", name, err))
 	}
-	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || st.Mode&0o7777 != 0o600 {
-		return fail(fmt.Errorf("serve: the socket %s does not have mode 0600", name))
+	if err := unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || st.Mode&0o7777 != mode {
+		return fail(fmt.Errorf("serve: the socket %s does not have mode %04o", name, mode))
+	}
+	if extra != nil {
+		if err := extra(&st); err != nil {
+			return fail(err)
+		}
 	}
 	if err := unix.Listen(fd, 16); err != nil {
 		return fail(fmt.Errorf("serve: listen %s: %w", name, err))
@@ -92,8 +120,8 @@ func listenIn(dirfd int, name string) (*net.UnixListener, error) {
 		_ = unix.Unlinkat(dirfd, name, 0)
 		return nil, fmt.Errorf("serve: listen %s: %w", name, err)
 	}
-	ul, ok := ln.(*net.UnixListener)
-	if !ok {
+	ul, isUnix := ln.(*net.UnixListener)
+	if !isUnix {
 		ln.Close()
 		_ = unix.Unlinkat(dirfd, name, 0)
 		return nil, fmt.Errorf("serve: %s is not a unix listener", name)

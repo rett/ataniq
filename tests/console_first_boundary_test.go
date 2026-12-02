@@ -55,6 +55,9 @@ const (
 	pkgDoor         = "internal/approval/door"
 	pkgDoorTest     = "internal/approval/door/doortest"
 	pkgOwnerJournal = "internal/approval/ownerjournal"
+	pkgSeatKeys     = "internal/approval/seatkeys"
+	pkgSeatAuth     = "internal/approval/seatauth"
+	pkgGateHost     = "internal/approval/gatehost"
 	pkgOwnerChannel = "internal/approval/ownerchannel"
 	pkgDemo         = "internal/approval/demo"
 	pkgClientAPI    = "internal/clientapi"
@@ -95,8 +98,10 @@ var boundaryTable = map[string][]string{
 	pkgMergeBuild:   {pkgRecord, pkgGitEnv, pkgBoundedExec},
 	pkgDoor:         {pkgRecord},
 	pkgDoorTest:     {pkgRecord, pkgDoor},
-	pkgOwnerJournal: {pkgRecord},
-	pkgOwnerChannel: {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgDoor, pkgOwnerJournal, pkgOwnerWire, pkgSeatPair, pkgCredKind},
+	pkgOwnerJournal: {pkgRecord, pkgSeatKeys},
+	pkgSeatKeys:     {pkgRecord},
+	pkgSeatAuth:     {pkgRecord, pkgOwnerWire, pkgSeatKeys, pkgSeatPair, pkgCredKind},
+	pkgOwnerChannel: {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgDoor, pkgOwnerJournal, pkgOwnerWire, pkgSeatPair, pkgCredKind, pkgGateHost, pkgSeatAuth},
 	pkgDemo:         {pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgLeadText},
 	pkgConsoleView:  {pkgClientAPI, pkgOwnerWire, pkgRecord, pkgCard, pkgLimits, pkgLeadWire},
 	pkgPager:        {pkgLeadText},
@@ -118,7 +123,7 @@ var boundaryTable = map[string][]string{
 
 // boundaryPure lists the packages that, beyond their row of the table, import
 // only the standard library.
-var boundaryPure = []string{pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgOwnerWire, pkgCredKind, pkgWebAuthnTest}
+var boundaryPure = []string{pkgRecord, pkgCard, pkgLimits, pkgPresence, pkgOwnerWire, pkgCredKind, pkgWebAuthnTest, pkgSeatAuth}
 
 // boundaryActing lists the packages that act for the owner channel or stand in
 // for the part that does: the door, its stand-in, the service, the journal and

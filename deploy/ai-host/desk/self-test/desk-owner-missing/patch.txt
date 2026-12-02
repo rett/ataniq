@@ -1,0 +1,70 @@
+- passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
++ passwd ataniq-desk-other:986:986:/usr/lib/ataniq/ataniq-desk
+- deskhome ataniq-desk-owner /var/empty/ataniq-desk
++ deskhome ataniq-desk-other /var/empty/ataniq-desk
+- pwclass ataniq-desk-owner star
++ pwclass ataniq-desk-other star
+- group ataniq-desk-owner:986:
++ group ataniq-desk-other:986:
+- group ataniq-desk:983:ataniq-desk-owner
++ group ataniq-desk:983:ataniq-desk-other
+- stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-owner
++ stat f 0 0 644 /etc/ssh/authorized_keys/ataniq-desk-other
+- stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
++ stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-other
+- deskmap 2 986 ataniq-desk-owner desk:owner owner
++ deskmap 2 986 ataniq-desk-other desk:owner owner
+- sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-owner
++ sshdmatch /etc/ssh/sshd_config.d/40-ataniq-desk.conf 1 Match User ataniq-desk-other
+- sshd ataniq-desk-owner forcecommand /usr/lib/ataniq/ataniq-desk
++ sshd ataniq-desk-other forcecommand /usr/lib/ataniq/ataniq-desk
+- sshd ataniq-desk-owner authenticationmethods publickey
++ sshd ataniq-desk-other authenticationmethods publickey
+- sshd ataniq-desk-owner pubkeyauthoptions verify-required
++ sshd ataniq-desk-other pubkeyauthoptions verify-required
+- sshd ataniq-desk-owner pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
++ sshd ataniq-desk-other pubkeyacceptedalgorithms sk-ssh-ed25519+openssh.com
+- sshd ataniq-desk-owner authorizedkeyscommand none
++ sshd ataniq-desk-other authorizedkeyscommand none
+- sshd ataniq-desk-owner authorizedkeyscommanduser none
++ sshd ataniq-desk-other authorizedkeyscommanduser none
+- sshd ataniq-desk-owner authorizedprincipalsfile none
++ sshd ataniq-desk-other authorizedprincipalsfile none
+- sshd ataniq-desk-owner authorizedprincipalscommand none
++ sshd ataniq-desk-other authorizedprincipalscommand none
+- sshd ataniq-desk-owner trustedusercakeys none
++ sshd ataniq-desk-other trustedusercakeys none
+- sshd ataniq-desk-owner permituserenvironment no
++ sshd ataniq-desk-other permituserenvironment no
+- sshd ataniq-desk-owner strictmodes yes
++ sshd ataniq-desk-other strictmodes yes
+- sshd ataniq-desk-owner maxsessions 1
++ sshd ataniq-desk-other maxsessions 1
+- sshd ataniq-desk-owner disableforwarding yes
++ sshd ataniq-desk-other disableforwarding yes
+- sshd ataniq-desk-owner clientaliveinterval 15
++ sshd ataniq-desk-other clientaliveinterval 15
+- sshd ataniq-desk-owner clientalivecountmax 2
++ sshd ataniq-desk-other clientalivecountmax 2
+- sshd ataniq-desk-owner usepam yes
++ sshd ataniq-desk-other usepam yes
+- sshd ataniq-desk-owner authorizedkeysfile /etc/ssh/authorized_keys/%u
++ sshd ataniq-desk-other authorizedkeysfile /etc/ssh/authorized_keys/%u
+- sshd ataniq-desk-owner permittunnel no
++ sshd ataniq-desk-other permittunnel no
+- sshd ataniq-desk-owner permituserrc no
++ sshd ataniq-desk-other permituserrc no
+- keyline ataniq-desk-owner 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
++ keyline ataniq-desk-other 1 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+- keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
++ keyline ataniq-desk-other 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+- logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-owner
++ logind 2 /etc/systemd/logind.conf.d/40-ataniq-desk.conf KillOnlyUsers ataniq-desk-other
+- crondeny ataniq-desk-owner yes
++ crondeny ataniq-desk-other yes
+- cronallow ataniq-desk-owner nofile
++ cronallow ataniq-desk-other nofile
+- atdeny ataniq-desk-owner yes
++ atdeny ataniq-desk-other yes
+- atallow ataniq-desk-owner nofile
++ atallow ataniq-desk-other nofile

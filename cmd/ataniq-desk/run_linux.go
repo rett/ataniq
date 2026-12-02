@@ -53,8 +53,8 @@ func (d *deps) step(name string) {
 //  3. refuse unless stdin and stdout are terminals, so that su, a subsystem
 //     request or a request without a pty runs nothing;
 //  4. read the root-owned configuration;
-//  5. connect to the desk socket and check the daemon's user before a byte is
-//     sent;
+//  5. connect to the desk socket, check that root (the system manager) made
+//     it and that the daemon's user sent its greeting, before a byte is sent;
 //  6. run the session until hangup, a terminal error, a request to end or the
 //     daemon's end of the connection.
 func run(args []string, d *deps) int {

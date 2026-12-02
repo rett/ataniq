@@ -1,0 +1,2 @@
+- stat d 0 984 750 /run/ataniq-launcher-sock
++ stat d 0 984 755 /run/ataniq-launcher-sock

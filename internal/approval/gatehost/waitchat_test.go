@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/seatgate"
 )
@@ -23,7 +22,7 @@ type chatWaiting struct {
 	mu     sync.Mutex
 	plain  []string
 	chats  []int64
-	srcs   []ownerchannel.ChatCursor
+	srcs   []ownerwire.ChatCursorSource
 	noChat bool
 }
 
@@ -38,7 +37,7 @@ func (w *chatWaiting) WaitPending(ctx context.Context, since string) (ownerwire.
 	return w.result(), nil
 }
 
-func (w *chatWaiting) WaitPendingChat(ctx context.Context, since string, chat int64, src ownerchannel.ChatCursor) (ownerwire.SeatWaitResult, error) {
+func (w *chatWaiting) WaitPendingChat(ctx context.Context, since string, chat int64, src ownerwire.ChatCursorSource) (ownerwire.SeatWaitResult, error) {
 	w.mu.Lock()
 	w.chats = append(w.chats, chat)
 	w.srcs = append(w.srcs, src)
@@ -51,7 +50,7 @@ func (w *chatWaiting) WaitPendingChat(ctx context.Context, since string, chat in
 	return r, nil
 }
 
-func (w *chatWaiting) asked() (plain []string, chats []int64, srcs []ownerchannel.ChatCursor) {
+func (w *chatWaiting) asked() (plain []string, chats []int64, srcs []ownerwire.ChatCursorSource) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.plain), slices.Clone(w.chats), slices.Clone(w.srcs)
@@ -86,7 +85,7 @@ func (c *cursorChat) cursorCalls() int {
 	return c.cursors
 }
 
-var _ ownerchannel.ChatCursor = (*cursorChat)(nil)
+var _ ownerwire.ChatCursorSource = (*cursorChat)(nil)
 
 func waitChatParams(t testing.TB, since string, chat int64) json.RawMessage {
 	t.Helper()
@@ -216,7 +215,7 @@ func TestAnExtendedWaitIsHandedTheChatPortsCursor(t *testing.T) {
 		t.Fatal("the plain decoder takes the extended result")
 	}
 	_, chats, srcs := svc.asked()
-	if !slices.Equal(chats, []int64{99}) || len(srcs) != 1 || srcs[0] != ownerchannel.ChatCursor(c) {
+	if !slices.Equal(chats, []int64{99}) || len(srcs) != 1 || srcs[0] != ownerwire.ChatCursorSource(c) {
 		t.Fatalf("the extended wait was asked %v with %v", chats, srcs)
 	}
 	if len(c.seen()) != 0 {
@@ -288,7 +287,7 @@ func (b *blockingChatWait) WaitPending(ctx context.Context, since string) (owner
 	return ownerwire.SeatWaitResult{Version: ownerwire.PendingVersion(nil), Cards: []ownerwire.SeatWaitCard{}}, nil
 }
 
-func (b *blockingChatWait) WaitPendingChat(ctx context.Context, since string, chat int64, src ownerchannel.ChatCursor) (ownerwire.SeatWaitResult, error) {
+func (b *blockingChatWait) WaitPendingChat(ctx context.Context, since string, chat int64, src ownerwire.ChatCursorSource) (ownerwire.SeatWaitResult, error) {
 	return b.WaitPending(ctx, since)
 }
 

@@ -1,0 +1,1 @@
++ polkit c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1 1 1 /etc/polkit-1/rules.d/50-ataniq.rules

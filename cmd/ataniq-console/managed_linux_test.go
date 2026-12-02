@@ -33,8 +33,13 @@ type fakeHome struct {
 
 func (f *fakeHome) addLead(project, display string, epoch uint64) {
 	id := clientapi.DirectoryTarget{Authority: f.authority, ProjectID: project, LeadRole: project + "/lead",
-		HomeGeneration: 1, Revision: 2, LaunchEpoch: epoch}
-	f.rows = append(f.rows, clientapi.DirectoryRow{DirectoryTarget: id, Target: id.ID(), Launched: epoch > 0, DisplayName: display})
+		Generation: 1, BindingID: "bind-" + project}
+	row := clientapi.DirectoryRow{DirectoryTarget: id, Target: id.ID(), DisplayName: display}
+	if epoch > 0 {
+		// A made-up intent: the console compares the launch, it never reads it.
+		row.Launch = &clientapi.DirectoryLaunch{Epoch: epoch, Intent: "5eed0f1a5eed0f1a5eed0f1a5eed0f1a"}
+	}
+	f.rows = append(f.rows, row)
 }
 
 func (f *fakeHome) dir() string {

@@ -60,6 +60,15 @@ func TestOwnerFilesCarryTheirConstraint(t *testing.T) {
 // The one exception is the scratch leads' chat (chat_*_linux.go and its
 // tests, behind the canary tag): it takes the wire's types of seat.chat from
 // ownerwire, and nothing else of internal/approval (see chatImportsAllowed).
+//
+// The other is the managed control gate (controlgate*_linux.go and its
+// tests) and the root admin service beside it (admin_*_linux.go and its
+// tests), which carry no tag on purpose (N6 6.1 item 5): they may import the
+// packages of controlGateImportsAllowed, their tests also those of
+// controlGateTestImportsAllowed, and nothing else of
+// internal/approval, so they never reach the service, the journal, the host
+// adapter or the stand-in for the door; the tag guard's check 7 holds the
+// same of the build.
 func TestNoUntaggedFileOfTheDaemonReachesTheOwnerChannel(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -86,9 +95,58 @@ func TestNoUntaggedFileOfTheDaemonReachesTheOwnerChannel(t *testing.T) {
 			if chatFile(name) && p == modulePath+"/internal/approval/ownerwire" {
 				continue
 			}
+			if (strings.HasPrefix(name, "controlgate") || strings.HasPrefix(name, "admin_")) && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
+				continue
+			}
 			if strings.HasPrefix(p, modulePath+"/internal/approval") {
 				t.Errorf("%s, which is built without the tag, imports %s", name, p)
 			}
+		}
+	}
+}
+
+// controlGateImportsAllowed are the packages under internal/approval that a
+// file of the managed control gate may import: the gate's handler, the
+// wire, the seat's authentication and list of keys, the verifier, the card
+// and the record words.
+var controlGateImportsAllowed = map[string]bool{
+	"internal/approval/gatehost":    true,
+	"internal/approval/ownerwire":   true,
+	"internal/approval/seatauth":    true,
+	"internal/approval/seatkeys":    true,
+	"internal/approval/credkind":    true,
+	"internal/approval/controlcard": true,
+	"internal/approval/record":      true,
+}
+
+// controlGateTestImportsAllowed are the packages under internal/approval
+// that only a test file of the managed control gate may import besides: the
+// software passkey.
+var controlGateTestImportsAllowed = map[string]bool{
+	"internal/approval/webauthntest": true,
+}
+
+// controlGateImportAllowed reports whether the control gate's file name may
+// import the package pkg (a path under the module).
+func controlGateImportAllowed(name, pkg string) bool {
+	return controlGateImportsAllowed[pkg] || (strings.HasSuffix(name, "_test.go") && controlGateTestImportsAllowed[pkg])
+}
+
+// TestControlGateTestOnlyImports: the software passkey is allowed in the
+// control gate's tests and in none of its other files.
+func TestControlGateTestOnlyImports(t *testing.T) {
+	for _, c := range []struct {
+		name, pkg string
+		want      bool
+	}{
+		{"controlgate_linux.go", "internal/approval/webauthntest", false},
+		{"controlgate_decide_linux.go", "internal/approval/webauthntest", false},
+		{"controlgate_e2e_linux_test.go", "internal/approval/webauthntest", true},
+		{"controlgate_linux.go", "internal/approval/seatauth", true},
+		{"controlgate_linux_test.go", "internal/approval/ownerchannel", false},
+	} {
+		if got := controlGateImportAllowed(c.name, c.pkg); got != c.want {
+			t.Errorf("%s importing %s: allowed %v, want %v", c.name, c.pkg, got, c.want)
 		}
 	}
 }

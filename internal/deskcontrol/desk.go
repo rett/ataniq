@@ -29,6 +29,9 @@ type Window struct {
 	AbsoluteDeadline time.Time
 	// Effects counts the operations that had an effect on a lead.
 	Effects int
+	// BreakGlass says root opened the window with [Desk.BreakGlass]; no
+	// owner's card did.
+	BreakGlass bool
 }
 
 // RequestInfo is a request that waits for a decision, with what a card is
@@ -65,6 +68,10 @@ type State struct {
 	Locked   bool
 	LockedBy string
 	BrakeOff bool
+	// LockGen names the lock the desk is under, while it is locked or
+	// without its brake: it rises each time a desk that was neither is locked
+	// or loses its brake, and [Desk.UnlockAt] lifts only the lock it names.
+	LockGen uint64
 	// Conn is the live control connection, valid when HasConn.
 	Conn       ConnID
 	HasConn    bool
@@ -80,20 +87,25 @@ type State struct {
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now     func() time.Time
-	rand    io.Reader
-	dir     Directory
-	sends   Sends
-	sink    func(Event)
-	endConn func(Principal, ConnID)
-	ops     []Op
-	lim     Limits
-	coder   *controlcard.Coder
+	now        func() time.Time
+	rand       io.Reader
+	dir        Directory
+	sends      Sends
+	sink       func(Event)
+	endConn    func(Principal, ConnID)
+	home       Home
+	admissions AdmissionLog
+	ops        []Op
+	lim        Limits
+	coder      *controlcard.Coder
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
 	after []func()
 	seq   uint64
+	// startLast and interruptLast are the last start request and the last
+	// admitted interrupt of each target, across every principal.
+	startLast, interruptLast map[Target]time.Time
 }
 
 type principal struct {
@@ -101,6 +113,9 @@ type principal struct {
 	locked   bool
 	lockedBy string
 	brakeOff bool
+	// lockGen is the last lock instance drawn for the principal: it rises
+	// when a desk neither locked nor without its brake becomes either.
+	lockGen uint64
 
 	conn *controlConn
 	// epoch is the last window epoch drawn for the principal. It only rises.
@@ -112,6 +127,14 @@ type principal struct {
 	requests  []time.Time // window requests, for the hourly cap
 	brakes    []time.Time // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
+
+	// ended says why each of the principal's last windows ended, by epoch, for
+	// the dispatch gate.
+	ended endedEpochs
+
+	stops []time.Time // admitted stops, for the per-minute cap
+	// cmds are the command IDs admitted for the principal, kept in memory.
+	cmds commands
 }
 
 type controlConn struct {
@@ -132,6 +155,16 @@ type window struct {
 	idle     time.Time
 	absolute time.Time
 	effects  int
+	// refusals are the times of the principal's counted refusals under this
+	// window, within the refusal span. A renewal carries them to the window
+	// that replaces this one; a close drops them with the window.
+	refusals []time.Time
+	// dropped says why each target that left the window left it, for the
+	// dispatch gate.
+	dropped map[Target]HoldReason
+	// breakGlass marks a window root opened with [Desk.BreakGlass]: it is
+	// never renewed.
+	breakGlass bool
 }
 
 type request struct {
@@ -159,6 +192,10 @@ func New(cfg Config) (*Desk, error) {
 		return nil, errNilDirectory
 	case cfg.EndConn == nil:
 		return nil, errNilEndConn
+	case cfg.Home == nil:
+		return nil, errNilHome
+	case cfg.Admissions == nil:
+		return nil, errNilAdmissions
 	}
 	lim, err := cfg.Limits.withDefaults()
 	if err != nil {
@@ -170,8 +207,8 @@ func New(cfg Config) (*Desk, error) {
 	}
 	return &Desk{
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
-		endConn: cfg.EndConn, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
-		pr: map[Principal]*principal{},
+		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
+		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
 	}, nil
 }
 
@@ -278,6 +315,7 @@ func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
 	if why == CloseConnection {
 		held = HoldConnectionEnded
 	}
+	ps.ended.put(w.epoch, held)
 	d.hold(ps.p, w.epoch, "", held)
 	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
 	return true
@@ -295,13 +333,17 @@ func (d *Desk) withdraw(ps *principal, why string) {
 
 // snapshot copies the window of ps.
 func (d *Desk) snapshot(ps *principal) *Window {
-	w := ps.window
-	if w == nil {
+	if ps.window == nil {
 		return nil
 	}
+	return copyWindow(ps.p, ps.window)
+}
+
+// copyWindow copies w, a window of p.
+func copyWindow(p Principal, w *window) *Window {
 	return &Window{
-		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
-		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects,
+		Principal: p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects, BreakGlass: w.breakGlass,
 	}
 }
 
@@ -328,7 +370,7 @@ func (d *Desk) State(p Principal) State {
 		return State{}
 	}
 	d.expire(ps)
-	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, Window: d.snapshot(ps)}
+	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, LockGen: ps.lockGen, Window: d.snapshot(ps)}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
 	}

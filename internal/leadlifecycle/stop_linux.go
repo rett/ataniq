@@ -8,12 +8,16 @@ import (
 	"strings"
 	"syscall"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
 
-// Stop stops the role and returns the registry's record of it afterwards.
+// Stop stops the role and returns the registry's record of it afterwards. This
+// describes the stop of a scratch registry; a managed registry (version 3) is
+// stopped through its dispatch index, by names and proofs of its own (see the
+// package documentation and stopManaged).
 //
 // It sets the desired state to stopped and asks the [Quiesce] (when there is
 // one) to stop delivering; a failure of that is recorded in the reason detail
@@ -97,19 +101,29 @@ import (
 //
 // A unit with exactly the role's current epoch and intent counts as the role's
 // own even when the intent was abandoned: that is a start that landed late.
-// So does a unit of ours with an older epoch, which is a start that landed
-// after a newer epoch had run (epochs only grow, so it cannot be newer work).
-// Reconcile never signals either, but Stop is the owner's order, and signals
-// them. A unit of a newer epoch, of the same epoch with another intent, or
-// that is not ours is never signalled.
+// So does a unit of ours with an older epoch, but only when its epoch and
+// intent are a recorded launch of the role whose outcome left a late landing
+// possible (pending or abandoned; see [leadregistry.Registry.LateStarts]): that
+// is a start that landed after a newer epoch had run. A unit of an older epoch
+// with an intent the registry never recorded, or one whose launch ended
+// launched, adopted or failed, is not the role's: it is shown unknown and
+// never signalled. Reconcile never signals either, but Stop is the owner's
+// order, and signals the ones above. A unit of a newer epoch, of the same
+// epoch with another intent, or that is not ours is never signalled.
 func (c *Controller) Stop(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
 		return leadregistry.Entry{}, err
 	}
 	defer unlock()
+	return c.stopLocked(ctx, role)
+}
 
+// stopLocked is the sequence of Stop for a role whose lock the caller holds:
+// for a lead, its coordinators, the lead, and the second listing.
+func (c *Controller) stopLocked(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
 	var first *CoordinatorsError
+	var err error
 	if role.Kind() == leadrole.KindLead {
 		if _, err := c.load(role); err != nil {
 			e, _ := c.reg.Get(role)
@@ -241,7 +255,7 @@ func (c *Controller) stopCoordinators(ctx context.Context, lead leadrole.Role, n
 				}
 			}
 		}
-		done, err := c.reg.CoordinatorStopped(co.Role, co.Epoch)
+		done, err := c.coordinatorDone(co)
 		if err != nil {
 			return nonEmpty(out), err
 		}
@@ -297,6 +311,9 @@ func nonEmpty(out *CoordinatorsError) *CoordinatorsError {
 // stopOne stops one role: the sequence of Stop for a role whose lock the
 // caller holds.
 func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregistry.Entry, error) {
+	if c.managed {
+		return c.stopManaged(ctx, role)
+	}
 	e, err := c.load(role)
 	if err != nil {
 		return e, err
@@ -312,7 +329,7 @@ func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregis
 	default:
 		if c.quiet != nil {
 			if qerr := c.quiet.Stop(ctx, role, e.Epoch); qerr != nil {
-				notes = append(notes, "quiesce failed: "+qerr.Error())
+				notes = append(notes, "quiesce failed")
 			}
 		}
 	}
@@ -341,7 +358,11 @@ func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregis
 	if !st.Loaded {
 		return c.stopAbsent(ctx, e, st, notes)
 	}
-	if !stopsAsOurs(st, e) {
+	ours, err := c.stopsAsOurs(st, e)
+	if err != nil {
+		return e, err
+	}
+	if !ours {
 		out := fmt.Errorf("%w: %w: %s", ErrUnitLoaded, ErrForeignUnit, describeLoaded(st))
 		e, serr := c.setUnknown(e, foreignCode(st), describeLoaded(st))
 		if serr != nil {
@@ -365,20 +386,27 @@ func (c *Controller) stopOne(ctx context.Context, role leadrole.Role) (leadregis
 // stopsAsOurs reports whether Stop may signal a loaded unit: it is ours and
 // either the unit the role's record names (the epoch and intent of the current
 // launch, and the recorded invocation if one is recorded), or a unit of an
-// older epoch. Epochs only grow, so a unit of ours with an older epoch is a
-// start request that landed late, after its intent was closed, and cannot be
-// newer work; Stop is the owner's order and ends it. A newer epoch, another
-// intent of the current epoch (an epoch the registry reused after a cut) and
-// another invocation of the current launch are not recognised. A pending
-// intent has been settled by now, so this needs no outcome.
-func stopsAsOurs(st leadunit.State, e leadregistry.Entry) bool {
-	if st.Loaded && st.Ours && st.Epoch < e.Epoch {
-		return true
+// older epoch whose epoch and intent are a recorded launch of the role whose
+// outcome left a late landing possible (the registry's late-start list). A
+// unit of an older epoch is not the role's because its epoch is older: epochs
+// are reused after a cut of the journal, and any process of the same user can
+// make a unit with such a description, so only an intent the registry
+// recorded is ours. A newer epoch, another intent of the current epoch (an
+// epoch the registry reused after a cut) and another invocation of the current
+// launch are not recognised. A pending intent has been settled by now, so this
+// needs no outcome. It reads the registry only for a unit of an older epoch.
+func (c *Controller) stopsAsOurs(st leadunit.State, e leadregistry.Entry) (bool, error) {
+	if olderEpoch := st.Epoch < e.Epoch; st.Loaded && st.Ours && olderEpoch {
+		late, err := c.reg.LateStarts(e.Role)
+		if err != nil {
+			return false, fmt.Errorf("leadlifecycle: %w", err)
+		}
+		return slices.Contains(late, assignment.LaunchID{Epoch: st.Epoch, Intent: st.Intent}), nil
 	}
 	if !matchesIntent(st, e.Intent) {
-		return false
+		return false, nil
 	}
-	return e.Unit.InvocationID == "" || e.Unit.InvocationID == st.InvocationID
+	return e.Unit.InvocationID == "" || e.Unit.InvocationID == st.InvocationID, nil
 }
 
 // stopAbsent finishes a stop for a unit that was not loaded when Stop looked:

@@ -1,0 +1,4 @@
+finding: UIDInDynamicRange: ataniq-w01 has user number 62000, in the range of systemd dynamic users (61184 to 65519)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

@@ -1,0 +1,2 @@
+- sshd ataniq-desk-owner maxsessions 1
++ sshd ataniq-desk-owner maxsessions 10

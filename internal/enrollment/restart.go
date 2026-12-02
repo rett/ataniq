@@ -82,13 +82,13 @@ func StartRestart(ctx context.Context, root LedgerStore, b Binding, client check
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
-	return start(ctx, root, b, client, session, fault, &r)
+	return start(ctx, root, b, client, session, fault, &r, nil)
 }
 
 // Restarted returns what the startup did. It is zero after an ordinary claim.
 func (s *Store) Restarted() Restarted {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	return Restarted{Resumed: s.resumed.clone(), Reclaim: s.reclaimed}
 }
 
@@ -123,7 +123,11 @@ func launchOK(h checkpoint.LaunchHead) bool {
 // validate applies the witness's identifier grammar before anything is sent
 // or locked: 1 to 128 bytes of printable ASCII without a space, so nothing
 // the home chooses can end a line the owner reads or start an escape sequence.
-func (r Restart) validate() error {
+func (r Restart) validate() error { return r.validateFor(false) }
+
+// validateFor is validate for a home that keeps a launch log. A zero Launch is
+// then allowed, and means the log's head, which the store fills in.
+func (r Restart) validateFor(launchLog bool) error {
 	bad := func(what string) error { return refuse(InvalidRestart, errors.New(what)) }
 	switch {
 	case !identifierOK(r.BootID):
@@ -132,7 +136,7 @@ func (r Restart) validate() error {
 		return bad("invocation identifier")
 	case r.Process.PID == 0:
 		return bad("process ID")
-	case !launchOK(r.Launch):
+	case !launchOK(r.Launch) && !(launchLog && r.Launch == checkpoint.LaunchHead{}):
 		return bad("launch log head")
 	case r.Freshness < 0:
 		return bad("freshness bound")
@@ -183,11 +187,18 @@ func rootDigest(i Identity) string {
 // It renews nothing unless that key is the current session, and reports L, the
 // remaining lease, the policy and the hold from the witness's signed view.
 func (s *Store) sessionInfo(ctx context.Context) (checkpoint.SlotInfo, checkpoint.View, error) {
+	return s.sessionRead(ctx, checkpoint.ReadRequest{Slot: s.b.Slot, Challenge: id()})
+}
+
+// sessionRead is sessionInfo for a challenge the caller chose.
+func (s *Store) sessionRead(ctx context.Context, q checkpoint.ReadRequest) (checkpoint.SlotInfo, checkpoint.View, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.SlotInfo{}, checkpoint.View{}, err
+	}
 	sc, ok := s.client.(checkpoint.SessionClient)
 	if !ok {
 		return checkpoint.SlotInfo{}, checkpoint.View{}, refuse(Unknown, errors.New("witness client cannot read the session lease"))
 	}
-	q := checkpoint.ReadRequest{Slot: s.b.Slot, Challenge: id()}
 	v, err := sc.SessionRead(ctx, q)
 	if err != nil {
 		return checkpoint.SlotInfo{}, v, sessionReadError(ctx, err)
@@ -230,6 +241,9 @@ func (s *Store) leaseInfo(ctx context.Context) (checkpoint.SlotInfo, error) {
 // still the current one and its stored proof verifies at the witness. Nothing
 // else makes the stage safe to submit, so any other state is the owner's.
 func (s *Store) resume(ctx context.Context, p staged, q checkpoint.Advance, v checkpoint.View) error {
+	if err := s.needLane(); err != nil {
+		return err
+	}
 	if v.Current != q.Expected {
 		return refuse(StageOtherSession, checkpoint.ErrStale)
 	}
@@ -254,6 +268,9 @@ func (s *Store) resume(ctx context.Context, p staged, q checkpoint.Advance, v ch
 // claim takes a free session. A restarting home also records its boot and its
 // launch head in the claim.
 func (s *Store) claim(ctx context.Context, v checkpoint.View) (checkpoint.State, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.State{}, err
+	}
 	q := checkpoint.Claim{Mutation: checkpoint.Mutation{ID: id(), Expected: v.Current}, NewSessionPublicKey: s.session.Public().(ed25519.PublicKey)}
 	if s.restart != nil {
 		head := s.restart.Launch
@@ -274,6 +291,9 @@ func (s *Store) claim(ctx context.Context, v checkpoint.View) (checkpoint.State,
 // minute, sends at most one reclaim a minute and gives the owner the case after
 // fifteen minutes: another process is renewing, so suspect a copy.
 func (s *Store) reclaim(ctx context.Context, head assignment.Checkpoint) (checkpoint.State, error) {
+	if err := s.needLane(); err != nil {
+		return checkpoint.State{}, err
+	}
 	sc, ok := s.client.(checkpoint.SessionClient)
 	if !ok {
 		return checkpoint.State{}, refuse(Unknown, errors.New("witness client cannot reclaim"))
@@ -377,6 +397,20 @@ var actions = map[Reason]string{
 	Fork:               "the home and the witness have forked: keep the old root as evidence and reconcile with the owner record",
 	IdentityMismatch:   "the root is not the enrolled one: this may be a copy; keep it as evidence",
 	Retired:            "this identity is retired: enroll afresh in a new empty root",
+
+	// The launch log's refusals are all the owner's. Keep the state root, the
+	// binding directory and the registry as they are, compare launches.head with
+	// the log and the registry, and reconcile; never edit either file by hand.
+	LaunchLogCorrupt:  launchOwnerStep("the launch log does not replay"),
+	LaunchLogBehind:   launchOwnerStep("the launch log is behind its head file: a backup of the state root was restored"),
+	LaunchLogAhead:    launchOwnerStep("the launch log is ahead of its head file by more than one record"),
+	LaunchLogFork:     launchOwnerStep("the launch log and its head file name different histories"),
+	LaunchHeadMissing: launchOwnerStep("the head file is absent from the binding directory, though the log holds records"),
+	LaunchLogMissing:  launchOwnerStep("the head file is present and the launch log is absent from the state root"),
+}
+
+func launchOwnerStep(what string) string {
+	return what + ": keep the state root, the binding directory and the registry as evidence, compare launches.head with the launch log and the registry, and reconcile; never edit either file by hand"
 }
 
 // Action is the owner's next step for a refusal that keeps the home down, or ""

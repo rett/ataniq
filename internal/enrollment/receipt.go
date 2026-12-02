@@ -27,8 +27,8 @@ func (r *AdvanceReceipt) clone() *AdvanceReceipt {
 // LastReceipt returns the latest retained advance, or nil before the first one.
 // Stores advanced by versions predating receipt retention can also have no copy.
 func (s *Store) LastReceipt() (*AdvanceReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lock()
+	defer s.unlock()
 	if s.files == nil || s.stopped {
 		return nil, refuse(Closed, nil)
 	}

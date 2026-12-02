@@ -60,7 +60,7 @@ func (d *Desk) validTargets(refs []TargetRef) bool {
 		return false
 	}
 	for i, r := range refs {
-		if !validID(string(r.Target), false) || !validID(string(r.Launch), true) {
+		if !validTarget(r.Target) || !validLaunch(r.Launch, true) {
 			return false
 		}
 		for _, o := range refs[:i] {
@@ -269,6 +269,7 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		if old == nil || old.epoch != r.epoch || old.conn != r.conn {
 			return fail(VoidWindow)
 		}
+		w.refusals = old.refusals
 		// A target the window holds stays at the launch the window holds it
 		// at; the directory alone is not enough.
 		for _, t := range r.targets {
@@ -280,6 +281,7 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		ps.epoch++
 		w.epoch = ps.epoch
 		ps.window = w
+		ps.ended.put(old.epoch, HoldWindowRenewed)
 		d.hold(ps.p, old.epoch, "", HoldWindowRenewed)
 		d.emit(Event{Kind: EventRenewed, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch, Reason: strconv.FormatUint(old.epoch, 10)})
 	}
@@ -387,4 +389,26 @@ func (d *Desk) CloseFromSeat(p Principal) {
 	d.expire(ps)
 	d.closeWindow(ps, CloseSeat)
 	d.withdraw(ps, string(CloseSeat))
+}
+
+// CloseFromSeatAt is "close window" from the seat for the window the seat
+// read at epoch: as [Desk.CloseFromSeat] when the window open now is at that
+// epoch, compared and closed in one step under the mutex. When no window is
+// open, or the one open is at another epoch (a renewal replaced it, or it
+// closed and another opened), it changes nothing and returns
+// [ErrWindowChanged].
+func (d *Desk) CloseFromSeatAt(p Principal, epoch uint64) error {
+	d.lock()
+	defer d.unlock()
+	ps := d.pr[p]
+	if ps == nil {
+		return ErrWindowChanged
+	}
+	d.expire(ps)
+	if ps.window == nil || epoch == 0 || ps.window.epoch != epoch {
+		return ErrWindowChanged
+	}
+	d.closeWindow(ps, CloseSeat)
+	d.withdraw(ps, string(CloseSeat))
+	return nil
 }

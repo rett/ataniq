@@ -356,7 +356,7 @@ func TestCoverageHitsClearComplete(t *testing.T) {
 		KindUnreadable: false, KindUnitLink: false, KindIncomplete: false, KindPolicy: false,
 		"some-new-kind": false,
 		KindBinary:      true, KindTool: true, KindCredential: true, KindEnv: true, KindProcess: true,
-		KindUnit: true, KindPort: true, KindPackage: true, KindNFT: true,
+		KindUnit: true, KindPort: true, KindPackage: true, KindNFT: true, KindTaggedBinary: true,
 	} {
 		c := newFixture(t).checker(testLists())
 		c.hit(kind, "/x", "")

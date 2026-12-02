@@ -3,7 +3,7 @@
 // of a control-group boundary on the unified hierarchy and its populated flag,
 // the parser for the key=value output of "systemctl show", the check for a
 // pending job, the parse of a StartTransientUnit reply into a job number, and
-// a bounded command call with a fixed environment for the user manager.
+// a bounded command call with a fixed environment for the user manager, which can also hand open files to the command as its descriptors 3 and up (RunFiles).
 //
 // What it does not prove. A boundary identity is the device, inode and owner of
 // a cgroup directory; it says the directory is the same one as before, not that

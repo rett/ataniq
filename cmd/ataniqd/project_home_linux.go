@@ -38,6 +38,12 @@ func (a *app) projectHomeCmd(args []string) int {
 	if result.PriorForeignHome != "" {
 		fmt.Fprintf(a.stderr, "warning: project %s previously recorded foreign home_authority=%s on this executor\n", project, result.PriorForeignHome)
 	}
+	if errors.Is(err, leadregistry.ErrCrossMode) {
+		// A managed registry (version 3) was refused before anything was
+		// written: a managed project's home is enrolled at the home.
+		fmt.Fprintln(a.stderr, "ataniqd project-home: this state directory holds a managed registry (version 3): a managed project is enrolled at its home, not here")
+		return leaddaemon.ExitConfig
+	}
 	if err != nil {
 		fmt.Fprintln(a.stderr, "ataniqd project-home:", leaddaemon.SafeText(err.Error()))
 		if errors.Is(err, leadregistry.ErrInvalidHome) {

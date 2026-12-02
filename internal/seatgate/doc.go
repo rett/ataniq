@@ -105,6 +105,12 @@
 // nothing of it ran; a request already taken is served, and one still unread
 // when the connection is closed gets no answer, as after any cut connection.
 //
+// [ServerConfig].Presence, when set, is told who is connected: once with up
+// true when a connection's hello is answered, and once with up false when that
+// connection ends, for whatever reason; a connection whose handshake or hello
+// failed is never told. It runs in the connection's goroutine and must return
+// quickly. The daemon uses it to know whether a seat is reachable now.
+//
 // A handler that ignores its context keeps its places, on its connection and
 // among the 128, until it returns, even when its connection has gone; so a
 // peer that reconnects cannot start more handlers than that.

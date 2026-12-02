@@ -408,13 +408,17 @@ func TestStopQuiesce(t *testing.T) {
 		r := newRig(t)
 		role := r.define("alpha")
 		r.mustStart(role)
-		r.quiet.err = errors.New("delivery side timed out")
+		r.quiet.err = errors.New("delivery side timed out: " + heldMarker)
 		_, err := r.stop(role)
 		noErr(t, err)
 		e := r.expectState(role, leadregistry.StateStopped, "stopped")
-		if !strings.Contains(e.Shown.Reason.Detail, "quiesce failed: delivery side timed out") {
+		if !strings.Contains(e.Shown.Reason.Detail, "quiesce failed") {
 			t.Fatalf("detail %q", e.Shown.Reason.Detail)
 		}
+		if strings.Contains(e.Shown.Reason.Detail, heldMarker) {
+			t.Fatalf("detail %q holds the marker", e.Shown.Reason.Detail)
+		}
+		journalHolds(t, r.dir, heldMarker)
 	})
 	t.Run("it is not asked about a role that is stopped", func(t *testing.T) {
 		r := newRig(t)

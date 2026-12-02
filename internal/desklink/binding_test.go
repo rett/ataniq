@@ -91,4 +91,7 @@ func TestCF01(t *testing.T) {
 			t.Fatal("revoked handshake yielded an attached peer")
 		}
 	})
+	for _, c := range revokeDeviceCases {
+		t.Run(c.name, c.run)
+	}
 }

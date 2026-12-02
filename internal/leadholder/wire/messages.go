@@ -123,13 +123,23 @@ func (c Colors) validate() error {
 // The holder therefore never judges the version by [DecodeHello] alone: when
 // that fails, or returns another version, it asks [HelloVersion] and, for a
 // version that is not [ProtocolVersion], refuses with [ReasonRefusedVersion].
+//
+// Bind is optional: the [AttachBinding] of a bound viewer ticket, which only
+// the daemon presents to a managed holder. A managed holder takes only bound
+// viewer tickets and compares the Hello's binding with the ticket's before it
+// claims a slot; the binding is the daemon's assertion, which the holder
+// compares but cannot verify. A scratch holder refuses a Hello with a binding.
+// A present "bind": null is refused. A Hello without it is written byte for
+// byte as before and [ProtocolVersion] is unchanged. Its desk connection hash
+// never goes into a log.
 type Hello struct {
-	Version int    `json:"version" wire:"required"`
-	Ticket  string `json:"ticket" wire:"required"`
-	Name    string `json:"name"`
-	Columns int    `json:"columns"`
-	Rows    int    `json:"rows"`
-	Colors  Colors `json:"colors"`
+	Version int            `json:"version" wire:"required"`
+	Ticket  string         `json:"ticket" wire:"required"`
+	Bind    *AttachBinding `json:"bind,omitempty"`
+	Name    string         `json:"name"`
+	Columns int            `json:"columns"`
+	Rows    int            `json:"rows"`
+	Colors  Colors         `json:"colors"`
 }
 
 func (h *Hello) validate() error {
@@ -138,6 +148,11 @@ func (h *Hello) validate() error {
 	}
 	if err := CheckTicket(h.Ticket); err != nil {
 		return err
+	}
+	if h.Bind != nil {
+		if err := h.Bind.validate(); err != nil {
+			return err
+		}
 	}
 	if err := checkText("name", h.Name, 1, MaxClientName, false); err != nil {
 		return err
@@ -154,10 +169,14 @@ func (h *Hello) validate() error {
 // EncodeHello returns the payload of a Hello frame.
 func EncodeHello(h Hello) ([]byte, error) { return encodeMessage(TypeHello, &h) }
 
-// DecodeHello decodes and validates the payload of a Hello frame.
+// DecodeHello decodes and validates the payload of a Hello frame. A present
+// "bind": null is refused.
 func DecodeHello(payload []byte) (Hello, error) {
 	var h Hello
 	err := decodeMessage(&h, payload)
+	if err == nil {
+		err = checkBind(h.Bind, hasMember(payload, "bind"))
+	}
 	return pick(h, err)
 }
 

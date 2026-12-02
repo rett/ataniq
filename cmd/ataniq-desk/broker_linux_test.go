@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,12 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/clientapi"
 	"ataniq/internal/peercred"
 
 	"golang.org/x/sys/unix"
 )
-
-func realPeers() peercred.Reader { return peercred.New() }
 
 func init() {
 	// The real hardening, then what is left: the dumpable flag and the
@@ -126,20 +126,23 @@ func init() {
 		}
 	})
 
-	n4Case("DaemonUIDChecked", func(t *testing.T) {
-		me := uint32(os.Getuid())
+	// The socket's own peer credentials are those of whoever called listen:
+	// the system manager, root. A listener that is not root's is refused
+	// before the greeting is even read, the daemon's own user included (a
+	// socket the daemon made is not the layout's).
+	n4Case("SocketMadeByRoot", func(t *testing.T) {
 		c := conf{socket: "/x/desk.sock", uid: 4242}
-		// A fake reader over net.Pipe: the wrong user gets no byte, and the
-		// connection is closed.
 		for _, tc := range []struct {
 			name string
 			fake *peercred.Fake
-			ok   bool
+			want error
 		}{
-			{"right user", &peercred.Fake{Cred: peercred.Cred{UID: 4242}}, true},
-			{"other user", &peercred.Fake{Cred: peercred.Cred{UID: 4243}}, false},
-			{"root", &peercred.Fake{Cred: peercred.Cred{UID: 0}}, false},
-			{"unreadable", &peercred.Fake{Err: peercred.ErrNoPidfd}, false},
+			{"the daemon's user", &peercred.Fake{Cred: peercred.Cred{UID: 4242}}, errNotSystemSocket},
+			{"other user", &peercred.Fake{Cred: peercred.Cred{UID: 4243}}, errNotSystemSocket},
+			{"unreadable", &peercred.Fake{Err: peercred.ErrNoPidfd}, peercred.ErrNoPidfd},
+			// Root's, but over a connection that is not a unix one: no
+			// greeting can be read from it.
+			{"root over a pipe", &peercred.Fake{Cred: peercred.Cred{UID: 0}}, peercred.ErrNotUnix},
 		} {
 			ours, theirs := net.Pipe()
 			got := make(chan []byte, 1)
@@ -148,48 +151,128 @@ func init() {
 				n, _ := theirs.Read(b)
 				got <- b[:n]
 			}()
-			conn, err := connectDaemon(func(string) (net.Conn, error) { return ours, nil }, tc.fake, c)
-			if tc.ok != (err == nil) {
-				t.Fatalf("%s: err = %v", tc.name, err)
-			}
-			if tc.ok {
-				conn.Close()
+			if conn, err := connectDaemon(func(string) (net.Conn, error) { return ours, nil }, tc.fake, c); !errors.Is(err, tc.want) {
+				if conn != nil {
+					conn.Close()
+				}
+				t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
 			}
 			if b := <-got; len(b) != 0 {
 				t.Errorf("%s: %d bytes reached the daemon", tc.name, len(b))
 			}
-			if !tc.ok {
-				if _, werr := ours.Write([]byte("x")); werr == nil {
-					t.Errorf("%s: the connection was left open", tc.name)
-				}
+			if _, werr := ours.Write([]byte("x")); werr == nil {
+				t.Errorf("%s: the connection was left open", tc.name)
 			}
 		}
-		if _, err := connectDaemon(func(string) (net.Conn, error) { return nil, errors.New("down") }, &peercred.Fake{}, c); err == nil {
+		if _, err := connectDaemon(func(string) (net.Conn, error) { return nil, errors.New("down") }, rootSocket(), c); err == nil {
 			t.Error("a failed dial was accepted")
 		}
-		// A connection that is not a unix one has no credentials: refused by
-		// the real reader.
-		ours, theirs := net.Pipe()
-		defer theirs.Close()
-		if _, err := connectDaemon(func(string) (net.Conn, error) { return ours, nil }, peercred.New(), c); !errors.Is(err, peercred.ErrNotUnix) {
-			t.Errorf("net.Pipe with the real reader: %v", err)
-		}
-		// The real reader over a real socket: the stub runs as this user.
+		// The real reader over a real socket that this user made, greeting
+		// and all: refused, because its listener is not root's. Run as root,
+		// the listener is root's and the same socket is the admitted case.
+		me := uint32(os.Getuid())
 		stub := newDaemonStub(t)
 		conn, err := connectDaemon(dialUnix, peercred.New(), conf{socket: stub.path, uid: me})
-		if err != nil {
-			t.Fatalf("own user: %v", err)
+		if conn != nil {
+			defer conn.Close()
 		}
-		conn.Close()
-		if _, err := connectDaemon(dialUnix, peercred.New(), conf{socket: stub.path, uid: me + 1}); !errors.Is(err, errNotDaemon) {
-			t.Fatalf("other user: %v", err)
+		if me == 0 {
+			if err != nil || conn == nil {
+				t.Fatalf("a socket root made, with root's greeting: %v", err)
+			}
+			return
+		}
+		if !errors.Is(err, errNotSystemSocket) {
+			t.Fatalf("a socket this user made: %v", err)
 		}
 		time.Sleep(20 * time.Millisecond)
 		if b := stub.received(); len(b) != 0 {
 			t.Fatalf("%d bytes reached the stub", len(b))
 		}
+	})
+
+	// The daemon proves itself by its first frame: the greeting, sent with
+	// its kernel-checked credentials. The broker writes nothing before it
+	// has it from the daemon's user.
+	n4Case("DaemonUIDChecked", func(t *testing.T) {
+		me := uint32(os.Getuid())
+		if daemonGreeting != clientapi.DeskGreeting {
+			t.Fatalf("the broker waits for %q, the daemon sends %q", daemonGreeting, clientapi.DeskGreeting)
+		}
+		greet := func(c *net.UnixConn) error { return peercred.SendCredentials(c, []byte(daemonGreeting)) }
+		old := greetingTimeout
+		greetingTimeout = 200 * time.Millisecond
+		t.Cleanup(func() { greetingTimeout = old })
+		for _, tc := range []struct {
+			name   string
+			uid    uint32
+			daemon func(c *net.UnixConn) error // what the daemon's end does first
+			want   error                       // nil: admitted
+		}{
+			{"greeting from the daemon's user", me, greet, nil},
+			{"greeting from another user", me + 1, greet, errNotDaemon},
+			// Written before the broker turned SO_PASSCRED on: no
+			// credentials came with it.
+			{"greeting without credentials", me, func(c *net.UnixConn) error {
+				_, err := c.Write([]byte(daemonGreeting))
+				return err
+			}, peercred.ErrNoSenderCredentials},
+			{"greeting after a byte", me, func(c *net.UnixConn) error {
+				if err := peercred.SendCredentials(c, []byte("x")); err != nil {
+					return err
+				}
+				return greet(c)
+			}, errNoGreeting},
+			{"another first frame", me, func(c *net.UnixConn) error {
+				return peercred.SendCredentials(c, []byte(strings.Repeat("y", len(daemonGreeting))))
+			}, errNoGreeting},
+			{"greeting cut short", me, func(c *net.UnixConn) error {
+				if err := peercred.SendCredentials(c, []byte(daemonGreeting[:10])); err != nil {
+					return err
+				}
+				return c.CloseWrite()
+			}, nil},
+			{"no greeting", me, func(*net.UnixConn) error { return nil }, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				daemon, broker := socketPair(t)
+				if err := tc.daemon(daemon); err != nil {
+					t.Fatal(err)
+				}
+				conn, err := connectDaemon(func(string) (net.Conn, error) { return broker, nil }, rootSocket(), conf{socket: "/x/desk.sock", uid: tc.uid})
+				admitted := strings.HasPrefix(tc.name, "greeting from the daemon's")
+				switch {
+				case admitted && err != nil:
+					t.Fatalf("refused: %v", err)
+				case !admitted && err == nil:
+					conn.Close()
+					t.Fatal("admitted")
+				case !admitted && tc.want != nil && !errors.Is(err, tc.want):
+					t.Fatalf("err = %v, want %v", err, tc.want)
+				}
+				if admitted {
+					// Nothing was sent, and the stream after the
+					// greeting is left for the session.
+					daemon.Write([]byte("z"))
+					conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+					b := make([]byte, 4)
+					if n, err := conn.Read(b); err != nil || string(b[:n]) != "z" {
+						t.Fatalf("after the greeting: %q, %v", b[:n], err)
+					}
+					conn.Close()
+				}
+				// The broker's end is closed, with nothing written (a
+				// reset when it left the daemon's bytes unread).
+				daemon.SetReadDeadline(time.Now().Add(5 * time.Second))
+				if n, err := daemon.Read(make([]byte, 64)); n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
+					t.Fatalf("the daemon's end read %d bytes, %v", n, err)
+				}
+			})
+		}
+
 		// Through run: a wrong daemon user ends before the session, and the
 		// terminal's screen was never taken over.
+		stub := newDaemonStub(t)
 		master, slave := openPty(t)
 		out := newSink(master)
 		d, errs, steps := testDeps(t, slave, slave, stub, me+1)
@@ -198,6 +281,9 @@ func init() {
 		}
 		if got := strings.Join(*steps, ","); got != "dumpable,env,terminal,config,connect" {
 			t.Fatalf("steps = %s", got)
+		}
+		if !strings.Contains(errs.String(), errNotDaemon.Error()) {
+			t.Fatalf("reason = %q", errs.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 		if s := out.String(); strings.Contains(s, "\x1b[?1049h") {

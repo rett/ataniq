@@ -27,8 +27,10 @@ queries and updating its emulator.
 
 Three commands take part:
 
-- `ataniq-holder`, the holder. It refuses to run without `--scratch`; a build
-  with the `ataniq_canary` tag has a second mode, `--canary`, in place of it
+- `ataniq-holder`, the holder. It refuses to run without `--scratch`, except
+  for the one other command line it reads, `--managed --launch-dir DIR`, which
+  every build refuses (see [Managed mode](#managed-mode)); a build with the
+  `ataniq_canary` tag has a second mode, `--canary`, in place of `--scratch`
   (see [the canary slice guide](canary-slice.md)). In that mode only,
   `--record-dir DIR` records the agent's screens, window titles and OSC 7501
   payloads, raw, for the owner who makes fixtures by hand; DIR must be the
@@ -329,6 +331,78 @@ With its default folders, `ataniqd` uses `$XDG_STATE_HOME/ataniq` and
 folders lie inside them. Neither command uses the other's files: `ataniqd`
 reads nothing under `scratch`, and the `daemon.lock` and `control.sock` above
 are not its lock and not its socket.
+
+## Managed mode
+
+`ataniq-holder --managed --launch-dir DIR` is the command line the root
+launcher builds for the holder unit of a managed launch: exactly those three
+arguments, in that order, with the launch folder `DIR` as the working
+directory. No `--role`, `--epoch` or other flag goes with it, because the
+launch it serves comes from the record in `DIR`, never from a flag. Anything
+else with `--managed` (a fourth argument, `--` and a command, `--scratch`,
+`--canary`, `--record-dir`, `--inject`, `--daemon-lock`, `--managed=true`,
+`--launch-dir=DIR`) is refused as `managed-usage`, exit 2, and the refusal names
+no argument.
+
+`DIR` must be below the host layout's run folder of the instances, as
+`INSTANCE/holder/STEM`: `INSTANCE` is 16 lower-case hex digits and `STEM` is
+`ataniq-m2-` and 32 lower-case hex digits (the holder unit's name without
+`-holder.service`). Otherwise the holder refuses as `launch-dir`. Every host
+path comes from `internal/hostlayout`; none is written in the holder.
+
+After that place check the holder reads, in this order and with nothing
+written, opened for writing or started, the installed managed activation record
+(through `internal/activation`), the launcher's instance file for the instance,
+the launch record copy in `DIR` and the executables of the sandbox. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
+names the check and the rule and never a path, a key or a file's content, and a
+command line with two faults reports the first.
+
+- `activation-off`, `activation-invalid`: no record is installed, or the
+  installed one does not verify. `activation-mismatch`: its phase does not
+  allow a start.
+- `instance-file`: the launcher's instance file `INSTANCE.conf`, in the host
+  layout's folder of the launcher's instances, breaks a rule. It pins the home
+  key, the log, the instance authority and its incarnation for the launcher,
+  and the holder reads it with the launcher's rules: every folder on the way
+  and the file owned by root and not writable by group or others, the file
+  regular, with one link, mode 0644 or stricter, within 64 KiB, and written in
+  the launcher's form (seven keys, each once). The holder's user must be able
+  to read it, so the install makes it mode 0644, not 0600.
+- `launch-record`: the launch folder or `launch.record` in it breaks a rule,
+  or the record does not pass the launcher's own start check
+  (`launchrec.VerifyForStart`), against the home key, log and instance of the
+  instance file, this boot (`/proc/sys/kernel/random/boot_id`) and the boot
+  clock. The reason word is the check's: `bad-signature`, `foreign-log`,
+  `foreign-instance`, `other-boot`, `expired`, `name-mismatch`,
+  `decision-missing` or `malformed`. The folder must be owned by root with no
+  group or other write bit, and the record copy a regular file of root, in the
+  holder's own group, mode 0440, with one link and at most one record and its
+  line feed.
+- `binding-mismatch`: the folder's name is not the verified record's holder
+  unit (without `-holder.service`), or its instance folder is not the first 16
+  hex digits of the record's authority.
+- `activation-mismatch`: the installed record is not for the record's
+  instance, does not list its home and project, or is not the record the launch
+  record's `activation_digest` names.
+- `executable`, `build-mismatch`: the probe or the hook executable, in the host
+  layout's library folder, breaks a rule of the trust root (every folder on
+  the way and the file owned by root and not writable by group or others, the
+  file regular and with no setuid or setgid bit), or does not hash (SHA-256) to
+  the activation record's build for it. The probe is read first.
+
+No build starts a managed lead yet: there is no release path (no release
+descriptor, no signed go, no per-launch secret delivered to a holder). So when
+every check has passed the managed mode ends in a refusal in every build,
+`managed-not-ready`, exit 2, after one line on stderr that names the launch the
+record serves (its role, role epoch and the first 6 hex digits of its intent,
+nothing secret). It takes no role lock, writes no state file or event
+log, makes no socket, opens no session, runs no sandbox start sequence and
+starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
+it reads anything (`managed-tag`).
+
+Not in this version: the state file and event log of a managed holder, the
+delivery of the per-launch secret and the service that needs it, the release
+descriptor and the go, the workload starter's frames, and a dev-local release.
 
 ## Input rules
 

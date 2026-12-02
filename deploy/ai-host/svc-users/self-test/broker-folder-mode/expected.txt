@@ -1,0 +1,4 @@
+finding: BrokerFolderMode: /run/ataniq-launcher-sock has mode 755, not 0750
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

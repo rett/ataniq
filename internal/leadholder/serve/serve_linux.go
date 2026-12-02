@@ -25,6 +25,18 @@
 // The check separates the daemon from a process that merely runs as the same
 // user and has not set that up; it does not separate it from one that has.
 //
+// A managed holder ([Config.Enrolled]) has another rule, and the lock file and
+// the same-user allowance do not exist in it. Its two sockets are made in the
+// launcher's ctl/ folder (owned by the holder user, group of the daemon, mode
+// 02750) inside the root-owned launch folder, at mode 0660. Its one peer is the
+// enrolled daemon: the UID and the exact cgroup come from the root-written peer
+// file of the launch folder ([wire.EnrolledPeer]), which is read once, at New.
+// Before a byte is read, and before a slot or a ticket is taken, every
+// connection of either socket is read through [peercred], and a peer with the
+// holder's own UID, another UID or another cgroup is refused. The cgroup is
+// compared as read in the holder's cgroup namespace, and the launcher writes
+// it as root reads it, so the two must be the same view.
+//
 // # Attach connections
 //
 // A connection's first frame is a Hello with a ticket that the daemon
@@ -33,6 +45,19 @@
 // expires. There is at most one writer and one viewer, and at most four
 // connections in handshake. After the Welcome the client gets a snapshot of
 // the emulator at a snapshot point, then Output frames from that position on.
+// A managed holder takes only bound viewer tickets and has no writer: the
+// Hello carries the ticket's binding (the desk connection hash the daemon
+// asserts, and the launch), which is compared, with the launch against the
+// holder's own, before a slot, a Welcome or a snapshot; the hash is never
+// logged. A scratch holder refuses a binding.
+//
+// The enrolled daemon can fence a revoked viewer with a drain request naming
+// desk connections: the holder fences them, voids their tickets, takes out
+// their viewers (attached or half open), closes those connections and
+// answers with a receipt only after the viewers' senders have returned. A
+// ticket for a fenced connection is refused when it is registered and when it
+// is presented, before a slot, a Welcome or a snapshot. A scratch holder
+// answers a drain bad-request.
 //
 // A snapshot point is the end of a PTY chunk (or the gap between two) where
 // the emulator's parser is at ground. With mode 2026 set the service waits
@@ -127,6 +152,7 @@ import (
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/peercred"
 	"ataniq/internal/terminalconsole/sessionpane"
 )
 
@@ -146,6 +172,9 @@ const (
 	MaxHandshakes = 4
 	// MaxTickets is the most tickets that wait for their Hello.
 	MaxTickets = 4
+	// MaxFenced is the most desk connections a managed holder keeps fenced
+	// after drains; a full fence drops its oldest.
+	MaxFenced = 64
 
 	DefaultTicketLifetime   = 30 * time.Second
 	DefaultCheckInterval    = 5 * time.Second
@@ -175,15 +204,27 @@ type PeerCred struct {
 	PID int
 }
 
-// Config describes one service. Session, Dir, Lead, Epoch, Runtime, Log and
-// DaemonLock are required; a zero timing or limit takes its default, and the
-// functions at the end are for tests.
+// Config describes one service. Session, Lead, Epoch, Runtime and Log are
+// required, and so are Dir and DaemonLock for a scratch holder or Enrolled and
+// LaunchAuth for a managed one; a zero timing or limit takes its default, and
+// the functions at the end are for tests.
+//
+// A managed holder (Enrolled set) makes its sockets in the ctl/ folder of the
+// launcher's launch folder at mode 0660, and its one peer is the daemon that
+// the launch folder's root-written peer file names, by UID and by the exact
+// cgroup of its unit, read through [peercred] before a byte is read. The
+// cgroup is compared as read in the holder's cgroup namespace, which must be
+// the one the launcher wrote it from. A peer with the holder's own UID is
+// refused: the same-user lock-file allowance (DaemonLock) is the scratch rule
+// only, and a managed holder has neither it nor a Dir, and always runs the
+// authenticated exchange of LaunchAuth.
 type Config struct {
 	// Session is the hosted session. The service takes its one subscriber
 	// slot. It never closes the session.
 	Session *session.Session
-	// Dir is the runtime folder: a directory (never a symlink) of this user
-	// with mode 0700. The sockets are made in it.
+	// Dir is the runtime folder of a scratch holder: a directory (never a
+	// symlink) of this user with mode 0700. The sockets are made in it. A
+	// managed holder has none.
 	Dir string
 	// Lead is the role name, Epoch the holder's epoch (never 0), Runtime and
 	// RuntimeVersion what Welcome and status report.
@@ -194,8 +235,18 @@ type Config struct {
 	// Log is the event log. The service never closes it.
 	Log *eventlog.Log
 	// DaemonLock is the path of the daemon's lock file: the control socket
-	// accepts the process whose pid it holds while it is locked.
+	// accepts the process whose pid it holds while it is locked. A managed
+	// holder has none.
 	DaemonLock string
+
+	// Enrolled makes the holder a managed holder: its sockets are in the
+	// launcher's ctl/ folder and their one peer is the daemon the root-written
+	// peer file names. It takes only bound viewer tickets and never has a
+	// writer. Nil keeps the scratch rule (Dir and DaemonLock).
+	Enrolled *Enrolled
+	// Peers reads a peer's credentials in managed mode; nil means
+	// peercred.New(). The scratch rule never uses it.
+	Peers peercred.Reader
 
 	// Launch holds the independent expectations from this holder's launch
 	// intent. With no spec digest its control hello is display-only.
@@ -204,6 +255,14 @@ type Config struct {
 	// PackIdentities returns the packs carried by the command for this build.
 	// The first pre-start hello reads them once. A nil function advertises no packs.
 	PackIdentities func(buildid.Identity) ([]wire.PackIdentity, error)
+
+	// LaunchAuth, when set, makes the control socket require the daemon's
+	// proof under a per-launch secret before it serves anything, and makes the
+	// holder prove itself first (see LaunchAuth). Nil keeps the control socket
+	// as it is for a scratch or canary holder; a managed holder requires it. New refuses a secret of the
+	// wrong size, an invalid binding, and a binding whose epoch or role is not
+	// Epoch or Lead.
+	LaunchAuth *LaunchAuth
 
 	// holderHello supplies the compiled build, packs and capabilities.
 	// Tests can substitute a different build or protocol range.
@@ -280,6 +339,9 @@ func (c *Config) withDefaults() {
 	if c.QueueBytes <= 0 {
 		c.QueueBytes = QueueBytes
 	}
+	if c.Peers == nil {
+		c.Peers = peercred.New()
+	}
 	if c.PeerCred == nil {
 		c.PeerCred = peerCred
 	}
@@ -300,6 +362,10 @@ type Server struct {
 	pane *sessionpane.Pane
 	uid  uint32
 
+	// enrolled is the peer file's content, read once by New; nil for a
+	// scratch holder.
+	enrolled *wire.EnrolledPeer
+
 	dirfd     int
 	attachLn  *net.UnixListener
 	controlLn *net.UnixListener
@@ -319,6 +385,8 @@ type Server struct {
 	writer      *client              // the claimed slots, attached or not yet
 	viewer      *client
 	tickets     []ticketRec
+	fenced      []string  // drained desk connections, oldest first, at most MaxFenced
+	unjoined    []*client // bound viewers taken out whose sender may not have returned (drain_linux.go)
 	handshaking int
 	controlBusy int
 	conns       map[net.Conn]struct{}
@@ -365,7 +433,8 @@ type evItem struct {
 	f    eventlog.Fields
 }
 
-// New checks the configuration and the runtime folder, makes the two sockets
+// New checks the configuration and the runtime folder (for a managed holder,
+// the launch folder, its peer file and its ctl/ folder), makes the two sockets
 // and takes the session's subscriber slot. It starts only the goroutine that
 // writes events to the log; Serve starts the rest. On an error nothing is left
 // open.
@@ -376,12 +445,21 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("serve: Config.Session is required")
 	case cfg.Log == nil:
 		return nil, errors.New("serve: Config.Log is required")
-	case cfg.Dir == "":
+	case cfg.Enrolled == nil && cfg.Dir == "":
 		return nil, errors.New("serve: Config.Dir is required")
-	case cfg.DaemonLock == "":
+	case cfg.Enrolled == nil && cfg.DaemonLock == "":
 		return nil, errors.New("serve: Config.DaemonLock is required")
+	case cfg.Enrolled != nil && cfg.Dir != "":
+		return nil, errors.New("serve: Config.Dir is not used with Config.Enrolled")
+	case cfg.Enrolled != nil && cfg.DaemonLock != "":
+		return nil, errors.New("serve: Config.DaemonLock is not used with Config.Enrolled: a managed holder has no lock-file peer")
+	case cfg.Enrolled != nil && cfg.LaunchAuth == nil:
+		return nil, errors.New("serve: Config.Enrolled requires Config.LaunchAuth")
 	case cfg.Epoch == 0:
 		return nil, errors.New("serve: Config.Epoch must not be 0")
+	}
+	if err := cfg.checkLaunchAuth(); err != nil {
+		return nil, err
 	}
 	// The welcome the service will send must encode: this checks the lead,
 	// the runtime and the version before any socket exists.
@@ -391,22 +469,34 @@ func New(cfg Config) (*Server, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("serve: %w", err)
 	}
-	dirfd, err := openRuntimeDir(cfg.Dir)
-	if err != nil {
+	var (
+		dirfd    int
+		enrolled *wire.EnrolledPeer
+		err      error
+	)
+	listen := listenIn
+	if cfg.Enrolled != nil {
+		var peer wire.EnrolledPeer
+		if dirfd, peer, err = openEnrolled(cfg.Enrolled.LaunchDir); err != nil {
+			return nil, err
+		}
+		enrolled = &peer
+		listen = func(fd int, name string) (*net.UnixListener, error) { return listenEnrolled(fd, name, peer.GID) }
+	} else if dirfd, err = openRuntimeDir(cfg.Dir); err != nil {
 		return nil, err
 	}
 	s := &Server{
 		cfg: cfg, sess: cfg.Session, log: cfg.Log, uid: uint32(os.Geteuid()),
-		dirfd:   dirfd,
+		enrolled: enrolled, dirfd: dirfd,
 		clients: map[*client]struct{}{}, conns: map[net.Conn]struct{}{},
 		stop: make(chan struct{}), kick: make(chan struct{}, 1), gone: make(chan struct{}, 1),
 		evq: make(chan evItem, eventQueue), evDone: make(chan struct{}),
 	}
-	if s.attachLn, err = listenIn(dirfd, AttachSocket); err != nil {
+	if s.attachLn, err = listen(dirfd, AttachSocket); err != nil {
 		unix.Close(dirfd)
 		return nil, err
 	}
-	if s.controlLn, err = listenIn(dirfd, ControlSocket); err != nil {
+	if s.controlLn, err = listen(dirfd, ControlSocket); err != nil {
 		s.attachLn.Close()
 		_ = unix.Unlinkat(dirfd, AttachSocket, 0)
 		unix.Close(dirfd)
@@ -595,6 +685,8 @@ const (
 	cntTooSlow          = "too_slow_disconnects"
 	cntStalled          = "stalled_disconnects"
 	cntWriterChanges    = "writer_changes"
+	cntViewersDrained   = "viewers_drained"
+	cntTicketsDrained   = "tickets_drained"
 	cntEventsDropped    = "events_dropped"
 	cntEventErrors      = "event_log_errors"
 )

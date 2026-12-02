@@ -12,6 +12,14 @@
 // refuses to start without --scratch. It is provisional and unqualified, and it
 // hosts no real lead. The development launcher ataniq-scratch starts it.
 //
+// It has a second command line, --managed --launch-dir DIR, the one the root
+// launcher builds for a holder unit (managed_linux.go). Every build refuses it
+// and starts nothing: a build without the ataniq_canary tag reads and checks
+// the launch (the host layout, the installed activation record, the launch
+// record in DIR and the executables of the sandbox) and then refuses it as not
+// ready, since no release path exists yet; a build with the tag refuses it
+// before it reads anything.
+//
 // A build with the ataniq_canary tag has a second mode, --canary, for the
 // canary slice: the agent is started by the start sequence of the lead sandbox
 // (canary_linux.go). Every file of that mode carries the tag; without it the
@@ -86,10 +94,16 @@ const usageText = `Usage:
                 --runtime-version V --profile-digest D --tree DIR --state-dir DIR
                 --runtime-dir DIR --role-lock FILE --daemon-lock FILE --cols C --rows R
                 [--env KEY=VALUE]... -- ARGV...
+  ataniq-holder --managed --launch-dir DIR
 
 ataniq-holder is the holder process of one hosted agent. In this version it can
 host only a SCRATCH agent (--scratch): the sandbox is not built. It is
 provisional and unqualified, and it hosts no real lead. ataniq-scratch starts it.
+
+--managed --launch-dir DIR is the command line the root launcher builds for a
+holder unit, and nothing else may go with it. No build starts a managed lead
+yet: the line is checked and refused with the code managed-not-ready, exit 2.
+It starts nothing and writes nothing.
 
 Every flag is required except --env. The agent's environment is exactly the
 --env list, in order: nothing of the holder's own environment is passed on.
@@ -140,6 +154,9 @@ type deps struct {
 	// canary holds the seams of canary mode. It is empty in a build without
 	// the ataniq_canary tag.
 	canary canaryDeps
+	// managed holds the seams of the managed command line (managed_linux.go).
+	// The zero value is the real host.
+	managed managedDeps
 }
 
 // holderMode is what differs between the holder's modes: scratch mode, in every
@@ -155,6 +172,9 @@ type holderMode interface {
 	// serve completes the configuration of the attach and control service for
 	// the started session.
 	serve(sess *session.Session, vcfg *serve.Config)
+	// listenersReady runs once the service has made its attach and control
+	// listeners, before it serves them (the hook port of canary mode).
+	listenersReady()
 	// finish runs once the session is over, before run returns: it waits, for
 	// a bounded time, for what the mode still does with the session (the
 	// recorder of canary mode).
@@ -198,6 +218,8 @@ func (scratchMode) start(sc startContext) (*session.Session, int) {
 }
 
 func (scratchMode) serve(*session.Session, *serve.Config) {}
+
+func (scratchMode) listenersReady() {}
 
 func (scratchMode) finish() {}
 
@@ -275,6 +297,9 @@ func run(args []string, d deps) int {
 	case notScratch:
 		out.line("refused: " + notScratchText)
 		return exitRefuse
+	case managedRefusal:
+		out.line("refused: %s: %s", e.code, e.reason)
+		return exitRefuse
 	case usageError:
 		fmt.Fprintln(d.stderr, "error: "+string(e))
 		fmt.Fprint(d.stderr, usageText+modeUsageText)
@@ -283,6 +308,11 @@ func run(args []string, d deps) int {
 		fmt.Fprintln(d.stderr, "error: invalid arguments")
 		fmt.Fprint(d.stderr, usageText+modeUsageText)
 		return exitRefuse
+	}
+	// The managed command line is not a scratch start: no check below applies to
+	// it (it has none of those flags), and it ends in a refusal.
+	if cfg.managed != nil {
+		return runManaged(*cfg.managed, d, out)
 	}
 	refuse := func(format string, args ...any) int {
 		out.line("refused: "+format, args...)
@@ -472,6 +502,7 @@ func run(args []string, d deps) int {
 		return exitFail
 	}
 	defer srv.Close()
+	mode.listenersReady()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve() }()
 	out.line("ready: role %q epoch %d, agent pid %d, sockets in the runtime folder", cfg.role, cfg.epoch, sess.Pid())

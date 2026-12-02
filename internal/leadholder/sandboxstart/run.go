@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 // Package sandboxstart is the holder's start sequence of the lead sandbox: the
 // order in which the qualification harness
@@ -13,7 +13,9 @@
 // outside read and effect, with a real implementation, NewSystem, and a fake in
 // tests) and a [Launcher] (which starts the plan's argument vector and returns
 // the child). Its steps carry the harness's names (steps.go), and a step that
-// fails refuses the start with a *StepError that names it. The order is:
+// fails refuses the start with a *StepError that names it. The one step with no
+// harness name is hook-port, which is holder-only (hookstep.go): it runs only
+// when RunWith is given Options.HookPorts. The order is:
 //
 //	validate-config   the inputs, the profile's own checks, the host
 //	tool-versions     the tools' versions; a bubblewrap too old for --bind-fd
@@ -21,6 +23,7 @@
 //	prepare           the mount points are made (only with Inputs.NoLeadHasRun)
 //	check             the start walk of the bind destinations (assertion 7)
 //	resolv-conf       the resolv.conf derived from the host's, and the bound folder
+//	hook-port         holder-only: the hook port over the holder's seam (skipped without one)
 //	resolve-sources   every bind source with its links evaluated
 //	report-channel    the report FIFO, its reading end opened first
 //	canary            the target of assertion 3
@@ -46,14 +49,29 @@
 // runtime root and the state root must not nest, which the root check of canary
 // mode and Run's own check make sure of.
 //
-// # The waiver
+// # Assertion 10, the waiver and the two builds
 //
-// In canary mode, and only then, the judgement of the whole report excuses
-// assertion 10 (no qualification record) and nothing else: any other result
-// that is failed, not checked or missing refuses the start. Started says the
-// waiver was applied and carries canaryroot.WaiverText. With canary false the
-// waiver is not applied and the start is refused at the step outside-checks,
-// on assertion 10.
+// The judgement of the whole report requires every result to be ok, the one of
+// assertion 10 (a current qualification record) included. Assertion 10 asks
+// the store the holder gives in Options.Records; with none, or a lookup that
+// fails, it is not checked, and a missing or stale record fails it. Two seams
+// with neutral names hold what differs between the builds: modeGate, called
+// first, before any step and before any call of the System, and modeJudge,
+// the judgement of the step outside-checks.
+//
+// Built without the ataniq_canary tag (canary_off_linux.go), modeGate refuses
+// inputs with "canary": true before any step, and modeJudge excuses nothing:
+// a start passes assertion 10 only with a current record from the store. No
+// store exists yet, so such a start is refused at outside-checks, on assertion
+// 10, after the launch.
+//
+// Built with the tag (canary_linux.go), canary mode adds the root check and
+// the layout-role rule to modeGate, and its judgement excuses assertion 10
+// when it was not checked, and nothing else: any other result that is failed,
+// not checked or missing, a failed assertion 10 and a missing or doubled one
+// refuse the start. Started then says the waiver was applied and carries the
+// waiver's text (canaryroot.WaiverText). With canary false the tagged build
+// judges as the untagged one does.
 //
 // # Assertion 9
 //
@@ -68,6 +86,14 @@
 // After a failure the child, if it was launched, is stopped (SIGTERM, a wait,
 // SIGKILL, a wait) and reaped through its handle; the FIFO and its folder, the
 // bound folder and the canary are removed or closed; no descriptor is left.
+//
+// # The hook port
+//
+// With Options.HookPorts the step hook-port opens the attempt's hook port over
+// the holder's seam, after resolv-conf and before resolve-sources. A refusal at
+// that step, or at any later one, invalidates the port, once, before the child
+// is stopped and before the channel, the canary and the bound folder are
+// closed. A start that succeeds hands the port to the holder in Started.
 package sandboxstart
 
 import (
@@ -78,7 +104,6 @@ import (
 	"strings"
 	"time"
 
-	"ataniq/internal/leadholder/canaryroot"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
@@ -101,6 +126,7 @@ type attempt struct {
 	in     Inputs
 	sys    System
 	launch Launcher
+	opts   Options
 	rec    recorder
 
 	uid, gid   uint32
@@ -131,9 +157,15 @@ type attempt struct {
 	report assert.Report
 
 	results []assert.Result
-	waived  bool
+	// waiver is the text of the waiver modeJudge applied, or "" when none was.
+	waiver string
 
 	closed bool
+
+	// hook is the port the step hook-port opened, kept before any check of it.
+	// hookEnded says it was invalidated (or handed over): it is ended once.
+	hook      HookPort
+	hookEnded bool
 }
 
 // stepDef is one step of the sequence.
@@ -145,36 +177,56 @@ type stepDef struct {
 }
 
 // Run runs the start sequence. It returns what the holder needs to serve, or an
-// error: a *StepError that names the step that refused the start, or, in canary
-// mode, the *canaryroot.RefusedError of the root check, which is made before
-// any step (a project with neither reserved prefix, a default root, a missing
-// marker, a root that is not the marker's or a root of the other kind), or a
-// plain refusal, also before any step, of a layout role that is not
-// "<project>-lead". The root check takes its rule from the project's prefix: a
-// throwaway- project needs the canary marker, a scratch- project the scratch
-// root marker (canaryroot.Check). With canary false there is no root check here
-// and no waiver.
+// error: a *StepError that names the step that refused the start, or a refusal
+// of modeGate, made before any step, which is no *StepError.
+//
+// Built without the ataniq_canary tag, modeGate refuses inputs in canary mode
+// with a plain error and reads nothing else. Built with the tag, in canary mode
+// it wraps the *canaryroot.RefusedError of the root check (a project with
+// neither reserved prefix, a default root, a missing marker, a root that is not
+// the marker's or a root of the other kind), or refuses a layout role that is
+// not "<project>-lead" with a plain error. The root check takes its rule from
+// the project's prefix: a throwaway- project needs the canary marker, a
+// scratch- project the scratch root marker (canaryroot.Check). With canary
+// false neither build makes a root check, and neither applies a waiver.
+//
+// Run gives assertion 10 no record store (Options.Records), so a start that
+// is not excused by the canary waiver is refused at outside-checks.
 //
 // The holder owns the child of the result. After an error nothing of the start
 // is left: the child, if one was launched, has been stopped and reaped, and the
 // folders and descriptors of the sequence are gone.
 func Run(ctx context.Context, in Inputs, sys System, launch Launcher) (Started, error) {
+	return RunWith(ctx, in, sys, launch, Options{})
+}
+
+// Options are what the holder passes to RunWith besides the three arguments of
+// Run. The zero value is the start of Run.
+type Options struct {
+	// HookPorts, when set, makes the step hook-port run over it. Without it the
+	// step is recorded skipped and nothing else changes.
+	HookPorts HookPorts
+	// Records is the store of qualification records that assertion 10 asks
+	// for the start's runtime, version and profile digest. It is the holder's
+	// trust input, not an effect of the host. Without it assertion 10 is not
+	// checked and the start is refused at outside-checks, unless the canary
+	// waiver of a build with the ataniq_canary tag excuses it.
+	Records assert.QualificationRecords
+}
+
+// RunWith is Run with the holder's options: see Run, and hookstep.go for the
+// step the options add.
+func RunWith(ctx context.Context, in Inputs, sys System, launch Launcher, opts Options) (Started, error) {
 	if sys == nil {
 		return Started{}, errors.New("sandboxstart: no system")
 	}
 	if launch == nil {
 		return Started{}, errors.New("sandboxstart: no launcher")
 	}
-	if in.Canary {
-		if err := canaryroot.Check(in.StateRoot, in.RuntimeRoot, in.Project, sys.Getenv); err != nil {
-			return Started{}, fmt.Errorf("sandbox start refused before any step: %w", err)
-		}
-		// The layout role of the slice is the project's lead (seams section 1).
-		if want := in.Project + "-lead"; in.LayoutRole != want {
-			return Started{}, fmt.Errorf("sandbox start refused before any step: in canary mode the layout role is %q (the project's lead), not %q", want, clipText(in.LayoutRole))
-		}
+	if err := modeGate(in, sys); err != nil {
+		return Started{}, err
 	}
-	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch}
+	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch, opts: opts}
 	return a.execute()
 }
 
@@ -191,6 +243,7 @@ func (a *attempt) execute() (Started, error) {
 		}, a.prepare},
 		{StepCheck, nil, func() error { return a.checkMountPoints(StepCheck) }},
 		{StepResolv, nil, a.resolv},
+		{StepHookPort, a.hookSkip, a.hookPort},
 		{StepResolve, nil, a.resolveSources},
 		{StepChannel, nil, a.openChannel},
 		{StepCanary, nil, a.makeCanary},
@@ -227,32 +280,31 @@ func (a *attempt) execute() (Started, error) {
 		Child:          a.child,
 		ProfileVersion: profile.Version,
 		ProfileDigest:  a.pl.Digest,
-		Waived:         a.waived,
-		Waiver:         waiverText(a.waived),
+		Waived:         a.waiver != "",
+		Waiver:         a.waiver,
 		Results:        a.results,
 		Steps:          a.rec.list(),
 		Executables:    a.exes,
 		Versions:       a.versions,
 		Notes:          a.notes,
 		Plan:           a.pl,
+		HookPort:       a.hook,
 	}, nil
 }
 
 func durationSeconds(n int) time.Duration { return time.Duration(n) * time.Second }
 
-func waiverText(waived bool) string {
-	if waived {
-		return canaryroot.WaiverText
-	}
-	return ""
-}
-
 // abort ends a start that failed at a step: the child is stopped and reaped, the
 // sequence's own files and descriptors are released, and the refusal names the
 // step. A failure of the stop or of the clean-up is added to the reason; it never
-// replaces it.
+// replaces it. The hook port, if one was opened, is invalidated first, before the
+// child is stopped and before anything is closed, so that no peer can act while
+// the attempt is being taken down.
 func (a *attempt) abort(step string, cause error) (Started, error) {
 	err := cause
+	if herr := a.invalidateHook(); herr != nil {
+		err = fmt.Errorf("%w; hook port: %v", err, herr)
+	}
 	if a.child != nil {
 		stopErr := a.stopChild()
 		if stopErr != nil {
@@ -787,14 +839,15 @@ func (a *attempt) outsideChecks() error {
 		Spec: a.spec, Role: a.in.LayoutRole, User: user, Version: a.in.RuntimeVersion,
 		Now: a.sys.Now(), Binds: binds, HolderPaths: a.spec.HolderPaths, Canary: a.canary, Walk: a.walk,
 		Sys: a.sys.Assert(), Lock: a.sys.RoleLock(), Linger: a.sys.Lingering(),
+		Records: a.opts.Records,
 	})
 	full := a.report.With(results...)
 	a.results = full.Results
-	waived, problems := judge(full, a.spec, a.in.Canary)
+	waiver, problems := modeJudge(full, a.spec, a.in)
 	if len(problems) > 0 {
 		return fmt.Errorf("the report does not allow a start: %s", strings.Join(problems, "; "))
 	}
-	a.waived = waived
+	a.waiver = waiver
 	return nil
 }
 

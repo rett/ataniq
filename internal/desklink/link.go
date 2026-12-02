@@ -81,11 +81,23 @@ func Connect(ctx context.Context, raw net.Conn, device seatgate.Identity, pinned
 // ServeConn owns raw and closes it on return. It authenticates the device and
 // registers the session for revocation before giving h any application bytes.
 // It returns the handshake, admission or handler error to the local caller.
+// Once it has returned, the session's done channel is closed: that is what
+// [Registry.RevokeDevice] waits for.
 func ServeConn(ctx context.Context, raw net.Conn, server seatgate.Identity, homeID string, r *Registry, h Handler) error {
+	// done is closed last of all, after the handler returned, the transport
+	// closed and the session detached, so that a revocation can wait for it;
+	// then the registry forgets it.
+	s := &session{raw: raw, done: make(chan struct{})}
+	var enrolledDevice *device
+	defer func() {
+		close(s.done)
+		if enrolledDevice != nil {
+			r.forget(s)
+		}
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := &session{raw: raw, cancel: cancel}
-	var enrolledDevice *device
+	s.cancel = cancel
 	defer func() {
 		raw.Close()
 		if enrolledDevice != nil {
@@ -110,6 +122,7 @@ func ServeConn(ctx context.Context, raw net.Conn, server seatgate.Identity, home
 	sum := sha256.Sum256(state.PeerCertificates[0].RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(sum[:])
 	d := enrolled[pin]
+	s.pin = pin
 	if !r.attach(pin, d, s) {
 		return errors.New("desklink: device enrollment changed during handshake")
 	}

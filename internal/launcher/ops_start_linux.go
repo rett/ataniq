@@ -1,0 +1,438 @@
+package launcher
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"strings"
+
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/leadunit"
+	"ataniq/internal/unitid"
+)
+
+// unitPrefix refuses a record whose unit names do not start with the layout's
+// prefix: unitid always derives the release prefix, so a dev layout refuses
+// every start until a dev row reconciles the two.
+func (rc *reqCtx) unitPrefix(v launchrec.Verified) *Refusal {
+	for _, n := range []string{v.HolderUnit, v.WorkloadUnit} {
+		if !strings.HasPrefix(n, rc.cfg.Layout.UnitPrefix) {
+			return refuse(brokerwire.CodeLayoutMismatch, "a unit name does not start with the layout's prefix")
+		}
+	}
+	return nil
+}
+
+// devResidue refuses a start on a release host that holds the dev launch
+// configuration folder (dev launch note 4.3). A layout whose own configuration
+// folder is that folder is the dev layout, for which it is no residue.
+func (rc *reqCtx) devResidue() *Refusal {
+	residue := hostlayout.DevResidue()
+	if residue == rc.cfg.Layout.ConfigDir {
+		return nil
+	}
+	switch ok, err := exists(hostJoin(rc.cfg.Root, residue)); {
+	case err != nil:
+		return refuse(brokerwire.CodeDevResidue, "the dev configuration folder cannot be examined")
+	case ok:
+		return refuse(brokerwire.CodeDevResidue, "the dev configuration folder exists")
+	}
+	return nil
+}
+
+// project returns the project of the role, after the role has been classified
+// as a lead's or a coordinator's.
+func (rc *reqCtx) project(role string) (*projectConf, *Refusal) {
+	kind, err := unitid.ClassifyRole(role)
+	switch {
+	case err != nil:
+		return nil, refuse(brokerwire.CodeMalformed, "the role is not a role")
+	case kind == unitid.RoleSupervisor:
+		return nil, refuse(brokerwire.CodeSupervisorRefused, "the launcher starts no supervisor")
+	}
+	p := rc.tr.projects[projectOf(role)]
+	if p == nil {
+		return nil, refuse(brokerwire.CodeUnknownProject, "the project is not in the projects file")
+	}
+	return p, nil
+}
+
+// exeUse is an executable of the layout's library folder that a start names in
+// a unit: its name there, and the build of the activation record it must hash
+// to ("" when the start does not compare it).
+type exeUse struct {
+	name  string
+	build activation.Executable
+}
+
+// policy is step 3 of a start: root's fixed table. It checks the role, the
+// project, the unit prefix, the dev residue, the digest and build tags of each
+// executable named, and the build tags of the peer daemon's executable. Only
+// when all of those pass does it compare the hashes of the descriptors it read
+// with the activation record's builds (N6 3.3): the peer daemon's first (through
+// the peer's pidfd), then each executable that names a build, so every refusal
+// of the rows before keeps its code. A swap of a file between its hash and the
+// manager's exec needs root, which is inside the trust boundary.
+func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
+	proj, ref := rc.project(v.Role)
+	if ref != nil {
+		return nil, ref
+	}
+	if ref := rc.unitPrefix(v); ref != nil {
+		return nil, ref
+	}
+	if ref := rc.devResidue(); ref != nil {
+		return nil, ref
+	}
+	hashes := make([]string, len(exes))
+	for i, exe := range exes {
+		h, ref := checkExecutable(rc.cfg, rc.tr, exe.name)
+		if ref != nil {
+			return nil, ref
+		}
+		hashes[i] = h
+	}
+	f, err := rc.cfg.PeerExe(rc.peer)
+	if err != nil {
+		return nil, refuse(brokerwire.CodeTaggedExecutable, "peer executable: unreadable")
+	}
+	peerHash, ref := checkPeerExecutable(rc.cfg, f)
+	if ref != nil {
+		return nil, ref
+	}
+	if err := act.Record.Builds.Check(activation.ExeAtaniqd, peerHash); err != nil {
+		return nil, buildsRefusal(err)
+	}
+	for i, exe := range exes {
+		if exe.build == "" {
+			continue
+		}
+		if err := act.Record.Builds.Check(exe.build, hashes[i]); err != nil {
+			return nil, buildsRefusal(err)
+		}
+	}
+	return proj, nil
+}
+
+// specOf builds the spec of a unit of the verified launch.
+func (rc *reqCtx) specOf(v launchrec.Verified, proj *projectConf, purpose unitid.Purpose, stdio *leadunit.Stdio) (leadunit.Spec, *Refusal) {
+	name := v.HolderUnit
+	if purpose == unitid.Workload {
+		name = v.WorkloadUnit
+	}
+	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio)
+}
+
+func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio) (leadunit.Spec, *Refusal) {
+	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio})
+	if err != nil {
+		return leadunit.Spec{}, refuse(brokerwire.CodeUnavailable, "the unit's spec cannot be built")
+	}
+	return spec, nil
+}
+
+// refusalOfStart makes the refusal of a manager that refused a start before it
+// ran anything.
+func refusalOfStart(err error) *Refusal {
+	switch {
+	case errors.Is(err, leadunit.ErrUnitExists):
+		return refuse(brokerwire.CodeNameUsed, "the manager has a unit of that name")
+	}
+	return refuse(brokerwire.CodeUnavailable, "the manager refused the start")
+}
+
+// startHolder is the order of N2 3.3: any refusal sends no start and, before
+// the consumed record is appended, writes nothing.
+func (rc *reqCtx) startHolder(req *brokerwire.StartRequest) (*brokerwire.OK, *Refusal) {
+	s := rc.s
+	// 1. The record.
+	v, ref := rc.verifyStart(req.Line)
+	if ref != nil {
+		return nil, ref
+	}
+	// 2. The activation record.
+	act, ref := rc.gate(v)
+	if ref != nil {
+		return nil, ref
+	}
+	// 3. Root's policy.
+	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
+	if ref != nil {
+		return nil, ref
+	}
+	if ref := rc.usable(); ref != nil {
+		return nil, ref
+	}
+	spec, ref := rc.specOf(v, proj, unitid.Holder, nil)
+	if ref != nil {
+		return nil, ref
+	}
+	// 4. The consumed index, read only.
+	st := s.store.st
+	for _, name := range []string{v.HolderUnit, v.WorkloadUnit} {
+		if n := st.names[name]; n != nil {
+			if n.launch.tupleDigest == v.TupleDigest {
+				return nil, refuse(brokerwire.CodeNameUsed, "the name was consumed")
+			}
+			return nil, refuse(brokerwire.CodeNameCollision, "the name was consumed for another tuple")
+		}
+	}
+	// 5. No open predecessor of the role in this instance, whatever its
+	// incarnation or log: only settle closes those of another. A name that was
+	// consumed and never sent is not open in this sense, because the launch
+	// that is about to be consumed supersedes its launch.
+	for _, l := range st.launches {
+		if l.inst16 != rc.inst.Inst16 || l.role != v.Role {
+			continue
+		}
+		for _, n := range l.names {
+			if n.sent && n.closed == "" {
+				return nil, refuse(brokerwire.CodeOpenPredecessor, "an earlier launch of the role has an open %s name", n.purpose)
+			}
+		}
+	}
+	if v.Parent != nil {
+		if ref := rc.parentLive(v, proj); ref != nil {
+			return nil, ref
+		}
+	}
+	// 6. Nothing of this launch exists yet.
+	switch present, err := s.cfg.GoFiles.Present(v.HolderUnit); {
+	case err != nil:
+		return nil, refuse(brokerwire.CodeUnavailable, "the go-file cannot be examined")
+	case present:
+		return nil, refuse(brokerwire.CodeGoFilePresent, "the holder's go-file exists")
+	}
+	folders, err := newLaunchFolders(rc.cfg, rc.inst, proj, v.HolderUnit)
+	if err != nil {
+		return nil, refuse(brokerwire.CodeUnavailable, "the launch folders cannot be named")
+	}
+	if ref := folders.checkParents(); ref != nil {
+		return nil, ref
+	}
+	if ref := folders.checkAbsent(); ref != nil {
+		return nil, ref
+	}
+
+	// 7. The highest accepted activation epoch is made durable, then the names
+	// are consumed, durably, before anything is made. A start that refused
+	// before this step raised no epoch.
+	if err := s.store.noteActivation(act.Record.ActivationEpoch, act.Digest); err != nil {
+		return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+	}
+	rec := sha256.Sum256(v.Line[:len(v.Line)-1])
+	cons := &consumedRec{
+		BootID: v.BootID, Inst16: rc.inst.Inst16, Incarnation: v.Holder.Incarnation, LogID: v.LogID,
+		LaunchID: launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Role: v.Role,
+		TupleDigest: v.TupleDigest, Names: []string{v.HolderUnit, v.WorkloadUnit}, RecordDigest: hex.EncodeToString(rec[:]),
+	}
+	if v.Parent != nil {
+		cons.Parent = &launchRef{Intent: v.Parent.LaunchIntent, RoleEpoch: frame.Counter(v.Parent.RoleEpoch)}
+	}
+	if err := s.store.appendRec(cons, true); err != nil {
+		return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+	}
+	// The launches of the role before this one can no longer start a workload.
+	for _, l := range st.launches {
+		if l.inst16 == rc.inst.Inst16 && l.role == v.Role && l.names[0].name != v.HolderUnit {
+			for _, n := range l.names {
+				if n.closed == "" && !n.sent {
+					if err := s.store.appendRec(&neverSentRec{Name: n.name}, true); err != nil {
+						return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+					}
+				}
+			}
+		}
+	}
+
+	// 8. The folders, the PTY and the go-file.
+	if err := folders.make(v.Line); err != nil {
+		return nil, rc.abortStart(v, folders, nil, nil, false, "the launch folders cannot be made")
+	}
+	master, slave, err := rc.cfg.PTY()
+	if err != nil {
+		return nil, rc.abortStart(v, folders, nil, nil, false, "the pseudo-terminal cannot be opened")
+	}
+	if err := rc.cfg.Chown(slave, int(proj.WorkloadUID), int(proj.WorkloadGID)); err != nil {
+		return nil, rc.abortStart(v, folders, master, slave, false, "the pseudo-terminal cannot be given to the workload")
+	}
+	if err := fchmod(slave, ptySlaveMode); err != nil {
+		return nil, rc.abortStart(v, folders, master, slave, false, "the pseudo-terminal cannot be given its mode")
+	}
+	if err := s.cfg.GoFiles.Place(v.HolderUnit); err != nil {
+		if errors.Is(err, ErrGoFilePresent) {
+			return nil, rc.abortStart(v, folders, master, slave, false, "the holder's go-file exists")
+		}
+		return nil, rc.abortStart(v, folders, master, slave, false, "the go-file cannot be placed")
+	}
+
+	// 9. The send, then the one start.
+	if err := s.store.appendRec(&sendRec{Name: v.HolderUnit}, true); err != nil {
+		return nil, rc.abortStart(v, folders, master, slave, true, "the consumed record cannot be written")
+	}
+	spec.Stdio = &leadunit.Stdio{Input: master}
+	state, startErr := s.cfg.Units.Start(rc.ctx, spec)
+	master.Close()
+
+	// 10. What came of it.
+	ok, ref := rc.afterStart(v.HolderUnit, spec, state, startErr)
+	if startErr != nil && !errors.Is(startErr, leadunit.ErrReplyLost) {
+		// The manager refused before it ran anything: the slave has no user.
+		slave.Close()
+	} else {
+		s.slaves[v.HolderUnit] = slave
+	}
+	return ok, ref
+}
+
+// abortStart undoes what step 8 made before a start was sent: the go-file, the
+// folders and the PTY. Both names, consumed and never sent, are closed
+// never-sent, so the role can start again.
+func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, master, slave *os.File, placed bool, why string) *Refusal {
+	s := rc.s
+	if placed {
+		s.cfg.GoFiles.Remove(v.HolderUnit)
+	}
+	for _, f := range []*os.File{master, slave} {
+		if f != nil {
+			f.Close()
+		}
+	}
+	folders.remove()
+	for _, name := range []string{v.HolderUnit, v.WorkloadUnit} {
+		if n := s.store.st.names[name]; n != nil && n.closed == "" {
+			if n.sent {
+				continue
+			}
+			s.store.appendRec(&neverSentRec{Name: name}, true)
+		}
+	}
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
+}
+
+// afterStart records the result of a start call and, for a unit that is loaded
+// and the unit of the launch, its first observation: the invocation, the
+// control group and its identity, written once, and the go-file removed as soon
+// as it is recorded.
+//
+// Every failure here comes after a start that may have been delivered, so
+// none of them is unavailable or unbound, which the daemon's client reads as
+// a start that was never sent (leadunit.ErrUnavailable, leadunit.ErrUnbound):
+// a failure to write the result, the first observation, or to remove the
+// go-file is start-lost, and so is a started unit that leadunit.MatchBound
+// does not accept or whose inspection names no invocation or control group
+// yet (a job still queued); the daemon inspects and fences. The one
+// exception is a start the manager refused before it ran anything, which is
+// positive evidence that nothing started: its failed result keeps its
+// refusal.
+func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
+	s := rc.s
+	outcome := outcomeOK
+	switch {
+	case startErr == nil:
+	case errors.Is(startErr, leadunit.ErrReplyLost):
+		outcome = outcomeLost
+	default:
+		outcome = outcomeRefused
+	}
+	if err := s.store.appendRec(&resultRec{Name: name, Outcome: outcome}, true); err != nil {
+		if outcome == outcomeRefused {
+			return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
+		}
+		return nil, refuse(brokerwire.CodeStartLost, "the result of a start that may have been delivered cannot be written")
+	}
+	switch outcome {
+	case outcomeLost:
+		return nil, refuse(brokerwire.CodeStartLost, "the reply of the start was lost")
+	case outcomeRefused:
+		s.cfg.GoFiles.Remove(name)
+		return nil, refusalOfStart(startErr)
+	}
+	if !state.Loaded {
+		return stateReply(state), nil
+	}
+	if err := leadunit.MatchBound(spec, state, nil); err != nil {
+		return nil, refuse(brokerwire.CodeStartLost, "the unit that was started is not shown to be the unit of the launch")
+	}
+	if ref := rc.record(name, state, true); ref != nil {
+		return nil, ref
+	}
+	return stateReply(state), nil
+}
+
+// record writes the first observation of a loaded unit, once, and removes its
+// go-file after it. A name that has an observation of that invocation is left
+// as it is. When started says that the call follows a start (afterStart), every
+// failure is start-lost: an inspection that names no invocation or control
+// group yet, and a failure to write the observation or to remove the go-file.
+// Otherwise the first is unbound and the others unavailable.
+func (rc *reqCtx) record(name string, state leadunit.State, started bool) *Refusal {
+	s := rc.s
+	if state.InvocationID == "" || state.ControlGroup == "" || state.ControlGroupID == "" {
+		if started {
+			return refuse(brokerwire.CodeStartLost, "the unit that was started names no invocation or control group yet")
+		}
+		return refuse(brokerwire.CodeUnbound, "the inspection names no invocation or control group")
+	}
+	n := s.store.st.names[name]
+	if n != nil && n.observed == nil {
+		if err := s.store.appendRec(&observedRec{Name: name, InvocationID: state.InvocationID, CgroupPath: state.ControlGroup, CgroupID: state.ControlGroupID}, true); err != nil {
+			return failedAfter(started, "the consumed record cannot be written")
+		}
+	}
+	if err := s.cfg.GoFiles.Remove(name); err != nil {
+		return failedAfter(started, "the go-file cannot be removed")
+	}
+	return nil
+}
+
+// failedAfter is the refusal of a failure of the launcher's own files: after a
+// start that may have been delivered it is start-lost, never unavailable,
+// which the daemon reads as a start that was not sent.
+func failedAfter(started bool, why string) *Refusal {
+	if started {
+		return refuse(brokerwire.CodeStartLost, "%s", why)
+	}
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
+}
+
+// parentLive is the coordinator's check of step 5: its parent is the newest
+// consumed lead launch of the project in this instance, and that launch's
+// holder is observed, open and loaded on inspection, and is the unit of the
+// launch.
+func (rc *reqCtx) parentLive(v launchrec.Verified, proj *projectConf) *Refusal {
+	st := rc.s.store.st
+	lead := st.newestLaunch(rc.inst.Inst16, projectOf(v.Role)+"/lead")
+	notLive := func() *Refusal {
+		return refuse(brokerwire.CodeParentNotLive, "the lead launch is not the live parent")
+	}
+	if lead == nil || lead.launchID.Intent != v.Parent.LaunchIntent || uint64(lead.launchID.RoleEpoch) != v.Parent.RoleEpoch ||
+		lead.incarnation != v.Holder.Incarnation {
+		return notLive()
+	}
+	h := lead.holder()
+	if h.observed == nil || h.closed != "" {
+		return notLive()
+	}
+	tuple := unitid.Tuple{
+		Authority: rc.inst.Authority, Incarnation: lead.incarnation, Role: lead.role,
+		Launch: unitid.Launch{Epoch: uint64(lead.launchID.RoleEpoch), Intent: lead.launchID.Intent},
+	}
+	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil)
+	if ref != nil {
+		return ref
+	}
+	state, err := rc.s.cfg.Units.Inspect(rc.ctx, h.name)
+	if err != nil {
+		return refuse(brokerwire.CodeUnavailable, "the parent's holder cannot be inspected")
+	}
+	if !state.Live() || leadunit.MatchBound(spec, state, nil) != nil {
+		return notLive()
+	}
+	return nil
+}

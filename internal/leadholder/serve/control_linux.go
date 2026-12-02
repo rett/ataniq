@@ -15,6 +15,10 @@ import (
 // handleControl admits one daemon connection for a legacy command or a
 // pre-start exchange. Both consume the same bounded control slots.
 func (s *Server) handleControl(conn *net.UnixConn) {
+	if s.enrolled != nil {
+		s.serveEnrolledControl(conn)
+		return
+	}
 	cred, err := s.cfg.PeerCred(conn)
 	if err != nil || cred.UID != s.uid {
 		s.count(cntControlPeer)
@@ -27,6 +31,27 @@ func (s *Server) handleControl(conn *net.UnixConn) {
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "control-peer-" + code, ClientPID: cred.PID})
 		return
 	}
+	s.controlSlot(conn)
+}
+
+// serveEnrolledControl is the control connection of a managed holder: the peer
+// must be the enrolled daemon (admitEnrolled), decided before a byte is read
+// and before a slot is taken. Every admitted connection then goes through the
+// authenticated exchange, since a managed holder always has a LaunchAuth. The
+// scratch seams (PeerCred, PidfdPID) and the lock file are not used.
+func (s *Server) serveEnrolledControl(conn net.Conn) {
+	pid, code, ok := s.admitEnrolled(conn)
+	if !ok {
+		s.count(cntControlPeer)
+		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "control-peer-" + code, ClientPID: pid})
+		return
+	}
+	s.controlSlot(conn)
+}
+
+// controlSlot takes one of the bounded control slots for an admitted peer and
+// runs the exchange in it.
+func (s *Server) controlSlot(conn net.Conn) {
 	s.mu.Lock()
 	busy := s.controlBusy >= maxControlConns
 	if !busy {
@@ -55,9 +80,16 @@ func (s *Server) controlExchange(conn net.Conn) {
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "control-bad-frame"})
 		return
 	}
-	req, offer, err := wire.DecodeControlOpening(f.Payload)
+	req, offer, auth, err := wire.DecodeControlOpeningAuth(f.Payload)
 	if err != nil {
 		s.controlRefusal(conn, err)
+		return
+	}
+	// An authenticated offer is answered whatever the holder is configured
+	// for, and a holder with a LaunchAuth serves no other first frame
+	// (prestart_linux.go).
+	if auth != nil || s.cfg.LaunchAuth != nil {
+		s.launchAuth(conn, reader, auth)
 		return
 	}
 	if offer != nil {
@@ -122,7 +154,7 @@ func (s *Server) dispatch(req wire.Request) wire.Response {
 func (s *Server) execute(req wire.Request) wire.Response {
 	switch req.Op {
 	case wire.OpTicket:
-		return s.issueTicket(req.Role, req.Ticket)
+		return s.issueTicket(req)
 	case wire.OpStatus:
 		st := s.status()
 		return wire.Response{OK: true, Status: &st}
@@ -146,6 +178,8 @@ func (s *Server) execute(req wire.Request) wire.Response {
 		// build: the disabled answer) or inject_canary_linux.go (a build with
 		// the ataniq_canary tag).
 		return s.inject(req)
+	case wire.OpDrain:
+		return s.drain(req)
 	}
 	return refusal(wire.CodeBadRequest, "unknown operation")
 }
@@ -160,12 +194,42 @@ func (s *Server) injectDisabled() wire.Response {
 // issueTicket registers a ticket for a role. A writer ticket is refused with
 // busy while a writer is attached or another writer ticket waits, a viewer
 // ticket in the same way, and at most MaxTickets tickets wait (case A3).
-func (s *Server) issueTicket(role wire.Role, ticket string) wire.Response {
+//
+// A managed holder takes only bound viewer tickets: it answers a writer
+// ticket writer-refused, a ticket without a binding bad-request and a binding
+// for another launch than its own (the role epoch and intent of its
+// LaunchAuth binding) wrong-launch. A scratch holder answers a binding
+// bad-request. These checks come first and change nothing when they refuse.
+// A binding whose desk connection a drain has fenced is answered fenced and
+// registers nothing. The binding is stored with the ticket, for the Hello that presents it; it
+// is never logged or answered with.
+func (s *Server) issueTicket(req wire.Request) wire.Response {
+	role, ticket := req.Role, req.Ticket
+	if s.enrolled != nil {
+		switch {
+		case role != wire.RoleViewer:
+			return refusal(wire.CodeWriterRefused, "a managed holder issues no writer ticket")
+		case req.Bind == nil:
+			return refusal(wire.CodeBadRequest, "a managed holder takes bound viewer tickets only")
+		case req.Bind.Launch != s.cfg.LaunchAuth.Binding.Launch():
+			return refusal(wire.CodeWrongLaunch, "the ticket is for another launch")
+		}
+	} else if req.Bind != nil {
+		return refusal(wire.CodeBadRequest, "a bound ticket needs a managed holder")
+	}
+	var bind *wire.AttachBinding
+	if req.Bind != nil {
+		b := *req.Bind
+		bind = &b
+	}
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.finishing {
 		return refusal(wire.CodeBusy, "the holder is closing")
+	}
+	if bind != nil && s.isFencedLocked(bind.DeskConn) {
+		return refusal(wire.CodeFenced, "the desk connection was drained")
 	}
 	live := s.tickets[:0]
 	for _, t := range s.tickets {
@@ -195,7 +259,7 @@ func (s *Server) issueTicket(role wire.Role, ticket string) wire.Response {
 	if len(s.tickets) >= MaxTickets {
 		return refusal(wire.CodeBusy, "too many tickets are outstanding")
 	}
-	s.tickets = append(s.tickets, ticketRec{ticket: ticket, role: role, expires: now.Add(s.cfg.TicketLifetime)})
+	s.tickets = append(s.tickets, ticketRec{ticket: ticket, role: role, bind: bind, expires: now.Add(s.cfg.TicketLifetime)})
 	return wire.Response{OK: true}
 }
 
@@ -207,10 +271,14 @@ func (s *Server) issueTicket(role wire.Role, ticket string) wire.Response {
 func (s *Server) takeTicket(presented string) (wire.Role, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.takeTicketLocked(presented)
+	t, code := s.takeTicketLocked(presented)
+	return t.role, code
 }
 
-func (s *Server) takeTicketLocked(presented string) (wire.Role, string) {
+// takeTicketLocked is takeTicket that returns the whole record taken (its
+// role and its binding), for the handshake to check against the Hello. The
+// ticket is used up at this first presentation, whatever follows.
+func (s *Server) takeTicketLocked(presented string) (ticketRec, string) {
 	now := s.now()
 	hit := -1
 	for i, t := range s.tickets {
@@ -219,14 +287,14 @@ func (s *Server) takeTicketLocked(presented string) (wire.Role, string) {
 		}
 	}
 	if hit < 0 {
-		return "", "attach-ticket-unknown"
+		return ticketRec{}, "attach-ticket-unknown"
 	}
 	t := s.tickets[hit]
 	s.tickets = append(s.tickets[:hit], s.tickets[hit+1:]...)
 	if !now.Before(t.expires) {
-		return "", "attach-ticket-expired"
+		return ticketRec{}, "attach-ticket-expired"
 	}
-	return t.role, ""
+	return t, ""
 }
 
 // status is the holder's answer to a status request.

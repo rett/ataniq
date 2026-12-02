@@ -1,0 +1,2 @@
+- stat f 0 989 640 /etc/ataniq/roster-deny
++ stat f 0 989 644 /etc/ataniq/roster-deny

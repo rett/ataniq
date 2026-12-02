@@ -1,0 +1,4 @@
+finding: AtDenyMissing: ataniq-desk-owner is not a whole line of /etc/at.deny
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
+exit: 1

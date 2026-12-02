@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/leaddaemon"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadunit"
@@ -26,14 +28,20 @@ var usage = baseUsage + canaryUsage
 const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHORITY [--replace] [--confirm-self] PROJECT"
 
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
+       ataniqd run --managed CONFIG
        ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
        ` + projectHomeUsage + `
        ` + identityUsage + `
        ataniqd status [--socket PATH] [--json]
        ataniqd version
+       ` + activationUsage + `
+       ` + adminUsage + `
 
 This build is read-only. The daemon answers hello and status; it starts,
 stops and manages no unit and defines no lead, and no flag changes that.
+run --managed CONFIG is refused before it reads anything: with the line
+managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
+2 in a tagged build or with any other flag of run.
 
   init     initialize the state root and bind its registry to this instance
            --label TEXT       optional display label on first initialization
@@ -51,6 +59,30 @@ stops and manages no unit and defines no lead, and no flag changes that.
            --runtime-dir DIR  folder of daemon.sock; default
                               $XDG_RUNTIME_DIR/ataniq, none without
                               XDG_RUNTIME_DIR
+           --managed CONFIG   managed mode, whose roots and mode are the
+                              config's (no other flag is taken with it);
+                              refused in this build, see above
+  activation draft  print the unsigned managed activation record of this
+                    host (exactly the file bytes) on standard output, and
+                    its sha256 and a reminder on standard error; it reads
+                    the managed configuration (default the build's fixed
+                    path) and hashes the six executables of the build's
+                    folder, and nothing else; never as root. Every input
+                    but --config is required: nothing is guessed
+  activation check  read and verify the installed activation record and
+                    print one line, activation ok epoch N sha256 HEX
+                    digest WORDS (exit 0), activation off reason absent
+                    (exit 3) or activation invalid reason DETAIL (exit 4)
+  admin    root's commands of a managed daemon's admin socket, run as root
+           on a managed host (refused in a tagged build): break-glass list
+           shows the live desk control connections; break-glass open opens
+           a window of 1 to 30 minutes on one of them that allows the ops
+           given, never start; pair shows a one-time pairing code only as a
+           QR drawing and confirms the first seat credential on a typed yes;
+           desk unlock and desk brake-off act on the desk with that account.
+           Exit codes: 3 refused by the daemon, 10 not root, no managed
+           configuration or a refused socket path, 20 no admin socket, 22
+           protocol error
   status   ask a running daemon for its status
            --socket PATH      default $XDG_RUNTIME_DIR/ataniq/daemon.sock
            --json             print the status result as JSON
@@ -72,6 +104,20 @@ type app struct {
 	signals <-chan os.Signal
 	// newManager builds the unit manager of the daemon.
 	newManager func(ctx context.Context) (leadunit.Manager, error)
+
+	// The seams of managed mode. Each is nil in production and read through
+	// one accessor that falls back to the real function, so a test counts
+	// its calls. readManagedConfig reads the managed configuration
+	// (managedConfigReader, managed_config_linux.go); the other four are
+	// read in activation_cmd_linux.go: loadActivation reads the installed
+	// activation record (activationReader), hashExe hashes an executable
+	// (exeHasher), now is the clock of a draft (wallClock) and geteuid the
+	// effective user (effectiveUID).
+	readManagedConfig func(path string) (managedConfig, error)
+	loadActivation    func() activation.State
+	hashExe           func(path string) (string, error)
+	now               func() time.Time
+	geteuid           func() int
 }
 
 func main() {
@@ -127,6 +173,10 @@ func (a *app) run(args []string) int {
 		return a.projectHomeCmd(args[1:])
 	case "identity":
 		return a.identityCmd(args[1:])
+	case "activation":
+		return a.activationCmd(args[1:])
+	case "admin":
+		return a.adminCmd(args[1:])
 	case "run":
 		return a.runCmd(args[1:])
 	case "status":
@@ -188,13 +238,22 @@ func (a *app) flags(name string, args []string, define func(*flag.FlagSet)) int 
 func (a *app) runConfig(args []string) (cfg leaddaemon.Config, owner ownerFlags, code int) {
 	var stateDir, runtimeDir string
 	var canary canaryFlags
+	var managed managedFlag
+	var parsed *flag.FlagSet
 	if code := a.flags("run", args, func(fs *flag.FlagSet) {
+		parsed = fs
 		fs.StringVar(&stateDir, "state-dir", "", "state folder")
 		fs.StringVar(&runtimeDir, "runtime-dir", "", "runtime folder")
+		managed.define(fs)
 		canary.define(fs)
 		owner.define(fs)
 	}); code >= 0 {
 		return cfg, owner, code
+	}
+	// --managed is refused before anything else is looked at: no other flag's
+	// check, no default folder, no file (managed_flags_linux.go).
+	if managed.set {
+		return cfg, owner, a.managedParse(parsed, managed.path)
 	}
 	// Flags that exclude each other are refused before any file is read.
 	if code := a.trialCheck(&owner, &canary); code >= 0 {

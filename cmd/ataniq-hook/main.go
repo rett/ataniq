@@ -1,5 +1,3 @@
-//go:build ataniq_canary
-
 // Command ataniq-hook reports one sandbox hook observation.
 package main
 

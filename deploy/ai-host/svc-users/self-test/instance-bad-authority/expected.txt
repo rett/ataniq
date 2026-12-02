@@ -1,0 +1,4 @@
+finding: InstanceFileWithoutIncarnation: the authority of the instance file is not 64 lowercase hex digits
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

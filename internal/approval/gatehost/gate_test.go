@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/seatgate"
 )
@@ -87,7 +86,7 @@ func TestOverTheGate(t *testing.T) {
 	}
 
 	calls := f.seen()
-	if len(calls) != 2 || calls[0].src != (ownerchannel.Source{Surface: "seat", Session: seatID.Fingerprint()[:16]}) {
+	if len(calls) != 2 || calls[0].src != (ownerwire.Source{Surface: "seat", Session: seatID.Fingerprint()[:16]}) {
 		t.Errorf("calls %+v", calls)
 	}
 }

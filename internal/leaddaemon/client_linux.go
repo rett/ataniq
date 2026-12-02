@@ -110,6 +110,14 @@ func statusFailure(err error, stderr io.Writer) int {
 }
 
 func writeStatus(w io.Writer, version string, res clientapi.StatusResult) {
+	if b := res.DevLaunch; b != nil {
+		projects := make([]string, len(b.Projects))
+		for i, p := range b.Projects {
+			projects[i] = tok(p)
+		}
+		fmt.Fprintf(w, "dev-launch epoch=%d expires=%s sha256=%s projects=%s words=%s\n",
+			b.Epoch, tok(b.NotAfter.UTC().Format(time.RFC3339)), tok(b.WaiverSHA256), strings.Join(projects, ","), quote(b.Words))
+	}
 	d := res.Daemon
 	reconcile := "incomplete"
 	if d.LastReconcileCompleted {

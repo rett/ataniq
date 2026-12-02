@@ -44,6 +44,64 @@ func CloseOnExecFrom(fd int) error {
 	return nil
 }
 
+// MaxInherit is the most files Config.Inherit may declare.
+const MaxInherit = 8
+
+// closeOnExecFrom is the sweep Start runs just before it forks. It is a seam
+// for tests: a failure there must start nothing.
+var closeOnExecFrom = CloseOnExecFrom
+
+// dupDeclared checks the files a caller declared for the child and returns a
+// close-on-exec copy of each, in order. It refuses a list longer than
+// MaxInherit, a nil or closed entry and the same descriptor twice, and
+// closes the copies it made before it returns an error. The copies are the
+// child's: the caller's files are not read, changed or closed (File.Fd is not
+// used, as it would turn a non-blocking file blocking).
+func dupDeclared(files []*os.File) ([]uintptr, error) {
+	if len(files) > MaxInherit {
+		return nil, fmt.Errorf("ptyhost: %d declared descriptors, at most %d", len(files), MaxInherit)
+	}
+	var copies []uintptr
+	seen := make(map[uintptr]int, len(files))
+	for i, f := range files {
+		if f == nil {
+			closeAll(copies)
+			return nil, fmt.Errorf("ptyhost: declared descriptor %d is nil", i)
+		}
+		rc, err := f.SyscallConn()
+		if err != nil {
+			closeAll(copies)
+			return nil, fmt.Errorf("ptyhost: declared descriptor %d: %w", i, err)
+		}
+		var dup int
+		var derr error
+		cerr := rc.Control(func(fd uintptr) {
+			if j, ok := seen[fd]; ok {
+				derr = fmt.Errorf("ptyhost: declared descriptors %d and %d are the same descriptor", j, i)
+				return
+			}
+			seen[fd] = i
+			dup, derr = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 3)
+		})
+		if cerr != nil {
+			closeAll(copies)
+			return nil, fmt.Errorf("ptyhost: declared descriptor %d: %w", i, cerr)
+		}
+		if derr != nil {
+			closeAll(copies)
+			return nil, fmt.Errorf("ptyhost: declared descriptor %d: %w", i, derr)
+		}
+		copies = append(copies, uintptr(dup))
+	}
+	return copies, nil
+}
+
+func closeAll(fds []uintptr) {
+	for _, fd := range fds {
+		_ = unix.Close(int(fd))
+	}
+}
+
 // closeOnExecFromProc marks the descriptors listed in procRoot/self/fd that
 // are fd or above close-on-exec, one by one.
 func closeOnExecFromProc(fd int, procRoot string) error {

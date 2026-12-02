@@ -1,0 +1,1 @@
++ passwd aihost:986:1001:/bin/bash

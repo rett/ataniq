@@ -1,0 +1,12 @@
+# a host with no project yet: no holder, no workload, no launch
+- passwd ataniq-h01:988:988:/usr/bin/nologin
+- passwd ataniq-w01:987:987:/usr/bin/nologin
+- pwclass ataniq-h01 star
+- pwclass ataniq-w01 bang
+- group ataniq-h01:988:
+- group ataniq-w01:987:
+- stat d 0 0 755 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff
+- stat d 988 989 2750 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/ctl
+- stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/launch.record
+- stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/peer
+- stat d 988 987 2750 /run/ataniq/0123456789abcdef/hook/ataniq-m2-00112233445566778899aabbccddeeff

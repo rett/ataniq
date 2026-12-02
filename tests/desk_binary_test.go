@@ -246,8 +246,11 @@ func TestDeskBuild(t *testing.T) {
 
 // Doctor names the desk binary among what it checks.
 func TestDoctorListsDeskBinary(t *testing.T) {
-	cmd := exec.Command("make", "doctor")
+	cmd := exec.Command("make", "SHELL="+testShPath, "doctor")
 	cmd.Dir = root(t)
+	// The recipe runs `sh scripts/go-tool.sh doctor`: the test shell's
+	// folder comes first on the PATH it finds sh in.
+	cmd.Env = append(os.Environ(), "PATH="+testShDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make doctor: %v\n%s", err, out)

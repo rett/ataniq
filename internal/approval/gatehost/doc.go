@@ -1,12 +1,16 @@
 // Package gatehost is the daemon's side of the seat gate: the
 // [seatgate.Handler] that gives the operations a seat sends over the gate
-// their meaning, by handing them to the owner channel's service
-// ([ownerchannel.Service], through the small [Port] it needs).
+// their meaning, by handing them to the owner channel's service, through the
+// small [Port] it needs. The package does not import the service: the values
+// its ports name are in package ownerwire, and the service's own package
+// holds the adapter that gives its errors the words this package reads (see
+// Codes).
 //
-// The package carries no build tag, but only code behind the
-// ataniq_ownerchannel tag imports it (the daemon's gate listener), which the
-// tag guard of the repository allows: no command depends on it without the
-// tag. It opens no socket and no file; package seatgate serves the
+// The package carries no build tag. The owner-tagged gate of the scratch
+// owner channel imports it, and so does the untagged control-card service of
+// the managed control gate (internal/leaddaemon, controlgate_linux.go), whose
+// closure holds none of the owner channel's service, journal or host adapter
+// (the tag guard's check 7). It opens no socket and no file; package seatgate serves the
 // connections and calls [Handler.Handle] once per request.
 //
 // # Who the seat is
@@ -17,7 +21,7 @@
 // is refused not-pinned whatever its connection says. Every call is handed to
 // the service with the source
 //
-//	Surface: ownerchannel.SurfaceSeat   ("seat")
+//	Surface: ownerwire.SurfaceSeat      ("seat")
 //	Session: the first 16 hexadecimal digits of the peer's key fingerprint
 //	Decider: false
 //
@@ -29,7 +33,8 @@
 //
 // A handler made with [New] serves five operations, in two capabilities
 // ([Caps]); one made with [NewDeciding] serves four more, in two more
-// capabilities ([DecidingCaps]). Either serves seat.wait, seat.genesis and
+// capabilities ([DecidingCaps]); one made with [NewControl] serves three of
+// them, in two ([ControlCaps]). Either serves seat.wait, seat.genesis and
 // seat.chat as well when it has what each needs (below). [Handler.Caps] is
 // the list for the gate's hello, [seatgate.ServerConfig].Caps:
 //
@@ -46,6 +51,10 @@
 //	seat.wait             watch       ownerwire.SeatWaitParams        ownerwire.SeatWaitResult
 //	seat.genesis          genesis     ownerwire.SeatGenesisParams     ownerwire.SeatGenesisResult
 //	seat.chat             chat        ownerwire.SeatChatParams        ownerwire.SeatChatResult
+//	seat.control          control     ownerwire.SeatControlParams     ownerwire.SeatControlResult
+//
+// seat.control is served only by a control handler given the control cards
+// (below); [New] and [NewDeciding] never serve it.
 //
 // An operation whose capability the handler does not serve is refused
 // unknown-op before its params are read and without the service, and so is
@@ -54,8 +63,39 @@
 // not listed (owner.keys, owner.pair-status, owner.limit). The daemon makes a
 // deciding handler only when the seat origin is configured; the four are
 // handed to the service ([SeatPort]) with the gate's own values
-// ([ownerchannel.Gate]: its key fingerprint, the seat origin and its relying
+// ([ownerwire.Gate]: its key fingerprint, the seat origin and its relying
 // party id), never with anything of the params.
+//
+// # The control gate's handler
+//
+// A handler made with [NewControl] is the third kind, for the managed control
+// gate. It serves seat.pair, seat.login-challenge and seat.login and nothing
+// else ([ControlOperations], listed as [ControlCaps]: pair and login). It is
+// made with the service's pairing call ([PairPort]) and its login
+// ([LoginPort]) alone, and with the gate's own values, which are held to their
+// form when it is made. So it holds no read of the cards, no decision, no
+// wait, no interview and no chat, and it takes no [Option]. It never looks at
+// what else its ports are: a port that is also a [Port], a [SeatPort], a
+// [WaitPort], a [ChatWaitPort], a [ChatPort] or a [GenesisPort] gives it no
+// capability of any of them, and each of those operations is unknown-op,
+// before its params are read and without a call on any port. As for a
+// deciding handler, a seat.pair that relays a registration for another
+// relying party than the gate's is refused credential-invalid, the login
+// operations are handed the seat's source and the gate's values, the pin
+// check, the refusal bound, the log and the codes are the same, and the
+// handler names no host: it is the same gate protocol for every host.
+//
+// Given the daemon's control-card port with [WithControlCards], its one
+// option, a control handler also serves seat.control
+// ([ControlCardOperations], listed as [ControlCardCaps]: pair, login and
+// control): the desk's control cards, one operation of six verbs (state, show,
+// act, challenge, decide and notices) which the wire's strict decoder holds.
+// The route (control.go) hands the decoded params to the port with the seat's
+// source and the gate's values, and encodes the port's answer with the wire's
+// encoder of the verb, which refuses what the seat would drop; an answer of
+// another verb is failed. The port decides nothing the handler sees: the
+// challenge, the passkey's verification and the commit into the desk's
+// control state are the port's.
 //
 // # The wait
 //
@@ -68,7 +108,7 @@
 // ends with it. The handler holds at most [MaxWaitsPerPeer] (2) waits at once
 // for each peer, across its connections: the seat holds one, and the second
 // is room for a reconnect while its predecessor unwinds. A third, or a call
-// the service itself refuses with [ownerchannel.ErrWaitFull], is answered
+// the service itself refuses with [ownerwire.CodeWaitFull], is answered
 // wait-full before anything is looked at. A slot is held for exactly the life
 // of the call, and the handler starts no goroutine of its own. A wait takes
 // one of the gate's handler places while it is held, as any request does.
@@ -77,7 +117,7 @@
 // cursor of the leads the desk switched on. The handler lists wait-chat, last,
 // only when it serves the wait and the chat, its service answers the extended
 // wait ([ChatWaitPort]) and its chat port gives a cursor
-// ([ownerchannel.ChatCursor]); without it, the extended params are bad-params,
+// ([ownerwire.ChatCursorSource]); without it, the extended params are bad-params,
 // as at a gate of an earlier build. With it the plain params are answered
 // exactly as before. The extended wait holds the same slots.
 //
@@ -143,7 +183,17 @@
 // # Codes
 //
 // A refusal is told to the seat as a code and nothing else (package seatgate
-// sends no text). Each error of the service has a fixed code:
+// sends no text). Each error of the service that has a code of its own carries
+// it as a word, in a method
+//
+//	GateCode() string
+//
+// found through [errors.As], as the genesis and chat ports' refusals do; the
+// adapter in the service's package (ownerchannel, gate.go) gives the errors
+// below their words. The handler answers a word only if it is one of the
+// twenty of the table; a word outside them, an empty word and an error with no
+// word are failed, and for a word the log holds a fixed cause that does not
+// name it.
 //
 //	the service's error                         code
 //	ErrPairRefused                              pairing-refused
@@ -177,6 +227,13 @@
 // approval-expired, approval-consumed, decision-invalid, binding-mismatch,
 // previous-epoch, review-changed, record-invalid and record-too-large. A refusal with any other code is
 // answered failed and logged, so that only words from this list reach a seat.
+//
+// The control port's refusals are told as the service's words and the record
+// refusals above, and as the three words of seat.control alone (controlWords):
+// window-changed (a close named another epoch than the open window's),
+// not-locked (an unlock of a desk that is neither locked nor without its
+// brake) and unknown-desk (an act on a principal that is not one of the
+// host's desks). Any other word is answered failed.
 //
 // The chat port's refusals are told as the three words of seat.chat:
 // chat-off (a lead whose switch is off), chat-unknown-lead (a lead the port
@@ -240,6 +297,14 @@
 // calls in 80 seconds; chat has its own room of 5); forty of them
 // never shut a seat out. bad-params, which the seat's own pages never meet,
 // counts as everywhere.
+//
+// Of seat.control, bad-params counts for every verb; key-unknown,
+// assertion-invalid, binding-mismatch and decision-invalid count for a
+// challenge and a decide, and unknown-desk for an act. The rest do not:
+// challenge-stale, challenges-full, key-revoked, kind-refused, approval-void
+// (a card withdrawn, decided or forgotten by a restart), approval-expired,
+// window-changed and not-locked come of normal use, and a read of the state,
+// a card or the notices counts bad-params alone.
 //
 // After [RefusalBound] (16, the owner connection's bound on refused writes)
 // counted refusals within [RefusalWindow] (10 minutes), every request of the

@@ -31,7 +31,7 @@ func TestAuthorityHostDeployScripts(t *testing.T) {
 // and returns its combined output and exit status.
 func ahRun(t *testing.T, script, dir string, env []string, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(root(t), script)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), script)}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader("")
@@ -96,7 +96,7 @@ func ahStubs(t *testing.T, names ...string) (bin, calls string) {
 		t.Fatal(err)
 	}
 	for _, name := range names {
-		body := "#!/bin/sh\n" +
+		body := testShebang +
 			"printf '%s' '" + name + "' >>'" + calls + "'\n" +
 			"for a in \"$@\"; do printf ' [%s]' \"$a\" >>'" + calls + "'; done\n" +
 			"printf '\\n' >>'" + calls + "'\n" +
@@ -149,7 +149,7 @@ func testAuthorityHostBootstrap(t *testing.T) {
 	realPath := stubBin + ":/usr/bin:/bin"
 
 	switchBin := filepath.Join(t.TempDir(), "ah-switch")
-	switchData := []byte("#!/bin/sh\necho a static switch stands here\n")
+	switchData := []byte(testShebang + "echo a static switch stands here\n")
 	if err := os.WriteFile(switchBin, switchData, 0o755); err != nil {
 		t.Fatal(err)
 	}

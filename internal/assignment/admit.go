@@ -12,7 +12,8 @@ const (
 	ReasonHeadChanged Reason = "assignment: head changed since submission"
 	// ReasonPhase: the heads match but the phase does not admit effects.
 	ReasonPhase Reason = "assignment: phase does not admit effects"
-	// ReasonHolder: the submitting binding is not the row's holder.
+	// ReasonHolder: the submitting binding is not the row's holder, or is of
+	// a kind Admit does not know.
 	ReasonHolder Reason = "assignment: submitter is not the holder"
 	// ReasonDigest: the submitted public digest is not the row's.
 	ReasonDigest Reason = "assignment: public digest mismatch"
@@ -88,7 +89,7 @@ func Admit(row Row, expected Head, holder Binding, publicDigest string, live Liv
 	if !row.Permits(expected) {
 		return ReasonPhase
 	}
-	if holder != row.Holder || holder.ID != expected.BindingID {
+	if holder != row.Holder || holder.ID != expected.BindingID || !holder.knownKind() {
 		return ReasonHolder
 	}
 	if publicDigest == "" || publicDigest != row.PublicDigest {

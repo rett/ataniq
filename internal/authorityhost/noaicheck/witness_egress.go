@@ -28,13 +28,20 @@ func WitnessHomeAddress(endpoint string) (netip.Addr, bool) {
 
 // WitnessEgressAddress checks the drop-ins. Owner preflight can also query
 // the running manager, including before the first installation of the unit.
-func WitnessEgressAddress(root string, queryManager bool) (netip.Addr, error) {
+// unit is the witness's service name: the release witness passes
+// [WitnessService], a dev build its own (ataniq-dev-witness.service). This
+// package does not choose it, and the authority host's checker always checks
+// the release name. A name that is not a plain service name is refused.
+func WitnessEgressAddress(root, unit string, queryManager bool) (netip.Addr, error) {
+	if !validWitnessService(unit) {
+		return netip.Addr{}, errWitnessEgress
+	}
 	t, err := openTree(root)
 	if err != nil {
 		return netip.Addr{}, err
 	}
 	defer t.close()
-	return t.witnessEgressAddress(queryManager && filepath.Clean(root) == "/", true, false)
+	return t.witnessEgressAddress(unit, queryManager && filepath.Clean(root) == "/", true, false)
 }
 
 // singleAddress accepts only a single host address, optionally with its full
@@ -87,11 +94,26 @@ func (t *tree) scanWitnessDropIns(dir string, address *netip.Addr) (bool, error)
 	return found, problem
 }
 
-func (t *tree) witnessEgressAddress(liveRoot, expected, requireLoaded bool) (netip.Addr, error) {
+// witnessDropInScopes lists the drop-in folders systemd reads for the unit, in
+// each system unit folder: the unit's own, then every dash prefix from the
+// longest to the shortest, then the one of every service.
+func witnessDropInScopes(unit string) []string {
+	scopes := []string{unit + ".d"}
+	base := strings.TrimSuffix(unit, ".service")
+	for i := len(base) - 1; i >= 0; i-- {
+		if base[i] == '-' {
+			scopes = append(scopes, base[:i+1]+".service.d")
+		}
+	}
+	return append(scopes, "service.d")
+}
+
+func (t *tree) witnessEgressAddress(unit string, liveRoot, expected, requireLoaded bool) (netip.Addr, error) {
 	var address netip.Addr
 	found := false
-	for _, scope := range []string{"ataniq-witness.service.d", "ataniq-.service.d", "service.d"} {
-		if scope != "ataniq-witness.service.d" && !expected && !found {
+	scopes := witnessDropInScopes(unit)
+	for _, scope := range scopes {
+		if scope != scopes[0] && !expected && !found {
 			break
 		}
 		for _, d := range systemDirs {
@@ -106,7 +128,7 @@ func (t *tree) witnessEgressAddress(liveRoot, expected, requireLoaded bool) (net
 		return netip.Addr{}, errWitnessEgress
 	}
 	if liveRoot && (expected || address.IsValid()) {
-		if err := t.checkEffectiveEgress(address, requireLoaded); err != nil {
+		if err := t.checkEffectiveEgress(unit, address, requireLoaded); err != nil {
 			return netip.Addr{}, err
 		}
 	}
@@ -115,7 +137,7 @@ func (t *tree) witnessEgressAddress(liveRoot, expected, requireLoaded bool) (net
 
 func (c *Checker) checkWitnessEgress(requireLoaded bool) {
 	expected := c.witnessExpected()
-	address, err := c.t.witnessEgressAddress(c.rootAbs == "/", expected, requireLoaded)
+	address, err := c.t.witnessEgressAddress(WitnessService, c.rootAbs == "/", expected, requireLoaded)
 	var pe *fs.PathError
 	if errors.As(err, &pe) && errors.Is(err, errUnitSyntax) {
 		c.hit(KindUnit, pe.Path, UnitSyntax)

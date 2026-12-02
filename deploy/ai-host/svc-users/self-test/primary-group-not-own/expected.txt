@@ -1,0 +1,4 @@
+finding: PrimaryGroupNotOwn: ataniq-w01's primary group number 1000 is not the number of its own group ataniq-w01
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

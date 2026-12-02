@@ -81,3 +81,64 @@ func TestEnvironments(t *testing.T) {
 		t.Fatalf("user manager environment:\n%s", got)
 	}
 }
+
+// pipeWith returns the read end of a pipe that holds text, the write end
+// closed, so that a command reading it sees the text and then the end.
+func pipeWith(t *testing.T, text string) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	if _, err := w.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRunFiles(t *testing.T) {
+	t.Run("DescriptorsInOrder", func(t *testing.T) {
+		path := script(t, `cat <&3; cat <&4; cat <&5`)
+		files := []*os.File{pipeWith(t, "three,"), pipeWith(t, "four,"), pipeWith(t, "five")}
+		got, err := RunFiles(path, nil, time.Now().Add(5*time.Second), []string{"ONE=1"}, 4096, files)
+		if err != nil || got != "three,four,five" {
+			t.Fatalf("%q %v", got, err)
+		}
+		for i, f := range files {
+			if _, err := f.Stat(); err != nil {
+				t.Fatalf("file %d was closed by the call: %v", i, err)
+			}
+		}
+	})
+	t.Run("RunPassesNone", func(t *testing.T) {
+		// A pipe the caller holds open must not reach a command of Run.
+		pipeWith(t, "held")
+		path := script(t, `for n in 3 4 5 6 7 8; do if [ -e /proc/self/fd/$n ]; then echo "fd $n"; fi; done; echo end`)
+		got, err := Run(path, nil, time.Now().Add(5*time.Second), nil, 4096)
+		if err != nil || got != "end\n" {
+			t.Fatalf("%q %v", got, err)
+		}
+	})
+	t.Run("SameFileTwice", func(t *testing.T) {
+		// One file at two numbers: the descriptors share the open file, so
+		// the text is read once, from whichever number reads first.
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Close() })
+		if _, err := w.WriteString("ab"); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		path := script(t, `[ -e /proc/self/fd/3 ] && [ -e /proc/self/fd/4 ] && echo both; head -c 1 <&3; head -c 1 <&4`)
+		got, err := RunFiles(path, nil, time.Now().Add(5*time.Second), nil, 4096, []*os.File{r, r})
+		if err != nil || got != "both\nab" {
+			t.Fatalf("%q %v", got, err)
+		}
+	})
+}

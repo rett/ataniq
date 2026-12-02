@@ -68,10 +68,43 @@ type State struct {
 	// than one unit it is bound to, so an empty Parent is not proof that a
 	// unit has none.
 	Parent string
+
+	// The members below are what an inspection of a managed unit reads before
+	// anything trusts it ([MatchBound]). A manager that does not read one
+	// leaves it zero. Names, Transient, Slice and User never pass [MatchBound]
+	// when zero, but FragmentPath, SourcePath and DropInPaths pass when empty,
+	// and so does Parent for a unit that is bound to nothing: a manager that
+	// does not read those four passes the check as if it had found nothing, so
+	// a manager must read every one of them. Only a non-empty Names shows that
+	// the extended list was read at all.
+
+	// Names is every name the loaded unit has, its alias names included, as
+	// the manager reports them. An empty Names is an inspection that did not
+	// read them.
+	Names []string
+	// Transient is systemd's Transient=yes: the unit was made by a call and has
+	// no unit file.
+	Transient bool
+	// FragmentPath is the unit file the unit was loaded from. systemd sets it
+	// to /run/systemd/transient/<name> for a transient unit ([MatchBound]
+	// accepts that path for the unit's own name and refuses any other value);
+	// empty when the manager reads none.
+	FragmentPath string
+	// SourcePath is the file a generator or a translation made the unit from;
+	// empty for a transient unit.
+	SourcePath string
+	// DropInPaths is every drop-in file that applies to the unit.
+	DropInPaths []string
+	// Slice is the slice the unit runs in.
+	Slice string
+	// User is the account the unit runs as.
+	User string
 }
 
 // SetDescription records the description and parses Epoch, Intent and Ours
-// from it with [ParseDescription].
+// from it with [ParseDescription]. The description of a managed unit is
+// display text that [ParseDescription] never accepts, so a managed unit gets
+// Ours false, Epoch 0 and an empty Intent, and nothing is read from it.
 func (s *State) SetDescription(desc string) {
 	s.Description = desc
 	s.Epoch, s.Intent, s.Ours = 0, "", false

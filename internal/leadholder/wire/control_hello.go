@@ -33,6 +33,13 @@ const (
 	RefusePack          NegotiationRefusal = "pack-identity-mismatch"
 	RefuseCapability    NegotiationRefusal = "capability-unavailable"
 	RefuseSpecDigest    NegotiationRefusal = "launch-spec-digest-mismatch"
+
+	// The launch authentication (control_auth.go) refuses with these. None of
+	// them carries a secret, a nonce or a MAC.
+	RefuseAuthRequired    NegotiationRefusal = "launch-auth-required"
+	RefuseAuthUnavailable NegotiationRefusal = "launch-auth-unavailable"
+	RefuseBindingMismatch NegotiationRefusal = "launch-binding-mismatch"
+	RefuseAuthFailed      NegotiationRefusal = "launch-auth-failed"
 )
 
 // NegotiateVersion selects the highest version in both offers.
@@ -74,7 +81,9 @@ func DecodeControlOffer(payload []byte) (ControlOffer, error) {
 
 // DecodeControlOpening recognizes the first request on a control connection.
 // Legacy commands and offers share a frame type but have disjoint, strict
-// schemas. A valid launch spec here can only be refused.
+// schemas. A valid launch spec here can only be refused. It knows nothing of
+// the authenticated offer (see [DecodeControlOpeningAuth]): that one is
+// refused here as it always was.
 func DecodeControlOpening(payload []byte) (Request, *ControlOffer, error) {
 	if len(payload) > MaxControlPayload {
 		return Request{}, nil, ErrTooLarge
@@ -94,6 +103,28 @@ func DecodeControlOpening(payload []byte) (Request, *ControlOffer, error) {
 		return Request{}, nil, RefuseHelloRequired
 	}
 	return Request{}, nil, err
+}
+
+// DecodeControlOpeningAuth is [DecodeControlOpening] that also recognizes the
+// authenticated offer of [LaunchAuthVersion]: it returns the legacy request,
+// the v2 offer or the authenticated offer, one of them, or an error. The v2
+// forms decode exactly as before.
+func DecodeControlOpeningAuth(payload []byte) (Request, *ControlOffer, *LaunchAuthOffer, error) {
+	req, offer, err := DecodeControlOpening(payload)
+	if err == nil {
+		return req, offer, nil, nil
+	}
+	if errors.Is(err, RefuseRange) || err == RefuseHelloRequired {
+		return Request{}, nil, nil, err
+	}
+	a, aerr := DecodeLaunchAuthOffer(payload)
+	if aerr == nil {
+		return Request{}, nil, &a, nil
+	}
+	if errors.Is(aerr, RefuseRange) {
+		return Request{}, nil, nil, aerr
+	}
+	return Request{}, nil, nil, err
 }
 
 // A direct payload decoder also bounds its input before scanning the JSON.
@@ -180,8 +211,12 @@ type ControlHello struct {
 	SpecDigest string         `json:"spec_digest" wire:"required"`
 }
 
-func (h *ControlHello) validate() error {
-	if h.Version != PreStartVersion || !h.Range.valid() || h.Selected < h.Range.Min || h.Selected > h.Range.Max {
+func (h *ControlHello) validate() error { return h.validateAs(PreStartVersion) }
+
+// validateAs checks the hello as the payload of the given version: the
+// authenticated hello (control_auth.go) has the members of this one.
+func (h *ControlHello) validateAs(version uint16) error {
+	if h.Version != version || !h.Range.valid() || h.Selected < h.Range.Min || h.Selected > h.Range.Max {
 		return invalidf("unsupported hello version, range or selection")
 	}
 	if !h.Build.valid() {
@@ -226,10 +261,14 @@ func DecodeControlHello(payload []byte) (ControlHello, error) {
 // known v1 peer speaks only legacy Status and has no hello (nil). An invalid
 // hello is a protocol error and must never be treated as a legacy peer.
 func DisplayVersion(local VersionRange, h *ControlHello) (uint16, error) {
+	return displayVersion(local, h, PreStartVersion)
+}
+
+func displayVersion(local VersionRange, h *ControlHello, version uint16) (uint16, error) {
 	if h == nil {
 		return NegotiateVersion(local, VersionRange{ControlVersion, ControlVersion})
 	}
-	if err := h.validate(); err != nil {
+	if err := h.validateAs(version); err != nil {
 		return 0, err
 	}
 	v, err := NegotiateVersion(local, h.Range)
@@ -256,11 +295,15 @@ type LaunchRequirements struct {
 // intent. It returns the decoded spec only on agreement. Peer authentication,
 // policy recheck and authority to start belong to the caller.
 func NegotiateLaunch(local VersionRange, h *ControlHello, want LaunchRequirements, payload []byte) (LaunchSpec, error) {
-	v, err := DisplayVersion(local, h)
+	return negotiateLaunch(local, h, PreStartVersion, want, payload)
+}
+
+func negotiateLaunch(local VersionRange, h *ControlHello, version uint16, want LaunchRequirements, payload []byte) (LaunchSpec, error) {
+	v, err := displayVersion(local, h, version)
 	if err != nil {
 		return LaunchSpec{}, err
 	}
-	if v != PreStartVersion {
+	if v != version {
 		return LaunchSpec{}, RefuseLaunchVersion
 	}
 	if h.Build.Revision == "" || h.Build != want.Build {

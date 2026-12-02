@@ -5,11 +5,30 @@
 // 4096 threads to bound the task walk per connection. Any admitted peer
 // can forge events or pass on its connection.
 //
+// Two rules choose which peer is admitted. The scratch rule admits the
+// holder's own uid in the holder's unit or below it. The managed rule admits
+// only the project's workload uid whose leader and every thread are in
+// exactly this launch's workload unit, and it listens only in the
+// launcher's hook folder (holder-owned, the workload's group, mode 2750,
+// inside a launcher-owned parent), where hook.sock and start.sock have mode
+// 0660. Both rules read the cgroup path in the holder's cgroup namespace.
+//
 // The holder's seccomp filter denies process_vm_readv and process_vm_writev.
 // It cannot filter the pathname /proc/<pid>/mem. The holder can still read
 // or write memory through that file where ptrace permissions, including the
 // host's Yama policy, allow it. The filter also leaves perf_event_open,
 // kcmp and signals to same-uid processes subject to host access controls.
+//
+// The holder makes no datagram or packet socket (L2): the port and its
+// identity probe are stream sockets, and Listen and ListenManaged, which make
+// them, are called before InstallFilter, which denies socket and connect.
+//
+// Snapshot.Bound is the first session the port saw (L6). Any admitted process
+// can claim that first binding (HP-9), so it is never the agent's session and
+// nothing may read it as one.
+//
+// A scratch holder opens its port with OpenScratch, on its own control group
+// (L4, SelfGroup), and ends it with the Attempt's Invalidate.
 package hookport
 
 import (
@@ -144,13 +163,28 @@ func withinGroup(ref, group string) bool {
 	return validGroup(ref) && ref != "/" && validGroup(group) && (group == ref || strings.HasPrefix(group, ref+"/"))
 }
 
-func checkTaskGroup(p PeerReader, pid int, tid, ref string) error {
+// rule is what one admission requires of a peer: its uid and its cgroup,
+// which is the reference itself (exact) or the reference and below it.
+type rule struct {
+	uid   uint32
+	ref   string
+	exact bool
+}
+
+func (r rule) allows(group string) bool {
+	if r.exact {
+		return validGroup(r.ref) && r.ref != "/" && validGroup(group) && group == r.ref
+	}
+	return withinGroup(r.ref, group)
+}
+
+func checkTaskGroup(p PeerReader, pid int, tid string, r rule) error {
 	record, err := p.Cgroup(pid, tid)
 	if err != nil {
 		return err
 	}
 	group, err := ControlGroup(record)
-	if err != nil || !withinGroup(ref, group) {
+	if err != nil || !r.allows(group) {
 		return errPeer
 	}
 	return nil
@@ -193,15 +227,20 @@ func liveLeader(pid int, stat []byte) bool {
 	return len(state) >= 3 && state[0] == ' ' && state[2] == ' ' && strings.IndexByte("RSDTtPI", state[1]) >= 0
 }
 
-// admit checks the connecting process at admission, before any read. The
+// admit is the scratch rule: the holder's own uid, in ref or below it.
+func admit(c net.Conn, p PeerReader, ref string) error {
+	return walk(c, p, rule{uid: uint32(os.Geteuid()), ref: ref})
+}
+
+// walk checks the connecting process at admission, before any read. The
 // pidfd spans the numeric PID lookup, all task reads and final liveness poll.
 // A later migration, inheritance or transfer of the connection is invisible.
-func admit(c net.Conn, p PeerReader, ref string) error {
+func walk(c net.Conn, p PeerReader, r rule) error {
 	cred, err := p.Credentials(c)
 	if err != nil {
 		return err
 	}
-	if cred == nil || int(cred.Uid) != os.Geteuid() || cred.Pid <= 0 {
+	if cred == nil || cred.Uid != r.uid || cred.Pid <= 0 {
 		return errPeer
 	}
 	fd, err := p.PIDFD(c)
@@ -239,7 +278,7 @@ func admit(c net.Conn, p PeerReader, ref string) error {
 		return errLeaderState
 	}
 	leader := strconv.Itoa(pid)
-	if err := checkTaskGroup(p, pid, leader, ref); err != nil {
+	if err := checkTaskGroup(p, pid, leader, r); err != nil {
 		return err
 	}
 	status, err := p.Status(pid)
@@ -262,7 +301,7 @@ func admit(c net.Conn, p PeerReader, ref string) error {
 			leaderSeen = true
 			continue
 		}
-		if err := checkTaskGroup(p, pid, tid, ref); err != nil {
+		if err := checkTaskGroup(p, pid, tid, r); err != nil {
 			// The task directory is scoped to this process. A worker
 			// can exit between enumeration and opening or reading cgroup.
 			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ESRCH) {
@@ -282,4 +321,81 @@ func admit(c net.Conn, p PeerReader, ref string) error {
 		return errPeer
 	}
 	return nil
+}
+
+const (
+	workloadPrefix = "ataniq-m2-"
+	workloadSuffix = "-workload.service"
+	stemHex        = 32
+)
+
+// Managed is the one peer and the one folder of a managed launch. The holder
+// derives Unit from the signed launch record; this package only checks its
+// form and never derives it.
+type Managed struct {
+	UID  uint32 // the project's workload user
+	GID  uint32 // the project's workload group: the hook folder's group
+	Unit string // cgroup path of this launch's workload unit
+}
+
+func lowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// Stem returns "ataniq-m2-<32 hex>", the name both units of the launch share,
+// or "" when Unit's last element is not a workload unit name.
+func (m Managed) Stem() string {
+	leaf := path.Base(m.Unit)
+	mid, ok := strings.CutPrefix(leaf, workloadPrefix)
+	if !ok {
+		return ""
+	}
+	hex, ok := strings.CutSuffix(mid, workloadSuffix)
+	if !ok || len(hex) != stemHex || !lowerHex(hex) {
+		return ""
+	}
+	return workloadPrefix + hex
+}
+
+// Validate refuses a workload that is root or the holder, a missing group
+// and a unit that is not a workload unit directly inside a slice.
+func (m Managed) Validate() error {
+	switch {
+	case m.UID == 0:
+		return errors.New("hookport: managed workload uid is root")
+	case m.UID == uint32(os.Geteuid()):
+		return errors.New("hookport: managed workload uid is the holder's own")
+	case m.GID == 0:
+		return errors.New("hookport: managed workload gid is root")
+	case !validGroup(m.Unit) || m.Unit == "/":
+		return errors.New("hookport: managed unit is not a clean cgroup path")
+	case m.Stem() == "":
+		return errors.New("hookport: managed unit is not a workload unit")
+	}
+	slice := path.Dir(m.Unit)
+	if slice == "/" || !strings.HasSuffix(path.Base(slice), ".slice") || path.Base(slice) == ".slice" {
+		return errors.New("hookport: managed unit is not inside a slice")
+	}
+	return nil
+}
+
+func (m Managed) rule() rule { return rule{uid: m.UID, ref: m.Unit, exact: true} }
+
+// AdmitManaged is the managed admission: the workload uid and exactly the
+// launch's workload unit, for the leader and every thread. A nil p selects
+// the kernel. It reads nothing from c and does not close it. The port and the
+// start socket's server share it, so both reach one decision on one evidence.
+func AdmitManaged(c net.Conn, p PeerReader, m Managed) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	if p == nil {
+		p = KernelPeers{}
+	}
+	return walk(c, p, m.rule())
 }

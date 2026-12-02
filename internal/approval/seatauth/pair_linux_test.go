@@ -1,0 +1,423 @@
+package seatauth_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"ataniq/internal/approval/credkind"
+	"ataniq/internal/approval/gatehost"
+	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
+	"ataniq/internal/approval/seatpair"
+	"ataniq/internal/approval/webauthntest"
+	"ataniq/internal/seatgate"
+)
+
+// The leaf is the seat gate's login and pairing ports.
+var (
+	_ gatehost.LoginPort = (*seatauth.Auth)(nil)
+	_ gatehost.PairPort  = (*seatauth.Auth)(nil)
+)
+
+// phone is a passkey the seat presents, with the registration it relays.
+type phone struct {
+	a *webauthntest.Authenticator
+}
+
+func newPhone(t *testing.T, rpID, origin string, change func(*webauthntest.Authenticator)) phone {
+	t.Helper()
+	a, err := webauthntest.New(rpID, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if change != nil {
+		change(a)
+	}
+	return phone{a: a}
+}
+
+// params are the seat.pair params of the phone with the code: with the
+// registration's authenticator data and relying party id when reg is set.
+func (p phone) params(code string, reg bool) ownerwire.SeatPairParams {
+	out := ownerwire.SeatPairParams{Code: code, CredentialID: bytes.Clone(p.a.CredentialID), PublicKey: p.a.SPKI()}
+	if reg {
+		r := p.a.Create(bytes.Repeat([]byte{1}, 32))
+		out.AuthenticatorData, out.RPID = r.AuthenticatorData, p.a.RPID
+	}
+	return out
+}
+
+func (w *world) present(src seatSource, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error) {
+	w.t.Helper()
+	return w.auth.PairPresent(context.Background(), src, p)
+}
+
+// seatSource is a source of the seat, to be read as such.
+type seatSource = ownerwire.Source
+
+func (w *world) start() string {
+	w.t.Helper()
+	code, ends, err := w.auth.PairStart(false)
+	if err != nil {
+		w.t.Fatalf("PairStart: %v", err)
+	}
+	if want := w.clock.t.Add(seatpair.CodeLifetime); !ends.Equal(want) {
+		w.t.Fatalf("the code ends at %v, want %v", ends, want)
+	}
+	return code
+}
+
+func pairRedeemedOnce(t *testing.T) {
+	w := newWorld(t)
+	lead := seatSrc
+	lead.Principal = "lead-a"
+	ph := newPhone(t, testGate.RPID, testGate.Origin, func(a *webauthntest.Authenticator) {
+		a.AAGUID = [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+		a.Flags = webauthntest.FlagUP | webauthntest.FlagUV | webauthntest.FlagBE | webauthntest.FlagBS
+		a.SignCount = 7
+	})
+	code := w.start()
+	if st := w.auth.PairStatus(); st.Phase != ownerwire.PairWaiting {
+		t.Fatalf("after the start: %+v", st)
+	}
+	res, err := w.present(lead, ph.params(code, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Words) != seatkeys.FingerprintWords {
+		t.Fatalf("%d words, want %d", len(res.Words), seatkeys.FingerprintWords)
+	}
+	st := w.auth.PairStatus()
+	if st.Phase != ownerwire.PairPending || st.PendingID == "" || len(st.Words) != 8 || strings.Join(st.Words, " ") != strings.Join(res.Words, " ") {
+		t.Fatalf("after the present: %+v", st)
+	}
+	if strings.Contains(string(mustJSON(t, st)), code) {
+		t.Fatal("the status holds the code")
+	}
+	// The same code a second time, from another phone: refused, never saying
+	// why, and the credential pending is still the first.
+	other := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	if _, err := w.present(lead, other.params(code, true)); !errors.Is(err, seatauth.ErrPairRefused) {
+		t.Fatalf("a second present of the code: %v", err)
+	}
+	if got := w.auth.PairStatus().PendingID; got != st.PendingID {
+		t.Fatalf("the pending credential changed: %q, was %q", got, st.PendingID)
+	}
+	if len(w.keys.keys) != 0 {
+		t.Fatal("a credential was put on the list before the confirm")
+	}
+
+	// The confirm puts exactly one key on the list, with the claim's kind,
+	// AAGUID, backup flags and counter, for the principal that presented it.
+	want, err := credkind.Register(credkind.RegistrationInput{
+		RPID: testGate.RPID, CredentialID: ph.a.CredentialID, SPKI: ph.a.SPKI(), AuthenticatorData: ph.a.RegistrationAuthData(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := w.auth.PairConfirm(st.PendingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.keys.added != 1 || len(w.keys.keys) != 1 {
+		t.Fatalf("%d credentials added, %d listed", w.keys.added, len(w.keys.keys))
+	}
+	if k.Kind != want.Kind || k.AAGUID != want.AAGUID || !k.BackupEligible || !k.BackupState || k.Counter != 7 ||
+		k.Principal != "lead-a" || !bytes.Equal(k.CredentialID, ph.a.CredentialID) || k.ID != seatkeys.KeyDisplayID(ph.a.CredentialID) {
+		t.Fatalf("the key is %+v, want the claim of %+v", k, want)
+	}
+	if k.Words != strings.Join(res.Words, " ") {
+		t.Fatalf("the key's words %q, the seat's %q", k.Words, res.Words)
+	}
+	// A second confirm has nothing to confirm; one with another pending id is
+	// not the credential pending.
+	if _, err := w.auth.PairConfirm(st.PendingID); !errors.Is(err, seatauth.ErrNoPairing) {
+		t.Fatalf("a second confirm: %v", err)
+	}
+	code = w.start()
+	if _, err := w.present(seatSrc, other.params(code, true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.auth.PairConfirm(st.PendingID); !errors.Is(err, seatauth.ErrPairingChanged) {
+		t.Fatalf("a confirm of another pending id: %v", err)
+	}
+	if w.keys.added != 1 {
+		t.Fatal("a confirm of another pending id added a key")
+	}
+
+	// A reject drops the pending credential first and then journals it.
+	pend := w.auth.PairStatus().PendingID
+	if err := w.auth.PairReject(st.PendingID); !errors.Is(err, seatauth.ErrPairingChanged) {
+		t.Fatalf("a reject of another pending id: %v", err)
+	}
+	if err := w.auth.PairReject(pend); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.keys.rejected) != 1 || w.keys.rejected[0].ID != seatkeys.KeyDisplayID(other.a.CredentialID) || w.keys.rejected[0].Words == "" ||
+		!w.keys.rejected[0].At.Equal(w.clock.t) {
+		t.Fatalf("journaled %+v", w.keys.rejected)
+	}
+	if err := w.auth.PairReject(pend); !errors.Is(err, seatauth.ErrNoPairing) {
+		t.Fatalf("a second reject: %v", err)
+	}
+	// A list that fails to journal still drops: the answer is the error, and
+	// the credential is not pending any more.
+	code = w.start()
+	if _, err := w.present(seatSrc, newPhone(t, testGate.RPID, testGate.Origin, nil).params(code, false)); err != nil {
+		t.Fatal(err)
+	}
+	w.keys.failReject = errors.New("the store is down")
+	if err := w.auth.PairReject(w.auth.PairStatus().PendingID); !errors.Is(err, seatauth.ErrKeysUnavailable) {
+		t.Fatalf("a reject on a list that fails: %v", err)
+	}
+	if st := w.auth.PairStatus(); st.Phase == ownerwire.PairPending {
+		t.Fatalf("the rejected credential is still pending: %+v", st)
+	}
+	if n := len(w.noticed()); n != 1 || !strings.Contains(w.noticed()[0], "rejected pairing could not be journaled") {
+		t.Fatalf("notices %q", w.noticed())
+	}
+
+	// Five wrong codes burn the code: the fifth is refused as the others are,
+	// and the operator is told once.
+	w = newWorld(t)
+	code = w.start()
+	ph = newPhone(t, testGate.RPID, testGate.Origin, nil)
+	for i := 1; i <= seatpair.MaxTries; i++ {
+		wrong := wrongOf(code, i)
+		if _, err := w.present(seatSrc, ph.params(wrong, true)); !errors.Is(err, seatauth.ErrPairRefused) {
+			t.Fatalf("wrong code %d: %v", i, err)
+		}
+		if got, want := len(w.noticed()), map[bool]int{false: 0, true: 1}[i == seatpair.MaxTries]; got != want {
+			t.Fatalf("after wrong code %d the operator was told %d times, want %d: %q", i, got, want, w.noticed())
+		}
+	}
+	if !strings.Contains(w.noticed()[0], "burnt") || strings.Contains(w.noticed()[0], code) {
+		t.Fatalf("the line is %q", w.noticed()[0])
+	}
+	if _, err := w.present(seatSrc, ph.params(code, true)); !errors.Is(err, seatauth.ErrPairRefused) {
+		t.Fatalf("the right code after it was burnt: %v", err)
+	}
+	if st := w.auth.PairStatus(); st.Phase != ownerwire.PairExpired {
+		t.Fatalf("a burnt code reads as %+v", st)
+	}
+	if n := len(w.noticed()); n != 1 {
+		t.Fatalf("told %d times: %q", n, w.noticed())
+	}
+
+	// A credential that is on the list already is refused after the code was
+	// right, and the pairing ends.
+	w = newWorld(t)
+	listed, key := w.pair("", nil)
+	code = w.start()
+	if _, err := w.present(seatSrc, phone{a: listed}.params(wrongOf(code, 0), false)); !errors.Is(err, seatauth.ErrPairRefused) {
+		t.Fatalf("a listed credential with a wrong code: %v, want the code's refusal", err)
+	}
+	if _, err := w.present(seatSrc, phone{a: listed}.params(code, false)); !errors.Is(err, seatauth.ErrCredentialInvalid) {
+		t.Fatalf("a listed credential: %v", err)
+	}
+	if st := w.auth.PairStatus(); st.Phase == ownerwire.PairPending || st.Phase == ownerwire.PairWaiting {
+		t.Fatalf("the pairing did not end: %+v", st)
+	}
+	if _, err := w.present(seatSrc, newPhone(t, testGate.RPID, testGate.Origin, nil).params(code, false)); !errors.Is(err, seatauth.ErrPairRefused) {
+		t.Fatalf("the code after it was spent: %v", err)
+	}
+	if len(w.keys.keys) != 1 || w.keys.keys[0].ID != key.ID {
+		t.Fatal("the list changed")
+	}
+}
+
+// wrongOf is the code with one character changed to another of the alphabet.
+func wrongOf(code string, i int) string {
+	b := []byte(code)
+	b[i] = "0123456789"[(strings.IndexByte("0123456789ABCDEFGHJKMNPQRSTVWXYZ", b[i])+1)%10]
+	if string(b) == code {
+		b[i] = 'Z'
+	}
+	return string(b)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func pairForOtherRelyingPartyRefused(t *testing.T) {
+	w := newWorld(t)
+	code := w.start()
+
+	// A registration whose authenticator data was made for another relying
+	// party than the params name: the credential is invalid and the code stays
+	// unused.
+	wrongRP := newPhone(t, "seat.other.example", testGate.Origin, nil)
+	p := wrongRP.params(code, true)
+	p.RPID = testGate.RPID
+	if _, err := w.present(seatSrc, p); !errors.Is(err, seatauth.ErrCredentialInvalid) {
+		t.Fatalf("a registration for another relying party: %v", err)
+	}
+	if st := w.auth.PairStatus(); st.Phase != ownerwire.PairWaiting {
+		t.Fatalf("the code was spent: %+v", st)
+	}
+	good := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	if _, err := w.present(seatSrc, good.params(code, true)); err != nil {
+		t.Fatalf("a second present with a good registration: %v", err)
+	}
+
+	// A credential honestly registered for another relying party, once
+	// confirmed, cannot log in at this gate: the relying party id its
+	// assertions are made for is not the gate's.
+	w = newWorld(t)
+	code = w.start()
+	honest := newPhone(t, "seat.other.example", testGate.Origin, nil)
+	if _, err := w.present(seatSrc, honest.params(code, true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.auth.PairConfirm(w.auth.PairStatus().PendingID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := w.login(honest.a)
+	if !errors.Is(err, seatauth.ErrAssertionInvalid) || !errors.Is(err, credkind.ErrRPID) {
+		t.Fatalf("a login of a credential for another relying party: %v", err)
+	}
+}
+
+// The gate's handler, made with one Auth for both ports, serves the pairing
+// and the login of the seat and nothing else.
+func servesGatePorts(t *testing.T) {
+	w := newWorld(t)
+	h, err := gatehost.NewControl(w.auth, w.auth, testGate, pinned, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(op string, params any) (json.RawMessage, error) {
+		t.Helper()
+		var raw json.RawMessage
+		if params != nil {
+			raw = mustJSON(t, params)
+		}
+		return h.Handle(context.Background(), peer, op, raw)
+	}
+
+	// seat.pair of a code the test started on the Auth itself.
+	code := w.start()
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	sp := ph.params(code, true)
+	enc, err := ownerwire.EncodeSeatPairParams(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := h.Handle(context.Background(), peer, ownerwire.OpSeatPair, enc)
+	if err != nil {
+		t.Fatalf("seat.pair: %v", err)
+	}
+	pr, err := ownerwire.DecodeSeatPairResult(out)
+	if err != nil || len(pr.Words) != seatkeys.FingerprintWords {
+		t.Fatalf("seat.pair answered %s: %v", out, err)
+	}
+	// The desk's side is the test's own: the confirm.
+	st := w.auth.PairStatus()
+	if st.Phase != ownerwire.PairPending || strings.Join(st.Words, " ") != strings.Join(pr.Words, " ") {
+		t.Fatalf("%+v after seat.pair answered %q", st, pr.Words)
+	}
+	key, err := w.auth.PairConfirm(st.PendingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// seat.login-challenge and seat.login with the authenticator's assertion.
+	out, err = call(ownerwire.OpSeatLoginChallenge, nil)
+	if err != nil {
+		t.Fatalf("seat.login-challenge: %v", err)
+	}
+	lc, err := ownerwire.DecodeSeatLoginChallengeResult(out)
+	if err != nil || len(lc.Allow) != 1 || !bytes.Equal(lc.Allow[0], key.CredentialID) {
+		t.Fatalf("seat.login-challenge answered %s: %v", out, err)
+	}
+	a := sign(t, ph.a, lc.Challenge)
+	encLogin, err := ownerwire.EncodeSeatLoginParams(ownerwire.SeatLoginParams{ChallengeID: lc.ChallengeID, Assertion: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = h.Handle(context.Background(), peer, ownerwire.OpSeatLogin, encLogin)
+	if err != nil {
+		t.Fatalf("seat.login: %v", err)
+	}
+	lr, err := ownerwire.DecodeSeatLoginResult(out)
+	if err != nil || lr.Credential != key.ID || !bytes.Equal(lr.CredentialID, key.CredentialID) || lr.Kind != key.Kind {
+		t.Fatalf("seat.login answered %s: %v", out, err)
+	}
+	// The login is used once.
+	_, err = h.Handle(context.Background(), peer, ownerwire.OpSeatLogin, encLogin)
+	var ce seatgate.CodedError
+	if !errors.As(err, &ce) || ce.Code() != ownerwire.CodeChallengeStale {
+		t.Fatalf("a second seat.login: %v", err)
+	}
+
+	// Nothing else is served: the reads of the owner connection are unknown.
+	_, err = call(ownerwire.OpList, nil)
+	if !errors.As(err, &ce) || ce.Code() != gatehost.CodeUnknownOp {
+		t.Fatalf("owner.list: %v, want %s", err, gatehost.CodeUnknownOp)
+	}
+}
+
+// pairErrorsHoldNothing holds that no refusal of a pairing holds the code, the
+// credential id, the key or what the seat gave as reason.
+func pairErrorsHoldNothing(t *testing.T) {
+	w := newWorld(t)
+	listed, _ := w.pair("", nil)
+	code := w.start()
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	secrets := func(p ownerwire.SeatPairParams) []string {
+		return []string{p.Code, hexOf(p.CredentialID), b64(p.CredentialID), hexOf(p.PublicKey), b64(p.PublicKey), hexOf(p.AuthenticatorData), p.RPID}
+	}
+	// A wrong code.
+	p := ph.params(wrongOf(code, 0), true)
+	_, err := w.present(seatSrc, p)
+	holdsNone(t, "a wrong code", err, secrets(p)...)
+	// A registration that does not hold.
+	bad := newPhone(t, "seat.other.example", testGate.Origin, nil)
+	p = bad.params(code, true)
+	p.RPID = testGate.RPID
+	_, err = w.present(seatSrc, p)
+	holdsNone(t, "a registration for another relying party", err, append(secrets(p), code)...)
+	// A key that is not a key.
+	p = ph.params(code, false)
+	p.PublicKey = bytes.Repeat([]byte{9}, 91)
+	_, err = w.present(seatSrc, p)
+	holdsNone(t, "a key that is not one", err, append(secrets(p), code)...)
+	// A credential on the list already, after the right code.
+	p = phone{a: listed}.params(code, false)
+	_, err = w.present(seatSrc, p)
+	holdsNone(t, "a listed credential", err, append(secrets(p), code)...)
+	// A list that cannot be read, and one that cannot take the credential.
+	w.keys.failRead = errors.New("the store is down")
+	_, err = w.present(seatSrc, ph.params(code, false))
+	holdsNone(t, "a list that cannot be read", err, append(secrets(ph.params(code, false)), code)...)
+	w.keys.failRead = nil
+	w.keys.failAdd = errors.New("the store is down")
+	code = w.start()
+	if _, err := w.present(seatSrc, ph.params(code, false)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.auth.PairConfirm(w.auth.PairStatus().PendingID)
+	holdsNone(t, "a confirm on a list that cannot take it", err, code, hexOf(ph.a.CredentialID), b64(ph.a.CredentialID))
+	// Refusals of the seat's source and params.
+	notSeat := seatSrc
+	notSeat.Surface = "console"
+	_, err = w.present(notSeat, p)
+	holdsNone(t, "a source that is not a seat", err, secrets(p)...)
+	badSession := seatSrc
+	badSession.Session = "SESSION-NOT-OF-ITS-FORM"
+	_, err = w.present(badSession, p)
+	holdsNone(t, "a session not of its form", err, append(secrets(p), badSession.Session)...)
+	_, err = w.present(seatSrc, ownerwire.SeatPairParams{Code: code})
+	holdsNone(t, "params not of their form", err, code)
+}

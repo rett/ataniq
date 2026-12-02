@@ -1,0 +1,4 @@
+finding: RuntimeParentWritable: /run/ataniq has mode 775, not 0755
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

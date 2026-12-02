@@ -1,0 +1,4 @@
+finding: DeskSocketNotFromManager: the unit ataniqd-desk.socket sets ListenStream=/tmp/open.sock, not ListenStream=/run/ataniq/0123456789abcdef/desk/desk.sock
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

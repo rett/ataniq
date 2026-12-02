@@ -1,0 +1,2 @@
+- stat d 986 986 700 /var/lib/ataniq-desk/ataniq-desk-owner
++ stat d 986 986 755 /var/lib/ataniq-desk/ataniq-desk-owner

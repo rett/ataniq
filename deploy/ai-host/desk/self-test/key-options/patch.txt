@@ -1,0 +1,2 @@
+- keyline ataniq-desk-owner 2 verify-required,restrict,pty,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
++ keyline ataniq-desk-owner 2 verify-required,restrict,command="/usr/lib/ataniq/ataniq-desk" sk-ssh-ed25519+openssh.com bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

@@ -1896,6 +1896,13 @@ This run covers the check only, not the reload list and the health check that
   The release's own files are those of the folder `--release`
   names:
   - a symlink anywhere in the candidate tree is `HIT incomplete PATH release-symlink`.
+  - every regular file beneath its `bin/` is read whole, within the run's
+    byte budget, and is a `HIT tagged-binary PATH DETAIL` when it was built
+    with the canary, owner-channel or dev launch build tag (the detail is
+    the tag's name), holds the dev build's mark (`mark`), or is an
+    executable whose Go build information cannot be read (`unreadable`).
+    A script or a data file has no build information and is read only for
+    the mark.
   - every file beneath its `etc/systemd` is read as a unit or drop-in,
     for its `Environment=`, `PassEnvironment=` and `EnvironmentFile=` names.
     Each service or socket execution directive must invoke a shipped binary
@@ -2379,7 +2386,12 @@ ah-release build --out DIR --counter N --commit SHA --go-version V --built-on CL
   of letters, digits and `._:-`. `--components static` writes the
   `components: static` line.
 - `--bin FILE` (given once per file) is copied to `bin/<name of the file>`,
-  mode 0755; the name is letters, digits and `._@+-`. `ah-noaicheck` and
+  mode 0755; the name is letters, digits and `._@+-`. A file built with the
+  canary, owner-channel or dev launch build tag, one that holds the dev
+  build's mark, and an executable whose Go build information cannot be read
+  are refused before anything is written (`tagged-binary`, exit 1, nothing
+  made; the detail names the tag, or says `mark` or `unreadable`).
+  `ah-noaicheck` and
   `ah-switch` are required; add `ah-pkgstep` when the release's package
   snapshot may differ from the host's (a first switch always moves the host
   to the snapshot, so it needs it). With `--components static` the builder
@@ -2502,7 +2514,11 @@ It checks, in this order, all of them (a pass is no finding):
    its top but `MANIFEST`, `SHA256SUMS`, `SHA256SUMS.sig`, `bin`, `etc` and
    `share`; nothing writable by group or others and no set-user-id,
    set-group-id or sticky bit. Every file of `bin/` has an execute bit, and
-   `bin/ah-noaicheck` and `bin/ah-switch` are there.
+   `bin/ah-noaicheck` and `bin/ah-switch` are there. No file of `bin/` was
+   built with the canary, owner-channel or dev launch build tag, holds the
+   dev build's mark, or is an executable whose Go build information cannot
+   be read (`tagged-binary`; a finding here also keeps the shipped no-AI
+   check from running).
 2. **`SHA256SUMS`.** The switch's own parser reads it; every file but
    itself and `SHA256SUMS.sig` is listed and matches, none listed is
    missing, and the text is exactly what the builder writes (one line per

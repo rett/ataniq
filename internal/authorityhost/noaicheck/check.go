@@ -29,6 +29,13 @@ const (
 	KindPolicy     = "policy"     // a release policy list is empty or missing (--require-policy)
 	KindIncomplete = "incomplete" // a check could not cover all it must: the run proves nothing there
 	KindUnitLink   = "unit-link"  // a unit link that loops or climbs above the root
+
+	// KindTaggedBinary is a file of a release's bin/ that is not a release
+	// build: built with the canary, owner-channel or dev launch build tag,
+	// holding the dev build's mark, or an executable whose Go build
+	// information cannot be read. Its detail is the one word that says which
+	// (a tag's name, "mark" or "unreadable"; see internal/buildtags).
+	KindTaggedBinary = "tagged-binary"
 )
 
 // Incomplete hit names and details: a walk cut short by its depth limit
@@ -44,7 +51,7 @@ const (
 
 // kindIsFinding is the one table of what every kind of a hit says: true for
 // something the check found (the direct AI tests, binary, tool, credential,
-// env, process and the forbidden packages, and the findings of the host's
+// env, process, tagged-binary and the forbidden packages, and the findings of the host's
 // allowlists and firewall, unit, port, nft, proxy), false for a kind that
 // says the check could not cover a place (policy, incomplete, unreadable,
 // unit-link), which makes the run incomplete. Both are findings (see
@@ -54,7 +61,7 @@ const (
 var kindIsFinding = map[string]bool{
 	KindBinary: true, KindTool: true, KindCredential: true, KindEnv: true,
 	KindProcess: true, KindUnit: true, KindPort: true, KindPackage: true,
-	KindNFT: true, KindProxy: true,
+	KindNFT: true, KindProxy: true, KindTaggedBinary: true,
 	KindPolicy: false, KindIncomplete: false, KindUnreadable: false, KindUnitLink: false,
 }
 

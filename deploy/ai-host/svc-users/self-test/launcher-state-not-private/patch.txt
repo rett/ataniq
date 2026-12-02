@@ -1,0 +1,2 @@
+- stat d 0 0 700 /run/ataniq-launcher
++ stat d 0 0 755 /run/ataniq-launcher

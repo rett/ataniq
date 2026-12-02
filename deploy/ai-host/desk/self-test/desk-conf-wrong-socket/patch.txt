@@ -1,0 +1,2 @@
+- deskconf 2 socket=/run/ataniq/0123456789abcdef/desk/desk.sock
++ deskconf 2 socket=/run/ataniq/fedcba9876543210/desk/desk.sock

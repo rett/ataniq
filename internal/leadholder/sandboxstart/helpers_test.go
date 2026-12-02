@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -11,20 +11,22 @@ import (
 	"ataniq/internal/leadsandbox/profile"
 )
 
-// sampleProject is the project of the test world; it carries the reserved
-// prefix, which the root check of canary mode needs.
+// sampleProject is the project of the test world, a plain project with no
+// reserved prefix, and sampleRole its layout role. The canary world of a build
+// with the tag has its own (canary_fake_test.go).
 const (
-	sampleProject = "throwaway-one"
-	sampleRole    = "throwaway-one-lead"
+	sampleProject = "sample-one"
+	sampleRole    = "sample-one-lead"
 )
 
-// sampleInputs are valid inputs in canary mode for a host under base: the roots
-// are base/state and base/run, and every source is a name below base/owned. The
-// holder's fields (the agent's command line and the like) are not set.
+// sampleInputs are valid inputs, not in canary mode, for a host under base: the
+// roots are base/state and base/run, and every source is a name below
+// base/owned. The holder's fields (the agent's command line and the like) are
+// not set.
 func sampleInputs(base string) Inputs {
 	rt := profile.Runtimes()[0]
 	return Inputs{
-		Version: InputsVersion, Canary: true,
+		Version: InputsVersion, Canary: false,
 		Project: sampleProject, LayoutRole: sampleRole,
 		StateRoot: base + "/state", RuntimeRoot: base + "/run",
 		Runtime: string(rt), RuntimeVersion: "2.1.0",

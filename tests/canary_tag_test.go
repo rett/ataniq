@@ -50,7 +50,8 @@ var canaryAllowedPaths = []string{
 	"cmd/ataniq-holder/",
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
-	"cmd/ataniq-hook/",
+	// The never-paired file of the dev launch tag names this tag only to fail the pairing.
+	"internal/hostlayout/devlaunch_conflict.go",
 }
 
 // Task 44 exercises the tagged renderer against the registered packs. Retire
@@ -62,7 +63,6 @@ var canaryAllowedTestFiles = []string{"packs/all/hookrender_test.go"}
 // the tag.
 var canaryWholePaths = []string{
 	"internal/leadcanary/",
-	"internal/leadholder/sandboxstart/",
 	"internal/leadholder/injectbridge/",
 	"internal/leadholder/screenrec/",
 	"internal/leadholder/canaryroot/",
@@ -70,7 +70,6 @@ var canaryWholePaths = []string{
 	"internal/leadchat/",
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
-	"cmd/ataniq-hook/",
 }
 
 // canaryRequiredFiles are single files outside the wholly tagged packages that
@@ -89,7 +88,6 @@ var canaryRequiredFiles = []string{
 // the tag, as paths below the module.
 var canaryForbiddenDeps = []string{
 	"internal/leadcanary",
-	"internal/leadholder/sandboxstart",
 	"internal/leadholder/injectbridge",
 	"internal/leadholder/screenrec",
 	"internal/leadholder/canaryroot",
@@ -319,6 +317,7 @@ var canaryNamedPaths = []string{
 	"internal/leaddaemon/",
 	"cmd/ataniqd/",
 	"internal/leadholder/serve/",
+	"internal/leadholder/sandboxstart/",
 }
 
 // canaryNamedPrefix starts the name of such a file, and canaryOffPrefix the
@@ -371,6 +370,58 @@ func checkCanaryNamedFiles(fsys fs.FS) []string {
 		}
 		if !hasGoBuild || !named || buildsWithoutTag(applied) {
 			problems = append(problems, fmt.Sprintf("%s: a file named %s* does not require %s in a go:build line", p, canaryNamedPrefix, canaryTag))
+		}
+		return nil
+	})
+	if err != nil {
+		problems = append(problems, "walking the tree: "+err.Error())
+	}
+	return problems
+}
+
+// canaryManagedPrefixes start the names of the files of the managed path: the
+// managed composition and its holder, the control-card gate, the admin socket,
+// the role router and the seat gate's listener. They are release code, so that
+// their tests run in make test and none of them is hidden behind a tag.
+var canaryManagedPrefixes = []string{"managed_", "controlgate_", "admin_", "router_linux", "seatgate_listen_"}
+
+// checkCanaryManagedFiles is check (8): a Go file in canaryNamedPaths, its
+// subfolders included, whose name starts with one of canaryManagedPrefixes has
+// no constraint line, go:build or plus build, that names the canary tag or the
+// owner channel's tag, negated or not. Every constraint line counts, applied or
+// not, as placement reads them in check (1). Folders that ./... skips are not
+// read.
+func checkCanaryManagedFiles(fsys fs.FS) []string {
+	var problems []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != "." && skipCanaryDir(fsys, p, d.Name()) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		base := path.Base(p)
+		if !strings.HasSuffix(p, ".go") || !underAnyPath(p, canaryNamedPaths) || inGoSkippedDir(p) ||
+			!slices.ContainsFunc(canaryManagedPrefixes, func(prefix string) bool { return strings.HasPrefix(base, prefix) }) {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		exprs, _, _, bad := headerConstraintsGo(string(data))
+		for _, line := range bad {
+			if strings.Contains(line, canaryTag) || strings.Contains(line, ownerTag) {
+				problems = append(problems, fmt.Sprintf("%s: unreadable build constraint %q in a file of the managed path", p, line))
+			}
+		}
+		for _, tag := range []string{canaryTag, ownerTag} {
+			if slices.ContainsFunc(exprs, func(e constraint.Expr) bool { return exprNames(e, tag) }) {
+				problems = append(problems, fmt.Sprintf("%s: a file of the managed path has a build constraint that names %s", p, tag))
+			}
 		}
 		return nil
 	})
@@ -598,10 +649,17 @@ func namesCanaryOnly(module, importPath string) bool {
 // canaryWaiverIdents are the names that carry the canary slice's waiver of
 // assertion 10 (no qualification record): the text constant of canaryroot,
 // which the start sequence, the start event, the daemon's declaration and the
-// holder's state file take it from. canaryWaiverText is the same text written
-// out, in lower case, so that a copy of the constant is found as well as a use
-// of it. A file that holds either is part of the waiver and must need the tag.
-var canaryWaiverIdents = []string{"WaiverText"}
+// holder's state file take it from, and the two functions of the start
+// sequence's canary half (internal/leadholder/sandboxstart/canary_linux.go):
+// excuseQualification, the judgement that reads a not-checked assertion 10 as
+// ok and never names the constant, and waiverText, which hands the constant to
+// the start. The untagged core of the start sequence reaches them only through
+// the neutral seams modeGate and modeJudge, so neither name is in a file built
+// without the tag, its release counterpart canary_off_linux.go included.
+// canaryWaiverText is the same text written out, in lower case, so that a copy
+// of the constant is found as well as a use of it. A file that holds either is
+// part of the waiver and must need the tag.
+var canaryWaiverIdents = []string{"WaiverText", "excuseQualification", "waiverText"}
 
 const canaryWaiverText = "assertion 10 waived"
 
@@ -1344,7 +1402,7 @@ func reportCanaryProblems(t *testing.T, problems []string) {
 	}
 }
 
-// TestCanaryTag holds the seven checks of the build tag on the repository.
+// TestCanaryTag holds the eight checks of the build tag on the repository.
 func TestCanaryTag(t *testing.T) {
 	dir := root(t)
 	repo := os.DirFS(dir)
@@ -1401,6 +1459,10 @@ func TestCanaryTag(t *testing.T) {
 		listing := canaryGoList(t, false, []string{"-e", "-deps", "-test", "-f", canaryGraphFormat}, "./...")
 		reportCanaryProblems(t, checkCanaryImportGraph(module, listing))
 	})
+
+	t.Run("8_managed_files", func(t *testing.T) {
+		reportCanaryProblems(t, checkCanaryManagedFiles(repo))
+	})
 }
 
 func goSource(header string) *fstest.MapFile {
@@ -1455,11 +1517,17 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 			"internal/leadholder/serve/x.go": goSource(hdrNegated),
 		}, []string{"internal/other/x.go"}},
 		{"an untagged file in a wholly tagged package", fstest.MapFS{
-			"internal/leadcanary/a.go":              goSource(hdrTagged),
-			"internal/leadcanary/sub/b.go":          goSource(hdrPlain),
-			"internal/leadholder/sandboxstart/c.go": goSource(""),
-			"cmd/ataniq-canary/main_test.go":        goSource(hdrPlain),
-		}, []string{"internal/leadcanary/sub/b.go", "internal/leadholder/sandboxstart/c.go", "cmd/ataniq-canary/main_test.go"}},
+			"internal/leadcanary/a.go":           goSource(hdrTagged),
+			"internal/leadcanary/sub/b.go":       goSource(hdrPlain),
+			"internal/leadholder/screenrec/c.go": goSource(""),
+			"cmd/ataniq-canary/main_test.go":     goSource(hdrPlain),
+		}, []string{"internal/leadcanary/sub/b.go", "internal/leadholder/screenrec/c.go", "cmd/ataniq-canary/main_test.go"}},
+		{"the sandbox start is no longer wholly tagged", fstest.MapFS{
+			"internal/leadholder/sandboxstart/run.go":          goSource(hdrPlain),
+			"internal/leadholder/sandboxstart/run_test.go":     goSource(hdrPlain),
+			"internal/leadholder/sandboxstart/canary_linux.go": goSource(hdrTagged),
+			"internal/leadholder/sandboxstart/canary_off.go":   goSource(hdrNegated),
+		}, nil},
 		{"a negated file in a wholly tagged package", fstest.MapFS{
 			"internal/leadholder/injectbridge/a.go": goSource(hdrNegated),
 		}, []string{"internal/leadholder/injectbridge/a.go"}},
@@ -1691,9 +1759,99 @@ func TestCanaryTagNamedFilesCheck(t *testing.T) {
 		{"a subfolder is read", fstest.MapFS{
 			"internal/leaddaemon/sub/canary_k.go": goSource(hdrPlain),
 		}, []string{"internal/leaddaemon/sub/canary_k.go"}},
+		{"a sandbox start file weakened to linux", fstest.MapFS{
+			"internal/leadholder/sandboxstart/canary_x.go":          goSource(hdrPlain),
+			"internal/leadholder/sandboxstart/canary_off_x.go":      goSource(hdrPlain),
+			"internal/leadholder/sandboxstart/canary_linux.go":      goSource(hdrTagged),
+			"internal/leadholder/sandboxstart/canary_off_linux.go":  goSource(hdrNegated),
+			"internal/leadholder/sandboxstart/canary_run_test.go":   goSource(hdrTagged),
+			"internal/leadholder/sandboxstart/run.go":               goSource(hdrPlain),
+			"internal/leadholder/sandboxstart/canary_off_y_test.go": goSource(hdrTagged),
+		}, []string{"internal/leadholder/sandboxstart/canary_x.go", "internal/leadholder/sandboxstart/canary_off_x.go",
+			"internal/leadholder/sandboxstart/canary_off_y_test.go"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			problems := checkCanaryNamedFiles(tc.files)
+			var got []string
+			for _, p := range problems {
+				got = append(got, strings.SplitN(p, ":", 2)[0])
+			}
+			sort.Strings(got)
+			want := slices.Clone(tc.bad)
+			sort.Strings(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("problems for %v, want %v: %q", got, want, problems)
+			}
+		})
+	}
+}
+
+// TestCanaryTagManagedFilesCheck runs check (8) on small trees: a file of the
+// managed path names neither tag, whatever the form of its constraint.
+func TestCanaryTagManagedFilesCheck(t *testing.T) {
+	const (
+		hdrOwner        = "//go:build linux && ataniq_ownerchannel"
+		hdrOwnerNegated = "//go:build linux && !ataniq_ownerchannel"
+		hdrBoth         = "//go:build linux && ataniq_canary && ataniq_ownerchannel"
+	)
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		bad   []string // paths named by the problems, one per problem
+	}{
+		{"empty tree", fstest.MapFS{}, nil},
+		{"untagged managed files pass", fstest.MapFS{
+			"internal/leaddaemon/managed_linux.go":              goSource(hdrPlain),
+			"internal/leaddaemon/managed_linux_test.go":         goSource(hdrPlain),
+			"internal/leaddaemon/controlgate_linux.go":          goSource(hdrPlain),
+			"internal/leaddaemon/admin_linux.go":                goSource(""),
+			"internal/leaddaemon/router_linux.go":               goSource(hdrPlain),
+			"internal/leaddaemon/router_linux_test.go":          goSource(hdrPlain),
+			"internal/leaddaemon/seatgate_listen_linux.go":      goSource(hdrPlain),
+			"internal/leaddaemon/seatgate_listen_linux_test.go": goSource(hdrPlain),
+			"cmd/ataniqd/managed_flags_linux.go":                goSource(hdrPlain + "\n" + hdrPlusPlain),
+			"cmd/ataniqd/admin_linux.go":                        goSource("//go:build linux && !windows"),
+			"cmd/ataniq-holder/managed_linux.go":                goSource(hdrPlain),
+			"internal/leadholder/sandboxstart/managed_x.go":     goSource(hdrPlain),
+		}, nil},
+		{"canary tag refused", fstest.MapFS{
+			"internal/leaddaemon/managed_linux.go":          goSource(hdrTagged),
+			"cmd/ataniqd/admin_linux_test.go":               goSource(hdrTagged),
+			"internal/leaddaemon/sub/controlgate_linux.go":  goSource(hdrTagged),
+			"cmd/ataniq-holder/managed_linux.go":            goSource(hdrPlusTagged),
+			"internal/leadholder/serve/router_linux_x.go":   goSource(hdrPlain + "\n" + hdrPlusTagged),
+			"internal/leadholder/sandboxstart/managed_y.go": goSource("//go:build linux || ataniq_canary"),
+		}, []string{"internal/leaddaemon/managed_linux.go", "cmd/ataniqd/admin_linux_test.go",
+			"internal/leaddaemon/sub/controlgate_linux.go", "cmd/ataniq-holder/managed_linux.go",
+			"internal/leadholder/serve/router_linux_x.go", "internal/leadholder/sandboxstart/managed_y.go"}},
+		{"owner tag refused", fstest.MapFS{
+			"internal/leaddaemon/seatgate_listen_linux.go": goSource(hdrOwner),
+			"cmd/ataniqd/managed_run_linux.go":             goSource(hdrOwner),
+			"internal/leaddaemon/admin_linux.go":           goSource(hdrBoth),
+		}, []string{"internal/leaddaemon/seatgate_listen_linux.go", "cmd/ataniqd/managed_run_linux.go",
+			"internal/leaddaemon/admin_linux.go", "internal/leaddaemon/admin_linux.go"}},
+		{"negated tag refused", fstest.MapFS{
+			"internal/leaddaemon/managed_linux.go":     goSource(hdrNegated),
+			"cmd/ataniqd/controlgate_linux.go":         goSource(hdrOwnerNegated),
+			"cmd/ataniq-holder/managed_off_linux.go":   goSource(hdrNegated),
+			"internal/leaddaemon/router_linux_test.go": goSource("//go:build !ataniq_canary"),
+		}, []string{"internal/leaddaemon/managed_linux.go", "cmd/ataniqd/controlgate_linux.go",
+			"cmd/ataniq-holder/managed_off_linux.go", "internal/leaddaemon/router_linux_test.go"}},
+		{"other names and folders not read", fstest.MapFS{
+			"internal/other/managed_linux.go":            goSource(hdrTagged),
+			"cmd/ataniq-canary/admin_linux.go":           goSource(hdrTagged),
+			"cmd/ataniqd/xmanaged_linux.go":              goSource(hdrTagged),
+			"cmd/ataniqd/canary_router_linux.go":         goSource(hdrTagged),
+			"internal/leaddaemon/router.go":              goSource(hdrTagged),
+			"internal/leaddaemon/seatgate_linux.go":      goSource(hdrOwner),
+			"internal/leaddaemon/managed_linux.txt":      &fstest.MapFile{Data: []byte(hdrTagged)},
+			"cmd/ataniqd/testdata/managed_linux.go":      goSource(hdrTagged),
+			"internal/leaddaemon/_old/admin_linux.go":    goSource(hdrTagged),
+			"internal/leadholder/screenrec/managed_a.go": goSource(hdrTagged),
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := checkCanaryManagedFiles(tc.files)
 			var got []string
 			for _, p := range problems {
 				got = append(got, strings.SplitN(p, ":", 2)[0])
@@ -1721,8 +1879,10 @@ func canaryCorrectTree() map[string]string {
 		"internal/leadcanary/provision/a_test.go":          tagged,
 		"internal/leadcanary/provision/provisiontest/a.go": tagged,
 		"internal/leadholder/canaryroot/a.go":              tagged,
-		"internal/leadholder/sandboxstart/a.go":            tagged,
-		"internal/leadholder/sandboxstart/a_test.go":       tagged,
+		"internal/leadholder/sandboxstart/a.go":            hdrPlain + "\n\npackage x\n",
+		"internal/leadholder/sandboxstart/a_test.go":       hdrPlain + "\n\npackage x\n",
+		"internal/leadholder/sandboxstart/canary_linux.go": tagged,
+		"internal/leadholder/sandboxstart/canary_off.go":   hdrNegated + "\n\npackage x\n",
 		"internal/leadholder/injectbridge/a.go":            tagged,
 		"cmd/ataniq-canary/main.go":                        tagged,
 		"cmd/ataniq-canary-standin/main.go":                tagged,
@@ -1928,9 +2088,11 @@ func TestCanaryTagDependencyCheck(t *testing.T) {
 		{"a packages that is not a command is not checked", line(m+"/internal/x", "", m+"/internal/leadcanary"), 0},
 		{"a command that needs leadcanary", line(m+"/cmd/ataniq-intake", "", m+"/internal/leadcanary"), 1},
 		{"a command that needs a package below leadcanary", line(m+"/cmd/ataniq-intake", "", m+"/internal/leadcanary/preflight"), 1},
-		{"each of the four", line(m+"/cmd/a", "", m+"/internal/leadholder/sandboxstart") +
+		{"each of the three below leadholder", line(m+"/cmd/a", "", m+"/internal/leadholder/screenrec") +
 			line(m+"/cmd/b", "", m+"/internal/leadholder/injectbridge") +
 			line(m+"/cmd/c", "", m+"/internal/leadholder/canaryroot"), 3},
+		{"the sandbox start is no longer canary only", line(m+"/cmd/a", "", m+"/internal/leadholder/sandboxstart") +
+			line(m+"/cmd/ataniq-holder", "", m+"/internal/leadholder/sandboxstart", m+"/internal/leadholder/serve"), 0},
 		{"a package with a similar name", line(m+"/cmd/a", "", m+"/internal/leadcanaryx", m+"/internal/leadholder/sandboxstarter"), 0},
 		{"the daemon needs the injection library", line(m+"/cmd/ataniqd", "", m+"/internal/inject"), 1},
 		{"the daemon needs a package of it", line(m+"/cmd/ataniqd", "", m+"/internal/inject/deliver"), 1},
@@ -2222,7 +2384,8 @@ func TestCanaryTagListRefusesTaggedPackages(t *testing.T) {
 		{"./internal/leadcanary", true},
 		{"internal/leadcanary/...", true},
 		{"example.test/m/internal/leadcanary/preflight", true},
-		{"./internal/leadholder/sandboxstart", true},
+		{"./internal/leadholder/sandboxstart", false},
+		{"./cmd/ataniq-hook", false},
 		{"./internal/leadholder/injectbridge/...", true},
 		{"./internal/leadholder/screenrec", true},
 		{"./internal/leadholder/canaryroot", true},
@@ -2323,21 +2486,29 @@ esac
 			if err := os.Symlink(sortPath, filepath.Join(path, "sort")); err != nil {
 				t.Fatal(err)
 			}
-			log := filepath.Join(t.TempDir(), "log")
-			cmd := exec.Command(filepath.Join(path, "make"), "test-canary")
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "PATH="+path, "LOG="+log)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("make test-canary: %s %v", out, err)
+			run := func(env ...string) {
+				t.Helper()
+				log := filepath.Join(t.TempDir(), "log")
+				cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "test-canary")
+				cmd.Dir = dir
+				cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log), env...)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("make test-canary: %s %v", out, err)
+				}
+				got, err := os.ReadFile(log)
+				if err != nil || string(got) != tc.want+"\n" {
+					t.Fatalf("go ran %q (%v), want %q\n%s", got, err, tc.want, out)
+				}
+				if !strings.Contains(string(out), "ok: go version go"+pin) {
+					t.Fatalf("doctor did not run first:\n%s", out)
+				}
 			}
-			got, err := os.ReadFile(log)
-			if err != nil || string(got) != tc.want+"\n" {
-				t.Fatalf("go ran %q (%v), want %q\n%s", got, err, tc.want, out)
-			}
-			if !strings.Contains(string(out), "ok: go version go"+pin) {
-				t.Fatalf("doctor did not run first:\n%s", out)
-			}
+			run()
+			// make test ATANIQ_TEST_SH=... forwards the assignment to a
+			// nested make in MAKEFLAGS, in this form; the empty one on the
+			// command line wins, so the wrapper adds no -count=1.
+			run("MAKEFLAGS= -- " + testShEnv + "=/usr/bin/dash")
 		})
 	}
 }
@@ -2410,13 +2581,27 @@ func TestCanaryTagUntaggedSourceCheck(t *testing.T) {
 		}, nil},
 		{"an untagged file imports each of the packages", fstest.MapFS{
 			"internal/a/a.go": goText("", imp("internal/leadcanary")),
-			"internal/b/b.go": goText("", imp("internal/leadholder/sandboxstart")),
 			"internal/c/c.go": goText("", imp("internal/leadholder/injectbridge")),
 			"internal/d/d.go": goText("", imp("internal/leadholder/screenrec")),
 			"internal/e/e.go": goText("", imp("internal/leadholder/canaryroot")),
 			"internal/f/f.go": goText("", imp("internal/leadcontrol")),
 			"internal/g/g.go": goText("", imp("internal/leadchat")),
-		}, []string{"internal/a/a.go", "internal/b/b.go", "internal/c/c.go", "internal/d/d.go", "internal/e/e.go", "internal/f/f.go", "internal/g/g.go"}},
+		}, []string{"internal/a/a.go", "internal/c/c.go", "internal/d/d.go", "internal/e/e.go", "internal/f/f.go", "internal/g/g.go"}},
+		{"the sandbox start may be imported untagged", fstest.MapFS{
+			"internal/b/b.go":      goText("", imp("internal/leadholder/sandboxstart")),
+			"internal/b/b_test.go": goText(hdrPlain, imp("internal/leadholder/sandboxstart")),
+		}, nil},
+		{"the canary excuse by name", fstest.MapFS{
+			"internal/leadholder/sandboxstart/judge.go":        goText(hdrPlain, "func f() { excuseQualification(nil) }\n"),
+			"internal/leadholder/sandboxstart/canary_off.go":   goText(hdrNotCanary, "func excuseQualification(x any) {}\n"),
+			"internal/leadholder/sandboxstart/canary_linux.go": goText(hdrTagged, "func excuseQualification(x any) {}\nfunc g() { excuseQualification(nil) }\n"),
+		}, []string{"internal/leadholder/sandboxstart/judge.go", "internal/leadholder/sandboxstart/canary_off.go"}},
+		{"the canary waiver text function", fstest.MapFS{
+			"internal/leadholder/sandboxstart/run.go":          goText(hdrPlain, "var w = waiverText(true)\n"),
+			"internal/other/w.go":                              goText("", "func waiverText(bool) string { return \"\" }\n"),
+			"internal/leadholder/sandboxstart/canary_linux.go": goText(hdrTagged, "func waiverText(bool) string { return \"\" }\n"),
+			"internal/leadholder/sandboxstart/run_test.go":     goText(hdrPlain, "var w = waiverText(true)\n"),
+		}, []string{"internal/leadholder/sandboxstart/run.go", "internal/other/w.go"}},
 		{"an untagged file imports a package below one", fstest.MapFS{
 			"internal/a/a.go": goText(hdrPlain, imp("internal/leadcanary/provision")),
 		}, []string{"internal/a/a.go"}},
@@ -2497,8 +2682,10 @@ func TestCanaryTagImportGraphCheck(t *testing.T) {
 			line(m+"/internal/leadcanary", m+"/internal/leadholder/canaryroot") + line(m+"/internal/leadholder/canaryroot"), nil},
 		{"a command imports one", line(m+"/cmd/a", m+"/internal/leadcanary"), []string{
 			m + "/cmd/a imports " + m + "/internal/leadcanary, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/leadcanary"}},
-		{"a library imports one, a command reaches the library", line(m+"/cmd/a", m+"/internal/x") + line(m+"/internal/x", m+"/internal/leadholder/sandboxstart"), []string{
-			m + "/internal/x imports " + m + "/internal/leadholder/sandboxstart, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/leadholder/sandboxstart"}},
+		{"a library imports one, a command reaches the library", line(m+"/cmd/a", m+"/internal/x") + line(m+"/internal/x", m+"/internal/leadholder/screenrec"), []string{
+			m + "/internal/x imports " + m + "/internal/leadholder/screenrec, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/leadholder/screenrec"}},
+		{"the sandbox start is release code", line(m+"/cmd/a", m+"/internal/x") + line(m+"/internal/x", m+"/internal/leadholder/sandboxstart") +
+			line(m+"/internal/leadholder/sandboxstart", m+"/internal/leadsandbox/assert"), nil},
 		{"through a middle package, by the shortest chain", line(m+"/cmd/a", m+"/internal/x", m+"/internal/y") + line(m+"/cmd/b", m+"/internal/y") +
 			line(m+"/internal/x", m+"/internal/z") + line(m+"/internal/y", m+"/internal/z") + line(m+"/internal/z", m+"/internal/leadchat"), []string{
 			m + "/internal/z imports " + m + "/internal/leadchat, which needs ataniq_canary (reached from a command): " + m + "/cmd/a -> " + m + "/internal/x -> " + m + "/internal/z -> " + m + "/internal/leadchat"}},
@@ -2543,7 +2730,8 @@ func goListIn(t *testing.T, dir string, args ...string) string {
 }
 
 // seededModule is the sample module of TestCanaryTagSeededForbiddenDependency:
-// three wholly tagged packages (the files that the checks name by path), a
+// three wholly tagged packages (the files that the checks name by path), the
+// untagged core of the sandbox start with its canary half behind the tag, a
 // command and a library it imports, and a library no command imports. Each case
 // adds the files of its seed.
 func seededModule() map[string]string {
@@ -2552,10 +2740,13 @@ func seededModule() map[string]string {
 		"internal/leadcanary/a.go": "//go:build ataniq_canary\n\npackage leadcanary\n\nconst Name = \"canary\"\n",
 		"internal/leadholder/canaryroot/a.go": "//go:build ataniq_canary\n\npackage canaryroot\n\n" +
 			"const WaiverText = \"assertion 10 waived: canary slice, no qualification record\"\n",
-		"internal/leadholder/sandboxstart/a.go": "//go:build ataniq_canary\n\npackage sandboxstart\n\nfunc Run() {}\n",
-		"cmd/app/main.go":                       "package main\n\nimport \"example.test/m/internal/lib\"\n\nfunc main() { lib.F() }\n",
-		"internal/lib/lib.go":                   "package lib\n\nfunc F() {}\n",
-		"internal/orphan/orphan.go":             "package orphan\n\nfunc G() {}\n",
+		"internal/leadholder/screenrec/a.go":    "//go:build ataniq_canary\n\npackage screenrec\n\nfunc Record() {}\n",
+		"internal/leadholder/sandboxstart/a.go": "package sandboxstart\n\nfunc Run() {}\n",
+		"internal/leadholder/sandboxstart/canary_linux.go": "//go:build ataniq_canary\n\npackage sandboxstart\n\n" +
+			"import \"example.test/m/internal/leadholder/canaryroot\"\n\nfunc waiverText() string { return canaryroot.WaiverText }\n",
+		"cmd/app/main.go":           "package main\n\nimport \"example.test/m/internal/lib\"\n\nfunc main() { lib.F() }\n",
+		"internal/lib/lib.go":       "package lib\n\nfunc F() {}\n",
+		"internal/orphan/orphan.go": "package orphan\n\nfunc G() {}\n",
 	}
 }
 
@@ -2578,9 +2769,12 @@ func TestCanaryTagSeededForbiddenDependency(t *testing.T) {
 			"internal/lib/tagged.go": "//go:build ataniq_canary\n\npackage lib\n\nimport _ \"example.test/m/internal/leadcanary\"\nimport _ \"example.test/m/internal/leadholder/canaryroot\"\n\nconst W = canaryroot.WaiverText\n",
 		}, nil, nil, false},
 		{"a library imports tagged code, and a command imports the library", map[string]string{
+			"internal/lib/seed.go": "package lib\n\nimport _ \"example.test/m/internal/leadholder/screenrec\"\n",
+		}, []string{"internal/lib/seed.go: imports example.test/m/internal/leadholder/screenrec"},
+			[]string{"(reached from a command): example.test/m/cmd/app -> example.test/m/internal/lib -> example.test/m/internal/leadholder/screenrec"}, true},
+		{"a command reaches the untagged core of the sandbox start", map[string]string{
 			"internal/lib/seed.go": "package lib\n\nimport _ \"example.test/m/internal/leadholder/sandboxstart\"\n",
-		}, []string{"internal/lib/seed.go: imports example.test/m/internal/leadholder/sandboxstart"},
-			[]string{"(reached from a command): example.test/m/cmd/app -> example.test/m/internal/lib -> example.test/m/internal/leadholder/sandboxstart"}, true},
+		}, nil, nil, false},
 		{"through a package in the middle", map[string]string{
 			"internal/mid/mid.go":  "package mid\n\nimport _ \"example.test/m/internal/leadcanary\"\n",
 			"internal/lib/seed.go": "package lib\n\nimport _ \"example.test/m/internal/mid\"\n",

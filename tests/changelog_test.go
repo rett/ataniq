@@ -69,7 +69,7 @@ func changelogRoot(t *testing.T, changelog string, fragments map[string]string) 
 // status.
 func runFold(t *testing.T, dir string, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{filepath.Join(dir, "scripts/changelog-fold.sh")}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{filepath.Join(dir, "scripts/changelog-fold.sh")}, args...)...)
 	cmd.Dir = t.TempDir()
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -619,7 +619,7 @@ func TestChangelogFoldInterrupted(t *testing.T) {
 			if err := os.WriteFile(hold, nil, 0644); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("/bin/sh", filepath.Join(dir, "scripts/changelog-fold.sh"))
+			cmd := exec.Command(testShPath, filepath.Join(dir, "scripts/changelog-fold.sh"))
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(), "CHANGELOG_FOLD_TEST_HOLD="+hold)
 			if err := cmd.Start(); err != nil {
@@ -974,8 +974,10 @@ func TestChangelogFoldRefusesExistingTemporaryName(t *testing.T) {
 			dir := changelogRoot(t, changelogBase, map[string]string{"added-a.md": "- A added.\n"})
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			script := tc.make + `; exec /bin/sh "$1/scripts/changelog-fold.sh" --root "$1"`
-			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script, "sh", dir)
+			// The test shell runs the fold too: it comes as $2, so that
+			// exec keeps the process id the object was made under.
+			script := tc.make + `; exec "$2" "$1/scripts/changelog-fold.sh" --root "$1"`
+			cmd := exec.CommandContext(ctx, testShPath, "-c", script, "sh", dir, testShPath)
 			cmd.Dir = t.TempDir()
 			cmd.WaitDelay = time.Second
 			out, err := cmd.CombinedOutput()

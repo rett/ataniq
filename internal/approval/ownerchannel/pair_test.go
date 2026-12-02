@@ -1275,8 +1275,10 @@ func TestAnExpiredPendingCredentialDoesNotComeBackWhenTheClockIsSetBack(t *testi
 }
 
 // The pairing's deadlines are measured with the clock's reading as the clock
-// gives it, monotonic part included: the service hands the pairing the reading
-// it took, and keeps its other, wall-clock watch on a copy without it.
+// gives it, monotonic part included: the service hands the pairing's owner the
+// reading it took, and keeps its other, wall-clock watch on a copy without it.
+// The reading the pairing holds is checked in package seatauth, in a test of
+// the same name; this one checks what the service shows.
 func TestThePairingKeepsTheMonotonicReadingOfTheClock(t *testing.T) {
 	has := func(tm time.Time) bool { return strings.Contains(tm.String(), "m=") }
 	e, _ := pairEnv(t)
@@ -1286,15 +1288,9 @@ func TestThePairingKeepsTheMonotonicReadingOfTheClock(t *testing.T) {
 	}
 	e.clock.Set(now)
 	code := e.mustStart()
-	if !has(e.svc.pr.at) {
-		t.Fatalf("the pairing was given a reading without a monotonic part: %v", e.svc.pr.at)
-	}
 	e.advance(time.Minute)
 	if _, err := e.present(code, newPhone(t, 1)); err != nil {
 		t.Fatal(err)
-	}
-	if !has(e.svc.pr.at) {
-		t.Fatalf("seat.pair gave the pairing a reading without a monotonic part: %v", e.svc.pr.at)
 	}
 	if st := e.status(); st.Phase != ownerwire.PairPending {
 		t.Fatalf("%+v", st)

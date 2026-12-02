@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -193,7 +193,9 @@ type Started struct {
 	ProfileVersion int
 	ProfileDigest  string
 	// Waived says assertion 10 was excused, and Waiver is then
-	// canaryroot.WaiverText, in full. Without a waiver both are zero.
+	// canaryroot.WaiverText, in full. Only canary mode in a build with the
+	// ataniq_canary tag applies the waiver; a build without the tag never
+	// does, and both are zero there. Without a waiver both are zero.
 	Waived bool
 	Waiver string
 	// Results are the result of each assertion, as the probe reported its
@@ -213,4 +215,9 @@ type Started struct {
 	// release (so it is not known whether bubblewrap has --bind-fd). The
 	// holder records them with the start.
 	Notes []string
+	// HookPort is the hook port the step hook-port opened, or nil when that
+	// step did not run OK (the holder gave no HookPorts). The holder owns it
+	// from here, as it owns the child: Run has not invalidated it and will
+	// not. After any refusal the port has been invalidated and this is nil.
+	HookPort HookPort
 }

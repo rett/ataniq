@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/seatgate"
 )
@@ -49,7 +48,7 @@ var words = func() []string {
 // call is one call the fake received.
 type call struct {
 	op   string
-	src  ownerchannel.Source
+	src  ownerwire.Source
 	pair ownerwire.SeatPairParams
 	id   string
 	page ownerwire.PageParams
@@ -89,14 +88,14 @@ func (f *fakePort) seen() []call {
 	return append([]call(nil), f.calls...)
 }
 
-func (f *fakePort) PairPresent(ctx context.Context, src ownerchannel.Source, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error) {
+func (f *fakePort) PairPresent(ctx context.Context, src ownerwire.Source, p ownerwire.SeatPairParams) (ownerwire.SeatPairResult, error) {
 	if err := f.record(call{op: ownerwire.OpSeatPair, src: src, pair: p}); err != nil {
 		return ownerwire.SeatPairResult{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.open || subtle.ConstantTimeCompare([]byte(p.Code), []byte(f.code)) != 1 {
-		return ownerwire.SeatPairResult{}, ownerchannel.ErrPairRefused
+		return ownerwire.SeatPairResult{}, svcErrPairRefused
 	}
 	f.open = false
 	if f.badResult {
@@ -217,3 +216,40 @@ func codeOfErr(err error) string {
 
 // seat is the test's peer.
 var seat = seatgate.Peer{Fingerprint: seatFP}
+
+// coded is an error of the service as the handler sees it: it carries its gate
+// word in GateCode, as the owner channel's own errors do (package ownerchannel
+// holds that its real ones do; TestGateAdapter there).
+type coded string
+
+func (c coded) Error() string    { return "coded: " + string(c) }
+func (c coded) GateCode() string { return string(c) }
+
+// The service's errors by the word each carries, named as the service names
+// them. The real sentinels are held to these words in package ownerchannel;
+// here they are local fakes so that this package names no part of the service.
+var (
+	svcErrClosed            = coded(CodeUnavailable)
+	svcErrStopped           = coded(CodeUnavailable)
+	svcErrKeysUnavailable   = coded(CodeKeysUnavailable)
+	svcErrKeysFull          = coded(CodeKeysFull)
+	svcErrKeyUnknown        = coded(CodeKeyUnknown)
+	svcErrKeyAmbiguous      = coded(CodeKeyAmbiguous)
+	svcErrPairingOpen       = coded(CodePairingOpen)
+	svcErrNoPairing         = coded(CodePairingNone)
+	svcErrPairingExpired    = coded(CodePairingExpired)
+	svcErrPairingChanged    = coded(CodePairingChanged)
+	svcErrPairRefused       = coded(CodePairingRefused)
+	svcErrCredentialInvalid = coded(CodeCredentialInvalid)
+	svcErrDoorUnavailable   = coded(CodeDoorUnavailable)
+	svcErrJournalReopened   = coded(CodeJournalReopened)
+	svcErrSeatParams        = coded(CodeBadParams)
+	svcErrChallengeStale    = coded(ownerwire.CodeChallengeStale)
+	svcErrChallengesFull    = coded(ownerwire.CodeChallengesFull)
+	svcErrAssertionInvalid  = coded(ownerwire.CodeAssertionInvalid)
+	svcErrKeyRevoked        = coded(ownerwire.CodeKeyRevoked)
+	svcErrKindRefused       = coded(ownerwire.CodeKindRefused)
+	svcErrWaitFull          = coded(ownerwire.CodeWaitFull)
+	// svcErrNotSeat is an error the service has no word for.
+	svcErrNotSeat = errors.New("the call is not from a seat")
+)

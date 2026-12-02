@@ -1,0 +1,4 @@
+finding: DaemonOnlyFileWorldReadable: /etc/ataniq/desks has the group root (0), not ataniqd (989)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

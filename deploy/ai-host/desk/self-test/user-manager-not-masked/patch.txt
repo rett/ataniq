@@ -1,0 +1,2 @@
+- stat l 0 0 777 /etc/systemd/system/user+986.service -> /dev/null
++ stat missing - - - /etc/systemd/system/user+986.service

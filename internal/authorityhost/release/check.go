@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"ataniq/internal/authorityhost/switcher"
+	"ataniq/internal/buildtags"
 )
 
 // CheckOptions are the choices of Check.
@@ -47,8 +49,10 @@ type checker struct {
 	digests map[string]string
 }
 
-func (c *checker) add(code, name string) {
-	f := Finding{Code: code, Name: name}
+func (c *checker) add(code, name string) { c.addDetail(code, name, "") }
+
+func (c *checker) addDetail(code, name, detail string) {
+	f := Finding{Code: code, Name: name, Detail: detail}
 	if c.seen[f] || len(c.findings) >= MaxFindings {
 		return
 	}
@@ -70,7 +74,10 @@ var topLevel = map[string]bool{
 // the folder's name, shape and modes (no link, no special file, nothing
 // writable by group or others, no execute bit outside bin/, no empty folder
 // other than bin, etc and share: the rules the switch's import and ah-switch
-// stage hold), SHA256SUMS against the files and in its
+// stage hold), every file of bin/ (none built with a canary, owner-channel or
+// dev launch build tag, none holding the dev build's mark, none an
+// executable whose Go build information cannot be read: tagged-binary),
+// SHA256SUMS against the files and in its
 // canonical form, the MANIFEST (the switch's own reader, and that it
 // describes the folder), the coverage of the command lists (see
 // checkCoverage) and, unless NoNoAICheck, the shipped no-AI check, which
@@ -112,6 +119,7 @@ func Check(dir string, o CheckOptions) []Finding {
 	c.sums(root, files)
 	m, mok := c.manifest(root, id)
 	c.bins(files)
+	c.tagged(root, files)
 	if mok {
 		c.coverage(root, m, id.Name, files)
 	}
@@ -292,6 +300,34 @@ func (c *checker) bins(files map[string]entry) {
 	for _, p := range paths(files) {
 		if strings.HasPrefix(p, "bin/") && files[p].mode&0o111 == 0 {
 			c.add(CodeNotExec, p)
+		}
+	}
+}
+
+// tagged inspects every regular file of bin/ and finds the ones that are not
+// release builds: built with a canary, owner-channel or dev launch build tag,
+// holding the dev build's mark, or an executable whose Go build information
+// cannot be read (code tagged-binary, its Detail the word that says which).
+// A file that cannot be read is an io-error.
+func (c *checker) tagged(root *os.Root, files map[string]entry) {
+	for _, p := range paths(files) {
+		if !strings.HasPrefix(p, "bin/") {
+			continue
+		}
+		f, info, err := openRegular(root, p)
+		if err != nil {
+			c.add(CodeIO, p)
+			continue
+		}
+		res, err := buildtags.Inspect(f, info.Size())
+		f.Close()
+		switch {
+		case errors.Is(err, buildtags.ErrTooLarge):
+			c.add(CodeEntryLimit, "")
+		case err != nil:
+			c.add(CodeIO, p)
+		case res.Detail() != "":
+			c.addDetail(CodeTaggedBinary, p, res.Detail())
 		}
 	}
 }

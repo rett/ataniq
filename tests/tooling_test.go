@@ -31,7 +31,7 @@ func fakePathWithout(t *testing.T, goScript string, omit ...string) string {
 		if slices.Contains(omit, name) {
 			continue
 		}
-		path, err := exec.LookPath(name)
+		path, err := shLookPath(name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,7 +40,7 @@ func fakePathWithout(t *testing.T, goScript string, omit ...string) string {
 		}
 	}
 	if goScript != "" {
-		if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\n"+goScript), 0755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "go"), []byte(testShebang+goScript), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,7 +71,7 @@ func fixture(t *testing.T) (string, string) {
 
 func runHelper(t *testing.T, dir, path, action string) (string, error) {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", filepath.Join(dir, "scripts/go-tool.sh"), action)
+	cmd := exec.Command(testShPath, filepath.Join(dir, "scripts/go-tool.sh"), action)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(os.Environ(), "PATH="+path, "CDPATH=/", "GO111MODULE=off", "GOENV=hostile", "GOWORK=hostile", "GOTOOLCHAIN=auto", "GOPROXY=direct", "GOSUMDB=hostile", "GOFLAGS=-mod=mod", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*")
 	out, err := cmd.CombinedOutput()
@@ -89,13 +89,13 @@ func TestToolchainResolution(t *testing.T) {
 	for i, hostile := range []string{"GO111MODULE=off", "GOENV=hostile", "GOWORK=hostile", "GOFLAGS=-mod=mod", "GOPRIVATE=*", "GONOPROXY=*", "GONOSUMDB=*"} {
 		env := append([]string(nil), clean...)
 		env[i] = hostile
-		cmd := exec.Command("/bin/sh", "-c", guard)
+		cmd := exec.Command(testShPath, "-c", guard)
 		cmd.Env = env
 		if err := cmd.Run(); err == nil {
 			t.Fatalf("environment guard accepted %s", hostile)
 		}
 	}
-	cmd := exec.Command("/bin/sh", "-c", guard)
+	cmd := exec.Command(testShPath, "-c", guard)
 	cmd.Env = clean
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("environment guard rejected clean environment: %v", err)
@@ -106,7 +106,7 @@ func TestToolchainResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(t.TempDir(), "calls")
-	selected := "#!/bin/sh\n" + guard + "printf 'selected:%s:%s:%s:%s\\n' \"$1\" \"$GOTOOLCHAIN\" \"$GOPROXY\" \"$GOSUMDB\" >> \"$MARKER\"\ncase \"$1\" in version) printf 'go version go" + version + " linux/amd64\\n';; mod|list|test|build) :;; *) exit 3;; esac\n"
+	selected := testShebang + guard + "printf 'selected:%s:%s:%s:%s\\n' \"$1\" \"$GOTOOLCHAIN\" \"$GOPROXY\" \"$GOSUMDB\" >> \"$MARKER\"\ncase \"$1\" in version) printf 'go version go" + version + " linux/amd64\\n';; mod|list|test|build) :;; *) exit 3;; esac\n"
 	if err := os.WriteFile(filepath.Join(selectedRoot, "bin", "go"), []byte(selected), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestToolchainResolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".go-version"), []byte(version+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(selectedRoot, "bin", "go"), []byte("#!/bin/sh\nprintf 'go version go1.2.0 linux/amd64\\n'\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(selectedRoot, "bin", "go"), []byte(testShebang+"printf 'go version go1.2.0 linux/amd64\\n'\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := runHelper(t, dir, path, "doctor"); err == nil || !strings.Contains(out, "run make bootstrap") {
@@ -303,7 +303,7 @@ func TestInvalidPin(t *testing.T) {
 				t.Fatalf("positive driver did not create marker: %v", err)
 			}
 			for _, action := range []string{"bootstrap", "doctor", "test-dev"} {
-				cmd := exec.Command(filepath.Join(driver, "make"), action)
+				cmd := exec.Command(filepath.Join(driver, "make"), "SHELL="+testShPath, action)
 				cmd.Dir = dir
 				cmd.Env = append(os.Environ(), "PATH="+driver)
 				out, err := cmd.CombinedOutput()
@@ -336,10 +336,59 @@ build) shift; [ "$#" = 4 ] && [ "$1" = -trimpath ] && [ "$2" = -o ] && [ "$3" = 
 *) exit 10;;
 esac
 `)
-	cmd := exec.Command("/bin/sh", filepath.Join(dir, "scripts/go-tool.sh"), "build", "-trimpath", "-o", "some output", "./qualification/host/cmd/probe")
+	cmd := exec.Command(testShPath, filepath.Join(dir, "scripts/go-tool.sh"), "build", "-trimpath", "-o", "some output", "./qualification/host/cmd/probe")
 	cmd.Env = append(os.Environ(), "PATH="+path, "GOTOOLCHAIN=auto", "GOPROXY=direct", "GOSUMDB=hostile")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build: %s %v", out, err)
+	}
+}
+
+// A test run under a shell named by $ATANIQ_TEST_SH is never cached: the
+// tests read the variable before Go records what they consult, so a cached
+// result of a run under another shell could stand for it. The wrapper puts
+// -count=1 before the arguments of a test (and only of a test) when the
+// variable is set and not empty, and passes them on unchanged otherwise.
+// Go takes -C DIR only as the first flag, so a leading -C DIR, --C DIR,
+// -C=DIR or --C=DIR stays ahead of the count, and a -C with no directory
+// goes to Go unchanged, for Go to refuse.
+func TestGoToolTestUncachedUnderSelectedShell(t *testing.T) {
+	dir, pin := fixture(t)
+	path := fakePath(t, `case "$1" in
+version) printf 'go version go`+pin+` linux/amd64\n'; exit 0;;
+esac
+printf '%s\n' "$@"
+`)
+	base := append(environWithoutTestSh(), "PATH="+path)
+	for _, c := range []struct {
+		name string
+		env  []string
+		args []string
+		want string
+	}{
+		{"test with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "./tests/", "-run", "X"}, "test\n-count=1\n./tests/\n-run\nX\n"},
+		{"test with the shell unset", nil, []string{"test", "./tests/"}, "test\n./tests/\n"},
+		{"test with the shell empty", []string{testShEnv + "="}, []string{"test", "./tests/"}, "test\n./tests/\n"},
+		{"build with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"build", "-o", "x", "./cmd/ataniqd"}, "build\n-o\nx\n./cmd/ataniqd\n"},
+		{"test -C DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "-C", "d", "-run", "X", "./..."}, "test\n-C\nd\n-count=1\n-run\nX\n./...\n"},
+		{"test -C=DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "-C=d", "./..."}, "test\n-C=d\n-count=1\n./...\n"},
+		{"test --C DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "--C", "d", "./..."}, "test\n--C\nd\n-count=1\n./...\n"},
+		{"test --C=DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "--C=d", "./..."}, "test\n--C=d\n-count=1\n./...\n"},
+		{"test -C with no directory and the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "-C"}, "test\n-C\n"},
+		{"test without -C and the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"test", "./x"}, "test\n-count=1\n./x\n"},
+		{"test -C DIR with the shell unset", nil, []string{"test", "-C", "d", "./..."}, "test\n-C\nd\n./...\n"},
+		{"build -C DIR with the shell set", []string{testShEnv + "=/usr/bin/dash"}, []string{"build", "-C", "d", "./cmd/ataniqd"}, "build\n-C\nd\n./cmd/ataniqd\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(testShPath, append([]string{filepath.Join(dir, "scripts/go-tool.sh")}, c.args...)...)
+			cmd.Env = append(slices.Clone(base), c.env...)
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s: %v", out, err)
+			}
+			if string(out) != c.want {
+				t.Errorf("go got %q, want %q", out, c.want)
+			}
+		})
 	}
 }
 

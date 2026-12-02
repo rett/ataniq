@@ -1,0 +1,2 @@
+- passwd ataniq-home:990:990:/usr/bin/nologin
+- pwclass ataniq-home star

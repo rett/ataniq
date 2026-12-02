@@ -14,14 +14,42 @@ import (
 	"ataniq/internal/terminalconsole/sessionpane"
 )
 
-// handleAttach is one attach connection, from accept to close.
+// handleAttach is one attach connection, from accept to close. A managed
+// holder serves only the enrolled daemon (serveEnrolledAttach), which presents
+// bound viewer tickets; a scratch holder serves its own user with unbound
+// tickets, writers included.
 func (s *Server) handleAttach(conn *net.UnixConn) {
+	if s.enrolled != nil {
+		s.serveEnrolledAttach(conn)
+		return
+	}
 	cred, err := s.cfg.PeerCred(conn)
 	if err != nil || cred.UID != s.uid {
 		s.count(cntRefusedUID)
 		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "attach-peer-uid", ClientPID: cred.PID})
 		return
 	}
+	s.attachSlot(conn, cred)
+}
+
+// serveEnrolledAttach is the attach connection of a managed holder: the peer
+// must be the enrolled daemon (admitEnrolled), decided before a byte is read
+// and before a handshake slot or a ticket is taken, so a peer that is not
+// enrolled uses up no ticket. The handshake then takes only a bound viewer
+// ticket presented with the same binding (see handshake).
+func (s *Server) serveEnrolledAttach(conn net.Conn) {
+	pid, code, ok := s.admitEnrolled(conn)
+	if !ok {
+		s.count(cntRefusedUID)
+		s.emit(eventlog.EventRefusal, eventlog.Fields{Reason: "attach-peer-" + code, ClientPID: pid})
+		return
+	}
+	s.attachSlot(conn, PeerCred{UID: s.enrolled.UID, PID: pid})
+}
+
+// attachSlot takes a handshake slot for an admitted peer and serves the
+// connection.
+func (s *Server) attachSlot(conn net.Conn, cred PeerCred) {
 	s.mu.Lock()
 	full := s.handshaking >= MaxHandshakes
 	if !full {
@@ -42,7 +70,7 @@ func (s *Server) handleAttach(conn *net.UnixConn) {
 
 // refuse answers a Hello that is refused for a known cause with a notice (best
 // effort), counts it and logs it. The caller closes the connection.
-func (s *Server) refuse(conn *net.UnixConn, r wire.Reason, text, counter, code string, pid int) {
+func (s *Server) refuse(conn net.Conn, r wire.Reason, text, counter, code string, pid int) {
 	if r != "" {
 		if p, err := wire.EncodeNotice(wire.Notice{Reason: r, Text: text}); err == nil {
 			_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
@@ -56,7 +84,17 @@ func (s *Server) refuse(conn *net.UnixConn, r wire.Reason, text, counter, code s
 // handshake reads the Hello, checks it and, when it is good, claims the slot,
 // sends the Welcome and registers the client. It leaves the handshake count
 // whatever happens. It returns nil when the connection is refused.
-func (s *Server) handshake(conn *net.UnixConn, cred PeerCred) (*client, *wire.Reader) {
+//
+// The ticket is taken (used up) under the hub lock, and before the slot is
+// claimed it is checked with the Hello against the binding rule
+// (attachBindingCode): a managed holder refuses a writer ticket, a ticket or
+// a Hello without a binding, another desk connection and another launch; a
+// scratch holder refuses a Hello with a binding, and a managed holder one
+// whose desk connection has been drained. A refusal is the
+// refused-ticket notice and nothing else: no slot, no Welcome, no snapshot,
+// no Output and no PTY input. Its notice, counter and event carry the code
+// alone, never the desk connection hash, the ticket or the launch intent.
+func (s *Server) handshake(conn net.Conn, cred PeerCred) (*client, *wire.Reader) {
 	defer func() {
 		s.mu.Lock()
 		s.handshaking--
@@ -98,6 +136,8 @@ func (s *Server) handshake(conn *net.UnixConn, cred PeerCred) (*client, *wire.Re
 		return nil, nil
 	}
 	if hello.Version != wire.ProtocolVersion {
+		// The ticket is used up by its first presentation, whatever follows.
+		_, _ = s.takeTicket(hello.Ticket)
 		s.refuse(conn, wire.ReasonRefusedVersion, "this holder speaks another protocol version", cntRefusedVersion, "attach-version", cred.PID)
 		return nil, nil
 	}
@@ -110,9 +150,16 @@ func (s *Server) handshake(conn *net.UnixConn, cred PeerCred) (*client, *wire.Re
 	}
 	// Release must see either the outstanding ticket or the claimed slot.
 	s.mu.Lock()
-	role, status := s.takeTicketLocked(hello.Ticket)
+	taken, status := s.takeTicketLocked(hello.Ticket)
+	role := taken.role
 	if s.cfg.afterTicketTake != nil {
 		s.cfg.afterTicketTake()
+	}
+	if status == "" {
+		status = s.attachBindingCode(taken, hello)
+	}
+	if status == "" && taken.bind != nil {
+		c.deskConn = taken.bind.DeskConn // a drain finds the claimed viewer by it
 	}
 	ok := status == "" && !s.closed && !s.finishing && s.claimLocked(c, role)
 	s.mu.Unlock()
@@ -153,6 +200,37 @@ func (s *Server) handshake(conn *net.UnixConn, cred PeerCred) (*client, *wire.Re
 	_ = conn.SetReadDeadline(time.Time{})
 	_ = conn.SetWriteDeadline(time.Time{})
 	return c, rd
+}
+
+// attachBindingCode checks a ticket that a Hello presented, and the Hello,
+// against the binding rule, before any slot is claimed. It returns the code of
+// the refusal, or "".
+//
+// A managed holder takes only a bound viewer ticket, presented with a binding
+// whose desk connection hash (compared in constant time) and launch are the
+// ticket's, and whose launch is the holder's own. The binding is the daemon's
+// assertion, which the holder compares but cannot verify. A scratch holder
+// refuses a Hello with a binding (it registers none).
+func (s *Server) attachBindingCode(t ticketRec, hello wire.Hello) string {
+	if s.enrolled == nil {
+		if hello.Bind != nil || t.bind != nil {
+			return "attach-unbound"
+		}
+		return ""
+	}
+	switch {
+	case t.role != wire.RoleViewer:
+		return "attach-writer-refused"
+	case t.bind == nil || hello.Bind == nil:
+		return "attach-unbound"
+	case !sameTicket(t.bind.DeskConn, hello.Bind.DeskConn):
+		return "attach-desk-conn"
+	case hello.Bind.Launch != t.bind.Launch || t.bind.Launch != s.cfg.LaunchAuth.Binding.Launch():
+		return "attach-launch"
+	case s.isFencedLocked(t.bind.DeskConn):
+		return "attach-fenced"
+	}
+	return ""
 }
 
 // applyWriterHello sets the colours and the size of the session from the Hello
@@ -261,7 +339,7 @@ func (s *Server) serveClient(c *client, rd *wire.Reader) {
 		s.mu.Lock()
 		s.removeLocked(c, "closing", "", "", "")
 		s.mu.Unlock()
-		close(c.done)
+		s.senderReturned(c)
 		return
 	}
 	reason := s.readLoop(c, rd)

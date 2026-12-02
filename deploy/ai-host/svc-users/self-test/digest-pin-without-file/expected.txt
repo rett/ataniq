@@ -1,0 +1,4 @@
+finding: DigestMismatch: the digest file pins extra-tool, and there is no such file in /usr/lib/ataniq
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

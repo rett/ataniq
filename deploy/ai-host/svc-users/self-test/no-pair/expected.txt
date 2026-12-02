@@ -1,0 +1,4 @@
+note: no project pair (an ataniq-hNN and an ataniq-wNN) yet: root adds one when a project is added
+findings: 0; stops: 0
+result: clean: the service-user layout holds on this host, as far as this check looks
+exit: 0

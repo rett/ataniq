@@ -316,33 +316,35 @@ func TestCloseOnExecFromMarksOnlyTheDescriptorsFromTheBound(t *testing.T) {
 	}
 }
 
-// What the helper is for: a descriptor the holder was handed reaches the
-// agent, until CloseOnExecFrom(3) is called.
-func TestInheritedDescriptorReachesTheChildUnlessMarkedCloseOnExec(t *testing.T) {
+// What the helper is for, and what Start adds. A descriptor the holder was
+// handed no longer reaches the agent even when nothing swept it first: Start
+// marks every descriptor from 3 close-on-exec just before it forks, so the
+// holder's own CloseOnExecFrom(3) at its start is no longer the only thing
+// that keeps a leak out (a descriptor opened after that sweep is covered too).
+// The first version of this test showed the opposite for a leak, that it
+// reached the child until the holder swept; that premise is gone with the
+// allow-list. See TestCF01/ChildFDAllowlist for the full list.
+func TestInheritedDescriptorNeverReachesTheChild(t *testing.T) {
 	fd := leakedFd(t)
-	fds := func() map[int]string {
-		t.Helper()
-		rep := filepath.Join(t.TempDir(), "report")
-		h, _ := start(t, "report "+rep+"; exit 0")
-		if e := waitExit(t, h); e.How != "exit" || e.Code != 0 {
-			t.Fatalf("exit %v", e)
-		}
-		r, err := fakeagent.ReadReport(rep)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r.Fds
+	if closeOnExec(t, fd) {
+		t.Fatal("the leaked descriptor is close-on-exec before Start, so the test shows nothing")
 	}
-	if got := fds(); got[fd] != "/dev/null" {
-		t.Fatalf("the child's descriptors %v: want %d to be inherited, or the test shows nothing", got, fd)
+	rep := filepath.Join(t.TempDir(), "report")
+	h, _ := start(t, "report "+rep+"; exit 0")
+	if e := waitExit(t, h); e.How != "exit" || e.Code != 0 {
+		t.Fatalf("exit %v", e)
 	}
-	if err := CloseOnExecFrom(3); err != nil {
+	r, err := fakeagent.ReadReport(rep)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for n, target := range fds() {
+	for n, target := range r.Fds {
 		if n > 2 && target == "/dev/null" {
-			t.Errorf("descriptor %d (%s) was inherited after CloseOnExecFrom(3)", n, target)
+			t.Errorf("descriptor %d (%s) was inherited without any sweep by the caller", n, target)
 		}
+	}
+	if !closeOnExec(t, fd) {
+		t.Error("Start left the leaked descriptor open to the next child")
 	}
 }
 

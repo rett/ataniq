@@ -61,6 +61,83 @@
 // target must be at the launch the window holds it at, for the request and
 // again at the decision.
 //
+// # Admission
+//
+// A control operation passes [Desk.Admit], under the same mutex that closes
+// a window, locks the desk and (later) answers the dispatch gate, so an
+// operation is either admitted under the open window or refused: there is no
+// third case. The checks run in one order (a well-formed request; a command ID
+// already admitted; not locked; the live control connection; the window at
+// the epoch the console named; the target held at the exact launch ID, which
+// is also the directory's; an operation the window allows; a home session for
+// start, send and interrupt; the rate) and the first that fails refuses, with
+// nothing written or spent. A pass appends one record to the
+// [Config].Admissions log, durably, before the mutex is released; a log that
+// fails admits nothing. The record holds the full launch ID the console
+// named and the home session at admission ([Session], opaque), so that what
+// runs later is bound to what the owner saw. The package keeps a bounded
+// memory of command IDs: the same ID with the same binding answers its
+// earlier [Admission] and [ErrAlreadyAdmitted] with no second record, a
+// changed binding is [ErrCommandConflict]. An admitted operation stays
+// admitted when its window then expires, closes or is locked: [Desk.Effected]
+// finds no window and moves nothing, and the reply is a receipt
+// ([Admission.Receipt]), never a refusal.
+//
+// # Refusals
+//
+// A refusal spends nothing: no rate, no command ID, no record, no idle move,
+// no event. It is counted, as a separate signal: the principal's own refusals
+// (a malformed request, a changed binding, a window, target or operation that
+// does not fit, the rate, and the daemon's own through [Desk.NoteRefusal]) of
+// the live control connection, while a window is open on it. Five of them
+// within ten minutes close the window ([CloseRefusals]), in the call of the
+// fifth, which still returns its own error. A refusal about the host (no home
+// session, a failing log, a lock, another connection) does not count. The
+// count belongs to the window: it starts at zero with a window, passes to a
+// renewal and ends with the window. [Desk.StartRequest] is the part of a
+// start request that this package decides: the window, the target at its
+// launch ID, the operation and one request per target per two minutes.
+//
+// # Start rechecks
+//
+// A start is admitted, then the daemon asks the home to bind the launch, and a
+// lock or a close can land in between. [Desk.RecheckStart] is the one check
+// the caller makes twice, before the bind (a) and after its reply, before the
+// launcher (b): not locked, the window of the admission still open on its
+// connection at its epoch, the target still held at the admitted launch. It
+// writes nothing; the caller turns a failure at (a) into "not done" with no
+// home call, and at (b) into an abandoned launch with the reason.
+//
+// # Dispatch gate
+//
+// A send is admitted under a window and pasted later, when the fence finds
+// the lead idle. Before the paste inject/command asks [Desk.GateDispatch]
+// (the [DispatchGate] interface), under the same mutex, whether the epoch of
+// the command is still the open window's, the target still in it at the
+// launch the command names, the home session still the bound one, the view
+// fresh and the turn rule satisfied (its verdict is an input: this package
+// does not count turns). The first check that fails names the hold, one of the
+// reasons of N4 3.3, and a pass is only an answer: the gate holds and pastes
+// nothing, and a close after a pass lets that dispatch finish under its
+// admission. The package remembers, per principal and bounded, why each of its
+// windows ended, and per window why each target left it.
+//
+// # Break-glass
+//
+// Root may open a window without a card, from the daemon's root admin socket
+// ([Desk.BreakGlass]), on a principal's live control connection named by its
+// hash ([Desk.Connections] lists them, with hashes and never IDs). A
+// break-glass window never allows start, whatever the built phase holds,
+// allows only operations of the built phase, and lasts 1 to 30 whole minutes:
+// its idle and absolute deadlines are both that far from its opening. It is
+// refused while the desk is locked or while a window is open or a request
+// waits on the connection, and each target is held at the launch the
+// directory gives at the opening. The caller's log writes its record under
+// the mutex before the window is installed; a log that fails opens nothing,
+// and the opening reports no [Event]. After that it is an ordinary window
+// ([Window].BreakGlass says what opened it): it is authorized, admitted,
+// held and closed as any other, but it is never renewed.
+//
 // # Lock and brake
 //
 // A lock ([Desk.LockFromConsole], [Desk.LockFromSeat]) closes the window,

@@ -302,45 +302,60 @@ func (t *tree) lstat(rel string) (string, fs.FileInfo, error) {
 	return p, fi, err
 }
 
-// readFile resolves rel and reads it when it is a regular file of at most
-// max bytes. A FIFO or device is never opened: the entry's type is checked
-// first. The open neither follows a final link nor blocks, and the opened
-// descriptor must be a regular file and the same file as the one checked,
-// so a file swapped in between is refused, not read. The bytes count
-// against the run's budget.
-func (t *tree) readFile(rel string, max int64) (string, []byte, error) {
+// openFile resolves rel and opens it when it is a regular file. A FIFO or
+// device is never opened: the entry's type is checked first. The open neither
+// follows a final link nor blocks, and the opened descriptor must be a regular
+// file and the same file as the one checked, so a file swapped in between is
+// refused, not read. The caller closes the file. The bytes it reads count
+// against the run's budget only where the caller charges them (see readFile
+// and budgetReader).
+func (t *tree) openFile(rel string) (string, *os.File, fs.FileInfo, error) {
 	if t.b.out() {
-		return "", nil, errBudget
+		return "", nil, nil, errBudget
 	}
 	p, err := t.resolve(rel)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	lfi, err := t.r.Lstat(p)
 	if err != nil {
-		return p, nil, err
+		return p, nil, nil, err
 	}
 	if !lfi.Mode().IsRegular() {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
+		return p, nil, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
 	}
 	if testHookBeforeOpen != nil {
 		testHookBeforeOpen(p)
 	}
 	f, err := t.r.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return p, nil, err
+		return p, nil, nil, err
 	}
-	defer f.Close()
 	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return p, nil, nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return p, nil, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
+	}
+	if !os.SameFile(lfi, fi) {
+		f.Close()
+		return p, nil, nil, &fs.PathError{Op: "read", Path: show(p), Err: errChanged}
+	}
+	return p, f, fi, nil
+}
+
+// readFile resolves rel and reads it when it is a regular file of at most
+// max bytes (see openFile for how it is opened). The bytes count against the
+// run's budget.
+func (t *tree) readFile(rel string, max int64) (string, []byte, error) {
+	p, f, _, err := t.openFile(rel)
 	if err != nil {
 		return p, nil, err
 	}
-	if !fi.Mode().IsRegular() {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errNotRegular}
-	}
-	if !os.SameFile(lfi, fi) {
-		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errChanged}
-	}
+	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if !t.b.read(int64(len(data))) {
 		return p, nil, errBudget
@@ -352,6 +367,24 @@ func (t *tree) readFile(rel string, max int64) (string, []byte, error) {
 		return p, nil, &fs.PathError{Op: "read", Path: show(p), Err: errTooLarge}
 	}
 	return p, data, nil
+}
+
+// budgetReader is the file's [io.ReaderAt] that charges every byte it reads
+// to the budget and returns errBudget once the budget is spent.
+type budgetReader struct {
+	f *os.File
+	b *budget
+}
+
+func (r budgetReader) ReadAt(p []byte, off int64) (int, error) {
+	if r.b.out() {
+		return 0, errBudget
+	}
+	n, err := r.f.ReadAt(p, off)
+	if !r.b.read(int64(n)) {
+		return n, errBudget
+	}
+	return n, err
 }
 
 // testHookBeforeOpen, set by a test only, runs between the type check and

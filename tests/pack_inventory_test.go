@@ -192,7 +192,7 @@ func validInventoryTag(tag string) bool {
 	const words = "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos " +
 		"386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm " +
 		"unix cgo race gc gccgo ignore"
-	return tag == canaryTag || tag == ownerTag || goReleaseTag.MatchString(tag) || slices.Contains(strings.Fields(words), tag)
+	return tag == canaryTag || tag == ownerTag || tag == devLaunchTag || goReleaseTag.MatchString(tag) || slices.Contains(strings.Fields(words), tag)
 }
 
 // An unselected file has no types. Refuse candidate declarations conservatively,
@@ -266,8 +266,16 @@ func (s *inventoryTree) checkUnselected(configs []string) error {
 		if src.selected {
 			continue
 		}
+		// A candidate declaration is refused wherever the file lies,
+		// testdata included.
 		if item := s.untypedItem(path.Dir(name), src.file); item != "" {
 			s.refuse("unselected inventory declaration: %s: %s", name, item)
+			continue
+		}
+		// The go command never selects a testdata folder with ./..., and
+		// builds its programs only by their folder (the buildtags fixture),
+		// so only the production-selection check below skips it.
+		if slices.Contains(strings.Split(name, "/"), "testdata") {
 			continue
 		}
 		for _, tags := range configs {
@@ -1521,5 +1529,34 @@ func TestPackInventoryRefusals(t *testing.T) {
 				t.Fatalf("want %q; got %q", strings.TrimSpace(string(want)), problems)
 			}
 		})
+	}
+}
+
+// A candidate declaration in a testdata folder is refused like any other
+// unselected file; only the production-selection check skips testdata. The
+// tree is written here, not kept as a fixture, because the walk skips the
+// fixtures folder and the guards forbid tagged Go files in testdata.
+func TestPackInventoryRefusesTestdataDeclaration(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"go.mod":                     "module inventory.test\n\ngo 1.21\n",
+		"pkg/testdata/helper.go":     "package helper\n\nfunc Handle() {}\n",
+		"pkg/testdata/nothing_go.go": "package helper\n\nfunc Quiet() {}\n",
+	} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, problems, err := checkInventory(dir, canaryGoTool(t), closureTagSets, inventoryInterfaces("inventory.test"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"unselected inventory declaration: pkg/testdata/helper.go: Handle"}
+	if !slices.Equal(problems, want) {
+		t.Fatalf("problems = %q, want %q", problems, want)
 	}
 }

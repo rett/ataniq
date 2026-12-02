@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatgate"
@@ -49,35 +48,55 @@ const (
 	CodeCredentialInvalid = "credential-invalid"
 )
 
-// sentinels maps each error of the service that has a code of its own to the
-// code, in the order they are looked for.
-var sentinels = []struct {
-	err  error
-	code string
-}{
-	{ownerchannel.ErrClosed, CodeUnavailable},
-	{ownerchannel.ErrStopped, CodeUnavailable},
-	{ownerchannel.ErrKeysUnavailable, CodeKeysUnavailable},
-	{ownerchannel.ErrKeysFull, CodeKeysFull},
-	{ownerchannel.ErrKeyUnknown, CodeKeyUnknown},
-	{ownerchannel.ErrKeyAmbiguous, CodeKeyAmbiguous},
-	{ownerchannel.ErrPairingOpen, CodePairingOpen},
-	{ownerchannel.ErrNoPairing, CodePairingNone},
-	{ownerchannel.ErrPairingExpired, CodePairingExpired},
-	{ownerchannel.ErrPairingChanged, CodePairingChanged},
-	{ownerchannel.ErrPairRefused, CodePairingRefused},
-	{ownerchannel.ErrCredentialInvalid, CodeCredentialInvalid},
-	{ownerchannel.ErrDoorUnavailable, CodeDoorUnavailable},
-	{ownerchannel.ErrJournalReopened, CodeJournalReopened},
-	{ownerchannel.ErrSeatParams, CodeBadParams},
-	{ownerchannel.ErrChallengeStale, ownerwire.CodeChallengeStale},
-	{ownerchannel.ErrChallengesFull, ownerwire.CodeChallengesFull},
-	{ownerchannel.ErrAssertionInvalid, ownerwire.CodeAssertionInvalid},
-	{ownerchannel.ErrKeyRevoked, ownerwire.CodeKeyRevoked},
-	{ownerchannel.ErrKindRefused, ownerwire.CodeKindRefused},
-	{ownerchannel.ErrWaitFull, ownerwire.CodeWaitFull},
-	{ownerchannel.ErrWaitRecovery, CodeUnavailable},
+// serviceWords are the words an error of the service may carry to be
+// answered as they are: the twenty codes of the service's own errors, and
+// no other. An error carries its word in a method
+//
+//	GateCode() string
+//
+// found through [errors.As], as the genesis and chat ports' refusals do. The
+// owner channel's adapter (package ownerchannel, gate.go) gives each of its
+// errors that has a code of its own the word of this set that names it; the
+// set is closed here, so a word outside it, which only an error that is not
+// the service's can carry, is answered failed.
+var serviceWords = map[string]bool{
+	CodeUnavailable:                true,
+	CodeKeysUnavailable:            true,
+	CodeKeysFull:                   true,
+	CodeKeyUnknown:                 true,
+	CodeKeyAmbiguous:               true,
+	CodePairingOpen:                true,
+	CodePairingNone:                true,
+	CodePairingExpired:             true,
+	CodePairingChanged:             true,
+	CodePairingRefused:             true,
+	CodeCredentialInvalid:          true,
+	CodeDoorUnavailable:            true,
+	CodeJournalReopened:            true,
+	CodeBadParams:                  true,
+	ownerwire.CodeChallengeStale:   true,
+	ownerwire.CodeChallengesFull:   true,
+	ownerwire.CodeAssertionInvalid: true,
+	ownerwire.CodeKeyRevoked:       true,
+	ownerwire.CodeKindRefused:      true,
+	ownerwire.CodeWaitFull:         true,
 }
+
+// controlWords are the words only seat.control answers (control.go), beside the service's
+// words and the record refusals the gate passes on: a close of a window that
+// is not the open one, an unlock of a desk that is not locked, an act on a
+// principal that is not one of the host's desks. The set is closed: a word
+// outside it, and outside the service's, is answered failed.
+var controlWords = map[string]bool{
+	ownerwire.CodeWindowChanged: true,
+	ownerwire.CodeNotLocked:     true,
+	ownerwire.CodeUnknownDesk:   true,
+}
+
+// errServiceWord is the cause logged for an error of the service that carries
+// a word outside [serviceWords], or an empty one. The word itself is not
+// logged: the log holds only texts the handler chose.
+var errServiceWord = errors.New("the service's error carries a word that is not one of its codes")
 
 // passedRefusals are the refusal codes of the service that a seat is told as
 // they are: the ones the pairing call, the reads, the login and the decision
@@ -96,25 +115,35 @@ var passedRefusals = map[record.Code]bool{
 
 // codeOf is the code to tell a seat of an error of the service. A refusal is
 // looked at first, as the daemon's owner connection does, so that a refusal
-// the door answered keeps its code; [ownerchannel.ErrNotSeat], which this
-// handler never causes, is a failure like any error with no code.
+// the door answered keeps its code; a cancelled call and an expired one come
+// next; then the error's own word, if it carries one of [serviceWords]. Every
+// other error, and an error with no word, is a failure.
 func codeOf(err error) string {
+	code, _ := codeAndCause(err)
+	return code
+}
+
+// codeAndCause is [codeOf] and, for an error whose word is not of the set,
+// the fixed cause to log in place of the error, which holds the word.
+func codeAndCause(err error) (code string, cause error) {
 	var re *record.Error
 	switch {
 	case errors.As(err, &re):
 		if passedRefusals[re.Code] {
-			return string(re.Code)
+			return string(re.Code), nil
 		}
-		return CodeFailed
+		return CodeFailed, nil
 	case errors.Is(err, context.Canceled):
-		return CodeUnavailable
+		return CodeUnavailable, nil
 	case errors.Is(err, context.DeadlineExceeded):
-		return CodeDeadline
+		return CodeDeadline, nil
 	}
-	for _, s := range sentinels {
-		if errors.Is(err, s.err) {
-			return s.code
+	var g interface{ GateCode() string }
+	if errors.As(err, &g) {
+		if w := g.GateCode(); serviceWords[w] {
+			return w, nil
 		}
+		return CodeFailed, errServiceWord
 	}
-	return CodeFailed
+	return CodeFailed, nil
 }

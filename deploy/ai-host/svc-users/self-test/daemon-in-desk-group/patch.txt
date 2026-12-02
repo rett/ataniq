@@ -1,0 +1,2 @@
+- group ataniq-desk:983:ataniq-desk-owner
++ group ataniq-desk:983:ataniq-desk-owner,ataniqd

@@ -44,6 +44,8 @@ Keep managed admission closed throughout the pilot. On the authority host,
 verify that `ah-switch status` reports `decisions: not inhibited` before a
 new enrollment or observation. If the decision inhibit is held, follow the
 [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
+Managed serving, which opens that admission, needs the owner's signed
+activation record; see [Managed serving](#managed-serving).
 
 2. **Create the home identity.** Give the seed a home-owned 0700 parent and the
    TLS directory a parent protected against group and other writes. Both
@@ -271,3 +273,168 @@ a recorded result. A completed comparison shows `last_observation=agree` or
 replay. If observe refuses a home behind, home ahead, fork or retirement, it
 records the reason in `observation.json`. Status then shows
 `last_observation=refused:` followed by that reason.
+
+## Managed serving
+
+A managed home serves one enrolled daemon on the home gate socket: it records
+the daemon as the holder of each managed project in the ledger, and it issues
+signed launch records into its launch log. It issues a record only while a
+valid, signed activation record is installed on the host, and starts no unit
+and no process itself. The managed commands refuse to run as root.
+
+**Accounts and folders.** The home runs as the home service user, the daemon
+as the daemon service user. Keep the state root home-owned and 0700. The
+binding directory, outside the state root and outside its restore domain,
+holds `binding.json` (the `binding` of the configuration), `launches.head`,
+`daemon.pin`, `activation.seen` and, after a retirement, `retired`. Do not
+copy these files back from a backup of the state root, or the reverse: the
+home compares them with the state root at each start. The gate folder is
+created by `tmpfiles.d`, never by the home: owned by the home account and the
+gate group, mode 2750, and the daemon account is the only member of the gate
+group. In a release build the socket is `/run/ataniq-home/gate.sock`, mode
+0660. The home checks the folder before it listens and the gate admits only
+a peer with the enrolled daemon's user ID and control group.
+
+1. **Enroll the daemon.** As the daemon account, run
+   `ataniqd identity export` and copy the line it prints to a file the home
+   account can read: a regular file with one link that only its owner can
+   write. Read the daemon unit's control group, for example with
+   `systemctl show -p ControlGroup --value UNIT` for the daemon's unit (it is
+   a path such as `/system.slice/NAME.service`). With the home stopped, as
+   the home account, run
+
+   ```sh
+   ataniq-home client enroll --config /etc/ataniq-home/config.json \
+     --daemon-pin /var/lib/ataniq-home-records/daemon-export.json \
+     --uid DAEMON_UID --cgroup /system.slice/NAME.service
+   ```
+
+   The home checks that the authority is the authority of the public key and
+   the ledger's (the slot's) authority, that the store is `ataniqd`, that the
+   user ID is neither root nor the home account and that the control group is
+   a clean absolute path. It writes the 0600 `daemon.pin` in the binding
+   directory and prints `daemon_pin authority=A incarnation=I uid=N`. It never
+   opens the daemon's state folder. The same pin again prints `daemon pin
+   unchanged`. A home serves one daemon: another pin is refused unless you
+   pass `--replace`, which replaces it atomically under the exclusive
+   installation lock, so it is refused while any home command runs.
+
+2. **Enroll each project.** With the home stopped, as the home account, run
+   the three steps of each project in order:
+
+   ```sh
+   ataniq-home project seed --config FILE --project NAME --actor WORD --authorization WORD
+   ataniq-home project confirm --config FILE --project NAME --actor WORD --authorization WORD
+   ataniq-home project open --config FILE --project NAME --actor WORD --authorization WORD
+   ```
+
+   NAME is a lead's project name (lowercase letters, digits and hyphens, at
+   most 63 bytes); WORD is one word of printable ASCII: the owner and the
+   reference of the approval, the same for the three steps. Each step serves
+   the witness link, claims a fresh session, records the enrolled daemon as
+   the managed holder of the project's lead row (binding `ataniqd-` and the
+   first 16 characters of its incarnation, conversation `managed/NAME`),
+   advances the witness, yields the session and prints `project NAME STEP done
+   generation G revision R`. A step the ledger already holds prints `project
+   NAME STEP already applied` and changes nothing. The steps hold the exclusive
+   installation lock, so they are refused while the home serves, and they are
+   refused before any witness call without `daemon.pin`. The first managed
+   command of a home creates its launch log.
+
+   A claim that follows a yield takes the witness's advance hold, so every
+   step but the first prints `project NAME STEP waiting` and retries every 10
+   s until you acknowledge: on the authority host, read `slot-status` and run
+   `slot-reclaim-ack` with its `seen_count` and `seen_digest` (see
+   [Yield, reclaim and the advance hold](authority-host-witness.md#yield-reclaim-and-the-advance-hold)).
+   Interrupt the command to stop waiting; it yields all the same.
+
+3. **Give the daemon the home's pins.** After the first managed command, run
+   `ataniq-home pins --config FILE`. With a valid binding it prints, after
+   `home_tls_pin` and `home_public_key`, the lines `home_key_id`,
+   `ledger_authority`, `ledger_store`, `ledger_incarnation`, `ledger_id` and
+   `log_id` for the daemon's managed configuration. `log_id=absent` means the
+   launch log does not exist yet. A binding that does not match the
+   configuration, or a damaged `launches.head`, is refused.
+
+4. **Serve.** Run `ataniq-home serve --managed --config FILE` under the home's
+   unit. It takes the shared installation lock as `serve` does, refuses root,
+   an internal or mismatched binding and a missing `daemon.pin` before it
+   listens, then serves the witness link, claims a session, opens the store,
+   starts the witness refresh and only then opens the gate. It prints `home
+   serve managed started log_id=L sequence=N` and the activation line of
+   `activation show`, which refuses nothing: each `bind-launch` checks the
+   record. The gate serves `bind-launch`, `lookup-launch` and `snapshot` to the
+   enrolled daemon only, and closes any other peer before reading a byte. A
+   bind needs a fresh witness view and a valid record whose epoch is not below
+   the one in `activation.seen`; otherwise the home refuses it with
+   `witness-stale` or `activation-off` and writes no record. Lookups and
+   snapshots are answered whatever the view. Plain `serve` stays the witness
+   poll server of the pilot and never opens the store.
+
+**Install assumptions.** The home measures the age of its witness view on
+`CLOCK_BOOTTIME` and compares it with `CLOCK_REALTIME`; a disagreement above 5
+s makes the view stale. Neither clock reliably counts a hypervisor pause, a
+live migration or a snapshot resume, so do not pause, migrate or snapshot and
+resume the AI host while managed mode runs, and run the home and the daemon in
+one time namespace. A view is fresh for F = 5 minutes from the instant its
+challenge was sent; the home refreshes it every 60 s.
+
+**Stop.** On SIGTERM or an interrupt the home stops the gate and waits for
+every connection, stops the refresh, then yields its witness session (a bind
+in flight finishes its sync first) while the link is still served, waiting at
+most 20 s for the witness's receipt, and closes the link. It prints `home serve
+managed stopped yielded=true` and exits 0; the next start makes an ordinary
+claim. A failed yield prints its reason and the owner's step and still exits
+0: the store is closed, and the next start reclaims the session once the
+witness's lease ran out. Give the unit `TimeoutStopSec=30`. A pending staged
+advance is retried and never yielded.
+
+**When the home stays down.** It prints the owner's step and exits non-zero:
+- `witness-fenced`: the witness shows another session or a higher fence. The
+  home issues nothing more, closes its store without a yield and exits 1. Read
+  `slot-status`, stop and fence any other process or copy of the home's files
+  that holds the slot, then start the home again.
+- The reclaim policy is off, or the reclaims since the last acknowledgement
+  reach the cap: read `slot-status`, explain each reclaim, then acknowledge
+  with `slot-reclaim-ack` or release the session with `slot-release`.
+- A live lease for more than 15 minutes: another process is renewing it;
+  suspect a copy of the home.
+- A stage of another session, `HomeBehind`, `HomeAhead`, `Fork`,
+  `ClaimUncertain`, any refusal of the launch log or `launches.head`, an
+  identity mismatch or a retirement: keep the state root and the binding
+  directory as evidence and reconcile; never edit the files by hand.
+- A witness inhibited after an unclean stop: follow the
+  [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
+
+Before the next ownership change, acknowledge each reclaim and each claim after
+a yield with `slot-reclaim-ack`, which lifts the advance hold; turn the policy
+off after a reclaim you cannot explain.
+
+**Lost roots.** An older `ataniq-home` opens a managed root's ledger, ignores
+the launch log and issues nothing. A lost or rolled-back home root cannot be
+repaired in place: retire it and enroll a fresh root, as in
+[Retire the local home](#retire-the-local-home) and the epoch 2 step above.
+The new root has a new launch log and `log_id`, so run `ataniq-home pins`,
+put the new pins in the daemon's managed configuration and start a fresh
+registry, keeping the old one read-only. A lost or restored daemon root has a
+new incarnation, so its hello is refused and every row names the old holder:
+re-pin the daemon with `client enroll --replace`, and enroll its projects
+again. There is no command yet that retires one project at the home; until
+then, retire the home and enroll a fresh one for the new incarnation.
+
+**Check the activation record.** The home issues nothing until root installs
+the owner's signed activation record, its signature and, the first time, the
+signer pin, at the fixed paths of the build (no configuration member or flag
+names them). After the installation, run `ataniqd activation check` as the
+daemon account and `ataniq-home activation show --config FILE` as the home
+account. Each reads the record once and prints `activation ok epoch N sha256
+HEX digest WORDS`, exit 0. Compare the `sha256` with the one you noted when
+you signed, and the two lines with each other. `activation off reason absent`
+(exit 3) means no record is installed; `activation invalid reason DETAIL`
+(exit 4) names what is damaged or untrusted. `activation show` checks no
+member against the home and writes nothing: the home checks the record's
+instance, home, witness, phase, scope and epoch at each `bind-launch`.
+
+**Deactivation.** Root removes the record and its signature. The home answers
+`activation-off` at the next `bind-launch` and issues nothing more; lookups
+and snapshots go on, and running leads keep running and can be stopped.

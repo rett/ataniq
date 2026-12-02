@@ -31,6 +31,7 @@ internal/genesis/brief/secrets_test.go openai # Migration: Replace provider and 
 internal/genesis/handoff/handoff_test.go claude codex # Migration: Replace provider and model examples in the genesis fixtures at cutover.
 internal/genesis/plan/codec_test.go opus # Migration: Replace provider and model examples in the genesis fixtures at cutover.
 internal/genesis/plan/template_test.go opus # Migration: Replace provider and model examples in the genesis fixtures at cutover.
+internal/homeclient/v3registry_linux_test.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/inject/doc.go claude # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/e2e_test.go claude codex # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
 internal/inject/fake_test.go claude codex gpt haiku openai # Migration: Move the runtime-specific terminal readings and their examples into the packs at cutover.
@@ -188,6 +189,7 @@ tests/canary_runkit_test.go anthropic claude codex # Migration: Replace existing
 tests/canary_runkit_version_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/console_first_boundary_test.go anthropic claude codex fable gpt haiku openai opus sonnet # Migration: Move the guard's vendor vocabulary into pack-owned test data at cutover.
 tests/desk_binary_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
+tests/devlaunch_tag_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
 tests/ownerchannel_tag_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/patched_ansi_input_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/pull_qualification_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
