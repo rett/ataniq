@@ -7,9 +7,18 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/managedprovision"
 )
+
+// below reports whether p is a path element by element below dir.
+func below(p, dir string) bool {
+	r, err := filepath.Rel(dir, p)
+	return err == nil && r != "." && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+}
 
 func init() {
 	addCase("policy", "PropertiesFromPolicyOnly", func(t *testing.T) {
@@ -69,6 +78,151 @@ func init() {
 		l2 := rg.startLeadAfter(lead, 2, 'd')
 		if got := rg.fake.StartedSpecs(); got[len(got)-1].Limits.MemoryMax != 2147483648 || got[len(got)-1].Unit != l2.holder {
 			t.Errorf("the changed limit did not reach the spec: %+v", got[len(got)-1].Limits)
+		}
+	})
+
+	addCase("policy", "WorkloadCommandLineNamesRootsInputs", func(t *testing.T) {
+		rg := newRig(t)
+		lay := rg.tree.lay
+		if _, err := os.Lstat(rg.tree.abs(lay.SandboxInputs)); !os.IsNotExist(err) {
+			t.Fatalf("the tree has a sandbox inputs folder: %v", err)
+		}
+		l := rg.startLead(1, 'a')
+		ok, ref := rg.startWorkload(l.line)
+		rg.mustOK(ok, ref)
+		specs := rg.fake.StartedSpecs()
+		if len(specs) != 2 {
+			t.Fatalf("%d specs", len(specs))
+		}
+		h, w := specs[0], specs[1]
+		launch, hook := rg.folders(l.rec)
+
+		want := filepath.Join(rg.tree.root, lay.SandboxInputs, "p", "lead.json")
+		n := len(w.Argv)
+		count := 0
+		for _, a := range w.Argv {
+			if a == managedprovision.InputsFlag {
+				count++
+			}
+		}
+		if count != 1 || n < 2 || w.Argv[n-2] != managedprovision.InputsFlag || w.Argv[n-1] != want {
+			t.Fatalf("the workload's argv %q", w.Argv)
+		}
+		role, err := leadrole.Lead("p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := managedprovision.PathFor(filepath.Join(rg.tree.root, lay.SandboxInputs), role); err != nil || p != want {
+			t.Errorf("PathFor %q %v, want %q", p, err, want)
+		}
+		if !below(want, filepath.Join(rg.tree.root, lay.ConfigDir)) {
+			t.Errorf("%s is not below the configuration folder", want)
+		}
+		for what, dir := range map[string]string{"the workspace": w.WorkDir, "the instance run folder": rg.tree.abs(lay.InstanceRun),
+			"the hook folder": hook, "the launch folder": launch} {
+			if below(want, dir) || want == dir {
+				t.Errorf("the inputs path is below %s", what)
+			}
+		}
+		if got := []string{h.Argv[0], h.Argv[1], h.Argv[2], h.Argv[3]}; len(h.Argv) != 4 ||
+			!reflect.DeepEqual(got, []string{filepath.Join(rg.tree.root, lay.LibDir, lay.HolderExe), "--managed", "--launch-dir", launch}) {
+			t.Errorf("the holder's argv %q", h.Argv)
+		}
+		for _, a := range h.Argv {
+			if a == managedprovision.InputsFlag {
+				t.Error("the holder's command line holds --inputs")
+			}
+		}
+		var names []string
+		for _, p := range leadunit.ManagedProperties(w) {
+			names = append(names, p.Name)
+		}
+		if strings.Join(names, ",") != "User,Group,Slice,ConditionPathExists" {
+			t.Errorf("managed properties %v", names)
+		}
+
+		// The match of an inspection reads no argument: a workload started by a
+		// build without the flag is still the launch's, and stops as before.
+		st := leadunit.State{Unit: w.Unit, Loaded: true, Active: leadunit.ActiveActive, InvocationID: invA, ControlGroup: "/ataniq-x.slice/" + w.Unit,
+			ControlGroupID: "1:2:0", MainPID: 7, BootID: bootA, Names: []string{w.Unit}, Transient: true,
+			FragmentPath: leadunit.TransientFragmentPath(w.Unit), Slice: w.Slice, User: w.User, Parent: w.Parent}
+		older := w
+		older.Argv = append([]string(nil), w.Argv[:n-2]...)
+		for what, spec := range map[string]leadunit.Spec{"with --inputs": w, "without it": older} {
+			if err := leadunit.MatchBound(spec, st, nil); err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+	})
+
+	addCase("policy", "InputsPathIsNotFromTheRequest", func(t *testing.T) {
+		rg := newRig(t)
+		lay := rg.tree.lay
+		want := filepath.Join(rg.tree.root, lay.SandboxInputs, "p", "lead.json")
+		l := rg.startLead(1, 'a')
+		extras := map[string]any{
+			"inputs": "/x/inputs/q/lead.json", "--inputs": "/x/inputs/q/lead.json", "sandbox_inputs": "/x/inputs",
+			"inputs_path": "/x/inputs/q/lead.json", "argv": []string{"--inputs", "/x/inputs/q/lead.json"}, "role": "q/lead",
+			"workspace": "/x/work/q",
+		}
+		for name, v := range extras {
+			body, err := frame.Marshal(map[string]any{"seq": "1", "line": l.line, name: v}, frame.MaxFrame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := rg.snap()
+			ok, ref, err := rg.rawCall(brokerwire.KindStartWorkload, body)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			rg.mustRefuse(ok, ref, brokerwire.CodeMalformed)
+			if got := rg.snap(); got != before {
+				t.Errorf("%s: starts and records %+v, were %+v", name, got, before)
+			}
+		}
+		ok, ref := rg.startWorkload(l.line)
+		rg.mustOK(ok, ref)
+		inputsOf := func(s leadunit.Spec) string {
+			t.Helper()
+			n := len(s.Argv)
+			if n < 2 || s.Argv[n-2] != managedprovision.InputsFlag {
+				t.Fatalf("argv %q", s.Argv)
+			}
+			return s.Argv[n-1]
+		}
+		specs := rg.fake.StartedSpecs()
+		first := specs[len(specs)-1]
+		if got := inputsOf(first); got != want {
+			t.Errorf("the inputs path %q, want %q", got, want)
+		}
+
+		// A second launch of the role: the same path, another hook folder.
+		l2 := rg.startLeadAfter(l, 2, 'd')
+		ok, ref = rg.startWorkload(l2.line)
+		rg.mustOK(ok, ref)
+		specs = rg.fake.StartedSpecs()
+		second := specs[len(specs)-1]
+		if second.Unit != l2.workload || inputsOf(second) != want || second.Argv[3] == first.Argv[3] {
+			t.Errorf("the second launch's argv %q, the first's %q", second.Argv, first.Argv)
+		}
+
+		// Another workspace in the projects file moves the working directory
+		// and not the path.
+		rg.tree.writeProjects(strings.Replace(rg.tree.projectsText(), "workspace="+tWorkspace, "workspace=/work/q", 1))
+		l3 := rg.startLeadAfter(l2, 3, 'e')
+		ok, ref = rg.startWorkload(l3.line)
+		rg.mustOK(ok, ref)
+		specs = rg.fake.StartedSpecs()
+		third := specs[len(specs)-1]
+		if third.Unit != l3.workload || third.WorkDir == first.WorkDir || inputsOf(third) != want {
+			t.Errorf("the third launch: workdir %q (was %q), argv %q", third.WorkDir, first.WorkDir, third.Argv)
+		}
+		for _, s := range specs {
+			for _, a := range s.Argv {
+				if strings.Contains(a, "/x/") || strings.Contains(a, "q/lead") {
+					t.Errorf("a value of the request is in the argv %q", s.Argv)
+				}
+			}
 		}
 	})
 
@@ -142,7 +296,7 @@ func init() {
 		line, rec := testRecord(t, recOpts{})
 		holder := rec.Unit.Name
 		workload := mustWorkload(t, rec)
-		goPath := func(n string) string { return filepath.Join(rg.tree.root, "run/ataniq-launcher/go", n) }
+		goPath := rg.tree.goFile
 		type snapState struct{ holderGo, workloadGo, holderFake, workloadFake bool }
 		state := func() snapState {
 			_, h := os.Lstat(goPath(holder))
@@ -171,7 +325,7 @@ func init() {
 		// A go-file that was there before.
 		rg := newRig(t)
 		line, rec := testRecord(t, recOpts{})
-		if err := os.WriteFile(filepath.Join(rg.tree.root, "run/ataniq-launcher/go", rec.Unit.Name), nil, 0o644); err != nil {
+		if err := os.WriteFile(rg.tree.goFile(rec.Unit.Name), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		before := rg.snap()

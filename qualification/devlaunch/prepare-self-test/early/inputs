@@ -1,0 +1,9 @@
+# Sample inputs of the configuration kit, the early set: the home's first configuration.
+project alpha 01 /srv/devlaunch-sample/alpha 4294967296 0 512
+project beta 02 /srv/devlaunch-sample/beta 8589934592 1073741824 1024
+slot_witness witness-one
+slot_authority 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+slot_store witness-store
+slot_epoch 2
+home_listen 192.0.2.10:7443
+trust_source 198.51.100.0/24

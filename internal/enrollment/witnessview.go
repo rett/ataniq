@@ -71,8 +71,10 @@ func (s *Store) readClock() (boot, real uint64) {
 // slot retired stops the store the same way before it answers Retired: it
 // waits for the store lock without a deadline, so a bind that holds the lock
 // commits before the retirement is decided and every bind after it is refused
-// (N1 section 2.4). The store judges no age and compares no clock: the view's
-// freshness is the caller's.
+// (N1 section 2.4). Every path that learns of the retirement fences the store:
+// AppendAndAdvance and RetryAdvance do the same under the lock they hold. The
+// store judges no age and compares no clock: the view's freshness is the
+// caller's.
 func (s *Store) WitnessView(ctx context.Context, challenge checkpoint.ID) (WitnessRead, error) {
 	if s.shut.Load() {
 		return WitnessRead{}, refuse(Closed, nil)
@@ -116,6 +118,13 @@ func (s *Store) WitnessView(ctx context.Context, challenge checkpoint.ID) (Witne
 func (s *Store) latchRetired() {
 	s.lock()
 	defer s.unlock()
+	s.latchRetiredLocked()
+}
+
+// latchRetiredLocked is latchRetired for a caller that holds the store lock:
+// the advance paths, which learn of the retirement under it. Never call
+// latchRetired there; the store lock is not reentrant.
+func (s *Store) latchRetiredLocked() {
 	if s.files != nil {
 		s.stopped, s.fenced = true, true
 	}

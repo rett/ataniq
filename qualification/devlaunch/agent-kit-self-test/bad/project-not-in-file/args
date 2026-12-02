@@ -1,0 +1,14 @@
+--project
+missing
+--upstream
+/srv/ataniq-dev/upstream/sample.git
+--branch
+develop
+--provider-host
+provider.example.invalid
+--revision
+1
+--pasta
+/usr/bin/pasta
+--bwrap
+/usr/bin/bwrap

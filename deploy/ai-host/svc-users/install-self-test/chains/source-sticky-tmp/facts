@@ -1,0 +1,3 @@
+/ dir 0 755
+/tmp dir 0 1777
+/tmp/kit dir 0 700

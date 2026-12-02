@@ -632,6 +632,47 @@ func TestCF01(t *testing.T) {
 				srv.Close()
 			})
 		}
+		// A start callback without a LaunchAuth is refused before any socket
+		// exists, and naming the member.
+		for name, mod := range map[string]func(c *Config){
+			"DaemonProven": func(c *Config) { c.DaemonProven = func(ProvenKind) {} },
+			"StatusServed": func(c *Config) { c.StatusServed = func(wire.StartPhase) {} },
+		} {
+			t.Run(name+" without LaunchAuth", func(t *testing.T) {
+				e, _ := newBase(t, "raw; wait")
+				mod(&e.cfg)
+				e.cfg.LaunchAuth = nil
+				srv, err := New(e.cfg)
+				if err == nil {
+					srv.Close()
+					t.Fatal("New accepted the configuration")
+				}
+				if !strings.Contains(err.Error(), "Config."+name) {
+					t.Errorf("the error does not name the member: %v", err)
+				}
+				for _, sock := range []string{AttachSocket, ControlSocket} {
+					if _, serr := os.Lstat(filepath.Join(e.dir, sock)); !errors.Is(serr, os.ErrNotExist) {
+						t.Errorf("%s exists after the refusal: %v", sock, serr)
+					}
+				}
+				e.cfg.DaemonProven, e.cfg.StatusServed = nil, nil
+				if srv, err = New(e.cfg); err != nil {
+					t.Fatalf("a good configuration after the refusal: %v", err)
+				}
+				srv.Close()
+			})
+		}
+		{
+			e, _ := newBase(t, "raw; wait")
+			rec := newStartRec()
+			rec.mod(&e.cfg)
+			e.cfg.LaunchAuth = &LaunchAuth{Binding: cf01Binding(), Secret: bytes.Clone(secret)}
+			srv, err := New(e.cfg)
+			if err != nil {
+				t.Fatalf("both callbacks with a LaunchAuth: %v", err)
+			}
+			srv.Close()
+		}
 		// A good one is accepted, with the nonce source left to crypto/rand,
 		// and the server keeps its own copy of the secret.
 		e, _ := newBase(t, "raw; wait")
@@ -768,6 +809,284 @@ func TestCF01(t *testing.T) {
 	for _, c := range drainCases { // the drain of a managed holder: drain_linux_test.go
 		t.Run(c.name, c.f)
 	}
+	t.Run("ProofSignalsOnce", func(t *testing.T) {
+		rec := newStartRec()
+		r := newRig(t, rec.mod)
+		d := r.dial(t)
+		d.handshake()
+		// The callback ran before the holder read another frame: the next
+		// frame is sent from here and is read only after the callback returned
+		// (the pipe has no buffer, so the send waits for the holder's read).
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			d.statusRequest()
+		}()
+		if k := rec.recvProven(t); k != ProvenProof {
+			t.Fatalf("the kind is %q", k)
+		}
+		d.readStatus()
+		<-sent
+		// Two more whole handshakes signal nothing; no agreement was signalled.
+		for range 2 {
+			d := r.dial(t)
+			d.handshake()
+			d.statusRequest()
+			d.readStatus()
+		}
+		if n := len(rec.proven); n != 0 {
+			t.Errorf("DaemonProven was called %d more times", n)
+		}
+		// Each of the three answers is told, after its write; wait for each.
+		for range 3 {
+			if got := rec.recvServed(t); got != wire.StartWaiting {
+				t.Errorf("the callback got %q", got)
+			}
+		}
+	})
+
+	t.Run("AgreementSignalsOnce", func(t *testing.T) {
+		rec := newStartRec()
+		r := newRig(t, rec.mod)
+		d := r.dial(t)
+		d.handshake()
+		d.mustSend(r.spec)
+		if k := rec.recvProven(t); k != ProvenProof {
+			t.Fatalf("the first kind is %q", k)
+		}
+		// The holder's write of the answer is blocked on the pipe: the
+		// agreement cannot have been signalled before the test reads it.
+		if n := len(rec.proven); n != 0 {
+			t.Fatalf("an agreement was signalled before the answer was read (%d)", n)
+		}
+		if b := d.read(); string(b) != `{"ok":true}` {
+			t.Fatalf("agreement: %s", b)
+		}
+		if k := rec.recvProven(t); k != ProvenAgreement {
+			t.Fatalf("the second kind is %q", k)
+		}
+		d.closed()
+		// A second connection that agrees again signals nothing.
+		r.settle(t, "again", func(t *testing.T, d *dconn) {
+			d.handshake()
+			d.mustSend(r.spec)
+			if b := d.read(); string(b) != `{"ok":true}` {
+				t.Fatalf("second agreement: %s", b)
+			}
+		})
+		rec.quiet(t)
+	})
+
+	t.Run("RefusedProofSignalsNothing", func(t *testing.T) {
+		rec := newStartRec()
+		r := newRig(t, rec.mod)
+		// A proof under another secret.
+		wrong := bytes.Clone(r.secret)
+		wrong[0] ^= 0xff
+		d := r.dial(t)
+		o, h := d.hello(r.binding)
+		in := wire.LaunchAuthInput{
+			Version: h.Selected, Binding: o.Binding,
+			DaemonNonce: mustHexBytes(t, o.DaemonNonce), HolderNonce: mustHexBytes(t, h.HolderNonce), SpecDigest: h.SpecDigest,
+		}
+		mac, err := wire.LaunchAuthMAC(wire.AuthEndpointDaemon, wrong, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad, err := wire.EncodeLaunchAuthProof(wire.LaunchAuthProof{Version: wire.LaunchAuthVersion, DaemonMAC: hex.EncodeToString(mac)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.mustSend(bad)
+		d.refused(string(wire.RefuseAuthFailed))
+		rec.quiet(t)
+		// A replayed proof: recorded from a holder of the same secret and
+		// binding, replayed to this one, which draws another nonce.
+		src := newRig(t, func(c *Config) { c.LaunchAuth.Nonce = &seqReader{next: 0x20} })
+		sd := src.dial(t)
+		so, sh := sd.hello(src.binding)
+		offerBytes, err := wire.EncodeLaunchAuthOffer(so)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spr, err := wire.SealLaunchAuthProof(src.secret, so, sh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proofBytes, err := wire.EncodeLaunchAuthProof(spr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d = r.dial(t)
+		d.mustSend(offerBytes)
+		d.read()
+		d.mustSend(proofBytes)
+		d.refusal(string(wire.RefuseAuthFailed))
+		d.closed()
+		rec.quiet(t)
+		// The spec in the place of the proof.
+		d = r.dial(t)
+		d.hello(r.binding)
+		d.mustSend(r.spec)
+		d.refusal(string(wire.RefuseAuthFailed))
+		d.closed()
+		rec.quiet(t)
+		// A connection closed after the hello.
+		d = r.dial(t)
+		d.hello(r.binding)
+		d.c.Close()
+		r.e.waitEvent("a closed connection", named(eventlog.EventRefusal, "launch-auth-closed"))
+		rec.quiet(t)
+		// On a server that has its proof, a spec that is refused signals no
+		// agreement: for another intent, and for another epoch.
+		spec, digest := boundSpec(r.spec, otherIntent())
+		r2 := newRig(t, rec.mod, func(c *Config) { c.Launch.SpecDigest = digest })
+		d = r2.dial(t)
+		d.handshake()
+		if k := rec.recvProven(t); k != ProvenProof {
+			t.Fatalf("the kind is %q", k)
+		}
+		d.mustSend(spec)
+		d.refused(string(wire.RefuseBindingMismatch))
+		rec.quiet(t)
+		other := bytes.Replace(r.spec, []byte(`"epoch":7`), []byte(`"epoch":8`), 1)
+		r3 := newRig(t, rec.mod, func(c *Config) { c.Launch.SpecDigest = fmt.Sprintf("%x", sha256.Sum256(other)) })
+		d = r3.dial(t)
+		d.handshake()
+		if k := rec.recvProven(t); k != ProvenProof {
+			t.Fatalf("the kind is %q", k)
+		}
+		d.mustSend(other)
+		if resp, err := wire.DecodeResponse(d.read()); err != nil || resp.OK || resp.Code != wire.CodeWrongEpoch {
+			t.Fatalf("a spec of another epoch: %+v, %v", resp, err)
+		}
+		d.closed()
+		// A spec of other bytes is refused after the proof too.
+		r.settle(t, "digest", func(t *testing.T, d *dconn) {
+			d.handshake()
+			d.mustSend(append(bytes.Clone(r.spec), ' '))
+			if resp, err := wire.DecodeResponse(d.read()); err != nil || resp.OK {
+				t.Fatalf("a spec of other bytes: %+v, %v", resp, err)
+			}
+		})
+		if k := rec.recvProven(t); k != ProvenProof {
+			t.Fatalf("the kind is %q", k)
+		}
+		rec.quiet(t)
+	})
+
+	t.Run("StatusServedSignalsAfterTheWrite", func(t *testing.T) {
+		rec := newStartRec()
+		r := newRig(t, rec.mod)
+		for _, ph := range []wire.StartPhase{wire.StartPreparing, wire.StartLaunched, wire.StartReported, wire.StartJudged} {
+			if err := r.e.srv.SetStart(wire.StartStatus{Phase: ph}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d := r.dial(t)
+		d.handshake()
+		rec.recvProven(t)
+		d.statusRequest()
+		// The holder's write is blocked on the pipe: the callback has not run.
+		if n := len(rec.served); n != 0 {
+			t.Fatalf("StatusServed ran before the answer was read (%d)", n)
+		}
+		resp := d.readStatus()
+		if resp.Status.Start == nil || resp.Status.Start.Phase != wire.StartJudged {
+			t.Fatalf("the answer carries %+v", resp.Status.Start)
+		}
+		if got := rec.recvServed(t); got != wire.StartJudged {
+			t.Errorf("the callback got %q", got)
+		}
+		// A connection closed before the answer was read: the write fails and
+		// nothing is called. The sub-test's end is the end of the exchange.
+		r.settle(t, "closed before the read", func(t *testing.T, d *dconn) {
+			d.handshake()
+			d.statusRequest()
+			d.c.Close()
+		})
+		rec.quiet(t)
+		// A refusal, and another operation, call nothing.
+		r.settle(t, "another epoch", func(t *testing.T, d *dconn) {
+			d.handshake()
+			d.mustSend([]byte(`{"op":"status","epoch":8}`))
+			if resp, err := wire.DecodeResponse(d.read()); err != nil || resp.OK || resp.Code != wire.CodeWrongEpoch {
+				t.Fatalf("status for another epoch: %+v, %v", resp, err)
+			}
+		})
+		rec.quiet(t)
+		r.settle(t, "ticket", func(t *testing.T, d *dconn) {
+			tk, err := wire.NewTicket()
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.handshake()
+			d.mustSend([]byte(`{"op":"ticket","epoch":7,"role":"viewer","ticket":"` + tk + `"}`))
+			if resp, err := wire.DecodeResponse(d.read()); err != nil || !resp.OK {
+				t.Fatalf("ticket: %+v, %v", resp, err)
+			}
+		})
+		rec.quiet(t)
+		// The callback may call SetStart, and the next answer carries it.
+		rec.onServed = func(p wire.StartPhase) {
+			if p == wire.StartJudged {
+				if err := r.e.srv.SetStart(wire.StartStatus{Phase: wire.StartReleased}); err != nil {
+					t.Errorf("SetStart from the callback: %v", err)
+				}
+			}
+		}
+		d = r.dial(t)
+		d.handshake()
+		d.statusRequest()
+		if got := d.readStatus().Status.Start; got == nil || got.Phase != wire.StartJudged {
+			t.Fatalf("the answer carries %+v", got)
+		}
+		if got := rec.recvServed(t); got != wire.StartJudged {
+			t.Errorf("the callback got %q", got)
+		}
+		d.closed()
+		d = r.dial(t)
+		d.handshake()
+		d.statusRequest()
+		if got := d.readStatus().Status.Start; got == nil || got.Phase != wire.StartReleased {
+			t.Fatalf("the answer after the callback carries %+v", got)
+		}
+		if got := rec.recvServed(t); got != wire.StartReleased {
+			t.Errorf("the callback got %q", got)
+		}
+	})
+
+	t.Run("UnauthenticatedStatusSignalsNothing", func(t *testing.T) {
+		rec := newStartRec()
+		r := newRig(t, rec.mod)
+		d := r.dial(t)
+		d.statusRequest()
+		d.refused(string(wire.RefuseAuthRequired))
+		rec.quiet(t)
+		// A scratch holder answers a status request with no start member, and
+		// has no start status to set.
+		cfg, spec := preStartConfig(t)
+		e := newEnv(t, "raw; say READY; wait", func(o *envOpts) {
+			o.cfg = func(c *Config) { c.Launch, c.holderHello = cfg.Launch, cfg.holderHello }
+		})
+		sr := &rig{e: e, secret: cf01Secret(), binding: cf01Binding(), spec: spec, dnonce: bytes.Repeat([]byte{0x41, 0x42}, 16)}
+		sd := sr.dial(t)
+		sd.statusRequest()
+		raw := sd.read()
+		if resp, err := wire.DecodeResponse(raw); err != nil || !resp.OK || resp.Status == nil || resp.Status.Start != nil {
+			t.Fatalf("scratch status: %s, %v", raw, err)
+		}
+		if bytes.Contains(raw, []byte(`"start"`)) {
+			t.Errorf("a scratch holder's answer has a start member: %s", raw)
+		}
+		if err := e.srv.SetStart(wire.StartStatus{Phase: wire.StartPreparing}); err == nil {
+			t.Error("SetStart was accepted on a scratch holder")
+		}
+		if st, ok := e.srv.Start(); ok {
+			t.Errorf("a scratch holder has a start status: %+v", st)
+		}
+	})
+
 }
 
 func mustHexBytes(t *testing.T, s string) []byte {

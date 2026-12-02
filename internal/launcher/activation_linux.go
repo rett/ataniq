@@ -61,9 +61,10 @@ func buildsRefusal(err error) *Refusal {
 // anything is read or written, and the first failure refuses the start with no
 // unit, no append, no folder and no go-file. In this order:
 //
-//  1. the layout names the activation package's record, signature and pin, or
-//     the build is not one this check can read (a dev layout, until the
-//     activation package follows the dev table): activation-off;
+//  1. the layout names the activation package's record, signature and pin
+//     (in a dev launch build the waiver's path and no signature or pin), as
+//     both the release and the dev layouts do; a layout that does not is
+//     activation-off;
 //  2. the installed record is read, once, through Config.Activation, which
 //     verifies its signature against the root-owned pin: absent is
 //     activation-off, an untrusted or damaged one activation-invalid;
@@ -72,7 +73,11 @@ func buildsRefusal(err error) *Refusal {
 //  4. its instance is the one of the connection's instance file, and its scope
 //     lists the launch's home and project: activation-mismatch;
 //  5. the launch record binds exactly its digest (N1 1.2): activation-mismatch;
-//  6. the launcher's own executable is its build: build-mismatch.
+//  6. the launcher's own executable is its build: build-mismatch;
+//  7. in a dev launch build, the waiver-uses record is usable, the host shows no
+//     production marker and the clock is not behind the record's last line:
+//     record-rollback or unavailable, trust-root, activation-invalid. A release
+//     build has no such step.
 //
 // Its phase is not checked: both phases allow start, and send and interrupt
 // never reach the launcher. It returns the verified record, which policy
@@ -117,6 +122,9 @@ func (rc *reqCtx) gate(v launchrec.Verified) (*activation.Verified, *Refusal) {
 	}
 	if err := act.Record.Builds.Check(activation.ExeLauncher, rc.cfg.SelfSHA256); err != nil {
 		return nil, buildsRefusal(err)
+	}
+	if ref := rc.s.uses.check(rc); ref != nil {
+		return nil, ref
 	}
 	return act, nil
 }

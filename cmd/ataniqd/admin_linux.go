@@ -40,9 +40,9 @@ const adminUsage = `ataniqd admin break-glass list [--config CONFIG]
 // exitAdminRefused is the exit code of a request the daemon refused.
 const exitAdminRefused = 3
 
-// adminNoSocket is the line of exit 20: no socket at the admin socket's path,
-// or none that answers.
-const adminNoSocket = "ataniqd admin: no admin socket (the managed daemon is down, or serves no admin socket)"
+// adminNoSocket is the line of exit 20, after the command's name: no socket at
+// the admin socket's path, or none that answers.
+const adminNoSocket = "no admin socket (the managed daemon is down, or serves no admin socket)"
 
 // The seams of the admin commands. Tests set them and restore them, and do
 // not run in parallel.
@@ -107,48 +107,20 @@ func (a *app) adminCmd(args []string) int {
 	if code >= 0 {
 		return code
 	}
-	if a.effectiveUID()() != 0 {
-		fmt.Fprintln(a.stderr, "ataniqd admin: run as root (sudo); nothing was read")
-		return leaddaemon.ExitConfig
-	}
-	path := req.config
-	if path == "" {
-		path = hostlayout.Current().ManagedConfig
-	}
-	cfg, err := a.managedConfigReader()(path)
-	if err != nil {
-		fmt.Fprintf(a.stderr, "ataniqd admin: no managed configuration (%s); the admin socket exists only on a managed host\n", leaddaemon.SafeText(err.Error()))
-		return leaddaemon.ExitConfig
-	}
 	origin := ""
-	if cfg.SeatGate != nil {
-		origin = cfg.SeatGate.Origin
-	}
-	if req.verb == "pair" && origin == "" {
-		fmt.Fprintln(a.stderr, "ataniqd admin: pairing origin not configured")
-		return leaddaemon.ExitConfig
-	}
-	authority := cfg.Instance.Authority
-	if len(authority) < 16 {
-		fmt.Fprintln(a.stderr, "ataniqd admin: the managed configuration names no instance")
-		return leaddaemon.ExitConfig
-	}
-	sock, err := hostlayout.Current().AdminSocket(authority[:16])
-	if err != nil {
-		fmt.Fprintf(a.stderr, "ataniqd admin: the admin socket is refused: %s\n", leaddaemon.SafeText(err.Error()))
-		return leaddaemon.ExitConfig
-	}
-	if err := adminCheckPath(sock); err != nil {
-		// No socket at the path is a daemon that serves none, as a refused
-		// connection is; a path that is there but not root's is refused.
-		if errors.Is(err, fs.ErrNotExist) {
-			fmt.Fprintln(a.stderr, adminNoSocket)
-			return leaddaemon.ExitNoDaemon
+	c, code := a.adminClientFor("ataniqd admin", req.config, func(cfg managedConfig) int {
+		if cfg.SeatGate != nil {
+			origin = cfg.SeatGate.Origin
 		}
-		fmt.Fprintf(a.stderr, "ataniqd admin: the admin socket is refused: %s\n", leaddaemon.SafeText(err.Error()))
-		return leaddaemon.ExitConfig
+		if req.verb == "pair" && origin == "" {
+			fmt.Fprintln(a.stderr, "ataniqd admin: pairing origin not configured")
+			return leaddaemon.ExitConfig
+		}
+		return -1
+	})
+	if code >= 0 {
+		return code
 	}
-	c := adminClient{a: a, sock: sock, uid: cfg.DaemonUID}
 	switch req.verb {
 	case "list":
 		return c.list()
@@ -158,6 +130,55 @@ func (a *app) adminCmd(args []string) int {
 		return c.pair(req.replace, origin)
 	}
 	return c.desk(req)
+}
+
+// adminClientFor is the setup every command of the admin socket shares, after
+// its command line is parsed: root only (before anything is read), the managed
+// configuration (config, or the build's own path), check (when not nil, run
+// right after the configuration is read: a code of 0 or more ends the command
+// there), the instance, the socket's path and its rule. name is the command's
+// own name in its messages. It returns the client, with the code -1, or the
+// code to end with, having said why.
+func (a *app) adminClientFor(name, config string, check func(managedConfig) int) (adminClient, int) {
+	if a.effectiveUID()() != 0 {
+		fmt.Fprintln(a.stderr, name+": run as root (sudo); nothing was read")
+		return adminClient{}, leaddaemon.ExitConfig
+	}
+	path := config
+	if path == "" {
+		path = hostlayout.Current().ManagedConfig
+	}
+	cfg, err := a.managedConfigReader()(path)
+	if err != nil {
+		fmt.Fprintf(a.stderr, "%s: no managed configuration (%s); the admin socket exists only on a managed host\n", name, leaddaemon.SafeText(err.Error()))
+		return adminClient{}, leaddaemon.ExitConfig
+	}
+	if check != nil {
+		if code := check(cfg); code >= 0 {
+			return adminClient{}, code
+		}
+	}
+	authority := cfg.Instance.Authority
+	if len(authority) < 16 {
+		fmt.Fprintln(a.stderr, name+": the managed configuration names no instance")
+		return adminClient{}, leaddaemon.ExitConfig
+	}
+	sock, err := hostlayout.Current().AdminSocket(authority[:16])
+	if err != nil {
+		fmt.Fprintf(a.stderr, "%s: the admin socket is refused: %s\n", name, leaddaemon.SafeText(err.Error()))
+		return adminClient{}, leaddaemon.ExitConfig
+	}
+	if err := adminCheckPath(sock); err != nil {
+		// No socket at the path is a daemon that serves none, as a refused
+		// connection is; a path that is there but not root's is refused.
+		if errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintln(a.stderr, name+": "+adminNoSocket)
+			return adminClient{}, leaddaemon.ExitNoDaemon
+		}
+		fmt.Fprintf(a.stderr, "%s: the admin socket is refused: %s\n", name, leaddaemon.SafeText(err.Error()))
+		return adminClient{}, leaddaemon.ExitConfig
+	}
+	return adminClient{a: a, name: name, sock: sock, uid: cfg.DaemonUID}, -1
 }
 
 // adminRequest is a parsed admin command line.
@@ -276,9 +297,11 @@ func adminMinutes(s string) (int, bool) {
 	return n, true
 }
 
-// adminClient makes the calls of one command.
+// adminClient makes the calls of one command. name is the command's name in
+// its messages: ataniqd admin, or the dev launch build's own.
 type adminClient struct {
 	a    *app
+	name string
 	sock string
 	uid  uint32
 }
@@ -290,7 +313,7 @@ func (c adminClient) call(op leaddaemon.AdminOp, params, result any) int {
 	defer cancel()
 	conn, err := adminDial(ctx, c.sock)
 	if err != nil {
-		fmt.Fprintln(c.a.stderr, adminNoSocket)
+		fmt.Fprintln(c.a.stderr, c.name+": "+adminNoSocket)
 		return leaddaemon.ExitNoDaemon
 	}
 	defer conn.Close()
@@ -300,17 +323,29 @@ func (c adminClient) call(op leaddaemon.AdminOp, params, result any) int {
 	case err == nil:
 		return -1
 	case errors.As(err, &refused):
-		fmt.Fprintf(c.a.stderr, "ataniqd admin: refused: %s\n", refused.Word)
-		if why, ok := adminExplain[refused.Word]; ok {
+		fmt.Fprintf(c.a.stderr, "%s: refused: %s\n", c.name, refused.Word)
+		if why, ok := adminWhy(refused.Word); ok {
 			fmt.Fprintln(c.a.stderr, why)
 		}
 		return exitAdminRefused
 	case errors.Is(err, leaddaemon.ErrAdminProtocol):
-		fmt.Fprintf(c.a.stderr, "ataniqd admin: protocol error: %s\n", leaddaemon.SafeText(err.Error()))
+		fmt.Fprintf(c.a.stderr, "%s: protocol error: %s\n", c.name, leaddaemon.SafeText(err.Error()))
 		return leaddaemon.ExitProtocol
 	}
-	fmt.Fprintf(c.a.stderr, "ataniqd admin: %s\n", leaddaemon.SafeText(err.Error()))
+	fmt.Fprintf(c.a.stderr, "%s: %s\n", c.name, leaddaemon.SafeText(err.Error()))
 	return leaddaemon.ExitFailure
+}
+
+// adminWhy is the fixed explanation of a refusal word: the admin socket's own,
+// or the dev launch build's (an empty one in every other build).
+func adminWhy(word string) (string, bool) {
+	if why, ok := adminExplain[word]; ok {
+		return why, true
+	}
+	if why := devAdminExplain(word); why != "" {
+		return why, true
+	}
+	return "", false
 }
 
 func yesNo(b bool) string {

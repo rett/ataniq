@@ -311,7 +311,9 @@ func EncodeHeader(h Header) ([]byte, error) {
 // second LF or any CR, whose bytes are not their own RFC 8785 form, with a
 // member unknown, missing or of the wrong type at any level, or with a value
 // outside its rule. Every refusal is ReasonMalformed with a detail that names
-// the member and never shows a value. Decoding then encoding a valid line
+// the member and never shows a value; an unknown member is named by the object
+// that holds it, never by the key the file chose, and a duplicate member is
+// reported without its key. Decoding then encoding a valid line
 // gives the same bytes. It checks shape only, not the signature or the unit.
 func Decode(line []byte) (Record, error) {
 	var r Record
@@ -363,7 +365,7 @@ func strictDecode(what string, line []byte, limit int, dst any) error {
 	}
 	canon, err := wire.CanonicalizeLimit(body, limit)
 	if err != nil {
-		return malformed("%s: not canonicalizable JSON: %v", what, err)
+		return malformed("%s: not canonicalizable JSON (invalid JSON, a duplicate member or an inexact number)", what)
 	}
 	if !bytes.Equal(canon, body) {
 		return malformed("%s: not in canonical form (spacing, order, escaping or number form)", what)
@@ -426,17 +428,10 @@ func checkShape(path string, t reflect.Type, v any) *Error {
 			}
 		}
 		if len(obj) != seen {
-			for name := range obj {
-				known := false
-				for i := 0; i < t.NumField(); i++ {
-					if n, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); n == name {
-						known = true
-					}
-				}
-				if !known {
-					return malformed("%s: unknown member", join(path, name))
-				}
-			}
+			// Every member of the schema is present, so a member the schema
+			// lacks is the extra: name the object that holds it, never the
+			// key the file chose.
+			return malformed("%s: unknown member", path)
 		}
 		return nil
 	case reflect.String:

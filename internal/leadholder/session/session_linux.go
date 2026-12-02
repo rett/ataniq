@@ -69,7 +69,12 @@
 // terminal stream ended, the TUI (the direct child) exited, the agent's
 // process tree is gone. When the TUI exits the session waits for the stream
 // (bounded) and for the tree (bounded), writes the final record, logs "exit"
-// and closes [Session.Done]. Nothing is ever restarted.
+// and closes [Session.Done]. Nothing is ever restarted. A session over a
+// terminal it did not open ([Config.AdoptedMaster]) has no TUI and no tree to
+// follow: it ends when the terminal hangs up or when the caller says so (Stop,
+// Close), waits for the stream only, and reports the TUI and the tree as
+// "unknown" with the tree method "none", because the holder started no process
+// and proves nothing about one.
 //
 // # What is never recorded
 //
@@ -181,6 +186,18 @@ type Config struct {
 	Env  []string
 	Dir  string
 
+	// AdoptedMaster is a pseudo-terminal master the caller gives, for a holder
+	// that is handed its terminal and starts no process: the session serves it
+	// as it serves one it opened, with no child (Pid is 0), no signal and no
+	// tree proof. Start owns the file from the call on, as it owns HeldRoleLock:
+	// it is closed by Close, or by Start itself when it fails, an early failure
+	// included. Argv, Env and Dir must be empty, and PTY.Inherit and
+	// PTY.NoControllingTerminal are refused by ptyhost.Adopt. Such a session ends
+	// when the terminal hangs up or when the caller ends it (Stop, Close); its
+	// TUIExited and TreeGone facts are "unknown", its Status is nil and its
+	// TreeMethod is ptyhost.TreeMethodNone. Without it nothing changes.
+	AdoptedMaster *os.File
+
 	// Cols and Rows are the initial size, clamped to MinCols..MaxCols by
 	// MinRows..MaxRows.
 	Cols, Rows int
@@ -229,7 +246,9 @@ type Config struct {
 
 	// PTY holds the injectable settings of ptyhost (WriteTimeout, ProcRoot,
 	// CgroupRoot, NoCgroup, ProcScanLimit, CgroupWalkLimit). Its Argv, Env,
-	// Dir, Cols and Rows are ignored: the fields above are used.
+	// Dir, Cols and Rows are ignored: the fields above are used. With
+	// AdoptedMaster only WriteTimeout is read, and Inherit and
+	// NoControllingTerminal must stay unset.
 	PTY ptyhost.Config
 
 	// slowSlice replaces SlowSlice (tests).
@@ -337,18 +356,28 @@ type counters struct {
 }
 
 // Start takes the role lock (or uses cfg.HeldRoleLock), creates the pane,
-// starts the agent and logs "start". On an error nothing is left open, a
-// HeldRoleLock included. A second session for the same RoleLock fails with an
-// error wrapping ErrRoleLocked.
+// starts the agent and logs "start". With cfg.AdoptedMaster it starts no agent:
+// it serves the terminal the caller gives (see Config.AdoptedMaster). On an
+// error nothing is left open, a HeldRoleLock and an AdoptedMaster included. A
+// second session for the same RoleLock fails with an error wrapping
+// ErrRoleLocked.
 func Start(cfg Config) (_ *Session, err error) {
 	lock := cfg.HeldRoleLock
+	master, handedOver := cfg.AdoptedMaster, false
 	defer func() {
 		if err != nil && lock != nil {
 			lock.Close()
 		}
+		// Once ptyhost.Adopt was called it owns the file, refusal included.
+		if err != nil && master != nil && !handedOver {
+			master.Close()
+		}
 	}()
 	if cfg.Log == nil {
 		return nil, errors.New("session: Config.Log is required")
+	}
+	if master != nil && (len(cfg.Argv) > 0 || len(cfg.Env) > 0 || cfg.Dir != "") {
+		return nil, errors.New("session: Config.AdoptedMaster excludes Argv, Env and Dir")
 	}
 	if cfg.RoleLock == "" && lock == nil {
 		return nil, errors.New("session: Config.RoleLock is required")
@@ -409,7 +438,13 @@ func Start(cfg Config) (_ *Session, err error) {
 
 	pc := cfg.PTY
 	pc.Argv, pc.Env, pc.Dir, pc.Cols, pc.Rows = cfg.Argv, cfg.Env, cfg.Dir, cols, rows
-	host, err := ptyhost.Start(pc)
+	var host *ptyhost.Host
+	if master != nil {
+		handedOver = true
+		host, err = ptyhost.Adopt(master, pc)
+	} else {
+		host, err = ptyhost.Start(pc)
+	}
 	if err != nil {
 		s.pane.Close()
 		return nil, fmt.Errorf("session: %w", err)
@@ -633,7 +668,8 @@ func (s *Session) Resize(cols, rows int) (appliedCols, appliedRows int, err erro
 // Size returns the pane's size.
 func (s *Session) Size() (cols, rows int) { return s.pane.Size() }
 
-// Pid returns the direct child's process id, for display and records.
+// Pid returns the direct child's process id, for display and records; 0 for a
+// session over an adopted terminal, which has no child.
 func (s *Session) Pid() int { return s.host.Pid() }
 
 // Done is closed when the session is over: the TUI exited, the waits are done
@@ -643,7 +679,9 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 // Stop asks ptyhost to stop the agent: SIGTERM, Config.StopGrace, then
 // SIGKILL. It returns when the tree is gone or ptyhost gave up; the lifetime
 // path then finishes on its own (wait for Done). It may be called more than
-// once.
+// once. For a session over an adopted terminal Stop signals nothing and returns
+// at once: it only ends the session's lifetime path, the terminal is not hung
+// up until Close, and whatever runs on it is stopped by whoever started it.
 func (s *Session) Stop() {
 	s.stopOnce.Do(func() {
 		s.event(eventlog.EventState, eventlog.Fields{State: "stopping"})

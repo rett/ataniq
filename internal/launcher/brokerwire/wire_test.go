@@ -2,7 +2,10 @@ package brokerwire
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
@@ -23,7 +26,7 @@ func sampleRequests() map[byte]Request {
 	line := `{"role":"p/lead"}`
 	name := "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service"
 	return map[byte]Request{
-		KindStartHolder:   &StartRequest{Seq: 1, Line: line},
+		KindStartHolder:   &StartHolderRequest{Seq: 1, Line: line, HolderSecret: testSecret()},
 		KindStartWorkload: &StartRequest{Seq: 2, Line: line},
 		KindRetire:        &StartRequest{Seq: 3, Line: line},
 		KindInspect:       &NameRequest{Seq: 4, Line: line, Name: name},
@@ -64,6 +67,12 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 	if err := WriteRequest(&buf, KindSignal, &StartRequest{Seq: 1, Line: "x"}); err == nil {
 		t.Error("a start body written under the signal kind")
 	}
+	if err := WriteRequest(&buf, KindStartHolder, &StartRequest{Seq: 1, Line: "x"}); err == nil {
+		t.Error("a start-holder written without its secret")
+	}
+	if err := WriteRequest(&buf, KindStartWorkload, &StartHolderRequest{Seq: 1, Line: "x", HolderSecret: testSecret()}); err == nil {
+		t.Error("a secret written under the start-workload kind")
+	}
 	if err := WriteRequest(&buf, 77, &StartRequest{Seq: 1, Line: "x"}); !errors.Is(err, ErrUnknownKind) {
 		t.Errorf("unknown kind: %v", err)
 	}
@@ -72,6 +81,8 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 	}
 	bad := map[string]Request{
 		"empty line":    &StartRequest{Seq: 1},
+		"zero secret":   &StartHolderRequest{Seq: 1, Line: "x"},
+		"holder line":   &StartHolderRequest{Seq: 1, HolderSecret: testSecret()},
 		"LF in line":    &StartRequest{Seq: 1, Line: "a\nb"},
 		"long line":     &StartRequest{Seq: 1, Line: strings.Repeat("x", MaxLine+1)},
 		"empty name":    &NameRequest{Seq: 1, Line: "x"},
@@ -86,6 +97,102 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 			t.Errorf("%s: %v", what, err)
 		}
 	}
+}
+
+// testSecret is the marker secret: 32 obvious test bytes.
+func testSecret() HolderSecret { return HolderSecret(bytes.Repeat([]byte{0x5a}, 32)) }
+
+// secretForms are the ways the marker could be written.
+func secretForms() []string {
+	m := bytes.Repeat([]byte{0x5a}, 32)
+	h := hex.EncodeToString(m)
+	return []string{string(m), h, strings.ToUpper(h), base64.StdEncoding.EncodeToString(m), base64.URLEncoding.EncodeToString(m),
+		base64.RawStdEncoding.EncodeToString(m), base64.RawURLEncoding.EncodeToString(m)}
+}
+
+func TestBrokerwireHolderSecret(t *testing.T) {
+	t.Run("FormatsRedacted", func(t *testing.T) {
+		s := testSecret()
+		req := &StartHolderRequest{Seq: 1, Line: "x", HolderSecret: testSecret()}
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%q", "%d"} {
+			for what, v := range map[string]any{"secret": s, "pointer": &s, "request": req, "request value": *req} {
+				out := fmt.Sprintf(verb, v)
+				if !strings.Contains(out, "redacted") {
+					t.Errorf("%s of the %s: %q does not say redacted", verb, what, out)
+				}
+				for _, f := range secretForms() {
+					if strings.Contains(out, f) {
+						t.Errorf("%s of the %s holds the marker: %q", verb, what, out)
+					}
+				}
+			}
+		}
+		if s.String() != "redacted" {
+			t.Errorf("String: %q", s.String())
+		}
+		body, err := frame.Marshal(req, frame.MaxFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `"holder_secret":"` + hex.EncodeToString(s[:]) + `"`; !strings.Contains(string(body), want) {
+			t.Errorf("the body %s does not hold the 64 digits", body)
+		}
+		if s.IsZero() || !(&HolderSecret{}).IsZero() {
+			t.Error("IsZero")
+		}
+	})
+
+	t.Run("StrictHexOnly", func(t *testing.T) {
+		good := hex.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
+		member := func(v string) []byte {
+			return []byte(`{"holder_secret":` + v + `,"line":"x","seq":"1"}`)
+		}
+		for what, v := range map[string]string{
+			"63 digits":       `"` + good[:63] + `"`,
+			"65 digits":       `"` + good + `5"`,
+			"upper-case":      `"` + strings.ToUpper(good) + `"`,
+			"a non-hex digit": `"` + good[:63] + `g"`,
+			"null":            `null`,
+			"a number":        `5`,
+			"empty":           `""`,
+		} {
+			_, err := DecodeRequest(KindStartHolder, member(v))
+			if !errors.Is(err, frame.ErrMalformed) {
+				t.Errorf("%s: %v", what, err)
+				continue
+			}
+			var s HolderSecret
+			uerr := s.UnmarshalJSON([]byte(v))
+			if !errors.Is(uerr, frame.ErrMalformed) {
+				t.Errorf("%s: UnmarshalJSON %v", what, uerr)
+			}
+			for _, e := range []error{err, uerr} {
+				if strings.ContainsAny(e.Error(), "0123456789") || strings.Contains(e.Error(), "5a5a") {
+					t.Errorf("%s: the error holds a digit of the input: %q", what, e.Error())
+				}
+			}
+		}
+		zeros := member(`"` + strings.Repeat("0", 64) + `"`)
+		var r StartHolderRequest
+		if err := frame.Unmarshal(zeros, &r, frame.MaxFrame); err != nil {
+			t.Fatalf("64 zeros do not decode: %v", err)
+		}
+		if err := r.Validate(); !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("64 zeros validate: %v", err)
+		}
+		if _, err := DecodeRequest(KindStartHolder, zeros); !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("64 zeros decode as a request: %v", err)
+		}
+		if got, err := DecodeRequest(KindStartHolder, member(`"`+good+`"`)); err != nil || got.(*StartHolderRequest).HolderSecret != testSecret() {
+			t.Errorf("the marker does not decode: %v", err)
+		}
+		// The other two start kinds refuse the member as unknown.
+		for _, kind := range []byte{KindStartWorkload, KindRetire} {
+			if _, err := DecodeRequest(kind, member(`"`+good+`"`)); !errors.Is(err, frame.ErrMalformed) {
+				t.Errorf("kind %d took the secret: %v", kind, err)
+			}
+		}
+	})
 }
 
 func TestBrokerwireReplies(t *testing.T) {

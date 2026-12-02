@@ -33,7 +33,9 @@ import (
 // operation or decides a card, and no port that could.
 //
 // It has no build tag but its _linux suffix: it is the managed path's, in
-// the release build. Nothing wires it into a running daemon yet.
+// the release build. Nothing wires it into a running daemon yet. A dev launch
+// build adds one root request, in devlaunch_request_linux.go; this file knows
+// it only as the seam run takes for a kind it does not know.
 
 // AdminDesk is what the admin service needs of the desk's control state: the
 // methods of a *deskcontrol.Desk it calls, and nothing that starts, admits or
@@ -98,6 +100,9 @@ type AdminConfig struct {
 // Admin is the root admin service.
 type Admin struct {
 	cfg AdminConfig
+	// dev is the dev launch build's one added operation; it holds nothing
+	// in any other build.
+	dev adminDev
 }
 
 // The notices the admin service queues for the seat.
@@ -249,7 +254,7 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 func (s *Admin) run(f frame.Frame) (any, error) {
 	op, ok := adminOpOfKind(f.Kind)
 	if !ok {
-		return nil, refuse(AdminUnknownOp)
+		return s.runDev(f)
 	}
 	decode := func(v any) error {
 		if err := frame.Unmarshal(f.Body, v, adminBodyMax); err != nil {

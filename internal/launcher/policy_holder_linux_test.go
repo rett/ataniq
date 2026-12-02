@@ -48,7 +48,7 @@ func init() {
 				rg.tree.writeProjects(strings.Replace(rg.tree.projectsText(), "project=p ", "project=q ", 1))
 			}},
 			{name: "digest mismatch", code: brokerwire.CodeDigestMismatch, setup: func(rg *rig) {
-				rg.tree.write("/usr/lib/ataniq/ataniq-holder", "changed", 0o755)
+				rg.tree.write(rg.tree.holderPath(), "changed", 0o755)
 			}},
 			{name: "tagged peer", code: brokerwire.CodeTaggedExecutable, setup: func(rg *rig) {
 				b, err := os.ReadFile(buildtagstest.Fixtures(t)[buildtagstest.Canary])
@@ -59,11 +59,14 @@ func init() {
 					t.Fatal(err)
 				}
 			}},
-			{name: "dev residue", code: brokerwire.CodeDevResidue, setup: func(rg *rig) { rg.tree.dir(hostlayout.DevResidue(), 0o755) }},
+			{name: "dev residue", code: brokerwire.CodeDevResidue, setup: func(rg *rig) {
+				releaseProfileOnly(rg.t, "the dev layout's own folder is no residue")
+				rg.tree.dir(hostlayout.DevResidue(), 0o755)
+			}},
 			{name: "parent not live", code: brokerwire.CodeParentNotLive, rec: recOpts{role: "p/coord/f", parent: leadParent(), noDecide: true}},
 			{name: "go-file present", code: brokerwire.CodeGoFilePresent, setup: func(rg *rig) {
 				_, r := testRecord(t, recOpts{})
-				if err := os.WriteFile(filepath.Join(rg.tree.root, "run/ataniq-launcher/go", r.Unit.Name), nil, 0o644); err != nil {
+				if err := os.WriteFile(rg.tree.goFile(r.Unit.Name), nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}},
@@ -75,7 +78,7 @@ func init() {
 				}
 			}},
 			{name: "missing parent folder", code: brokerwire.CodeTrustRoot, setup: func(rg *rig) {
-				if err := os.Remove(filepath.Join(rg.tree.root, "run/ataniq", tInst16, "hook")); err != nil {
+				if err := os.Remove(rg.tree.abs(rg.tree.instRun(tInst16, "hook"))); err != nil {
 					t.Fatal(err)
 				}
 			}},
@@ -131,7 +134,7 @@ func init() {
 				t.Fatal(err)
 			}
 			os.Chmod(rg.tree.abs(rg.tree.lay.LauncherProjects), 0o666)
-			_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartRequest{Seq: 2, Line: line})
+			_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret})
 			if err != nil || ref == nil || ref.Code != brokerwire.CodeTrustRoot {
 				t.Fatalf("%+v %v", ref, err)
 			}
@@ -164,7 +167,7 @@ func init() {
 			"env": []string{"A=B"}, "home_key": "ssh-ed25519 AAAA", "incarnation": hexOf('c', 32),
 		}
 		for name, v := range extras {
-			body, err := frame.Marshal(map[string]any{"seq": "1", "line": line, name: v}, frame.MaxFrame)
+			body, err := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret, name: v}, frame.MaxFrame)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -180,7 +183,7 @@ func init() {
 		ok, ref := rg.startHolder(line)
 		rg.mustOK(ok, ref)
 		argv := rg.fake.StartedSpecs()[0].Argv
-		if argv[0] != filepath.Join(rg.tree.root, "usr/lib/ataniq/ataniq-holder") {
+		if argv[0] != rg.tree.abs(rg.tree.holderPath()) {
 			t.Errorf("argv %q", argv)
 		}
 	})
@@ -191,11 +194,11 @@ func init() {
 			change func(rg *rig)
 			codes  []string
 		}{
-			{"holder bytes", func(rg *rig) { rg.tree.write("/usr/lib/ataniq/ataniq-holder", "changed", 0o755) }, []string{brokerwire.CodeDigestMismatch}},
-			{"starter bytes", func(rg *rig) { rg.tree.write("/usr/lib/ataniq/ataniq-probe", "changed", 0o755) }, []string{brokerwire.CodeDigestMismatch}},
+			{"holder bytes", func(rg *rig) { rg.tree.write(rg.tree.holderPath(), "changed", 0o755) }, []string{brokerwire.CodeDigestMismatch}},
+			{"starter bytes", func(rg *rig) { rg.tree.write(rg.tree.probePath(), "changed", 0o755) }, []string{brokerwire.CodeDigestMismatch}},
 			{"no digest line", func(rg *rig) {
 				p := rg.tree.pins()
-				delete(p, "ataniq-holder")
+				delete(p, rg.tree.lay.HolderExe)
 				rg.tree.writePins(p)
 			}, []string{brokerwire.CodeTrustRoot}},
 			{"a digest line for another name only", func(rg *rig) {
@@ -211,7 +214,7 @@ func init() {
 				c.change(rg)
 				line, rec := testRecord(t, recOpts{})
 				before := rg.snap()
-				_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartRequest{Seq: 2, Line: line})
+				_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret})
 				if err != nil || ref == nil || ref.Code != c.codes[0] {
 					t.Fatalf("%+v %v", ref, err)
 				}
@@ -325,7 +328,7 @@ func init() {
 		// The request has no member that sets the incarnation, the authority,
 		// the log or the key.
 		for _, m := range []string{"incarnation", "authority", "log_id", "home_key"} {
-			body, _ := frame.Marshal(map[string]any{"seq": "9", "line": old, m: other}, frame.MaxFrame)
+			body, _ := frame.Marshal(map[string]any{"seq": "9", "line": old, "holder_secret": rigSecret, m: other}, frame.MaxFrame)
 			_, ref, err := rg.rawCall(brokerwire.KindStartHolder, body)
 			if err != nil || ref == nil || ref.Code != brokerwire.CodeMalformed {
 				t.Errorf("%s: %+v %v", m, ref, err)
@@ -395,15 +398,25 @@ func init() {
 			for variant, w := range word {
 				t.Run(where+" "+variant, func(t *testing.T) {
 					rg := newRig(t)
+					b, spec := read(variant), actSpec{}
 					switch where {
 					case "holder":
-						rg.tree.install("ataniq-holder", read(variant))
+						rg.tree.install(rg.tree.lay.HolderExe, b)
+						spec.holder = b
 					case "starter":
-						rg.tree.install("ataniq-probe", read(variant))
+						rg.tree.install(rg.tree.lay.ProbeExe, b)
 					case "peer":
-						if err := os.WriteFile(rg.peerExe, read(variant), 0o755); err != nil {
+						if err := os.WriteFile(rg.peerExe, b, 0o755); err != nil {
 							t.Fatal(err)
 						}
+						spec.daemon = b
+					}
+					if acceptsOwnTag(w) {
+						// A dev launcher's own tag and mark are accepted, once the
+						// record names the build.
+						rg.useActivation(spec)
+						rg.startLead(1, 'a')
+						return
 					}
 					line, rec := testRecord(t, recOpts{})
 					before := rg.snap()
@@ -419,7 +432,7 @@ func init() {
 		// An untagged build, pinned, passes in all three places.
 		rg := newRig(t)
 		untagged := read(buildtagstest.Untagged)
-		for _, name := range []string{"ataniq-holder", "ataniq-probe"} {
+		for _, name := range []string{rg.tree.lay.HolderExe, rg.tree.lay.ProbeExe} {
 			rg.tree.install(name, untagged)
 		}
 		if err := os.WriteFile(rg.peerExe, untagged, 0o755); err != nil {
@@ -441,6 +454,7 @@ func init() {
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
+				releaseProfileOnly(t, "the dev layout's own folder is no residue")
 				rg := newRig(t)
 				make(rg)
 				line, rec := testRecord(t, recOpts{})
@@ -518,7 +532,7 @@ func init() {
 		}
 		want := [][2]int{
 			{os.Geteuid(), -1}, {os.Geteuid(), tHolderUID}, {os.Geteuid(), tHolderUID},
-			{tHolderUID, tDaemonGID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
+			{tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
 		}
 		if !reflect.DeepEqual(calls, want) {
 			t.Errorf("chown calls %v, want %v", calls, want)

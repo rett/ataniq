@@ -1,0 +1,1 @@
+refused: host: nsswitch.conf has no passwd line; nothing changed

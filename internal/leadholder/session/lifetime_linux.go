@@ -66,15 +66,20 @@ type Facts struct {
 	// "no" while it runs and when it did not end in the time allowed after
 	// the TUI exited; "unknown" when it ended in an error.
 	StreamEnded Tri `json:"stream_ended"`
-	// TUIExited: the direct child exited. Status is set from then on.
+	// TUIExited: the direct child exited. Status is set from then on. Always
+	// "unknown", with no Status, for a session over an adopted terminal: the
+	// holder started no child and cannot know.
 	TUIExited Tri         `json:"tui_exited"`
 	Status    *ExitStatus `json:"status,omitempty"`
 	// TreeGone: the agent's process tree is gone. "no" while the TUI runs
-	// or the tree is still being waited for, "unknown" when the wait ran out.
+	// or the tree is still being waited for, "unknown" when the wait ran out,
+	// and always "unknown" for a session over an adopted terminal.
 	TreeGone Tri `json:"tree_gone"`
-	// TreeMethod is ptyhost's method, "cgroup" or "session"; TreeWeak is
-	// true for "session", the weaker proof (a descendant that started its
-	// own session is not seen). TreeProof is ptyhost's proof string.
+	// TreeMethod is ptyhost's method, "cgroup" or "session", or "none"
+	// (ptyhost.TreeMethodNone) for an adopted terminal, which proves nothing;
+	// TreeWeak is true for "session", the weaker proof (a descendant that
+	// started its own session is not seen), and false for "none". TreeProof is
+	// ptyhost's proof string (ptyhost.AdoptedTreeProof for "none").
 	TreeMethod string `json:"tree_method"`
 	TreeWeak   bool   `json:"tree_proof_is_weaker,omitempty"`
 	TreeProof  string `json:"tree_proof,omitempty"`
@@ -106,12 +111,18 @@ type FinalRecord struct {
 }
 
 // Facts returns the three facts now. They change while the session runs and
-// are frozen once the lifetime path concluded (Done is closed).
+// are frozen once the lifetime path concluded (Done is closed). For a session
+// over an adopted terminal only the stream fact is known: TUIExited and
+// TreeGone are "unknown", Status is nil and the tree method is "none", while it
+// runs and after it.
 func (s *Session) Facts() Facts {
 	s.fmu.Lock()
 	defer s.fmu.Unlock()
 	if s.concl {
 		return s.facts
+	}
+	if s.host.Adopted() {
+		return adoptedFacts(s.streamFact())
 	}
 	f := Facts{StreamEnded: s.streamFact(), TUIExited: No, TreeGone: No, TreeMethod: s.host.TreeMethod()}
 	f.TreeWeak = f.TreeMethod == "session"
@@ -121,6 +132,15 @@ func (s *Session) Facts() Facts {
 		f.TreeGone, f.TreeProof = tri(gone), proof
 	}
 	return f
+}
+
+// adoptedFacts are the facts of a session over an adopted terminal: the holder
+// started no process, so it knows of none and proves nothing about any.
+func adoptedFacts(stream Tri) Facts {
+	return Facts{
+		StreamEnded: stream, TUIExited: Unknown, TreeGone: Unknown,
+		TreeMethod: ptyhost.TreeMethodNone, TreeProof: ptyhost.AdoptedTreeProof,
+	}
 }
 
 // streamFact reads the stream state: "no" while it runs.
@@ -168,14 +188,20 @@ func exitStatus(e ptyhost.Exit) *ExitStatus {
 }
 
 // lifecycle is the lifetime path: it ends the session's facts after the TUI
-// exited, writes the final record and closes done.
+// exited, writes the final record and closes done. Over an adopted terminal
+// there is no TUI: it starts when the host ended (hangup, Stop or Close), waits
+// for the stream only, and waits for no tree.
 func (s *Session) lifecycle() {
 	defer close(s.done)
 	ex := s.host.Wait()
-	st := exitStatus(ex)
-	s.fmu.Lock()
-	s.facts.Status = st
-	s.fmu.Unlock()
+	adopted := s.host.Adopted()
+	var st *ExitStatus
+	if !adopted {
+		st = exitStatus(ex)
+		s.fmu.Lock()
+		s.facts.Status = st
+		s.fmu.Unlock()
+	}
 
 	// The stream: bounded, then recorded as not ended.
 	timer := time.NewTimer(s.cfg.StreamWait)
@@ -186,11 +212,15 @@ func (s *Session) lifecycle() {
 	timer.Stop()
 	stream := s.streamFact()
 
-	// The tree: bounded, then unknown.
-	gone, proof := s.waitTree()
+	// The tree: bounded, then unknown. An adopted terminal has none to wait for.
+	var gone bool
+	var proof string
 	treeGone := Unknown
-	if gone {
-		treeGone = Yes
+	if !adopted {
+		gone, proof = s.waitTree()
+		if gone {
+			treeGone = Yes
+		}
 	}
 
 	if s.readerGone() {
@@ -204,7 +234,11 @@ func (s *Session) lifecycle() {
 		// Under the output lock, so that a Resize either sees the end or
 		// completes before it.
 		s.omu.Lock()
-		s.pane.End(st.Status, st.How != "unknown")
+		if adopted {
+			s.pane.End(-1, false)
+		} else {
+			s.pane.End(st.Status, st.How != "unknown")
+		}
 		s.omu.Unlock()
 	}
 	// The session is over: input from every source is refused from here on
@@ -215,6 +249,9 @@ func (s *Session) lifecycle() {
 	facts := Facts{
 		StreamEnded: stream, TUIExited: Yes, Status: st, TreeGone: treeGone,
 		TreeMethod: method, TreeWeak: method == "session", TreeProof: proof,
+	}
+	if adopted {
+		facts = adoptedFacts(stream)
 	}
 	screen := s.finalScreen() // before the counters: a cut is counted
 	counters := s.Counters()
@@ -230,12 +267,13 @@ func (s *Session) lifecycle() {
 	s.final, s.finalErr = rec, werr
 	s.fmu.Unlock()
 
-	f := eventlog.Fields{
-		Role: s.cfg.Role, Epoch: s.cfg.Epoch, Counters: counters,
-		ExitStatus: &st.Status, TUIExited: ptr(true),
-	}
-	if st.How == "unknown" {
-		f.ExitStatus = nil
+	f := eventlog.Fields{Role: s.cfg.Role, Epoch: s.cfg.Epoch, Counters: counters}
+	if !adopted {
+		// An adopted terminal carries no exit status, no TUI fact and no tree fact.
+		f.ExitStatus, f.TUIExited = &st.Status, ptr(true)
+		if st.How == "unknown" {
+			f.ExitStatus = nil
+		}
 	}
 	switch stream {
 	case Yes:

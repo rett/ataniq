@@ -114,17 +114,26 @@ func (s *Server) controlRefusal(conn net.Conn, err error) {
 
 func refusal(code, text string) wire.Response { return wire.Response{Code: code, Text: text} }
 
-func (s *Server) respond(conn net.Conn, r wire.Response) {
-	p, err := wire.EncodeResponse(r)
-	if err != nil {
-		p, err = wire.EncodeResponse(refusal(wire.CodeBadRequest, "the answer could not be made"))
+// respond writes r as the answer. It returns nil only when r was encoded and
+// written in full. When r did not encode, the bad-request answer is written in
+// its place and the encode's error is returned: no signal may follow an answer
+// that was not the one meant. Otherwise it returns the error of the write.
+func (s *Server) respond(conn net.Conn, r wire.Response) error {
+	p, encErr := wire.EncodeResponse(r)
+	if encErr != nil {
+		var err error
+		if p, err = wire.EncodeResponse(refusal(wire.CodeBadRequest, "the answer could not be made")); err != nil {
+			return encErr
+		}
 	}
-	if err == nil {
-		// A request may have waited (release-writer waits for a write in
-		// flight): the answer has a time of its own.
-		_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
-		_ = wire.Write(conn, wire.ControlResponses, wire.TypeResponse, p)
+	// A request may have waited (release-writer waits for a write in
+	// flight): the answer has a time of its own.
+	_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
+	werr := wire.Write(conn, wire.ControlResponses, wire.TypeResponse, p)
+	if encErr != nil {
+		return encErr
 	}
+	return werr
 }
 
 // dispatch carries out one request. Every request carries the epoch it is meant
@@ -308,10 +317,16 @@ func (s *Server) status() wire.Status {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return wire.Status{
+	st := wire.Status{
 		Lead: s.cfg.Lead, Epoch: s.cfg.Epoch, Runtime: s.cfg.Runtime, Idle: wire.IdleUnknown, Title: title,
 		Size: wire.Size{Columns: cols, Rows: rows}, Caps: wire.DefaultCaps(),
 		WriterPresent: s.writer != nil, ViewerPresent: s.viewer != nil,
 		Counters: counters, Facts: facts,
 	}
+	// The phase of the answer is the one read here, under the lock.
+	if s.cfg.LaunchAuth != nil {
+		start := s.start
+		st.Start = &start
+	}
+	return st
 }

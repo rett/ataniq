@@ -145,6 +145,10 @@
 // view streams, through [Config].EndConn, which is required) and refuses new
 // requests until [Desk.Unlock]. The brake ([Desk.Brake]) is the view tier's
 // one stop: it needs no window, works while the desk is locked, and has an
-// hourly budget and a spacing per target. [Desk.BrakeOff] switches it off for
-// the desk, which only reduces what the desk can do.
+// hourly budget and a spacing per target. [Desk.BrakeOff] (root's) and
+// [Desk.BrakeOffFromSeat] (the seat's, which names itself) switch it off for
+// the desk, which only reduces what the desk can do. A lock instance
+// ([State].LockGen, [State].LockedAt) begins when a desk that is not locked is
+// locked, brake off or not, or loses its brake; [Desk.UnlockAt] lifts only
+// the instance a card was raised for.
 package deskcontrol

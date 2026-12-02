@@ -13,12 +13,16 @@
 // hosts no real lead. The development launcher ataniq-scratch starts it.
 //
 // It has a second command line, --managed --launch-dir DIR, the one the root
-// launcher builds for a holder unit (managed_linux.go). Every build refuses it
-// and starts nothing: a build without the ataniq_canary tag reads and checks
-// the launch (the host layout, the installed activation record, the launch
-// record in DIR and the executables of the sandbox) and then refuses it as not
-// ready, since no release path exists yet; a build with the tag refuses it
-// before it reads anything.
+// launcher builds for a holder unit (managed_linux.go). What a build does with
+// it is the build's: the untagged build reads and checks the launch (the host
+// layout, the installed activation record, the launch record in DIR and the
+// executables of the sandbox) and then refuses it as not ready
+// (managed-not-ready), since no release path exists yet, and starts nothing; a
+// build with the ataniq_canary tag refuses it before it reads anything
+// (managed-tag); the dev launch build (devlaunch_linux.go), for the scratch
+// machine only, checks it as the untagged build does and goes on to the
+// launcher's handoff, the attach and control service and the managed start,
+// which only the dev-local release releases.
 //
 // A build with the ataniq_canary tag has a second mode, --canary, for the
 // canary slice: the agent is started by the start sequence of the lead sandbox
@@ -100,11 +104,10 @@ ataniq-holder is the holder process of one hosted agent. In this version it can
 host only a SCRATCH agent (--scratch): the sandbox is not built. It is
 provisional and unqualified, and it hosts no real lead. ataniq-scratch starts it.
 
---managed --launch-dir DIR is the command line the root launcher builds for a
-holder unit, and nothing else may go with it. No build starts a managed lead
-yet: the line is checked and refused with the code managed-not-ready, exit 2.
-It starts nothing and writes nothing.
+`
 
+// usageTail follows the build's paragraph of the managed line in the help.
+const usageTail = `
 Every flag is required except --env. The agent's environment is exactly the
 --env list, in order: nothing of the holder's own environment is passed on.
 ARGV[0] is an absolute path. The agent runs in --tree.
@@ -118,6 +121,10 @@ with its final record; SIGHUP and SIGPIPE change nothing.
 Exit status: 0 the session ended and its final record was written, 1 a holder
 failure after start, 2 wrong usage or a start-up refusal, 3 the role is held.
 `
+
+// helpText is the help of this build: the usage, the paragraph of the managed
+// command line that the build gives (managedUsage), and the mode's own text.
+func helpText() string { return usageText + managedUsage() + usageTail + modeUsageText }
 
 // deps is what the command needs from outside, so that a test can run it in
 // process.
@@ -239,7 +246,19 @@ func realDeps() deps {
 	}
 }
 
-func main() { os.Exit(run(os.Args[1:], realDeps())) }
+func main() { os.Exit(entry("/", os.Args[1:], os.Stderr, realDeps)) }
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build) and then the command, with the deps mk makes once
+// the check passed. main is its only caller, and the dev check is composed
+// only here, so every test that calls run runs without it. hostRoot is the
+// root of the host's files, "/" for main.
+func entry(hostRoot string, args []string, diag io.Writer, mk func() deps) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return exitRefuse
+	}
+	return run(args, mk())
+}
 
 // stopSignals are the signals that stop the agent and end the holder with its
 // final record. Besides SIGTERM and SIGINT they hold SIGQUIT, SIGUSR1 and
@@ -292,7 +311,7 @@ func run(args []string, d deps) int {
 	switch e := err.(type) {
 	case nil:
 	case helpRequest:
-		fmt.Fprint(d.stderr, usageText+modeUsageText)
+		fmt.Fprint(d.stderr, helpText())
 		return exitOK
 	case notScratch:
 		out.line("refused: " + notScratchText)
@@ -302,15 +321,16 @@ func run(args []string, d deps) int {
 		return exitRefuse
 	case usageError:
 		fmt.Fprintln(d.stderr, "error: "+string(e))
-		fmt.Fprint(d.stderr, usageText+modeUsageText)
+		fmt.Fprint(d.stderr, helpText())
 		return exitRefuse
 	default:
 		fmt.Fprintln(d.stderr, "error: invalid arguments")
-		fmt.Fprint(d.stderr, usageText+modeUsageText)
+		fmt.Fprint(d.stderr, helpText())
 		return exitRefuse
 	}
 	// The managed command line is not a scratch start: no check below applies to
-	// it (it has none of those flags), and it ends in a refusal.
+	// it (it has none of those flags), and runManaged does what the build does
+	// with it.
 	if cfg.managed != nil {
 		return runManaged(*cfg.managed, d, out)
 	}

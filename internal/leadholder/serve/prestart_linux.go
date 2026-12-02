@@ -116,8 +116,12 @@ func (a LaunchAuth) GoString() string { return a.String() }
 
 // checkLaunchAuth validates Config.LaunchAuth before any socket exists, and
 // replaces it with a private copy, so that the caller's slice is not shared. A
-// nil LaunchAuth is valid. No error text holds the secret.
+// nil LaunchAuth is valid, but not with a start callback of the Config, which
+// only a holder with a LaunchAuth calls. No error text holds the secret.
 func (c *Config) checkLaunchAuth() error {
+	if err := c.checkStartCallbacks(); err != nil {
+		return err
+	}
 	if c.LaunchAuth == nil {
 		return nil
 	}
@@ -241,14 +245,21 @@ func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.Laun
 		s.launchAuthRefusal(conn, wire.RefuseAuthFailed)
 		return
 	}
-	// The daemon is proven. One more frame: a legacy request, or the spec.
+	// The daemon is proven. The callback runs before the next frame is read.
+	s.daemonProven(ProvenProof)
+	// One more frame: a legacy request, or the spec.
 	f, err = reader.Next()
 	if err != nil {
 		s.launchAuthClosed(err)
 		return
 	}
 	if req, rerr := wire.DecodeRequest(f.Payload); rerr == nil {
-		s.respond(conn, s.dispatch(req))
+		resp := s.dispatch(req)
+		// The phase an answer carried is told after the write returned, from
+		// the response that was written.
+		if s.respond(conn, resp) == nil {
+			s.statusServed(req, resp)
+		}
 		return
 	}
 	spec, err := wire.NegotiateLaunchAuth(offer.Range, &hello, s.cfg.Launch, f.Payload)
@@ -268,5 +279,7 @@ func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.Laun
 		return
 	}
 	// Agreement on these bytes does not authorize starting an agent.
-	s.respond(conn, wire.Response{OK: true})
+	if s.respond(conn, wire.Response{OK: true}) == nil {
+		s.daemonProven(ProvenAgreement)
+	}
 }

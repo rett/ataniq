@@ -178,10 +178,11 @@
 // for its own uses: a held queue still refuses BeginDispatch before any desk
 // send is looked at. HoldSends is the side of deskcontrol's Sends.Hold; a
 // dispatching send is never held, it finishes under its control admission.
-// DropHeld (held.drop) resolves a held send as operator-drop, HeldText
-// (held.show) reads its text for its own principal only, and a Tick resolves
-// a send held HeldTTL (8 hours) as held-expired. That is a timer that ends a
-// held desk send; no timer ends a queue hold. The resolved reasons operator-drop
+// DropHeld (held.drop) resolves a held send as operator-drop, even one past
+// its HeldTTL (it delivers nothing), HeldText (held.show) reads its text for
+// its own principal only and not once it has been held HeldTTL, and a Tick
+// resolves a send held HeldTTL (8 hours) as held-expired. That is a timer that
+// ends a held desk send; no timer ends a queue hold. The resolved reasons operator-drop
 // and operator-resend keep their meaning for late information: a late fence
 // result or late evidence about a desk send so resolved is noted and holds its
 // queue, as for any operator decision.
@@ -210,8 +211,8 @@
 // held target and launch for every other reason, so the replacement is queued,
 // gated and delivered for the lead the held send was for; and the binding's
 // expected turn must be the lead's turn now. A send held HeldTTL or more is
-// not released even before a Tick resolves it as held-expired. A release is one
-// record (held-release): the held send is resolved as operator-resend and a
+// not released, and its text is not shown (HeldText), even before a Tick
+// resolves it as held-expired. A release is one record (held-release): the held send is resolved as operator-resend and a
 // new command, with a new id, the held body under a new header and the new
 // binding, is queued at the tail of its target's queue with "of" naming the
 // held send. It spends no rate and meets the queue caps. Restore checks a

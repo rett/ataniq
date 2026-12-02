@@ -10,7 +10,7 @@ import (
 // release releases the held send id as newID under b, with the text shown.
 func (r *deskRig) release(t *testing.T, id, newID string, b DeskBinding, now time.Time) (Admission, error) {
 	t.Helper()
-	text, err := r.m.HeldText(id, b.Principal)
+	text, err := r.m.HeldText(id, b.Principal, now)
 	if err != nil {
 		t.Fatalf("HeldText(%s): %v", id, err)
 	}

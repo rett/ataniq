@@ -192,6 +192,10 @@ type LeadListing struct {
 	Leads               []LeadRow
 	// LeftOut counts rows beyond [leadwire.MaxLeads].
 	LeftOut int
+	// DevBand is the dev launch member of the hello of the connection the
+	// listing was read on, a fresh copy: nil unless the daemon sent it. A
+	// malformed member fails the connection, and so the listing.
+	DevBand *clientapi.DevLaunch
 }
 
 // LeadsConfig configures a [Leads].
@@ -342,6 +346,9 @@ type leadRPC interface {
 type leadConnection struct {
 	leadRPC
 	caps LeadCapabilities
+	// band is the dev launch member of the connection's hello, nil without
+	// one. The hello is read once per connection.
+	band *clientapi.DevLaunch
 }
 
 // Leads is the console's client of the daemon's lead control plane: the six
@@ -511,7 +518,7 @@ func (l *Leads) connect() (*leadConnection, error) {
 	if l.closed.Load() {
 		return fail(ErrLeadsClosed)
 	}
-	c := &leadConnection{leadRPC: peer, caps: caps}
+	c := &leadConnection{leadRPC: peer, caps: caps, band: hello.DevLaunch.Clone()}
 	l.conn = c
 	l.live.Store(c)
 	return c, nil
@@ -587,6 +594,7 @@ func (l *Leads) List() (LeadListing, error) {
 			return LeadListing{}, &Unavailable{State: StateBadAnswer}
 		}
 		l.reconcile(out)
+		out.DevBand = c.band.Clone()
 		return out, nil
 	}
 }

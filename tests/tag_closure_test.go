@@ -4,12 +4,14 @@ package tests
 // again in the tagged runs of make test-canary and make test-ownerchannel. That
 // is sound only while the package builds the same under every tag set, which
 // holds while no file of its test closure, its own test files and the files of
-// every package they import, has a build constraint that names the canary tag
-// or the owner channel's tag, and no cgo setting of the closure is selected by
-// either tag. The tagged runs' grep reads only the folders it finds, so it
-// would not notice a tagged file in a package that ./tests/ imports; this check
-// does, under each of the four tag sets the targets build with, so that any
-// return of ./tests/ to a tagged run is a deliberate change.
+// every package they import, has a build constraint that names the canary tag,
+// the owner channel's tag or the dev launch tag, and no cgo setting of the
+// closure is selected by any of them. The tagged runs' grep reads only the
+// folders it finds, so it would not notice a tagged file in a package that
+// ./tests/ imports; this check does, under each of the four tag sets of those
+// two targets (check 5 of devlaunch_tag_test.go does it with these functions
+// for make test-devlaunch), so that any return of ./tests/ to a tagged run is
+// a deliberate change.
 //
 // It reads the constraints of the Go files and of the other sources (assembly,
 // C and the like, which a constraint selects as it does a Go file): only their
@@ -296,12 +298,14 @@ func hostReadsText(dir, name string) bool {
 	return opened
 }
 
-// namesEitherTag reports whether e names the canary tag or the owner
-// channel's.
-func namesEitherTag(e constraint.Expr) bool { return exprNames(e, canaryTag) || exprNames(e, ownerTag) }
+// namesGuardedTag reports whether e names the canary tag, the owner channel's
+// or the dev launch tag.
+func namesGuardedTag(e constraint.Expr) bool {
+	return exprNames(e, canaryTag) || exprNames(e, ownerTag) || exprNames(e, devLaunchTag)
+}
 
 // checkTestsClosure reports every file of the test closure of the package in
-// testsDir whose build constraint names either tag. A package of the standard
+// testsDir whose build constraint names a guarded tag. A package of the standard
 // library is not read. Of every other package it reads the files built, Go and
 // other sources, and the files a constraint leaves out, Go and other (a file
 // left out under one tag set is built under another), and of the package in
@@ -358,20 +362,20 @@ func checkTestsClosure(tags string, pkgs []closurePackage, testsDir string, head
 			all, applied, bad := hdr.all, hdr.applied, hdr.bad
 			named := false
 			for _, e := range applied {
-				if namesEitherTag(e) {
+				if namesGuardedTag(e) {
 					named = true
 					problems = append(problems, fmt.Sprintf("tags %q: the test closure of ./tests/ holds %s (package %s), whose build constraint %q names a tag, so ./tests/ no longer builds the same under every tag set and must run in the tagged runs again", tags, f, p.ImportPath, e.String()))
 				}
 			}
 			if strings.HasSuffix(f, ".go") && !named {
 				for _, e := range all {
-					if namesEitherTag(e) && !slices.Contains(applied, e) {
+					if namesGuardedTag(e) && !slices.Contains(applied, e) {
 						problems = append(problems, fmt.Sprintf("tags %q: %s (package %s) has a constraint line %q that names a tag where the go command does not apply it; a Go file of the test closure of ./tests/ must not hold one", tags, f, p.ImportPath, e.String()))
 					}
 				}
 			}
 			for _, line := range bad {
-				if strings.Contains(line, canaryTag) || strings.Contains(line, ownerTag) {
+				if strings.Contains(line, canaryTag) || strings.Contains(line, ownerTag) || strings.Contains(line, devLaunchTag) {
 					problems = append(problems, fmt.Sprintf("tags %q: %s (package %s) has a constraint line that names a tag and does not parse: %q", tags, f, p.ImportPath, line))
 				}
 			}

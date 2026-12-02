@@ -87,6 +87,12 @@ type Config struct {
 	// and by nothing else, so a stop never consults it. A nil reader refuses
 	// every start with activation-off.
 	Activation func() activation.State
+	// PtraceScope reads the bytes of the kernel's ptrace floor,
+	// kernel.yama.ptrace_scope. Production is [ReadPtraceScope], which New
+	// fills in for a nil one; a test returns the bytes it chose. It is called
+	// once by each start-holder and start-workload, as the last check of
+	// root's policy, and by nothing else.
+	PtraceScope func() ([]byte, error)
 	// SelfSHA256 is the SHA-256 (64 lower hex digits) of the launcher's own
 	// running executable, which the command takes from the descriptor of its
 	// own tag check. An empty or malformed value is not a New failure (the

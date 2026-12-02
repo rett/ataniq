@@ -33,7 +33,10 @@
 // The operations are those of N2 section 3.1. A start passes, in this order,
 // the peer check (UID and control group against the instance file, before a
 // byte is read), launchrec.VerifyForStart against an Expect made from the
-// instance file and the clock, the activation record, root's policy, the
+// instance file and the clock, the activation record, root's policy (whose
+// last check is the kernel's ptrace floor: kernel.yama.ptrace_scope below 2, or
+// unreadable, refuses the start with ptrace-scope, at start-holder before any
+// name is consumed and at start-workload before the start is sent), the
 // consumed-name index, the runtime folders, and only then the durable
 // consumed record, the go-file and the one start call. A stop runs
 // launchrec.VerifyForStop (no expiry, no decision) and acts only on the two
@@ -41,6 +44,36 @@
 // shows is the unit of the launch; any other loaded unit is unbound and gets
 // nothing. The drop-in allow-list is empty, so any drop-in makes a unit
 // unbound.
+//
+// The pseudo-terminal of a launch is opened at start-holder: the launcher
+// gives the slave to the workload's user and keeps it until start-workload.
+// The holder's standard input is one end of a SOCK_SEQPACKET socket pair
+// (internal/launchhandoff) that the launcher makes; it keeps the other end.
+// The master reaches the holder in the handoff message, non-blocking, only
+// after the holder said it is ready (below). The slave is handed blocking.
+// Each goes through a duplicate the launcher wraps after setting the mode, so
+// that no Fd call, which os/exec makes for every file it hands down, changes
+// it. The holder still must not rely on the mode of its standard input, which
+// the system manager may change (devlaunch-unit-proof).
+//
+// The launch folder also holds state/, the holder's own state folder: the
+// holder user and group, mode 0700, made beside ctl/ and removed by retire.
+//
+// # The launch secret
+//
+// start-holder carries the launch's secret, which the daemon drew and keeps in
+// memory. The launcher copies it, zeroes the request's copy, and hands it to
+// the holder in one message on the socket pair, with the master, and only
+// after the holder sent a well-formed ready message, which it sends once it
+// made itself non-dumpable. Only a start that answered OK hands anything
+// over; after a refused or lost start the launcher closes its end and the
+// master and sends nothing. The wait for ready lasts at most
+// launchhandoff.ReadyTimeout and runs outside the server's mutex, after the
+// locked part of start-holder and before its reply: only that reply waits, and
+// a stop, fence or retire of the same launch may be served meanwhile. The
+// answer of start-holder does not depend on it. The launcher holds the secret
+// only during that wait and zeroes it after; no answer, refusal detail, file,
+// record line, unit spec or formatted value holds it.
 //
 // # The activation check
 //
@@ -53,9 +86,9 @@
 // checks, in this order, stopping at the first failure with no unit, no append,
 // no folder and no go-file:
 //
-//   - the layout names the activation package's record, signature and pin, else
-//     activation-off (a dev launch layout, until the activation package follows
-//     the dev table: it then refuses every start, fail closed);
+//   - the layout names the activation package's record, signature and pin (in
+//     a dev launch build the waiver's path and no signature or pin), as both
+//     the release and the dev layouts do, else activation-off;
 //   - the record is installed and valid: activation-off when absent,
 //     activation-invalid when untrusted, damaged or signed by another key;
 //   - its epoch is not lower than the highest epoch the launcher accepted, and
@@ -66,6 +99,11 @@
 //     activation-mismatch;
 //   - the launcher's own executable hashes to builds.ataniq-launcher, else
 //     build-mismatch (also when the command could not hash it);
+//   - in a dev launch build only: the waiver-uses record (below) is usable
+//     (record-rollback or unavailable), the host shows no production marker
+//     under Config.Root (trust-root, with the marker in the detail) and the
+//     clock is not behind the record's last line (activation-invalid,
+//     "clock-back");
 //   - then, in root's policy and after every check of the trust root and the
 //     build rule, the peer daemon's executable, read through the peer's pidfd,
 //     the holder (at start-holder) and the starter (at start-workload), each
@@ -112,12 +150,75 @@
 // fenced or gone, or, for a name of another incarnation or log, until root
 // runs settle.
 //
+// # The waiver-uses record (dev launch build)
+//
+// A dev launch build keeps one more record, waiver-uses.v1.jsonl under
+// Layout.LauncherState (root, 0600), with its run anchor waiver-uses.head under
+// Layout.LauncherRun and a torn tail moved to waiver-uses.torn. It follows the
+// consumed record's chain and anchor rules in its own file and its own hash
+// domain, and takes no lock of its own: the consumed record's lock makes the
+// launcher its one writer. The launcher writes it because it is the one party
+// a daemon cannot talk past. Its lines, canonical JSON of at most 4 KiB, are of
+// five kinds: waiver-seen (once per waiver digest: its epoch, not_after and
+// absent checks), start (the launch, project, role, both unit names, the
+// waiver, the decision's card, the two build hashes the waiver names and
+// release "dev-local" while the waiver lists g12-go; a lead's start line
+// always carries its decision, a coordinator's may, and a record that holds a
+// start line of any other role, or a lead's without its decision, is not
+// trusted), stop (a signal the broker
+// delivered, at most one line per launch, unit, signal and party that asked,
+// so a daemon cannot grow the file by repeating a signal to a unit that
+// outlives it, and a file that already holds repeats is still trusted;
+// asked_by is "daemon", the only party that reaches the broker),
+// refused (a refused start-holder or start-workload of a launch the home
+// signed: at most one line per operation, launch and code, so a daemon cannot
+// grow the file by repeating refusals) and expired (the newest waiver's time
+// has passed, with the launches open then, or null while the consumed record is
+// not trusted). Times are not required to rise: a refused or stop line is
+// written whatever the clock says, and the clock-back rule compares a start
+// with the highest time of the file.
+//
+// Dev launch note 5.2 asks the start line for the seat key ID of the decision
+// and the stop line for who asked (card, brake, expiry, admin). The launcher
+// sees neither, so the record holds neither. The signed launch record carries
+// the card's ID, hash and time and no seat key: a start line has card_id,
+// card_sha256 and decided_at, where the hash binds the card the seat signed and
+// the seat's journal names its key. The broker's signal request says nothing of
+// why: a stop line says asked_by "daemon", and the daemon's control journal says
+// whether a card, a brake or root's admin socket asked (devlaunch-expiry writes
+// "expiry" for the launcher's own stops). Either member would first need the
+// signed launch record or the broker's request to carry it, and would still be
+// the daemon's word, which the launcher copies and cannot check. The owner
+// rules on 5.2.
+//
+// A start line, and the waiver's when it is new, is synced and anchored before
+// the activation epoch and the consumed line of the launch are written, so no
+// dev unit is sent without its line on disk; a start line may name a launch
+// whose later step failed, and the refused line or the consumed record says
+// so. A record that is degraded (its chain or anchor does not agree), failed (a
+// write did not complete) or full (64 MiB, which a line past it does not
+// enter) refuses starts and never anything else: stops, signals, inspections,
+// fences, emptiness proofs and retires are served as in a release build, and
+// settle never reads or writes the record. A stop line is written before the
+// reply, so an accepted signal's answer waits for one file sync and the
+// anchor's; the signal is already delivered and the answer does not depend on
+// the append. Root archives the file with the launcher stopped, the file and
+// its run anchor together.
+//
+// `ataniq-launcher devlaunch uses` (root only) prints the record through
+// PrintWaiverUses with its chain verdict and the run anchor's: it reads only,
+// takes no lock and cuts no torn tail. The expiry's stops of the running dev
+// leads are devlaunch-expiry's; this record only says that the time passed. A
+// release build has none of this: no file, no command and no marker check of
+// each start.
+//
 // # Go-files
 //
 // Each unit's start is conditional on its go-file under Layout.LauncherRun. The
 // launcher places it just before the name's send, removes it as soon as the
-// name is observed and at a fence and by settle, and never sends a start for a
-// name whose go-file existed before it placed it. The system manager would
+// name is observed, after a start whose unit is not loaded (start-lost), at a
+// fence and by settle, and never sends a start for a name whose go-file
+// existed before it placed it. The system manager would
 // otherwise run a stopping holder a second time under its one-use name when a
 // bound workload's start pulls it in.
 //
@@ -131,11 +232,10 @@
 //
 // # What is not here
 //
-// The dev launch waiver and its marker checks (devlaunch-launcher), the dev
-// profile of the activation record (activation-dev-profile), the drop-in
-// allow-list and the transient fragment path, the PTY handoff and the go-file
-// condition of a transient system unit on a real manager (the qualification
-// cases of N2 section 8) are later rows or qualification. In a dev build the layout's unit
-// prefix is not the one internal/unitid derives, so every start is refused with
-// layout-mismatch until a dev row reconciles them.
+// The stops at the waiver's expiry (devlaunch-expiry), the drop-in allow-list
+// and the transient fragment path, the socket as the standard input of a
+// transient system unit, the PTY handoff and the go-file condition of a
+// transient system unit on a real manager (the qualification cases of N2
+// section 8) are later rows or qualification. No holder reads the handoff
+// yet.
 package launcher

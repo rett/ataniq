@@ -1,0 +1,17 @@
+[Unit]
+Description=Ataniq daemon, managed run of instance 0123456789abcdef
+Requires=ataniq-dev-desk.socket ataniq-dev-admin.socket
+After=ataniq-dev-desk.socket ataniq-dev-admin.socket ataniq-dev-launcher.socket ataniq-dev-home.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ataniqd-dev
+Group=ataniqd-dev
+Sockets=ataniq-dev-desk.socket ataniq-dev-admin.socket
+ExecStart=/usr/lib/ataniq-devlaunch/ataniqd-devlaunch run --managed /etc/ataniq-devlaunch/managed.json
+NoNewPrivileges=yes
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

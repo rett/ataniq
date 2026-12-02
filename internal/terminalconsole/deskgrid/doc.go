@@ -18,5 +18,9 @@
 // Text that comes from the daemon in other frames, and that a lead may have
 // written, passes through [FilterText] before it is drawn.
 //
+// While the daemon runs in the dev launch mode the broker draws [DevBand]
+// last on every frame, on row 1, and moves its own header down a row; the
+// band's line ([DevBandText]) is the one rule the console's band uses too.
+//
 // The package has no file, process or network access.
 package deskgrid

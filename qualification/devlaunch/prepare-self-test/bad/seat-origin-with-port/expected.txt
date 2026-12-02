@@ -1,0 +1,1 @@
+refused: inputs line 1: seat_origin: not https:// and a lower-case domain name without port, path or address

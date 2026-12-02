@@ -1,0 +1,19 @@
+# Sample inputs of the configuration kit, the full set: made-up values only.
+project alpha 01 /srv/devlaunch-sample/alpha 4294967296 0 512
+project beta 02 /srv/devlaunch-sample/beta 8589934592 1073741824 1024
+slot_witness witness-one
+slot_authority 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+slot_store witness-store
+slot_epoch 2
+home_listen 192.0.2.10:7443
+trust_source 198.51.100.0/24
+witness_public_key 8510dda19f547c6a8a54a95223c6ea5cbd8be90ab0646b2e9dfee2a9bddbf801
+witness_tls_pin c0f3160f702a1a8cebd52cff9bfb22eb549c4f42be7fc1c3cd9ecc7de3135679
+seat_gate_address 192.0.2.11:8443
+seat_origin https://seat.dev.invalid
+seat_pin 0386171ff392ba0b8bd865f68920ca913a8a56c4f2a906c6fdf94d4b8b910578
+seat_pin bf4d77002870b88bc84e450c0e29335916917a061c85b4be6e11e2826aa85434
+waiver_days 7
+waiver_epoch 3
+waiver_release 0.1.0-test
+waiver_reason trial of the managed path before its checks exist

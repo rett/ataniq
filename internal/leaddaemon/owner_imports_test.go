@@ -63,7 +63,11 @@ func TestOwnerFilesCarryTheirConstraint(t *testing.T) {
 //
 // The other is the managed control gate (controlgate*_linux.go and its
 // tests) and the root admin service beside it (admin_*_linux.go and its
-// tests), which carry no tag on purpose (N6 6.1 item 5): they may import the
+// tests), which carry no tag on purpose (N6 6.1 item 5), the dev launch
+// build's one request on that socket (devlaunch_request_linux.go and
+// devlaunch_off_request_linux.go, with their tests), and the managed
+// daemon's composition that wires them (managed_*_linux.go and its tests),
+// which have the same exception: they may import the
 // packages of controlGateImportsAllowed, their tests also those of
 // controlGateTestImportsAllowed, and nothing else of
 // internal/approval, so they never reach the service, the journal, the host
@@ -95,7 +99,7 @@ func TestNoUntaggedFileOfTheDaemonReachesTheOwnerChannel(t *testing.T) {
 			if chatFile(name) && p == modulePath+"/internal/approval/ownerwire" {
 				continue
 			}
-			if (strings.HasPrefix(name, "controlgate") || strings.HasPrefix(name, "admin_")) && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
+			if controlGateFile(name) && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
 				continue
 			}
 			if strings.HasPrefix(p, modulePath+"/internal/approval") {
@@ -126,6 +130,18 @@ var controlGateTestImportsAllowed = map[string]bool{
 	"internal/approval/webauthntest": true,
 }
 
+// controlGateFile reports whether a file of the package has the control
+// gate's exception: the gate, the admin service, the dev request and the
+// managed composition.
+func controlGateFile(name string) bool {
+	for _, prefix := range []string{"controlgate", "admin_", "devlaunch_request", "devlaunch_off_request", "managed_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // controlGateImportAllowed reports whether the control gate's file name may
 // import the package pkg (a path under the module).
 func controlGateImportAllowed(name, pkg string) bool {
@@ -144,9 +160,48 @@ func TestControlGateTestOnlyImports(t *testing.T) {
 		{"controlgate_e2e_linux_test.go", "internal/approval/webauthntest", true},
 		{"controlgate_linux.go", "internal/approval/seatauth", true},
 		{"controlgate_linux_test.go", "internal/approval/ownerchannel", false},
+		{"managed_starter_linux.go", "internal/approval/controlcard", true},
+		{"managed_linux_test.go", "internal/approval/webauthntest", true},
+		{"managed_linux.go", "internal/approval/webauthntest", false},
 	} {
 		if got := controlGateImportAllowed(c.name, c.pkg); got != c.want {
 			t.Errorf("%s importing %s: allowed %v, want %v", c.name, c.pkg, got, c.want)
+		}
+	}
+}
+
+// TestManagedFilesOnlyControlGateImports: the managed composition's files
+// have the control gate's exception and no more. A managed_ file that imports
+// a package of internal/approval outside the gate's list is still refused,
+// whatever it is named.
+func TestManagedFilesOnlyControlGateImports(t *testing.T) {
+	for _, c := range []struct {
+		name, pkg string
+		want      bool
+	}{
+		{"managed_linux.go", "internal/approval/seatkeys", true},
+		{"managed_linux.go", "internal/approval/seatauth", true},
+		{"managed_starter_linux.go", "internal/approval/controlcard", true},
+		{"managed_linux.go", "internal/approval/ownerchannel", false},
+		{"managed_linux.go", "internal/approval/ownerjournal", false},
+		{"managed_linux.go", "internal/approval/hostadapter", false},
+		{"managed_homeport_linux.go", "internal/approval/seatapp", false},
+		{"managed_linux_test.go", "internal/approval/ownerjournal", false},
+	} {
+		allowed := controlGateFile(c.name) && controlGateImportAllowed(c.name, c.pkg)
+		if allowed != c.want {
+			t.Errorf("%s importing %s: allowed %v, want %v", c.name, c.pkg, allowed, c.want)
+		}
+	}
+	for _, name := range []string{"managed_linux.go", "managed_viewrelay_linux.go", "controlgate_linux.go", "admin_linux.go",
+		"devlaunch_request_linux.go", "devlaunch_off_request_linux_test.go"} {
+		if !controlGateFile(name) {
+			t.Errorf("%s has no exception", name)
+		}
+	}
+	for _, name := range []string{"owner_linux.go", "lead_ext_linux.go", "daemon_linux.go", "seatgate_linux.go", "devlaunch_pk4_linux.go"} {
+		if controlGateFile(name) {
+			t.Errorf("%s has the control gate's exception", name)
 		}
 	}
 }

@@ -1,0 +1,2 @@
+# A names file that breaks one rule of the grammar.
+LIB_DIR /usr/lib/ata niq # hostlayout LibDir

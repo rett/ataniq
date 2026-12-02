@@ -101,6 +101,15 @@ var canaryForbiddenDeps = []string{
 // channel's guard holds the recipe of scratch-seat-build to its exact lines).
 var canaryMakeTargets = []string{"test-canary", "canary-build", "test-ownerchannel", "scratch-seat-build"}
 
+// canaryManagedBuildTarget is the release build of the managed executables. Its
+// recipe names no build tag at all (checkMakefileTag refuses a tag in it), so
+// it can never join canaryMakeTargets.
+const canaryManagedBuildTarget = "managed-build"
+
+// canaryManagedBuildTagMarkers are the words by which a recipe line names a
+// build tag in any form: -tags X, -tags=X, a GOFLAGS assignment, a tag's name.
+var canaryManagedBuildTagMarkers = []string{"-tags", "GOFLAGS", "ataniq_"}
+
 func underAnyPath(p string, folders []string) bool {
 	for _, folder := range folders {
 		if strings.HasPrefix(p, folder) {
@@ -464,7 +473,9 @@ var makePhony = regexp.MustCompile(`^\.PHONY\s*:`)
 // other file can reach the tagged targets: a mention of a name in
 // canaryMakeTargets anywhere but a comment, the .PHONY line and the rule line
 // that defines it (a prerequisite or a recipe of another target), and an
-// include, whose file this check does not read. The limit of a text check is
+// include, whose file this check does not read. A line of the recipe of
+// managed-build, continuations included, that names a build tag in any form is
+// a problem of its own, whichever tag it names. The limit of a text check is
 // a name that is assembled at run time or by make's own expansion.
 func checkMakefileTag(text string) []string {
 	var problems []string
@@ -491,6 +502,13 @@ func checkMakefileTag(text string) []string {
 		var problem string
 		if !recipe && !wasContinued && makeInclude.MatchString(trimmed+" ") {
 			problem = "includes another makefile, which this check does not read"
+		}
+		if recipe && slices.Contains(targets, canaryManagedBuildTarget) {
+			for _, marker := range canaryManagedBuildTagMarkers {
+				if problem == "" && strings.Contains(line, marker) {
+					problem = "the recipe of " + canaryManagedBuildTarget + " names a build tag, and it builds with none"
+				}
+			}
 		}
 		if problem == "" && strings.Contains(line, canaryTag) {
 			allowed := recipe && len(targets) > 0
@@ -1426,6 +1444,9 @@ func TestCanaryTag(t *testing.T) {
 		}
 		reportCanaryProblems(t, checkMakefileTag(string(makefile)))
 		reportCanaryProblems(t, checkNoCanaryTagUnder(repo, ".github", "scripts"))
+		if slices.Contains(canaryMakeTargets, canaryManagedBuildTarget) {
+			t.Errorf("canaryMakeTargets holds %s, whose recipe names no build tag", canaryManagedBuildTarget)
+		}
 	})
 
 	t.Run("3_untagged_dependencies", func(t *testing.T) {
@@ -2042,6 +2063,53 @@ func TestCanaryTagMakefileCheck(t *testing.T) {
 			}
 			if !slices.Equal(got, tc.bad) {
 				t.Fatalf("lines %v, want %v", got, tc.bad)
+			}
+		})
+	}
+}
+
+// TestCanaryTagManagedBuildRecipe seeds checkMakefileTag with the rule of
+// make managed-build: its recipe names no build tag, and a tag of any name, a
+// -tags flag in either form and a GOFLAGS assignment are each one problem, on
+// its own line, with the words of managed-build and not the canary tag's.
+func TestCanaryTagManagedBuildRecipe(t *testing.T) {
+	const rule = "managed-build: doctor\n"
+	const build = "\t@sh scripts/go-tool.sh build "
+	const rest = "-trimpath -o build/managed/ataniqd ./cmd/ataniqd\n"
+	const want = "the recipe of managed-build names a build tag"
+	managed := rule + "\t@mkdir -p build/managed\n" +
+		"\t@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniqd ./cmd/ataniqd\n" +
+		"\t@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-probe ./cmd/ataniq-probe\n"
+	for _, tc := range []struct {
+		name string
+		text string
+		bad  []int // line numbers
+	}{
+		{"the_managed_build", managed, nil},
+		{"canary_tag", rule + build + "-tags " + canaryTag + " " + rest, []int{2}},
+		{"owner_tag", rule + build + "-tags " + ownerTag + " " + rest, []int{2}},
+		{"dev_tag", rule + build + "-tags ataniq_" + "devlaunch " + rest, []int{2}},
+		{"tags_flag", rule + build + "-tags=netgo " + rest, []int{2}},
+		{"goflags", rule + "\t@GOFLAGS=-mod=mod sh scripts/go-tool.sh build " + rest, []int{2}},
+		{"continued_line", rule + "\t@true; \\\n\techo " + canaryTag + "\n", []int{3}},
+		{"shared_with_canary_build", "managed-build canary-build: doctor\n" + build + "-tags " + canaryTag + " " + rest, []int{2}},
+		{"longer_name", "managed-build-x: doctor\n" + build + "-tags netgo " + rest, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := checkMakefileTag(tc.text)
+			var got []int
+			for _, p := range problems {
+				var n int
+				if _, err := fmt.Sscanf(p, "Makefile:%d:", &n); err != nil {
+					t.Fatalf("problem %q: %v", p, err)
+				}
+				got = append(got, n)
+				if !strings.Contains(p, want) {
+					t.Errorf("problem %q does not hold %q", p, want)
+				}
+			}
+			if !slices.Equal(got, tc.bad) {
+				t.Fatalf("lines %v, want %v: %q", got, tc.bad, problems)
 			}
 		})
 	}

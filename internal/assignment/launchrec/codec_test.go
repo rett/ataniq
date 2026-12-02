@@ -162,23 +162,33 @@ func init() {
 				try("wrong type "+path, asLine(t, m), path)
 			}
 		}
-		// A member unknown, at every level.
-		for _, obj := range []string{"", "ledger", "key", "head", "head.key", "holder", "unit", "session", "witness_view", "decision", "parent", "supersedes"} {
-			path := "extra"
-			if obj != "" {
-				path = obj + ".extra"
+		// A member unknown, at every level: the detail names the object that
+		// holds it and never the key the file chose.
+		unknown := func(name, holder, path string, fn func(m map[string]any)) {
+			t.Helper()
+			mutate(name, path, fn, holder+": unknown member")
+			m := asMap(t, pick(path))
+			fn(m)
+			if _, err := launchrec.Decode(asLine(t, m)); err != nil && strings.Contains(err.Error(), "extra") {
+				t.Errorf("%s: %q copies the member name", name, err)
 			}
-			mutate("unknown "+path, obj+".", func(m map[string]any) {
+		}
+		for _, obj := range []string{"", "ledger", "key", "head", "head.key", "holder", "unit", "session", "witness_view", "decision", "parent", "supersedes"} {
+			holder, path := "record", "extra"
+			if obj != "" {
+				holder, path = "record."+obj, obj+".extra"
+			}
+			unknown("unknown "+path, holder, obj+".", func(m map[string]any) {
 				target := m
 				if obj != "" {
 					target = getPath(m, obj).(map[string]any)
 				}
 				target["extra"] = "x"
-			}, path)
+			})
 		}
-		mutate("holder.foreign", "holder", func(m map[string]any) {
+		unknown("holder.foreign", "record.holder", "holder", func(m map[string]any) {
 			setPath(m, "holder.foreign", map[string]any{"home_instance": "x"})
-		}, "holder.foreign")
+		})
 
 		// A duplicate member: the canonical bytes with one member repeated.
 		dup := []byte(strings.TrimSuffix(string(lines[0]), "}\n") + `,"schema":1}` + "\n")

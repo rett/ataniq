@@ -31,21 +31,32 @@ func harnessSteps(t *testing.T) []string {
 }
 
 // TestStepNamesAreTheHarnessNames compares the steps of the sequence with the
-// harness's: every name is a harness name, in the harness's order, but the one
-// holder-only step, hook-port, which is not a harness name, sits exactly between
-// resolv-conf and resolve-sources, and the harness steps this package does not
-// have are the four the package comment names. It fails when the harness gains a
-// step named hook-port (the step would no longer be holder-only) and on any other
+// harness's: every name is a harness name, in the harness's order, but the two
+// holder-only steps, which are not harness names: hook-port sits exactly between
+// resolv-conf and resolve-sources, and release is the last step, right after
+// cleanup. The harness steps this package does not have are the four the
+// package comment names. It fails when the harness gains a step named either
+// holder-only step (the step would no longer be holder-only) and on any other
 // name the harness does not have.
 func TestStepNamesAreTheHarnessNames(t *testing.T) {
-	const holderOnly = "hook-port"
+	holderOnly := []string{"hook-port", "release"}
 	harness := harnessSteps(t)
 	at := map[string]int{}
 	for i, n := range harness {
 		at[n] = i
 	}
-	if _, ok := at[holderOnly]; ok {
-		t.Errorf("the harness has a step %q: it is no longer holder-only", holderOnly)
+	isOnly := func(n string) bool {
+		for _, h := range holderOnly {
+			if n == h {
+				return true
+			}
+		}
+		return false
+	}
+	for _, h := range holderOnly {
+		if _, ok := at[h]; ok {
+			t.Errorf("the harness has a step %q: it is no longer holder-only", h)
+		}
 	}
 	mine := StepNames()
 	last := -1
@@ -53,13 +64,20 @@ func TestStepNamesAreTheHarnessNames(t *testing.T) {
 	for i, n := range mine {
 		hi, ok := at[n]
 		if !ok {
-			if n != holderOnly {
+			if !isOnly(n) {
 				t.Errorf("step %q is not a step of the harness", n)
 				continue
 			}
 			only = append(only, n)
-			if i == 0 || i+1 >= len(mine) || mine[i-1] != StepResolv || mine[i+1] != StepResolve {
-				t.Errorf("the holder-only step %q is not between %s and %s: %v", n, StepResolv, StepResolve, mine)
+			switch n {
+			case "hook-port":
+				if i == 0 || i+1 >= len(mine) || mine[i-1] != StepResolv || mine[i+1] != StepResolve {
+					t.Errorf("the holder-only step %q is not between %s and %s: %v", n, StepResolv, StepResolve, mine)
+				}
+			case "release":
+				if i == 0 || i+1 != len(mine) || mine[i-1] != StepCleanup {
+					t.Errorf("the holder-only step %q is not the last step, right after %s: %v", n, StepCleanup, mine)
+				}
 			}
 			continue
 		}
@@ -68,8 +86,8 @@ func TestStepNamesAreTheHarnessNames(t *testing.T) {
 		}
 		last = hi
 	}
-	if len(only) != 1 {
-		t.Errorf("the holder-only steps are %v, want exactly %q", only, holderOnly)
+	if strings.Join(only, ",") != strings.Join(holderOnly, ",") {
+		t.Errorf("the holder-only steps are %v, want exactly %v", only, holderOnly)
 	}
 	have := map[string]bool{}
 	for _, n := range mine {
@@ -92,7 +110,7 @@ func TestStepConstantsAreInOrder(t *testing.T) {
 	want := []string{
 		StepValidate, StepVersions, StepOwnClone, StepPrepare, StepCheck, StepResolv, StepHookPort, StepResolve,
 		StepChannel, StepCanary, StepBuild, StepVerify, StepSpec, StepRecheck, StepBindSources, StepLaunch,
-		StepReadReport, StepOutside, StepStop, StepTrailing, StepCleanup,
+		StepReadReport, StepOutside, StepStop, StepTrailing, StepCleanup, StepRelease,
 	}
 	got := StepNames()
 	if strings.Join(got, " ") != strings.Join(want, " ") {

@@ -210,6 +210,20 @@
 // each entry's binding. A registry of version 1 or 2 never builds or reads the
 // index, and a dispatch record in its journal is damage.
 //
+// A managed registry also keeps, for the daemon's home client, the list of
+// every launch-begin in journal order with the outcome and reason of each
+// (BoundLaunches: the role's current intent alone is not enough to replay the
+// home's chain), and the inhibitions (version 3 only): an inhibit record, of
+// no role, says that the starts of one assignment key are refused, with its
+// reason (unit-without-record or registry-behind, the home client's words), a
+// printable detail of at most 256 bytes and optionally the launch it was
+// written for. Inhibit validates first, refuses a registry of version 1 or 2
+// with ErrCrossMode and a key of another home, and writes nothing for an
+// inhibition of a key, reason and launch already recorded. An inhibit record
+// in a journal of version 1 or 2 is damage. Nothing in this package lifts an
+// inhibition: only the owner's disposition will, and no command of it exists
+// yet.
+//
 // This package is provisional and unqualified. Standalone journals use v1.
 // InitInstance migrates a daemon's v1 journal to the instance-bound v2
 // format, and never touches one of version 3. The formats may change before

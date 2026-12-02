@@ -37,7 +37,8 @@ type ManagedOptions struct {
 	// Gate, when set, makes every stream open with a [FrameOpen] that
 	// declares its kind, control or view stream, and asks the gate before a
 	// stream opens as either. Nil keeps the plain stream of version 2, with no
-	// kinds. A stream that the gate refuses gets no OnClose call.
+	// kinds. A stream that the gate refuses gets no OnClose call; a control
+	// stream that End ended while the gate decided is refused after it.
 	Gate ControlGate
 	// ServeView receives each view stream that opened, in its own goroutine,
 	// with a context that ends with the stream. It sends the stream's frames
@@ -118,6 +119,36 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 	ctx = context.WithValue(context.WithValue(ctx, connIDKey{}, cs.id), connStateKey{}, cs)
 	defer m.finish(ctx, cs)
 	m.s.serveConn(ctx, conn)
+}
+
+// End ends the live connection with the ID id, a control connection (its view
+// streams then end with [CloseParent]) or a view stream, with
+// [CloseEndedByDaemon], and returns true. It returns false for an ID it does
+// not hold or one already ending, and ends nothing then. It does not wait for
+// the connection's goroutine, so that the connection's own handler or the
+// desk's EndConn may call it; OnClose still runs once, in that goroutine.
+//
+// A control connection is held from the moment its open frame is read, before
+// the gate's decision. One ended then is refused after the gate, and gets its
+// OnClose when the gate had admitted it.
+func (m *ManagedServer) End(id ConnID) bool {
+	m.mu.Lock()
+	cs := m.controls[id]
+	for _, c := range m.controls {
+		for child := range c.children {
+			if cs == nil && child.id == id {
+				cs = child
+			}
+		}
+	}
+	if cs == nil || cs.ending || id.IsZero() {
+		m.mu.Unlock()
+		return false
+	}
+	cs.ending = true
+	m.mu.Unlock()
+	cs.closeNow(CloseEndedByDaemon)
+	return true
 }
 
 // finish runs when the connection's serving ended, before the stream is

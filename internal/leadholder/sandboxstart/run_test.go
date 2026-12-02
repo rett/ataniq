@@ -65,7 +65,7 @@ func withHookCalls() []string {
 }
 
 // checkStartedInOrder checks a start that succeeded: the steps ran in the
-// harness's order with its names, every one ok but stop and, without a hook port,
+// harness's order with its names, every one ok but stop, release and, without a hook port,
 // hook-port, which are skipped, the system was called in order, and the child is
 // the holder's.
 func checkStartedInOrder(t *testing.T, w *world, st Started, hook bool, wantCalls []string) {
@@ -75,7 +75,7 @@ func checkStartedInOrder(t *testing.T, w *world, st Started, hook bool, wantCall
 	}
 	for _, r := range st.Steps {
 		want := StepOK
-		if r.Name == StepStop || r.Name == StepHookPort && !hook {
+		if r.Name == StepStop || r.Name == StepRelease || r.Name == StepHookPort && !hook {
 			want = StepSkipped
 		}
 		if r.Status != want {

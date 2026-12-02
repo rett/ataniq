@@ -1,0 +1,1 @@
+install.sh: refused: names file: the last line has no LF

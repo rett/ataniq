@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -152,6 +155,20 @@ func stateBody(unit string, loaded bool) *brokerwire.StateBody {
 	return b
 }
 
+// testSecret is the marker secret: 32 obvious test bytes.
+func testSecret() brokerwire.HolderSecret {
+	return brokerwire.HolderSecret(bytes.Repeat([]byte{0x5a}, 32))
+}
+
+// secretForms are the ways the marker could be written: raw, hex in both
+// cases, and both base64 alphabets.
+func secretForms() []string {
+	m := bytes.Repeat([]byte{0x5a}, 32)
+	h := hex.EncodeToString(m)
+	return []string{string(m), h, strings.ToUpper(h), base64.StdEncoding.EncodeToString(m), base64.URLEncoding.EncodeToString(m),
+		base64.RawStdEncoding.EncodeToString(m), base64.RawURLEncoding.EncodeToString(m)}
+}
+
 func TestLauncherClient(t *testing.T) {
 	line, rec := record(t, "p/lead", 1, 'a')
 	holder, _ := rec.Tuple().UnitName(unitid.Holder)
@@ -189,7 +206,7 @@ func TestLauncherClient(t *testing.T) {
 				t.Fatalf("Launch: %v", err)
 			}
 		}
-		l, err := c.Launch([]byte(line))
+		l, err := c.LaunchWithSecret([]byte(line), testSecret())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -197,14 +214,15 @@ func TestLauncherClient(t *testing.T) {
 			t.Fatalf("names %q %q", l.Holder(), l.Workload())
 		}
 
-		// Start of the holder carries the line and nothing of the spec.
+		// Start of the holder carries the line and the secret, and nothing of
+		// the spec.
 		junk := leadunit.Spec{Unit: holder, Argv: []string{"/bin/sh"}, User: "root", Slice: "x.slice", Env: []string{"A=B"}}
 		st, err := l.Start(ctx, junk)
 		if err != nil || !st.Loaded || st.Unit != holder || st.InvocationID != inv || st.ControlGroupID != "1:2:0" || !st.Transient || st.Slice == "" || st.User != "ataniq-h01" || st.Active != leadunit.ActiveActive {
 			t.Fatalf("Start: %+v %v", st, err)
 		}
 		g := s.last()
-		want, _ := frame.Marshal(&brokerwire.StartRequest{Seq: frame.Counter(g.req.RequestSeq()), Line: recLine}, frame.MaxFrame)
+		want, _ := frame.Marshal(&brokerwire.StartHolderRequest{Seq: frame.Counter(g.req.RequestSeq()), Line: recLine, HolderSecret: testSecret()}, frame.MaxFrame)
 		if g.kind != brokerwire.KindStartHolder || !bytes.Equal(g.body, want) {
 			t.Errorf("start-holder body %s, want %s", g.body, want)
 		}
@@ -253,6 +271,155 @@ func TestLauncherClient(t *testing.T) {
 				t.Errorf("seq %d repeats or is 0", g.req.RequestSeq())
 			}
 			seen[g.req.RequestSeq()] = true
+		}
+	})
+
+	t.Run("SecretOnlyOnStartHolder", func(t *testing.T) {
+		const (
+			answer int32 = iota
+			refuseStart
+			dropStart
+		)
+		var mode atomic.Int32
+		s := newScript(t, func(kind byte, req brokerwire.Request) (*brokerwire.OK, *brokerwire.Refused, bool) {
+			switch kind {
+			case brokerwire.KindStartHolder:
+				switch mode.Load() {
+				case refuseStart:
+					return nil, &brokerwire.Refused{Code: brokerwire.CodeNameUsed, Detail: "d"}, false
+				case dropStart:
+					return nil, nil, true
+				}
+				return &brokerwire.OK{State: stateBody(holder, true)}, nil, false
+			case brokerwire.KindStartWorkload:
+				return &brokerwire.OK{State: stateBody(workload, true)}, nil, false
+			case brokerwire.KindInspect, brokerwire.KindObserve:
+				return &brokerwire.OK{State: stateBody(req.(*brokerwire.NameRequest).Name, true)}, nil, false
+			case brokerwire.KindFence:
+				return &brokerwire.OK{State: stateBody(req.(*brokerwire.NameRequest).Name, false)}, nil, false
+			case brokerwire.KindEmpty:
+				yes := true
+				return &brokerwire.OK{Empty: &yes}, nil, false
+			case brokerwire.KindConsumed:
+				return &brokerwire.OK{Consumed: &brokerwire.ConsumedBody{Consumed: true, Sent: true}}, nil, false
+			}
+			return &brokerwire.OK{}, nil, false
+		})
+		c := s.client()
+		var errs []error
+		note := func(err error) error {
+			if err != nil {
+				errs = append(errs, err)
+			}
+			return err
+		}
+		l, err := c.LaunchWithSecret([]byte(line), testSecret())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hstate, err := l.Start(ctx, leadunit.Spec{Unit: holder})
+		if err != nil {
+			t.Fatalf("holder start: %v", err)
+		}
+		if _, err := l.Start(ctx, leadunit.Spec{Unit: workload}); err != nil {
+			t.Fatalf("workload start: %v", err)
+		}
+		for _, op := range []func() error{
+			func() error { _, err := l.Inspect(ctx, holder); return err },
+			func() error { _, err := l.Observe(ctx, workload); return err },
+			func() error { _, err := l.Fence(ctx, holder); return err },
+			func() error { return l.Signal(ctx, hstate, syscall.SIGTERM) },
+			func() error { _, err := l.Empty(ctx, hstate); return err },
+			func() error { return l.Retire(ctx) },
+			func() error { _, err := c.Consumed(ctx, holder); return err },
+		} {
+			if err := op(); err != nil {
+				t.Fatalf("an operation: %v", err)
+			}
+		}
+		digits := hex.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
+		holderStarts := 0
+		for _, g := range s.got {
+			has := bytes.Contains(g.body, []byte(digits))
+			if g.kind == brokerwire.KindStartHolder {
+				holderStarts++
+				if !has {
+					t.Errorf("the holder start's body %s does not hold the secret", g.body)
+				}
+				continue
+			}
+			for _, f := range secretForms() {
+				if bytes.Contains(g.body, []byte(f)) {
+					t.Errorf("the body of kind %d holds the secret", g.kind)
+				}
+			}
+		}
+		if holderStarts != 1 || len(s.got) != 9 {
+			t.Errorf("%d holder starts of %d requests", holderStarts, len(s.got))
+		}
+
+		// The secret goes once: a second holder start on the handle, after an
+		// answer, a refusal or a dropped connection, dials nothing.
+		again := func(what string, l *client.Launch) {
+			t.Helper()
+			dials := s.dials.Load()
+			_, err := l.Start(ctx, leadunit.Spec{Unit: holder})
+			note(err)
+			if !errors.Is(err, client.ErrNoHolderSecret) {
+				t.Errorf("%s: a second holder start: %v", what, err)
+			}
+			if s.dials.Load() != dials {
+				t.Errorf("%s: a second holder start dialled", what)
+			}
+		}
+		again("after an answer", l)
+		for what, m := range map[string]int32{"after a refusal": refuseStart, "after a dropped connection": dropStart} {
+			mode.Store(m)
+			l, err := c.LaunchWithSecret([]byte(line), testSecret())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := l.Start(ctx, leadunit.Spec{Unit: holder}); note(err) == nil {
+				t.Fatalf("%s: the start was answered", what)
+			}
+			again(what, l)
+		}
+		mode.Store(answer)
+		// A handle without a secret starts no holder, and still the workload.
+		plain, err := c.Launch([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		again("a handle without a secret", plain)
+		if _, err := plain.Start(ctx, leadunit.Spec{Unit: workload}); err != nil {
+			t.Errorf("a handle without a secret: the workload start: %v", err)
+		}
+		// An all-zero secret is refused.
+		if _, err := c.LaunchWithSecret([]byte(line), brokerwire.HolderSecret{}); note(err) == nil {
+			t.Error("an all-zero secret was taken")
+		}
+		// A handle that holds the secret never prints it.
+		held, err := c.LaunchWithSecret([]byte(line), testSecret())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+			out := fmt.Sprintf(verb, held)
+			if !strings.Contains(out, holder) || !strings.Contains(out, workload) {
+				t.Errorf("%s of a handle: %q does not name its units", verb, out)
+			}
+			for _, f := range secretForms() {
+				if strings.Contains(out, f) {
+					t.Errorf("%s of a handle holds the secret: %q", verb, out)
+				}
+			}
+		}
+		for _, err := range errs {
+			for _, f := range secretForms() {
+				if strings.Contains(err.Error(), f) {
+					t.Errorf("an error holds the secret: %q", err.Error())
+				}
+			}
 		}
 	})
 
@@ -327,7 +494,7 @@ func TestLauncherClient(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l, err := c.Launch([]byte(line))
+		l, err := c.LaunchWithSecret([]byte(line), testSecret())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -357,9 +524,19 @@ func TestLauncherClient(t *testing.T) {
 	t.Run("RefusalsMapToErrors", func(t *testing.T) {
 		var reply func() (*brokerwire.OK, *brokerwire.Refused, bool)
 		s := newScript(t, func(byte, brokerwire.Request) (*brokerwire.OK, *brokerwire.Refused, bool) { return reply() })
-		l, err := s.client().Launch([]byte(line))
+		c := s.client()
+		l, err := c.Launch([]byte(line))
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Each holder start sends the secret once: it takes a fresh handle.
+		fresh := func() *client.Launch {
+			t.Helper()
+			l, err := c.LaunchWithSecret([]byte(line), testSecret())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l
 		}
 		loaded := leadunit.State{Unit: holder, Loaded: true, InvocationID: inv, ControlGroup: cgroup, ControlGroupID: "1:2:0"}
 		refuse := func(code string) func() (*brokerwire.OK, *brokerwire.Refused, bool) {
@@ -376,14 +553,14 @@ func TestLauncherClient(t *testing.T) {
 		}
 
 		reply = refuse(brokerwire.CodeStartLost)
-		_, err = l.Start(ctx, leadunit.Spec{Unit: holder})
+		_, err = fresh().Start(ctx, leadunit.Spec{Unit: holder})
 		asRefusal("start-lost", brokerwire.CodeStartLost, err)
 		if !errors.Is(err, leadunit.ErrReplyLost) {
 			t.Errorf("start-lost: %v", err)
 		}
 		// A dropped connection after the request was written.
 		reply = func() (*brokerwire.OK, *brokerwire.Refused, bool) { return nil, nil, true }
-		if _, err = l.Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
+		if _, err = fresh().Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
 			t.Errorf("a dropped connection during a start: %v", err)
 		}
 		if _, err = l.Inspect(ctx, holder); !errors.Is(err, leadunit.ErrUnavailable) || errors.Is(err, leadunit.ErrReplyLost) {
@@ -413,7 +590,7 @@ func TestLauncherClient(t *testing.T) {
 		}
 		// A refusal with no leadunit error is only a Refusal.
 		reply = refuse(brokerwire.CodeNameUsed)
-		_, err = l.Start(ctx, leadunit.Spec{Unit: holder})
+		_, err = fresh().Start(ctx, leadunit.Spec{Unit: holder})
 		asRefusal("name-used", brokerwire.CodeNameUsed, err)
 		if errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
 			t.Errorf("name-used: %v", err)
@@ -432,13 +609,13 @@ func TestLauncherClient(t *testing.T) {
 		// After a start was sent, an answer with no state of the unit is a lost
 		// reply: it does not say that nothing started.
 		reply = func() (*brokerwire.OK, *brokerwire.Refused, bool) { return &brokerwire.OK{}, nil, false }
-		if _, err := l.Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
+		if _, err := fresh().Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
 			t.Errorf("an empty answer to start: %v", err)
 		}
 		reply = func() (*brokerwire.OK, *brokerwire.Refused, bool) {
 			return &brokerwire.OK{State: stateBody(workload, true)}, nil, false
 		}
-		if _, err := l.Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
+		if _, err := fresh().Start(ctx, leadunit.Spec{Unit: holder}); !errors.Is(err, leadunit.ErrReplyLost) || errors.Is(err, leadunit.ErrUnavailable) {
 			t.Errorf("the state of another unit to start: %v", err)
 		}
 		// A context that ends is the context's error.

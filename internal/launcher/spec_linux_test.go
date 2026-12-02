@@ -1,13 +1,17 @@
 package launcher
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
 )
 
@@ -15,14 +19,15 @@ import (
 // files determine it.
 func holderGolden(tr *tree, holder, parent string, epoch uint64, intent byte) leadunit.Spec {
 	stem := strings.TrimSuffix(holder, "-holder.service")
-	lf := filepath.Join(tr.root, "run/ataniq", tInst16, "holder", stem)
+	g := profileNames()
+	lf := filepath.Join(tr.root, g.instRun, tInst16, "holder", stem)
 	return leadunit.Spec{
 		Unit: holder, Epoch: epoch, Intent: hexOf(intent, 32),
-		Argv:    []string{filepath.Join(tr.root, "usr/lib/ataniq/ataniq-holder"), "--managed", "--launch-dir", lf},
+		Argv:    []string{filepath.Join(tr.root, g.libDir, g.holderExe), "--managed", "--launch-dir", lf},
 		WorkDir: lf, Env: []string{"LANG=C", "PATH=/usr/bin:/bin"}, Parent: parent,
 		Limits: &leadunit.Limits{MemoryMax: 1073741824, SwapMax: 0, TasksMax: 512},
-		User:   "ataniq-h01", Group: "ataniq-h01", Slice: "ataniq-" + tInst16 + ".slice",
-		GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", holder),
+		User:   g.holderUser, Group: g.holderUser, Slice: g.slicePrefix + tInst16 + ".slice",
+		GoFile: filepath.Join(tr.root, g.launcherRun, "go", holder),
 	}
 }
 
@@ -30,13 +35,15 @@ func holderGolden(tr *tree, holder, parent string, epoch uint64, intent byte) le
 // holder.
 func workloadGolden(tr *tree, holder, workload string, epoch uint64, intent byte) leadunit.Spec {
 	stem := strings.TrimSuffix(holder, "-holder.service")
+	g := profileNames()
 	return leadunit.Spec{
 		Unit: workload, Epoch: epoch, Intent: hexOf(intent, 32),
-		Argv:    []string{filepath.Join(tr.root, "usr/lib/ataniq/ataniq-probe"), "--managed-start", "--hook-dir", filepath.Join(tr.root, "run/ataniq", tInst16, "hook", stem)},
+		Argv: []string{filepath.Join(tr.root, g.libDir, "ataniq-probe"), "--managed-start", "--hook-dir", filepath.Join(tr.root, g.instRun, tInst16, "hook", stem),
+			"--inputs", filepath.Join(tr.root, g.cfg, "sandbox-inputs/p/lead.json")},
 		WorkDir: filepath.Join(tr.root, "work/p"), Env: []string{"LANG=C", "PATH=/usr/bin:/bin"}, Parent: holder,
 		Limits: &leadunit.Limits{MemoryMax: 1073741824, SwapMax: 0, TasksMax: 512},
-		User:   "ataniq-w01", Group: "ataniq-w01", Slice: "ataniq-" + tInst16 + ".slice",
-		GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", workload),
+		User:   g.workloadUser, Group: g.workloadUser, Slice: g.slicePrefix + tInst16 + ".slice",
+		GoFile: filepath.Join(tr.root, g.launcherRun, "go", workload),
 	}
 }
 
@@ -60,7 +67,7 @@ func TestBuildSpec(t *testing.T) {
 	build := func(tp unitid.Tuple, p unitid.Purpose) leadunit.Spec {
 		t.Helper()
 		s, err := buildSpec(specInput{Tuple: tp, Purpose: p, Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root,
-			GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", name(tp, p))})
+			GoFile: tr.goFile(name(tp, p))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,6 +83,8 @@ func TestBuildSpec(t *testing.T) {
 	sameSpec("lead holder", build(lead, unitid.Holder), holderGolden(tr, name(lead, unitid.Holder), "", 1, 'a'))
 	sameSpec("coordinator holder", build(coord, unitid.Holder), holderGolden(tr, name(coord, unitid.Holder), name(lead, unitid.Holder), 1, 'c'))
 	sameSpec("workload", build(lead, unitid.Workload), workloadGolden(tr, name(lead, unitid.Holder), name(lead, unitid.Workload), 1, 'a'))
+
+	t.Run("InputsPath", func(t *testing.T) { testBuildSpecInputs(t, tr, inst, proj, lead, coord) })
 
 	// A spec without descriptors is valid for the comparison with an inspection;
 	// one with them is valid for a start.
@@ -100,6 +109,134 @@ func TestBuildSpec(t *testing.T) {
 	}
 	if _, err := buildSpec(specInput{Tuple: lead, Purpose: "other", Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root}); err == nil {
 		t.Error("a purpose that is neither holder nor workload")
+	}
+}
+
+// testBuildSpecInputs checks the workload's last two arguments: the flag, and
+// the path of root's inputs file, which only the layout and the verified role
+// set.
+func testBuildSpecInputs(t *testing.T, tr *tree, inst *instanceConf, proj *projectConf, lead, coord unitid.Tuple) {
+	buildWith := func(lay hostlayout.Layout, tp unitid.Tuple, p unitid.Purpose) (leadunit.Spec, error) {
+		n, err := tp.UnitName(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return buildSpec(specInput{Tuple: tp, Purpose: p, Inst: inst, Proj: proj, Layout: lay, Root: tr.root,
+			GoFile: tr.goFile(n)})
+	}
+	must := func(lay hostlayout.Layout, tp unitid.Tuple, p unitid.Purpose) leadunit.Spec {
+		t.Helper()
+		s, err := buildWith(lay, tp, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	holderName, err := lead.UnitName(unitid.Holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stem := strings.TrimSuffix(holderName, "-holder.service")
+	hook := filepath.Join(tr.root, tr.lay.InstanceRun, tInst16, "hook", stem)
+	folder := filepath.Join(tr.root, tr.lay.SandboxInputs)
+	w := must(tr.lay, lead, unitid.Workload)
+
+	// The golden: the starter's whole flag set, one argument per line.
+	raw, err := os.ReadFile(filepath.Join("testdata", "workload-argv.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "\r") || !strings.HasSuffix(text, "\n") || strings.Contains(text, "\n\n") {
+		t.Fatalf("the golden is not LF-terminated lines without an empty line: %q", text)
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("the golden has %d lines", len(lines))
+	}
+	for _, ph := range []string{"@PROBE@", "@HOOKDIR@", "@SANDBOX_INPUTS@", "@ROLE@"} {
+		if n := strings.Count(text, ph); n != 1 {
+			t.Errorf("%s occurs %d times in the golden", ph, n)
+		}
+	}
+	if lines[1] != "--managed-start" || lines[2] != "--hook-dir" || lines[4] != managedprovision.InputsFlag {
+		t.Errorf("the golden's flags %q", lines)
+	}
+	repl := strings.NewReplacer("@PROBE@", filepath.Join(tr.root, tr.lay.LibDir, tr.lay.ProbeExe), "@HOOKDIR@", hook,
+		"@SANDBOX_INPUTS@", folder, "@ROLE@", "p/lead")
+	var want []string
+	for _, l := range lines {
+		want = append(want, repl.Replace(l))
+	}
+	if !reflect.DeepEqual(w.Argv, want) {
+		t.Errorf("the workload's argv:\n got  %q\n want %q", w.Argv, want)
+	}
+
+	// The path is the provisioning kit's own for the lead.
+	leadRole, err := leadrole.Lead("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath, err := managedprovision.PathFor(folder, leadRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Argv[len(w.Argv)-1]; got != wantPath || w.Argv[len(w.Argv)-2] != managedprovision.InputsFlag {
+		t.Errorf("the inputs argument %q, want %q after %s", w.Argv[len(w.Argv)-2:], wantPath, managedprovision.InputsFlag)
+	}
+	if dir, project, err := managedprovision.ParsePath(wantPath); err != nil || dir != folder || project != "p" {
+		t.Errorf("ParsePath: %q %q %v", dir, project, err)
+	}
+
+	// A coordinator's path is formed by the same rule; no file there is valid.
+	cw := must(tr.lay, coord, unitid.Workload)
+	cp := filepath.Join(folder, "p", "coord", "f.json")
+	if n := len(cw.Argv); cw.Argv[n-2] != managedprovision.InputsFlag || cw.Argv[n-1] != cp {
+		t.Errorf("the coordinator's workload argv %q", cw.Argv)
+	}
+	if _, _, err := managedprovision.ParsePath(cp); !errors.Is(err, managedprovision.ErrRole) {
+		t.Errorf("ParsePath of a coordinator's path: %v", err)
+	}
+
+	// The layout follows: only the last argument moves, and the holder does not.
+	other := tr.lay
+	other.SandboxInputs = "/opt/other-inputs"
+	w2 := must(other, lead, unitid.Workload)
+	if got := w2.Argv[len(w2.Argv)-1]; got != filepath.Join(tr.root, "opt/other-inputs/p/lead.json") {
+		t.Errorf("the path under another folder %q", got)
+	}
+	w2.Argv[len(w2.Argv)-1], w2.Bound = w.Argv[len(w.Argv)-1], w.Bound
+	if !reflect.DeepEqual(w2, w) {
+		t.Errorf("more than the inputs path changed:\n got  %+v\n want %+v", w2, w)
+	}
+	if h1, h2 := must(tr.lay, lead, unitid.Holder), must(other, lead, unitid.Holder); !reflect.DeepEqual(h1, h2) {
+		t.Errorf("the holder's spec follows the field:\n %+v\n %+v", h1, h2)
+	}
+
+	// Fail closed: a broken field refuses the workload, names no value, and the
+	// holder still builds.
+	for _, bad := range []string{"", "etc/x", "/etc/../x", "/etc/x/", "/"} {
+		lay := tr.lay
+		lay.SandboxInputs = bad
+		_, err := buildWith(lay, lead, unitid.Workload)
+		if err == nil {
+			t.Errorf("%q: the workload's spec was built", bad)
+			continue
+		}
+		for _, v := range []string{"etc/x", "/etc/../x", "/etc/x/"} {
+			if strings.Contains(err.Error(), v) {
+				t.Errorf("%q: the error holds %q: %v", bad, v, err)
+			}
+		}
+		h, err := buildWith(lay, lead, unitid.Holder)
+		if err != nil {
+			t.Errorf("%q: the holder's spec: %v", bad, err)
+			continue
+		}
+		h.Bound = nil
+		if want := holderGolden(tr, holderName, "", 1, 'a'); !reflect.DeepEqual(h, want) {
+			t.Errorf("%q: the holder's spec %+v", bad, h)
+		}
 	}
 }
 

@@ -97,9 +97,13 @@ func init() {
 				r.texts.m["d1"] = bad
 				rel := Release{ID: "d1", NewID: "d1r", Operator: "alice", Shown: d.digest, Binding: bind(deskP, 2, leadA, "d1r")}
 				var err error
+				journaled := len(r.j.recs)
 				switch step {
 				case "show":
-					_, err = r.m.HeldText("d1", deskP)
+					_, err = r.m.HeldText("d1", deskP, at(3))
+					if len(r.j.recs) != journaled {
+						t.Errorf("%s show: held.show wrote a record", name)
+					}
 				case "release":
 					_, err = r.m.ReleaseHeld(rel, at(3))
 				case "dispatch":

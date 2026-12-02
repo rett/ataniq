@@ -1,0 +1,1 @@
+refused: host: nsswitch.conf names something for group that is not a source word; nothing changed

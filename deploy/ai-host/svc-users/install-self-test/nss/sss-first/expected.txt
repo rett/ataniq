@@ -1,0 +1,1 @@
+refused: host: nsswitch.conf names the source sss for passwd: the kit judges accounts and groups from files and systemd only; nothing changed

@@ -314,6 +314,9 @@ func (rc *reqCtx) retire(line string) (*brokerwire.OK, *Refusal) {
 		return nil, refuse(brokerwire.CodeUnavailable, "the launch folders cannot be named")
 	}
 	if err := lf.remove(); err != nil {
+		if errors.Is(err, errRemoveBudget) {
+			return nil, refuse(brokerwire.CodeUnavailable, "the launch folders are not all removed yet; retire again")
+		}
 		return nil, refuse(brokerwire.CodeUnavailable, "the launch folders cannot be removed")
 	}
 	if f := s.slaves[v.HolderUnit]; f != nil {

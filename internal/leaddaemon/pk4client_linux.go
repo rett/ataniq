@@ -132,6 +132,17 @@ func pk4NewHolder(c pk4Config) (*pk4Holder, error) {
 // Nothing is dialled.
 var pk4ErrNonce = errors.New("leaddaemon: the daemon nonce could not be drawn")
 
+// errPK4SpecMissing: no launch spec is produced, and this build may not prove
+// a holder without one. The drive maps it to its reason spec-missing (N7
+// section 7). The release build always returns it; the dev build returns it
+// unless the waiver lists pk4-client. Nothing is drawn or dialled before it.
+var errPK4SpecMissing = errors.New("leaddaemon: no launch spec, and this build proves no holder without one")
+
+// errPK4StartRefused: the holder's status answer says its start is refused.
+// The status returned with it carries the reason, from the wire's closed list.
+// The drive maps it to holder-refused with that reason.
+var errPK4StartRefused = errors.New("leaddaemon: the holder says its start is refused")
+
 // pk4UnauthenticatedError is a holder that answered the authenticated offer as
 // a holder that cannot authenticate: launch-auth-unavailable (it has no launch
 // secret) or bad-request (it predates the authenticated offer). Code is the

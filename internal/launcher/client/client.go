@@ -17,6 +17,11 @@
 // root's policy, never from the daemon's. The daemon builds the spec only for
 // the manager interface and for its own comparison of an inspection.
 //
+// The launch's secret goes in one request only: start-holder, from a handle
+// made by [Client.LaunchWithSecret], which sends it once and forgets it. No
+// other request, reply, error or formatted handle holds it; a handle made by
+// [Client.Launch] has none and refuses a holder start ([ErrNoHolderSecret]).
+//
 // One request goes over one connection. On each connection the client reads
 // the server's peer through internal/peercred before it writes a byte and
 // refuses unless it is root. Errors: a start whose reply was lost or whose
@@ -130,6 +135,15 @@ func refusal(ref *brokerwire.Refused) *Refusal {
 // ErrUnsupportedSignal is returned for a signal other than SIGTERM and SIGKILL.
 // Nothing was sent.
 var ErrUnsupportedSignal = errors.New("client: signal not supported")
+
+// ErrNoHolderSecret is returned by a holder start on a handle that holds no
+// launch secret: one made by [Client.Launch], or one whose secret a holder
+// start already took. Nothing was sent.
+var ErrNoHolderSecret = errors.New("client: the handle holds no launch secret for a holder start")
+
+// ErrZeroHolderSecret is returned by [Client.LaunchWithSecret] for an all-zero
+// secret.
+var ErrZeroHolderSecret = errors.New("client: the launch secret is all zero")
 
 // ErrNoInvocation is returned by an emptiness question for a State that names no
 // invocation: the launcher is never asked that. A name that was never observed is

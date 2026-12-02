@@ -375,6 +375,31 @@ there and never decided (see
 slow one or one that speaks another protocol, it says so with the next step and
 keeps asking. See [the lead daemon guide](lead-daemon.md).
 
+### The dev launch band
+
+While the daemon runs in the dev launch mode (it then sends the `dev_launch`
+member in its `hello` and `status` results; a release daemon never does), row 0
+of every screen of `ataniq-console --daemon` is a band:
+
+```text
+DEV LAUNCH · waiver WORDS · expires T
+```
+
+WORDS are the waiver's eight words, and T is when it ends, in UTC in the
+waiver's own form (`2026-01-08T00:00:00Z`), the form of the daemon's log line
+and of `ataniqd status`. The band is bold black on amber, and white on red from
+24 hours before the waiver ends, after it (the line then ends `(expired)`), and
+when its words or its time cannot be read (`words unreadable`, `unknown`): the
+console draws the words only when they are eight words of 1 to 16 letters a-z.
+No key, paste, click or view closes it: the cockpit, its zoom, the
+single-column pages, the leads view, the approvals view, the pair-a-phone view
+and the attach console started from the leads view all draw below it, one row
+shorter, and a click lands on the same cell as without the band (a click on the
+band does nothing). A band once seen stays while the daemon cannot be read, so
+that an outage does not look like a release daemon; it goes when the daemon
+answers without the member. A malformed member is a bad answer: the view shows
+that state, never a view without the band. The `--managed` view has no band.
+
 ## The owner channel (tagged daemon only)
 
 The console client is the same in every build: it is not behind a build tag. With `--daemon DIR` it asks the daemon for `hello`
@@ -466,7 +491,10 @@ again. When a lead list read fails, its last rows stay visible as stale.
 Stale rows cannot be selected.
 
 The view lists the daemon's leads, one row each, with the daemon's `max_running`
-and how many leads count against it:
+and how many leads count against it. On a daemon in the dev launch mode every
+row starts with a `DEV` badge in the warning colour, and the head line says
+`DEV` and the first two of the waiver's words (see
+[the dev launch band](#the-dev-launch-band)):
 
 | Column | Meaning |
 | --- | --- |

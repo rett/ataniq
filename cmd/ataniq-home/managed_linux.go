@@ -67,6 +67,13 @@ type managedEnv struct {
 	listenGate func(path string) (homegate.Listener, error)
 	// serveGate serves the gate until ctx ends and every connection ended.
 	serveGate func(ctx context.Context, srv *homegate.Server, l homegate.Listener) error
+	// checkKeys refuses every command that opens the managed witness session
+	// (serve --managed and project enroll) when a key the home signs or
+	// trusts with is a production key: openManaged calls it first, with the
+	// OpenSSH fingerprints of the home's key, the witness key the binding
+	// pins and the daemon's key, in that order. nil means no check. Only entry sets it, to devKeyCheck, which
+	// is nil in every build without the dev launch tag.
+	checkKeys func(keyIDs []string) error
 }
 
 // holdRetry is how often a project step retries an advance under the
@@ -196,8 +203,17 @@ func managedRefusal(err error) error {
 
 // openManaged opens the witness link's listener and serves the link, connects
 // and opens the store with its launch log, which the first managed open
-// creates. A start refusal comes back with the owner's step.
+// creates. A start refusal comes back with the owner's step. The first step is
+// the dev launch key check (env.checkKeys, when set), before any listener,
+// witness call, claim, signature or append, so every command that opens the
+// managed witness session is checked, and its refusal comes back as it is.
 func openManaged(ctx context.Context, env *managedEnv, c config, s *managedSetup) (_ *managedHome, err error) {
+	if env.checkKeys != nil {
+		home := s.pairing.home.key.Public().(ed25519.PublicKey)
+		if err := env.checkKeys(keyIDs(home, s.binding.WitnessPin, s.pin.PublicKey)); err != nil {
+			return nil, err
+		}
+	}
 	ep, err := homeEndpoint(c, s.pairing)
 	if err != nil {
 		return nil, err

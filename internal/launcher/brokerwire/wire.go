@@ -171,6 +171,10 @@ const (
 	// group and could not be sent to others (leadunit.ErrPartialSignal). The
 	// signal is out: the daemon must not send it again on its next poll.
 	CodePartialSignal = "partial-signal"
+	// CodePtraceScope: the kernel's ptrace floor (kernel.yama.ptrace_scope)
+	// is below 2 or cannot be read. At start-holder no name was consumed; at
+	// start-workload no start was sent.
+	CodePtraceScope = "ptrace-scope"
 )
 
 // Codes returns the refusal codes, in the order of the list above.
@@ -184,7 +188,7 @@ func Codes() []string {
 		CodeOpenPredecessor, CodeParentNotLive, CodeNotNewest, CodeWorkloadSent, CodeHolderNotLive,
 		CodeGoFilePresent, CodeFolderExists, CodePtyLost, CodeRecordRollback, CodeNotConsumed, CodeNotSent,
 		CodeNotObserved, CodeInvocationChanged, CodeUnbound, CodeNotLoaded, CodeStillOpen, CodeUnavailable,
-		CodeStartLost, CodePartialSignal,
+		CodeStartLost, CodePartialSignal, CodePtraceScope,
 	}
 }
 
@@ -219,11 +223,91 @@ type Request interface {
 	Validate() error
 }
 
-// StartRequest is the body of KindStartHolder, KindStartWorkload and
-// KindRetire: the signed launch record line.
+// StartRequest is the body of KindStartWorkload and KindRetire: the signed
+// launch record line. Its strict decoder refuses a holder_secret member as
+// unknown.
 type StartRequest struct {
 	Seq  frame.Counter `json:"seq"`
 	Line string        `json:"line"`
+}
+
+// HolderSecret is the launch's secret as start-holder carries it: the daemon
+// drew it, and the launcher hands it only to the launch's holder. Its length
+// is LaunchAuthSecretSize of internal/leadholder/wire, which a test of the
+// launcher ties to it (this package keeps its imports). It travels as a JSON
+// string of exactly 64 lower-case hex digits. Every fmt verb prints
+// it as "redacted", and no error of the package holds a digit of it.
+type HolderSecret [32]byte
+
+// errHolderSecret names the member and its rule, never the value.
+var errHolderSecret = fmt.Errorf("%w: holder_secret is not a string of lower-case hex digits of the secret's length", frame.ErrMalformed)
+
+// MarshalJSON writes the 64 lower-case hex digits as a JSON string.
+func (s HolderSecret) MarshalJSON() ([]byte, error) {
+	const digits = "0123456789abcdef"
+	out := make([]byte, 0, 2*len(s)+2)
+	out = append(out, '"')
+	for _, b := range s {
+		out = append(out, digits[b>>4], digits[b&0x0f])
+	}
+	return append(out, '"'), nil
+}
+
+// UnmarshalJSON reads exactly a JSON string of 64 lower-case hex digits; null,
+// a number, another length, an upper-case digit and any other byte are
+// refused with an error that matches [frame.ErrMalformed] and holds nothing
+// of the input.
+func (s *HolderSecret) UnmarshalJSON(b []byte) error {
+	if len(b) != 2*len(s)+2 || b[0] != '"' || b[len(b)-1] != '"' {
+		return errHolderSecret
+	}
+	var out HolderSecret
+	defer clear(out[:])
+	for i := range out {
+		hi, ok1 := lowerHex(b[1+2*i])
+		lo, ok2 := lowerHex(b[2+2*i])
+		if !ok1 || !ok2 {
+			return errHolderSecret
+		}
+		out[i] = hi<<4 | lo
+	}
+	*s = out
+	return nil
+}
+
+func lowerHex(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	}
+	return 0, false
+}
+
+// Format writes "redacted" for every verb, so that no formatted value, error
+// or log line holds the secret.
+func (s HolderSecret) Format(f fmt.State, _ rune) { io.WriteString(f, "redacted") }
+
+// String returns "redacted".
+func (s HolderSecret) String() string { return "redacted" }
+
+// IsZero reports whether every byte of the secret is zero.
+func (s *HolderSecret) IsZero() bool {
+	var or byte
+	for _, b := range s {
+		or |= b
+	}
+	return or == 0
+}
+
+// StartHolderRequest is the body of KindStartHolder: the signed launch record
+// line and the launch's secret, which the launcher hands to the holder and to
+// nothing else. No reply carries the secret.
+type StartHolderRequest struct {
+	Seq          frame.Counter `json:"seq"`
+	Line         string        `json:"line"`
+	HolderSecret HolderSecret  `json:"holder_secret"`
 }
 
 // NameRequest is the body of KindInspect, KindObserve and KindFence: the line
@@ -264,6 +348,9 @@ type ConsumedRequest struct {
 
 // RequestSeq returns the sequence number.
 func (r *StartRequest) RequestSeq() uint64 { return uint64(r.Seq) }
+
+// RequestSeq returns the sequence number.
+func (r *StartHolderRequest) RequestSeq() uint64 { return uint64(r.Seq) }
 
 // RequestSeq returns the sequence number.
 func (r *NameRequest) RequestSeq() uint64 { return uint64(r.Seq) }
@@ -322,6 +409,17 @@ func checkRecorded(inv, cg, cgid string) error {
 // Validate checks the line.
 func (r *StartRequest) Validate() error { return checkLine(r.Line) }
 
+// Validate checks the line, and that the secret is not all zero.
+func (r *StartHolderRequest) Validate() error {
+	if err := checkLine(r.Line); err != nil {
+		return err
+	}
+	if r.HolderSecret.IsZero() {
+		return invalid("holder_secret is all zero")
+	}
+	return nil
+}
+
 // Validate checks the line and the name.
 func (r *NameRequest) Validate() error {
 	if err := checkLine(r.Line); err != nil {
@@ -361,7 +459,9 @@ func (r *ConsumedRequest) Validate() error { return checkName(r.Name) }
 // newRequest returns an empty request of the shape of kind.
 func newRequest(kind byte) (Request, error) {
 	switch kind {
-	case KindStartHolder, KindStartWorkload, KindRetire:
+	case KindStartHolder:
+		return &StartHolderRequest{}, nil
+	case KindStartWorkload, KindRetire:
 		return &StartRequest{}, nil
 	case KindInspect, KindObserve, KindFence:
 		return &NameRequest{}, nil

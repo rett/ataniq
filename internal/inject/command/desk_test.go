@@ -226,7 +226,7 @@ func deskCalls(m *Machine) map[string]func() error {
 		},
 		"HoldSends":   func() error { _, err := m.HoldSends(deskP, 1, "", ReasonWindowClosed, at(0)); return err },
 		"DropHeld":    func() error { return m.DropHeld("d1", deskP, "alice", at(0)) },
-		"HeldText":    func() error { _, err := m.HeldText("d1", deskP); return err },
+		"HeldText":    func() error { _, err := m.HeldText("d1", deskP, at(0)); return err },
 		"ObserveTurn": func() error { return m.ObserveTurn(leadA, "launch-a-1", TurnStarted) },
 		"ReleaseHeld": func() error {
 			_, err := m.ReleaseHeld(Release{ID: "d1", NewID: "d1r", Operator: "alice", Binding: bind(deskP, 2, leadA, "d1r")}, at(0))

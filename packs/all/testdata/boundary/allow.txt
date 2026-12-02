@@ -93,6 +93,7 @@ internal/leadcanary/provision/provisiontest/world.go claude # Migration: Replace
 internal/leadcanary/scratchconfig.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 internal/leadcanary/scratchconfig_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 internal/leaddaemon/helpers_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
+internal/leaddaemon/managed_rig_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leaddaemon/status_linux_test.go claude fable # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/screenrec/recorder_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/wire/codec_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
@@ -116,6 +117,7 @@ internal/leadsandbox/assert/newspec.go claude # Migration: Replace the sandbox e
 internal/leadsandbox/assert/outside_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/parentfolders_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/probeline_test.go claude # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
+internal/leadsandbox/assert/release_test.go claude # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/report_test.go claude # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/spec.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/assert/spec_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.

@@ -320,32 +320,37 @@ a peer with the enrolled daemon's user ID and control group.
    installation lock, so it is refused while any home command runs.
 
 2. **Enroll each project.** With the home stopped, as the home account, run
-   the three steps of each project in order:
+   one command for each project:
 
    ```sh
-   ataniq-home project seed --config FILE --project NAME --actor WORD --authorization WORD
-   ataniq-home project confirm --config FILE --project NAME --actor WORD --authorization WORD
-   ataniq-home project open --config FILE --project NAME --actor WORD --authorization WORD
+   ataniq-home project enroll --config FILE --project NAME --actor WORD --authorization WORD
    ```
 
    NAME is a lead's project name (lowercase letters, digits and hyphens, at
    most 63 bytes); WORD is one word of printable ASCII: the owner and the
-   reference of the approval, the same for the three steps. Each step serves
-   the witness link, claims a fresh session, records the enrolled daemon as
-   the managed holder of the project's lead row (binding `ataniqd-` and the
-   first 16 characters of its incarnation, conversation `managed/NAME`),
-   advances the witness, yields the session and prints `project NAME STEP done
-   generation G revision R`. A step the ledger already holds prints `project
-   NAME STEP already applied` and changes nothing. The steps hold the exclusive
-   installation lock, so they are refused while the home serves, and they are
-   refused before any witness call without `daemon.pin`. The first managed
-   command of a home creates its launch log.
+   reference of the approval. The command serves the witness link, claims one
+   session, records the enrolled daemon as the managed holder of the project's
+   lead row (binding `ataniqd-` and the first 16 characters of its
+   incarnation, conversation `managed/NAME`), runs seed, confirm and open in
+   that order, advances the witness after each, yields the session once at the
+   end and prints one line per step: `project NAME STEP done generation G
+   revision R`, or `project NAME STEP already applied` for a step the ledger
+   already holds, which changes nothing. A refused step stops the command: the
+   steps after it are not tried, and running the command again finishes the
+   enrollment. The command holds the exclusive installation lock, so it is
+   refused while the home serves, and it is refused before any witness call
+   without `daemon.pin`. The first managed command of a home creates its launch
+   log.
 
-   A claim that follows a yield takes the witness's advance hold, so every
-   step but the first prints `project NAME STEP waiting` and retries every 10
-   s until you acknowledge: on the authority host, read `slot-status` and run
-   `slot-reclaim-ack` with its `seen_count` and `seen_digest` (see
+   A claim that follows a yield (an earlier project command or a
+   `serve --managed` run) takes the witness's advance hold, so the command
+   prints `project NAME STEP waiting` once, before its first change, and
+   retries every 10 s until you acknowledge: on the authority host, read
+   `slot-status` and run `slot-reclaim-ack` with its `seen_count` and
+   `seen_digest` (see
    [Yield, reclaim and the advance hold](authority-host-witness.md#yield-reclaim-and-the-advance-hold)).
+   The first managed command after `client enroll` normally does not wait. A
+   command asks for one acknowledgement at most.
    Interrupt the command to stop waiting; it yields all the same.
 
 3. **Give the daemon the home's pins.** After the first managed command, run
@@ -438,3 +443,50 @@ instance, home, witness, phase, scope and epoch at each `bind-launch`.
 **Deactivation.** Root removes the record and its signature. The home answers
 `activation-off` at the next `bind-launch` and issues nothing more; lookups
 and snapshots go on, and running leads keep running and can be stopped.
+
+### In a dev launch build
+
+The dev launch build of the home (`ataniq-home-devlaunch`, from `make
+devlaunch-build`) is for the scratch machine only. At every invocation it writes
+the dev mark line on standard error, so that standard output keeps what `pins`,
+`status` and `activation show` print, and then checks its host and its own
+place before it reads its configuration. It exits 1 with one more line, a fixed
+code and marker, when:
+- its executable is not `ataniq-home-devlaunch` in
+  `/usr/lib/ataniq-devlaunch/`, or its path cannot be read: `help` and
+  `--help` are refused outside that folder too; or
+- the host shows a production marker: the authority host's three folders, the
+  production activation record, its signature or its signers file, any entry of
+  the production launcher's instances folder, any entry of the production
+  executables folder, the production roster anchor, or the executable itself
+  under that folder. A marker folder it cannot read counts as present.
+
+`serve --managed` and `project enroll` also refuse, before either opens any
+listener or calls the witness, when the production pins file, `/etc/ataniq-devlaunch/production-pins`,
+is absent, holds no pin or holds a malformed line, or when it lists the home's
+key, the witness key the binding pins or the daemon's key. The file lists one
+OpenSSH fingerprint per line (`SHA256:` and 43 characters, the form `ssh-keygen
+-l` prints, and the form `pins` prints as `home_key_id=`); blank lines and lines
+that start with `#` are skipped. The dev daemon reads the same file for its
+seat: a seat pin or the seat gate's key, which `seat-pins` and the gate hold as
+64 hex digits, is listed as `SHA256:` and the unpadded standard base64 of the
+same 32 bytes. `client enroll`, which opens no witness session, does not run
+this check. The home reads the file
+as it is: its owner, its mode and its hash against the waiver's
+`production_pins_sha256` are checked by the activation reader at each
+`bind-launch`.
+
+A release build of the home has none of these checks and starts as before.
+
+The activation record of this build is the dev waiver,
+`/etc/ataniq-devlaunch/waiver.json`, read through the same reader as the
+release record, and every launch record the home writes names the waiver's
+digest in `activation_digest`. The digest is in the waiver's own namespace, so
+it can never equal a production record's. `activation show` prints exactly the
+line `ataniqd activation check` prints in the same build, so the owner compares
+two identical lines.
+
+After the build's compiled sunset the home keeps answering lookups and
+snapshots, so that stops can settle, but every `bind-launch` is refused with
+`activation-off` and nothing is written. Its gate socket is
+`/run/ataniq-devlaunch-home/gate.sock`.

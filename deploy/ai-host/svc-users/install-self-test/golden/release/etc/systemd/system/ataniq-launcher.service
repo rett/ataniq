@@ -1,0 +1,10 @@
+[Unit]
+Description=Ataniq root launcher
+Requires=ataniq-launcher.socket
+After=ataniq-launcher.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/ataniq/ataniq-launcher serve
+NoNewPrivileges=yes
+Restart=no

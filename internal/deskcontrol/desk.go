@@ -69,9 +69,19 @@ type State struct {
 	LockedBy string
 	BrakeOff bool
 	// LockGen names the lock the desk is under, while it is locked or
-	// without its brake: it rises each time a desk that was neither is locked
-	// or loses its brake, and [Desk.UnlockAt] lifts only the lock it names.
+	// without its brake: it rises each time a desk that is not locked is
+	// locked (its brake off or not) and each time a desk that is neither
+	// locked nor without its brake loses it, and [Desk.UnlockAt] lifts only
+	// the lock it names.
 	LockGen uint64
+	// LockedAt is when the instance LockGen began: the clock reading of the
+	// lock or brake-off that raised it. It is zero when the desk is neither
+	// locked nor without its brake.
+	LockedAt time.Time
+	// BrakeOffBy is [controlcard.LockedBySeat] when the seat switched the
+	// brake off and empty when root did; it is empty while the brake is on.
+	// The first brake-off names it, until the unlock.
+	BrakeOffBy string
 	// Conn is the live control connection, valid when HasConn.
 	Conn       ConnID
 	HasConn    bool
@@ -114,8 +124,12 @@ type principal struct {
 	lockedBy string
 	brakeOff bool
 	// lockGen is the last lock instance drawn for the principal: it rises
-	// when a desk neither locked nor without its brake becomes either.
-	lockGen uint64
+	// when a desk that is not locked is locked and when a desk neither locked
+	// nor without its brake loses it. lockedAt is when it began, and
+	// brakeOffBy names who switched the brake off first.
+	lockGen    uint64
+	lockedAt   time.Time
+	brakeOffBy string
 
 	conn *controlConn
 	// epoch is the last window epoch drawn for the principal. It only rises.
@@ -370,7 +384,10 @@ func (d *Desk) State(p Principal) State {
 		return State{}
 	}
 	d.expire(ps)
-	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, LockGen: ps.lockGen, Window: d.snapshot(ps)}
+	st := State{
+		Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, BrakeOffBy: ps.brakeOffBy,
+		LockGen: ps.lockGen, LockedAt: ps.lockedAt, Window: d.snapshot(ps),
+	}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
 	}

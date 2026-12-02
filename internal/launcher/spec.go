@@ -50,6 +50,23 @@ func hookFolder(root string, lay hostlayout.Layout, inst16, stem string) string 
 	return hostJoin(root, lay.InstanceRun, inst16, hookFolderName, stem)
 }
 
+// inputsPath is the path of root's managed inputs file of a role, the layout's
+// sandbox inputs folder below the root joined with <role>.json. It is a name and
+// nothing more: the launcher never opens, stats or checks what is there.
+func inputsPath(root string, lay hostlayout.Layout, role string) string {
+	return hostJoin(root, lay.SandboxInputs, role+".json")
+}
+
+// checkInputsFolder refuses a layout whose sandbox inputs folder is not an
+// absolute, clean path other than the root. The error names the field and not
+// its value.
+func checkInputsFolder(lay hostlayout.Layout) error {
+	if p := lay.SandboxInputs; !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
+		return fmt.Errorf("launcher: the layout's SandboxInputs is not an absolute, clean folder below the root")
+	}
+	return nil
+}
+
 // parentHolderName returns the holder name of the lead launch a coordinator's
 // tuple names as its parent, or "" for a lead.
 func parentHolderName(t unitid.Tuple) (string, error) {
@@ -67,7 +84,9 @@ func parentHolderName(t unitid.Tuple) (string, error) {
 // account (each account has its own primary group, so the group is the user),
 // the slice of the instance, the limits of the project, the environment, the
 // working directory and the go-file. No other field is set, and Hardening stays
-// empty.
+// empty. The workload's fixed flags name the hook folder and root's inputs file,
+// both from the layout and the verified tuple: no request, holder or projects-file
+// line sets either.
 func buildSpec(in specInput) (leadunit.Spec, error) {
 	name, err := in.Tuple.UnitName(in.Purpose)
 	if err != nil {
@@ -109,7 +128,13 @@ func buildSpec(in specInput) (leadunit.Spec, error) {
 		}
 	case unitid.Workload:
 		hf := hookFolder(in.Root, in.Layout, in.Inst.Inst16, stem)
-		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf}
+		if err := checkInputsFolder(in.Layout); err != nil {
+			return leadunit.Spec{}, err
+		}
+		// The starter takes the inputs path from this argument and from nowhere
+		// else; the launcher reads nothing there (the starter and the holder each
+		// read the file themselves).
+		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf, "--inputs", inputsPath(in.Root, in.Layout, tuple.Role)}
 		spec.WorkDir = hostJoin(in.Root, in.Proj.Workspace)
 		spec.User, spec.Group = in.Proj.WorkloadUser, in.Proj.WorkloadUser
 		spec.Parent = holder

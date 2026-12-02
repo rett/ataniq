@@ -1,0 +1,2 @@
+project=sample holder=ataniq-dev-h01:1101:1101 workload=ataniq-dev-w01:1201:1201 workspace=/srv/ataniq-dev/sample memory=4294967296 swap=0 tasks=512
+project=other holder=ataniq-dev-h02:1102:1102 workload=ataniq-dev-w02:1202:1202 workspace=/srv/ataniq-dev/other memory=4294967296 swap=0 tasks=512

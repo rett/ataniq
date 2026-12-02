@@ -1,0 +1,178 @@
+# Managed provisioning: the root-written files of a managed lead
+
+This guide describes the files root writes on a host for one managed lead, and
+the package that holds their format and the rule by which they are read,
+`internal/managedprovision`. No build starts a managed lead; only the dev launch
+build's daemon reads them yet, to plan a start card (below), besides the canary
+provisioning's folder code. The files are written by an operator (the
+steps below), and the later work that reads them (the holder, the starter and
+the prepare mode of `ataniq-probe`) is separate.
+
+## The files
+
+Two folders are fields of the host layout (`internal/hostlayout`), in both
+tables. Every code path takes them from the layout; none is fixed in the
+package.
+
+| Layout field | Release | Dev launch build |
+|---|---|---|
+| `SandboxInputs` | `/etc/ataniq/sandbox-inputs` | `/etc/ataniq-devlaunch/sandbox-inputs` |
+| `AgentsDir` | `/usr/lib/ataniq-agents` | `/usr/lib/ataniq-devlaunch-agents` |
+
+`SandboxInputs` lies under the configuration folder. `AgentsDir` is outside the
+trust root: it is never the library folder or below it, in either table, and the
+dev value is not the dev library folder whose names the dev launch mode pins.
+
+For a project `P` (a valid project name, one per host in stage 1), root writes:
+
+| Path | Owner and mode | Holds | Read by |
+|---|---|---|---|
+| `SandboxInputs/P/lead.json` | root, 0644 | the managed inputs file, below | the holder and the starter, each by itself, and the dev launch build's daemon |
+| `SandboxInputs/P/lead.lock` | root, the project's workload group, 0640, empty | nothing: it is the object of the workspace lock | the starter and the prepare mode open it read-only and lock it |
+| `SandboxInputs/P/lead.provisioned` | root, 0644, empty | nothing: the stamp, written when the workspace is prepared | the starter requires it; the prepare mode refuses when it exists |
+| `SandboxInputs/P/lead.d/` | root, folders 0755, files 0644 | the role's root-written sources: managed settings, skills, instruction file, git identity folder, assignment and projection folders, seccomp file | both; bound read-only |
+| `AgentsDir/NAME/...` | root, folders 0755, files 0555 or 0444 | agent installs and the Qargi install | the workload user (bound read-only) and the holder (hash) |
+
+Every folder on the way to these files is owned by root and not writable by
+group or others.
+
+**These files are public on the host**, except that only the project's workload
+group can open the lock. Every local account can read the others, another
+project's workload user included. So they hold nothing confidential: no token,
+no key, no private instruction.
+
+**Stage 1 is lead roles only.** There is one file per `P/lead`, and the layout
+role in the file is `lead`. A coordinator has no inputs file yet. Project names
+are unique on a host: the inputs, the lock, the stamp and the sources are per
+host, not per instance.
+
+## The managed inputs file
+
+One JSON object in a canonical form, at most 64 KiB (65536 bytes) with its final
+line feed. The form is compact, the members are in this order, and exactly one
+LF follows the object:
+
+| Member | Content |
+|---|---|
+| `version` | the number `1`, or `2` (a version 2 file has `card`) |
+| `project`, `layout_role`, `workspace` | the file's key (`layout_role` is `lead`), and the project's absolute, clean workspace folder, not `/` |
+| `inputs` | the sandbox inputs object, version 1, with `"canary":false`, kept as the exact bytes: the package checks only that it is a compact JSON object, and the start sequence decodes and judges it |
+| `agent` | `argv` (1 to 64 entries, the first an absolute clean path: the agent's image inside the sandbox), `host_path` (the agent file on the host, an absolute clean path), `sha256` (64 lower-case hex digits) and `env` (at most 64 entries of `NAME=VALUE`, each at most 128 bytes, a name of upper-case letters, digits and underscores that does not start with a digit, once only) |
+| `profile_digest` | 64 lower-case hex digits: the pinned profile digest |
+| `card` | version 2 only, last: root's words for a lead's start card, below; a `card` (even `null`) in a version 1 file is refused, and a version 2 file needs every member of it |
+
+Every string outside `inputs` is printable ASCII without `"`, `\`, `<`, `>` or
+`&`, so the canonical form needs no escape. The decoder is strict: an unknown,
+repeated, mis-cased or missing member, a `null`, a wrong type, another version,
+trailing data and any byte form other than the canonical one is refused. So one
+content has one byte form, and one digest: the SHA-256 of the file's bytes is
+what the holder sends and the starter compares. The golden
+`internal/managedprovision/testdata/inputs.golden` is the file of a sample
+project, and its digest is pinned in a test; the kits build their files with
+`Draft` from the same parameters.
+
+### The card member
+
+`card` holds, in this order, root's words for the four groups of a lead's start
+card. The grammars are the card's own, except that text is the file's stricter
+printable ASCII (no quote, backslash, angle bracket or ampersand):
+
+| Member | Content |
+|---|---|
+| `definition` | `revision`: an unsigned decimal that fits 64 bits, without a leading zero |
+| `provider` | `name`, `permission_mode`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
+| `sandbox` | `profile`, `egress`: 1 to 96 bytes of text; `revision`, `egress_revision`: unsigned decimals |
+| `budget` | 1 to 96 bytes of text |
+
+The three rules must be `true`: a file cannot state a start the card refuses. A
+refusal names the member and never its value.
+
+## Root's words on the start card
+
+The daemon of the dev launch build reads the file by the same rule to plan a
+lead's start card. The card shows the file's `card`, `profile_digest` and
+`workspace`, and, as the definition's digest, the SHA-256 of the exact bytes
+read, so the seat signs the digest of root's statement and a changed file
+changes the plan and voids the grant. The card's role is the canonical role
+text, `P/lead`. These are root's statement, not checked values. A release build
+refuses to plan a start from them (`start-facts-unchecked`, before it reads
+anything) until the provider, sandbox, definition and budget have their own
+design. A version 1 file raises no card.
+
+## The read rule
+
+The reader opens the file component by component from the root with no symbolic
+link followed anywhere. The root and every folder on the way must be owned by
+root and not writable by group or others. Then it judges the descriptor it
+opened, not the name:
+
+- the inputs file: a regular file owned by root, one link, mode 0644 or
+  stricter with no setuid, setgid or sticky bit, at most 64 KiB; it reads at
+  most that and one byte more through the descriptor, decodes it strictly and
+  requires the file's `project` to be the project of its path;
+- the lock: a regular, empty file owned by root, in the project's workload group,
+  mode exactly 0640, one link;
+- the stamp: a regular, empty file owned by root, one link, mode 0644 or
+  stricter. A stamp that does not exist, with every folder on the way passing,
+  is absent; anything else at that name, or any fault on the way, is a refusal,
+  so a damaged stamp is neither present nor absent.
+
+The errors name a member or a rule and never a value or a path of the file.
+
+## The lock
+
+The starter and the prepare mode open `lead.lock` read-only through the rule
+above and take an exclusive, non-blocking `flock` on it. They hold it until they
+exit, so for the whole life of the lead. A lock that is held is `workspace-busy`.
+Only root and the project's workload group can open it, so another project's
+account cannot hold it.
+
+## The stamp
+
+Root writes `lead.provisioned` last, after everything else is in place. A managed
+start requires it and makes nothing: it never makes a folder or a mount point.
+The prepare mode (`ataniq-probe --managed-prepare --inputs INPUTS`, run as the
+workload user in the workspace) refuses when the stamp exists. A workspace that
+lost its folders is refused, and making them again is root's deliberate act,
+after root removed the stamp.
+
+The prepare mode's argument vector is four arguments, pinned by
+`internal/managedprovision/testdata/prepare-argv.golden`, one per line:
+
+```
+@PROBE@
+--managed-prepare
+--inputs
+@INPUTS@
+```
+
+A kit fills `@PROBE@` with the inputs file's `executables.probe` and `@INPUTS@`
+with the path of the inputs file.
+
+## Who makes the files, and in what order
+
+Root makes everything once per project and role. The steps are, in order:
+
+1. The workspace folder (workload user, 0700) with `state/` and `run/` in it, the
+   exchange mirror and the lead's own clone.
+2. The managed inputs file, the role's sources folder, the agent install and the
+   lock file.
+3. The prepare mode, as the workload user in the workspace: it takes the lock,
+   makes the lead's folders and the mount points, and runs the check step.
+4. The stamp, written last by root.
+
+Who types them is one rule on every host: the owner's hand, as root. On the
+scratch machine only, the lead's hand instead, each step logged, by the owner's
+ruling. A kit prints these steps and runs none of them.
+
+## The package
+
+`internal/managedprovision` is an untagged package that imports the standard
+library, `golang.org/x/sys/unix` and the two leaf packages
+`internal/leadsandbox/safefile` and `internal/leadrole`, whose own imports are
+the standard library and `golang.org/x/sys/unix`. It never imports the start
+sequence, which imports it. It starts no process and makes no socket. Its files
+are `format.go` (the format, `Decode`, `Encode`, `Draft`, `Digest` and the paths
+of the key), `read_linux.go` (the read rule, the lock and the stamp) and
+`folders_linux.go` (making a lead's folders by handle, extracted from the canary
+provisioning, which calls it unchanged).

@@ -1,0 +1,1 @@
+refused: /tmp can be written by its group or others (mode 1777)

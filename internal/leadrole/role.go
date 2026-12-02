@@ -219,6 +219,13 @@ func ShortAuthorityTag(authority string) (string, error) {
 	return authority[:authorityTagLen], nil
 }
 
+// AuthorityTagEnv is the name of the variable in the holder unit's launch
+// environment that carries the instance's public authority tag, the sixteen
+// digits [ShortAuthorityTag] returns. The daemon sets it and the holder reads
+// it. It is here so that the daemon and the holder name it from one package
+// that neither side's guard forbids.
+const AuthorityTagEnv = "ATANIQ_AUTHORITY_TAG"
+
 func (r Role) unitName() string {
 	const suffix = ".service"
 	switch r.kind {

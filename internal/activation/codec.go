@@ -77,7 +77,7 @@ func Encode(r Record) ([]byte, error) {
 		ReportDigest:   r.ReportDigest,
 		Providers:      nonNil(r.Providers),
 		SignedAt:       r.SignedAt,
-		Waiver:         r.Waiver,
+		Waiver:         r.Waiver.encoded(),
 	})
 	if err != nil {
 		return nil, invalid("record: not encodable")

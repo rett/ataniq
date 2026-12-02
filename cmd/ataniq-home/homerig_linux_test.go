@@ -208,16 +208,28 @@ func (r *homeRig) run(want int, args ...string) (string, string) {
 	return out.String(), diag.String()
 }
 
-func (r *homeRig) projectArgs(step, project string) []string {
-	return []string{"project", step, "--config", r.path, "--project", project, "--actor", "owner", "--authorization", "approval-" + project}
+func (r *homeRig) projectArgs(project string) []string {
+	return []string{"project", "enroll", "--config", r.path, "--project", project, "--actor", "owner", "--authorization", "approval-" + project}
 }
 
-// enrollProject runs the three steps of a project.
+// enrollProject enrolls a project with one command.
 func (r *homeRig) enrollProject(project string) {
 	r.t.Helper()
-	for _, step := range []string{"seed", "confirm", "open"} {
-		r.run(0, r.projectArgs(step, project)...)
+	r.run(0, r.projectArgs(project)...)
+}
+
+// enrollSteps runs one session over some of a project's steps, to leave it
+// part enrolled.
+func (r *homeRig) enrollSteps(project string, steps ...string) {
+	r.t.Helper()
+	cmd, ok := parseCommand(r.projectArgs(project))
+	c, err := loadConfig(r.path, fullPhase)
+	must(r.t, err)
+	if !ok {
+		r.t.Fatal("the project arguments do not parse")
 	}
+	var out, diag bytes.Buffer
+	must(r.t, projectSession(r.env(), cmd, c, steps, &out, &diag))
 }
 
 // acknowledge is the owner's slot-reclaim-ack at the witness: it lifts the

@@ -27,6 +27,7 @@ type FakeHandler struct {
 	subs   map[string]Subscription // by endpoint hash
 	order  []string
 	notify []int
+	kinds  []string
 	infos  int
 }
 
@@ -70,6 +71,18 @@ func (f *FakeHandler) Notify(ctx context.Context, n int) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.notify = append(f.notify, n)
+	return len(f.subs), nil
+}
+
+// Witness records kind and answers that it sent one push for each
+// subscription.
+func (f *FakeHandler) Witness(ctx context.Context, kind string) (int, error) {
+	if err := f.wait(ctx); err != nil {
+		return 0, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kinds = append(f.kinds, kind)
 	return len(f.subs), nil
 }
 
@@ -123,6 +136,13 @@ func (f *FakeHandler) Notified() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]int(nil), f.notify...)
+}
+
+// Witnessed returns the kinds witness was called with, in order.
+func (f *FakeHandler) Witnessed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.kinds...)
 }
 
 // Subscriptions returns the subscriptions kept, in the order they were made.

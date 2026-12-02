@@ -13,9 +13,10 @@
 // outside read and effect, with a real implementation, NewSystem, and a fake in
 // tests) and a [Launcher] (which starts the plan's argument vector and returns
 // the child). Its steps carry the harness's names (steps.go), and a step that
-// fails refuses the start with a *StepError that names it. The one step with no
-// harness name is hook-port, which is holder-only (hookstep.go): it runs only
-// when RunWith is given Options.HookPorts. The order is:
+// fails refuses the start with a *StepError that names it. The two steps with no
+// harness name are holder-only: hook-port (hookstep.go), which runs only when
+// RunWith is given Options.HookPorts, and release (release.go), which is
+// recorded skipped. The order is:
 //
 //	validate-config   the inputs, the profile's own checks, the host
 //	tool-versions     the tools' versions; a bubblewrap too old for --bind-fd
@@ -38,6 +39,7 @@
 //	stop              only after a failure: the child is stopped and reaped
 //	report-trailing   nothing followed the report line
 //	cleanup           the canary, the FIFO and its folder, the bound folder
+//	release           holder-only: the one release over the holder's seam; skipped, the scratch sequence has no release channel
 //
 // # The report FIFO
 //
@@ -94,6 +96,21 @@
 // that step, or at any later one, invalidates the port, once, before the child
 // is stopped and before the channel, the canary and the bound folder are
 // closed. A start that succeeds hands the port to the holder in Started.
+//
+// # The release
+//
+// The order that keeps an agent from running before it is allowed to is the
+// report, the outside checks, the judgement, the release, and only then the
+// agent's exec: once the agent is executed, stopping the child cannot undo it.
+// In this sequence the step launch starts the plan's first process, and with no
+// release descriptor in the plan the probe executes the agent right after its
+// report (scratch only). A holder that passes a release seam
+// (Options.Release) is therefore refused before any step, with
+// ErrNoReleaseChannel, and the step release is recorded skipped. The managed
+// half of the sequence carries the release on the gate connection and asks the
+// seam once, after its judgement. The build fills the seam: nothing in the
+// untagged build, the dev-local release in the dev build, the signed go after
+// the signed-go rows land.
 package sandboxstart
 
 import (
@@ -212,6 +229,11 @@ type Options struct {
 	// checked and the start is refused at outside-checks, unless the canary
 	// waiver of a build with the ataniq_canary tag excuses it.
 	Records assert.QualificationRecords
+	// Release is the release seam of release.go. The scratch sequence has no
+	// release channel, so a seam given to Run or RunWith refuses the start
+	// before any step with ErrNoReleaseChannel; the managed half of the
+	// sequence asks it. Without one the step release is recorded skipped.
+	Release Releaser
 }
 
 // RunWith is Run with the holder's options: see Run, and hookstep.go for the
@@ -222,6 +244,12 @@ func RunWith(ctx context.Context, in Inputs, sys System, launch Launcher, opts O
 	}
 	if launch == nil {
 		return Started{}, errors.New("sandboxstart: no launcher")
+	}
+	if opts.Release != nil {
+		// Before any step, with no effect: the plan gives the probe no release
+		// descriptor, so the agent would start right after the report, before
+		// any release (the immediate launch is scratch only).
+		return Started{}, fmt.Errorf("%w: refused before any step, the agent would start right after the report, before any release", ErrNoReleaseChannel)
 	}
 	if err := modeGate(in, sys); err != nil {
 		return Started{}, err
@@ -258,6 +286,7 @@ func (a *attempt) execute() (Started, error) {
 		{StepStop, func() string { return "the start succeeded: the child is the holder's to serve" }, nil},
 		{StepTrailing, nil, a.trailing},
 		{StepCleanup, nil, a.cleanup},
+		{StepRelease, func() string { return SkipNoRelease }, nil},
 	}
 	for _, s := range steps {
 		if s.skip != nil {

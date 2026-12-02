@@ -13,8 +13,9 @@ import (
 // allowedOwn lists, by name, the packages of this repository a non-test file
 // of the cockpit package may import. Its own subpackages: the session pane and
 // the replay, and the approvals pieces it places (the pager, the arrival
-// strip, the approvals view and the limit's screen), the leads view and the
-// pair-a-phone view. And what those pieces speak in: the card and the record,
+// strip, the approvals view and the limit's screen), the leads view, the
+// pair-a-phone view, and the desk's grid codec for the one text rule of the
+// dev launch band. And what those pieces speak in: the card and the record,
 // the limit's rules, the presence tracker, and the text escaping of
 // lead-written text. The sample backend and the daemon's client are not here:
 // they reach the console as values, handed over by the command.
@@ -27,6 +28,7 @@ var allowedOwn = map[string]bool{
 	"ataniq/internal/terminalconsole/limitview":     true,
 	"ataniq/internal/terminalconsole/leadctl":       true,
 	"ataniq/internal/terminalconsole/pairview":      true,
+	"ataniq/internal/terminalconsole/deskgrid":      true,
 	"ataniq/internal/approval/card":                 true,
 	"ataniq/internal/approval/record":               true,
 	"ataniq/internal/approval/presence":             true,
@@ -77,6 +79,7 @@ func TestImportGuardRules(t *testing.T) {
 		{"ataniq/internal/terminalconsole/approvals", false}, {"ataniq/internal/terminalconsole/limitview", false},
 		{"ataniq/internal/terminalconsole/leadctl", false}, {"ataniq/internal/terminalconsole/leadctl/other", true},
 		{"ataniq/internal/terminalconsole/pairview", false}, {"ataniq/internal/terminalconsole/pairview/other", true}, {"ataniq/internal/qr", true},
+		{"ataniq/internal/terminalconsole/deskgrid", false}, {"ataniq/internal/terminalconsole/deskgrid/other", true},
 		{"ataniq/internal/leadwire", true}, {"ataniq/internal/leadcontrol", true},
 		{"ataniq/internal/approval/card", false}, {"ataniq/internal/approval/record", false},
 		{"ataniq/internal/approval/presence", false}, {"ataniq/internal/approval/limits", false},

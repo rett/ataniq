@@ -144,6 +144,19 @@ func (v *ViewStream) Parent() ConnID { return v.parent }
 // Target returns the one target the stream carries.
 func (v *ViewStream) Target() string { return v.target }
 
+// Principal returns the principal that opened the stream: the one that the
+// gate resolved the token for, and the principal of its parent.
+func (v *ViewStream) Principal() Principal {
+	p, _ := v.cs.boundPrincipal()
+	return p
+}
+
+// Close ends the stream, as a failed Send does: its context ends and the peer
+// reads the end of the stream. ServeView calls it when it has nothing more to
+// send, so that a stream whose source ended does not stay open until the peer
+// closes it. It may be called more than once, from any goroutine.
+func (v *ViewStream) Close() { v.cs.closeNow(CloseEnded) }
+
 // ErrBadFrame is returned by [ViewStream.Send] for a frame that is not one
 // line within the response cap.
 var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within the response limit")
@@ -224,14 +237,31 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 	m, gate := cs.m, cs.m.gate
 	switch f.kind {
 	case KindControl:
-		if guardGate(func() error { return gate.OpenControl(ctx, p, cs.id) }) != nil {
-			return forbidden
-		}
-		cs.bind(p)
+		// Recorded unbound before the gate decides, so that End reaches the
+		// stream while the gate admits it (a desk lock may end the gate's
+		// record of it then). A refused stream is dropped, still unbound, and
+		// gets no OnClose. An admitted one is bound first, so that one End
+		// reached meanwhile is refused here and reported by OnClose, which
+		// releases the gate's record. No view opens under an unbound parent.
 		m.mu.Lock()
 		cs.kind = KindControl
 		m.controls[cs.id] = cs
 		m.mu.Unlock()
+		if guardGate(func() error { return gate.OpenControl(ctx, p, cs.id) }) != nil {
+			m.mu.Lock()
+			if m.controls[cs.id] == cs {
+				delete(m.controls, cs.id)
+			}
+			m.mu.Unlock()
+			return forbidden
+		}
+		cs.bind(p)
+		m.mu.Lock()
+		ending := cs.ending
+		m.mu.Unlock()
+		if ending {
+			return forbidden
+		}
 	case KindViewStream:
 		var grant ViewGrant
 		err := guardGate(func() (err error) {

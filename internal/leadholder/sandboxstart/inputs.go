@@ -16,11 +16,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadsandbox/profile"
 )
 
-// AuthorityTagEnv is the public authority tag in the holder unit's launch environment.
-const AuthorityTagEnv = "ATANIQ_AUTHORITY_TAG"
+// AuthorityTagEnv is the public authority tag in the holder unit's launch
+// environment. It is kept so the holder's callers keep their name; the name is
+// leadrole's.
+const AuthorityTagEnv = leadrole.AuthorityTagEnv
 
 // InputsVersion is the version of the inputs file's format.
 const InputsVersion = 1
