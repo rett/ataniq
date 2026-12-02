@@ -68,6 +68,8 @@ func projectCommand(env *managedEnv, cmd command, c config, out, diag io.Writer)
 // each step's event, advances the witness after each and yields the session
 // once, at the end, whatever happened. The first step that fails ends the
 // loop; running the command again finishes what the ledger does not hold yet.
+// openManaged runs the dev launch key check first, so a refused key ends the
+// command before any listener, witness call or signature.
 func projectSession(env *managedEnv, cmd command, c config, steps []string, out, diag io.Writer) (err error) {
 	s, err := managedPreflight(c, "project", true)
 	if err != nil {

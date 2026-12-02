@@ -28,14 +28,8 @@ func serveManaged(env *managedEnv, c config, out, diag io.Writer) error {
 		return err
 	}
 	defer s.close()
-	// Before any listener, witness call or store: the keys the home signs
-	// and trusts with are not production's (a dev launch build only).
-	if env.checkKeys != nil {
-		home := s.pairing.home.key.Public().(ed25519.PublicKey)
-		if err := env.checkKeys(keyIDs(home, s.binding.WitnessPin, s.pin.PublicKey)); err != nil {
-			return err
-		}
-	}
+	// The dev launch key check is the first step of openManaged, which
+	// runManaged calls: before any listener, witness call or store.
 	ctx, cancel := signal.NotifyContext(env.ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return runManaged(ctx, env, c, s, out, diag)
