@@ -380,7 +380,9 @@ printable ASCII, blanks included (a blank is printed quoted); a control byte, a
 newline, DEL or a byte over 127 is refused before the file is opened. `OUT`
 holds no blank either. The kit writes into, and prints, the physical path of
 `OUT` (its parent with every link resolved), so that the folder root later
-installs from is the folder the kit wrote.
+installs from is the folder the kit wrote; it refuses an `OUT` whose physical
+path holds a blank, a control byte, a newline, DEL or a byte over 127 (a link
+on the way can lead anywhere).
 
 ### The files
 
@@ -476,7 +478,8 @@ A refusal prints `refused: CODE DETAIL` and exits 2 before anything was made:
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
   folder is missing: the deploy kit's one-time steps come first;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
-  existing folder, outside the checkout;
+  existing folder, outside the checkout, or its physical path holds a blank or
+  a byte that is not printable ASCII;
 - `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical
   path or holds no `.devlaunch-kit-sample`, or `OUT` is not below it, or the
   physical path of `OUT` (a link on the way) is not below it.
@@ -736,7 +739,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
   `standin`: the rule of that argument or file;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
-  existing folder, outside the checkout;
+  existing folder, outside the checkout, or its physical path holds a blank or
+  a byte that is not printable ASCII;
 - `production-host`: a production marker of `internal/hostlayout` is present
   (the first is named), the same list as the deploy kit's helper;
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
