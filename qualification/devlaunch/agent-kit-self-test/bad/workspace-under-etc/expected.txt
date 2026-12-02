@@ -1,0 +1,1 @@
+refused: workspace is a folder of the system or a person (never mounted, or the system's)

@@ -34,6 +34,10 @@ A second kit, `prepare.sh`, renders the dev launch configuration files the
 deploy kit does not write and prints the bring-up steps in order; its section
 is [The configuration kit](#the-configuration-kit).
 
+A third kit, `agent-kit.sh`, renders a managed lead's inputs file, its sources
+and a copy of the stand-in agent and prints the root steps that provision that
+lead; its section is [The agent kit](#the-agent-kit).
+
 ## Who runs what
 
 - `deploy.sh --run HOST` is the lead's to run, on the scratch machine only,
@@ -417,3 +421,200 @@ DevLaunchKit` after doctor, with the five readers' own tests
 (`-run TestDevKitGolden` in `cmd/ataniqd`, `cmd/ataniq-home`, `cmd/ataniq-desk`,
 `internal/launcher` and `internal/clientapi`) holding the goldens to the code
 that reads them on the host.
+
+## The agent kit
+
+`agent-kit.sh` provisions the first managed lead of a project on the scratch
+machine with the stand-in as its agent (N7 4.1, 4.3 and 4.4). For one project
+it renders root's managed inputs file, its sources and a copy of the stand-in
+into a new folder, and prints the root steps that put them in place, with the
+workspace and the lead's clone before them and the prepare mode and the stamp
+after. It runs none of those steps. It never runs as root, never runs `git`,
+`runuser`, `install`, `chown`, the prepare mode, the stand-in, pasta or
+bubblewrap, never starts, enables or reloads a unit, and runs no file of the
+dev executable folder. It does not touch the deploy kit's root helper, the
+deploy kit's executables or the dev executable folder: the agent's copy lives
+below `/usr/lib/ataniq-devlaunch-agents`, outside `/usr/lib/ataniq-devlaunch`.
+Every start still needs the seat decision.
+
+It takes what it renders from the configuration kit's `projects` file, the
+stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
+or the file `--standin` names), the arguments below and its own constants (the
+runtime and its tested version, the never-mounted list `/home` and `/root`, the
+guard hook, and the profile digest of the golden, which a test of
+`internal/leadholder/sandboxstart` holds to what the holder computes). The
+inputs file is a version 2 file that carries root's words for the start card
+(owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
+build, the permission mode `none`, the class `stand-in`, the three launch rules
+true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
+egress label `pasta, stated by root, not checked` and the budget `stand-in: no
+provider calls`. They are root's statement for the dev build, not checked
+values; `--revision` sets the definition's revision.
+
+### Modes and who runs each
+
+```
+agent-kit.sh --dry
+agent-kit.sh --self-test
+agent-kit.sh --self-test case DIR
+agent-kit.sh --self-test write ROOT OUT
+agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
+```
+
+- `--write` is the lead's to run, on the scratch machine only, never on the
+  authority host or the AI host (owner ruling O4 (a)). It refuses a host that
+  shows a production marker of `internal/hostlayout`, and one that lacks the
+  dev folders or the probe. Any other agent runs the kit only with `--dry` and
+  `--self-test`.
+- `--dry` prints the steps with placeholders and the file table; it reads only
+  `dev.names`, writes nothing and runs no program but `id`.
+- `--self-test` judges the sample set of `agent-kit-self-test/`, renders it,
+  compares every file with its golden byte for byte, and runs every case of
+  `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
+  anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
+  sample root, with the sample's arguments and the reserved provider host:
+  `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
+  lies below it. The Go tests reach the write code only this way.
+- With `--write`, in order and with nothing made before the last check passed:
+  the arguments and the projects file are judged first (a refusal there reads
+  nothing of the host); then `OUT`; then the host; then `OUT` is made (mode
+  0700), the stand-in is copied into it (mode 0600) and hashed there, and the
+  files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of the
+  table below) and `STEPS` are written, each mode 0600.
+
+### The arguments
+
+Each option at most once, each with a value; an unknown option or a missing
+required one is `refused: usage`. A refusal names the option and the rule,
+never the value. Every path the kit puts in a printed command or in the
+inputs is an absolute clean path of letters, digits and `. _ + - /`.
+
+- `--projects FILE`: the configuration kit's rendered `projects` file, at most
+  8 KiB of printable ASCII and LF, every line ending in LF (no CR, no tab). A
+  line is empty, a comment, or the seven members `project`, `holder`,
+  `workload`, `workspace`, `memory`, `swap`, `tasks` in that order, one blank
+  apart (the grammar of the launcher's reader). The kit takes the line whose
+  `project=` is `--project`'s value; the workload user is the layout's prefix
+  and two digits from 01 to 99, and its ids are canonical decimals from 1 to
+  60999.
+- `--project NAME`: 1 to 63 bytes of lower-case letters, digits and hyphens,
+  starting with a letter, not ending with a hyphen.
+- The workspace (from that line) is at most 96 bytes (the start card's limit)
+  and is not `/` or equal to or below `/home`, `/root`, `/usr`, `/etc`,
+  `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/var/tmp` or `/boot`.
+- `--upstream PATH`: the disposable mirror project the mirror is cloned from
+  (owner ruling Q5 (a)), readable by the workload user, not in the workspace.
+- `--branch NAME` (default `develop`): 1 to 64 bytes of letters, digits and
+  `. _ / -`, not starting with `-`, `/` or `.`, with no `..` or `//`, not
+  ending with `/` or `.lock`.
+- `--provider-host NAME` (required, no default): a lower-case host name of at
+  least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
+  most 253 bytes, no trailing dot, the last label not all digits. The stand-in
+  sends nothing to it; the start makes one name lookup of it. With `--write` a
+  name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
+  refused (`provider-host`); the goldens and the self-test keep one under
+  `.invalid`.
+- `--revision N` (default `1`): the card's `definition.revision`, a canonical
+  unsigned decimal that fits 64 bits.
+- `--pasta PATH` (default `/usr/bin/pasta`) and `--bwrap PATH` (default
+  `/usr/bin/bwrap`, a regular file, not a link). `--pasta` usually leads to
+  passt, which runs as pasta only under that name, so the `agent` step
+  installs a copy of the file it leads to as `tools/pasta` below the agents
+  folder and the inputs name the copy; an update of passt does not reach the
+  copy until the kit runs again.
+- `--standin PATH` (default `build/canary/ataniq-canary-standin` of the
+  checkout): a regular, non-empty file, not a link. The kit hashes the copy it
+  makes in `OUT`, so the hashed file is the file the step installs.
+
+### The files
+
+Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
+`OUT` is mode 0700; the destinations, owners and modes below are those the
+steps install them with. The kit installs none of them. `lead.json` is the
+canonical form `managedprovision` writes and `sandboxstart` judges: one line,
+version 2, the inner inputs with `canary` false, and the `card` member last.
+
+| File | Destination | Owner, mode |
+|---|---|---|
+| `lead.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.json` | `root:root` 0644 |
+| `managed-settings.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/managed-settings.json` | `root:root` 0644 |
+| `instructions.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/instructions.md` | `root:root` 0644 |
+| `git-identity.config` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/git-identity/config` | `root:root` 0644 |
+| `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-standin/guard-hook` | `root:root` 0555 |
+| `ataniq-canary-standin` | `/usr/lib/ataniq-devlaunch-agents/standin/ataniq-canary-standin` | `root:root` 0555 |
+
+The steps also make, and the kit does not render: the folders of the sandbox
+inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
+`lead.d/skills`, `lead.d/assignment` and `lead.d/projection`), the agents
+folder with `standin`, `qargi-standin` and `tools` (all `root:root` 0755),
+`tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
+user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,
+empty). `OUT` holds no secret but a copy of the stand-in, and it stays out of
+the repository: the kit refuses an `OUT` that lies in its checkout, that
+exists, or whose parent is not an existing folder. The inputs and their
+sources are public on the host (N7 4.1).
+
+### The steps
+
+The steps print as `step ID (WHO): TEXT`, each command on its own line after
+it. Who types the `root, lead` steps (owner ruling O4 (a)): on the scratch
+machine they are the lead's, each logged; on every other host they are the
+owner's hand, as root. The prepare mode is one of those steps: it runs as the
+workload user, in the workspace, and outside those printed steps no agent runs
+the prepare mode on a host. The stamp is the last write, only after the prepare
+step exited 0, and a later re-provision starts by root removing it.
+
+| Step | Who | Text names |
+|---|---|---|
+| `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, `make canary-build` |
+| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and `state`, `run`, `state/mirrors`, `state/leads`, `state/leads/lead` |
+| `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
+| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox |
+| `agent` | root, lead | the agents folder, the stand-in, the guard hook and the pasta copy, root-owned and read-only |
+| `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
+| `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
+| `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
+| `stamp` | root, lead | the stamp `lead.provisioned` |
+| `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
+
+The command that runs as the workload user starts with `runuser -u WORKLOAD --
+env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1
+GIT_CONFIG_GLOBAL=/dev/null sh -c 'umask 077 && cd -- "$0" && exec "$@"'
+WORKSPACE`; the prepare step's words after it are the four lines of
+`internal/managedprovision/testdata/prepare-argv.golden`.
+
+### Refusals and exit codes
+
+A refusal prints `refused: CODE DETAIL` before anything was made:
+
+- `root`: the user id is 0, or cannot be told;
+- `names`: `dev.names` is missing a name, holds one twice or in a form the kit
+  refuses, its `MODE` is not `devlaunch`, or the agents folder is the dev
+  executable folder or lies below or above it;
+- `usage`: wrong arguments or a missing required one;
+- `projects`: a rule of the projects file, or the project twice in it;
+- `project`: the project's name, or the project is not in the file;
+- `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
+  `standin`: the rule of that argument or file;
+- `out`: `OUT` is not an absolute clean path that does not exist, in an
+  existing folder, outside the checkout;
+- `production-host`: a production marker of `internal/hostlayout` is present
+  (the first is named), the same list as the deploy kit's helper;
+- `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
+  folder is missing: the deploy kit's one-time steps come first;
+- `no-probe`: the probe is not a regular file in the dev executable folder;
+- `provisioned`: the lead has its stamp; removing it is root's deliberate act;
+- `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical
+  path or holds no `.devlaunch-agent-kit-sample`, or `OUT` is not below it.
+
+Exit codes:
+
+- 0: done; the self-test: all its checks passed;
+- 1: the self-test failed (`FAIL CASE: WHY`), or a write failed after `OUT` was
+  made (`failed: DETAIL`; `OUT` is kept as evidence);
+- 2: refused before anything was made, or usage.
+
+The targeted check of the kit is `sh scripts/go-tool.sh test ./tests/ -run
+DevLaunchAgentKit` after doctor, with the golden's own tests in
+`internal/managedprovision` and `internal/leadholder/sandboxstart` (`-run
+TestAgentKitGolden`) holding it to the code that reads root's file on the host.
