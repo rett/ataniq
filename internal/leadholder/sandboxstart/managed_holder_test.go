@@ -249,6 +249,30 @@ func TestManagedHolderStart(t *testing.T) {
 		r.refusedWith(err, wire.StartGateNoise, false)
 		r.notReleased()
 	})
+	t.Run("GateEndBeforeTheWriteIsNoise", func(t *testing.T) {
+		// The inside probe shuts its sending side (and keeps reading) after
+		// the holder's last checks and before its release write: the read
+		// completed before the mark, so its end is not the gate's end after
+		// the release, however the wait after the write finds it.
+		r := newHRig(t)
+		r.hcfg.seams.beforeWrite = func(gateDone <-chan struct{}) {
+			r.gatePeer.CloseWrite()
+			if !within(gateDone) {
+				t.Error("the gate reader did not end")
+			}
+		}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateNoise, true)
+		if r.rel.asks != 1 || len(r.frame) == 0 {
+			t.Errorf("%d asks, frame %q", r.rel.asks, r.frame)
+		}
+		if slices.Contains(r.phases(), wire.StartReleased) {
+			t.Errorf("released was set: %v", r.phases())
+		}
+		if !strings.Contains(err.Error(), "before the release") {
+			t.Errorf("the refusal's words: %s", err)
+		}
+	})
 	t.Run("GateReadErrorBeforeReleaseZeroReleases", func(t *testing.T) {
 		r := newHRig(t)
 		r.status.hold()
