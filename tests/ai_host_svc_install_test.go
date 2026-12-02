@@ -258,6 +258,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("RunRefusesUntrustedFiles", svcInstallRunRefusesUntrusted)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("AgentRule", svcInstallAgentRule)
+	t.Run("LeadRuleOnTheScratchMachine", svcInstallLeadRule)
 	t.Run("GuidesNameTheKit", svcInstallGuides)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
 	t.Run("ShellSyntax", svcInstallShellSyntax)
@@ -2249,34 +2250,48 @@ func svcInstallSource(t *testing.T) {
 
 // --- the agent rule and the guides ------------------------------------------------------
 
-// The agent instruction files name the kit, say who runs it and how, and name
-// the targeted check; AGENTS.md links the guide; the line of the kit names no
-// other kit's script.
+// The agent instruction files name the kit on one line each, and that line says
+// who runs it and how: the owner with the release names, the lead on the
+// scratch machine with the dev names, every other agent only --dry and
+// --self-test. The check is on the line, not on the file: other kits' lines
+// rightly say "an agent runs it only with". AGENTS.md links the guide; the
+// line of the kit names no other kit's script.
 func svcInstallAgentRule(t *testing.T) {
 	for _, name := range aiHostInstructionFiles() {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := string(data)
+		var lines []string
+		for _, l := range strings.Split(string(data), "\n") {
+			if strings.Contains(l, "svc-users/install.sh") {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) != 1 {
+			t.Errorf("%s: %d lines name the install kit, want 1", name, len(lines))
+			continue
+		}
+		line := lines[0]
 		for _, want := range []string{
 			"`deploy/ai-host/svc-users/install.sh`",
-			"run only by the owner's hand",
-			"an agent runs it only with `--dry` or `--self-test`, never with `--run`",
+			"the release names file its `--run` is run only by the owner's hand, as root",
+			"the dev names file its `--run` is the lead's to run, as root, on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
+			"every other `--run` is the owner's",
+			"other agent runs it only with `--dry` or `--self-test`, never with `--run`",
 			"never starts, stops, enables or reloads a unit",
 			"`sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall`",
 		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: the line of the install kit does not say: %s", name, want)
 			}
 		}
-		for _, l := range strings.Split(text, "\n") {
-			if strings.Contains(l, "svc-users/install.sh") {
-				for _, other := range []string{"ap14-level1", "svc-users.sh", "desk-kit.sh"} {
-					if strings.Contains(l, other) {
-						t.Errorf("%s: the line of the install kit names %s", name, other)
-					}
-				}
+		for _, refused := range []string{
+			"it is run only by the owner's hand", "an agent runs it only with", "never by an agent",
+			"prepare.sh", "deploy.sh", "witness", "ap14-level1", "svc-users.sh", "desk-kit.sh",
+		} {
+			if strings.Contains(line, refused) {
+				t.Errorf("%s: the line of the install kit holds %q", name, refused)
 			}
 		}
 	}
@@ -2287,6 +2302,111 @@ func svcInstallAgentRule(t *testing.T) {
 	if !strings.Contains(string(agents), "(deploy/ai-host/svc-users/INSTALL.md)") {
 		t.Error("AGENTS.md does not link the kit's guide")
 	}
+}
+
+// svcInstallFlatSection returns the lines of the "## TITLE" section of a
+// Markdown file, up to the next "## " heading, with every run of blanks
+// (newlines included) as one blank. An empty title returns the whole file.
+func svcInstallFlatSection(t *testing.T, path, title string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if title != "" {
+		var keep []string
+		in := false
+		for _, l := range strings.Split(text, "\n") {
+			switch {
+			case l == "## "+title:
+				in = true
+			case in && strings.HasPrefix(l, "## "):
+				in = false
+			case in:
+				keep = append(keep, l)
+			}
+		}
+		if len(keep) == 0 {
+			t.Fatalf("%s has no section %q", path, title)
+		}
+		text = strings.Join(keep, "\n")
+	}
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// The owner's rulings of 2026-12-01 give the lead the install kit's --run with
+// the dev names file on the scratch machine; the guide, the refusal, the
+// runbook and the configuration kit's README say it, and nothing says the
+// owner alone runs every --run.
+func svcInstallLeadRule(t *testing.T) {
+	need := func(where, text string, phrases ...string) {
+		t.Helper()
+		for _, p := range phrases {
+			if !strings.Contains(text, p) {
+				t.Errorf("%s does not say: %s", where, p)
+			}
+		}
+	}
+	refuse := func(where, text string, phrases ...string) {
+		t.Helper()
+		for _, p := range phrases {
+			if strings.Contains(text, p) {
+				t.Errorf("%s still says: %s", where, p)
+			}
+		}
+	}
+	need(svcInstallGuide+", For agents", svcInstallFlatSection(t, svcInstallGuide, "For agents"),
+		"`--run` with the release names file is the owner's alone, by hand, as root.",
+		"`--run` with the dev names file is the lead's to run, as root, on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
+		"Every other `--run` is the owner's.",
+		"Any other agent never runs `--run`.",
+		"the dev witness's keys stay the owner's",
+		"`--self-test`",
+		"`sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall`")
+	need(svcInstallGuide+", Before you start", svcInstallFlatSection(t, svcInstallGuide, "Before you start"),
+		"On the scratch machine the lead types these steps")
+	refuse(svcInstallGuide, svcInstallFlatSection(t, svcInstallGuide, ""), "Agents never run `--run`")
+
+	runbooks, err := os.ReadFile(filepath.Join(root(t), "docs/runbooks.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const heading = "\n## 7. Install the managed layout\n"
+	rest := string(runbooks)
+	i := strings.Index(rest, heading)
+	if i < 0 {
+		t.Fatal("docs/runbooks.md has no section 7. Install the managed layout")
+	}
+	rest = rest[i+len(heading):]
+	if j := strings.Index(rest, "\n## "); j >= 0 {
+		rest = rest[:j]
+	}
+	section := strings.Join(strings.Fields(rest), " ")
+	need("docs/runbooks.md, section 7", section,
+		"on the scratch machine the lead runs `--run` with the dev names file, each run logged",
+		"any other agent runs it only with `--dry` or `--self-test`")
+	refuse("docs/runbooks.md, section 7", section, "An agent runs it only with")
+
+	// The refusal: a copy of the script that sees a user who is not root, run
+	// with a names file that is not there, is refused before anything else.
+	names := filepath.Join(t.TempDir(), "no-such-folder", "dev.names")
+	out, code := svcInstallRunIn(t, svcInstallWithUid(t, "1000"), "--run", "--names", names, "--phase", "base")
+	if code != 2 {
+		t.Errorf("--run as a user who is not root: exit %d, want 2\n%s", code, out)
+	}
+	need("the refusal", out, "--run runs as root: the owner's, or the lead's on the scratch machine with the dev names file; any other agent runs only --dry and --self-test")
+	refuse("the refusal", out, "it is the owner's, at sitting S5", "step ")
+	script, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(svcInstallScript, string(script), "root only, the owner's.")
+
+	need("qualification/devlaunch/README.md", svcInstallFlatSection(t, "qualification/devlaunch/README.md", ""),
+		"among them the phases of `install.sh` with the dev names file, as the install kit's own instruction line says")
+	refuse("qualification/devlaunch/README.md", svcInstallFlatSection(t, "qualification/devlaunch/README.md", ""),
+		"is not changed by this kit")
 }
 
 // The guide names every phase, the modes, --confirm, the names files and the

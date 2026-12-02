@@ -64,9 +64,12 @@ Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
   agents do not use (for example `git show
   COMMIT:deploy/ai-host/svc-users/install.sh | sha256sum` on the laptop, and the
   same for the names file), typed by hand: they must be equal. On the scratch
-  machine install `dev.names` instead. Run only that copy, with `/bin/sh`. Every
-  other input of `--run` (the instance file, the projects file, the release
-  folder and its files) must be root's own in the same way.
+  machine install `dev.names` instead. On the scratch machine the lead types
+  these steps: it takes the two hashes of the reviewed commit it deployed from
+  its own checkout (`git show COMMIT:PATH | sha256sum`) and logs both. Run only
+  that copy, with `/bin/sh`. Every other input of `--run` (the instance file,
+  the projects file, the release folder and its files) must be root's own in
+  the same way.
 - **Read a plan before you apply it.** Every phase works in two runs:
 
   ```sh
@@ -197,9 +200,23 @@ text, as root.
 
 ## For agents
 
-Agents never run `--run`. They run only `--dry`, which reads the names file and
-the files named on its command line and changes nothing, and `--self-test`
-(`sh deploy/ai-host/svc-users/install.sh --self-test`), which runs
+`--run` with the release names file is the owner's alone, by hand, as root.
+
+On the scratch machine, `--run` with the dev names file is the lead's to run, as
+root, on the scratch machine only, never on the authority host or the AI host
+and never with the release names file, each run logged, by the owner's rulings
+of 2026-12-01. This covers the phases base, instance, project and files (phase
+trust is refused under the dev names), in the order and with the who of the
+steps of the dev configuration kit (`qualification/devlaunch/README.md`, "The
+steps"). Under the dev names the kit refuses a host with a production marker,
+and under the release names a host that holds the dev folder. On the scratch
+machine the steps under `== by hand, for the owner` are typed as that kit's
+steps say; the waiver, the production pins file, seat pairing, teardown and the
+dev witness's keys stay the owner's. Every other `--run` is the owner's.
+
+Any other agent never runs `--run`. It runs only `--dry`, which reads the names
+file and the files named on its command line and changes nothing, and
+`--self-test` (`sh deploy/ai-host/svc-users/install.sh --self-test`), which runs
 unprivileged, compares every file the kit renders, for both names files and the
 sample instance, with the goldens in `install-self-test/golden/`, runs the
 names parser on each case of `install-self-test/names-bad/`, reads only the

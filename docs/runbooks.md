@@ -682,4 +682,7 @@ before it, and a new run sees them as `already`.
 
 What it never does: it never starts, stops, enables or reloads a unit, never
 runs an executable of the managed path, and never touches sshd, polkit, sudoers
-or the desk's own files. An agent runs it only with `--dry` or `--self-test`.
+or the desk's own files. With the release names its `--run` is the owner's; on
+the scratch machine the lead runs `--run` with the dev names file, each run
+logged (INSTALL.md, "For agents"), and any other agent runs it only with
+`--dry` or `--self-test`.

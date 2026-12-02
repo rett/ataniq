@@ -348,10 +348,10 @@ whose parent is not an existing folder.
 
 The steps print as `step ID (WHO): TEXT`. By the owner's rulings, the waiver,
 the production pins file, seat pairing and teardown are the owner's, and so are
-the dev witness's keys. On the scratch machine the lead types every other root step of the
-bring-up (`root, lead`), each logged to the drafts, among them the phases of
-`install.sh`: the owner's ruling gives them to the lead there, and the install
-kit's own instruction line is not changed by this kit.
+the dev witness's keys. On the scratch machine the lead types every other root
+step of the bring-up (`root, lead`), each logged to the drafts, among them the
+phases of `install.sh` with the dev names file, as the install kit's own
+instruction line says.
 
 | Step | Who | Text names |
 |---|---|---|

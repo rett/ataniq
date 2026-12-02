@@ -1684,7 +1684,7 @@ func devLaunchKitAgentRule(t *testing.T) {
 		"`qualification/devlaunch/prepare.sh`",
 		"its `--write` is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
 		"any other agent runs it only with `--dry` or `--self-test`",
-		"the waiver, the production pins file, seat pairing and teardown stay the owner's",
+		"the waiver, the production pins file, seat pairing and teardown stay the owner's, and so do the dev witness's keys",
 		"the targeted check is `sh scripts/go-tool.sh test ./tests/ -run DevLaunchKit` after doctor",
 		"every start still needs the seat decision",
 	}
