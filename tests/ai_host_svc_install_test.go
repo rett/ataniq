@@ -11,6 +11,7 @@ package tests
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -247,6 +248,10 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
 	t.Run("NoStartInDry", svcInstallNoStartInDry)
 	t.Run("DryRefusesBadArguments", svcInstallDryRefusesBadArguments)
+	t.Run("DevTrustPhaseRefused", svcInstallDevTrustRefused)
+	t.Run("InstanceFileChecks", svcInstallInstanceFileChecks)
+	t.Run("ProjectsFileChecks", svcInstallProjectsFileChecks)
+	t.Run("TrustPhaseChecksManifest", svcInstallTrustManifest)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("AgentRule", svcInstallAgentRule)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
@@ -1160,6 +1165,65 @@ func svcInstallShell() string {
 	return "/bin/false"
 }
 
+// svcInstallModeInput returns a good input text of the release names (the
+// instance or the projects file) with the names of another mode.
+func svcInstallModeInput(text string, v map[string]string) string {
+	return strings.NewReplacer("/system.slice/ataniqd.service", "/system.slice/"+v["DAEMON_UNIT"],
+		"ataniq-h01:", v["HOLDER_PREFIX"]+"01:", "ataniq-w01:", v["WORKLOAD_PREFIX"]+"01:").Replace(text)
+}
+
+// svcInstallInputs writes a good instance file and projects file for the
+// names of v, and a good release folder, and returns their paths.
+func svcInstallInputs(t *testing.T, v map[string]string) (inst, projects, release string) {
+	t.Helper()
+	dir := t.TempDir()
+	inst = filepath.Join(dir, "instance.conf")
+	projects = filepath.Join(dir, "projects")
+	release = filepath.Join(dir, "release")
+	svcInstallWrite(t, inst, svcInstallModeInput(svcInstallGoodInstance, v))
+	svcInstallWrite(t, projects, svcInstallModeInput(svcInstallGoodProjects, v))
+	if err := os.Mkdir(release, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svcInstallWrite(t, filepath.Join(release, "MANIFEST"), svcInstallRelease(t, release))
+	return inst, projects, release
+}
+
+func svcInstallWrite(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// svcInstallExes are the release executables in the manifest order.
+var svcInstallExes = []string{"ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-home", "ataniq-probe", "ataniq-hook", "ataniq-desk"}
+
+// svcInstallRelease writes the seven files of a release into dir and returns
+// the text of its MANIFEST.
+func svcInstallRelease(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	for _, n := range svcInstallExes {
+		data := "sample bytes of " + n + "\n"
+		svcInstallWrite(t, filepath.Join(dir, n), data)
+		fmt.Fprintf(&b, "%s  %s\n", svcUsersSha(data), n)
+	}
+	return b.String()
+}
+
+const (
+	svcInstallGoodInstance = "authority 0123456789abcdef0011223344556677889900aabbccddeeff00112233445566\n" +
+		"incarnation 00112233445566778899aabbccddeeff\n" +
+		"log-id 1\n" +
+		"home-key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleKeyTextOnlyForTheTestsXXXXXXXXXXXX\n" +
+		"daemon-uid 989\n" +
+		"daemon-gid 989\n" +
+		"daemon-cgroup /system.slice/ataniqd.service\n"
+	svcInstallGoodProjects = "# project lines\n" +
+		"project=sample holder=ataniq-h01:988:988 workload=ataniq-w01:987:987 workspace=/srv/sample memory=1073741824 swap=0 tasks=512\n"
+)
+
 // svcInstallWantSteps returns the step IDs, targets and run lines of a phase,
 // from a names file's values ("" run for a step with none).
 func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
@@ -1247,9 +1311,14 @@ func svcInstallPhaseArgs(phase, inst, projects, release string) []string {
 func svcInstallDryPrintsEveryStep(t *testing.T) {
 	for _, m := range svcInstallModes {
 		v := svcInstallValues(t, m.names)
+		inst, projects, release := svcInstallInputs(t, v)
 		names := svcInstallNames(t, m.names)
-		for _, phase := range []string{"base", "project", "instance"} {
-			args := svcInstallPhaseArgs(phase, "", "", "")
+		phases := []string{"base", "project", "instance", "files", "trust"}
+		if m.golden == "dev" {
+			phases = phases[:4]
+		}
+		for _, phase := range phases {
+			args := svcInstallPhaseArgs(phase, inst, projects, release)
 			out := svcInstallDry(t, names, args...)
 			if again := svcInstallDry(t, names, args...); again != out {
 				t.Errorf("%s %s: two runs print different bytes", m.names, phase)
@@ -1261,7 +1330,17 @@ func svcInstallDryPrintsEveryStep(t *testing.T) {
 			if len(p.after) == 0 || p.after[0] != "== by hand, for the owner" {
 				t.Errorf("%s %s: no owner's steps after the digest: %q", m.names, phase, p.after)
 			}
-			want := svcInstallWantSteps(v, phase)
+			var want [][3]string
+			if phase == "trust" {
+				want = append(want, [3]string{"trust.manifest", release + "/MANIFEST", ""})
+				for _, n := range svcInstallExes {
+					want = append(want, [3]string{"trust.exe." + n, v["LIB_DIR"] + "/" + n,
+						"install -o root -g root -m 0755 " + release + "/" + n + " " + v["LIB_DIR"] + "/" + n})
+				}
+				want = append(want, [3]string{"trust.file.digests", v["LAUNCHER_DIGESTS"], ""})
+			} else {
+				want = svcInstallWantSteps(v, phase)
+			}
 			if len(p.steps) != len(want) {
 				t.Errorf("%s %s: steps %q, want %d steps", m.names, phase, p.ids(), len(want))
 				continue
@@ -1295,6 +1374,19 @@ func svcInstallDryPrintsEveryStep(t *testing.T) {
 					}
 				}
 			}
+			files := p.files()
+			switch phase {
+			case "files":
+				if files[v["LAUNCHER_INSTANCES"]+"/"+svcUsersInst+".conf"] != svcInstallModeInput(svcInstallGoodInstance, v) ||
+					files[v["LAUNCHER_PROJECTS"]] != svcInstallModeInput(svcInstallGoodProjects, v) {
+					t.Errorf("%s files: the file blocks are not the input files", m.names)
+				}
+			case "trust":
+				manifest, _ := os.ReadFile(filepath.Join(release, "MANIFEST"))
+				if files[v["LAUNCHER_DIGESTS"]] != string(manifest) {
+					t.Errorf("%s trust: the digests file is not MANIFEST", m.names)
+				}
+			}
 		}
 	}
 }
@@ -1305,8 +1397,12 @@ func svcInstallAllDry(t *testing.T) (outs, libs []string) {
 	t.Helper()
 	for _, m := range svcInstallModes {
 		v := svcInstallValues(t, m.names)
-		for _, phase := range []string{"base", "project", "instance"} {
-			outs = append(outs, svcInstallDry(t, svcInstallNames(t, m.names), svcInstallPhaseArgs(phase, "", "", "")...))
+		inst, projects, release := svcInstallInputs(t, v)
+		for _, phase := range []string{"base", "project", "instance", "files", "trust"} {
+			if phase == "trust" && m.golden == "dev" {
+				continue
+			}
+			outs = append(outs, svcInstallDry(t, svcInstallNames(t, m.names), svcInstallPhaseArgs(phase, inst, projects, release)...))
 			libs = append(libs, v["LIB_DIR"])
 		}
 	}
@@ -1375,6 +1471,166 @@ func svcInstallDryRefusesBadArguments(t *testing.T) {
 		out, code := svcInstallRun(t, args...)
 		if code != 2 || strings.Contains(out, "step ") {
 			t.Errorf("%q: exit %d\n%s", args, code, out)
+		}
+	}
+}
+
+// The trust phase is refused with the dev names, naming the deploy kit.
+func svcInstallDevTrustRefused(t *testing.T) {
+	_, _, release := svcInstallInputs(t, svcInstallValues(t, "release.names"))
+	out, code := svcInstallRun(t, "--dry", "--names", svcInstallNames(t, "dev.names"), "--phase", "trust", "--release", release)
+	if code != 2 || !strings.Contains(out, "deploy kit") || strings.Contains(out, "step ") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// svcInstallFilesDry runs --dry --phase files on one input file.
+func svcInstallFilesDry(t *testing.T, flag, path string) (string, int) {
+	t.Helper()
+	return svcInstallRun(t, "--dry", "--names", svcInstallNames(t, "release.names"), "--phase", "files", "--instance", svcUsersInst, flag, path)
+}
+
+// The instance file is checked as far as the kit can: a good one is the
+// plan's file block; each broken one is refused.
+func svcInstallInstanceFileChecks(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.conf")
+	svcInstallWrite(t, good, svcInstallGoodInstance)
+	out, code := svcInstallFilesDry(t, "--instance-file", good)
+	if code != 0 || svcInstallParse(t, out).files()["/etc/ataniq/launcher/instances/"+svcUsersInst+".conf"] != svcInstallGoodInstance {
+		t.Fatalf("a good instance file: exit %d\n%s", code, out)
+	}
+	replace := func(old, new string) string { return strings.Replace(svcInstallGoodInstance, old, new, 1) }
+	cases := map[string]string{
+		"missing key":         replace("log-id 1\n", ""),
+		"unknown key":         svcInstallGoodInstance + "extra 1\n",
+		"doubled key":         svcInstallGoodInstance + "log-id 2\n",
+		"other authority":     replace("authority 0123456789abcdef", "authority fedcba9876543210"),
+		"short authority":     replace("ff00112233445566\n", "ff\n"),
+		"other cgroup":        replace("/system.slice/ataniqd.service", "/system.slice/other.service"),
+		"empty":               "",
+		"no final LF":         strings.TrimSuffix(svcInstallGoodInstance, "\n"),
+		"CR":                  replace("log-id 1\n", "log-id 1\r\n"),
+		"NUL":                 replace("log-id 1", "log-id \x001"),
+		"line without blank":  svcInstallGoodInstance + "lonely\n",
+		"larger than 64 KiB":  svcInstallGoodInstance + "#" + strings.Repeat("x", 65536) + "\n",
+		"empty line in place": replace("log-id 1\n", "log-id 1\n\n"),
+	}
+	for name, data := range cases {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		svcInstallWrite(t, p, data)
+		if out, code := svcInstallFilesDry(t, "--instance-file", p); code != 2 || strings.Contains(out, "step ") {
+			t.Errorf("%s: exit %d\n%s", name, code, out)
+		}
+	}
+	link := filepath.Join(dir, "link.conf")
+	if err := os.Symlink(good, link); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := svcInstallFilesDry(t, "--instance-file", link); code != 2 || !strings.Contains(out, "link") {
+		t.Errorf("a link: exit %d\n%s", code, out)
+	}
+	blank := filepath.Join(dir, "a b.conf")
+	svcInstallWrite(t, blank, svcInstallGoodInstance)
+	if out, code := svcInstallFilesDry(t, "--instance-file", blank); code != 2 || strings.Contains(out, "step ") {
+		t.Errorf("a path with a blank: exit %d\n%s", code, out)
+	}
+}
+
+// The projects file: a good line and a file of one comment pass; each broken
+// one is refused.
+func svcInstallProjectsFileChecks(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{"good": svcInstallGoodProjects, "comment only": "# no project yet\n"} {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		svcInstallWrite(t, p, data)
+		out, code := svcInstallFilesDry(t, "--projects-file", p)
+		if code != 0 || svcInstallParse(t, out).files()["/etc/ataniq/launcher/projects"] != data {
+			t.Errorf("%s: exit %d\n%s", name, code, out)
+		}
+	}
+	line := strings.Split(svcInstallGoodProjects, "\n")[1]
+	cases := map[string]string{
+		"members out of order":  strings.Replace(line, "holder=ataniq-h01:988:988 workload=ataniq-w01:987:987", "workload=ataniq-w01:987:987 holder=ataniq-h01:988:988", 1) + "\n",
+		"holder of another":     strings.Replace(line, "holder=ataniq-h01", "holder=ataniq-x01", 1) + "\n",
+		"numbers differ":        strings.Replace(line, "workload=ataniq-w01", "workload=ataniq-w02", 1) + "\n",
+		"missing member":        strings.Replace(line, " swap=0", "", 1) + "\n",
+		"empty member":          strings.Replace(line, "swap=0", "swap=", 1) + "\n",
+		"ids not numbers":       strings.Replace(line, "ataniq-h01:988:988", "ataniq-h01:x:988", 1) + "\n",
+		"empty":                 "",
+		"no final LF":           line,
+		"CR":                    line + "\r\n",
+		"two blanks":            strings.Replace(line, " holder", "  holder", 1) + "\n",
+		"holder number 00":      strings.ReplaceAll(strings.ReplaceAll(line, "h01", "h00"), "w01", "w00") + "\n",
+		"holder without digits": strings.Replace(line, "ataniq-h01", "ataniq-h", 1) + "\n",
+	}
+	for name, data := range cases {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		svcInstallWrite(t, p, data)
+		if out, code := svcInstallFilesDry(t, "--projects-file", p); code != 2 || strings.Contains(out, "step ") {
+			t.Errorf("%s: exit %d\n%s", name, code, out)
+		}
+	}
+}
+
+// The trust phase plans the seven executables and the digests file from a
+// good release folder, and refuses a folder that is not one.
+func svcInstallTrustManifest(t *testing.T) {
+	names := svcInstallNames(t, "release.names")
+	dry := func(release string) (string, int) {
+		return svcInstallRun(t, "--dry", "--names", names, "--phase", "trust", "--release", release)
+	}
+	_, _, good := svcInstallInputs(t, svcInstallValues(t, "release.names"))
+	out, code := dry(good)
+	if code != 0 {
+		t.Fatalf("a good release: exit %d\n%s", code, out)
+	}
+	p := svcInstallParse(t, out)
+	n := 0
+	for _, s := range p.steps {
+		if strings.HasPrefix(s.id, "trust.exe.") {
+			n++
+			name := strings.TrimPrefix(s.id, "trust.exe.")
+			data, _ := os.ReadFile(filepath.Join(good, name))
+			if !slices.Contains(s.lines, "  sha256 "+svcUsersSha(string(data))) {
+				t.Errorf("%s does not print the SHA-256 of %s", s.id, name)
+			}
+		}
+	}
+	manifest, _ := os.ReadFile(filepath.Join(good, "MANIFEST"))
+	if n != 7 || p.files()["/etc/ataniq/launcher/digests"] != string(manifest) {
+		t.Errorf("%d trust.exe steps, digests %q", n, p.files()["/etc/ataniq/launcher/digests"])
+	}
+	for name, change := range map[string]func(dir string){
+		"hash mismatch": func(dir string) { svcInstallWrite(t, filepath.Join(dir, "ataniq-hook"), "other bytes\n") },
+		"missing file":  func(dir string) { os.Remove(filepath.Join(dir, "ataniq-probe")) },
+		"extra file":    func(dir string) { svcInstallWrite(t, filepath.Join(dir, "extra"), "x\n") },
+		"hidden extra":  func(dir string) { svcInstallWrite(t, filepath.Join(dir, ".extra"), "x\n") },
+		"out of order": func(dir string) {
+			m, _ := os.ReadFile(filepath.Join(dir, "MANIFEST"))
+			l := strings.Split(strings.TrimSuffix(string(m), "\n"), "\n")
+			l[0], l[1] = l[1], l[0]
+			svcInstallWrite(t, filepath.Join(dir, "MANIFEST"), strings.Join(l, "\n")+"\n")
+		},
+		"CRLF line": func(dir string) {
+			m, _ := os.ReadFile(filepath.Join(dir, "MANIFEST"))
+			svcInstallWrite(t, filepath.Join(dir, "MANIFEST"), strings.Replace(string(m), "\n", "\r\n", 1))
+		},
+		"eight lines": func(dir string) {
+			m, _ := os.ReadFile(filepath.Join(dir, "MANIFEST"))
+			svcInstallWrite(t, filepath.Join(dir, "MANIFEST"), string(m)+strings.Repeat("0", 64)+"  extra\n")
+		},
+		"a link": func(dir string) {
+			os.Remove(filepath.Join(dir, "ataniq-desk"))
+			if err := os.Symlink(filepath.Join(good, "ataniq-desk"), filepath.Join(dir, "ataniq-desk")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		_, _, release := svcInstallInputs(t, svcInstallValues(t, "release.names"))
+		change(release)
+		if out, code := dry(release); code != 2 || strings.Contains(out, "step ") {
+			t.Errorf("%s: exit %d\n%s", name, code, out)
 		}
 	}
 }

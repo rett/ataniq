@@ -9,6 +9,9 @@
 #   install.sh --dry --names FILE --phase base
 #   install.sh --dry --names FILE --phase project --number NN
 #   install.sh --dry --names FILE --phase instance --instance INST16
+#   install.sh --dry --names FILE --phase files --instance INST16
+#              [--instance-file FILE] [--projects-file FILE]
+#   install.sh --dry --names FILE --phase trust --release DIR
 #
 #   --self-test  unprivileged only (it refuses root). For both names files
 #                beside the kit, it renders every file of every phase for the
@@ -18,7 +21,8 @@
 #                phase. It reads only the kit's own files, in place, runs
 #                nothing on the host and writes nothing.
 #   --dry        any user. Prints the plan of one phase and its SHA-256. It
-#                reads only the names file and whether the login shells it chooses from exist, and
+#                reads only the names file, the files named on its command
+#                line and whether the login shells it chooses from exist, and
 #                changes nothing.
 #
 # The kit never starts, stops, restarts, enables, disables, masks or reloads a
@@ -71,6 +75,8 @@ TOOLS='groupadd useradd install systemd-tmpfiles sysctl getent stat sha256sum'
 # The instance the self-test renders, and the project number its plan uses.
 SAMPLE_INST=0123456789abcdef
 SAMPLE_NUMBER=01
+# The largest instance or projects file the kit reads.
+INPUT_MAX=65536
 
 # The two host rules the --run mode of a later change checks, as data in the dev deploy kit's relative form.
 # L_MARKERS is copied line for line from qualification/devlaunch/deploy-root.sh,
@@ -99,7 +105,9 @@ usage() {
   printf '%s\n' "usage: $ME --self-test" \
     "       $ME --dry --names FILE --phase base" \
     "       $ME --dry --names FILE --phase project --number NN" \
-    "       $ME --dry --names FILE --phase instance --instance INST16" >&2
+    "       $ME --dry --names FILE --phase instance --instance INST16" \
+    "       $ME --dry --names FILE --phase files --instance INST16 [--instance-file FILE] [--projects-file FILE]" \
+    "       $ME --dry --names FILE --phase trust --release DIR" >&2
   exit 2
 }
 
@@ -113,6 +121,9 @@ NAMES=
 PHASE=
 NUMBER=
 INST=
+INST_FILE=
+PROJ_FILE=
+RELEASE=
 SEEN=' '
 # once FLAG refuses a flag given twice.
 once() {
@@ -139,20 +150,36 @@ need() {
     esac
   done
 }
+# ok_path VALUE: an absolute clean path with no blank and none of the
+# characters the names grammar refuses.
+ok_path() {
+  case $1 in
+    / | */ | *//* | */./* | */../* | */. | */..) return 1 ;;
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in
+    *[!A-Za-z0-9!%+,./:@^_-]*) return 1 ;;
+  esac
+  [ ${#1} -le 1024 ]
+}
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test | --dry)
       once mode
       MODE_ARG=$1
       ;;
-    --names | --phase | --number | --instance)
+    --names | --phase | --number | --instance | --instance-file | --projects-file | --release)
       once "$1"
       [ $# -ge 2 ] || usage
       case $1 in
         --names) NAMES=$2 ;;
         --phase) PHASE=$2 ;;
         --number) NUMBER=$2 ;;
-        *) INST=$2 ;;
+        --instance) INST=$2 ;;
+        --instance-file) INST_FILE=$2 ;;
+        --projects-file) PROJ_FILE=$2 ;;
+        *) RELEASE=$2 ;;
       esac
       shift
       ;;
@@ -168,6 +195,12 @@ case $MODE_ARG in
       base) allow mode --names --phase ;;
       project) allow mode --names --phase --number && need --number ;;
       instance) allow mode --names --phase --instance && need --instance ;;
+      files)
+        allow mode --names --phase --instance --instance-file --projects-file
+        need --instance
+        [ -n "$INST_FILE$PROJ_FILE" ] || usage
+        ;;
+      trust) allow mode --names --phase --release && need --release ;;
       *) usage ;;
     esac
     ;;
@@ -182,6 +215,9 @@ case $INST in
   *[!0-9a-f]*) usage ;;
 esac
 [ -z "$INST" ] || [ ${#INST} -eq 16 ] || usage
+for _a in "$INST_FILE" "$PROJ_FILE" "$RELEASE"; do
+  [ -z "$_a" ] || ok_path "$_a" || refuse "--release, --instance-file and --projects-file take an absolute clean path with no blank and none of the characters the names grammar refuses"
+done
 
 # --- the names file --------------------------------------------------------------
 # The closed list of keys, in the order of the names files:
@@ -603,8 +639,160 @@ text_for() {
     instance.unit.desk-socket) r_desk_socket ;;
     instance.unit.admin-socket) r_admin_socket ;;
     instance.unit.daemon) r_daemon ;;
+    files.instance) T=$INST_TEXT ;;
+    files.projects) T=$PROJ_TEXT ;;
+    trust.file.digests) T=$MANIFEST_TEXT ;;
     *) refuse "no text for the step $1" ;;
   esac
+}
+
+# --- the inputs of the files and trust phases ----------------------------------------
+# prog_instance: the instance file, as far as the kit can cross-check it with
+# the host: lines KEY VALUE (split at the first blank), the seven keys of the
+# launcher each once, the authority 64 lower-case hex digits starting with the
+# instance, and the daemon's control group. Output: "ERR WHY", or the daemon's
+# ids as "UID V" and "GID V".
+prog_instance() {
+  PROG=
+  a 'BEGIN { nk = split("authority incarnation log-id home-key daemon-uid daemon-gid daemon-cgroup", ks, " "); for (i = 1; i <= nk; i++) known[ks[i]] = 1 }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a '{'
+  a '  sp = index($0, " ")'
+  a '  if (sp < 2) fail("line " NR " is not KEY VALUE")'
+  a '  k = substr($0, 1, sp - 1)'
+  a '  if (!(k in known)) fail("line " NR ": unknown key " k)'
+  a '  if (k in val) fail("line " NR ": key " k " appears twice")'
+  a '  val[k] = substr($0, sp + 1)'
+  a '}'
+  a 'END {'
+  a '  if (bad) exit'
+  a '  for (i = 1; i <= nk; i++) if (!(ks[i] in val)) { print "ERR no line " ks[i]; exit }'
+  a '  au = val["authority"]'
+  a '  if (length(au) != 64 || au ~ /[^0-9a-f]/ || substr(au, 1, 16) != inst) { print "ERR the authority is not 64 lower-case hex digits starting with the instance " inst; exit }'
+  a '  if (val["daemon-cgroup"] != cgroup) { print "ERR daemon-cgroup is not " cgroup; exit }'
+  a '  print "UID " val["daemon-uid"]'
+  a '  print "GID " val["daemon-gid"]'
+  a '}'
+}
+
+# prog_projects: the projects file: each line that is not empty or a comment
+# holds the seven members of a project in order, one blank apart, the holder
+# HOLDER_PREFIX NN:UID:GID and the workload WORKLOAD_PREFIX NN:UID:GID with one
+# NN. Output: "ERR WHY", or "ACCOUNT USER UID GID" for each holder and workload.
+prog_projects() {
+  PROG=
+  a 'BEGIN { split("project holder workload workspace memory swap tasks", mk, " ") }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a 'function acct(v, prefix, what,   f, n) {'
+  a '  if (split(v, f, ":") != 3) fail("line " NR ": the " what " is not USER:UID:GID")'
+  a '  n = substr(f[1], length(prefix) + 1)'
+  a '  if (substr(f[1], 1, length(prefix)) != prefix || n !~ /^[0-9][0-9]$/ || n == "00") fail("line " NR ": the " what " is not " prefix "NN")'
+  a '  if (f[2] !~ /^[0-9]+$/ || f[3] !~ /^[0-9]+$/) fail("line " NR ": the " what "'"'"'s ids are not numbers")'
+  a '  out[++no] = "ACCOUNT " f[1] " " f[2] " " f[3]'
+  a '  return n'
+  a '}'
+  a '$0 == "" || substr($0, 1, 1) == "#" { next }'
+  a '{'
+  a '  if (split($0, f, "[ ]") != 7) fail("line " NR ": not the seven members of a project, one blank apart")'
+  a '  for (i = 1; i <= 7; i++) if (index(f[i], mk[i] "=") != 1 || length(f[i]) == length(mk[i]) + 1) fail("line " NR ": member " i " is not " mk[i] "=VALUE in order")'
+  a '  h = acct(substr(f[2], 8), hp, "holder")'
+  a '  w = acct(substr(f[3], 10), wp, "workload")'
+  a '  if (h != w) fail("line " NR ": the holder and the workload have different numbers")'
+  a '}'
+  a 'END { if (bad) exit; for (i = 1; i <= no; i++) print out[i] }'
+}
+
+# read_files reads the instance and projects files named on the command line,
+# once: their bytes are the plan's text and the apply's.
+INST_TEXT=
+PROJ_TEXT=
+INST_IDS=
+PROJ_ACCOUNTS=
+read_files() {
+  if [ -n "$INST_FILE" ]; then
+    read_text 'the instance file' "$INST_FILE" "$INPUT_MAX" || refuse "$ERR"
+    INST_TEXT=$RB
+    prog_instance
+    INST_IDS=$(printf '%s' "$INST_TEXT" | awk -v inst="$INST" -v cgroup="$DAEMON_CGROUP" "$PROG") || refuse 'the instance file: the check failed'
+    case $INST_IDS in
+      "ERR "*) refuse "the instance file: ${INST_IDS#ERR }" ;;
+    esac
+  fi
+  if [ -n "$PROJ_FILE" ]; then
+    read_text 'the projects file' "$PROJ_FILE" "$INPUT_MAX" || refuse "$ERR"
+    PROJ_TEXT=$RB
+    prog_projects
+    PROJ_ACCOUNTS=$(printf '%s' "$PROJ_TEXT" | awk -v hp="$N_HOLDER_PREFIX" -v wp="$N_WORKLOAD_PREFIX" "$PROG") || refuse 'the projects file: the check failed'
+    case $PROJ_ACCOUNTS in
+      "ERR "*) refuse "the projects file: ${PROJ_ACCOUNTS#ERR }" ;;
+    esac
+  fi
+}
+
+# trust_gate refuses the trust phase with the dev names, before DIR is read:
+# on the scratch machine the dev deploy kit is the one writer of the dev
+# executables and their digests.
+trust_gate() {
+  ERR=
+  if [ "$N_MODE" != release ]; then
+    ERR="the dev trust root is the deploy kit's, qualification/devlaunch: phase trust takes the release names only"
+    return 1
+  fi
+}
+
+# prog_manifest: MANIFEST is exactly seven lines "HEX  NAME", HEX 64 lower-case
+# hex digits, in the order of the names (passed as exes). Output: "ERR WHY", or
+# "NAME HEX" per line.
+prog_manifest() {
+  PROG=
+  a 'BEGIN { ne = split(exes, ex, " ") }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a '{'
+  a '  if (NR > ne) fail("more than " ne " lines")'
+  a '  if (index($0, "  ") != 65 || substr($0, 1, 64) ~ /[^0-9a-f]/) fail("line " NR " is not 64 lower-case hex digits, two blanks and a name")'
+  a '  if (substr($0, 67) != ex[NR]) fail("line " NR " names " substr($0, 67) ", not " ex[NR])'
+  a '  out[NR] = ex[NR] " " substr($0, 1, 64)'
+  a '}'
+  a 'END { if (bad) exit; if (NR != ne) { print "ERR " NR " lines, not " ne; exit }; for (i = 1; i <= ne; i++) print out[i] }'
+}
+
+# read_release checks the release folder: MANIFEST (its bytes are the digests
+# file's text), exactly the seven files and MANIFEST in the folder, each a
+# regular file whose SHA-256 is its line's. It sets SUMS to "NAME HEX" lines.
+MANIFEST_TEXT=
+SUMS=
+read_release() {
+  if [ -L "$RELEASE" ] || [ ! -d "$RELEASE" ]; then
+    refuse "the release folder $RELEASE is not a folder"
+  fi
+  read_text 'the release manifest' "$RELEASE/MANIFEST" 4096 || refuse "$ERR"
+  MANIFEST_TEXT=$RB
+  prog_manifest
+  SUMS=$(printf '%s' "$MANIFEST_TEXT" | awk -v exes="$EXES" "$PROG") || refuse 'the release manifest: the check failed'
+  case $SUMS in
+    "ERR "*) refuse "the release manifest: ${SUMS#ERR }" ;;
+  esac
+  set +f
+  for _e in "$RELEASE"/* "$RELEASE"/.[!.]* "$RELEASE"/..?*; do
+    set -f
+    [ -e "$_e" ] || [ -L "$_e" ] || continue
+    case " MANIFEST $EXES " in
+      *" ${_e##*/} "*) ;;
+      *) refuse "the release folder holds ${_e##*/}, which is neither MANIFEST nor one of the seven executables" ;;
+    esac
+  done
+  set -f
+  _ifs=$IFS
+  IFS=$NL
+  for _l in $SUMS; do
+    _n=${_l%% *}
+    if [ -L "$RELEASE/$_n" ] || [ ! -f "$RELEASE/$_n" ]; then
+      refuse "the release folder has no regular file $_n"
+    fi
+    _h=$(sha256sum -- "$RELEASE/$_n") || refuse "the release file $_n: unreadable"
+    [ "${_h%% *}" = "${_l#* }" ] || refuse "the release file $_n: its SHA-256 is not its manifest line's"
+  done
+  IFS=$_ifs
 }
 
 # --- the plan --------------------------------------------------------------------
@@ -751,6 +939,32 @@ plan_instance() {
   fstep instance.unit.daemon "$UNIT_DIR/$N_DAEMON_UNIT" root root 0644
 }
 
+plan_files() {
+  [ -z "$INST_FILE" ] || fstep files.instance "$N_LAUNCHER_INSTANCES/$INST.conf" root root 0644
+  [ -z "$PROJ_FILE" ] || fstep files.projects "$N_LAUNCHER_PROJECTS" root root 0644
+  cstep files.traverse folders \
+    "every folder from / down to $N_LAUNCHER_INSTANCES and to $PROJECTS_DIR is root's, not group- or other-writable, not a link, and searchable by others"
+}
+
+plan_trust() {
+  cstep trust.manifest "$RELEASE/MANIFEST" \
+    "MANIFEST is seven lines HEX  NAME, in the order $EXES" \
+    "$RELEASE holds exactly those seven regular files and MANIFEST" \
+    "each file's SHA-256 is its line's"
+  _ifs=$IFS
+  IFS=$NL
+  for _l in $SUMS; do
+    IFS=$_ifs
+    _n=${_l%% *}
+    step "trust.exe.$_n" "$N_LIB_DIR/$_n"
+    p "  run: install -o root -g root -m 0755 $RELEASE/$_n $N_LIB_DIR/$_n"
+    p "  sha256 ${_l#* }"
+    IFS=$NL
+  done
+  IFS=$_ifs
+  fstep trust.file.digests "$N_LAUNCHER_DIGESTS" root root 0644
+}
+
 # build_plan sets PLAN to the plan of PHASE and DIGEST to the SHA-256 of the
 # plan's bytes.
 build_plan() {
@@ -760,6 +974,8 @@ build_plan() {
     base) plan_base ;;
     project) plan_project ;;
     instance) plan_instance ;;
+    files) plan_files ;;
+    trust) plan_trust ;;
   esac
   DIGEST=$(printf '%s' "$PLAN" | sha256sum)
   DIGEST=${DIGEST%% *}
@@ -774,6 +990,8 @@ next_steps() {
     base) next_base ;;
     project) next_project ;;
     instance) next_instance ;;
+    files) next_files ;;
+    trust) next_trust ;;
   esac
   say "- After any step that writes a unit file, reload the system manager: systemctl daemon-reload"
   say "- Never enable or start $N_DESK_SOCKET_UNIT, $N_ADMIN_SOCKET_UNIT or $N_DAEMON_UNIT before the daemon's managed run exists (today run --managed ends in managed-not-ready): a connection to either socket starts the daemon."
@@ -781,14 +999,14 @@ next_steps() {
 
 next_base() {
   if [ "$N_MODE" = release ]; then
-    say "- Install the trust root next, from a verified root-owned copy of the reviewed release ($N_LIB_DIR is empty until then; its seven executables, in the order of the manifest: $EXES): phase trust, a later change of this kit"
+    say "- Install the trust root next, from a verified root-owned copy of the reviewed release ($N_LIB_DIR is empty until then; its seven executables, in the order of the manifest: $EXES): $ME --dry --names FILE --phase trust --release DIR"
   else
     say "- The dev deploy kit (qualification/devlaunch/) installs the dev executables in $N_LIB_DIR and their digests; this kit does not."
   fi
   next_init
   say "- Then the home: docs/home.md, Managed serving, with --config $N_HOME_CONFIG (state root $N_HOME_ROOT/state, binding folder $N_HOME_RECORDS); the home's config file and $N_MANAGED_CONFIG are yours to write."
   say "- Then phase project once per project: $ME --dry --names FILE --phase project --number NN"
-  say "- Then phase files (the launcher's instance and projects files), a later change of this kit."
+  say "- Then phase files: $ME --dry --names FILE --phase files --instance INST16 --instance-file FILE --projects-file FILE"
   say "- Enable and start the launcher's socket and the home once the home is configured: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
   say "- The desk account ($N_DESK_USER), its sshd block, its key, desk.conf and its desk map line are the desk kit's: deploy/ai-host/desk/README.md, never this kit."
   if [ "$N_MODE" = release ]; then
@@ -812,6 +1030,14 @@ next_instance() {
   say "- The desk socket is $DESK_PATH, the root admin socket $ADMIN_PATH, and the instance's slice $INST_SLICE."
   say "- Bounds of CPU and memory for the leads go in a drop-in of $INST_SLICE, as INSTALL.md says."
   say "- When the managed run exists: systemctl enable --now $N_DESK_SOCKET_UNIT $N_ADMIN_SOCKET_UNIT, and the daemon starts at the first connection."
+}
+
+next_files() {
+  say "- The holder reads $N_LAUNCHER_INSTANCES/$INST.conf as its own account: the kit made it 0644 in folders others can search. A later change of either file is yours, by hand (this kit refuses a file that is there in another form)."
+}
+
+next_trust() {
+  next_init
 }
 
 # --- the self-test -----------------------------------------------------------------
@@ -901,6 +1127,16 @@ self_test() {
       build_plan
       st_ok "plan $_m $PHASE"
     done
+    if trust_gate; then
+      _t=allowed
+    else
+      _t=$ERR
+    fi
+    case $_m:$_t in
+      release:allowed) st_ok "trust $_m: allowed" ;;
+      dev:*'deploy kit'*) st_ok "trust $_m: refused, the deploy kit's" ;;
+      *) st_bad "trust $_m: $_t" ;;
+    esac
   done
   st_walk "$GOLDEN" ''
   set +f
@@ -930,6 +1166,14 @@ self_test() {
 }
 
 # --- the modes ---------------------------------------------------------------------
+# inputs reads the inputs of the phase, after the names file.
+inputs() {
+  [ -z "$INST" ] || set_instance "$INST"
+  case $PHASE in
+    files) read_files ;;
+    trust) read_release ;;
+  esac
+}
 
 print_plan() {
   say "$ME $MODE_ARG: the plan of phase $PHASE of the $N_MODE layout, from $NAMES"
@@ -939,7 +1183,10 @@ print_plan() {
 
 dry_main() {
   load_names "$NAMES" || refuse "$ERR"
-  [ -z "$INST" ] || set_instance "$INST"
+  if [ "$PHASE" = trust ]; then
+    trust_gate || refuse "$ERR"
+  fi
+  inputs
   build_plan
   print_plan
   next_steps
