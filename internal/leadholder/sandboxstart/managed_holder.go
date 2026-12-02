@@ -187,6 +187,9 @@ type holder struct {
 	spec        assert.Spec
 	line        []byte
 	results     []assert.Result
+	// waiver is the text of the waiver the judgement applied (managedJudge,
+	// in devlaunch_linux.go and devlaunch_off_linux.go), "" when none.
+	waiver string
 }
 
 // refusal is a step's refusal: the reason, and the cause in the holder's own
@@ -659,13 +662,6 @@ func (h *holder) gateBeforeRelease() error {
 	return refused(wire.StartGateNoise, "the gate ended before the release")
 }
 
-// managedJudge judges the whole report of a managed start: every result is
-// required. The dev build's excuse of assertion 10 is devlaunch-holder's,
-// which replaces this one call through its pair of files.
-func managedJudge(rep assert.Report, spec assert.Spec) []string {
-	return requireAll(rep, spec)
-}
-
 // outside is step 6: the outside checks with the managed form of assertion 9,
 // and the judgement.
 func (h *holder) outside() error {
@@ -685,12 +681,14 @@ func (h *holder) outside() error {
 	inside := len(h.results)
 	full := assert.Report{Version: assert.ReportVersion, Digest: h.spec.Digest, Results: h.results}.With(outs...)
 	h.results = full.Results
-	if len(managedJudge(full, h.spec)) == 0 {
+	waiver, problems := managedJudge(full, h.spec)
+	if len(problems) == 0 {
 		// The lock of assertion 9 is the starter's: a starter gone since
 		// ready is never judged.
 		if err := h.starterCheck(); err != nil {
 			return err
 		}
+		h.waiver = waiver
 		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
 		return nil
 	}
@@ -753,7 +751,7 @@ func (h *holder) release() error {
 		return err
 	}
 	sum := sha256.Sum256(h.line)
-	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Results: h.results}
+	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Waiver: h.waiver, Results: h.results}
 	askErr := h.decide(req)
 	var frame []byte
 	frameErr := askErr

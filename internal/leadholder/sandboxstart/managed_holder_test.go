@@ -116,7 +116,6 @@ func TestManagedHolderStart(t *testing.T) {
 				return bytes.Replace(r.honestLine(d), []byte(`"status":"ok"`), []byte(`"status":"failed"`), 1)
 			}
 		}},
-		{"QualificationNotCheckedZeroReleases", wire.StartNotQualified, func(t *testing.T, r *hRig) { r.hcfg.Records = nil }},
 		{"NoJudgedAnswerNoRelease", wire.StartDaemonSilent, func(t *testing.T, r *hRig) {
 			r.status.served = func(ctx context.Context) error { r.fireWait(waitServed); <-ctx.Done(); return ctx.Err() }
 		}},

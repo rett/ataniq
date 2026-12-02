@@ -3,9 +3,9 @@
 package main
 
 // What the managed holder does after the release seam (N7 2.6, 5.3, 5.4, 6
-// and 7), which no build reaches: managedRelease is nil in every build, so
-// runManaged ends in managed-not-ready before the handoff. A build that fills
-// the seam gets, after the handoff:
+// and 7). The untagged and canary builds fill neither seam (both are nil), so
+// runManaged ends there in managed-not-ready before the handoff. The dev launch
+// build fills both in devlaunch_linux.go and gets, after the handoff:
 //
 //   - the setup (managed-setup): the event log and the state file in state/,
 //     the release value (refused managed-not-ready when it is a nil value), the
@@ -50,15 +50,17 @@ import (
 )
 
 // managedRelease is the release seam: what a build that can release a
-// managed start gives the start sequence. No file of this command assigns it,
-// so it is nil in every build and runManaged ends in managed-not-ready. The
-// dev build's devlaunch-holder and, after G-12, the signed go fill it.
+// managed start gives the start sequence. The untagged and canary builds
+// assign it nowhere, so it is nil there and runManaged ends in
+// managed-not-ready. The dev launch build fills it in devlaunch_linux.go with
+// the dev-local release; after G-12 the signed go fills it.
 var managedRelease func(releaseContext) sandboxstart.Releaser
 
 // proofOpensStart, when set and true for the installed activation record,
-// lets the daemon's verified proof alone open start.sock. No file of this
-// command assigns it, so every build opens start.sock on the agreement only;
-// the dev rule is devlaunch-holder's.
+// lets the daemon's verified proof alone open start.sock. The untagged and
+// canary builds assign it nowhere (nil), so they open start.sock on the
+// agreement only; the dev launch build fills it in devlaunch_linux.go with the
+// dev rule (the proof opens it while the waiver lists pk4-client).
 var proofOpensStart func(activation.Verified) bool
 
 // releaseContext is what the release seam is given to make its value. It
@@ -72,6 +74,9 @@ type releaseContext struct {
 	// JudgedServed returns once an authenticated status answer carrying the
 	// phase judged was written in full, or with ctx's error.
 	JudgedServed func(context.Context) error
+	// Load reads the installed activation record again, through the managed
+	// mode's own seam; nil is activation.Load.
+	Load func() activation.State
 }
 
 // managedServer is what the holder uses of the attach and control service.
@@ -171,7 +176,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if hostRoot == "" {
 		hostRoot = "/"
 	}
-	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed})
+	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed,
+		Load: d.managed.activation})
 	if nilRelease(rel) {
 		return notReady(rec).say(out)
 	}

@@ -615,7 +615,7 @@ func (r *srig) events() []eventlog.Event {
 }
 
 // managedServeCases are TestManagedHolder's cases past the release seam,
-// which no build reaches: each sets managedRelease and puts it back.
+// with the release seam of the test: each sets managedRelease and puts it back.
 func managedServeCases(t *testing.T) {
 	// The seam is empty in every build: the run ends at it, before the
 	// carrier or a socket is touched; and a nil value it gives is no value.
@@ -1254,7 +1254,7 @@ func managedServeCases(t *testing.T) {
 		}
 		rc, h := r.releases[0], r.hcfg
 		if rc.Record.Role != f.base.Role || rc.Record.HolderUnit != f.base.Unit.Name || rc.Activation.Digest != f.digest ||
-			rc.HostRoot != f.root || rc.Log == nil {
+			rc.HostRoot != f.root || rc.Log == nil || rc.Load == nil {
 			t.Errorf("the seam was given %+v", rc)
 		}
 		if h.Release != r.release || h.InputsPath != f.inputsRel || h.Workspace != testWorkspace || h.LaunchFolder != f.dir ||

@@ -241,10 +241,16 @@ func TestManagedHolder(t *testing.T) {
 	})
 
 	t.Run("ActivationBadSignatureZeroSteps", func(t *testing.T) {
-		for name, s := range map[string]actSpec{
-			"signed by another key":        {signer: testOtherActKey()},
-			"a byte changed after signing": {flip: true},
-		} {
+		// A dev launch build verifies no signature: its one case is a waiver
+		// the dev profile refuses.
+		specs := map[string]actSpec{"a waiver the dev profile refuses": {unverifiable: true}}
+		if fixtureSigned {
+			specs = map[string]actSpec{
+				"signed by another key":        {signer: testOtherActKey()},
+				"a byte changed after signing": {flip: true},
+			}
+		}
+		for name, s := range specs {
 			t.Run(name, func(t *testing.T) {
 				f := newMFix(t)
 				if f.underTag(f.lineArgs()...) {
@@ -334,6 +340,15 @@ func TestManagedHolder(t *testing.T) {
 			}
 			f.expect(codeActivationInvalid, "invalid")
 		})
+		// A dev waiver allows phase 1 only: one with phase 2 is invalid.
+		if !fixtureSigned {
+			t.Run("a waiver with phase 2 is invalid", func(t *testing.T) {
+				f := newMFix(t)
+				f.installActivation(actSpec{unverifiable: true})
+				f.expect(codeActivationInvalid, "invalid")
+			})
+			return
+		}
 		// Phase 2 allows a start: the launch goes on to the end of the checks.
 		t.Run("a record signed with phase 2 reaches not-ready", func(t *testing.T) {
 			f := newMFix(t)
@@ -903,7 +918,7 @@ func TestManagedHolder(t *testing.T) {
 				f.writeRecord([]byte("not a record\n"))
 			}},
 			{"activation before the instance file", codeActivationInvalid, func(f *mfix) {
-				f.installActivation(actSpec{flip: true})
+				f.installActivation(actSpec{unverifiable: true})
 				os.Remove(f.instFile)
 			}},
 			{"the instance file before the record", codeInstanceFile, func(f *mfix) {
@@ -1016,7 +1031,7 @@ func TestManagedHolder(t *testing.T) {
 			set  func(f *mfix)
 		}{
 			{"activation absent", func(f *mfix) { f.act = nil }},
-			{"activation invalid", func(f *mfix) { f.installActivation(actSpec{signer: testOtherActKey()}) }},
+			{"activation invalid", func(f *mfix) { f.installActivation(actSpec{unverifiable: true}) }},
 			{"activation digest", func(f *mfix) {
 				f.installActivation(actSpec{mutate: func(r *activation.Record) { r.ActivationEpoch = 2 }})
 			}},
@@ -1071,13 +1086,19 @@ func TestManagedHolder(t *testing.T) {
 			{"inputs of another project", func(f *mfix) { f.writeFile(f.inputs, f.draftInputs("other", nil), 0o644) }},
 			{"inputs source", func(f *mfix) { os.Chmod(f.settings, 0o664) }},
 			{"agent digest", func(f *mfix) { f.flipByte(f.agent) }},
-			{"profile digest", func(f *mfix) {
-				f.reseal(actSpec{mutate: func(r *activation.Record) { r.ProfileDigests = []string{hexOf('7', 64)} }})
-			}},
 			{"hook folder entry", func(f *mfix) { f.writeFile(filepath.Join(f.hookDir, "start.sock"), nil, 0o600) }},
 			{"hook folder mode", func(f *mfix) { os.Chmod(f.hookDir, 0o750) }},
 			{"state folder entry", func(f *mfix) { f.writeFile(filepath.Join(f.stateDir, "role.lock"), nil, 0o600) }},
 			{"not ready", func(f *mfix) {}},
+		}
+		// Only a record that can pin profile digests has this fault.
+		if fixtureSigned {
+			faults = append(faults, struct {
+				name string
+				set  func(f *mfix)
+			}{"profile digest", func(f *mfix) {
+				f.reseal(actSpec{mutate: func(r *activation.Record) { r.ProfileDigests = []string{hexOf('7', 64)} }})
+			}})
 		}
 		for _, c := range faults {
 			t.Run(c.name, func(t *testing.T) {
@@ -1381,11 +1402,15 @@ func managedReadOnlyCases(t *testing.T) {
 		expectEach(t, codeAgentDigest, "the agent's file", []mcase{
 			{"the agent's bytes changed", func(f *mfix) { f.flipByte(f.agent) }},
 		})
-		expectEach(t, codeAgentDigest, "profile digest", []mcase{
-			{"a profile digest the installed record does not list", func(f *mfix) {
-				f.reseal(actSpec{mutate: func(r *activation.Record) { r.ProfileDigests = []string{hexOf('7', 64)} }})
-			}},
-		})
+		// Only a record that can pin profile digests lists one (a dev waiver
+		// pins none: TestDevManagedFixture/ProfileDigestNotPinnedWhileS6Absent).
+		if fixtureSigned {
+			expectEach(t, codeAgentDigest, "profile digest", []mcase{
+				{"a profile digest the installed record does not list", func(f *mfix) {
+					f.reseal(actSpec{mutate: func(r *activation.Record) { r.ProfileDigests = []string{hexOf('7', 64)} }})
+				}},
+			})
+		}
 	})
 
 	t.Run("HookFolderRefused", func(t *testing.T) {

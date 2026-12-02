@@ -239,7 +239,19 @@ func realDeps() deps {
 	}
 }
 
-func main() { os.Exit(run(os.Args[1:], realDeps())) }
+func main() { os.Exit(entry("/", os.Args[1:], os.Stderr, realDeps)) }
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build) and then the command, with the deps mk makes once
+// the check passed. main is its only caller, and the dev check is composed
+// only here, so every test that calls run runs without it. hostRoot is the
+// root of the host's files, "/" for main.
+func entry(hostRoot string, args []string, diag io.Writer, mk func() deps) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return exitRefuse
+	}
+	return run(args, mk())
+}
 
 // stopSignals are the signals that stop the agent and end the holder with its
 // final record. Besides SIGTERM and SIGINT they hold SIGQUIT, SIGUSR1 and
