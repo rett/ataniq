@@ -158,8 +158,25 @@ func TestPlanUsesTheOptionWordsTheProbeParses(t *testing.T) {
 	}
 	words, values = optionsAt(probe)
 	documented = optionWords(inside)
-	if strings.Join(words, " ") != strings.Join(documented, " ") {
-		t.Errorf("the plan passes the options %q to the probe inside, the documented command line has %q", words, documented)
+	// An option the documentation gives in brackets may be left out; the
+	// plan's words are held to the documented order without the ones it omits.
+	optional := map[string]bool{}
+	for _, field := range strings.Fields(inside) {
+		if field == "--" {
+			break
+		}
+		if w := strings.TrimPrefix(field, "["); w != field && strings.HasPrefix(w, "--") {
+			optional[w] = true
+		}
+	}
+	var expected []string
+	for _, w := range documented {
+		if !optional[w] || contains(words, w) {
+			expected = append(expected, w)
+		}
+	}
+	if strings.Join(words, " ") != strings.Join(expected, " ") {
+		t.Errorf("the plan passes the options %q to the probe inside, the documented command line has %q (optional: %v)", words, documented, optional)
 	}
 	if !contains(words, plan.ProbeReportFD) || !contains(documented, plan.ProbeReportFD) {
 		t.Errorf("%q is not on both sides: plan %q, documentation %q", plan.ProbeReportFD, words, documented)
