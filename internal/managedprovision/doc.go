@@ -3,7 +3,9 @@
 // holder and the starter each read it. A managed start makes nothing: it reads,
 // takes the lock and checks the stamp. The files are public on the host and hold
 // no token, key or private instruction; only the lock is closed to others (mode
-// 0640, the project's workload group). Stage 1 is lead roles only.
+// 0640, the project's workload group). Stage 1 is lead roles only. The file has
+// two versions: version 2 adds a card member, root's words for a lead's start
+// card, which the daemon of the dev launch build reads too.
 //
 // The inputs file is one JSON object in a canonical form (compact, a fixed order
 // of members, one final LF, at most 64 KiB), so one content has one byte form and
