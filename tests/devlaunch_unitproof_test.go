@@ -1820,7 +1820,10 @@ func devLaunchUnitProofMissingEvidence(t *testing.T) {
 		}
 	}
 	// The namespace case of the check: an empty peer or starter namespace.
-	for _, want := range []string{"gate-connect-empty-peer-ns-fails", "gate-connect-empty-starter-ns-fails", "gate-connect-empty-main-facts-fails", "managed-units-unreachable-refused"} {
+	for _, want := range []string{"gate-connect-empty-peer-ns-fails", "gate-connect-empty-starter-ns-fails", "gate-connect-empty-main-facts-fails", "managed-units-unreachable-refused",
+		// A connection never recorded, and a connect never judged, are missing
+		// evidence, so a failed setup labels them with its step.
+		"gate-connect-no-accept-fact-fails", "hook-group-connect-unjudged-fails"} {
 		if !strings.Contains(body, "st "+want+" ") {
 			t.Errorf("selftest_missing has no case %s", want)
 		}
@@ -1890,6 +1893,16 @@ func devLaunchUnitProofCheckUnits(t *testing.T) {
 			t.Errorf("check_units, %s: exit %d, output %q, want exit %d and %q", c.name, got, out, c.code, c.want)
 		}
 	}
+	// --dry names every refusal of check_units, the unanswered call included.
+	dry := devLaunchUnitProofDry(t)
+	for _, m := range regexp.MustCompile(`refuse ([a-z-]+) `).FindAllStringSubmatch(devLaunchUnitProofFunc(devLaunchUnitProofRead(t), "check_units"), -1) {
+		if !strings.Contains(dry, "refused: "+m[1]) {
+			t.Errorf("--dry does not name the refusal %s of check_units", m[1])
+		}
+	}
+	if !strings.Contains(dry, "answer and list no unit") {
+		t.Error("--dry does not say the two list-units calls must answer")
+	}
 }
 
 // devLaunchUnitProofShell runs shell text with the script's functions named in
@@ -1948,12 +1961,20 @@ esac
 		`DRY=0 RESULTS='' REPORTED='' FAILS=0 WHY='' RSETUP='setup hp-start'
 judge_none() { say "fail facts-missing"; }
 judge_good() { say "pass fine"; }
+judge_real() { say "fail gate-unclosed"; }
+judge_mute() { :; }
 finish alpha crit judge_none
 finish beta crit judge_good
+finish delta crit judge_real
+finish epsilon crit judge_mute
 RSETUP=''
 finish gamma crit judge_none
+finish zeta crit judge_mute
 say "reported:$REPORTED fails=$FAILS"`)
-	want := "case alpha fail setup hp-start\ncase beta pass fine\ncase gamma fail facts-missing\nreported: alpha:fail beta:pass gamma:fail fails=2\n"
+	// Only a case its facts cannot judge (facts-missing, or no verdict) carries
+	// the setup step; a verdict judged on facts it has stays its own.
+	want := "case alpha fail setup hp-start\ncase beta pass fine\ncase delta fail gate-unclosed\ncase epsilon fail setup hp-start\n" +
+		"case gamma fail facts-missing\ncase zeta fail no-verdict\nreported: alpha:fail beta:pass delta:fail epsilon:fail gamma:fail zeta:fail fails=5\n"
 	if out != want {
 		t.Errorf("finish under a setup failure:\n%s\nwant:\n%s", out, want)
 	}

@@ -914,8 +914,11 @@ gate_note() { printf '%s\n' "$1" | tr -d '\015' | awk '/^ataniq-probe:/ { print;
 # judge_gate_connect: the holder accepted the connection the pass-through step
 # made, read the inside's report on it, and the peer's user and network
 # namespaces are not the starter's (the step ran inside pasta's namespaces).
+# No accept line at all is missing evidence, not a refused connection.
 judge_gate_connect() {
-  [ "$(fv "$HF" accept)" = yes ] || { say "fail no-accept"; return 0; }
+  _ac=$(fv "$HF" accept)
+  [ -n "$_ac" ] || { say "fail facts-missing"; return 0; }
+  [ "$_ac" = yes ] || { say "fail no-accept"; return 0; }
   [ "$(fv "$HF" report)" = ok ] || { say "fail no-report"; return 0; }
   _pn=$(fv "$MF" peer-ns) _sn=$(fv "$MF" starter-ns)
   { is_ns net "$(tok "$_pn" net)" && is_ns user "$(tok "$_pn" user)" && is_ns net "$(tok "$_sn" net)" && is_ns user "$(tok "$_sn" user)"; } || { say "fail facts-missing"; return 0; }
@@ -939,9 +942,10 @@ judge_gate_peer() {
 }
 # judge_hook_group HUID WUID WGID: the connect passed; the folder is the
 # holder's, in the workload's group, mode 2750; the socket is the holder's,
-# 0660, in that group; the workload account is not the folder's owner.
+# 0660, in that group; the workload account is not the folder's owner. A
+# connect that was never judged, or judged facts-missing, is missing evidence.
 judge_hook_group() {
-  case $CONNECT_V in pass*) ;; *) say "fail no-connect"; return 0 ;; esac
+  case $CONNECT_V in pass*) ;; '' | "fail facts-missing") say "fail facts-missing"; return 0 ;; *) say "fail no-connect"; return 0 ;; esac
   _fm=$(fv "$MF" hook-stat)
   _fmode=$(printf '%s\n' "$_fm" | cut -d' ' -f1) _fu=$(printf '%s\n' "$_fm" | cut -d' ' -f2) _fg=$(printf '%s\n' "$_fm" | cut -d' ' -f3)
   _sk=$(fv "$HF" sock)
@@ -1048,16 +1052,19 @@ obs_val() {
 }
 # finish CASE CRITERION CMD...: the case's verdict: a reason already given
 # fails it; else CMD (a judgment) prints "pass DETAIL" or "fail REASON". While
-# RSETUP holds a setup failure ("setup STEP", the rehearsal's), every case that
-# does not pass on the facts it has fails with that reason: the facts it lacks
-# are missing because the setup stopped, and the report says so for each case.
+# RSETUP holds a setup failure ("setup STEP", the rehearsal's), every case its
+# facts cannot judge (its judgment says facts-missing, or gives no verdict)
+# fails with that reason: the facts it lacks are missing because the setup
+# stopped, and the report says so for each such case. A case judged on facts
+# it has keeps its own verdict.
 finish() {
   _fc=$1 _fcr=$2
   if [ "$DRY" = 1 ]; then say "    judge $_fc: $_fcr"; WHY=''; return 0; fi
   shift 2
   if [ -n "$WHY" ]; then _fv="fail $WHY"; else _fv=$("$@"); fi
   WHY=''
-  case $_fv in pass | pass\ *) ;; *) [ -z "$RSETUP" ] || _fv="fail $RSETUP" ;; esac
+  case $_fv in pass | pass\ * | fail\ ?*) ;; *) _fv=no-verdict ;; esac
+  case $_fv in "fail facts-missing" | no-verdict) [ -z "$RSETUP" ] || _fv="fail $RSETUP" ;; esac
   case $_fv in
     pass | pass\ *) _fo=pass _fd=${_fv#pass} ;;
     fail\ *) _fo=fail _fd=${_fv#fail} ;;
@@ -1878,6 +1885,9 @@ selftest_missing() {
   st gate-connect-malformed-ns-fails "fail $_fmiss" "$(judge_gate_connect)"
   MF=$(swapl "$(swapl "$_mf0" 'peer-ns ' '')" 'starter-ns ' '')
   st gate-connect-no-ns-facts-fails "fail $_fmiss" "$(judge_gate_connect)"
+  MF=$_mf0 HF=$(swapl "$_hf0" 'accept ' '')
+  st gate-connect-no-accept-fact-fails "fail $_fmiss" "$(judge_gate_connect)"
+  HF=$_hf0
   MF=''
   st gate-connect-empty-main-facts-fails "fail $_fmiss" "$(judge_gate_connect)"
   st gate-peer-empty-main-facts-fails "fail $_fmiss" "$(judge_gate_peer 991 991)"
@@ -1896,6 +1906,8 @@ selftest_missing() {
   st hook-group-no-socket-fact-fails "fail $_fmiss" "$(judge_hook_group 990 991 991)"
   HF=$_hf0
   st hook-group-empty-ids-fails "fail $_fmiss" "$(judge_hook_group '' '' '')"
+  CONNECT_V='fail facts-missing'
+  st hook-group-connect-unjudged-fails "fail $_fmiss" "$(judge_hook_group 990 991 991)"
   CONNECT_V=''
   AF=$(swapl "$_af0" 'stat ' 'stat session=7 tpgid=7')
   st ctty-empty-inside-ttynr-fails "fail $_fmiss" "$(judge_ctty /dev/pts/3)"
@@ -2014,7 +2026,7 @@ preflight_plan() {
     "    the installed probe $L_PROBE is a regular file of root's, not writable by group or others" \
     "    no production marker is found (the list of CheckHost) and $L_CONFIG exists" \
     "    the two accounts are judged: they exist, are not root or the invoking user, differ by name, uid and primary group, and the holder is not in the workload's group" \
-    "    $(cmdline systemctl list-units --all --plain --no-legend "$K_PREFIX-*") and $(cmdline systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*") list no unit" \
+    "    $(cmdline systemctl list-units --all --plain --no-legend "$K_PREFIX-*") and $(cmdline systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*") answer and list no unit (else refused: manager, when either call fails; refused: busy; refused: managed-units-loaded)" \
     "    the results folder does not exist yet"
 }
 
