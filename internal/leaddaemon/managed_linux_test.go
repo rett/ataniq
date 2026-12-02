@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,6 +143,27 @@ func (x *mrRun) capabilities(p clientapi.Principal) clientapi.TargetCapabilities
 		x.t.Fatalf("hello: %+v", resp)
 	}
 	return hello.Capabilities
+}
+
+// mrWitness is a witness verifier that names the session it is given and
+// counts its calls.
+type mrWitness struct {
+	mu    sync.Mutex
+	sess  homeclient.WitnessSession
+	calls int
+}
+
+func (w *mrWitness) Verify(homegate.WitnessView, *[32]byte) (homeclient.WitnessSession, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls++
+	return w.sess, nil
+}
+
+func (w *mrWitness) called() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.calls
 }
 
 func TestManagedStartup(t *testing.T) {
@@ -673,6 +695,52 @@ func TestManagedStartup(t *testing.T) {
 		}
 		if want := "connection " + st.Conn.Short() + " ended (desk locked)"; !strings.Contains(x.log.String(), want) {
 			t.Fatalf("log has no %q:\n%s", want, x.log)
+		}
+	})
+
+	t.Run("WitnessPortFromTheConfig", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		w := &mrWitness{}
+		w.sess.SessionKeyID, w.sess.Fence = x.home.session()
+		x.cfg.Home.Witness = w
+		m := x.start()
+		x.firstSleep()
+		if err := m.home.StartAllowed(r.key("alpha")); errors.Is(err, homeclient.ErrWitnessStale) {
+			t.Fatalf("StartAllowed with the config's verifier: %v\nlog:\n%s", err, x.log)
+		}
+		if w.called() == 0 {
+			t.Fatal("the config's witness verifier was never asked")
+		}
+	})
+
+	t.Run("UnitsPortIsTheLauncher", func(t *testing.T) {
+		r := newMRRig(t)
+		role := r.define("alpha")
+		// The home's record that the registry never got: its units are
+		// absent and its name was never consumed (N1 C6).
+		line := r.record("alpha")
+		holder, workload := mrUnits(t, line)
+		x := newMRRun(t, r)
+		x.broker.notLoaded(holder, workload)
+		x.home.mu.Lock()
+		x.home.lines = [][]byte{line}
+		x.home.mu.Unlock()
+		m := x.start()
+		x.firstSleep()
+		e, err := m.reg.Get(role)
+		if err != nil || e.Intent == nil {
+			t.Fatalf("no launch was caught up: %v\nlog:\n%s", err, x.log)
+		}
+		if in := e.Intent; in.Outcome != leadregistry.OutcomeAbandoned || in.OutcomeReason != leadregistry.OutcomeReasonNeverSent {
+			t.Fatalf("the caught-up launch is %s/%s\nlog:\n%s", in.Outcome, in.OutcomeReason, x.log)
+		}
+		if inh, err := m.reg.Inhibitions(); err != nil || len(inh) != 0 {
+			t.Fatalf("inhibitions %+v %v", inh, err)
+		}
+		if kinds, _ := x.broker.counts(); kinds[brokerwire.KindInspect] == 0 {
+			t.Fatalf("the launcher saw no inspect: %v", kinds)
 		}
 	})
 

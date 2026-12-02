@@ -56,11 +56,15 @@ import (
 // login and the control cards. A listener that cannot be taken is off, logged,
 // and the daemon serves without it.
 //
+// What it composes of the home client: the command's witness verifier of the
+// config's witness pin (nil in a test that sets none: every view is then
+// stale), and the launcher client's unit inspector, bound at the manager step,
+// which adds the launcher's inspect calls to the launch check: a caught-up
+// record whose units are absent and whose name was never consumed is settled
+// abandoned, never-sent (N1 C6).
+//
 // What it leaves empty, so that each refuses. No systemd user manager is built
-// (S6) and NewManager and ServeHook must be nil. The home client's unit
-// inspector and witness verifier are nil (daemon-witness-verify is their row):
-// every caught-up record counts as used and is inhibited, and every view is
-// stale, so every start is refused witness-stale. The view's per-launch
+// (S6) and NewManager and ServeHook must be nil. The view's per-launch
 // secret is nil (managed_starter_linux.go), so every view ends no-launch; the
 // planner is made from the layout's inputs folder and refuses, before it
 // reads, in every build but the dev launch build (managed_plan_linux.go). With
@@ -92,9 +96,11 @@ type ManagedConfig struct {
 	// Pins are the registry's home pins; the composition fills BootID.
 	Pins leadregistry.HomePins
 	// Home is the home client's configuration minus what the composition
-	// fills: Registry, Notices, Consumed and BootID. Units and Witness stay
-	// nil. Home.Activation is the daemon's own local reading of the
-	// activation record (S4), never a refusal here.
+	// fills: Registry, Notices, Consumed, Units (the launcher client's unit
+	// inspector, bound at the manager step) and BootID. Home.Witness is the
+	// command's verifier of the config's witness pin, nil in a test that sets
+	// none (every view is then stale). Home.Activation is the daemon's own
+	// local reading of the activation record (S4), never a refusal here.
 	Home homeclient.Config
 	// Launcher is the launcher client's configuration: the dial of the
 	// layout's broker socket and the peer reader. Required: Dial.
@@ -587,8 +593,7 @@ func (m *managedDaemon) openRegistry(ctx context.Context, boot string) error {
 	hc.Notices = m.notices
 	hc.BootID = boot
 	m.late = &lateConsumed{}
-	hc.Consumed = m.late
-	hc.Units, hc.Witness = nil, nil
+	hc.Consumed, hc.Units = m.late, m.late
 	home, err := homeclient.New(hc)
 	if err != nil {
 		reg.Close()
@@ -609,10 +614,13 @@ func (m *managedDaemon) openRegistry(ctx context.Context, boot string) error {
 	return nil
 }
 
-// lateConsumed is the home client's consumed-name port, bound to the launcher
-// client once it is made (StepManager, before anything asks it).
+// lateConsumed is the home client's ports to the launcher: the launcher's
+// consumed-name query and unit inspector, bound to the launcher client once it
+// is made (StepManager, before anything asks them; the serve check asks
+// neither). While unbound each answers used, with an error.
 type lateConsumed struct {
 	q atomic.Pointer[consumedQuery]
+	c atomic.Pointer[client.Client]
 }
 
 func (l *lateConsumed) Consumed(ctx context.Context, holderUnit string) (bool, error) {
@@ -621,6 +629,16 @@ func (l *lateConsumed) Consumed(ctx context.Context, holderUnit string) (bool, e
 		return true, errors.New("leaddaemon: the launcher client is not made yet")
 	}
 	return q.Consumed(ctx, holderUnit)
+}
+
+// Present is the unit inspector: the launcher client's inspect of a unit of
+// the launch the record line binds.
+func (l *lateConsumed) Present(ctx context.Context, line []byte, unit string) (bool, error) {
+	c := l.c.Load()
+	if c == nil {
+		return true, errors.New("leaddaemon: the launcher client is not made yet")
+	}
+	return c.Present(ctx, line, unit)
 }
 
 // buildManager makes the launcher client and the controller. No unit manager
@@ -639,6 +657,7 @@ func (m *managedDaemon) buildManager() error {
 	m.launch = c
 	q := consumedQuery{c}
 	m.late.q.Store(&q)
+	m.late.c.Store(c)
 	funcs := launcherFuncs(c)
 	var drive *managedDrive
 	if m.cfg.InstanceRun != "" && m.cfg.Drive == nil {

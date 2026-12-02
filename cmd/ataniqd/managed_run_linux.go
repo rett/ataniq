@@ -12,9 +12,11 @@ import (
 
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/checkpoint"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
+	"ataniq/internal/homewitness"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/launcher/client"
@@ -127,6 +129,14 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 	if err != nil {
 		return err
 	}
+	// The witness verifier of the config's pins: a pin it refuses (its error
+	// names the member, never the value) refuses the run.
+	witness, err := homewitness.New(homewitness.Pin{Key: c.Witness.PublicKey,
+		Slot:      checkpoint.Slot{Witness: c.Witness.Slot.Witness, Authority: c.Witness.Slot.Authority, Store: c.Witness.Slot.Store},
+		SlotEpoch: c.Witness.SlotEpoch, Ledger: c.Home.Ledger, HomeKey: c.Home.PublicKey})
+	if err != nil {
+		return fmt.Errorf("managed: the witness pin: %w", err)
+	}
 	desk, err := l.DeskSocket(inst16)
 	if err != nil {
 		return err
@@ -154,6 +164,7 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 		},
 		HomeUID:      c.HomeUID,
 		WitnessKeyID: homegate.KeyID(c.Witness.PublicKey),
+		Witness:      witness,
 		Peers:        peercred.New(),
 		Clock:        homeclient.SystemClock{},
 		Activation:   local,

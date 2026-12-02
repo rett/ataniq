@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/checkpoint"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
+	"ataniq/internal/homewitness"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/leaddaemon"
@@ -69,7 +71,10 @@ func newRunRig(t *testing.T) *runRig {
 		Instance: activation.Instance{Authority: id.Authority, Incarnation: id.Incarnation},
 		Home: homegate.HomePin{PublicKey: runHomeKey, LogID: runLogID,
 			Ledger: homegate.Ledger{Authority: testLedgerAuth, Store: "home-store", Incarnation: testLedgerInc, LedgerID: runLedgerID}},
-		Witness:  managedWitness{PublicKey: runWitnessKey, Slot: activation.Slot{Witness: "w", Authority: "a", Store: "s"}, SlotEpoch: 1},
+		// The witness slot's authority and store are the ledger's, as a real
+		// enrollment derives them.
+		Witness: managedWitness{PublicKey: runWitnessKey, Slot: activation.Slot{Witness: "w", Authority: testLedgerAuth, Store: "home-store"},
+			SlotEpoch: 1},
 		SeatGate: &managedSeatGate{Address: netip.MustParseAddrPort("192.0.2.10:7443"), Origin: "https://seat.example.test"},
 	}
 	l := hostlayout.Current()
@@ -276,8 +281,8 @@ func TestManagedRun(t *testing.T) {
 			t.Fatal("the home client is not pinned to the config's home")
 		case mc.Home.Gate.Identity.Authority != c.Instance.Authority || mc.Home.Gate.Signer == nil || mc.Home.Activation != local:
 			t.Fatal("the home client's identity or activation")
-		case mc.Home.Units != nil || mc.Home.Witness != nil || mc.Home.Registry != nil:
-			t.Fatal("the command filled a port the composition fills or leaves empty")
+		case mc.Home.Units != nil || mc.Home.Witness == nil || mc.Home.Registry != nil:
+			t.Fatal("the command filled a port the composition fills, or set no witness verifier")
 		case mc.Seat == nil || mc.Seat.Addr != c.SeatGate.Address || mc.Seat.Origin != c.SeatGate.Origin:
 			t.Fatalf("seat %+v", mc.Seat)
 		case mc.Drive != nil || mc.Plan != nil || mc.Secret != nil || mc.Cards != nil || mc.NewManager != nil || mc.ServeHook != nil:
@@ -292,6 +297,42 @@ func TestManagedRun(t *testing.T) {
 			}
 			if r2.got.Home.Activation.State != homeclient.ActivationAbsent || r2.got.Cards != nil {
 				t.Fatalf("activation %+v", r2.got.Home.Activation)
+			}
+		}
+	})
+
+	t.Run("WitnessVerifierFromTheConfig", func(t *testing.T) {
+		r := newRunRig(t)
+		mc := r.build(homeclient.LocalActivation{})
+		v, ok := mc.Home.Witness.(*homewitness.Verifier)
+		want, err := checkpoint.KeyID(r.cfg.Witness.PublicKey)
+		if !ok || err != nil || v.KeyID() != want {
+			t.Fatalf("the witness port %T is not the verifier of the config's key %s (%v)", mc.Home.Witness, want, err)
+		}
+		if mc.Home.Units != nil {
+			t.Fatal("the command set the unit inspector, which the composition fills")
+		}
+	})
+
+	t.Run("WitnessPinNotTheLedgerRefused", func(t *testing.T) {
+		r := newRunRig(t)
+		r.cfg.Witness.Slot.Authority = strings.Repeat("e5", 32)
+		root, err := instanceid.OpenRoot(r.cfg.StateDir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		var mc leaddaemon.ManagedConfig
+		err = r.buildManaged(&mc, r.cfg, root, homeclient.LocalActivation{})
+		if err == nil || !errors.Is(err, homewitness.ErrBadPin) || !strings.Contains(err.Error(), "slot.authority") {
+			t.Fatalf("buildManaged of a slot that is not the ledger's: %v", err)
+		}
+		// The whole path refuses before the daemon runs (in the dev launch
+		// build its hook refuses the rig's absent waiver first).
+		if !managedComposes {
+			if code := r.managedRun("/etc/managed.json"); code != leaddaemon.ExitConfig || r.runs != 0 ||
+				!strings.Contains(r.err.String(), "slot.authority") {
+				t.Fatalf("exit %d, runs %d, stderr %q", code, r.runs, r.err.String())
 			}
 		}
 	})

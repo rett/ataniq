@@ -336,9 +336,11 @@
 // the daemon socket (hello and status only), the inherited desk socket (the
 // directory and view.open), the inherited root admin socket and the seat gate
 // (pairing, login and the control cards), each off and logged when it cannot
-// be taken. The launch check loop starts after Ready. The view's
-// per-launch secret, the witness verifier and the unit inspector are left
-// empty, so every start is refused and no unit is started. The dev launch build
+// be taken. The launch check loop starts after Ready. The home client gets the
+// command's witness verifier of the config's witness pin and the launcher
+// client's unit inspector, so a caught-up record whose units are absent and
+// whose name was never consumed is settled abandoned (N1 C6). The view's
+// per-launch secret is left empty. The dev launch build
 // plans a start card (managed_plan_linux.go) from the registry, the ledger row
 // and root's version 2 inputs file: the provider, sandbox, egress, definition
 // revision and budget are root's words, bound by the file's digest (the card's

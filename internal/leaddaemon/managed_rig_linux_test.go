@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -302,18 +303,29 @@ func (r *mrRig) homeConfig() homeclient.Config {
 }
 
 // mrBroker is a fake root launcher behind net.Pipe: it answers the
-// consumed-name question from its set and refuses every other request with
-// unavailable, and counts the requests by kind. down makes every dial fail.
+// consumed-name question from its set, an inspect of a name of its absent set
+// not loaded, and refuses every other request with unavailable, and counts the
+// requests by kind. down makes every dial fail.
 type mrBroker struct {
 	mu       sync.Mutex
 	consumed map[string]bool
+	absent   map[string]bool
 	down     bool
 	kinds    map[byte]int
 	asked    []string
 }
 
 func newMRBroker() *mrBroker {
-	return &mrBroker{consumed: map[string]bool{}, kinds: map[byte]int{}}
+	return &mrBroker{consumed: map[string]bool{}, absent: map[string]bool{}, kinds: map[byte]int{}}
+}
+
+// notLoaded makes the inspect of each name answer not loaded.
+func (b *mrBroker) notLoaded(names ...string) {
+	b.mu.Lock()
+	for _, n := range names {
+		b.absent[n] = true
+	}
+	b.mu.Unlock()
 }
 
 func (b *mrBroker) setDown(down bool) {
@@ -366,7 +378,18 @@ func (b *mrBroker) serve(s net.Conn) {
 		brokerwire.WriteOK(s, brokerwire.OK{Seq: seq, Consumed: &brokerwire.ConsumedBody{Consumed: consumed, Sent: consumed}})
 		return
 	}
+	if nr, ok := req.(*brokerwire.NameRequest); ok && f.Kind == brokerwire.KindInspect && b.isAbsent(nr.Name) {
+		brokerwire.WriteOK(s, brokerwire.OK{Seq: seq, State: &brokerwire.StateBody{Unit: nr.Name, Loaded: false,
+			Active: "inactive", Names: []string{}, DropInPaths: []string{}}})
+		return
+	}
 	brokerwire.WriteRefused(s, brokerwire.Refused{Seq: seq, Code: brokerwire.CodeUnavailable})
+}
+
+func (b *mrBroker) isAbsent(name string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.absent[name]
 }
 
 // counts are the requests by kind, and the names asked.
@@ -602,6 +625,8 @@ type mrHomeGate struct {
 	n    int
 	// rows are the ledger rows of the snapshot.
 	rows []homegate.SnapshotRow
+	// lines are the records lookup-launch serves, from sequence 1.
+	lines [][]byte
 }
 
 const (
@@ -696,8 +721,16 @@ func (h *mrHomeGate) Snapshot(_ context.Context, _ homegate.Session, req homegat
 		LaunchLog: h.head(), Witness: h.view(req.Nonce != ""), Activation: act}, nil
 }
 
-func (h *mrHomeGate) LookupLaunch(context.Context, homegate.Session, homegate.LookupLaunchRequest) (homegate.LookupLaunchBody, error) {
-	return homegate.LookupLaunchBody{Head: h.head()}, nil
+func (h *mrHomeGate) LookupLaunch(_ context.Context, _ homegate.Session, req homegate.LookupLaunchRequest) (homegate.LookupLaunchBody, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var recs []homegate.Raw
+	for i, line := range h.lines {
+		if req.Since != nil && uint64(i+1) > uint64(*req.Since) {
+			recs = append(recs, homegate.Raw(bytes.TrimSuffix(line, []byte("\n"))))
+		}
+	}
+	return homegate.LookupLaunchBody{Records: recs, Head: h.head()}, nil
 }
 
 func (h *mrHomeGate) Watch(context.Context, homegate.Session, homegate.WatchRequest) (<-chan homegate.Change, error) {
