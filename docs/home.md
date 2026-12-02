@@ -320,32 +320,37 @@ a peer with the enrolled daemon's user ID and control group.
    installation lock, so it is refused while any home command runs.
 
 2. **Enroll each project.** With the home stopped, as the home account, run
-   the three steps of each project in order:
+   one command for each project:
 
    ```sh
-   ataniq-home project seed --config FILE --project NAME --actor WORD --authorization WORD
-   ataniq-home project confirm --config FILE --project NAME --actor WORD --authorization WORD
-   ataniq-home project open --config FILE --project NAME --actor WORD --authorization WORD
+   ataniq-home project enroll --config FILE --project NAME --actor WORD --authorization WORD
    ```
 
    NAME is a lead's project name (lowercase letters, digits and hyphens, at
    most 63 bytes); WORD is one word of printable ASCII: the owner and the
-   reference of the approval, the same for the three steps. Each step serves
-   the witness link, claims a fresh session, records the enrolled daemon as
-   the managed holder of the project's lead row (binding `ataniqd-` and the
-   first 16 characters of its incarnation, conversation `managed/NAME`),
-   advances the witness, yields the session and prints `project NAME STEP done
-   generation G revision R`. A step the ledger already holds prints `project
-   NAME STEP already applied` and changes nothing. The steps hold the exclusive
-   installation lock, so they are refused while the home serves, and they are
-   refused before any witness call without `daemon.pin`. The first managed
-   command of a home creates its launch log.
+   reference of the approval. The command serves the witness link, claims one
+   session, records the enrolled daemon as the managed holder of the project's
+   lead row (binding `ataniqd-` and the first 16 characters of its
+   incarnation, conversation `managed/NAME`), runs seed, confirm and open in
+   that order, advances the witness after each, yields the session once at the
+   end and prints one line per step: `project NAME STEP done generation G
+   revision R`, or `project NAME STEP already applied` for a step the ledger
+   already holds, which changes nothing. A refused step stops the command: the
+   steps after it are not tried, and running the command again finishes the
+   enrollment. The command holds the exclusive installation lock, so it is
+   refused while the home serves, and it is refused before any witness call
+   without `daemon.pin`. The first managed command of a home creates its launch
+   log.
 
-   A claim that follows a yield takes the witness's advance hold, so every
-   step but the first prints `project NAME STEP waiting` and retries every 10
-   s until you acknowledge: on the authority host, read `slot-status` and run
-   `slot-reclaim-ack` with its `seen_count` and `seen_digest` (see
+   A claim that follows a yield (an earlier project command or a
+   `serve --managed` run) takes the witness's advance hold, so the command
+   prints `project NAME STEP waiting` once, before its first change, and
+   retries every 10 s until you acknowledge: on the authority host, read
+   `slot-status` and run `slot-reclaim-ack` with its `seen_count` and
+   `seen_digest` (see
    [Yield, reclaim and the advance hold](authority-host-witness.md#yield-reclaim-and-the-advance-hold)).
+   The first managed command after `client enroll` normally does not wait. A
+   command asks for one acknowledgement at most.
    Interrupt the command to stop waiting; it yields all the same.
 
 3. **Give the daemon the home's pins.** After the first managed command, run
@@ -462,8 +467,8 @@ is absent, holds no pin or holds a malformed line, or when it lists the home's
 key, the witness key the binding pins or the daemon's key. The file lists one
 OpenSSH fingerprint per line (`SHA256:` and 43 characters, the form `ssh-keygen
 -l` prints, and the form `pins` prints as `home_key_id=`); blank lines and lines
-that start with `#` are skipped. The project steps (`project seed`, `confirm`
-and `open`) and `client enroll` do not run this check. The home reads the file
+that start with `#` are skipped. `project enroll` and
+`client enroll` do not run this check. The home reads the file
 as it is: its owner, its mode and its hash against the waiver's
 `production_pins_sha256` are checked by the activation reader at each
 `bind-launch`.

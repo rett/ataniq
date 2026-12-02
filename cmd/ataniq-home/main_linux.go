@@ -20,7 +20,7 @@ const usage = `usage: ataniq-home identity-init|pins|check|status|retire --confi
        ataniq-home enroll prepare|resume --config FILE --out FILE
        ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
        ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]
-       ataniq-home project seed|confirm|open --config FILE --project NAME --actor WORD --authorization WORD
+       ataniq-home project enroll --config FILE --project NAME --actor WORD --authorization WORD
        ataniq-home activation show --config FILE`
 
 func main() {
@@ -50,8 +50,8 @@ type command struct {
 	// The daemon's pin file, its user ID and its unit's control group, of
 	// client enroll.
 	daemonPin, uid, cgroup string
-	// The step, the project and the owner's words of a project command.
-	step, project, actor, authorization string
+	// The project and the owner's words of a project command.
+	project, actor, authorization string
 }
 
 func parseCommand(args []string) (command, bool) {
@@ -76,10 +76,10 @@ func parseCommand(args []string) (command, bool) {
 		files["--daemon-pin"], files["--uid"], files["--cgroup"] = &c.daemonPin, &c.uid, &c.cgroup
 		flags["--replace"] = &c.replace
 	case "project":
-		if len(args) == 0 || (args[0] != "seed" && args[0] != "confirm" && args[0] != "open") {
+		if len(args) == 0 || args[0] != "enroll" {
 			return c, false
 		}
-		c.step, args = args[0], args[1:]
+		args = args[1:]
 		files["--project"], files["--actor"], files["--authorization"] = &c.project, &c.actor, &c.authorization
 	case "activation":
 		if len(args) == 0 || args[0] != "show" {
@@ -177,7 +177,7 @@ func commandName(cmd command) string {
 	case "client-enroll":
 		return "client enroll"
 	case "project":
-		return "project " + cmd.step
+		return "project enroll"
 	case "serve":
 		if cmd.managed {
 			return "serve --managed"

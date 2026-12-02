@@ -105,7 +105,7 @@ func TestServeManaged(t *testing.T) {
 		r := newHomeRig(t)
 		before := names(t, r.bindingDir)
 		for _, args := range [][]string{r.serveArgs(), r.enrollArgs("--replace"),
-			r.projectArgs("seed", "alpha"), r.projectArgs("confirm", "alpha"), r.projectArgs("open", "alpha")} {
+			r.projectArgs("alpha")} {
 			var out, diag bytes.Buffer
 			if code := runEnv(r.env(), args, &out, &diag, 0); code != 1 || out.Len() != 0 || !strings.Contains(diag.String(), "refusing root") {
 				t.Errorf("%q as root: exit %d, %q %q", args, code, out.String(), diag.String())
