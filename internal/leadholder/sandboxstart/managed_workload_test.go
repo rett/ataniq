@@ -132,6 +132,16 @@ func TestManagedWorkload(t *testing.T) {
 			r.refusedAt(r.run(), startwire.CodeCheckFailed, StepOutside)
 		}
 	})
+	t.Run("PtraceScopeOutsideTheKernelRangeRefused", func(t *testing.T) {
+		for _, v := range []string{"4\n", "9", "7\n"} {
+			r := newWRig(t, nil)
+			r.host.ptrace = v
+			// A starter that wrongly takes the floor sends ready; the holder
+			// is then gone, so that the case fails instead of waiting.
+			r.onReady = func(c net.Conn, _ startwire.Ready) bool { c.Close(); return true }
+			r.refusedAt(r.run(), startwire.CodeCheckFailed, StepOutside)
+		}
+	})
 	t.Run("HolderGoneStopsTheChild", func(t *testing.T) {
 		r := newWRig(t, nil)
 		r.onReady = func(c net.Conn, _ startwire.Ready) bool { c.Close(); return true }
@@ -180,4 +190,35 @@ func TestManagedWorkload(t *testing.T) {
 			t.Errorf("ready %+v", rdy)
 		}
 	})
+}
+
+// TestReadPtraceScope reads the floor through the rig's host, the table's
+// value as the file: only the kernel's four values pass, and no error names
+// the value it read.
+func TestReadPtraceScope(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want int
+		ok   bool
+	}{
+		{"0", 0, true}, {"1", 1, true}, {"2", 2, true}, {"3", 3, true},
+		{"0\n", 0, true}, {"1\n", 1, true}, {"2\n", 2, true}, {"3\n", 3, true},
+		{"4", 0, false}, {"4\n", 0, false}, {"9", 0, false}, {"22\n", 0, false}, {"x", 0, false},
+		{"2\r\n", 0, false}, {" 2", 0, false}, {"\n", 0, false}, {"2\n\n", 0, false},
+	} {
+		h := &wHost{fakeSystem: newFakeSystem(&world{t: t}), ptrace: c.in}
+		n, err := readPtraceScope(h.Assert())
+		switch {
+		case c.ok && (err != nil || n != c.want):
+			t.Errorf("%q: %d, %v; want %d", c.in, n, err, c.want)
+		case !c.ok && err == nil:
+			t.Errorf("%q: taken as %d", c.in, n)
+		case !c.ok:
+			for _, v := range []string{c.in, strings.TrimSpace(c.in)} {
+				if v != "" && strings.Contains(err.Error(), v) {
+					t.Errorf("%q: the error names the value: %v", c.in, err)
+				}
+			}
+		}
+	}
 }
