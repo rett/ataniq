@@ -3,6 +3,8 @@
 package main
 
 import (
+	"fmt"
+
 	"ataniq/internal/activation"
 	"ataniq/internal/leaddaemon"
 )
@@ -15,3 +17,17 @@ import (
 func devLaunchBegin(*leaddaemon.Config, activation.State) (stop func(), err error) {
 	return func() {}, nil
 }
+
+// devLaunchCommand is the dev launch build's own command (devlaunch_linux.go).
+// In every other build it knows the word only to say so: it reads nothing,
+// dials nothing and ends with the usage code.
+func (a *app) devLaunchCommand(args []string) (int, bool) {
+	if len(args) == 0 || args[0] != "devlaunch" {
+		return 0, false
+	}
+	fmt.Fprintln(a.stderr, "ataniqd devlaunch: a command of the dev launch build only")
+	return leaddaemon.ExitUsage, true
+}
+
+// devAdminExplain has no word of the dev launch build to explain.
+func devAdminExplain(string) string { return "" }
