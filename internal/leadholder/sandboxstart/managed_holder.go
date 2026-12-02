@@ -4,6 +4,8 @@ package sandboxstart
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"slices"
@@ -170,11 +172,9 @@ func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 	if cfg.build == nil {
 		cfg.build = buildManagedPlan
 	}
-	h := &holder{ctx: ctx, cfg: cfg, accepted: make(chan LinkConn)}
+	h := &holder{ctx: ctx, cfg: cfg, stopAcc: func() {}}
 	starterTimer := cfg.After(starterLimit)
-	actx, stop := context.WithCancel(ctx)
-	h.stopAcc = stop
-	defer stop()
+	defer func() { h.stopAcc() }()
 	steps := []struct {
 		name string
 		fn   func() error
@@ -182,9 +182,12 @@ func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 		{StepValidate, h.validate},
 		{StepBuild, h.buildPlan},
 		{StepLaunch, func() error {
-			go h.acceptLoop(actx, h.accepted)
+			h.startAccept()
 			return h.converse(starterTimer)
 		}},
+		{StepReadReport, h.readReport},
+		{StepOutside, h.outside},
+		{StepRelease, h.release},
 	}
 	for _, s := range steps {
 		if err := s.fn(); err != nil {
@@ -192,9 +195,13 @@ func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 		}
 		h.rec.add(s.name, StepOK, nil)
 	}
-	// The report, the judgement and the release come in the next change:
-	// until then a start that reached the gate releases nothing.
-	return h.fail(StepReadReport, refused(wire.StartNoRelease, "this build reads no report and releases nothing"))
+	h.canary.Close()
+	r := h.ready
+	r.Spec = nil
+	return HolderStarted{
+		Plan: h.pl, ProfileDigest: h.pl.Digest, Results: h.results, Steps: h.rec.list(),
+		Executables: h.exes, Notes: r.Notes, Ready: r, Starter: h.starter,
+	}, nil
 }
 
 // fail ends a refused start: the phase refused with its reason, both
@@ -284,8 +291,32 @@ func (h *holder) buildPlan() error {
 	return nil
 }
 
+// startAccept starts an accept loop of start.sock, which hands every
+// connection to the steps through h.accepted.
+func (h *holder) startAccept() {
+	ctx, stop := context.WithCancel(h.ctx)
+	out := make(chan LinkConn)
+	h.accepted, h.stopAcc = out, stop
+	go h.acceptLoop(ctx, out)
+}
+
+// closeAccepted ends the accept loop and closes, with no byte, every
+// connection it accepted that no step took. The holder calls it before it
+// writes launch and starts a new loop after: a connection accepted before
+// launch was written can never become the gate.
+func (h *holder) closeAccepted() {
+	h.stopAcc()
+	if h.accepted == nil {
+		return // the loop ended and waitOn saw it
+	}
+	for c := range h.accepted {
+		c.Close()
+	}
+}
+
 // acceptLoop hands every connection of start.sock to the steps, which admit
-// or close it. It ends when start.sock is closed or the start ends.
+// or close it. It ends when start.sock is closed or the start ends; a
+// connection it holds when ctx ends is closed with no byte.
 func (h *holder) acceptLoop(ctx context.Context, out chan<- LinkConn) {
 	defer close(out)
 	for {
@@ -428,9 +459,11 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 	if err := h.checkReady(); err != nil {
 		return err
 	}
+	h.closeAccepted()
 	if startwire.Write(c, startwire.LaunchOrder{V: startwire.Version, PlanDigest: h.pl.Digest}) != nil {
 		return refused(wire.StartWorkloadSilent, "the starter is gone")
 	}
+	h.startAccept()
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartLaunched})
 	if h.gate, err = h.admitted(h.cfg.After(gateLimit)); err != nil {
 		return refused(wire.StartGateSilent, "no gate connection came in time")
@@ -438,7 +471,10 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 	if _, err := h.gate.Write([]byte{startwire.GateAdmit}); err != nil {
 		return refused(wire.StartGateSilent, "the gate connection is gone")
 	}
-	return h.cfg.Link.Close()
+	if h.cfg.Link.Close() != nil {
+		return refused(wire.StartNoRelease, "start.sock could not be closed")
+	}
+	return nil
 }
 
 // checkReady checks the starter's ready before launch: its plan is the
@@ -473,5 +509,158 @@ func (h *holder) checkReady() error {
 	if !r.LockHeld || !r.Walk.Made || r.Walk.Problems != 0 {
 		return refused(wire.StartStarterRefused, "the starter holds no lock, or its walk was not made or found a problem")
 	}
+	return nil
+}
+
+// readReport is step 5: the one report line, one byte at a time up to the
+// first LF and never a byte past it; then any byte on the gate is noise.
+func (h *holder) readReport() error {
+	line := make([]byte, 0, 512)
+	read := func() error {
+		var b [1]byte
+		for len(line) < assert.MaxReportLineBytes {
+			if _, err := io.ReadFull(h.gate, b[:]); err != nil {
+				return err
+			}
+			if line = append(line, b[0]); b[0] == '\n' {
+				return nil
+			}
+		}
+		return errors.New("the report line is too long")
+	}
+	switch err := h.waitOn(h.cfg.After(time.Duration(h.mi.Inputs.TimeLimitSeconds)*time.Second), h.gate, read); {
+	case errors.Is(err, errTimeout):
+		return refused(wire.StartReportTimeout, "no report line came in time")
+	case err != nil:
+		return refused(wire.StartInsideFailed, "the gate ended without a report line")
+	}
+	rep, err := assert.ParseProbeLine(line)
+	switch {
+	case err != nil:
+		return refused(wire.StartInsideFailed, "the report line is refused")
+	case rep.Digest != h.spec.Digest:
+		return refused(wire.StartSpecRefused, "the report is for another spec")
+	}
+	h.line, h.results = line, rep.Results
+	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReported})
+	h.noise = make(chan int, 1)
+	go func() {
+		var b [1]byte
+		n, _ := h.gate.Read(b[:])
+		h.noise <- n
+	}()
+	return nil
+}
+
+// managedJudge judges the whole report of a managed start: every result is
+// required. The dev build's excuse of assertion 10 is devlaunch-holder's,
+// which replaces this one call through its pair of files.
+func managedJudge(rep assert.Report, spec assert.Spec) []string {
+	return requireAll(rep, spec)
+}
+
+// outside is step 6: the outside checks with the managed form of assertion 9,
+// and the judgement.
+func (h *holder) outside() error {
+	binds, err := h.pin.Binds()
+	if err != nil {
+		return refused(wire.StartOutsideFailed, "the bind table cannot be read")
+	}
+	unit := h.cfg.Unit
+	unit.WorkspaceLockHeld = h.ready.LockHeld
+	in := h.mi.Inputs
+	outs := assert.RunOutside(assert.OutsideInput{
+		Spec: h.spec, Role: in.LayoutRole, Version: in.RuntimeVersion, Now: h.cfg.Host.Now(),
+		Binds: binds, HolderPaths: h.holderPaths, Canary: h.canary,
+		Walk: walkFromWire(h.ready.Walk, true, "the starter's walk; the previous instance is proven by the launcher's record and the workspace lock"),
+		Sys:  h.cfg.Host.Assert(), Managed: &unit, Records: h.cfg.Records,
+	})
+	inside := len(h.results)
+	full := assert.Report{Version: assert.ReportVersion, Digest: h.spec.Digest, Results: h.results}.With(outs...)
+	h.results = full.Results
+	if len(managedJudge(full, h.spec)) == 0 {
+		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
+		return nil
+	}
+	for _, r := range full.Results {
+		if r.Number == 10 && r.Status != assert.StatusOK {
+			return refused(wire.StartNotQualified, "assertion 10 is not ok")
+		}
+	}
+	for _, r := range full.Results[:inside] {
+		if r.Status == assert.StatusFailed {
+			return refused(wire.StartInsideFailed, "an inside check failed")
+		}
+	}
+	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start")
+}
+
+// release is steps 7 and 8: the judged answer served, start.sock gone, the
+// seam asked once; then one bound frame in one write, the sending side shut,
+// and the end of the gate within its limit.
+func (h *holder) release() error {
+	sctx, cancel := context.WithCancel(h.ctx)
+	served := make(chan error, 1)
+	go func() { served <- h.cfg.Status.JudgedServed(sctx) }()
+	timer := h.cfg.After(servedLimit)
+	gateEnded := false
+	for waiting := true; waiting; {
+		select {
+		case err := <-served:
+			if err != nil {
+				cancel()
+				return refused(wire.StartDaemonSilent, "the judged answer was not served")
+			}
+			waiting = false
+		case n := <-h.noise:
+			if n > 0 {
+				cancel()
+				return refused(wire.StartGateNoise, "a byte came on the gate before the release")
+			}
+			gateEnded = true
+		case <-timer:
+			cancel()
+			return refused(wire.StartDaemonSilent, "no judged answer was served in time")
+		}
+	}
+	cancel()
+	if gone, err := h.cfg.Link.Gone(); err != nil || !gone {
+		return refused(wire.StartNoRelease, "start.sock is not gone")
+	}
+	select {
+	case n := <-h.noise:
+		if n > 0 {
+			return refused(wire.StartGateNoise, "a byte came on the gate before the release")
+		}
+		gateEnded = true
+	default:
+	}
+	sum := sha256.Sum256(h.line)
+	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Results: h.results}
+	if (&releaseAsk{r: h.cfg.Release}).ask(h.ctx, req) != nil {
+		return refused(wire.StartNoRelease, "the release seam gave no release")
+	}
+	frame, err := assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
+	if err != nil {
+		return refused(wire.StartNoRelease, "no release frame can be made")
+	}
+	if _, err := h.gate.Write(frame); err != nil {
+		return refused(wire.StartGateUnclosed, "the release frame could not be written")
+	}
+	if h.gate.CloseWrite() != nil {
+		return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
+	}
+	if !gateEnded {
+		select {
+		case n := <-h.noise:
+			if n > 0 {
+				return refused(wire.StartGateNoise, "a byte came on the gate after the release")
+			}
+		case <-h.cfg.After(endLimit):
+			return refused(wire.StartGateUnclosed, "the gate did not end after the release")
+		}
+	}
+	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased})
+	h.gate.Close()
 	return nil
 }

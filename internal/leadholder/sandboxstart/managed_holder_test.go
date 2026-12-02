@@ -3,7 +3,10 @@
 package sandboxstart
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +35,18 @@ func (r *hRig) refusedWith(err error, reason wire.StartReason, afterRelease bool
 	took := slices.Contains(r.phases(), wire.StartPreparing) // the holder took the starter's connection
 	if r.link.closes == 0 || (r.gate != nil && r.gate.closes == 0) || (took && r.hStarter.closes == 0) {
 		t.Errorf("not closed: link %d, gate %v, starter %v", r.link.closes, r.gate, r.hStarter)
+	}
+}
+
+// released checks a start that was released, with one ask and one frame.
+func (r *hRig) released(st HolderStarted, err error) {
+	t := r.t
+	t.Helper()
+	if err != nil {
+		t.Fatalf("RunHolder: %v", err)
+	}
+	if r.status.last().Phase != wire.StartReleased || r.rel.asks != 1 || st.Plan == nil || st.Starter == nil {
+		t.Errorf("status %+v, %d asks", r.status.last(), r.rel.asks)
 	}
 }
 
@@ -69,12 +84,30 @@ func TestManagedHolderStart(t *testing.T) {
 			// Assertion 5's outside half reads the expectation from the spec.
 			r.editReady = editSpec(t, func(s *assert.Spec) { s.SeccompExpected = !s.SeccompExpected })
 		}},
+		{"StartSockNotClosedNoRelease", wire.StartNoRelease, func(t *testing.T, r *hRig) {
+			r.link.closeErr = errors.New("sample")
+		}},
+		{"ReportTimeoutRefuses", wire.StartReportTimeout, func(t *testing.T, r *hRig) { r.noReport = true }},
 		{"OldBwrapLineRefused", wire.StartStarterRefused, func(t *testing.T, r *hRig) {
 			r.editReady = func(rdy *startwire.Ready) { rdy.Versions.Bwrap = "bubblewrap 0.4.0" }
 		}},
 		{"NoLockRefused", wire.StartStarterRefused, func(t *testing.T, r *hRig) { r.editReady = func(rdy *startwire.Ready) { rdy.LockHeld = false } }},
 		{"StarterGoneRefuses", wire.StartWorkloadSilent, func(t *testing.T, r *hRig) { r.starterGone = true }},
-		{"NoStarterRefuses", wire.StartWorkloadSilent, func(t *testing.T, r *hRig) { r.noStarter = true; r.clock.fire(starterLimit) }},
+		{"NoStarterRefuses", wire.StartWorkloadSilent, func(t *testing.T, r *hRig) { r.noStarter = true; r.fireWait(waitStarter) }},
+		{"ByteBeforeReleaseZeroReleases", wire.StartGateNoise, func(t *testing.T, r *hRig) {
+			r.status.served = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+			r.afterReport = func(g *halfConn) { g.Write([]byte("x")) }
+		}},
+		{"FailedInsideReportZeroReleases", wire.StartInsideFailed, func(t *testing.T, r *hRig) {
+			r.report = func(d string) []byte {
+				return bytes.Replace(r.honestLine(d), []byte(`"status":"ok"`), []byte(`"status":"failed"`), 1)
+			}
+		}},
+		{"QualificationNotCheckedZeroReleases", wire.StartNotQualified, func(t *testing.T, r *hRig) { r.hcfg.Records = nil }},
+		{"NoJudgedAnswerNoRelease", wire.StartDaemonSilent, func(t *testing.T, r *hRig) {
+			r.status.served = func(ctx context.Context) error { r.fireWait(waitServed); <-ctx.Done(); return ctx.Err() }
+		}},
+		{"NoSeamZeroReleases", wire.StartNoRelease, func(t *testing.T, r *hRig) { r.hcfg.Release = nil }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newHRig(t)
@@ -86,6 +119,141 @@ func TestManagedHolderStart(t *testing.T) {
 			}
 		})
 	}
+	t.Run("GateOnlyAfterLaunch", func(t *testing.T) {
+		r := newHRig(t)
+		r.preLaunch = true
+		r.released(r.run())
+		if len(r.preGot) != 0 || r.pre == nil {
+			t.Errorf("the connection before launch got %q", r.preGot)
+		}
+	})
+	t.Run("GateNeverAcceptedBeforeLaunch", func(t *testing.T) {
+		// Accept took the connection during the ready wait and hands it
+		// over after: it is still closed with no byte, never the gate.
+		r := newHRig(t)
+		r.lateAccept = true
+		r.released(r.run())
+		if h := r.lateHolder; h == nil || h.admitted || len(h.writes) != 0 || h.closes == 0 {
+			t.Errorf("the connection accepted before launch: %+v", h)
+		}
+	})
+	t.Run("GateFromAnotherCgroupRefused", func(t *testing.T) {
+		r := newHRig(t)
+		r.badGate = true
+		r.released(r.run())
+		if r.badHolder == nil || len(r.badHolder.writes) != 0 || r.badHolder.closes == 0 {
+			t.Errorf("the refused peer: %+v", r.badHolder)
+		}
+	})
+	t.Run("AdmissionByteAfterThePeerCheck", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		if !r.gate.admitted || len(r.gate.early) != 0 || !bytes.Equal(r.admitByte, []byte{startwire.GateAdmit}) {
+			t.Errorf("admitted %v, before the check %q, byte %q", r.gate.admitted, r.gate.early, r.admitByte)
+		}
+	})
+	t.Run("StartSockGoneBeforeRelease", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		ev := r.log.list()
+		if i, j := slices.Index(ev, "link closed"), slices.Index(ev, "release asked"); i < 0 || j < i {
+			t.Errorf("events %v", ev)
+		}
+		r = newHRig(t)
+		r.link.notGone = true
+		_, err := r.run()
+		r.refusedWith(err, wire.StartNoRelease, false)
+	})
+	t.Run("ReleasesOnItsOwnWrite", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+	})
+	t.Run("ReleaseCarriesThisAttemptsBinding", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		want, err := assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: r.tup.Launch.Epoch, Intent: r.tup.Launch.Intent, Digest: r.expected().Digest}, r.honestLine(r.expected().Digest))
+		if err != nil || !bytes.Equal(r.frame, want) {
+			t.Errorf("frame %q, want %q (%v)", r.frame, want, err)
+		}
+	})
+	t.Run("OneReleaseThenShutdown", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		if len(r.gate.writes) != 2 || !bytes.Equal(r.gate.writes[1], r.frame) || !bytes.HasPrefix(r.frame, []byte(assert.ReleasePrefix+"v2 ")) || !r.gate.shut {
+			t.Errorf("writes %q, shut %v", r.gate.writes, r.gate.shut)
+		}
+	})
+	t.Run("ReleasedOnlyAfterTheGateEnded", func(t *testing.T) {
+		r := newHRig(t)
+		var before wire.StartPhase
+		r.afterFrame = func(g *halfConn) { before = r.status.last().Phase; g.CloseWrite() }
+		r.released(r.run())
+		if before != wire.StartJudged {
+			t.Errorf("the phase before the gate ended was %s", before)
+		}
+	})
+	t.Run("ByteAfterReleaseRefusesAndEndsTheStarter", func(t *testing.T) {
+		r := newHRig(t)
+		r.afterFrame = func(g *halfConn) { g.Write([]byte("x")) }
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateNoise, true)
+		if r.rel.asks != 1 || len(r.frame) == 0 {
+			t.Errorf("%d asks, frame %q", r.rel.asks, r.frame)
+		}
+	})
+	t.Run("GateNotEndedAfterReleaseRefuses", func(t *testing.T) {
+		r := newHRig(t)
+		r.afterFrame = func(*halfConn) { r.fireWait(waitEnd) }
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateUnclosed, true)
+		r = newHRig(t)
+		r.gateShutErr = errors.New("sample")
+		r.afterFrame = func(g *halfConn) { g.CloseWrite() }
+		_, err = r.run()
+		r.refusedWith(err, wire.StartGateUnclosed, true)
+	})
+	t.Run("ReportBeforeOutsideBeforeRelease", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		var got []string
+		for _, e := range r.log.list() {
+			if e != "link closed" && (len(got) == 0 || got[len(got)-1] != e) {
+				got = append(got, e)
+			}
+		}
+		if want := []string{"report read", "outside", "judged", "judged-served", "release asked", "release written"}; !slices.Equal(got, want) {
+			t.Errorf("events %v, want %v", got, want)
+		}
+	})
+	t.Run("StartsNoProcess", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		ty := reflect.TypeFor[HolderConfig]()
+		for i := 0; i < ty.NumField(); i++ {
+			if strings.Contains(ty.Field(i).Type.String(), "Launcher") {
+				t.Errorf("HolderConfig has a launcher: %s", ty.Field(i).Name)
+			}
+		}
+		if _, ok := HolderHost(r.hh).(interface {
+			ToolVersions(context.Context, ToolPaths) ToolVersions
+		}); ok {
+			t.Error("the holder's host can ask a version")
+		}
+	})
+	t.Run("PhasesInOrder", func(t *testing.T) {
+		r := newHRig(t)
+		r.released(r.run())
+		want := []wire.StartPhase{wire.StartPreparing, wire.StartLaunched, wire.StartReported, wire.StartJudged, wire.StartReleased}
+		got := r.phases()
+		if !slices.Equal(got, want) {
+			t.Fatalf("phases %v", got)
+		}
+		for i, from := range append([]wire.StartPhase{wire.StartWaiting}, got[:len(got)-1]...) {
+			if !wire.StartStepAllowed(from, got[i]) {
+				t.Errorf("%s to %s is not allowed", from, got[i])
+			}
+		}
+	})
 	t.Run("RefusalCarriesNoPeerText", func(t *testing.T) {
 		const mark = "zqmark"
 		for _, setup := range []func(r *hRig){

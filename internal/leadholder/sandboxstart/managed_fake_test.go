@@ -324,32 +324,45 @@ func (l *eventLog) list() []string {
 	return append([]string(nil), l.ev...)
 }
 
-// fakeClock gives one channel per limit; fire closes it.
+// fakeClock gives one channel per call of after, by limit and call number,
+// so that two waits of the same limit never share one; fireCall closes the
+// channel of the n-th call of a limit (from 0), made at once when that call
+// is still to come.
 type fakeClock struct {
-	mu sync.Mutex
-	ch map[time.Duration]chan time.Time
+	mu    sync.Mutex
+	ch    map[time.Duration][]chan time.Time
+	calls map[time.Duration]int
 }
 
-func (c *fakeClock) get(d time.Duration) chan time.Time {
+func (c *fakeClock) get(d time.Duration, n int) chan time.Time {
+	if c.ch == nil {
+		c.ch, c.calls = map[time.Duration][]chan time.Time{}, map[time.Duration]int{}
+	}
+	for len(c.ch[d]) <= n {
+		c.ch[d] = append(c.ch[d], make(chan time.Time))
+	}
+	return c.ch[d][n]
+}
+func (c *fakeClock) after(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ch == nil {
-		c.ch = map[time.Duration]chan time.Time{}
-	}
-	if c.ch[d] == nil {
-		c.ch[d] = make(chan time.Time)
-	}
-	return c.ch[d]
+	n := c.calls[d]
+	ch := c.get(d, n)
+	c.calls[d] = n + 1
+	return ch
 }
-func (c *fakeClock) after(d time.Duration) <-chan time.Time { return c.get(d) }
-func (c *fakeClock) fire(d time.Duration)                   { close(c.get(d)) }
+func (c *fakeClock) fireCall(d time.Duration, n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	close(c.get(d, n))
+}
 
 // halfConn is one end of two pipes, one per direction, so that CloseWrite
 // shuts the sending side alone; admit is its peer check. It records its
 // writes, those before the peer check, its shutdown and its closes.
 type halfConn struct {
 	r, w           net.Conn
-	admit          error
+	admit, shutErr error
 	log            *eventLog
 	writes, early  [][]byte
 	admitted, shut bool
@@ -373,9 +386,15 @@ func (c *halfConn) Write(b []byte) (int, error) {
 	c.writes = append(c.writes, append([]byte(nil), b...))
 	return c.w.Write(b)
 }
-func (c *halfConn) Admit() error      { c.admitted = c.admit == nil; return c.admit }
-func (c *halfConn) CloseWrite() error { c.shut = true; return c.w.Close() }
-func (c *halfConn) Close() error      { c.closes++; c.w.Close(); return c.r.Close() }
+func (c *halfConn) Admit() error { c.admitted = c.admit == nil; return c.admit }
+func (c *halfConn) CloseWrite() error {
+	if c.shutErr != nil {
+		return c.shutErr
+	}
+	c.shut = true
+	return c.w.Close()
+}
+func (c *halfConn) Close() error { c.closes++; c.w.Close(); return c.r.Close() }
 
 // recConn is the holder's end of the starter's pipe, with its closes.
 type recConn struct {
@@ -388,19 +407,31 @@ func (c *recConn) CloseWrite() error { return c.Conn.Close() }
 func (c *recConn) Close() error      { c.closes++; return c.Conn.Close() }
 
 // fakeLink is start.sock: the test offers connections; Close unlinks it.
+// Accept holds the connection hold, once taken, until release is closed or
+// ctx is done, and closes taken when it takes it.
 type fakeLink struct {
-	conns   chan LinkConn
-	gate    startwire.FileID
-	mu      sync.Mutex
-	closes  int
-	closed  chan struct{}
-	notGone bool
-	log     *eventLog
+	conns          chan LinkConn
+	gate           startwire.FileID
+	mu             sync.Mutex
+	closes         int
+	closed         chan struct{}
+	notGone        bool
+	closeErr       error
+	hold           LinkConn
+	taken, release chan struct{}
+	log            *eventLog
 }
 
 func (l *fakeLink) Accept(ctx context.Context) (LinkConn, error) {
 	select {
 	case c := <-l.conns:
+		if l.hold != nil && c == l.hold {
+			close(l.taken)
+			select {
+			case <-l.release:
+			case <-ctx.Done():
+			}
+		}
 		return c, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -416,7 +447,7 @@ func (l *fakeLink) Close() error {
 		close(l.closed)
 		l.log.add("link closed")
 	}
-	return nil
+	return l.closeErr
 }
 func (l *fakeLink) Gone() (bool, error) {
 	l.mu.Lock()
@@ -527,12 +558,18 @@ type hRig struct {
 	hcfg   HolderConfig
 
 	noStarter, starterGone, preLaunch, badGate bool
+	lateAccept, noReport                       bool
+	gateShutErr                                error
 	editReady                                  func(*startwire.Ready)
 	endInstead                                 *startwire.End
+	report                                     func(digest string) []byte
+	afterReport                                func(g *halfConn)
+	afterFrame                                 func(g *halfConn)
 
 	starter             net.Conn
 	hStarter            *recConn
 	pre, bad, badHolder *halfConn
+	late, lateHolder    *halfConn
 	preGot              []byte
 	gate, gatePeer      *halfConn
 	admitByte           []byte
@@ -554,7 +591,19 @@ func newHRig(t *testing.T) *hRig {
 		Unit:    assert.ManagedUnit{OwnCgroup: "/system.slice/ataniq-sample.slice/" + unit, HolderUnit: unit, Slice: "ataniq-sample.slice"},
 		Records: &fakeRecords{s: r.host.fakeSystem}, Release: r.rel, After: r.clock.after,
 	}
+	r.report = r.honestLine
 	return r
+}
+
+// honestLine is the probe's report line: every inside result ok.
+func (r *hRig) honestLine(digest string) []byte {
+	rep := assert.Report{Version: assert.ReportVersion, Digest: digest}
+	for _, a := range assert.Assertions() {
+		if a.HasInside() {
+			rep.Results = append(rep.Results, assert.Result{Number: a.Number, ID: a.ID, Status: assert.StatusOK, Detail: "sample"})
+		}
+	}
+	return assert.EncodeLine(rep)
 }
 
 // honestReady is the ready an honest starter sends for the start frame.
@@ -612,8 +661,19 @@ func (r *hRig) peer(sc net.Conn) {
 	if r.endInstead != nil {
 		out = *r.endInstead
 	}
+	if r.lateAccept {
+		// A connection that Accept has taken before ready, and hands over
+		// only once ready was written: accepted before launch.
+		r.lateHolder, r.late = halfPair(nil, r.log)
+		r.link.hold, r.link.taken, r.link.release = r.lateHolder, make(chan struct{}), make(chan struct{})
+		r.link.conns <- r.lateHolder
+		<-r.link.taken
+	}
 	if startwire.Write(sc, out) != nil {
 		return
+	}
+	if r.lateAccept {
+		close(r.link.release)
 	}
 	if _, err := rd.Next(); err != nil {
 		return
@@ -621,13 +681,58 @@ func (r *hRig) peer(sc net.Conn) {
 	if r.badGate {
 		r.badHolder, r.bad = r.offerHalf(errors.New("another cgroup"))
 	}
-	r.gate, r.gatePeer = r.offerHalf(nil)
+	r.gate, r.gatePeer = halfPair(nil, r.log)
+	r.gate.shutErr = r.gateShutErr
+	r.link.conns <- r.gate
 	g := r.gatePeer
 	r.admitByte = make([]byte, 1)
 	if _, err := io.ReadFull(g, r.admitByte); err != nil {
 		r.admitByte = nil
 		return
 	}
+	if r.noReport {
+		r.fireWait(waitReport) // no line: the report wait runs out
+		r.frame, _ = io.ReadAll(g)
+		return
+	}
+	if _, err := g.Write(r.report(r.expected().Digest)); err != nil {
+		return
+	}
+	if r.afterReport != nil {
+		r.afterReport(g)
+	}
+	r.frame, _ = io.ReadAll(g)
+	if r.afterFrame != nil {
+		r.afterFrame(g)
+		return
+	}
+	g.CloseWrite()
+}
+
+// The holder's waits, in the order it starts them (the frame waits, of their
+// own limit, aside).
+const (
+	waitStarter = iota
+	waitReady
+	waitGate
+	waitReport
+	waitServed
+	waitEnd
+)
+
+// fireWait runs out the holder's wait w: the call of its limit that wait is,
+// counting the earlier waits of the same limit (the ready wait and the
+// report wait, the gate wait and the served wait can share one).
+func (r *hRig) fireWait(w int) {
+	mi, _ := JudgeManaged(r.m, r.raw, r.tup)
+	limits := []time.Duration{starterLimit, readyLimit, gateLimit, time.Duration(mi.Inputs.TimeLimitSeconds) * time.Second, servedLimit, endLimit}
+	n := 0
+	for _, d := range limits[:w] {
+		if d == limits[w] {
+			n++
+		}
+	}
+	r.clock.fireCall(limits[w], n)
 }
 
 // run runs the holder against the peer.
