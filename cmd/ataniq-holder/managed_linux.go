@@ -589,7 +589,10 @@ func bootNanoseconds() (uint64, error) {
 // the record's activation_digest is the installed record's digest.
 func bindLaunch(place launchPlace, rec launchrec.Verified, act activation.Verified) *managedFault {
 	unitHex, purpose, err := unitid.ParseName(rec.HolderUnit)
-	if err != nil || purpose != unitid.Holder || place.stem != stemPrefix+unitHex || place.inst16 != rec.Holder.Authority[:16] {
+	// VerifyForStart has already required the authority to equal the instance
+	// file's 64 hex digits; the length guard only keeps the slice from panicking
+	// if that ever changes.
+	if err != nil || purpose != unitid.Holder || place.stem != stemPrefix+unitHex || len(rec.Holder.Authority) < 16 || place.inst16 != rec.Holder.Authority[:16] {
 		return fault(codeBindingMismatch, "the launch folder is not the one the verified record names")
 	}
 	if err := act.Record.CheckInstance(rec.Holder.Authority, rec.Holder.Incarnation); err != nil {

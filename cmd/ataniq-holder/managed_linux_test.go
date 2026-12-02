@@ -202,8 +202,8 @@ func TestManagedHolder(t *testing.T) {
 				if h.underTag(args...) {
 					return
 				}
-				// The managed mode of this build can only mark an empty
-				// folder name as usage, never read one.
+				// The place rule refuses each of them before anything is read,
+				// and no refusal names the argument.
 				out := h.refusedBeforeRead(codeLaunchDir, args...)
 				for _, p := range []string{h.root, dir} {
 					if p != "" && strings.Contains(out, p) {
@@ -353,7 +353,6 @@ func TestManagedHolder(t *testing.T) {
 	// and mode, its form and its values. The launch record is never read after a
 	// fault of it (it is removed in these cases).
 	t.Run("InstanceFileRulesRefused", func(t *testing.T) {
-		valid := func(lines []string) string { return strings.Join(lines, "\n") + "\n" }
 		withLine := func(i int, l string) func([]string) []string {
 			return func(lines []string) []string { lines[i] = l; return lines }
 		}
@@ -427,7 +426,6 @@ func TestManagedHolder(t *testing.T) {
 			{"a daemon-gid that is no number", func(f *mfix) { f.writeInstanceFile(withLine(5, "daemon-gid x")) }},
 			{"a home-key that is no key", func(f *mfix) { f.writeInstanceFile(withLine(3, "home-key ssh-ed25519 AAAA")) }},
 		}
-		_ = valid
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				f := newMFix(t)
@@ -664,6 +662,25 @@ func TestManagedHolder(t *testing.T) {
 		out = f.refusedWith(codeLaunchRecord, managedFlag, launchDirFlag, third)
 		if !strings.Contains(out, "foreign-instance") {
 			t.Errorf("stderr %q does not say foreign-instance", out)
+		}
+	})
+
+	// The guard of the authority's slice: a verified record whose authority is
+	// shorter than an instance's 16 hex digits is a binding mismatch, never a
+	// panic. VerifyForStart cannot make one today, so bindLaunch is called
+	// directly. It reads no tree and runs the same in a build with the tag.
+	t.Run("BindingShortAuthorityRefused", func(t *testing.T) {
+		place := launchPlace{inst16: testInst16, stem: testStem}
+		for name, authority := range map[string]string{"empty": "", "15 digits": testInst16[:15]} {
+			t.Run(name, func(t *testing.T) {
+				var rec launchrec.Verified
+				rec.HolderUnit = place.stem + holderUnitSuffix
+				rec.Holder.Authority = authority
+				bad := bindLaunch(place, rec, activation.Verified{})
+				if bad == nil || bad.code != codeBindingMismatch {
+					t.Errorf("bindLaunch gave %v, want a %s fault", bad, codeBindingMismatch)
+				}
+			})
 		}
 	})
 
