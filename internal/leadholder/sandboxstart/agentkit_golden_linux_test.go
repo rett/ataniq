@@ -1,0 +1,159 @@
+//go:build linux
+
+package sandboxstart
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+
+	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/managedprovision"
+)
+
+// agentKitGolden is the managed inputs file the dev agent kit renders for its
+// sample project (qualification/devlaunch/agent-kit.sh). The code that reads
+// root's file on the host judges it here, and the profile digest the kit pins
+// is the one the holder computes.
+const agentKitGolden = "../../../qualification/devlaunch/agent-kit-self-test/golden/lead.json"
+
+func readAgentKitGolden(t *testing.T) (managedprovision.Managed, []byte) {
+	t.Helper()
+	raw, err := os.ReadFile(agentKitGolden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := managedprovision.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, raw
+}
+
+func TestAgentKitGolden(t *testing.T) {
+	t.Run("InnerInputsParse", func(t *testing.T) {
+		m, _ := readAgentKitGolden(t)
+		in, err := parseInputs(m.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.Canary {
+			t.Errorf("the inner inputs are a canary's")
+		}
+		if in.StateRoot != m.Workspace+"/state" || in.RuntimeRoot != m.Workspace+"/run" {
+			t.Errorf("roots %q %q are not the workspace's state and run folders", in.StateRoot, in.RuntimeRoot)
+		}
+		e := in.Executables
+		if e.Pasta == e.Bwrap || e.Pasta == e.Probe || e.Bwrap == e.Probe || e.Pasta == "" || e.Bwrap == "" || e.Probe == "" {
+			t.Errorf("the three executables are not three different paths: %+v", e)
+		}
+	})
+
+	t.Run("JudgedGood", func(t *testing.T) {
+		m, raw := readAgentKitGolden(t)
+		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mi.SHA256 != managedprovision.Digest(raw) || mi.Workspace != m.Workspace || mi.AgentHostPath != m.Agent.HostPath || mi.AgentSHA256 != m.Agent.SHA256 {
+			t.Errorf("the judged file is not the golden's: %q %q", mi.SHA256, mi.AgentHostPath)
+		}
+	})
+
+	t.Run("ProfileDigestIsTheGoldens", func(t *testing.T) {
+		m, raw := readAgentKitGolden(t)
+		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := ProfileDigest(mi.Inputs, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d != m.ProfileDigest {
+			t.Errorf("the profile digest is %s, the golden pins %s (set K_PROFILE_DIGEST of the kit and render the golden again)", d, m.ProfileDigest)
+		}
+	})
+
+	t.Run("DigestIgnoresHostValues", func(t *testing.T) {
+		m, raw := readAgentKitGolden(t)
+		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		digestOf := func(inner string) string {
+			t.Helper()
+			in, err := parseInputs([]byte(inner))
+			if err != nil {
+				t.Fatalf("the changed inputs do not parse: %v", err)
+			}
+			in.AgentArgv, in.AgentEnv = mi.Inputs.AgentArgv, mi.Inputs.AgentEnv
+			d, err := ProfileDigest(in, 0, 0)
+			if err != nil {
+				t.Fatalf("the changed inputs have no digest: %v", err)
+			}
+			return d
+		}
+		inner := string(m.Inputs)
+		base := digestOf(inner)
+		if base != m.ProfileDigest {
+			t.Fatalf("the unchanged inner inputs give %s, not the golden's %s", base, m.ProfileDigest)
+		}
+		swap := func(s string, pairs ...string) string {
+			t.Helper()
+			for i := 0; i < len(pairs); i += 2 {
+				if !strings.Contains(s, pairs[i]) {
+					t.Fatalf("the golden does not hold %q", pairs[i])
+				}
+				s = strings.ReplaceAll(s, pairs[i], pairs[i+1])
+			}
+			return s
+		}
+		for name, changed := range map[string]string{
+			"the project and the layout paths of it": swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs/sample/", "/etc/other-inputs/second/", `"project":"sample"`, `"project":"second"`),
+			"the workspace":                          swap(inner, "/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace"),
+			"the provider host":                      swap(inner, "provider.example.invalid", "api.second.example.invalid"),
+			"the agents folder":                      swap(inner, "/usr/lib/ataniq-devlaunch-agents/", "/opt/other-agents/"),
+			"the sandbox inputs folder":              swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs", "/etc/other-inputs"),
+			"all of them": swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs/sample/", "/etc/other-inputs/second/", `"project":"sample"`, `"project":"second"`,
+				"/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace", "provider.example.invalid", "api.second.example.invalid",
+				"/usr/lib/ataniq-devlaunch-agents/", "/opt/other-agents/"),
+		} {
+			if got := digestOf(changed); got != base {
+				t.Errorf("%s changes the profile digest: %s, not %s (one constant would not serve every project)", name, got, base)
+			}
+		}
+		for name, changed := range map[string]string{
+			"the runtime version":           swap(inner, `"runtime_version":"2.1.325"`, `"runtime_version":"2.1.326"`),
+			"the managed settings' SHA-256": swapFirstDigit(inner),
+		} {
+			if got := digestOf(changed); got == base {
+				t.Errorf("%s does not change the profile digest", name)
+			}
+		}
+	})
+
+	t.Run("SandboxRevisionIsTheProfileVersion", func(t *testing.T) {
+		m, _ := readAgentKitGolden(t)
+		if m.Card == nil || m.Card.Sandbox.Revision != strconv.Itoa(profile.Version) {
+			t.Errorf("the card's sandbox revision is not the profile version %d", profile.Version)
+		}
+	})
+}
+
+// swapFirstDigit changes the first hex digit of managed_settings_sha256 and
+// leaves its length alone.
+func swapFirstDigit(inner string) string {
+	const key = `"managed_settings_sha256":"`
+	i := strings.Index(inner, key)
+	if i < 0 {
+		return inner
+	}
+	i += len(key)
+	c := byte('0')
+	if inner[i] == '0' {
+		c = '1'
+	}
+	return inner[:i] + string(c) + inner[i+1:]
+}
