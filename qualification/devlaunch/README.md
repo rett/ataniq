@@ -532,6 +532,14 @@ commands: that row writes the commands, with the same quoting.
    0644, with at least one line, the fingerprint of a production key: the
    owner's act. It comes before `project-enroll` because the dev home's
    `project enroll` and `serve --managed` refuse while the file is absent.
+   Each line that is not blank and does not start with `#` is an OpenSSH
+   fingerprint, `SHA256:` and 43 characters: the production home's key, witness
+   key and daemon (instance) key in the form `ssh-keygen -l` prints, and the
+   production seat pin and gate key, which `seat-pins` and the gate print as 64
+   hex digits, as `SHA256:` and the unpadded standard base64 of the same 32
+   bytes. The dev daemon refuses to run with a listed home, witness or instance
+   key, and leaves its seat gate off when its gate key or a seat pin of its
+   `seat-pins` file is listed.
 8. `project-enroll` (root, lead): the home's `project enroll`, once per
    project, the home stopped; the one command seeds, confirms and opens in one
    session. When it prints that it is waiting, the owner gives the
