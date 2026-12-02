@@ -36,7 +36,7 @@ const devLaunchUnitProofScript = "qualification/devlaunch/unitproof.sh"
 // series has built: the script's PLANNED is exactly that prefix.
 var devLaunchUnitProofCases = strings.Fields("condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup")
 
-const devLaunchUnitProofBuilt = 10
+const devLaunchUnitProofBuilt = 12
 
 // devLaunchUnitProofPlain are the plain text tools the agent modes may run:
 // they are links to the real tools in the fixture's folder, never stubs.
@@ -279,6 +279,10 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"SelfTestComputesOnly", devLaunchUnitProofSelfTestComputesOnly},
 		{"SelfTestRefusesRoot", devLaunchUnitProofSelfTestRefusesRoot},
 		{"RunRefusedWhenNotRoot", devLaunchUnitProofRunRefused},
+		{"LauncherModesMirrored", devLaunchUnitProofLauncherModes},
+		{"HelperConstantsAreTheWires", devLaunchUnitProofWires},
+		{"HelperMinimal", devLaunchUnitProofHelperMinimal},
+		{"RehearseStepRefusedWhenNotRoot", devLaunchUnitProofRehearseRefused},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -846,7 +850,7 @@ func devLaunchUnitProofDryStartsNothing(t *testing.T) {
 	for _, args := range [][]string{{"--dry"}, {"--dry", "--holder-user", "holder-user", "--workload-user", "workload-user", "--results", "/root/x"}} {
 		out := devLaunchUnitProofDry(t, args[1:]...)
 		for _, c := range devLaunchUnitProofCases[:devLaunchUnitProofBuilt] {
-			if !strings.Contains(out, "\nstep "+c+": ") {
+			if !strings.Contains(out, "\nstep "+c+": ") && !strings.Contains(out, "\n    judge "+c+": ") {
 				t.Errorf("%q: no step line of %s", args, c)
 			}
 		}
@@ -856,6 +860,7 @@ func devLaunchUnitProofDryStartsNothing(t *testing.T) {
 		for _, want := range []string{
 			"\nstep preflight: ", "    run: mktemp -d /run/ataniq-unitproof.XXXXXX", "\nstep observe: ", "\nstep cleanup: ",
 			"    run: systemctl stop -- NAME ", "    run: systemctl reset-failed -- NAME ", "    run: rm -rf -- RUN ",
+			"    write RUN/up.py (UP_PY, root 0644)", "    run: mkdir RUN/hook\n", "--rehearse-step RUN RUNID HOLDER-USER WORKLOAD-USER NONCE\n", "PYTHON3-PATH -I -S RUN/up.py ",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%q: --dry does not print %q", args, want)
@@ -959,6 +964,27 @@ func devLaunchUnitProofForm(t *testing.T, c devLaunchUnitProofCall, fixed [][]st
 		next("Group s " + group)
 		next("Slice s system.slice")
 		next(strings.Join(cond, " ") + " RUN/go/" + c.unit)
+	}
+	// The stdio block of the rehearsal's two units is the golden's, exactly, and
+	// no other unit has one.
+	var stdio []string
+	for i < len(P) && strings.HasPrefix(P[i].name, "Standard") {
+		stdio = append(stdio, P[i].words...)
+		i++
+	}
+	gh, gw := devLaunchUnitProofGolden(t)
+	var wantStdio []string
+	switch {
+	case strings.HasSuffix(name, "-rehearsal-holder"):
+		wantStdio = gh
+	case strings.HasSuffix(name, "-rehearsal-starter"):
+		wantStdio = gw
+		if kind != "bound" {
+			t.Errorf("%s: the workload is not bound to the holder", c.unit)
+		}
+	}
+	if strings.Join(stdio, " ") != strings.Join(wantStdio, " ") {
+		t.Errorf("%s: stdio block %q, want %q", c.unit, stdio, wantStdio)
 	}
 	// The tail: description, working folder, environment, command.
 	if i < len(P) && P[i].name == "Description" {
@@ -1228,7 +1254,7 @@ func devLaunchUnitProofNeverTouches(t *testing.T) {
 }
 
 // devLaunchUnitProofSelfTestNames are the judgment cases the self-test names.
-var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails")
+var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails")
 
 func devLaunchUnitProofSelfTestNamesIt(t *testing.T) {
 	f := devLaunchUnitProofNew(t)
@@ -1308,4 +1334,243 @@ func devLaunchUnitProofNoPrivateNames(t *testing.T) {
 			t.Errorf("the script holds the address %s", m)
 		}
 	}
+}
+
+// --- the helper program and the launcher's modes ------------------------------
+
+// devLaunchUnitProofHelper returns the helper program, UP_PY, without its
+// delimiters.
+func devLaunchUnitProofHelper(t *testing.T) string {
+	t.Helper()
+	text := devLaunchUnitProofRead(t)
+	lines := devLaunchUnitProofBlock(text, "UP_PY")
+	if len(lines) == 0 {
+		t.Fatal("unitproof.sh has no UP_PY constant")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// devLaunchUnitProofConst is the literal value of a constant of a Go file.
+func devLaunchUnitProofConst(t *testing.T, rel, name string) string {
+	t.Helper()
+	for _, d := range devLaunchUnitProofParse(t, rel).Decls {
+		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.CONST {
+			for _, s := range gd.Specs {
+				vs := s.(*ast.ValueSpec)
+				for i, n := range vs.Names {
+					if n.Name == name && i < len(vs.Values) {
+						if b, ok := vs.Values[i].(*ast.BasicLit); ok {
+							return b.Value
+						}
+						if be, ok := vs.Values[i].(*ast.BinaryExpr); ok {
+							return devLaunchUnitProofBinary(be)
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Fatalf("no constant %s in %s", name, rel)
+	return ""
+}
+
+// devLaunchUnitProofBinary renders a binary expression of literals and names, as written.
+func devLaunchUnitProofBinary(e *ast.BinaryExpr) string {
+	part := func(x ast.Expr) string {
+		switch v := x.(type) {
+		case *ast.BasicLit:
+			return v.Value
+		case *ast.Ident:
+			return v.Name
+		}
+		return "?"
+	}
+	return part(e.X) + " " + e.Op.String() + " " + part(e.Y)
+}
+
+// The modes the proof gives its hook folder, slave and socket are the ones the
+// launcher and the holder use.
+func devLaunchUnitProofLauncherModes(t *testing.T) {
+	hook, err := strconv.ParseInt(devLaunchUnitProofConst(t, "internal/launcher/names.go", "hookFolderMode"), 0, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slave, err := strconv.ParseInt(devLaunchUnitProofConst(t, "internal/launcher/names.go", "ptySlaveMode"), 0, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := devLaunchUnitProofDry(t)
+	for _, want := range []string{
+		"    run: mkdir RUN/hook\n",
+		"    run: chown HOLDER-USER:WORKLOAD-GROUP RUN/hook\n",
+		"    run: chmod " + strconv.FormatInt(hook, 8) + " RUN/hook\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--dry does not print %q", want)
+		}
+	}
+	// ListenManaged binds the managed socket with the mode it passes to bindSocket.
+	var sock string
+	ast.Inspect(devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, "internal/leadholder/hookport/listen_linux.go"), "ListenManaged"), func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "bindSocket" && len(c.Args) == 4 {
+				if b, ok := c.Args[2].(*ast.BasicLit); ok {
+					sock = b.Value
+				}
+			}
+		}
+		return true
+	})
+	sm, err := strconv.ParseInt(sock, 0, 64)
+	if err != nil {
+		t.Fatalf("ListenManaged's socket mode %q: %v", sock, err)
+	}
+	py := devLaunchUnitProofHelper(t)
+	for _, want := range []string{"SLAVE_MODE = 0o" + strconv.FormatInt(slave, 8), "SOCK_MODE = 0o" + strconv.FormatInt(sm, 8)} {
+		if !strings.Contains("\n"+py+"\n", "\n"+want+"\n") {
+			t.Errorf("the helper lacks the line %q", want)
+		}
+	}
+}
+
+// The wire constants of the helper are the Go code's.
+func devLaunchUnitProofWires(t *testing.T) {
+	py := "\n" + devLaunchUnitProofHelper(t) + "\n"
+	version := devLaunchUnitProofConst(t, "internal/launchhandoff/launchhandoff.go", "Version")
+	ready := devLaunchUnitProofConst(t, "internal/launchhandoff/launchhandoff.go", "CodeReady")
+	secret, _ := strconv.Atoi(devLaunchUnitProofConst(t, "internal/launchhandoff/launchhandoff.go", "SecretSize"))
+	if devLaunchUnitProofConst(t, "internal/launchhandoff/launchhandoff.go", "HandoffSize") != "1 + SecretSize" {
+		t.Error("HandoffSize is not 1 + SecretSize any more")
+	}
+	admit, err := strconv.ParseInt(devLaunchUnitProofConst(t, "internal/leadsandbox/startwire/frame.go", "GateAdmit"), 0, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`READY = b"\x0` + version + `\x0` + ready + `"`,
+		"HANDOFF_SIZE = " + strconv.Itoa(1+secret),
+		`GATE_ADMIT = b"\x0` + strconv.FormatInt(admit, 16) + `"`,
+		// 77 is the kernel's number of SO_PEERPIDFD, the option hookport's
+		// peer_linux.go reads as unix.SO_PEERPIDFD.
+		"SO_PEERPIDFD = 77",
+	} {
+		if !strings.Contains(py, "\n"+want+"\n") {
+			t.Errorf("the helper lacks the line %q", want)
+		}
+	}
+	if b := string(mustRead(t, filepath.Join(root(t), "internal/leadholder/hookport/peer_linux.go"))); !strings.Contains(b, "unix.SO_PEERPIDFD") {
+		t.Error("hookport no longer reads unix.SO_PEERPIDFD")
+	}
+	if b := string(mustRead(t, filepath.Join(root(t), "internal/launchhandoff/launchhandoff_linux.go"))); !strings.Contains(b, "unix.SOCK_SEQPACKET") {
+		t.Error("the handoff pair is not a SOCK_SEQPACKET pair any more")
+	}
+	if n := strings.Count(py, "socket.SOCK_SEQPACKET"); n != 1 {
+		t.Errorf("the helper names socket.SOCK_SEQPACKET %d times", n)
+	}
+}
+
+// The helper imports seven modules, calls only the listed functions of os and
+// does nothing a program of its own would.
+func devLaunchUnitProofHelperMinimal(t *testing.T) {
+	py := devLaunchUnitProofHelper(t)
+	if strings.Contains(py, "'") {
+		t.Error("the helper holds a single quote")
+	}
+	mods := map[string]bool{}
+	for _, l := range strings.Split(py, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "from ") {
+			t.Errorf("a from-import: %s", l)
+		}
+		if m := regexp.MustCompile(`^\s*import\s+(.*)$`).FindStringSubmatch(l); m != nil {
+			for _, w := range strings.Split(m[1], ",") {
+				mods[strings.TrimSpace(w)] = true
+			}
+		}
+	}
+	for _, want := range strings.Fields("os sys socket select fcntl termios signal") {
+		if !mods[want] {
+			t.Errorf("the helper does not import %s", want)
+		}
+		delete(mods, want)
+	}
+	for m := range mods {
+		t.Errorf("the helper imports %s", m)
+	}
+	allowed := map[string]bool{}
+	for _, f := range strings.Fields("openpty fchown fchmod set_blocking dup dup2 close execv open read write readlink listdir getuid getgid getgroups getpid setsid fork waitpid waitstatus_to_exitcode isatty ttyname stat fstat chmod urandom _exit") {
+		allowed[f] = true
+	}
+	for _, m := range regexp.MustCompile(`(^|[^A-Za-z0-9_.])os\.([a-z_]+)`).FindAllStringSubmatch(py, -1) {
+		if !allowed[m[2]] {
+			t.Errorf("the helper calls os.%s", m[2])
+		}
+	}
+	for _, re := range []string{`subprocess`, `ctypes`, `import\s+pty`, `(^|[^A-Za-z0-9_])pty\.`, `system\(`, `popen`, `spawn`, `(^|[^.A-Za-z0-9_])open\(`, `(^|[^.A-Za-z0-9_])exec\(`, `eval\(`} {
+		if m := regexp.MustCompile(re).FindString(py); m != "" {
+			t.Errorf("the helper holds %q", m)
+		}
+	}
+	for _, w := range strings.Fields("SOCK_SEQPACKET send_fds recv_fds SO_PEERCRED TIOCNOTTY TIOCSCTTY") {
+		if !strings.Contains(py, w) {
+			t.Errorf("the helper does not use %s", w)
+		}
+	}
+	// The script names the interpreter in one code line (the lookup) and runs the
+	// helper from one (py_words); no line of --dry holds program text.
+	code := devLaunchUnitProofCode(devLaunchUnitProofRead(t))
+	var named, runs []string
+	for _, l := range code {
+		if regexp.MustCompile(`(^|[^a-z_-])python3([^a-z_-]|$)`).MatchString(l) {
+			named = append(named, l)
+		}
+		if strings.Contains(l, `-I -S "$RUN/up.py"`) {
+			runs = append(runs, l)
+		}
+	}
+	if len(named) != 1 || !strings.Contains(named[0], "command -v python3") {
+		t.Errorf("the interpreter is named in %q", named)
+	}
+	if len(runs) != 1 || !strings.Contains(devLaunchUnitProofFunc(devLaunchUnitProofRead(t), "py_words"), runs[0]) {
+		t.Errorf("the helper is run from %q", runs)
+	}
+	if regexp.MustCompile(`(?m)^\s*(import|def|class)\s`).MatchString(devLaunchUnitProofDry(t)) {
+		t.Error("--dry prints program text")
+	}
+}
+
+// The step refuses, and runs nothing, when it is not root.
+func devLaunchUnitProofRehearseRefused(t *testing.T) {
+	for _, run := range []string{"/run/ataniq-unitproof.nothing", t.TempDir()} {
+		f := devLaunchUnitProofNew(t)
+		out, code := f.run("--rehearse-step", run, "20260101000000", "holder-user", "workload-user", "00ff00ff00ff00ff")
+		if code != 2 || !strings.HasPrefix(out, "refused: rehearse-step") {
+			t.Errorf("%s: exit %d\n%s", run, code, out)
+		}
+		f.noCalls("--rehearse-step")
+		f.noID("--rehearse-step")
+	}
+}
+
+// devLaunchUnitProofGolden are the two stdio blocks systemdmgr's golden test
+// holds for a holder and for a workload.
+func devLaunchUnitProofGolden(t *testing.T) (holder, workload []string) {
+	t.Helper()
+	f := devLaunchUnitProofParse(t, "internal/leadunit/systemdmgr/start_golden_linux_test.go")
+	ast.Inspect(devLaunchUnitProofFuncDecl(t, f, "testPrivateHandoff"), func(n ast.Node) bool {
+		if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == 1 {
+			if id, ok := as.Lhs[0].(*ast.Ident); ok {
+				switch id.Name {
+				case "holderBlock":
+					holder = devLaunchUnitProofLits(as.Rhs[0])
+				case "workloadBlock":
+					workload = devLaunchUnitProofLits(as.Rhs[0])
+				}
+			}
+		}
+		return true
+	})
+	if len(holder) != 9 || len(workload) != 9 {
+		t.Fatalf("the golden blocks are %q and %q", holder, workload)
+	}
+	return holder, workload
 }

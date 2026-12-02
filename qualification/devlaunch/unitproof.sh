@@ -124,7 +124,7 @@ TOOLS='busctl systemctl journalctl python3 pasta bwrap stat ls cat grep sed awk 
 VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
-PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor'
+PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
 WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8
@@ -133,7 +133,7 @@ SHOWPROPS=LoadState,ActiveState,SubState,Result,ConditionResult,InvocationID,Tra
 # The values of a run. --dry and --self-test print the names in capitals.
 DRY=1 RUNID=RUNID RUN=RUN LOG=/dev/null
 HG=HOLDER-GROUP WG=WORKLOAD-GROUP WUID=WORKLOAD-UID WGID=WORKLOAD-GID
-LASTLOADED=''
+LASTLOADED='' HF='' WF='' SF='' NONCE=NONCE PYTHON3=PYTHON3-PATH PYVERSION=PYTHON-VERSION
 START_RC=0 START_OUT='' SHOW='' JOBS='' WHY='' REPORTED='' FAILS=0 SIG_RC=2 HUID=HOLDER-UID
 
 say() { printf '%s\n' "$@"; }
@@ -201,6 +201,370 @@ cmdline() {
   printf '%s' "${_s% }"
 }
 
+
+# --- the helper program ---
+# A shell cannot hand a descriptor over a socket, read a peer's credentials,
+# open a pseudo-terminal or issue TIOCNOTTY and TIOCSCTTY, so --run writes this
+# one constant program to RUN/up.py and runs it with the interpreter in
+# isolated mode (-I -S). It imports seven modules, calls only the functions of
+# os the DONE lists, never runs a program but through os.execv of an argv it
+# was given, and writes only "KEY VALUE" fact lines to the file it is given.
+# Its acts: version, open (the launcher's part), handoff (the launcher's part),
+# holder (the holder's part), starter (the workload's main process) and agent
+# (the inside). The wire constants are literal lines the tests compare with Go.
+UP_PY='
+import os
+import sys
+import socket
+import select
+import fcntl
+import termios
+import signal
+
+READY = b"\x01\x01"
+HANDOFF_SIZE = 33
+GATE_ADMIT = b"\x06"
+SLAVE_MODE = 0o620
+SOCK_MODE = 0o660
+SO_PEERPIDFD = 77
+LIFE = 60
+ACCEPT_WAIT = 60
+REPORT_WAIT = 30
+EOF_WAIT = 10
+
+
+def slurp(path):
+    fd = os.open(path, os.O_RDONLY)
+    data = b""
+    try:
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    return data.decode("latin-1")
+
+
+def append(path, raw):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+
+
+def note(path, text):
+    append(path, (text + "\n").encode("latin-1"))
+
+
+def procstat(pid):
+    raw = slurp("/proc/" + pid + "/stat")
+    rest = raw[raw.rindex(")") + 2:].split()
+    return "session=" + rest[3] + " ttynr=" + rest[4] + " tpgid=" + rest[5]
+
+
+def flags_of(fd):
+    for line in slurp("/proc/self/fdinfo/" + str(fd)).split("\n"):
+        if line.startswith("flags:"):
+            return line.split()[1]
+    return "unknown"
+
+
+def link_of(fd):
+    return os.readlink("/proc/self/fd/" + str(fd))
+
+
+def pause(seconds):
+    select.select([], [], [], seconds)
+
+
+def act_version(args):
+    sys.stdout.write(".".join(str(n) for n in sys.version_info[:3]) + "\n")
+    if sys.version_info < (3, 9):
+        sys.exit(2)
+
+
+def act_open(args):
+    # open RUN WUID WGID -- SH COPY ARGS...: the launcher makes the pseudo-terminal
+    # and the pair, hands them down as descriptors 3 (the holder end), 4 (the
+    # slave), 5 (the launcher end) and 6 (the master), and runs the step.
+    wuid = int(args[1])
+    wgid = int(args[2])
+    cmd = args[4:]
+    master, slave = os.openpty()
+    os.fchown(slave, wuid, wgid)
+    os.fchmod(slave, SLAVE_MODE)
+    master_dup = os.dup(master)
+    os.set_blocking(master_dup, False)
+    slave_dup = os.dup(slave)
+    launcher_end, holder_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    sources = [holder_end.fileno(), slave_dup, launcher_end.fileno(), master_dup]
+    high = [fcntl.fcntl(fd, fcntl.F_DUPFD, 100) for fd in sources]
+    for i in range(4):
+        os.dup2(high[i], 3 + i)
+    for name in os.listdir("/proc/self/fd"):
+        fd = int(name)
+        if fd > 6:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    os.execv(cmd[0], cmd)
+
+
+def act_handoff(args):
+    # handoff FACTS: descriptors 5 (the launcher end) and 6 (the master) are
+    # inherited. One ready message in, then the handoff with the master as the
+    # one right.
+    facts = args[0]
+    end = socket.socket(fileno=5)
+    end.settimeout(10)
+    try:
+        data = end.recv(16)
+    except OSError:
+        data = None
+    if data == READY:
+        note(facts, "ready ok")
+    elif not data:
+        note(facts, "ready none")
+    else:
+        note(facts, "ready wrong")
+    if data == READY:
+        socket.send_fds(end, [b"\x01" + os.urandom(32)], [6])
+        note(facts, "sent yes")
+    else:
+        note(facts, "sent no")
+    end.close()
+    os.close(6)
+
+
+def pump(master, want, rounds, transcript):
+    # Reads the master into the transcript, raw, until a line holding WANT or
+    # ROUNDS tenths of a second; returns what it read, without carriage returns.
+    seen = ""
+    for _ in range(rounds):
+        ready, _w, _x = select.select([master], [], [], 0.1)
+        if not ready:
+            continue
+        try:
+            data = os.read(master, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        append(transcript, data)
+        seen += data.decode("latin-1").replace("\r", "")
+        if want and want in seen:
+            for _ in range(5):
+                more, _w, _x = select.select([master], [], [], 0.1)
+                if not more:
+                    break
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    break
+                append(transcript, data)
+            break
+    return seen
+
+
+def gate(run, nonce, facts):
+    # The gate, as the holder serves it: bind, listen, accept one connection,
+    # read its peer, admit, read the report, release, wait for end of file.
+    path = run + "/hook/start.sock"
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    os.chmod(path, SOCK_MODE)
+    srv.listen(1)
+    st = os.stat(path)
+    note(facts, "listen " + str(st.st_dev) + ":" + str(st.st_ino))
+    note(facts, "sock " + format(st.st_mode & 0o7777, "o") + " " + str(st.st_uid) + " " + str(st.st_gid))
+    srv.settimeout(ACCEPT_WAIT)
+    try:
+        conn, _addr = srv.accept()
+    except OSError:
+        note(facts, "accept none")
+        raise
+    note(facts, "accept yes")
+    conn.settimeout(REPORT_WAIT)
+    cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    pid = int.from_bytes(cred[0:4], sys.byteorder)
+    uid = int.from_bytes(cred[4:8], sys.byteorder)
+    gid = int.from_bytes(cred[8:12], sys.byteorder)
+    try:
+        raw = conn.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD, 4)
+        os.close(int.from_bytes(raw[0:4], sys.byteorder))
+        pidfd = "yes"
+    except OSError:
+        pidfd = "no"
+    cgroups = []
+    for tid in sorted(os.listdir("/proc/" + str(pid) + "/task")):
+        line = slurp("/proc/" + str(pid) + "/task/" + tid + "/cgroup").strip().replace("\n", " ")
+        cgroups.append("peer-cgroup " + tid + " " + line)
+    for line in cgroups:
+        note(facts, line)
+    note(facts, "peer-pidfd " + pidfd)
+    note(facts, "peer uid=" + str(uid) + " gid=" + str(gid) + " pid=" + str(pid))
+    conn.sendall(GATE_ADMIT)
+    line = b""
+    try:
+        while not line.endswith(b"\n") and len(line) < 256:
+            chunk = conn.recv(1)
+            if not chunk:
+                break
+            line += chunk
+    except OSError:
+        pass
+    if not line:
+        note(facts, "report none")
+    elif line == ("report " + nonce + "\n").encode("latin-1"):
+        note(facts, "report ok")
+    else:
+        note(facts, "report wrong")
+    conn.sendall(("release " + nonce + "\n").encode("latin-1"))
+    conn.shutdown(socket.SHUT_WR)
+    conn.settimeout(EOF_WAIT)
+    try:
+        more = conn.recv(16)
+        note(facts, "gate-eof " + ("yes" if more == b"" else "noise"))
+    except OSError:
+        note(facts, "gate-eof no")
+    conn.close()
+    srv.close()
+
+
+def act_holder(args):
+    # holder RUN NONCE FACTS TRANSCRIPT: the holder account, with the pair as
+    # its standard input.
+    run, nonce, facts, transcript = args
+    step = "start"
+    master = -1
+    try:
+        note(facts, "uid " + str(os.getuid()))
+        note(facts, "gid " + str(os.getgid()))
+        note(facts, "stdin " + link_of(0))
+        note(facts, "stdin-flags " + flags_of(0))
+        note(facts, "stat " + procstat("self"))
+        pair = socket.socket(fileno=os.dup(0))
+        step = "ready"
+        pair.send(READY)
+        step = "handoff"
+        pair.settimeout(10)
+        msg, fds, _flags, _addr = socket.recv_fds(pair, 64, 4)
+        if fds:
+            master = fds[0]
+        kind = "no"
+        if master >= 0 and link_of(master) in ("/dev/ptmx", "/dev/pts/ptmx"):
+            kind = "yes"
+        version = str(msg[0]) if msg else "none"
+        if len(msg) != HANDOFF_SIZE:
+            note(facts, "handoff-size-differs " + str(len(msg)))
+        flags = flags_of(master) if master >= 0 else "none"
+        note(facts, "handoff bytes=" + str(len(msg)) + " version=" + version + " fds=" + str(len(fds)) + " master=" + kind + " flags=" + flags)
+        os.dup2(os.open("/dev/null", os.O_RDONLY), 0)
+        pair.close()
+        step = "gate"
+        gate(run, nonce, facts)
+        step = "relay"
+        pump(master, "unitproof:w ready", 200, transcript)
+        os.write(master, ("unitproof:h in-" + nonce + "\n").encode("latin-1"))
+        pump(master, "unitproof:w got ", 200, transcript)
+    except Exception as err:
+        note(facts, "failed " + step + " " + type(err).__name__)
+        if master >= 0:
+            pump(master, "", 20, transcript)
+    for _ in range(60):
+        try:
+            os.stat(run + "/marks-h/close-now")
+            break
+        except OSError:
+            pause(1.0)
+    if master >= 0:
+        os.close(master)
+    note(facts, "master-closed")
+    pause(LIFE)
+
+
+def act_starter(args):
+    # starter FACTS -- CHAIN...: the workload account, its descriptors 0 to 2
+    # the slave. It gives up a controlling terminal it has, then runs the chain
+    # in a new session.
+    facts = args[0]
+    chain = args[2:]
+    note(facts, "uid " + str(os.getuid()))
+    note(facts, "gid " + str(os.getgid()))
+    note(facts, "groups " + " ".join(str(g) for g in os.getgroups()))
+    for fd in (0, 1, 2):
+        tty = os.isatty(fd)
+        name = os.ttyname(fd) if tty else "none"
+        note(facts, "stdio " + str(fd) + " tty=" + ("yes" if tty else "no") + " name=" + name + " flags=" + flags_of(fd))
+    note(facts, "stat " + procstat("self"))
+    ctty = False
+    try:
+        fd = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+        os.close(fd)
+        ctty = True
+    except OSError:
+        pass
+    note(facts, "ctty-at-start " + ("yes" if ctty else "no"))
+    if ctty:
+        old = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            fcntl.ioctl(0, termios.TIOCNOTTY)
+            note(facts, "gave-up yes")
+        except OSError:
+            note(facts, "gave-up failed")
+        signal.signal(signal.SIGHUP, old)
+    else:
+        note(facts, "gave-up none")
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        os.execv(chain[0], chain)
+        os._exit(127)
+    _pid, status = os.waitpid(pid, 0)
+    note(facts, "chain-exit " + str(os.waitstatus_to_exitcode(status)))
+    pause(LIFE)
+
+
+def act_agent(args):
+    # agent M NONCE TEXT: inside the sandbox, with the workload ids. It takes the
+    # terminal as the probe does (a new session, then TIOCSCTTY with argument 0),
+    # records what it sees, and becomes the shell of TEXT.
+    folder, _nonce, text = args
+    out = folder + "/agent"
+    try:
+        os.setsid()
+    except OSError:
+        pid = os.fork()
+        if pid != 0:
+            _pid, status = os.waitpid(pid, 0)
+            os._exit(os.waitstatus_to_exitcode(status))
+        os.setsid()
+        note(out, "setsid forked")
+    try:
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        note(out, "sctty ok")
+    except OSError as err:
+        note(out, "sctty " + str(err.errno))
+    note(out, "stat " + procstat("self"))
+    os.execv("/bin/sh", ["sh", "-c", text])
+
+
+ACTS = {
+    "version": act_version,
+    "open": act_open,
+    "handoff": act_handoff,
+    "holder": act_holder,
+    "starter": act_starter,
+    "agent": act_agent,
+}
+if len(sys.argv) < 2 or sys.argv[1] not in ACTS:
+    sys.exit(2)
+ACTS[sys.argv[1]](sys.argv[2:])
+'
 # --- the production markers, as deploy-root.sh judges them ---
 
 ROOT=''
@@ -400,6 +764,62 @@ judge_ptrace() {
   esac
 }
 
+
+# --- the facts of the rehearsal, and what is judged of them ---
+# A facts text is lines "KEY VALUE". HF is the holder's, WF the starter's, AF
+# the inside's, SF the step's and MF the main run's; TR is the transcript.
+
+# fv TEXT KEY: the value of the first line of KEY.
+fv() { printf '%s\n' "$1" | awk -v k="$2" '$1 == k { sub(/^[^ ]+ ?/, ""); print; exit }'; }
+# fline TEXT KEY SUB: the rest of the first line "KEY SUB ...".
+fline() { printf '%s\n' "$1" | awk -v k="$2" -v s="$3" '$1 == k && $2 == s { sub(/^[^ ]+ [^ ]+ ?/, ""); print; exit }'; }
+# tok LINE KEY: the value of the word KEY=VALUE of LINE.
+tok() {
+  for _tw in $1; do
+    case $_tw in "$2="*) printf '%s' "${_tw#*=}"; return 0 ;; esac
+  done
+}
+# swapl TEXT PREFIX LINE: TEXT with each line that starts with PREFIX replaced
+# by LINE (dropped when LINE is empty).
+swapl() { printf '%s\n' "$1" | awk -v p="$2" -v l="$3" 'index($0, p) == 1 { if (l != "") print l; next } { print }'; }
+# fdinfo_flags TEXT: the flags of a /proc/PID/fdinfo text; nonblock_of FLAGS:
+# yes when the octal flags have O_NONBLOCK.
+fdinfo_flags() { printf '%s\n' "$1" | awk '$1 == "flags:" { print $2; exit }'; }
+nonblock_of() { if [ $((0$1 & 04000)) -ne 0 ]; then say yes; else say no; fi; }
+# fd_mode_holder, fd_mode_workload: the modes of the descriptors, from HF, WF.
+fd_mode_holder() {
+  _fs=$(fv "$HF" stdin-flags) _fh=$(tok "$(fv "$HF" handoff)" flags)
+  say "holder-stdin=$_fs nonblock=$(nonblock_of "$_fs") master=$_fh nonblock=$(nonblock_of "$_fh")"
+}
+fd_mode_workload() {
+  say "workload 0=$(tok "$(fline "$WF" stdio 0)" flags) 1=$(tok "$(fline "$WF" stdio 1)" flags) 2=$(tok "$(fline "$WF" stdio 2)" flags)"
+}
+
+# judge_handoff HOLDER_STATE: the holder's start call was accepted, it is
+# active, its standard input is a socket that carried one ready message and a
+# handoff of 33 bytes with one descriptor, which is the master.
+judge_handoff() {
+  [ "$(fv "$SF" hp-start)" = 0 ] && [ "$1" = active ] || { say "fail not-started"; return 0; }
+  case $(fv "$HF" stdin) in socket:*) ;; *) say "fail stdin-not-socket"; return 0 ;; esac
+  [ "$(fv "$SF" ready)" = ok ] && [ "$(fv "$SF" sent)" = yes ] || { say "fail no-ready"; return 0; }
+  _hh=$(fv "$HF" handoff)
+  [ "$(tok "$_hh" bytes)" = 33 ] && [ "$(tok "$_hh" version)" = 1 ] || { say "fail short"; return 0; }
+  [ "$(tok "$_hh" fds)" = 1 ] || { say "fail rights"; return 0; }
+  [ "$(tok "$_hh" master)" = yes ] || { say "fail not-master"; return 0; }
+  say "pass handoff"
+}
+# judge_wstdio WUID SLAVE: the workload's start call was accepted, it runs as
+# the workload account, and its descriptors 0 to 2 are terminals, the slave.
+judge_wstdio() {
+  [ "$(fv "$SF" wp-start)" = 0 ] || { say "fail not-started"; return 0; }
+  [ "$(fv "$WF" uid)" = "$1" ] || { say "fail wrong-uid"; return 0; }
+  for _n in 0 1 2; do
+    _sl=$(fline "$WF" stdio "$_n")
+    [ "$(tok "$_sl" tty)" = yes ] || { say "fail not-terminal"; return 0; }
+    [ "$(tok "$_sl" name)" = "$2" ] || { say "fail other-slave"; return 0; }
+  done
+  say "pass terminal"
+}
 # --- the output and the primitives; in a dry run each prints and does nothing ---
 
 # rep LINE: a line of the report: on the terminal and in the results folder.
@@ -571,13 +991,17 @@ start_argv() {
   set -- Description s "ataniq unit proof $RUNID $_ac $_ap" WorkingDirectory s / Environment as 2 LANG=C PATH=/usr/bin:/bin "$@"
   _an=4 _atype=exec
   case $_ak in
+    hp) set -- StandardInputFileDescriptor h 3 StandardOutput s journal StandardError s journal "$@"; _an=$((_an + 3)) ;;
+    wp) set -- StandardInputFileDescriptor h 3 StandardOutputFileDescriptor h 4 StandardErrorFileDescriptor h 5 "$@"; _an=$((_an + 3)) ;;
+  esac
+  case $_ak in
     blocker) _atype=oneshot ;;
     *)
       set -- User s "$_auser" Group s "$_agrp" Slice s system.slice Conditions 'a(sbbs)' 1 ConditionPathExists false false "$RUN/go/$_au" "$@"
       _an=$((_an + 4)) ;;
   esac
   case $_ak in
-    bound) set -- BindsTo as 1 "$_apar" PartOf as 1 "$_apar" After as 1 "$_apar" "$@"; _an=$((_an + 3)) ;;
+    bound | wp) set -- BindsTo as 1 "$_apar" PartOf as 1 "$_apar" After as 1 "$_apar" "$@"; _an=$((_an + 3)) ;;
     late) set -- After as 1 "$_aext" "$@"; _an=$((_an + 1)) ;;
   esac
   set -- Type s "$_atype" CollectMode s inactive-or-failed KillMode s control-group Restart s no TimeoutStopUSec t 2000000 "$@"
@@ -808,6 +1232,108 @@ case_ptrace_floor() {
   stop_unit "$_t"
 }
 
+
+# --- the rehearsal: one launch, in the launcher's and the holder's order ---
+
+# py_words ACT ARG...: the words of one run of the helper, separated by the
+# unit separator: the interpreter, its isolated mode, the helper, then ACT.
+py_words() { printf '%s\037' "$PYTHON3" -I -S "$RUN/up.py" "$@"; }
+# resolve_python: the interpreter's path (the one place that names it).
+resolve_python() { PYTHON3=$(command -v python3); }
+# chain_argv DEV:INO: the sandbox's chain, as one command (the next commit
+# makes it the plan's: pasta, the probe's pass-through step, bubblewrap).
+chain_argv() { printf '%s\037' /bin/sleep "$LIFE"; }
+
+# sfact LINE: a fact of the step, into RUN/facts-step; sfail NAME: the step
+# stops there.
+sfact() {
+  if [ "$DRY" = 1 ]; then say "    note: $1"; return 0; fi
+  printf '%s\n' "$1" >>"$RUN/facts-step"
+}
+sfail() { sfact "failed $1"; exit 1; }
+# close_fd N: closes the step's descriptor N (3, 4 or 5 and 6).
+close_fd() {
+  if [ "$DRY" = 1 ]; then say "    close: descriptor $1"; return 0; fi
+  case $1 in
+    3) exec 3<&- ;;
+    4) exec 4<&- ;;
+    *) exec 5<&- 6<&- ;;
+  esac
+}
+
+# rehearse_steps: the step, which --run runs as root in its own process with
+# the launcher's descriptors: 3 the holder's end of the pair, 4 the slave, 5
+# the launcher's end, 6 the master. After it exits nothing of the proof holds
+# a copy of the master, the slave or either end of the pair.
+rehearse_steps() {
+  _hp=$(unit_name "$RUNID" rehearsal holder) _wp=$(unit_name "$RUNID" rehearsal starter)
+  _hf=$RUN/marks-h/facts-hp _wf=$RUN/marks-w/facts-wp
+  step rehearsal-step "the step, as root, with the launcher's descriptors: the holder, the handoff, the starter"
+  if [ "$DRY" = 1 ]; then _pts=/dev/pts/PTS; else _pts=$(readlink /proc/self/fd/4); fi
+  sfact "slave $_pts"
+  put_go "$_hp"
+  IFS=$US
+  set -- $(py_words holder "$RUN" "$NONCE" "$_hf" "$RUN/marks-h/transcript")
+  unset IFS
+  start_unit hp rehearsal holder h '' '' "$@" 4<&- 5<&- 6<&-
+  sfact "hp-start $START_RC"
+  [ "$DRY" = 1 ] || [ "$START_RC" = 0 ] || sfail hp-start
+  close_fd 3
+  IFS=$US
+  set -- $(py_words handoff "$RUN/facts-step")
+  unset IFS
+  x "$@" 3<&- 4<&-
+  close_fd 56
+  await "the holder recorded its listening socket" "$WAIT_MAX" has_line "$_hf" '^listen ' || sfail hp-listen
+  drop_go "$_hp"
+  if [ "$DRY" = 1 ]; then _di=DEV:INO; else _di=$(awk '$1 == "listen" { print $2; exit }' "$_hf"); fi
+  IFS=$US
+  set -- $(chain_argv "$_di")
+  unset IFS
+  IFS=$US
+  set -- $(py_words starter "$_wf" -- "$@")
+  unset IFS
+  put_go "$_wp"
+  if [ "$DRY" = 1 ]; then
+    start_unit wp rehearsal starter w "$_hp" '' "$@"
+  else
+    start_unit wp rehearsal starter w "$_hp" '' "$@" 3<&4 5<&4 6<&-
+  fi
+  sfact "wp-start $START_RC"
+  [ "$DRY" = 1 ] || [ "$START_RC" = 0 ] || sfail wp-start
+  close_fd 4
+}
+
+case_rehearsal() {
+  _hp=$(unit_name "$RUNID" rehearsal holder)
+  _hf=$RUN/marks-h/facts-hp _wf=$RUN/marks-w/facts-wp
+  step rehearsal "one launch as the managed units will run it: a holder and a workload account, the pair, the master, the slave"
+  x mkdir "$RUN/hook"
+  x chown "$HU:$WG" "$RUN/hook"
+  x chmod 2750 "$RUN/hook"
+  IFS=$US
+  set -- $(py_words open "$RUN" "$WUID" "$WGID" -- /bin/sh "$RUN/unitproof.sh" --rehearse-step "$RUN" "$RUNID" "$HU" "$WU" "$NONCE")
+  unset IFS
+  x "$@"
+  _sr=$?
+  [ "$DRY" = 0 ] || rehearse_steps
+  if [ "$_sr" != 0 ]; then
+    _fs=$(awk '$1 == "failed" { print $2; exit }' "$RUN/facts-step" 2>/dev/null)
+    bad "setup ${_fs:-step}"
+  elif [ "$DRY" = 0 ]; then
+    await "the holder recorded the handoff" "$WAIT_MAX" has_line "$_hf" '^handoff '
+    await "the starter recorded its terminal state" "$WAIT_MAX" has_line "$_wf" '^gave-up '
+  fi
+  HF=$(slurp "$_hf") WF=$(slurp "$_wf") SF=$(slurp "$RUN/facts-step")
+  _pts=/dev/pts/PTS
+  [ "$DRY" = 1 ] || _pts=$(fv "$SF" slave)
+  finish handoff-socket-stdin "the holder's start call was accepted, its standard input is a socket, one ready message and a handoff of 33 bytes with one descriptor, the master" \
+    judge_handoff "$(active_of "$_hp")"
+  obs_val fd-mode "holder-stdin=OCTAL nonblock=yes|no master=OCTAL nonblock=yes|no" fd_mode_holder
+  finish pty-workload-stdio "the workload's start call was accepted, it runs as the workload account and its descriptors 0 to 2 are the slave" \
+    judge_wstdio "$WUID" "$_pts"
+  obs_val fd-mode "workload 0=OCTAL 1=OCTAL 2=OCTAL" fd_mode_workload
+}
 # run_cases: every case, in the order of PLANNED.
 run_cases() {
   case_condition_accepted
@@ -820,11 +1346,12 @@ run_cases() {
   case_bindsto_gone_holder
   case_bindsto_holder_ends_workload
   case_ptrace_floor
+  case_rehearsal
 }
 
 # sample_names: the capital names a dry run and the self-test print.
 sample_names() {
-  DRY=1 RUNID=RUNID RUN=RUN HU=HOLDER-USER WU=WORKLOAD-USER
+  DRY=1 RUNID=RUNID RUN=RUN HU=HOLDER-USER WU=WORKLOAD-USER NONCE=NONCE PYTHON3=PYTHON3-PATH
 }
 
 # --- the self-test ---
@@ -892,6 +1419,39 @@ selftest_judgments() {
   st holder-end-stops-workload-passes pass "$(judge_holder_end yes inactive 1 1)"
   st holder-end-workload-still-active-fails 'fail workload-survived' "$(judge_holder_end yes active 1 1)"
   st holder-end-second-run-fails 'fail ran-twice' "$(judge_holder_end yes inactive 1 2)"
+  # The modes of descriptors.
+  st fdinfo-nonblock-read 'yes no' "$(nonblock_of "$(fdinfo_flags "pos:	0${NL}flags:	0104002${NL}mnt_id:	12")") $(nonblock_of "$(fdinfo_flags "flags:	0100002")")"
+  # The handoff and the workload's descriptors.
+  sample_rehearsal
+  st handoff-ok-passes pass "$(judge_handoff active)"
+  HF=$(swapl "$_hf0" 'stdin ' 'stdin /dev/null')
+  st handoff-stdin-not-socket-fails 'fail stdin-not-socket' "$(judge_handoff active)"
+  HF=$_hf0 SF=$(swapl "$_sf0" 'ready ' 'ready none')
+  st handoff-no-ready-fails 'fail no-ready' "$(judge_handoff active)"
+  SF=$_sf0 HF=$(swapl "$_hf0" 'handoff ' 'handoff bytes=2 version=1 fds=1 master=yes flags=0104002')
+  st handoff-short-fails 'fail short' "$(judge_handoff active)"
+  HF=$(swapl "$_hf0" 'handoff ' 'handoff bytes=33 version=1 fds=2 master=yes flags=0104002')
+  st handoff-two-fds-fails 'fail rights' "$(judge_handoff active)"
+  HF=$(swapl "$_hf0" 'handoff ' 'handoff bytes=33 version=1 fds=1 master=no flags=0104002')
+  st handoff-not-master-fails 'fail not-master' "$(judge_handoff active)"
+  HF=$_hf0
+  st wstdio-passes pass "$(judge_wstdio 991 /dev/pts/3)"
+  WF=$(swapl "$_wf0" 'stdio 1 ' 'stdio 1 tty=no name=none flags=0100002')
+  st wstdio-not-terminal-fails 'fail not-terminal' "$(judge_wstdio 991 /dev/pts/3)"
+  WF=$(swapl "$_wf0" 'stdio 2 ' 'stdio 2 tty=yes name=/dev/pts/9 flags=0100002')
+  st wstdio-other-slave-fails 'fail other-slave' "$(judge_wstdio 991 /dev/pts/3)"
+  WF=$_wf0
+  st wstdio-wrong-uid-fails 'fail wrong-uid' "$(judge_wstdio 5 /dev/pts/3)"
+  HF='' WF='' SF=''
+}
+
+# sample_rehearsal: a good set of facts of the rehearsal in HF, WF and SF, and
+# in _hf0, _wf0 and _sf0 to go back to.
+sample_rehearsal() {
+  SF="slave /dev/pts/3${NL}hp-start 0${NL}wp-start 0${NL}ready ok${NL}sent yes"
+  HF="uid 990${NL}gid 990${NL}stdin socket:[1234]${NL}stdin-flags 02${NL}stat session=1 ttynr=0 tpgid=0${NL}handoff bytes=33 version=1 fds=1 master=yes flags=0104002"
+  WF="uid 991${NL}gid 991${NL}groups 991${NL}stdio 0 tty=yes name=/dev/pts/3 flags=0100002${NL}stdio 1 tty=yes name=/dev/pts/3 flags=0100002${NL}stdio 2 tty=yes name=/dev/pts/3 flags=0100002${NL}stat session=2 ttynr=0 tpgid=0${NL}ctty-at-start no${NL}gave-up none"
+  _sf0=$SF _hf0=$HF _wf0=$WF
 }
 
 do_selftest() {
@@ -927,6 +1487,19 @@ check_probe() {
   case $_ps in "regular file 0 "*) ;; *) refuse probe "$L_PROBE is not a regular file of root's ($_ps)" ;; esac
   [ $((0${_ps##* } & 022)) -eq 0 ] || refuse probe "$L_PROBE is writable by group or others"
 }
+# check_python: the interpreter lies under /usr or /bin (the inside sees only
+# /usr and its links) and is 3.9 or newer: the helper's version act says.
+check_python() {
+  resolve_python
+  case $PYTHON3 in /usr/* | /bin/*) ;; *) refuse py-path "the interpreter is at ${PYTHON3:-nowhere}: the inside sees only /usr and its links" ;; esac
+  PYVERSION=$(printf '%s\n' "$UP_PY" | "$PYTHON3" -I -S - version 2>&1) || refuse py-version "need 3.9 or newer (${PYVERSION})"
+}
+# derive_ids: the ids and the primary group names of the two accounts, for the
+# step.
+derive_ids() {
+  WUID=$(id -u "$WU") WGID=$(id -g "$WU") WG=$(id -gn "$WU")
+  HUID=$(id -u "$HU") HG=$(id -gn "$HU")
+}
 # check_accounts: the two accounts, judged by judge_accounts; sets the ids and
 # the primary group names.
 check_accounts() {
@@ -955,6 +1528,7 @@ preflight_plan() {
   say "step preflight: refuse, before any unit or file is made, unless:" \
     "    the user is root (PATH is fixed to /usr/sbin:/usr/bin:/sbin:/bin)" \
     "    every tool is present: $TOOLS" \
+    "    the interpreter lies under /usr/ or /bin/ (the inside sees only /usr and its links) and is 3.9 or newer" \
     "    the installed probe $L_PROBE is a regular file of root's, not writable by group or others" \
     "    no production marker is found (the list of CheckHost) and $L_CONFIG exists" \
     "    the two accounts are judged: they exist, are not root or the invoking user, differ by name, uid and primary group, and the holder is not in the workload's group" \
@@ -970,6 +1544,8 @@ prepare_run() {
       "    run: chmod 0711 RUN" \
       "    run: mkdir RUN/go RUN/marks-h RUN/marks-w    (go: root 0700, the go-files; marks-h: the holder account; marks-w: the workload account)" \
       "    write: RUN/units (empty): the names this run starts, one per line" \
+      "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
+      "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
       "    run: mkdir -p RESULTS    (default /root/devlaunch-unitproof/RUNID, root 0700, kept)"
     return 0
   fi
@@ -977,7 +1553,9 @@ prepare_run() {
   trap on_exit EXIT
   trap 'trap - EXIT; cleanup; exit "$SIG_RC"' HUP INT TERM
   { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" && chmod 0700 "$RUN/go" &&
-    chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units"; } || failed "cannot make the run folder"
+    chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
+    printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
+    cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
   mkdir -p -- "$RESULTS" || failed "cannot make the results folder"
   LOG=$RESULTS/commands.log
 }
@@ -988,6 +1566,9 @@ on_exit() { _x=$?; trap - EXIT; cleanup; exit "$_x"; }
 save_marks() {
   for _d in marks-h marks-w; do
     for _f in $(ls -A -- "$RUN/$_d" 2>/dev/null); do cp -- "$RUN/$_d/$_f" "$RESULTS/$_d.$_f" 2>/dev/null; done
+  done
+  for _f in facts-step step.log; do
+    [ ! -f "$RUN/$_f" ] || cp -- "$RUN/$_f" "$RESULTS/$_f" 2>/dev/null
   done
 }
 # cleanup: stops each name of RUN/units that is still loaded, resets it, and
@@ -1001,6 +1582,7 @@ cleanup() {
     return 0
   fi
   [ -n "$RUN" ] && [ -d "$RUN" ] || return 0
+  case $RUN in /run/ataniq-unitproof.*) ;; *) return 0 ;; esac
   _bad='' _loaded=''
   if [ -f "$RUN/units" ]; then
     while IFS= read -r _n; do
@@ -1026,6 +1608,7 @@ observe_host() {
       "    observe kernel: /proc/sys/kernel/osrelease" \
       "    observe sysctl NAME VALUE: kernel.yama.ptrace_scope, kernel.unprivileged_userns_clone, kernel.apparmor_restrict_unprivileged_userns, user.max_user_namespaces (absent when not there)" \
       "    observe version TOOL LINE: $VERSIONED, each with --version, first line" \
+      "    observe version interpreter LINE: the helper's version act" \
       "    observe probe SHA256: sha256sum of $L_PROBE"
     return 0
   fi
@@ -1043,6 +1626,7 @@ observe_host() {
     _o=$("$_t" --version 2>&1 | head -n 1)
     rep "observe version $_t $_o"
   done
+  rep "observe version interpreter $PYVERSION"
   _o=$(sha256sum -- "$L_PROBE")
   rep "observe probe ${_o%% *}"
 }
@@ -1064,12 +1648,14 @@ do_run() {
   RUNID=$(date -u +%Y%m%d%H%M%S) DRY=0
   RESULTS=${RESULTS:-/root/devlaunch-unitproof/$RUNID}
   for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || refuse missing "$_t"; done
+  check_python
   check_probe
   ROOT=''
   check_host
   check_accounts
   check_units
   [ ! -e "$RESULTS" ] && [ ! -L "$RESULTS" ] || refuse results-exists "$RESULTS"
+  NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   prepare_run
   rep "unitproof: run $RUNID"
   observe_host
@@ -1081,11 +1667,28 @@ do_run() {
   return "$_rc"
 }
 
+# do_step: the internal step --run execs back into this script through the
+# helper's open act, with the launcher's descriptors. It refuses unless every
+# check there holds.
 do_step() {
   PATH=/usr/sbin:/usr/bin:/sbin:/bin
   export PATH
-  [ "$(id -u)" = 0 ] || refuse rehearse-step "not root"
-  refuse rehearse-step "no steps yet"
+  [ "$(id -u)" = 0 ] || refuse rehearse-step "not root: the step belongs to a run"
+  case $S_RUN in /run/ataniq-unitproof.*) ;; *) refuse rehearse-step "RUN is not a proof run folder" ;; esac
+  valid_abs "$S_RUN" && [ -d "$S_RUN" ] && [ ! -L "$S_RUN" ] && [ -f "$S_RUN/units" ] && [ "$(stat -c %u -- "$S_RUN")" = 0 ] || refuse rehearse-step "RUN is not this run's folder"
+  case $S_RUNID in '' | *[!0-9]*) refuse rehearse-step "RUNID" ;; esac
+  valid_user "$S_HU" && valid_user "$S_WU" && [ "$S_HU" != "$S_WU" ] || refuse rehearse-step "the accounts"
+  case $S_NONCE in '' | *[!0-9a-f]*) refuse rehearse-step "NONCE" ;; esac
+  for _d in 3 5; do
+    case $(readlink "/proc/self/fd/$_d" 2>/dev/null) in socket:\[*) ;; *) refuse rehearse-step "descriptor $_d is not a socket" ;; esac
+  done
+  case $(readlink /proc/self/fd/4 2>/dev/null) in /dev/pts/[0-9]*) ;; *) refuse rehearse-step "descriptor 4 is not a slave" ;; esac
+  case $(readlink /proc/self/fd/6 2>/dev/null) in /dev/ptmx | /dev/pts/ptmx) ;; *) refuse rehearse-step "descriptor 6 is not a master" ;; esac
+  DRY=0 RUN=$S_RUN RUNID=$S_RUNID HU=$S_HU WU=$S_WU NONCE=$S_NONCE RESULTS=''
+  LOG=$RUN/step.log
+  derive_ids
+  resolve_python
+  rehearse_steps
 }
 
 case $MODE in
