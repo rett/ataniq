@@ -710,6 +710,76 @@ func TestManagedStartDrive(t *testing.T) {
 		}
 	})
 
+	t.Run("StatusWithoutAStartIsOutOfOrder", func(t *testing.T) {
+		// An answer read in full that has no start member did not say judged:
+		// a holder out of order, not a lost answer. It is not-done before the
+		// judged phase was read and uncertain after, and the launch is closed.
+		for _, c := range []struct{ name, result string }{
+			{"before judged", resultNotDone},
+			{"after judged", resultUncertain},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				x := newDVRig(t)
+				x.withSpec()
+				phase := wire.StartPreparing
+				if c.result == resultUncertain {
+					phase = wire.StartJudged
+				}
+				bare := func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+					f := x.fake()
+					f.status.Start = nil
+					f.peer(conn, r, s)
+				}
+				x.holder(x.agree(), x.at(phase), bare, x.at(wire.StartReleased))
+				res := x.drive()
+				wantResult(t, res, c.result, codeHolderRefused)
+				x.wantClosed(res)
+				if n := x.net.calls.Load(); n != 3 {
+					t.Fatalf("%d connections, want none after the answer without a start", n)
+				}
+			})
+		}
+	})
+
+	t.Run("MalformedStartIsALostAnswer", func(t *testing.T) {
+		// A malformed start member never reaches the drive's check: the wire's
+		// decoder refuses the answer, so it is a lost answer.
+		valid := `"start":{"phase":"preparing"}`
+		for _, member := range []string{
+			`"start":{"phase":"running"}`,
+			`"start":null`,
+			`"start":{"phase":"refused","reason":"because"}`,
+			`"start":{"phase":"judged","reason":"gate-silent"}`,
+		} {
+			t.Run(member, func(t *testing.T) {
+				x := newDVRig(t)
+				x.withSpec()
+				malformed := func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+					f := x.fake()
+					f.status.Start = &wire.StartStatus{Phase: wire.StartPreparing}
+					f.answer = func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte {
+						p, err := wire.EncodeResponse(wire.Response{OK: true, Status: &f.status})
+						if err != nil {
+							t.Error(err)
+						}
+						if bytes.Count(p, []byte(valid)) != 1 {
+							t.Errorf("the valid answer holds no %s member: %s", valid, p)
+						}
+						return bytes.Replace(p, []byte(valid), []byte(member), 1)
+					}
+					f.peer(conn, r, s)
+				}
+				x.holder(x.agree(), x.at(wire.StartPreparing), malformed, x.at(wire.StartReleased))
+				res := x.drive()
+				wantResult(t, res, resultUncertain, codeStatusLost)
+				x.wantClosed(res)
+				if n := x.net.calls.Load(); n != 3 {
+					t.Fatalf("%d connections, want none after the lost answer", n)
+				}
+			})
+		}
+	})
+
 	t.Run("ReleaseWritesNoRegistryState", func(t *testing.T) {
 		x := newDVRig(t)
 		x.withSpec()

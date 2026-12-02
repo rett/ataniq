@@ -1009,9 +1009,16 @@ func (r *driveRun) poll(ctx context.Context, h *pk4Holder, deadline time.Time) b
 			return false
 		}
 		if st.Start == nil || st.Start.Validate() != nil {
-			// The answer was read in full and decoded, and it says no
-			// phase, so it did not say judged: not a lost answer but a
-			// holder out of order.
+			// An answer read in full and decoded with no start member did
+			// not say judged: not a lost answer but a holder out of order
+			// (holder-refused, not-done before judged and uncertain after,
+			// through fail), and the launch is closed. A malformed start
+			// member never reaches this check: the wire's decoder refuses
+			// the answer (wire.DecodeResponse), pk4Status returns a
+			// response-step protocol error after the request was written,
+			// and that is a lost answer (status-lost, uncertain, no further
+			// request). The Validate half is a second line of defence, not
+			// reached through pk4Status.
 			r.fail(codeHolderRefused)
 			r.logf("a status without a start")
 			return false
