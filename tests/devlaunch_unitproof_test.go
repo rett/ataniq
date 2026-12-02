@@ -17,8 +17,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -263,7 +265,13 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"ShellSyntax", devLaunchUnitProofShellSyntax},
 		{"DryStartsNothing", devLaunchUnitProofDryStartsNothing},
 		{"DryPrintsEveryCase", devLaunchUnitProofDryPrintsEveryCase},
+		{"StartFormsAreSystemdmgrs", devLaunchUnitProofStartForms},
+		{"EnvironmentIsTheLaunchers", devLaunchUnitProofEnvironment},
+		{"DeviationsListed", devLaunchUnitProofDeviations},
+		{"UnitNamesOwnPrefix", devLaunchUnitProofUnitNames},
+		{"NeverTouchesOtherUnits", devLaunchUnitProofNeverTouches},
 		{"SelfTestNamesItsCases", devLaunchUnitProofSelfTestNamesIt},
+		{"NoPrivateNames", devLaunchUnitProofNoPrivateNames},
 		{"ArgumentsCheckedFirst", devLaunchUnitProofArgumentsFirst},
 		{"MarkersFromHostlayout", devLaunchUnitProofMarkers},
 		{"EachMarkerRefuses", devLaunchUnitProofEachMarker},
@@ -585,6 +593,226 @@ func devLaunchUnitProofRunRefused(t *testing.T) {
 	}
 }
 
+// --- reading the Go sources the script mirrors ----------------------------------
+
+func devLaunchUnitProofParse(t *testing.T, rel string) *ast.File {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), rel), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// devLaunchUnitProofLits returns the string literals under a node, in order.
+func devLaunchUnitProofLits(n ast.Node) []string {
+	var out []string
+	ast.Inspect(n, func(n ast.Node) bool {
+		if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING {
+			if s, err := strconv.Unquote(l.Value); err == nil {
+				out = append(out, s)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+func devLaunchUnitProofFuncDecl(t *testing.T, f *ast.File, name string) *ast.FuncDecl {
+	t.Helper()
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == name {
+			return fd
+		}
+	}
+	t.Fatalf("no function %s", name)
+	return nil
+}
+
+// devLaunchUnitProofPairs returns the Name and Value string literals of the
+// Property literals in a function ("" for a value that is not a literal).
+func devLaunchUnitProofPairs(t *testing.T, rel, fn string) [][2]string {
+	t.Helper()
+	var out [][2]string
+	ast.Inspect(devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, rel), fn), func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok || len(lit.Elts) != 2 {
+			return true
+		}
+		var pair [2]string
+		for _, e := range lit.Elts {
+			kv, ok := e.(*ast.KeyValueExpr)
+			if !ok {
+				return true
+			}
+			key, _ := kv.Key.(*ast.Ident)
+			if s := devLaunchUnitProofLits(kv.Value); key != nil && len(s) == 1 {
+				if key.Name == "Name" {
+					pair[0] = s[0]
+				} else if key.Name == "Value" {
+					pair[1] = s[0]
+				}
+			} else if key != nil && key.Name == "Name" {
+				return true
+			}
+		}
+		out = append(out, pair)
+		return false
+	})
+	return out
+}
+
+// devLaunchUnitProofUnitEnv is the launcher's unitEnv.
+func devLaunchUnitProofUnitEnv(t *testing.T) []string {
+	t.Helper()
+	for _, d := range devLaunchUnitProofParse(t, "internal/launcher/names.go").Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, s := range gd.Specs {
+			if vs := s.(*ast.ValueSpec); len(vs.Names) == 1 && vs.Names[0].Name == "unitEnv" {
+				return devLaunchUnitProofLits(vs.Values[0])
+			}
+		}
+	}
+	t.Fatal("no unitEnv in names.go")
+	return nil
+}
+
+// devLaunchUnitProofCallWords are the literal words of startArgv's call after
+// the tool and its two options: "--" to the signature, then "fail".
+func devLaunchUnitProofCallWords(t *testing.T) []string {
+	t.Helper()
+	fd := devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, "internal/leadunit/systemdmgr/argv_linux.go"), "startArgv")
+	var out []string
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			if s := devLaunchUnitProofLits(lit); len(s) > 6 && s[0] == "--" && s[1] == "call" {
+				out = s
+				return false
+			}
+		}
+		return true
+	})
+	if len(out) != 8 || out[5] != "StartTransientUnit" || out[7] != "fail" {
+		t.Fatalf("startArgv's call words = %q", out)
+	}
+	return out
+}
+
+// --- reading the script's output -----------------------------------------------
+
+// devLaunchUnitProofWords splits a line cmdline made: words separated by
+// spaces, a word with a space or a metacharacter inside one pair of single
+// quotes.
+func devLaunchUnitProofWords(line string) []string {
+	var out []string
+	var cur strings.Builder
+	in, started := false, false
+	for _, r := range line {
+		switch {
+		case r == '\'':
+			in, started = !in, true
+		case r == ' ' && !in:
+			if started {
+				out = append(out, cur.String())
+				cur.Reset()
+				started = false
+			}
+		default:
+			cur.WriteRune(r)
+			started = true
+		}
+	}
+	if started {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// devLaunchUnitProofBusctl returns the words of every start call of an output.
+func devLaunchUnitProofBusctl(out string) [][]string {
+	var calls [][]string
+	for _, l := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(l, "    run: busctl "); ok {
+			calls = append(calls, devLaunchUnitProofWords("busctl "+rest))
+		}
+	}
+	return calls
+}
+
+// devLaunchUnitProofProp is one property of a start call.
+type devLaunchUnitProofProp struct {
+	name, sig string
+	words     []string // every word of the property, name and signature included
+}
+
+// devLaunchUnitProofCall is a start call taken apart.
+type devLaunchUnitProofCall struct {
+	words []string
+	unit  string
+	count int
+	props []devLaunchUnitProofProp
+}
+
+// devLaunchUnitProofParseCall walks a start call by the signatures of its
+// properties and checks its count and its final 0.
+func devLaunchUnitProofParseCall(t *testing.T, w []string) devLaunchUnitProofCall {
+	t.Helper()
+	c := devLaunchUnitProofCall{words: w}
+	idx := -1
+	for i, s := range w {
+		if s == "StartTransientUnit" {
+			idx = i
+		}
+	}
+	if idx < 0 || idx+5 >= len(w) {
+		t.Fatalf("not a start call: %q", w)
+	}
+	c.unit = w[idx+2]
+	c.count, _ = strconv.Atoi(w[idx+4])
+	i := idx + 5
+	num := func(k int) int {
+		n, err := strconv.Atoi(w[k])
+		if err != nil {
+			t.Fatalf("%s: %q is not a count in %q", c.unit, w[k], w)
+		}
+		return n
+	}
+	for i < len(w)-1 {
+		p := devLaunchUnitProofProp{name: w[i], sig: w[i+1]}
+		end := i + 3
+		switch p.sig {
+		case "s", "t", "h":
+		case "as":
+			end = i + 3 + num(i+2)
+		case "a(sbbs)":
+			end = i + 3 + 4*num(i+2)
+		case "a(sst)":
+			end = i + 3 + 3*num(i+2)
+		case "a(sasas)":
+			if num(i+2) != 1 {
+				t.Fatalf("%s: %d commands", c.unit, num(i+2))
+			}
+			argc := num(i + 4)
+			end = i + 5 + argc + 1 + num(i+5+argc)
+		default:
+			t.Fatalf("%s: signature %q of %s", c.unit, p.sig, p.name)
+		}
+		if end > len(w)-1 {
+			t.Fatalf("%s: property %s runs past the call: %q", c.unit, p.name, w)
+		}
+		p.words = w[i:end]
+		c.props = append(c.props, p)
+		i = end
+	}
+	if w[len(w)-1] != "0" || len(c.props) != c.count {
+		t.Errorf("%s: ends %q with %d properties, the call says %d", c.unit, w[len(w)-1], len(c.props), c.count)
+	}
+	return c
+}
+
 // devLaunchUnitProofDry runs --dry with no option and returns its output.
 func devLaunchUnitProofDry(t *testing.T, args ...string) string {
 	t.Helper()
@@ -596,6 +824,18 @@ func devLaunchUnitProofDry(t *testing.T, args ...string) string {
 	f.noCalls("--dry")
 	f.noID("--dry")
 	return out
+}
+
+func devLaunchUnitProofCalls(t *testing.T) []devLaunchUnitProofCall {
+	t.Helper()
+	var calls []devLaunchUnitProofCall
+	for _, w := range devLaunchUnitProofBusctl(devLaunchUnitProofDry(t)) {
+		calls = append(calls, devLaunchUnitProofParseCall(t, w))
+	}
+	if len(calls) < 10 {
+		t.Fatalf("--dry prints %d start calls", len(calls))
+	}
+	return calls
 }
 
 // --- --dry and the start forms -------------------------------------------------
@@ -646,6 +886,334 @@ func devLaunchUnitProofDryPrintsEveryCase(t *testing.T) {
 	}
 }
 
+// devLaunchUnitProofForm checks one start call against systemdmgr's form and
+// returns its kind: plain, bound, late or blocker (the rehearsal's units
+// have their own kinds, checked where they are built).
+func devLaunchUnitProofForm(t *testing.T, c devLaunchUnitProofCall, fixed [][]string, cond, env []string) string {
+	t.Helper()
+	line := strings.Join(c.words, " ")
+	for _, bad := range []string{"TTYPath", "StandardInput s", "/dev/pts", "/dev/tty", "file:", "fd:", "socket:", "%", "'"} {
+		if strings.Contains(line, bad) {
+			t.Errorf("%s: the call holds %q", c.unit, bad)
+		}
+	}
+	call := devLaunchUnitProofCallWords(t)
+	head := append([]string{"busctl", "--system", "--timeout=5s"}, call[:7]...)
+	if strings.Join(c.words[:len(head)], " ") != strings.Join(head, " ") || c.words[len(head)] != c.unit || c.words[len(head)+1] != call[7] {
+		t.Errorf("%s: the call words are %q", c.unit, c.words[:len(head)+2])
+	}
+	name := strings.TrimSuffix(c.unit, ".service")
+	rest, ok := strings.CutPrefix(name, "ataniq-unitproof-RUNID-")
+	if !ok || !strings.HasSuffix(c.unit, ".service") {
+		t.Errorf("%s: not a proof unit name", c.unit)
+		return ""
+	}
+	P, i, kind := c.props, 0, "plain"
+	blocker := strings.HasSuffix(name, "-blocker")
+	next := func(want string) {
+		if i >= len(P) || strings.Join(P[i].words, " ") != want {
+			got := "nothing"
+			if i < len(P) {
+				got = strings.Join(P[i].words, " ")
+			}
+			t.Errorf("%s: property %d is %q, want %q", c.unit, i, got, want)
+		}
+		i++
+	}
+	for k, f := range fixed {
+		f = append([]string{}, f...)
+		if k == 0 && blocker {
+			f[2] = "oneshot"
+		}
+		next(strings.Join(f, " "))
+	}
+	user, group := "HOLDER-USER", "HOLDER-GROUP"
+	switch {
+	case i < len(P) && P[i].name == "BindsTo":
+		parent := P[i].words[3]
+		for _, n := range []string{"BindsTo", "PartOf", "After"} {
+			next(n + " as 1 " + parent)
+		}
+		kind, user, group = "bound", "WORKLOAD-USER", "WORKLOAD-GROUP"
+	case i < len(P) && P[i].name == "After":
+		kind = "late"
+		next("After as 1 " + P[i].words[3])
+	}
+	if blocker {
+		kind = "blocker"
+	} else {
+		next("User s " + user)
+		next("Group s " + group)
+		next("Slice s system.slice")
+		next(strings.Join(cond, " ") + " RUN/go/" + c.unit)
+	}
+	// The tail: description, working folder, environment, command.
+	if i < len(P) && P[i].name == "Description" {
+		desc := strings.TrimPrefix(P[i].words[2], "ataniq unit proof RUNID ")
+		if strings.ReplaceAll(desc, " ", "-") != rest || desc == P[i].words[2] {
+			t.Errorf("%s: description %q", c.unit, P[i].words[2])
+		}
+	}
+	i++
+	next("WorkingDirectory s /")
+	next("Environment as " + strconv.Itoa(len(env)) + " " + strings.Join(env, " "))
+	if i >= len(P) || P[i].name != "ExecStartEx" || len(P) != i+1 {
+		t.Errorf("%s: the last property is not the only ExecStartEx", c.unit)
+		return kind
+	}
+	e := P[i].words
+	argc, _ := strconv.Atoi(e[4])
+	if e[1] != "a(sasas)" || e[2] != "1" || e[3] != e[5] || len(e) != 5+argc+2 || e[len(e)-2] != "1" || e[len(e)-1] != "no-env-expand" {
+		t.Errorf("%s: ExecStartEx is %q", c.unit, e)
+	}
+	return kind
+}
+
+// devLaunchUnitProofFixedWords are the five fixed properties as systemdmgr
+// renders them, from FixedProperties.
+func devLaunchUnitProofFixedWords(t *testing.T) [][]string {
+	t.Helper()
+	var out [][]string
+	for _, p := range devLaunchUnitProofPairs(t, "internal/leadunit/spec.go", "FixedProperties") {
+		switch p[0] {
+		case "Type", "CollectMode", "KillMode", "Restart":
+			out = append(out, []string{p[0], "s", p[1]})
+		case "TimeoutStopSec":
+			d, err := time.ParseDuration(p[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, []string{"TimeoutSto" + "pUSec", "t", strconv.FormatInt(d.Microseconds(), 10)})
+		default:
+			t.Fatalf("FixedProperties has %s: the proof does not know its form", p[0])
+		}
+	}
+	if len(out) != 5 {
+		t.Fatalf("FixedProperties has %d properties, want 5", len(out))
+	}
+	return out
+}
+
+// devLaunchUnitProofConditionWords are the literal words of managedProperty's
+// go-file condition, "Conditions" to the second "false".
+func devLaunchUnitProofConditionWords(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	ast.Inspect(devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, "internal/leadunit/systemdmgr/argv_linux.go"), "managedProperty"), func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok {
+			if s := devLaunchUnitProofLits(lit); len(s) == 6 && s[0] == "Conditions" {
+				out = s
+			}
+		}
+		return true
+	})
+	if len(out) != 6 {
+		t.Fatal("managedProperty has no Conditions literal")
+	}
+	// The managed names the call carries, in order.
+	var names []string
+	for _, p := range devLaunchUnitProofPairs(t, "internal/leadunit/bound.go", "ManagedProperties") {
+		names = append(names, p[0])
+	}
+	if strings.Join(names, " ") != "User Group Slice ConditionPathExists" {
+		t.Fatalf("ManagedProperties = %q", names)
+	}
+	return out
+}
+
+// Every start call of --dry has systemdmgr's bound-start form: the call words,
+// the fixed properties, the bound triple, the managed four with the go-file
+// condition, and the tail in startArgv's order; the properties are counted and
+// the call ends in 0.
+func devLaunchUnitProofStartForms(t *testing.T) {
+	fixed, cond, env := devLaunchUnitProofFixedWords(t), devLaunchUnitProofConditionWords(t), devLaunchUnitProofUnitEnv(t)
+	var bound []string
+	for _, p := range devLaunchUnitProofPairs(t, "internal/leadunit/spec.go", "BoundProperties") {
+		bound = append(bound, p[0])
+	}
+	if strings.Join(bound, " ") != "BindsTo PartOf After" {
+		t.Fatalf("BoundProperties = %q", bound)
+	}
+	kinds := map[string]int{}
+	for _, c := range devLaunchUnitProofCalls(t) {
+		kinds[devLaunchUnitProofForm(t, c, fixed, cond, env)]++
+	}
+	for _, k := range []string{"plain", "bound", "late", "blocker"} {
+		if kinds[k] == 0 {
+			t.Errorf("no %s start call in --dry", k)
+		}
+	}
+}
+
+func devLaunchUnitProofEnvironment(t *testing.T) {
+	env := devLaunchUnitProofUnitEnv(t)
+	if len(env) != 2 {
+		t.Fatalf("unitEnv = %q", env)
+	}
+	for _, c := range devLaunchUnitProofCalls(t) {
+		found := false
+		for _, p := range c.props {
+			if p.name == "Environment" {
+				found = true
+				if strings.Join(p.words, " ") != "Environment as 2 "+strings.Join(env, " ") {
+					t.Errorf("%s: %q", c.unit, p.words)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no Environment", c.unit)
+		}
+	}
+}
+
+// Every difference from the form is one of the listed deviations: only the
+// late-job target and the blocker differ by an After or a Type, and only the
+// observation unit carries OpenFile.
+func devLaunchUnitProofDeviations(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	block := script[strings.Index(script, "# Deviations from systemdmgr's bound start:"):]
+	block = block[:strings.Index(block, "# start_argv MODE")]
+	for _, n := range []string{"(i)", "(ii)", "(iii)", "(iv)", "(v)", "(vi)", "(vii)"} {
+		if !strings.Contains(block, "#   "+n+" ") {
+			t.Errorf("the deviations block does not list %s", n)
+		}
+	}
+	for _, c := range devLaunchUnitProofCalls(t) {
+		afters, hasBind := 0, false
+		for _, p := range c.props {
+			switch {
+			case p.name == "Type" && p.words[2] != "exec" && !strings.HasSuffix(c.unit, "-blocker.service"):
+				t.Errorf("%s: Type %s", c.unit, p.words[2])
+			case p.name == "OpenFile":
+				t.Errorf("%s: OpenFile outside the observation unit", c.unit)
+			case strings.HasPrefix(p.name, "Memory") || p.name == "TasksMax":
+				t.Errorf("%s: a limit property %s", c.unit, p.name)
+			case p.name == "After":
+				afters++
+			case p.name == "BindsTo":
+				hasBind = true
+			}
+		}
+		late := strings.Contains(c.unit, "-late-job-condition-target.")
+		if afters > 1 || (afters == 1 && !hasBind && !late) {
+			t.Errorf("%s: a stray After", c.unit)
+		}
+	}
+}
+
+// Every unit name of --dry is a proof unit's, never of the managed prefix or
+// the dev slice prefix; every go-file lies in RUN/go; the script names none of
+// the layout's launcher, instance or home folders.
+func devLaunchUnitProofUnitNames(t *testing.T) {
+	out := devLaunchUnitProofDry(t)
+	prod := deskKitLayoutFields(t, "internal/hostlayout/production.go", "production")
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	name := regexp.MustCompile(`^ataniq-unitproof-RUNID-[a-z0-9-]+\.service$`)
+	units := map[string]bool{}
+	for _, m := range regexp.MustCompile(`ataniq-[A-Za-z0-9-]+\.service`).FindAllString(out, -1) {
+		units[m] = true
+	}
+	if len(units) < 10 {
+		t.Errorf("--dry names %d units", len(units))
+	}
+	for u := range units {
+		if !name.MatchString(u) {
+			t.Errorf("unit %s is not ataniq-unitproof-RUNID-CASE-PART.service", u)
+		}
+		for _, l := range []map[string]string{prod, dev} {
+			for _, f := range []string{"UnitPrefix", "DaemonUnit", "HomeUnit", "LauncherUnit", "LauncherSocket", "WitnessUnit"} {
+				if v := l[f]; v != "" && strings.HasPrefix(u, v) {
+					t.Errorf("unit %s is a layout name or prefix (%s %q)", u, f, v)
+				}
+			}
+			// The production slice prefix is "ataniq-", which every name here
+			// shares; the dev one names the dev slices.
+			if v := l["SlicePrefix"]; len(v) > len("ataniq-") && strings.HasPrefix(u, v) {
+				t.Errorf("unit %s starts with the slice prefix %q", u, v)
+			}
+		}
+	}
+	for _, w := range regexp.MustCompile(`\S*/go/\S+`).FindAllString(out, -1) {
+		if !strings.HasPrefix(w, "RUN/go/") && !strings.HasPrefix(w, "'RUN/go/") {
+			t.Errorf("a go-file outside RUN/go: %s", w)
+		}
+	}
+	for _, l := range devLaunchUnitProofCode(devLaunchUnitProofRead(t)) {
+		if strings.HasPrefix(l, "L_PROBE=") {
+			continue
+		}
+		for _, tbl := range []map[string]string{prod, dev} {
+			for _, f := range []string{"LauncherRun", "LauncherState", "LibDir", "InstanceRun", "HomeGate"} {
+				if v := tbl[f]; v != "" && regexp.MustCompile(regexp.QuoteMeta(v)+`($|[^A-Za-z0-9-])`).MatchString(l) {
+					t.Errorf("the script names %s %q: %s", f, v, l)
+				}
+			}
+		}
+	}
+}
+
+// The static rules about what the script runs.
+func devLaunchUnitProofNeverTouches(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	code := devLaunchUnitProofCode(script)
+	text := strings.Join(code, "\n")
+	busctl := regexp.MustCompile(`(^|[^a-z_-])busctl([^a-z_-]|$)`)
+	n := 0
+	for _, l := range code {
+		if busctl.MatchString(l) {
+			n++
+			if !strings.Contains(devLaunchUnitProofFunc(script, "start_argv"), l) {
+				t.Errorf("a busctl line outside start_argv: %s", l)
+			}
+		}
+	}
+	if n != 1 || !strings.Contains(text, "StartTransientUnit") {
+		t.Errorf("%d code lines name busctl", n)
+	}
+	allowed := regexp.MustCompile(`^systemctl[ \t]+(--[a-z-]+[ \t]+)*(show|list-jobs|list-units|stop|reset-failed)$|^systemctl[ \t]+--version$`)
+	for _, m := range regexp.MustCompile(`systemctl[ \t]+(--[a-z-]+[ \t]+)*[a-z-]+`).FindAllString(text, -1) {
+		if !allowed.MatchString(m) {
+			t.Errorf("a systemctl verb outside the allowed: %s", m)
+		}
+	}
+	stopping := regexp.MustCompile(`systemctl[ \t]+(stop|reset-failed)`)
+	for _, l := range code {
+		if stopping.MatchString(l) && !strings.Contains(devLaunchUnitProofFunc(script, "stop_unit"), l) && !strings.Contains(devLaunchUnitProofFunc(script, "cleanup"), l) {
+			t.Errorf("a stop or reset-failed outside stop_unit and cleanup: %s", l)
+		}
+	}
+	if !strings.Contains(devLaunchUnitProofFunc(script, "stop_unit"), "grep -qxF") {
+		t.Error("stop_unit does not check the name against RUN/units")
+	}
+	for _, re := range []string{
+		`systemd-run|loginctl`,
+		`(^|[\s;|&(])(sudo|su|runuser|setpriv|nsenter|unshare|kill|useradd|usermod|userdel|groupadd|groupdel|ssh|scp|curl|wget)\s`,
+		`/etc/systemd|/run/systemd|/usr/lib/systemd|(^|[^a-z/])/lib/systemd`,
+		`ataniq-dev-|/run/ataniq-launcher|/var/lib/ataniq-launcher`,
+	} {
+		if m := regexp.MustCompile(re).FindString(text); m != "" {
+			t.Errorf("the script holds %q", m)
+		}
+	}
+	for _, l := range code {
+		if strings.Contains(l, "ataniq-m2-") && l != "L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix" {
+			t.Errorf("the managed prefix appears beyond the L_UNIT_PREFIX line: %s", l)
+		}
+	}
+	// The dev build mark is written nowhere.
+	for _, d := range devLaunchUnitProofParse(t, "internal/hostlayout/layout_devlaunch.go").Decls {
+		if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.CONST {
+			for _, s := range gd.Specs {
+				if vs := s.(*ast.ValueSpec); len(vs.Names) == 1 && vs.Names[0].Name == "Mark" {
+					if mark := devLaunchUnitProofLits(vs.Values[0]); len(mark) != 1 || strings.Contains(script, mark[0]) {
+						t.Errorf("the script holds the dev build mark %q", mark)
+					}
+				}
+			}
+		}
+	}
+}
+
 // devLaunchUnitProofSelfTestNames are the judgment cases the self-test names.
 var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails")
 
@@ -671,3 +1239,60 @@ func devLaunchUnitProofSelfTestNamesIt(t *testing.T) {
 
 // No private name, home path, mail-shaped word, local host name, name of the
 // test machine or its user, or address outside the documentation nets.
+func devLaunchUnitProofNoPrivateNames(t *testing.T) {
+	text := devLaunchUnitProofRead(t)
+	var private []string
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		private = append(private, home)
+	}
+	words := map[string]bool{}
+	if u, err := user.Current(); err == nil {
+		words[u.Username] = true
+	}
+	if h, err := os.Hostname(); err == nil {
+		words[h] = true
+		words[strings.SplitN(h, ".", 2)[0]] = true
+	}
+	for w := range words {
+		if len(w) < 3 || w == "root" || w == "agent" || w == "lead" || w == "scratch" || w == "localhost" {
+			delete(words, w)
+		}
+	}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`/home/|/Users/|/var/home/`),
+		regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`),
+		regexp.MustCompile(`\b[A-Za-z0-9-]+\.(lan|local|internal|home\.arpa|localdomain)\b`),
+	} {
+		if m := re.FindString(text); m != "" {
+			t.Errorf("the script holds %q", m)
+		}
+	}
+	for _, p := range private {
+		if strings.Contains(text, p) {
+			t.Error("the script names the home folder of this machine")
+		}
+	}
+	for w := range words {
+		if regexp.MustCompile(`\b` + regexp.QuoteMeta(w) + `\b`).MatchString(text) {
+			t.Error("the script names this machine or its user")
+		}
+	}
+	var docNets []*net.IPNet
+	for _, c := range []string{"192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"} {
+		_, nw, _ := net.ParseCIDR(c)
+		docNets = append(docNets, nw)
+	}
+	for _, m := range regexp.MustCompile(`\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b`).FindAllString(text, -1) {
+		ip := net.ParseIP(m)
+		if ip == nil {
+			continue
+		}
+		in := false
+		for _, nw := range docNets {
+			in = in || nw.Contains(ip)
+		}
+		if !in {
+			t.Errorf("the script holds the address %s", m)
+		}
+	}
+}
