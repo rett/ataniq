@@ -87,6 +87,18 @@ type ControlCounts interface {
 // StartDecider is called once with the owner's decision on a start card: the
 // approve or deny, and the decision member a launch record of the start rests
 // on ([controlcard.Card.SeatStartDecision]). An error makes the card void.
+//
+// The contract of the decider. It is called without the service's mutex and
+// without the desk's. The service saw the window open at the card's epoch
+// with every target it held when the card was raised, but that check and the
+// call are two steps: a close, a renewal, a lock or a drop of a target can
+// land between them, or during the call. So the decider records nothing that
+// outlives the window unless it is spent under the desk's control mutex: an
+// approval is a start grant that "lead.start" spends only through
+// [deskcontrol.Desk.Admit] at the card's connection, epoch and target, and
+// [deskcontrol.Desk.RecheckStart] before the bind-launch (a) and after it (b)
+// (N4 2.6). It binds or starts nothing inside the call. A decider that finds
+// the window moved returns an error, which voids the card.
 type StartDecider func(approve bool, d controlcard.Decision) error
 
 // ControlCardsConfig is what a [ControlCards] is made of. Every field is
@@ -568,7 +580,10 @@ func (s *ControlCards) RaiseRequest(info deskcontrol.RequestInfo) (CardRef, erro
 // at epoch. The card gets its own code and ends 5 minutes after it is raised;
 // its decision calls decide, once. One start card waits per home: a second is
 // [ErrStartCardOutstanding]. The other refusals are those of
-// [ControlCards.RaiseRequest].
+// [ControlCards.RaiseRequest]. The service's check of the window at the
+// decision narrows the race and does not close it: decide follows the
+// contract of [StartDecider] and rechecks the window itself, at the desk,
+// with [deskcontrol.Desk.RecheckStart].
 func (s *ControlCards) RaiseStart(p deskcontrol.Principal, conn deskcontrol.ConnID, epoch uint64, nonce string, start controlcard.Start, decide StartDecider) (CardRef, error) {
 	if decide == nil {
 		return CardRef{}, errors.New("control cards: a start card needs its decider")
