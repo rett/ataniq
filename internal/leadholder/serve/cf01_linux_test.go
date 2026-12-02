@@ -837,8 +837,11 @@ func TestCF01(t *testing.T) {
 		if n := len(rec.proven); n != 0 {
 			t.Errorf("DaemonProven was called %d more times", n)
 		}
-		if n := len(rec.served); n != 3 {
-			t.Errorf("StatusServed was told %d times for 3 answers", n)
+		// Each of the three answers is told, after its write; wait for each.
+		for range 3 {
+			if got := rec.recvServed(t); got != wire.StartWaiting {
+				t.Errorf("the callback got %q", got)
+			}
 		}
 	})
 
