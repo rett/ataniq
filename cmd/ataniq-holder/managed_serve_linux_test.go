@@ -1457,29 +1457,34 @@ func managedServeCases(t *testing.T) {
 	// terminal's. The openWait seam waits for the service's end, so both are
 	// ready at the select every run.
 	t.Run("OpenTerminalEndIsNotServiceEnded", func(t *testing.T) {
-		f := newMFix(t)
-		if f.underTag(f.lineArgs()...) {
-			return
-		}
-		r := newSRig(t, f)
-		r.serveEndsWithSession = true
-		tw := f.tweak
-		f.tweak = func(d *deps) {
-			tw(d)
-			d.managed.filter = func() error {
-				r.note("filter")
-				r.slave.Close()
-				<-r.config().Session.Done()
-				return nil
-			}
-			// Both channels are ready at the open select, every run.
-			d.managed.openWait = func(ended <-chan struct{}) { <-ended }
-		}
-		r.begin()
-		r.handoff()
-		r.endedWith(exitRefuse, codeStartRefused, "the terminal ended before the start")
-		if r.called("RunHolder") != 0 {
-			t.Errorf("RunHolder was called %d times", r.called("RunHolder"))
+		// select picks at random among ready cases: 20 tries make a miss about 2^-20.
+		for try := 0; try < 20; try++ {
+			t.Run(fmt.Sprint(try), func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				r.serveEndsWithSession = true
+				tw := f.tweak
+				f.tweak = func(d *deps) {
+					tw(d)
+					d.managed.filter = func() error {
+						r.note("filter")
+						r.slave.Close()
+						<-r.config().Session.Done()
+						return nil
+					}
+					// Both channels are ready at the open select, every run.
+					d.managed.openWait = func(ended <-chan struct{}) { <-ended }
+				}
+				r.begin()
+				r.handoff()
+				r.endedWith(exitRefuse, codeStartRefused, "the terminal ended before the start")
+				if r.called("RunHolder") != 0 {
+					t.Errorf("RunHolder was called %d times", r.called("RunHolder"))
+				}
+			})
 		}
 	})
 

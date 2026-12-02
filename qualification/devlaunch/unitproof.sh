@@ -866,7 +866,10 @@ swapl() { printf '%s\n' "$1" | awk -v p="$2" -v l="$3" 'index($0, p) == 1 { if (
 # fdinfo_flags TEXT: the flags of a /proc/PID/fdinfo text; nonblock_of FLAGS:
 # yes when the octal flags have O_NONBLOCK.
 fdinfo_flags() { printf '%s\n' "$1" | awk '$1 == "flags:" { print $2; exit }'; }
-nonblock_of() { if [ $((0$1 & 04000)) -ne 0 ]; then say yes; else say no; fi; }
+nonblock_of() {
+  case $1 in *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only, never arithmetic on other bytes
+  if [ $((0$1 & 04000)) -ne 0 ]; then say yes; else say no; fi
+}
 # fd_mode_holder, fd_mode_workload: the modes of the descriptors, from HF, WF.
 fd_mode_holder() {
   _fs=$(fv "$HF" stdin-flags) _fh=$(tok "$(fv "$HF" handoff)" flags)
@@ -1687,6 +1690,7 @@ selftest_judgments() {
   # The tally.
   _p='aa bb cc'
   st tally-all-pass 'unitproof: ok, 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass cc:pass')"
+  st listen-digits ok "$(listen_ok 12:345 && echo ok || echo no)"
   st tally-missing-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass')"
   st tally-duplicate-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass bb:pass cc:pass')"
   st tally-skip-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:skip cc:pass')"
@@ -1929,7 +1933,8 @@ selftest_missing() {
   st listen-letters no "$(listen_ok 12:3x && echo ok || echo no)"
   st listen-unit-separator no "$(listen_ok "1:2${US}x" && echo ok || echo no)"
   st listen-no-colon no "$(listen_ok 12 && echo ok || echo no)"
-  st safe-cat-separator-name no "$(safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1 && echo ok || echo no)"
+  st safe-cat-separator-name 1 "$(PYTHON3=/bin/true safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1; echo $?)"
+  st nonblock-not-octal unknown "$(nonblock_of '+PPID[0]')"
   AF='' HF=''
   st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
   sample_rehearsal
@@ -2053,7 +2058,7 @@ prepare_run() {
       "    write: RUN/units (empty): the names this run starts, one per line" \
       "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
       "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
-      "    run: mkdir -p RESULTS    (default /root/devlaunch-unitproof/RUNID, root 0700, kept)"
+      "    run: mkdir -p -- PARENT-OF-RESULTS; mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
     return 0
   fi
   RUN=$(mktemp -d /run/ataniq-unitproof.XXXXXX) || refuse run-folder "cannot make the run folder"
@@ -2063,7 +2068,8 @@ prepare_run() {
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
-  mkdir -p -- "${RESULTS%/*}" && mkdir -m 0700 -- "$RESULTS" && [ ! -L "$RESULTS" ] || failed "cannot make a new results folder"
+  _rp=${RESULTS%/*}
+  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS" && [ ! -L "$RESULTS" ] || { RESULTS=''; failed "cannot make a new results folder"; }
   LOG=$RESULTS/commands.log
 }
 failed() { say "failed: $*"; exit 1; }
@@ -2071,6 +2077,7 @@ on_exit() { _x=$?; trap - EXIT; cleanup; exit "$_x"; }
 
 # save_marks: the marks and facts of the run, into the results folder.
 save_marks() {
+  [ -n "$RESULTS" ] || return 0 # the results folder was not made by this run: nothing is written there
   for _d in marks-h marks-w; do
     ls -A -- "$RUN/$_d" 2>/dev/null | while IFS= read -r _f; do
       case $_f in '' | *[!A-Za-z0-9._-]*) continue ;; esac # the run's own names only
