@@ -44,11 +44,16 @@ package tests
 //  7. no non-test Go file outside internal/hostlayout fixes a host path of the
 //     production layout in a string literal, but the files of the debt list
 //     devLaunchHostPathAllowed;
-//  8. the test target: while any Go file names the tag the Makefile has make
-//     test-devlaunch, a rule of exactly "test-devlaunch: doctor", once, in
-//     .PHONY, with the recipe of make test-canary for the dev tag (the same
-//     grep, so that the tagged test targets stay in lockstep). The row that
-//     adds a CI job for it extends this check;
+//  8. the test target and its CI job: while any Go file names the tag the
+//     Makefile has make test-devlaunch, a rule of exactly "test-devlaunch:
+//     doctor", once, in .PHONY, with the recipe of make test-canary for the
+//     dev tag (the same grep, so that the tagged test targets stay in
+//     lockstep); and test.yml has one job test-devlaunch that runs only make
+//     -n bootstrap, make bootstrap, make doctor and make test-devlaunch, in
+//     that order, uses only the checkout and setup-go actions, so that it
+//     builds and uploads nothing, never names the tag, holds no key that
+//     could change what it runs or keep it from failing, and has read-only
+//     permissions;
 //  9. every dev main checks its host first: in each command of
 //     devLaunchCommands that is not in the list devLaunchStartPending, main
 //     calls entry and nothing else of the package, the first statement of
@@ -1366,7 +1371,7 @@ func TestDevLaunchTag(t *testing.T) {
 		}
 	})
 
-	t.Run("8_test_target", func(t *testing.T) {
+	t.Run("8_test_target_and_ci_job", func(t *testing.T) {
 		makefile, err := os.ReadFile(filepath.Join(dir, "Makefile"))
 		if err != nil {
 			t.Fatal(err)
@@ -1376,6 +1381,11 @@ func TestDevLaunchTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, devLaunchCheckTestTarget(string(makefile), named))
+		files, err := canaryGithubFiles(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reportCanaryProblems(t, devLaunchCheckCIJob(files, string(makefile), named))
 	})
 
 	t.Run("9_every_dev_main_calls_marker_check", func(t *testing.T) {
@@ -1983,7 +1993,7 @@ func devLaunchBuildNameProblems(lines []string) []string {
 // devLaunchTestRecipe; and when the Makefile has make test-canary, that
 // recipe with the canary tag replaced by the dev tag is that same recipe, so
 // that the three tagged test targets stay in lockstep. The CI half of the
-// check is added by the row that adds the job.
+// check is devLaunchCheckCIJob.
 func devLaunchCheckTestTarget(text string, tagged bool) []string {
 	rules := devLaunchRuleLines(text, devLaunchTestTarget)
 	if len(rules) == 0 {
@@ -2002,6 +2012,130 @@ func devLaunchCheckTestTarget(text string, tagged bool) []string {
 		if replaced == "" || replaced != devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")) {
 			problems = append(problems, "the grep of "+devLaunchTestTarget+" is not the grep of test-canary: the grep of test-canary with the dev tag in place of the canary tag is not the grep of "+devLaunchTestTarget)
 		}
+	}
+	return problems
+}
+
+// devLaunchJobKeys are the only keys the test-devlaunch job, its steps and
+// their with blocks may hold, for the reasons canaryJobKeys gives. The list is
+// flat.
+var devLaunchJobKeys = []string{devLaunchTestTarget, "runs-on", "timeout-minutes", "permissions", "contents", "steps", "name",
+	"uses", "with", "run", "persist-credentials", "fetch-depth", "fetch-tags", "go-version-file"}
+
+// devLaunchJobRuns are the only commands the job runs, in this order: it
+// builds nothing.
+var devLaunchJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make " + devLaunchTestTarget}
+
+// devLaunchJobCount counts the jobs of the workflow text that are named
+// test-devlaunch, read as workflowJobLines reads a job key.
+func devLaunchJobCount(text string) int {
+	count, inJobs := 0, false
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(stripYAMLComment(raw), " ")
+		switch {
+		case line == "":
+		case yamlIndent(line) == 0:
+			inJobs = line == "jobs:"
+		case inJobs && line == "  "+devLaunchTestTarget+":":
+			count++
+		}
+	}
+	return count
+}
+
+// devLaunchCheckCIJob is the CI half of check (8). Its input is every file
+// under .github as for checkCanaryWorkflow, the Makefile's text, and whether
+// any Go file names the tag (tagged). test.yml must be there. While tagged,
+// it has the job test-devlaunch; whenever it has one, there is exactly one,
+// the Makefile has the rule it runs, and the job (every line of it, comments
+// included) never names the tag, runs exactly the commands of devLaunchJobRuns
+// in that order, so that it builds nothing, uses only the actions of
+// canaryJobUses, so that it uploads nothing, is written in no form the readers
+// do not see through, holds only the keys of devLaunchJobKeys, has no key that
+// could keep it from failing, and has read-only permissions, its own or the
+// workflow's, and test.yml itself holds only the top-level keys of
+// canaryWorkflowKeys. The limits of checkCanaryWorkflow hold here too. A job
+// that does not exist while no file names the tag is no problem (an empty set
+// passes).
+func devLaunchCheckCIJob(files map[string]string, makefile string, tagged bool) []string {
+	text, ok := files["test.yml"]
+	if !ok {
+		return []string{"test.yml: missing"}
+	}
+	job, found := workflowJobLines(text, devLaunchTestTarget)
+	if !found {
+		if tagged {
+			return []string{"test.yml: no job " + devLaunchTestTarget + " while Go files name the tag"}
+		}
+		return nil
+	}
+	if n := devLaunchJobCount(text); n != 1 {
+		return []string{fmt.Sprintf("test.yml: %d jobs named %s, and exactly one is required", n, devLaunchTestTarget)}
+	}
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, "test.yml: the "+devLaunchTestTarget+" job "+fmt.Sprintf(format, args...))
+	}
+	if len(devLaunchRuleLines(makefile, devLaunchTestTarget)) == 0 {
+		add("runs make %s, and the Makefile has no rule of that name", devLaunchTestTarget)
+	}
+	for _, line := range job {
+		if strings.Contains(line, devLaunchTag) {
+			add("names the tag %s: %q", devLaunchTag, strings.TrimSpace(line))
+		}
+	}
+	runs := workflowRunCommands(job)
+	allowed := true
+	for _, run := range runs {
+		if !slices.Contains(devLaunchJobRuns, run) {
+			allowed = false
+			add("runs %q, and nothing but %s is allowed", run, strings.Join(devLaunchJobRuns, ", "))
+		}
+	}
+	if allowed && !slices.Equal(runs, devLaunchJobRuns) {
+		add("runs %q, and exactly %q, in that order, is required", runs, devLaunchJobRuns)
+	}
+	for _, use := range workflowUses(job) {
+		if !slices.ContainsFunc(canaryJobUses, func(prefix string) bool { return strings.HasPrefix(use, prefix) }) {
+			add("uses %s, and nothing but %s is allowed", use, strings.Join(canaryJobUses, ", "))
+		}
+	}
+	forms := workflowUnreadForms(job)
+	for _, form := range forms {
+		add("has %q, a form this check does not read", form)
+	}
+	for _, line := range workflowLines(job) {
+		switch {
+		case line.key == "" && !slices.Contains(forms, line.text):
+			add("has the line %q, which does not start with a key this check reads", line.text)
+		case line.key != "" && !slices.Contains(devLaunchJobKeys, line.key):
+			add("has the key %s, and nothing but %s is allowed", line.key, strings.Join(devLaunchJobKeys, ", "))
+		}
+	}
+	for _, line := range workflowLines(strings.Split(text, "\n")) {
+		switch {
+		case line.indent != 0:
+		case line.key == "":
+			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
+		case !slices.Contains(canaryWorkflowKeys, line.key):
+			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the %s job too, and nothing but %s is allowed", line.key, devLaunchTestTarget, strings.Join(canaryWorkflowKeys, ", ")))
+		}
+	}
+	for _, raw := range job {
+		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
+		if canaryJobGuardKey.MatchString(key) {
+			add("has %q, which could keep it from failing", key)
+		}
+	}
+	found, msg := workflowPermissions(job, 4)
+	if !found {
+		found, msg = workflowPermissions(strings.Split(text, "\n"), 0)
+		if !found {
+			msg = "neither the job nor the workflow states its permissions"
+		}
+	}
+	if msg != "" {
+		add("is not read-only: %s", msg)
 	}
 	return problems
 }
@@ -2471,8 +2605,17 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		if got := devLaunchCheckMakefile(mk); len(got) != 0 {
 			t.Errorf("problems on the Makefile: %q", got)
 		}
-		if got := devLaunchCheckNoMentionUnder(repo, ".github", "scripts", "deploy"); len(got) != 0 {
-			t.Errorf("problems under .github, scripts and deploy: %q", got)
+		if got := devLaunchCheckNoMentionUnder(repo, "scripts", "deploy"); len(got) != 0 {
+			t.Errorf("problems under scripts and deploy: %q", got)
+		}
+		// The workflow runs make test-devlaunch, so it is held by check 4 (the
+		// tag and the build target) and the CI half of check 8.
+		files, err := canaryGithubFiles(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := devLaunchCheckWorkflow(files); len(got) != 0 {
+			t.Errorf("problems under .github: %q", got)
 		}
 		for _, target := range []string{devLaunchBuildTarget, devLaunchTestTarget} {
 			if rules := devLaunchRuleLines(mk, target); len(rules) != 1 {
@@ -2536,6 +2679,7 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			"no release and no CI job uses it",
 			"an agent never runs a file of `build/devlaunch/`",
 			"While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`",
+			"CI runs it as its fourth job, naming the target and never the tag",
 		}
 		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
 			data, err := os.ReadFile(filepath.Join(root(t), name))
@@ -2553,6 +2697,11 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			}
 			if strings.Contains(string(data), "ataniq-witness-devlaunch") {
 				t.Errorf("%s says the witness is built with the tag", name)
+			}
+			for _, stale := range []string{"no CI job runs it yet", "CI does not run it yet"} {
+				if strings.Contains(string(data), stale) {
+					t.Errorf("%s still says %q", name, stale)
+				}
 			}
 		}
 	})
@@ -3130,6 +3279,135 @@ func devShared(hostRoot string) error {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			devLaunchExpectAll(t, devLaunchCheckMains(tc.tree, tc.commands, tc.pending), tc.want)
+		})
+	}
+}
+
+// devLaunchGoodWorkflow is a workflow file with the first three jobs, and
+// devLaunchGoodJob the job test-devlaunch that completes it.
+const (
+	devLaunchGoodWorkflow = `name: test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+  test-canary:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-canary
+  test-ownerchannel:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-ownerchannel
+`
+	devLaunchGoodJob = `  test-devlaunch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+      - run: make -n bootstrap
+      - run: make bootstrap
+      - run: make doctor
+      - run: make test-devlaunch
+`
+)
+
+func TestDevLaunchTagCIJobCheck(t *testing.T) {
+	makefile := devLaunchMk(".PHONY: test-devlaunch", "", "test-devlaunch: doctor", "\t@true")
+	const last = "      - run: make test-devlaunch\n"
+	// job edits the job alone, and whole the workflow with the job.
+	job := func(old, new string) string {
+		if !strings.Contains(devLaunchGoodJob, old) {
+			t.Fatalf("the sample job lacks %q", old)
+		}
+		return strings.Replace(devLaunchGoodJob, old, new, 1)
+	}
+	whole := func(job string) map[string]string {
+		return map[string]string{"test.yml": devLaunchGoodWorkflow + job}
+	}
+	workflow := func(old, new string) map[string]string {
+		if !strings.Contains(devLaunchGoodWorkflow, old) {
+			t.Fatalf("the sample workflow lacks %q", old)
+		}
+		return map[string]string{"test.yml": strings.Replace(devLaunchGoodWorkflow, old, new, 1) + devLaunchGoodJob}
+	}
+	const (
+		permissionsOfJob = "    permissions:\n      contents: read\n    steps:\n"
+		topPermissions   = "\npermissions:\n  contents: read\n"
+		timeout          = "    timeout-minutes: 30\n"
+	)
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		makefile string
+		tagged   bool
+		want     []string // a substring for each problem, in order
+	}{
+		{"the_sample", whole(devLaunchGoodJob), makefile, true, nil},
+		{"untagged_no_job", map[string]string{"test.yml": devLaunchGoodWorkflow}, makefile, false, nil},
+		{"permissions_inherited", whole(job(permissionsOfJob, "    steps:\n")), makefile, true, nil},
+		{"tagged_no_job", map[string]string{"test.yml": devLaunchGoodWorkflow}, makefile, true, []string{"no job test-devlaunch while Go files name the tag"}},
+		{"no_test_yml", map[string]string{"other.yml": "name: other\n"}, makefile, true, []string{"test.yml: missing"}},
+		{"no_makefile_rule", whole(devLaunchGoodJob), devLaunchMk(".PHONY: other", "", "other: doctor"), true, []string{"the Makefile has no rule of that name"}},
+		{"names_the_tag", whole(job(last, last+"      - run: go test -tags ataniq_devlaunch ./...\n")), makefile, true, []string{
+			"names the tag ataniq_devlaunch",
+			`runs "go test -tags ataniq_devlaunch ./..."`,
+		}},
+		{"names_the_tag_in_a_comment", whole(job(last, "      # ataniq_devlaunch\n"+last)), makefile, true, []string{"names the tag ataniq_devlaunch"}},
+		{"runs_the_build_target", whole(job(last, last+"      - run: make devlaunch-build\n")), makefile, true, []string{`runs "make devlaunch-build"`}},
+		{"runs_another_command", whole(job(last, last+"      - run: make test\n")), makefile, true, []string{`runs "make test"`}},
+		{"runs_out_of_order", whole(job("      - run: make bootstrap\n      - run: make doctor\n", "      - run: make doctor\n      - run: make bootstrap\n")), makefile, true,
+			[]string{"in that order, is required"}},
+		{"does_not_run_the_target", whole(job(last, "      - run: make doctor\n")), makefile, true, []string{"in that order, is required"}},
+		{"uploads", whole(job(last, last+"      - uses: actions/upload-artifact@v4\n")), makefile, true, []string{"uses actions/upload-artifact@v4"}},
+		{"local_action", whole(job(last, last+"      - uses: ./.github/actions/x\n")), makefile, true, []string{"uses ./.github/actions/x"}},
+		{"continue_on_error", whole(job(timeout, timeout+"    continue-on-error: true\n")), makefile, true, []string{
+			"has the key continue-on-error",
+			`has "continue-on-error: true", which could keep it from failing`,
+		}},
+		{"if_on_a_step", whole(job(last, last+"        if: always()\n")), makefile, true, []string{
+			"has the key if",
+			`has "if: always()", which could keep it from failing`,
+		}},
+		{"needs", whole(job(timeout, timeout+"    needs: test\n")), makefile, true, []string{"has the key needs"}},
+		{"env_in_job", whole(job(timeout, timeout+"    env:\n      MAKEFLAGS: n\n")), makefile, true, []string{"has the key env", "has the key MAKEFLAGS"}},
+		{"env_in_workflow", workflow(topPermissions, "\nenv:\n  MAKEFLAGS: n\npermissions:\n  contents: read\n"), makefile, true, []string{"top-level key env"}},
+		{"working_directory", whole(job(last, "        working-directory: build\n"+last)), makefile, true, []string{"has the key working-directory"}},
+		{"flow_mapping_step", whole(job(last, last+"      - {run: make test}\n")), makefile, true, []string{
+			`runs "make test"`,
+			"a form this check does not read",
+		}},
+		{"write_permission", whole(job("contents: read", "contents: write")), makefile, true, []string{"is not read-only"}},
+		{"permissions_stated_nowhere", map[string]string{"test.yml": strings.Replace(devLaunchGoodWorkflow, topPermissions, "\n", 1) + job(permissionsOfJob, "    steps:\n")},
+			makefile, true, []string{"neither the job nor the workflow states its permissions"}},
+		{"second_job_of_the_name", whole(devLaunchGoodJob + devLaunchGoodJob), makefile, true, []string{"2 jobs named test-devlaunch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectAll(t, devLaunchCheckCIJob(tc.files, tc.makefile, tc.tagged), tc.want)
 		})
 	}
 }

@@ -77,10 +77,11 @@ test-ownerchannel: doctor
 # that go test is never given an empty list, which would test the current
 # folder; ./tests/, which holds the checks of the tag, otherwise runs once, in
 # make test. It builds no binary and runs nothing but tests (make
-# devlaunch-build builds the commands). CI does not run it yet. A scan that
-# finds nothing (grep exits 1) falls back to ./tests/; a scan that fails (any
-# other status) fails the target before any test runs, so that a failed scan
-# never selects ./tests/ and drops the tagged packages' tests unseen.
+# devlaunch-build builds the commands). CI runs it as its fourth job, naming
+# the target and never the tag. A scan that finds nothing (grep exits 1) falls
+# back to ./tests/; a scan that fails (any other status) fails the target
+# before any test runs, so that a failed scan never selects ./tests/ and drops
+# the tagged packages' tests unseen.
 test-devlaunch: doctor
 	@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \
 	[ "$$rc" -le 1 ] || exit "$$rc"; \
