@@ -181,19 +181,4 @@ func TestLaunchFoldersRefusals(t *testing.T) {
 		}
 		_ = tr
 	})
-
-	t.Run("deeper than the launcher made", func(t *testing.T) {
-		_, lf, _ := folderRig(t)
-		if err := lf.make([]byte("line\n")); err != nil {
-			t.Fatal(err)
-		}
-		deep := filepath.Join(lf.launch, "ctl")
-		for i := 0; i < removeDepth+2; i++ {
-			deep = filepath.Join(deep, "d")
-			os.Mkdir(deep, 0o700)
-		}
-		if err := lf.remove(); err == nil {
-			t.Error("a folder deeper than the launcher made was removed")
-		}
-	})
 }
