@@ -22,6 +22,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/unitid"
 )
 
 // The waiver-uses record of a dev launch build (dev launch note 5.2): a
@@ -358,11 +359,16 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 			}
 		}, nil
 	case *usesStart:
+		role, roleErr := unitid.ClassifyRole(r.Role)
 		switch {
 		case !validLaunchRef(r.Launch) || r.Project == "" || r.Role == "" || len(r.Units) != 2 || r.Units[0] == "" || r.Units[1] == "":
 			return nil, errors.New("a start line names no launch")
 		case !isLowerHex(r.WaiverSHA256, 64) || s.seen[r.WaiverSHA256] == nil:
 			return nil, errors.New("a start line names a waiver that was not seen")
+		case roleErr != nil || (role != unitid.RoleLead && role != unitid.RoleCoordinator):
+			return nil, errors.New("a start line's role is not a lead or a coordinator")
+		case role == unitid.RoleLead && r.Decision == nil:
+			return nil, errors.New("a lead's start line has no decision")
 		case r.Decision != nil && !validDecision(*r.Decision):
 			return nil, errors.New("a start line's decision is not a card")
 		case !isLowerHex(r.Builds.Ataniqd, 64) || !isLowerHex(r.Builds.Holder, 64):

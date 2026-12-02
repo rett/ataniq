@@ -162,7 +162,10 @@
 // five kinds: waiver-seen (once per waiver digest: its epoch, not_after and
 // absent checks), start (the launch, project, role, both unit names, the
 // waiver, the decision's card, the two build hashes the waiver names and
-// release "dev-local" while the waiver lists g12-go), stop (a signal the broker
+// release "dev-local" while the waiver lists g12-go; a lead's start line
+// always carries its decision, a coordinator's may, and a record that holds a
+// start line of any other role, or a lead's without its decision, is not
+// trusted), stop (a signal the broker
 // delivered; asked_by is "daemon", the only party that reaches the broker),
 // refused (a refused start-holder or start-workload of a launch the home
 // signed: at most one line per operation, launch and code, so a daemon cannot

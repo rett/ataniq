@@ -1153,3 +1153,130 @@ func init() {
 		}
 	})
 }
+
+// A start line written by hand, as a damaged or edited file would hold it: the
+// base members are set here and the line is appended to the file with the
+// anchor left where it was.
+func handStart(role string, d *usesDecision) *usesStart {
+	unit := "ataniq-m2-" + hexOf('b', 32)
+	return &usesStart{Launch: launchRef{Intent: hexOf('a', 32), RoleEpoch: 1}, Project: "p", Role: role,
+		Units: []string{unit + "-holder.service", unit + "-workload.service"}, WaiverSHA256: hexOf('1', 64), Decision: d,
+		Builds: usesBuilds{Ataniqd: hexOf('6', 64), Holder: hexOf('7', 64)}, Release: usesReleaseGo}
+}
+
+// validCard is the decision of a lead's start line.
+func validCard() *usesDecision {
+	return &usesDecision{CardID: "cc-20261128-0001", CardSHA256: hexOf('5', 64), DecidedAt: "2026-11-28T10:45:01Z"}
+}
+
+func (tr *tree) appendHand(r *usesStart) {
+	tr.t.Helper()
+	lines := tr.usesLines()
+	r.Seq, r.PrevHash, r.Kind = uint64(len(lines)), chainOf(lines[len(lines)-1]), usesKindStart
+	r.At, r.BootID = usesT0.Format(usesTimeLayout), bootA
+	b, err := encodeUses(r)
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	f, err := os.OpenFile(tr.usesPath(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(b); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+func init() {
+	// A lead's start line always has its decision, as the launch record's
+	// codec and its verifier ask, and its role is a lead's or a coordinator's:
+	// a file that holds one without is not trusted, and its one-ahead line is
+	// not taken as the head.
+	addCase("waiver-uses", "LeadStartNeedsDecision", func(t *testing.T) {
+		// handed is a rig whose file holds the header, a waiver-seen line and
+		// a start line of the role that the anchor does not cover.
+		handed := func(t *testing.T, role string, d *usesDecision) (rg *rig, anchor, file string) {
+			rg = newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(seenLine(1))
+			rg.srv.Close()
+			anchor = readFile(t, rg.tree.usesAnchorPath())
+			rg.tree.appendHand(handStart(role, d))
+			return rg, anchor, readFile(t, rg.tree.usesPath())
+		}
+		// refused requires the store to be degraded at line 3, with both files
+		// as they were, and no start, no print and no text of the role.
+		refused := func(t *testing.T, rg *rig, anchor, file string, absent ...string) {
+			t.Helper()
+			u := rg.restartAt(usesT0)
+			if !u.degraded || !strings.Contains(u.why, "line 3") {
+				t.Fatalf("degraded %v, why %q, want it to name line 3", u.degraded, u.why)
+			}
+			for _, s := range absent {
+				if strings.Contains(u.why, s) {
+					t.Errorf("why %q holds %q", u.why, s)
+				}
+			}
+			if got := readFile(t, rg.tree.usesAnchorPath()); got != anchor {
+				t.Errorf("the anchor changed to %q", got)
+			}
+			if got := readFile(t, rg.tree.usesPath()); got != file {
+				t.Error("the file changed")
+			}
+			line, rec := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+			rg.refusedHolder(line, rec, brokerwire.CodeRecordRollback, "waiver-uses record: ")
+			old := usesBootID
+			usesBootID = func() (string, error) { return bootA, nil }
+			defer func() { usesBootID = old }()
+			var b bytes.Buffer
+			if err := PrintWaiverUses(rg.tree.root, rg.tree.lay, &b); err == nil || !strings.Contains(err.Error(), "line 3") {
+				t.Errorf("the printer: %v", err)
+			}
+		}
+		repaired := func(t *testing.T, rg *rig) {
+			t.Helper()
+			u := rg.restartAt(usesT0)
+			if u.degraded {
+				t.Fatalf("degraded: %s", u.why)
+			}
+			lines := rg.tree.usesLines()
+			if len(lines) != 3 || rg.tree.usesAnchor() != (anchorFile{BootID: bootA, Hash: chainOf(lines[2]), Seq: 2}) {
+				t.Errorf("anchor %+v after %d lines", rg.tree.usesAnchor(), len(lines))
+			}
+		}
+		t.Run("a lead with no decision is not repaired", func(t *testing.T) {
+			rg, anchor, file := handed(t, "p/lead", nil)
+			refused(t, rg, anchor, file)
+		})
+		t.Run("a coordinator with no decision is repaired", func(t *testing.T) {
+			rg, _, _ := handed(t, "p/coord/f", nil)
+			repaired(t, rg)
+		})
+		t.Run("a lead with its decision is repaired", func(t *testing.T) {
+			rg, _, _ := handed(t, "p/lead", validCard())
+			repaired(t, rg)
+		})
+		for _, role := range []string{"supervisor", "p", "P/lead", "p/lead/x"} {
+			t.Run("the role "+role+" is not a lead or a coordinator", func(t *testing.T) {
+				rg, anchor, file := handed(t, role, validCard())
+				refused(t, rg, anchor, file, "supervisor", "P/lead")
+			})
+		}
+		t.Run("append refuses it too", func(t *testing.T) {
+			rg := newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(seenLine(1))
+			anchor, file := readFile(t, rg.tree.usesAnchorPath()), readFile(t, rg.tree.usesPath())
+			if err := rg.srv.uses.append(handStart("p/lead", nil)); err == nil {
+				t.Error("a lead's start line with no decision was appended")
+			}
+			if readFile(t, rg.tree.usesAnchorPath()) != anchor || readFile(t, rg.tree.usesPath()) != file {
+				t.Error("a refused line changed a file")
+			}
+			if u := rg.srv.uses; u.degraded || u.failed != nil || u.full {
+				t.Errorf("degraded %v, failed %v, full %v", u.degraded, u.failed, u.full)
+			}
+		})
+	})
+}
