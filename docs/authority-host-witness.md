@@ -175,9 +175,17 @@ store, incarnation and authority identifiers. Encode the nonzero activation epoc
   "home_tls_pin": "HOME_SPKI_SHA256",
   "home_endpoint": "192.0.2.20:7444",
   "signing_public_key": "WITNESS_ED25519_PUBLIC_HEX",
-  "home_public_key": "HOME_ED25519_PUBLIC_HEX"
+  "home_public_key": "HOME_ED25519_PUBLIC_HEX",
+  "notice_socket": "/run/seat-notify/notify.sock"
 }
 ```
+
+`notice_socket`, optional, is the socket of the seat's notifier
+(`ataniq-seat-notify`), for the witness's notices to the owner's phone. The
+value is a clean absolute path shorter than a socket address, and may not
+equal or sit inside or above `state`, `seed`, the guard folder, the owner
+socket's folder or either TLS folder. `check` validates it and never dials or
+looks at the socket.
 
 ### First activation
 
