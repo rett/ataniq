@@ -2,6 +2,8 @@ package assert
 
 import (
 	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	"ataniq/internal/leadsandbox/profile"
@@ -277,6 +279,54 @@ func CheckRoleLockAndLingering(lock RoleLock, ling Lingering, role, user string)
 	return t.result(9, fmt.Sprintf("the lock for role %q is held and lingering is on for %q", role, user))
 }
 
+// ManagedUnit is what stands for assertion 9 in a managed start, where the
+// role lock and lingering do not apply (lingering is for user units, and the
+// holder of a managed start is a system unit). Three facts, all required: the
+// holder's own cgroup leaf is the holder unit of the record it verified, under
+// the instance's slice (i); the starter holds the exclusive lock on root's
+// lock file of the role (iii, WorkspaceLockHeld, the starter's ready.lock_held).
+// Fact (ii), the launcher's exclusivity, is what stands behind the record and
+// is not a field: the caller serves only under a record the launcher verified
+// and admitted with no open predecessor of the role.
+type ManagedUnit struct {
+	// OwnCgroup is the holder's own cgroup path, from /proc/self/cgroup, read
+	// by the caller: an absolute clean path.
+	OwnCgroup string
+	// HolderUnit is the holder unit name of the verified record, and Slice the
+	// instance's slice name.
+	HolderUnit string
+	Slice      string
+	// WorkspaceLockHeld is the starter's word that it holds the lock.
+	WorkspaceLockHeld bool
+}
+
+// managedDetail is the detail of a managed assertion 9 that holds.
+const managedDetail = "managed: launcher exclusivity and workspace lock; lingering not applicable"
+
+// CheckManagedUnit is assertion 9 of a managed start, in place of
+// CheckRoleLockAndLingering: number 9, not an outside half. It is not-checked
+// when a name is empty or the cgroup path is not an absolute clean path of at
+// least two elements; failed when the cgroup's leaf is not the holder unit,
+// when the element before it is not the slice, or when the workspace lock is
+// not held; ok otherwise.
+func CheckManagedUnit(m ManagedUnit) Result {
+	cg := m.OwnCgroup
+	elems := strings.Split(strings.TrimPrefix(cg, "/"), "/")
+	switch {
+	case m.HolderUnit == "" || m.Slice == "":
+		return outside(9, false, StatusNotChecked, "no holder unit or slice name to compare the cgroup with")
+	case !path.IsAbs(cg) || path.Clean(cg) != cg || len(elems) < 2:
+		return outside(9, false, StatusNotChecked, "the holder's own cgroup is not an absolute clean path of at least two elements")
+	case elems[len(elems)-1] != m.HolderUnit:
+		return outside(9, false, StatusFailed, "the holder's own cgroup is not the holder unit of the verified record")
+	case elems[len(elems)-2] != m.Slice:
+		return outside(9, false, StatusFailed, "the holder unit's cgroup is not under the instance's slice")
+	case !m.WorkspaceLockHeld:
+		return outside(9, false, StatusFailed, "the starter does not hold the workspace lock of the role")
+	}
+	return outside(9, false, StatusOK, "%s", managedDetail)
+}
+
 // CheckQualification is assertion 10: a current qualification record exists
 // for this runtime, version and profile digest. A missing or stale record is
 // failed with the reason, and shows in the console as unsupported
@@ -322,6 +372,12 @@ type OutsideInput struct {
 	Lock    RoleLock
 	Linger  Lingering
 	Records QualificationRecords
+
+	// Managed is the managed form of assertion 9 (CheckManagedUnit). With it
+	// neither Lock nor Linger is asked; an input with it and a Lock or a
+	// Linger mixes the two forms, and assertion 9 is failed. Only the managed
+	// half of the start sequence sets it.
+	Managed *ManagedUnit
 }
 
 // RunOutside runs the outside checks and returns their results: the outside
@@ -338,7 +394,21 @@ func RunOutside(in OutsideInput) []Result {
 		CheckCanary(in.Canary),
 		CheckTIOCSTIOutside(in.Sys, in.Spec.SeccompExpected),
 		CheckStartWalk(in.Walk),
-		CheckRoleLockAndLingering(in.Lock, in.Linger, in.Role, in.User),
+		assertionNine(in),
 		CheckQualification(in.Records, in.Spec.Runtime, in.Version, in.Spec.Digest, in.Now),
 	}
+}
+
+// assertionNine is assertion 9 of in: the managed form when in has the
+// managed member, failed when in mixes it with a role lock or a lingering
+// source (neither is asked), and the scratch form otherwise. RunOutside calls
+// it in its own slot, so the checks are asked in the order of the results.
+func assertionNine(in OutsideInput) Result {
+	switch {
+	case in.Managed != nil && (in.Lock != nil || in.Linger != nil):
+		return outside(9, false, StatusFailed, "the input mixes the managed form of assertion 9 with a role lock or a lingering source")
+	case in.Managed != nil:
+		return CheckManagedUnit(*in.Managed)
+	}
+	return CheckRoleLockAndLingering(in.Lock, in.Linger, in.Role, in.User)
 }
