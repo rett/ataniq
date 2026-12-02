@@ -91,12 +91,14 @@
 // live control stream of the same principal. It accepts no request (a line
 // from the peer ends it with "forbidden"), carries only the frames that the
 // [ManagedOptions].ServeView callback sends with [ViewStream.Send], and ends
-// when its parent ends, with [CloseParent]. A stream that the gate refuses
-// gets no OnClose call. A view stream that opened gets its own, with its own
-// ID and [CloseParent] when its parent ended first, and OnClose is told the
-// kind ([KindControl] or [KindViewStream]), so that a caller closes a control
-// window only for a control stream. Without a gate no kind exists, the kind
-// is empty and the stream is the plain one of version 2.
+// when its parent ends, with [CloseParent]. The callback reads the principal
+// with [ViewStream.Principal] and ends a stream it is done with by
+// [ViewStream.Close]. A stream that the gate refuses gets no OnClose call. A
+// view stream that opened gets its own, with its own ID and [CloseParent]
+// when its parent ended first, and OnClose is told the kind ([KindControl] or
+// [KindViewStream]), so that a caller closes a control window only for a
+// control stream. Without a gate no kind exists, the kind is empty and the
+// stream is the plain one of version 2.
 //
 // # Liveness
 //
