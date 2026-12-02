@@ -68,6 +68,16 @@ func (s *fakeServer) Serve() error {
 
 func (s *fakeServer) Close() error { s.once.Do(func() { close(s.stop) }); return nil }
 
+// startPhase and startPhases read the phase and the phases taken under the
+// server's lock.
+func (s *fakeServer) startPhase() wire.StartPhase { s.mu.Lock(); defer s.mu.Unlock(); return s.phase }
+
+func (s *fakeServer) startPhases() []wire.StartPhase {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.phases)
+}
+
 func (s *fakeServer) SetStart(st wire.StartStatus) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -468,6 +478,20 @@ func (r *srig) called(s string) int {
 
 func (r *srig) config() serve.Config { r.mu.Lock(); defer r.mu.Unlock(); return r.vcfg }
 
+// The other recorded fields, each read under the rig's lock as a copy: of the
+// bytes, of the listen calls, of the seam calls' slice (which the recorder only
+// appends to, so the elements it holds never change), and of the pointers the
+// recorders set once.
+func (r *srig) givenSecret() []byte { r.mu.Lock(); defer r.mu.Unlock(); return bytes.Clone(r.vsecret) }
+
+func (r *srig) binds() []listenCall { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.listens) }
+
+func (r *srig) seamCalls() []releaseContext { r.mu.Lock(); defer r.mu.Unlock(); return r.releases }
+
+func (r *srig) ranWith() *sandboxstart.HolderConfig { r.mu.Lock(); defer r.mu.Unlock(); return r.hcfg }
+
+func (r *srig) sessionConfig() *session.Config { r.mu.Lock(); defer r.mu.Unlock(); return r.scfg }
+
 // sockPath names start.sock through the test's descriptor of the hook folder,
 // so that the path's length never matters.
 func (r *srig) sockPath() string {
@@ -814,7 +838,7 @@ func managedServeCases(t *testing.T) {
 				r.ended()
 				forms := []string{string(marker[:]), hex.EncodeToString(marker[:]), strings.ToUpper(hex.EncodeToString(marker[:])),
 					base64.StdEncoding.EncodeToString(marker[:]), base64.URLEncoding.EncodeToString(marker[:])}
-				texts := []string{r.stderr(), fmt.Sprintf("%v", r.config()), fmt.Sprintf("%#v", r.config())}
+				texts := []string{r.stderr()}
 				for _, p := range allPaths(t, f.root) {
 					if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
 						b, _ := os.ReadFile(p)
@@ -832,10 +856,53 @@ func managedServeCases(t *testing.T) {
 						}
 					}
 				}
-				if !bytes.Equal(r.vsecret, marker[:]) {
+				if !bytes.Equal(r.givenSecret(), marker[:]) {
 					t.Error("the service was not given the handed secret")
 				}
 			})
+		}
+	})
+
+	// The slice the service was given is the holder's own array: the clone at
+	// New is the handed secret, and from New's return on (at listen and
+	// inside RunHolder, both before the holder's drop) the array is zero.
+	t.Run("SecretClearedBeforeTheStart", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		marker := [32]byte(bytes.Repeat([]byte{0xa5}, 32))
+		r.secret = marker
+		var atListen, atRun []byte
+		tw := f.tweak
+		f.tweak = func(d *deps) {
+			tw(d)
+			listen := d.managed.listen
+			d.managed.listen = func(folder, name string, m hookport.Managed) (net.Listener, error) {
+				atListen = bytes.Clone(r.config().LaunchAuth.Secret)
+				return listen(folder, name, m)
+			}
+		}
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			atRun = bytes.Clone(r.config().LaunchAuth.Secret)
+			return refuseStart(cfg, wire.StartGateSilent)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		if !bytes.Equal(r.givenSecret(), marker[:]) {
+			t.Error("the service was not given the handed secret")
+		}
+		zero := make([]byte, 32)
+		if !bytes.Equal(atListen, zero) {
+			t.Errorf("at listen the holder's secret array is %x", atListen)
+		}
+		if !bytes.Equal(atRun, zero) {
+			t.Errorf("inside RunHolder the holder's secret array is %x", atRun)
+		}
+		if n := r.called("RunHolder"); n != 1 {
+			t.Errorf("RunHolder was called %d times", n)
 		}
 	})
 
@@ -887,8 +954,8 @@ func managedServeCases(t *testing.T) {
 				r.closedWithNoByte()
 				r.signal(syscall.SIGTERM)
 				r.endedWith(exitRefuse, codeStartRefused, "stopped")
-				if r.called("RunHolder") != 0 || r.srv.phase != wire.StartWaiting {
-					t.Errorf("RunHolder called %d times, phase %s", r.called("RunHolder"), r.srv.phase)
+				if p := r.srv.startPhase(); r.called("RunHolder") != 0 || p != wire.StartWaiting {
+					t.Errorf("RunHolder called %d times, phase %s", r.called("RunHolder"), p)
 				}
 			})
 		}
@@ -1016,10 +1083,11 @@ func managedServeCases(t *testing.T) {
 			t.Errorf("while serving the hook folder holds %v", e)
 		}
 		r.stopped()
-		if len(r.listens) != 1 || r.listens[0].folder != f.hookDir || r.listens[0].name != hookport.StartSocket {
-			t.Fatalf("listen calls %+v", r.listens)
+		listens := r.binds()
+		if len(listens) != 1 || listens[0].folder != f.hookDir || listens[0].name != hookport.StartSocket {
+			t.Fatalf("listen calls %+v", listens)
 		}
-		m := r.listens[0].m
+		m := listens[0].m
 		if m.Validate() != nil || m.UID != testWorkloadUID || m.GID != testWorkloadGID || m.Unit != r.peers.cgroup {
 			t.Errorf("listen was given %+v", m)
 		}
@@ -1032,21 +1100,21 @@ func managedServeCases(t *testing.T) {
 		}
 		r := newSRig(t, f)
 		r.serving()
-		c := r.config()
+		c, secret := r.config(), r.givenSecret()
 		want := wire.LaunchBinding{
 			Role: f.base.Role, Home: f.base.Key.Home, BindingID: f.base.Holder.BindingID,
 			Holder: wire.LaunchHolder{Authority: f.base.Holder.Authority, Store: f.base.Holder.Store, Incarnation: f.base.Holder.Incarnation},
 			Epoch:  f.base.RoleEpoch, Intent: f.base.LaunchIntent,
 		}
 		if c.Enrolled == nil || c.Enrolled.LaunchDir != f.dir || c.Dir != "" || c.DaemonLock != "" || c.LaunchAuth == nil ||
-			c.LaunchAuth.Binding != want || want.Validate() != nil || !bytes.Equal(r.vsecret, r.secret[:]) ||
+			c.LaunchAuth.Binding != want || want.Validate() != nil || !bytes.Equal(secret, r.secret[:]) ||
 			c.DaemonProven == nil || c.StatusServed == nil || c.Lead != f.base.Role || c.Epoch != f.base.RoleEpoch {
 			t.Errorf("the service's config is %+v", c)
 		}
 		// The real service: with the handed secret it gets past the
 		// authentication's checks to the enrolled folder (root's, which the
 		// test's is not); without LaunchAuth it refuses before anything.
-		auth := serve.LaunchAuth{Binding: c.LaunchAuth.Binding, Secret: r.vsecret}
+		auth := serve.LaunchAuth{Binding: c.LaunchAuth.Binding, Secret: secret}
 		c.LaunchAuth = &auth
 		if _, err := serve.New(c); err == nil || strings.Contains(err.Error(), "LaunchAuth") {
 			t.Errorf("serve.New refused the launch's authentication: %v", err)
@@ -1099,8 +1167,8 @@ func managedServeCases(t *testing.T) {
 		r.serving()
 		r.open(serve.ProvenAgreement)
 		r.endedWith(exitRefuse, codeStartRefused, "daemon-silent")
-		if want := append(slices.Clone(phases), wire.StartRefused); !slices.Equal(r.srv.phases, want) {
-			t.Errorf("the server saw %v, want %v", r.srv.phases, want)
+		if want := append(slices.Clone(phases), wire.StartRefused); !slices.Equal(r.srv.startPhases(), want) {
+			t.Errorf("the server saw %v, want %v", r.srv.startPhases(), want)
 		}
 		var states []string
 		for _, e := range r.events() {
@@ -1120,7 +1188,7 @@ func managedServeCases(t *testing.T) {
 		}
 		r := newSRig(t, f)
 		r.serving()
-		if s := r.scfg; s == nil || s.AdoptedMaster == nil || len(s.Argv) != 0 || len(s.Env) != 0 || s.Dir != "" ||
+		if s := r.sessionConfig(); s == nil || s.AdoptedMaster == nil || len(s.Argv) != 0 || len(s.Env) != 0 || s.Dir != "" ||
 			s.Cols != managedCols || s.Rows != managedRows || s.Role != f.base.Role {
 			t.Errorf("the session's config is %+v", s)
 		}
@@ -1234,7 +1302,7 @@ func managedServeCases(t *testing.T) {
 			return old(rc)
 		}
 		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
-			rc := r.releases[0]
+			rc := r.seamCalls()[0]
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
 			if rc.JudgedServed(cancelled) == nil {
@@ -1249,10 +1317,11 @@ func managedServeCases(t *testing.T) {
 		r.serving()
 		r.open(serve.ProvenAgreement)
 		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
-		if len(r.releases) != 1 || !stateBefore {
-			t.Fatalf("the seam was called %d times, after the state file: %v", len(r.releases), stateBefore)
+		releases := r.seamCalls()
+		if len(releases) != 1 || !stateBefore {
+			t.Fatalf("the seam was called %d times, after the state file: %v", len(releases), stateBefore)
 		}
-		rc, h := r.releases[0], r.hcfg
+		rc, h := releases[0], r.ranWith()
 		if rc.Record.Role != f.base.Role || rc.Record.HolderUnit != f.base.Unit.Name || rc.Activation.Digest != f.digest ||
 			rc.HostRoot != f.root || rc.Log == nil || rc.Load == nil {
 			t.Errorf("the seam was given %+v", rc)
