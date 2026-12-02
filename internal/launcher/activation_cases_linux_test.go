@@ -389,7 +389,7 @@ func init() {
 		for _, c := range []tc{
 			{name: "absent before a bad peer hash", code: brokerwire.CodeActivationOff, detail: "absent", setup: func(rg *rig) {
 				rg.act.set(offState())
-				os.WriteFile(rg.peerExe, untaggedBuild(t), 0o755)
+				writePeerExe(rg, untaggedBuild(t))
 			}},
 			{name: "a bad binding before a bad own hash", code: brokerwire.CodeActivationMismatch, detail: "activation_digest", mutate: other, setup: func(rg *rig) {
 				rg.cfg.SelfSHA256 = sum([]byte("another launcher"))
@@ -399,13 +399,13 @@ func init() {
 				rg.tree.install("ataniq-holder", canary)
 			}},
 			{name: "a tagged peer before a peer hash not in builds", code: brokerwire.CodeTaggedExecutable, setup: func(rg *rig) {
-				os.WriteFile(rg.peerExe, canary, 0o755)
+				writePeerExe(rg, canary)
 			}},
 			{name: "a digest mismatch before a holder hash not in builds", code: brokerwire.CodeDigestMismatch, setup: func(rg *rig) {
 				rg.tree.write("/usr/lib/ataniq/ataniq-holder", "changed", 0o755)
 			}},
 			{name: "a peer hash before a holder hash", code: brokerwire.CodeBuildMismatch, detail: "builds.ataniqd", setup: func(rg *rig) {
-				os.WriteFile(rg.peerExe, untaggedBuild(t), 0o755)
+				writePeerExe(rg, untaggedBuild(t))
 				rg.tree.install("ataniq-holder", []byte("another holder"))
 			}},
 			{name: "the layout before an absent record", code: brokerwire.CodeActivationOff, setup: func(rg *rig) {
@@ -446,4 +446,13 @@ func init() {
 			})
 		}
 	})
+}
+
+// writePeerExe writes the executable the rig's PeerExe opens; a failed write
+// fails the test, so that no case passes for the wrong reason.
+func writePeerExe(rg *rig, b []byte) {
+	rg.t.Helper()
+	if err := os.WriteFile(rg.peerExe, b, 0o755); err != nil {
+		rg.t.Fatal(err)
+	}
 }

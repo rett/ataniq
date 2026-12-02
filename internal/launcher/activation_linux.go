@@ -61,9 +61,10 @@ func buildsRefusal(err error) *Refusal {
 // anything is read or written, and the first failure refuses the start with no
 // unit, no append, no folder and no go-file. In this order:
 //
-//  1. the layout names the activation package's record, signature and pin, or
-//     the build is not one this check can read (a dev layout, until the
-//     activation package follows the dev table): activation-off;
+//  1. the layout names the activation package's record, signature and pin
+//     (in a dev launch build the waiver's path and no signature or pin), as
+//     both the release and the dev layouts do; a layout that does not is
+//     activation-off;
 //  2. the installed record is read, once, through Config.Activation, which
 //     verifies its signature against the root-owned pin: absent is
 //     activation-off, an untrusted or damaged one activation-invalid;
