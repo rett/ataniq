@@ -73,7 +73,7 @@ func (p *inhibitPayload) validate() error {
 	case !validAuthority(p.Key.Home):
 		return invalid("inhibition key home is not 64 lower-case hex digits")
 	case p.Reason != InhibitUnitWithoutRecord && p.Reason != InhibitRegistryBehind:
-		return invalid("inhibition reason %q", string(p.Reason))
+		return invalid("inhibition reason is not unit-without-record or registry-behind")
 	}
 	if err := validText("inhibition key project", p.Key.Project, maxInhibitKeyBytes, true); err != nil {
 		return err

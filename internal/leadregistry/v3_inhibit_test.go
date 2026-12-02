@@ -247,4 +247,50 @@ func TestRegistryV3Inhibit(t *testing.T) {
 		g.open()
 		wantInhibitions(t, g.r, Inhibition{Key: assignment.Key{Home: home, Project: "alpha", Role: "lead"}, Reason: InhibitUnitWithoutRecord})
 	})
+
+	t.Run("ReasonValueNotInErrors", func(t *testing.T) {
+		g := newV3Rig(t)
+		before, mode := fileState(t, g.dir)
+		// holds is the part of text that shows one of the values.
+		holds := func(text string, values ...string) bool {
+			for _, v := range values {
+				if strings.Contains(text, v) || strings.Contains(text, fmt.Sprintf("%q", v)) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, c := range []struct{ value, mark string }{
+			{"zq7-4471-9902", "zq7-4471-9902"},
+			{"\x1b]52;c;zqmark\x07", "zqmark"},
+		} {
+			err := g.r.Inhibit(g.inhibition("alpha", InhibitReason(c.value), nil))
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "inhibition reason") || holds(err.Error(), c.value, c.mark) {
+				t.Fatalf("Inhibit with reason %q: %v", c.value, err)
+			}
+			wantUntouched(t, g.dir, before, mode)
+			n := len(journalLines(g.journal()))
+			body := &inhibitPayload{Key: assignment.Key{Home: g.id.Authority, Project: "alpha", Role: "lead"}, Reason: InhibitReason(c.value)}
+			err = g.tryOpen(g.journalPlus(g.craft(kindInhibit, leadrole.Role{}, body)))
+			wantCorrupt(t, err, n+1, "a crafted reason")
+			var ce *CorruptError
+			if !errors.As(err, &ce) || holds(err.Error(), c.value, c.mark) || holds(ce.Reason, c.value, c.mark) {
+				t.Fatalf("the corrupt journal's text holds the reason %q: %v", c.value, err)
+			}
+		}
+		// These already hold: no other text of the record is copied either.
+		const dirty = "\x1b]52;c;zqmark\x07"
+		for _, mod := range []func(*Inhibition){
+			func(in *Inhibition) { in.Key.Project = dirty },
+			func(in *Inhibition) { in.Key.Role = dirty },
+			func(in *Inhibition) { in.Detail = dirty },
+		} {
+			in := g.inhibition("alpha", InhibitUnitWithoutRecord, nil)
+			mod(&in)
+			if err := g.r.Inhibit(in); !errors.Is(err, ErrInvalid) || holds(err.Error(), dirty, "zqmark") {
+				t.Fatalf("a dirty text: %v", err)
+			}
+		}
+		wantUntouched(t, g.dir, before, mode)
+	})
 }
