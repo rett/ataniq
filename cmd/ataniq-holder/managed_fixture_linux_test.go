@@ -72,8 +72,14 @@ func newMHost(t *testing.T) *mhost {
 }
 
 // newMHostIn makes the test root at root, a folder that does not exist yet.
+// It empties both seams of the release for the test (no test of the package
+// is parallel), so that every case of the fixture means "with the seams
+// empty", the release build's composition, in every build.
 func newMHostIn(t *testing.T, root string) *mhost {
 	t.Helper()
+	oldRelease, oldProof := managedRelease, proofOpensStart
+	managedRelease, proofOpensStart = nil, nil
+	t.Cleanup(func() { managedRelease, proofOpensStart = oldRelease, oldProof })
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +341,8 @@ var (
 
 // actSpec shapes the installed activation record of a fixture. The zero value
 // is epoch 1 of the fixture instance and scope, phase 1, signed by the
-// fixture's owner key and pinned to it.
+// fixture's owner key and pinned to it; a dev launch build makes it the dev
+// waiver of the fixture (profileRecord, in the fixture's split files).
 type actSpec struct {
 	mutate         func(*activation.Record)
 	signer, pinKey ed25519.PrivateKey
@@ -344,12 +351,19 @@ type actSpec struct {
 	// editFile changes the encoded file before it is signed and its digest is
 	// taken, for a file that Encode itself would refuse to make.
 	editFile func([]byte) []byte
+	// unverifiable makes a record the build's reader refuses (unverifiable,
+	// in the fixture's split files): another signer, or a dev waiver's phase 2.
+	unverifiable bool
 }
 
 // makeActivation builds the record of the spec for the fixture launch and
-// returns the State the installed record reads as and the record's digest.
+// returns the State the installed record reads as (verifyRecord, the build's
+// reader) and the record's digest.
 func makeActivation(t *testing.T, base launchrec.Record, s actSpec) (activation.State, string) {
 	t.Helper()
+	if s.unverifiable {
+		unverifiable(&s)
+	}
 	rec := activation.Record{
 		Format: activation.Format, Schema: activation.Schema, ActivationEpoch: 1,
 		Instance: activation.Instance{Authority: base.Holder.Authority, Incarnation: base.Holder.Incarnation},
@@ -371,6 +385,7 @@ func makeActivation(t *testing.T, base launchrec.Record, s actSpec) (activation.
 		Providers: []activation.Provider{{Pack: "pack-test", Build: "build-test"}},
 		SignedAt:  "2026-12-01T00:00:00Z",
 	}
+	profileRecord(&rec)
 	if s.mutate != nil {
 		s.mutate(&rec)
 	}
@@ -398,7 +413,7 @@ func makeActivation(t *testing.T, base launchrec.Record, s actSpec) (activation.
 		file[len(file)/2] ^= 1
 	}
 	pin := []byte(`test namespaces="` + activation.Namespace + `" ` + sshKeyLine(pinKey.Public().(ed25519.PublicKey)) + "\n")
-	v, err := activation.Verify(file, sig, pin)
+	v, err := verifyRecord(file, sig, pin)
 	if err != nil {
 		ae, ok := err.(*activation.Error)
 		if !ok {
