@@ -47,11 +47,13 @@ const (
 	kindRecoveryAck   = "recovery-acknowledged"
 	// kindDispatch is a record of version 3: one move of the dispatch index.
 	kindDispatch = "dispatch"
+	// kindInhibit is a record of version 3 and of no role: one inhibition.
+	kindInhibit = "inhibit"
 )
 
 // roleless reports whether records of the kind belong to no role.
 func roleless(kind string) bool {
-	return kind == kindHeader || kind == kindRecovered || kind == kindRecoveryAck
+	return kind == kindHeader || kind == kindRecovered || kind == kindRecoveryAck || kind == kindInhibit
 }
 
 // envelope is the content of one journal line, without its hash. The field
@@ -540,6 +542,8 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 		p = &ackPayload{}
 	case kindDispatch:
 		p = &dispatchPayload{}
+	case kindInhibit:
+		p = &inhibitPayload{}
 	default:
 		return record{}, zero, fmt.Errorf("unknown record kind %q", env.Kind)
 	}
