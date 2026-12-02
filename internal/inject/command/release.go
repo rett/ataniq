@@ -149,12 +149,13 @@ func (m *Machine) ReleaseHeld(rel Release, now time.Time) (Admission, error) {
 		return Admission{}, ErrNoDesk
 	}
 	c, ref := m.heldOf(rel.ID, rel.Binding.Principal)
+	if ref == nil {
+		ref = m.expired(c, now)
+	}
 	b := rel.Binding
 	switch {
 	case ref != nil:
 		return Admission{}, ref
-	case !now.Before(c.desk.heldAt.Add(m.limits.HeldTTL)):
-		return Admission{}, refusal(ReasonWrongState, c.id, "held send %q expired at %s; the next Tick resolves it as held-expired", c.id, c.desk.heldAt.Add(m.limits.HeldTTL).UTC().Format(time.RFC3339))
 	case !validOperator(rel.Operator):
 		return Admission{}, refusal(ReasonBadOperator, c.id, "a release names its operator, printable and at most %d bytes", maxOperatorBytes)
 	case b.problem() != "":

@@ -244,15 +244,15 @@ func init() {
 		r.send(t, "d2", deskP, 2, leadA, Turn{}, at(1))
 		r.holdAll(t, deskP, 1, "", ReasonTurnMoved, at(2), "d1")
 		n := len(r.j.recs)
-		if text, err := r.m.HeldText("d1", deskP); err != nil || text != adm.Text {
+		if text, err := r.m.HeldText("d1", deskP, at(3)); err != nil || text != adm.Text {
 			t.Fatalf("HeldText = %q, %v", text, err)
 		}
-		_, err := r.m.HeldText("d1", otherP)
+		_, err := r.m.HeldText("d1", otherP, at(3))
 		wantRefusal(t, err, ReasonNotYours)
-		_, err = r.m.HeldText("d2", deskP)
+		_, err = r.m.HeldText("d2", deskP, at(3))
 		wantRefusal(t, err, ReasonWrongState)
 		r.texts.m["d1"] = "changed"
-		_, err = r.m.HeldText("d1", deskP)
+		_, err = r.m.HeldText("d1", deskP, at(3))
 		wantRefusal(t, err, ReasonTextLost)
 		if len(r.j.recs) != n {
 			t.Fatal("HeldText wrote a record")
