@@ -118,7 +118,10 @@ type usesSeen struct {
 }
 
 // usesDecision is the card of the decision a lead's start carries: the launch
-// record has the card's identity, hash and time, not the seat key.
+// record has the card's identity, hash and time, not the seat key that note 5.2
+// asks for. The hash binds the card the seat signed, and the seat's journal
+// names its key; a seat key ID here would be the daemon's word, which the home
+// copies unchecked.
 type usesDecision struct {
 	CardID     string `json:"card_id"`
 	CardSHA256 string `json:"card_sha256"`
@@ -930,7 +933,9 @@ func (u *usesStore) refused(rc *reqCtx, op, line string, ref *Refusal) {
 // answered as ever and writes nothing, so a daemon that keeps signalling a unit
 // that outlives it cannot grow root's file. The broker's only caller is the
 // daemon: the control journal says whether a card, a brake or root's admin
-// socket asked.
+// socket asked. Note 5.2 asks the line for who asked (card, brake, expiry,
+// admin), which the broker's signal request does not say, so asked_by is
+// "daemon"; devlaunch-expiry writes "expiry" for the launcher's own stops.
 func (u *usesStore) stopped(rc *reqCtx, req *brokerwire.SignalRequest) {
 	v, bad := rc.verifyStop(req.Line)
 	if bad != nil {
