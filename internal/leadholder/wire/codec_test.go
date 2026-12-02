@@ -46,6 +46,12 @@ var sampleStatus = wire.Status{
 	Facts:    sampleFacts,
 }
 
+var sampleStatusStart = func() wire.Status {
+	s := sampleStatus
+	s.Start = &wire.StartStatus{Phase: wire.StartRefused, Reason: wire.StartGateSilent}
+	return s
+}()
+
 var codecs = []codec{
 	wrapCodec("hello", wire.TypeHello, wire.Hello{
 		Version: 1, Ticket: ticket64, Name: "console", Columns: 120, Rows: 40,
@@ -79,6 +85,7 @@ var codecs = []codec{
 	wrapCodec("response ok", wire.TypeResponse, wire.Response{OK: true}, wire.EncodeResponse, wire.DecodeResponse),
 	wrapCodec("response busy", wire.TypeResponse, wire.Response{Code: wire.CodeBusy, Text: "a writer is attached"}, wire.EncodeResponse, wire.DecodeResponse),
 	wrapCodec("response status", wire.TypeResponse, wire.Response{OK: true, Status: &sampleStatus}, wire.EncodeResponse, wire.DecodeResponse),
+	wrapCodec("response status start", wire.TypeResponse, wire.Response{OK: true, Status: &sampleStatusStart}, wire.EncodeResponse, wire.DecodeResponse),
 	wrapCodec("response refusal", wire.TypeResponse, wire.Response{Code: wire.CodeDisabled, Text: "inject is disabled"}, wire.EncodeResponse, wire.DecodeResponse),
 }
 

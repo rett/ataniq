@@ -164,6 +164,16 @@
 // daemon never sees the new forms. Nothing in this package holds a secret, a
 // nonce or a MAC in an error.
 //
+// A managed holder also says how its start goes: [Status] has one optional
+// member, "start", a [StartStatus] with a phase and, with the phase refused
+// only, a reason. Both lists ([StartPhases], [StartReasons]) are closed, and
+// the decoder refuses a phase or a reason outside them, a reason with any
+// other phase, and a present null. The phase judged is not released
+// ([StartStatus.Released]): the judgement passed and nothing was released yet.
+// [StartStepAllowed] is the order of the phases. A scratch holder has no start
+// and its answer is as it was. The member adds no operation and no version: a
+// holder and a daemon come from one build.
+//
 // # Peer file
 //
 // A managed holder's one control peer is the enrolled daemon, and the file that
