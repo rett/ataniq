@@ -66,6 +66,11 @@ func sourceFiles(t *testing.T) map[string]bool {
 	return out
 }
 
+// belowPath reports whether p is dir or lies below it, by path component.
+func belowPath(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
 func TestLayout(t *testing.T) {
 	t.Run("ReleaseGolden", func(t *testing.T) {
 		want := Layout{
@@ -91,6 +96,8 @@ func TestLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq",
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
+			SandboxInputs:      "/etc/ataniq/sandbox-inputs",
+			AgentsDir:          "/usr/lib/ataniq-agents",
 			DaemonExe:          "ataniqd",
 			HomeExe:            "ataniq-home",
 			LauncherExe:        "ataniq-launcher",
@@ -200,6 +207,43 @@ func TestLayout(t *testing.T) {
 			}
 			if strings.HasPrefix(v, l.UnitPrefix) || strings.HasPrefix(v, devPrefix) {
 				t.Errorf("%s %q starts with a one-use unit prefix (%q or %q)", name, v, l.UnitPrefix, devPrefix)
+			}
+		}
+	})
+
+	t.Run("SandboxInputsUnderConfigDir", func(t *testing.T) {
+		l := Current()
+		// The helper tells a folder from a longer name by path component.
+		if !belowPath("/usr/lib/ataniq/x", "/usr/lib/ataniq") || belowPath("/usr/lib/ataniq-agents", "/usr/lib/ataniq") {
+			t.Fatal("belowPath does not compare by path component")
+		}
+		if l.SandboxInputs == l.ConfigDir || !belowPath(l.SandboxInputs, l.ConfigDir) {
+			t.Errorf("SandboxInputs %q is not below ConfigDir %q", l.SandboxInputs, l.ConfigDir)
+		}
+		for name, v := range stringFields(l) {
+			if name == "SandboxInputs" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if belowPath(v, l.SandboxInputs) || belowPath(l.SandboxInputs, v) {
+				t.Errorf("SandboxInputs %q and %s %q are equal or one is below the other", l.SandboxInputs, name, v)
+			}
+		}
+	})
+
+	t.Run("AgentsDirNotUnderLibDir", func(t *testing.T) {
+		l := Current()
+		if !belowPath("/usr/lib/ataniq/x", "/usr/lib/ataniq") || belowPath("/usr/lib/ataniq-agents", "/usr/lib/ataniq") {
+			t.Fatal("belowPath does not compare by path component")
+		}
+		if belowPath(l.AgentsDir, l.LibDir) || belowPath(l.LibDir, l.AgentsDir) {
+			t.Errorf("AgentsDir %q and LibDir %q are equal or one is below the other", l.AgentsDir, l.LibDir)
+		}
+		for name, v := range stringFields(l) {
+			if name == "AgentsDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if belowPath(v, l.AgentsDir) || belowPath(l.AgentsDir, v) {
+				t.Errorf("AgentsDir %q and %s %q are equal or one is below the other", l.AgentsDir, name, v)
 			}
 		}
 	})

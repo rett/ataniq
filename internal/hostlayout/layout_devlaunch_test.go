@@ -82,6 +82,8 @@ func TestDevLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq-devlaunch-instance",
 			DeskState:          "/var/lib/ataniq-devlaunch-desk",
 			WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+			SandboxInputs:      "/etc/ataniq-devlaunch/sandbox-inputs",
+			AgentsDir:          "/usr/lib/ataniq-devlaunch-agents",
 			DaemonExe:          "ataniqd-devlaunch",
 			HomeExe:            "ataniq-home-devlaunch",
 			LauncherExe:        "ataniq-launcher-devlaunch",
@@ -132,6 +134,39 @@ func TestDevLayout(t *testing.T) {
 	t.Run("ResidueIsDevConfigDir", func(t *testing.T) {
 		if got, want := DevResidue(), Current().ConfigDir; got != want {
 			t.Errorf("DevResidue() = %q, want the dev ConfigDir %q", got, want)
+		}
+	})
+
+	t.Run("SandboxInputsUnderConfigDir", func(t *testing.T) {
+		if dev.SandboxInputs == dev.ConfigDir || !under(dev.SandboxInputs, dev.ConfigDir) {
+			t.Errorf("SandboxInputs %q is not below ConfigDir %q", dev.SandboxInputs, dev.ConfigDir)
+		}
+		if !under(dev.SandboxInputs, DevResidue()) {
+			t.Errorf("SandboxInputs %q is not below the dev residue %q", dev.SandboxInputs, DevResidue())
+		}
+		for name, v := range stringFields(dev) {
+			if name == "SandboxInputs" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.SandboxInputs) || under(dev.SandboxInputs, v) {
+				t.Errorf("SandboxInputs %q and %s %q are equal or one is below the other", dev.SandboxInputs, name, v)
+			}
+		}
+	})
+
+	t.Run("AgentsDirNotUnderLibDir", func(t *testing.T) {
+		for _, lib := range []string{dev.LibDir, production.LibDir} {
+			if under(dev.AgentsDir, lib) || under(lib, dev.AgentsDir) {
+				t.Errorf("AgentsDir %q and LibDir %q are equal or one is below the other", dev.AgentsDir, lib)
+			}
+		}
+		for name, v := range stringFields(dev) {
+			if name == "AgentsDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.AgentsDir) || under(dev.AgentsDir, v) {
+				t.Errorf("AgentsDir %q and %s %q are equal or one is below the other", dev.AgentsDir, name, v)
+			}
 		}
 	})
 
