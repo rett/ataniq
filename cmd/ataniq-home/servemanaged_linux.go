@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homeserve"
 )
@@ -27,9 +28,28 @@ func serveManaged(env *managedEnv, c config, out, diag io.Writer) error {
 		return err
 	}
 	defer s.close()
+	// Before any listener, witness call or store: the keys the home signs
+	// and trusts with are not production's (a dev launch build only).
+	if env.checkKeys != nil {
+		home := s.pairing.home.key.Public().(ed25519.PublicKey)
+		if err := env.checkKeys(keyIDs(home, s.binding.WitnessPin, s.pin.PublicKey)); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := signal.NotifyContext(env.ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return runManaged(ctx, env, c, s, out, diag)
+}
+
+// keyIDs are the OpenSSH fingerprints of the keys, in order. A key that has
+// none gives the empty string, which no check accepts as a fingerprint, so a
+// key is never skipped.
+func keyIDs(keys ...ed25519.PublicKey) []string {
+	ids := make([]string, len(keys))
+	for i, k := range keys {
+		ids[i], _ = cp.KeyID(k)
+	}
+	return ids
 }
 
 // runManaged serves the witness link, opens the store, starts the backend and

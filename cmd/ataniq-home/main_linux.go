@@ -28,15 +28,18 @@ func main() {
 }
 
 // entry is what main runs: the start check of a dev launch build (devStart;
-// none in any other build), then the command. main is its only caller, and the
-// dev checks are composed only here, so every test that calls run or runEnv
-// runs the command without them. hostRoot is the root of the host's files, "/"
+// none in any other build), then the command with the key check of a dev
+// launch build (devKeyCheck; nil in any other build). main is its only caller,
+// and the dev checks are composed only here, so every test that calls run or
+// runEnv runs the command without them. hostRoot is the root of the host's files, "/"
 // for main.
 func entry(hostRoot string, args []string, out, diag io.Writer, uid int) int {
 	if err := devStart(hostRoot, args, diag); err != nil {
 		return 1
 	}
-	return run(args, out, diag, uid)
+	env := productionEnv()
+	env.checkKeys = devKeyCheck(hostRoot)
+	return runEnv(env, args, out, diag, uid)
 }
 
 type command struct {

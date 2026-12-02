@@ -456,6 +456,18 @@ code and marker, when:
   executables folder, the production roster anchor, or the executable itself
   under that folder. A marker folder it cannot read counts as present.
 
+`serve --managed` also refuses, before it opens any listener or calls the
+witness, when the production pins file, `/etc/ataniq-devlaunch/production-pins`,
+is absent, holds no pin or holds a malformed line, or when it lists the home's
+key, the witness key the binding pins or the daemon's key. The file lists one
+OpenSSH fingerprint per line (`SHA256:` and 43 characters, the form `ssh-keygen
+-l` prints, and the form `pins` prints as `home_key_id=`); blank lines and lines
+that start with `#` are skipped. The project steps (`project seed`, `confirm`
+and `open`) and `client enroll` do not run this check. The home reads the file
+as it is: its owner, its mode and its hash against the waiver's
+`production_pins_sha256` are checked by the activation reader at each
+`bind-launch`.
+
 A release build of the home has none of these checks and starts as before.
 
 The activation record of this build is the dev waiver,

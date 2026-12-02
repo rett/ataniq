@@ -66,6 +66,21 @@ func TestNoDevChecksInRelease(t *testing.T) {
 			}
 		}
 	})
+	t.Run("NoKeyCheck", func(t *testing.T) {
+		if devKeyCheck("/") != nil || devKeyCheck(t.TempDir()) != nil {
+			t.Error("a release build has a key check")
+		}
+		if productionEnv().checkKeys != nil {
+			t.Error("the production environment has a key check")
+		}
+		configPath, _ := fixture(t)
+		call(t, configPath, "identity-init")
+		wantCode, wantOut, wantDiag := invoke(configPath, "pins", 1000)
+		var out, diag bytes.Buffer
+		if code := entry(t.TempDir(), []string{"pins", "--config", configPath}, &out, &diag, 1000); code != wantCode || out.String() != wantOut || diag.String() != wantDiag || diag.Len() != 0 {
+			t.Fatalf("entry: exit %d, out %q, diag %q; run: exit %d, out %q, diag %q", code, &out, &diag, wantCode, wantOut, wantDiag)
+		}
+	})
 	t.Run("OffFileReadsNothing", func(t *testing.T) {
 		file, err := parser.ParseFile(token.NewFileSet(), "devlaunch_off_linux.go", nil, 0)
 		must(t, err)
@@ -85,7 +100,7 @@ func TestNoDevChecksInRelease(t *testing.T) {
 				}
 			}
 		}
-		for _, want := range []string{"devStart"} {
+		for _, want := range []string{"devStart", "devKeyCheck"} {
 			if !funcs[want] {
 				t.Errorf("the off file lacks %s", want)
 			}

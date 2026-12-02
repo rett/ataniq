@@ -4,6 +4,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"errors"
 	"io/fs"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"ataniq/internal/activation"
+	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/hostlayout"
 )
 
@@ -262,6 +265,167 @@ func TestDevHome(t *testing.T) {
 			}
 		}
 	})
+	t.Run("KeyOrder", func(t *testing.T) {
+		r := newHomeRig(t)
+		var got []string
+		e := r.env()
+		e.checkKeys = func(ids []string) error { got = ids; return errors.New("stop here") }
+		var out, diag bytes.Buffer
+		if code := runEnv(e, r.serveArgs(), &out, &diag, 1000); code != 1 || diag.String() != "stop here\n" {
+			t.Fatalf("exit %d, stderr %q", code, &diag)
+		}
+		if want := r.keyIDs(t); !slices.Equal(got, want) {
+			t.Fatalf("the check was given %v, want the home, witness and daemon keys %v", got, want)
+		}
+		r.expectCalls()
+		r.noLaunchLog()
+	})
+	t.Run("ProductionKeyRefused", func(t *testing.T) {
+		r := newHomeRig(t)
+		ids := r.keyIDs(t)
+		for i, name := range []string{"home", "witness", "daemon"} {
+			root := pinsRoot(t, "# production keys", otherPin1, ids[i], "", otherPin2)
+			code, out, diag := r.runKeys(root, r.serveArgs()...)
+			if want := "hostlayout: refused: production-host: production-pins: " + ids[i] + "\n"; code != 1 || out != "" || diag != want {
+				t.Errorf("%s key: exit %d, out %q, diag %q", name, code, out, diag)
+			}
+			r.expectCalls()
+			r.noLaunchLog()
+		}
+	})
+	t.Run("PinsMissingRefused", func(t *testing.T) {
+		r := newHomeRig(t)
+		for _, tc := range []struct {
+			name   string
+			lines  []string
+			absent bool
+			want   string
+		}{
+			{"absent", nil, true, "hostlayout: refused: production-pins-missing: production-pins: absent\n"},
+			{"only comments", []string{"# none yet", "", "# nor here"}, false, "hostlayout: refused: production-pins-missing: production-pins: no pin\n"},
+			{"malformed", []string{otherPin1, "SHA256:short"}, false, "hostlayout: refused: production-pins-invalid: production-pins: a line is not a fingerprint\n"},
+		} {
+			root := t.TempDir()
+			if !tc.absent {
+				root = pinsRoot(t, tc.lines...)
+			}
+			code, out, diag := r.runKeys(root, r.serveArgs()...)
+			if code != 1 || out != "" || diag != tc.want {
+				t.Errorf("%s: exit %d, out %q, diag %q", tc.name, code, out, diag)
+			}
+			r.expectCalls()
+			r.noLaunchLog()
+		}
+	})
+	t.Run("UnusableKeyRefused", func(t *testing.T) {
+		root := pinsRoot(t, otherPin1)
+		ids := keyIDs(ed25519.PublicKey(make([]byte, 31)))
+		if len(ids) != 1 || ids[0] != "" {
+			t.Fatalf("ids %q for a key of the wrong length", ids)
+		}
+		if err := devKeyCheck(root)(ids); err == nil || !strings.Contains(err.Error(), hostlayout.CodePinsInvalid) {
+			t.Fatalf("a key with no fingerprint: %v", err)
+		}
+	})
+	t.Run("OtherPinsProceed", func(t *testing.T) {
+		r := newHomeRig(t)
+		root := pinsRoot(t, otherPin1, otherPin2)
+		s := r.startServeKeys(root)
+		if got := r.recorded(); !slices.Equal(got, []string{"link-listen", "witness-connect", "store-start", "gate-listen"}) {
+			t.Fatalf("start calls %v", got)
+		}
+		code, out, diag := s.stop()
+		if code != 0 || !strings.HasSuffix(out, "home serve managed stopped yielded=true\n") || diag != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, diag)
+		}
+		r.yielded()
+	})
+	t.Run("EntryChecksKeys", func(t *testing.T) {
+		ownExe(t, devExe(), nil)
+		r := newHomeRig(t)
+		root := pinsRoot(t, otherPin1, r.keyIDs(t)[0])
+		state, binding := snapshotTree(t, r.c.State), snapshotTree(t, r.bindingDir)
+		code, out, diag := enter(t, root, r.serveArgs()...)
+		want := hostlayout.StartLine() + "\nhostlayout: refused: production-host: production-pins: " + r.keyIDs(t)[0] + "\n"
+		if code != 1 || out != "" || diag != want {
+			t.Fatalf("exit %d, out %q, diag %q", code, out, diag)
+		}
+		if !sameFiles(state, snapshotTree(t, r.c.State)) || !sameFiles(binding, snapshotTree(t, r.bindingDir)) {
+			t.Error("the refused start changed the state root or the binding folder")
+		}
+		r.noLaunchLog()
+		r.expectCalls()
+		// The project steps do not run the key check: with the same pins
+		// file, the home key listed, they run to completion.
+		for _, step := range []string{"seed", "confirm", "open"} {
+			if code, out, diag := r.runKeys(root, r.projectArgs(step, "alpha")...); code != 0 {
+				t.Fatalf("project %s: exit %d, out %q, diag %q", step, code, out, diag)
+			}
+		}
+	})
+}
+
+// Fingerprints of keys nobody holds, in the form of the pins file.
+var (
+	otherPin1 = "SHA256:" + fill("other one", 43)
+	otherPin2 = "SHA256:" + fill("other two", 43)
+)
+
+// pinsRoot makes a host root whose production pins file holds the lines.
+func pinsRoot(t *testing.T, lines ...string) string {
+	t.Helper()
+	root := t.TempDir()
+	name := filepath.Join(root, strings.TrimPrefix(hostlayout.Current().ProductionPinsPath, "/"))
+	must(t, os.MkdirAll(filepath.Dir(name), 0755))
+	must(t, os.WriteFile(name, []byte(strings.Join(lines, "\n")+"\n"), 0644))
+	return root
+}
+
+// keyIDs are the fingerprints serve --managed checks, in its order: the
+// home's key, the witness key the binding pins and the daemon's key.
+func (r *homeRig) keyIDs(t *testing.T) []string {
+	t.Helper()
+	var ids []string
+	for _, k := range []ed25519.PublicKey{r.p.home.key.Public().(ed25519.PublicKey), r.b.WitnessPin, r.daemon.Public().(ed25519.PublicKey)} {
+		id, err := cp.KeyID(k)
+		must(t, err)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// runKeys runs a command with the rig's environment and the dev key check
+// over the host root.
+func (r *homeRig) runKeys(root string, args ...string) (int, string, string) {
+	r.t.Helper()
+	e := r.env()
+	e.checkKeys = devKeyCheck(root)
+	var out, diag bytes.Buffer
+	code := runEnv(e, args, &out, &diag, 1000)
+	return code, out.String(), diag.String()
+}
+
+// startServeKeys is startServe with the dev key check over the host root.
+func (r *homeRig) startServeKeys(root string) *served {
+	r.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	e := r.env()
+	e.ctx = ctx
+	e.checkKeys = devKeyCheck(root)
+	s := &served{r: r, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		s.code = runEnv(e, r.serveArgs(), &s.out, &s.diag, 1000)
+	}()
+	r.t.Cleanup(func() { cancel(); <-s.done })
+	select {
+	case s.gate = <-r.gateReady:
+	case <-s.done:
+		r.t.Fatalf("serve --managed ended: exit %d, stdout %q, stderr %q", s.code, s.out.String(), s.diag.String())
+	case <-time.After(60 * time.Second):
+		r.t.Fatal("serve --managed opened no gate")
+	}
+	return s
 }
 
 // sameFiles reports whether two file maps hold the same names and bytes.
