@@ -8,11 +8,10 @@ package tests
 // the owner channel's tag or the dev launch tag, and no cgo setting of the
 // closure is selected by any of them. The tagged runs' grep reads only the
 // folders it finds, so it would not notice a tagged file in a package that
-// ./tests/ imports; this check does, under each of the four tag sets the two
-// targets build with, so that any return of ./tests/ to a tagged run is a
-// deliberate change. The dev launch tag's own run, make test-devlaunch, is
-// held by check 5 of devlaunch_tag_test.go, which reads the same closure under
-// that tag alone with these functions.
+// ./tests/ imports; this check does, under each of the four tag sets of those
+// two targets (check 5 of devlaunch_tag_test.go does it with these functions
+// for make test-devlaunch), so that any return of ./tests/ to a tagged run is
+// a deliberate change.
 //
 // It reads the constraints of the Go files and of the other sources (assembly,
 // C and the like, which a constraint selects as it does a Go file): only their
@@ -306,13 +305,13 @@ func namesGuardedTag(e constraint.Expr) bool {
 }
 
 // checkTestsClosure reports every file of the test closure of the package in
-// testsDir whose build constraint names a guarded tag (namesGuardedTag). A
-// package of the standard library is not read. Of every other package it reads
-// the files built, Go and other sources, and the files a constraint leaves out,
-// Go and other (a file left out under one tag set is built under another), and
-// of the package in testsDir also its test files. The test files of the other
-// packages are not built and are not read. Only the files whose text the go
-// command reads on this host are read (headers.reads), each header once.
+// testsDir whose build constraint names a guarded tag. A package of the standard
+// library is not read. Of every other package it reads the files built, Go and
+// other sources, and the files a constraint leaves out, Go and other (a file
+// left out under one tag set is built under another), and of the package in
+// testsDir also its test files. The test files of the other packages are not
+// built and are not read. Only the files whose text the go command reads on
+// this host are read (headers.reads), each header once.
 //
 // A file is reported when a constraint the go command applies names a tag.
 // A Go file is also reported when a constraint line in its header names a

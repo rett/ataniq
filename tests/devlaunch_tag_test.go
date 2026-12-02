@@ -48,12 +48,17 @@ package tests
 //     test-devlaunch, a rule of exactly "test-devlaunch: doctor", once, in
 //     .PHONY, with the recipe of make test-canary for the dev tag (the same
 //     grep, so that the tagged test targets stay in lockstep). The row that
-//     adds a CI job for it extends this check.
+//     adds a CI job for it extends this check;
+//  9. every dev main checks its host first: in each command of
+//     devLaunchCommands that is not in the list devLaunchStartPending, main
+//     calls entry and nothing else of the package, the first statement of
+//     entry is the if that calls devStart and returns on its error, the dev
+//     build's devStart reaches the layout's StartLine, CheckHost and CheckSelf,
+//     and the release build's devStart is one file's return nil. A command
+//     that passes is refused in the list, which can only shrink.
 //
 // The exact lines of make devlaunch-build and make test-devlaunch are held by
 // TestDevLaunchBuildTarget and check 8.
-//
-// Check 9 is added by a later row.
 
 import (
 	"bytes"
@@ -61,6 +66,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
@@ -918,6 +924,389 @@ func devLaunchCheckMark(fsys fs.FS, mark string) []string {
 	return problems
 }
 
+// devLaunchCommands are the commands built with the tag (design section 1.1,
+// make devlaunch-build builds four of them, and the witness waits for its
+// build): check (9) reads each folder.
+var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
+
+// devLaunchPendingEntry is a command whose dev build does not pass check (9)
+// yet, with the reason and the row that removes it from the list.
+type devLaunchPendingEntry struct {
+	command, reason string
+}
+
+// devLaunchStartPending are the commands whose dev build does not yet check
+// its host before anything else (design section 4.2: every dev binary does).
+// The list can only shrink: check (9) refuses an entry whose command passes,
+// one that names a command outside devLaunchCommands and one that repeats, so
+// a row that gives a command the check removes its entry in the same commit,
+// and no entry is added to leave a command unchecked. The rest of the commands
+// are held to the shape of the witness's and the home's start.
+var devLaunchStartPending = []devLaunchPendingEntry{
+	{"cmd/ataniqd", "its dev files hold the banner setter and the waiver commands but no start check; the row devlaunch-start-checks gives it devStart and the entry that calls it, with its tagged TestDevStartRefusesProductionHost"},
+	{"cmd/ataniq-holder", "it has no dev file yet; the row devlaunch-holder adds the dev-local release and its start check"},
+	{"cmd/ataniq-launcher", "it has no dev file in the command yet, and the row devlaunch-launcher calls devStart from run after the argument and root checks, which is not an entry that starts with the call; the row devlaunch-start-checks moves it to the entry shape"},
+}
+
+// devLaunchHostlayoutImport is the import path of the layout, whose calls
+// check (9) looks for.
+const devLaunchHostlayoutImport = "ataniq/internal/hostlayout"
+
+// devLaunchStartCalls are the functions of the layout that the code a dev
+// start runs must call: the mark line, the host's markers, the binary's own
+// place.
+var devLaunchStartCalls = []string{"StartLine", "CheckHost", "CheckSelf"}
+
+// devLaunchMainFile is a non-test Go file of a command, parsed, and whether
+// the dev build and the release build select it.
+type devLaunchMainFile struct {
+	name         string
+	file         *ast.File
+	dev, release bool
+}
+
+// devLaunchDecl is a package-level function with the file that declares it.
+type devLaunchDecl struct {
+	fn   *ast.FuncDecl
+	file devLaunchMainFile
+}
+
+// devLaunchContext is the build context of one build of a command, over fsys:
+// linux on amd64 without cgo, with the given tags.
+func devLaunchContext(fsys fs.FS, tags ...string) *build.Context {
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "linux", "amd64", false
+	ctx.BuildTags = tags
+	ctx.JoinPath = path.Join
+	ctx.OpenFile = func(p string) (io.ReadCloser, error) { return fsys.Open(p) }
+	ctx.IsDir = func(p string) bool {
+		fi, err := fs.Stat(fsys, p)
+		return err == nil && fi.IsDir()
+	}
+	ctx.HasSubdir = func(root, dir string) (string, bool) { return "", false }
+	ctx.ReadDir = func(dir string) ([]fs.FileInfo, error) {
+		entries, err := fs.ReadDir(fsys, dir)
+		if err != nil {
+			return nil, err
+		}
+		infos := make([]fs.FileInfo, 0, len(entries))
+		for _, e := range entries {
+			fi, err := e.Info()
+			if err != nil {
+				return nil, err
+			}
+			infos = append(infos, fi)
+		}
+		return infos, nil
+	}
+	return &ctx
+}
+
+// devLaunchReadMain parses the non-test Go files of the command folder, no
+// subfolder, and asks the go command's own rule (go/build's MatchFile) which
+// of them the dev build and the release build select. It answers the problems
+// of a folder or a file it cannot read, in which case the files are not used.
+func devLaunchReadMain(fsys fs.FS, command string) ([]devLaunchMainFile, []string) {
+	entries, err := fs.ReadDir(fsys, command)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, []string{command + ": the command folder is missing"}
+	}
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%s: %v", command, err)}
+	}
+	dev, release := devLaunchContext(fsys, devLaunchTag), devLaunchContext(fsys)
+	var files []devLaunchMainFile
+	var problems []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		p := path.Join(command, name)
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: cannot be read: %v", p, err))
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), p, data, parser.SkipObjectResolution)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: does not parse: %v", p, err))
+			continue
+		}
+		f := devLaunchMainFile{name: p, file: parsed}
+		f.dev, err = dev.MatchFile(command, name)
+		if err == nil {
+			f.release, err = release.MatchFile(command, name)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: the go command cannot decide whether it selects the file: %v", p, err))
+			continue
+		}
+		files = append(files, f)
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return files, nil
+}
+
+// devLaunchDecls returns the package-level functions, by name, of the files
+// that pick selects.
+func devLaunchDecls(files []devLaunchMainFile, pick func(devLaunchMainFile) bool) map[string][]devLaunchDecl {
+	decls := map[string][]devLaunchDecl{}
+	for _, f := range files {
+		if !pick(f) {
+			continue
+		}
+		for _, d := range f.file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+				decls[fn.Name.Name] = append(decls[fn.Name.Name], devLaunchDecl{fn, f})
+			}
+		}
+	}
+	return decls
+}
+
+// devLaunchCalls returns the names of the plain calls in n, a call whose
+// function is a bare name, in the order they are met, each once.
+func devLaunchCalls(n ast.Node) []string {
+	var names []string
+	if n == nil {
+		return nil
+	}
+	ast.Inspect(n, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && !slices.Contains(names, id.Name) {
+				names = append(names, id.Name)
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// devLaunchImportName is the name the file gives the package of the import
+// path, or "" when it does not import it by a name a selector can use.
+func devLaunchImportName(f *ast.File, importPath string) string {
+	for _, imp := range f.Imports {
+		if p, err := strconv.Unquote(imp.Path.Value); err != nil || p != importPath {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			return path.Base(importPath)
+		case imp.Name.Name == "_" || imp.Name.Name == ".":
+			return ""
+		}
+		return imp.Name.Name
+	}
+	return ""
+}
+
+// devLaunchStartGuard reports whether the first statement of fn is an if that
+// calls devStart in its init or its condition, is taken when the result is not
+// nil, and ends in a return.
+func devLaunchStartGuard(fn *ast.FuncDecl) bool {
+	if fn.Body == nil || len(fn.Body.List) == 0 {
+		return false
+	}
+	guard, ok := fn.Body.List[0].(*ast.IfStmt)
+	if !ok || guard.Body == nil || len(guard.Body.List) == 0 {
+		return false
+	}
+	cond, ok := guard.Cond.(*ast.BinaryExpr)
+	if !ok || cond.Op != token.NEQ {
+		return false
+	}
+	if nilIdent, ok := cond.Y.(*ast.Ident); !ok || nilIdent.Name != "nil" {
+		return false
+	}
+	called := slices.Contains(devLaunchCalls(cond.X), "devStart")
+	if guard.Init != nil {
+		called = called || slices.Contains(devLaunchCalls(guard.Init), "devStart")
+	}
+	_, returns := guard.Body.List[len(guard.Body.List)-1].(*ast.ReturnStmt)
+	return called && returns
+}
+
+// devLaunchReturnsNil reports whether the body of fn is exactly return nil.
+func devLaunchReturnsNil(fn *ast.FuncDecl) bool {
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	id, ok := ret.Results[0].(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+// devLaunchLayoutCalls returns the functions of the layout, by name, that the
+// code reachable from devStart calls through the file's own name for the
+// layout's package, following calls to package-level functions declared in
+// files that only the dev build selects.
+func devLaunchLayoutCalls(start devLaunchDecl, dev map[string][]devLaunchDecl) map[string]bool {
+	found := map[string]bool{}
+	seen := map[*ast.FuncDecl]bool{start.fn: true}
+	queue := []devLaunchDecl{start}
+	for len(queue) > 0 {
+		d := queue[0]
+		queue = queue[1:]
+		if d.fn.Body == nil {
+			continue
+		}
+		pkg := devLaunchImportName(d.file.file, devLaunchHostlayoutImport)
+		ast.Inspect(d.fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if x, ok := fun.X.(*ast.Ident); ok && pkg != "" && x.Name == pkg {
+					found[fun.Sel.Name] = true
+				}
+			case *ast.Ident:
+				for _, next := range dev[fun.Name] {
+					if next.file.dev && !next.file.release && !seen[next.fn] {
+						seen[next.fn] = true
+						queue = append(queue, next)
+					}
+				}
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// devLaunchMainRules returns the problems of one command's files against the
+// shape of the dev start, which the witness has and the home has: the dev
+// build declares exactly one main, entry and devStart; main and entry are
+// declared in files the release build selects too (they are the same code in
+// both builds); main calls entry and no other package-level function of the
+// dev build; the first statement of entry is an if that calls devStart and
+// returns when it answers an error; the code reachable from devStart calls the
+// layout's StartLine, CheckHost and CheckSelf; and the release build declares
+// exactly one devStart, in a file the dev build does not select, whose body is
+// return nil, so that a release start reads no host file.
+func devLaunchMainRules(command string, files []devLaunchMainFile) []string {
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, command+": "+fmt.Sprintf(format, args...))
+	}
+	dev := devLaunchDecls(files, func(f devLaunchMainFile) bool { return f.dev })
+	release := devLaunchDecls(files, func(f devLaunchMainFile) bool { return f.release })
+	for _, name := range []string{"main", "entry", "devStart"} {
+		if n := len(dev[name]); n != 1 {
+			add("the dev build declares %s %d times, and exactly one declaration is required", name, n)
+		}
+	}
+	for _, name := range []string{"main", "entry"} {
+		for _, d := range dev[name] {
+			if !d.file.release {
+				add("%s is declared in %s, which the release build does not select, and main and entry must be the same code in both builds", name, d.file.name)
+			}
+		}
+	}
+	if mains := dev["main"]; len(mains) == 1 {
+		var calls []string
+		if body := mains[0].fn.Body; body != nil {
+			calls = devLaunchCalls(body)
+		}
+		if !slices.Contains(calls, "entry") {
+			add("main does not call entry")
+		}
+		for _, name := range calls {
+			if name != "entry" && len(dev[name]) > 0 {
+				add("main calls %s, another package-level function of the dev build, and may call only entry", name)
+			}
+		}
+	}
+	if entries := dev["entry"]; len(entries) == 1 && !devLaunchStartGuard(entries[0].fn) {
+		add("the first statement of entry is not an if that calls devStart, is taken when it answers an error and returns")
+	}
+	if starts := dev["devStart"]; len(starts) == 1 {
+		found := devLaunchLayoutCalls(starts[0], dev)
+		for _, name := range devLaunchStartCalls {
+			if !found[name] {
+				add("the code reachable from devStart does not call hostlayout.%s", name)
+			}
+		}
+	}
+	if offs := release["devStart"]; len(offs) != 1 {
+		add("the release build declares devStart %d times, and exactly one declaration is required", len(offs))
+	} else {
+		if offs[0].file.dev {
+			add("the release build's devStart is declared in %s, which the dev build also selects", offs[0].file.name)
+		}
+		if !devLaunchReturnsNil(offs[0].fn) {
+			add("the release build's devStart is not exactly return nil")
+		}
+	}
+	return problems
+}
+
+// devLaunchCheckMains is check (9): every command of commands that is not
+// pending has the shape of devLaunchMainRules, and every command that is
+// pending still fails it. For each command folder (its subfolders are not
+// read) it parses the non-test Go files and asks go/build which of them the
+// dev build and the release build select, on linux and amd64 without cgo.
+// A command folder that is missing, a file that does not parse, an entry of
+// pending that names a command outside commands, a command listed twice (in
+// either list) and a pending command that passes are problems, so the list
+// can only shrink. The rules run on every command; a pending command's own
+// problems are not reported, and one that declares a devStart of another
+// shape (called from a function that is not main's entry) stays pending
+// without a problem.
+//
+// The limits of the check, which are the source's and not the run's: calls
+// are matched by name, so a local variable that shadows a package-level
+// function or the layout's package name is not seen; main may call
+// package-level functions only through a selector or entry; the order inside
+// devStart (the start line, then the host's markers, then the binary's own
+// place) and that the process exits before it reads any other file are not
+// read from the source. Each command's tagged test that runs the dev start on
+// a production host, TestDevStartRefusesProductionHost (the witness's is
+// TestDevWitnessRefusesAuthorityHost), holds them at run time.
+func devLaunchCheckMains(fsys fs.FS, commands []string, pending []devLaunchPendingEntry) []string {
+	var problems []string
+	for i, command := range commands {
+		if slices.Contains(commands[:i], command) {
+			problems = append(problems, fmt.Sprintf("devLaunchCommands names %s twice", command))
+		}
+	}
+	isPending := map[string]bool{}
+	for _, e := range pending {
+		switch {
+		case !slices.Contains(commands, e.command):
+			problems = append(problems, fmt.Sprintf("devLaunchStartPending names %s, which is not in devLaunchCommands", e.command))
+		case isPending[e.command]:
+			problems = append(problems, fmt.Sprintf("devLaunchStartPending names %s twice", e.command))
+		}
+		isPending[e.command] = true
+	}
+	for i, command := range commands {
+		if slices.Contains(commands[:i], command) {
+			continue
+		}
+		files, bad := devLaunchReadMain(fsys, command)
+		if bad != nil {
+			problems = append(problems, bad...)
+			continue
+		}
+		rules := devLaunchMainRules(command, files)
+		switch {
+		case !isPending[command]:
+			problems = append(problems, rules...)
+		case len(rules) == 0:
+			problems = append(problems, fmt.Sprintf("%s is in devLaunchStartPending and passes this check; remove it from the list, which can only shrink", command))
+		}
+	}
+	return problems
+}
+
 // TestDevLaunchTag holds the checks of the build tag on the repository.
 func TestDevLaunchTag(t *testing.T) {
 	dir := root(t)
@@ -987,6 +1376,10 @@ func TestDevLaunchTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, devLaunchCheckTestTarget(string(makefile), named))
+	})
+
+	t.Run("9_every_dev_main_calls_marker_check", func(t *testing.T) {
+		reportCanaryProblems(t, devLaunchCheckMains(repo, devLaunchCommands, devLaunchStartPending))
 	})
 }
 
@@ -2463,5 +2856,280 @@ func TestDevLaunchTagMarkCheckFiles(t *testing.T) {
 		if len(got) != 3 || !strings.Contains(got[2], "plain/x.txt: cannot be read") {
 			t.Errorf("an unreadable file: %q", got)
 		}
+	}
+}
+
+// The sample command of TestDevLaunchTagMainCheck: the witness's shape (main,
+// entry whose first statement is the start check, devStart in a dev file and
+// its release counterpart), parsed and never built. A constraint line is made
+// by devLaunchHeader so that no line of this file starts with one.
+const (
+	devLaunchMainWitness = `package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/signal"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := entry(ctx, "/", os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func entry(ctx context.Context, hostRoot string, args []string, out, diag io.Writer) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	return run(ctx, hostRoot, args, out, diag)
+}
+
+func run(ctx context.Context, hostRoot string, args []string, out, diag io.Writer) int { return 0 }
+`
+	// The home's main: os.Exit around the call of entry.
+	devLaunchMainHome = `package main
+
+import (
+	"io"
+	"os"
+)
+
+func main() {
+	os.Exit(entry("/", os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
+}
+
+func entry(hostRoot string, args []string, out, diag io.Writer, uid int) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	return run(hostRoot, args, out, diag, uid)
+}
+
+func run(hostRoot string, args []string, out, diag io.Writer, uid int) int { return 0 }
+`
+	devLaunchMainDev = `
+
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"ataniq/internal/hostlayout"
+)
+
+func devStart(hostRoot string, args []string, diag io.Writer) error {
+	fmt.Fprintln(diag, hostlayout.StartLine())
+	return devCheck(hostRoot)
+}
+
+func devCheck(hostRoot string) error {
+	if err := hostlayout.CheckHost(os.DirFS(hostRoot), "/x"); err != nil {
+		return err
+	}
+	return hostlayout.CheckSelf("/x", "")
+}
+`
+	devLaunchMainOff = `
+
+package main
+
+import "io"
+
+func devStart(hostRoot string, args []string, diag io.Writer) error { return nil }
+`
+)
+
+// devLaunchMainTree is the sample command at cmd/x, a MapFS of its three
+// files, edited by mod.
+func devLaunchMainTree(mod func(files map[string]string)) fstest.MapFS {
+	files := map[string]string{
+		"cmd/x/main_linux.go":          devLaunchMainWitness,
+		"cmd/x/devlaunch_linux.go":     devLaunchHeader(devLaunchOn) + devLaunchMainDev,
+		"cmd/x/devlaunch_off_linux.go": devLaunchHeader(devLaunchOffExpr) + devLaunchMainOff,
+	}
+	if mod != nil {
+		mod(files)
+	}
+	tree := fstest.MapFS{}
+	for name, text := range files {
+		tree[name] = &fstest.MapFile{Data: []byte(text)}
+	}
+	return tree
+}
+
+func TestDevLaunchTagMainCheck(t *testing.T) {
+	dev := func(files map[string]string, from, to string) {
+		const name = "cmd/x/devlaunch_linux.go"
+		if !strings.Contains(files[name], from) {
+			t.Fatalf("the dev file lacks %q", from)
+		}
+		files[name] = strings.Replace(files[name], from, to, 1)
+	}
+	shared := func(files map[string]string, from, to string) {
+		const name = "cmd/x/main_linux.go"
+		if !strings.Contains(files[name], from) {
+			t.Fatalf("the shared file lacks %q", from)
+		}
+		files[name] = strings.Replace(files[name], from, to, 1)
+	}
+	// The command's start in the launcher's shape, which is not an entry: devStart
+	// is called by run after its argument check.
+	partial := func(files map[string]string) {
+		files["cmd/x/main_linux.go"] = `package main
+
+import (
+	"io"
+	"os"
+)
+
+func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
+
+func run(args []string, diag io.Writer) int {
+	if len(args) == 0 {
+		return 2
+	}
+	if err := devStart("/", args, diag); err != nil {
+		return 1
+	}
+	return 0
+}
+`
+	}
+	const (
+		x       = "cmd/x"
+		missing = "the dev build declares "
+	)
+	pending := func(commands ...string) []devLaunchPendingEntry {
+		var list []devLaunchPendingEntry
+		for _, c := range commands {
+			list = append(list, devLaunchPendingEntry{c, "a sample"})
+		}
+		return list
+	}
+	for _, tc := range []struct {
+		name     string
+		tree     fstest.MapFS
+		commands []string
+		pending  []devLaunchPendingEntry
+		want     []string // a substring for each problem, in order
+	}{
+		{"witness_shape", devLaunchMainTree(nil), []string{x}, nil, nil},
+		{"home_shape", devLaunchMainTree(func(f map[string]string) { f["cmd/x/main_linux.go"] = devLaunchMainHome }), []string{x}, nil, nil},
+		{"helper_in_dev_file", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "return devCheck(hostRoot)\n}", "return devAgain(hostRoot)\n}\n\nfunc devAgain(hostRoot string) error { return devCheck(hostRoot) }")
+		}), []string{x}, nil, nil},
+		{"hostlayout_alias", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\t\"ataniq/internal/hostlayout\"", "\thl \"ataniq/internal/hostlayout\"")
+			dev(f, "hostlayout.StartLine()", "hl.StartLine()")
+			dev(f, "hostlayout.CheckHost(", "hl.CheckHost(")
+			dev(f, "hostlayout.CheckSelf(", "hl.CheckSelf(")
+		}), []string{x}, nil, nil},
+		{"other_os_main_ignored", devLaunchMainTree(func(f map[string]string) {
+			f["cmd/x/main_other.go"] = devLaunchHeader("!linux") + "\n\npackage main\n\nfunc main() {}\n"
+		}), []string{x}, nil, nil},
+		{"pending_without_start", devLaunchMainTree(func(f map[string]string) {
+			delete(f, "cmd/x/devlaunch_linux.go")
+			delete(f, "cmd/x/devlaunch_off_linux.go")
+			f["cmd/x/main_linux.go"] = "package main\n\nfunc main() {}\n"
+		}), []string{x}, pending(x), nil},
+		{"no_dev_start", devLaunchMainTree(func(f map[string]string) {
+			delete(f, "cmd/x/devlaunch_linux.go")
+			shared(f, "\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n", "")
+		}), []string{x}, nil, []string{
+			x + ": " + missing + "devStart 0 times",
+			x + ": the first statement of entry is not an if that calls devStart",
+		}},
+		{"no_check_host", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\tif err := hostlayout.CheckHost(os.DirFS(hostRoot), \"/x\"); err != nil {\n\t\treturn err\n\t}\n", "\t_ = os.DirFS(hostRoot)\n")
+		}), []string{x}, nil, []string{x + ": the code reachable from devStart does not call hostlayout.CheckHost"}},
+		{"no_check_self", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\treturn hostlayout.CheckSelf(\"/x\", \"\")", "\treturn nil")
+		}), []string{x}, nil, []string{x + ": the code reachable from devStart does not call hostlayout.CheckSelf"}},
+		{"no_start_line", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\tfmt.Fprintln(diag, hostlayout.StartLine())\n", "\tfmt.Fprintln(diag)\n")
+		}), []string{x}, nil, []string{x + ": the code reachable from devStart does not call hostlayout.StartLine"}},
+		{"helper_in_shared_file", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "return devCheck(hostRoot)\n}", "return devShared(hostRoot)\n}")
+			dev(f, "func devCheck(", "func devUnused(")
+			f["cmd/x/main_linux.go"] += `
+func devShared(hostRoot string) error {
+	if err := hostlayout.CheckHost(os.DirFS(hostRoot), "/x"); err != nil {
+		return err
+	}
+	return hostlayout.CheckSelf("/x", "")
+}
+`
+		}), []string{x}, nil, []string{
+			x + ": the code reachable from devStart does not call hostlayout.CheckHost",
+			x + ": the code reachable from devStart does not call hostlayout.CheckSelf",
+		}},
+		{"other_hostlayout_import", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\t\"ataniq/internal/hostlayout\"", "\t\"example.test/m/hostlayout\"")
+		}), []string{x}, nil, []string{
+			x + ": the code reachable from devStart does not call hostlayout.StartLine",
+			x + ": the code reachable from devStart does not call hostlayout.CheckHost",
+			x + ": the code reachable from devStart does not call hostlayout.CheckSelf",
+		}},
+		{"main_skips_entry", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "code := entry(ctx, \"/\", os.Args[1:], os.Stdout, os.Stderr)", "code := run(ctx, \"/\", os.Args[1:], os.Stdout, os.Stderr)")
+		}), []string{x}, nil, []string{
+			x + ": main does not call entry",
+			x + ": main calls run, another package-level function of the dev build",
+		}},
+		{"main_calls_run_too", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "\tstop()\n", "\tstop()\n\trun(ctx, \"/\", nil, os.Stdout, os.Stderr)\n")
+		}), []string{x}, nil, []string{x + ": main calls run, another package-level function of the dev build"}},
+		{"entry_runs_command_first", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n\treturn run(ctx, hostRoot, args, out, diag)",
+				"\tcode := run(ctx, hostRoot, args, out, diag)\n\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n\treturn code")
+		}), []string{x}, nil, []string{x + ": the first statement of entry is not an if that calls devStart"}},
+		{"entry_ignores_the_error", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n", "\tdevStart(hostRoot, args, diag)\n")
+		}), []string{x}, nil, []string{x + ": the first statement of entry is not an if that calls devStart"}},
+		{"entry_returns_on_success", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "err != nil {\n\t\treturn 1\n\t}\n\treturn run(ctx, hostRoot, args, out, diag)", "err == nil {\n\t\treturn 1\n\t}\n\treturn run(ctx, hostRoot, args, out, diag)")
+		}), []string{x}, nil, []string{x + ": the first statement of entry is not an if that calls devStart"}},
+		{"off_start_does_work", devLaunchMainTree(func(f map[string]string) {
+			f["cmd/x/devlaunch_off_linux.go"] = devLaunchHeader(devLaunchOffExpr) + strings.Replace(devLaunchMainOff, "{ return nil }", "{\n\tdiag.Write(nil)\n\treturn nil\n}", 1)
+		}), []string{x}, nil, []string{x + ": the release build's devStart is not exactly return nil"}},
+		{"no_off_start", devLaunchMainTree(func(f map[string]string) { delete(f, "cmd/x/devlaunch_off_linux.go") }), []string{x}, nil,
+			[]string{x + ": the release build declares devStart 0 times"}},
+		{"off_start_in_a_shared_file", devLaunchMainTree(func(f map[string]string) {
+			delete(f, "cmd/x/devlaunch_linux.go")
+			delete(f, "cmd/x/devlaunch_off_linux.go")
+			f["cmd/x/main_linux.go"] += "\nfunc devStart(hostRoot string, args []string, diag io.Writer) error { return nil }\n"
+		}), []string{x}, nil, []string{
+			x + ": the code reachable from devStart does not call hostlayout.StartLine",
+			x + ": the code reachable from devStart does not call hostlayout.CheckHost",
+			x + ": the code reachable from devStart does not call hostlayout.CheckSelf",
+			x + ": the release build's devStart is declared in cmd/x/main_linux.go, which the dev build also selects",
+		}},
+		{"two_linux_mains", devLaunchMainTree(func(f map[string]string) {
+			f["cmd/x/second_linux.go"] = "package main\n\nfunc main() {}\n"
+		}), []string{x}, nil, []string{x + ": " + missing + "main 2 times"}},
+		{"main_in_a_dev_file", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "func main() {", "func mainUnused() {")
+			f["cmd/x/devmain_linux.go"] = devLaunchHeader(devLaunchOn) + "\n\npackage main\n\nfunc main() { entry() }\n"
+		}), []string{x}, nil, []string{x + ": main is declared in cmd/x/devmain_linux.go, which the release build does not select"}},
+		{"pending_passes", devLaunchMainTree(nil), []string{x}, pending(x),
+			[]string{x + " is in devLaunchStartPending and passes this check; remove it from the list, which can only shrink"}},
+		{"pending_partial_start", devLaunchMainTree(partial), []string{x}, pending(x), nil},
+		{"pending_twice", devLaunchMainTree(partial), []string{x}, pending(x, x), []string{"devLaunchStartPending names " + x + " twice"}},
+		{"pending_unknown", devLaunchMainTree(nil), []string{x}, pending("cmd/y"),
+			[]string{"devLaunchStartPending names cmd/y, which is not in devLaunchCommands"}},
+		{"command_twice", devLaunchMainTree(nil), []string{x, x}, nil, []string{"devLaunchCommands names " + x + " twice"}},
+		{"command_missing", devLaunchMainTree(nil), []string{"cmd/z"}, nil, []string{"cmd/z: the command folder is missing"}},
+		{"pending_command_missing", devLaunchMainTree(nil), []string{"cmd/z"}, pending("cmd/z"), []string{"cmd/z: the command folder is missing"}},
+		{"unparsable", devLaunchMainTree(func(f map[string]string) { f["cmd/x/main_linux.go"] = "package main\n\nfunc main( {\n" }), []string{x}, nil,
+			[]string{x + "/main_linux.go: does not parse"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectAll(t, devLaunchCheckMains(tc.tree, tc.commands, tc.pending), tc.want)
+		})
 	}
 }
