@@ -1,0 +1,4 @@
+/ dir 0 755
+/usr dir 0 775
+/usr/lib dir 0 755
+/usr/lib/ataniq dir 0 755

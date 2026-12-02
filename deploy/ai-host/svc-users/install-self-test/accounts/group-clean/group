@@ -1,0 +1,5 @@
+root:x:0:
+sample-login:x:1000:
+sample-other:x:1001:
+ataniqd:x:989:
+ataniq-launch:x:987:ataniqd

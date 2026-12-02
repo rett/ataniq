@@ -10,5 +10,9 @@
   file's text; `--run` is root's and applies a plan only with `--confirm` of
   that plan's SHA-256: the owner's with the release names, and, on the scratch
   machine only, the lead's with the dev names. It never starts, enables or
-  reloads a unit. Other agents run only `--dry` and `--self-test`. See its
-  guide, `deploy/ai-host/svc-users/INSTALL.md`.
+  reloads a unit. Other agents run only `--dry` and `--self-test`. It refuses
+  an existing account or group whose user or group number another has (or that
+  has a member it must not have), checks every folder from `/` down to each
+  input and each file it writes, and checks the form of every value of the
+  instance file, never printing a refused one. See its guide,
+  `deploy/ai-host/svc-users/INSTALL.md`.

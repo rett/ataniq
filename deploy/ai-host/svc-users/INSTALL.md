@@ -69,7 +69,9 @@ Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
   its own checkout (`git show COMMIT:PATH | sha256sum`) and logs both. Run only
   that copy, with `/bin/sh`. Every other input of `--run` (the instance file,
   the projects file, the release folder and its files) must be root's own in
-  the same way.
+  the same way. Every folder from `/` down to each input must be root's, not a
+  link, and not writable by its group or others: a folder under `/tmp` or under
+  a home folder is refused.
 - **Read a plan before you apply it.** Every phase works in two runs:
 
   ```sh
@@ -101,7 +103,12 @@ Do each as root, from your installed copy, with the names file of the host.
    groups, the home and daemon accounts (locked system accounts with a nologin
    shell, the daemon in the gate and launch groups only), the folders, the
    `tmpfiles.d` file and its run folders, the Yama file (`sysctl -p`), the top
-   slice, and the units of the home and the launcher. Then run
+   slice, and the units of the home and the launcher. An account or group that
+   is already there counts as `already` only when its numbers are its own: its
+   user number is not 0, is outside systemd's dynamic range (61184 to 65519) and
+   is no other account's, its group number is not 0 and is no other group's, no
+   other account has its group as a primary group, and its group, like the gate
+   and launch groups, has no member but the accounts that belong to it. Then run
    `systemctl daemon-reload` yourself.
 2. **Trust (release names only).** Copy the reviewed release's seven executables
    and its `MANIFEST` into a fresh folder only root can use (`mkdir -m 0700`, and
@@ -109,9 +116,11 @@ Do each as root, from your installed copy, with the names file of the host.
    the reviewed release's, then
    `install.sh --run --names FILE --phase trust --release DIR` and `--confirm`.
    The kit checks that `DIR` holds exactly the seven files and `MANIFEST`, in the
-   manifest's order, each with its line's SHA-256; it installs each into the
-   trust root, checks its hash there, and writes the digest file with the exact
-   text of `MANIFEST`.
+   manifest's order, each with its line's SHA-256; it checks again that every
+   folder from `/` down to the trust root is root's, not a link, not writable by
+   its group or others and searchable by others, and that so is every folder
+   above each file it writes; it installs each into the trust root, checks its
+   hash there, and writes the digest file with the exact text of `MANIFEST`.
 3. **The daemon's state.** As the daemon account, run the installed daemon's
    `init --state-dir` with the daemon's state folder of the names file, then its
    `identity export --state-dir` with the same folder. The first 16 hex digits
@@ -135,18 +144,27 @@ Do each as root, from your installed copy, with the names file of the host.
    folder only root can use, then
    `install.sh --run --names FILE --phase files --instance INST16 --instance-file PATH --projects-file PATH`
    and `--confirm` (either file alone is fine). The kit checks the instance file
-   as far as it can (the seven keys once each, the authority starting with
-   `INST16`, `daemon-cgroup`, and the daemon account's ids) and each project line
-   (the seven members in order, the holder and workload of one `NN` with the
-   host's ids), installs both 0644, and checks that every folder on the way can be
-   searched by others: the holder reads the instance file as its own account.
+   as far as it can: printable ASCII only; the seven keys once each, one blank
+   and a value with no blank at either end; the authority starting with
+   `INST16`; the incarnation and the log id 32 lower-case hex digits each;
+   `home-key` an `ssh-ed25519` public key in the form of one line, with no
+   comment; `daemon-uid` and `daemon-gid` canonical ids outside systemd's dynamic
+   range; `daemon-cgroup`; and the daemon account's ids. The kit checks the form
+   of the key, not the key: that it is the home's public key is yours to check
+   before you write the file. It checks each project line (the seven members in
+   order, the holder and workload of one `NN` with the host's ids), installs both
+   0644, and checks that every folder on the way can be searched by others: the
+   holder reads the instance file as its own account.
 8. **Enable.** Enable and start the launcher's socket and the home once the home
    is configured: `systemctl enable --now` with the launcher socket unit and the
    home unit. Leave the desk socket, the admin socket and the daemon's unit
    disabled until the daemon's managed run exists: today `run --managed` ends in
    `managed-not-ready`, and a connection to either socket starts the daemon.
 9. **Check.** With the release names, run the read-only checks
-   `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say.
+   `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say. The
+   kit does not check the password field of an account, the `/etc/subuid` and
+   `/etc/subgid` ranges, the system range of `login.defs` or lingering:
+   `svc-users.sh --check` does, not this kit.
 
 The desk account, its sshd block, its key, `desk.conf` and its line in the desk
 map are not this kit's: follow the desk kit's README,
@@ -187,14 +205,26 @@ text, as root.
   input file, the release folder): install it as root's own file, as above.
 - `names file: ...`: the names file breaks its grammar; reinstall it from the
   reviewed commit.
+- `the instance file: ...`: the file breaks the launcher's grammar. The kit names
+  the line and the key (or the rule), never the value, so the refusal does not
+  print what you wrote: open the file and fix that line.
 - `host: ...`: the host rule of the layout. With the release names: this is the
   authority host or a dev host, and the layout does not go there. With the dev
   names: a production marker, or the dev deploy kit has not run yet.
 - `step ID is different: ...`: something is already there in another form. Look
   at it as root and decide by hand; the kit never changes it.
+- `step ID is different: ...` with `another account or group has the same
+  number` (or `lists ... as a member`): an account or group of the layout that
+  is already there shares its number with another, or has a member it must not
+  have. Fix it by hand: the kit never changes an account or group.
 - `step ID: ... is not root's, can be written by its group or others, or cannot
   be searched by others`: a folder on the way to the trust root or the
-  launcher's files. Set it right in place, by hand.
+  launcher's files. Set it right in place, by hand. The same goes for a folder
+  on the way to any file the kit writes (`step ID is different: ... is owned by
+  ..., not by root`, or `... can be written by its group or others`) and for one
+  on the way to an input it reads (`... can be written by its group or others`,
+  `... is a link`, `... is missing`): install the input in a folder whose whole
+  chain is root's, as above.
 - `the plan changed since you read it`: read the new plan and confirm its
   digest.
 
@@ -219,6 +249,8 @@ file and the files named on its command line and changes nothing, and
 `--self-test` (`sh deploy/ai-host/svc-users/install.sh --self-test`), which runs
 unprivileged, compares every file the kit renders, for both names files and the
 sample instance, with the goldens in `install-self-test/golden/`, runs the
-names parser on each case of `install-self-test/names-bad/`, reads only the
-kit's own files in place and writes nothing. The targeted check is
+names parser on each case of `install-self-test/names-bad/`, judges the
+account cases of `install-self-test/accounts/` and the folder-chain cases of
+`install-self-test/chains/`, reads only the kit's own files in place and writes
+nothing. The targeted check is
 `sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall` after doctor.

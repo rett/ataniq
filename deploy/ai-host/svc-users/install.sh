@@ -18,7 +18,9 @@
 #                beside the kit, it renders every file of every phase for the
 #                sample instance and compares each with its golden copy in
 #                install-self-test/golden/, runs the names parser on each case
-#                of install-self-test/names-bad/, and builds the plan of each
+#                of install-self-test/names-bad/, judges each account case of
+#                install-self-test/accounts/ and each folder-chain case of
+#                install-self-test/chains/, and builds the plan of each
 #                phase. It reads only the kit's own files, in place, runs
 #                nothing on the host and writes nothing.
 #   --dry        any user. Prints the plan of one phase and its SHA-256. It
@@ -668,29 +670,53 @@ text_for() {
 }
 
 # --- the inputs of the files and trust phases ----------------------------------------
-# prog_instance: the instance file, as far as the kit can cross-check it with
-# the host: lines KEY VALUE (split at the first blank), the seven keys of the
-# launcher each once, the authority 64 lower-case hex digits starting with the
-# instance, and the daemon's control group. Output: "ERR WHY", or the daemon's
-# ids as "UID V" and "GID V".
+# prog_instance: the instance file, as far as the text of a file can be checked
+# against the launcher's grammar: printable ASCII; lines KEY VALUE (split at the
+# first blank), the seven keys of the launcher each once, a value never empty
+# and never blank at either end; the authority 64 lower-case hex digits
+# starting with the instance; the incarnation and the log id 32 lower-case hex
+# digits; the home key "ssh-ed25519 " and the 68 base64 characters of the
+# 51-byte blob of an ssh-ed25519 public key (a form check: the kit cannot tell
+# a public key from 32 other bytes framed as one), no comment; the daemon's ids
+# canonical decimal from 1 to 2147483647 outside 61184 to 65519; and the
+# daemon's control group. A refusal names a line number, a key of the closed
+# list, the instance or the cgroup of the names, never a byte of the file.
+# Output: "ERR WHY", or the daemon's ids as "UID V" and "GID V".
 prog_instance() {
   PROG=
   a 'BEGIN { nk = split("authority incarnation log-id home-key daemon-uid daemon-gid daemon-cgroup", ks, " "); for (i = 1; i <= nk; i++) known[ks[i]] = 1 }'
   a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a 'function hex(v, n) { return length(v) == n && v !~ /[^0-9a-f]/ }'
+  a 'function ident(v) { return v ~ /^[1-9][0-9]*$/ && length(v) <= 10 && v + 0 <= 2147483647 && (v + 0 < 61184 || v + 0 > 65519) }'
+  a 'function goodkey(v,   b) {'
+  a '  if (substr(v, 1, 12) != "ssh-ed25519 ") return 0'
+  a '  b = substr(v, 13)'
+  a '  if (length(b) != 68 || substr(b, 1, 25) != "AAAAC3NzaC1lZDI1NTE5AAAAI") return 0'
+  a '  if (index("ABCDEFGHIJKLMNOP", substr(b, 26, 1)) == 0) return 0'
+  a '  return substr(b, 27) !~ /[^A-Za-z0-9+\/]/'
+  a '}'
   a '{'
+  a '  if ($0 ~ /[^ -~]/) fail("line " NR ": a byte that is not printable ASCII")'
   a '  sp = index($0, " ")'
   a '  if (sp < 2) fail("line " NR " is not KEY VALUE")'
   a '  k = substr($0, 1, sp - 1)'
-  a '  if (!(k in known)) fail("line " NR ": unknown key " k)'
+  a '  if (!(k in known)) fail("line " NR ": unknown key")'
   a '  if (k in val) fail("line " NR ": key " k " appears twice")'
-  a '  val[k] = substr($0, sp + 1)'
+  a '  v = substr($0, sp + 1)'
+  a '  if (v == "" || substr(v, 1, 1) == " " || substr(v, length(v), 1) == " ") fail("line " NR ": the value of " k " is empty or has a blank at either end")'
+  a '  val[k] = v; ln[k] = NR'
   a '}'
   a 'END {'
   a '  if (bad) exit'
   a '  for (i = 1; i <= nk; i++) if (!(ks[i] in val)) { print "ERR no line " ks[i]; exit }'
   a '  au = val["authority"]'
-  a '  if (length(au) != 64 || au ~ /[^0-9a-f]/ || substr(au, 1, 16) != inst) { print "ERR the authority is not 64 lower-case hex digits starting with the instance " inst; exit }'
-  a '  if (val["daemon-cgroup"] != cgroup) { print "ERR daemon-cgroup is not " cgroup; exit }'
+  a '  if (!hex(au, 64) || substr(au, 1, 16) != inst) fail("line " ln["authority"] ": the authority is not 64 lower-case hex digits starting with the instance " inst)'
+  a '  if (!hex(val["incarnation"], 32)) fail("line " ln["incarnation"] ": incarnation is not 32 lower-case hex digits")'
+  a '  if (!hex(val["log-id"], 32)) fail("line " ln["log-id"] ": log-id is not 32 lower-case hex digits")'
+  a '  if (!goodkey(val["home-key"])) fail("line " ln["home-key"] ": home-key is not ssh-ed25519, one blank and the 68 base64 characters of a public key, with no comment")'
+  a '  if (!ident(val["daemon-uid"])) fail("line " ln["daemon-uid"] ": daemon-uid is not a canonical id from 1 to 2147483647 outside 61184 to 65519")'
+  a '  if (!ident(val["daemon-gid"])) fail("line " ln["daemon-gid"] ": daemon-gid is not a canonical id from 1 to 2147483647 outside 61184 to 65519")'
+  a '  if (val["daemon-cgroup"] != cgroup) fail("line " ln["daemon-cgroup"] ": daemon-cgroup is not " cgroup)'
   a '  print "UID " val["daemon-uid"]'
   a '  print "GID " val["daemon-gid"]'
   a '}'
@@ -819,20 +845,164 @@ read_release() {
 # --- the trust of --run's inputs ------------------------------------------------------
 # An everyday user, an agent session above all, must not be able to change an
 # input between the plan the owner read and the apply: every input of --run is
-# a regular file of root's with one link and no group or other write, in a
-# folder of root's with no group or other write.
+# a regular file of root's with one link and no group or other write, and every
+# folder from / down to it is root's, not a link, and not writable by its group
+# or others.
 
-# trust_dir WHAT DIR
+# abs_of PATH sets ABS to PATH as an absolute path: an absolute one as it is,
+# a relative one (after any leading ./, with no empty, . or .. component) joined
+# to the physical current folder. It is not a command substitution, so its
+# refusal ends the script.
+abs_of() {
+  case $1 in
+    /*)
+      ABS=$1
+      return 0
+      ;;
+  esac
+  _r=$1
+  while [ "${_r#./}" != "$_r" ]; do
+    _r=${_r#./}
+  done
+  case $_r in
+    '' | /* | */ | *//* | . | .. | ./* | ../* | */. | */.. | */./* | */../*)
+      refuse "$1 is not an absolute path or a clean relative one: give it as an absolute path"
+      ;;
+  esac
+  _r_cwd=$(pwd -P) || refuse "$1: the current folder is unreadable"
+  ABS=${_r_cwd%/}/$_r
+}
+
+# chain_facts PATH (absolute) prints one line COMPONENT KIND UID MODE for each
+# component from / down to PATH, in order: KIND is dir, file, link, other or
+# missing, and UID and MODE are those of stat for a dir or a file, else - -. It
+# refuses nothing; judge_chain judges what it prints.
+chain_facts() {
+  _w=
+  _rest=${1#/}
+  while :; do
+    _here=${_w:-/}
+    _k='other'
+    _u=-
+    _m=-
+    if [ -L "$_here" ]; then
+      _k='link'
+    elif [ ! -e "$_here" ]; then
+      _k='missing'
+    elif [ -d "$_here" ]; then
+      _k='dir'
+    elif [ -f "$_here" ]; then
+      _k='file'
+    fi
+    if [ "$_k" = dir ] || [ "$_k" = file ]; then
+      if _st=$(stat -c '%u %a' -- "$_here" 2>/dev/null); then
+        _u=${_st%% *}
+        _m=${_st#* }
+      else
+        _k='other'
+      fi
+    fi
+    printf '%s %s %s %s\n' "$_here" "$_k" "$_u" "$_m"
+    [ -n "$_rest" ] || return 0
+    case $_rest in
+      */*)
+        _w=$_w/${_rest%%/*}
+        _rest=${_rest#*/}
+        ;;
+      *)
+        _w=$_w/$_rest
+        _rest=
+        ;;
+    esac
+  done
+}
+
+# prog_chain: the judge of a chain of folders. Input: the planned folders, one
+# per line, a line "=", then the facts of chain_facts. who is source or dest,
+# path the folder judged. Output: "ok" or "ERR WHY".
+prog_chain() {
+  PROG=
+  a 'BEGIN { sect = 1 }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a 'function writable(m,   s, g, o) {'
+  a '  s = m'
+  a '  while (length(s) < 3) s = "0" s'
+  a '  g = substr(s, length(s) - 1, 1) + 0'
+  a '  o = substr(s, length(s), 1) + 0'
+  a '  return (g % 4 >= 2 || o % 4 >= 2)'
+  a '}'
+  a '$0 == "=" { sect = 2; next }'
+  a 'sect == 1 { if ($0 != "") planned[$0] = 1; next }'
+  a '{'
+  a '  nf++'
+  a '  if (split($0, f, "[ ]") != 4 || f[1] == "" || f[2] == "" || f[3] == "" || f[4] == "") fail("a line of the facts is not PATH KIND UID MODE")'
+  a '  if (f[2] !~ /^(dir|file|link|other|missing)$/) fail("a line of the facts has a kind that is not dir, file, link, other or missing")'
+  a '  if ((f[2] == "dir" || f[2] == "file") && (f[3] !~ /^[0-9]+$/ || f[4] !~ /^[0-7]+$/ || length(f[4]) > 4)) fail("a line of the facts has no owner or mode")'
+  a '  fp[nf] = f[1]; fk[nf] = f[2]; fu[nf] = f[3]; fm[nf] = f[4]'
+  a '}'
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (who != "source" && who != "dest") fail("the judge is neither source nor dest")'
+  a '  if (substr(path, 1, 1) != "/" || (path != "/" && (path ~ /\/$/ || path ~ /\/\// || path ~ /\/\.\.?(\/|$)/))) fail("the path " path " is not a clean absolute path")'
+  a '  nc = 1; comp[1] = "/"'
+  a '  if (path != "/") {'
+  a '    n = split(substr(path, 2), parts, "/"); cur = ""'
+  a '    for (i = 1; i <= n; i++) { cur = cur "/" parts[i]; comp[++nc] = cur }'
+  a '  }'
+  a '  if (nf != nc) fail("the facts do not follow the path " path)'
+  a '  for (i = 1; i <= nc; i++) if (fp[i] != comp[i]) fail("the facts do not follow the path " path)'
+  a '  miss = 0'
+  a '  for (i = 1; i <= nc; i++) {'
+  a '    c = comp[i]; k = fk[i]'
+  a '    if (k == "link") fail(c " is a link")'
+  a '    if (k == "file" || k == "other") fail(c " is not a folder")'
+  a '    if (k == "missing") {'
+  a '      if (who != "dest") fail(c " is missing")'
+  a '      miss = 1'
+  a '    }'
+  a '    if (miss) {'
+  a '      if (!(c in planned)) fail(c " is missing: run phase base first")'
+  a '      continue'
+  a '    }'
+  a '    if (who == "dest" && (c in planned)) continue'
+  a '    if (fu[i] + 0 != 0) fail(c " is owned by " fu[i] ", not by root")'
+  a '    if (writable(fm[i])) fail(c " can be written by its group or others (mode " fm[i] ")")'
+  a '  }'
+  a '  print "ok"'
+  a '}'
+}
+
+# judge_chain WHO PATH FACTS: WHO is source (every component a folder of root's
+# that neither its group nor others can write) or dest (the same, but a folder
+# of PLANNED passes as it is, and a missing one only when it is planned too).
+# PATH is the folder judged and FACTS what chain_facts printed for it. Returns
+# 0, or sets ERR and returns 1. It reads nothing of the host.
+judge_chain() {
+  prog_chain
+  _o=$({
+    printf '%s' "$PLANNED"
+    printf '=\n%s\n' "$3"
+  } | awk -v who="$1" -v path="$2" "$PROG") || {
+    ERR="the check of the folders of $2 failed"
+    return 1
+  }
+  case $_o in
+    ok) return 0 ;;
+    "ERR "*) ERR=${_o#ERR } ;;
+    *) ERR="the check of the folders of $2 gave no answer" ;;
+  esac
+  return 1
+}
+
+# trust_dir WHAT DIR: DIR (absolute) and every folder above it are root's, not
+# links, and not writable by their group or others.
 trust_dir() {
-  if [ -L "$2" ] || [ ! -d "$2" ]; then
-    refuse "$1 $2 is not a folder of root's: install the kit's files as INSTALL.md says"
-  fi
-  _st=$(stat -c '%u %a' -- "$2") || refuse "$1 $2: unreadable"
-  # shellcheck disable=SC2086  # two words: owner and mode
-  set -- "$1" "$2" $_st
-  if [ "$3" != 0 ] || [ $((0$4 & 022)) -ne 0 ]; then
-    refuse "$1 $2 is not root's, or its group or others can write it: install the kit's files as INSTALL.md says"
-  fi
+  case $2 in
+    /*) ;;
+    *) refuse "$1 $2 is not an absolute path: install it as INSTALL.md says" ;;
+  esac
+  _tf=$(chain_facts "$2")
+  judge_chain source "$2" "$_tf" || refuse "$1 $2: $ERR: install it as INSTALL.md says"
 }
 
 # trust_file WHAT FILE: the file only; trust_input adds its folder.
@@ -849,7 +1019,8 @@ trust_file() {
 }
 trust_input() {
   trust_file "$1" "$2"
-  trust_dir "the folder of $1" "$(dir_of "$2")"
+  abs_of "$2"
+  trust_dir "the folder of $1" "$(dir_of "$ABS")"
 }
 
 # trust_other_inputs: the instance and projects files, and the release folder
@@ -1001,58 +1172,187 @@ SID=
 PLANNED=
 different() { refuse "step $SID is different: $*; nothing changed (an upgrade or a repair is not this kit's)"; }
 
-# parent_ok PATH: the folder of PATH is there, or an earlier step makes it.
-parent_ok() {
-  _d=$(dir_of "$1")
-  [ -d "$_d" ] && [ ! -L "$_d" ] && return 0
-  case $NL$PLANNED in
-    *"$NL$_d$NL"*) return 0 ;;
+# dest_chain PATH: every folder from / down to the folder of PATH is root's and
+# not writable by its group or others, or is a folder an earlier step of this
+# plan makes or found in its own form (PLANNED), or is missing and planned.
+dest_chain() {
+  _cd=$(dir_of "$1")
+  _cf=$(chain_facts "$_cd")
+  judge_chain dest "$_cd" "$_cf" || different "$ERR"
+}
+
+# --- the host's accounts and groups ----------------------------------------------------
+# The one read of the host's accounts: the whole passwd and group databases,
+# once, before the plan of --run is built. The judges below read only these two
+# values, so --dry and --self-test never read the host.
+PW_DB=
+GR_DB=
+host_db() {
+  PW_DB=$(getent passwd) || refuse 'host: getent passwd failed: nothing changed'
+  GR_DB=$(getent group) || refuse 'host: getent group failed: nothing changed'
+  if [ -z "$PW_DB" ] || [ -z "$GR_DB" ]; then
+    refuse 'host: the account or the group database is empty: nothing changed'
+  fi
+}
+
+# prog_db: the first half of the judges' awk programs. Input: the passwd
+# database, a line "=", then the group database. It collects the accounts (pn,
+# pu, pg, ps by number, pc and px by name) and the groups (gn, gi, gm by number,
+# gc and gx by name) and refuses a line that is not an entry.
+prog_db() {
+  PROG=
+  a 'BEGIN { sect = 1; ns = split(shells, sh, " "); nw = split(gl, gw, ","); for (i = 1; i <= nw; i++) if (gw[i] != "") want[gw[i]] = 1 }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a '$0 == "=" { sect = 2; next }'
+  a '$0 == "" { next }'
+  a 'sect == 1 {'
+  a '  if (split($0, f, ":") < 7 || f[1] == "" || f[3] !~ /^[0-9]+$/ || f[4] !~ /^[0-9]+$/) fail("the account database holds a line that is not a passwd entry")'
+  a '  np++; pn[np] = f[1]; pu[np] = f[3] + 0; pg[np] = f[4] + 0; ps[np] = f[7]; pc[f[1]]++; px[f[1]] = np'
+  a '  next'
+  a '}'
+  a '{'
+  a '  if (split($0, f, ":") < 4 || f[1] == "" || f[3] !~ /^[0-9]+$/) fail("the group database holds a line that is not a group entry")'
+  a '  ng++; gn[ng] = f[1]; gi[ng] = f[3] + 0; gm[ng] = f[4]; gc[f[1]]++; gx[f[1]] = ng'
+  a '}'
+}
+
+# prog_account: the judge of one account n with the extra groups gl (a comma
+# list) and the login shells shells. Output: "do", "already", or "ERR WHY".
+prog_account() {
+  prog_db
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (np == 0 || ng == 0) fail("the account or the group database is empty")'
+  a '  if (!(n in pc)) {'
+  a '    if (n in gc) fail("a group " n " exists without its account")'
+  a '    print "do"; exit'
+  a '  }'
+  a '  if (pc[n] != 1) fail("the account " n " is listed more than once")'
+  a '  if (!(n in gc)) fail("the account " n " has no own group")'
+  a '  if (gc[n] != 1) fail("the group " n " is listed more than once")'
+  a '  i = px[n]; j = gx[n]'
+  a '  if (gi[j] != pg[i]) fail("the primary group of " n " is not its own group")'
+  a '  ok = 0'
+  a '  for (k = 1; k <= ns; k++) if (sh[k] == ps[i]) ok = 1'
+  a '  if (!ok) fail("the account " n " has the login shell " (ps[i] == "" ? "none" : ps[i]))'
+  a '  if (pu[i] == 0) fail(n " has user number 0")'
+  a '  if (pu[i] >= 61184 && pu[i] <= 65519) fail(n " has user number " pu[i] ", in the range of systemd dynamic users (61184 to 65519)")'
+  a '  for (k = 1; k <= np; k++) if (k != i && pu[k] == pu[i]) fail(n " has user number " pu[i] ", which " pn[k] " has too")'
+  a '  if (gi[j] == 0) fail("the group " n " has group number 0")'
+  a '  for (k = 1; k <= ng; k++) if (k != j && gi[k] == gi[j]) fail("the group " n " has group number " gi[j] ", which the group " gn[k] " has too")'
+  a '  for (k = 1; k <= np; k++) if (k != i && pg[k] == gi[j]) fail(pn[k] " has the group " n " as its primary group")'
+  a '  nm = split(gm[j], m, ",")'
+  a '  for (k = 1; k <= nm; k++) if (m[k] != "" && m[k] != n) fail("the group " n " lists " m[k] " as a member")'
+  a '  for (k = 1; k <= ng; k++) {'
+  a '    if (k == j) continue'
+  a '    nm = split(gm[k], m, ",")'
+  a '    for (l = 1; l <= nm; l++) if (m[l] == n) have[gn[k]] = 1'
+  a '  }'
+  a '  nh = 0; list = ""'
+  a '  for (k = 1; k <= ng; k++) if (k != j && (gn[k] in have) && !(gn[k] in seen)) { seen[gn[k]] = 1; nh++; list = list (list == "" ? "" : ",") gn[k] }'
+  a '  nwant = 0'
+  a '  for (w in want) nwant++'
+  a '  same = (nh == nwant)'
+  a '  for (w in want) if (!(w in have)) same = 0'
+  a '  if (!same) fail("the account " n " is in the groups " (list == "" ? "none" : list) ", not " (gl == "" ? "none" : gl))'
+  a '  print "already"'
+  a '}'
+}
+
+# prog_group: the judge of one group n whose members may be the accounts of gl
+# (a comma list; "-" for none; "*" for members not judged). A member is a name
+# in the group's list or an account with the group as its primary group.
+prog_group() {
+  prog_db
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (np == 0 || ng == 0) fail("the account or the group database is empty")'
+  a '  if (!(n in gc)) { print "do"; exit }'
+  a '  if (gc[n] != 1) fail("the group " n " is listed more than once")'
+  a '  j = gx[n]'
+  a '  if (gi[j] == 0) fail("the group " n " has group number 0")'
+  a '  for (k = 1; k <= ng; k++) if (k != j && gi[k] == gi[j]) fail("the group " n " has group number " gi[j] ", which the group " gn[k] " has too")'
+  a '  if (gl != "*") {'
+  a '    nm = split(gm[j], m, ",")'
+  a '    for (k = 1; k <= np; k++) if (pg[k] == gi[j]) m[++nm] = pn[k]'
+  a '    for (k = 1; k <= nm; k++) {'
+  a '      if (m[k] == "") continue'
+  a '      if (!(m[k] in want)) fail("the group " n " lists " m[k] " as a member")'
+  a '    }'
+  a '  }'
+  a '  print "already"'
+  a '}'
+}
+
+# judge_answer OUTPUT sets STATE (do or already) from an awk judge's output and
+# returns 0, or sets ERR and returns 1.
+judge_answer() {
+  case $1 in
+    "ERR "*)
+      ERR=${1#ERR }
+      return 1
+      ;;
+    do | already)
+      STATE=$1
+      return 0
+      ;;
   esac
-  different "the folder $_d is missing (run phase base first)"
+  ERR='the check gave no answer'
+  return 1
+}
+
+# db_text prints the two databases for a judge, a line "=" between them.
+db_text() { printf '%s\n=\n%s\n' "$PW_DB" "$GR_DB"; }
+
+# judge_account NAME GROUPS: GROUPS is the comma list of the account's extra
+# groups, or empty. Sets STATE to do or already and returns 0, or sets ERR and
+# returns 1. It reads PW_DB and GR_DB only.
+judge_account() {
+  prog_account
+  _o=$(db_text | awk -v n="$1" -v gl="${2:-}" -v shells="$SHELLS" "$PROG") || {
+    ERR="the check of the account $1 failed"
+    return 1
+  }
+  judge_answer "$_o"
+}
+
+# judge_group NAME MEMBERS: MEMBERS is the comma list of the accounts that may
+# be members, - for none, * for members not judged.
+judge_group() {
+  prog_group
+  _o=$(db_text | awk -v n="$1" -v gl="${2:--}" "$PROG") || {
+    ERR="the check of the group $1 failed"
+    return 1
+  }
+  judge_answer "$_o"
 }
 
 state_group() {
-  if getent group "$1" >/dev/null; then STATE=already; else STATE='do'; fi
+  judge_group "$@" || different "$ERR"
 }
 
-# state_account NAME GROUPS: GROUPS is the comma list of the account's extra
-# groups, or empty.
 state_account() {
-  if ! _pw=$(getent passwd "$1"); then
-    if getent group "$1" >/dev/null; then
-      different "a group $1 exists without its account"
-    fi
-    STATE='do'
-    return 0
-  fi
-  _ifs=$IFS
-  IFS=:
-  # shellcheck disable=SC2086  # the seven fields of a passwd line
-  set -- "$1" "$2" $_pw
-  IFS=$_ifs
-  _gr=$(getent group "$1") || different "the account $1 has no own group"
-  _gid=${_gr#*:*:}
-  _gid=${_gid%%:*}
-  [ "$_gid" = "$6" ] || different "the primary group of $1 is not its own group"
-  case " $SHELLS " in
-    *" ${9:-} "*) ;;
-    *) different "the account $1 has the login shell ${9:-none}" ;;
-  esac
-  _in=$(getent group | awk -F: -v u="$1" '{ n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) printf "%s,", $1 }')
-  _want=${2:+$2,}
-  if [ "${#_in}" -ne "${#_want}" ]; then
-    different "the account $1 is in the groups ${_in%,}, not ${2:-none}"
-  fi
-  _ifs=$IFS
-  IFS=,
-  for _g in $_want; do
-    case ",$_in" in
-      *",$_g,"*) ;;
-      *) different "the account $1 is in the groups ${_in%,}, not $2" ;;
+  judge_account "$@" || different "$ERR"
+}
+
+# pw_ids NAME sets IDS to UID:GID of the one account NAME of PW_DB, or returns
+# 1 when it is not listed exactly once.
+pw_ids() {
+  IDS=
+  _pn=0
+  _pifs=$IFS
+  IFS=$NL
+  for _pl in $PW_DB; do
+    case $_pl in
+      "$1":*)
+        _pn=$((_pn + 1))
+        IDS=${_pl#*:*:}
+        IDS=${IDS%:*:*:*}
+        ;;
     esac
   done
-  IFS=$_ifs
-  STATE=already
+  IFS=$_pifs
+  [ "$_pn" -eq 1 ]
 }
 
 # folder_is PATH OWNER GROUP MODE: 0 there in that form, 1 absent, 2 other
@@ -1081,10 +1381,10 @@ folder_is() {
 }
 
 state_folder() {
+  dest_chain "$1"
   if folder_is "$@"; then
     STATE=already
   elif [ $? = 1 ]; then
-    parent_ok "$1"
     STATE='do'
   else
     different "$WHY"
@@ -1094,11 +1394,11 @@ state_folder() {
 
 # state_file PATH OWNER GROUP MODE: the text is T.
 state_file() {
+  dest_chain "$1"
   if [ -L "$1" ]; then
     different "$1 is a link"
   fi
   if [ ! -e "$1" ]; then
-    parent_ok "$1"
     STATE='do'
     return 0
   fi
@@ -1113,9 +1413,11 @@ state_file() {
   STATE=already
 }
 
-# state_tmpfiles: the folders of the tmpfiles text T.
+# state_tmpfiles: the folders of the tmpfiles text T. A folder of an earlier d
+# line of the same text counts as planned for the check of the next one.
 state_tmpfiles() {
   STATE=already
+  _saved=$PLANNED
   _ifs=$IFS
   IFS=$NL
   for _l in $T; do
@@ -1127,6 +1429,8 @@ state_tmpfiles() {
     # shellcheck disable=SC2086  # d PATH MODE USER GROUP -
     set -- $_l
     IFS=$NL
+    dest_chain "$2"
+    PLANNED=$PLANNED$2$NL
     if folder_is "$2" "$4" "$5" "$3"; then
       :
     elif [ $? = 1 ]; then
@@ -1136,6 +1440,7 @@ state_tmpfiles() {
     fi
   done
   IFS=$_ifs
+  PLANNED=$_saved
 }
 
 state_sysctl() {
@@ -1148,11 +1453,11 @@ state_sysctl() {
 
 # state_exe PATH HEX
 state_exe() {
+  dest_chain "$1"
   if [ -L "$1" ]; then
     different "$1 is a link"
   fi
   if [ ! -e "$1" ]; then
-    parent_ok "$1"
     STATE='do'
     return 0
   fi
@@ -1167,9 +1472,9 @@ state_exe() {
 # need_accounts: the accounts and groups of phase base are there as it made
 # them (instance.preflight).
 need_accounts() {
-  for _g in "$N_HOMEGATE_GROUP" "$N_LAUNCH_GROUP" "$N_DESK_GROUP"; do
-    state_group "$_g"
-    [ "$STATE" = already ] || refuse "step $SID: the group $_g is missing: run phase base first"
+  for _g in "$N_HOMEGATE_GROUP:$N_DAEMON_USER" "$N_LAUNCH_GROUP:$N_DAEMON_USER" "$N_DESK_GROUP:*"; do
+    state_group "${_g%%:*}" "${_g#*:}"
+    [ "$STATE" = already ] || refuse "step $SID: the group ${_g%%:*} is missing: run phase base first"
   done
   state_account "$N_HOME_USER" ''
   [ "$STATE" = already ] || refuse "step $SID: the account $N_HOME_USER is missing: run phase base first"
@@ -1181,10 +1486,8 @@ need_accounts() {
 # of the projects file are the host's (files.instance and files.projects).
 need_ids() {
   if [ -n "$INST_FILE" ]; then
-    _pw=$(getent passwd "$N_DAEMON_USER") || refuse "step $SID: the account $N_DAEMON_USER is missing"
-    _ids=${_pw#*:*:}
-    _ids=${_ids%:*:*:*}
-    [ "UID ${_ids%%:*}${NL}GID ${_ids#*:}" = "$INST_IDS" ] || refuse "step $SID: daemon-uid and daemon-gid of the instance file are not the ids of $N_DAEMON_USER ($_ids)"
+    pw_ids "$N_DAEMON_USER" || refuse "step $SID: the account $N_DAEMON_USER is missing or listed twice"
+    [ "UID ${IDS%%:*}${NL}GID ${IDS#*:}" = "$INST_IDS" ] || refuse "step $SID: daemon-uid and daemon-gid of the instance file are not the ids of $N_DAEMON_USER ($IDS)"
   fi
   if [ -n "$PROJ_FILE" ]; then
     _ifs=$IFS
@@ -1194,10 +1497,8 @@ need_ids() {
       # shellcheck disable=SC2086  # ACCOUNT USER UID GID
       set -- $_l
       IFS=$NL
-      _pw=$(getent passwd "$2") || refuse "step $SID: the account $2 of the projects file is missing: run phase project first"
-      _ids=${_pw#*:*:}
-      _ids=${_ids%:*:*:*}
-      [ "$_ids" = "$3:$4" ] || refuse "step $SID: the projects file gives $2 the ids $3:$4, the host $_ids"
+      pw_ids "$2" || refuse "step $SID: the account $2 of the projects file is missing or listed twice: run phase project first"
+      [ "$IDS" = "$3:$4" ] || refuse "step $SID: the projects file gives $2 the ids $3:$4, the host $IDS"
     done
     IFS=$_ifs
   fi
@@ -1265,9 +1566,10 @@ pick_shell() {
   done
 }
 
+# group_step ID NAME MEMBERS: MEMBERS as for judge_group.
 group_step() {
   SID=$1
-  [ "$RUN" = 0 ] || state_group "$2"
+  [ "$RUN" = 0 ] || state_group "$2" "$3"
   rstep "$1" "$2" groupadd --system "$2"
 }
 
@@ -1315,9 +1617,9 @@ plan_base() {
       "/tmp is a folder of root's with the sticky bit" \
       "the tools are there: $TOOLS"
   fi
-  group_step base.group.homegate "$N_HOMEGATE_GROUP"
-  group_step base.group.launch "$N_LAUNCH_GROUP"
-  group_step base.group.desk "$N_DESK_GROUP"
+  group_step base.group.homegate "$N_HOMEGATE_GROUP" "$N_DAEMON_USER"
+  group_step base.group.launch "$N_LAUNCH_GROUP" "$N_DAEMON_USER"
+  group_step base.group.desk "$N_DESK_GROUP" '*'
   account_step base.account.home "$N_HOME_USER"
   account_step base.account.daemon "$N_DAEMON_USER" "$N_HOMEGATE_GROUP,$N_LAUNCH_GROUP"
   folder_step base.folder.lib "$N_LIB_DIR" root root 0755
@@ -1401,6 +1703,12 @@ plan_trust() {
     "MANIFEST is seven lines HEX  NAME, in the order $EXES" \
     "$RELEASE holds exactly those seven regular files and MANIFEST" \
     "each file's SHA-256 is its line's"
+  SID=trust.traverse
+  if [ "$RUN" = 1 ]; then
+    traverse 'the launcher and the holder walk it' "$N_LIB_DIR" 1
+  fi
+  cstep trust.traverse folders \
+    "every folder from / down to $N_LIB_DIR is root's, not group- or other-writable, not a link, and searchable by others"
   _ifs=$IFS
   IFS=$NL
   for _l in $SUMS; do
@@ -1425,6 +1733,7 @@ build_plan() {
   DO=
   PLANNED=
   STATE=
+  [ "$RUN" = 0 ] || host_db
   pick_shell
   case $PHASE in
     base) plan_base ;;
@@ -1622,6 +1931,130 @@ st_walk() {
   set -f
 }
 
+# st_read FILE sets RB to the bytes of a regular file of the kit's own, or
+# returns 1 (a link, a missing file, or one that is not a regular file).
+st_read() {
+  if [ -L "$1" ] || [ ! -f "$1" ]; then
+    return 1
+  fi
+  rd "$1" 2>/dev/null
+}
+
+# st_accounts judges each case of install-self-test/accounts/: the files
+# passwd, group, check (one line: account NAME GROUPS, - for no extra group, or
+# group NAME MEMBERS) and expected.txt, which holds the outcome and one LF:
+# state do, state already, or refused: and the judge's text.
+st_accounts() {
+  set +f
+  for _c in "$KIT"/install-self-test/accounts/*; do
+    set -f
+    _x=$_c/expected.txt
+    st_read "$_c/passwd" || {
+      st_bad "$_x: $_c/passwd is missing, a link, or not a regular file"
+      continue
+    }
+    PW_DB=${RB%"$NL"}
+    st_read "$_c/group" || {
+      st_bad "$_x: $_c/group is missing, a link, or not a regular file"
+      continue
+    }
+    GR_DB=${RB%"$NL"}
+    st_read "$_c/check" || {
+      st_bad "$_x: $_c/check is missing, a link, or not a regular file"
+      continue
+    }
+    _chk=${RB%"$NL"}
+    st_read "$_x" || {
+      st_bad "$_x: missing, a link, or not a regular file"
+      continue
+    }
+    _want=$RB
+    # shellcheck disable=SC2086  # KIND NAME LIST: words free of blanks and globs
+    set -- $_chk
+    if [ $# -ne 3 ]; then
+      st_bad "$_x: the check line is not KIND NAME LIST"
+      continue
+    fi
+    case $1 in
+      account)
+        _l=$3
+        [ "$_l" != - ] || _l=
+        if judge_account "$2" "$_l"; then _got="state $STATE"; else _got="refused: $ERR"; fi
+        ;;
+      group)
+        if judge_group "$2" "$3"; then _got="state $STATE"; else _got="refused: $ERR"; fi
+        ;;
+      *)
+        st_bad "$_x: the check line is neither account nor group"
+        continue
+        ;;
+    esac
+    if [ "$_want" = "$_got$NL" ]; then
+      st_ok "account ${_c##*/}"
+    else
+      st_bad "$_x: the outcome is: $_got"
+    fi
+  done
+  set -f
+  PW_DB=
+  GR_DB=
+}
+
+# st_chains judges each case of install-self-test/chains/: the files facts
+# (what chain_facts would print, PATH KIND UID MODE one blank apart), check (one
+# line: source DIR, or dest PATH and the planned folders; the folder judged is
+# the one of PATH) and expected.txt: ok, or refused: and the judge's text, and
+# one LF.
+st_chains() {
+  set +f
+  for _c in "$KIT"/install-self-test/chains/*; do
+    set -f
+    _x=$_c/expected.txt
+    st_read "$_c/facts" || {
+      st_bad "$_x: $_c/facts is missing, a link, or not a regular file"
+      continue
+    }
+    _fx=${RB%"$NL"}
+    st_read "$_c/check" || {
+      st_bad "$_x: $_c/check is missing, a link, or not a regular file"
+      continue
+    }
+    _chk=${RB%"$NL"}
+    st_read "$_x" || {
+      st_bad "$_x: missing, a link, or not a regular file"
+      continue
+    }
+    _want=$RB
+    # shellcheck disable=SC2086  # KIND PATH [FOLDER...]: words free of blanks and globs
+    set -- $_chk
+    PLANNED=
+    case ${1:-}:$# in
+      source:2) _dir=$2 ;;
+      dest:[2-9] | dest:[1-9][0-9])
+        _dir=$(dir_of "$2")
+        _kind=$1
+        shift 2
+        for _p in "$@"; do
+          PLANNED=$PLANNED$_p$NL
+        done
+        set -- "$_kind"
+        ;;
+      *)
+        st_bad "$_x: the check line is not source DIR or dest PATH [FOLDER...]"
+        continue
+        ;;
+    esac
+    if judge_chain "$1" "$_dir" "$_fx"; then _got=ok; else _got="refused: $ERR"; fi
+    PLANNED=
+    if [ "$_want" = "$_got$NL" ]; then
+      st_ok "chain ${_c##*/}"
+    else
+      st_bad "$_x: the outcome is: $_got"
+    fi
+  done
+  set -f
+}
+
 self_test() {
   case $0 in
     */*) KIT=${0%/*} ;;
@@ -1686,6 +2119,8 @@ self_test() {
     fi
   done
   set -f
+  st_accounts
+  st_chains
   if [ "$ST_FAIL" -ne 0 ]; then
     say "self-test: $ST_FAIL of $ST_N checks failed"
     exit 1

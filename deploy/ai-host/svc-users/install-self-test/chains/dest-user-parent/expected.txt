@@ -1,0 +1,1 @@
+refused: /var/lib/ataniq-home is owned by 990, not by root

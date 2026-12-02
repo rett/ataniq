@@ -1,0 +1,4 @@
+/ dir 0 755
+/var dir 0 755
+/var/lib dir 0 755
+/var/lib/ataniq-home dir 990 700

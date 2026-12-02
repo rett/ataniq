@@ -9,7 +9,10 @@ package tests
 // go/parser and never import them.
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"go/ast"
@@ -241,6 +244,10 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
 	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
 	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
+	t.Run("AccountCasesPass", svcInstallAccountCases)
+	t.Run("AccountsReadOnce", svcInstallAccountsReadOnce)
+	t.Run("ChainCasesPass", svcInstallChainCases)
+	t.Run("WritingPhasesCheckChains", svcInstallWritingPhasesCheckChains)
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
 	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
@@ -252,10 +259,13 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("DryRefusesBadArguments", svcInstallDryRefusesBadArguments)
 	t.Run("DevTrustPhaseRefused", svcInstallDevTrustRefused)
 	t.Run("InstanceFileChecks", svcInstallInstanceFileChecks)
+	t.Run("HomeKeyGrammar", svcInstallHomeKeyGrammar)
+	t.Run("RejectedValueNeverPrinted", svcInstallRejectedValueNeverPrinted)
+	t.Run("PrepareGoldenInputsPass", svcInstallPrepareGoldenInputsPass)
 	t.Run("ProjectsFileChecks", svcInstallProjectsFileChecks)
 	t.Run("TrustPhaseChecksManifest", svcInstallTrustManifest)
 	t.Run("RunRefusedUnlessRoot", svcInstallRunRefusedUnlessRoot)
-	t.Run("RunRefusesUntrustedFiles", svcInstallRunRefusesUntrusted)
+	t.Run("RunRefusesUntrusted", svcInstallRunRefusesUntrusted)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("AgentRule", svcInstallAgentRule)
 	t.Run("LeadRuleOnTheScratchMachine", svcInstallLeadRule)
@@ -823,7 +833,7 @@ func svcInstallSelfTestPasses(t *testing.T) {
 		t.Fatalf("--self-test: exit %d\n%s", code, out)
 	}
 	n, _ := strconv.Atoi(m[1])
-	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases); n < min {
+	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases) + len(svcInstallAccountPass) + len(svcInstallAccountRefused) + len(svcInstallChainPass) + len(svcInstallChainRefused); n < min {
 		t.Errorf("the self-test made %d checks, want at least %d", n, min)
 	}
 	for _, w := range []string{"self-test: ok names release (MODE release)", "self-test: ok names dev (MODE devlaunch)"} {
@@ -848,6 +858,486 @@ func svcInstallSelfTestRefusesRoot(t *testing.T) {
 		if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") {
 			t.Errorf("as root: exit %d\n%s", code, out)
 		}
+	}
+}
+
+// svcInstallAccountPass are the account cases that pass, with their outcome;
+// svcInstallAccountRefused the ones the judges refuse, with the words their
+// text must hold. Together they are exactly the folders of
+// install-self-test/accounts/.
+var svcInstallAccountPass = map[string]string{
+	"absent":             "state do",
+	"clean":              "state already",
+	"clean-daemon":       "state already",
+	"group-absent":       "state do",
+	"group-clean":        "state already",
+	"desk-group-members": "state already",
+}
+
+var svcInstallAccountRefused = map[string]string{
+	"group-without-account": "without its account",
+	"shared-uid":            "user number 990",
+	"uid-zero":              "user number 0",
+	"dynamic-uid":           "61184 to 65519",
+	"shared-gid":            "group number",
+	"other-primary":         "primary group",
+	"own-group-member":      "lists sample-login",
+	"twice":                 "more than once",
+	"login-shell":           "login shell",
+	"wrong-groups":          "in the groups",
+	"group-extra-member":    "lists sample-login",
+	"group-shared-gid":      "group number",
+	"group-gid-zero":        "group number 0",
+}
+
+// The self-test judges the nineteen account cases of install-self-test/
+// accounts/, each by name, and the folder holds those and no other: the
+// finding that an account sharing its user number with another was accepted
+// as already there.
+func svcInstallAccountCases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcInstallSelfTest, "accounts")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range ents {
+		have = append(have, e.Name())
+	}
+	var want []string
+	for c := range svcInstallAccountPass {
+		want = append(want, c)
+	}
+	for c := range svcInstallAccountRefused {
+		want = append(want, c)
+	}
+	sort.Strings(want)
+	if !slices.Equal(have, want) || len(want) != 19 {
+		t.Fatalf("the account cases are %q, want the nineteen %q", have, want)
+	}
+	out, code := svcInstallRun(t, "--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	n := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "self-test: ok account ") {
+			n++
+		}
+	}
+	if n != 19 {
+		t.Errorf("%d account lines, want 19", n)
+	}
+	for _, c := range want {
+		if !slices.Contains(lines, "self-test: ok account "+c) {
+			t.Errorf("the self-test does not say it judged the account case %s", c)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, c, "expected.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimSuffix(string(data), "\n")
+		if outcome, ok := svcInstallAccountPass[c]; ok {
+			if text != outcome {
+				t.Errorf("%s: expected.txt is %q, want %q", c, text, outcome)
+			}
+		} else if !strings.HasPrefix(text, "refused: ") || strings.Contains(text, "\n") || !strings.Contains(text, svcInstallAccountRefused[c]) {
+			t.Errorf("%s: expected.txt is %q, want a refusal that holds %q", c, text, svcInstallAccountRefused[c])
+		}
+	}
+}
+
+// getent runs in one place, host_db, which --run's plan calls once and --dry
+// and --self-test never; the judges and the functions that call them read the
+// two databases and nothing of the host.
+func svcInstallAccountsReadOnce(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lexed, _ := svcInstallLex(string(data))
+	ran := false
+	for _, c := range svcInstallCommands(lexed) {
+		if c[1] == "getent" {
+			ran = true
+			if c[0] != "host_db" {
+				t.Errorf("getent runs in %s, not in host_db", c[0])
+			}
+		}
+	}
+	if !ran {
+		t.Error("the command scan did not see getent")
+	}
+	for _, f := range []string{"host_db"} {
+		body := svcInstallFunc(t, f)
+		if !strings.Contains(body, "getent passwd") || !strings.Contains(body, "getent group") {
+			t.Errorf("%s does not read both databases:\n%s", f, body)
+		}
+	}
+	// host_db is called from build_plan only, once, on the line that tests RUN.
+	calls := 0
+	for _, c := range svcInstallCommands(lexed) {
+		if c[1] == "host_db" {
+			calls++
+			if c[0] != "build_plan" {
+				t.Errorf("%s calls host_db", c[0])
+			}
+		}
+	}
+	if calls != 1 {
+		t.Errorf("host_db is called %d times, want once", calls)
+	}
+	if !strings.Contains(svcInstallFunc(t, "build_plan"), "\n  "+`[ "$RUN" = 0 ] || host_db`+"\n") {
+		t.Error(`build_plan does not call host_db on the line [ "$RUN" = 0 ] || host_db`)
+	}
+	for _, f := range []string{"judge_account", "judge_group", "state_account", "state_group", "need_accounts", "need_ids", "pw_ids", "judge_answer", "prog_account", "prog_group", "prog_db"} {
+		body := svcInstallFunc(t, f)
+		for _, l := range strings.Split(body, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "#") {
+				continue
+			}
+			for _, bad := range []string{"getent", "stat "} {
+				if strings.Contains(l, bad) {
+					t.Errorf("%s, which reads the databases only, names %s: %s", f, bad, l)
+				}
+			}
+		}
+	}
+	for _, f := range []string{"dry_main", "self_test", "st_accounts"} {
+		if strings.Contains(svcInstallFunc(t, f), "host_db") {
+			t.Errorf("%s calls host_db", f)
+		}
+	}
+}
+
+// svcInstallChainPass are the chain cases that pass; svcInstallChainRefused
+// the ones the judge refuses, with the words their text must hold. Together
+// they are exactly the folders of install-self-test/chains/.
+var svcInstallChainPass = []string{"source-clean", "dest-clean", "dest-planned-parent", "dest-missing-planned"}
+
+var svcInstallChainRefused = map[string]string{
+	"source-writable-ancestor": "/srv",
+	"source-user-ancestor":     "/srv",
+	"source-link-ancestor":     "/srv is a link",
+	"source-sticky-tmp":        "/tmp",
+	"source-folder-writable":   "/srv/kit",
+	"source-missing":           "/srv/kit is missing",
+	"dest-writable-lib":        "/usr/lib/ataniq",
+	"dest-writable-ancestor":   "/usr",
+	"dest-link-ancestor":       "/etc/systemd is a link",
+	"dest-file-ancestor":       "/etc/ataniq is not a folder",
+	"dest-user-parent":         "/var/lib/ataniq-home",
+	"dest-missing-unplanned":   "run phase base first",
+	"facts-off-path":           "do not follow the path",
+}
+
+// The self-test judges the seventeen folder-chain cases of install-self-test/
+// chains/, each by name, and the folder holds those and no other: a writable
+// folder above an input or a destination, a link, a user's folder and the
+// sticky /tmp are refused, a folder an earlier step plans passes.
+func svcInstallChainCases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcInstallSelfTest, "chains")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range ents {
+		have = append(have, e.Name())
+	}
+	want := slices.Clone(svcInstallChainPass)
+	for c := range svcInstallChainRefused {
+		want = append(want, c)
+	}
+	sort.Strings(want)
+	if !slices.Equal(have, want) || len(want) != 17 {
+		t.Fatalf("the chain cases are %q, want the seventeen %q", have, want)
+	}
+	out, code := svcInstallRun(t, "--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	n := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "self-test: ok chain ") {
+			n++
+		}
+	}
+	if n != 17 {
+		t.Errorf("%d chain lines, want 17", n)
+	}
+	for _, c := range want {
+		if !slices.Contains(lines, "self-test: ok chain "+c) {
+			t.Errorf("the self-test does not say it judged the chain case %s", c)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, c, "expected.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimSuffix(string(data), "\n")
+		if slices.Contains(svcInstallChainPass, c) {
+			if text != "ok" {
+				t.Errorf("%s: expected.txt is %q, want ok", c, text)
+			}
+		} else if !strings.HasPrefix(text, "refused: ") || strings.Contains(text, "\n") || !strings.Contains(text, svcInstallChainRefused[c]) {
+			t.Errorf("%s: expected.txt is %q, want a refusal that holds %q", c, text, svcInstallChainRefused[c])
+		}
+	}
+}
+
+// svcInstallCommandsIn returns the command words of the script's function, in
+// order.
+func svcInstallCommandsIn(t *testing.T, fn string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lexed, _ := svcInstallLex(string(data))
+	var out []string
+	for _, c := range svcInstallCommands(lexed) {
+		if c[0] == fn {
+			out = append(out, c[1])
+		}
+	}
+	return out
+}
+
+// Every writing step checks the whole chain of folders above its destination,
+// phase trust checks the trust root's chain again before its first
+// executable, an input of --run is checked through its whole chain after the
+// file itself, and chain_facts is the one new place that reads a path's owner
+// and mode.
+func svcInstallWritingPhasesCheckChains(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "parent_ok") {
+		t.Error("the script still names parent_ok, which checked the parent folder only")
+	}
+	for _, f := range []string{"state_folder", "state_file", "state_exe", "state_tmpfiles"} {
+		if !slices.Contains(svcInstallCommandsIn(t, f), "dest_chain") {
+			t.Errorf("%s does not call dest_chain", f)
+		}
+	}
+	for _, f := range []string{"trust_dir", "dest_chain"} {
+		cmds := svcInstallCommandsIn(t, f)
+		if !slices.Contains(cmds, "chain_facts") || !slices.Contains(cmds, "judge_chain") {
+			t.Errorf("%s does not walk the chain: %q", f, cmds)
+		}
+	}
+	in := svcInstallCommandsIn(t, "trust_input")
+	if tf, ab := slices.Index(in, "trust_file"), slices.Index(in, "abs_of"); tf < 0 || ab < 0 || tf > ab || !slices.Contains(in, "trust_dir") {
+		t.Errorf("trust_input does not call trust_file, then abs_of, then trust_dir: %q", in)
+	}
+	plan := svcInstallFunc(t, "plan_trust")
+	trav := strings.Index(plan, `traverse 'the launcher and the holder walk it' "$N_LIB_DIR" 1`)
+	if exe := strings.Index(plan, "state_exe"); trav < 0 || exe < 0 || trav > exe {
+		t.Errorf("plan_trust does not traverse the trust root before its first state_exe:\n%s", plan)
+	}
+	// The functions that call stat: the ones that did before the chains, and
+	// chain_facts for the chain of a folder; trust_dir no longer does.
+	before := []string{"read_text", "trust_file", "mode_of", "host_rules", "traverse", "folder_is", "state_file", "state_exe", "st_cmp"}
+	data2, _ := svcInstallLex(string(data))
+	seen := map[string]bool{}
+	for _, c := range svcInstallCommands(data2) {
+		if c[1] != "stat" {
+			continue
+		}
+		seen[c[0]] = true
+		if c[0] != "chain_facts" && !slices.Contains(before, c[0]) {
+			t.Errorf("%s calls stat; only chain_facts is new", c[0])
+		}
+	}
+	if !seen["chain_facts"] || seen["trust_dir"] {
+		t.Errorf("stat is called in %v: chain_facts must call it and trust_dir not", seen)
+	}
+	// --dry of the trust phase prints the traverse step between the manifest
+	// and the executables, and the digests file last.
+	names := svcInstallNames(t, "release.names")
+	_, _, release := svcInstallInputs(t, svcInstallValues(t, "release.names"))
+	out := svcInstallDry(t, names, "--phase", "trust", "--release", release)
+	want := []string{"trust.manifest", "trust.traverse"}
+	for _, n := range svcInstallExes {
+		want = append(want, "trust.exe."+n)
+	}
+	want = append(want, "trust.file.digests")
+	p := svcInstallParse(t, out)
+	if !slices.Equal(p.ids(), want) {
+		t.Errorf("the trust plan's steps are %q, want %q", p.ids(), want)
+	}
+	if p.steps[1].target != "folders" || !strings.Contains(strings.Join(p.steps[1].lines, "\n"), "/usr/lib/ataniq") {
+		t.Errorf("trust.traverse is %+v", p.steps[1])
+	}
+}
+
+// svcInstallHomeKeyOK is the grammar of the home key as the launcher applies it,
+// built from Go's own decoder: "ssh-ed25519 " and the text, with no comment,
+// which strict standard base64 decodes to the 51 bytes of an ssh-ed25519 public
+// key blob (the 19-byte header and 32 key bytes).
+func svcInstallHomeKeyOK(v string) bool {
+	text, ok := strings.CutPrefix(v, "ssh-ed25519 ")
+	if !ok {
+		return false
+	}
+	blob, err := base64.StdEncoding.Strict().DecodeString(text)
+	return err == nil && len(blob) == 51 && bytes.HasPrefix(blob, svcInstallKeyHeader(0x20))
+}
+
+// svcInstallKeyHeader is the blob header of an ssh-ed25519 key: the string
+// "ssh-ed25519" and the length of the key bytes, here n.
+func svcInstallKeyHeader(n byte) []byte {
+	h := binary.BigEndian.AppendUint32(nil, 11)
+	h = append(h, "ssh-ed25519"...)
+	return binary.BigEndian.AppendUint32(h, uint32(n))
+}
+
+// The home key of the instance file is checked in the form the launcher takes:
+// each value below is accepted by --dry exactly when Go's strict base64 reads
+// it as the 51-byte blob of an ssh-ed25519 key and no comment follows.
+func svcInstallHomeKeyGrammar(t *testing.T) {
+	sample := make([]byte, 32)
+	for i := range sample {
+		sample[i] = byte(i)
+	}
+	ff := bytes.Repeat([]byte{0xff}, 32)
+	enc := func(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+	blob := func(key []byte) []byte { return append(svcInstallKeyHeader(0x20), key...) }
+	valid := enc(blob(sample))
+	validFF := enc(blob(ff))
+	golden, err := os.ReadFile(filepath.Join(root(t), "qualification/devlaunch/prepare-self-test/golden/full/0123456789abcdef.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goldenKey := ""
+	for _, l := range strings.Split(string(golden), "\n") {
+		if v, ok := strings.CutPrefix(l, "home-key ssh-ed25519 "); ok {
+			goldenKey = v
+		}
+	}
+	if goldenKey == "" {
+		t.Fatal("the prepare golden has no home-key line")
+	}
+	blob0x21 := append(svcInstallKeyHeader(0x21), sample...)
+	cases := []struct{ name, value string }{
+		{"sample bytes 0x00 to 0x1f", "ssh-ed25519 " + valid},
+		{"all 0xff", "ssh-ed25519 " + validFF},
+		{"the prepare golden's", "ssh-ed25519 " + goldenKey},
+		{"with a comment", "ssh-ed25519 " + valid + " sample@example"},
+		{"with a trailing blank and comment", "ssh-ed25519 " + valid + " "},
+		{"padded (50 bytes)", "ssh-ed25519 " + enc(blob(sample)[:50])},
+		{"one character short", "ssh-ed25519 " + valid[:67]},
+		{"one character long", "ssh-ed25519 " + valid + "A"},
+		{"ssh-rsa", "ssh-rsa " + valid},
+		{"header length byte 0x21", "ssh-ed25519 " + enc(blob0x21)},
+		{"base64url characters", "ssh-ed25519 " + strings.NewReplacer("+", "-", "/", "_").Replace(validFF)},
+		{"two blanks", "ssh-ed25519  " + valid},
+		{"a PEM header", "-----BEGIN PUBLIC KEY-----"},
+		{"another type, same blob", "ssh-ed25519-cert " + valid},
+	}
+	if !svcInstallHomeKeyOK(cases[0].value) || !svcInstallHomeKeyOK(cases[1].value) || !svcInstallHomeKeyOK(cases[2].value) {
+		t.Fatal("the test's own grammar rejects a valid key")
+	}
+	dir := t.TempDir()
+	for i, c := range cases {
+		p := filepath.Join(dir, fmt.Sprintf("i%d.conf", i))
+		text := strings.Replace(svcInstallGoodInstance, "home-key ssh-ed25519 "+svcInstallSampleKey, "home-key "+c.value, 1)
+		svcInstallWrite(t, p, text)
+		out, code := svcInstallFilesDry(t, "--instance-file", p)
+		want := svcInstallHomeKeyOK(c.value)
+		if want && (code != 0 || svcInstallParse(t, out).files()["/etc/ataniq/launcher/instances/"+svcUsersInst+".conf"] != text) {
+			t.Errorf("%s: a valid key was refused: exit %d\n%s", c.name, code, out)
+		}
+		if !want && (code != 2 || strings.Contains(out, "step ") || !strings.Contains(out, "the instance file: line 4: ") || !strings.Contains(out, "home-key")) {
+			t.Errorf("%s: an invalid key was accepted or refused in other words: exit %d\n%s", c.name, code, out)
+		}
+	}
+}
+
+// A refusal of the instance file or the projects file names a line, a key of
+// the closed list or a rule, and never a byte of the file: a marker put in
+// every place a value or a key can be is not in any output, and no plan is
+// printed.
+func svcInstallRejectedValueNeverPrinted(t *testing.T) {
+	const marker = "QXSENTINEL"
+	replace := func(old, new string) string { return strings.Replace(svcInstallGoodInstance, old, new, 1) }
+	dir := t.TempDir()
+	instances := map[string]string{
+		"home-key":           replace(svcInstallSampleKey, marker+"-sample"),
+		"home-key comment":   replace(svcInstallSampleKey+"\n", svcInstallSampleKey+" "+marker+"\n"),
+		"incarnation":        replace("incarnation 00112233445566778899aabbccddeeff", "incarnation "+marker),
+		"log-id":             replace("log-id "+svcInstallLogID, "log-id "+marker),
+		"daemon-uid":         replace("daemon-uid 989", "daemon-uid "+marker),
+		"daemon-gid":         replace("daemon-gid 989", "daemon-gid "+marker),
+		"daemon-cgroup":      replace("/system.slice/ataniqd.service", "/system.slice/"+marker+".service"),
+		"authority":          replace("authority 0123456789abcdef0011", "authority 0123456789abcdef"+marker),
+		"a key":              svcInstallGoodInstance + marker + "KEY 1\n",
+		"a line without one": svcInstallGoodInstance + marker + "\n",
+		"a trailing blank":   replace("log-id "+svcInstallLogID, "log-id "+marker+" "),
+		"a leading blank":    replace("log-id "+svcInstallLogID, "log-id  "+marker),
+		"a doubled key":      svcInstallGoodInstance + "log-id " + marker + "\n",
+		"a byte 0x80":        replace("log-id "+svcInstallLogID, "log-id "+marker+"\x80"),
+	}
+	n := 0
+	for name, data := range instances {
+		n++
+		p := filepath.Join(dir, fmt.Sprintf("i%d.conf", n))
+		svcInstallWrite(t, p, data)
+		out, code := svcInstallFilesDry(t, "--instance-file", p)
+		if code != 2 || strings.Contains(out, "step ") || strings.Contains(out, marker) || !strings.Contains(out, "the instance file: ") {
+			t.Errorf("instance file, %s: exit %d\n%s", name, code, out)
+		}
+	}
+	line := strings.Split(svcInstallGoodProjects, "\n")[1]
+	projects := map[string]string{
+		"holder":                strings.Replace(line, "holder=ataniq-h01:988:988", "holder="+marker, 1),
+		"holder name":           strings.Replace(line, "holder=ataniq-h01", "holder="+marker, 1),
+		"holder ids":            strings.Replace(line, "ataniq-h01:988:988", "ataniq-h01:"+marker+":988", 1),
+		"workload":              strings.Replace(line, "workload=ataniq-w01:987:987", "workload="+marker, 1),
+		"workload name":         strings.Replace(line, "workload=ataniq-w01", "workload="+marker, 1),
+		"workload ids":          strings.Replace(line, "ataniq-w01:987:987", "ataniq-w01:987:"+marker, 1),
+		"a member in a project": strings.Replace(line, "workspace=/srv/sample", marker+"=/srv/sample", 1),
+		"the number":            strings.Replace(strings.Replace(line, "h01", "h"+marker, 1), "w01", "w"+marker, 1),
+	}
+	for name, l := range projects {
+		n++
+		p := filepath.Join(dir, fmt.Sprintf("p%d", n))
+		svcInstallWrite(t, p, "# projects\n"+l+"\n")
+		out, code := svcInstallFilesDry(t, "--projects-file", p)
+		if code != 2 || strings.Contains(out, "step ") || strings.Contains(out, marker) || !strings.Contains(out, "the projects file: ") {
+			t.Errorf("projects file, %s: exit %d\n%s", name, code, out)
+		}
+	}
+}
+
+// The dev configuration kit's rendered instance and projects files pass the
+// kit's checks with the dev names, and the plan's two file blocks are their
+// bytes.
+func svcInstallPrepareGoldenInputsPass(t *testing.T) {
+	const inst = "0123456789abcdef"
+	golden := filepath.Join(root(t), "qualification/devlaunch/prepare-self-test/golden/full")
+	conf, err := os.ReadFile(filepath.Join(golden, inst+".conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := os.ReadFile(filepath.Join(golden, "projects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	confPath, projectsPath := filepath.Join(dir, inst+".conf"), filepath.Join(dir, "projects")
+	svcInstallWrite(t, confPath, string(conf))
+	svcInstallWrite(t, projectsPath, string(projects))
+	v := svcInstallValues(t, "dev.names")
+	out := svcInstallDry(t, svcInstallNames(t, "dev.names"), "--phase", "files", "--instance", inst, "--instance-file", confPath, "--projects-file", projectsPath)
+	files := svcInstallParse(t, out).files()
+	if files[v["LAUNCHER_INSTANCES"]+"/"+inst+".conf"] != string(conf) || files[v["LAUNCHER_PROJECTS"]] != string(projects) {
+		t.Errorf("the plan's file blocks are not the golden files:\n%s", out)
 	}
 }
 
@@ -904,6 +1394,12 @@ func svcInstallSelfTestCatchesDrift(t *testing.T) {
 		}},
 		{"expected.txt", "names-bad/crlf/expected.txt", func(p string) error {
 			return os.WriteFile(p, []byte("install.sh: refused: names file: something else\n"), 0o644)
+		}},
+		{"account expected.txt", "accounts/shared-uid/expected.txt", func(p string) error {
+			return os.WriteFile(p, []byte("state already\n"), 0o644)
+		}},
+		{"chain expected.txt", "chains/dest-writable-lib/expected.txt", func(p string) error {
+			return os.WriteFile(p, []byte("ok\n"), 0o644)
 		}},
 	} {
 		script := svcInstallCopyKit(t)
@@ -1362,10 +1858,16 @@ func svcInstallRelease(t *testing.T, dir string) string {
 }
 
 const (
+	// svcInstallLogID is a sample log id: 32 lower-case hex digits.
+	svcInstallLogID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	// svcInstallSampleKey is the base64 of an ssh-ed25519 public key blob of
+	// the sample bytes 0x00 to 0x1f.
+	svcInstallSampleKey = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+
 	svcInstallGoodInstance = "authority 0123456789abcdef0011223344556677889900aabbccddeeff00112233445566\n" +
 		"incarnation 00112233445566778899aabbccddeeff\n" +
-		"log-id 1\n" +
-		"home-key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleKeyTextOnlyForTheTestsXXXXXXXXXXXX\n" +
+		"log-id " + svcInstallLogID + "\n" +
+		"home-key ssh-ed25519 " + svcInstallSampleKey + "\n" +
 		"daemon-uid 989\n" +
 		"daemon-gid 989\n" +
 		"daemon-cgroup /system.slice/ataniqd.service\n"
@@ -1481,7 +1983,7 @@ func svcInstallDryPrintsEveryStep(t *testing.T) {
 			}
 			var want [][3]string
 			if phase == "trust" {
-				want = append(want, [3]string{"trust.manifest", release + "/MANIFEST", ""})
+				want = append(want, [3]string{"trust.manifest", release + "/MANIFEST", ""}, [3]string{"trust.traverse", "folders", ""})
 				for _, n := range svcInstallExes {
 					want = append(want, [3]string{"trust.exe." + n, v["LIB_DIR"] + "/" + n,
 						"install -o root -g root -m 0755 " + release + "/" + n + " " + v["LIB_DIR"] + "/" + n})
@@ -1665,19 +2167,38 @@ func svcInstallInstanceFileChecks(t *testing.T) {
 	}
 	replace := func(old, new string) string { return strings.Replace(svcInstallGoodInstance, old, new, 1) }
 	cases := map[string]string{
-		"missing key":         replace("log-id 1\n", ""),
+		"missing key":         replace("log-id "+svcInstallLogID+"\n", ""),
 		"unknown key":         svcInstallGoodInstance + "extra 1\n",
-		"doubled key":         svcInstallGoodInstance + "log-id 2\n",
+		"doubled key":         svcInstallGoodInstance + "log-id " + svcInstallLogID + "\n",
 		"other authority":     replace("authority 0123456789abcdef", "authority fedcba9876543210"),
 		"short authority":     replace("ff00112233445566\n", "ff\n"),
 		"other cgroup":        replace("/system.slice/ataniqd.service", "/system.slice/other.service"),
 		"empty":               "",
 		"no final LF":         strings.TrimSuffix(svcInstallGoodInstance, "\n"),
-		"CR":                  replace("log-id 1\n", "log-id 1\r\n"),
-		"NUL":                 replace("log-id 1", "log-id \x001"),
+		"CR":                  replace("log-id "+svcInstallLogID+"\n", "log-id "+svcInstallLogID+"\r\n"),
+		"NUL":                 replace("log-id a", "log-id \x00"),
 		"line without blank":  svcInstallGoodInstance + "lonely\n",
 		"larger than 64 KiB":  svcInstallGoodInstance + "#" + strings.Repeat("x", 65536) + "\n",
-		"empty line in place": replace("log-id 1\n", "log-id 1\n\n"),
+		"empty line in place": replace("log-id "+svcInstallLogID+"\n", "log-id "+svcInstallLogID+"\n\n"),
+
+		"home-key not ssh-ed25519":    replace("home-key ssh-ed25519 ", "home-key ssh-rsa "),
+		"home-key with a comment":     replace(svcInstallSampleKey+"\n", svcInstallSampleKey+" a comment\n"),
+		"home-key short":              replace(svcInstallSampleKey+"\n", svcInstallSampleKey[:67]+"\n"),
+		"incarnation short":           replace("incarnation 00112233445566778899aabbccddeeff", "incarnation 00112233445566778899aabbccddee"),
+		"incarnation upper case":      replace("incarnation 00112233445566778899aabbccddeeff", "incarnation 00112233445566778899AABBCCDDEEFF"),
+		"log-id of 1":                 replace("log-id "+svcInstallLogID, "log-id 1"),
+		"log-id of 33 digits":         replace("log-id "+svcInstallLogID, "log-id "+svcInstallLogID+"0"),
+		"daemon-uid 0":                replace("daemon-uid 989", "daemon-uid 0"),
+		"daemon-uid with a leading 0": replace("daemon-uid 989", "daemon-uid 0989"),
+		"daemon-uid dynamic":          replace("daemon-uid 989", "daemon-uid 61200"),
+		"daemon-uid too large":        replace("daemon-uid 989", "daemon-uid 2147483648"),
+		"daemon-uid not a number":     replace("daemon-uid 989", "daemon-uid nine"),
+		"daemon-gid not a number":     replace("daemon-gid 989", "daemon-gid 9x9"),
+		"trailing blank":              replace("daemon-gid 989\n", "daemon-gid 989 \n"),
+		"leading blank":               replace("daemon-gid 989\n", "daemon-gid  989\n"),
+		"empty value":                 replace("daemon-gid 989\n", "daemon-gid \n"),
+		"byte 0x80":                   replace("daemon-gid 989\n", "daemon-gid 989\x80\n"),
+		"a tab":                       replace("daemon-gid 989\n", "daemon-gid\t989\n"),
 	}
 	for name, data := range cases {
 		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
@@ -1859,7 +2380,7 @@ func svcInstallRunRefusesUntrusted(t *testing.T) {
 	}
 	// No getent, stat of a host path or mktemp in what runs before the
 	// other inputs' trust: the trust functions and the names reader.
-	for _, f := range []string{"trust_dir", "trust_file", "trust_input", "trust_other_inputs", "load_names", "read_text", "rd", "dir_of"} {
+	for _, f := range []string{"trust_dir", "trust_file", "trust_input", "trust_other_inputs", "load_names", "read_text", "rd", "dir_of", "chain_facts", "judge_chain", "abs_of"} {
 		body := svcInstallFunc(t, f)
 		for _, bad := range []string{"getent", "mktemp", "host_rules", "/tmp", "/proc"} {
 			if strings.Contains(body, bad) {
@@ -2173,8 +2694,8 @@ func svcInstallSource(t *testing.T) {
 		}
 	}
 	builtins := map[string]bool{"[": true, ":": true, "set": true, "shift": true, "exit": true, "return": true, "trap": true,
-		"umask": true, "export": true, "command": true, "break": true, "continue": true, "printf": true}
-	programs := map[string]string{"awk": "", "cat": "", "stat": "", "sha256sum": "", "getent": "", "mktemp": "",
+		"umask": true, "export": true, "command": true, "break": true, "continue": true, "printf": true, "pwd": true}
+	programs := map[string]string{"awk": "", "cat": "", "stat": "", "sha256sum": "", "getent": "host_db", "mktemp": "",
 		"id": "my_uid", "rm": "cleanup", "groupadd": "dispatch", "useradd": "dispatch", "install": "dispatch",
 		"systemd-tmpfiles": "dispatch", "sysctl": "dispatch"}
 	seen := map[string]bool{}
