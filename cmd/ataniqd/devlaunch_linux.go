@@ -357,6 +357,8 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	}
 	starter.root = dev.DeskName().Principal
 	mc.Starts = port
+	// No key of the run may be listed in the production pins file (dev 4.2).
+	mc.KeyCheck = func(ids []string) error { return hostlayout.CheckPins(os.DirFS(devManagedRoot), ids) }
 	// The drive's recheck (a) and (b) of the root desk's grant is the
 	// request's recheck again, of the plan the grant carries.
 	mc.RootRecheck = func(_ context.Context, g leaddaemon.StartGrant) error {

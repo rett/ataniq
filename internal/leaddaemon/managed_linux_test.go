@@ -3,6 +3,8 @@ package leaddaemon
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -164,6 +166,59 @@ func (w *mrWitness) called() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.calls
+}
+
+// mrKeyID is the production pins file's form of a 64-hex pin, computed here
+// apart from the daemon's own mapping.
+func mrKeyID(t *testing.T, pin string) string {
+	t.Helper()
+	b, err := hex.DecodeString(pin)
+	if err != nil || len(b) != 32 {
+		t.Fatalf("pin %q: %v", pin, err)
+	}
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(b)
+}
+
+// mrKeyCheck records the key IDs it is asked about and refuses those in
+// refuse, as the production pins check does.
+type mrKeyCheck struct {
+	mu     sync.Mutex
+	asked  [][]string
+	refuse map[string]bool
+}
+
+func (k *mrKeyCheck) check(ids []string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.asked = append(k.asked, slices.Clone(ids))
+	for _, id := range ids {
+		if k.refuse[id] {
+			return errors.New("hostlayout: refused: production-host: production-pins: " + id)
+		}
+	}
+	return nil
+}
+
+func TestSeatPinKeyID(t *testing.T) {
+	t.Run("Vectors", func(t *testing.T) {
+		for pin, want := range map[string]string{
+			strings.Repeat("0", 64): "SHA256:" + strings.Repeat("A", 43),
+			strings.Repeat("f", 64): "SHA256:" + strings.Repeat("/", 42) + "8",
+			"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f": "SHA256:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+		} {
+			if got, err := seatPinKeyID(pin); err != nil || got != want {
+				t.Fatalf("seatPinKeyID(%s) = %q, %v, want %q", pin, got, err, want)
+			}
+		}
+	})
+	t.Run("MalformedRefused", func(t *testing.T) {
+		for _, pin := range []string{strings.Repeat("A", 64), strings.Repeat("0", 63), strings.Repeat("0", 65),
+			strings.Repeat("0", 63) + "g", ""} {
+			if got, err := seatPinKeyID(pin); err == nil || got != "" {
+				t.Fatalf("seatPinKeyID(%q) = %q, %v", pin, got, err)
+			}
+		}
+	})
 }
 
 func TestManagedStartup(t *testing.T) {
@@ -760,6 +815,37 @@ func TestManagedStartup(t *testing.T) {
 		}
 		if !strings.Contains(x.log.String(), "desk: off: the service accounts could not all be read") {
 			t.Fatalf("log:\n%s", x.log)
+		}
+	})
+
+	t.Run("KeyCheckSeesTheSeatPinsAndTheGateKey", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		k := &mrKeyCheck{}
+		x.cfg.KeyCheck = k.check
+		x.start()
+		if x.gate.served != 1 {
+			t.Fatalf("gate served %d times\nlog:\n%s", x.gate.served, x.log)
+		}
+		want := []string{mrKeyID(t, x.gate.l.Identity.Fingerprint()), mrKeyID(t, mrSeatPin)}
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if len(k.asked) != 1 || !slices.Equal(k.asked[0], want) {
+			t.Fatalf("the key check was asked %v, want %v", k.asked, want)
+		}
+	})
+
+	t.Run("KeyCheckRefusalLeavesTheSeatOff", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		k := &mrKeyCheck{refuse: map[string]bool{mrKeyID(t, mrSeatPin): true}}
+		x.cfg.KeyCheck = k.check
+		m := x.start()
+		if x.gate.served != 0 || m.cards.Load() != nil || m.admin != nil || m.adminL != nil || m.keys != nil {
+			t.Fatalf("gate %d, cards %v, admin %v, admin socket %v", x.gate.served, m.cards.Load() != nil, m.admin != nil, m.adminL != nil)
+		}
+		if log := x.log.String(); !strings.Contains(log, "seat gate: off:") || !strings.Contains(log, "production-host") {
+			t.Fatalf("log:\n%s", log)
 		}
 	})
 

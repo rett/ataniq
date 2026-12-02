@@ -137,6 +137,14 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 	if err != nil {
 		return err
 	}
+	// The dev build's key check: no production key is the home's, the
+	// witness's or this instance's (dev 4.2).
+	if mc.KeyCheck != nil {
+		ids := []string{homegate.KeyID(c.Home.PublicKey), homegate.KeyID(c.Witness.PublicKey), homegate.KeyID(view.PublicKey)}
+		if err := mc.KeyCheck(ids); err != nil {
+			return fmt.Errorf("managed: a key of the run: %w", err)
+		}
+	}
 	// The witness verifier of the config's pins: a pin it refuses (its error
 	// names the member, never the value) refuses the run.
 	witness, err := homewitness.New(homewitness.Pin{Key: c.Witness.PublicKey,

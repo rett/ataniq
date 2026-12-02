@@ -3,6 +3,8 @@ package leaddaemon
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -171,6 +173,11 @@ type ManagedConfig struct {
 	// an InstanceRun; without one every approval ends start-not-built.
 	InstanceRun string
 	DaemonGID   int
+	// KeyCheck is the dev build's check of keys, by their OpenSSH
+	// fingerprints, against the production pins file: nil in every release
+	// path. The command runs it on the home's, the witness's and the
+	// instance's keys at start; seatTrust on the gate's key and the seat pins.
+	KeyCheck func(keyIDs []string) error
 	// RootRecheck is the dev request's recheck of the root desk's grant, run
 	// at recheck (a) and (b): the dev build's, nil in the release path, where
 	// the root desk's recheck fails.
@@ -1055,10 +1062,12 @@ type seatTrustSource struct {
 // is none: no seat_gate in the configuration; a roster anchor on the host
 // (no roster replica exists yet, so the gate is off and neither the origin,
 // the root pin file nor the key list is read); an origin that is not
-// canonical; an identity that is damaged or partial (never replaced); or a key
-// list that does not open. The gate's identity is made once, the first time,
-// and its fingerprint logged so the seat can pin it. Pins that cannot be read
-// leave the gate off and the control on.
+// canonical; an identity that is damaged or partial (never replaced); a key
+// list that does not open; or, with a KeyCheck (the dev build), a gate key or
+// seat pin that it refuses or that does not map. The gate's identity is made
+// once, the first time, and its fingerprint logged so the seat can pin it.
+// Pins that cannot be read leave the gate off and the control on (with a
+// KeyCheck, only the gate key is then checked).
 func (m *managedDaemon) seatTrust() *seatTrustSource {
 	c := m.cfg
 	if c.Seat == nil {
@@ -1111,12 +1120,51 @@ func (m *managedDaemon) seatTrust() *seatTrustSource {
 		m.logf("seat gate: off: %s", SafeText(err.Error()))
 		pins = nil
 	}
+	if c.KeyCheck != nil {
+		// The dev build refuses a production gate key or seat pin (dev 4.2):
+		// the seat's trust source is then absent.
+		if err := seatKeysCheck(c.KeyCheck, append([]string{id.Fingerprint()}, pins...)); err != nil {
+			keys.Close()
+			m.keys = nil
+			m.logf("seat gate: off: %s", SafeText(err.Error()))
+			return nil
+		}
+	}
 	raw := make([][]byte, len(pins))
 	for i, p := range pins {
 		raw[i] = []byte(p)
 	}
 	return &seatTrustSource{auth: auth, keys: keys, id: id, pins: pins, pinned: pinnedIn(raw),
 		gate: ownerwire.Gate{Instance: id.Fingerprint(), Origin: origin, RPID: rpID}}
+}
+
+// seatPinKeyID is the production pins file's form of a seat pin or a gate
+// key's fingerprint: the same 32 SHA-256 bytes, written "SHA256:" and
+// unpadded standard base64. A pin that is not 64 lower-case hex is an error,
+// which names no value.
+func seatPinKeyID(pin string) (string, error) {
+	if !seatgate.ValidFingerprint(pin) {
+		return "", errors.New("a seat pin is not 64 lower-case hex digits")
+	}
+	b, err := hex.DecodeString(pin)
+	if err != nil {
+		return "", errors.New("a seat pin is not 64 lower-case hex digits")
+	}
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(b), nil
+}
+
+// seatKeysCheck asks check about the fingerprints, each in the production
+// pins file's form; a fingerprint that does not map refuses.
+func seatKeysCheck(check func(keyIDs []string) error, fingerprints []string) error {
+	ids := make([]string, 0, len(fingerprints))
+	for _, fp := range fingerprints {
+		k, err := seatPinKeyID(fp)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, k)
+	}
+	return check(ids)
 }
 
 // managedGateIdentity loads the gate's identity from dir, or makes it there
