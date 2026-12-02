@@ -1,0 +1,357 @@
+package viewwire
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/leadholder/wire"
+)
+
+// minPayload is the shortest payload the holder's frame layer takes for typ.
+func minPayload(t *testing.T, typ byte) int {
+	t.Helper()
+	for n := 0; n <= 64; n++ {
+		if wire.Write(io.Discard, wire.ToClient, typ, make([]byte, n)) == nil {
+			return n
+		}
+	}
+	t.Fatalf("no payload of up to 64 bytes for %s", wire.TypeName(typ))
+	return 0
+}
+
+// pattern is n bytes that are not all alike, so that a reordered or dropped
+// part shows: a block of a prime length, repeated.
+func pattern(n int, seed byte) []byte {
+	block := make([]byte, 4099)
+	for i := range block {
+		block[i] = byte(i*7) ^ seed ^ byte(i>>5)
+	}
+	b := make([]byte, n)
+	for off := 0; off < n; off += len(block) {
+		copy(b[off:], block)
+	}
+	return b
+}
+
+// stream joins lines into the bytes of a stream.
+func stream(lines ...[]byte) io.Reader {
+	var b bytes.Buffer
+	for _, l := range lines {
+		b.Write(l)
+		b.WriteByte('\n')
+	}
+	return &b
+}
+
+func mustFrame(t *testing.T, e *Encoder, typ byte, payload []byte) [][]byte {
+	t.Helper()
+	lines, err := e.Frame(typ, payload)
+	if err != nil {
+		t.Fatalf("encode %s of %d bytes: %v", wire.TypeName(typ), len(payload), err)
+	}
+	return lines
+}
+
+// goodLine is one well-formed line: a whole Output frame of 8 zero bytes.
+const goodLine = `{"protocol":"ataniq.client/2","frame":"view","seq":1,"type":"output","part":0,"last":true,"data":"AAAAAAAAAAA="}`
+
+func TestViewWire(t *testing.T) {
+	t.Run("RoundTripEveryType", func(t *testing.T) {
+		// The table is wire's holder-to-client set, with wire's names.
+		var want []byte
+		for b := 0; b < 256; b++ {
+			if !errors.Is(wire.Write(io.Discard, wire.ToClient, byte(b), nil), wire.ErrUnknownType) {
+				want = append(want, byte(b))
+			}
+		}
+		if len(want) != len(holderTypes) {
+			t.Fatalf("wire has %d holder-to-client types, the table %d", len(want), len(holderTypes))
+		}
+		for _, typ := range want {
+			name, ok := typeName(typ)
+			if !ok || name != wire.TypeName(typ) {
+				t.Errorf("type %q: name %q %v, wire's %q", typ, name, ok, wire.TypeName(typ))
+			}
+		}
+		var e Encoder
+		var lines [][]byte
+		var frames []wire.Frame
+		for i, typ := range want {
+			lo := minPayload(t, typ)
+			hi, _ := wire.Cap(typ)
+			for _, n := range []int{lo, lo + 13, hi} {
+				p := pattern(n, byte(i))
+				lines = append(lines, mustFrame(t, &e, typ, p)...)
+				frames = append(frames, wire.Frame{Type: typ, Payload: p})
+			}
+		}
+		r := NewReader(stream(lines...))
+		for i, want := range frames {
+			got, err := r.Next()
+			if err != nil {
+				t.Fatalf("frame %d (%s of %d bytes): %v", i, wire.TypeName(want.Type), len(want.Payload), err)
+			}
+			if got.Type != want.Type || !bytes.Equal(got.Payload, want.Payload) {
+				t.Fatalf("frame %d: %s of %d bytes, want %s of %d", i, wire.TypeName(got.Type), len(got.Payload), wire.TypeName(want.Type), len(want.Payload))
+			}
+		}
+		if _, err := r.Next(); err != io.EOF {
+			t.Fatalf("after the last frame: %v, want EOF", err)
+		}
+		// A type that is not holder-to-client is refused on encode.
+		for _, typ := range []byte{wire.TypeHello, wire.TypeInput, wire.TypePaste, wire.TypeResize, wire.TypeDetach, wire.TypeRequest, wire.TypeResponse, 'x'} {
+			if _, err := e.Frame(typ, []byte("{}")); !errors.Is(err, ErrLine) {
+				t.Errorf("encode %q: %v", typ, err)
+			}
+		}
+		// A payload over the cap of its type is refused on encode.
+		if _, err := e.Frame(wire.TypeOutput, make([]byte, wire.MaxHolderPayload+1)); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("an output over its cap: %v", err)
+		}
+	})
+
+	t.Run("SnapshotSplitsUnderLineCap", func(t *testing.T) {
+		p := pattern(wire.MaxSnapshotPayload, 0x5c)
+		var e Encoder
+		lines := mustFrame(t, &e, wire.TypeSnapshot, p)
+		if len(lines) < 2 {
+			t.Fatalf("%d lines", len(lines))
+		}
+		for i, l := range lines {
+			if len(l)+1 > clientapi.MaxResponseBytes || bytes.IndexByte(l, '\n') >= 0 {
+				t.Fatalf("line %d is %d bytes", i, len(l))
+			}
+		}
+		f, err := NewReader(stream(lines...)).Next()
+		if err != nil || f.Type != wire.TypeSnapshot || !bytes.Equal(f.Payload, p) {
+			t.Fatalf("reassembled %s of %d bytes, %v", wire.TypeName(f.Type), len(f.Payload), err)
+		}
+	})
+
+	t.Run("StrictLines", func(t *testing.T) {
+		if _, err := decodeLine([]byte(goodLine)); err != nil {
+			t.Fatalf("the good line: %v", err)
+		}
+		bad := map[string]string{
+			"Unknown":        strings.Replace(goodLine, `"data"`, `"x":1,"data"`, 1),
+			"Missing":        strings.Replace(goodLine, `"last":true,`, ``, 1),
+			"Repeated":       strings.Replace(goodLine, `"seq":1,`, `"seq":1,"seq":1,`, 1),
+			"CaseFolded":     strings.Replace(goodLine, `"seq"`, `"Seq"`, 1),
+			"Null":           strings.Replace(goodLine, `"last":true`, `"last":null`, 1),
+			"NullData":       strings.Replace(goodLine, `"AAAAAAAAAAA="`, `null`, 1),
+			"OtherProtocol":  strings.Replace(goodLine, `client/2`, `client/1`, 1),
+			"NoPadding":      strings.Replace(goodLine, `AAAAAAAAAAA=`, `AAAAAAAAAAA`, 1),
+			"ExtraPadding":   strings.Replace(goodLine, `AAAAAAAAAAA=`, `AAAAAAAAAAA==`, 1),
+			"PaddingBits":    strings.Replace(goodLine, `AAAAAAAAAAA=`, `AAAAAAAAAAB=`, 1),
+			"URLAlphabet":    strings.Replace(goodLine, `AAAAAAAAAAA=`, `-_AAAAAAAAA=`, 1),
+			"EscapedNewline": strings.Replace(goodLine, `AAAAAAAAAAA=`, `AAAA\nAAAAAAA=`, 1),
+			"Escape":         strings.Replace(goodLine, `"output"`, `"outp`+"\\"+`u0075t"`, 1),
+			"Space":          strings.Replace(goodLine, `"seq":1`, `"seq": 1`, 1),
+			"Order":          strings.Replace(goodLine, `"type":"output","part":0`, `"part":0,"type":"output"`, 1),
+			"LeadingZero":    strings.Replace(goodLine, `"seq":1`, `"seq":01`, 1),
+			"SeqZero":        strings.Replace(goodLine, `"seq":1`, `"seq":0`, 1),
+			"SeqText":        strings.Replace(goodLine, `"seq":1`, `"seq":"1"`, 1),
+			"LastText":       strings.Replace(goodLine, `"last":true`, `"last":"true"`, 1),
+			"InputType":      strings.Replace(goodLine, `"output"`, `"input"`, 1),
+			"HelloType":      strings.Replace(goodLine, `"output"`, `"hello"`, 1),
+			"DetachType":     strings.Replace(goodLine, `"output"`, `"detach"`, 1),
+			"ControlType":    strings.Replace(goodLine, `"output"`, `"request"`, 1),
+			"UpperType":      strings.Replace(goodLine, `"output"`, `"Output"`, 1),
+			"OtherFrame":     strings.Replace(goodLine, `"frame":"view"`, `"frame":"open"`, 1),
+			"LFInside":       strings.Replace(goodLine, `,"part"`, "\n,\"part\"", 1),
+			"Trailing":       goodLine + `{}`,
+			"NotObject":      `[` + goodLine + `]`,
+			"NotUTF8":        strings.Replace(goodLine, `"output"`, "\"outp\xffut\"", 1),
+			"EndOnViewLine":  strings.Replace(goodLine, `"data"`, `"reason":"closing","data"`, 1),
+		}
+		for name, line := range bad {
+			if _, err := decodeLine([]byte(line)); !errors.Is(err, ErrLine) {
+				t.Errorf("%s: %v, want ErrLine", name, err)
+			} else if strings.Contains(err.Error(), "AAAA") {
+				t.Errorf("%s: the error holds the data: %v", name, err)
+			}
+		}
+		// Through the reader, a bad line ends the stream for good.
+		r := NewReader(stream([]byte(bad["Unknown"]), []byte(goodLine)))
+		if _, err := r.Next(); !errors.Is(err, ErrLine) {
+			t.Fatalf("reader: %v", err)
+		}
+		if _, err := r.Next(); !errors.Is(err, ErrLine) {
+			t.Fatalf("reader after the error: %v", err)
+		}
+		// A line over the response cap is refused from its length.
+		long := bytes.Repeat([]byte("a"), clientapi.MaxResponseBytes+8)
+		if _, err := NewReader(stream(long)).Next(); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("a long line: %v", err)
+		}
+	})
+
+	t.Run("SequenceAndParts", func(t *testing.T) {
+		part := pattern(MaxPartBytes, 1)
+		view := func(seq uint64, name string, p uint64, last bool, data []byte) []byte {
+			return appendView(nil, seq, name, p, last, data)
+		}
+		pos := make([]byte, 8)
+		cases := map[string][][]byte{
+			"Gap":         {view(1, "output", 0, true, pos), view(3, "output", 0, true, pos)},
+			"Repeat":      {view(1, "output", 0, true, pos), view(1, "output", 0, true, pos)},
+			"StartsAt2":   {view(1, "output", 2, true, pos)},
+			"PartSkipped": {view(1, "output", 0, false, part), view(2, "output", 2, true, pos)},
+			"PartAgain":   {view(1, "output", 0, false, part), view(2, "output", 0, true, pos)},
+			"TypeChange":  {view(1, "output", 0, false, part), view(2, "snapshot", 1, true, pos)},
+			"EmptyPart":   {view(1, "output", 0, false, part), view(2, "output", 1, true, nil)},
+			"EmptyFirst":  {view(1, "output", 0, false, nil), view(2, "output", 1, true, pos)},
+			"EndInside":   {view(1, "output", 0, false, part), appendEnd(nil, 2, EndClosing)},
+		}
+		for name, lines := range cases {
+			r := NewReader(stream(lines...))
+			var err error
+			for range lines {
+				if _, err = r.Next(); err != nil {
+					break
+				}
+			}
+			if !errors.Is(err, ErrLine) {
+				t.Errorf("%s: %v, want ErrLine", name, err)
+			}
+		}
+		// A frame of two parts in order is whole.
+		r := NewReader(stream(view(1, "output", 0, false, part), view(2, "output", 1, true, pos)))
+		if f, err := r.Next(); err != nil || len(f.Payload) != len(part)+len(pos) {
+			t.Fatalf("two parts: %d bytes, %v", len(f.Payload), err)
+		}
+		// A line after the end line is refused; the end line itself is read.
+		r = NewReader(stream(appendEnd(nil, 1, EndHolderEnded), view(2, "output", 0, true, pos)))
+		var end *EndError
+		if _, err := r.Next(); !errors.As(err, &end) || end.Reason != EndHolderEnded {
+			t.Fatalf("the end line: %v", err)
+		}
+		if _, err := r.Next(); !errors.Is(err, ErrLine) {
+			t.Fatalf("a line after the end line: %v", err)
+		}
+		// The end of the stream after the end line is EOF.
+		r = NewReader(stream(appendEnd(nil, 1, EndClosing)))
+		r.Next()
+		if _, err := r.Next(); err != io.EOF {
+			t.Fatalf("after the end line: %v, want EOF", err)
+		}
+		// A stream that stops inside a frame is cut.
+		r = NewReader(stream(view(1, "output", 0, false, part)))
+		if _, err := r.Next(); err != io.ErrUnexpectedEOF {
+			t.Fatalf("a cut frame: %v", err)
+		}
+		// The encoder writes nothing after its end line.
+		var e Encoder
+		if _, err := e.End(EndClosing); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Frame(wire.TypeOutput, pos); !errors.Is(err, ErrEnded) {
+			t.Fatalf("a frame after the end: %v", err)
+		}
+		if _, err := e.End(EndClosing); !errors.Is(err, ErrEnded) {
+			t.Fatalf("a second end: %v", err)
+		}
+	})
+
+	t.Run("AssembledCapPerType", func(t *testing.T) {
+		// Three parts of an Output frame pass its 1 MiB cap on the third:
+		// the reader refuses it then and reads no line after it.
+		pr, pw := io.Pipe()
+		part := pattern(MaxPartBytes, 2)
+		lines := [][]byte{
+			appendView(nil, 1, "output", 0, false, part),
+			appendView(nil, 2, "output", 1, false, part),
+			appendView(nil, 3, "output", 2, false, part),
+			appendView(nil, 4, "output", 3, true, part),
+		}
+		fourth := make(chan error, 1)
+		go func() {
+			for i, l := range lines {
+				_, err := pw.Write(append(l, '\n'))
+				if i == len(lines)-1 {
+					fourth <- err
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		_, err := NewReader(pr).Next()
+		if !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("a frame past its cap: %v", err)
+		}
+		pr.CloseWithError(errors.New("the test closed the stream"))
+		if err := <-fourth; err == nil {
+			t.Fatal("the reader read the line after the refused part")
+		}
+		// Per type: a Notice frame (cap 1 MiB) of three parts is refused
+		// too; a Snapshot of the same size is not.
+		var e Encoder
+		big := pattern(wire.MaxHolderPayload+MaxPartBytes, 3)
+		snap := mustFrame(t, &e, wire.TypeSnapshot, big)
+		if f, err := NewReader(stream(snap...)).Next(); err != nil || len(f.Payload) != len(big) {
+			t.Fatalf("a snapshot of %d bytes: %v", len(big), err)
+		}
+		notice := make([][]byte, len(snap))
+		for i, l := range snap {
+			notice[i] = bytes.Replace(l, []byte(`"type":"snapshot"`), []byte(`"type":"notice"`), 1)
+		}
+		if _, err := NewReader(stream(notice...)).Next(); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("a notice over its cap: %v", err)
+		}
+		// A frame under its type's minimum is refused by wire's reader, and
+		// by the encoder.
+		short := appendView(nil, 1, "modes", 0, true, []byte("{"))
+		if _, err := NewReader(stream(short)).Next(); !errors.Is(err, ErrLine) {
+			t.Fatalf("a modes frame of one byte: %v", err)
+		}
+		if _, err := e.Frame(wire.TypeModes, []byte("{")); !errors.Is(err, ErrLine) {
+			t.Fatalf("encode a modes frame of one byte: %v", err)
+		}
+	})
+
+	t.Run("EndCodesClosed", func(t *testing.T) {
+		if len(EndReasons()) != 8 {
+			t.Fatalf("%d reasons", len(EndReasons()))
+		}
+		for _, reason := range EndReasons() {
+			var e Encoder
+			lines := mustFrame(t, &e, wire.TypeOutput, make([]byte, 8))
+			end, err := e.End(reason)
+			if err != nil {
+				t.Fatalf("%s: %v", reason, err)
+			}
+			r := NewReader(stream(append(lines, end)...))
+			if _, err := r.Next(); err != nil {
+				t.Fatal(err)
+			}
+			var ee *EndError
+			if _, err := r.Next(); !errors.As(err, &ee) || ee.Reason != reason {
+				t.Fatalf("%s: read %v", reason, err)
+			}
+		}
+		for _, reason := range []string{"", "other", "Closing", "holder_ended", "closing "} {
+			var e Encoder
+			if _, err := e.End(reason); !errors.Is(err, ErrLine) {
+				t.Errorf("encode %q: %v", reason, err)
+			}
+			line := `{"protocol":"ataniq.client/2","frame":"view-end","seq":1,"reason":"` + reason + `"}`
+			if _, err := decodeLine([]byte(line)); !errors.Is(err, ErrLine) {
+				t.Errorf("decode %q: %v", reason, err)
+			}
+		}
+		// An end line has exactly its four members.
+		for _, line := range []string{
+			`{"protocol":"ataniq.client/2","frame":"view-end","seq":1}`,
+			`{"protocol":"ataniq.client/2","frame":"view-end","seq":1,"reason":"closing","data":""}`,
+		} {
+			if _, err := decodeLine([]byte(line)); !errors.Is(err, ErrLine) {
+				t.Errorf("decode %s: %v", line, err)
+			}
+		}
+	})
+}
