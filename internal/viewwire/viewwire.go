@@ -636,7 +636,9 @@ func validRequestID(id string) bool {
 }
 
 // RefusedError is the daemon's refusal of an open frame. Code is the
-// refusal's code ("forbidden", say).
+// refusal's code, always one of the six codes clientapi sends on the first
+// line of a desk stream ("forbidden", say), so its text holds nothing that
+// the peer chose beyond one of them.
 type RefusedError struct {
 	Code string
 }
@@ -645,15 +647,42 @@ func (e *RefusedError) Error() string {
 	return "viewwire: the daemon refused the view stream (" + e.Code + ")"
 }
 
-// maxCode bounds the code of a refusal that the decoder takes.
-const maxCode = 64
+// refusalCodes are the codes clientapi can send as the answer to the first
+// line of a desk stream: the gate's and the parser's (forbidden,
+// invalid-request, unsupported-protocol, too-large), the managed server's
+// slot cap (busy) and the desk listener's peer check (unauthorized). Any
+// other code is not a refusal of the open.
+var refusalCodes = [...]clientapi.ErrorCode{
+	clientapi.CodeForbidden,
+	clientapi.CodeInvalidRequest,
+	clientapi.CodeUnsupportedProtocol,
+	clientapi.CodeTooLarge,
+	clientapi.CodeBusy,
+	clientapi.CodeUnauthorized,
+}
 
-func validCode(s string) bool {
-	if s == "" || len(s) > maxCode {
+func isRefusalCode(s string) bool {
+	for _, c := range refusalCodes {
+		if s == string(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// connLen is the length of the conn member of an open answer: the display ID
+// of the stream's connection, [clientapi.ConnID.Short], which is the first 4
+// bytes of the ID in lower-case hex.
+const connLen = 8
+
+// isDisplayID reports whether s has the form of [clientapi.ConnID.Short]:
+// connLen characters, each 0-9 or a-f.
+func isDisplayID(s string) bool {
+	if len(s) != connLen {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
@@ -665,7 +694,11 @@ func validCode(s string) bool {
 // stream, a [*RefusedError] for a refusal of this request or one with an empty
 // request ID (clientapi's answer to a first line it could not read), and an
 // error wrapping [ErrLine] for anything else, another request's answer
-// included.
+// included. An answer that opened a stream carries the stream's eight-digit
+// display ID ([clientapi.ConnID.Short]); a refusal carries one of six codes
+// (forbidden, invalid-request, unsupported-protocol, too-large, busy and
+// unauthorized); any other conn or code is ErrLine, whose text holds nothing
+// of the line.
 func DecodeOpenAnswer(line []byte, requestID string) error {
 	m, err := members(line)
 	if err != nil {
@@ -691,7 +724,7 @@ func DecodeOpenAnswer(line []byte, requestID string) error {
 			return lineErr("not the result of an open frame")
 		}
 		kind, _ := str(res["kind"])
-		if conn, ok := str(res["conn"]); !ok || conn == "" || kind != clientapi.KindViewStream {
+		if conn, ok := str(res["conn"]); !ok || !isDisplayID(conn) || kind != clientapi.KindViewStream {
 			return lineErr("not the result of an open view stream")
 		}
 		return nil
@@ -707,7 +740,7 @@ func DecodeOpenAnswer(line []byte, requestID string) error {
 		return lineErr("not an error body")
 	}
 	code, _ := str(body["code"])
-	if _, ok := str(body["message"]); !ok || !validCode(code) {
+	if _, ok := str(body["message"]); !ok || !isRefusalCode(code) {
 		return lineErr("not an error body")
 	}
 	return &RefusedError{Code: code}

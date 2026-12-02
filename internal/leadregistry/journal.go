@@ -558,7 +558,10 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 			return record{}, zero, fmt.Errorf("bad %s payload: %v", env.Kind, err)
 		}
 	}
-	if env.Kind == kindHeader || env.Kind == kindProjectHome || env.Kind == kindReplaceHome {
+	// A header, a home record and an inhibition name what they bind or
+	// inhibit, so a repeated member would make the decoded record another
+	// than the one written (an inhibition of the key that was not written).
+	if env.Kind == kindHeader || env.Kind == kindProjectHome || env.Kind == kindReplaceHome || env.Kind == kindInhibit {
 		if repeated, err := repeatsMember(line); repeated || err != nil {
 			return record{}, zero, fmt.Errorf("ambiguous %s", env.Kind)
 		}

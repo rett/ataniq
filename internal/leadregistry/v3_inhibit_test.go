@@ -1,7 +1,9 @@
 package leadregistry
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -31,6 +33,13 @@ func wantInhibitions(t *testing.T, r *Registry, want ...Inhibition) {
 			t.Fatalf("inhibition %d is %+v, want %+v", i, got[i], want[i])
 		}
 	}
+}
+
+// rawInhibit is the payload of an inhibit record as written text: the key
+// member, the reason member and the rest are given as JSON members of the
+// payload, so a case can repeat one.
+func rawInhibit(members ...string) json.RawMessage {
+	return json.RawMessage("{" + strings.Join(members, ",") + "}")
 }
 
 func TestRegistryV3Inhibit(t *testing.T) {
@@ -195,5 +204,93 @@ func TestRegistryV3Inhibit(t *testing.T) {
 			r.Close()
 		}
 		wantCorrupt(t, err, len(lines)+1, "an inhibition in a version 2 journal")
+	})
+
+	t.Run("RepeatedKeyMemberIsDamage", func(t *testing.T) {
+		g := newV3Rig(t)
+		home := g.id.Authority
+		key := func(project string) string {
+			return fmt.Sprintf(`{"home":%q,"project":%q,"role":"lead"}`, home, project)
+		}
+		const reason = `"reason":"unit-without-record"`
+		intentA, intentB := strings.Repeat("ab", 16), strings.Repeat("cd", 16)
+		launch := func(members string) string { return `"launch":{"epoch":"3",` + members + `}` }
+		for _, c := range []struct {
+			name string
+			body json.RawMessage
+		}{
+			{"project twice", rawInhibit(
+				fmt.Sprintf(`"key":{"home":%q,"project":"alpha","project":"beta","role":"lead"}`, home), reason, `"detail":""`)},
+			{"project and a case alias", rawInhibit(
+				fmt.Sprintf(`"key":{"home":%q,"project":"alpha","Project":"beta","role":"lead"}`, home), reason, `"detail":""`)},
+			{"reason twice", rawInhibit(
+				`"key":`+key("alpha"), reason, `"reason":"registry-behind"`, `"detail":""`)},
+			{"key twice", rawInhibit(
+				`"key":`+key("alpha"), `"key":`+key("beta"), reason, `"detail":""`)},
+			{"intent twice", rawInhibit(
+				`"key":`+key("alpha"), reason, `"detail":""`,
+				launch(`"intent":"`+intentA+`","intent":"`+intentB+`"`))},
+		} {
+			n := len(journalLines(g.journal()))
+			err := g.tryOpen(g.journalPlus(g.craft(kindInhibit, leadrole.Role{}, c.body)))
+			wantCorrupt(t, err, n+1, c.name)
+			if text := err.Error(); strings.Contains(text, "beta") || strings.Contains(text, intentB) {
+				t.Fatalf("%s: the text holds the second value: %v", c.name, err)
+			}
+		}
+		// The control: the line of the first case without its repeat replays,
+		// and inhibits the project that it names.
+		once := g.craft(kindInhibit, leadrole.Role{}, rawInhibit(`"key":`+key("alpha"), reason, `"detail":""`))
+		before := g.journal()
+		g.r.Close()
+		putJournal(t, g.dir, append(append([]byte{}, before...), once...))
+		g.open()
+		wantInhibitions(t, g.r, Inhibition{Key: assignment.Key{Home: home, Project: "alpha", Role: "lead"}, Reason: InhibitUnitWithoutRecord})
+	})
+
+	t.Run("ReasonValueNotInErrors", func(t *testing.T) {
+		g := newV3Rig(t)
+		before, mode := fileState(t, g.dir)
+		// holds is the part of text that shows one of the values.
+		holds := func(text string, values ...string) bool {
+			for _, v := range values {
+				if strings.Contains(text, v) || strings.Contains(text, fmt.Sprintf("%q", v)) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, c := range []struct{ value, mark string }{
+			{"zq7-4471-9902", "zq7-4471-9902"},
+			{"\x1b]52;c;zqmark\x07", "zqmark"},
+		} {
+			err := g.r.Inhibit(g.inhibition("alpha", InhibitReason(c.value), nil))
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "inhibition reason") || holds(err.Error(), c.value, c.mark) {
+				t.Fatalf("Inhibit with reason %q: %v", c.value, err)
+			}
+			wantUntouched(t, g.dir, before, mode)
+			n := len(journalLines(g.journal()))
+			body := &inhibitPayload{Key: assignment.Key{Home: g.id.Authority, Project: "alpha", Role: "lead"}, Reason: InhibitReason(c.value)}
+			err = g.tryOpen(g.journalPlus(g.craft(kindInhibit, leadrole.Role{}, body)))
+			wantCorrupt(t, err, n+1, "a crafted reason")
+			var ce *CorruptError
+			if !errors.As(err, &ce) || holds(err.Error(), c.value, c.mark) || holds(ce.Reason, c.value, c.mark) {
+				t.Fatalf("the corrupt journal's text holds the reason %q: %v", c.value, err)
+			}
+		}
+		// These already hold: no other text of the record is copied either.
+		const dirty = "\x1b]52;c;zqmark\x07"
+		for _, mod := range []func(*Inhibition){
+			func(in *Inhibition) { in.Key.Project = dirty },
+			func(in *Inhibition) { in.Key.Role = dirty },
+			func(in *Inhibition) { in.Detail = dirty },
+		} {
+			in := g.inhibition("alpha", InhibitUnitWithoutRecord, nil)
+			mod(&in)
+			if err := g.r.Inhibit(in); !errors.Is(err, ErrInvalid) || holds(err.Error(), dirty, "zqmark") {
+				t.Fatalf("a dirty text: %v", err)
+			}
+		}
+		wantUntouched(t, g.dir, before, mode)
 	})
 }
