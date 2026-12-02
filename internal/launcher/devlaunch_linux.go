@@ -11,13 +11,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"slices"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/launcher/brokerwire"
 )
 
 // The waiver-uses record of a dev launch build (dev launch note 5.2): a
@@ -733,6 +737,180 @@ func (u *usesStore) Close() {
 			f.Close()
 		}
 	}
+}
+
+// The calls the untagged files make. Each is one line there; the logic is here.
+
+// absentG12 is the check a waiver lists while its build is a dev-local one: a
+// start under such a waiver says release "dev-local", else "go".
+const absentG12 = "g12-go"
+
+// nowSecond is the store's clock to the second, the precision of `at`.
+func (u *usesStore) nowSecond() time.Time { return u.now().UTC().Truncate(time.Second) }
+
+// check is the last step of the activation gate, at both starts. In this order:
+// the store is open, trusted, not failed and not full (record-rollback or
+// unavailable); the host shows no production marker under Config.Root, for the
+// launcher's own expected path (trust-root, with the marker in the detail); and
+// the store's clock is not before the highest time of the file
+// (activation-invalid, "clock-back"). The first failure refuses the start with
+// no unit, no append to the consumed record, no folder and no go-file.
+func (u *usesStore) check(rc *reqCtx) *Refusal {
+	switch {
+	case u.degraded:
+		return refuse(brokerwire.CodeRecordRollback, "waiver-uses record: %s", u.why)
+	case u.failed != nil:
+		return refuse(brokerwire.CodeUnavailable, "the waiver-uses record cannot be written")
+	case u.full:
+		return refuse(brokerwire.CodeUnavailable, "the waiver-uses record is full")
+	}
+	l := rc.cfg.Layout
+	if err := hostlayout.CheckHost(os.DirFS(rc.cfg.Root), path.Join(l.LibDir, l.LauncherExe)); err != nil {
+		var hr *hostlayout.Refusal
+		if errors.As(err, &hr) {
+			return refuse(brokerwire.CodeTrustRoot, "%s: %s: %s", hr.Code, hr.Marker, hr.Detail)
+		}
+		return refuse(brokerwire.CodeTrustRoot, "%s: the host cannot be checked", hostlayout.CodeProductionHost)
+	}
+	if u.nowSecond().Before(u.st.maxAt) {
+		return refuse(brokerwire.CodeActivationInvalid, "clock-back: the clock is before the last waiver-uses line")
+	}
+	return nil
+}
+
+// beforeStart is the record-before-start of start-holder: after step 6, so
+// after every refusal that sends nothing and before the activation epoch and
+// the consumed line, it appends a waiver-seen line when the accepted waiver has
+// none and then the start line, each synced and anchored. A failure refuses
+// the start unavailable with nothing appended to the consumed record and no
+// folder, go-file or unit made: no dev unit is ever sent without its start line
+// on disk. The line may name a launch whose later step failed; the refused line
+// or the consumed record says so.
+func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activation.Verified) *Refusal {
+	fail := func(err error) *Refusal {
+		if errors.Is(err, errUsesFull) {
+			return refuse(brokerwire.CodeUnavailable, "the waiver-uses record is full")
+		}
+		return refuse(brokerwire.CodeUnavailable, "the waiver-uses record cannot be written")
+	}
+	w := act.Record.Waiver
+	if u.st.seen[act.Digest] == nil {
+		err := u.append(&usesSeen{WaiverSHA256: act.Digest, Epoch: frame.Counter(act.Record.ActivationEpoch),
+			NotAfter: w.NotAfter, AbsentChecks: append([]string{}, w.AbsentChecks...)})
+		if err != nil {
+			return fail(err)
+		}
+	}
+	start := &usesStart{
+		Launch: launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Project: v.Key.Project, Role: v.Role,
+		Units: []string{v.HolderUnit, v.WorkloadUnit}, WaiverSHA256: act.Digest,
+		Builds:  usesBuilds{Ataniqd: act.Record.Builds.Ataniqd, Holder: act.Record.Builds.Holder},
+		Release: usesReleaseGo,
+	}
+	if v.Decision != nil {
+		start.Decision = &usesDecision{CardID: v.Decision.CardID, CardSHA256: v.Decision.CardSHA256, DecidedAt: v.Decision.DecidedAt}
+	}
+	if slices.Contains(w.AbsentChecks, absentG12) {
+		start.Release = usesReleaseDev
+	}
+	if err := u.append(start); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+// note is the one call at the end of handle, after the operation and before
+// its reply, so an accepted signal's answer waits for its stop line (a file
+// sync, then the anchor's): latency only, since the signal is delivered and its
+// answer does not depend on the append. It appends, in this order:
+//
+//   - an expired line, at every request whatever its kind, when the newest seen
+//     waiver's not_after is at or before the store's clock and that waiver has
+//     none;
+//   - a refused line for a start-holder or start-workload that was refused,
+//     only when its line verifies by verifyStop (a home-signed record of this
+//     instance and boot: anything else appends nothing) and only when no
+//     refused line of the file has the same (op, launch, code), so a daemon
+//     cannot grow root's file by repeating or alternating refusals;
+//   - a stop line for an accepted signal.
+//
+// Nothing else appends. A stop is never refused, delayed or changed by the
+// store: a failed append marks the store failed (later starts are refused) and
+// the answer stands.
+func (u *usesStore) note(rc *reqCtx, kind byte, req brokerwire.Request, ok *brokerwire.OK, ref *Refusal) {
+	if u.degraded {
+		// Nothing is written, and a record that did not replay has no state.
+		return
+	}
+	u.expire(rc)
+	switch kind {
+	case brokerwire.KindStartHolder:
+		if ref != nil {
+			u.refused(rc, usesOpStartHolder, req.(*brokerwire.StartHolderRequest).Line, ref)
+		}
+	case brokerwire.KindStartWorkload:
+		if ref != nil {
+			u.refused(rc, usesOpStartWork, req.(*brokerwire.StartRequest).Line, ref)
+		}
+	case brokerwire.KindSignal:
+		if ref == nil {
+			u.stopped(rc, req.(*brokerwire.SignalRequest))
+		}
+	}
+}
+
+// expire appends the expired line of the newest seen waiver once its time has
+// come, listing the launches that are open as root's consumed record shows
+// them (null while that record is not trusted).
+func (u *usesStore) expire(rc *reqCtx) {
+	n := u.st.seen[u.st.newest]
+	if n == nil || u.st.expired[u.st.newest] || u.nowSecond().Before(n.notAfter) {
+		return
+	}
+	u.append(&usesExpired{WaiverSHA256: u.st.newest, NotAfter: n.notAfter.Format(usesTimeLayout), Launches: openLaunches(rc.s.store)})
+}
+
+// openLaunches lists the launches that have a name sent and not closed, in the
+// order they were consumed; nil when the consumed record is not trusted.
+func openLaunches(c *consumedStore) []usesOpen {
+	if c.degraded || c.st == nil {
+		return nil
+	}
+	out := []usesOpen{}
+	for _, l := range c.st.launches {
+		for _, n := range l.names {
+			if n.sent && n.closed == "" {
+				out = append(out, usesOpen{Intent: l.launchID.Intent, RoleEpoch: l.launchID.RoleEpoch, Role: l.role})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// refused appends the refused line of a refusal, once per (op, launch, code).
+func (u *usesStore) refused(rc *reqCtx, op, line string, ref *Refusal) {
+	v, bad := rc.verifyStop(line)
+	if bad != nil {
+		return
+	}
+	launch := launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}
+	if u.st.refused[usesRefusedKey{op, launch, ref.Code}] {
+		return
+	}
+	u.append(&usesRefused{Op: op, Launch: launch, Code: ref.Code, Detail: ref.Detail})
+}
+
+// stopped appends the stop line of an accepted signal. The broker's only
+// caller is the daemon: the control journal says whether a card, a brake or
+// root's admin socket asked.
+func (u *usesStore) stopped(rc *reqCtx, req *brokerwire.SignalRequest) {
+	v, bad := rc.verifyStop(req.Line)
+	if bad != nil {
+		return
+	}
+	u.append(&usesStop{Launch: launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Unit: req.Name,
+		Signal: req.Signal, AskedBy: usesAskedByDaemon})
 }
 
 // usesBootID reads the current boot for the printer. Only a test of this

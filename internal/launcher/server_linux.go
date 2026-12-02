@@ -260,6 +260,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	default:
 		ok, ref = rc.stop(kind, req)
 	}
+	s.uses.note(rc, kind, req, ok, ref)
 	return ok, ref, false, wait
 }
 

@@ -4,12 +4,16 @@ package launcher
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +21,8 @@ import (
 	"ataniq/internal/activation"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/leadunit"
 )
 
 // The dev half of the profile seam. A dev launch build's record is the
@@ -107,8 +113,9 @@ func profileNames() goldenNames {
 // every rig has one; a test that needs a line the hooks have not written yet
 // appends it through the store.
 
-// usesT0 is the store clock of the tests that fix it.
-var usesT0 = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+// usesT0 is the store clock of the tests that fix it: an hour into the
+// fixture waiver's window, so a start at it is inside the waiver.
+var usesT0 = fixtureSigned.Add(time.Hour)
 
 func TestWaiverUses(t *testing.T) { runSuite(t, "waiver-uses") }
 
@@ -254,7 +261,7 @@ func init() {
 				if err := json.Unmarshal([]byte(l), &m); err != nil {
 					t.Fatal(err)
 				}
-				if m["seq"] != float64(i+1) || m["prev_hash"] != prev || m["at"] != "2026-12-02T12:00:00Z" || m["boot_id"] != bootA {
+				if m["seq"] != float64(i+1) || m["prev_hash"] != prev || m["at"] != usesT0.Format(usesTimeLayout) || m["boot_id"] != bootA {
 					t.Errorf("line %d: %s", i+2, l)
 				}
 				prev = chainOf(l)
@@ -393,6 +400,43 @@ func init() {
 				t.Error("the store did not append after the cut")
 			}
 		})
+		// A store that is not trusted refuses starts, names itself, and writes
+		// nothing; the stops of a launch that runs are served.
+		for name, spoil := range map[string]func(rg *rig){
+			"a changed chain": func(rg *rig) {
+				b := readFile(t, rg.tree.usesPath())
+				if err := os.WriteFile(rg.tree.usesPath(), []byte(strings.Replace(b, `"epoch":"1"`, `"epoch":"7"`, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"an anchor absent": func(rg *rig) {
+				if err := os.Remove(rg.tree.usesAnchorPath()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			t.Run("starts are refused and stops served after "+name, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				rg.srv.Close()
+				spoil(rg)
+				rg.start()
+				file := readFile(t, rg.tree.usesPath())
+				line, rec := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+				rg.refusedHolder(line, rec, brokerwire.CodeRecordRollback, "waiver-uses record: ")
+				rg.refusedWorkload(l, brokerwire.CodeRecordRollback, "waiver-uses record: ")
+				ok, ref := rg.signal(l.line, l.holder, "SIGTERM", l.state)
+				rg.mustOK(ok, ref)
+				ok, ref = rg.inspect(l.line, l.holder)
+				rg.mustOK(ok, ref)
+				if got := readFile(t, rg.tree.usesPath()); got != file {
+					t.Error("a degraded store wrote the file")
+				}
+				if d, _ := rg.srv.Degraded(); d {
+					t.Error("the consumed record is degraded")
+				}
+			})
+		}
 	})
 
 	// The printer reads the record as the command does: through the trust
@@ -538,4 +582,574 @@ func equalSnapshots(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// The cases of the hooks: what each start, stop and refusal writes.
+
+// usesRecords decodes the lines of the record file after the header.
+func (tr *tree) usesRecords() []usesRecord {
+	tr.t.Helper()
+	var out []usesRecord
+	for i, l := range tr.usesLines()[1:] {
+		r, err := decodeUses([]byte(l))
+		if err != nil {
+			tr.t.Fatalf("line %d: %v", i+2, err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// usesKinds is the kinds of the lines, in order, as one string.
+func (tr *tree) usesKinds() string {
+	tr.t.Helper()
+	var ks []string
+	for _, r := range tr.usesRecords() {
+		ks = append(ks, r.kind())
+	}
+	return strings.Join(ks, ",")
+}
+
+// lastUses returns the newest line of the record file.
+func (tr *tree) lastUses() usesRecord {
+	tr.t.Helper()
+	rs := tr.usesRecords()
+	if len(rs) == 0 {
+		tr.t.Fatal("the record holds no line")
+	}
+	return rs[len(rs)-1]
+}
+
+// startCoord starts the coordinator f of the lead, which is running.
+func (rg *rig) startCoord(lead started) started {
+	rg.t.Helper()
+	line, rec := testRecord(rg.t, recOpts{role: "p/coord/f", intent: 'c', parent: leadParent(), noDecide: true, act: rg.actSpec})
+	ok, ref := rg.startHolder(line)
+	ok = rg.mustOK(ok, ref)
+	w, err := rec.WorkloadName()
+	if err != nil {
+		rg.t.Fatal(err)
+	}
+	return started{line: line, rec: rec, holder: rec.Unit.Name, workload: w, state: ok.State}
+}
+
+// invalidActivation is the state a reader returns for a waiver the dev
+// profile's reader refused, with the reason word and a detail.
+func invalidActivation(r activation.Reason, detail string) activation.State {
+	return activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: r, Detail: detail}}
+}
+
+// refusedLine requires the newest line to be the refused line of a start.
+func (rg *rig) refusedLine(op string, l started, code, detail string) {
+	rg.t.Helper()
+	r, ok := rg.tree.lastUses().(*usesRefused)
+	if !ok {
+		rg.t.Fatalf("the newest line is a %s line", rg.tree.lastUses().kind())
+	}
+	want := launchRef{Intent: l.rec.LaunchIntent, RoleEpoch: frame.Counter(l.rec.RoleEpoch)}
+	if r.Op != op || r.Launch != want || r.Code != code || !strings.HasPrefix(r.Detail, detail) {
+		rg.t.Errorf("refused line %+v, want %s %+v %s %q", *r, op, want, code, detail)
+	}
+}
+
+func init() {
+	// The first start under a waiver writes its waiver-seen line, then its start
+	// line; a later start under it, a restart and a second waiver do the rest.
+	addCase("waiver-uses", "SeenOnce", func(t *testing.T) {
+		rg := newRig(t)
+		w := rg.act.state.Verified
+		l := rg.startLead(1, 'a')
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start" {
+			t.Fatalf("kinds %s", got)
+		}
+		seen := rg.tree.usesRecords()[0].(*usesSeen)
+		if seen.WaiverSHA256 != w.Digest || seen.Epoch != 1 || seen.NotAfter != fixtureNotAfter.Format(usesTimeLayout) ||
+			strings.Join(seen.AbsentChecks, ",") != strings.Join(w.Record.Waiver.AbsentChecks, ",") || len(seen.AbsentChecks) != 6 {
+			t.Errorf("waiver-seen %+v", *seen)
+		}
+		rg.closeLead(l)
+		l = rg.startLead(2, 'b')
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start" {
+			t.Errorf("a second start under the waiver: %s", got)
+		}
+		// A restart replays the file: the waiver is still seen.
+		rg.closeLead(l)
+		rg.start()
+		l = rg.startLead(3, 'c')
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,start" {
+			t.Errorf("a start after a restart: %s", got)
+		}
+		// A waiver of another epoch is one more waiver-seen.
+		rg.closeLead(l)
+		w2 := rg.useActivation(actSpec{epoch: 2}).Verified
+		rg.startLead(4, 'd')
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,start,waiver-seen,start" {
+			t.Fatalf("a second waiver: %s", got)
+		}
+		rs := rg.tree.usesRecords()
+		if s2 := rs[4].(*usesSeen); s2.WaiverSHA256 != w2.Digest || s2.Epoch != 2 || w2.Digest == w.Digest {
+			t.Errorf("second waiver-seen %+v", *s2)
+		}
+		if st := rs[5].(*usesStart); st.WaiverSHA256 != w2.Digest || st.Launch.RoleEpoch != 4 {
+			t.Errorf("start under the second waiver %+v", *st)
+		}
+	})
+
+	// The start line holds the launch, the unit names, the waiver, the card and
+	// the two build hashes, and is on disk and anchored when the manager's start
+	// is called.
+	addCase("waiver-uses", "StartRecordsCardAndHashes", func(t *testing.T) {
+		rg := newRig(t)
+		var atStart []struct {
+			lines  []string
+			anchor anchorFile
+		}
+		rg.units.onStart = func(leadunit.Spec) {
+			atStart = append(atStart, struct {
+				lines  []string
+				anchor anchorFile
+			}{rg.tree.usesLines(), rg.tree.usesAnchor()})
+		}
+		l := rg.startLead(1, 'a')
+		st := rg.tree.lastUses().(*usesStart)
+		holderExe, err := os.ReadFile(rg.tree.abs(rg.tree.holderPath()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemon, err := os.ReadFile(rg.peerExe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := usesStart{
+			Launch: launchRef{Intent: hexOf('a', 32), RoleEpoch: 1}, Project: "p", Role: "p/lead", Units: []string{l.holder, l.workload},
+			WaiverSHA256: rg.act.state.Verified.Digest,
+			Decision:     &usesDecision{CardID: "cc-20261128-0001", CardSHA256: hexOf('5', 64), DecidedAt: "2026-11-28T10:45:01Z"},
+			Builds:       usesBuilds{Ataniqd: sum(daemon), Holder: sum(holderExe)}, Release: "dev-local",
+		}
+		st.usesBase = usesBase{}
+		if !reflect.DeepEqual(*st, want) {
+			t.Errorf("start line\n got  %+v %+v\n want %+v", *st, *st.Decision, want)
+		}
+		if len(atStart) != 1 {
+			t.Fatalf("%d starts", len(atStart))
+		}
+		lines := atStart[0].lines
+		if !strings.Contains(lines[len(lines)-1], `"kind":"start"`) || atStart[0].anchor.Seq != uint64(len(lines)-1) ||
+			atStart[0].anchor.Hash != chainOf(lines[len(lines)-1]) {
+			t.Errorf("at the manager's start the file ends %q and the anchor is %+v", lines[len(lines)-1], atStart[0].anchor)
+		}
+		// A coordinator has no decision.
+		rg.startCoord(l)
+		cs := rg.tree.lastUses().(*usesStart)
+		if cs.Role != "p/coord/f" || cs.Decision != nil || cs.Launch.Intent != hexOf('c', 32) {
+			t.Errorf("coordinator's start line %+v", *cs)
+		}
+	})
+
+	// A start whose line cannot be written is refused before the consumed record
+	// is touched, and the store stays closed to starts until a restart; stops
+	// are served.
+	addCase("waiver-uses", "RecordBeforeStart", func(t *testing.T) {
+		rg := newRig(t)
+		l := rg.startLead(1, 'a')
+		line, rec := testRecord(t, recOpts{role: "p/coord/f", intent: 'c', parent: leadParent(), noDecide: true})
+		before := rg.snap()
+		file := readFile(t, rg.tree.usesPath())
+		real := rg.srv.uses.sync
+		rg.srv.uses.sync = func(*os.File) error { return errors.New("the disk refused") }
+		ok, ref := rg.startHolder(line)
+		rg.refusedAt(ok, ref, brokerwire.CodeUnavailable, "the waiver-uses record cannot be written")
+		rg.nothingHappened2(before, rec)
+		if g := rg.goFiles(); len(g) != 0 {
+			t.Errorf("go-files %v", g)
+		}
+		if rg.srv.uses.failed == nil {
+			t.Error("the failed write did not close the store")
+		}
+		// Later starts are refused until a restart, even when the disk is back.
+		rg.srv.uses.sync = real
+		ok, ref = rg.startHolder(line)
+		rg.refusedAt(ok, ref, brokerwire.CodeUnavailable, "the waiver-uses record cannot be written")
+		rg.nothingHappened2(before, rec)
+		// A signal of the earlier launch is served.
+		ok, ref = rg.signal(l.line, l.holder, "SIGTERM", l.state)
+		rg.mustOK(ok, ref)
+		if got := readFile(t, rg.tree.usesPath()); !strings.HasPrefix(got, file) {
+			t.Error("the closed store rewrote the file")
+		}
+		// A restart replays the file and opens the store again.
+		rg.start()
+		if u := rg.srv.uses; u.failed != nil || u.degraded {
+			t.Errorf("after a restart: failed %v, degraded %v (%s)", u.failed, u.degraded, u.why)
+		}
+	})
+
+	// An accepted signal writes a stop line; a refused signal and every other
+	// stop-side operation write nothing.
+	addCase("waiver-uses", "StopRecordsWho", func(t *testing.T) {
+		rg := newRig(t)
+		l := rg.startLead(1, 'a')
+		c := rg.startCoord(l)
+		lines := rg.tree.usesLines()
+		for name, op := range rg.allStops(l, l.state) {
+			if name == "signal" {
+				continue
+			}
+			op()
+			if got := rg.tree.usesLines(); len(got) != len(lines) {
+				t.Errorf("%s wrote a line: %q", name, got[len(lines):])
+			}
+		}
+		wrong := *l.state
+		wrong.InvocationID = hexOf('9', 32)
+		ok, ref := rg.signal(l.line, l.holder, "SIGTERM", &wrong)
+		rg.mustRefuse(ok, ref, brokerwire.CodeInvocationChanged)
+		if got := rg.tree.usesLines(); len(got) != len(lines) {
+			t.Errorf("a refused signal wrote a line: %q", got[len(lines):])
+		}
+		for i, sig := range []string{"SIGTERM", "SIGKILL"} {
+			target := []started{c, l}[i]
+			ok, ref := rg.signal(target.line, target.holder, sig, target.state)
+			rg.mustOK(ok, ref)
+			st, isStop := rg.tree.lastUses().(*usesStop)
+			want := usesStop{Launch: launchRef{Intent: target.rec.LaunchIntent, RoleEpoch: frame.Counter(target.rec.RoleEpoch)}, Unit: target.holder, Signal: sig, AskedBy: "daemon"}
+			if !isStop {
+				t.Fatalf("the newest line is a %s line", rg.tree.lastUses().kind())
+			}
+			st.usesBase = usesBase{}
+			if *st != want {
+				t.Errorf("stop line %+v, want %+v", *st, want)
+			}
+		}
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,stop,stop" {
+			t.Errorf("kinds %s", got)
+		}
+	})
+
+	// A refused start of a launch the home signed is a refused line with the
+	// broker's code and its detail; a start whose line does not verify is not.
+	addCase("waiver-uses", "RefusedRecordsReason", func(t *testing.T) {
+		rg := newRig(t)
+		lines := func() int { return len(rg.tree.usesLines()) }
+		refuse := func(intent byte, code, detail string) started {
+			t.Helper()
+			line, rec := testRecord(t, recOpts{epoch: 1, intent: intent, act: rg.actSpec})
+			n := lines()
+			rg.refusedHolder(line, rec, code, detail)
+			if lines() != n+1 {
+				t.Fatalf("%s: %d lines, want %d", detail, lines(), n+1)
+			}
+			l := started{line: line, rec: rec}
+			rg.refusedLine("start-holder", l, code, detail)
+			return l
+		}
+		valid := rg.act.state
+		rg.act.set(invalidActivation(activation.ReasonWaiverExpired, "the clock is at or after not_after"))
+		refuse('b', brokerwire.CodeActivationInvalid, "waiver-expired:")
+		rg.act.set(invalidActivation(activation.ReasonMachineMismatch, "etc/machine-id: a different machine"))
+		refuse('c', brokerwire.CodeActivationInvalid, "machine-mismatch:")
+		scope := actSpec{mutate: func(r *activation.Record) { r.Scope = []activation.Scope{{Home: tAuthority, Project: "q"}} }}
+		rg.useActivation(scope)
+		refuse('d', brokerwire.CodeActivationMismatch, "out-of-scope")
+		rg.act.set(valid)
+		rg.actSpec = actSpec{}
+		// A layout that names another unit prefix than the names the record
+		// derives (the prefix the dev table had before it took the derived one).
+		rg.cfg.Layout.UnitPrefix = "ataniq-dev-"
+		rg.start()
+		refuse('e', brokerwire.CodeLayoutMismatch, "a unit name does not start with the layout's prefix")
+		rg.cfg.Layout.UnitPrefix = rg.tree.lay.UnitPrefix
+		rg.start()
+		// A refused start-workload names its operation.
+		l := rg.startLead(1, 'a')
+		rg.act.set(offState())
+		n := lines()
+		rg.refusedWorkload(l, brokerwire.CodeActivationOff, "absent")
+		if lines() != n+1 {
+			t.Fatalf("%d lines, want %d", lines(), n+1)
+		}
+		rg.refusedLine("start-workload", l, brokerwire.CodeActivationOff, "absent")
+		// A line that does not verify appends nothing, whatever the reason.
+		bad, _ := testRecord(t, recOpts{key: otherTestKey(), intent: 'f'})
+		n = lines()
+		ok, ref := rg.startHolder(bad)
+		rg.mustRefuse(ok, ref, brokerwire.CodeBadSignature)
+		if lines() != n {
+			t.Errorf("a line with a bad signature wrote %q", rg.tree.usesLines()[n:])
+		}
+	})
+
+	// The time the newest waiver ends is written once, with the launches that
+	// are open then.
+	addCase("waiver-uses", "ExpiredListsRunning", func(t *testing.T) {
+		rg := newRig(t)
+		rg.useClock(usesT0)
+		l := rg.startLead(1, 'a')
+		c := rg.startCoord(l)
+		rg.closeLead(c)
+		rg.useClock(fixtureNotAfter.Add(-time.Second))
+		rg.inspect(l.line, l.holder)
+		if strings.Contains(rg.tree.usesKinds(), "expired") {
+			t.Fatal("expired before the time")
+		}
+		rg.useClock(fixtureNotAfter)
+		ok, ref := rg.inspect(l.line, l.holder)
+		rg.mustOK(ok, ref)
+		ex, isExpired := rg.tree.lastUses().(*usesExpired)
+		if !isExpired {
+			t.Fatalf("the newest line is a %s line", rg.tree.lastUses().kind())
+		}
+		wantOpen := []usesOpen{{Intent: hexOf('a', 32), RoleEpoch: 1, Role: "p/lead"}}
+		if ex.WaiverSHA256 != rg.act.state.Verified.Digest || ex.NotAfter != fixtureNotAfter.Format(usesTimeLayout) || !reflect.DeepEqual(ex.Launches, wantOpen) {
+			t.Errorf("expired line %+v, want open %+v", *ex, wantOpen)
+		}
+		// One line per waiver: any further request appends none.
+		n := len(rg.tree.usesLines())
+		rg.inspect(l.line, l.holder)
+		rg.consumed(l.holder)
+		if len(rg.tree.usesLines()) != n {
+			t.Error("a further request wrote a line")
+		}
+		// A restart keeps it.
+		rg.restartAt(fixtureNotAfter.Add(time.Hour))
+		rg.inspect(l.line, l.holder)
+		if len(rg.tree.usesLines()) != n {
+			t.Error("the expired line was written again after a restart")
+		}
+		// While the consumed record is not trusted the open launches are not
+		// known: the member is null.
+		t.Run("an untrusted consumed record", func(t *testing.T) {
+			rg := newRig(t)
+			l := rg.startLead(1, 'a')
+			if err := os.Remove(rg.tree.anchorPath()); err != nil {
+				t.Fatal(err)
+			}
+			rg.restartAt(fixtureNotAfter)
+			if d, _ := rg.srv.Degraded(); !d {
+				t.Fatal("the consumed record is trusted")
+			}
+			rg.inspect(l.line, l.holder)
+			last := rg.tree.usesLines()
+			if ex, isExpired := rg.tree.lastUses().(*usesExpired); !isExpired || ex.Launches != nil || !strings.Contains(last[len(last)-1], `"launches":null`) {
+				t.Errorf("the newest line is %q", last[len(last)-1])
+			}
+		})
+	})
+
+	// A start whose clock is behind the highest time of the file is refused at
+	// both operations, whatever the time of the newest line.
+	addCase("waiver-uses", "ClockBackRefused", func(t *testing.T) {
+		rg := newRig(t)
+		t10 := usesT0.Add(10 * time.Second)
+		rg.useClock(t10)
+		l := rg.startLead(1, 'a')
+		back := t10.Add(-5 * time.Second)
+		rg.useClock(back)
+		detail := "clock-back: the clock is before the last waiver-uses line"
+		cline, crec := testRecord(t, recOpts{role: "p/coord/f", intent: 'c', parent: leadParent(), noDecide: true})
+		rg.refusedHolder(cline, crec, brokerwire.CodeActivationInvalid, detail)
+		rg.refusedWorkload(l, brokerwire.CodeActivationInvalid, detail)
+		// The refused lines carry the earlier time, and do not lower the bar.
+		refused := rg.tree.lastUses().(*usesRefused)
+		if at := rg.tree.usesLines()[len(rg.tree.usesLines())-1]; !strings.Contains(at, `"at":"`+back.Format(usesTimeLayout)+`"`) {
+			t.Errorf("the refused line is %s", at)
+		}
+		n := len(rg.tree.usesLines())
+		rg.refusedHolder(cline, crec, brokerwire.CodeActivationInvalid, detail)
+		rg.refusedWorkload(l, brokerwire.CodeActivationInvalid, detail)
+		if len(rg.tree.usesLines()) != n || refused.Code != brokerwire.CodeActivationInvalid {
+			t.Error("a repeated refusal wrote a line")
+		}
+		// The same second as the highest time is not behind it, and later is not.
+		rg.useClock(t10)
+		ok, ref := rg.startHolder(cline)
+		rg.mustOK(ok, ref)
+		rg.useClock(t10.Add(time.Second))
+		ok, ref = rg.startWorkload(l.line)
+		rg.mustOK(ok, ref)
+	})
+
+	// A production marker under the root refuses a start at both operations,
+	// and the line names the marker.
+	addCase("waiver-uses", "ProductionHostRefused", func(t *testing.T) {
+		for _, m := range []struct{ name, marker, file string }{
+			{"the authority host's folder", "etc/authority-host", "etc/authority-host"},
+			{"the production activation record", "etc/ataniq/managed-activation.json", "etc/ataniq/managed-activation.json"},
+			{"an instance of the production launcher", "etc/ataniq/launcher/instances", "etc/ataniq/launcher/instances/0123456789abcdef.conf"},
+			{"an executable of the production folder", "usr/lib/ataniq", "usr/lib/ataniq/ataniq-holder"},
+		} {
+			t.Run(m.name, func(t *testing.T) {
+				detail := "production-host: " + m.marker + ": present"
+				rg := newRig(t)
+				line, rec := testRecord(t, recOpts{})
+				rg.tree.write("/"+m.file, "x", 0o644)
+				rg.refusedHolder(line, rec, brokerwire.CodeTrustRoot, detail)
+				rg.refusedLine("start-holder", started{rec: rec}, brokerwire.CodeTrustRoot, detail)
+				if rg.starts() != 0 {
+					t.Error("a unit was started")
+				}
+				// A launch that started before the marker appeared cannot start its
+				// workload.
+				rg2 := newRig(t)
+				l := rg2.startLead(1, 'a')
+				rg2.tree.write("/"+m.file, "x", 0o644)
+				rg2.refusedWorkload(l, brokerwire.CodeTrustRoot, detail)
+				rg2.refusedLine("start-workload", l, brokerwire.CodeTrustRoot, detail)
+			})
+		}
+	})
+
+	// Stops, signals, inspections, fences, emptiness proofs and retires are
+	// answered as with a healthy store, whatever state the store is in.
+	addCase("waiver-uses", "StopsNeverRefused", func(t *testing.T) {
+		answers := func(rg *rig, l started) []string {
+			var out []string
+			for _, name := range []string{"inspect", "observe", "fence", "empty", "signal", "retire"} {
+				ok, ref := rg.allStops(l, l.state)[name]()
+				switch {
+				case ref != nil:
+					out = append(out, name+" refused "+ref.Code)
+				case ok.Empty != nil:
+					out = append(out, name+" "+fmt.Sprint(*ok.Empty))
+				default:
+					out = append(out, name+" ok")
+				}
+			}
+			return out
+		}
+		healthy := newRig(t)
+		want := answers(healthy, healthy.startLead(1, 'a'))
+		for name, spoil := range map[string]func(u *usesStore){
+			"degraded": func(u *usesStore) { u.degraded, u.why = true, "the test" },
+			"failed":   func(u *usesStore) { u.failed = errors.New("the test") },
+			"full":     func(u *usesStore) { u.full = true },
+		} {
+			t.Run(name, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				spoil(rg.srv.uses)
+				file := readFile(t, rg.tree.usesPath())
+				if got := answers(rg, l); !reflect.DeepEqual(got, want) {
+					t.Errorf("answers %q, want %q", got, want)
+				}
+				if got := readFile(t, rg.tree.usesPath()); got != file {
+					t.Error("a stop wrote the file")
+				}
+				// A start is refused, with the store's reason.
+				line, rec := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+				before := rg.snap()
+				ok, ref := rg.startHolder(line)
+				rg.mustRefuse(ok, ref, map[string]string{"degraded": brokerwire.CodeRecordRollback}[name]+map[string]string{"failed": brokerwire.CodeUnavailable, "full": brokerwire.CodeUnavailable}[name])
+				rg.nothingHappened2(before, rec)
+			})
+		}
+	})
+
+	// One refused line per operation, launch and code, however often and in
+	// whatever order they come; the cap ends growth.
+	addCase("waiver-uses", "RefusalsBounded", func(t *testing.T) {
+		rg := newRig(t)
+		l := rg.startLead(1, 'a')
+		valid := rg.act.state
+		expired := invalidActivation(activation.ReasonWaiverExpired, "the clock is at or after not_after")
+		off := offState()
+		refusedCount := func() int {
+			n := 0
+			for _, r := range rg.tree.usesRecords() {
+				if _, ok := r.(*usesRefused); ok {
+					n++
+				}
+			}
+			return n
+		}
+		refuse := func(intent byte, st activation.State) {
+			t.Helper()
+			line, _ := testRecord(t, recOpts{epoch: 1, intent: intent})
+			rg.act.set(st)
+			ok, ref := rg.startHolder(line)
+			code := brokerwire.CodeActivationInvalid
+			if st.Status == activation.Off {
+				code = brokerwire.CodeActivationOff
+			}
+			rg.mustRefuse(ok, ref, code)
+		}
+		for range 3 {
+			refuse('b', expired)
+		}
+		if got := refusedCount(); got != 1 {
+			t.Fatalf("one refusal three times: %d lines", got)
+		}
+		for range 3 {
+			refuse('b', off)
+			refuse('b', expired)
+		}
+		if got := refusedCount(); got != 2 {
+			t.Fatalf("two refusals in alternation: %d lines", got)
+		}
+		refuse('c', expired)
+		if got := refusedCount(); got != 3 {
+			t.Fatalf("the same code for another launch: %d lines", got)
+		}
+		// A restart replays the set: a repeat adds nothing.
+		rg.start()
+		refuse('b', off)
+		refuse('c', expired)
+		if got := refusedCount(); got != 3 {
+			t.Fatalf("after a restart: %d lines", got)
+		}
+		// The cap: the line past it is not written, the store is full, starts
+		// are refused and a signal is served.
+		u := rg.srv.uses
+		u.max = u.size
+		refuse('d', expired)
+		if got := refusedCount(); got != 3 || !u.full {
+			t.Fatalf("past the cap: %d lines, full %v", got, u.full)
+		}
+		rg.act.set(valid)
+		line, rec := testRecord(t, recOpts{epoch: 2, intent: 'e'})
+		before := rg.snap()
+		ok, ref := rg.startHolder(line)
+		rg.refusedAt(ok, ref, brokerwire.CodeUnavailable, "the waiver-uses record is full")
+		rg.nothingHappened2(before, rec)
+		ok, ref = rg.signal(l.line, l.holder, "SIGTERM", l.state)
+		rg.mustOK(ok, ref)
+		if got := refusedCount(); got != 3 || strings.Contains(rg.tree.usesKinds(), "stop") {
+			t.Errorf("a line was written past the cap: %s", rg.tree.usesKinds())
+		}
+	})
+
+	// No line holds a secret or a signed file, whatever kinds it holds.
+	addCase("waiver-uses", "NothingSecret", func(t *testing.T) {
+		rg := newRig(t)
+		rg.useClock(usesT0)
+		l := rg.startLead(1, 'a')
+		c := rg.startCoord(l)
+		rg.signal(c.line, c.holder, "SIGTERM", c.state)
+		bad, _ := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+		rg.act.set(invalidActivation(activation.ReasonWaiverExpired, "the clock is at or after not_after"))
+		rg.startHolder(bad)
+		rg.useClock(fixtureNotAfter)
+		rg.inspect(l.line, l.holder)
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,stop,refused,expired" {
+			t.Fatalf("kinds %s", got)
+		}
+		file := readFile(t, rg.tree.usesPath())
+		var launch struct {
+			Signature string `json:"signature"`
+		}
+		if err := json.Unmarshal([]byte(l.line), &launch); err != nil {
+			t.Fatal(err)
+		}
+		waiver := makeActivation(t, actSpec{})
+		key := sshLine(testKey().Public().(ed25519.PublicKey))
+		for name, secret := range map[string]string{
+			"the launch line": l.line, "the signature": launch.Signature, "the home key": key, "its key blob": strings.Fields(key)[1],
+			"the waiver file": string(waiver.file), "the reason": "launcher test waiver", "the machine": hexOf('4', 64),
+			"the production pins": hexOf('3', 64), "the launch secret": strings.Repeat("Z", 8),
+		} {
+			if secret == "" || strings.Contains(file, secret) {
+				t.Errorf("%s is in the record, or the test has none", name)
+			}
+		}
+	})
 }
