@@ -30,6 +30,17 @@ package tests
 //     nothing else names either target, and nothing under scripts or deploy
 //     names the tag or a target outside a comment line;
 //  4. the workflow names neither the tag nor make devlaunch-build;
+//  5. closures: the test closure of ./tests/ and the closure of the desk
+//     binary, listed with the dev tag alone as well as untagged, hold no file
+//     whose build constraint names the canary, the owner channel or the dev
+//     tag, and the dev listing selects the same sources (for ./tests/ also the
+//     same cgo settings) as the untagged one, so that ./tests/, which runs
+//     once, in make test, builds the same in make test-devlaunch;
+//  6. the mark: internal/buildtags answers the same text as the layout's const
+//     Mark, and no file of the tree holds it but a Go file whose constraint
+//     builds it only with linux and the tag (the layout's file and the dev
+//     tests), never an untagged file, an off counterpart, a testdata file, a
+//     page or a script;
 //  7. no non-test Go file outside internal/hostlayout fixes a host path of the
 //     production layout in a string literal, but the files of the debt list
 //     devLaunchHostPathAllowed;
@@ -42,9 +53,10 @@ package tests
 // The exact lines of make devlaunch-build and make test-devlaunch are held by
 // TestDevLaunchBuildTarget and check 8.
 //
-// Checks 5, 6 and 9 are added by later rows.
+// Check 9 is added by a later row.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,6 +77,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"ataniq/internal/buildtags"
 )
 
 const devLaunchTag = "ataniq_devlaunch"
@@ -685,6 +699,225 @@ func devLaunchCheckHostPaths(fsys fs.FS, allowed []string) []string {
 	return problems
 }
 
+// devLaunchClosureSets are the tag settings check (5) lists the closures under:
+// none, and the dev tag alone, which is how make test-devlaunch runs. The
+// pairings of the dev tag are not listed: the dev tag with the canary or the
+// owner channel tag does not load where internal/hostlayout is imported
+// (check 2), and no target builds them. closureTagSets, which the pack
+// inventory also reads, stays as it is.
+var devLaunchClosureSets = []string{"", devLaunchTag}
+
+// devLaunchListClosure lists and decodes the closure under tags. An error of
+// either step is the one problem returned.
+func devLaunchListClosure(list func(tags string) (string, error), tags string) ([]closurePackage, []string) {
+	listing, err := list(tags)
+	if err == nil {
+		var pkgs []closurePackage
+		if pkgs, err = decodeClosure(listing); err == nil {
+			return pkgs, nil
+		}
+	}
+	return nil, []string{fmt.Sprintf("tags %q: %v", tags, err)}
+}
+
+// devLaunchCheckTestsClosure is the first half of check (5): the test closure
+// of ./tests/, listed with list (go list with closureListFlags) under each set
+// of devLaunchClosureSets, holds no file whose constraint names one of the
+// three tags (checkTestsClosure, which reads the files a constraint leaves out
+// too), and the dev listing selects the same sources and cgo settings as the
+// untagged one (compareClosureInputs), so that ./tests/, which runs once, in
+// make test, builds the same in make test-devlaunch. A listing or decode error
+// is a problem, and so is an untagged closure that selects no source. When the
+// untagged listing fails there is nothing to compare with, and the walk stops.
+func devLaunchCheckTestsClosure(list func(tags string) (string, error), testsDir string, headers *closureHeaders) []string {
+	var problems, untagged []string
+	for _, tags := range devLaunchClosureSets {
+		pkgs, bad := devLaunchListClosure(list, tags)
+		if bad != nil {
+			problems = append(problems, bad...)
+			if tags == "" {
+				return problems
+			}
+			continue
+		}
+		problems = append(problems, checkTestsClosure(tags, pkgs, testsDir, headers)...)
+		in := closureInputs(pkgs, testsDir)
+		if tags == "" {
+			if len(in) == 0 {
+				return append(problems, "the untagged build of ./tests/ selects no source")
+			}
+			untagged = in
+			continue
+		}
+		problems = append(problems, compareClosureInputs(tags, untagged, in)...)
+	}
+	return problems
+}
+
+// devLaunchCheckDeskClosure is the second half of check (5): the closure of
+// the desk binary, listed with list (go list with deskListFlags) under each
+// set of devLaunchClosureSets, passes checkDeskClosure, and the dev listing
+// selects the sources of this repository's packages that the untagged one
+// does. A listing or decode error is a problem, and when the untagged one
+// fails the walk stops.
+func devLaunchCheckDeskClosure(list func(tags string) (string, error)) []string {
+	var problems, untagged []string
+	for _, tags := range devLaunchClosureSets {
+		pkgs, bad := devLaunchListClosure(list, tags)
+		if bad != nil {
+			problems = append(problems, bad...)
+			if tags == "" {
+				return problems
+			}
+			continue
+		}
+		problems = append(problems, checkDeskClosure(tags, pkgs)...)
+		in := deskSources(pkgs)
+		if tags == "" {
+			untagged = in
+			continue
+		}
+		if !slices.Equal(untagged, in) {
+			problems = append(problems, fmt.Sprintf("tags %q select other sources of the desk binary than the untagged build", tags))
+		}
+	}
+	return problems
+}
+
+// devLaunchCheckClosures is check (5): both halves, over the closure of
+// ./tests/ (listTests) and of ./cmd/ataniq-desk/ (listDesk).
+func devLaunchCheckClosures(listTests, listDesk func(tags string) (string, error), testsDir string, headers *closureHeaders) []string {
+	return append(devLaunchCheckTestsClosure(listTests, testsDir, headers), devLaunchCheckDeskClosure(listDesk)...)
+}
+
+// devLaunchLayoutFile is the file of the layout that declares the mark.
+const devLaunchLayoutFile = "internal/hostlayout/layout_devlaunch.go"
+
+// devLaunchCheckMarkSource is the first half of check (6): the layout's const
+// Mark, if the layout file is in the tree, is a package-level constant with a
+// plain string literal for its value that is equal to mark, the text
+// internal/buildtags answers, which is what a release scans the binaries for.
+// The two are copies of one text that nothing else holds equal. An empty mark
+// is a problem, a missing const or a value that is not a literal is a problem,
+// and a missing layout file is none (an empty set passes).
+func devLaunchCheckMarkSource(fsys fs.FS, mark string) []string {
+	if mark == "" {
+		return []string{"the mark is empty"}
+	}
+	data, err := fs.ReadFile(fsys, devLaunchLayoutFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return []string{devLaunchLayoutFile + ": " + err.Error()}
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), devLaunchLayoutFile, data, parser.SkipObjectResolution)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: does not parse: %v", devLaunchLayoutFile, err)}
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, name := range vs.Names {
+				if name.Name != "Mark" {
+					continue
+				}
+				var lit *ast.BasicLit
+				if i < len(vs.Values) {
+					lit, _ = vs.Values[i].(*ast.BasicLit)
+				}
+				if lit == nil || lit.Kind != token.STRING {
+					return []string{devLaunchLayoutFile + ": const Mark is not a plain string literal"}
+				}
+				value, err := strconv.Unquote(lit.Value)
+				switch {
+				case err != nil:
+					return []string{fmt.Sprintf("%s: const Mark does not unquote: %v", devLaunchLayoutFile, err)}
+				case value != mark:
+					return []string{fmt.Sprintf("%s: const Mark is %q, and internal/buildtags answers %q", devLaunchLayoutFile, value, mark)}
+				}
+				return nil
+			}
+		}
+	}
+	return []string{devLaunchLayoutFile + ": no package-level const Mark"}
+}
+
+// devLaunchCheckMark is the second half of check (6): no file of the tree holds
+// mark but a Go file, outside the folders ./... skips, whose applied build
+// constraint is built only when linux and the dev tag are both set, and is
+// built for linux with the tag alone (devLaunchTaggedRule): the layout's file
+// and the dev tests. The walk reads every file, Go or not, and so catches the
+// text in a Markdown page, a script or a testdata file, and it is accepted by
+// the constraint, never by the file's name or folder. It skips what
+// skipCanaryDir skips (.git, the top-level build folder, a nested module
+// inside a folder ./... skips) and the top-level dist, which are ignored build
+// output. It does not read a symbolic link to a folder, nor one whose target
+// is missing, nor a file that is not a regular file (a socket, a pipe); any
+// other file that cannot be read is a problem. An empty mark is a problem, as
+// every file holds the empty text. The walk reads the working tree, not git's
+// list, so an untracked file that quotes the mark fails it too.
+func devLaunchCheckMark(fsys fs.FS, mark string) []string {
+	if mark == "" {
+		return []string{"the mark is empty"}
+	}
+	var problems []string
+	needle := []byte(mark)
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: cannot be read: %v", p, err))
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if p != "." && (skipCanaryDir(fsys, p, d.Name()) || p == "dist") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			if fi, err := fs.Stat(fsys, p); err != nil || !fi.Mode().IsRegular() {
+				return nil
+			}
+		} else if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: cannot be read: %v", p, err))
+			return nil
+		}
+		if !bytes.Contains(data, needle) {
+			return nil
+		}
+		reason := ""
+		if !strings.HasSuffix(p, ".go") {
+			reason = "it is not a Go file"
+		} else if inGoSkippedDir(p) {
+			reason = "it lies in a folder that ./... and make test-devlaunch skip"
+		} else {
+			_, applied, _, _ := headerConstraintsGo(string(data))
+			if rule := devLaunchTaggedRule(applied); rule != "" {
+				reason = "its build constraint " + rule
+			}
+		}
+		if reason != "" {
+			problems = append(problems, fmt.Sprintf("%s: holds the dev build's mark, which only a Go file built with linux and the dev tag alone may hold, and %s", p, reason))
+		}
+		return nil
+	})
+	if err != nil {
+		problems = append(problems, "walking the tree: "+err.Error())
+	}
+	return problems
+}
+
 // TestDevLaunchTag holds the checks of the build tag on the repository.
 func TestDevLaunchTag(t *testing.T) {
 	dir := root(t)
@@ -717,6 +950,20 @@ func TestDevLaunchTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, devLaunchCheckWorkflow(files))
+	})
+
+	t.Run("5_closures", func(t *testing.T) {
+		listTests := func(tags string) (string, error) { return ownerGoList(t, tags, closureListFlags, "./tests/"), nil }
+		listDesk := func(tags string) (string, error) {
+			return ownerGoList(t, tags, deskListFlags, "./cmd/ataniq-desk/"), nil
+		}
+		reportCanaryProblems(t, devLaunchCheckClosures(listTests, listDesk, filepath.Join(dir, "tests"), newClosureHeaders()))
+	})
+
+	t.Run("6_mark_only_in_tagged_files", func(t *testing.T) {
+		mark := buildtags.Mark()
+		reportCanaryProblems(t, devLaunchCheckMarkSource(repo, mark))
+		reportCanaryProblems(t, devLaunchCheckMark(repo, mark))
 	})
 
 	t.Run("7_no_fixed_host_path_outside_layout", func(t *testing.T) {
@@ -1916,4 +2163,305 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			}
 		}
 	})
+}
+
+// devLaunchWriteFiles writes the files of a map under dir.
+func devLaunchWriteFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, data := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// devLaunchLister answers go list's stream of objects for the packages of each
+// tag set, and an error for a tag set it has no packages for.
+func devLaunchLister(sets map[string][]closurePackage) func(tags string) (string, error) {
+	return func(tags string) (string, error) {
+		pkgs, ok := sets[tags]
+		if !ok {
+			return "", errors.New("go list: boom")
+		}
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		for _, p := range pkgs {
+			if err := enc.Encode(p); err != nil {
+				return "", err
+			}
+		}
+		return b.String(), nil
+	}
+}
+
+// devLaunchExpectAll checks a seeded case that may trip more than one rule:
+// every problem the case expects, in the order the check returns them, each as
+// a substring, and no other.
+func devLaunchExpectAll(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("want %d problems holding %q, got %d:\n%s", len(want), want, len(got), strings.Join(got, "\n"))
+	}
+	for i, w := range want {
+		if !strings.Contains(got[i], w) {
+			t.Errorf("problem %d is %q, want one holding %q", i, got[i], w)
+		}
+	}
+}
+
+func TestDevLaunchTagClosuresCheck(t *testing.T) {
+	const devConstraint = "//go:build " + devLaunchTag + "\n\npackage x\n"
+	dir := t.TempDir()
+	devLaunchWriteFiles(t, dir, map[string]string{
+		"tests/a_test.go": "package tests\n",
+		"dep/dep.go":      "package dep\n",
+		"dep/extra.go":    "package dep\n",
+		"dep/dev.go":      devConstraint,
+		"desk/main.go":    "package main\n",
+		"desk/more.go":    "package main\n",
+		"desk/dev.go":     devConstraint,
+	})
+	testsDir := filepath.Join(dir, "tests")
+	testsPkg := closurePackage{ImportPath: "example.test/m/tests", Dir: testsDir, TestGoFiles: []string{"a_test.go"}}
+	dep := func(built []string, ignored ...string) closurePackage {
+		return closurePackage{ImportPath: "example.test/m/dep", Dir: filepath.Join(dir, "dep"), GoFiles: built, IgnoredGoFiles: ignored}
+	}
+	desk := func(built []string, ignored ...string) closurePackage {
+		return closurePackage{ImportPath: deskCommand, Dir: filepath.Join(dir, "desk"), GoFiles: built, IgnoredGoFiles: ignored}
+	}
+	same := func(pkgs ...closurePackage) map[string][]closurePackage {
+		return map[string][]closurePackage{"": pkgs, devLaunchTag: pkgs}
+	}
+	cleanTests := same(testsPkg, dep([]string{"dep.go"}))
+	cleanDesk := same(desk([]string{"main.go"}))
+	const devTags = `tags "` + devLaunchTag + `"`
+	for _, tc := range []struct {
+		name        string
+		tests, desk map[string][]closurePackage
+		want        []string // a substring for each problem, in order
+	}{
+		{"clean", cleanTests, cleanDesk, nil},
+		// The point of each case is its first problem; the others are the
+		// same fault seen by the other rules.
+		{"tests_dev_file", map[string][]closurePackage{
+			"":           {testsPkg, dep([]string{"dep.go"}, "dev.go")},
+			devLaunchTag: {testsPkg, dep([]string{"dep.go", "dev.go"})},
+		}, cleanDesk, []string{
+			`tags "": the test closure of ./tests/ holds ` + filepath.Join(dir, "dep", "dev.go"),
+			devTags + ": the test closure of ./tests/ holds " + filepath.Join(dir, "dep", "dev.go"),
+			devTags + ": the test build of ./tests/ selects example.test/m/dep " + filepath.Join(dir, "dep", "dev.go"),
+		}},
+		{"tests_dev_file_left_out", same(testsPkg, dep([]string{"dep.go"}, "dev.go")), cleanDesk, []string{
+			`tags "": the test closure of ./tests/ holds ` + filepath.Join(dir, "dep", "dev.go"),
+			devTags + ": the test closure of ./tests/ holds " + filepath.Join(dir, "dep", "dev.go"),
+		}},
+		{"tests_dev_selects_more", map[string][]closurePackage{
+			"":           {testsPkg, dep([]string{"dep.go"})},
+			devLaunchTag: {testsPkg, dep([]string{"dep.go", "extra.go"})},
+		}, cleanDesk, []string{devTags + ": the test build of ./tests/ selects example.test/m/dep " + filepath.Join(dir, "dep", "extra.go")}},
+		{"tests_dev_leaves_out", map[string][]closurePackage{
+			"":           {testsPkg, dep([]string{"dep.go", "extra.go"})},
+			devLaunchTag: {testsPkg, dep([]string{"dep.go"})},
+		}, cleanDesk, []string{devTags + ": the test build of ./tests/ leaves out example.test/m/dep " + filepath.Join(dir, "dep", "extra.go")}},
+		{"tests_listing_error", map[string][]closurePackage{"": {testsPkg, dep([]string{"dep.go"})}}, cleanDesk,
+			[]string{devTags + ": go list: boom"}},
+		{"tests_untagged_listing_error", map[string][]closurePackage{devLaunchTag: {testsPkg}}, cleanDesk,
+			[]string{`tags "": go list: boom`}},
+		{"tests_untagged_selects_no_source", same(), cleanDesk, []string{
+			`tags "": the listing holds no test file of ` + testsDir,
+			"the untagged build of ./tests/ selects no source",
+		}},
+		{"desk_dev_file", cleanTests, map[string][]closurePackage{
+			"":           {desk([]string{"main.go"}, "dev.go")},
+			devLaunchTag: {desk([]string{"main.go", "dev.go"})},
+		}, []string{
+			`tags "": ` + deskCommand + "/dev.go has a build constraint that names a tag",
+			devTags + ": " + deskCommand + "/dev.go has a build constraint that names a tag",
+			devTags + " select other sources of the desk binary than the untagged build",
+		}},
+		{"desk_dev_selects_more", cleanTests, map[string][]closurePackage{
+			"":           {desk([]string{"main.go"})},
+			devLaunchTag: {desk([]string{"main.go", "more.go"})},
+		}, []string{devTags + " select other sources of the desk binary than the untagged build"}},
+		{"desk_listing_error", cleanTests, map[string][]closurePackage{"": {desk([]string{"main.go"})}},
+			[]string{devTags + ": go list: boom"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := devLaunchCheckClosures(devLaunchLister(tc.tests), devLaunchLister(tc.desk), testsDir, newClosureHeaders())
+			devLaunchExpectAll(t, got, tc.want)
+		})
+	}
+	t.Run("broken_listing", func(t *testing.T) {
+		broken := func(string) (string, error) { return "{", nil }
+		got := devLaunchCheckTestsClosure(broken, testsDir, newClosureHeaders())
+		devLaunchExpectAll(t, got, []string{`tags "": unexpected EOF`})
+	})
+}
+
+// The check on a real module of its own, listed by the real go command: the
+// dev tag is named by a file of a dependency of the test package, which only
+// the dev listing builds.
+func TestDevLaunchTagClosuresFixtureModule(t *testing.T) {
+	tool := canaryGoTool(t)
+	const testFile = "package tests\n\nimport (\n\t\"testing\"\n\n\t\"review/dep\"\n)\n\n" +
+		"func TestValue(t *testing.T) {\n\tif v := dep.Value(); v != 0 {\n\t\tt.Fatalf(\"dependency returned %d, want 0\", v)\n\t}\n}\n"
+	const plainDep = "package dep\n\n// Value is 0.\nfunc Value() int { return 0 }\n"
+	const devDep = "//go:build " + devLaunchTag + "\n\npackage dep\n\n// Dev is built with the dev tag.\nfunc Dev() {}\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"dependency_names_tag", map[string]string{"dep/dep.go": plainDep, "dep/dev.go": devDep}, []string{
+			`tags "": the test closure of ./tests/ holds`,
+			`tags "` + devLaunchTag + `": the test closure of ./tests/ holds`,
+			`tags "` + devLaunchTag + `": the test build of ./tests/ selects review/dep`,
+		}},
+		{"clean_dependency", map[string]string{"dep/dep.go": plainDep}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"go.mod": "module review\n\ngo 1.21\n", "tests/dep_test.go": testFile}
+			maps.Copy(files, tc.files)
+			devLaunchWriteFiles(t, dir, files)
+			list := func(tags string) (string, error) {
+				args := []string{"list"}
+				if tags != "" {
+					args = append(args, "-tags", tags)
+				}
+				cmd := exec.Command(tool, append(append(args, closureListFlags...), "./tests/")...)
+				cmd.Dir = dir
+				cmd.Env = canaryGoEnv()
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if err != nil {
+					return "", fmt.Errorf("go list: %v\n%s", err, stderr.String())
+				}
+				return string(out), nil
+			}
+			headers := newClosureHeaders()
+			devLaunchExpectAll(t, devLaunchCheckTestsClosure(list, filepath.Join(dir, "tests"), headers), tc.want)
+			if _, ok := headers.cache[filepath.Join(dir, "dep", "dep.go")]; !ok {
+				t.Errorf("the check did not read dep/dep.go")
+			}
+		})
+	}
+}
+
+// devLaunchMarkFile is a sample Go file with a constraint line and a comment
+// that holds the mark.
+func devLaunchMarkFile(header, mark string) *fstest.MapFile {
+	return &fstest.MapFile{Data: []byte(header + "\n\npackage x\n\n// " + mark + "\n")}
+}
+
+func TestDevLaunchTagMarkSourceCheck(t *testing.T) {
+	mark := buildtags.Mark()
+	layout := func(source string) fstest.MapFS {
+		return fstest.MapFS{devLaunchLayoutFile: {Data: []byte(devLaunchHeader(devLaunchOn) + "\n\npackage hostlayout\n\n" + source + "\n")}}
+	}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		mark  string
+		want  string // a substring of the one problem, or "" for none
+	}{
+		{"agrees", layout(`const Mark = "` + mark + `"`), mark, ""},
+		{"agrees_in_a_group", layout("const (\n\tMode = \"x\"\n\tMark = `" + mark + "`\n)"), mark, ""},
+		{"no_layout_file", fstest.MapFS{}, mark, ""},
+		{"differs", layout(`const Mark = "` + mark + `x"`), mark, "const Mark is "},
+		{"no_const", layout(`const Other = "` + mark + `"`), mark, "no package-level const Mark"},
+		{"mark_is_a_variable", layout(`var Mark = "` + mark + `"`), mark, "no package-level const Mark"},
+		{"const_not_literal", layout(`const Mark = "` + mark[:4] + `" + "` + mark[4:] + `"`), mark, "not a plain string literal"},
+		{"const_from_another_name", layout(`const Other = "` + mark + `"` + "\nconst Mark = Other"), mark, "not a plain string literal"},
+		{"does_not_parse", layout(`const Mark = `), mark, "does not parse"},
+		{"empty_mark", layout(`const Mark = ""`), "", "the mark is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectOne(t, devLaunchCheckMarkSource(tc.files, tc.mark), tc.want)
+		})
+	}
+}
+
+func TestDevLaunchTagMarkCheck(t *testing.T) {
+	mark := buildtags.Mark()
+	dev := func(header string) *fstest.MapFile { return devLaunchMarkFile(devLaunchHeader(header), mark) }
+	text := &fstest.MapFile{Data: []byte("the mark is " + mark + "\n")}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		mark  string
+		want  string // a substring of the one problem, or "" for none
+	}{
+		{"dev_tagged_file", fstest.MapFS{devLaunchLayoutFile: dev(devLaunchOn)}, mark, ""},
+		{"dev_tagged_test", fstest.MapFS{"cmd/ataniqd/devlaunch_linux_test.go": dev(devLaunchOn)}, mark, ""},
+		{"dev_tagged_file_under_any_name", fstest.MapFS{"internal/x/y.go": dev(devLaunchOn)}, mark, ""},
+		{"no_mark_anywhere", fstest.MapFS{"internal/x/x.go": goSource(""), "docs/x.md": {Data: []byte("text\n")}}, mark, ""},
+		{"build_folder_skipped", fstest.MapFS{"build/devlaunch/x.txt": text}, mark, ""},
+		{"git_folder_skipped", fstest.MapFS{".git/objects/x": text, "third_party/y/.git/x": text}, mark, ""},
+		{"dist_folder_skipped", fstest.MapFS{"dist/x.txt": text}, mark, ""},
+		{"nested_module_skipped", fstest.MapFS{".hidden/nested/go.mod": {Data: []byte("module nested\n")}, ".hidden/nested/x.txt": text}, mark, ""},
+		{"untagged_go_file", fstest.MapFS{"internal/x/x.go": devLaunchMarkFile("", mark)},
+			mark, "internal/x/x.go: holds the dev build's mark"},
+		{"off_file", fstest.MapFS{"cmd/ataniqd/devlaunch_off_linux.go": dev(devLaunchOffExpr)},
+			mark, "cmd/ataniqd/devlaunch_off_linux.go: holds the dev build's mark"},
+		{"conflict_file", fstest.MapFS{devLaunchConflictFile: dev(devLaunchPair)},
+			mark, devLaunchConflictFile + ": holds the dev build's mark"},
+		{"canary_and_dev_file", fstest.MapFS{"internal/x/x.go": dev("linux && ataniq_devlaunch && ataniq_canary")},
+			mark, "internal/x/x.go: holds the dev build's mark"},
+		{"dev_without_linux", fstest.MapFS{"internal/x/x.go": dev("ataniq_devlaunch")},
+			mark, "is built without linux and the tag together"},
+		{"testdata_file", fstest.MapFS{"internal/x/testdata/y.go": dev(devLaunchOn)},
+			mark, "internal/x/testdata/y.go: holds the dev build's mark"},
+		{"markdown_file", fstest.MapFS{"docs/x.md": text}, mark, "docs/x.md: holds the dev build's mark"},
+		{"shell_script", fstest.MapFS{"scripts/x.sh": {Data: []byte("#!/bin/sh\necho " + mark + "\n")}},
+			mark, "scripts/x.sh: holds the dev build's mark"},
+		{"empty_mark", fstest.MapFS{"x.txt": text}, "", "the mark is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectOne(t, devLaunchCheckMark(tc.files, tc.mark), tc.want)
+		})
+	}
+}
+
+// Links and what cannot be read, on a real folder: a link to a folder is not
+// followed, a dangling link is skipped, a link to a file is read, and a file
+// that cannot be read is a problem.
+func TestDevLaunchTagMarkCheckFiles(t *testing.T) {
+	mark := buildtags.Mark()
+	dir := t.TempDir()
+	devLaunchWriteFiles(t, dir, map[string]string{
+		"plain/x.txt":       "no mark here\n",
+		"build/held/x.txt":  mark + "\n",
+		"holder/inside.txt": mark + "\n",
+	})
+	for name, target := range map[string]string{
+		"link_to_build": "build",
+		"link_to_plain": "plain",
+		"dangling":      "missing",
+		"holder_link":   "holder/inside.txt",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+	}
+	got := devLaunchCheckMark(os.DirFS(dir), mark)
+	devLaunchExpectAll(t, got, []string{
+		"holder/inside.txt: holds the dev build's mark",
+		"holder_link: holds the dev build's mark",
+	})
+	if os.Geteuid() != 0 {
+		unreadable := filepath.Join(dir, "plain", "x.txt")
+		if err := os.Chmod(unreadable, 0); err != nil {
+			t.Fatal(err)
+		}
+		got = devLaunchCheckMark(os.DirFS(dir), mark)
+		if len(got) != 3 || !strings.Contains(got[2], "plain/x.txt: cannot be read") {
+			t.Errorf("an unreadable file: %q", got)
+		}
+	}
 }
