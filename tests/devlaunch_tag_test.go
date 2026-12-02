@@ -59,8 +59,9 @@ package tests
 //     calls entry and nothing else of the package, the first statement of
 //     entry is the if that calls devStart and returns on its error, the dev
 //     build's devStart reaches the layout's StartLine, CheckHost and CheckSelf,
-//     and the release build's devStart is one file's return nil. A command
-//     that passes is refused in the list, which can only shrink.
+//     and the release build's devStart is one file's return nil. An entry
+//     whose command passes is refused in the list (the check cannot see the
+//     list's history, so it does not hold that the list only shrinks).
 //
 // The exact lines of make devlaunch-build and make test-devlaunch are held by
 // TestDevLaunchBuildTarget and check 8.
@@ -943,11 +944,12 @@ type devLaunchPendingEntry struct {
 
 // devLaunchStartPending are the commands whose dev build does not yet check
 // its host before anything else (design section 4.2: every dev binary does).
-// The list can only shrink: check (9) refuses an entry whose command passes,
-// one that names a command outside devLaunchCommands and one that repeats, so
-// a row that gives a command the check removes its entry in the same commit,
-// and no entry is added to leave a command unchecked. The rest of the commands
-// are held to the shape of the witness's and the home's start.
+// Check (9) refuses an entry whose command passes, one that names a command
+// outside devLaunchCommands and one that repeats, so an entry leaves the list
+// in the commit that makes its command pass. It cannot see the list's history:
+// an entry added for a command that fails is accepted, and review refuses it
+// (no row adds one). The rest of the commands are held to the shape of the
+// witness's and the home's start.
 var devLaunchStartPending = []devLaunchPendingEntry{
 	{"cmd/ataniqd", "its dev files hold the banner setter and the waiver commands but no start check; the row devlaunch-start-checks gives it devStart and the entry that calls it, with its tagged TestDevStartRefusesProductionHost"},
 }
@@ -1259,11 +1261,12 @@ func devLaunchMainRules(command string, files []devLaunchMainFile) []string {
 // dev build and the release build select, on linux and amd64 without cgo.
 // A command folder that is missing, a file that does not parse, an entry of
 // pending that names a command outside commands, a command listed twice (in
-// either list) and a pending command that passes are problems, so the list
-// can only shrink. The rules run on every command; a pending command's own
-// problems are not reported, and one that declares a devStart of another
-// shape (called from a function that is not main's entry) stays pending
-// without a problem.
+// either list) and a pending command that passes are problems, so an entry
+// leaves the list in the commit that makes its command pass (an entry added
+// for a command that fails is accepted: the check has no history). The rules
+// run on every command; a pending command's own problems are not reported,
+// and one that declares a devStart of another shape (called from a function
+// that is not main's entry) stays pending without a problem.
 //
 // The limits of the check, which are the source's and not the run's: calls
 // are matched by name, so a local variable that shadows a package-level
@@ -1305,7 +1308,7 @@ func devLaunchCheckMains(fsys fs.FS, commands []string, pending []devLaunchPendi
 		case !isPending[command]:
 			problems = append(problems, rules...)
 		case len(rules) == 0:
-			problems = append(problems, fmt.Sprintf("%s is in devLaunchStartPending and passes this check; remove it from the list, which can only shrink", command))
+			problems = append(problems, fmt.Sprintf("%s is in devLaunchStartPending and passes this check; remove it from the list", command))
 		}
 	}
 	return problems
@@ -3265,7 +3268,7 @@ func devShared(hostRoot string) error {
 			f["cmd/x/devmain_linux.go"] = devLaunchHeader(devLaunchOn) + "\n\npackage main\n\nfunc main() { entry() }\n"
 		}), []string{x}, nil, []string{x + ": main is declared in cmd/x/devmain_linux.go, which the release build does not select"}},
 		{"pending_passes", devLaunchMainTree(nil), []string{x}, pending(x),
-			[]string{x + " is in devLaunchStartPending and passes this check; remove it from the list, which can only shrink"}},
+			[]string{x + " is in devLaunchStartPending and passes this check; remove it from the list"}},
 		{"pending_partial_start", devLaunchMainTree(partial), []string{x}, pending(x), nil},
 		{"pending_twice", devLaunchMainTree(partial), []string{x}, pending(x, x), []string{"devLaunchStartPending names " + x + " twice"}},
 		{"pending_unknown", devLaunchMainTree(nil), []string{x}, pending("cmd/y"),

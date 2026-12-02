@@ -396,6 +396,7 @@ func TestDevLaunchKit(t *testing.T) {
 		{"ExportAndPinsMustAgree", devLaunchKitMustAgree},
 		{"SlotIsTheDaemons", devLaunchKitSlotIsTheDaemons},
 		{"SampleOutMustResolveBelowRoot", devLaunchKitSampleOutBelowRoot},
+		{"PhysicalOutIsPrintable", devLaunchKitPhysicalOutPrintable},
 		{"PrintedPathsArePrintable", devLaunchKitPrintedPaths},
 		{"KeysAndHashesAgreeWithGo", devLaunchKitKeysAndHashes},
 		{"WaiverDraftHasTheFixturesMembers", devLaunchKitWaiverMembers},
@@ -1408,6 +1409,56 @@ func devLaunchKitSampleOutBelowRoot(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(root_, "real/out/STEPS")); err != nil || strings.Contains(string(b), "/inlink/") {
 		t.Errorf("STEPS names the link (%v)", err)
+	}
+}
+
+func devLaunchKitPhysicalOutPrintable(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	root_ := devLaunchKitRoot(t, "full")
+	// OUT's text is printable ASCII, and its parent is a link below ROOT to a
+	// folder whose own name is not: the physical path is what the kit writes.
+	if err := os.Mkdir(filepath.Join(root_, "e"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const refusal = "refused: out the physical path of OUT holds a blank or a control byte\n"
+	for i, c := range []struct{ name, target string }{
+		{"an escape", "d\x1b[31mX"},
+		{"a blank", "with blank"},
+		{"a tab", "t\tx"},
+		{"DEL", "del\x7fx"},
+		{"a byte over 127", "p\xc3\xa9x"},
+		{"a newline, with a sibling that lacks it", "e\n"},
+	} {
+		target := filepath.Join(root_, c.target)
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := "link" + strconv.Itoa(i)
+		if err := os.Symlink(target, filepath.Join(root_, link)); err != nil {
+			t.Fatal(err)
+		}
+		text, code, called := devLaunchKitSampleRun(t, root_, root_+"/"+link+"/out", "full")
+		if code != 2 || text != refusal {
+			t.Errorf("%s: exit %d: %q", c.name, code, text)
+		}
+		devLaunchKitNoCalls(t, called, c.name)
+		devLaunchKitEmpty(t, target, c.name)
+	}
+	devLaunchKitEmpty(t, filepath.Join(root_, "e"), "the newline case's sibling")
+	// A link to a plain folder still writes, at its physical path.
+	if err := os.Mkdir(filepath.Join(root_, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root_, "plain"), filepath.Join(root_, "plainlink")); err != nil {
+		t.Fatal(err)
+	}
+	text, code, called := devLaunchKitSampleRun(t, root_, root_+"/plainlink/out", "full")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("OUT through a link to a plain folder: exit %d: %s", code, text)
+	}
+	devLaunchKitNoCalls(t, called, "OUT through a link to a plain folder")
+	if !strings.Contains(text, root_+"/plain/out/home-config.json") || strings.Contains(text, "/plainlink/") {
+		t.Errorf("the steps do not name the physical OUT:\n%s", text)
 	}
 }
 

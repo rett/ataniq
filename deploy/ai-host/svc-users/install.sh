@@ -77,8 +77,10 @@ FD_DESK=ataniq-desk
 FD_ADMIN=ataniq-admin
 BROKER_SOCK=broker.sock
 
-# The system's own folders of units, tmpfiles.d and sysctl.d files.
+# The system's own folders of units, tmpfiles.d and sysctl.d files, and the
+# file that names the sources of its accounts and groups.
 UNIT_DIR=/etc/systemd/system
+NSSWITCH=/etc/nsswitch.conf
 TMPFILES_DIR=/etc/tmpfiles.d
 SYSCTL_DIR=/etc/sysctl.d
 YAMA=/proc/sys/kernel/yama/ptrace_scope
@@ -1184,15 +1186,79 @@ dest_chain() {
 # --- the host's accounts and groups ----------------------------------------------------
 # The one read of the host's accounts: the whole passwd and group databases,
 # once, before the plan of --run is built. The judges below read only these two
-# values, so --dry and --self-test never read the host.
+# values, so --dry and --self-test never read the host. The kit judges
+# accounts and groups from what the two listings give, so the host's name
+# service file is read and judged first: a source that does not list its
+# entries (a directory service) could hide an account that shares a number.
 PW_DB=
 GR_DB=
 host_db() {
+  rd "$NSSWITCH" 2>/dev/null || refuse 'host: /etc/nsswitch.conf cannot be read: nothing changed'
+  judge_nss "$RB" || refuse "$ERR"
   PW_DB=$(getent passwd) || refuse 'host: getent passwd failed: nothing changed'
   GR_DB=$(getent group) || refuse 'host: getent group failed: nothing changed'
   if [ -z "$PW_DB" ] || [ -z "$GR_DB" ]; then
     refuse 'host: the account or the group database is empty: nothing changed'
   fi
+}
+
+# prog_nss: the awk program of judge_nss. Input: the bytes of nsswitch.conf.
+# Output: "ok", or "ERR TEXT" for the first problem in file order. A word is
+# printed only when it passed the word rule.
+prog_nss() {
+  PROG=
+  a 'function fail(m) { print "ERR host: nsswitch.conf " m "; nothing changed"; bad = 1; exit }'
+  a '{'
+  a '  line = $0'
+  a '  i = index(line, "#")'
+  a '  if (i > 0) line = substr(line, 1, i - 1)'
+  a '  c = index(line, ":")'
+  a '  if (c == 0) next'
+  a '  db = substr(line, 1, c - 1)'
+  a '  gsub(/^[ \t]+/, "", db); gsub(/[ \t]+$/, "", db)'
+  a '  if (db != "passwd" && db != "group" && db != "initgroups") next'
+  a '  seen[db] = 1'
+  a '  n = split(substr(line, c + 1), w, /[ \t]+/)'
+  a '  ns = 0; open = 0'
+  a '  for (k = 1; k <= n; k++) {'
+  a '    x = w[k]'
+  a '    if (x == "") continue'
+  a '    if (open) { if (x ~ /\]$/) open = 0; continue }'
+  a '    if (x ~ /^\[/) { if (x !~ /\]$/) open = 1; continue }'
+  a '    if (x !~ /^[a-z][a-z0-9_]*$/) fail("names something for " db " that is not a source word")'
+  a '    if (x != "files" && x != "systemd") fail("names the source " x " for " db ": the kit judges accounts and groups from files and systemd only")'
+  a '    ns++'
+  a '  }'
+  a '  if (open) fail("names something for " db " that is not a source word")'
+  a '  if (ns == 0) fail("names no source for " db)'
+  a '}'
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (!seen["passwd"]) fail("has no passwd line")'
+  a '  if (!seen["group"]) fail("has no group line")'
+  a '  print "ok"'
+  a '}'
+}
+
+# judge_nss TEXT: TEXT is the bytes of nsswitch.conf. Returns 0 when passwd,
+# group and any initgroups line name only the sources files and systemd (the
+# actions in square brackets are skipped), or sets ERR and returns 1. It reads
+# its argument only.
+judge_nss() {
+  prog_nss
+  _o=$(printf '%s\n' "$1" | awk "$PROG") || {
+    ERR='host: nsswitch.conf could not be judged; nothing changed'
+    return 1
+  }
+  case $_o in
+    "ERR "*)
+      ERR=${_o#ERR }
+      return 1
+      ;;
+    ok) return 0 ;;
+  esac
+  ERR='host: nsswitch.conf could not be judged; nothing changed'
+  return 1
 }
 
 # prog_db: the first half of the judges' awk programs. Input: the passwd
@@ -2000,6 +2066,34 @@ st_accounts() {
   GR_DB=
 }
 
+# st_nss judges each case of install-self-test/nss/: the files nsswitch.conf
+# and expected.txt, which holds ok, or refused: and the judge's text, and one
+# LF.
+st_nss() {
+  set +f
+  for _c in "$KIT"/install-self-test/nss/*; do
+    set -f
+    _x=$_c/expected.txt
+    st_read "$_c/nsswitch.conf" || {
+      st_bad "$_x: $_c/nsswitch.conf is missing, a link, or not a regular file"
+      continue
+    }
+    _txt=$RB
+    st_read "$_x" || {
+      st_bad "$_x: missing, a link, or not a regular file"
+      continue
+    }
+    _want=$RB
+    if judge_nss "$_txt"; then _got=ok; else _got="refused: $ERR"; fi
+    if [ "$_want" = "$_got$NL" ]; then
+      st_ok "nss ${_c##*/}"
+    else
+      st_bad "$_x: the outcome is: $_got"
+    fi
+  done
+  set -f
+}
+
 # st_chains judges each case of install-self-test/chains/: the files facts
 # (what chain_facts would print, PATH KIND UID MODE one blank apart), check (one
 # line: source DIR, or dest PATH and the planned folders; the folder judged is
@@ -2121,6 +2215,7 @@ self_test() {
   set -f
   st_accounts
   st_chains
+  st_nss
   if [ "$ST_FAIL" -ne 0 ]; then
     say "self-test: $ST_FAIL of $ST_N checks failed"
     exit 1

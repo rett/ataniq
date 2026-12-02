@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -75,6 +76,20 @@ func editSpec(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// nowHook is a host whose clock runs f once before it answers: the outside
+// step (step 6) is the only caller of Now on the managed path, so f runs at
+// its start, on the sequence's goroutine.
+type nowHook struct {
+	HolderHost
+	once sync.Once
+	f    func()
+}
+
+func (n *nowHook) Now() time.Time {
+	n.once.Do(n.f)
+	return n.HolderHost.Now()
 }
 
 func TestManagedHolderStart(t *testing.T) {
@@ -234,6 +249,30 @@ func TestManagedHolderStart(t *testing.T) {
 		r.refusedWith(err, wire.StartGateNoise, false)
 		r.notReleased()
 	})
+	t.Run("GateEndBeforeTheWriteIsNoise", func(t *testing.T) {
+		// The inside probe shuts its sending side (and keeps reading) after
+		// the holder's last checks and before its release write: the read
+		// completed before the mark, so its end is not the gate's end after
+		// the release, however the wait after the write finds it.
+		r := newHRig(t)
+		r.hcfg.seams.beforeWrite = func(gateDone <-chan struct{}) {
+			r.gatePeer.CloseWrite()
+			if !within(gateDone) {
+				t.Error("the gate reader did not end")
+			}
+		}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateNoise, true)
+		if r.rel.asks != 1 || len(r.frame) == 0 {
+			t.Errorf("%d asks, frame %q", r.rel.asks, r.frame)
+		}
+		if slices.Contains(r.phases(), wire.StartReleased) {
+			t.Errorf("released was set: %v", r.phases())
+		}
+		if !strings.Contains(err.Error(), "before the release") {
+			t.Errorf("the refusal's words: %s", err)
+		}
+	})
 	t.Run("GateReadErrorBeforeReleaseZeroReleases", func(t *testing.T) {
 		r := newHRig(t)
 		r.status.hold()
@@ -332,6 +371,31 @@ func TestManagedHolderStart(t *testing.T) {
 		}
 		if strings.Contains(text, mark) {
 			t.Errorf("the refusal carries the peer's text: %s", text)
+		}
+	})
+	t.Run("StarterGoneDuringOutsideNeverJudged", func(t *testing.T) {
+		// The starter goes away after the report line, while the outside step
+		// runs, and only after its reader saw it: the guard before judged
+		// refuses; the later checks are never reached, so this guard is the
+		// only one that can.
+		r := newHRig(t)
+		var watched <-chan struct{}
+		r.hcfg.seams.starterWatched = func(done <-chan struct{}) { watched = done }
+		r.hcfg.Host = &nowHook{HolderHost: r.hh, f: func() {
+			r.starter.Close()
+			if watched == nil || !within(watched) {
+				t.Error("the starter's reader did not end")
+			}
+		}}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartWorkloadSilent, false)
+		if slices.Contains(r.phases(), wire.StartJudged) {
+			t.Errorf("judged was set: %v", r.phases())
+		}
+		r.notReleased()
+		// The words are the holder's own: the starter sent nothing to quote.
+		if !strings.Contains(err.Error(), "the starter is gone before the release") {
+			t.Errorf("the refusal's words: %s", err)
 		}
 	})
 	t.Run("WaitEndGivesTheSavedEnd", func(t *testing.T) {

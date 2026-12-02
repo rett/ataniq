@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"ataniq/internal/leadholder/wire"
@@ -56,6 +57,20 @@ type HolderConfig struct {
 	After                    func(time.Duration) <-chan time.Time
 
 	build managedPlanFunc // nil is buildManagedPlan
+	seams holderSeams     // every member nil outside the package's tests
+}
+
+// holderSeams are the hooks the package's tests use to wait on the readers
+// at an instant no outside step shows. Every member is nil in every build, no
+// non-test file sets one, and each carries a channel or nothing at all.
+type holderSeams struct {
+	// starterWatched is called once, on the sequence's goroutine, right
+	// after the starter's reader started, with its done channel.
+	starterWatched func(done <-chan struct{})
+	// beforeWrite is called once by release, on the sequence's goroutine,
+	// after its last checks and before the release mark and write, with the
+	// gate reader's done channel.
+	beforeWrite func(gateDone <-chan struct{})
 }
 
 // ManagedError is a refused managed start: the reason the holder set, the step
@@ -170,10 +185,14 @@ type holder struct {
 	starterEnd <-chan struct{}
 
 	// The gate reader, started after the report line, reads at most one
-	// byte once; it saves its count and error, then closes gateDone.
-	gateDone chan struct{}
-	gateN    int
-	gateErr  error
+	// byte once; it saves its count and error and whether the release mark
+	// was set when its read completed, then closes gateDone.
+	gateDone  chan struct{}
+	gateN     int
+	gateErr   error
+	gateAfter bool
+	// releasing is set by release right before the release write.
+	releasing atomic.Bool
 
 	mi          ManagedInputs
 	pin         profile.Inputs
@@ -235,10 +254,10 @@ func (h *holder) starterCheck() error {
 // start.sock; reads the report line, makes the outside checks and judges; and
 // only after the daemon was served the judged phase, start.sock is gone and
 // the release seam said so, writes one release frame bound to this attempt and
-// shuts its sending side, and calls the start released only once it read end
-// of file on the gate after that write. Anything the gate gives before the
-// release (a byte, its end or a read error) refuses with gate-noise and writes
-// no release; after it, a byte is gate-noise and any end but end of file, or
+// shuts its sending side, and calls the start released only once a gate read
+// that completed after that write read end of file. Anything the gate gives
+// before the release (a byte, its end or a read error) refuses with gate-noise
+// and writes no release; after it, a byte is gate-noise and any end but end of file, or
 // none in time, is gate-unclosed. From launch to the release write the
 // starter's connection is watched: the starter gone is workload-silent, an
 // end or another frame from it starter-refused.
@@ -554,6 +573,9 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 	// From launch to the release write one reader watches the starter.
 	h.starter.watch(&frameDone)
 	h.starterEnd = h.starter.done
+	if h.cfg.seams.starterWatched != nil {
+		h.cfg.seams.starterWatched(h.starterEnd)
+	}
 	h.startAccept()
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartLaunched})
 	if h.gate, err = h.admitted(h.cfg.After(gateLimit)); err != nil {
@@ -645,7 +667,7 @@ func (h *holder) readReport() error {
 	go func() {
 		var b [1]byte
 		n, err := h.gate.Read(b[:])
-		h.gateN, h.gateErr = n, err
+		h.gateN, h.gateErr, h.gateAfter = n, err, h.releasing.Load()
 		close(h.gateDone)
 	}()
 	return nil
@@ -716,10 +738,11 @@ func (h *holder) outside() error {
 // the write.
 //
 // One instant remains: a holder cannot check a socket and write it in one
-// step, so a byte the kernel delivers between the last check and the write is
-// read in the wait after the release and refused there, gate-noise after a
-// release (the daemon's receipt is then uncertain). A byte that arrives while
-// the decision is pending writes no frame.
+// step. A byte or an end that the gate reader saw complete before the release
+// was marked is refused in the wait after the write, gate-noise after a
+// release (the daemon's receipt is then uncertain); a byte that arrives while
+// the decision is pending writes no frame. Only a read that completes
+// after the mark and before the write itself is taken for one after the release.
 func (h *holder) release() error {
 	sctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
@@ -775,6 +798,10 @@ func (h *holder) release() error {
 	case frameErr != nil:
 		return refused(wire.StartNoRelease, "no release frame can be made")
 	}
+	if h.cfg.seams.beforeWrite != nil {
+		h.cfg.seams.beforeWrite(h.gateDone)
+	}
+	h.releasing.Store(true)
 	if _, err := h.gate.Write(frame); err != nil {
 		return refused(wire.StartGateUnclosed, "the release frame could not be written")
 	}
@@ -787,6 +814,9 @@ func (h *holder) release() error {
 		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
 	}
 	switch {
+	case !h.gateAfter:
+		// The read completed before the mark: it is not the gate's end.
+		return h.gateBeforeRelease()
 	case h.gateN > 0:
 		return refused(wire.StartGateNoise, "a byte came on the gate after the release")
 	case !errors.Is(h.gateErr, io.EOF):

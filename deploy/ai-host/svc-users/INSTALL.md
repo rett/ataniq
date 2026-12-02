@@ -72,6 +72,13 @@ Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
   the same way. Every folder from `/` down to each input must be root's, not a
   link, and not writable by its group or others: a folder under `/tmp` or under
   a home folder is refused.
+- **List accounts and groups from local files and systemd only.** The kit
+  judges accounts and groups only from what `getent` can list, so on an AI host
+  (and on the scratch machine) the `passwd`, `group` and any `initgroups` line
+  of `/etc/nsswitch.conf` name only `files` and `systemd` (an action in square
+  brackets, such as `[SUCCESS=merge]`, is skipped). A directory source (sssd,
+  LDAP, winbind, NIS through `compat`) may hide an account that shares a number
+  with one of the layout's, so `--run` refuses such a host.
 - **Read a plan before you apply it.** Every phase works in two runs:
 
   ```sh
@@ -211,6 +218,11 @@ text, as root.
 - `host: ...`: the host rule of the layout. With the release names: this is the
   authority host or a dev host, and the layout does not go there. With the dev
   names: a production marker, or the dev deploy kit has not run yet.
+- `host: nsswitch.conf ...`: `/etc/nsswitch.conf` names a source for `passwd`,
+  `group` or `initgroups` other than `files` and `systemd` (the line names the
+  source), has a word that is not a source, names none, or lacks a `passwd` or
+  `group` line. Make those lines name `files` and `systemd` only, by hand: the
+  kit never edits the file.
 - `step ID is different: ...`: something is already there in another form. Look
   at it as root and decide by hand; the kit never changes it.
 - `step ID is different: ...` with `another account or group has the same

@@ -163,7 +163,9 @@ judges its reply (the smoke check), empties the stage and prints the commit,
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
-smoke failure.
+smoke failure. So is a unit that was not running before the install and is
+running (or starting, reloading or stopping) after it, since
+it may run the old executable: restart that unit by hand, or deploy again.
 
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of
@@ -380,7 +382,9 @@ printable ASCII, blanks included (a blank is printed quoted); a control byte, a
 newline, DEL or a byte over 127 is refused before the file is opened. `OUT`
 holds no blank either. The kit writes into, and prints, the physical path of
 `OUT` (its parent with every link resolved), so that the folder root later
-installs from is the folder the kit wrote.
+installs from is the folder the kit wrote; it refuses an `OUT` whose physical
+path holds a blank, a control byte, a newline, DEL or a byte over 127 (a link
+on the way can lead anywhere).
 
 ### The files
 
@@ -476,7 +480,8 @@ A refusal prints `refused: CODE DETAIL` and exits 2 before anything was made:
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
   folder is missing: the deploy kit's one-time steps come first;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
-  existing folder, outside the checkout;
+  existing folder, outside the checkout, or its physical path holds a blank or
+  a byte that is not printable ASCII;
 - `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical
   path or holds no `.devlaunch-kit-sample`, or `OUT` is not below it, or the
   physical path of `OUT` (a link on the way) is not below it.
@@ -736,7 +741,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
   `standin`: the rule of that argument or file;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
-  existing folder, outside the checkout;
+  existing folder, outside the checkout, or its physical path holds a blank or
+  a byte that is not printable ASCII;
 - `production-host`: a production marker of `internal/hostlayout` is present
   (the first is named), the same list as the deploy kit's helper;
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
