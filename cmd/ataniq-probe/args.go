@@ -5,6 +5,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"ataniq/internal/leadsandbox/assert"
 )
 
 // Exit statuses of the command itself. An agent's own status is its own once
@@ -50,6 +52,9 @@ const (
 
 	// optReleaseFD is the optional release descriptor of the inside mode.
 	optReleaseFD = "--release-fd"
+	// optReleaseExpect is the binding the managed form of the release wait
+	// expects, EPOCH:INTENT:DIGEST, only with --release-fd.
+	optReleaseExpect = "--release-expect"
 
 	// minFD and maxFD bound every descriptor number given: 0 to 2 are the
 	// standard streams, and the plan refuses a number above 1023.
@@ -107,27 +112,34 @@ type insideArgs struct {
 	// none is given (0 is never a valid number here): then the agent is
 	// started at once after a report that passes.
 	ReleaseFD int
+	// Expect is the binding --release-expect gave, or nil when it was not
+	// given: then the release descriptor is a pipe or a FIFO and the frame is
+	// version 1. With it the release descriptor is the gate connection and the
+	// frame is the bound one. The spec supplies none of it.
+	Expect *assert.ReleaseBinding
 }
 
 // parseInside reads the arguments after the program name:
 //
-//	--spec PATH --report-fd N [--release-fd M] -- AGENT ARGV...
+//	--spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST]] -- AGENT ARGV...
 //
 // strictly. --spec and --report-fd are required once, --release-fd is
-// optional and given at most once, and the options come in any order. The
+// optional and given at most once, --release-expect is optional, given at
+// most once and only with --release-fd (its value is read by
+// assert.ParseReleaseBinding), and the options come in any order. The
 // spec path is absolute, N and M are 3 to 1023 (decimal digits only, no
 // leading zero), M differs from N, the agent argument vector is not empty and
 // its first element is an absolute path. An unknown option, a missing value,
 // a missing "--" and anything else is a *usageError.
 func parseInside(args []string) (insideArgs, error) {
 	var a insideArgs
-	var haveSpec, haveFD, haveRelease bool
+	var haveSpec, haveFD, haveRelease, haveExpect bool
 	end := -1
 	for i := 0; i < len(args) && end < 0; i++ {
 		switch args[i] {
 		case optEnd:
 			end = i
-		case optSpec, optReportFD, optReleaseFD:
+		case optSpec, optReportFD, optReleaseFD, optReleaseExpect:
 			opt := args[i]
 			if i+1 >= len(args) || args[i+1] == optEnd {
 				return a, usagef("%s needs a value", opt)
@@ -142,6 +154,17 @@ func parseInside(args []string) (insideArgs, error) {
 					return a, usagef("%s must be an absolute path, not %s", opt, quote(val))
 				}
 				a.Spec, haveSpec = val, true
+				continue
+			}
+			if opt == optReleaseExpect {
+				if haveExpect {
+					return a, usagef("%s is given twice", opt)
+				}
+				b, err := assert.ParseReleaseBinding(val)
+				if err != nil {
+					return a, usagef("%s %s: %v", opt, quote(val), err)
+				}
+				a.Expect, haveExpect = &b, true
 				continue
 			}
 			if opt == optReleaseFD {
@@ -177,6 +200,8 @@ func parseInside(args []string) (insideArgs, error) {
 		return a, usagef("%s is required", optReportFD)
 	case end < 0:
 		return a, usagef("%s and the agent command are required after the options", optEnd)
+	case haveExpect && !haveRelease:
+		return a, usagef("%s needs %s", optReleaseExpect, optReleaseFD)
 	case haveRelease && a.ReleaseFD == a.ReportFD:
 		return a, usagef("the release descriptor must differ from the report descriptor")
 	}

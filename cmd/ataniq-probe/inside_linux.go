@@ -44,7 +44,8 @@ func hostInsideDeps() insideDeps {
 
 // runInside is the inside mode. In order: parse the command line; mark the
 // report descriptor close-on-exec; with a release descriptor, mark it
-// close-on-exec and check its kind; check that the agent is an executable
+// close-on-exec and check its kind (with --release-expect, that it is the
+// gate connection); check that the agent is an executable
 // regular file; read the spec; run the inside checks; write the report line,
 // in full; decide from the report; with a release descriptor, close the report
 // descriptor, wait for one release frame and close the release descriptor;
@@ -76,7 +77,7 @@ func runInside(args []string, stderr io.Writer, d insideDeps) int {
 	// leaves no report. A refused descriptor is not closed; an accepted one is
 	// closed exactly once on every path from here: unread when the run ends
 	// before the wait, after the wait otherwise.
-	if code := acceptRelease(a.ReleaseFD, stderr); code != 0 {
+	if code := acceptRelease(a, stderr); code != 0 {
 		return code
 	}
 	spec, line, code := checkAndReport(a, stderr, d)
@@ -101,6 +102,10 @@ func checkAndReport(a insideArgs, stderr io.Writer, d insideDeps) (assert.Spec, 
 	if err != nil {
 		// No report: the holder sees the exit status.
 		return assert.Spec{}, nil, fail(stderr, exitSetup, "cannot read the spec %s: %v", quote(a.Spec), err)
+	}
+	// Only a comparison: the frame never takes a value from the spec.
+	if a.Expect != nil && spec.Digest != a.Expect.Digest {
+		return assert.Spec{}, nil, fail(stderr, exitSetup, "the spec's digest is not the one %s names; no report is written", optReleaseExpect)
 	}
 	rep := assert.RunInside(spec, d.system(spec))
 	line := assert.EncodeLine(rep)

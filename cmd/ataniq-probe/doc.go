@@ -13,26 +13,38 @@
 //
 // # Inside mode
 //
-//	ataniq-probe --spec PATH --report-fd N [--release-fd M] -- AGENT ARGV...
+//	ataniq-probe --spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST]] -- AGENT ARGV...
 //
 // The probe runs inside the sandbox, as the program the launch plan starts
 // last. PATH and AGENT are absolute paths and N and M are descriptors from 3
 // to 1023, in decimal digits with no leading zero, and M is not N; the options
-// come in any order, --spec and --report-fd once each and --release-fd at most
-// once. In order, the probe:
+// come in any order, --spec and --report-fd once each, --release-fd at most
+// once, and --release-expect at most once and only with --release-fd. The
+// value of --release-expect is read by assert.ParseReleaseBinding: a role
+// epoch of 1 or more in decimal with no leading zero, an intent of 32 and a
+// digest of 64 lower-case hex digits. In order, the probe:
 //
 //  1. Marks descriptor N close-on-exec, before anything else, so that no later
 //     step and no exec can leak it. A descriptor that is not open, or that is
 //     one of the Go runtime's own (see below), is exit 98.
 //  2. With --release-fd only: refuses M when it is one of the Go runtime's
-//     own, marks it close-on-exec (it must be open), and checks that it is a
-//     pipe or a FIFO (fstat), open read-only and not with O_PATH (F_GETFL): a
-//     regular file, a socket, a terminal, a write-only end and a FIFO open for
-//     reading and writing are refused. A refusal is exit 98 with one line,
-//     before the agent check and the spec, so no report is written; the probe
-//     does not close a descriptor it refused. From here on the probe closes M
+//     own, marks it close-on-exec (it must be open), and checks its kind, which
+//     the form decides. Without --release-expect it is a pipe or a FIFO
+//     (fstat), open read-only and not with O_PATH (F_GETFL): a regular file, a
+//     socket, a terminal, a write-only end and a FIFO open for reading and
+//     writing are refused. With --release-expect it is the gate connection: a
+//     socket (fstat), not an O_PATH descriptor and open for reading and
+//     writing (F_GETFL), a unix socket of the stream type that is not
+//     listening (SO_DOMAIN, SO_TYPE and SO_ACCEPTCONN), and the same socket as
+//     N (the same device and inode, as the pass-through step placed one
+//     connection at both numbers); a pipe, a FIFO, a regular file, a terminal,
+//     a datagram or sequenced-packet socket, a socket of another family, a
+//     listening socket and a second socket are refused. A refusal is exit 98
+//     with one line, before the agent check and the spec, so no report is
+//     written; the probe does not close a descriptor it refused. From here on the probe closes M
 //     exactly once on every path: unread when steps 3 to 6 end the run (a frame
-//     already in the pipe stays there), after the wait of step 7 otherwise.
+//     already in the pipe, or on the connection, stays there), after the wait
+//     of step 7 otherwise.
 //  3. Checks that AGENT is an executable regular file (stat, following a
 //     link, and faccessat with X_OK for the effective ids), before the checks
 //     run. Otherwise it is exit 98 and no report is written: the holder sees
@@ -40,7 +52,11 @@
 //  4. Reads the spec: opened without following a link at the last component,
 //     it must be a regular file, and assert.DecodeSpec reads at most
 //     assert.MaxSpecBytes and refuses anything else. A spec that is refused is
-//     exit 98 and no report is written: the holder sees the exit status.
+//     exit 98 and no report is written: the holder sees the exit status. With
+//     --release-expect, a spec whose digest is not DIGEST is exit 98 as well
+//     ("the spec's digest is not the one --release-expect names; no report is
+//     written"); the digest is compared and nothing more is taken from the
+//     spec.
 //  5. Runs assert.RunInside against the real system (assert.HostSystem) and
 //     writes the one report line (assert.EncodeLine) to descriptor N, in full,
 //     on success and on failure: exactly one line, once, and no other byte,
@@ -52,8 +68,9 @@
 //     problems on standard error (display only: the holder reads the
 //     descriptor and the exit status).
 //  7. With --release-fd only: computes the frame this attempt expects,
-//     assert.ReleaseFrame of the spec's digest and the report line it wrote
-//     (a failure is exit 98), closes descriptor N (the one line is written),
+//     assert.ReleaseFrame of the spec's digest and the report line it wrote,
+//     or with --release-expect assert.BoundReleaseFrame of the binding and the
+//     report line it wrote (a failure is exit 98), closes descriptor N (the one line is written),
 //     waits for that frame on M (see "The release channel") and closes M.
 //     Without a complete matching frame it is exit 95 with one line, "not
 //     released: REASON; the agent is not started", and nothing is executed.
@@ -136,6 +153,29 @@
 // Who else holds a copy of the write end decides whether end-of-file comes
 // when the holder closes its own: a qualification item, as for the report
 // channel.
+//
+// The bound form. With --release-expect the frame is the version 2 frame,
+// assert.BoundReleaseFrame, "ATANIQ-PROBE-RELEASE v2 epoch=EPOCH intent=INTENT
+// spec=DIGEST report=REPORT" and a newline, at most
+// assert.MaxBoundReleaseFrameBytes (233) long, and M is the gate connection, a
+// connected unix stream socket that is also the report descriptor. It binds
+// four things: the role epoch, the intent and the plan's digest, which come
+// from the probe's own command line (the launch plan's gate writes them, and
+// the plan's argument hash covers them), and the SHA-256 of the report line,
+// which the probe computes from the line it wrote. Nothing is taken from the
+// spec, which is a file in the workspace: its digest is only compared with
+// DIGEST at step 4. The wait is the same: one byte at a time, each compared at
+// once, at most the frame's length, no timer, nothing written to M and neither
+// direction of the socket shut down; end of file, a partial frame, a frame of
+// another version (a version 1 frame differs at the version byte) or of
+// another binding is exit 95 and the agent is not started. Both descriptors
+// are closed before either launch path. The frame names one attempt and
+// authenticates nothing; what keeps another attempt's frame out is the
+// connection itself, which the pass-through step made to the pinned start
+// socket and the holder admitted by user and control group. Whether the holder
+// sees end of file once the probe closed N and M depends on the other copies
+// of the connection in the chain: a qualification item [qualify]. Nothing runs
+// a plan with a gate yet, so this says nothing about a managed start working.
 //
 // # Pass-through mode
 //
@@ -312,7 +352,7 @@
 //     it.
 //   - 95: the inside mode was given a release descriptor, and it reached
 //     end-of-file, broke off or did not match before a complete release
-//     frame, or could not be read. Standard error holds one line,
+//     frame (the bound one, with --release-expect), or could not be read. Standard error holds one line,
 //     "ataniq-probe: not released: REASON; the agent is not started". Nothing
 //     was executed.
 //   - 96: the pass-through mode refused a bind source in its walk. Standard
@@ -327,7 +367,12 @@
 //     bytes.
 //   - 98: a usage error, "ataniq-probe: usage: REASON" (inside mode) or
 //     "ataniq-probe: usage: pass-fds: REASON", or any other failure to do what
-//     the command is for, "ataniq-probe: MESSAGE", always one line. A refused
+//     the command is for, "ataniq-probe: MESSAGE", always one line. With
+//     --release-expect, a release descriptor that is not the report
+//     descriptor's own connected unix stream socket ("cannot use the release
+//     descriptor M: REASON") and a spec whose digest is not DIGEST ("the
+//     spec's digest is not the one --release-expect names; no report is
+//     written") are 98 too. A refused
 //     --connect, and a missing or wrong admission byte, are 98 too, with
 //     "ataniq-probe: pass-fds: --connect FD,FD2: REASON (path PATH)", PATH
 //     quoted and cut to 150 bytes. Nothing was executed.
