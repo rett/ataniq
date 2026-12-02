@@ -610,6 +610,24 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"GoldenKeepsAReservedHost", dlakGoldenReservedHost},
 		{"AgentNeverUnderLibDir", dlakAgentNotUnderLib},
 		{"ProductionMarkerRefused", dlakMarkers},
+		{"DeployRootUntouched", dlakDeployRootUntouched},
+		{"LockIsRootsWithTheWorkloadGroup", dlakLock},
+		{"PrepareStepIsTheGolden", dlakPrepareGolden},
+		{"PrepareRunsAsTheWorkloadUser", dlakPrepareUser},
+		{"StampWrittenLast", dlakStamp},
+		{"AgentsDocNamesTheSafeModes", dlakDocSafeModes},
+		{"AgentsDocSaysWhoTypesTheRootSteps", dlakDocWho},
+		{"RefusesRoot", dlakRefusesRoot},
+		{"NamesFromHostlayout", dlakNamesFromHostlayout},
+		{"MissingDevFoldersRefused", dlakMissingFolders},
+		{"AlreadyProvisionedRefused", dlakProvisioned},
+		{"OutRules", dlakOutRules},
+		{"BadCasesRefused", dlakBadCases},
+		{"NeverRunsTheAgentOrAManagedExecutable", dlakNeverRuns},
+		{"WhoTableAgrees", dlakWhoTable},
+		{"FixedValuesAreTheProfiles", dlakFixedValues},
+		{"ReadmeSection", dlakReadmeSection},
+		{"ShellSyntax", dlakShellSyntax},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -922,5 +940,636 @@ func dlakMarkers(t *testing.T) {
 			t.Errorf("a root holding %q: OUT was made", row)
 		}
 		p.noStubCalled(t, "the marker refusal")
+	}
+}
+
+func dlakDeployRootUntouched(t *testing.T) {
+	c := dlakConstsOf(t)
+	kit := string(dlakRead(t, dlakScript))
+	for _, f := range []string{"qualification/devlaunch/deploy-root.sh", "qualification/devlaunch/deploy.sh"} {
+		text := string(dlakRead(t, f))
+		for _, bad := range []string{"agent-kit", "standin", c.agents, c.inputs} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s names %q", f, bad)
+			}
+		}
+	}
+	if strings.Contains(kit, "ataniq-devlaunch-deploy") {
+		t.Errorf("the kit names the deploy helper")
+	}
+	helper := string(dlakRead(t, "qualification/devlaunch/deploy-root.sh"))
+	if b := dlakBlock(kit, "L_MARKERS"); len(b) == 0 || !slices.Equal(b, dlakBlock(helper, "L_MARKERS")) {
+		t.Errorf("the kit's L_MARKERS block is not the helper's")
+	}
+	if f := dlakFunc(kit, "marker_hit"); f == "" || f != dlakFunc(helper, "marker_hit") {
+		t.Errorf("the kit's marker_hit is not the helper's")
+	}
+	if !strings.Contains(kit, "# markers: hostlayout dev CheckHost, in its order\nL_MARKERS='") {
+		t.Errorf("the kit's marker list lacks the helper's comment line")
+	}
+}
+
+// dlakGoldenSteps are the steps of the golden STEPS file.
+func dlakGoldenSteps(t *testing.T) []dlakStep { return dlakSteps(dlakGolden(t, "STEPS")) }
+
+func dlakLock(t *testing.T) {
+	c := dlakConstsOf(t)
+	devTable := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	steps := dlakGoldenSteps(t)
+	lock := devTable["SandboxInputs"] + "/" + dlakSample + "/lead.lock"
+	want := "install -o root -g 1201 -m 0640 /dev/null " + lock
+	named := 0
+	for _, s := range steps {
+		for _, cmd := range s.cmds {
+			if strings.Contains(cmd, "lead.lock") {
+				named++
+				if s.id == "check" {
+					continue
+				}
+				if s.id != "inputs" || cmd != want {
+					t.Errorf("step %s names the lock in %q, want only %q in inputs", s.id, cmd, want)
+				}
+			}
+		}
+	}
+	if named == 0 {
+		t.Errorf("no step installs the lock")
+	}
+	if dlakUnder(lock, dlakSampleVals.ws) || dlakUnder(c.inputs, dlakSampleVals.ws) {
+		t.Errorf("the lock lies in the workspace")
+	}
+	if strings.Contains(dlakGolden(t, "lead.json"), "lead.lock") {
+		t.Errorf("lead.json names the lock")
+	}
+}
+
+func dlakStepByID(steps []dlakStep, id string) dlakStep {
+	for _, s := range steps {
+		if s.id == id {
+			return s
+		}
+	}
+	return dlakStep{}
+}
+
+func dlakPrepareGolden(t *testing.T) {
+	c := dlakConstsOf(t)
+	var argv []string
+	for _, l := range strings.Split(strings.TrimRight(string(dlakRead(t, "internal/managedprovision/testdata/prepare-argv.golden")), "\n"), "\n") {
+		switch l {
+		case "@PROBE@":
+			l = c.probe
+		case "@INPUTS@":
+			l = c.inputs + "/" + dlakSample + "/lead.json"
+		}
+		argv = append(argv, l)
+	}
+	if len(argv) != 4 {
+		t.Fatalf("the golden has %d lines", len(argv))
+	}
+	p := dlakStepByID(dlakGoldenSteps(t), "prepare")
+	if len(p.cmds) != 1 || !strings.HasSuffix(p.cmds[0], " "+strings.Join(argv, " ")) {
+		t.Errorf("the prepare step is %q, want it to end with %q", p.cmds, strings.Join(argv, " "))
+	}
+	if !strings.Contains(p.text, "It must print one line and exit 0") {
+		t.Errorf("the prepare step does not say what it must print")
+	}
+}
+
+func dlakPrepareUser(t *testing.T) {
+	steps := dlakGoldenSteps(t)
+	p := dlakStepByID(steps, "prepare")
+	if len(p.cmds) != 1 || !strings.HasPrefix(p.cmds[0], "runuser -u ataniq-dev-w01 -- env -i ") {
+		t.Fatalf("the prepare command is %q", p.cmds)
+	}
+	cmd := p.cmds[0]
+	ws := dlakSampleVals.ws
+	if !strings.Contains(cmd, `sh -c 'umask 077 && cd -- "$0" && exec "$@"' `+ws+" ") || strings.Index(cmd, "cd --") > strings.Index(cmd, "--managed-prepare") {
+		t.Errorf("the prepare command does not change to the workspace before it runs the probe")
+	}
+	for _, s := range steps {
+		for _, c := range s.cmds {
+			for _, bad := range []string{"sudo", "runuser -u root", " -u 0 "} {
+				if strings.Contains(c, bad) {
+					t.Errorf("step %s holds %q", s.id, bad)
+				}
+			}
+		}
+	}
+	idx := func(id string) int {
+		for i, s := range steps {
+			if s.id == id {
+				return i
+			}
+		}
+		return -1
+	}
+	if !(idx("inputs") < idx("check") && idx("check") < idx("prepare") && idx("prepare") < idx("stamp")) {
+		t.Errorf("prepare is not after inputs and check and before stamp")
+	}
+}
+
+func dlakStamp(t *testing.T) {
+	steps := dlakGoldenSteps(t)
+	last := -1
+	for i, s := range steps {
+		if len(s.cmds) > 0 {
+			last = i
+		}
+	}
+	if last < 0 || steps[last].id != "stamp" || steps[len(steps)-1].id != "start" || last != len(steps)-2 {
+		t.Fatalf("the stamp is not the last step with a command, followed only by start")
+	}
+	for _, s := range steps {
+		for _, c := range s.cmds {
+			if strings.Contains(c, "lead.provisioned") && s.id != "stamp" {
+				t.Errorf("step %s names the stamp", s.id)
+			}
+		}
+	}
+	if !strings.Contains(steps[last].text, "only after prepare exited 0") || len(steps[last].cmds) != 1 {
+		t.Errorf("the stamp step does not say it follows a successful prepare: %q", steps[last].text)
+	}
+}
+
+// dlakKitLine is the one line of an instruction file that names the kit.
+func dlakKitLine(t *testing.T, name string) string {
+	t.Helper()
+	var hits []string
+	for _, line := range strings.Split(string(dlakRead(t, name)), "\n") {
+		if strings.Contains(line, "qualification/devlaunch/agent-kit.sh") {
+			hits = append(hits, line)
+		}
+	}
+	if len(hits) != 1 {
+		t.Fatalf("%s: %d lines name qualification/devlaunch/agent-kit.sh, want 1", name, len(hits))
+	}
+	return hits[0]
+}
+
+func dlakDocSafeModes(t *testing.T) {
+	others := strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")
+	for _, name := range aiHostInstructionFiles() {
+		line := dlakKitLine(t, name)
+		for _, want := range []string{
+			"only with `--dry` or `--self-test`",
+			"its `--write` is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
+			"make canary-build",
+			"-run DevLaunchAgentKit",
+			"every start still needs the seat decision",
+			"never runs as root",
+		} {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: the line does not say: %s", name, want)
+			}
+		}
+		for _, o := range others {
+			if strings.Contains(line, o) {
+				t.Errorf("%s: the line names %s", name, o)
+			}
+		}
+		if name == "AGENTS.md" {
+			if !strings.Contains(line, "(qualification/devlaunch/README.md#the-agent-kit)") {
+				t.Errorf("AGENTS.md: the line has no link to #the-agent-kit")
+			}
+		} else if strings.Contains(line, "](qualification/devlaunch/README.md") {
+			t.Errorf("%s: the line has a link", name)
+		}
+	}
+}
+
+func dlakDocWho(t *testing.T) {
+	const who = "on the scratch machine they are the lead's, each logged; on every other host they are the owner's hand, as root"
+	const outside = "outside those printed steps no agent runs the prepare mode on a host"
+	for _, name := range aiHostInstructionFiles() {
+		line := dlakKitLine(t, name)
+		for _, want := range []string{"`ataniq-probe --managed-prepare`", who, outside} {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: the line does not say: %s", name, want)
+			}
+		}
+		if strings.Contains(strings.ToLower(line), "never by an agent") {
+			t.Errorf("%s: the line says never by an agent", name)
+		}
+	}
+	readme := string(dlakRead(t, dlakReadme))
+	i := strings.Index(readme, "\n## The agent kit\n")
+	if i < 0 {
+		t.Fatal("the README has no section ## The agent kit")
+	}
+	flat := strings.Join(strings.Fields(readme[i:]), " ")
+	for _, want := range []string{who, outside} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README section does not say: %s", want)
+		}
+	}
+}
+
+func dlakRefusesRoot(t *testing.T) {
+	dlakUnprivileged(t)
+	dir := t.TempDir()
+	for _, args := range [][]string{{"--dry"}, {"--self-test"}, {"--self-test", "case", dir}, {"--self-test", "write", dir, filepath.Join(dir, "out")}} {
+		p := dlakPath(t, dlakForbidden, true)
+		out, code := dlakRun(t, dlakRunOpts{plain: p}, args...)
+		if code != 2 || !strings.HasPrefix(out, "refused: root") {
+			t.Errorf("%v as root: exit %d, %q", args, code, out)
+		}
+		p.noStubCalled(t, strings.Join(args, " "))
+		p.onlyUsed(t, strings.Join(args, " "), "id")
+	}
+	// The live write is refused as root before it reads anything.
+	dlakWriteRefusedAs(t, true, "refused: root", dlakLiveArgs(t)...)
+}
+
+func dlakNamesFromHostlayout(t *testing.T) {
+	dlakUnprivileged(t)
+	script := string(dlakRead(t, dlakScript))
+	l := dlakLLines(t, script)
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	if l["L_SANDBOX_INPUTS"][0] != dev["SandboxInputs"] || l["L_SANDBOX_INPUTS"][1] != "hostlayout dev SandboxInputs" ||
+		l["L_AGENTS"][0] != dev["AgentsDir"] || l["L_AGENTS"][1] != "hostlayout dev AgentsDir" {
+		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs and AgentsDir", l)
+	}
+	names := dlakNameMap(t)
+	for _, k := range strings.Fields(dlakQuoted(t, script, "NAMES_WANT")) {
+		if names[k] == "" {
+			t.Errorf("the kit reads %s, which dev.names lacks", k)
+		}
+	}
+	tree := dlakTree(t)
+	kit := filepath.Join(tree, dlakScript)
+	if out, code := dlakRun(t, dlakRunOpts{script: kit, plain: dlakQuiet(t)}, "--dry"); code != 0 {
+		t.Fatalf("the copy of the tree does not run: %d\n%s", code, out)
+	}
+	namesPath := filepath.Join(tree, dlakNames)
+	orig := dlakRead(t, dlakNames)
+	text := string(orig)
+	for name, mod := range map[string]string{
+		"MODE release":    strings.Replace(text, "MODE devlaunch", "MODE release", 1),
+		"no PROBE_EXE":    regexp.MustCompile(`(?m)^PROBE_EXE .*\n`).ReplaceAllString(text, ""),
+		"LIB_DIR twice":   text + "LIB_DIR /usr/lib/other # kit\n",
+		"a blank in it":   strings.Replace(text, "LIB_DIR /usr/lib/ataniq-devlaunch #", "LIB_DIR /usr/lib/ataniq devlaunch #", 1),
+		"a name in lower": text + "lib_dir /x # kit\n",
+	} {
+		if mod == text {
+			t.Fatalf("%s: the names file did not change", name)
+		}
+		if err := os.WriteFile(namesPath, []byte(mod), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p := dlakQuiet(t)
+		out, code := dlakRun(t, dlakRunOpts{script: kit, plain: p}, "--dry")
+		if code != 2 || !strings.HasPrefix(out, "refused: names") {
+			t.Errorf("%s: exit %d, %q", name, code, out)
+		}
+		p.noStubCalled(t, name)
+	}
+	if err := os.WriteFile(namesPath, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An agents folder below, equal to or above the executable folder.
+	for name, agents := range map[string]string{"below": "/usr/lib/ataniq-devlaunch/agents", "equal": "/usr/lib/ataniq-devlaunch", "above": "/usr/lib"} {
+		mod := strings.Replace(script, "L_AGENTS="+l["L_AGENTS"][0]+" #", "L_AGENTS="+agents+" #", 1)
+		if mod == script {
+			t.Fatal("the L_AGENTS line did not change")
+		}
+		if err := os.WriteFile(kit, []byte(mod), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, code := dlakRun(t, dlakRunOpts{script: kit, plain: dlakQuiet(t)}, "--dry")
+		if code != 2 || !strings.HasPrefix(out, "refused: names agents folder") {
+			t.Errorf("an agents folder %s the executable folder: exit %d, %q", name, code, out)
+		}
+	}
+}
+
+func dlakMissingFolders(t *testing.T) {
+	dlakUnprivileged(t)
+	for _, c := range []struct {
+		o    dlakRootOpts
+		want string
+	}{
+		{dlakRootOpts{noConfig: true}, "refused: no-dev-config"},
+		{dlakRootOpts{noLib: true}, "refused: no-dev-libdir"},
+		{dlakRootOpts{noProbe: true}, "refused: no-probe"},
+	} {
+		r := dlakRoot(t, "", c.o)
+		out := filepath.Join(r, "out")
+		text, code, p := dlakSampleRun(t, "", r, out)
+		if code != 2 || !strings.HasPrefix(text, c.want) {
+			t.Errorf("%+v: exit %d, %q, want %s", c.o, code, text, c.want)
+		}
+		if _, err := os.Lstat(out); err == nil {
+			t.Errorf("%+v: OUT was made", c.o)
+		}
+		p.noStubCalled(t, c.want)
+	}
+}
+
+func dlakProvisioned(t *testing.T) {
+	dlakUnprivileged(t)
+	r := dlakRoot(t, "", dlakRootOpts{stamp: true})
+	out := filepath.Join(r, "out")
+	text, code, p := dlakSampleRun(t, "", r, out)
+	if code != 2 || !strings.HasPrefix(text, "refused: provisioned") {
+		t.Errorf("a root with the stamp: exit %d, %q", code, text)
+	}
+	if _, err := os.Lstat(out); err == nil {
+		t.Errorf("OUT was made")
+	}
+	p.noStubCalled(t, "the stamp refusal")
+}
+
+func dlakOutRules(t *testing.T) {
+	dlakUnprivileged(t)
+	r := dlakRoot(t, "", dlakRootOpts{})
+	existing := filepath.Join(r, "exists")
+	if err := os.Mkdir(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	for _, c := range []struct{ name, out, want string }{
+		{"exists", existing, "refused: out"},
+		{"relative", "out", "refused: out"},
+		{"no parent", filepath.Join(r, "missing", "out"), "refused: out"},
+		{"not clean", r + "/./out", "refused: out"},
+		{"not below ROOT", filepath.Join(other, "out"), "refused: sample"},
+	} {
+		text, code, p := dlakSampleRun(t, "", r, c.out)
+		if code != 2 || !strings.HasPrefix(text, c.want) {
+			t.Errorf("%s: exit %d, %q, want %s", c.name, code, text, c.want)
+		}
+		if ents, _ := os.ReadDir(existing); len(ents) != 0 {
+			t.Errorf("%s: the existing OUT was written", c.name)
+		}
+		for _, p := range []string{filepath.Join(r, "missing"), filepath.Join(other, "out"), filepath.Join(r, "out")} {
+			if _, err := os.Lstat(p); err == nil {
+				t.Errorf("%s: %s was made", c.name, p)
+			}
+		}
+		p.noStubCalled(t, c.name)
+	}
+	// The checkout rule, on a copy of the kit's tree: a ROOT inside it puts OUT
+	// in the kit's own checkout.
+	tree := dlakTree(t)
+	inside := filepath.Join(tree, "sample-root")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r2 := dlakRoot(t, inside, dlakRootOpts{})
+	out := filepath.Join(r2, "out")
+	text, code, p := dlakSampleRun(t, filepath.Join(tree, dlakScript), r2, out)
+	if code != 2 || !strings.HasPrefix(text, "refused: out") || !strings.Contains(text, "checkout") {
+		t.Errorf("an OUT in the checkout: exit %d, %q", code, text)
+	}
+	if _, err := os.Lstat(out); err == nil {
+		t.Errorf("an OUT in the checkout was made")
+	}
+	p.noStubCalled(t, "the checkout rule")
+}
+
+func dlakBadCases(t *testing.T) {
+	dlakUnprivileged(t)
+	dirs, err := os.ReadDir(filepath.Join(root(t), dlakSamples, "bad"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) < 20 {
+		t.Errorf("%d bad cases, want at least 20", len(dirs))
+	}
+	run := func(dir, name string) {
+		t.Helper()
+		out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test", "case", dir)
+		if code != 0 || strings.TrimRight(out, "\n") != "self-test: ok bad "+name {
+			t.Errorf("case %s: exit %d, %q", name, code, out)
+		}
+	}
+	for _, d := range dirs {
+		dir := filepath.Join(root(t), dlakSamples, "bad", d.Name())
+		want := strings.TrimRight(string(dlakRead(t, filepath.Join(dlakSamples, "bad", d.Name(), "expected.txt"))), "\n")
+		if !strings.HasPrefix(want, "refused: ") || strings.Contains(want, "\n") {
+			t.Errorf("case %s: expected.txt is not one refusal line", d.Name())
+		}
+		run(dir, d.Name())
+	}
+	// The cases no fixture may hold: a CR, a tab, no final LF, a workspace under
+	// the never-mounted list.
+	sampleLine := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0]
+	nonPrint := "refused: projects the file holds a byte that is not printable ASCII or LF (a CR or a tab, say)"
+	home := "/" + "home" + "/sample"
+	for _, c := range []struct{ name, projects, want string }{
+		{"carriage-return", sampleLine + "\r\n", nonPrint},
+		{"tab", strings.Replace(sampleLine, " holder=", "\tholder=", 1) + "\n", nonPrint},
+		{"no-final-lf", sampleLine, "refused: projects the last line has no LF"},
+		{"workspace-under-never-mounted", strings.Replace(sampleLine, "/srv/ataniq-dev/sample", home, 1) + "\n", "refused: workspace is a folder of the system or a person (never mounted, or the system's)"},
+	} {
+		dir := filepath.Join(t.TempDir(), c.name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, b := range map[string][]byte{"projects": []byte(c.projects), "args": dlakRead(t, dlakSamples+"/sample/args"), "expected.txt": []byte(c.want + "\n")} {
+			if err := os.WriteFile(filepath.Join(dir, f), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(dir, c.name)
+	}
+}
+
+func dlakNeverRuns(t *testing.T) {
+	dlakUnprivileged(t)
+	var plains []dlakPlain
+	p := dlakQuiet(t)
+	plains = append(plains, p)
+	dlakRun(t, dlakRunOpts{plain: p}, "--dry")
+	p = dlakQuiet(t)
+	plains = append(plains, p)
+	dlakRun(t, dlakRunOpts{plain: p}, "--self-test")
+	r := dlakRoot(t, "", dlakRootOpts{})
+	_, code, p := dlakSampleRun(t, "", r, filepath.Join(r, "out"))
+	if code != 0 {
+		t.Errorf("the sample write exited %d", code)
+	}
+	plains = append(plains, p)
+	for _, p := range plains {
+		p.noStubCalled(t, "a mode")
+	}
+	dlakWriteRefused(t, "refused: provider-host reserved", dlakLiveArgs(t, "--provider-host", "api.provider.invalid")...)
+	dlakWriteRefused(t, "refused: usage", dlakLiveArgs(t)...)
+}
+
+func dlakWhoTable(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	var got [][2]string
+	for _, l := range dlakBlock(script, "K_WHO") {
+		if l == "" {
+			continue
+		}
+		id, who, _ := strings.Cut(l, " ")
+		got = append(got, [2]string{id, who})
+	}
+	if !slices.Equal(got, dlakWho) {
+		t.Errorf("K_WHO is %v, want %v", got, dlakWho)
+	}
+	readme := string(dlakRead(t, dlakReadme))
+	i := strings.Index(readme, "\n## The agent kit\n")
+	if i < 0 {
+		t.Fatal("no README section")
+	}
+	var table [][2]string
+	re := regexp.MustCompile("^\\| `([a-z-]+)` \\| ([a-z, ]+) \\| ")
+	for _, l := range strings.Split(readme[i:], "\n") {
+		if g := re.FindStringSubmatch(l); g != nil {
+			table = append(table, [2]string{g[1], g[2]})
+		}
+	}
+	if !slices.Equal(table, dlakWho) {
+		t.Errorf("the README's step table is %v, want %v", table, dlakWho)
+	}
+	var printed [][2]string
+	out, _ := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry")
+	for _, s := range dlakSteps(out) {
+		printed = append(printed, [2]string{s.id, s.who})
+	}
+	if !slices.Equal(printed, dlakWho) {
+		t.Errorf("the printed steps are %v, want %v", printed, dlakWho)
+	}
+}
+
+func dlakFixedValues(t *testing.T) {
+	var golden struct {
+		Inputs struct {
+			Runtime        string `json:"runtime"`
+			RuntimeVersion string `json:"runtime_version"`
+		} `json:"inputs"`
+		Agent struct {
+			Argv []string `json:"argv"`
+		} `json:"agent"`
+		Card struct {
+			Sandbox struct {
+				Revision string `json:"revision"`
+			} `json:"sandbox"`
+		} `json:"card"`
+	}
+	if err := json.Unmarshal([]byte(dlakGolden(t, "lead.json")), &golden); err != nil {
+		t.Fatal(err)
+	}
+	inside := dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "AgentInside")
+	if len(golden.Agent.Argv) != 1 || !strings.HasPrefix(golden.Agent.Argv[0], inside+"/") {
+		t.Errorf("the golden's agent argv %q does not start with %s", golden.Agent.Argv, inside)
+	}
+	mirror := dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "MirrorRootInside") + "/" + dlakSample + ".git"
+	clone := dlakStepByID(dlakGoldenSteps(t), "clone")
+	if len(clone.cmds) != 2 || !strings.HasSuffix(clone.cmds[1], " origin "+mirror) {
+		t.Errorf("the clone step's remote is not %s: %q", mirror, clone.cmds)
+	}
+	if golden.Inputs.Runtime != dlakFirstRuntime(t) {
+		t.Errorf("the golden's runtime %q is not the profile's first", golden.Inputs.Runtime)
+	}
+	if v := dlakGoConst(t, "internal/leadsandbox/profile/digest.go", "Version"); golden.Card.Sandbox.Revision != v {
+		t.Errorf("the card's sandbox revision %q is not the profile version %s", golden.Card.Sandbox.Revision, v)
+	}
+	g := regexp.MustCompile(`(?m)^RUNTIME_VERSION=(\S+)$`).FindStringSubmatch(string(dlakRead(t, "qualification/canary/run/canary-prepare.sh")))
+	if g == nil || golden.Inputs.RuntimeVersion != g[1] {
+		t.Errorf("the golden's runtime version %q is not the canary kit's", golden.Inputs.RuntimeVersion)
+	}
+}
+
+func dlakReadmeSection(t *testing.T) {
+	readme := string(dlakRead(t, dlakReadme))
+	i := strings.Index(readme, "\n## The agent kit\n")
+	if i < 0 {
+		t.Fatal("the README has no section ## The agent kit")
+	}
+	section := readme[i:]
+	if strings.Contains(section[1:], "\n## ") {
+		t.Errorf("the agent kit's section is not the last of the README")
+	}
+	intro := readme[:strings.Index(readme, "\n## ")]
+	if !strings.Contains(intro, "agent-kit.sh") || !strings.Contains(intro, "(#the-agent-kit)") {
+		t.Error("the introduction does not name agent-kit.sh and link its section")
+	}
+	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
+		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]"} {
+		if !strings.Contains(section, mode) {
+			t.Errorf("the section does not name the mode %s", mode)
+		}
+	}
+	for _, code := range dlakCodes {
+		if !strings.Contains(section, "`"+code+"`") {
+			t.Errorf("the section does not name the refusal code %s", code)
+		}
+	}
+	flat := strings.Join(strings.Fields(section), " ")
+	for _, want := range []string{"- 0:", "- 1:", "- 2:", "never on the authority host or the AI host", "only with `--dry` and `--self-test`",
+		"owner ruling O-pk4", "root's statement", "stays out of the repository", "make canary-build", "does not touch the deploy kit's root helper"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the section does not say: %s", want)
+		}
+	}
+	c := dlakConstsOf(t)
+	for _, p := range []string{c.inputs, c.agents} {
+		if !strings.Contains(section, p) {
+			t.Errorf("the section does not name %s", p)
+		}
+	}
+	for _, f := range dlakFiles {
+		if !strings.Contains(section, "| `"+f+"` |") {
+			t.Errorf("the file table does not list %s", f)
+		}
+	}
+	for _, m := range []string{"0644", "0555", "0640", "0600", "0700"} {
+		if !strings.Contains(section, m) {
+			t.Errorf("the section does not name the mode %s", m)
+		}
+	}
+	if strings.Contains(readme, "/home/") {
+		t.Errorf("the README holds /home/ text")
+	}
+	// The sections of the other two kits are still there, whole.
+	for _, want := range []string{"\n## The configuration kit\n", "\n## Who runs what\n", "visudo -f /etc/sudoers.d/ataniq-devlaunch-deploy", "never on the authority host or the AI host"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("the README lost: %s", want)
+		}
+	}
+}
+
+func dlakShellSyntax(t *testing.T) {
+	p := filepath.Join(root(t), dlakScript)
+	if out, err := exec.Command(testShPath, "-n", p).CombinedOutput(); err != nil {
+		t.Errorf("sh -n: %v\n%s", err, out)
+	}
+	text := string(dlakRead(t, dlakScript))
+	if first, _, _ := strings.Cut(text, "\n"); first != "#!/bin/sh" {
+		t.Errorf("the kit starts with %q, want #!/bin/sh", first)
+	}
+	if info, err := os.Stat(p); err != nil || info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("the kit is not executable: %v %v", info, err)
+	}
+	if strings.Contains(text, "/home/") {
+		t.Errorf("the kit holds /home/ text")
+	}
+	err := filepath.WalkDir(filepath.Join(root(t), dlakSamples), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(root(t), p)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if info, _ := d.Info(); info.Mode().Perm()&0o111 != 0 {
+			t.Errorf("%s has an executable bit", rel)
+		}
+		if bytes.ContainsRune(data, '\r') {
+			t.Errorf("%s holds a CR byte", rel)
+		}
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			t.Errorf("%s does not end in LF", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
