@@ -486,9 +486,8 @@ func devWaiver(st activation.State, now time.Time) (*activation.Verified, string
 }
 
 // devPlanOK reports whether a plan is the plan of the request: the lead it
-// names is the one asked for (the start block's role is the canonical text,
-// project/role, the key's the short word), its target and launch are of the
-// journal's grammar, and its window fields are zero.
+// names is the one asked for, its target and launch are of the journal's
+// grammar, and its window fields are zero.
 func devPlanOK(plan DevStartPlan, project, role string) bool {
 	s := plan.Start
 	return plan.Project == project && plan.Role == role && s.Key.Project == project && s.Key.Role == role && s.Role == project+"/"+role &&
