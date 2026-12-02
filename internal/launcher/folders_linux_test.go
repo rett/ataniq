@@ -134,12 +134,12 @@ func TestLaunchFolders(t *testing.T) {
 func TestLaunchFoldersRefusals(t *testing.T) {
 	t.Run("parents", func(t *testing.T) {
 		for name, change := range map[string]func(tr *tree){
-			"holder missing":      func(tr *tree) { os.Remove(tr.abs("/run/ataniq/" + tInst16 + "/holder")) },
-			"hook missing":        func(tr *tree) { os.Remove(tr.abs("/run/ataniq/" + tInst16 + "/hook")) },
-			"instance missing":    func(tr *tree) { os.RemoveAll(tr.abs("/run/ataniq/" + tInst16)) },
-			"holder mode 0700":    func(tr *tree) { os.Chmod(tr.abs("/run/ataniq/"+tInst16+"/holder"), 0o700) },
-			"hook mode 0775":      func(tr *tree) { os.Chmod(tr.abs("/run/ataniq/"+tInst16+"/hook"), 0o775) },
-			"run folder mode 700": func(tr *tree) { os.Chmod(tr.abs("/run/ataniq"), 0o700) },
+			"holder missing":      func(tr *tree) { os.Remove(tr.abs(tr.instRun(tInst16, "holder"))) },
+			"hook missing":        func(tr *tree) { os.Remove(tr.abs(tr.instRun(tInst16, "hook"))) },
+			"instance missing":    func(tr *tree) { os.RemoveAll(tr.abs(tr.instRun(tInst16))) },
+			"holder mode 0700":    func(tr *tree) { os.Chmod(tr.abs(tr.instRun(tInst16, "holder")), 0o700) },
+			"hook mode 0775":      func(tr *tree) { os.Chmod(tr.abs(tr.instRun(tInst16, "hook")), 0o775) },
+			"run folder mode 700": func(tr *tree) { os.Chmod(tr.abs(tr.lay.InstanceRun), 0o700) },
 		} {
 			t.Run(name, func(t *testing.T) {
 				tr, lf, _ := folderRig(t)

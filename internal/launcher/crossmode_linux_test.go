@@ -137,6 +137,7 @@ func refusesEveryOp(t *testing.T, rg *rig, l started, code string) {
 func init() {
 	// The names unitid derives are the dev table's: the dev launcher starts.
 	addCase("policy", "DevDerivedNameAccepted", func(t *testing.T) {
+		releaseProfileOnly(t, "it compares with the release table, which a dev build does not have")
 		rg, d := devLauncher(t)
 		line, rec := testRecord(t, recOpts{key: otherTestKey()})
 		w, err := rec.WorkloadName()
@@ -198,6 +199,7 @@ func init() {
 			}
 		})
 		t.Run("a unit in the dev slice", func(t *testing.T) {
+			releaseProfileOnly(t, "the dev slice is the layout's own")
 			d := parseDevTable(t)
 			rg := newRig(t)
 			l := rg.startLead(1, 'a')
@@ -247,6 +249,7 @@ func init() {
 	// A release launcher still refuses a start on a host with the dev residue,
 	// and its stops still work: no dev-residue check runs at a stop.
 	addCase("policy", "ProductionRefusesDevResidueAtStart", func(t *testing.T) {
+		releaseProfileOnly(t, "the dev layout's own folder is no residue")
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
 		rg.tree.dir(hostlayout.DevResidue(), 0o755)

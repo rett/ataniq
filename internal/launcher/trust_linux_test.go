@@ -34,7 +34,7 @@ func init() {
 			{"other-writable instance", func(tr *tree) { os.Chmod(tr.abs(tr.instancePath()), 0o646) }, "etc/ataniq/launcher/instances/" + tInst16 + ".conf"},
 			{"executable instance file", func(tr *tree) { os.Chmod(tr.abs(tr.instancePath()), 0o755) }, "etc/ataniq/launcher/instances/" + tInst16 + ".conf"},
 			{"setuid projects", func(tr *tree) { os.Chmod(tr.abs(tr.lay.LauncherProjects), os.ModeSetuid|0o644) }, "etc/ataniq/launcher/projects"},
-			{"group-writable ancestor", func(tr *tree) { os.Chmod(tr.abs("/etc/ataniq"), 0o775) }, "etc/ataniq"},
+			{"group-writable ancestor", func(tr *tree) { os.Chmod(tr.abs(tr.lay.ConfigDir), 0o775) }, "etc/ataniq"},
 			{"other-writable instances folder", func(tr *tree) { os.Chmod(tr.abs(tr.lay.LauncherInstances), 0o757) }, "etc/ataniq/launcher/instances"},
 			{"oversize projects", func(tr *tree) { tr.write(tr.lay.LauncherProjects, "# "+strings.Repeat("x", 70<<10)+"\n", 0o644) }, "etc/ataniq/launcher/projects"},
 			{"wrong owner", func(tr *tree) { rootUID = os.Geteuid() + 1 }, "."},
@@ -108,8 +108,8 @@ func init() {
 				if !ok {
 					t.Fatalf("not a trust error: %v", err)
 				}
-				if te.path != c.path {
-					t.Errorf("path %q, want %q (rule %q)", te.path, c.path, te.rule)
+				if want := strings.Replace(c.path, "etc/ataniq", strings.TrimPrefix(tr.lay.ConfigDir, "/"), 1); te.path != want {
+					t.Errorf("path %q, want %q (rule %q)", te.path, want, te.rule)
 				}
 				if r := trustRefusal(err); r.Code != brokerwire.CodeTrustRoot || r.Detail == "" {
 					t.Errorf("refusal %+v", r)
@@ -130,7 +130,7 @@ func TestParseTrustFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Authority != tAuthority || c.DaemonUID != tDaemonUID || c.Slice != "ataniq-"+tInst16+".slice" || c.DaemonCgroup != tDaemonCgroup {
+	if c.Authority != tAuthority || c.DaemonUID != tDaemonUID || c.Slice != profileNames().slicePrefix+tInst16+".slice" || c.DaemonCgroup != tDaemonCgroup {
 		t.Errorf("%+v", c)
 	}
 	for _, bad := range []string{"", good[:len(good)-1], strings.ReplaceAll(good, "\n", "\r\n"), good + "\n", "\n" + good} {
@@ -151,7 +151,7 @@ func TestParseTrustFiles(t *testing.T) {
 		"project=p holder=ataniq-h01:2101:2101 workload=ataniq-w01:2201:2201 workspace=/w memory=1073741824 swap=0\n",
 		"project=p holder=ataniq-h01:2101:2101 workload=ataniq-w01:2201:2201 workspace=/w memory=1073741824 swap=0 tasks=512 extra=1\n",
 	} {
-		if _, err := parseProjects([]byte(bad), tr.lay); err == nil {
+		if _, err := parseProjects([]byte(tr.names(bad)), tr.lay); err == nil {
 			t.Errorf("projects text accepted: %q", bad)
 		}
 	}
