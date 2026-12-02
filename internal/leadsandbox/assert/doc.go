@@ -114,6 +114,18 @@
 //     [Report.With] and judges the whole with [FailedAll], after the probe's
 //     report and before it accepts the start. [ParseLine] reads a full
 //     report; the probe's line is read with [ParseProbeLine].
+//   - A probe given a release descriptor waits, after a report that passes,
+//     for one release frame on it before it starts the agent: the bytes of
+//     [ReleaseFrame], [ReleasePrefix], version [ReleaseVersion], the spec
+//     digest and the SHA-256 of the exact report line, [ReleaseFrameBytes]
+//     long. The frame says which attempt it releases: this spec and this
+//     report. The holder makes it from the line it read and accepted, and
+//     the probe makes the same bytes from the line it wrote; a holder that
+//     kept the parsed report rather than the raw line rebuilds the same line
+//     with [EncodeLine]. The frame carries no secret and no signature. What
+//     keeps another attempt's frame out is the private descriptor, which the
+//     holder makes for one attempt and of which only the holder holds the
+//     write end; a signed go is the holder's to verify, never the probe's.
 //
 // # Not-checked is not ok
 //
