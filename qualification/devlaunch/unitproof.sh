@@ -1047,7 +1047,7 @@ obs_val() {
   if [ "$DRY" = 1 ]; then say "    observe $1 $2"; return 0; fi
   _on=$1
   shift 2
-  _ov=$("$@")
+  _ov=$("$@" | tr -c "[:print:]\n" "?")
   rep "observe $_on $_ov"
 }
 # finish CASE CRITERION CMD...: the case's verdict: a reason already given
@@ -1062,6 +1062,7 @@ finish() {
   if [ "$DRY" = 1 ]; then say "    judge $_fc: $_fcr"; WHY=''; return 0; fi
   shift 2
   if [ -n "$WHY" ]; then _fv="fail $WHY"; else _fv=$("$@"); fi
+  _fv=$(printf "%s" "$_fv" | tr -c "[:print:]\n" "?")
   WHY=''
   case $_fv in pass | pass\ * | fail\ ?*) ;; *) _fv=no-verdict ;; esac
   case $_fv in "fail facts-missing" | no-verdict) [ -z "$RSETUP" ] || _fv="fail $RSETUP" ;; esac
@@ -1122,6 +1123,7 @@ job_over() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = none ] && is_off "$1"; }
 # path root's); status 3 and nothing when there is no such file; else status 1
 # and nothing (a link, a pipe, a device, a socket, a folder, another owner).
 safe_cat() {
+  case $1 in *"$US"*) return 1 ;; esac # the helper's words are split at the separator: a name holding it moves the owner word
   case $1 in
     "$RUN"/marks-h/*) _so=$HUID ;;
     "$RUN"/marks-w/*) _so=$WUID ;;
@@ -1458,6 +1460,8 @@ case_ptrace_floor() {
 
 # py_words ACT ARG...: the words of one run of the helper, separated by the
 # unit separator: the interpreter, its isolated mode, the helper, then ACT.
+# listen_ok VALUE: VALUE is DIGITS:DIGITS (the holder wrote it; it becomes a word of the workload's command).
+listen_ok() { case $1 in '' | :* | *: | *:*:* | *[!0-9:]*) return 1 ;; *:*) return 0 ;; *) return 1 ;; esac; }
 py_words() { printf '%s\037' "$PYTHON3" -I -S "$RUN/up.py" "$@"; }
 # resolve_python: the interpreter's path (the one place that names it).
 resolve_python() { PYTHON3=$(command -v python3); }
@@ -1533,6 +1537,10 @@ rehearse_steps() {
   await "the holder recorded its listening socket" "$WAIT_MAX" has_line "$_hf" '^listen ' || sfail hp-listen
   drop_go "$_hp"
   if [ "$DRY" = 1 ]; then _di=DEV:INO; else _di=$(safe_cat "$_hf" | awk '$1 == "listen" { print $2; exit }'); fi
+  # The holder wrote this value and it becomes a word of the workload's command: only DIGITS:DIGITS may pass.
+  if [ "$DRY" = 0 ]; then
+    listen_ok "$_di" || sfail hp-listen
+  fi
   IFS=$US
   set -- $(chain_argv "$_di")
   unset IFS
@@ -1572,6 +1580,7 @@ case_rehearsal() {
   elif [ "$DRY" = 0 ]; then
     await "the holder recorded the gate's peer, or the chain ended" "$GATE_WAIT" gate_peer_or_end "$_hf" "$_wf"
     _pp=$(tok "$(fv "$(slurp "$_hf")" peer)" pid)
+    case $_pp in *[!0-9]*) _pp='' ;; esac # the holder wrote it: digits only, else no /proc walk
     if [ -n "$_pp" ]; then
       MF="$MF${NL}peer-ns net=$(readlink "/proc/$_pp/ns/net" 2>/dev/null) user=$(readlink "/proc/$_pp/ns/user" 2>/dev/null)"
       unit_show "$_wp"
@@ -1917,6 +1926,10 @@ selftest_missing() {
   st ctty-empty-slave-fails "fail $_fmiss" "$(judge_ctty '')"
   TR=''
   st relay-empty-fails "fail $_fmiss" "$(judge_relay)"
+  st listen-digits ok "$(listen_ok 12:345 && echo ok || echo no)"
+  st listen-unit-separator no "$(listen_ok "1:2${US}x" && echo ok || echo no)"
+  st listen-no-colon no "$(listen_ok 12 && echo ok || echo no)"
+  st safe-cat-separator-name no "$(safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1 && echo ok || echo no)"
   AF='' HF=''
   st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
   sample_rehearsal
@@ -2050,7 +2063,7 @@ prepare_run() {
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
-  mkdir -p -- "$RESULTS" || failed "cannot make the results folder"
+  mkdir -p -- "${RESULTS%/*}" && mkdir -m 0700 -- "$RESULTS" && [ ! -L "$RESULTS" ] || failed "cannot make a new results folder"
   LOG=$RESULTS/commands.log
 }
 failed() { say "failed: $*"; exit 1; }
@@ -2059,7 +2072,10 @@ on_exit() { _x=$?; trap - EXIT; cleanup; exit "$_x"; }
 # save_marks: the marks and facts of the run, into the results folder.
 save_marks() {
   for _d in marks-h marks-w; do
-    ls -A -- "$RUN/$_d" 2>/dev/null | while IFS= read -r _f; do save_file "$RUN/$_d/$_f" "$RESULTS/$_d.$_f"; done
+    ls -A -- "$RUN/$_d" 2>/dev/null | while IFS= read -r _f; do
+      case $_f in '' | *[!A-Za-z0-9._-]*) continue ;; esac # the run's own names only
+      save_file "$RUN/$_d/$_f" "$RESULTS/$_d.$_f"
+    done
   done
   for _f in facts-step step.log; do
     save_file "$RUN/$_f" "$RESULTS/$_f"
