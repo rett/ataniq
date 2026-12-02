@@ -17,6 +17,11 @@
 //
 //	PASTA ARGS... -- PROBE_HOST pass-fds [--read FD=PATH]... [--write FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... -- BWRAP ARGS... -- /ataniq/probe --spec /ataniq/spec/spec.json --report-fd FD -- AGENT ARGV...
 //
+// A plan with a gate ([Options.Gate], a managed start) opens no report path and
+// connects instead:
+//
+//	PASTA ARGS... -- PROBE_HOST pass-fds [--read FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... --connect R,L DEV:INO SOCKET -- BWRAP ARGS... -- /ataniq/probe --spec /ataniq/spec/spec.json --report-fd R --release-fd L --release-expect EPOCH:INTENT:DIGEST -- AGENT ARGV...
+//
 // ARGS after pasta are sandboxnet.PastaArgs. The bubblewrap arguments come in a
 // fixed order: the profile's flag set (--die-with-parent --unshare-all
 // --share-net --unshare-user --uid --gid --cap-drop ALL --clearenv, with the ids
@@ -62,6 +67,46 @@
 // that pasta made: it does not share the host's network. The probe, not
 // bubblewrap, gives the agent its session and controlling terminal (variant B
 // of the spike), so --new-session is never passed.
+//
+// # The gate
+//
+// A managed start has no report path: the holder and the sandbox are two
+// users, and a path the workload user can open is a path any of its processes
+// can open. The report and the release cross on one connection to the holder's
+// start socket instead, which the pass-through step makes itself. [Gate] says
+// where: the socket's path (HOOKDIR/start.sock), its device and inode as the
+// starter pinned them, the two descriptor numbers R and L, and the launch's
+// role epoch and intent.
+//
+// With a gate the options give no report path, report folder or report
+// descriptor ([Build] refuses each by name). The socket's path is absolute and
+// clean and is held to every rule of a report path but the rule of its folder:
+// not in or below a folder the lead writes, a never-mounted path or the other
+// runtime's folder, and not, below or above a source of the table or a state
+// folder of other leads, roles, coordinators or projects. The inode is not 0,
+// R and L are each from [MinReportFD] to [MaxReportFD] and differ from each
+// other and from the seccomp descriptor, the epoch is 1 or more and the intent
+// is 32 lower-case hex digits.
+//
+// The pass-through step gets --connect R,L DEV:INO SOCKET ([PassFDsConnect]),
+// after every file and walk and right before its final "--", in decimal with
+// no leading zeros. It opens the socket's folder without following a link,
+// pins the entry, connects only when the entry is the socket of DEV:INO, waits
+// for one admission byte from the holder, and places the connection at R and L
+// before it executes anything. The bind numbers pass over R and L, and both
+// count toward [MaxPassFDs]. The probe inside gets --report-fd R, --release-fd
+// L ([ProbeReleaseFD]) and --release-expect EPOCH:INTENT:DIGEST
+// ([ProbeReleaseExpect]), where DIGEST is the plan's own [Plan.Digest]: the
+// binding the release frame must carry besides the SHA-256 of the probe's own
+// report line, taken from the command line and never from the spec. The digest
+// does not cover the gate: two gates that differ only in the binding or the
+// socket give the same Digest and another Argv, and [ArgvSHA256] of the Argv is
+// what the holder and the starter compare. [Plan.Gate] is a copy of the option,
+// the plan carries [NoteGate] in place of the report channel's note, and
+// [Verify] reports a gate that is not the options' ([ProbGate]): a plan with a
+// gate under options without one, or the other way round, another --connect,
+// a missing one, a --write beside it, and a probe command line without the
+// gate's options.
 //
 // # Bind sources reach bubblewrap as descriptors
 //

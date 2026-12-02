@@ -126,6 +126,15 @@
 //     keeps another attempt's frame out is the private descriptor, which the
 //     holder makes for one attempt and of which only the holder holds the
 //     write end; a signed go is the holder's to verify, never the probe's.
+//   - A managed start binds its release to the launch as well: the frame of
+//     [BoundReleaseFrame], version [ReleaseVersionBound], at most
+//     [MaxBoundReleaseFrameBytes] long, carries the role epoch, the intent and
+//     the plan's digest of a [ReleaseBinding] beside the SHA-256 of the report
+//     line. The probe takes the first three from its own command line, as
+//     [ParseReleaseBinding] reads them, and the fourth from the line it wrote;
+//     it takes nothing from the spec, which is a file in the workspace. The
+//     frame names one attempt and authenticates nothing. Version 1 keeps its
+//     callers.
 //
 // # Not-checked is not ok
 //

@@ -202,6 +202,13 @@ type Options struct {
 	// ReportFD is the descriptor number of the report channel, from
 	// MinReportFD to MaxReportFD and different from SeccompFD. It is required.
 	ReportFD int
+
+	// Gate is the connection of a managed start (see [Gate]). With a gate the
+	// plan carries no report path: ReportPath, ReportDir and ReportFD must be
+	// empty and zero, the pass-through step makes the connection with
+	// --connect, and the probe inside gets both descriptor numbers and the
+	// binding it expects of the release. Without one every rule above stands.
+	Gate *Gate
 }
 
 // FileMode says how the pass-through step opens a file.
@@ -327,7 +334,8 @@ type Plan struct {
 	// Bwrap is the bubblewrap executable and its arguments, ending in "--".
 	Bwrap []string
 	// Inner is the probe command line: /ataniq/probe --spec FILE --report-fd
-	// FD -- AGENT...
+	// FD -- AGENT..., and with a gate /ataniq/probe --spec FILE --report-fd FD
+	// --release-fd FD2 --release-expect EPOCH:INTENT:DIGEST -- AGENT...
 	Inner []string
 
 	// Env is the environment allowlist with values, sorted by name. The
@@ -337,7 +345,7 @@ type Plan struct {
 	Env []profile.EnvVar
 	// Files are the descriptors the pass-through step opens, in the order of
 	// PassFDs: the seccomp file when the inputs name one (read), then the
-	// report channel (write).
+	// report channel (write), which a plan with a gate does not have.
 	Files []File
 	// Walks are the bind sources the pass-through step walks to by handle, in
 	// the order of PassFDs, which is the order of the bind table: one per
@@ -355,6 +363,9 @@ type Plan struct {
 	Notes []string
 	// WorkDir is the working folder inside, as --chdir gives it.
 	WorkDir string
+
+	// Gate is a copy of the options' gate, nil for a plan without one.
+	Gate *Gate
 
 	// SetControllingTerminal says whether the launcher makes the terminal the
 	// controlling terminal of the first process. It is always false: the probe
@@ -425,9 +436,9 @@ func Build(in profile.Inputs, opt Options) (*Plan, error) {
 	files := wantFiles(in, opt)
 	p := &Plan{
 		Pasta:   append([]string{opt.PastaPath}, sandboxnet.PastaArgs()...),
-		PassFDs: passFDs(in.ProbeBinary, files, walks),
+		PassFDs: passFDs(in.ProbeBinary, files, walks, opt.Gate),
 		Bwrap:   append([]string{opt.BwrapPath}, e.args...),
-		Inner:   probeCommand(opt),
+		Inner:   probeCommand(opt, digest),
 		Env:     env,
 		Mounts:  mounts,
 		Files:   files,
@@ -435,6 +446,10 @@ func Build(in profile.Inputs, opt Options) (*Plan, error) {
 		Digest:  digest,
 		WorkDir: workDir,
 		Notes:   notes(in, opt, workDir, leftOut(binds, opt)),
+	}
+	if opt.Gate != nil {
+		g := *opt.Gate
+		p.Gate = &g
 	}
 	p.Argv = join(p.Pasta, p.PassFDs, p.Bwrap, p.Inner)
 	if err := assertPlan(p, in, opt); err != nil {
@@ -463,11 +478,14 @@ func assertPlan(p *Plan, in profile.Inputs, opt Options) error {
 
 // wantFiles lists what the pass-through step opens for these inputs and
 // options: the seccomp file (read) when the inputs name one, then the report
-// channel (write).
+// channel (write), which a plan with a gate does not have.
 func wantFiles(in profile.Inputs, opt Options) []File {
 	var files []File
 	if in.SeccompEnabled() {
 		files = append(files, File{FD: opt.SeccompFD, Path: in.SeccompFile, Mode: FileRead, Purpose: PurposeSeccomp, SHA256: in.SeccompSHA256})
+	}
+	if opt.Gate != nil {
+		return files
 	}
 	return append(files, File{FD: opt.ReportFD, Path: opt.ReportPath, Mode: FileWrite, Purpose: PurposeReport})
 }
@@ -483,9 +501,9 @@ func suppliedRow(b profile.Bind) bool {
 // options, in the order of the table: one walk per bind row Ataniq supplies,
 // from the walk the options give for it, with its descriptor number. The
 // numbers are the lowest from MinBindFD up, a number that is the seccomp or
-// the report descriptor of the options passed over, so they depend on the
-// table and the options alone. The options must have passed check: a row the
-// options give no walk for is left out.
+// the report descriptor of the options (or either number of the gate) passed
+// over, so they depend on the table and the options alone. The options must
+// have passed check: a row the options give no walk for is left out.
 func wantWalks(in profile.Inputs, table []profile.Bind, opt Options) []Walk {
 	given := map[string]SourceWalk{}
 	for _, w := range opt.SourceWalks {
@@ -494,6 +512,9 @@ func wantWalks(in profile.Inputs, table []profile.Bind, opt Options) []Walk {
 	taken := map[int]bool{opt.ReportFD: true}
 	if in.SeccompEnabled() {
 		taken[opt.SeccompFD] = true
+	}
+	if g := opt.Gate; g != nil {
+		taken[g.ReportFD], taken[g.ReleaseFD] = true, true
 	}
 	var walks []Walk
 	next := MinBindFD
@@ -512,8 +533,9 @@ func wantWalks(in profile.Inputs, table []profile.Bind, opt Options) []Walk {
 }
 
 // passFDs is the pass-through step for the files, reads before writes (the
-// order wantFiles gives), then the walks in the order wantWalks gives.
-func passFDs(probeHost string, files []File, walks []Walk) []string {
+// order wantFiles gives), then the walks in the order wantWalks gives, then the
+// gate's --connect when there is one, right before the "--".
+func passFDs(probeHost string, files []File, walks []Walk, gate *Gate) []string {
 	step := []string{probeHost, PassFDsMode}
 	for _, f := range files {
 		opt := PassFDsRead
@@ -529,11 +551,22 @@ func passFDs(probeHost string, files []File, walks []Walk) []string {
 		}
 		step = append(step, opt, strconv.Itoa(w.FD), w.Root, w.Rel)
 	}
+	if gate != nil {
+		step = append(append(step, PassFDsConnect), gate.connectArgs()...)
+	}
 	return append(step, "--")
 }
 
-// probeCommand is the probe command line inside.
-func probeCommand(opt Options) []string {
+// probeCommand is the probe command line inside. With a gate it gives the
+// probe both descriptors of the connection and the binding it expects of the
+// release, whose digest is the plan's own.
+func probeCommand(opt Options, digest string) []string {
+	if g := opt.Gate; g != nil {
+		head := []string{profile.ProbeInside, "--spec", profile.SpecFileInside,
+			ProbeReportFD, strconv.Itoa(g.ReportFD), ProbeReleaseFD, strconv.Itoa(g.ReleaseFD),
+			ProbeReleaseExpect, g.bindingArg(digest), "--"}
+		return append(head, opt.AgentArgv...)
+	}
 	return append([]string{profile.ProbeInside, "--spec", profile.SpecFileInside, ProbeReportFD, strconv.Itoa(opt.ReportFD), "--"}, opt.AgentArgv...)
 }
 
@@ -586,7 +619,11 @@ func (o Options) check(in profile.Inputs, f *facts) (string, error) {
 	if err := o.checkSeccomp(in); err != nil {
 		return "", err
 	}
-	if err := o.checkReport(in, f.table); err != nil {
+	if o.Gate != nil {
+		if err := o.checkGate(in, f.table); err != nil {
+			return "", err
+		}
+	} else if err := o.checkReport(in, f.table); err != nil {
 		return "", err
 	}
 	if err := o.checkWalks(in, f.table); err != nil {
@@ -731,9 +768,25 @@ func (o Options) checkReport(in profile.Inputs, table []profile.Bind) error {
 	if err := checkPath("report folder", o.ReportDir); err != nil {
 		return err
 	}
+	if err := checkChannelPath("report path", o.ReportPath, in, table); err != nil {
+		return err
+	}
+	if o.ReportPath == o.ReportDir || path.Dir(o.ReportPath) != o.ReportDir {
+		return refuse("report path", "is not directly inside the report folder %s that the holder owns", o.ReportDir)
+	}
+	return nil
+}
+
+// checkChannelPath holds the host path of the channel to the holder (the report
+// path, or the gate's socket) to the rules of a report path but the rule of
+// its folder: not in or below a folder the lead writes, a never-mounted path or
+// the other runtime's folder; not, below or above a source of the table or a
+// state folder that holds other leads', roles', coordinators' or projects'
+// files. field names the path in the refusal.
+func checkChannelPath(field, p string, in profile.Inputs, table []profile.Bind) error {
 	for _, d := range writableSources(table) {
-		if within(o.ReportPath, d) {
-			return refuse("report path", "lies in or below %s, a folder the lead can write", d)
+		if within(p, d) {
+			return refuse(field, "lies in or below %s, a folder the lead can write", d)
 		}
 	}
 	never := append([]string(nil), in.NeverMounted...)
@@ -741,26 +794,23 @@ func (o Options) checkReport(in profile.Inputs, table []profile.Bind) error {
 		never = append(never, other)
 	}
 	for _, n := range never {
-		if within(o.ReportPath, n) {
-			return refuse("report path", "lies in or below the never-mounted path %s", n)
+		if within(p, n) {
+			return refuse(field, "lies in or below the never-mounted path %s", n)
 		}
 	}
-	// The step opens the path write-only: a path that is, lies below or lies
-	// above a source of the table is a file the sandbox sees (the spec, the
-	// managed settings, the probe) or a folder it is built from.
+	// The step opens the path: a path that is, lies below or lies above a
+	// source of the table is a file the sandbox sees (the spec, the managed
+	// settings, the probe) or a folder it is built from.
 	for _, b := range table {
-		if b.Source != "" && (within(o.ReportPath, b.Source) || within(b.Source, o.ReportPath)) {
-			return refuse("report path", "is, lies below or lies above the source of the bind at %s", b.Inside)
+		if b.Source != "" && (within(p, b.Source) || within(b.Source, p)) {
+			return refuse(field, "is, lies below or lies above the source of the bind at %s", b.Inside)
 		}
 	}
 	l := in.Layout()
 	for _, d := range []string{path.Join(l.StateRoot, "leads"), l.MirrorsDir(), l.MailboxesDir(), l.PublishedDir(), l.CoordsDir(), l.CoordLoginDir()} {
-		if within(o.ReportPath, d) || within(d, o.ReportPath) {
-			return refuse("report path", "is, lies below or lies above the state folder %s, which holds leads', roles', coordinators' and projects' files", d)
+		if within(p, d) || within(d, p) {
+			return refuse(field, "is, lies below or lies above the state folder %s, which holds leads', roles', coordinators' and projects' files", d)
 		}
-	}
-	if o.ReportPath == o.ReportDir || path.Dir(o.ReportPath) != o.ReportDir {
-		return refuse("report path", "is not directly inside the report folder %s that the holder owns", o.ReportDir)
 	}
 	return nil
 }
@@ -818,6 +868,9 @@ func (o Options) checkWalks(in profile.Inputs, table []profile.Bind) error {
 		}
 	}
 	files := 1
+	if o.Gate != nil {
+		files = 2 // the gate's two numbers, in place of the report channel
+	}
 	if in.SeccompEnabled() {
 		files++
 	}
@@ -827,13 +880,19 @@ func (o Options) checkWalks(in profile.Inputs, table []profile.Bind) error {
 // checkFDCount holds the descriptors of a plan to the cap of the pass-through
 // step and to the numbers a bind source may get. A valid profile stays under
 // both (see MaxPassFDs); the check is here so that the plan does not rely on
-// it.
+// it. files counts every other number the step places: the seccomp file, the
+// report channel, or the gate's two numbers.
 func checkFDCount(walks, files int) error {
 	if n := walks + files; n > MaxPassFDs {
 		return refuse("pass-through step", "would place %d descriptors (%d bind sources and %d files), above its cap of %d", n, walks, files, MaxPassFDs)
 	}
-	// The numbers run from MinBindFD up and pass over at most two.
-	if last := MinBindFD + walks + 1; last > MaxBindFD {
+	// The numbers run from MinBindFD up and pass over at most two (three with
+	// a gate).
+	pass := 2
+	if files > pass {
+		pass = files
+	}
+	if last := MinBindFD + walks + pass - 1; last > MaxBindFD {
 		return refuse("pass-through step", "%d bind sources need descriptor numbers above %d", walks, MaxBindFD)
 	}
 	return nil
@@ -1044,7 +1103,11 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, "identity: uid and gid 0 inside, mapped to the owner outside; tools that run as UID 0 are untested")
 	}
-	n = append(n, noteReport(opt.ReportFD), NotePWD(workDir))
+	if opt.Gate != nil {
+		n = append(n, NoteGate, NotePWD(workDir))
+	} else {
+		n = append(n, noteReport(opt.ReportFD), NotePWD(workDir))
+	}
 	n = append(n, "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed", NoteSession)
 	return append(n, left...)
 }
