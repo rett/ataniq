@@ -63,7 +63,10 @@ func TestOwnerFilesCarryTheirConstraint(t *testing.T) {
 //
 // The other is the managed control gate (controlgate*_linux.go and its
 // tests) and the root admin service beside it (admin_*_linux.go and its
-// tests), which carry no tag on purpose (N6 6.1 item 5): they may import the
+// tests), which carry no tag on purpose (N6 6.1 item 5), and the dev launch
+// build's one request on that socket (devlaunch_request_linux.go and
+// devlaunch_off_request_linux.go, with their tests), which has the same
+// exception: they may import the
 // packages of controlGateImportsAllowed, their tests also those of
 // controlGateTestImportsAllowed, and nothing else of
 // internal/approval, so they never reach the service, the journal, the host
@@ -95,7 +98,8 @@ func TestNoUntaggedFileOfTheDaemonReachesTheOwnerChannel(t *testing.T) {
 			if chatFile(name) && p == modulePath+"/internal/approval/ownerwire" {
 				continue
 			}
-			if (strings.HasPrefix(name, "controlgate") || strings.HasPrefix(name, "admin_")) && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
+			if (strings.HasPrefix(name, "controlgate") || strings.HasPrefix(name, "admin_") ||
+				strings.HasPrefix(name, "devlaunch_request") || strings.HasPrefix(name, "devlaunch_off_request")) && controlGateImportAllowed(name, strings.TrimPrefix(p, modulePath+"/")) {
 				continue
 			}
 			if strings.HasPrefix(p, modulePath+"/internal/approval") {
