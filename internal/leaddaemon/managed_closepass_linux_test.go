@@ -301,4 +301,56 @@ func restartCases(t *testing.T) {
 		x.pass()
 		x.wantCloses(b)
 	})
+
+	t.Run("UnnamedCloseFindsTheLaunch", func(t *testing.T) {
+		// A bound start whose launch the drive could not name is closed with
+		// the launch the registry names, unless that is the launch the role
+		// had before the bind; a registry that cannot be read, or a closer
+		// with no reading of it, keeps the role held.
+		x := newRPRig(t)
+		x.closer.current = registryLaunch(x.r.reg)
+		a := x.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, nil, leadregistry.OutcomeLaunched)
+		b := x.launch("beta", []leadregistry.DispatchStage{rpReq, rpObs}, nil, leadregistry.OutcomeLaunched)
+		alpha, beta := mrRole(t, "alpha"), mrRole(t, "beta")
+		x.closer.pendUnnamed(alpha, nil, codeDriveLaunchUncertain)
+		if !x.closer.holds(alpha) {
+			t.Fatal("an unnamed close does not hold its role")
+		}
+		if _, err := x.closer.try(context.Background(), alpha); err != nil || x.closer.holds(alpha) {
+			t.Fatalf("the close of the launch the registry names: %v, held %t", err, x.closer.holds(alpha))
+		}
+		if cl := x.life.closed(); len(cl) != 1 || cl[0].role != alpha || cl[0].launch != a || cl[0].rule != leadlifecycle.RetireWhenClosed {
+			t.Fatalf("closes %+v, want one of alpha's launch that retires when closed", cl)
+		}
+		x.closer.pendUnnamed(beta, &b, codeDriveLaunchUncertain)
+		if _, err := x.closer.try(context.Background(), beta); err != nil || x.closer.holds(beta) {
+			t.Fatalf("the role's launch from before the bind: %v, held %t", err, x.closer.holds(beta))
+		}
+		if len(x.life.closed()) != 1 || !strings.Contains(x.log(), "no launch of the start is in the registry; nothing to close") {
+			t.Fatalf("a launch from before the bind was closed, or the log is silent:\n%s", x.log())
+		}
+
+		// The registry cannot be read: held over three tries, one line.
+		y := newRPRig(t)
+		y.closer.current = registryLaunch(y.r.reg)
+		y.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, nil, leadregistry.OutcomeLaunched)
+		y.r.reg.Close()
+		y.closer.pendUnnamed(alpha, nil, codeDriveLaunchUncertain)
+		for i := 0; i < 3; i++ {
+			if _, err := y.closer.try(context.Background(), alpha); err != nil || !y.closer.holds(alpha) {
+				t.Fatalf("try %d: %v, held %t", i, err, y.closer.holds(alpha))
+			}
+		}
+		if n := strings.Count(y.log(), "launch-unnamed"); n != 1 || len(y.life.closed()) != 0 {
+			t.Fatalf("%d launch-unnamed lines, %d closes:\n%s", n, len(y.life.closed()), y.log())
+		}
+
+		// A closer with no reading of the registry names nothing.
+		z := newRPRig(t)
+		z.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, nil, leadregistry.OutcomeLaunched)
+		z.closer.pendUnnamed(alpha, nil, codeDriveLaunchUncertain)
+		if _, err := z.closer.try(context.Background(), alpha); err != nil || !z.closer.holds(alpha) || len(z.life.closed()) != 0 {
+			t.Fatalf("a closer with no current: %v, held %t", err, z.closer.holds(alpha))
+		}
+	})
 }

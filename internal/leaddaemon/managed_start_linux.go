@@ -195,6 +195,9 @@ func newManagedDrive(d *managedDrive) *managedDrive {
 	if d.closer == nil {
 		d.closer = newLaunchCloser(d.life, d.clock, d.logf)
 	}
+	if d.closer.current == nil && d.reg != nil {
+		d.closer.current = registryLaunch(d.reg)
+	}
 	d.armed, d.refused, d.drawn = map[string]bool{}, map[string]string{}, map[string]drawnLaunch{}
 	return d
 }
@@ -644,6 +647,11 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		r.end(resultNotDone, codeDriveLaunchRefused)
 		return false
 	}
+	// older is the launch the role had before the bind: not this start's.
+	var older *assignment.LaunchID
+	if in := e.Intent; in != nil {
+		older = &assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+	}
 	holder, ok := rowHolder(d.snapshot(), e.Assignment.Head.Key)
 	if !ok {
 		r.end(resultNotDone, codeDriveLaunchRefused)
@@ -676,13 +684,14 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 	d.disarm(r.role.String())
 	drawn, wasDrawn := d.takeDrawn(r.role.String())
 	bound := errors.Is(err, leadlifecycle.ErrStartFailed) || errors.Is(err, leadlifecycle.ErrLaunchUncertain) || err == nil
+	named := true
 	if bound {
-		in := e.Intent
+		in, read := e.Intent, false
 		if cur, gerr := d.reg.Get(r.role); gerr == nil {
-			in = cur.Intent
+			in, read = cur.Intent, true
 		}
 		switch {
-		case in != nil:
+		case in != nil && (older == nil || older.Epoch != in.Epoch || older.Intent != in.ID):
 			r.launch = assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
 		case wasDrawn:
 			// The registry cannot name the launch it bound; the line the
@@ -690,11 +699,25 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 			// does, so the launch is closed and the secret zeroed.
 			r.launch = drawn.launch
 			r.end(resultUncertain, codeDriveLaunchUncertain)
+		case read:
+			// The registry shows no launch newer than the one from before
+			// the bind, and the launch-begin writes the intent and both
+			// entries in one record: this start began none. Nothing of it
+			// is closed, and the role's older launch is not this start's.
+			named = false
+			if err == nil {
+				r.end(resultUncertain, codeDriveLaunchUncertain)
+			}
 		default:
-			// Neither: the bound start made no handle of its line, so no
-			// start was sent and no secret drawn. The registry's entries
-			// are the restart pass's.
+			// Nothing names the launch: no intent, no handle of this drive,
+			// and a registry that cannot be read. The role is held in the
+			// closing set until a try reads the registry (its entries of an
+			// unnamed launch are not left for the next restart pass, and a
+			// later start of the role does not rely on ErrPredecessorOpen
+			// alone), and the launch it names is closed then.
 			r.end(resultUncertain, codeDriveLaunchUncertain)
+			d.closer.pendUnnamed(r.role, older, r.res.Reason)
+			d.closer.try(ctx, r.role)
 			return false
 		}
 		if rec, ok := r.recordOf(); ok {
@@ -708,7 +731,7 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		refusal = d.takeRefusal(r.holder)
 	}
 	switch {
-	case err == nil:
+	case err == nil && named:
 		r.d.logf("managed start of %s, card %s, launch %d/%s: bound", r.role, SafeText(g.Decision.CardID), r.launch.Epoch, r.launch.Intent)
 		return true
 	case errors.Is(err, leadlifecycle.ErrRecheck):
@@ -722,7 +745,7 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 	default:
 		r.end(resultNotDone, codeDriveLaunchRefused)
 	}
-	return bound
+	return bound && named
 }
 
 // supersedesHolds says whether the card's supersedes is the one the bind

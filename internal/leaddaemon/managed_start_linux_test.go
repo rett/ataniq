@@ -71,6 +71,10 @@ type dvLife struct {
 	// before (keepEntry) or none.
 	lostReg   error
 	keepEntry bool
+	// lostBeforeHandle begins the launch and writes the holder's entry
+	// requested, then closes the registry and ends the bound start with this
+	// error and no entry, before the holder's handle is made: nothing is drawn.
+	lostBeforeHandle error
 }
 
 func (l *dvLife) log(c dvCall) {
@@ -129,6 +133,10 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 	id := assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
 	if _, err := x.r.reg.RecordDispatch(x.role, id, unitid.Holder, leadregistry.DispatchChange{Stage: leadregistry.StageRequested}); err != nil {
 		return leadregistry.Entry{}, err
+	}
+	if l.lostBeforeHandle != nil {
+		x.r.reg.Close()
+		return leadregistry.Entry{}, l.lostBeforeHandle
 	}
 	if _, err := x.funcs.Launch(line); err != nil {
 		return leadregistry.Entry{}, fmt.Errorf("%w: the handle: %w", leadlifecycle.ErrStartFailed, err)
@@ -862,17 +870,7 @@ func TestManagedStartDrive(t *testing.T) {
 	})
 
 	t.Run("SupersedesIsTheOneTheBindSends", func(t *testing.T) {
-		// prior is a role whose last launch failed, and a grant whose card
-		// names it with the registry's word.
-		prior := func(t *testing.T) (*dvRig, StartGrant) {
-			x := newDVRig(t)
-			_, in := x.r.launch(dvProject)
-			x.r.outcome(dvProject, in, leadregistry.OutcomeFailed, "")
-			g := x.grant()
-			g.Launch = deskLaunchOf(in.Epoch, in.ID)
-			g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(leadregistry.OutcomeFailed)}
-			return x, g
-		}
+		prior := dvPrior
 		refused := func(t *testing.T, x *dvRig, g StartGrant) {
 			t.Helper()
 			wantResult(t, x.run(g, pollInterval), resultNotDone, startTargetMoved)
@@ -896,6 +894,56 @@ func TestManagedStartDrive(t *testing.T) {
 		x, g = prior(t)
 		if res := x.run(g, pollInterval); res.Reason == startTargetMoved || x.line == nil {
 			t.Fatalf("the card's own supersedes was refused: %+v\n%s", res, x.log())
+		}
+	})
+
+	t.Run("BoundStartThatBeganNoLaunchClosesNothing", func(t *testing.T) {
+		// The role's last launch failed; the bound start ends before it
+		// begins one. The registry shows only the intent from before the
+		// bind, which is not this start's: it is not closed, the role is not
+		// held and nothing was drawn.
+		x, g := dvPrior(t)
+		x.life.boundErr = fmt.Errorf("%w: before any launch", leadlifecycle.ErrStartFailed)
+		res := x.run(g, pollInterval)
+		wantResult(t, res, resultNotDone, codeDriveStartFailed)
+		if cl := x.life.closes(); len(cl) != 0 {
+			t.Fatalf("closes %+v: the role's older launch was closed", cl)
+		}
+		if x.d.closer.holds(x.role) || x.d.Preflight(x.role) != nil {
+			t.Fatal("a start that began no launch holds its role")
+		}
+		if d, _, f := x.secrets.counts(); d != 0 || f != 0 {
+			t.Fatalf("%d draws, %d forgets", d, f)
+		}
+	})
+
+	t.Run("UnnamedBoundLaunchHoldsTheRole", func(t *testing.T) {
+		// The registry cannot name the launch and nothing was drawn: the role
+		// is held, and refused a start, until a try reads the registry.
+		x := newDVRig(t)
+		x.life.lostBeforeHandle = fmt.Errorf("%w: the reply", leadlifecycle.ErrLaunchUncertain)
+		res := x.drive()
+		wantResult(t, res, resultUncertain, codeDriveLaunchUncertain)
+		if res.Launch != (wire.LaunchID{}) || len(x.life.closes()) != 0 {
+			t.Fatalf("result %+v, closes %+v: a launch was named", res, x.life.closes())
+		}
+		if d, _, _ := x.secrets.counts(); d != 0 {
+			t.Fatalf("%d draws", d)
+		}
+		if !x.d.closer.holds(x.role) {
+			t.Fatal("the role is not held")
+		}
+		if err := x.d.Preflight(x.role); err == nil || err.(*DriveRefusal).Code != codeRestartClosing {
+			t.Fatalf("Preflight: %v", err)
+		}
+		if n := strings.Count(x.log(), "launch-unnamed"); n != 1 {
+			t.Fatalf("%d launch-unnamed lines:\n%s", n, x.log())
+		}
+		if _, err := x.d.closer.try(bg, x.role); err != nil || !x.d.closer.holds(x.role) {
+			t.Fatalf("a second try: %v, held %t", err, x.d.closer.holds(x.role))
+		}
+		if n := strings.Count(x.log(), "launch-unnamed"); n != 1 || len(x.life.closes()) != 0 {
+			t.Fatalf("a second try logged again or closed:\n%s", x.log())
 		}
 	})
 
@@ -1171,6 +1219,18 @@ func TestManagedStartDrive(t *testing.T) {
 	})
 
 	restartCases(t)
+}
+
+// dvPrior is a role whose last launch failed, and a grant whose card names it
+// with the registry's word.
+func dvPrior(t *testing.T) (*dvRig, StartGrant) {
+	x := newDVRig(t)
+	_, in := x.r.launch(dvProject)
+	x.r.outcome(dvProject, in, leadregistry.OutcomeFailed, "")
+	g := x.grant()
+	g.Launch = deskLaunchOf(in.Epoch, in.ID)
+	g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(leadregistry.OutcomeFailed)}
+	return x, g
 }
 
 // withDrive gives the composed daemon its drive: an instance run folder, the

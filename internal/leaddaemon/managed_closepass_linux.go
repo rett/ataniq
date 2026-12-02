@@ -35,6 +35,11 @@ type pendingClose struct {
 	rule   leadlifecycle.RetireRule
 	why    string
 	last   string
+	// unnamed is a close whose launch the drive could not name: the closer
+	// names it from the registry (current) on a try. before is the launch the
+	// role had before the start's bind, which is not the start's.
+	unnamed bool
+	before  *assignment.LaunchID
 }
 
 // launchCloser closes launches and holds the roles still closing.
@@ -42,6 +47,9 @@ type launchCloser struct {
 	life  closeLife
 	clock leadunit.Clock
 	logf  func(format string, a ...any)
+	// current is the role's current launch, from the registry's entry: false
+	// with no intent. It reads nothing else.
+	current func(leadrole.Role) (assignment.LaunchID, bool, error)
 
 	mu      sync.Mutex
 	pending map[leadrole.Role]*pendingClose
@@ -69,6 +77,59 @@ func (c *launchCloser) pend(role leadrole.Role, launch assignment.LaunchID, rule
 	case c.kick <- struct{}{}:
 	default:
 	}
+}
+
+// pendUnnamed puts the role in the set with no launch yet: the registry could
+// not name the launch of a bound start, and its entries are not left for the
+// restart pass, nor a later start of the role to ErrPredecessorOpen alone. The
+// role is held until a try reads the registry, which names the launch or
+// finds that the start began none (before is the role's launch from before the
+// bind, copied).
+func (c *launchCloser) pendUnnamed(role leadrole.Role, before *assignment.LaunchID, why string) {
+	p := &pendingClose{rule: leadlifecycle.RetireWhenClosed, why: why, unnamed: true}
+	if before != nil {
+		b := *before
+		p.before = &b
+	}
+	c.mu.Lock()
+	c.pending[role] = p
+	c.mu.Unlock()
+	select {
+	case c.kick <- struct{}{}:
+	default:
+	}
+}
+
+// name gives an unnamed close its launch from the registry. It returns the
+// close named, or nil when the role stays held (the registry cannot be read)
+// or leaves the set (the start began no launch of its own).
+func (c *launchCloser) name(role leadrole.Role, p *pendingClose) *pendingClose {
+	var l assignment.LaunchID
+	var ok bool
+	err := errors.New("no reading of the registry")
+	if c.current != nil {
+		l, ok, err = c.current(role)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pending[role] != p {
+		return nil
+	}
+	switch {
+	case err != nil:
+		if p.last != "launch-unnamed" {
+			p.last = "launch-unnamed"
+			c.logf("managed close of %s (%s): launch-unnamed; it is tried again every %s", role, p.why, closeRetry)
+		}
+	case !ok || (p.before != nil && *p.before == l):
+		delete(c.pending, role)
+		c.logf("managed close of %s (%s): no launch of the start is in the registry; nothing to close", role, p.why)
+	default:
+		n := &pendingClose{launch: l, rule: p.rule, why: p.why}
+		c.pending[role] = n
+		return n
+	}
+	return nil
 }
 
 // left says how many roles are still closing.
@@ -110,6 +171,11 @@ func (c *launchCloser) try(ctx context.Context, role leadrole.Role) (leadlifecyc
 	c.mu.Unlock()
 	if p == nil {
 		return leadlifecycle.CloseResult{}, nil
+	}
+	if p.unnamed {
+		if p = c.name(role, p); p == nil {
+			return leadlifecycle.CloseResult{}, nil
+		}
 	}
 	res, err := c.life.CloseLaunch(ctx, role, p.launch, leadlifecycle.CloseOptions{Retire: p.rule})
 	code := closeCode(res, err)
@@ -189,6 +255,18 @@ func nameWords(n leadlifecycle.NameState) string {
 		return "sent and open"
 	}
 	return "consumed and open"
+}
+
+// registryLaunch is the closer's reading of a role's current launch: the
+// registry's intent, and nothing else of it.
+func registryLaunch(reg *leadregistry.Registry) func(leadrole.Role) (assignment.LaunchID, bool, error) {
+	return func(role leadrole.Role) (assignment.LaunchID, bool, error) {
+		e, err := reg.Get(role)
+		if err != nil || e.Intent == nil {
+			return assignment.LaunchID{}, false, err
+		}
+		return assignment.LaunchID{Epoch: e.Intent.Epoch, Intent: e.Intent.ID}, true, nil
+	}
 }
 
 // restartPass is the restart pass's start (N7 section 7): from the registry
