@@ -762,7 +762,8 @@ do_dry() {
 
 # check_out: OUT is an absolute clean path that does not exist, in an existing
 # folder, outside the checkout (the stand-in's copy and the rendered files never
-# land where they could be committed).
+# land where they could be committed), and the physical path of its parent holds
+# no blank or control byte.
 check_out() {
   case $OUT in
     /*) ;;
@@ -785,10 +786,19 @@ check_out() {
     ERR='refused: out the parent of OUT is not an existing folder'
     return 1
   fi
-  _pp=$(cd "$_par" && pwd -P) || {
+  # The marker keeps a trailing newline of the physical path ($(...) drops
+  # them); the one pwd adds is cut. The path, which a link on the way may lead
+  # anywhere, is judged before OUTP is built from it for the two rules below.
+  _pp=$(cd "$_par" && pwd -P && printf .) || {
     ERR='refused: out the parent of OUT cannot be entered'
     return 1
   }
+  _pp=${_pp%.}
+  _pp=${_pp%?}
+  if [ "$(printf '%s' "$_pp" | tr -d '!-~' | wc -c | tr -d ' ')" != 0 ]; then
+    ERR='refused: out the physical path of OUT holds a blank or a control byte'
+    return 1
+  fi
   case $_pp in
     /) OUTP=/${OUT##*/} ;;
     *) OUTP=$_pp/${OUT##*/} ;;

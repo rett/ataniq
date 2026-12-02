@@ -750,7 +750,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
   `standin`: the rule of that argument or file;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
-  existing folder, outside the checkout;
+  existing folder, outside the checkout, or its physical path holds a blank or
+  a byte that is not printable ASCII;
 - `production-host`: a production marker of `internal/hostlayout` is present
   (the first is named), the same list as the deploy kit's helper;
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable

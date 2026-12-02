@@ -622,6 +622,7 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"MissingDevFoldersRefused", dlakMissingFolders},
 		{"AlreadyProvisionedRefused", dlakProvisioned},
 		{"OutRules", dlakOutRules},
+		{"PhysicalOutIsPrintable", dlakPhysicalOutPrintable},
 		{"BadCasesRefused", dlakBadCases},
 		{"NeverRunsTheAgentOrAManagedExecutable", dlakNeverRuns},
 		{"WhoTableAgrees", dlakWhoTable},
@@ -1326,6 +1327,85 @@ func dlakOutRules(t *testing.T) {
 		t.Errorf("an OUT in the checkout was made")
 	}
 	p.noStubCalled(t, "the checkout rule")
+}
+
+// dlakPhysicalOutPrintable: OUT's text is plain, and its parent is a link below
+// ROOT to a folder whose own name is not printable ASCII: the physical path is
+// judged before the below-ROOT rule reads it.
+func dlakPhysicalOutPrintable(t *testing.T) {
+	dlakUnprivileged(t)
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(d, "r"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := dlakRoot(t, filepath.Join(d, "r"), dlakRootOpts{})
+	empty := func(dir, what string) {
+		t.Helper()
+		if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+			t.Errorf("%s: %s is not an empty folder (%d entries, %v)", what, dir, len(ents), err)
+		}
+	}
+	const refusal = "refused: out the physical path of OUT holds a blank or a control byte\n"
+	for i, c := range []struct{ name, target string }{
+		{"an escape", "d\x1b[31mX"},
+		{"a blank", "with blank"},
+		{"a tab", "t\tx"},
+		{"DEL", "del\x7fx"},
+		{"a byte over 127", "p\xc3\xa9x"},
+	} {
+		target := filepath.Join(r, c.target)
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := "link" + strconv.Itoa(i)
+		if err := os.Symlink(target, filepath.Join(r, link)); err != nil {
+			t.Fatal(err)
+		}
+		text, code, p := dlakSampleRun(t, "", r, r+"/"+link+"/out")
+		if code != 2 || text != refusal {
+			t.Errorf("%s: exit %d: %q", c.name, code, text)
+		}
+		p.noStubCalled(t, c.name)
+		empty(target, c.name)
+	}
+	// A sibling of ROOT whose name is ROOT's and a newline: $(...) would drop
+	// the newline, and the physical path would read as ROOT's own.
+	nl := r + "\n"
+	if err := os.Mkdir(nl, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nl, filepath.Join(r, "nl")); err != nil {
+		t.Fatal(err)
+	}
+	text, code, p := dlakSampleRun(t, "", r, r+"/nl/out")
+	if code != 2 || text != refusal {
+		t.Errorf("a newline, with ROOT the sibling that lacks it: exit %d: %q", code, text)
+	}
+	p.noStubCalled(t, "the newline case")
+	empty(nl, "the newline case")
+	if _, err := os.Lstat(filepath.Join(r, "out")); err == nil {
+		t.Errorf("the newline case: %s was made", filepath.Join(r, "out"))
+	}
+	// A link to a plain folder still writes, through the link.
+	if err := os.Mkdir(filepath.Join(r, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(r, "plain"), filepath.Join(r, "plainlink")); err != nil {
+		t.Fatal(err)
+	}
+	text, code, p = dlakSampleRun(t, "", r, r+"/plainlink/out")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("OUT through a link to a plain folder: exit %d: %s", code, text)
+	}
+	p.noStubCalled(t, "OUT through a link to a plain folder")
+	for _, f := range append(slices.Clone(dlakFiles), "SHA256SUMS", "STEPS") {
+		if _, err := os.Stat(filepath.Join(r, "plain", "out", f)); err != nil {
+			t.Errorf("OUT through a link to a plain folder: %v", err)
+		}
+	}
 }
 
 func dlakBadCases(t *testing.T) {
