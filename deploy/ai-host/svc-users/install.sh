@@ -19,7 +19,8 @@
 #                sample instance and compares each with its golden copy in
 #                install-self-test/golden/, runs the names parser on each case
 #                of install-self-test/names-bad/, judges each account case of
-#                install-self-test/accounts/, and builds the plan of each
+#                install-self-test/accounts/ and each folder-chain case of
+#                install-self-test/chains/, and builds the plan of each
 #                phase. It reads only the kit's own files, in place, runs
 #                nothing on the host and writes nothing.
 #   --dry        any user. Prints the plan of one phase and its SHA-256. It
@@ -820,20 +821,164 @@ read_release() {
 # --- the trust of --run's inputs ------------------------------------------------------
 # An everyday user, an agent session above all, must not be able to change an
 # input between the plan the owner read and the apply: every input of --run is
-# a regular file of root's with one link and no group or other write, in a
-# folder of root's with no group or other write.
+# a regular file of root's with one link and no group or other write, and every
+# folder from / down to it is root's, not a link, and not writable by its group
+# or others.
 
-# trust_dir WHAT DIR
+# abs_of PATH sets ABS to PATH as an absolute path: an absolute one as it is,
+# a relative one (after any leading ./, with no empty, . or .. component) joined
+# to the physical current folder. It is not a command substitution, so its
+# refusal ends the script.
+abs_of() {
+  case $1 in
+    /*)
+      ABS=$1
+      return 0
+      ;;
+  esac
+  _r=$1
+  while [ "${_r#./}" != "$_r" ]; do
+    _r=${_r#./}
+  done
+  case $_r in
+    '' | /* | */ | *//* | . | .. | ./* | ../* | */. | */.. | */./* | */../*)
+      refuse "$1 is not an absolute path or a clean relative one: give it as an absolute path"
+      ;;
+  esac
+  _r_cwd=$(pwd -P) || refuse "$1: the current folder is unreadable"
+  ABS=${_r_cwd%/}/$_r
+}
+
+# chain_facts PATH (absolute) prints one line COMPONENT KIND UID MODE for each
+# component from / down to PATH, in order: KIND is dir, file, link, other or
+# missing, and UID and MODE are those of stat for a dir or a file, else - -. It
+# refuses nothing; judge_chain judges what it prints.
+chain_facts() {
+  _w=
+  _rest=${1#/}
+  while :; do
+    _here=${_w:-/}
+    _k='other'
+    _u=-
+    _m=-
+    if [ -L "$_here" ]; then
+      _k='link'
+    elif [ ! -e "$_here" ]; then
+      _k='missing'
+    elif [ -d "$_here" ]; then
+      _k='dir'
+    elif [ -f "$_here" ]; then
+      _k='file'
+    fi
+    if [ "$_k" = dir ] || [ "$_k" = file ]; then
+      if _st=$(stat -c '%u %a' -- "$_here" 2>/dev/null); then
+        _u=${_st%% *}
+        _m=${_st#* }
+      else
+        _k='other'
+      fi
+    fi
+    printf '%s %s %s %s\n' "$_here" "$_k" "$_u" "$_m"
+    [ -n "$_rest" ] || return 0
+    case $_rest in
+      */*)
+        _w=$_w/${_rest%%/*}
+        _rest=${_rest#*/}
+        ;;
+      *)
+        _w=$_w/$_rest
+        _rest=
+        ;;
+    esac
+  done
+}
+
+# prog_chain: the judge of a chain of folders. Input: the planned folders, one
+# per line, a line "=", then the facts of chain_facts. who is source or dest,
+# path the folder judged. Output: "ok" or "ERR WHY".
+prog_chain() {
+  PROG=
+  a 'BEGIN { sect = 1 }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a 'function writable(m,   s, g, o) {'
+  a '  s = m'
+  a '  while (length(s) < 3) s = "0" s'
+  a '  g = substr(s, length(s) - 1, 1) + 0'
+  a '  o = substr(s, length(s), 1) + 0'
+  a '  return (g % 4 >= 2 || o % 4 >= 2)'
+  a '}'
+  a '$0 == "=" { sect = 2; next }'
+  a 'sect == 1 { if ($0 != "") planned[$0] = 1; next }'
+  a '{'
+  a '  nf++'
+  a '  if (split($0, f, "[ ]") != 4 || f[1] == "" || f[2] == "" || f[3] == "" || f[4] == "") fail("a line of the facts is not PATH KIND UID MODE")'
+  a '  if (f[2] !~ /^(dir|file|link|other|missing)$/) fail("a line of the facts has a kind that is not dir, file, link, other or missing")'
+  a '  if ((f[2] == "dir" || f[2] == "file") && (f[3] !~ /^[0-9]+$/ || f[4] !~ /^[0-7]+$/ || length(f[4]) > 4)) fail("a line of the facts has no owner or mode")'
+  a '  fp[nf] = f[1]; fk[nf] = f[2]; fu[nf] = f[3]; fm[nf] = f[4]'
+  a '}'
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (who != "source" && who != "dest") fail("the judge is neither source nor dest")'
+  a '  if (substr(path, 1, 1) != "/" || (path != "/" && (path ~ /\/$/ || path ~ /\/\// || path ~ /\/\.\.?(\/|$)/))) fail("the path " path " is not a clean absolute path")'
+  a '  nc = 1; comp[1] = "/"'
+  a '  if (path != "/") {'
+  a '    n = split(substr(path, 2), parts, "/"); cur = ""'
+  a '    for (i = 1; i <= n; i++) { cur = cur "/" parts[i]; comp[++nc] = cur }'
+  a '  }'
+  a '  if (nf != nc) fail("the facts do not follow the path " path)'
+  a '  for (i = 1; i <= nc; i++) if (fp[i] != comp[i]) fail("the facts do not follow the path " path)'
+  a '  miss = 0'
+  a '  for (i = 1; i <= nc; i++) {'
+  a '    c = comp[i]; k = fk[i]'
+  a '    if (k == "link") fail(c " is a link")'
+  a '    if (k == "file" || k == "other") fail(c " is not a folder")'
+  a '    if (k == "missing") {'
+  a '      if (who != "dest") fail(c " is missing")'
+  a '      miss = 1'
+  a '    }'
+  a '    if (miss) {'
+  a '      if (!(c in planned)) fail(c " is missing: run phase base first")'
+  a '      continue'
+  a '    }'
+  a '    if (who == "dest" && (c in planned)) continue'
+  a '    if (fu[i] + 0 != 0) fail(c " is owned by " fu[i] ", not by root")'
+  a '    if (writable(fm[i])) fail(c " can be written by its group or others (mode " fm[i] ")")'
+  a '  }'
+  a '  print "ok"'
+  a '}'
+}
+
+# judge_chain WHO PATH FACTS: WHO is source (every component a folder of root's
+# that neither its group nor others can write) or dest (the same, but a folder
+# of PLANNED passes as it is, and a missing one only when it is planned too).
+# PATH is the folder judged and FACTS what chain_facts printed for it. Returns
+# 0, or sets ERR and returns 1. It reads nothing of the host.
+judge_chain() {
+  prog_chain
+  _o=$({
+    printf '%s' "$PLANNED"
+    printf '=\n%s\n' "$3"
+  } | awk -v who="$1" -v path="$2" "$PROG") || {
+    ERR="the check of the folders of $2 failed"
+    return 1
+  }
+  case $_o in
+    ok) return 0 ;;
+    "ERR "*) ERR=${_o#ERR } ;;
+    *) ERR="the check of the folders of $2 gave no answer" ;;
+  esac
+  return 1
+}
+
+# trust_dir WHAT DIR: DIR (absolute) and every folder above it are root's, not
+# links, and not writable by their group or others.
 trust_dir() {
-  if [ -L "$2" ] || [ ! -d "$2" ]; then
-    refuse "$1 $2 is not a folder of root's: install the kit's files as INSTALL.md says"
-  fi
-  _st=$(stat -c '%u %a' -- "$2") || refuse "$1 $2: unreadable"
-  # shellcheck disable=SC2086  # two words: owner and mode
-  set -- "$1" "$2" $_st
-  if [ "$3" != 0 ] || [ $((0$4 & 022)) -ne 0 ]; then
-    refuse "$1 $2 is not root's, or its group or others can write it: install the kit's files as INSTALL.md says"
-  fi
+  case $2 in
+    /*) ;;
+    *) refuse "$1 $2 is not an absolute path: install it as INSTALL.md says" ;;
+  esac
+  _tf=$(chain_facts "$2")
+  judge_chain source "$2" "$_tf" || refuse "$1 $2: $ERR: install it as INSTALL.md says"
 }
 
 # trust_file WHAT FILE: the file only; trust_input adds its folder.
@@ -850,7 +995,8 @@ trust_file() {
 }
 trust_input() {
   trust_file "$1" "$2"
-  trust_dir "the folder of $1" "$(dir_of "$2")"
+  abs_of "$2"
+  trust_dir "the folder of $1" "$(dir_of "$ABS")"
 }
 
 # trust_other_inputs: the instance and projects files, and the release folder
@@ -1002,14 +1148,13 @@ SID=
 PLANNED=
 different() { refuse "step $SID is different: $*; nothing changed (an upgrade or a repair is not this kit's)"; }
 
-# parent_ok PATH: the folder of PATH is there, or an earlier step makes it.
-parent_ok() {
-  _d=$(dir_of "$1")
-  [ -d "$_d" ] && [ ! -L "$_d" ] && return 0
-  case $NL$PLANNED in
-    *"$NL$_d$NL"*) return 0 ;;
-  esac
-  different "the folder $_d is missing (run phase base first)"
+# dest_chain PATH: every folder from / down to the folder of PATH is root's and
+# not writable by its group or others, or is a folder an earlier step of this
+# plan makes or found in its own form (PLANNED), or is missing and planned.
+dest_chain() {
+  _cd=$(dir_of "$1")
+  _cf=$(chain_facts "$_cd")
+  judge_chain dest "$_cd" "$_cf" || different "$ERR"
 }
 
 # --- the host's accounts and groups ----------------------------------------------------
@@ -1212,10 +1357,10 @@ folder_is() {
 }
 
 state_folder() {
+  dest_chain "$1"
   if folder_is "$@"; then
     STATE=already
   elif [ $? = 1 ]; then
-    parent_ok "$1"
     STATE='do'
   else
     different "$WHY"
@@ -1225,11 +1370,11 @@ state_folder() {
 
 # state_file PATH OWNER GROUP MODE: the text is T.
 state_file() {
+  dest_chain "$1"
   if [ -L "$1" ]; then
     different "$1 is a link"
   fi
   if [ ! -e "$1" ]; then
-    parent_ok "$1"
     STATE='do'
     return 0
   fi
@@ -1244,9 +1389,11 @@ state_file() {
   STATE=already
 }
 
-# state_tmpfiles: the folders of the tmpfiles text T.
+# state_tmpfiles: the folders of the tmpfiles text T. A folder of an earlier d
+# line of the same text counts as planned for the check of the next one.
 state_tmpfiles() {
   STATE=already
+  _saved=$PLANNED
   _ifs=$IFS
   IFS=$NL
   for _l in $T; do
@@ -1258,6 +1405,8 @@ state_tmpfiles() {
     # shellcheck disable=SC2086  # d PATH MODE USER GROUP -
     set -- $_l
     IFS=$NL
+    dest_chain "$2"
+    PLANNED=$PLANNED$2$NL
     if folder_is "$2" "$4" "$5" "$3"; then
       :
     elif [ $? = 1 ]; then
@@ -1267,6 +1416,7 @@ state_tmpfiles() {
     fi
   done
   IFS=$_ifs
+  PLANNED=$_saved
 }
 
 state_sysctl() {
@@ -1279,11 +1429,11 @@ state_sysctl() {
 
 # state_exe PATH HEX
 state_exe() {
+  dest_chain "$1"
   if [ -L "$1" ]; then
     different "$1 is a link"
   fi
   if [ ! -e "$1" ]; then
-    parent_ok "$1"
     STATE='do'
     return 0
   fi
@@ -1529,6 +1679,12 @@ plan_trust() {
     "MANIFEST is seven lines HEX  NAME, in the order $EXES" \
     "$RELEASE holds exactly those seven regular files and MANIFEST" \
     "each file's SHA-256 is its line's"
+  SID=trust.traverse
+  if [ "$RUN" = 1 ]; then
+    traverse 'the launcher and the holder walk it' "$N_LIB_DIR" 1
+  fi
+  cstep trust.traverse folders \
+    "every folder from / down to $N_LIB_DIR is root's, not group- or other-writable, not a link, and searchable by others"
   _ifs=$IFS
   IFS=$NL
   for _l in $SUMS; do
@@ -1820,6 +1976,61 @@ st_accounts() {
   GR_DB=
 }
 
+# st_chains judges each case of install-self-test/chains/: the files facts
+# (what chain_facts would print, PATH KIND UID MODE one blank apart), check (one
+# line: source DIR, or dest PATH and the planned folders; the folder judged is
+# the one of PATH) and expected.txt: ok, or refused: and the judge's text, and
+# one LF.
+st_chains() {
+  set +f
+  for _c in "$KIT"/install-self-test/chains/*; do
+    set -f
+    _x=$_c/expected.txt
+    st_read "$_c/facts" || {
+      st_bad "$_x: $_c/facts is missing, a link, or not a regular file"
+      continue
+    }
+    _fx=${RB%"$NL"}
+    st_read "$_c/check" || {
+      st_bad "$_x: $_c/check is missing, a link, or not a regular file"
+      continue
+    }
+    _chk=${RB%"$NL"}
+    st_read "$_x" || {
+      st_bad "$_x: missing, a link, or not a regular file"
+      continue
+    }
+    _want=$RB
+    # shellcheck disable=SC2086  # KIND PATH [FOLDER...]: words free of blanks and globs
+    set -- $_chk
+    PLANNED=
+    case ${1:-}:$# in
+      source:2) _dir=$2 ;;
+      dest:[2-9] | dest:[1-9][0-9])
+        _dir=$(dir_of "$2")
+        _kind=$1
+        shift 2
+        for _p in "$@"; do
+          PLANNED=$PLANNED$_p$NL
+        done
+        set -- "$_kind"
+        ;;
+      *)
+        st_bad "$_x: the check line is not source DIR or dest PATH [FOLDER...]"
+        continue
+        ;;
+    esac
+    if judge_chain "$1" "$_dir" "$_fx"; then _got=ok; else _got="refused: $ERR"; fi
+    PLANNED=
+    if [ "$_want" = "$_got$NL" ]; then
+      st_ok "chain ${_c##*/}"
+    else
+      st_bad "$_x: the outcome is: $_got"
+    fi
+  done
+  set -f
+}
+
 self_test() {
   case $0 in
     */*) KIT=${0%/*} ;;
@@ -1885,6 +2096,7 @@ self_test() {
   done
   set -f
   st_accounts
+  st_chains
   if [ "$ST_FAIL" -ne 0 ]; then
     say "self-test: $ST_FAIL of $ST_N checks failed"
     exit 1

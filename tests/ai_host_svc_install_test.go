@@ -243,6 +243,8 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
 	t.Run("AccountCasesPass", svcInstallAccountCases)
 	t.Run("AccountsReadOnce", svcInstallAccountsReadOnce)
+	t.Run("ChainCasesPass", svcInstallChainCases)
+	t.Run("WritingPhasesCheckChains", svcInstallWritingPhasesCheckChains)
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
 	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
@@ -257,7 +259,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("ProjectsFileChecks", svcInstallProjectsFileChecks)
 	t.Run("TrustPhaseChecksManifest", svcInstallTrustManifest)
 	t.Run("RunRefusedUnlessRoot", svcInstallRunRefusedUnlessRoot)
-	t.Run("RunRefusesUntrustedFiles", svcInstallRunRefusesUntrusted)
+	t.Run("RunRefusesUntrusted", svcInstallRunRefusesUntrusted)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("AgentRule", svcInstallAgentRule)
 	t.Run("LeadRuleOnTheScratchMachine", svcInstallLeadRule)
@@ -825,7 +827,7 @@ func svcInstallSelfTestPasses(t *testing.T) {
 		t.Fatalf("--self-test: exit %d\n%s", code, out)
 	}
 	n, _ := strconv.Atoi(m[1])
-	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases) + len(svcInstallAccountPass) + len(svcInstallAccountRefused); n < min {
+	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases) + len(svcInstallAccountPass) + len(svcInstallAccountRefused) + len(svcInstallChainPass) + len(svcInstallChainRefused); n < min {
 		t.Errorf("the self-test made %d checks, want at least %d", n, min)
 	}
 	for _, w := range []string{"self-test: ok names release (MODE release)", "self-test: ok names dev (MODE devlaunch)"} {
@@ -1004,6 +1006,170 @@ func svcInstallAccountsReadOnce(t *testing.T) {
 	}
 }
 
+// svcInstallChainPass are the chain cases that pass; svcInstallChainRefused
+// the ones the judge refuses, with the words their text must hold. Together
+// they are exactly the folders of install-self-test/chains/.
+var svcInstallChainPass = []string{"source-clean", "dest-clean", "dest-planned-parent", "dest-missing-planned"}
+
+var svcInstallChainRefused = map[string]string{
+	"source-writable-ancestor": "/srv",
+	"source-user-ancestor":     "/srv",
+	"source-link-ancestor":     "/srv is a link",
+	"source-sticky-tmp":        "/tmp",
+	"source-folder-writable":   "/srv/kit",
+	"source-missing":           "/srv/kit is missing",
+	"dest-writable-lib":        "/usr/lib/ataniq",
+	"dest-writable-ancestor":   "/usr",
+	"dest-link-ancestor":       "/etc/systemd is a link",
+	"dest-file-ancestor":       "/etc/ataniq is not a folder",
+	"dest-user-parent":         "/var/lib/ataniq-home",
+	"dest-missing-unplanned":   "run phase base first",
+	"facts-off-path":           "do not follow the path",
+}
+
+// The self-test judges the seventeen folder-chain cases of install-self-test/
+// chains/, each by name, and the folder holds those and no other: a writable
+// folder above an input or a destination, a link, a user's folder and the
+// sticky /tmp are refused, a folder an earlier step plans passes.
+func svcInstallChainCases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcInstallSelfTest, "chains")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range ents {
+		have = append(have, e.Name())
+	}
+	want := slices.Clone(svcInstallChainPass)
+	for c := range svcInstallChainRefused {
+		want = append(want, c)
+	}
+	sort.Strings(want)
+	if !slices.Equal(have, want) || len(want) != 17 {
+		t.Fatalf("the chain cases are %q, want the seventeen %q", have, want)
+	}
+	out, code := svcInstallRun(t, "--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	n := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "self-test: ok chain ") {
+			n++
+		}
+	}
+	if n != 17 {
+		t.Errorf("%d chain lines, want 17", n)
+	}
+	for _, c := range want {
+		if !slices.Contains(lines, "self-test: ok chain "+c) {
+			t.Errorf("the self-test does not say it judged the chain case %s", c)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, c, "expected.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimSuffix(string(data), "\n")
+		if slices.Contains(svcInstallChainPass, c) {
+			if text != "ok" {
+				t.Errorf("%s: expected.txt is %q, want ok", c, text)
+			}
+		} else if !strings.HasPrefix(text, "refused: ") || strings.Contains(text, "\n") || !strings.Contains(text, svcInstallChainRefused[c]) {
+			t.Errorf("%s: expected.txt is %q, want a refusal that holds %q", c, text, svcInstallChainRefused[c])
+		}
+	}
+}
+
+// svcInstallCommandsIn returns the command words of the script's function, in
+// order.
+func svcInstallCommandsIn(t *testing.T, fn string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lexed, _ := svcInstallLex(string(data))
+	var out []string
+	for _, c := range svcInstallCommands(lexed) {
+		if c[0] == fn {
+			out = append(out, c[1])
+		}
+	}
+	return out
+}
+
+// Every writing step checks the whole chain of folders above its destination,
+// phase trust checks the trust root's chain again before its first
+// executable, an input of --run is checked through its whole chain after the
+// file itself, and chain_facts is the one new place that reads a path's owner
+// and mode.
+func svcInstallWritingPhasesCheckChains(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "parent_ok") {
+		t.Error("the script still names parent_ok, which checked the parent folder only")
+	}
+	for _, f := range []string{"state_folder", "state_file", "state_exe", "state_tmpfiles"} {
+		if !slices.Contains(svcInstallCommandsIn(t, f), "dest_chain") {
+			t.Errorf("%s does not call dest_chain", f)
+		}
+	}
+	for _, f := range []string{"trust_dir", "dest_chain"} {
+		cmds := svcInstallCommandsIn(t, f)
+		if !slices.Contains(cmds, "chain_facts") || !slices.Contains(cmds, "judge_chain") {
+			t.Errorf("%s does not walk the chain: %q", f, cmds)
+		}
+	}
+	in := svcInstallCommandsIn(t, "trust_input")
+	if tf, ab := slices.Index(in, "trust_file"), slices.Index(in, "abs_of"); tf < 0 || ab < 0 || tf > ab || !slices.Contains(in, "trust_dir") {
+		t.Errorf("trust_input does not call trust_file, then abs_of, then trust_dir: %q", in)
+	}
+	plan := svcInstallFunc(t, "plan_trust")
+	trav := strings.Index(plan, `traverse 'the launcher and the holder walk it' "$N_LIB_DIR" 1`)
+	if exe := strings.Index(plan, "state_exe"); trav < 0 || exe < 0 || trav > exe {
+		t.Errorf("plan_trust does not traverse the trust root before its first state_exe:\n%s", plan)
+	}
+	// The functions that call stat: the ones that did before the chains, and
+	// chain_facts for the chain of a folder; trust_dir no longer does.
+	before := []string{"read_text", "trust_file", "mode_of", "host_rules", "traverse", "folder_is", "state_file", "state_exe", "st_cmp"}
+	data2, _ := svcInstallLex(string(data))
+	seen := map[string]bool{}
+	for _, c := range svcInstallCommands(data2) {
+		if c[1] != "stat" {
+			continue
+		}
+		seen[c[0]] = true
+		if c[0] != "chain_facts" && !slices.Contains(before, c[0]) {
+			t.Errorf("%s calls stat; only chain_facts is new", c[0])
+		}
+	}
+	if !seen["chain_facts"] || seen["trust_dir"] {
+		t.Errorf("stat is called in %v: chain_facts must call it and trust_dir not", seen)
+	}
+	// --dry of the trust phase prints the traverse step between the manifest
+	// and the executables, and the digests file last.
+	names := svcInstallNames(t, "release.names")
+	_, _, release := svcInstallInputs(t, svcInstallValues(t, "release.names"))
+	out := svcInstallDry(t, names, "--phase", "trust", "--release", release)
+	want := []string{"trust.manifest", "trust.traverse"}
+	for _, n := range svcInstallExes {
+		want = append(want, "trust.exe."+n)
+	}
+	want = append(want, "trust.file.digests")
+	p := svcInstallParse(t, out)
+	if !slices.Equal(p.ids(), want) {
+		t.Errorf("the trust plan's steps are %q, want %q", p.ids(), want)
+	}
+	if p.steps[1].target != "folders" || !strings.Contains(strings.Join(p.steps[1].lines, "\n"), "/usr/lib/ataniq") {
+		t.Errorf("trust.traverse is %+v", p.steps[1])
+	}
+}
+
 // svcInstallCopyKit copies the kit (the script, its self-test folder and the
 // names files) into a temporary tree and returns the copy's script path.
 func svcInstallCopyKit(t *testing.T) string {
@@ -1060,6 +1226,9 @@ func svcInstallSelfTestCatchesDrift(t *testing.T) {
 		}},
 		{"account expected.txt", "accounts/shared-uid/expected.txt", func(p string) error {
 			return os.WriteFile(p, []byte("state already\n"), 0o644)
+		}},
+		{"chain expected.txt", "chains/dest-writable-lib/expected.txt", func(p string) error {
+			return os.WriteFile(p, []byte("ok\n"), 0o644)
 		}},
 	} {
 		script := svcInstallCopyKit(t)
@@ -1637,7 +1806,7 @@ func svcInstallDryPrintsEveryStep(t *testing.T) {
 			}
 			var want [][3]string
 			if phase == "trust" {
-				want = append(want, [3]string{"trust.manifest", release + "/MANIFEST", ""})
+				want = append(want, [3]string{"trust.manifest", release + "/MANIFEST", ""}, [3]string{"trust.traverse", "folders", ""})
 				for _, n := range svcInstallExes {
 					want = append(want, [3]string{"trust.exe." + n, v["LIB_DIR"] + "/" + n,
 						"install -o root -g root -m 0755 " + release + "/" + n + " " + v["LIB_DIR"] + "/" + n})
@@ -2015,7 +2184,7 @@ func svcInstallRunRefusesUntrusted(t *testing.T) {
 	}
 	// No getent, stat of a host path or mktemp in what runs before the
 	// other inputs' trust: the trust functions and the names reader.
-	for _, f := range []string{"trust_dir", "trust_file", "trust_input", "trust_other_inputs", "load_names", "read_text", "rd", "dir_of"} {
+	for _, f := range []string{"trust_dir", "trust_file", "trust_input", "trust_other_inputs", "load_names", "read_text", "rd", "dir_of", "chain_facts", "judge_chain", "abs_of"} {
 		body := svcInstallFunc(t, f)
 		for _, bad := range []string{"getent", "mktemp", "host_rules", "/tmp", "/proc"} {
 			if strings.Contains(body, bad) {
@@ -2329,7 +2498,7 @@ func svcInstallSource(t *testing.T) {
 		}
 	}
 	builtins := map[string]bool{"[": true, ":": true, "set": true, "shift": true, "exit": true, "return": true, "trap": true,
-		"umask": true, "export": true, "command": true, "break": true, "continue": true, "printf": true}
+		"umask": true, "export": true, "command": true, "break": true, "continue": true, "printf": true, "pwd": true}
 	programs := map[string]string{"awk": "", "cat": "", "stat": "", "sha256sum": "", "getent": "host_db", "mktemp": "",
 		"id": "my_uid", "rm": "cleanup", "groupadd": "dispatch", "useradd": "dispatch", "install": "dispatch",
 		"systemd-tmpfiles": "dispatch", "sysctl": "dispatch"}

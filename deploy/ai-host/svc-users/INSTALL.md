@@ -69,7 +69,9 @@ Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
   its own checkout (`git show COMMIT:PATH | sha256sum`) and logs both. Run only
   that copy, with `/bin/sh`. Every other input of `--run` (the instance file,
   the projects file, the release folder and its files) must be root's own in
-  the same way.
+  the same way. Every folder from `/` down to each input must be root's, not a
+  link, and not writable by its group or others: a folder under `/tmp` or under
+  a home folder is refused.
 - **Read a plan before you apply it.** Every phase works in two runs:
 
   ```sh
@@ -114,9 +116,11 @@ Do each as root, from your installed copy, with the names file of the host.
    the reviewed release's, then
    `install.sh --run --names FILE --phase trust --release DIR` and `--confirm`.
    The kit checks that `DIR` holds exactly the seven files and `MANIFEST`, in the
-   manifest's order, each with its line's SHA-256; it installs each into the
-   trust root, checks its hash there, and writes the digest file with the exact
-   text of `MANIFEST`.
+   manifest's order, each with its line's SHA-256; it checks again that every
+   folder from `/` down to the trust root is root's, not a link, not writable by
+   its group or others and searchable by others, and that so is every folder
+   above each file it writes; it installs each into the trust root, checks its
+   hash there, and writes the digest file with the exact text of `MANIFEST`.
 3. **The daemon's state.** As the daemon account, run the installed daemon's
    `init --state-dir` with the daemon's state folder of the names file, then its
    `identity export --state-dir` with the same folder. The first 16 hex digits
@@ -206,7 +210,12 @@ text, as root.
   have. Fix it by hand: the kit never changes an account or group.
 - `step ID: ... is not root's, can be written by its group or others, or cannot
   be searched by others`: a folder on the way to the trust root or the
-  launcher's files. Set it right in place, by hand.
+  launcher's files. Set it right in place, by hand. The same goes for a folder
+  on the way to any file the kit writes (`step ID is different: ... is owned by
+  ..., not by root`, or `... can be written by its group or others`) and for one
+  on the way to an input it reads (`... can be written by its group or others`,
+  `... is a link`, `... is missing`): install the input in a folder whose whole
+  chain is root's, as above.
 - `the plan changed since you read it`: read the new plan and confirm its
   digest.
 
@@ -232,6 +241,7 @@ file and the files named on its command line and changes nothing, and
 unprivileged, compares every file the kit renders, for both names files and the
 sample instance, with the goldens in `install-self-test/golden/`, runs the
 names parser on each case of `install-self-test/names-bad/`, judges the
-account cases of `install-self-test/accounts/`, reads only the kit's own files
-in place and writes nothing. The targeted check is
+account cases of `install-self-test/accounts/` and the folder-chain cases of
+`install-self-test/chains/`, reads only the kit's own files in place and writes
+nothing. The targeted check is
 `sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall` after doctor.

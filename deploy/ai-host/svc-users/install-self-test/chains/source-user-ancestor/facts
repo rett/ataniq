@@ -1,0 +1,3 @@
+/ dir 0 755
+/srv dir 1000 755
+/srv/kit dir 0 700
