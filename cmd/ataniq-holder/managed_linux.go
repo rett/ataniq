@@ -46,6 +46,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -110,6 +111,13 @@ const (
 	codeBindingMismatch    = "binding-mismatch"
 	codeExecutable         = "executable"
 	codeBuildMismatch      = "build-mismatch"
+
+	// codeStateFolder refuses a state/ folder that is not the holder's own,
+	// mode 0700 and empty; codeLaunchHandoff refuses every step of the
+	// launcher's handoff: the dumpable flag, the ptrace floor, the ready
+	// message and the handoff message.
+	codeStateFolder   = "state-folder"
+	codeLaunchHandoff = "launch-handoff"
 )
 
 // managedNotReadyText is the reason of the refusal every build ends in. It is
@@ -138,6 +146,19 @@ type managedDeps struct {
 	activation func() activation.State
 	// boottime reads CLOCK_BOOTTIME in nanoseconds; nil reads the clock.
 	boottime func() (uint64, error)
+
+	// dumpable sets the process's dumpable flag; nil is
+	// prctl(PR_SET_DUMPABLE). The managed mode calls it once, with false,
+	// first of all.
+	dumpable func(on bool) error
+	// carrier takes the launcher's end of the handoff carrier: a descriptor
+	// the caller owns. Nil duplicates descriptor 0 close-on-exec and puts the
+	// null device on descriptor 0 at once, so that descriptor 0 never again
+	// holds the launcher's socket.
+	carrier func() (int, error)
+	// handoffWait bounds the wait for the handoff message after the ready;
+	// zero is launchhandoff.HandoffTimeout.
+	handoffWait time.Duration
 }
 
 // managedRefusal is the refusal parse makes of a line that carries --managed:
@@ -628,6 +649,82 @@ func checkBuilds(root string, lay hostlayout.Layout, builds activation.Builds) *
 		}
 	}
 	return nil
+}
+
+// stateFolderName is the holder's state folder in the launch folder, which the
+// launcher makes at start-holder, beside ctl/ (internal/launcher/names.go).
+const stateFolderName = "state"
+
+// checkStateFolder checks the state folder (N7 6, rule 2): state in the launch
+// folder, opened from the trust-walked descriptor of the launch folder without
+// following a link, must be a folder of this process's user and group, mode
+// exactly 0700, and empty. A planted file, lock, folder or link is a refusal,
+// not an input. It reads only, and writes nothing.
+func checkStateFolder(root string, lay hostlayout.Layout, place launchPlace) *managedFault {
+	bad := func(rule string) *managedFault {
+		return fault(codeStateFolder, "the state folder: %s", rule)
+	}
+	dfd, rule := openLaunchFolder(root, lay, place)
+	if rule != "" {
+		return bad("its launch folder: " + rule)
+	}
+	fd, err := unix.Openat(dfd, stateFolderName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		rule := "cannot be opened as a folder (missing, or not a folder)"
+		if isLink(dfd, stateFolderName, err) {
+			rule = "is a symbolic link"
+		}
+		unix.Close(dfd)
+		return bad(rule)
+	}
+	unix.Close(dfd)
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return bad("cannot be inspected")
+	}
+	if rule := judgeStateFolder(&st, uint32(os.Geteuid()), uint32(os.Getegid())); rule != "" {
+		return bad(rule)
+	}
+	if empty, err := folderEmpty(fd); err != nil || !empty {
+		return bad("is not empty (it may hold nothing when the holder starts)")
+	}
+	return nil
+}
+
+// judgeStateFolder is the rule of the state folder: a folder of the holder's
+// user and group, mode exactly 0700.
+func judgeStateFolder(st *unix.Stat_t, uid, gid uint32) string {
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+		return "is not a folder"
+	case st.Uid != uid || st.Gid != gid:
+		return "is not the holder's own, in its own group"
+	case st.Mode&0o7777 != 0o700:
+		return "is not of mode 0700"
+	}
+	return ""
+}
+
+// folderEmpty reports whether the folder open at fd (for reading) holds no
+// entry but "." and "..".
+func folderEmpty(fd int) (bool, error) {
+	buf := make([]byte, 4096)
+	for {
+		n, err := unix.Getdents(fd, buf)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return true, nil
+		}
+		if _, _, names := unix.ParseDirent(buf[:n], -1, nil); len(names) > 0 {
+			return false, nil
+		}
+	}
 }
 
 // hashExecutable opens an executable of the trust root, checks its rules and

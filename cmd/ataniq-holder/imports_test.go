@@ -30,6 +30,7 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/agentsession",          // D35: the holder codec uses the shared agent session types.
 	"ataniq/internal/agentsession/protocol", // D35: the holder parts use the shared protocol codec interface.
 	"ataniq/internal/hostlayout",            // the managed command line takes every host path from the layout (managed_linux.go).
+	"ataniq/internal/launchhandoff",         // the managed holder sends the ready message and receives the secret and the terminal (managed_handoff_linux.go).
 	"ataniq/internal/leadholder/buildid",
 	"ataniq/internal/leadholder/eventlog",
 	"ataniq/internal/leadholder/ptyhost",

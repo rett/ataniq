@@ -380,6 +380,8 @@ type mfix struct {
 	instFile, probe, hook string
 	// libDir and instDir are the folders of the executables and instance files.
 	libDir, instDir string
+	// stateDir is the launch's state folder: empty, mode 0700.
+	stateDir string
 	// base is the launch record as the fixture seals it, with no signature,
 	// and line the sealed line in the launch folder.
 	base launchrec.Record
@@ -430,6 +432,8 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	f.writeFile(filepath.Join(h.root, "proc", "sys", "kernel", "random", "boot_id"), []byte(testBootID+"\n"), 0o644)
 	f.line = f.seal(nil, testHomeKey())
 	f.writeRecord(f.line)
+	f.stateDir = filepath.Join(f.dir, stateFolderName)
+	mkdirMode(t, f.stateDir, 0o700)
 	h.boot = f.base.IssuedBoottimeNS
 	return f
 }
@@ -539,6 +543,17 @@ func mkdirs(t *testing.T, root, dir string) {
 		if err := os.Chmod(cur, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// mkdirMode makes the folder dir with exactly mode, whatever the umask.
+func mkdirMode(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
 	}
 }
 
