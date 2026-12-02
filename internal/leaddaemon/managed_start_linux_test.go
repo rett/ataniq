@@ -947,6 +947,73 @@ func TestManagedStartDrive(t *testing.T) {
 		}
 	})
 
+	t.Run("ShutdownJoinsTheDrives", func(t *testing.T) {
+		// A drive that waits on the clock, and the closer's loop ending: when
+		// the loop has returned the drive was cut off, had made its close and
+		// zeroed its secret.
+		x := newDVRig(t)
+		x.withSpec()
+		x.holder(x.agree(), x.at(wire.StartLaunched))
+		g := x.grant()
+		done := make(chan DriveResult, 1)
+		go func() { done <- x.d.Drive(bg, g, x.rechecks(g)) }()
+		wait, stopWait := context.WithTimeout(bg, 30*time.Second)
+		defer stopWait()
+		if err := x.clock.BlockUntil(wait, 1); err != nil {
+			t.Fatal("the drive did not wait on the clock in 30 s of real time")
+		}
+		ctx, cancel := context.WithCancel(bg)
+		ran := make(chan struct{})
+		go func() { defer close(ran); x.d.closer.run(ctx) }()
+		cancel()
+		select {
+		case <-ran:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the closer's loop did not return in 30 s of real time")
+		}
+		if n := len(x.life.closes()); n != 1 {
+			t.Fatalf("%d closes when the loop returned: the drive was not joined", n)
+		}
+		if _, ok := x.secrets.t.secret(x.holderName()); ok {
+			t.Fatal("the launch's secret is still held")
+		}
+		select {
+		case res := <-done:
+			wantResult(t, res, resultNotDone, codeDriveLaunchUncertain)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the drive did not return")
+		}
+	})
+
+	t.Run("DriveAfterShutdownStartsNothing", func(t *testing.T) {
+		x := newDVRig(t)
+		x.holder(pk4Silent)
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		x.d.closer.run(ctx)
+		g := x.grant()
+		done := make(chan DriveResult, 1)
+		go func() { done <- x.d.Drive(bg, g, x.rechecks(g)) }()
+		select {
+		case res := <-done:
+			wantResult(t, res, resultNotDone, codeDriveLaunchRefused)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the drive did not return in 30 s of real time")
+		}
+		x.mu.Lock()
+		reads := x.reads
+		x.mu.Unlock()
+		if x.life.count("bound") != 0 || reads != 0 || x.net.calls.Load() != 0 || x.broker.starts() != 0 {
+			t.Fatalf("a drive after the stop acted: %d bound, %d floor reads, %d connections", x.life.count("bound"), reads, x.net.calls.Load())
+		}
+		if d, _, _ := x.secrets.counts(); d != 0 {
+			t.Fatalf("%d draws", d)
+		}
+		if !strings.Contains(x.log(), "the daemon is stopping") {
+			t.Fatalf("log:\n%s", x.log())
+		}
+	})
+
 	t.Run("SecretDrawnOnlyForTheDrivensStart", func(t *testing.T) {
 		x := newDVRig(t)
 		line := x.r.record(dvProject)

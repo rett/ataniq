@@ -167,6 +167,12 @@ type managedDrive struct {
 	// drawn is the launch whose handle took a role's arm: the line the bound
 	// start handed the launcher with this drive's secret.
 	drawn map[string]drawnLaunch
+	// running holds the cancel of each running drive; stopping is set by
+	// stopDrives, after which no drive begins; drives is joined by it.
+	running  map[uint64]context.CancelFunc
+	nextRun  uint64
+	stopping bool
+	drives   sync.WaitGroup
 }
 
 // drawnLaunch is the launch and holder of a line whose handle took an arm.
@@ -198,8 +204,52 @@ func newManagedDrive(d *managedDrive) *managedDrive {
 	if d.closer.current == nil && d.reg != nil {
 		d.closer.current = registryLaunch(d.reg)
 	}
+	if d.closer.onStop == nil {
+		d.closer.onStop = d.stopDrives
+	}
 	d.armed, d.refused, d.drawn = map[string]bool{}, map[string]string{}, map[string]drawnLaunch{}
+	d.running = map[uint64]context.CancelFunc{}
 	return d
+}
+
+// enter begins a drive: its context, derived from the caller's, and the call
+// that ends it. It reports false once the stop began.
+func (d *managedDrive) enter(ctx context.Context) (context.Context, func(), bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopping {
+		return ctx, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	d.nextRun++
+	id := d.nextRun
+	d.running[id] = cancel
+	d.drives.Add(1)
+	return ctx, func() {
+		d.mu.Lock()
+		delete(d.running, id)
+		d.mu.Unlock()
+		cancel()
+		d.drives.Done()
+	}, true
+}
+
+// stopDrives is the daemon's stop of the drives, run when the closer's loop
+// ends: no drive begins after it, every running drive's context is cancelled,
+// and it waits until each has returned, holding no lock. It starts nothing,
+// closes nothing and sends nothing to a holder. A drive cut off ends as a
+// cancelled context ends it: its close runs under that context and fails, the
+// result is uncertain or not-done with its code and its secret is zeroed, and
+// the launch is the next restart pass's. A drive must return quickly once its
+// context ends: every call of the drive takes the context.
+func (d *managedDrive) stopDrives() {
+	d.mu.Lock()
+	d.stopping = true
+	for _, cancel := range d.running {
+		cancel()
+	}
+	d.mu.Unlock()
+	d.drives.Wait()
 }
 
 // ptraceScopeFile is the kernel's ptrace floor: a kernel interface, not a
@@ -604,6 +654,12 @@ func (r *driveRun) fail(reason string) {
 // close of the launch (N7 section 7). It returns the result; it writes no
 // journal record and no text a holder chose.
 func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRechecks) DriveResult {
+	ctx, leave, ok := d.enter(ctx)
+	if !ok {
+		d.logf("managed start of %s/%s, card %s: the daemon is stopping", SafeText(g.Project), SafeText(g.Role), SafeText(g.Decision.CardID))
+		return DriveResult{Result: resultNotDone, Reason: codeDriveLaunchRefused}
+	}
+	defer leave()
 	r := &driveRun{d: d, g: g}
 	if !g.Approve || g.Decision.Kind != controlcard.DecisionKindSeatStart {
 		return DriveResult{Result: resultNotDone, Reason: startNotApproval}

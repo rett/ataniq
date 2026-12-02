@@ -50,6 +50,9 @@ type launchCloser struct {
 	// current is the role's current launch, from the registry's entry: false
 	// with no intent. It reads nothing else.
 	current func(leadrole.Role) (assignment.LaunchID, bool, error)
+	// onStop, when set, is called once when run returns: the drive's stop
+	// (stopDrives), so that the daemon's stop of this loop waits for the drives.
+	onStop func()
 
 	mu      sync.Mutex
 	pending map[leadrole.Role]*pendingClose
@@ -200,8 +203,14 @@ func (c *launchCloser) try(ctx context.Context, role leadrole.Role) (leadlifecyc
 
 // run tries every close of the set, and while one is left tries again every
 // closeRetry on the clock; with none left it waits for the next, until ctx
-// ends. A stop of the daemon never waits for it.
+// ends. A stop of the daemon never waits for a close, but it waits for the
+// drives (onStop) once the loop has ended: a drive cut off then ends as a
+// cancelled context ends it, its close under that context failing, and its
+// launch is the next restart pass's.
 func (c *launchCloser) run(ctx context.Context) {
+	if c.onStop != nil {
+		defer c.onStop()
+	}
 	for ctx.Err() == nil {
 		c.mu.Lock()
 		roles := make([]leadrole.Role, 0, len(c.pending))
