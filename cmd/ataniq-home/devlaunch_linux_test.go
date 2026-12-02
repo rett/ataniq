@@ -360,12 +360,10 @@ func TestDevHome(t *testing.T) {
 		}
 		r.noLaunchLog()
 		r.expectCalls()
-		// The project steps do not run the key check: with the same pins
-		// file, the home key listed, they run to completion.
-		for _, step := range []string{"seed", "confirm", "open"} {
-			if code, out, diag := r.runKeys(root, r.projectArgs(step, "alpha")...); code != 0 {
-				t.Fatalf("project %s: exit %d, out %q, diag %q", step, code, out, diag)
-			}
+		// project enroll does not run the key check: with the same pins
+		// file, the home key listed, it runs to completion.
+		if code, out, diag := r.runKeys(root, r.projectArgs("alpha")...); code != 0 {
+			t.Fatalf("project enroll: exit %d, out %q, diag %q", code, out, diag)
 		}
 	})
 	t.Run("WaiverDigestInLaunchBound", func(t *testing.T) {
