@@ -56,6 +56,16 @@ type HolderConfig struct {
 	After                    func(time.Duration) <-chan time.Time
 
 	build managedPlanFunc // nil is buildManagedPlan
+	seams holderSeams     // every member nil outside the package's tests
+}
+
+// holderSeams are the hooks the package's tests use to wait on the readers
+// at an instant no outside step shows. Every member is nil in every build, no
+// non-test file sets one, and each carries a channel or nothing at all.
+type holderSeams struct {
+	// starterWatched is called once, on the sequence's goroutine, right
+	// after the starter's reader started, with its done channel.
+	starterWatched func(done <-chan struct{})
 }
 
 // ManagedError is a refused managed start: the reason the holder set, the step
@@ -554,6 +564,9 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 	// From launch to the release write one reader watches the starter.
 	h.starter.watch(&frameDone)
 	h.starterEnd = h.starter.done
+	if h.cfg.seams.starterWatched != nil {
+		h.cfg.seams.starterWatched(h.starterEnd)
+	}
 	h.startAccept()
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartLaunched})
 	if h.gate, err = h.admitted(h.cfg.After(gateLimit)); err != nil {
