@@ -72,10 +72,15 @@ type Registry interface {
 	Inhibitions() ([]Inhibition, error)
 }
 
-// Units is the read-only unit inspector (N6 S6).
+// Units is the read-only unit inspector (N6 S6). Its source is the launcher's
+// inspect, which verifies a signed launch record before it answers (N2), so
+// the inspector is given the record line of the launch whose unit it asks
+// about. The launcher client implements it (internal/launcher/client,
+// (*Client).Present).
 type Units interface {
-	// Present says whether the unit exists. An error counts as present.
-	Present(ctx context.Context, unitName string) (bool, error)
+	// Present says whether a unit of the launch the record line binds exists.
+	// An error counts as present.
+	Present(ctx context.Context, line []byte, unitName string) (bool, error)
 }
 
 // Consumed is the launcher's consumed-name record, the one launcher call this
@@ -94,7 +99,7 @@ type WitnessSession struct {
 }
 
 // Witness checks a witness view against the pinned witness key. N1-05 defines
-// the receipt and implements the port.
+// the receipt; internal/homewitness implements the port.
 type Witness interface {
 	// Verify checks fresh_receipt of view and, when challenge is not nil, that
 	// the receipt answers it. It returns the session the receipt names.
