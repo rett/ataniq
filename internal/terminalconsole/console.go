@@ -86,6 +86,11 @@ type Projection struct {
 	// show. The cockpit then draws it and NextStep, which says what a
 	// person can do about it, where the projects and leads would be.
 	Problem, NextStep string
+	// DevBand is the daemon's dev launch band, nil when the daemon sent
+	// none. A projection with it shows the band on every view; one without
+	// it and without a Problem, not Offline, drops it; any other keeps the
+	// band the console has. See devband.go.
+	DevBand *DevBand
 }
 type Project struct {
 	HomeID, ID string
@@ -169,6 +174,8 @@ type Model struct {
 	lc leadsState
 	// pv is the pair-a-phone view's part of the console.
 	pv pairState
+	// db is the dev launch band's part of the console.
+	db devBandState
 }
 
 func clean(s string) string {
@@ -223,6 +230,7 @@ func NewWithOptions(source Source, o Options) *Model {
 		o.Recording = DefaultRecording
 	}
 	m := &Model{theme: o.Theme, page: "projects", opts: o}
+	m.db.band = copyBand(o.DevBand)
 	m.label = clean(o.Label)
 	m.initApprovals(o)
 	m.after = tea.Tick
@@ -249,6 +257,7 @@ func NewWithOptions(source Source, o Options) *Model {
 // apply replaces the model's copy of the source's data with a sanitized,
 // bounded copy of in. It does not touch the selection: see applyKeeping.
 func (m *Model) apply(in Projection, room int) {
+	m.takeBand(in)
 	m.directoryOffline = in.Offline
 	m.contract, m.timeline, m.controls, m.facts, m.projects, m.leadSelections = nil, nil, nil, nil, nil, nil
 	m.controlUnavailable = clean(in.ControlUnavailable)
@@ -392,6 +401,12 @@ type Options struct {
 	// BellOff turns the bell off. The bell rings once for a card that arrives
 	// while the owner is not present, and is on by default.
 	BellOff bool
+	// DevBand is the dev launch band known when the console is made: the
+	// attach console's, from the leads view's attach request, and the next
+	// daemon console's after an attach. Nil means none yet. It is the band
+	// until a projection says otherwise (see Projection.DevBand); no option
+	// hides one.
+	DevBand *DevBand
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -400,11 +415,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = min(4096, max(0, v.Width))
-		m.height = min(4096, max(0, v.Height))
-		m.resizeLeads()
-		m.resizePair()
-		return m, tea.Batch(m.onSize(), m.resizeApprovals())
+		// The views are given the window less the dev launch band's row.
+		return m, m.setOuterSize(v.Width, v.Height)
 	case tea.KeyPressMsg:
 		beat := m.activity()
 		if m.leadsOpen() {
@@ -438,6 +450,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.onPaste(v.Content)
 	case tea.MouseMsg:
+		// An event on the dev launch band is dropped; one below it is moved
+		// up by the band's row.
+		v, ok := m.bandMouse(v)
+		if !ok {
+			return m, nil
+		}
 		beat := m.activity()
 		if m.apprOpen() || m.leadsOpen() || m.pairOpen() {
 			return m, beat
@@ -463,7 +481,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshTickMsg:
 		return m, m.onRefreshTick(v)
 	case refreshMsg:
+		had := m.db.band != nil
 		m.onRefresh(v)
+		return m, m.afterBandChange(had)
 	case apprTickMsg:
 		return m, m.onApprTick(v)
 	case apprListMsg:
@@ -671,6 +691,13 @@ func (m *Model) View() tea.View {
 	if m.live.begun {
 		m.refreshLive()
 	}
+	// The dev launch band is row 0 of every view, which is drawn one row
+	// shorter while it is shown.
+	return m.withBand(m.view())
+}
+
+// view draws the open view at the height the views are given.
+func (m *Model) view() tea.View {
 	if m.width <= 0 || m.height <= 0 {
 		return m.newView("")
 	}
