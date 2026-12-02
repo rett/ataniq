@@ -42,6 +42,18 @@ const (
 	devLaunchKitClock   = "2026-01-02T03:04:05Z"
 )
 
+// devLaunchKitWho is the table of the steps: the ids in order and who types
+// each.
+var devLaunchKitWho = [][2]string{
+	{"one-time", "root, owner"}, {"deploy", "lead"}, {"base", "root, owner"}, {"daemon-init", "root, owner"},
+	{"daemon-export", "root, owner"}, {"instance", "root, owner"}, {"write-home", "lead"}, {"home-config", "root, owner"},
+	{"home-init", "root, owner"}, {"witness", "owner"}, {"write-witness", "lead"}, {"home-config-full", "root, owner"},
+	{"client-enroll", "root, owner"}, {"project", "root, owner"}, {"project-enroll", "root, owner"}, {"home-pins", "root, owner"},
+	{"production-pins", "root, owner"}, {"write-full", "lead"}, {"files", "root, owner"}, {"managed-config", "root, lead"},
+	{"seat-desk", "root, owner"}, {"waiver", "root, owner"}, {"enable", "root, owner"}, {"check", "root, owner"},
+	{"not-yet", "rule"}, {"pair", "root, owner"},
+}
+
 // devLaunchKitForbidden are the programs the kit never runs, in any mode.
 var devLaunchKitForbidden = strings.Fields("systemctl busctl systemd-run loginctl sudo su runuser setpriv ssh scp install useradd groupadd usermod chown kill curl wget")
 
@@ -213,6 +225,19 @@ func devLaunchKitNoCalls(t *testing.T, called, what string) {
 	}
 }
 
+// devLaunchKitStepLines are the lines `step ID (WHO): ...` of an output as
+// id and who.
+func devLaunchKitStepLines(out string) [][2]string {
+	re := regexp.MustCompile(`^step ([a-z-]+) \(([a-z, ]+)\): `)
+	var steps [][2]string
+	for _, line := range strings.Split(out, "\n") {
+		if g := re.FindStringSubmatch(line); g != nil {
+			steps = append(steps, [2]string{g[1], g[2]})
+		}
+	}
+	return steps
+}
+
 // devLaunchKitEmpty fails when a folder holds anything.
 func devLaunchKitEmpty(t *testing.T, dir, what string) {
 	t.Helper()
@@ -264,6 +289,8 @@ func TestDevLaunchKit(t *testing.T) {
 		f    func(*testing.T)
 	}{
 		{"ShellSyntax", devLaunchKitShellSyntax},
+		{"DryStartsNothing", devLaunchKitDryStartsNothing},
+		{"DryPrintsEveryStep", devLaunchKitDryPrintsEveryStep},
 		{"SelfTestComputesOnly", devLaunchKitSelfTestComputesOnly},
 		{"RefusesRoot", devLaunchKitRefusesRoot},
 		{"SelfTestCatchesDrift", devLaunchKitSelfTestCatchesDrift},
@@ -297,6 +324,72 @@ func devLaunchKitShellSyntax(t *testing.T) {
 	info, err := os.Stat(p)
 	if err != nil || info.Mode().Perm()&0o111 == 0 {
 		t.Errorf("the script is not executable: %v %v", info, err)
+	}
+}
+
+func devLaunchKitDryStartsNothing(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	stubs, called := devLaunchKitStubs(t, append(slices.Clone(devLaunchKitForbidden), devLaunchKitTools...)...)
+	cwd, tmp := t.TempDir(), t.TempDir()
+	out, code := devLaunchKitRun(t, devLaunchKitRunOpts{stubs: stubs, cwd: cwd, tmp: tmp}, "--dry")
+	if code != 0 {
+		t.Fatalf("--dry exited %d:\n%s", code, out)
+	}
+	devLaunchKitNoCalls(t, called, "--dry")
+	devLaunchKitEmpty(t, cwd, "--dry")
+	devLaunchKitEmpty(t, tmp, "--dry")
+	if out, code := devLaunchKitRun(t, devLaunchKitRunOpts{stubs: stubs}, "--dry", "extra"); code != 2 || !strings.Contains(out, "refused: usage") {
+		t.Errorf("--dry with an argument: exit %d: %s", code, out)
+	}
+}
+
+func devLaunchKitDryPrintsEveryStep(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--dry")
+	if code != 0 {
+		t.Fatalf("--dry exited %d:\n%s", code, out)
+	}
+	if got := devLaunchKitStepLines(out); !slices.Equal(got, devLaunchKitWho) {
+		t.Errorf("the steps of --dry are\n%v\nwant\n%v", got, devLaunchKitWho)
+	}
+	names := devLaunchKitNameMap(t)
+	l := devLaunchKitLLines(t, string(devLaunchKitRead(t, devLaunchKitScript)))
+	dest := map[string][2]string{
+		"home-config.json":  {names["HOME_CONFIG"], "root:root 0644"},
+		"projects":          {names["LAUNCHER_PROJECTS"], "root:root 0644"},
+		"INST16.conf":       {names["LAUNCHER_INSTANCES"] + "/INST16.conf", "root:root 0644"},
+		"managed.json":      {names["MANAGED_CONFIG"], "root:root 0644"},
+		"seat-pins":         {l["L_SEAT_PINS"][0], "root:root 0644"},
+		"desks":             {l["L_DESKS"][0], "root:DAEMON_GROUP 0640"},
+		"desk.conf":         {l["L_DESK_CONF"][0], "root:root 0644"},
+		"waiver.draft.json": {l["L_WAIVER"][0], "root:root 0644"},
+	}
+	seen := 0
+	for _, line := range strings.Split(out, "\n") {
+		name, rest, ok := strings.Cut(strings.TrimPrefix(line, "file "), ": ")
+		if !strings.HasPrefix(line, "file ") || !ok {
+			continue
+		}
+		want, ok := dest[name]
+		if !ok {
+			t.Errorf("the file table names %q", name)
+			continue
+		}
+		seen++
+		if !strings.HasPrefix(rest, want[0]+" ") && !strings.HasPrefix(rest, want[0]+",") {
+			t.Errorf("file %s: %s does not start with its destination %s", name, rest, want[0])
+		}
+		if !strings.Contains(rest, want[1]) || !strings.Contains(rest, "needs ") {
+			t.Errorf("file %s: %s lacks %q or its needs", name, rest, want[1])
+		}
+	}
+	if seen != 8 {
+		t.Errorf("the file table has %d files, want 8", seen)
+	}
+	for _, ph := range []string{"HOST", "INST16", "NN", "NAME", "OUT", "INPUTS", "EXPORT", "PINS", "HEX", "DAEMON_UID", "DAEMON_GROUP"} {
+		if !strings.Contains(out, ph) {
+			t.Errorf("--dry prints no placeholder %s", ph)
+		}
 	}
 }
 
@@ -520,6 +613,39 @@ func devLaunchKitNamesFromHostlayout(t *testing.T) {
 		if forbidden.MatchString(line) {
 			t.Errorf("a code line names a forbidden program: %s", line)
 		}
+	}
+	devLaunchKitStepsStatic(t, script)
+}
+
+// devLaunchKitStepsStatic holds the kit's source to the shape of its steps: a
+// TOOLS constant, a steps() of step calls and the K_WHO table.
+func devLaunchKitStepsStatic(t *testing.T, script string) {
+	t.Helper()
+	if !strings.Contains(script, "\nTOOLS='") || devLaunchKitFunc(script, "steps") == "" {
+		t.Error("the kit has no TOOLS constant or no steps()")
+	}
+	// Every line of steps() is a call of step or a continuation of one.
+	body := devLaunchKitFunc(script, "steps")
+	inText := false
+	for _, line := range strings.Split(body, "\n")[1:] {
+		if line == "}" || line == "" {
+			continue
+		}
+		switch {
+		case inText:
+			if strings.Count(line, `"`)%2 == 1 {
+				inText = false
+			}
+		case strings.HasPrefix(line, "step "):
+			if strings.Count(line, `"`)%2 == 1 {
+				inText = true
+			}
+		default:
+			t.Errorf("steps() holds a line that is no step call: %s", line)
+		}
+	}
+	if got := devLaunchKitBlock(script, "K_WHO"); len(got) != len(devLaunchKitWho) {
+		t.Errorf("K_WHO has %d lines", len(got))
 	}
 }
 

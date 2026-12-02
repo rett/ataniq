@@ -61,6 +61,39 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
+# The steps in order, each with who types it: lead (the lead's own account),
+# root, lead (a root step the lead types on the scratch machine), root, owner
+# (the owner's hand), owner (the owner, not as root on this machine), rule (no
+# command).
+K_WHO='
+one-time root, owner
+deploy lead
+base root, owner
+daemon-init root, owner
+daemon-export root, owner
+instance root, owner
+write-home lead
+home-config root, owner
+home-init root, owner
+witness owner
+write-witness lead
+home-config-full root, owner
+client-enroll root, owner
+project root, owner
+project-enroll root, owner
+home-pins root, owner
+production-pins root, owner
+write-full lead
+files root, owner
+managed-config root, lead
+seat-desk root, owner
+waiver root, owner
+enable root, owner
+check root, owner
+not-yet rule
+pair root, owner
+'
+
 ME=prepare.sh
 FIXED_CLOCK=2026-01-02T03:04:05Z
 NL='
@@ -71,8 +104,11 @@ IFS=" $TAB$NL"
 NAMES_WANT='MODE LIB_DIR CONFIG_DIR MANAGED_CONFIG LAUNCHER_DIGESTS LAUNCHER_INSTANCES LAUNCHER_PROJECTS INSTANCE_RUN DAEMON_EXE HOME_EXE LAUNCHER_EXE HOLDER_EXE PROBE_EXE HOOK_EXE DESK_EXE DAEMON_USER HOME_USER HOLDER_PREFIX WORKLOAD_PREFIX DESK_USER DAEMON_UNIT HOME_UNIT LAUNCHER_SOCKET DESK_SOCKET_UNIT ADMIN_SOCKET_UNIT DAEMON_STATE DAEMON_RUN HOME_CONFIG HOME_ROOT HOME_RECORDS'
 
 ERR=''
+ROOT=/
+ROOTP=''
 LOOKUP=getent
 CLOCK=''
+OUT=''
 INPUTS_FILE=''
 EXPORT_FILE=''
 PINS_FILE=''
@@ -81,6 +117,7 @@ F_GROUP=''
 F_MACHINE_ID=''
 F_DIGESTS=''
 F_PPINS=''
+SAMPLE=0
 REPO=''
 HERE=''
 
@@ -101,7 +138,22 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --self-test"
+  refuse usage "$ME --dry | --self-test | --self-test write ROOT OUT early|full|nolog | --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]"
+}
+
+# --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
+
+# marker_hit file|dir REL: whether the marker is present under the root, a
+# dangling symbolic link included; any error but "absent" is a hit.
+marker_hit() {
+  _p=$ROOT/$2
+  if [ "$1" = file ]; then
+    _e=$(stat -c %F -- "$_p" 2>&1) && return 0
+  else
+    _e=$(ls -A -- "$_p" 2>&1) && { [ -n "$_e" ]; return; }
+  fi
+  case $_e in *"No such file or directory"*) return 1 ;; esac
+  return 0
 }
 
 # --- the names ----------------------------------------------------------------
@@ -774,6 +826,281 @@ build() {
   done
 }
 
+# --- the steps -----------------------------------------------------------------
+
+S_HOST=HOST
+S_INST16=INST16
+S_NNS=NN
+S_PNAMES=NAME
+S_OUT=OUT
+S_INPUTS=INPUTS
+S_EXPORT=EXPORT
+S_PINS=PINS
+S_HEX=HEX
+S_DUID=DAEMON_UID
+S_DGROUP=DAEMON_GROUP
+
+# step ID TEXT: one line of the steps, the who from K_WHO.
+step() {
+  _who=$(printf '%s\n' "$K_WHO" | while read -r _a _b; do
+    if [ "$_a" = "$1" ]; then printf '%s\n' "$_b"; fi
+  done)
+  printf 'step %s (%s): %s\n' "$1" "$_who" "$2"
+}
+
+steps() {
+step one-time "the deploy kit's one-time steps on the scratch machine, as root: the dev folders, the root helper, the lead's account and its sudo rule (qualification/devlaunch/README.md, The owner's one-time steps). Every step below comes after them."
+step deploy "qualification/devlaunch/deploy.sh --run $S_HOST, from the lead's checkout: it installs the dev executables in $N_LIB_DIR and pins them in $N_LAUNCHER_DIGESTS."
+step base "as root, from the root-owned copies of install.sh and dev.names (deploy/ai-host/svc-users/INSTALL.md): sh install.sh --run --names dev.names --phase base; read the plan; run it again with --confirm $S_HEX; then systemctl daemon-reload."
+step daemon-init "as root: runuser -u $N_DAEMON_USER -- $N_LIB_DIR/$N_DAEMON_EXE init --state-dir $N_DAEMON_STATE"
+step daemon-export "as root: runuser -u $N_DAEMON_USER -- $N_LIB_DIR/$N_DAEMON_EXE identity export --state-dir $N_DAEMON_STATE; save the one line it prints as $S_EXPORT (a file of the lead's, outside the checkout) and as $N_HOME_RECORDS/daemon-export.json (the home's, mode 0600)."
+step instance "as root: sh install.sh --run --names dev.names --phase instance --instance $S_INST16 (INST16 is the first 16 hex digits of the export's authority); read the plan; run it again with --confirm $S_HEX; then systemctl daemon-reload."
+step write-home "qualification/devlaunch/prepare.sh --write $S_OUT --inputs $S_INPUTS (add --daemon-export $S_EXPORT once saved): the home's first configuration, in its identity form, and the projects file. OUT is a new folder outside the checkout; every write needs a new one."
+step home-config "as root: install -o root -g root -m 0644 $S_OUT/home-config.json $N_HOME_CONFIG"
+step home-init "as root: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE identity-init --config $N_HOME_CONFIG; then the same account's pins --config $N_HOME_CONFIG, which prints the home's TLS pin and public key."
+step witness "the dev witness (the row devlaunch-witness-build): write its slot (slot_witness, slot_authority, slot_store), its epoch (slot_epoch), its public key and its TLS pin (witness_public_key, witness_tls_pin) into $S_INPUTS, and put its certificate at $N_HOME_ROOT/witness.pem (the home's, mode 0600)."
+step write-witness "qualification/devlaunch/prepare.sh --write $S_OUT --inputs $S_INPUTS again, with the witness inputs (a new OUT): the home's full configuration."
+step home-config-full "as root: install the full home-config.json as in home-config; then runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE check --config $N_HOME_CONFIG"
+step client-enroll "as root: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE client enroll --config $N_HOME_CONFIG --daemon-pin $N_HOME_RECORDS/daemon-export.json --uid $S_DUID --cgroup /system.slice/$N_DAEMON_UNIT (the home stopped)."
+step project "as root, once per project number ($S_NNS): sh install.sh --run --names dev.names --phase project --number NN; read the plan; run it again with --confirm $S_HEX."
+step project-enroll "as root, once per project ($S_PNAMES), the home stopped: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE project seed, then confirm, then open, each with --config $N_HOME_CONFIG --project NAME --actor WORD --authorization WORD; after each yield, the slot-reclaim acknowledgement at the dev witness."
+step home-pins "as root: runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE pins --config $N_HOME_CONFIG; save its eight lines as $S_PINS (a file of the lead's, outside the checkout)."
+step production-pins "the owner's act: $L_PRODUCTION_PINS, root:root 0644, with at least one line, the fingerprint of a production key (SHA256: and 43 base64 characters)."
+step write-full "qualification/devlaunch/prepare.sh --write $S_OUT --inputs $S_INPUTS --daemon-export $S_EXPORT --home-pins $S_PINS (a new OUT): the managed configuration, the instance file, the seat pins, the desk map, desk.conf and the waiver draft."
+step files "as root: copy $S_OUT/$S_INST16.conf and $S_OUT/projects into a fresh root-only folder (mkdir -m 0700, install -m 0400), compare their hashes with $S_OUT/SHA256SUMS; then sh install.sh --run --names dev.names --phase files --instance $S_INST16 --instance-file FILE --projects-file FILE; read the plan; run it again with --confirm $S_HEX."
+step managed-config "as root: install -o root -g root -m 0644 $S_OUT/managed.json $N_MANAGED_CONFIG"
+step seat-desk "as root: install $S_OUT/seat-pins ($L_SEAT_PINS, root:root 0644), $S_OUT/desks ($L_DESKS, root:$S_DGROUP 0640, the daemon account's primary group) and $S_OUT/desk.conf ($L_DESK_CONF, root:root 0644)."
+step waiver "the owner reads $S_OUT/waiver.draft.json on the laptop, changes it only if he means to, and installs it as root, root:root 0644, at $L_WAIVER; the kit never installs it."
+step enable "as root: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
+step check "as root: runuser -u $N_DAEMON_USER -- $N_LIB_DIR/$N_DAEMON_EXE activation check, and runuser -u $N_HOME_USER -- $N_LIB_DIR/$N_HOME_EXE activation show --config $N_HOME_CONFIG; compare the two lines."
+step not-yet "never enable $N_DESK_SOCKET_UNIT, $N_ADMIN_SOCKET_UNIT or $N_DAEMON_UNIT before the daemon's managed run exists (today run --managed ends in managed-not-ready); no step here starts a managed lead, and every start needs the seat decision."
+step pair "seat pairing through the root admin socket, once the managed run exists (the dev seat's own setup): the owner's act."
+}
+
+# all_steps: the steps and the note that closes them.
+all_steps() {
+  steps
+  say "note: the workspace, the managed inputs, the agent copy, the prepare mode and the stamp are not steps of this kit: they are the agent kit's (devlaunch-agent-kit)."
+}
+
+# set_placeholders: the names of --dry, in capitals.
+set_placeholders() {
+  S_HOST=HOST S_INST16=INST16 S_NNS=NN S_PNAMES=NAME S_OUT=OUT S_INPUTS=INPUTS
+  S_EXPORT=EXPORT S_PINS=PINS S_HEX=HEX S_DUID=DAEMON_UID S_DGROUP=DAEMON_GROUP
+}
+
+# --- --dry ---------------------------------------------------------------------
+
+do_dry() {
+  set_placeholders
+  all_steps
+  say "file home-config.json: $N_HOME_CONFIG, root:root 0644, needs INPUTS"
+  say "file projects: $N_LAUNCHER_PROJECTS (installed by the files phase of install.sh), root:root 0644, needs INPUTS and the holder and workload accounts of each project"
+  say "file INST16.conf: $N_LAUNCHER_INSTANCES/INST16.conf (installed by the files phase of install.sh), root:root 0644, needs EXPORT, PINS with a log_id and the daemon account"
+  say "file managed.json: $N_MANAGED_CONFIG, root:root 0644, needs EXPORT, PINS, the witness inputs, the daemon account and the home account"
+  say "file seat-pins: $L_SEAT_PINS, root:root 0644, needs the seat inputs"
+  say "file desks: $L_DESKS, root:DAEMON_GROUP 0640, needs the desk account"
+  say "file desk.conf: $L_DESK_CONF, root:root 0644, needs EXPORT, the daemon account and the desk account"
+  say "file waiver.draft.json: $L_WAIVER, root:root 0644 (the owner installs it; the kit never does), needs EXPORT, PINS, the witness inputs, the waiver inputs, etc/machine-id, $N_LAUNCHER_DIGESTS and $L_PRODUCTION_PINS"
+  say 'dry: nothing was written, installed or started'
+}
+
+# --- the write path ------------------------------------------------------------
+
+# host_checks: a production marker, then the dev folders, as deploy-root.sh does.
+host_checks() {
+  for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
+    if marker_hit "${_m%%:*}" "${_m#*:}"; then
+      ERR="refused: production-host ${_m#*:}"
+      return 1
+    fi
+  done
+  if [ ! -d "$ROOTP$N_CONFIG_DIR" ]; then
+    ERR="refused: no-dev-config the dev configuration folder is missing: the deploy kit's one-time steps come first"
+    return 1
+  fi
+  if [ ! -d "$ROOTP$N_LIB_DIR" ]; then
+    ERR="refused: no-dev-libdir the dev executable folder is missing: the deploy kit's one-time steps come first"
+    return 1
+  fi
+  return 0
+}
+
+OUTP=''
+# check_out: OUT is an absolute clean path that does not exist, in an existing
+# folder, outside the checkout (live identities are never written where they
+# could be committed).
+check_out() {
+  case $OUT in
+    /*) ;;
+    *)
+      ERR='refused: out OUT is not an absolute path'
+      return 1
+      ;;
+  esac
+  case $OUT in
+    / | */ | *//* | */./* | */../* | */. | */..)
+      ERR='refused: out OUT is not a clean path'
+      return 1
+      ;;
+  esac
+  if [ "$(printf '%s' "$OUT" | tr -d '!-~' | wc -c | tr -d ' ')" != 0 ]; then
+    ERR='refused: out OUT holds a blank or a control byte'
+    return 1
+  fi
+  if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+    ERR='refused: out OUT exists'
+    return 1
+  fi
+  _par=${OUT%/*}
+  [ -n "$_par" ] || _par=/
+  if [ ! -d "$_par" ]; then
+    ERR='refused: out the parent of OUT is not an existing folder'
+    return 1
+  fi
+  _pp=$(cd "$_par" && pwd -P) || {
+    ERR='refused: out the parent of OUT cannot be entered'
+    return 1
+  }
+  case $_pp in
+    /) OUTP=/${OUT##*/} ;;
+    *) OUTP=$_pp/${OUT##*/} ;;
+  esac
+  case $OUTP/ in
+    "$REPO"/*)
+      ERR='refused: out OUT lies in the checkout: live identities stay out of the repository'
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# seat_origin_real: in --write only, a seat origin of a reserved name is refused.
+seat_origin_real() {
+  has seat_origin || return 0
+  _host=${1#https://}
+  for _tld in invalid test example localhost; do
+    case $_host in
+      "$_tld" | *."$_tld")
+        ERR='refused: inputs seat_origin is a reserved name'
+        return 1
+        ;;
+    esac
+  done
+  return 0
+}
+
+# group_name GID: the name of the group with that id.
+group_name() {
+  if [ "$LOOKUP" = getent ]; then
+    getent group "$1" | awk -F: '{ print $1; exit }'
+  else
+    awk -F: -v g="$1" '$3 == g { print $1; exit }' "$F_GROUP"
+  fi
+}
+
+# set_steps_values: what the written steps know.
+set_steps_values() {
+  set_placeholders
+  S_OUT=$OUT S_INPUTS=$INPUTS_FILE
+  [ -z "$EXPORT_FILE" ] || S_EXPORT=$EXPORT_FILE
+  [ -z "$PINS_FILE" ] || S_PINS=$PINS_FILE
+  [ -z "$X_INST16" ] || S_INST16=$X_INST16
+  S_NNS=$(ivs project | awk '{ s = s (NR > 1 ? " " : "") $2 } END { print s }')
+  S_PNAMES=$(ivs project | awk '{ s = s (NR > 1 ? " " : "") $1 } END { print s }')
+  if need_acct "$N_DAEMON_USER" base; then
+    S_DUID=$A_UID
+    _g=$(group_name "$A_GID")
+    [ -z "$_g" ] || S_DGROUP=$_g
+  fi
+  WHY=''
+}
+
+# do_write: the common code of --write and the sample write.
+do_write() {
+  [ -n "$INPUTS_FILE" ] || refuse usage '--inputs is required'
+  judge_all || refuse_err
+  host_checks || refuse_err
+  check_out || refuse_err
+  if [ "$SAMPLE" = 0 ]; then
+    seat_origin_real "$(iv seat_origin)" || refuse_err
+  fi
+  build
+  set_steps_values
+  _steps=$(all_steps)
+  mkdir "$OUT" || refuse out 'OUT could not be made'
+  _sums=''
+  _i=0
+  while [ $_i -lt 8 ]; do
+    _i=$((_i + 1))
+    eval "_nm=\$R_NM$_i _why=\$R_WHY$_i _ct=\$R_CT$_i"
+    if [ -n "$_why" ]; then
+      say "skipped $_nm: $_why"
+      continue
+    fi
+    if ! printf '%s\n' "$_ct" > "$OUT/$_nm"; then
+      printf 'failed: %s\n' "the file $_nm could not be written" >&2
+      exit 1
+    fi
+    _h=$(printf '%s\n' "$_ct" | sha256sum | awk '{ print $1 }')
+    _sums="$_sums$_h  $_nm$NL"
+    say "wrote $_nm sha256 $_h"
+  done
+  if ! printf '%s' "$_sums" > "$OUT/SHA256SUMS" || ! printf '%s\n' "$_steps" > "$OUT/STEPS"; then
+    printf 'failed: %s\n' 'SHA256SUMS or STEPS could not be written' >&2
+    exit 1
+  fi
+  say "$_steps"
+  say 'write: ok'
+}
+
+# --- the sample write ----------------------------------------------------------
+
+# sample_write ROOT OUT SET: the write path over a sample tree.
+sample_write() {
+  ROOT=$1 OUT=$2
+  sample_set "$3"
+  case $ROOT in
+    /) refuse sample 'ROOT is the root of the host' ;;
+  esac
+  if [ ! -d "$ROOT" ] || [ "$(cd "$ROOT" 2>/dev/null && pwd -P)" != "$ROOT" ]; then
+    refuse sample 'ROOT is not a folder at its physical path'
+  fi
+  if [ -L "$ROOT/.devlaunch-kit-sample" ] || [ ! -f "$ROOT/.devlaunch-kit-sample" ]; then
+    refuse sample 'ROOT holds no regular file .devlaunch-kit-sample'
+  fi
+  ROOTP=$ROOT SAMPLE=1 LOOKUP=files CLOCK=$FIXED_CLOCK
+  F_PASSWD=$ROOT/etc/passwd F_GROUP=$ROOT/etc/group F_MACHINE_ID=$ROOT/etc/machine-id
+  F_DIGESTS=$ROOT$N_LAUNCHER_DIGESTS F_PPINS=$ROOT$L_PRODUCTION_PINS
+  case $OUT in
+    "$ROOT"/*) ;;
+    *) refuse sample 'OUT is not below ROOT' ;;
+  esac
+  do_write
+}
+
+# --- --write -------------------------------------------------------------------
+
+real_write() {
+  OUT=${1-}
+  [ -n "$OUT" ] || usage
+  shift
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || usage
+    case $1 in
+      --inputs) [ -z "$INPUTS_FILE" ] || usage; INPUTS_FILE=$2 ;;
+      --daemon-export) [ -z "$EXPORT_FILE" ] || usage; EXPORT_FILE=$2 ;;
+      --home-pins) [ -z "$PINS_FILE" ] || usage; PINS_FILE=$2 ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  ROOT=/ ROOTP='' SAMPLE=0 LOOKUP=getent
+  CLOCK=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  F_MACHINE_ID=/etc/machine-id F_DIGESTS=$N_LAUNCHER_DIGESTS F_PPINS=$L_PRODUCTION_PINS
+  do_write
+}
+
 # --- --self-test ---------------------------------------------------------------
 
 ST_N=0
@@ -905,6 +1232,18 @@ st_bad_cases() {
   done
 }
 
+# st_steps: K_WHO and steps() name the same steps in the same order.
+st_steps() {
+  set_placeholders
+  _want=$(printf '%s\n' "$K_WHO" | awk 'NF { print $1 }')
+  _got=$(steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
+  if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 26 ]; then
+    st_ok 'steps: the 26 ids of K_WHO, in order'
+  else
+    st_bad 'steps: steps() and K_WHO differ'
+  fi
+}
+
 # st_markers: the marker list holds the nine rows of CheckHost.
 st_markers() {
   _nm=$(printf '%s\n' "$L_MARKERS" | awk 'NF == 2 { n++ } END { print n + 0 }')
@@ -912,9 +1251,10 @@ st_markers() {
 }
 
 self_test() {
-  LOOKUP=files CLOCK=$FIXED_CLOCK
+  LOOKUP=files CLOCK=$FIXED_CLOCK SAMPLE=1
   st_ok "names: dev.names read, MODE $N_MODE"
   st_markers
+  st_steps
   st_golden early
   st_golden full
   st_nolog
@@ -942,9 +1282,22 @@ ST=$HERE/prepare-self-test
 read_names || refuse_err
 
 case ${1-} in
-  --self-test)
+  --dry)
     [ $# -eq 1 ] || usage
-    self_test
+    do_dry
+    ;;
+  --self-test)
+    if [ $# -eq 1 ]; then
+      self_test
+    elif [ $# -eq 5 ] && [ "$2" = write ]; then
+      sample_write "$3" "$4" "$5"
+    else
+      usage
+    fi
+    ;;
+  --write)
+    shift
+    real_write "$@"
     ;;
   *) usage ;;
 esac
