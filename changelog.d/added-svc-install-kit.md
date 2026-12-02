@@ -9,4 +9,5 @@
   release manifest. It prints every step with its exact command and every
   file's text; `--run` is root's, the owner's, and applies a plan only with
   `--confirm` of that plan's SHA-256. It never starts, enables or reloads a
-  unit. Agents run only `--dry` and `--self-test`.
+  unit. Agents run only `--dry` and `--self-test`. See its guide,
+  `deploy/ai-host/svc-users/INSTALL.md`.

@@ -1,0 +1,207 @@
+# Installing the managed layout on an AI host
+
+The managed path runs the home, the daemon, the launcher and each project's
+holder and workload under accounts of their own, behind root-owned files,
+folders, units and sockets (N2 sections 3 and 4). `install.sh` writes that
+layout for you, one phase at a time, from a names file. Each phase prints its
+plan first: every step with its exact command and the whole text of every file
+it would write. It changes the host only when you run it again as root with
+the digest of the plan you read.
+
+What it makes: the access groups and the service accounts, the persistent
+folders, a `tmpfiles.d` file for the run folders and a `sysctl.d` file for
+Yama, the unit files of the home, the daemon and the launcher (with the
+launcher's broker socket, the desk socket and the root admin socket), the two
+slices, the launcher's instance and projects files, and, with the release
+names only, the trust root's seven executables and their digest file, from a
+release manifest.
+
+What it never does: it never starts, stops, restarts, enables, disables, masks
+or reloads a unit, and never runs `systemctl`, `busctl`, `systemd-run`,
+`loginctl`, `sudo`, `su`, `runuser`, `ssh`, `kill`, `userdel`, `groupdel`,
+`usermod`, `passwd` or any executable of the managed path, not even with
+`--version`. It never edits sshd, polkit, sudoers, logind, PAM, cron or
+`/etc/ataniq/desk.conf`, never repairs, moves or deletes what it finds (it
+deletes only its own temporary folder), and never starts a managed lead. Every
+start is yours, by hand, as the steps below say, once the managed run of the
+daemon exists.
+
+## The two names files
+
+The kit takes every path, account, group and unit name from a names file, never
+from its own code:
+
+- `deploy/ai-host/names/release.names` holds N2's names, the release layout.
+  Use it at sitting S5 on an AI host.
+- `deploy/ai-host/names/dev.names` holds the dev names: no path, account, group,
+  unit or slice of it is a release one. Use it on the scratch machine only, after
+  the dev deploy kit (`qualification/devlaunch/`) has made its one-time folders
+  there. With the dev names the kit refuses a host that shows a production
+  marker, and phase trust is not the kit's: the dev deploy kit installs the dev
+  executables and their digests.
+
+Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
+`hostlayout` entry equal to the Go table, so the two never drift.
+
+## Before you start
+
+- **Install the script and the names file as root's own files.** Your checkout
+  is writable by the everyday user, so an agent session could change either file
+  between the plan you read and the apply. `--run` refuses a script or a names
+  file that is not a regular file of root's with one link and no group or other
+  write, in a folder of root's with no group or other write. As root, make a
+  fresh folder only root can use (`mkdir` fails when it is already there: then
+  choose another name), and install the two files:
+
+  ```sh
+  mkdir -m 0700 /root/svc-install-new
+  install -m 0500 /PATH/TO/CHECKOUT/deploy/ai-host/svc-users/install.sh /root/svc-install-new/install.sh
+  install -m 0400 /PATH/TO/CHECKOUT/deploy/ai-host/names/release.names /root/svc-install-new/release.names
+  sha256sum /root/svc-install-new/install.sh /root/svc-install-new/release.names
+  ```
+
+  Compare both hashes with the ones you took of the reviewed commit on a machine
+  agents do not use (for example `git show
+  COMMIT:deploy/ai-host/svc-users/install.sh | sha256sum` on the laptop, and the
+  same for the names file), typed by hand: they must be equal. On the scratch
+  machine install `dev.names` instead. Run only that copy, with `/bin/sh`. Every
+  other input of `--run` (the instance file, the projects file, the release
+  folder and its files) must be root's own in the same way.
+- **Read a plan before you apply it.** Every phase works in two runs:
+
+  ```sh
+  /bin/sh /root/svc-install-new/install.sh --run --names /root/svc-install-new/release.names --phase base
+  ```
+
+  prints the plan with the state of each step (`do` or `already`) and its
+  digest, `plan sha256 HEX`, changes nothing and ends `nothing changed: to apply
+  this plan, run again with --confirm HEX` (exit 3). Read it. Then run the same
+  command with `--confirm HEX`: the kit builds the plan again, and applies it
+  only when its digest is the one you confirmed; else it says "the plan changed
+  since you read it" and changes nothing. It prints `done STEP` for each step it
+  applies, and then your next steps under `== by hand, for the owner`.
+- **Know `--dry`.** `--dry` prints the same plan, without the states, as any
+  user, and reads nothing of the host. Use it from the checkout to read a phase
+  ahead of time.
+
+## The phases, in order
+
+Do each as root, from your installed copy, with the names file of the host.
+`FILE` below is that names file.
+
+1. **Base.** `install.sh --run --names FILE --phase base`, then again with
+   `--confirm HEX`. It checks the host first: with the release names it refuses
+   a host that holds `/etc/ataniq-devlaunch` (a host set up for a dev launch) or
+   a marker of the authority host, where the managed layout never goes; with the
+   dev names it refuses a production marker, a missing dev deploy kit folder, and
+   a folder on the way to a marker that others cannot search. It makes the three
+   groups, the home and daemon accounts (locked system accounts with a nologin
+   shell, the daemon in the gate and launch groups only), the folders, the
+   `tmpfiles.d` file and its run folders, the Yama file (`sysctl -p`), the top
+   slice, and the units of the home and the launcher. Then run
+   `systemctl daemon-reload` yourself.
+2. **Trust (release names only).** Copy the reviewed release's seven executables
+   and its `MANIFEST` into a fresh folder only root can use (`mkdir -m 0700`, and
+   `install -m 0400` for each file), compare the hash of `MANIFEST` by hand with
+   the reviewed release's, then
+   `install.sh --run --names FILE --phase trust --release DIR` and `--confirm`.
+   The kit checks that `DIR` holds exactly the seven files and `MANIFEST`, in the
+   manifest's order, each with its line's SHA-256; it installs each into the
+   trust root, checks its hash there, and writes the digest file with the exact
+   text of `MANIFEST`.
+3. **The daemon's state.** As the daemon account, run the installed daemon's
+   `init --state-dir` with the daemon's state folder of the names file, then its
+   `identity export --state-dir` with the same folder. The first 16 hex digits
+   of the authority it prints are the instance, `INST16`.
+4. **Instance.** `install.sh --run --names FILE --phase instance --instance INST16`
+   and `--confirm`. It checks that the accounts and groups of phase base are
+   there, then writes the instance's `tmpfiles.d` file and its run folders, the
+   instance slice, the desk and root admin socket units and the daemon's unit.
+   Its next steps print `daemon_cgroup`, the daemon's control group
+   (`/system.slice/` and the daemon unit), which the home's enrollment and the
+   instance file take. Run `systemctl daemon-reload`.
+5. **The home.** Follow [Managed serving](../../../docs/home.md#managed-serving)
+   with `--config` the home config path of the names file; the state root is
+   `state` under the home folder of the names file, the binding folder its
+   records folder. The home's config file and the managed config of the daemon
+   are yours to write; the kit writes neither.
+6. **Project, once per project.**
+   `install.sh --run --names FILE --phase project --number NN` and `--confirm`
+   make the holder and the workload accounts of project `NN` (01 to 99).
+7. **Files.** Write the launcher's instance file and projects file as root, in a
+   folder only root can use, then
+   `install.sh --run --names FILE --phase files --instance INST16 --instance-file PATH --projects-file PATH`
+   and `--confirm` (either file alone is fine). The kit checks the instance file
+   as far as it can (the seven keys once each, the authority starting with
+   `INST16`, `daemon-cgroup`, and the daemon account's ids) and each project line
+   (the seven members in order, the holder and workload of one `NN` with the
+   host's ids), installs both 0644, and checks that every folder on the way can be
+   searched by others: the holder reads the instance file as its own account.
+8. **Enable.** Enable and start the launcher's socket and the home once the home
+   is configured: `systemctl enable --now` with the launcher socket unit and the
+   home unit. Leave the desk socket, the admin socket and the daemon's unit
+   disabled until the daemon's managed run exists: today `run --managed` ends in
+   `managed-not-ready`, and a connection to either socket starts the daemon.
+9. **Check.** With the release names, run the read-only checks
+   `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say.
+
+The desk account, its sshd block, its key, `desk.conf` and its line in the desk
+map are not this kit's: follow the desk kit's README,
+`deploy/ai-host/desk/README.md`. The kit makes the desk group only.
+
+**Bounds for the leads.** The slices carry no CPU or memory bound, which depends
+on the host. Add them yourself in a drop-in of the instance slice, for example
+`/etc/systemd/system/ataniq-INST16.slice.d/10-bounds.conf` with a `[Slice]`
+section and `CPUQuota=` and `MemoryMax=` lines, then `systemctl daemon-reload`.
+
+**Yama.** Phase base sets `kernel.yama.ptrace_scope` to 2 in a file of
+`sysctl.d`. With the dev names that holds for the whole scratch machine too: a
+debugger there then needs root.
+
+## Upgrades are not this kit's
+
+The kit installs a layout once. A step whose target is already there in another
+form (an account with other groups, a folder with another mode, a unit file
+with other bytes, an executable with another hash, a changed projects file) is
+`different`: the whole run is refused and nothing changes. Upgrade a release,
+change a unit or add a project to the projects file by hand, with the reviewed
+text, as root.
+
+## Exit status
+
+- 0: a plan printed (`--dry`), a plan applied, nothing to do, or a self-test
+  that passed.
+- 1: a step failed during the apply; the line `failed STEP` names it and the
+  steps applied before it. A new run sees those as `already`.
+- 2: refused, nothing changed: bad arguments, the wrong user, an untrusted input,
+  a host rule, a `different` step, or a plan that changed since you read it.
+- 3: `--run` without `--confirm`: the plan was printed and nothing changed.
+
+## What a refusal means
+
+- `--run runs as root`: run it as root, from your installed copy.
+- `the script's own file ... is not root's own file` (or the names file, an
+  input file, the release folder): install it as root's own file, as above.
+- `names file: ...`: the names file breaks its grammar; reinstall it from the
+  reviewed commit.
+- `host: ...`: the host rule of the layout. With the release names: this is the
+  authority host or a dev host, and the layout does not go there. With the dev
+  names: a production marker, or the dev deploy kit has not run yet.
+- `step ID is different: ...`: something is already there in another form. Look
+  at it as root and decide by hand; the kit never changes it.
+- `step ID: ... is not root's, can be written by its group or others, or cannot
+  be searched by others`: a folder on the way to the trust root or the
+  launcher's files. Set it right in place, by hand.
+- `the plan changed since you read it`: read the new plan and confirm its
+  digest.
+
+## For agents
+
+Agents never run `--run`. They run only `--dry`, which reads the names file and
+the files named on its command line and changes nothing, and `--self-test`
+(`sh deploy/ai-host/svc-users/install.sh --self-test`), which runs
+unprivileged, compares every file the kit renders, for both names files and the
+sample instance, with the goldens in `install-self-test/golden/`, runs the
+names parser on each case of `install-self-test/names-bad/`, reads only the
+kit's own files in place and writes nothing. The targeted check is
+`sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall` after doctor.

@@ -6,8 +6,8 @@ what to do if it does not work. It does not explain the design: the other guides
 do, and each step names the one that holds the detail.
 
 It describes only what exists today: scratch leads, the console's leads view,
-`ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, and
-the canary run kit's owner-only scripts. Everything here is provisional and
+`ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
+canary run kit's owner-only scripts, and the install kit of the managed layout (section 7). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
 is labelled "Not built yet".** Read those as a plan, not as something to type.
@@ -637,3 +637,49 @@ a scratch config. None of them is a scratch tool. Each has a rule:
 The build and the test targets are in [the scratch leads
 guide](scratch-leads.md#where-the-code-is) and in `AGENTS.md`. This guide has no
 code and no test of its own beyond the link check of the documentation.
+
+## 7. Install the managed layout
+
+When: at sitting S5 on an AI host, with the release names file; and on the
+scratch machine, after the dev deploy kit has made its folders there, with the
+dev names file. The kit is `deploy/ai-host/svc-users/install.sh`; its guide,
+with every step at length, is [INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md).
+
+1. **Install the kit as root's own files.** As root, copy the script and the
+   names file into a fresh folder only root can use, with `install`, and
+   compare their hashes by hand with the reviewed commit's (INSTALL.md, "Before
+   you start"). The kit refuses to apply from files an everyday user could
+   change.
+2. **Read the plan of a phase.** As root:
+   `/bin/sh /root/svc-install-new/install.sh --run --names /root/svc-install-new/release.names --phase base`.
+   You see every step with `: do` or `: already`, each command, the text of
+   each file, then `plan sha256 HEX` and `nothing changed`. Nothing changed.
+3. **Apply exactly that plan.** Run the same command with `--confirm HEX`. You
+   see `done STEP` for each step, then the steps that are yours, under
+   `== by hand, for the owner`. A plan that changed since you read it is
+   refused, and nothing changes.
+4. **The phases, in order:** base; trust (release names, from a verified copy
+   of the release); the daemon's `init` and `identity export`, as the daemon
+   account; instance (with the first 16 hex digits of the authority); the home's
+   managed serving ([the home guide](home.md#managed-serving)); project, once per
+   project; files. Run `systemctl daemon-reload` after each phase that writes a
+   unit file.
+5. **Enable.** Enable and start the launcher's socket and the home once the home
+   is configured. Not built yet: the daemon's managed run (`run --managed`
+   refuses `managed-not-ready`); do not enable its sockets and unit until it
+   exists.
+6. **Check.** With the release names, run the read-only checks of the
+   service-user layout and of the desk account (their READMEs say how).
+
+What a refusal means: exit 2 and one line `install.sh: refused: WHY`, and
+nothing changed. The line names the step or the input. An input that is not
+root's own file: install it again as in step 1. A host rule: this is not a host
+for that layout (the authority host, or a dev host for the release names). A
+step that is `different`: something is already there in another form; the kit
+never changes it, so look at it and decide by hand. An upgrade is not the kit's.
+A step that failed while it applied is exit 1: the line names the steps applied
+before it, and a new run sees them as `already`.
+
+What it never does: it never starts, stops, enables or reloads a unit, never
+runs an executable of the managed path, and never touches sshd, polkit, sudoers
+or the desk's own files. An agent runs it only with `--dry` or `--self-test`.

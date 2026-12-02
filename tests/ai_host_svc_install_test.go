@@ -31,6 +31,7 @@ const (
 	svcInstallNamesDir = "deploy/ai-host/names"
 	svcInstallScript   = "deploy/ai-host/svc-users/install.sh"
 	svcInstallSelfTest = "deploy/ai-host/svc-users/install-self-test"
+	svcInstallGuide    = "deploy/ai-host/svc-users/INSTALL.md"
 	svcInstallMyUid    = "my_uid() { id -u; }"
 )
 
@@ -257,6 +258,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("RunRefusesUntrustedFiles", svcInstallRunRefusesUntrusted)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("AgentRule", svcInstallAgentRule)
+	t.Run("GuidesNameTheKit", svcInstallGuides)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
 	t.Run("ShellSyntax", svcInstallShellSyntax)
 }
@@ -2248,7 +2250,8 @@ func svcInstallSource(t *testing.T) {
 // --- the agent rule and the guides ------------------------------------------------------
 
 // The agent instruction files name the kit, say who runs it and how, and name
-// the targeted check; the line of the kit names no other kit's script.
+// the targeted check; AGENTS.md links the guide; the line of the kit names no
+// other kit's script.
 func svcInstallAgentRule(t *testing.T) {
 	for _, name := range aiHostInstructionFiles() {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
@@ -2276,6 +2279,59 @@ func svcInstallAgentRule(t *testing.T) {
 				}
 			}
 		}
+	}
+	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(agents), "(deploy/ai-host/svc-users/INSTALL.md)") {
+		t.Error("AGENTS.md does not link the kit's guide")
+	}
+}
+
+// The guide names every phase, the modes, --confirm, the names files and the
+// owner's order; the svc-users README and the runbook's section 7 link it.
+func svcInstallGuides(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join(root(t), svcInstallGuide))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(guide)
+	for _, w := range []string{"--phase base", "--phase trust", "--phase instance", "--phase project", "--phase files",
+		"--confirm", "--dry", "--self-test", "--run", "release.names", "dev.names", "init --state-dir", "identity export",
+		"systemctl daemon-reload", "svc-users.sh --check", "desk-kit.sh --check", "deploy/ai-host/desk/README.md",
+		"../../../docs/home.md#managed-serving"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("INSTALL.md does not say %s", w)
+		}
+	}
+	order := []string{"--phase base", "--phase trust", "init --state-dir", "--phase instance", "Managed serving", "--phase project", "--phase files", "systemctl enable"}
+	steps := text[strings.Index(text, "## The phases, in order"):]
+	last := -1
+	for _, w := range order {
+		i := strings.Index(steps, w)
+		if i <= last {
+			t.Errorf("INSTALL.md's steps do not name %q after the step before it", w)
+		}
+		last = i
+	}
+	readme, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "(INSTALL.md)") {
+		t.Error("the svc-users README does not link INSTALL.md")
+	}
+	runbooks, err := os.ReadFile(filepath.Join(root(t), "docs/runbooks.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := strings.Index(string(runbooks), "\n## 7. Install the managed layout\n")
+	if i < 0 {
+		t.Fatal("docs/runbooks.md has no section 7. Install the managed layout")
+	}
+	if !strings.Contains(string(runbooks)[i:], "(../deploy/ai-host/svc-users/INSTALL.md)") {
+		t.Error("section 7 of docs/runbooks.md does not link INSTALL.md")
 	}
 }
 
@@ -2356,7 +2412,7 @@ func svcInstallPrivate(t *testing.T, paths ...string) int {
 // No file of the names folder or of the kit names a private host, user or
 // home path.
 func svcInstallNoPrivateNames(t *testing.T) {
-	if n := svcInstallPrivate(t, svcInstallNamesDir, svcInstallScript, svcInstallSelfTest); n < 30 {
+	if n := svcInstallPrivate(t, svcInstallNamesDir, svcInstallScript, svcInstallGuide, svcInstallSelfTest); n < 30 {
 		t.Fatalf("only %d files were read", n)
 	}
 }
