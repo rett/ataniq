@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # The patched charmbracelet modules in third_party/patched are directory
 # replacements, so ./... does not reach them; they are tested by package name
@@ -135,6 +135,27 @@ devlaunch-build: doctor
 home-build: doctor
 	@mkdir -p build/home
 	@sh scripts/go-tool.sh build -trimpath -o build/home/ataniq-home ./cmd/ataniq-home
+
+# The managed commands of a release, built with no build tag into build/managed/,
+# which git ignores, each under the name the release layout installs it by: the
+# daemon, the holder, the launcher and the home, and the probe and the hook
+# static for Linux/amd64, because both run inside the sandbox. They are the six
+# executables whose SHA-256 the managed activation record names, so the owner
+# compares the record with what this target builds. No recipe line names a
+# build tag, and none may (tests/managed_build_test.go holds the recipe to
+# exactly these lines, and the canary and owner channel guards refuse a tag in
+# it). The managed commands run only on an AI host, installed by root; building
+# them runs nothing, no CI job uses this target yet, and no agent runs what it
+# builds. make home-build still builds the home alone for the identity
+# ceremony.
+managed-build: doctor
+	@mkdir -p build/managed
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniqd ./cmd/ataniqd
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-holder ./cmd/ataniq-holder
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-launcher ./cmd/ataniq-launcher
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-home ./cmd/ataniq-home
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-probe ./cmd/ataniq-probe
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-hook ./cmd/ataniq-hook
 
 # The desk's one binary, the broker and its render mode (cmd/ataniq-desk), built
 # static for Linux/amd64 into build/desk/, which git ignores. Its renderer's

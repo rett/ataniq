@@ -22,7 +22,9 @@ package tests
 //     and one build of the daemon into it with the tag and the canary tag;
 //     nothing names the tag under .github or scripts, nothing but those
 //     recipes names either build target, and nothing under .github, scripts or
-//     deploy names scratch-seat-build;
+//     deploy names scratch-seat-build; the recipe of make managed-build names
+//     no build tag, and the rules and recipes of ownerchannel-build and
+//     scratch-seat-build are exactly as written;
 //  3. without the tag no command depends on the service, the journal, the host
 //     adapter or the stand-in for the door;
 //  4. with the tag, and with it and the canary tag, every package loads;
@@ -135,6 +137,28 @@ const (
 const ownerBuildDir = "build/owner/"
 
 var ownerBuildPackages = []string{"./cmd/ataniqd"}
+
+// ownerManagedBuildTarget is the release build of the managed executables. Its
+// recipe names no build tag at all, the owner channel's included: no line of it
+// holds -tags, GOFLAGS or a tag's name (checkOwnerMakefile refuses all three),
+// so it never joins the targets that may name the tag.
+const ownerManagedBuildTarget = "managed-build"
+
+// ownerManagedBuildTagMarkers are the words by which a recipe line names a
+// build tag in any form: -tags X, -tags=X, a GOFLAGS assignment, a tag's name.
+var ownerManagedBuildTagMarkers = []string{"-tags", "GOFLAGS", "ataniq_"}
+
+// ownerBuildRule and ownerBuildRecipe are the rule and the two lines of
+// ownerchannel-build, exactly: the mkdir of build/owner and one build of the
+// daemon into it with the tag alone. ownerBuildsUnchangedProblems holds the
+// Makefile to them, as it holds scratch-seat-build to scratchSeatRule and
+// scratchSeatRecipe.
+const ownerBuildRule = ownerBuildTarget + ": doctor"
+
+var ownerBuildRecipe = []string{
+	"@mkdir -p build/owner",
+	"@sh scripts/go-tool.sh build -tags " + ownerTag + " -trimpath -o " + ownerBuildDir + "ataniqd ./cmd/ataniqd",
+}
 
 // scratchSeatTarget is the one target that builds a binary with the pair of
 // tags, the owner channel's and the canary's: the daemon with the owner channel
@@ -412,6 +436,13 @@ func checkOwnerMakefile(text string) []string {
 		inBuildRecipe := recipe && len(targets) == 1 && targets[0] == ownerBuildTarget
 		inSeatRecipe := recipe && len(targets) == 1 && targets[0] == scratchSeatTarget
 		seatRule := len(seatRules) > 0 && seatRules[len(seatRules)-1] == i+1
+		if recipe && slices.Contains(targets, ownerManagedBuildTarget) {
+			for _, marker := range ownerManagedBuildTagMarkers {
+				if problem == "" && strings.Contains(line, marker) {
+					problem = "the recipe of " + ownerManagedBuildTarget + " names a build tag, and it builds with none"
+				}
+			}
+		}
 		if problem == "" && strings.Contains(line, ownerTag) && !inOwnRecipe && !inBuildRecipe && !inSeatRecipe {
 			problem = fmt.Sprintf("names %s outside the recipes of %s, %s and %s", ownerTag, ownerMakeTarget, ownerBuildTarget, scratchSeatTarget)
 		}
@@ -466,6 +497,54 @@ func checkOwnerMakefile(text string) []string {
 	for k, n := range seatLines {
 		if n < len(scratchSeatRecipe) {
 			problems = append(problems, fmt.Sprintf("Makefile:%d: the recipe of %s has %d lines, and it is exactly the %d lines %q", seatRules[k], scratchSeatTarget, n, len(scratchSeatRecipe), strings.Join(scratchSeatRecipe, "\n")))
+		}
+	}
+	return problems
+}
+
+// ownerBuildsUnchangedProblems holds the two owner builds to exactly their
+// text: each has one rule, exactly its rule line (doctor its sole
+// prerequisite, no other target, no recipe on the rule line) and exactly its
+// recipe lines, none more, less, reordered or continued. At most one problem
+// is reported per target.
+func ownerBuildsUnchangedProblems(text string) []string {
+	var problems []string
+	for _, b := range []struct {
+		target, rule string
+		recipe       []string
+	}{
+		{ownerBuildTarget, ownerBuildRule, ownerBuildRecipe},
+		{scratchSeatTarget, scratchSeatRule, scratchSeatRecipe},
+	} {
+		var rules, recipe []string
+		lines := strings.Split(text, "\n")
+		continued := false
+		for i, line := range lines {
+			was := continued
+			continued = strings.HasSuffix(line, "\\")
+			if was || strings.HasPrefix(line, "\t") || makePhony.MatchString(line) {
+				continue
+			}
+			if m := makeRuleLine.FindStringSubmatch(line); m != nil && slices.Contains(strings.Fields(m[1]), b.target) {
+				rules = append(rules, line)
+				recipe = nil
+				for j, c := i+1, false; j < len(lines) && (c || strings.HasPrefix(lines[j], "\t")); j++ {
+					recipe = append(recipe, lines[j])
+					c = strings.HasSuffix(lines[j], "\\")
+				}
+			}
+		}
+		var want []string
+		for _, line := range b.recipe {
+			want = append(want, "\t"+line)
+		}
+		switch {
+		case len(rules) != 1:
+			problems = append(problems, fmt.Sprintf("%d rules of %s, and exactly one is required", len(rules), b.target))
+		case rules[0] != b.rule:
+			problems = append(problems, fmt.Sprintf("the rule of %s is %q, and it is exactly %q", b.target, rules[0], b.rule))
+		case !slices.Equal(recipe, want):
+			problems = append(problems, fmt.Sprintf("the recipe of %s is\n%s\nand it is exactly\n%s", b.target, strings.Join(recipe, "\n"), strings.Join(want, "\n")))
 		}
 	}
 	return problems
@@ -738,6 +817,7 @@ func TestOwnerChannelTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, checkOwnerMakefile(string(makefile)))
+		reportCanaryProblems(t, ownerBuildsUnchangedProblems(string(makefile)))
 		reportCanaryProblems(t, checkNoOwnerTagUnder(repo, ".github", "scripts"))
 		reportCanaryProblems(t, checkNoOwnerBuildUnder(repo, ".github", "scripts"))
 		reportCanaryProblems(t, checkNoScratchSeatBuildUnder(repo, scratchSeatFolders...))
@@ -1726,4 +1806,87 @@ esac
 	out, err := cmd.CombinedOutput()
 	got, _ := os.ReadFile(log)
 	return string(got), string(out), err
+}
+
+// TestOwnerChannelTagManagedBuildRecipe seeds checkOwnerMakefile with the rule
+// of make managed-build: its recipe names no build tag, and a tag of any name,
+// a -tags flag in either form and a GOFLAGS assignment are each one problem.
+func TestOwnerChannelTagManagedBuildRecipe(t *testing.T) {
+	const rule = "managed-build: doctor\n"
+	const build = "\t@sh scripts/go-tool.sh build "
+	const rest = "-trimpath -o build/managed/ataniqd ./cmd/ataniqd\n"
+	const want = "the recipe of managed-build names a build tag"
+	managed := rule + "\t@mkdir -p build/managed\n" +
+		"\t@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniqd ./cmd/ataniqd\n" +
+		"\t@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-probe ./cmd/ataniq-probe\n"
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"the_managed_build", managed, ""},
+		{"owner_tag", rule + build + "-tags " + ownerTag + " " + rest, want},
+		{"pair_tags", rule + build + "-tags " + ownerTag + "," + canaryTag + " " + rest, want},
+		{"tags_flag", rule + build + "-tags=netgo " + rest, want},
+		{"goflags", rule + "\t@GOFLAGS=-mod=mod sh scripts/go-tool.sh build " + rest, want},
+		{"shared_with_owner_build", "managed-build ownerchannel-build: doctor\n" + build + "-tags " + ownerTag + " " + rest, want},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := checkOwnerMakefile(tc.text)
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("problems %q, want none", problems)
+				}
+				return
+			}
+			if len(problems) != 1 || !strings.Contains(problems[0], tc.want) {
+				t.Fatalf("problems %q, want exactly one holding %q", problems, tc.want)
+			}
+		})
+	}
+}
+
+// TestOwnerChannelTagBuildsUnchangedCheck seeds ownerBuildsUnchangedProblems:
+// the exact text of the two owner builds passes, and a change to either rule
+// or recipe, or a missing build, is one problem.
+func TestOwnerChannelTagBuildsUnchangedCheck(t *testing.T) {
+	tabbed := func(lines []string) string {
+		var b strings.Builder
+		for _, line := range lines {
+			b.WriteString("\t" + line + "\n")
+		}
+		return b.String()
+	}
+	text := func(ownerRule string, ownerLines []string, seatRule string, seatLines []string) string {
+		return ".PHONY: ownerchannel-build scratch-seat-build\n\n" + ownerRule + "\n" + tabbed(ownerLines) + "\n" + seatRule + "\n" + tabbed(seatLines)
+	}
+	managedFolder := slices.Clone(ownerBuildRecipe)
+	managedFolder[1] = strings.Replace(managedFolder[1], ownerBuildDir, "build/managed/", 1)
+	seatChanged := slices.Clone(scratchSeatRecipe)
+	seatChanged[1] = strings.Replace(seatChanged[1], "-trimpath ", "", 1)
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{"exact", text(ownerBuildRule, ownerBuildRecipe, scratchSeatRule, scratchSeatRecipe), ""},
+		{"owner_build_gains_a_line", text(ownerBuildRule, append(slices.Clone(ownerBuildRecipe), "@echo extra"), scratchSeatRule, scratchSeatRecipe), "the recipe of ownerchannel-build is"},
+		{"owner_build_writes_managed_folder", text(ownerBuildRule, managedFolder, scratchSeatRule, scratchSeatRecipe), "the recipe of ownerchannel-build is"},
+		{"owner_build_other_prerequisite", text(ownerBuildRule+" other", ownerBuildRecipe, scratchSeatRule, scratchSeatRecipe), "the rule of ownerchannel-build is"},
+		{"seat_build_changed", text(ownerBuildRule, ownerBuildRecipe, scratchSeatRule, seatChanged), "the recipe of scratch-seat-build is"},
+		{"owner_build_missing", ".PHONY: scratch-seat-build\n\n" + scratchSeatRule + "\n" + tabbed(scratchSeatRecipe), "0 rules of ownerchannel-build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := ownerBuildsUnchangedProblems(tc.text)
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("problems %q, want none", problems)
+				}
+				return
+			}
+			if len(problems) != 1 || !strings.Contains(problems[0], tc.want) {
+				t.Fatalf("problems %q, want exactly one holding %q", problems, tc.want)
+			}
+		})
+	}
 }
