@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -94,7 +95,10 @@ func newRunRig(t *testing.T) *runRig {
 		if id, ok := r.ids[key]; ok {
 			return id, nil
 		}
-		return 0, errors.New("no such account")
+		if group {
+			return 0, user.UnknownGroupError(name)
+		}
+		return 0, user.UnknownUserError(name)
 	}
 	r.runManaged = func(_ context.Context, mc leaddaemon.ManagedConfig) error {
 		r.runs++
@@ -124,6 +128,7 @@ func (r *runRig) build(local homeclient.LocalActivation) leaddaemon.ManagedConfi
 // configuration, with every port a fake.
 type composedRun struct {
 	mu       sync.Mutex
+	desks    int // TakeDesk's calls
 	log      strings.Builder
 	pinsRead []string
 	served   []*leaddaemon.SeatGateListener
@@ -183,6 +188,9 @@ func (c *composedRun) fakePorts(t *testing.T, mc *leaddaemon.ManagedConfig, anch
 	mc.Home.Dial = down
 	mc.RosterAnchor = anchor
 	mc.TakeDesk = func(clientapi.ManagedHandler, clientapi.ManagedOptions, clientapi.DeskOptions) (leaddaemon.DeskServer, error) {
+		c.mu.Lock()
+		c.desks++
+		c.mu.Unlock()
 		dm, err := clientapi.ParseDeskMap([]byte("4001 ataniq-desk-owner desk:owner owner\n"))
 		return runDesk{dm}, err
 	}
@@ -443,6 +451,42 @@ func TestManagedRun(t *testing.T) {
 		var mc leaddaemon.ManagedConfig
 		if err := r.buildManaged(&mc, r.cfg, root, homeclient.LocalActivation{}); err == nil {
 			t.Fatal("a host without the daemon's group was taken")
+		}
+	})
+
+	t.Run("IndeterminateLookupLeavesTheDeskOff", func(t *testing.T) {
+		r := newRunRig(t)
+		h5, _ := hostlayout.Current().HolderUser(5)
+		lookup := r.lookupAccount
+		r.lookupAccount = func(group bool, name string) (uint32, error) {
+			if !group && name == h5 {
+				return 0, errors.New("the account database did not answer")
+			}
+			return lookup(group, name)
+		}
+		c := runComposed(t, r.build(homeclient.LocalActivation{}), filepath.Join(r.base, "anchor"), nil)
+		if c.desks != 0 || !strings.Contains(c.text(), "desk: off:") {
+			t.Fatalf("TakeDesk called %d times\nlog:\n%s", c.desks, c.text())
+		}
+		if strings.Contains(c.text(), h5) {
+			t.Fatalf("the log names the account:\n%s", c.text())
+		}
+	})
+
+	t.Run("MissingAccountSkipped", func(t *testing.T) {
+		r := newRunRig(t)
+		l := hostlayout.Current()
+		h5, _ := l.HolderUser(5)
+		w1, _ := l.WorkloadUser(1)
+		delete(r.ids, h5)
+		delete(r.ids, w1)
+		mc := r.build(homeclient.LocalActivation{})
+		want := map[uint32]string{4242: clientapi.ServiceHome, 5001: clientapi.ServiceHolder}
+		if len(mc.Desk.ServiceUIDs) != len(want) || mc.Desk.ServiceUIDs[5001] != clientapi.ServiceHolder {
+			t.Fatalf("service uids %v, want %v", mc.Desk.ServiceUIDs, want)
+		}
+		if c := runComposed(t, mc, filepath.Join(r.base, "anchor"), nil); c.desks != 1 {
+			t.Fatalf("TakeDesk called %d times\nlog:\n%s", c.desks, c.text())
 		}
 	})
 

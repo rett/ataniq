@@ -744,6 +744,25 @@ func TestManagedStartup(t *testing.T) {
 		}
 	})
 
+	t.Run("DeskOffTakesNoDesk", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		x.cfg.DeskOff = "the service accounts could not all be read"
+		took := 0
+		take := x.cfg.TakeDesk
+		x.cfg.TakeDesk = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
+			took++
+			return take(h, mo, o)
+		}
+		m := x.start()
+		if took != 0 || m.deskSrv != nil || m.admin != nil || m.adminL != nil {
+			t.Fatalf("desk taken %d times, desk %v, admin %v, admin socket %v", took, m.deskSrv != nil, m.admin != nil, m.adminL != nil)
+		}
+		if !strings.Contains(x.log.String(), "desk: off: the service accounts could not all be read") {
+			t.Fatalf("log:\n%s", x.log)
+		}
+	})
+
 	t.Run("ShutdownInOrder", func(t *testing.T) {
 		r := newMRRig(t)
 		x := newMRRun(t, r)

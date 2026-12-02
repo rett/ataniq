@@ -44,6 +44,14 @@ const managedControlDirName = "control"
 // groups: the daemon's own, the launch group or the desk group.
 var errManagedGroup = errors.New("managed: a group of the layout does not exist")
 
+// errAccountMissing is a lookup that found no such account or group, told
+// from a lookup that failed and decided nothing.
+var errAccountMissing = errors.New("managed: no such account")
+
+// deskOffAccounts is the desk's fixed reason to stay off when the service
+// accounts could not all be read; it names no account.
+const deskOffAccounts = "the service accounts could not all be read"
+
 // managedRun is run --managed CONFIG in a build that composes. It returns the
 // exit code.
 func (a *app) managedRun(path string) int {
@@ -181,8 +189,14 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", broker)
 	}}
+	services, err := a.serviceUIDs(l, c)
+	if err != nil {
+		// A lookup that decided nothing never drops a service account from
+		// the exclusion map: the desk ingress stays off for the run.
+		mc.DeskOff = deskOffAccounts
+	}
 	mc.Desk = clientapi.DeskOptions{Authority: c.Instance.Authority, MapPath: l.Desks, DaemonGID: daemonGID,
-		SocketPath: desk, DeskGID: deskGID, ServiceUIDs: a.serviceUIDs(l, c)}
+		SocketPath: desk, DeskGID: deskGID, ServiceUIDs: services}
 	mc.AdminSocket = admin
 	// The drive dials a holder below the layout's instance run folder,
 	// through ctl/ of the daemon's own group.
@@ -201,8 +215,9 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 // serviceUIDs are the accounts of the managed layout that are never a desk:
 // the home (the config's home_uid) and every holder and workload account of
 // the layout's prefixes that exists, numbers 1 to 99. The daemon's own user is
-// added by the listener.
-func (a *app) serviceUIDs(l hostlayout.Layout, c managedConfig) map[uint32]string {
+// added by the listener. A missing account is skipped; a lookup that fails
+// otherwise stops it with an error: the accounts are not all known.
+func (a *app) serviceUIDs(l hostlayout.Layout, c managedConfig) (map[uint32]string, error) {
 	out := map[uint32]string{c.HomeUID: clientapi.ServiceHome}
 	for n := 1; n <= 99; n++ {
 		for _, acct := range []struct {
@@ -213,17 +228,36 @@ func (a *app) serviceUIDs(l hostlayout.Layout, c managedConfig) map[uint32]strin
 			if err != nil {
 				continue
 			}
-			if uid, err := a.accountID(false, name); err == nil {
+			uid, err := a.accountID(false, name)
+			switch {
+			case err == nil:
 				out[uid] = acct.role
+			case !errors.Is(err, errAccountMissing):
+				return nil, errors.New("managed: the service accounts are not all known")
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // accountID looks up a group's or a user's numeric ID: the seam of app, or
-// os/user.
+// os/user. A user.UnknownUserError or user.UnknownGroupError is a missing
+// account and wraps errAccountMissing; any other error is returned as it is,
+// a lookup that decided nothing.
 func (a *app) accountID(group bool, name string) (uint32, error) {
+	n, err := a.lookupID(group, name)
+	var unknownUser user.UnknownUserError
+	var unknownGroup user.UnknownGroupError
+	if errors.As(err, &unknownUser) || errors.As(err, &unknownGroup) {
+		err = fmt.Errorf("%w: %s", errAccountMissing, name)
+	}
+	if err != nil && group {
+		return 0, fmt.Errorf("%w: %w", errManagedGroup, err)
+	}
+	return n, err
+}
+
+func (a *app) lookupID(group bool, name string) (uint32, error) {
 	if a.lookupAccount != nil {
 		return a.lookupAccount(group, name)
 	}
@@ -231,7 +265,7 @@ func (a *app) accountID(group bool, name string) (uint32, error) {
 	if group {
 		g, err := user.LookupGroup(name)
 		if err != nil {
-			return 0, fmt.Errorf("%w: %s", errManagedGroup, name)
+			return 0, err
 		}
 		id = g.Gid
 	} else {

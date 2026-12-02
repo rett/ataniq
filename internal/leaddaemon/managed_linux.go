@@ -106,8 +106,11 @@ type ManagedConfig struct {
 	// layout's broker socket and the peer reader. Required: Dial.
 	Launcher client.Config
 	// Desk is the desk listener's options: the desk map, the inherited
-	// socket's path and groups and the service accounts.
-	Desk clientapi.DeskOptions
+	// socket's path and groups and the service accounts. DeskOff is a fixed
+	// reason the command found to leave the desk listener off (the service
+	// accounts could not all be read); empty serves it.
+	Desk    clientapi.DeskOptions
+	DeskOff string
 	// AdminSocket is the root admin socket's path; "" leaves it off.
 	AdminSocket string
 	// Seat is the seat gate's address and origin from the configuration; nil
@@ -873,7 +876,9 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	m.starter.desk = desk
 
 	var desks []ControlDeskName
-	if relay != nil {
+	if m.cfg.DeskOff != "" {
+		m.logf("desk: off: %s", SafeText(m.cfg.DeskOff))
+	} else if relay != nil {
 		take := m.cfg.TakeDesk
 		if take == nil {
 			take = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
