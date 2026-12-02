@@ -42,6 +42,12 @@ func TestN4ViewRelay(t *testing.T) {
 	t.Run("StreamClosedAfterEnd", testViewStreamClosedAfterEnd)
 	t.Run("OpenLineAgrees", testViewOpenLineAgrees)
 	t.Run("NothingSecretFormatted", testViewNothingSecretFormatted)
+	t.Run("ViewTierSnapshotFields", testViewTierSnapshotFields)
+	t.Run("ViewOpenIssuesToken", testViewOpenIssuesToken)
+	t.Run("ViewOpenCapabilityOnLeadsOnly", testViewOpenCapabilityOnLeadsOnly)
+	t.Run("ViewOpenRefusals", testViewOpenRefusals)
+	t.Run("PK4TicketCall", testViewPK4TicketCall)
+	t.Run("FilesUntaggedNoPaths", testViewFilesUntaggedNoPaths)
 }
 
 // vrPatience bounds a wait for something that must happen: a liveness bound,
@@ -664,6 +670,10 @@ func vrDeskConn(id clientapi.ConnID) string { return deskcontrol.HashConn(id) }
 func testViewRelayNoInput(t *testing.T) {
 	r := newVRRig(t, vrOpts{})
 	target, h := r.holder(vrOwner, "alpha")
+	// The ticket goes to the holder through the authenticated control
+	// exchange, against the PK-4 fake.
+	ph, pn, _ := vrPK4(t, nil)
+	h.via = ph.viewTicket
 	conn, _ := r.control(vrOwner)
 	v, hc, hello := r.relaying(vrOwner, conn, target, h)
 	// The holder sends every holder-to-client type; each reaches the desk.
@@ -699,6 +709,14 @@ func testViewRelayNoInput(t *testing.T) {
 	}
 	if tickets[0].bind.Launch != h.launch {
 		t.Fatal("the binding names another launch")
+	}
+	seen := pn.wait(t)
+	if len(seen) != 1 || !seen[0].proved || len(seen[0].frames) != 3 {
+		t.Fatal("the ticket did not go in one authenticated exchange")
+	}
+	req, err := wire.DecodeRequest(seen[0].frames[2])
+	if err != nil || req.Op != wire.OpTicket || req.Role != wire.RoleViewer || req.Bind == nil || !req.Bind.Equal(tickets[0].bind) || req.Ticket != hello.Ticket {
+		t.Fatalf("the registered request is not the bound viewer ticket: %v", err)
 	}
 }
 

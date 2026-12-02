@@ -20,6 +20,11 @@ import (
 // ([OpenParams]); its result is exactly {"v":1,"token":T} ([OpenResult]).
 const OpViewOpen = "view.open"
 
+// CodeViewBusy is the refusal of view.open while the control connection holds
+// as many unused view tokens as it may. clientapi keeps "busy" for its own
+// connection cap and does not pass it from a handler.
+const CodeViewBusy clientapi.ErrorCode = "view-busy"
+
 // TokenLen is the length of a view token: 16 random bytes as lower-case
 // hexadecimal text.
 const TokenLen = 32
