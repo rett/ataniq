@@ -906,6 +906,114 @@ func managedServeCases(t *testing.T) {
 		}
 	})
 
+	// A planted entry of state/ after the ready is refused before anything is
+	// written there and before anything is made.
+	t.Run("StateRecheckedBeforeTheEventLog", func(t *testing.T) {
+		for _, c := range []struct{ how, name, data string }{
+			{"a file", "planted", "test bytes\n"},
+			{"an event log", eventlog.FileName, "{\"test\":1}\n"},
+			{"a role lock", managedRoleLock, ""},
+			{"a symbolic link", "planted", ""},
+		} {
+			t.Run(c.how, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				p := filepath.Join(f.stateDir, c.name)
+				r.begin()
+				r.carrier.awaitReady()
+				var err error
+				if c.how == "a symbolic link" {
+					err = os.Symlink("test-target", p)
+				} else {
+					err = os.WriteFile(p, []byte(c.data), 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := launchhandoff.SendHandoff(r.carrier.launcher, &r.secret, r.master); err != nil {
+					t.Fatal(err)
+				}
+				r.endedWith(exitRefuse, codeStateFolder, "the state folder: is not empty")
+				if c.how == "a symbolic link" {
+					if got, err := os.Readlink(p); err != nil || got != "test-target" {
+						t.Errorf("the planted link reads %q, %v", got, err)
+					}
+				} else if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+					t.Errorf("the planted file is %v, %v", fi, err)
+				} else if b, _ := os.ReadFile(p); string(b) != c.data {
+					t.Errorf("the planted file holds %q", b)
+				}
+				if ents, err := os.ReadDir(f.stateDir); err != nil || len(ents) != 1 || ents[0].Name() != c.name {
+					t.Errorf("state/ holds %v, %v", ents, err)
+				}
+				for _, s := range []string{"release", "newServer", "listen", "filter", "RunHolder"} {
+					if r.called(s) != 0 {
+						t.Errorf("%s was called", s)
+					}
+				}
+				if e := r.hookEntries(); len(e) != 0 {
+					t.Errorf("the hook folder holds %v", e)
+				}
+			})
+		}
+	})
+
+	// A start.sock that fails the check after binding is removed when it is a
+	// socket, and any other entry is left.
+	t.Run("StartSockCheckFailureLeavesNoSocket", func(t *testing.T) {
+		for _, how := range []string{"stat fails", "not a socket"} {
+			t.Run(how, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				p := filepath.Join(f.hookDir, hookport.StartSocket)
+				tw := f.tweak
+				f.tweak = func(d *deps) {
+					tw(d)
+					if how == "stat fails" {
+						d.managed.gateStat = func(int, string, *unix.Stat_t) error { return errors.New("the test's stat fails") }
+						return
+					}
+					listen := d.managed.listen
+					d.managed.listen = func(folder, name string, m hookport.Managed) (net.Listener, error) {
+						ln, err := listen(folder, name, m)
+						if err == nil {
+							if err := os.Remove(p); err != nil {
+								t.Error(err)
+							}
+							if err := os.WriteFile(p, []byte("test"), 0o600); err != nil {
+								t.Error(err)
+							}
+						}
+						return ln, err
+					}
+				}
+				r.begin()
+				r.handoff()
+				r.endedWith(exitRefuse, codeManagedSetup, "start.sock is not the socket the holder bound; nothing was started")
+				if how == "stat fails" {
+					if e := r.hookEntries(); len(e) != 0 {
+						t.Errorf("the hook folder holds %v", e)
+					}
+				} else if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() || len(r.hookEntries()) != 1 {
+					t.Errorf("start.sock is %v, %v; the hook folder holds %v", fi, err, r.hookEntries())
+				} else if b, _ := os.ReadFile(p); string(b) != "test" {
+					t.Errorf("start.sock holds %q", b)
+				}
+				for _, s := range []string{"canary", "filter", "serve", "RunHolder"} {
+					if r.called(s) != 0 {
+						t.Errorf("%s was called", s)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("StartSockOnlyAfterAgreement", func(t *testing.T) {
 		f := newMFix(t)
 		if f.underTag(f.lineArgs()...) {
@@ -1228,7 +1336,7 @@ func managedServeCases(t *testing.T) {
 	})
 
 	t.Run("RefusedStartIsServedThenEnds", func(t *testing.T) {
-		for _, how := range []string{"served", "timed out", "stopped"} {
+		for _, how := range []string{"served", "timed out", "stopped", "service ended", "terminal ended"} {
 			t.Run(how, func(t *testing.T) {
 				f := newMFix(t)
 				if f.underTag(f.lineArgs()...) {
@@ -1253,6 +1361,12 @@ func managedServeCases(t *testing.T) {
 					r.config().StatusServed(wire.StartRefused)
 				case "stopped":
 					r.signal(syscall.SIGTERM)
+				case "service ended":
+					r.stillServing()
+					r.srv.Close()
+				case "terminal ended":
+					r.stillServing()
+					r.slave.Close()
 				}
 				r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
 			})
@@ -1285,6 +1399,75 @@ func managedServeCases(t *testing.T) {
 		<-ended
 		if _, err := starter.Write([]byte{1}); err == nil {
 			t.Error("the starter's connection is still open")
+		}
+	})
+
+	// A released start whose service ends by itself is a refusal, never 0,
+	// and the holder still closes the starter's connection and the session.
+	t.Run("ReleasedServiceEndIsRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.start = releaseStart
+		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		starter := <-r.started
+		r.stillServing()
+		r.srv.Close()
+		r.endedWith(exitRefuse, codeServeEnded, "the attach and control service ended by itself after the release")
+		if _, err := starter.Write([]byte{1}); err == nil {
+			t.Error("the starter's connection is still open")
+		}
+		select {
+		case <-r.config().Session.Done():
+		default:
+			t.Error("the session is not done")
+		}
+	})
+
+	// After a release the holder closes the service, then the starter's
+	// connection, then the session: the connection's Close records what was
+	// closed when it was called.
+	t.Run("ReleasedClosesInOrder", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		var closes int
+		var srvClosed, sessDone bool
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			hs, err := releaseStart(r, ctx, cfg)
+			if hs.Starter != nil {
+				hs.Starter.LinkConn = orderConn{pipeConn: hs.Starter.LinkConn.(pipeConn), closed: func() {
+					s, d := isClosed(r.srv.stop), isClosed(r.config().Session.Done())
+					r.mu.Lock()
+					defer r.mu.Unlock()
+					if closes++; closes == 1 {
+						srvClosed, sessDone = s, d
+					}
+				}}
+			}
+			return hs, err
+		}
+		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		<-r.started
+		r.stillServing()
+		r.signal(syscall.SIGTERM)
+		r.endedWith(exitOK, "", "")
+		r.mu.Lock()
+		n, s, d := closes, srvClosed, sessDone
+		r.mu.Unlock()
+		if n == 0 || !s || d {
+			t.Errorf("the starter's connection closed %d times; at its first close the server was closed %v, the session done %v", n, s, d)
+		}
+		if !isClosed(r.config().Session.Done()) {
+			t.Error("the session is not done after the end")
 		}
 	})
 
@@ -1351,6 +1534,24 @@ type pipeConn struct{ net.Conn }
 
 func (pipeConn) Admit() error      { return nil }
 func (pipeConn) CloseWrite() error { return nil }
+
+// orderConn is a starter's connection whose Close first calls closed.
+type orderConn struct {
+	pipeConn
+	closed func()
+}
+
+func (c orderConn) Close() error { c.closed(); return c.pipeConn.Close() }
+
+// isClosed says c is closed, without waiting.
+func isClosed[T any](c <-chan T) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
 
 // inputsRuntime is the runtime and its version that root's inputs file at p
 // names.
