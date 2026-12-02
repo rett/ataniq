@@ -3,9 +3,13 @@
 package launcher
 
 import (
+	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/launcher/brokerwire"
 )
 
 // The release half of the profile seam. A release build's record is signed, so
@@ -49,4 +53,34 @@ type goldenNames struct {
 
 func profileNames() goldenNames {
 	return goldenNames{"ataniq-h01", "ataniq-w01", "ataniq-", "usr/lib/ataniq", "ataniq-holder", "run/ataniq", "run/ataniq-launcher", "etc/ataniq"}
+}
+
+func TestWaiverUsesOff(t *testing.T) { runSuite(t, "waiver-uses-off") }
+
+func init() {
+	// A release launcher keeps no waiver-uses record: a start, a signal and a
+	// refused start leave no file of that name in its folders.
+	addCase("waiver-uses-off", "NoFileInRelease", func(t *testing.T) {
+		rg := newRig(t)
+		l := rg.startLead(1, 'a')
+		ok, ref := rg.signal(l.line, l.holder, "SIGTERM", l.state)
+		rg.mustOK(ok, ref)
+		rg.closeLead(l)
+		rg.act.set(offState())
+		line, _ := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+		ok, ref = rg.startHolder(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodeActivationOff)
+		if rg.srv.uses != nil {
+			t.Error("a release server holds a waiver-uses store")
+		}
+		err := filepath.WalkDir(rg.tree.root, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && strings.HasPrefix(d.Name(), "waiver-uses") {
+				t.Errorf("a waiver-uses file in a release launcher: %s", p)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 }

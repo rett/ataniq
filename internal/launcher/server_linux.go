@@ -28,6 +28,9 @@ type Server struct {
 	cfg   Config
 	mu    sync.Mutex
 	store *consumedStore
+	// uses is the waiver-uses record of a dev launch build; nil in a release
+	// build.
+	uses *usesStore
 	// slaves are the PTY slaves held for a holder name between start-holder
 	// and start-workload. A restart of the launcher loses them.
 	slaves map[string]*os.File
@@ -68,6 +71,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.store = store
+	if s.uses, err = openUses(&s.cfg); err != nil {
+		store.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -80,6 +87,7 @@ func (s *Server) Close() error {
 		f.Close()
 		delete(s.slaves, name)
 	}
+	s.uses.Close()
 	s.store.Close()
 	return nil
 }
