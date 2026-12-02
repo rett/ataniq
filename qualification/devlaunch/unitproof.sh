@@ -1926,7 +1926,7 @@ selftest_missing() {
   st ctty-empty-slave-fails "fail $_fmiss" "$(judge_ctty '')"
   TR=''
   st relay-empty-fails "fail $_fmiss" "$(judge_relay)"
-  st listen-digits ok "$(listen_ok 12:345 && echo ok || echo no)"
+  st listen-letters no "$(listen_ok 12:3x && echo ok || echo no)"
   st listen-unit-separator no "$(listen_ok "1:2${US}x" && echo ok || echo no)"
   st listen-no-colon no "$(listen_ok 12 && echo ok || echo no)"
   st safe-cat-separator-name no "$(safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1 && echo ok || echo no)"
