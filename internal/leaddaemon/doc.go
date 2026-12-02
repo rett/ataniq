@@ -324,6 +324,22 @@
 // own is granted the place when it is free (owner-channel case OC20). Nothing
 // here is qualified.
 //
+// # The managed daemon
+//
+// RunManaged (managed_linux.go) is the managed daemon of N6, which only the
+// dev launch build of the command composes; the release build refuses run
+// --managed before it reads a file. It opens the version 3 registry and runs
+// the home client's serve check (its only start-up refusal that depends on
+// the registry's content, exit 14), builds the launcher client and the
+// controller (no systemd user manager), reconciles (report only), judges the
+// outcomes a previous run left owed (managed_restart_linux.go), and serves:
+// the daemon socket (hello and status only), the inherited desk socket (the
+// directory and view.open), the inherited root admin socket and the seat gate
+// (pairing, login and the control cards), each off and logged when it cannot
+// be taken. The launch check loop starts after Ready. The drive of a start,
+// its planner, the per-launch secret, the witness verifier and the unit
+// inspector are left empty, so every start is refused and no unit is started.
+//
 // # What it does not prove
 //
 // The same-user check of the socket is the protocol's: the peer's UID from

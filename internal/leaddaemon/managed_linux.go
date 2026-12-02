@@ -2,18 +2,28 @@ package leaddaemon
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/assignment"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
+	"ataniq/internal/controljournal/deskevent"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/instanceid"
@@ -26,24 +36,31 @@ import (
 	"ataniq/internal/leadunit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/pidfd"
+	"ataniq/internal/seatgate"
 )
 
 // This file is the managed daemon (N6 4.2 and 4.3): RunManaged composes the
-// serve check, the daemon socket, the restart judgement of owed outcomes and
-// the start path up to the drive seam, which stays empty in this build, and
-// the launch check loop; the other listeners follow. Only the dev launch build of the command calls it (the release
+// serve check, the listeners, the launch check loop, the restart judgement of
+// owed outcomes and the start path up to the drive seam, which stays empty in
+// this build. Only the dev launch build of the command calls it (the release
 // build refuses run --managed with managed-not-ready before it reads a file).
 //
 // What it serves. The daemon socket in the runtime folder answers hello and
 // status and nothing else: no extension, no owner and no control operation.
-// The desk, the root admin socket and the seat gate are not composed yet.
+// The desk socket (inherited, never made) serves the directory and view.open,
+// with the view relay; no control operation, which managed-control-ops adds.
+// The root admin socket (inherited, never made) serves the admin service, and
+// in a dev build its dev request. The seat gate serves the gate's pairing and
+// login and the control cards. A listener that cannot be taken is off, logged,
+// and the daemon serves without it.
 //
 // What it leaves empty, so that each refuses. No systemd user manager is built
 // (S6) and NewManager and ServeHook must be nil. The home client's unit
 // inspector and witness verifier are nil (daemon-witness-verify is their row):
 // every caught-up record counts as used and is inhibited, and every view is
 // stale, so every start is refused witness-stale. The drive, the planner and
-// the per-launch secret are nil (managed_starter_linux.go). Nothing here starts
+// the per-launch secret are nil (managed_starter_linux.go). No roster replica
+// exists: with the roster anchor present the gate is off. Nothing here starts
 // a unit: the only launcher calls of this composition are the restart
 // judgement's consumed-name queries and the managed reconcile's inspections of
 // open entries.
@@ -54,6 +71,10 @@ const (
 	managedRetryMax     = 60 * time.Second
 	managedRefreshEvery = 60 * time.Second
 )
+
+// managedKeysFile is the seat's key list in the gate's folder (seatkeys keeps
+// its head beside it).
+const managedKeysFile = "keys.log"
 
 // ManagedConfig is what [RunManaged] needs: the daemon's [Config] and the
 // managed values the command computed from the managed configuration and the
@@ -73,10 +94,48 @@ type ManagedConfig struct {
 	// Launcher is the launcher client's configuration: the dial of the
 	// layout's broker socket and the peer reader. Required: Dial.
 	Launcher client.Config
+	// Desk is the desk listener's options: the desk map, the inherited
+	// socket's path and groups and the service accounts.
+	Desk clientapi.DeskOptions
+	// AdminSocket is the root admin socket's path; "" leaves it off.
+	AdminSocket string
+	// Seat is the seat gate's address and origin from the configuration; nil
+	// leaves the gate and the control off.
+	Seat *ManagedSeat
+	// SeatPins is the root seat pin file and RosterAnchor the roster
+	// anchor, the layout's. One trust source (N6 S8): with the anchor
+	// present the gate is off and neither the origin, the pin file nor the
+	// key list is read.
+	SeatPins     string
+	RosterAnchor string
+	// GateDir is the gate's folder in the state folder (its identity and the
+	// seat's key list) and ControlDir the control journal's. Each is made
+	// with mode 0700 when missing.
+	GateDir    string
+	ControlDir string
+	// HomeName is the home's display name, which every card shows.
+	HomeName string
+	// Rand is the random source of the desk, the cards and the journal; nil
+	// is crypto/rand.
+	Rand io.Reader
 
 	// The ports a test replaces; nil is the production one.
 	OpenRegistry func(dir string, opts leadregistry.Options, pins leadregistry.HomePins) (*leadregistry.Registry, error)
+	TakeDesk     func(h clientapi.ManagedHandler, mopts clientapi.ManagedOptions, opts clientapi.DeskOptions) (DeskServer, error)
+	TakeAdmin    func(path string) (net.Listener, error)
+	ReadSeatPins func(path string) ([]string, error)
+	ServeGate    func(l *SeatGateListener, h seatgate.Handler, caps []string, serves string) (stop func(), err error)
+	// AdminPeer reads the admin socket's peers and AdminGreet writes its
+	// hello: nil is peercred.New and peercred.SendCredentials.
+	AdminPeer  peercred.Reader
+	AdminGreet func(net.Conn, []byte) error
 
+	// Cards is the dev build's hook: it gets the desk and the host's desks,
+	// and returns the desk and the desks the control cards are made with
+	// (the root desk of the dev request added), and a function that attaches
+	// its service once the cards and the admin service exist, before
+	// anything serves. Nil in every release path.
+	Cards func(desk ControlDesk, desks []ControlDeskName) (ControlDesk, []ControlDeskName, func(*ControlCards, *Admin) error)
 	// Starts, when set, is bound to the composed starter and planner, for a
 	// service the command made before RunManaged (the dev request).
 	Starts *StartPort
@@ -92,6 +151,23 @@ type ManagedConfig struct {
 	composed func(*managedDaemon)
 	stopped  func(string)
 }
+
+// ManagedSeat is the seat gate's address and the seat origin of the managed
+// configuration.
+type ManagedSeat struct {
+	Addr   netip.AddrPort
+	Origin string
+}
+
+// DeskServer is what the composition needs of the desk listener;
+// *clientapi.DeskListener is one.
+type DeskServer interface {
+	Map() clientapi.DeskMap
+	Serve(ctx context.Context) error
+	Close() error
+}
+
+var _ DeskServer = (*clientapi.DeskListener)(nil)
 
 // StartDecision is the decision member a start card's approval rests on
 // (controlcard.Decision), named here so that the command's dev adapter of the
@@ -149,6 +225,17 @@ type managedDaemon struct {
 	notices *managedNotices
 	starter *ManagedStarter
 	late    *lateConsumed
+
+	dir      *DirectoryHandler
+	desk     *deskcontrol.Desk
+	deskSrv  DeskServer
+	journal  *controljournal.Journal
+	keys     *seatkeys.KeyFile
+	cards    atomic.Pointer[ControlCards]
+	admin    *Admin
+	adminL   net.Listener
+	gateStop func()
+	relay    *ViewRelay
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -195,6 +282,9 @@ func RunManaged(ctx context.Context, cfg ManagedConfig) error {
 	if m.ShutdownGrace <= 0 {
 		m.ShutdownGrace = DefaultShutdownGrace
 	}
+	if m.cfg.Rand == nil {
+		m.cfg.Rand = rand.Reader
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if m.Signals != nil {
@@ -228,6 +318,12 @@ func (m *managedDaemon) checkConfig() error {
 		return fail(StepConfig, "no home pins")
 	case c.Launcher.Dial == nil:
 		return fail(StepConfig, "no dial of the launcher's broker socket")
+	case c.HomeName == "":
+		return fail(StepConfig, "no home name")
+	case !cleanAbs(c.GateDir) || !cleanAbs(c.ControlDir):
+		return fail(StepConfig, "the gate's and the control journal's folders must be clean absolute paths")
+	case c.Seat != nil && (!cleanAbs(c.SeatPins) || !cleanAbs(c.RosterAnchor)):
+		return fail(StepConfig, "a seat gate needs the seat pin file's and the roster anchor's paths")
 	}
 	if m.banner != nil {
 		if err := m.banner.Validate(); err != nil {
@@ -250,8 +346,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	}
 
 	m.step(StepState)
-	if err := ensureStateDir(m.StateDir); err != nil {
-		return &StartupError{Step: StepState, Err: err}
+	for _, dir := range []string{m.StateDir, m.cfg.GateDir, m.cfg.ControlDir} {
+		if err := ensureStateDir(dir); err != nil {
+			return &StartupError{Step: StepState, Err: err}
+		}
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -379,6 +477,7 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	go func() {
 		done <- clientapi.Serve(serveCtx, l, &handler{reg: m.reg, version: m.Version, info: info, devLaunch: m.banner.Clone()}, m.Server)
 	}()
+	listeners := m.serveListeners(serveCtx)
 	loopCtx, loopCancel := context.WithCancel(serveCtx)
 	loopDone := make(chan struct{})
 	go func() {
@@ -399,7 +498,7 @@ func (m *managedDaemon) run(ctx context.Context) error {
 		done <- err
 	}
 	m.step(StepShutdown)
-	if !m.stopLoop(loopCancel, loopDone) {
+	if !m.shutdownListeners(listeners, loopCancel, loopDone) {
 		abandoned = true
 	}
 	serveCancel()
@@ -413,7 +512,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	}
 	if abandoned && serveErr == nil {
 		serveErr = &StartupError{Step: StepShutdown, Err: fmt.Errorf(
-			"the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
+			"a listener or the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
+	}
+	if !abandoned {
+		m.closeStores()
 	}
 	if s := m.cfg.Starts; s != nil {
 		s.bind(nil, managedPlanner{})
@@ -586,13 +688,289 @@ func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role
 	return m.ctl.StopLaunch(ctx, role, id)
 }
 
-// compose makes the starter and binds it: no desk, admin socket or seat
-// gate is composed yet.
+// compose makes the desk, the control cards, the admin service and the seat
+// gate, takes their listeners and binds the starter, in this order. None of
+// them serves before Ready: the gate's server starts when it is taken, and
+// sees no seat before its address is reachable.
 func (m *managedDaemon) compose(ctx context.Context) {
-	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, ctx: ctx, logf: m.logf}
-	if s := m.cfg.Starts; s != nil {
-		s.bind(m.starter, managedPlanner{plan: m.cfg.Plan})
+	m.dir = NewDirectoryHandler(m.reg, HomeDirectorySnapshots{View: m.home.View}, m.cfg.Instance, m.scope)
+	dir := managedDeskDirectory{m}
+	// The relay's MaxRelays is its default, one limit shared by every
+	// principal: there is one desk on the scratch machine.
+	relay, err := NewViewRelay(ViewRelayConfig{Holders: managedViewHolders{launches: dir, secret: m.cfg.Secret}})
+	if err != nil {
+		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
+	m.relay = relay
+	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, ctx: ctx, logf: m.logf}
+	planner := managedPlanner{plan: m.cfg.Plan}
+	defer func() {
+		if s := m.cfg.Starts; s != nil {
+			s.bind(m.starter, planner)
+		}
+	}()
+
+	journal, err := m.openJournal()
+	if err != nil {
+		m.logf("desk: off: the control journal cannot be opened: %s", SafeText(err.Error()))
+		m.trace("desk")
+		m.trace("admin")
+		m.trace("gate")
+		return
+	}
+	m.journal = journal
+	sink := deskevent.Sink(journal, func(err error) {
+		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
+	})
+	desk, err := deskcontrol.New(deskcontrol.Config{
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home},
+		Admissions: deskevent.Admissions(journal), EndConn: m.endConn,
+		Sink: func(e deskcontrol.Event) {
+			sink(e)
+			if c := m.cards.Load(); c != nil {
+				c.Observe(e)
+			}
+		},
+	})
+	if err != nil {
+		m.logf("desk: off: %s", SafeText(err.Error()))
+		m.trace("desk")
+		m.trace("admin")
+		m.trace("gate")
+		return
+	}
+	m.desk = desk
+	m.starter.desk = desk
+
+	var desks []ControlDeskName
+	if relay != nil {
+		take := m.cfg.TakeDesk
+		if take == nil {
+			take = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
+				return clientapi.ListenDesk(h, mo, o)
+			}
+		}
+		srv, err := take(ViewOpen{Tokens: desk}.Wrap(m.dir),
+			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
+		if err != nil {
+			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
+		} else {
+			m.deskSrv = srv
+			for _, e := range srv.Map().Entries() {
+				desks = append(desks, ControlDeskName{Principal: clientapi.Principal{Issuer: m.cfg.Instance.Authority, ClientID: e.ClientID()}, Account: e.Account})
+			}
+			m.logf("desk: serving %d desk(s)", len(desks))
+		}
+	}
+	m.trace("desk")
+
+	trust := m.seatTrust()
+	var cards *ControlCards
+	if trust != nil {
+		cardDesk, cardDesks := ControlDesk(desk), desks
+		var attach func(*ControlCards, *Admin) error
+		if m.cfg.Cards != nil {
+			cardDesk, cardDesks, attach = m.cfg.Cards(desk, slicesClone(desks))
+		}
+		cards, err = NewControlCards(ControlCardsConfig{
+			Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
+			HomeName: m.cfg.HomeName, Desks: cardDesks, Leads: managedLeads{m}, Now: m.Clock.Now, Rand: m.cfg.Rand,
+			Log: m.logf, Sink: m.cardEvent,
+		})
+		if err != nil {
+			m.logf("control: off: %s", SafeText(err.Error()))
+			cards = nil
+		} else {
+			m.cards.Store(cards)
+			if len(desks) > 0 {
+				if err := m.notices.attach(cards, desks[0].Principal); err != nil {
+					m.logf("home: owner notices are not queued for the seat: %s", SafeText(err.Error()))
+				}
+				m.admin, err = NewAdmin(AdminConfig{
+					Desk: desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
+					Journal: journal.Event, SeatUp: cards.Reachable, Notice: cards.QueueNotice,
+					Peer: m.cfg.AdminPeer, Greet: m.cfg.AdminGreet, Now: m.Clock.Now, Log: m.logf,
+				})
+				if err != nil {
+					m.logf("admin: off: %s", SafeText(err.Error()))
+					m.admin = nil
+				}
+			}
+			if attach != nil {
+				if err := attach(cards, m.admin); err != nil {
+					m.logf("control: the dev request is not attached: %s", SafeText(err.Error()))
+				}
+			}
+		}
+	}
+
+	switch {
+	case m.admin == nil:
+		m.logf("admin: off: no admin service (it needs a desk and the seat's trust source)")
+	case m.cfg.AdminSocket == "":
+		m.logf("admin: off: no admin socket is named")
+	default:
+		take := m.cfg.TakeAdmin
+		if take == nil {
+			take = clientapi.ListenAdminSocket
+		}
+		l, err := take(m.cfg.AdminSocket)
+		if err != nil {
+			m.logf("admin: off: the admin socket was not taken: %s", SafeText(err.Error()))
+		} else {
+			m.adminL = l
+			m.logf("admin: serving the root admin socket")
+		}
+	}
+	m.trace("admin")
+
+	switch {
+	case cards == nil:
+		m.logf("seat gate: off: no control cards")
+	case len(trust.pins) == 0:
+		m.logf("seat gate: off: no seat key is pinned")
+	default:
+		h, err := cards.Handler()
+		if err != nil {
+			m.logf("seat gate: off: %s", SafeText(err.Error()))
+			break
+		}
+		l := &SeatGateListener{Addr: m.cfg.Seat.Addr, Identity: trust.id, Pins: trust.pins, Log: m.logf, Presence: cards.PeerUp}
+		serve := m.cfg.ServeGate
+		if serve == nil {
+			serve = (*SeatGateListener).Serve
+		}
+		stop, err := serve(l, h, h.Caps(), " serving pairing, login and the control cards")
+		if err != nil {
+			m.logf("seat gate: off: %s", SafeText(err.Error()))
+			break
+		}
+		m.gateStop = stop
+	}
+	m.trace("gate")
+}
+
+func slicesClone(d []ControlDeskName) []ControlDeskName { return append([]ControlDeskName(nil), d...) }
+
+// openJournal opens the control journal in its folder, and makes it there
+// the first time.
+func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
+	opts := controljournal.Options{Now: m.Clock.Now, Rand: m.cfg.Rand}
+	j, err := controljournal.Open(m.cfg.ControlDir, opts)
+	if errors.Is(err, fs.ErrNotExist) {
+		j, err = controljournal.Create(m.cfg.ControlDir, opts)
+	}
+	return j, err
+}
+
+// endConn is the desk's EndConn. A view stream's relay is ended; the desk
+// listener has no way to end one control connection, so a locked principal's
+// control connection stays open with its window closed and every request
+// refused, and the line says so.
+func (m *managedDaemon) endConn(p deskcontrol.Principal, id deskcontrol.ConnID) {
+	if m.relay != nil && m.relay.End(id) {
+		return
+	}
+	m.logf("desk: %s's connection %s is to end; it stays open with no window and every request refused", SafeText(p.ClientID), id.Short())
+}
+
+// cardEvent logs a card that was raised or ended.
+func (m *managedDaemon) cardEvent(e CardEvent) {
+	m.logf("control: card %s (%s) of %s %s", SafeText(e.Card), SafeText(e.CardKind), SafeText(e.Principal), e.Kind)
+}
+
+// seatTrustSource is what the gate and the control cards are made with: the
+// one trust source of the seat (N6 S8, rev. 1 M5).
+type seatTrustSource struct {
+	auth   *seatauth.Auth
+	keys   *seatkeys.KeyFile
+	gate   ownerwire.Gate
+	id     seatgate.Identity
+	pins   []string
+	pinned func(fingerprint string) bool
+}
+
+// seatTrust reads the seat's trust source, or returns nil, logged, when there
+// is none: no seat_gate in the configuration; a roster anchor on the host
+// (no roster replica exists yet, so the gate is off and neither the origin,
+// the root pin file nor the key list is read); an origin that is not
+// canonical; an identity that is damaged or partial (never replaced); or a key
+// list that does not open. The gate's identity is made once, the first time,
+// and its fingerprint logged so the seat can pin it. Pins that cannot be read
+// leave the gate off and the control on.
+func (m *managedDaemon) seatTrust() *seatTrustSource {
+	c := m.cfg
+	if c.Seat == nil {
+		m.logf("seat gate: off: the configuration has no seat_gate")
+		return nil
+	}
+	switch _, err := os.Lstat(c.RosterAnchor); {
+	case err == nil:
+		m.logf("seat gate: off: the host has a roster anchor and no roster replica is built; the pin file, the origin and the key list are not read")
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		m.logf("seat gate: off: the roster anchor cannot be checked")
+		return nil
+	}
+	origin, rpID, err := CanonicalSeatOrigin(c.Seat.Origin)
+	if err != nil {
+		m.logf("seat gate: off: %s", SafeText(err.Error()))
+		return nil
+	}
+	id, made, err := managedGateIdentity(c.GateDir)
+	if err != nil {
+		m.logf("seat gate: off: the gate's identity is damaged or partial and is not replaced: %s", SafeText(err.Error()))
+		return nil
+	}
+	if made {
+		m.logf("seat gate: made the gate's identity, key fingerprint %s; pin it on the seat", id.Fingerprint())
+	}
+	keys, err := seatkeys.OpenKeys(filepath.Join(c.GateDir, managedKeysFile))
+	if err != nil {
+		m.logf("seat gate: off: the seat's key list does not open: %s", SafeText(err.Error()))
+		return nil
+	}
+	auth, err := seatauth.New(seatauth.Config{Keys: keys,
+		Now:     func() (time.Time, time.Time) { n := m.Clock.Now(); return n, n },
+		SeatLog: func(line string) { m.logf("seat: %s", SafeText(line)) },
+		Notice:  func(line string) { m.logf("seat: %s", SafeText(line)) },
+	})
+	if err != nil {
+		keys.Close()
+		m.logf("seat gate: off: %s", SafeText(err.Error()))
+		return nil
+	}
+	m.keys = keys
+	read := c.ReadSeatPins
+	if read == nil {
+		read = ReadRootSeatPins
+	}
+	pins, err := read(c.SeatPins)
+	if err != nil {
+		m.logf("seat gate: off: %s", SafeText(err.Error()))
+		pins = nil
+	}
+	raw := make([][]byte, len(pins))
+	for i, p := range pins {
+		raw[i] = []byte(p)
+	}
+	return &seatTrustSource{auth: auth, keys: keys, id: id, pins: pins, pinned: pinnedIn(raw),
+		gate: ownerwire.Gate{Instance: id.Fingerprint(), Origin: origin, RPID: rpID}}
+}
+
+// managedGateIdentity loads the gate's identity from dir, or makes it there
+// when neither of its files exists. A folder that holds one of the two files,
+// or files that do not load, is an error: a damaged or partial identity is
+// never replaced. made says the identity was made now.
+func managedGateIdentity(dir string) (id seatgate.Identity, made bool, err error) {
+	_, kerr := os.Lstat(filepath.Join(dir, seatgate.KeyFile))
+	_, cerr := os.Lstat(filepath.Join(dir, seatgate.CertFile))
+	if errors.Is(kerr, fs.ErrNotExist) && errors.Is(cerr, fs.ErrNotExist) {
+		id, err := seatgate.WriteIdentityFiles(dir, SeatGateIdentityName)
+		return id, err == nil, err
+	}
+	id, err = seatgate.LoadIdentity(dir)
+	return id, false, err
 }
 
 // noDesk is the starter's desk while there is none: no principal has a
@@ -605,18 +983,195 @@ func (noDesk) RecheckStart(deskcontrol.Admission) error {
 	return &deskcontrol.RecheckError{Reason: deskcontrol.RecheckWindowClosed}
 }
 
-// stopLoop stops the launch check loop and reports whether it ended within
-// the grace.
-func (m *managedDaemon) stopLoop(cancel context.CancelFunc, done chan struct{}) bool {
-	cancel()
-	t := time.NewTimer(m.ShutdownGrace)
-	defer t.Stop()
-	select {
-	case <-done:
-		m.stopped("loop")
-		return true
-	case <-t.C:
-		return false
+// scope is the directory's policy: every lead project of the registry, for a
+// principal of this instance (the desk listener admits only the desks of the
+// map); nil for any other.
+func (m *managedDaemon) scope(p clientapi.Principal) DirectoryScope {
+	if p.Issuer != m.cfg.Instance.Authority {
+		return nil
+	}
+	entries, err := m.reg.List()
+	if err != nil {
+		return nil
+	}
+	s := DirectoryScope{}
+	for _, e := range entries {
+		if e.Role.Kind() == leadrole.KindLead {
+			s[e.Role.Project()] = ""
+		}
+	}
+	return s
+}
+
+// rowsOf is the directory's rows a principal sees.
+func (m *managedDaemon) rowsOf(p clientapi.Principal) []clientapi.DirectoryRow {
+	scope := m.scope(p)
+	if scope == nil {
+		return nil
+	}
+	rows, err := m.dir.rows(scope)
+	if err != nil {
+		return nil
+	}
+	return rows
+}
+
+// targetsOf is the admin service's list of a principal's rows.
+func (m *managedDaemon) targetsOf(p deskcontrol.Principal) []deskcontrol.TargetRef {
+	var out []deskcontrol.TargetRef
+	for _, r := range m.rowsOf(p) {
+		out = append(out, deskcontrol.TargetRef{Target: deskcontrol.Target(r.Target), Launch: rowLaunch(r)})
+	}
+	return out
+}
+
+func rowLaunch(r clientapi.DirectoryRow) deskcontrol.LaunchID {
+	if r.Launch == nil {
+		return ""
+	}
+	return deskLaunchOf(r.Launch.Epoch, r.Launch.Intent)
+}
+
+// managedDeskDirectory is the desk's [deskcontrol.Directory]: the target's
+// current launch in the principal's directory rows.
+type managedDeskDirectory struct{ m *managedDaemon }
+
+func (d managedDeskDirectory) Launch(p deskcontrol.Principal, t deskcontrol.Target) (deskcontrol.LaunchID, bool) {
+	for _, r := range d.m.rowsOf(p) {
+		if r.Target == string(t) {
+			return rowLaunch(r), true
+		}
+	}
+	return "", false
+}
+
+// managedLeads names a card's targets and launches: a target as its directory
+// row names it, with its define's key role, and a launch as the desk's form
+// of a full launch ID.
+type managedLeads struct{ m *managedDaemon }
+
+func (l managedLeads) Lead(t deskcontrol.Target) (controlcard.Lead, bool) {
+	p := clientapi.Principal{Issuer: l.m.cfg.Instance.Authority, ClientID: "desk:any"}
+	for _, r := range l.m.rowsOf(p) {
+		if r.Target != string(t) {
+			continue
+		}
+		role, err := leadrole.Parse(r.LeadRole)
+		if err != nil {
+			return controlcard.Lead{}, false
+		}
+		e, err := l.m.reg.Get(role)
+		if err != nil || e.Assignment == nil {
+			return controlcard.Lead{}, false
+		}
+		return controlcard.Lead{Authority: r.Authority, Project: r.ProjectID, Role: e.Assignment.Head.Key.Role,
+			Generation: strconv.FormatUint(r.Generation, 10), BindingID: r.BindingID}, true
+	}
+	return controlcard.Lead{}, false
+}
+
+func (l managedLeads) Launch(id deskcontrol.LaunchID) (controlcard.Launch, bool) {
+	w, ok := parseDeskLaunch(id)
+	if !ok {
+		return controlcard.Launch{}, false
+	}
+	return controlcard.Launch{RoleEpoch: strconv.FormatUint(w.Epoch, 10), Intent: w.Intent}, true
+}
+
+// managedHomeView is the desk's [deskcontrol.Home]: the home client's session
+// and the freshness of its view, from its cached state; it never calls the
+// home.
+type managedHomeView struct{ c *homeclient.Client }
+
+func (h managedHomeView) Current() deskcontrol.HomeView {
+	var v deskcontrol.HomeView
+	if s, ok := h.c.Session(); ok {
+		v.Session = deskcontrol.Session(homeclient.SessionText(s))
+	}
+	v.ViewFresh = !h.c.View().Stale
+	return v
+}
+
+// managedListeners are the desk's and the admin's serving goroutines.
+type managedListeners struct {
+	deskCancel, adminCancel context.CancelFunc
+	deskDone, adminDone     chan struct{}
+}
+
+// serveListeners starts the desk's and the admin's servers.
+func (m *managedDaemon) serveListeners(ctx context.Context) *managedListeners {
+	ls := &managedListeners{deskDone: make(chan struct{}), adminDone: make(chan struct{})}
+	dctx, dcancel := context.WithCancel(ctx)
+	ls.deskCancel = dcancel
+	if m.deskSrv != nil {
+		go func() {
+			defer close(ls.deskDone)
+			if err := m.deskSrv.Serve(dctx); err != nil {
+				m.logf("desk: stopped: %s", SafeText(err.Error()))
+			}
+		}()
+	} else {
+		close(ls.deskDone)
+	}
+	actx, acancel := context.WithCancel(ctx)
+	ls.adminCancel = acancel
+	if m.adminL != nil {
+		go func() {
+			defer close(ls.adminDone)
+			if err := m.admin.Serve(actx, m.adminL); err != nil {
+				m.logf("admin: stopped: %s", SafeText(err.Error()))
+			}
+		}()
+	} else {
+		close(ls.adminDone)
+	}
+	return ls
+}
+
+// shutdownListeners stops the gate, the admin listener, the desk listener and
+// the launch check loop, in that order, each joined within the grace. It
+// reports whether every one ended.
+func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel context.CancelFunc, loopDone chan struct{}) bool {
+	joined := func(done <-chan struct{}) bool {
+		t := time.NewTimer(m.ShutdownGrace)
+		defer t.Stop()
+		select {
+		case <-done:
+			return true
+		case <-t.C:
+			return false
+		}
+	}
+	ok := true
+	if m.gateStop != nil {
+		m.gateStop()
+	}
+	m.stopped("gate")
+	ls.adminCancel()
+	if m.adminL != nil {
+		m.adminL.Close()
+	}
+	ok = joined(ls.adminDone) && ok
+	m.stopped("admin")
+	ls.deskCancel()
+	if m.deskSrv != nil {
+		m.deskSrv.Close()
+	}
+	ok = joined(ls.deskDone) && ok
+	m.stopped("desk")
+	loopCancel()
+	ok = joined(loopDone) && ok
+	m.stopped("loop")
+	return ok
+}
+
+// closeStores closes the seat's key list and the control journal.
+func (m *managedDaemon) closeStores() {
+	if m.keys != nil {
+		m.keys.Close()
+	}
+	if m.journal != nil {
+		m.journal.Close()
 	}
 }
 

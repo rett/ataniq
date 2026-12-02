@@ -1,16 +1,21 @@
 package leaddaemon
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/gatehost"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/clientapi"
@@ -23,7 +28,9 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/seatgate"
 	"ataniq/internal/unitid"
+	"ataniq/internal/viewwire"
 )
 
 // requested launches the lead of project and writes its holder's entry
@@ -80,8 +87,88 @@ func (h *mrBindHome) StillValid(launchrec.Verified) error { return nil }
 
 func (h *mrBindHome) LiveSource() admission.LiveSource { return nil }
 
+// openStream opens a desk stream of p on the composed desk with the first
+// line, and returns the client's end with its reader and the answer.
+func (x *mrRun) openStream(p clientapi.Principal, first string) (net.Conn, *bufio.Reader, string) {
+	x.t.Helper()
+	srv, cli := net.Pipe()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		x.desk.srv.ServeConn(context.Background(), mrConn{srv, p})
+	}()
+	x.t.Cleanup(func() { cli.Close(); <-ended })
+	cli.SetDeadline(time.Now().Add(30 * time.Second))
+	if _, err := cli.Write([]byte(first + "\n")); err != nil {
+		x.t.Fatal(err)
+	}
+	br := bufio.NewReader(cli)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		x.t.Fatalf("no answer to the open frame: %v", err)
+	}
+	return cli, br, line
+}
+
+// ask sends one request on a desk stream and reads its answer.
+func mrAsk(t *testing.T, c net.Conn, br *bufio.Reader, target, op string) clientapi.Response {
+	t.Helper()
+	req := `{"protocol":"ataniq.client/2","request_id":"r","target":` + strconv.Quote(target) + `,"op":"` + op + `"}` + "\n"
+	if _, err := c.Write([]byte(req)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp clientapi.Response
+	if err := json.Unmarshal(line, &resp); err != nil {
+		t.Fatalf("answer %s: %v", line, err)
+	}
+	return resp
+}
+
+// capabilities opens a control stream of p on the composed desk and returns
+// what its hello offers.
+func (x *mrRun) capabilities(p clientapi.Principal) clientapi.TargetCapabilities {
+	x.t.Helper()
+	c, br, answer := x.openStream(p, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
+	if strings.Contains(answer, `"error"`) {
+		x.t.Fatalf("control open: %s", answer)
+	}
+	resp := mrAsk(x.t, c, br, "", clientapi.OpHello)
+	var hello clientapi.ManagedHelloResult
+	if !resp.OK || json.Unmarshal(resp.Result, &hello) != nil {
+		x.t.Fatalf("hello: %+v", resp)
+	}
+	return hello.Capabilities
+}
+
 func TestManagedStartup(t *testing.T) {
 	bg := context.Background()
+
+	t.Run("Order", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		x.start()
+		x.firstSleep()
+		want := []string{"registry", "home-client", "serve-check", "launcher-client", "reconcile", "restart",
+			"daemon-socket", "desk", "admin", "gate", "ready", "launch-check"}
+		if got := x.traceList(); !slices.Equal(got[:len(want)], want) {
+			t.Fatalf("order %v, want %v", got, want)
+		}
+		x.mu.Lock()
+		steps, opens := append([]Step(nil), x.steps...), x.opens
+		x.mu.Unlock()
+		wantSteps := []Step{StepConfig, StepState, StepLock, StepSocketLock, StepRegistry, StepManager, StepReconcile, StepStaleSocket, StepSocket, StepServe}
+		if !slices.Equal(steps, wantSteps) {
+			t.Fatalf("steps %v", steps)
+		}
+		if opens != 1 || x.desk == nil || x.gate.served != 1 || x.home.dials() < 1 {
+			t.Fatalf("opens %d, desk %v, gate %d, dials %d", opens, x.desk != nil, x.gate.served, x.home.dials())
+		}
+	})
 
 	t.Run("NoHomeCallBeforeServe", func(t *testing.T) {
 		r := newMRRig(t)
@@ -117,6 +204,9 @@ func TestManagedStartup(t *testing.T) {
 		if x.home.dials() != 0 {
 			t.Fatal("a refused daemon called the home")
 		}
+		if x.desk != nil {
+			t.Fatal("a refused daemon took the desk")
+		}
 	})
 
 	t.Run("V2RegistryRefused", func(t *testing.T) {
@@ -130,6 +220,7 @@ func TestManagedStartup(t *testing.T) {
 		journal := filepath.Join(state, RegistryDirName, leadregistry.FileName)
 		before, _ := os.ReadFile(journal)
 		x.cfg.StateDir, x.cfg.Instance = state, id
+		x.cfg.GateDir, x.cfg.ControlDir = filepath.Join(state, "gate"), filepath.Join(state, "control")
 		wantExit(t, x, x.launch(), ExitRegistry, "not a managed one")
 		if after, _ := os.ReadFile(journal); string(after) != string(before) {
 			t.Fatal("the version 2 journal changed")
@@ -262,6 +353,106 @@ func TestManagedStartup(t *testing.T) {
 			if err := c.Call(bg, op, struct{}{}, nil); err == nil {
 				t.Fatalf("the daemon socket served %s", op)
 			}
+		}
+	})
+
+	t.Run("ListenerOperationsExact", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		m := x.start()
+		if !slices.Equal(x.gate.caps, gatehost.ControlCardCaps()) {
+			t.Fatalf("gate caps %v", x.gate.caps)
+		}
+		owner := clientapi.Principal{Issuer: r.id.Authority, ClientID: "desk:owner"}
+		caps := x.capabilities(owner)
+		if len(caps) == 0 {
+			t.Fatal("the desk offers nothing")
+		}
+		for target, ops := range caps {
+			for _, op := range ops {
+				if op != clientapi.OpDirectoryList && op != viewwire.OpViewOpen {
+					t.Fatalf("the desk offers %s on %s", op, target)
+				}
+			}
+		}
+		if m.admin == nil || x.admin == nil {
+			t.Fatal("no admin service")
+		}
+	})
+
+	t.Run("AdminOnlyInheritedFd", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		x.cfg.TakeAdmin = nil // the real one: no descriptor was passed in
+		m := x.start()
+		if !strings.Contains(x.log.String(), "admin: off: the admin socket was not taken") || m.adminL != nil {
+			t.Fatalf("log:\n%s", x.log)
+		}
+		if _, err := os.Lstat(x.cfg.AdminSocket); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the daemon made something at the admin socket's path: %v", err)
+		}
+	})
+
+	t.Run("AdminPathNotRootRefused", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		l, err := net.Listen("unix", x.cfg.AdminSocket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		x.cfg.TakeAdmin = func(p string) (net.Listener, error) {
+			if err := clientapi.CheckAdminSocketPath(p); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("a socket of the test's user passed the root check")
+		}
+		m := x.start()
+		if m.adminL != nil || !strings.Contains(x.log.String(), "admin: off") || strings.Contains(x.log.String(), "passed the root check") {
+			t.Fatalf("log:\n%s", x.log)
+		}
+		if _, err := os.Lstat(x.cfg.AdminSocket); err != nil {
+			t.Fatalf("the socket's path was touched: %v", err)
+		}
+	})
+
+	t.Run("AnchorPresentIgnoresPinFile", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		if err := os.WriteFile(x.cfg.RosterAnchor, []byte("anchor\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m := x.start()
+		x.mu.Lock()
+		read := len(x.pinsRead)
+		x.mu.Unlock()
+		if read != 0 || x.gate.served != 0 || m.cards.Load() != nil || m.keys != nil {
+			t.Fatalf("pins read %d, gate %d", read, x.gate.served)
+		}
+		for _, name := range []string{managedKeysFile, seatgate.KeyFile, seatgate.CertFile} {
+			if _, err := os.Lstat(filepath.Join(x.cfg.GateDir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s was made: %v", name, err)
+			}
+		}
+		if !strings.Contains(x.log.String(), "roster anchor") {
+			t.Fatalf("log:\n%s", x.log)
+		}
+	})
+
+	t.Run("NoAnchorUsesRootPins", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		x.start()
+		x.mu.Lock()
+		read := append([]string(nil), x.pinsRead...)
+		x.mu.Unlock()
+		if !slices.Equal(read, []string{x.cfg.SeatPins}) || x.gate.served != 1 ||
+			!slices.Equal(x.gate.l.Pins, []string{mrSeatPin}) || x.gate.l.Addr != x.cfg.Seat.Addr {
+			t.Fatalf("pins read %v, gate %+v", read, x.gate.l)
+		}
+		if !strings.Contains(x.log.String(), "made the gate's identity, key fingerprint "+x.gate.l.Identity.Fingerprint()) {
+			t.Fatalf("log:\n%s", x.log)
 		}
 	})
 
@@ -404,6 +595,33 @@ func TestManagedStartup(t *testing.T) {
 		}
 	})
 
+	t.Run("ViewWithoutSecretIsNoLaunch", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		_, in := r.launch("alpha")
+		r.outcome("alpha", in, leadregistry.OutcomeFailed, "")
+		x := newMRRun(t, r)
+		m := x.start()
+		owner := clientapi.Principal{Issuer: r.id.Authority, ClientID: "desk:owner"}
+		_, _, answer := x.openStream(owner, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
+		if strings.Contains(answer, `"error"`) {
+			t.Fatalf("control open: %s", answer)
+		}
+		st := m.desk.State(owner)
+		tok, err := m.desk.IssueView(owner, st.Conn, r.target("alpha"))
+		if err != nil {
+			t.Fatalf("IssueView: %v", err)
+		}
+		_, br, answer := x.openStream(owner, `{"protocol":"ataniq.client/2","request_id":"v","frame":"open","kind":"view-stream","token":"`+tok+`"}`)
+		if strings.Contains(answer, `"error"`) {
+			t.Fatalf("view open: %s", answer)
+		}
+		end, err := br.ReadString('\n')
+		if err != nil || !strings.Contains(end, viewwire.EndNoLaunch) {
+			t.Fatalf("the view ended %q, %v", end, err)
+		}
+	})
+
 	t.Run("WitnessPortAbsentRefusesStart", func(t *testing.T) {
 		r := newMRRig(t)
 		r.define("alpha")
@@ -415,4 +633,25 @@ func TestManagedStartup(t *testing.T) {
 		}
 	})
 
+	t.Run("ShutdownInOrder", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		x.start()
+		if err := x.stop(); err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+		want := []string{"gate", "admin", "desk", "loop", "socket", "registry", "socket-lock", "lock"}
+		if got := x.stopList(); !slices.Equal(got, want) {
+			t.Fatalf("shutdown %v, want %v", got, want)
+		}
+		x.mu.Lock()
+		last := x.steps[len(x.steps)-1]
+		x.mu.Unlock()
+		if last != StepShutdown || x.gate.stopped != 1 || x.desk.closed == 0 {
+			t.Fatalf("last step %s, gate stopped %d, desk closed %d", last, x.gate.stopped, x.desk.closed)
+		}
+		if _, err := os.Lstat(filepath.Join(x.cfg.RuntimeDir, clientapi.SocketName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the socket is left: %v", err)
+		}
+	})
 }

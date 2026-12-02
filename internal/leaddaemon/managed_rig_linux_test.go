@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/peercred"
+	"ataniq/internal/seatgate"
 )
 
 // The rig of the managed composition's tests: a state root with an instance,
@@ -704,6 +706,91 @@ func (h *mrHomeGate) BindLaunch(context.Context, homegate.Session, homegate.Bind
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 
+// mrDeskServer is the desk listener's fake: the desk map of one owner desk
+// and a managed server over the handler and options the composition gave,
+// which a test opens streams on.
+type mrDeskServer struct {
+	m      clientapi.DeskMap
+	h      clientapi.ManagedHandler
+	srv    *clientapi.ManagedServer
+	served chan struct{}
+	mu     sync.Mutex
+	closed int
+}
+
+const mrDeskMap = "4001 ataniq-desk-owner desk:owner owner\n"
+
+func (d *mrDeskServer) Map() clientapi.DeskMap { return d.m }
+
+func (d *mrDeskServer) Serve(ctx context.Context) error {
+	close(d.served)
+	<-ctx.Done()
+	return nil
+}
+
+func (d *mrDeskServer) Close() error {
+	d.mu.Lock()
+	d.closed++
+	d.mu.Unlock()
+	return nil
+}
+
+// mrListener is the admin socket's fake: it hands out the connections a
+// test makes.
+type mrListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newMRListener() *mrListener {
+	return &mrListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *mrListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *mrListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *mrListener) Addr() net.Addr { return &net.UnixAddr{Name: "admin", Net: "unix"} }
+
+// mrGate records the seat gate the composition serves.
+type mrGate struct {
+	mu      sync.Mutex
+	served  int
+	l       *SeatGateListener
+	h       seatgate.Handler
+	caps    []string
+	stopped int
+}
+
+func (g *mrGate) serve(l *SeatGateListener, h seatgate.Handler, caps []string, _ string) (func(), error) {
+	if err := l.Check(); err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.served++
+	g.l, g.h, g.caps = l, h, append([]string(nil), caps...)
+	return func() {
+		g.mu.Lock()
+		g.stopped++
+		g.mu.Unlock()
+	}, nil
+}
+
+// mrSeatPin is the fingerprint of the fixture seat's key.
+var mrSeatPin = mrHex("5eed0f1e")
+
 // mrRun is one composed daemon over the rig, every port a fake.
 type mrRun struct {
 	t      *testing.T
@@ -714,18 +801,22 @@ type mrRun struct {
 	tmp    string
 	clock  *mrSleeper
 	home   *mrHomeGate
+	desk   *mrDeskServer
+	admin  *mrListener
+	gate   *mrGate
 
-	mu      sync.Mutex
-	traces  []string
-	steps   []Step
-	stops   []string
-	opens   int
-	m       *managedDaemon
-	ready   chan string
-	done    chan error
-	cancel  context.CancelFunc
-	onReady []func()
-	readyAt int
+	mu       sync.Mutex
+	traces   []string
+	steps    []Step
+	stops    []string
+	opens    int
+	m        *managedDaemon
+	ready    chan string
+	done     chan error
+	cancel   context.CancelFunc
+	onReady  []func()
+	readyAt  int
+	pinsRead []string
 }
 
 // newMRRun is the composed daemon's configuration over the rig: the launcher
@@ -765,6 +856,7 @@ func newMRRun(t *testing.T, r *mrRig) *mrRun {
 	x.cfg.stopped = func(s string) { x.mu.Lock(); x.stops = append(x.stops, s); x.mu.Unlock() }
 	x.cfg.composed = func(m *managedDaemon) { x.mu.Lock(); x.m = m; x.mu.Unlock() }
 	x.withHome()
+	x.withControl()
 	return x
 }
 
@@ -782,6 +874,39 @@ func (x *mrRun) withHome() {
 func (x *mrRun) firstSleep() time.Duration {
 	x.t.Helper()
 	return x.clock.next(x.t)
+}
+
+// withControl gives the daemon a desk, the admin socket and the seat gate.
+func (x *mrRun) withControl() {
+	x.admin, x.gate = newMRListener(), &mrGate{}
+	c := &x.cfg
+	c.Desk = clientapi.DeskOptions{Authority: x.r.id.Authority, MapPath: filepath.Join(x.tmp, "desks"), DaemonGID: 4100,
+		SocketPath: filepath.Join(x.tmp, "desk.sock"), DeskGID: 4200}
+	c.AdminSocket = filepath.Join(x.tmp, "admin.sock")
+	c.Seat = &ManagedSeat{Addr: netip.MustParseAddrPort("192.0.2.10:7443"), Origin: "https://seat.example.test"}
+	c.SeatPins, c.RosterAnchor = filepath.Join(x.tmp, "seat-pins"), filepath.Join(x.tmp, "roster-anchor")
+	c.GateDir, c.ControlDir = filepath.Join(x.r.state, SeatGateDirName), filepath.Join(x.r.state, "control")
+	c.HomeName = "fixture home"
+	c.TakeDesk = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, _ clientapi.DeskOptions) (DeskServer, error) {
+		dm, err := clientapi.ParseDeskMap([]byte(mrDeskMap))
+		if err != nil {
+			return nil, err
+		}
+		mo.ResolvePrincipal = func(_ context.Context, c net.Conn) (clientapi.Principal, error) { return c.(mrConn).p, nil }
+		mo.LivenessInterval = time.Hour
+		x.desk = &mrDeskServer{m: dm, h: h, srv: clientapi.NewManagedServer(h, mo), served: make(chan struct{})}
+		return x.desk, nil
+	}
+	c.TakeAdmin = func(string) (net.Listener, error) { return x.admin, nil }
+	c.ReadSeatPins = func(path string) ([]string, error) {
+		x.mu.Lock()
+		x.pinsRead = append(x.pinsRead, path)
+		x.mu.Unlock()
+		return []string{mrSeatPin}, nil
+	}
+	c.ServeGate = x.gate.serve
+	c.AdminPeer = &peercred.Fake{Cred: peercred.Cred{UID: 0}}
+	c.AdminGreet = func(conn net.Conn, b []byte) error { _, err := conn.Write(b); return err }
 }
 
 // launch starts the daemon (the rig's registry is closed first: the daemon
