@@ -145,16 +145,20 @@ func (s *Store) inspectStage(ctx context.Context, raw, last []byte, head assignm
 // staged or in the settlement of its advance, answers Retired and fences the
 // store, as WitnessView does: every later bind answers WitnessFenced, and the
 // caller closes the store (N1 section 2.4).
-func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (rec *AdvanceReceipt, err error) {
+func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*AdvanceReceipt, error) {
 	s.lock()
 	defer s.unlock()
-	// Registered after the unlock, so it runs before it, under the store lock
-	// this call holds: latchRetired takes that lock itself and would deadlock.
-	defer func() {
-		if isReason(err, Retired) {
-			s.latchRetiredLocked()
-		}
-	}()
+	rec, err := s.appendAndAdvanceLocked(ctx, event)
+	if isReason(err, Retired) {
+		// Under the store lock this call holds: latchRetired takes that lock
+		// itself and would deadlock.
+		s.latchRetiredLocked()
+	}
+	return rec, err
+}
+
+// appendAndAdvanceLocked is AppendAndAdvance with the store lock held.
+func (s *Store) appendAndAdvanceLocked(ctx context.Context, event assignment.Event) (*AdvanceReceipt, error) {
 	if s.stopped || s.files == nil {
 		return nil, refuse(Closed, nil)
 	}
@@ -310,14 +314,18 @@ type pendingAdvance struct {
 // the store as it was: still stopped, the stage still on disk for the next
 // process to resume. It applies only to an advance whose record was appended.
 // A retirement the settlement finds fences the store, as in AppendAndAdvance.
-func (s *Store) RetryAdvance(ctx context.Context) (rec *AdvanceReceipt, err error) {
+func (s *Store) RetryAdvance(ctx context.Context) (*AdvanceReceipt, error) {
 	s.lock()
 	defer s.unlock()
-	defer func() {
-		if isReason(err, Retired) {
-			s.latchRetiredLocked()
-		}
-	}()
+	rec, err := s.retryAdvanceLocked(ctx)
+	if isReason(err, Retired) {
+		s.latchRetiredLocked()
+	}
+	return rec, err
+}
+
+// retryAdvanceLocked is RetryAdvance with the store lock held.
+func (s *Store) retryAdvanceLocked(ctx context.Context) (*AdvanceReceipt, error) {
 	if s.files == nil {
 		return nil, refuse(Closed, nil)
 	}
