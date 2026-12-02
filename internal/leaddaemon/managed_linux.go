@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/assignment"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
@@ -20,6 +22,7 @@ import (
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/pidfd"
@@ -27,8 +30,8 @@ import (
 
 // This file is the managed daemon (N6 4.2 and 4.3): RunManaged composes the
 // serve check, the daemon socket, the restart judgement of owed outcomes and
-// the start path up to the drive seam, which stays empty in this build; the
-// launch check loop and the other listeners follow. Only the dev launch build of the command calls it (the release
+// the start path up to the drive seam, which stays empty in this build, and
+// the launch check loop; the other listeners follow. Only the dev launch build of the command calls it (the release
 // build refuses run --managed with managed-not-ready before it reads a file).
 //
 // What it serves. The daemon socket in the runtime folder answers hello and
@@ -44,6 +47,13 @@ import (
 // a unit: the only launcher calls of this composition are the restart
 // judgement's consumed-name queries and the managed reconcile's inspections of
 // open entries.
+
+// The bounds of the launch check loop (N6 4.3).
+const (
+	managedRetryMin     = time.Second
+	managedRetryMax     = 60 * time.Second
+	managedRefreshEvery = 60 * time.Second
+)
 
 // ManagedConfig is what [RunManaged] needs: the daemon's [Config] and the
 // managed values the command computed from the managed configuration and the
@@ -369,6 +379,12 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	go func() {
 		done <- clientapi.Serve(serveCtx, l, &handler{reg: m.reg, version: m.Version, info: info, devLaunch: m.banner.Clone()}, m.Server)
 	}()
+	loopCtx, loopCancel := context.WithCancel(serveCtx)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		m.loop(loopCtx)
+	}()
 
 	var serveErr error
 	select {
@@ -383,6 +399,9 @@ func (m *managedDaemon) run(ctx context.Context) error {
 		done <- err
 	}
 	m.step(StepShutdown)
+	if !m.stopLoop(loopCancel, loopDone) {
+		abandoned = true
+	}
 	serveCancel()
 	if !m.awaitServe(done) {
 		abandoned = true
@@ -391,6 +410,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			m.ShutdownGrace)}
 	} else {
 		m.stopped("socket")
+	}
+	if abandoned && serveErr == nil {
+		serveErr = &StartupError{Step: StepShutdown, Err: fmt.Errorf(
+			"the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
 	}
 	if s := m.cfg.Starts; s != nil {
 		s.bind(nil, managedPlanner{})
@@ -552,6 +575,17 @@ func (m *managedDaemon) reconcile(ctx context.Context) (bool, error) {
 	return completed, nil
 }
 
+// stopLaunch is the controller's managed stop of an exact launch, the record
+// taken from the home client's verified view: no home call, no live read and
+// no admission (N1 2.4). No desk operation calls it in this build;
+// managed-control-ops does.
+func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, error) {
+	if _, err := m.home.StopRecord(key, role.String(), id); err != nil {
+		return leadregistry.Entry{}, err
+	}
+	return m.ctl.StopLaunch(ctx, role, id)
+}
+
 // compose makes the starter and binds it: no desk, admin socket or seat
 // gate is composed yet.
 func (m *managedDaemon) compose(ctx context.Context) {
@@ -569,4 +603,84 @@ func (noDesk) State(deskcontrol.Principal) deskcontrol.State { return deskcontro
 
 func (noDesk) RecheckStart(deskcontrol.Admission) error {
 	return &deskcontrol.RecheckError{Reason: deskcontrol.RecheckWindowClosed}
+}
+
+// stopLoop stops the launch check loop and reports whether it ended within
+// the grace.
+func (m *managedDaemon) stopLoop(cancel context.CancelFunc, done chan struct{}) bool {
+	cancel()
+	t := time.NewTimer(m.ShutdownGrace)
+	defer t.Stop()
+	select {
+	case <-done:
+		m.stopped("loop")
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// loop is the launch check loop (N6 4.3), from Ready until the daemon stops:
+// LaunchCheck, and on a failure a wait on the clock from 1 s doubling to
+// 60 s before the next; on a success Refresh every 60 s, and back to
+// LaunchCheck when a refresh fails (the home connection dropped). Each round
+// first judges the owed outcomes still left. A stop never waits for it.
+func (m *managedDaemon) loop(ctx context.Context) {
+	wait := managedRetryMin
+	last := ""
+	for ctx.Err() == nil {
+		m.judgeRound(ctx)
+		m.trace("launch-check")
+		if err := m.home.LaunchCheck(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if code := homeCode(err); code != last {
+				last = code
+				m.logf("home: the launch check failed (%s); it is tried again, from %s apart up to %s", code, managedRetryMin, managedRetryMax)
+			}
+			if m.Clock.Sleep(ctx, wait) != nil {
+				return
+			}
+			wait = min(wait*2, managedRetryMax)
+			continue
+		}
+		if last != "" || wait == managedRetryMin {
+			m.logf("home: the launch check passed")
+		}
+		last, wait = "", managedRetryMin
+		for {
+			if m.Clock.Sleep(ctx, managedRefreshEvery) != nil {
+				return
+			}
+			m.judgeRound(ctx)
+			if err := m.home.Refresh(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				last = homeCode(err)
+				m.logf("home: the refresh failed (%s); the launch check runs again", last)
+				break
+			}
+		}
+	}
+}
+
+// judgeRound judges the owed outcomes still left.
+func (m *managedDaemon) judgeRound(ctx context.Context) {
+	if !m.judge.left() {
+		return
+	}
+	if err := m.judge.again(ctx); err != nil && ctx.Err() == nil {
+		m.logf("%s", SafeText(err.Error()))
+	}
+}
+
+// homeCode is the home client's refusal word of err, a closed list.
+func homeCode(err error) string {
+	var e *homeclient.Error
+	if errors.As(err, &e) {
+		return SafeText(e.Reason)
+	}
+	return "error"
 }

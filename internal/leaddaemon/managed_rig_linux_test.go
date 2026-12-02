@@ -545,6 +545,165 @@ func (l *mrDLog) String() string {
 	return l.b.String()
 }
 
+// mrSleeper is the daemon's clock: real time, and a Sleep that reports its
+// duration and returns only when the test wakes it (or the context ends), so
+// a test steps the launch check loop round by round.
+type mrSleeper struct {
+	asleep chan time.Duration
+	wake   chan struct{}
+}
+
+func newMRSleeper() *mrSleeper {
+	return &mrSleeper{asleep: make(chan time.Duration, 256), wake: make(chan struct{})}
+}
+
+func (c *mrSleeper) Now() time.Time                         { return time.Now() }
+func (c *mrSleeper) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (c *mrSleeper) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.asleep <- d
+	select {
+	case <-c.wake:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// next waits for the next Sleep and returns its duration.
+func (c *mrSleeper) next(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-c.asleep:
+		return d
+	case <-time.After(30 * time.Second):
+		t.Fatal("the daemon did not sleep")
+		return 0
+	}
+}
+
+// mrHomeGate is a fake home behind the real home gate server: a witness
+// session, a snapshot whose launch log head is the registry's own, the
+// activation it is given, no record to look up, and no bind.
+type mrHomeGate struct {
+	t    *testing.T
+	r    *mrRig
+	srv  *homegate.Server
+	ctx  context.Context
+	mu   sync.Mutex
+	down bool
+	act  homegate.Activation
+	dial chan struct{}
+	n    int
+}
+
+const (
+	mrDaemonUID = 4100
+	mrCgroup    = "/system.slice/ataniqd-fixture.service"
+)
+
+func (r *mrRig) homeGate(t *testing.T, hc homeclient.Config) *mrHomeGate {
+	t.Helper()
+	h := &mrHomeGate{t: t, r: r, act: homegate.Activation{Present: true, Digest: mrHex("44556677")}, dial: make(chan struct{}, 256)}
+	srv, err := homegate.NewServer(homegate.ServerConfig{
+		Peers: &peercred.Fake{Cred: peercred.Cred{UID: mrDaemonUID, Cgroup: mrCgroup}}, Cgroup: mrCgroup,
+		Daemon: homegate.DaemonPin{UID: mrDaemonUID, Authority: r.id.Authority, Incarnation: r.id.Incarnation,
+			Store: launchrec.DaemonStore, PublicKey: hc.Gate.Identity.PublicKey},
+		Ledger: hc.Gate.Home.Ledger, LogID: mrLog, HomeKey: mrHomePub(), HomeSigner: homegate.KeySigner(mrHomeKey()),
+		Backend: h, HandshakeTimeout: 5 * time.Second, FrameTimeout: 5 * time.Second, BindTimeout: 5 * time.Second,
+		KeepaliveEvery: time.Hour, MaxConns: 64,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.srv = srv
+	ctx, cancel := context.WithCancel(context.Background())
+	h.ctx = ctx
+	t.Cleanup(cancel)
+	return h
+}
+
+func (h *mrHomeGate) setDown(down bool) {
+	h.mu.Lock()
+	h.down = down
+	h.mu.Unlock()
+}
+
+func (h *mrHomeGate) setActivation(a homegate.Activation) {
+	h.mu.Lock()
+	h.act = a
+	h.mu.Unlock()
+}
+
+func (h *mrHomeGate) dials() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.n
+}
+
+var errMRHomeDown = errors.New("the fake home is down")
+
+func (h *mrHomeGate) dialHome(context.Context) (net.Conn, error) {
+	h.mu.Lock()
+	h.n++
+	down := h.down
+	h.mu.Unlock()
+	h.dial <- struct{}{}
+	if down {
+		return nil, errMRHomeDown
+	}
+	c, s := net.Pipe()
+	go h.srv.ServeConn(h.ctx, s)
+	return c, nil
+}
+
+func (h *mrHomeGate) session() (string, uint64) {
+	return wire.KeyID(ed25519.NewKeyFromSeed([]byte("managed rig fixture witness.....")).Public().(ed25519.PublicKey)), 7
+}
+
+func (h *mrHomeGate) view(bound bool) homegate.WitnessView {
+	return homegate.WitnessView{State: "active", FreshReceipt: "receipt", SentBoottimeNS: frame.Counter(999_000_000_000),
+		BootID: mrBoot, NonceBound: bound}
+}
+
+// head is the registry's last launch, which the fake's log head always is.
+func (h *mrHomeGate) head() homegate.LaunchHead {
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	if h.r.prev == nil {
+		return homegate.LaunchHead{Sequence: 0, ChainHash: mrHex("ab12cd34")}
+	}
+	return homegate.LaunchHead{Sequence: frame.Counter(h.r.seq), ChainHash: launchrec.ChainHash(h.r.prev)}
+}
+
+func (h *mrHomeGate) Ready(context.Context, homegate.Session) (homegate.ReadyBody, error) {
+	id, fence := h.session()
+	return homegate.ReadyBody{SessionKeyID: id, Fence: frame.Counter(fence), Witness: h.view(false)}, nil
+}
+
+func (h *mrHomeGate) Snapshot(_ context.Context, _ homegate.Session, req homegate.SnapshotRequest) (homegate.SnapshotBody, error) {
+	h.mu.Lock()
+	act := h.act
+	h.mu.Unlock()
+	return homegate.SnapshotBody{Ledger: homegate.LedgerHead{Sequence: 5, Digest: mrHex("9a8b7c6d")},
+		LaunchLog: h.head(), Witness: h.view(req.Nonce != ""), Activation: act}, nil
+}
+
+func (h *mrHomeGate) LookupLaunch(context.Context, homegate.Session, homegate.LookupLaunchRequest) (homegate.LookupLaunchBody, error) {
+	return homegate.LookupLaunchBody{Head: h.head()}, nil
+}
+
+func (h *mrHomeGate) Watch(context.Context, homegate.Session, homegate.WatchRequest) (<-chan homegate.Change, error) {
+	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
+}
+
+func (h *mrHomeGate) BindLaunch(context.Context, homegate.Session, homegate.BindLaunchBody) (homegate.Raw, error) {
+	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
+}
+
 // mrRun is one composed daemon over the rig, every port a fake.
 type mrRun struct {
 	t      *testing.T
@@ -553,6 +712,8 @@ type mrRun struct {
 	log    *mrDLog
 	broker *mrBroker
 	tmp    string
+	clock  *mrSleeper
+	home   *mrHomeGate
 
 	mu      sync.Mutex
 	traces  []string
@@ -564,6 +725,7 @@ type mrRun struct {
 	done    chan error
 	cancel  context.CancelFunc
 	onReady []func()
+	readyAt int
 }
 
 // newMRRun is the composed daemon's configuration over the rig: the launcher
@@ -602,7 +764,24 @@ func newMRRun(t *testing.T, r *mrRig) *mrRun {
 	x.cfg.trace = func(s string) { x.mu.Lock(); x.traces = append(x.traces, s); x.mu.Unlock() }
 	x.cfg.stopped = func(s string) { x.mu.Lock(); x.stops = append(x.stops, s); x.mu.Unlock() }
 	x.cfg.composed = func(m *managedDaemon) { x.mu.Lock(); x.m = m; x.mu.Unlock() }
+	x.withHome()
 	return x
+}
+
+// withHome gives the daemon the fake home and the stepped clock.
+func (x *mrRun) withHome() {
+	x.clock = newMRSleeper()
+	x.cfg.Clock = x.clock
+	x.home = x.r.homeGate(x.t, x.cfg.Home)
+	x.cfg.Home.Dial = x.home.dialHome
+	x.onReady = append(x.onReady, func() { x.readyAt = x.home.dials() })
+}
+
+// firstSleep waits until the launch check loop's first round has ended in a
+// wait, so that nothing else runs in the daemon.
+func (x *mrRun) firstSleep() time.Duration {
+	x.t.Helper()
+	return x.clock.next(x.t)
 }
 
 // launch starts the daemon (the rig's registry is closed first: the daemon
