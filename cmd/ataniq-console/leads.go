@@ -112,6 +112,9 @@ func (a *leadsAdapter) List() (leadctl.Listing, error) {
 		return leadctl.Listing{}, errNoReceipt
 	}
 	out := leadctl.Listing{MaxRunning: l.MaxRunning, Running: l.Running, LeftOut: l.LeftOut}
+	if d := l.DevBand; d != nil {
+		out.DevBand = consoleBand(d.Words, d.NotAfter)
+	}
 	for _, r := range l.Leads {
 		lead := leadctl.Lead{
 			Actions: rowActions(r, a.scratchWriter),
@@ -368,7 +371,14 @@ func terminalAttachConfig(cfg config, req terminalconsole.AttachRequest, leads v
 		ac.tickets = newViewerTickets(leads, req.Role, req.Epoch, req.Folder, req.TicketFile)
 		ac.expectLead, ac.expectEpoch = req.Role, req.Epoch
 	}
-	return config{attach: ac, options: cfg.options}, nil
+	// The attach console shows the dev launch band of the view it came from.
+	options := cfg.options
+	options.DevBand = nil
+	if req.DevBand != nil {
+		b := *req.DevBand
+		options.DevBand = &b
+	}
+	return config{attach: ac, options: options}, nil
 }
 
 // errWriterOff is what a writer attach says when the console was not started
@@ -413,6 +423,8 @@ func (l daemonLoop) loop() int {
 		m := l.rig.model()
 		err := l.run(m, open)
 		req, attach := m.Attach()
+		// The next console starts with the band of the one that ended.
+		l.rig.band = m.DevBand()
 		m.Close()
 		if err != nil {
 			fmt.Fprintln(l.errout, "console:", err)
