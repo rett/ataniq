@@ -22,6 +22,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/unitid"
 )
 
 // The waiver-uses record of a dev launch build (dev launch note 5.2): a
@@ -117,7 +118,10 @@ type usesSeen struct {
 }
 
 // usesDecision is the card of the decision a lead's start carries: the launch
-// record has the card's identity, hash and time, not the seat key.
+// record has the card's identity, hash and time, not the seat key that note 5.2
+// asks for. The hash binds the card the seat signed, and the seat's journal
+// names its key; a seat key ID here would be the daemon's word, which the home
+// copies unchecked.
 type usesDecision struct {
 	CardID     string `json:"card_id"`
 	CardSHA256 string `json:"card_sha256"`
@@ -231,7 +235,7 @@ func decodeUses(line []byte) (usesRecord, error) {
 	}
 	r := newUsesRecord(kind)
 	if r == nil {
-		return nil, fmt.Errorf("the kind %q is not a kind of line", kind)
+		return nil, errors.New("the line has an unknown kind")
 	}
 	if err := frame.Unmarshal(line, r, maxUsesLine); err != nil {
 		return nil, errors.New("the line is not the canonical form of a " + kind + " line")
@@ -253,6 +257,14 @@ type usesRefusedKey struct {
 	op     string
 	launch launchRef
 	code   string
+}
+
+// usesStopKey is what the store deduplicates a stop line by: a signal to a unit
+// of a launch, by the party that asked.
+type usesStopKey struct {
+	launch       launchRef
+	unit, signal string
+	askedBy      string
 }
 
 // usesSeenInfo is what the replay keeps of a waiver-seen line.
@@ -281,6 +293,10 @@ type usesState struct {
 	newest  string
 	expired map[string]bool
 	refused map[usesRefusedKey]bool
+	// stops are the stop lines the file holds, one entry for each key: the
+	// store writes no second line of a key, and a file that holds repeats
+	// (written before the store knew this key) replays all the same.
+	stops map[usesStopKey]bool
 }
 
 func newUsesState(header []byte) (*usesState, error) {
@@ -293,7 +309,7 @@ func newUsesState(header []byte) (*usesState, error) {
 	}
 	return &usesState{
 		headHash: headerHash(header), seen: map[string]*usesSeenInfo{}, expired: map[string]bool{},
-		refused: map[usesRefusedKey]bool{},
+		refused: map[usesRefusedKey]bool{}, stops: map[usesStopKey]bool{},
 	}, nil
 }
 
@@ -358,11 +374,16 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 			}
 		}, nil
 	case *usesStart:
+		role, roleErr := unitid.ClassifyRole(r.Role)
 		switch {
 		case !validLaunchRef(r.Launch) || r.Project == "" || r.Role == "" || len(r.Units) != 2 || r.Units[0] == "" || r.Units[1] == "":
 			return nil, errors.New("a start line names no launch")
 		case !isLowerHex(r.WaiverSHA256, 64) || s.seen[r.WaiverSHA256] == nil:
 			return nil, errors.New("a start line names a waiver that was not seen")
+		case roleErr != nil || (role != unitid.RoleLead && role != unitid.RoleCoordinator):
+			return nil, errors.New("a start line's role is not a lead or a coordinator")
+		case role == unitid.RoleLead && r.Decision == nil:
+			return nil, errors.New("a lead's start line has no decision")
 		case r.Decision != nil && !validDecision(*r.Decision):
 			return nil, errors.New("a start line's decision is not a card")
 		case !isLowerHex(r.Builds.Ataniqd, 64) || !isLowerHex(r.Builds.Holder, 64):
@@ -379,6 +400,8 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 		case r.AskedBy != usesAskedByDaemon:
 			return nil, errors.New("a stop line's asked_by is not a party that asks")
 		}
+		key := usesStopKey{r.Launch, r.Unit, r.Signal, r.AskedBy}
+		return func() { s.stops[key] = true }, nil
 	case *usesRefused:
 		switch {
 		case r.Op != usesOpStartHolder && r.Op != usesOpStartWork:
@@ -832,7 +855,11 @@ func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activatio
 //     instance and boot: anything else appends nothing) and only when no
 //     refused line of the file has the same (op, launch, code), so a daemon
 //     cannot grow root's file by repeating or alternating refusals;
-//   - a stop line for an accepted signal.
+//   - a stop line for an accepted signal, only when no stop line of the file
+//     has the same (launch, unit, signal, party that asked): at most one per
+//     launch, unit, signal and party, so a daemon cannot grow root's file by
+//     repeating a signal to a unit that outlives it (a launch is bound to one
+//     boot, so the bound is per boot too).
 //
 // Nothing else appends. A stop is never refused, delayed or changed by the
 // store: a failed append marks the store failed (later starts are refused) and
@@ -901,16 +928,24 @@ func (u *usesStore) refused(rc *reqCtx, op, line string, ref *Refusal) {
 	u.append(&usesRefused{Op: op, Launch: launch, Code: ref.Code, Detail: ref.Detail})
 }
 
-// stopped appends the stop line of an accepted signal. The broker's only
-// caller is the daemon: the control journal says whether a card, a brake or
-// root's admin socket asked.
+// stopped appends the stop line of an accepted signal, once per launch, unit,
+// signal and party that asked: a later signal of the same key is delivered and
+// answered as ever and writes nothing, so a daemon that keeps signalling a unit
+// that outlives it cannot grow root's file. The broker's only caller is the
+// daemon: the control journal says whether a card, a brake or root's admin
+// socket asked. Note 5.2 asks the line for who asked (card, brake, expiry,
+// admin), which the broker's signal request does not say, so asked_by is
+// "daemon"; devlaunch-expiry writes "expiry" for the launcher's own stops.
 func (u *usesStore) stopped(rc *reqCtx, req *brokerwire.SignalRequest) {
 	v, bad := rc.verifyStop(req.Line)
 	if bad != nil {
 		return
 	}
-	u.append(&usesStop{Launch: launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Unit: req.Name,
-		Signal: req.Signal, AskedBy: usesAskedByDaemon})
+	launch := launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}
+	if u.st.stops[usesStopKey{launch, req.Name, req.Signal, usesAskedByDaemon}] {
+		return
+	}
+	u.append(&usesStop{Launch: launch, Unit: req.Name, Signal: req.Signal, AskedBy: usesAskedByDaemon})
 }
 
 // usesBootID reads the current boot for the printer. Only a test of this

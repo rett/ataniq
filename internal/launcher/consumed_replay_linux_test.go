@@ -1,8 +1,11 @@
 package launcher
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"ataniq/internal/launcher/brokerwire"
 )
 
 func TestConsumedReplayRules(t *testing.T) {
@@ -75,4 +78,44 @@ func TestConsumedReplayRules(t *testing.T) {
 	if _, err := replay([]byte(h)); err == nil {
 		t.Error("a file without a final LF")
 	}
+}
+
+// A line whose kind is not of the table puts none of the kind's text in an
+// error: the reason of a degraded record is the detail of a record-rollback
+// refusal, which the daemon reads.
+func TestConsumedUnknownKindNamesNoText(t *testing.T) {
+	spoil := func(t *testing.T, path string) {
+		t.Helper()
+		b := readFile(t, path)
+		bad := strings.Replace(b, `"kind":"send"`, `"kind":"held-text-7f3a91"`, 1)
+		if bad == b {
+			t.Fatal("the record holds no send line")
+		}
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("the store", func(t *testing.T) {
+		tr := newTree(t)
+		c := tr.storeOf(newClock())
+		leadLaunch(t, c, 1, intentOf('a'), bootA)
+		c.Close()
+		spoil(t, tr.recordPath())
+		c = tr.storeOf(newClock())
+		if !c.degraded || !strings.Contains(c.why, "line 3") || strings.Contains(c.why, "held") {
+			t.Errorf("degraded %v, why %q, want it to name line 3 and not the kind", c.degraded, c.why)
+		}
+	})
+	t.Run("the refusal", func(t *testing.T) {
+		rg := newRig(t)
+		rg.startLead(1, 'a')
+		rg.srv.Close()
+		spoil(t, rg.tree.recordPath())
+		rg.start()
+		line, _ := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+		_, ref := rg.startHolder(line)
+		if ref == nil || ref.Code != brokerwire.CodeRecordRollback || strings.Contains(ref.Detail, "held") {
+			t.Errorf("refusal %+v, want record-rollback without the kind", ref)
+		}
+	})
 }

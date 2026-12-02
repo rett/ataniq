@@ -162,8 +162,14 @@
 // five kinds: waiver-seen (once per waiver digest: its epoch, not_after and
 // absent checks), start (the launch, project, role, both unit names, the
 // waiver, the decision's card, the two build hashes the waiver names and
-// release "dev-local" while the waiver lists g12-go), stop (a signal the broker
-// delivered; asked_by is "daemon", the only party that reaches the broker),
+// release "dev-local" while the waiver lists g12-go; a lead's start line
+// always carries its decision, a coordinator's may, and a record that holds a
+// start line of any other role, or a lead's without its decision, is not
+// trusted), stop (a signal the broker
+// delivered, at most one line per launch, unit, signal and party that asked,
+// so a daemon cannot grow the file by repeating a signal to a unit that
+// outlives it, and a file that already holds repeats is still trusted;
+// asked_by is "daemon", the only party that reaches the broker),
 // refused (a refused start-holder or start-workload of a launch the home
 // signed: at most one line per operation, launch and code, so a daemon cannot
 // grow the file by repeating refusals) and expired (the newest waiver's time
@@ -171,6 +177,19 @@
 // not trusted). Times are not required to rise: a refused or stop line is
 // written whatever the clock says, and the clock-back rule compares a start
 // with the highest time of the file.
+//
+// Dev launch note 5.2 asks the start line for the seat key ID of the decision
+// and the stop line for who asked (card, brake, expiry, admin). The launcher
+// sees neither, so the record holds neither. The signed launch record carries
+// the card's ID, hash and time and no seat key: a start line has card_id,
+// card_sha256 and decided_at, where the hash binds the card the seat signed and
+// the seat's journal names its key. The broker's signal request says nothing of
+// why: a stop line says asked_by "daemon", and the daemon's control journal says
+// whether a card, a brake or root's admin socket asked (devlaunch-expiry writes
+// "expiry" for the launcher's own stops). Either member would first need the
+// signed launch record or the broker's request to carry it, and would still be
+// the daemon's word, which the launcher copies and cannot check. The owner
+// rules on 5.2.
 //
 // A start line, and the waiver's when it is new, is synced and anchored before
 // the activation epoch and the consumed line of the launch are written, so no

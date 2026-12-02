@@ -1153,3 +1153,260 @@ func init() {
 		}
 	})
 }
+
+// A start line written by hand, as a damaged or edited file would hold it: the
+// base members are set here and the line is appended to the file with the
+// anchor left where it was.
+func handStart(role string, d *usesDecision) *usesStart {
+	unit := "ataniq-m2-" + hexOf('b', 32)
+	return &usesStart{Launch: launchRef{Intent: hexOf('a', 32), RoleEpoch: 1}, Project: "p", Role: role,
+		Units: []string{unit + "-holder.service", unit + "-workload.service"}, WaiverSHA256: hexOf('1', 64), Decision: d,
+		Builds: usesBuilds{Ataniqd: hexOf('6', 64), Holder: hexOf('7', 64)}, Release: usesReleaseGo}
+}
+
+// validCard is the decision of a lead's start line.
+func validCard() *usesDecision {
+	return &usesDecision{CardID: "cc-20261128-0001", CardSHA256: hexOf('5', 64), DecidedAt: "2026-11-28T10:45:01Z"}
+}
+
+func (tr *tree) appendHand(r *usesStart) {
+	tr.t.Helper()
+	lines := tr.usesLines()
+	r.Seq, r.PrevHash, r.Kind = uint64(len(lines)), chainOf(lines[len(lines)-1]), usesKindStart
+	r.At, r.BootID = usesT0.Format(usesTimeLayout), bootA
+	b, err := encodeUses(r)
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	f, err := os.OpenFile(tr.usesPath(), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(b); err != nil {
+		tr.t.Fatal(err)
+	}
+}
+
+func init() {
+	// A lead's start line always has its decision, as the launch record's
+	// codec and its verifier ask, and its role is a lead's or a coordinator's:
+	// a file that holds one without is not trusted, and its one-ahead line is
+	// not taken as the head.
+	addCase("waiver-uses", "LeadStartNeedsDecision", func(t *testing.T) {
+		// handed is a rig whose file holds the header, a waiver-seen line and
+		// a start line of the role that the anchor does not cover.
+		handed := func(t *testing.T, role string, d *usesDecision) (rg *rig, anchor, file string) {
+			rg = newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(seenLine(1))
+			rg.srv.Close()
+			anchor = readFile(t, rg.tree.usesAnchorPath())
+			rg.tree.appendHand(handStart(role, d))
+			return rg, anchor, readFile(t, rg.tree.usesPath())
+		}
+		// refused requires the store to be degraded at line 3, with both files
+		// as they were, and no start, no print and no text of the role.
+		refused := func(t *testing.T, rg *rig, anchor, file string, absent ...string) {
+			t.Helper()
+			u := rg.restartAt(usesT0)
+			if !u.degraded || !strings.Contains(u.why, "line 3") {
+				t.Fatalf("degraded %v, why %q, want it to name line 3", u.degraded, u.why)
+			}
+			for _, s := range absent {
+				if strings.Contains(u.why, s) {
+					t.Errorf("why %q holds %q", u.why, s)
+				}
+			}
+			if got := readFile(t, rg.tree.usesAnchorPath()); got != anchor {
+				t.Errorf("the anchor changed to %q", got)
+			}
+			if got := readFile(t, rg.tree.usesPath()); got != file {
+				t.Error("the file changed")
+			}
+			line, rec := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+			rg.refusedHolder(line, rec, brokerwire.CodeRecordRollback, "waiver-uses record: ")
+			old := usesBootID
+			usesBootID = func() (string, error) { return bootA, nil }
+			defer func() { usesBootID = old }()
+			var b bytes.Buffer
+			if err := PrintWaiverUses(rg.tree.root, rg.tree.lay, &b); err == nil || !strings.Contains(err.Error(), "line 3") {
+				t.Errorf("the printer: %v", err)
+			}
+		}
+		repaired := func(t *testing.T, rg *rig) {
+			t.Helper()
+			u := rg.restartAt(usesT0)
+			if u.degraded {
+				t.Fatalf("degraded: %s", u.why)
+			}
+			lines := rg.tree.usesLines()
+			if len(lines) != 3 || rg.tree.usesAnchor() != (anchorFile{BootID: bootA, Hash: chainOf(lines[2]), Seq: 2}) {
+				t.Errorf("anchor %+v after %d lines", rg.tree.usesAnchor(), len(lines))
+			}
+		}
+		t.Run("a lead with no decision is not repaired", func(t *testing.T) {
+			rg, anchor, file := handed(t, "p/lead", nil)
+			refused(t, rg, anchor, file)
+		})
+		t.Run("a coordinator with no decision is repaired", func(t *testing.T) {
+			rg, _, _ := handed(t, "p/coord/f", nil)
+			repaired(t, rg)
+		})
+		t.Run("a lead with its decision is repaired", func(t *testing.T) {
+			rg, _, _ := handed(t, "p/lead", validCard())
+			repaired(t, rg)
+		})
+		for _, role := range []string{"supervisor", "p", "P/lead", "p/lead/x"} {
+			t.Run("the role "+role+" is not a lead or a coordinator", func(t *testing.T) {
+				rg, anchor, file := handed(t, role, validCard())
+				refused(t, rg, anchor, file, "supervisor", "P/lead")
+			})
+		}
+		t.Run("append refuses it too", func(t *testing.T) {
+			rg := newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(seenLine(1))
+			anchor, file := readFile(t, rg.tree.usesAnchorPath()), readFile(t, rg.tree.usesPath())
+			if err := rg.srv.uses.append(handStart("p/lead", nil)); err == nil {
+				t.Error("a lead's start line with no decision was appended")
+			}
+			if readFile(t, rg.tree.usesAnchorPath()) != anchor || readFile(t, rg.tree.usesPath()) != file {
+				t.Error("a refused line changed a file")
+			}
+			if u := rg.srv.uses; u.degraded || u.failed != nil || u.full {
+				t.Errorf("degraded %v, failed %v, full %v", u.degraded, u.failed, u.full)
+			}
+		})
+	})
+}
+
+func init() {
+	// A line whose kind is not of the table puts none of the kind's text in an
+	// error: the reason of a degraded store reaches the daemon in the detail of
+	// every refused start, and the printer's error reaches root's terminal.
+	addCase("waiver-uses", "UnknownKindNamesNoText", func(t *testing.T) {
+		old := usesBootID
+		usesBootID = func() (string, error) { return bootA, nil }
+		t.Cleanup(func() { usesBootID = old })
+		for name, c := range map[string]struct{ kind, absent string }{
+			"a plain kind":   {`"held-text-7f3a91"`, "held"},
+			"a long kind":    {`"` + strings.Repeat("x", 2000) + `"`, "xxxxxxxx"},
+			"an escaped one": {`"held\"text\\7f3a"`, "held"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				rg := newRig(t)
+				rg.srv.Close()
+				header := rg.tree.usesLines()[0]
+				if err := os.WriteFile(rg.tree.usesPath(), []byte(header+"\n"+`{"kind":`+c.kind+"}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				file := readFile(t, rg.tree.usesPath())
+				u := rg.restartAt(usesT0)
+				if !u.degraded || !strings.Contains(u.why, "line 2") || strings.Contains(u.why, c.absent) {
+					t.Fatalf("degraded %v, why %q, want it to name line 2 and not %q", u.degraded, u.why, c.absent)
+				}
+				line, _ := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+				_, ref := rg.startHolder(line)
+				if ref == nil || ref.Code != brokerwire.CodeRecordRollback || strings.Contains(ref.Detail, c.absent) {
+					t.Errorf("refusal %+v, want record-rollback without %q", ref, c.absent)
+				}
+				var b bytes.Buffer
+				if err := PrintWaiverUses(rg.tree.root, rg.tree.lay, &b); err == nil || strings.Contains(err.Error(), c.absent) {
+					t.Errorf("the printer's error is %v", err)
+				}
+				if got := readFile(t, rg.tree.usesPath()); got != file {
+					t.Error("the file changed")
+				}
+			})
+		}
+		// A known kind with an unknown member is the canonical form's error,
+		// which names the kind of the table and none of the member's text.
+		_, err := decodeUses([]byte(`{"kind":"stop","note":"held-text-7f3a91"}`))
+		if err == nil || strings.Contains(err.Error(), "held") {
+			t.Errorf("an unknown member: %v", err)
+		}
+	})
+}
+
+func init() {
+	// One stop line per launch, unit, signal and party that asked: a daemon
+	// that keeps signalling a unit that outlives it grows no file. The signal
+	// is delivered and answered as ever; only the line is not written again.
+	addCase("waiver-uses", "StopsBounded", func(t *testing.T) {
+		stops := func(rg *rig) int {
+			n := 0
+			for _, r := range rg.tree.usesRecords() {
+				if _, ok := r.(*usesStop); ok {
+					n++
+				}
+			}
+			return n
+		}
+		rg := newRig(t)
+		// Both holders outlive SIGTERM and SIGKILL, so every signal is
+		// accepted again.
+		_, lrec := testRecord(t, recOpts{epoch: 1, intent: 'a', act: rg.actSpec})
+		_, crec := testRecord(t, recOpts{role: "p/coord/f", intent: 'c', parent: leadParent(), noDecide: true, act: rg.actSpec})
+		for _, unit := range []string{lrec.Unit.Name, crec.Unit.Name} {
+			rg.fake.SetProcs(unit, leadunit.ProcScript{Behavior: leadunit.SurviveKill})
+		}
+		l := rg.startLead(1, 'a')
+		c := rg.startCoord(l)
+		send := func(target started, sig string, times int) {
+			t.Helper()
+			for range times {
+				ok, ref := rg.signal(target.line, target.holder, sig, target.state)
+				rg.mustOK(ok, ref)
+			}
+		}
+		round := func(stage string, want ...int) {
+			t.Helper()
+			before := rg.signals()
+			send(l, "SIGTERM", 3)
+			if got := stops(rg); got != want[0] {
+				t.Errorf("%s: three SIGTERM leave %d stop lines, want %d", stage, got, want[0])
+			}
+			send(l, "SIGKILL", 2)
+			if got := stops(rg); got != want[1] {
+				t.Errorf("%s: two SIGKILL leave %d stop lines, want %d", stage, got, want[1])
+			}
+			send(c, "SIGTERM", 1)
+			if got := stops(rg); got != want[2] {
+				t.Errorf("%s: the coordinator's SIGTERM leaves %d stop lines, want %d", stage, got, want[2])
+			}
+			if got := rg.signals() - before; got != 6 {
+				t.Errorf("%s: %d signals were delivered, want 6", stage, got)
+			}
+		}
+		round("first", 1, 2, 3)
+		// A restart replays the set: the same signals write nothing.
+		rg.start()
+		round("after a restart", 3, 3, 3)
+		// The three lines are the three keys.
+		var got []string
+		for _, r := range rg.tree.usesRecords() {
+			if s, ok := r.(*usesStop); ok {
+				got = append(got, s.Unit+" "+s.Signal)
+			}
+		}
+		if want := []string{l.holder + " SIGTERM", l.holder + " SIGKILL", c.holder + " SIGTERM"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("stop lines %q, want %q", got, want)
+		}
+
+		// A file written before the bound may hold repeats: it replays as
+		// trusted, and takes a start.
+		t.Run("repeats written before replay", func(t *testing.T) {
+			rg := newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(stopLine(), stopLine())
+			if u := rg.restartAt(usesT0); u.degraded {
+				t.Fatalf("degraded: %s", u.why)
+			}
+			rg.startLead(1, 'a')
+			if got := rg.tree.usesKinds(); got != "stop,stop,waiver-seen,start" {
+				t.Errorf("kinds %s", got)
+			}
+		})
+	})
+}
