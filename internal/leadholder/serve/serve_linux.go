@@ -110,6 +110,28 @@
 // output lock or its input lock (Input, Paste, Resize, Screen, Counters,
 // SubscribeScreen) is called with mu held.
 //
+// # Start status
+//
+// A server with a [LaunchAuth] has a start status ([wire.StartStatus]) from
+// New on, at the phase waiting, and every authenticated status answer carries
+// a copy of it as the "start" member; a server without one has none, and
+// SetStart refuses there. The holder's command moves it with [Server.SetStart],
+// which allows only the steps of [wire.StartStepAllowed]: a phase is never
+// skipped, repeated or taken back, and nothing follows released or refused.
+// Nothing in this package reads the phase to decide anything. Two optional
+// callbacks of Config tell the command what the control socket saw.
+// DaemonProven is called once per kind in the server's life: ProvenProof at the
+// first verified proof, ProvenAgreement after the first agreed spec's ok answer
+// was written in full; a refused proof, a refused spec and a failed write tell
+// nothing. StatusServed is called after each ok status answer of an
+// authenticated daemon was written in full, with the phase that answer carried
+// (and not for a refusal, another operation or a write that failed). All three
+// run on the connection's goroutine, after the write, with no lock of the
+// server held and the connection's control slot held, so a callback returns
+// quickly and may call SetStart. The status callback is the holder's only
+// evidence of the write: it says nothing about whether the daemon read the
+// answer. No secret, nonce or MAC reaches a callback.
+//
 // # Injection
 //
 // The control socket's inject operation is the only way to the injection, and
@@ -264,6 +286,23 @@ type Config struct {
 	// Epoch or Lead.
 	LaunchAuth *LaunchAuth
 
+	// DaemonProven, when set, is told when the daemon is proven on the control
+	// socket: ProvenProof at the first verified proof, ProvenAgreement after the
+	// first spec this holder agreed to was answered ok in full. Each kind is
+	// told at most once in the server's life, from the connection's goroutine,
+	// with no lock of the server held and the connection's control slot held:
+	// it must return quickly, and may call SetStart. It carries a kind and
+	// nothing else. New refuses it without a LaunchAuth.
+	DaemonProven func(kind ProvenKind)
+	// StatusServed, when set, is told after every ok status answer of an
+	// authenticated daemon was written in full, with the phase the written
+	// answer carried. It is the holder's only evidence of the write and says
+	// nothing about whether the daemon read it. It is not called for a write
+	// that failed, a refusal, another operation or an unauthenticated peer. It
+	// runs as DaemonProven does, and may call SetStart. New refuses it without
+	// a LaunchAuth.
+	StatusServed func(phase wire.StartPhase)
+
 	// holderHello supplies the compiled build, packs and capabilities.
 	// Tests can substitute a different build or protocol range.
 	holderHello func() (wire.ControlHello, error)
@@ -396,6 +435,13 @@ type Server struct {
 	// inj is the injection's own state (inject_off_linux.go, inject_canary_linux.go).
 	inj injectState
 
+	// start is the start status of a holder with a LaunchAuth, under mu; the
+	// zero value of a server without one is never read. The two Onces make
+	// each kind of Config.DaemonProven fire once.
+	start           wire.StartStatus
+	provenProofOnce sync.Once
+	provenAgreeOnce sync.Once
+
 	// The emulator state the clients were told of.
 	lastModes    sessionpane.ModeSet
 	modesPayload []byte
@@ -501,6 +547,9 @@ func New(cfg Config) (*Server, error) {
 		_ = unix.Unlinkat(dirfd, AttachSocket, 0)
 		unix.Close(dirfd)
 		return nil, err
+	}
+	if cfg.LaunchAuth != nil {
+		s.start = wire.StartStatus{Phase: wire.StartWaiting}
 	}
 	s.facts, s.exitStatus = wireFacts(cfg.Session.Facts())
 	unsub, err := cfg.Session.SubscribeScreen(func(p *sessionpane.Pane, _ uint64) { s.pane = p }, s.onChunk)
