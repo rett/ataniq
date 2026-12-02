@@ -232,7 +232,7 @@ func decodeUses(line []byte) (usesRecord, error) {
 	}
 	r := newUsesRecord(kind)
 	if r == nil {
-		return nil, fmt.Errorf("the kind %q is not a kind of line", kind)
+		return nil, errors.New("the line has an unknown kind")
 	}
 	if err := frame.Unmarshal(line, r, maxUsesLine); err != nil {
 		return nil, errors.New("the line is not the canonical form of a " + kind + " line")

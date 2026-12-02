@@ -1280,3 +1280,51 @@ func init() {
 		})
 	})
 }
+
+func init() {
+	// A line whose kind is not of the table puts none of the kind's text in an
+	// error: the reason of a degraded store reaches the daemon in the detail of
+	// every refused start, and the printer's error reaches root's terminal.
+	addCase("waiver-uses", "UnknownKindNamesNoText", func(t *testing.T) {
+		old := usesBootID
+		usesBootID = func() (string, error) { return bootA, nil }
+		t.Cleanup(func() { usesBootID = old })
+		for name, c := range map[string]struct{ kind, absent string }{
+			"a plain kind":   {`"held-text-7f3a91"`, "held"},
+			"a long kind":    {`"` + strings.Repeat("x", 2000) + `"`, "xxxxxxxx"},
+			"an escaped one": {`"held\"text\\7f3a"`, "held"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				rg := newRig(t)
+				rg.srv.Close()
+				header := rg.tree.usesLines()[0]
+				if err := os.WriteFile(rg.tree.usesPath(), []byte(header+"\n"+`{"kind":`+c.kind+"}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				file := readFile(t, rg.tree.usesPath())
+				u := rg.restartAt(usesT0)
+				if !u.degraded || !strings.Contains(u.why, "line 2") || strings.Contains(u.why, c.absent) {
+					t.Fatalf("degraded %v, why %q, want it to name line 2 and not %q", u.degraded, u.why, c.absent)
+				}
+				line, _ := testRecord(t, recOpts{epoch: 2, intent: 'b'})
+				_, ref := rg.startHolder(line)
+				if ref == nil || ref.Code != brokerwire.CodeRecordRollback || strings.Contains(ref.Detail, c.absent) {
+					t.Errorf("refusal %+v, want record-rollback without %q", ref, c.absent)
+				}
+				var b bytes.Buffer
+				if err := PrintWaiverUses(rg.tree.root, rg.tree.lay, &b); err == nil || strings.Contains(err.Error(), c.absent) {
+					t.Errorf("the printer's error is %v", err)
+				}
+				if got := readFile(t, rg.tree.usesPath()); got != file {
+					t.Error("the file changed")
+				}
+			})
+		}
+		// A known kind with an unknown member is the canonical form's error,
+		// which names the kind of the table and none of the member's text.
+		_, err := decodeUses([]byte(`{"kind":"stop","note":"held-text-7f3a91"}`))
+		if err == nil || strings.Contains(err.Error(), "held") {
+			t.Errorf("an unknown member: %v", err)
+		}
+	})
+}
