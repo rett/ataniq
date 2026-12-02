@@ -57,7 +57,8 @@ func init() {
 	addCase("policy", "PtyMasterHandedNonBlocking", func(t *testing.T) {
 		rg := newRig(t, contraryPTY())
 		var input *os.File
-		var nonblock, seen bool
+		var master unix.Stat_t
+		var seen bool
 		rg.units.onStart = func(spec leadunit.Spec) {
 			if seen {
 				return
@@ -68,28 +69,41 @@ func init() {
 				return
 			}
 			input = spec.Stdio.Input
-			nonblock = nonblockOf(t, input)
+			if err := unix.Fstat(int(rg.ptys[0][0].Fd()), &master); err != nil {
+				t.Error(err)
+			}
+			var in unix.Stat_t
+			if err := unix.Fstat(int(input.Fd()), &in); err != nil || (in.Dev == master.Dev && in.Ino == master.Ino) {
+				t.Errorf("the holder's standard input is the master (%v)", err)
+			}
 		}
 		l := rg.startLead(1, 'a')
 		if len(rg.ptys) != 1 {
 			t.Fatalf("%d pseudo-terminals", len(rg.ptys))
 		}
-		master, slave := rg.ptys[0][0], rg.ptys[0][1]
+		orig, slave := rg.ptys[0][0], rg.ptys[0][1]
 		if input == nil {
 			t.Fatal("no start saw a standard input")
 		}
-		if input == master {
-			t.Error("the holder got the master Config.PTY returned, not a duplicate")
+		// The master reached the holder in the handoff, non-blocking after Fd.
+		msgs := rg.holder(0).wait(t)
+		if len(msgs) != 1 || msgs[0].fds != 1 {
+			t.Fatalf("the holder received %d messages, want the handoff with the master", len(msgs))
 		}
-		if !nonblock {
+		if msgs[0].dev != master.Dev || msgs[0].ino != master.Ino {
+			t.Error("the descriptor of the handoff is not the master")
+		}
+		if !msgs[0].nonblock {
 			t.Error("the handed master is blocking after Fd")
 		}
 		if !isClosed(input) {
-			t.Error("the handed master is still open after the start")
+			t.Error("the holder's end is still open after the start")
 		}
-		if !isClosed(master) {
+		if !isClosed(orig) {
 			t.Error("the master is still open after the start")
 		}
+		// The launcher's duplicate is closed too: no copy of the master is left.
+		noMaster(t, slave)
 		if rg.srv.slaves[l.holder] != slave {
 			t.Error("the slave the rig made is not held")
 		}

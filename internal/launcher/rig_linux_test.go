@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -69,7 +70,10 @@ func (g *goStore) Remove(name string) error {
 // launcher has done at the moment a call is made.
 type hookUnits struct {
 	*leadunit.Fake
+	// holder is the rig's fake holder, called before onStart.
+	holder    func(leadunit.Spec)
 	onStart   func(leadunit.Spec)
+	onSignal  func(unit string)
 	onInspect func(unit string)
 	// tweak changes every State an inspection returns, so that a test can show
 	// the launcher a unit that is not the unit of the launch.
@@ -81,6 +85,9 @@ type hookUnits struct {
 }
 
 func (h *hookUnits) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
+	if h.holder != nil {
+		h.holder(spec)
+	}
 	if h.onStart != nil {
 		h.onStart(spec)
 	}
@@ -89,6 +96,13 @@ func (h *hookUnits) Start(ctx context.Context, spec leadunit.Spec) (leadunit.Sta
 		h.tweakStart(&st)
 	}
 	return st, err
+}
+
+func (h *hookUnits) Signal(ctx context.Context, st leadunit.State, sig syscall.Signal) error {
+	if h.onSignal != nil {
+		h.onSignal(st.Unit)
+	}
+	return h.Fake.Signal(ctx, st, sig)
 }
 
 func (h *hookUnits) Inspect(ctx context.Context, unit string) (leadunit.State, error) {
@@ -127,6 +141,10 @@ type rig struct {
 	actSpec actSpec
 	// failRemove is the go-file store's failRemove (see goStore).
 	failRemove func(name string) error
+	// holders are the fake holders of the starts, and play what the next one
+	// does (nil: it says it is ready and reads the handoff).
+	holders []*fakeHolder
+	play    *holderPlay
 }
 
 type rigOption func(*rig)
@@ -162,6 +180,8 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		rg.chowns = append(rg.chowns, chownCall{name: f.Name(), uid: uid, gid: gid})
 		return nil
 	}
+	rg.units.holder = rg.fakeHolderStart
+	t.Cleanup(rg.waitHolders)
 	rg.cfg.PTY = func() (*os.File, *os.File, error) {
 		r, w, err := os.Pipe()
 		if err != nil {

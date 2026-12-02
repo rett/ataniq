@@ -43,16 +43,34 @@
 // unbound.
 //
 // The pseudo-terminal of a launch is opened at start-holder: the launcher
-// gives the slave to the workload's user and keeps it until start-workload,
-// and hands the master to the holder's unit. It hands the master non-blocking
-// and the slave blocking, each through a duplicate it wraps after setting the
-// mode, so that no Fd call, which os/exec makes for every file it hands down,
-// changes it. What the system manager does to the mode of a standard input
-// descriptor is still to verify (devlaunch-unit-proof), so the holder must
-// not rely on the mode it inherits.
+// gives the slave to the workload's user and keeps it until start-workload.
+// The holder's standard input is one end of a SOCK_SEQPACKET socket pair
+// (internal/launchhandoff) that the launcher makes; it keeps the other end.
+// The master reaches the holder in the handoff message, non-blocking, only
+// after the holder said it is ready (below). The slave is handed blocking.
+// Each goes through a duplicate the launcher wraps after setting the mode, so
+// that no Fd call, which os/exec makes for every file it hands down, changes
+// it. The holder still must not rely on the mode of its standard input, which
+// the system manager may change (devlaunch-unit-proof).
 //
 // The launch folder also holds state/, the holder's own state folder: the
 // holder user and group, mode 0700, made beside ctl/ and removed by retire.
+//
+// # The launch secret
+//
+// start-holder carries the launch's secret, which the daemon drew and keeps in
+// memory. The launcher copies it, zeroes the request's copy, and hands it to
+// the holder in one message on the socket pair, with the master, and only
+// after the holder sent a well-formed ready message, which it sends once it
+// made itself non-dumpable. Only a start that answered OK hands anything
+// over; after a refused or lost start the launcher closes its end and the
+// master and sends nothing. The wait for ready lasts at most
+// launchhandoff.ReadyTimeout and runs outside the server's mutex, after the
+// locked part of start-holder and before its reply: only that reply waits, and
+// a stop, fence or retire of the same launch may be served meanwhile. The
+// answer of start-holder does not depend on it. The launcher holds the secret
+// only during that wait and zeroes it after; no answer, refusal detail, file,
+// record line, unit spec or formatted value holds it.
 //
 // # The activation check
 //
@@ -145,10 +163,9 @@
 // # What is not here
 //
 // The dev launch waiver and its marker checks (devlaunch-launcher), the
-// drop-in allow-list and the transient fragment path, the PTY handoff and the
-// go-file condition of a transient system unit on a real manager (the
-// qualification cases of N2 section 8) are later rows or qualification. In a
-// dev build the layout's unit prefix is not the one internal/unitid derives,
-// so every start is refused with layout-mismatch until a dev row reconciles
-// them.
+// drop-in allow-list and the transient fragment path, the socket as the
+// standard input of a transient system unit, the PTY handoff and the go-file
+// condition of a transient system unit on a real manager (the qualification
+// cases of N2 section 8) are later rows or qualification. No holder reads the
+// handoff yet.
 package launcher

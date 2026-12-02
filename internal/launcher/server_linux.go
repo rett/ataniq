@@ -156,7 +156,11 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 			s.reply(conn, 0, nil, refuse(brokerwire.CodeMalformed, "the request body is malformed"))
 			return
 		}
-		ok, ref, drop := s.handle(ctx, id, f.Kind, req)
+		ok, ref, drop, wait := s.handle(ctx, id, f.Kind, req)
+		if wait != nil {
+			// Outside the lock, before the reply: only this request waits.
+			wait.run(ctx)
+		}
 		if drop {
 			return
 		}
@@ -215,9 +219,12 @@ type reqCtx struct {
 	peer peercred.Peer
 }
 
-// handle serves one request. drop is true when the connection must be closed
-// with no reply: root's files no longer name the peer as the instance's daemon.
-func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req brokerwire.Request) (ok *brokerwire.OK, ref *Refusal, drop bool) {
+// handle serves one request under the server's one mutex. drop is true when
+// the connection must be closed with no reply: root's files no longer name the
+// peer as the instance's daemon. wait is the continuation of a start-holder
+// that answered OK: the caller runs it after handle returned, so after the
+// mutex was released, and before it writes the reply.
+func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req brokerwire.Request) (ok *brokerwire.OK, ref *Refusal, drop bool, wait *handoffWait) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
@@ -225,16 +232,16 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 
 	tr, err := loadTrust(s.cfg.Root, s.cfg.Layout)
 	if err != nil {
-		return nil, trustRefusal(err), false
+		return nil, trustRefusal(err), false, nil
 	}
 	inst := tr.instances[id.inst16]
 	if inst == nil || inst.DaemonUID != id.uid || inst.DaemonCgroup != id.cgroup {
-		return nil, nil, true
+		return nil, nil, true, nil
 	}
 	rc := &reqCtx{s: s, cfg: &s.cfg, ctx: ctx, tr: tr, inst: inst, peer: id.peer}
 	switch kind {
 	case brokerwire.KindStartHolder:
-		ok, ref = rc.startHolder(req.(*brokerwire.StartHolderRequest))
+		ok, ref, wait = rc.startHolder(req.(*brokerwire.StartHolderRequest))
 	case brokerwire.KindStartWorkload:
 		ok, ref = rc.startWorkload(req.(*brokerwire.StartRequest))
 	case brokerwire.KindConsumed:
@@ -242,7 +249,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	default:
 		ok, ref = rc.stop(kind, req)
 	}
-	return ok, ref, false
+	return ok, ref, false, wait
 }
 
 // expect is what both launchrec checks need, from the instance file and the
