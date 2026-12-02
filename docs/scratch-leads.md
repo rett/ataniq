@@ -58,10 +58,13 @@ What it does not do:
 ## Where it exists: the tag, the prefix and the three gates
 
 **The build tag.** Every file of the daemon's side of scratch mode (the
-operations, the router, the config, provisioning, the owner's two commands and
-the flag) starts with `//go:build linux && ataniq_canary`, and the package that
+operations, the router's canary half, the config, provisioning, the owner's two
+commands and the flag) starts with `//go:build linux && ataniq_canary`, and the package that
 holds the command table, `internal/leadcontrol`, has no untagged file, like the
-canary's four library packages. The wire values and the console's side (the
+canary's four library packages. The router's lifecycle half
+(`internal/leaddaemon/router_linux.go`: the role map, the preflight, the holder
+command with the authority tag, the limits) is untagged and has no untagged
+caller yet. The wire values and the console's side (the
 client and the leads view) are untagged and do nothing until a daemon's `hello`
 lists the operations, and a release daemon lists none. A release build has no
 scratch mode: `hello` lists two operations and says `mutations: false`, and
@@ -1706,6 +1709,7 @@ which settles it at its reconcile, as before.
 | The command table (tagged) | [`internal/leadcontrol`](../internal/leadcontrol/doc.go) |
 | The outbox reader and chat store of lead replies (tagged) | [`internal/leadchat`](../internal/leadchat/doc.go) |
 | The operations and scratch mode of the daemon (tagged) | `internal/leaddaemon`: `lead_ext_linux.go`, `lead_mode_linux.go`, `canary_router_linux.go` |
+| The role router's lifecycle half (untagged, no untagged caller yet) | `internal/leaddaemon`: `router_linux.go` |
 | The desk's chat switch, the scanner and the seat's chat port (tagged) | `internal/leaddaemon`: `chat_desk_linux.go`, `chat_port_linux.go`, `chat_cli_linux.go` |
 | The reply folder and the lead's instruction text (tagged) | `internal/leadcanary/provision`: `chat.go`, `instructions.go` |
 | The scratch config, names and per-lead evidence (tagged) | [`internal/leadcanary`](../internal/leadcanary/doc.go) |

@@ -5,27 +5,14 @@ package leaddaemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"sync"
 
 	"ataniq/internal/clientapi"
 	"ataniq/internal/leadcanary"
-	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadlifecycle"
-	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
-
-// errNotALead is what the router answers for a role that is none of its
-// instances'.
-var errNotALead = errors.New("the role is not a lead of this daemon")
-
-// errNoHolder is what the router answers for a role that has no holder command:
-// a lead of scratch mode that is not provisioned. A holder is never started
-// without the digest of the lead's profile.
-var errNoHolder = errors.New("the role has no holder command")
 
 // leadInstance is one role's share of the daemon: the config derived for it,
 // the lifecycle's preflight and holder command for it, its evidence file and
@@ -69,23 +56,27 @@ func (in *leadInstance) setHolderCommand(h leadlifecycle.HolderCommand) {
 	in.hmu.Unlock()
 }
 
-// leadRouter is the set of roles a daemon runs, fixed when the daemon starts.
-// The lifecycle's three seams, which all take the role (the preflight, the
-// holder command and the limits), are answered by looking the role up, and a
-// role that is not in the set is refused by each of them. Canary mode is the
-// router with one role. There is no lock: the map is written before the daemon
-// serves and only read afterwards.
-type leadRouter struct {
-	// authorityTag is derived once from the daemon identity before serving.
-	authorityTag string
-	byRole       map[leadrole.Role]*leadInstance
-	// order is the roles in the order they were added; every loop over the
-	// instances (open, announce, close) follows it.
-	order []leadrole.Role
-	// notLead is the fixed text of the refusal of a call that names a role of
-	// no instance.
-	notLead string
+// The instance answers the lifecycle's seams for its role: the router's
+// generic half, in router_linux.go, asks it through [roleSeams].
+var _ roleSeams = (*leadInstance)(nil)
+
+func (in *leadInstance) routedRole() leadrole.Role { return in.cfg.Role }
+
+func (in *leadInstance) routedPreflight() leadlifecycle.Preflight { return in.preflight }
+
+func (in *leadInstance) routedHolder() leadlifecycle.HolderCommand { return in.holderCommand() }
+
+// routedLimits is the three limits of the role's config.
+func (in *leadInstance) routedLimits() leadunit.Limits {
+	l := in.cfg.Limits
+	return leadunit.Limits{MemoryMax: l.MemoryMaxBytes, SwapMax: l.SwapMaxBytes, TasksMax: l.TasksMax}
 }
+
+// leadRouter is the set of roles a daemon runs, fixed when the daemon starts:
+// the generic router of router_linux.go over the canary's instances. Canary
+// mode is the router with one role. A role that is not in the set is refused
+// with [leadcanary.ErrPreflightRefused] by the preflight.
+type leadRouter = roleRouter[*leadInstance]
 
 var (
 	_ leadlifecycle.Preflight     = (*leadRouter)(nil)
@@ -95,80 +86,7 @@ var (
 // newLeadRouter returns an empty router whose refusal of an unknown role says
 // notLead.
 func newLeadRouter(notLead string) *leadRouter {
-	return &leadRouter{byRole: make(map[leadrole.Role]*leadInstance), notLead: notLead}
-}
-
-// add puts an instance in the router, under the role of its config. A role that
-// is zero or already there is an error.
-func (r *leadRouter) add(in *leadInstance) error {
-	role := in.cfg.Role
-	if role.IsZero() {
-		return errors.New("an instance without a role")
-	}
-	if _, dup := r.byRole[role]; dup {
-		return errors.New("two instances have the same role")
-	}
-	r.byRole[role] = in
-	r.order = append(r.order, role)
-	return nil
-}
-
-// Check is the lifecycle's preflight: the role's own preflight decides, and a
-// role that is not in the router fails with [leadcanary.ErrPreflightRefused].
-func (r *leadRouter) Check(ctx context.Context, role leadrole.Role, e leadregistry.Entry) error {
-	in, ok := r.byRole[role]
-	if !ok {
-		return fmt.Errorf("%w: %w", leadcanary.ErrPreflightRefused, errNotALead)
-	}
-	return in.preflight.Check(ctx, role, e)
-}
-
-// Build is the lifecycle's holder command: the role's own builds it, and a role
-// that is not in the router, or has no holder command yet, has none.
-func (r *leadRouter) Build(role leadrole.Role, e leadregistry.Entry, intent leadregistry.Intent) ([]string, string, []string, error) {
-	in, ok := r.byRole[role]
-	if !ok {
-		return nil, "", nil, errNotALead
-	}
-	h := in.holderCommand()
-	if h == nil {
-		return nil, "", nil, errNoHolder
-	}
-	if r.authorityTag == "" {
-		return nil, "", nil, errors.New("missing instance authority tag for holder launch")
-	}
-	argv, dir, env, err := h.Build(role, e, intent)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	return argv, dir, append(env, sandboxstart.AuthorityTagEnv+"="+r.authorityTag), nil
-}
-
-// Limits is the lifecycle's limits seam: the three limits of the role's config,
-// and nil for a role that is not in the router (the preflight has refused it
-// before).
-func (r *leadRouter) Limits(role leadrole.Role) *leadunit.Limits {
-	in, ok := r.byRole[role]
-	if !ok {
-		return nil
-	}
-	l := in.cfg.Limits
-	return &leadunit.Limits{MemoryMax: l.MemoryMaxBytes, SwapMax: l.SwapMaxBytes, TasksMax: l.TasksMax}
-}
-
-// ext returns the extension of the role the text names. The text is parsed and
-// must read back as itself: a spelling the role grammar would turn into
-// another role is no role of the router.
-func (r *leadRouter) ext(text string) (*canaryExt, bool) {
-	role, err := leadrole.Parse(text)
-	if err != nil || role.String() != text {
-		return nil, false
-	}
-	in, ok := r.byRole[role]
-	if !ok || in.ext == nil {
-		return nil, false
-	}
-	return in.ext, true
+	return newRoleRouter[*leadInstance](notLead, leadcanary.ErrPreflightRefused)
 }
 
 // routerExt is the clientapi extension the router registers: the five
@@ -193,9 +111,9 @@ func (x *routerExt) Handle(ctx context.Context, op string, params json.RawMessag
 	if f != nil {
 		return nil, f
 	}
-	ext, ok := x.router.ext(role)
-	if !ok {
+	in, ok := x.router.lookup(role)
+	if !ok || in.ext == nil {
 		return nil, refused(x.router.notLead)
 	}
-	return call(ctx, ext)
+	return call(ctx, in.ext)
 }
