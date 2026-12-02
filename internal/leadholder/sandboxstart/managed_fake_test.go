@@ -618,7 +618,7 @@ type hRig struct {
 	hcfg   HolderConfig
 
 	noStarter, starterGone, preLaunch, badGate bool
-	lateAccept, noReport                       bool
+	lateAccept, noReport, goneAfterLaunch      bool
 	gateShutErr, gateEOFAs                     error
 	editReady                                  func(*startwire.Ready)
 	endInstead                                 *startwire.End
@@ -635,6 +635,8 @@ type hRig struct {
 	admitByte           []byte
 	frame               []byte
 	peerDone            chan struct{}
+	// ended is closed by run once RunHolder returned.
+	ended chan struct{}
 }
 
 func newHRig(t *testing.T) *hRig {
@@ -738,6 +740,19 @@ func (r *hRig) peer(sc net.Conn) {
 	if _, err := rd.Next(); err != nil {
 		return
 	}
+	if r.goneAfterLaunch {
+		// The starter is gone after launch and no gate comes: the gate wait
+		// runs out only after the bound, unless the run ended first.
+		sc.Close()
+		go func() {
+			select {
+			case <-time.After(refuseBound):
+				r.fireWait(waitGate)
+			case <-r.ended:
+			}
+		}()
+		return
+	}
 	if r.badGate {
 		r.badHolder, r.bad = r.offerHalf(errors.New("another cgroup"))
 	}
@@ -797,11 +812,12 @@ func (r *hRig) fireWait(w int) {
 
 // run runs the holder against the peer.
 func (r *hRig) run() (HolderStarted, error) {
-	r.peerDone = make(chan struct{})
+	r.peerDone, r.ended = make(chan struct{}), make(chan struct{})
 	sc, hc := net.Pipe()
 	r.starter, r.hStarter = sc, &recConn{Conn: hc}
 	go r.peer(sc)
 	st, err := RunHolder(context.Background(), r.hcfg)
+	close(r.ended)
 	if err != nil {
 		sc.Close()
 	}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
@@ -271,6 +272,98 @@ func TestManagedHolderStart(t *testing.T) {
 			t.Errorf("%d asks, the seam's context ended %v, frame %q", r.rel.asks, r.rel.ctxEnded.Load(), r.frame)
 		}
 		r.notReleased()
+	})
+	t.Run("StarterGoneBeforeTheGateRefuses", func(t *testing.T) {
+		r := newHRig(t)
+		r.goneAfterLaunch = true
+		_, err := r.run()
+		r.refusedWith(err, wire.StartWorkloadSilent, false)
+		if want := []wire.StartPhase{wire.StartPreparing, wire.StartLaunched, wire.StartRefused}; !slices.Equal(r.phases(), want) {
+			t.Errorf("phases %v", r.phases())
+		}
+	})
+	t.Run("StarterGoneWhileJudgedPendingRefuses", func(t *testing.T) {
+		r := newHRig(t)
+		r.status.hold()
+		r.afterReport = func(*halfConn) {
+			if within(r.status.entered) {
+				r.starter.Close()
+			}
+		}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartWorkloadSilent, false)
+		r.notReleased()
+	})
+	t.Run("StarterGoneWhileReleaseDecisionPendingRefuses", func(t *testing.T) {
+		r := newHRig(t)
+		r.rel.hold()
+		r.afterReport = func(*halfConn) {
+			if within(r.rel.asked) {
+				r.starter.Close()
+			}
+		}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartWorkloadSilent, true)
+		if r.rel.asks != 1 || !r.rel.ctxEnded.Load() || len(r.frame) != 0 {
+			t.Errorf("%d asks, the seam's context ended %v, frame %q", r.rel.asks, r.rel.ctxEnded.Load(), r.frame)
+		}
+		r.notReleased()
+	})
+	t.Run("StarterEndBeforeReleaseRefuses", func(t *testing.T) {
+		const mark = "zqmark"
+		r := newHRig(t)
+		r.status.hold()
+		r.afterReport = func(*halfConn) {
+			if within(r.status.entered) {
+				end := startwire.End{V: startwire.Version, Code: startwire.CodeLaunchFailed, Step: "launch", Detail: "sample " + mark}
+				go startwire.Write(r.starter, end)
+			}
+		}
+		_, err := r.run()
+		r.starter.Close() // a write no holder read ends
+		r.refusedWith(err, wire.StartStarterRefused, false)
+		r.notReleased()
+		text := err.Error()
+		for _, s := range r.status.set {
+			text += string(s.Phase) + string(s.Reason)
+		}
+		var me *ManagedError
+		if errors.As(err, &me) {
+			text += me.Err.Error()
+		}
+		if strings.Contains(text, mark) {
+			t.Errorf("the refusal carries the peer's text: %s", text)
+		}
+	})
+	t.Run("WaitEndGivesTheSavedEnd", func(t *testing.T) {
+		r := newHRig(t)
+		st, err := r.run()
+		r.released(st, err)
+		defer r.starter.Close()
+		want := startwire.End{V: startwire.Version, Code: startwire.CodeExited, Step: "wait", Detail: "", Exit: &startwire.Exit{How: startwire.HowExited, Code: 3}}
+		go startwire.Write(r.starter, want)
+		type result struct {
+			end startwire.End
+			err error
+		}
+		got := make(chan [2]result, 1)
+		go func() {
+			var two [2]result
+			for i := range two {
+				two[i].end, two[i].err = st.Starter.WaitEnd()
+			}
+			got <- two
+		}()
+		select {
+		case two := <-got:
+			for i, g := range two {
+				if g.err != nil || !reflect.DeepEqual(g.end, want) {
+					t.Errorf("call %d: %+v, %v", i+1, g.end, g.err)
+				}
+			}
+		case <-time.After(refuseBound):
+			t.Fatal("WaitEnd did not return")
+		}
 	})
 	t.Run("ReportBeforeOutsideBeforeRelease", func(t *testing.T) {
 		r := newHRig(t)
