@@ -554,3 +554,107 @@ func TestProbeRelease(t *testing.T) {
 		}
 	})
 }
+
+// releaseWriter is the test's write end of the release pipe of a probe
+// started with runOpts.withRelease.
+func releaseWriter(t *testing.T, r *probeRun) *os.File {
+	t.Helper()
+	if r.relW == nil {
+		t.Fatal("the probe was started without a release pipe")
+	}
+	return r.relW
+}
+
+func TestInsideRelease(t *testing.T) {
+	t.Run("ReleasedAgentRuns", func(t *testing.T) {
+		spec := testSpec(t)
+		r := startInside(t, runOpts{mode: modeFake, leak: 2, exit: 7, withRelease: true}, writeSpec(t, spec), "3")
+		// End-of-file after the one line: the probe closed its writer before
+		// it waits, and the agent has not started.
+		line := r.readReport()
+		r.noAgent()
+		w := releaseWriter(t, r)
+		f, err := assert.ReleaseFrame(spec.Digest, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(f); err != nil {
+			t.Fatal(err)
+		}
+		if code := r.wait(); code != 7 {
+			t.Fatalf("exit %d, want the agent's 7 (stderr: %s)", code, r.stderr)
+		}
+		a := r.agent()
+		if a.PID != r.cmd.Process.Pid {
+			t.Errorf("the agent is pid %d, not the probe's %d", a.PID, r.cmd.Process.Pid)
+		}
+		if len(a.FDs) != 0 {
+			t.Errorf("the agent has descriptors above 2: %+v", a.FDs)
+		}
+		if !slices.Equal(sorted(a.Env), sorted(r.env)) {
+			t.Errorf("environment %q, want %q", a.Env, r.env)
+		}
+	})
+
+	t.Run("EOFStartsNothing", func(t *testing.T) {
+		r := startInside(t, runOpts{mode: modeFake, withRelease: true}, writeSpec(t, testSpec(t)), "3")
+		r.readReport()
+		releaseWriter(t, r).Close()
+		if code := r.wait(); code != exitNotReleased {
+			t.Fatalf("exit %d, want %d (stderr: %s)", code, exitNotReleased, r.stderr)
+		}
+		oneLine(t, r.stderr.String())
+		if !strings.Contains(r.stderr.String(), "not released: end of file after 0 of 166 bytes") {
+			t.Errorf("stderr %q", r.stderr)
+		}
+		r.noAgent()
+	})
+
+	t.Run("WrongFrameStartsNothing", func(t *testing.T) {
+		spec := testSpec(t)
+		r := startInside(t, runOpts{mode: modeFake, withRelease: true}, writeSpec(t, spec), "3")
+		line := r.readReport()
+		other := bytes.Replace(line, []byte(`"version"`), []byte(`"version" `), 1)
+		f, err := assert.ReleaseFrame(spec.Digest, other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := releaseWriter(t, r).Write(f); err != nil {
+			t.Fatal(err)
+		}
+		if code := r.wait(); code != exitNotReleased {
+			t.Fatalf("exit %d, want %d (stderr: %s)", code, exitNotReleased, r.stderr)
+		}
+		oneLine(t, r.stderr.String())
+		if !strings.Contains(r.stderr.String(), "the frame differs from this attempt's at byte ") {
+			t.Errorf("stderr %q", r.stderr)
+		}
+		r.noAgent()
+	})
+
+	t.Run("WaitingParentReleased", func(t *testing.T) {
+		master, slave := openPTY(t)
+		spec := testSpec(t)
+		r := startInside(t, runOpts{mode: modeFake, tty: slave, hold: true, setpgid: true, exit: 5, leak: 1, withRelease: true}, writeSpec(t, spec), "3")
+		slave.Close()
+		line := r.readReport()
+		r.noAgent()
+		f, err := assert.ReleaseFrame(spec.Digest, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := releaseWriter(t, r).Write(f); err != nil {
+			t.Fatal(err)
+		}
+		waitReady(t, master)
+		a := r.agent()
+		if a.PID == r.cmd.Process.Pid {
+			t.Errorf("setsid is refused for a group leader, yet the agent is the probe")
+		}
+		checkNewSession(t, a)
+		release(t, master)
+		if code := r.wait(); code != 5 {
+			t.Errorf("exit %d, want the agent's 5", code)
+		}
+	})
+}

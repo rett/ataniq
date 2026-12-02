@@ -837,7 +837,7 @@ Two limits of the derivation are stated and not detected:
 ## The probe
 
 `ataniq-probe` is a static program, built without cgo, with two modes. It exits
-96, 97 or 98 and otherwise replaces itself with the command it was given (or,
+95, 96, 97 or 98 and otherwise replaces itself with the command it was given (or,
 when `setsid` is refused, runs it as a child and exits with its status, or 128
 plus the signal number; see below).
 
@@ -884,12 +884,17 @@ the probe runs in a cgroup that has the cpu controller; the only descriptors the
 runtime holds are the poller's. A `GODEBUG` setting in the probe's environment
 overrides this, so the probe must not be started with `containermaxprocs=1`.
 
-**Inside mode** (`--spec PATH --report-fd N -- AGENT ARGV...`) runs inside the
-sandbox as the program the plan starts last. In order, it marks the report
-descriptor close-on-exec; checks that the agent is an executable regular file;
-reads the spec (a regular file of at most 256 KiB, decoded strictly); runs
-assertions 1 to 8 and 11 against the real system; writes the report; judges it;
-gives the agent a session; and executes the agent.
+**Inside mode** (`--spec PATH --report-fd N [--release-fd M] -- AGENT
+ARGV...`) runs inside the sandbox as the program the plan starts last. In order,
+it marks the report descriptor close-on-exec; with `--release-fd`, marks the
+release descriptor close-on-exec and checks that it is the reading end of a pipe
+or FIFO, open read-only (anything else is exit 98, before any report); checks
+that the agent is an executable regular file; reads the spec (a regular file of
+at most 256 KiB, decoded strictly); runs assertions 1 to 8 and 11 against the
+real system; writes the report; judges it; with `--release-fd`, closes the
+report descriptor and waits for the release frame; gives the agent a session;
+and executes the agent. Without `--release-fd` the agent is executed at once
+after a report that passes, as before; nothing passes the option yet.
 
 **The report channel contract.** The probe writes exactly one line, the report, to
 the report descriptor, on success and on failure, and no other byte, then or
@@ -901,15 +906,34 @@ A line seen anywhere else, the terminal in particular, is display only: the lead
 writes to the same terminal after the exec and can print the same prefix, and the
 report's digest is readable by the lead, so neither authenticates anything.
 
-**Exit codes.** 96: the pass-through mode refused a bind source in its walk;
+**The release channel.** The release descriptor is optional. With one, the probe
+starts the agent only after exactly one complete release frame on it, the 166
+bytes of `assert.ReleaseFrame`: `ATANIQ-PROBE-RELEASE v1 spec=SPEC
+report=REPORT` and a newline, where SPEC is the spec's digest and REPORT the
+SHA-256 of the exact report line. It reads one byte at a time, compares each at
+once, and reads at most 166 bytes, so a second frame is never consumed. It has
+no timer: the holder ends the wait by closing its end or stopping the sandbox.
+End-of-file before the whole frame, a byte that differs, or a read error is exit
+95 with one line, and nothing is executed. The release descriptor is closed
+before either launch path, and also, unread, when the checks fail. The frame
+carries no secret: what binds it to the attempt is the private descriptor, of
+which only the holder holds the write end. A FIFO whose writer is not yet open
+reads as end-of-file, so the holder opens its write end before it starts the
+sandbox; which other processes hold a copy of the write end is a qualification
+item, as for the report channel.
+
+**Exit codes.** 95: the inside mode was given a release descriptor and it
+reached end-of-file, broke off or did not match before a complete release frame,
+or could not be read; nothing was executed. 96: the pass-through mode refused a
+bind source in its walk;
 standard error holds one line that names the option, the descriptor, the reason,
 ROOT and REL, nothing was executed, and bubblewrap was not started. 97: the
 inside checks did not pass; the agent is not started, and standard error lists
 the problems (display only). 98: a usage error, or a failure to do what the
 command is for (in the pass-through mode, any error but a refused walk). A
 refusal before the report (a usage error, a report descriptor that is not open,
-an agent that cannot be executed, a spec that is refused) writes nothing to the
-channel, and the holder sees the exit status alone. A file the kernel does not
+a release descriptor that is refused, an agent that cannot be executed, a spec
+that is refused) writes nothing to the channel, and the holder sees the exit status alone. A file the kernel does not
 accept as a program fails after a good report with the same 98, which a holder
 cannot tell from an agent that started and exited 98. How pasta passes on the
 status of the pass-through step, 96 included, is not shown by anything here (an
