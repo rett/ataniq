@@ -1476,27 +1476,35 @@ func managedServeCases(t *testing.T) {
 	})
 
 	// After a release the holder closes the service, then the starter's
-	// connection, then the session: the connection's Close records what was
-	// closed when it was called.
+	// connection, then the link, then the session: the connection's Close and
+	// the link's listener's Close each record, at their first call, what was
+	// closed then. The fake RunHolder leaves the link open (the real one
+	// closes it before the release), so that the holder's own close is seen.
 	t.Run("ReleasedClosesInOrder", func(t *testing.T) {
 		f := newMFix(t)
 		if f.underTag(f.lineArgs()...) {
 			return
 		}
 		r := newSRig(t, f)
-		var closes int
-		var srvClosed, sessDone bool
+		r.serveEndsWithSession = true
+		var seen []string
+		mark := func(what string) {
+			s, d := isClosed(r.srv.stop), isClosed(r.config().Session.Done())
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			for _, w := range seen {
+				if strings.HasPrefix(w, what+":") {
+					return
+				}
+			}
+			seen = append(seen, fmt.Sprintf("%s: service closed %v, session done %v", what, s, d))
+		}
+		r.listened = func(ln net.Listener) net.Listener { return markListener{ln, func() { mark("link") }} }
 		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			cfg.Link = keepLink{cfg.Link}
 			hs, err := releaseStart(r, ctx, cfg)
 			if hs.Starter != nil {
-				hs.Starter.LinkConn = orderConn{pipeConn: hs.Starter.LinkConn.(pipeConn), closed: func() {
-					s, d := isClosed(r.srv.stop), isClosed(r.config().Session.Done())
-					r.mu.Lock()
-					defer r.mu.Unlock()
-					if closes++; closes == 1 {
-						srvClosed, sessDone = s, d
-					}
-				}}
+				hs.Starter.LinkConn = orderConn{pipeConn: hs.Starter.LinkConn.(pipeConn), closed: func() { mark("starter") }}
 			}
 			return hs, err
 		}
@@ -1508,10 +1516,11 @@ func managedServeCases(t *testing.T) {
 		r.signal(syscall.SIGTERM)
 		r.endedWith(exitOK, "", "")
 		r.mu.Lock()
-		n, s, d := closes, srvClosed, sessDone
+		got := slices.Clone(seen)
 		r.mu.Unlock()
-		if n == 0 || !s || d {
-			t.Errorf("the starter's connection closed %d times; at its first close the server was closed %v, the session done %v", n, s, d)
+		want := []string{"starter: service closed true, session done false", "link: service closed true, session done false"}
+		if !slices.Equal(got, want) {
+			t.Errorf("the closes were %q, want %q", got, want)
 		}
 		if !isClosed(r.config().Session.Done()) {
 			t.Error("the session is not done after the end")
@@ -1589,6 +1598,20 @@ type orderConn struct {
 }
 
 func (c orderConn) Close() error { c.closed(); return c.pipeConn.Close() }
+
+// markListener is a listener whose Close first calls closed.
+type markListener struct {
+	net.Listener
+	closed func()
+}
+
+func (l markListener) Close() error { l.closed(); return l.Listener.Close() }
+
+// keepLink is a fake RunHolder's view of the link whose Close does nothing,
+// so that the link stays open for the holder to close.
+type keepLink struct{ sandboxstart.StartLink }
+
+func (keepLink) Close() error { return nil }
 
 // isClosed says c is closed, without waiting.
 func isClosed[T any](c <-chan T) bool {
