@@ -194,8 +194,16 @@ func staleHookSocket(t *testing.T, dir string) uint64 {
 	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: fmt.Sprintf("/proc/self/fd/%d/port", d)}); err != nil {
 		t.Fatal(err)
 	}
+	// The entry is held open until the test ends: a file system may give
+	// the number of a removed inode to the next one made, and the caller
+	// tells the replacement from the stale socket by that number.
+	held, err := unix.Open(filepath.Join(dir, "port"), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(held) })
 	var st unix.Stat_t
-	if err := unix.Lstat(filepath.Join(dir, "port"), &st); err != nil {
+	if err := unix.Fstat(held, &st); err != nil {
 		t.Fatal(err)
 	}
 	return st.Ino
