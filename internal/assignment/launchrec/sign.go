@@ -142,7 +142,7 @@ func RequestDigest(body []byte) (string, error) {
 	}
 	canon, err := wire.CanonicalizeLimit(body, MaxRequestBytes)
 	if err != nil {
-		return "", malformed("request: not canonicalizable JSON: %v", err)
+		return "", malformed("request: not canonicalizable JSON (invalid JSON, a duplicate member or an inexact number)")
 	}
 	if len(canon) == 0 || canon[0] != '{' {
 		return "", malformed("request: must be a JSON object")
