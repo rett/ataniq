@@ -324,6 +324,14 @@ func TestManagedRun(t *testing.T) {
 		}
 	})
 
+	t.Run("SandboxInputsFromTheLayout", func(t *testing.T) {
+		r := newRunRig(t)
+		mc := r.build(homeclient.LocalActivation{})
+		if want := hostlayout.Current().SandboxInputs; want == "" || mc.SandboxInputs != want || mc.Plan != nil {
+			t.Fatalf("SandboxInputs = %q (want the layout's %q), planner set %v", mc.SandboxInputs, want, mc.Plan != nil)
+		}
+	})
+
 	t.Run("ServiceUIDsFromTheLayout", func(t *testing.T) {
 		r := newRunRig(t)
 		mc := r.build(homeclient.LocalActivation{})

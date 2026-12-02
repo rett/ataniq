@@ -219,7 +219,8 @@ func TestDevManagedComposes(t *testing.T) {
 		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK {
 			t.Fatalf("exit %d, stderr %q", code, d.err.String())
 		}
-		if word != leaddaemon.AdminDevPlanInvalid {
+		// The composed planner answers now: the rig's registry has no such lead.
+		if word != leaddaemon.AdminDevLeadUnknown {
 			t.Fatalf("request-start: %s\nlog:\n%s", word, d.c.text())
 		}
 		if strings.Contains(d.c.text()+d.err.String(), "start card") && strings.Contains(d.c.text()+d.err.String(), "raised") {
@@ -227,4 +228,30 @@ func TestDevManagedComposes(t *testing.T) {
 		}
 	})
 
+	t.Run("RequestReachesThePlanner", func(t *testing.T) {
+		d := newDevRun(t)
+		var word string
+		d.during = func(d *devRun, _ leaddaemon.ManagedConfig) {
+			d.c.mu.Lock()
+			gate := d.c.served[0]
+			d.c.mu.Unlock()
+			gate.Presence(seatgate.Peer{Fingerprint: runSeatPin}, true)
+			word = devWord(d.c.adminCall(t, leaddaemon.AdminDevRequestStart, leaddaemon.AdminDevRequestParams{Project: "alpha", Role: "lead"}, nil))
+		}
+		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK {
+			t.Fatalf("exit %d, stderr %q", code, d.err.String())
+		}
+		// The planner ran and refused first, as its log line says; the word is
+		// its own, not the absent planner's plan-invalid, and no card was raised.
+		// Its first refusal comes before the reader, so no file of the layout's
+		// inputs folder was read.
+		log := d.c.text()
+		if word != leaddaemon.AdminDevLeadUnknown || !strings.Contains(log, "start plan of alpha/lead: refused lead-unknown") ||
+			strings.Contains(log, "inputs-") || strings.Contains(log, "start-facts") || strings.Contains(log, "raised") {
+			t.Fatalf("request-start: %s\nlog:\n%s", word, log)
+		}
+		if d.got.SandboxInputs != hostlayout.Current().SandboxInputs || d.got.Plan != nil {
+			t.Fatalf("the composition's folder is %q and its planner %v", d.got.SandboxInputs, d.got.Plan != nil)
+		}
+	})
 }

@@ -170,6 +170,10 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 	mc.GateDir = filepath.Join(c.StateDir, leaddaemon.SeatGateDirName)
 	mc.ControlDir = filepath.Join(c.StateDir, managedControlDirName)
 	mc.HomeName = "home-" + inst16
+	// SandboxInputs: l.SandboxInputs, the layout's folder of root's inputs
+	// files, which the daemon's start planner reads (dev R2: no literal path).
+	// No planner is set here: the daemon makes its own over this folder.
+	mc.SandboxInputs = l.SandboxInputs
 	return nil
 }
 

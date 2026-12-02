@@ -663,6 +663,9 @@ func TestManagedPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("ComposedPlannerFollowsTheBuild", mpComposedFollowsTheBuild)
+	t.Run("ComposedWithoutFolderHasNoPlanner", mpComposedWithoutFolder)
+
 	t.Run("RealDirectoryAndRegistry", func(t *testing.T) {
 		r := newMRRig(t)
 		head := r.head("tools") // the registry's define is at generation 1, the ledger's row at 4
@@ -700,3 +703,63 @@ func TestManagedPlan(t *testing.T) {
 type mpSnapshots struct{ s DirectorySnapshot }
 
 func (m mpSnapshots) DirectorySnapshot() DirectorySnapshot { return m.s }
+
+// mpCompose runs the composed daemon over the rig's registry with one lead,
+// alpha, and returns the starts port its planner is reached through.
+func mpCompose(t *testing.T, inputs string, plan func(string, string) (StartPlan, error)) (*mrRun, *StartPort) {
+	t.Helper()
+	r := newMRRig(t)
+	r.define("alpha")
+	x := newMRRun(t, r)
+	x.cfg.SandboxInputs, x.cfg.Plan = inputs, plan
+	port := &StartPort{}
+	x.cfg.Starts = port
+	x.start()
+	x.firstSleep() // the launch check loop is waiting: nothing else dials the home
+	return x, port
+}
+
+func mpComposedFollowsTheBuild(t *testing.T) {
+	inputs := t.TempDir()
+	x, port := mpCompose(t, inputs, nil)
+	dials := x.home.dials()
+	_, err := port.PlanStart("ghost", "lead")
+	if hostlayout.Mode != "devlaunch" {
+		if !errors.Is(err, ErrStartFactsUnchecked) || errors.Is(err, ErrStartPlanNotBuilt) {
+			t.Fatalf("a plan in this build: %v", err)
+		}
+	} else {
+		// A lead the registry lacks: unknown before the home, the reader and the folder.
+		if !errors.Is(err, ErrPlanLeadUnknown) {
+			t.Fatalf("a plan of a lead the registry lacks: %v", err)
+		}
+		if _, err := port.PlanStart("alpha", "lead"); !errors.Is(err, ErrPlanLaunchGate) {
+			t.Fatalf("a plan of a known lead whose home does not allow: %v", err)
+		}
+	}
+	if got := x.home.dials(); got != dials {
+		t.Errorf("the home was dialled %d times by a plan", got-dials)
+	}
+	if names, err := os.ReadDir(inputs); err != nil || len(names) != 0 {
+		t.Errorf("the inputs folder holds %v, %v", names, err)
+	}
+	if log := x.log.String(); strings.Contains(log, inputs) {
+		t.Errorf("the log names the folder:\n%s", log)
+	}
+	// A planner of the configuration is the one asked, in every build.
+	asked := 0
+	_, port = mpCompose(t, inputs, func(project, role string) (StartPlan, error) {
+		asked++
+		return StartPlan{Project: project, Role: role}, nil
+	})
+	if plan, err := port.PlanStart("alpha", "lead"); err != nil || plan.Project != "alpha" || asked != 1 {
+		t.Errorf("the configured planner: %+v, %v, asked %d", plan, err, asked)
+	}
+}
+
+func mpComposedWithoutFolder(t *testing.T) {
+	_, port := mpCompose(t, "", nil)
+	if _, err := port.PlanStart("alpha", "lead"); !errors.Is(err, ErrStartPlanNotBuilt) {
+		t.Fatalf("a plan with no folder and no planner: %v", err)
+	}
+}
