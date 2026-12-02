@@ -178,16 +178,19 @@ func TestImports(t *testing.T) {
 		untagged, _ := closure(t, "", launcherPackages...)
 		// The files that may name a tag, and which tags: the dev layout and its
 		// release counterpart, the activation package's two profile files, the
-		// launcher's waiver-uses store and its release counterpart, and the
+		// launcher's waiver-uses store and its release counterpart, the
+		// command's dev start check and its release counterpart, and the
 		// conflict file that makes the pairings of the dev tag fail to build.
 		conflict := "internal/hostlayout/devlaunch_conflict.go"
 		devFiles := map[string]bool{
-			"internal/hostlayout/layout_devlaunch.go":  true,
-			"internal/hostlayout/layout_release.go":    true,
-			"internal/activation/profile_devlaunch.go": true,
-			"internal/activation/profile_release.go":   true,
-			"internal/launcher/devlaunch_linux.go":     true,
-			"internal/launcher/devlaunch_off_linux.go": true,
+			"internal/hostlayout/layout_devlaunch.go":    true,
+			"internal/hostlayout/layout_release.go":      true,
+			"internal/activation/profile_devlaunch.go":   true,
+			"internal/activation/profile_release.go":     true,
+			"internal/launcher/devlaunch_linux.go":       true,
+			"internal/launcher/devlaunch_off_linux.go":   true,
+			"cmd/ataniq-launcher/devlaunch_linux.go":     true,
+			"cmd/ataniq-launcher/devlaunch_off_linux.go": true,
 			conflict: true,
 		}
 		checked := 0

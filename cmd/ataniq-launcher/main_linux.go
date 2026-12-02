@@ -32,6 +32,21 @@ var (
 	ownCheck = checkOwn
 )
 
+// entry is what main runs, and main is its only caller: the start checks of a
+// dev build (devStart; none in a release build), then the dev build's own
+// command (devCommand; none in a release build), then run. The dev checks are
+// composed only here, so a test that calls run meets none of them. hostRoot is
+// the one host root of the command, "/" in main.
+func entry(hostRoot string, args []string, stdout, stderr io.Writer) int {
+	if err := devStart(hostRoot, args, stderr); err != nil {
+		return 1
+	}
+	if code, handled := devCommand(hostRoot, args, stdout, stderr); handled {
+		return code
+	}
+	return run(args, stdout, stderr)
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
 	req, ok := parseArgs(args)
 	if !ok {
