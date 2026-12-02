@@ -1,10 +1,13 @@
 package leaddaemon
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +21,8 @@ import (
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/assignment/wire"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
@@ -391,4 +396,131 @@ func (b *mrBroker) client(t *testing.T) *client.Client {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// mrDirectory is the desk's directory port: a target and its launch per
+// principal.
+type mrDirectory struct {
+	mu sync.Mutex
+	m  map[deskcontrol.Target]deskcontrol.LaunchID
+}
+
+func (d *mrDirectory) Launch(_ deskcontrol.Principal, t deskcontrol.Target) (deskcontrol.LaunchID, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, ok := d.m[t]
+	return l, ok
+}
+
+func (d *mrDirectory) set(t deskcontrol.Target, l deskcontrol.LaunchID) {
+	d.mu.Lock()
+	d.m[t] = l
+	d.mu.Unlock()
+}
+
+// mrHomeView is the desk's home port: one session, a fresh view.
+type mrHomeView struct{}
+
+func (mrHomeView) Current() deskcontrol.HomeView {
+	return deskcontrol.HomeView{Session: "7:session", ViewFresh: true}
+}
+
+type mrAdmissions struct{}
+
+func (mrAdmissions) AppendAdmitted(deskcontrol.AdmittedRecord) error { return nil }
+
+// mrOwner is the desk principal of the rig.
+func (r *mrRig) owner() deskcontrol.Principal {
+	return deskcontrol.Principal{Issuer: r.id.Authority, ClientID: "desk:owner"}
+}
+
+// target is the directory target of the lead of project.
+func (r *mrRig) target(project string) deskcontrol.Target {
+	return deskcontrol.Target(clientapi.DirectoryTarget{Authority: r.id.Authority, ProjectID: project,
+		LeadRole: project + "/lead", Generation: 1, BindingID: "bind-" + project}.ID())
+}
+
+// mrDesk is a real desk over the rig's directory, with one control
+// connection of the owner served over net.Pipe.
+type mrDesk struct {
+	t    *testing.T
+	desk *deskcontrol.Desk
+	dir  *mrDirectory
+	srv  *clientapi.ManagedServer
+}
+
+func newMRDesk(t *testing.T) *mrDesk {
+	t.Helper()
+	d := &mrDesk{t: t, dir: &mrDirectory{m: map[deskcontrol.Target]deskcontrol.LaunchID{}}}
+	desk, err := deskcontrol.New(deskcontrol.Config{Now: time.Now, Rand: rand.Reader, Directory: d.dir, Home: mrHomeView{},
+		Admissions: mrAdmissions{}, EndConn: func(deskcontrol.Principal, deskcontrol.ConnID) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.desk = desk
+	d.srv = clientapi.NewManagedServer(mrNoOps{}, clientapi.ManagedOptions{
+		ResolvePrincipal: func(_ context.Context, c net.Conn) (clientapi.Principal, error) { return c.(mrConn).p, nil },
+		Gate:             desk, OnClose: desk.OnClose, LivenessInterval: time.Hour,
+	})
+	return d
+}
+
+// mrNoOps is a managed handler that offers nothing.
+type mrNoOps struct{}
+
+func (mrNoOps) Capabilities(context.Context) (clientapi.TargetCapabilities, error) {
+	return clientapi.TargetCapabilities{}, nil
+}
+
+func (mrNoOps) HandleManaged(context.Context, string, string, json.RawMessage) (any, *clientapi.ErrorBody) {
+	return nil, &clientapi.ErrorBody{Code: clientapi.CodeForbidden}
+}
+
+// mrConn is the server's end of a desk stream with its principal.
+type mrConn struct {
+	net.Conn
+	p clientapi.Principal
+}
+
+// connect opens the control connection of p and returns its id and a close
+// that ends it.
+func (d *mrDesk) connect(p deskcontrol.Principal) (deskcontrol.ConnID, func()) {
+	d.t.Helper()
+	srv, cli := net.Pipe()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		d.srv.ServeConn(context.Background(), mrConn{srv, p})
+	}()
+	end := func() { cli.Close(); <-ended }
+	d.t.Cleanup(end)
+	cli.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := cli.Write([]byte(`{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}` + "\n")); err != nil {
+		d.t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(cli).ReadBytes('\n'); err != nil {
+		d.t.Fatalf("no answer to the open frame: %v", err)
+	}
+	cli.SetDeadline(time.Time{})
+	st := d.desk.State(p)
+	if !st.HasConn {
+		d.t.Fatal("the desk did not take the connection")
+	}
+	return st.Conn, end
+}
+
+// window opens a window of p on conn that allows start of the target at the
+// launch, and returns its epoch.
+func (d *mrDesk) window(p deskcontrol.Principal, conn deskcontrol.ConnID, ref deskcontrol.TargetRef) uint64 {
+	d.t.Helper()
+	info, err := d.desk.Request(p, conn, deskcontrol.WindowRequest{Targets: []deskcontrol.TargetRef{ref},
+		Ops: []deskcontrol.Op{deskcontrol.OpStart}, Nonce: strings.Repeat("ab", 16)})
+	if err != nil {
+		d.t.Fatalf("Request: %v", err)
+	}
+	out, err := d.desk.Decide(info.ID, true)
+	if err != nil || out.Window == nil {
+		d.t.Fatalf("Decide: %+v %v", out, err)
+	}
+	return out.Window.Epoch
 }
