@@ -1,0 +1,2 @@
+# A names file that breaks one rule of the grammar.
+DAEMON_USER ataniq-daemon-account-name-too-long # hostlayout DaemonUser

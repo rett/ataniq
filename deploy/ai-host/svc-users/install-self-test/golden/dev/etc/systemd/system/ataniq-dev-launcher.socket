@@ -1,0 +1,14 @@
+[Unit]
+Description=Ataniq root launcher, broker socket
+
+[Socket]
+ListenStream=/run/ataniq-devlaunch-launcher-sock/broker.sock
+SocketUser=root
+SocketGroup=ataniq-launch-dev
+SocketMode=0660
+FileDescriptorName=ataniq-broker
+Accept=no
+Service=ataniq-dev-launcher.service
+
+[Install]
+WantedBy=sockets.target

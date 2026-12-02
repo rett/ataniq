@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: the value of LIB_DIR holds a blank

@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: DAEMON_USER is longer than 32 bytes

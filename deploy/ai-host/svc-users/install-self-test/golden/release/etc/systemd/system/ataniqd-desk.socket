@@ -1,0 +1,14 @@
+[Unit]
+Description=Ataniq desk socket of instance 0123456789abcdef
+
+[Socket]
+ListenStream=/run/ataniq/0123456789abcdef/desk/desk.sock
+SocketUser=root
+SocketGroup=ataniq-desk
+SocketMode=0660
+FileDescriptorName=ataniq-desk
+Accept=no
+Service=ataniqd.service
+
+[Install]
+WantedBy=sockets.target
