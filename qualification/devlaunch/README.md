@@ -155,12 +155,29 @@ write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. It judges each executable's build
 information (the four dev ones carry exactly the dev launch tag, the three
-shared ones no tag, the seat no tag, `CGO_ENABLED=0` and `-trimpath`), copies
+shared ones no tag, and the seat is judged as below), copies
 the eight executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the eight hashes and what is now pinned. A seat that is tagged,
-dynamic or built without `-trimpath` is refused `build-info ataniq-seat`.
+`HOST`, the eight hashes and what is now pinned. The smoke check holds that
+the action of each unit line follows from its state before: a unit that was
+`active` was `restarted`, and one that was `inactive` or `failed` was
+`not-active` or `not-installed`; a line whose action does not follow is a
+smoke failure.
+
+The seat is judged by its Go build information, by the same function
+`judge_seat` in both scripts, and never by searching its bytes for lines of
+text: `deploy.sh` judges the built seat at step 5, before anything is copied,
+and the helper its own copy of the staged seat, before anything is renamed.
+The function reads the file only with `stat -c %s` and `od`, never runs it,
+and finds the section `.go.buildinfo` by the ELF section headers. It accepts
+the seat only when it is an ELF64 executable for linux/amd64 (in its ELF
+header and in its build settings) of the command `ataniq/cmd/ataniq-seat` of
+the module `ataniq`, built with `-buildmode=exe`, `CGO_ENABLED=0` and
+`-trimpath`, and with no tag. Another command, another platform, a tagged,
+dynamic or untrimmed build, and a file that is no such executable (a text file
+with the lines of a build information among them) are refused
+`build-info ataniq-seat`.
 
 `--dry` prints every step of `--run` with its exact command and runs nothing
 (but `id -u`, which every mode runs first to refuse root). `--self-test`
@@ -194,12 +211,19 @@ One item per line, exactly:
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
 - `unit UNIT BEFORE AFTER ACTION`: four lines, the home, the launcher, the
-  daemon and the seat (`ataniq-dev-seat.service`); ACTION is `restarted`,
+  daemon and the seat (`ataniq-dev-seat.service`); BEFORE and AFTER are the
+  active states read by a state query that succeeded in full (before the
+  first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
-- `failed: DETAIL`, exit 1: after a rename.
+- `failed: DETAIL`, exit 1: after a rename. One of them is
+  `failed: unit-state UNIT the state query failed after the restarts` (or
+  `the state query was incomplete after the restarts`): the helper reads each
+  unit's state again after the restarts, and a state it cannot read then is a
+  failure, not a missing unit. A state that is read but not settled is printed
+  as read, and `deploy.sh` judges it.
 
 The helper's refusal codes:
 
@@ -215,9 +239,25 @@ The helper's refusal codes:
 - `manifest`: the manifest is not the eight lines `HEX  NAME` (a stage and
   manifest of an older kit's seven are refused too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
+  the seat is judged by its Go build information section `.go.buildinfo`,
+  found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
+  linux/amd64, `-buildmode=exe`, `CGO_ENABLED=0`, `-trimpath`, no tag;
 - `waiver`: `set-builds` failed, timed out or printed nothing, its output
   changed more than it may (`waiver changed`), or the epoch is the largest
   (`waiver epoch-max`);
+- `unit-state`: the state of one of the four units could not be read as
+  systemd gives it, or the unit is changing state. The helper reads each
+  unit's state with one query of `LoadState` and `ActiveState`, and judges its
+  exit status and its output: a query that failed (`UNIT the state query
+  failed`), or was cut short, or said a key twice or anything outside the
+  states systemd defines (`UNIT the state query was incomplete`), is never
+  taken for a unit that is not there. A state that is not settled refuses too
+  (`UNIT is LOAD ACTIVE; deploy again when it has settled`): the settled
+  states are `loaded active`, and any load state with `inactive` or
+  `failed`, so `activating`, `deactivating`, `reloading`, `refreshing`,
+  `maintenance`, and `active` of a unit that is not `loaded`, refuse. A unit
+  systemd reports as not found is `not-installed`, not a refusal. The refusal
+  comes before the first rename;
 - `busy`: another deploy holds the helper's lock;
 - `usage`: wrong arguments;
 - `self-test-as-root`: the self-test is run as root.
