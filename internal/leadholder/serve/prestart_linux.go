@@ -80,9 +80,7 @@ func (s *Server) preStart(conn net.Conn, reader *wire.Reader, offer wire.Control
 		return
 	}
 	// Agreement on these bytes does not authorize starting an agent.
-	if s.respond(conn, wire.Response{OK: true}) == nil {
-		s.daemonProven(ProvenAgreement)
-	}
+	s.respond(conn, wire.Response{OK: true})
 }
 
 // cntControlAuth counts the control connections that the launch authentication
