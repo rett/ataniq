@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -16,7 +16,7 @@ func TestReadInputsRefusesThePerEpochKeys(t *testing.T) {
 	for _, key := range []string{"no_lead_has_run", "previous_instance_stopped", "NoLeadHasRun", "PreviousInstanceStopped"} {
 		for _, value := range []string{"true", "false"} {
 			t.Run(key+"="+value, func(t *testing.T) {
-				mutated := strings.Replace(text, `"canary": true,`, `"canary": true, "`+key+`": `+value+`,`, 1)
+				mutated := strings.Replace(text, `"canary": false,`, `"canary": false, "`+key+`": `+value+`,`, 1)
 				if mutated == text {
 					t.Fatal("the sample has no canary key")
 				}

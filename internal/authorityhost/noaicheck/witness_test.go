@@ -309,7 +309,7 @@ func TestWitnessSystemctlQuery(t *testing.T) {
 		if err := os.WriteFile(tool, []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := queryWitnessEgress(tool, netip.Addr{}, tc.allowUnloaded); (err == nil) != tc.valid {
+		if err := queryWitnessEgress(tool, WitnessService, netip.Addr{}, tc.allowUnloaded); (err == nil) != tc.valid {
 			t.Errorf("reply %q exit %d: %v", tc.output, tc.exit, err)
 		}
 	}

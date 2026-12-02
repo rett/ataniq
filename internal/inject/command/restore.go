@@ -47,16 +47,37 @@ func Restore(limits Limits, journal Journal, records []Record, now time.Time) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := m.replay(records); err != nil {
+		return nil, err
+	}
+	if err := m.complete(now); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// replay checks and applies the records in order. A machine with no desk parts
+// refuses every form-2 record.
+func (m *Machine) replay(records []Record) error {
 	for i, r := range records {
 		if want := uint64(i + 1); r.Seq != want {
-			return nil, &RestoreError{Seq: r.Seq, Err: fmt.Errorf("sequence number %d, expected %d", r.Seq, want)}
+			return &RestoreError{Seq: r.Seq, Err: fmt.Errorf("sequence number %d, expected %d", r.Seq, want)}
+		}
+		if m.parts == nil && (r.V != 0 || r.Desk != nil) {
+			return &RestoreError{Seq: r.Seq, Err: errors.New("desk records need RestoreDesk")}
 		}
 		if err := m.check(r); err != nil {
-			return nil, &RestoreError{Seq: r.Seq, Err: err}
+			return &RestoreError{Seq: r.Seq, Err: err}
 		}
 		m.apply(r)
 		m.seq = r.Seq
 	}
+	return nil
+}
+
+// complete makes the completions of a restore: a command left accepted is
+// queued, and one left dispatching becomes uncertain.
+func (m *Machine) complete(now time.Time) error {
 	for _, key := range m.targetKeys() {
 		for _, c := range append([]*command(nil), m.queues[key]...) {
 			var r Record
@@ -74,13 +95,13 @@ func Restore(limits Limits, journal Journal, records []Record, now time.Time) (*
 			if err := m.commit(r); err != nil {
 				var je *JournalError
 				if errors.As(err, &je) {
-					return nil, je
+					return je
 				}
-				return nil, err
+				return err
 			}
 		}
 	}
-	return m, nil
+	return nil
 }
 
 func yesNo(b bool) string {

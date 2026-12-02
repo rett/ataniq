@@ -82,6 +82,17 @@ var serviceWords = map[string]bool{
 	ownerwire.CodeWaitFull:         true,
 }
 
+// controlWords are the words only seat.control answers (control.go), beside the service's
+// words and the record refusals the gate passes on: a close of a window that
+// is not the open one, an unlock of a desk that is not locked, an act on a
+// principal that is not one of the host's desks. The set is closed: a word
+// outside it, and outside the service's, is answered failed.
+var controlWords = map[string]bool{
+	ownerwire.CodeWindowChanged: true,
+	ownerwire.CodeNotLocked:     true,
+	ownerwire.CodeUnknownDesk:   true,
+}
+
 // errServiceWord is the cause logged for an error of the service that carries
 // a word outside [serviceWords], or an empty one. The word itself is not
 // logged: the log holds only texts the handler chose.

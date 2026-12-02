@@ -35,6 +35,8 @@ desk-lead	lead.stop	internal/leaddaemon.leadExt	internal/leaddaemon.decodeComman
 desk-lead	lead.stop	internal/leadwire.OpStop	-	lifecycle	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 desk-lead	lead.ticket	internal/leaddaemon.leadExt	internal/leaddaemon.decodeCommand	attach	ataniq_canary ataniq_ownerchannel,ataniq_canary
 desk-lead	lead.ticket	internal/leadwire.OpTicket	-	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+holder	drain	decoder	internal/leadholder/wire.Operation.check	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+holder	drain	internal/leadholder/wire.OpDrain	-	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	inject	decoder	internal/leadholder/wire.Operation.check	deliver	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	inject	internal/leadholder/wire.OpInject	-	deliver	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 holder	release-writer	decoder	internal/leadholder/wire.Operation.check	attach	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
@@ -74,6 +76,9 @@ owner-channel	seat.chat	internal/approval/gatehost.Handler	internal/approval/gat
 owner-channel	seat.chat	internal/approval/gatehost.Handler	map:internal/approval/gatehost.opCaps=chat	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.chat	internal/approval/ownerwire.GateOperations	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.chat	internal/approval/ownerwire.OpSeatChat	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+owner-channel	seat.control	internal/approval/gatehost.Handler	internal/approval/gatehost.Handler.serve	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+owner-channel	seat.control	internal/approval/gatehost.Handler	map:internal/approval/gatehost.controlOpCaps=control	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
+owner-channel	seat.control	internal/approval/ownerwire.OpSeatControl	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.decide	internal/approval/gatehost.Handler	internal/approval/gatehost.Handler.serve	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.decide	internal/approval/gatehost.Handler	map:internal/approval/gatehost.opCaps=decide	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary
 owner-channel	seat.decide	internal/approval/ownerwire.GateOperations	-	owner	untagged ataniq_canary ataniq_ownerchannel ataniq_ownerchannel,ataniq_canary

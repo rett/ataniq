@@ -1,5 +1,3 @@
-//go:build ataniq_canary
-
 package main
 
 import (

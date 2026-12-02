@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net"
 	"strings"
 	"sync"
@@ -44,6 +45,10 @@ type fakeHome struct {
 	activation         homegate.Activation
 	// head, when set, is what a snapshot says the launch log's head is.
 	head *homegate.LaunchHead
+	// rows, when set, are the ledger rows a snapshot carries.
+	rows []homegate.SnapshotRow
+	// latest, when set, is the latest-launch map a snapshot carries.
+	latest map[string]homegate.Raw
 	// refuseBind makes bind-launch refuse.
 	refuseBind *homegate.Refusal
 	// hook runs after bind-launch stored a record and before it replies; n is
@@ -279,10 +284,12 @@ func (h *fakeHome) Snapshot(ctx context.Context, s homegate.Session, req homegat
 		head = *h.head
 	}
 	return homegate.SnapshotBody{
-		Ledger:     homegate.LedgerHead{Sequence: 5, Digest: hex64("9a8b7c6d")},
-		LaunchLog:  head,
-		Witness:    h.view(bound),
-		Activation: h.activation,
+		Ledger:       homegate.LedgerHead{Sequence: 5, Digest: hex64("9a8b7c6d")},
+		Rows:         append([]homegate.SnapshotRow(nil), h.rows...),
+		LatestLaunch: maps.Clone(h.latest),
+		LaunchLog:    head,
+		Witness:      h.view(bound),
+		Activation:   h.activation,
 	}, nil
 }
 

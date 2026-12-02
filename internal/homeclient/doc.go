@@ -51,6 +51,24 @@
 // second recheck. It writes one only for a record that came back after its
 // start window, as expired-unsent.
 //
+// The live source ([Client.LiveSource]) is the admission boundary's read of
+// the live facts at a start: it reads the client's latest verified snapshot
+// and writes nothing. The row of the target's key comes from the snapshot; the
+// launch, its key, generation and binding ID come from the registry's
+// verified copy of the home's launch log (the latest launch of the target's
+// role, whatever its outcome); the session is the one whose ready the witness
+// view was judged against, written by [SessionText]; the one route is
+// [RouteHome]. The caller names the key, the role and the log sequence the
+// read must reach with [WithTarget]; a read without one is refused. When the
+// snapshot is behind that sequence or the registry's last, the source takes
+// one [Client.Refresh] on the open connection, never a dial and never a
+// second, and a snapshot still behind is [ErrSnapshotBehind]. A stale witness
+// view is not a reason to refresh: the refusals of [Client.StartAllowed]
+// apply in its order, for a send as for a start. The source never sets the
+// bound members of the live facts: the caller takes BoundLaunch and
+// BoundSession from the request, and the boundary overwrites them. A stop is
+// not an effect start and never calls it.
+//
 // The case left to root: a registry behind the log while the home is down.
 // The daemon has no record for the newer units, so their stop is root's.
 //

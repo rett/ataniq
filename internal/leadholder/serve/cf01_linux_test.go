@@ -85,13 +85,16 @@ func cf01Binding() wire.LaunchBinding {
 	return wire.LaunchBinding{
 		Role: "proj-lead", Home: strings.Repeat("ab", 32), BindingID: "binding-1:test",
 		Holder: wire.LaunchHolder{Authority: strings.Repeat("cd", 32), Store: "store-1", Incarnation: strings.Repeat("ef", 16)},
-		Epoch:  testEpoch,
+		Epoch:  testEpoch, Intent: strings.Repeat("5a", 16),
 	}
 }
 
 func newRig(t *testing.T, mods ...func(*Config)) *rig {
 	t.Helper()
 	cfg, spec := preStartConfig(t)
+	// The spec is the one the daemon renders for the bound launch: its intent
+	// is the binding's, and the holder expects that spec's digest.
+	spec, cfg.Launch.SpecDigest = boundSpec(spec, cf01Binding().Intent)
 	r := &rig{secret: cf01Secret(), binding: cf01Binding(), spec: spec, want: cfg.Launch, dnonce: bytes.Repeat([]byte{0x41, 0x42}, 16)}
 	r.e = newEnv(t, "raw; say READY; wait", func(o *envOpts) {
 		o.cfg = func(c *Config) {
@@ -758,6 +761,13 @@ func TestCF01(t *testing.T) {
 			}
 		}
 	})
+
+	for _, c := range boundCases { // bound viewer tickets: attach_bound_linux_test.go
+		t.Run(c.name, c.f)
+	}
+	for _, c := range drainCases { // the drain of a managed holder: drain_linux_test.go
+		t.Run(c.name, c.f)
+	}
 }
 
 func mustHexBytes(t *testing.T, s string) []byte {

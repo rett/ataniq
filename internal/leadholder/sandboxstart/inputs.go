@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -51,12 +51,15 @@ const (
 // refuses a file that names either.
 //
 // With "canary": false the file is read and Run goes on: there is no root
-// check and no waiver, so the agent is launched and the start is refused only
-// at the step outside-checks, on assertion 10, for which no qualification
-// record exists. A start that cannot succeed therefore still launches the
-// agent briefly; the holder under --canary is to refuse such a file before
-// it calls Run. In canary mode the layout role must be "<project>-lead", which
-// Run checks before any step.
+// check and no waiver, so the agent is launched and the start passes the step
+// outside-checks only when the holder's record store (Options.Records) holds
+// a current qualification record for it (assertion 10). No such store exists
+// yet, so the start is refused there, after the launch. A start that cannot
+// succeed therefore still launches the agent briefly; the holder under
+// --canary is to refuse such a file before it calls Run. In canary mode the
+// layout role must be "<project>-lead", which Run checks before any step. A
+// build without the ataniq_canary tag has no canary mode: it refuses a file
+// with "canary": true before any step.
 //
 // Nothing here names a runtime, a vendor or a model: the runtime is the value
 // of "runtime", and so are the version, the provider host and every path.
@@ -64,12 +67,16 @@ const (
 // The keys, in order:
 //
 //	version                 InputsVersion (1).
-//	canary                  true in canary mode. Only then does Run check the
-//	                        roots and the marker (package canaryroot) and apply
-//	                        the waiver of assertion 10; with false there is no
-//	                        root check and no waiver, and the start is refused at
-//	                        assertion 10, for which no qualification record
-//	                        exists; that refusal comes only after the launch.
+//	canary                  true in canary mode. Only then, and only in a
+//	                        build with the ataniq_canary tag, does Run check
+//	                        the roots and the marker (package canaryroot) and
+//	                        apply the waiver of assertion 10; a build without
+//	                        the tag refuses true before any step. With false
+//	                        there is no root check and no waiver in either
+//	                        build, and the start passes assertion 10 only with
+//	                        a current qualification record from the holder's
+//	                        store; with none it is refused there, after the
+//	                        launch.
 //	project                 the project's name; in canary mode it carries the
 //	                        reserved prefix.
 //	layout_role             the role's name in the host layout, the "<role>" of

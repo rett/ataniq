@@ -165,6 +165,7 @@ var (
 	ErrLocked         = errors.New("deskcontrol: the principal is locked")
 	ErrWindowOpen     = errors.New("deskcontrol: a control window is open")
 	ErrNoWindow       = errors.New("deskcontrol: no control window is open on this connection")
+	ErrWindowChanged  = errors.New("deskcontrol: no control window is open at that epoch")
 	ErrNoTarget       = errors.New("deskcontrol: no such target for this principal")
 	ErrTargetNotHeld  = errors.New("deskcontrol: the window does not hold the target at that launch")
 	ErrOpNotAllowed   = errors.New("deskcontrol: the window does not allow the operation")
@@ -172,6 +173,7 @@ var (
 	ErrRate           = errors.New("deskcontrol: over the rate limit")
 	ErrBrakeOff       = errors.New("deskcontrol: the brake is switched off for this desk")
 	ErrNotLocked      = errors.New("deskcontrol: the desk is neither locked nor without its brake")
+	ErrLockChanged    = errors.New("deskcontrol: the desk is under another lock than the one named")
 	ErrUnknownToken   = errors.New("deskcontrol: unknown view token")
 	ErrTooManyTokens  = errors.New("deskcontrol: too many view tokens outstanding")
 	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")
@@ -182,6 +184,21 @@ var (
 	errNilClock       = errors.New("deskcontrol: Config.Now is required")
 	errNilEndConn     = errors.New("deskcontrol: Config.EndConn is required")
 	errNegativeLimits = errors.New("deskcontrol: a limit is negative")
+)
+
+// The refusals of a break-glass window ([Desk.BreakGlass] and the renewal of
+// one). None of them has changed anything.
+var (
+	// ErrStartNever: a break-glass window never allows start, in any phase.
+	ErrStartNever = errors.New("deskcontrol: break-glass never allows start")
+	// ErrBreakGlassDuration: a break-glass window lasts a whole number of
+	// minutes from 1 to 30.
+	ErrBreakGlassDuration = errors.New("deskcontrol: a break-glass window lasts 1 to 30 whole minutes")
+	// ErrBreakGlassLog: the record of a break-glass window could not be
+	// written, so no window opened. It wraps the cause.
+	ErrBreakGlassLog = errors.New("deskcontrol: the break-glass record was not written")
+	// ErrBreakGlassRenew: a break-glass window is not renewed.
+	ErrBreakGlassRenew = errors.New("deskcontrol: a break-glass window is not renewed")
 )
 
 // VoidError is the result of a decision that had no effect.

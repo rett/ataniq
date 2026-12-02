@@ -36,6 +36,7 @@ func TestSeatGateListener(t *testing.T) {
 	t.Run("RootPinsDaemonOwnedRefused", listenRootPinsDaemonOwnedRefused)
 	t.Run("OriginRules", listenOriginRules)
 	t.Run("ServesAnyHandler", listenServesAnyHandler)
+	t.Run("PassesPresence", listenPassesPresence)
 	t.Run("StopWaits", listenStopWaits)
 	t.Run("RefusesBeforeListening", listenRefusesBeforeListening)
 	t.Run("ListenerFileUntagged", listenFileUntagged)
@@ -694,6 +695,52 @@ func listenServesAnyHandler(t *testing.T) {
 		t.Fatal("the handler was called")
 	}
 	stop2()
+}
+
+// --- PassesPresence ---
+
+// listenPassesPresence: the listener's Presence reaches the server's
+// configuration, so a seat that connects is told up and one that leaves
+// down. The listener is an in-memory one: no socket.
+func listenPassesPresence(t *testing.T) {
+	r := newListenRig(t)
+	ln := newCGListener()
+	r.l.Listen = func(network, address string) (net.Listener, error) { return ln, nil }
+	type event struct {
+		fp string
+		up bool
+	}
+	events := make(chan event, 4)
+	r.l.Presence = func(p seatgate.Peer, up bool) { events <- event{p.Fingerprint, up} }
+	var count atomic.Int32
+	stop, err := r.l.Serve(listenEcho(&count), listenCaps, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := seatgate.Dial(ctx, "gate.example:7443", seatgate.ClientConfig{
+		TLS: seatgate.ClientTLS(r.seat, r.gate.Fingerprint(), "gate.example"), Caps: listenCaps, Dial: ln.dial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func() event {
+		select {
+		case e := <-events:
+			return e
+		case <-time.After(5 * time.Second):
+			t.Fatal("no Presence call")
+			return event{}
+		}
+	}
+	if e := next(); !e.up || e.fp != r.seat.Fingerprint() {
+		t.Fatalf("the up call %+v", e)
+	}
+	c.Close()
+	if e := next(); e.up || e.fp != r.seat.Fingerprint() {
+		t.Fatalf("the down call %+v", e)
+	}
 }
 
 // --- StopWaits ---

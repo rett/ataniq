@@ -1,0 +1,357 @@
+package leaddaemon
+
+import (
+	"context"
+	"go/parser"
+	"go/token"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ataniq/internal/approval/credkind"
+	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
+	"ataniq/internal/approval/webauthntest"
+	"ataniq/internal/peercred"
+)
+
+// The tests of root's pairing on the admin socket (admin_pair_linux.go).
+// Every top-level name here starts with ad.
+
+// adRecPairing counts the calls of a pairing and which were starts.
+type adRecPairing struct {
+	AdminPairing
+	mu             sync.Mutex
+	n, starts, cfs int
+}
+
+func (p *adRecPairing) note(start, confirm bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.n++
+	if start {
+		p.starts++
+	}
+	if confirm {
+		p.cfs++
+	}
+}
+
+func (p *adRecPairing) calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n
+}
+
+func (p *adRecPairing) PairStart(replace bool) (string, time.Time, error) {
+	p.note(true, false)
+	return p.AdminPairing.PairStart(replace)
+}
+
+func (p *adRecPairing) PairStatus() ownerwire.PairStatus {
+	p.note(false, false)
+	return p.AdminPairing.PairStatus()
+}
+
+func (p *adRecPairing) PairConfirm(id string) (seatkeys.StoredKey, error) {
+	p.note(false, true)
+	return p.AdminPairing.PairConfirm(id)
+}
+
+func (p *adRecPairing) PairReject(id string) error {
+	p.note(false, false)
+	return p.AdminPairing.PairReject(id)
+}
+
+// adPairWorld is an empty list of keys in a temporary folder and the seat's
+// authentication over it, on the rig's clock.
+type adPairWorld struct {
+	path string
+	keys *seatkeys.KeyFile
+	auth *seatauth.Auth
+}
+
+func adNewPairWorld(t *testing.T, r *cgRig) *adPairWorld {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := &adPairWorld{path: filepath.Join(dir, "keys")}
+	keys, err := seatkeys.OpenKeys(w.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { keys.Close() })
+	auth, err := seatauth.New(seatauth.Config{Keys: keys, Now: func() (time.Time, time.Time) { n := r.clk.now(); return n, n }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.keys, w.auth = keys, auth
+	return w
+}
+
+// adService is the admin service over the rig with the world's pairing and
+// keys.
+func adService(t *testing.T, r *cgRig, w *adPairWorld, pairing AdminPairing) (*Admin, *adRec) {
+	t.Helper()
+	rec := &adRec{}
+	cfg := adConfig(r, rec)
+	cfg.Pairing, cfg.Keys = pairing, w.keys
+	return adNew(t, cfg), rec
+}
+
+// adPhone presents a new passkey to the seat's pairing with the code, as the
+// seat's seat.pair does, and returns the phone.
+func adPhone(t *testing.T, auth *seatauth.Auth, code string) *webauthntest.Authenticator {
+	t.Helper()
+	a, err := webauthntest.New(cgRPID, cgOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := ownerwire.Source{Surface: ownerwire.SurfaceSeat, Session: "ab12ab12ab12ab12"}
+	if _, err := auth.PairPresent(context.Background(), src, ownerwire.SeatPairParams{
+		Code: code, CredentialID: a.CredentialID, PublicKey: a.SPKI(), AuthenticatorData: a.RegistrationAuthData(), RPID: cgRPID,
+	}); err != nil {
+		t.Fatalf("PairPresent: %v", err)
+	}
+	return a
+}
+
+// adAddKey puts a credential of the kind on the list, as an earlier pairing
+// would have.
+func adAddKey(t *testing.T, keys *seatkeys.KeyFile, kind string, at time.Time) seatkeys.StoredKey {
+	t.Helper()
+	a, err := webauthntest.New(cgRPID, cgOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := a.Create(make([]byte, 32))
+	c, err := credkind.Register(credkind.RegistrationInput{RPID: a.RPID, CredentialID: reg.CredentialID, SPKI: reg.PublicKey, AuthenticatorData: reg.AuthenticatorData})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind == "" {
+		kind = c.Kind
+	}
+	k, err := keys.AddKey(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: kind, PairedAt: at, Words: cgWords})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func adPairCode(t *testing.T, s *Admin, replace bool) (AdminPairCodeResult, string) {
+	t.Helper()
+	var out AdminPairCodeResult
+	err := adCall(t, s, AdminPairCode, AdminPairCodeParams{Replace: replace}, &out)
+	return out, adWord(err)
+}
+
+func adPairStatus(t *testing.T, s *Admin) ownerwire.PairStatus {
+	t.Helper()
+	var st ownerwire.PairStatus
+	if err := adCall(t, s, AdminPairStatus, AdminEmpty{}, &st); err != nil {
+		t.Fatalf("pair.status: %v", err)
+	}
+	return st
+}
+
+func init() {
+	cgCase("PairRootOnly", func(t *testing.T) {
+		r := newCGRig(t)
+		w := adNewPairWorld(t, r)
+		pairing := &adRecPairing{AdminPairing: w.auth}
+		s, rec := adService(t, r, w, pairing)
+		for _, uid := range []uint32{1000, adDaemonUID, 65534} {
+			cfg := s.cfg
+			cfg.Peer = &peercred.Fake{Cred: peercred.Cred{UID: uid, PID: 9}}
+			ns := adNew(t, cfg)
+			for _, op := range []AdminOp{AdminPairCode, AdminPairStatus, AdminPairConfirm} {
+				srv, cli := net.Pipe()
+				done := make(chan struct{})
+				go func() { defer close(done); ns.ServeConn(context.Background(), srv) }()
+				cli.SetDeadline(time.Now().Add(5 * time.Second))
+				kind, _ := AdminOpKind(op)
+				go cli.Write(adFrame(kind, `{"replace":false}`))
+				n, _ := io.Copy(io.Discard, cli)
+				<-done
+				if n != 0 {
+					t.Fatalf("uid %d %s: %d bytes", uid, op, n)
+				}
+			}
+		}
+		if pairing.calls() != 0 || rec.greets != 0 {
+			t.Fatalf("pairing calls %d, greets %d", pairing.calls(), rec.greets)
+		}
+		if !strings.Contains(rec.logText(), "admin: refused peer uid "+strconv.Itoa(adDaemonUID)) {
+			t.Fatalf("log %q", rec.logText())
+		}
+		// The admin files register nothing on a clientapi server: they do not
+		// import it, and the service's only ports are its two serve methods.
+		for _, path := range adNonTestFiles(t, ".") {
+			if !strings.HasPrefix(filepath.Base(path), "admin_") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, imp := range f.Imports {
+				if p, _ := strconv.Unquote(imp.Path.Value); p == "ataniq/internal/clientapi" {
+					t.Errorf("%s imports clientapi", path)
+				}
+			}
+		}
+		if got := adMethodNames(reflect.TypeOf(&Admin{})); !slices.Equal(got, []string{"Serve", "ServeConn"}) {
+			t.Fatalf("Admin methods %v", got)
+		}
+	})
+
+	cgCase("AdminPairWritesSeatkeys", func(t *testing.T) {
+		r := newCGRig(t)
+		w := adNewPairWorld(t, r)
+		s, rec := adService(t, r, w, w.auth)
+		code, word := adPairCode(t, s, false)
+		if word != "" || code.Code == "" || code.ExpiresAt != "2026-11-28T10:50:00Z" {
+			t.Fatalf("pair.code: %s %+v", word, code)
+		}
+		if strings.Contains(rec.logText(), code.Code) {
+			t.Fatal("the code is in the log")
+		}
+		if st := adPairStatus(t, s); st.Phase != ownerwire.PairWaiting {
+			t.Fatalf("status %+v", st)
+		}
+		if _, word := adPairCode(t, s, false); word != AdminPairingOpen {
+			t.Fatalf("a second code: %s", word)
+		}
+		phone := adPhone(t, w.auth, code.Code)
+		st := adPairStatus(t, s)
+		if st.Phase != ownerwire.PairPending || len(st.Words) != 8 || st.PendingID == "" {
+			t.Fatalf("pending %+v", st)
+		}
+		if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: strings.Repeat("0", len(st.PendingID))}, &AdminPaired{})); word != AdminPairingChanged {
+			t.Fatalf("another pending id: %s", word)
+		}
+		var paired AdminPaired
+		if err := adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &paired); err != nil {
+			t.Fatalf("pair.confirm: %v", err)
+		}
+		if paired.Words != strings.Join(st.Words, " ") || paired.ID != seatkeys.KeyDisplayID(phone.CredentialID) || paired.Kind == "" {
+			t.Fatalf("paired %+v", paired)
+		}
+		if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &AdminPaired{})); word != AdminSeatConfirmNeeded {
+			t.Fatalf("a second confirm: %s", word)
+		}
+		// The list, reopened, holds exactly that credential.
+		if err := w.keys.Close(); err != nil {
+			t.Fatal(err)
+		}
+		again, err := seatkeys.OpenKeys(w.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer again.Close()
+		keys, err := again.Keys()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(keys) != 1 || keys[0].ID != paired.ID || keys[0].Words != paired.Words || keys[0].Revoked {
+			t.Fatalf("keys %+v", keys)
+		}
+	})
+
+	cgCase("LaterPairNeedsSeatConfirm", func(t *testing.T) {
+		t.Run("one usable credential listed", func(t *testing.T) {
+			r := newCGRig(t)
+			pairing := &adRecPairing{AdminPairing: r.auth}
+			rec := &adRec{}
+			cfg := adConfig(r, rec)
+			cfg.Pairing = pairing
+			s := adNew(t, cfg)
+			for _, replace := range []bool{false, true} {
+				if _, word := adPairCode(t, s, replace); word != AdminSeatConfirmNeeded {
+					t.Fatalf("pair.code: %s", word)
+				}
+			}
+			if pairing.starts != 0 {
+				t.Fatalf("%d PairStart calls", pairing.starts)
+			}
+		})
+		t.Run("a credential added between the code and the confirm", func(t *testing.T) {
+			r := newCGRig(t)
+			w := adNewPairWorld(t, r)
+			pairing := &adRecPairing{AdminPairing: w.auth}
+			s, _ := adService(t, r, w, pairing)
+			code, word := adPairCode(t, s, false)
+			if word != "" {
+				t.Fatalf("pair.code: %s", word)
+			}
+			adPhone(t, w.auth, code.Code)
+			st := adPairStatus(t, s)
+			adAddKey(t, w.keys, "", cgStart)
+			if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &AdminPaired{})); word != AdminSeatConfirmNeeded {
+				t.Fatalf("pair.confirm: %s", word)
+			}
+			if pairing.cfs != 0 {
+				t.Fatal("PairConfirm was called")
+			}
+			if keys, _ := w.keys.Keys(); len(keys) != 1 {
+				t.Fatalf("%d keys", len(keys))
+			}
+			if again := adPairStatus(t, s); again.Phase != ownerwire.PairPending || again.PendingID != st.PendingID {
+				t.Fatalf("the credential is not pending any more: %+v", again)
+			}
+			// A reject still works: it only lowers what anyone may do.
+			if err := adCall(t, s, AdminPairReject, AdminPendingParams{PendingID: st.PendingID}, &AdminEmpty{}); err != nil {
+				t.Fatalf("pair.reject: %v", err)
+			}
+			if word := adWord(adCall(t, s, AdminPairReject, AdminPendingParams{PendingID: st.PendingID}, &AdminEmpty{})); word != AdminNoPairing {
+				t.Fatalf("a second reject: %s", word)
+			}
+		})
+		t.Run("only revoked or unverified credentials listed", func(t *testing.T) {
+			r := newCGRig(t)
+			w := adNewPairWorld(t, r)
+			adAddKey(t, w.keys, "unverified", cgStart.Add(-time.Hour))
+			gone := adAddKey(t, w.keys, "", cgStart.Add(-time.Hour))
+			if err := w.keys.RevokeKeys([]string{gone.ID}, cgStart.Add(-time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := adService(t, r, w, w.auth)
+			code, word := adPairCode(t, s, false)
+			if word != "" {
+				t.Fatalf("pair.code: %s", word)
+			}
+			adPhone(t, w.auth, code.Code)
+			st := adPairStatus(t, s)
+			var paired AdminPaired
+			if err := adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &paired); err != nil {
+				t.Fatalf("pair.confirm: %v", err)
+			}
+			if keys, _ := w.keys.Keys(); len(keys) != 3 {
+				t.Fatalf("%d keys", len(keys))
+			}
+		})
+		t.Run("a list that cannot be read", func(t *testing.T) {
+			r := newCGRig(t)
+			w := adNewPairWorld(t, r)
+			s, _ := adService(t, r, w, w.auth)
+			if err := w.keys.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, word := adPairCode(t, s, false); word != AdminKeysUnavailable {
+				t.Fatalf("pair.code: %s", word)
+			}
+		})
+	})
+}

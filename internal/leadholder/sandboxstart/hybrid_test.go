@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -65,7 +65,9 @@ func TestHybridStartLeavesTheRuntimeFolderEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.Waived || st.Child == nil {
+	// The world's record store holds a current record: the start passes
+	// assertion 10 without a waiver.
+	if st.Waived || st.Child == nil {
 		t.Fatalf("waived %v, child %v", st.Waived, st.Child)
 	}
 	if got := runtimeHolds(t, w); len(got) != 0 {

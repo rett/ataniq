@@ -37,7 +37,44 @@ const (
 	ReasonQueueBytes Reason = "queue-bytes"
 	// ReasonRate: the sender sent more than the rate cap in the window.
 	ReasonRate Reason = "rate-limit"
+	// ReasonBadBinding: the desk binding of a desk send is not valid. It is
+	// only on form-2 records.
+	ReasonBadBinding Reason = "bad-binding"
 )
+
+// Reasons of desk sends only, on form-2 records.
+const (
+	// ReasonTextLost: the side text of a desk send is missing or does not
+	// match the digest and size of its creation record; the send is resolved
+	// and never sent.
+	ReasonTextLost Reason = "text-lost"
+	// ReasonHeldExpired: a held desk send outlived HeldTTL.
+	ReasonHeldExpired Reason = "held-expired"
+)
+
+// Reasons to hold a desk send, spelled as deskcontrol's HoldReason words.
+const (
+	// By the end of its control window.
+	ReasonWindowClosed    Reason = "window-closed"
+	ReasonWindowRenewed   Reason = "window-renewed"
+	ReasonConnectionEnded Reason = "connection-ended"
+	ReasonDaemonRestart   Reason = "daemon-restart"
+	// Within a window: a foreign turn completed since the admission, the home
+	// session is not the bound one, the witness view is stale.
+	ReasonTurnMoved      Reason = "turn-moved"
+	ReasonSessionChanged Reason = "session-changed"
+	ReasonWitnessStale   Reason = "witness-stale"
+	// Neither: the target's launch or the target itself changed.
+	ReasonLaunchChanged Reason = "launch-changed"
+	ReasonTargetChanged Reason = "target-changed"
+)
+
+// holdReasons are the nine reasons to hold a desk send.
+var holdReasons = map[Reason]bool{
+	ReasonWindowClosed: true, ReasonWindowRenewed: true, ReasonConnectionEnded: true, ReasonDaemonRestart: true,
+	ReasonTurnMoved: true, ReasonSessionChanged: true, ReasonWitnessStale: true,
+	ReasonLaunchChanged: true, ReasonTargetChanged: true,
+}
 
 // Reasons for a command refused after it was admitted.
 const (
@@ -142,4 +179,25 @@ const (
 	// command's current number: late information arrived after the operator
 	// looked.
 	ReasonNotesChanged Reason = "notes-changed"
+	// ReasonDeskNoResend: Resolve with DecisionResend for a desk send. A desk
+	// send is never sent again; the owner sends again through a new admission.
+	ReasonDeskNoResend Reason = "desk-no-resend"
+	// ReasonHeadHeld: BeginDispatch held the desk send at the head of the
+	// queue on the gate's verdict; the next head may dispatch on the next call.
+	ReasonHeadHeld Reason = "head-held"
+	// ReasonBadVerdict: the dispatch gate answered a pass with a hold reason,
+	// or a reason that is not one of the nine. Nothing is written.
+	ReasonBadVerdict Reason = "bad-verdict"
+	// ReasonNotYours: a call about a held desk send by another principal.
+	ReasonNotYours Reason = "not-yours"
+	// The refusals of ReleaseHeld: the console did not show the held text
+	// again (ReasonTextNotShown); the release's epoch is not later than the
+	// held send's for a send held by a window end, or earlier for any other
+	// (ReasonEpochNotLater); its target or launch does not fit the reason the
+	// send is held for (ReasonBadRelease); the lead's turn is not the one the
+	// release saw (ReasonTurnChanged).
+	ReasonTextNotShown  Reason = "text-not-shown"
+	ReasonEpochNotLater Reason = "epoch-not-later"
+	ReasonBadRelease    Reason = "bad-release"
+	ReasonTurnChanged   Reason = "turn-changed"
 )

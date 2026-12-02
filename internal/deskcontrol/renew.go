@@ -19,7 +19,9 @@ type RenewRequest struct {
 // exactly as [Desk.Request] does (a refusal spends nothing), and it may name
 // only targets the window already holds, so that it cannot add a lead: a
 // target the window does not hold is [ErrNoTarget], and one it holds at
-// another launch is [ErrTargetNotHeld].
+// another launch is [ErrTargetNotHeld]. A break-glass window is never renewed
+// ([ErrBreakGlassRenew], nothing spent): root opens a new one after it
+// closes.
 func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (RequestInfo, error) {
 	if !validNonce(req.Nonce) || (len(req.Targets) > 0 && !d.validTargets(req.Targets)) {
 		return RequestInfo{}, ErrBadRequest
@@ -34,6 +36,9 @@ func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (Request
 	w := ps.window
 	if w == nil || ps.conn == nil || ps.conn.id != conn || w.conn != conn {
 		return RequestInfo{}, ErrNoWindow
+	}
+	if w.breakGlass {
+		return RequestInfo{}, ErrBreakGlassRenew
 	}
 	refs := w.targets
 	if len(req.Targets) > 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -56,7 +57,26 @@ type Config struct {
 type Counters struct {
 	Accepted, Peer, Deadline, Size, Malformed, Row uint64
 	Cut, Dropped, Nested, Foreign                  uint64
-	Paused                                         time.Duration
+	// AcceptFailed counts the Accept errors that ended serving (L3): at
+	// most one, since the port does not serve again.
+	AcceptFailed uint64
+	Paused       time.Duration
+}
+
+// The reasons Serve records for its end.
+const (
+	// EndCancelled: the context ended serving.
+	EndCancelled = "cancelled"
+	// EndAcceptFailed: Accept failed while the context was live. Serving
+	// does not resume, and observations after it are lost.
+	EndAcceptFailed = "accept-failed"
+)
+
+// End is how serving ended: zero while Serve has not ended, or when Serve
+// refused to start.
+type End struct {
+	At     time.Time
+	Reason string // EndCancelled or EndAcceptFailed
 }
 
 // Write describes only this connection's kernel write. A complete write
@@ -80,8 +100,11 @@ type Event struct {
 type Snapshot struct {
 	Counters Counters
 	Write    Write
-	Bound    string
-	Events   []Event // oldest first
+	// Bound is the first session the port saw (L6): any admitted process can
+	// claim it (HP-9), so it is never the agent's session.
+	Bound  string
+	Events []Event // oldest first
+	End    End
 }
 
 type Port struct {
@@ -94,6 +117,7 @@ type Port struct {
 	counts      Counters
 	write       Write
 	bound       string
+	end         End
 	ring        [ringSize]Event
 	head, count int
 }
@@ -134,7 +158,7 @@ func New(cfg Config) (*Port, error) {
 func (p *Port) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := Snapshot{Counters: p.counts, Write: p.write, Bound: p.bound, Events: make([]Event, p.count)}
+	s := Snapshot{Counters: p.counts, Write: p.write, Bound: p.bound, Events: make([]Event, p.count), End: p.end}
 	for i := range s.Events {
 		s.Events[i] = p.ring[(p.head+i)%ringSize]
 	}
@@ -149,6 +173,10 @@ func (f Filtered) Digest() [32]byte { return f.digest }
 
 // Serve takes ownership of the listener on success of its entry checks. It
 // runs once, in its caller's dedicated goroutine, and closes on cancellation.
+// It records how it ended (L3, Snapshot.End): cancelled, or accept-failed when
+// Accept failed while ctx was live. An Accept error ends serving for good,
+// with no retry, and comes back wrapped. A refusal of the entry checks
+// records no end.
 func (p *Port) Serve(ctx context.Context, l net.Listener, filter Filtered) error {
 	if filter == (Filtered{}) {
 		return errors.New("hookport: holder filter required")
@@ -156,6 +184,18 @@ func (p *Port) Serve(ctx context.Context, l net.Listener, filter Filtered) error
 	if l == nil || !p.started.CompareAndSwap(false, true) {
 		return errors.New("hookport: listener missing or already served")
 	}
+	reason, err := p.serve(ctx, l)
+	p.mu.Lock()
+	p.end = End{At: p.cfg.Clock.Now(), Reason: reason}
+	if reason == EndAcceptFailed {
+		p.counts.AcceptFailed++
+	}
+	p.mu.Unlock()
+	return err
+}
+
+// serve is Serve's loop. It returns the reason of its end and the error.
+func (p *Port) serve(ctx context.Context, l net.Listener) (string, error) {
 	closeListener := sync.OnceFunc(func() { _ = l.Close() })
 	defer closeListener()
 	stop := context.AfterFunc(ctx, closeListener)
@@ -187,9 +227,9 @@ func (p *Port) Serve(ctx context.Context, l net.Listener, filter Filtered) error
 		c, err := l.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return EndCancelled, ctx.Err()
 			}
-			return err
+			return EndAcceptFailed, fmt.Errorf("hookport: accept failed, the port has stopped serving: %w", err)
 		}
 		accepted := clock.Now()
 		// The token reserved for a blocked Accept stays spent until a
@@ -199,7 +239,7 @@ func (p *Port) Serve(ctx context.Context, l net.Listener, filter Filtered) error
 		}
 		p.handle(ctx, c, accepted)
 	}
-	return ctx.Err()
+	return EndCancelled, ctx.Err()
 }
 
 func (p *Port) handle(ctx context.Context, c net.Conn, accepted time.Time) {

@@ -201,6 +201,9 @@ func (r *Registry) admitV3(rec record) error {
 // state, for a live call and for replay alike.
 func (r *Registry) install(rec record, next Entry) {
 	r.roles[rec.role] = next
+	if !r.v3() {
+		r.trackLate(rec, next)
+	}
 	if p, ok := rec.payload.(*beginPayload); ok && p.Binding != "" {
 		r.launchSeq = p.rec.Sequence
 		r.indexLaunch(rec.role, p)

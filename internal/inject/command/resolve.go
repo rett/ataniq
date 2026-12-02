@@ -91,6 +91,8 @@ func (m *Machine) Resolve(res Resolution, now time.Time) (Resolved, error) {
 		return Resolved{}, refusal(ReasonWrongState, c.id, "command %q is %s, not uncertain", c.id, c.state)
 	case !validOperator(res.Operator):
 		return Resolved{}, refusal(ReasonBadOperator, c.id, "a resolution names its operator, printable and at most %d bytes", maxOperatorBytes)
+	case c.desk != nil && res.Decision == DecisionResend:
+		return Resolved{}, refusal(ReasonDeskNoResend, c.id, "desk send %q is never sent again; the owner sends again through a new admission", c.id)
 	}
 	// A resend whose second record failed leaves its new command queued. Only
 	// the same resend may go on, or the message would be sent twice.

@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -95,7 +95,8 @@ var (
 	_ HookPort  = (*fakeHookPort)(nil)
 )
 
-// runHook runs the sequence against the fake host with the fake hook ports.
+// runHook runs the sequence against the fake host with the world's options and
+// the fake hook ports.
 func (w *world) runHook(h *fakeHookPorts) (Started, error) {
 	w.t.Helper()
 	return w.runHookCtx(context.Background(), h)
@@ -103,7 +104,9 @@ func (w *world) runHook(h *fakeHookPorts) (Started, error) {
 
 func (w *world) runHookCtx(ctx context.Context, h *fakeHookPorts) (Started, error) {
 	w.t.Helper()
-	return RunWith(ctx, w.in, w.sys, w.lch, Options{HookPorts: h})
+	opts := w.opts
+	opts.HookPorts = h
+	return RunWith(ctx, w.in, w.sys, w.lch, opts)
 }
 
 func indexOfCall(calls []string, name string) int {
@@ -323,10 +326,12 @@ func TestHookStep(t *testing.T) {
 	})
 
 	t.Run("RefusalBeforeAnyStepOpensNoPort", func(t *testing.T) {
+		// Canary inputs are refused before any step in both builds: without
+		// the tag by modeGate, which takes no canary inputs, and with it by
+		// the root check, which a plain world does not pass. The canary
+		// refusals of a canary world are TestCanaryRefusalBeforeAnyStepOpensNoPort.
 		for name, set := range map[string]func(w *world){
-			"layout role": func(w *world) { w.in.LayoutRole = "other-role" },
-			"no marker":   func(w *world) { w.in.StateRoot = t.TempDir() },
-			"project":     func(w *world) { w.in.Project = "plain" },
+			"canary inputs": func(w *world) { w.in.Canary = true },
 		} {
 			t.Run(name, func(t *testing.T) {
 				w := newWorld(t)
@@ -342,6 +347,9 @@ func TestHookStep(t *testing.T) {
 				}
 				if calls := w.sys.callList(); len(calls) != 0 || len(h.ports) != 0 {
 					t.Errorf("calls %v, ports %d", calls, len(h.ports))
+				}
+				if n := w.lch.launches(); n != 0 {
+					t.Errorf("%d launches", n)
 				}
 			})
 		}
@@ -605,9 +613,10 @@ func TestHookStep(t *testing.T) {
 		if n := countCalls(w.sys.callList(), "HookPort.Open"); n != 0 {
 			t.Errorf("%d opens without hook ports", n)
 		}
-		// Options with no ports is the start of Run.
+		// Options with no ports is the start of Run, here with the world's
+		// record store and nothing else.
 		w2 := newWorld(t)
-		st2, err := RunWith(context.Background(), w2.in, w2.sys, w2.lch, Options{})
+		st2, err := RunWith(context.Background(), w2.in, w2.sys, w2.lch, Options{Records: w2.opts.Records})
 		if err != nil {
 			t.Fatal(err)
 		}

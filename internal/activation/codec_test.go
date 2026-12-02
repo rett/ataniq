@@ -72,7 +72,23 @@ func init() {
 				b := mutate(t, func(root any) {
 					get(root, o).(map[string]any)["zzz"] = "x"
 				})
-				wantInvalid(t, b, append(o, "zzz").String(), "")
+				// The refusal names the object that holds the member, never the
+				// member: a name of the file is content, not schema.
+				where := o.String()
+				if where == "" {
+					where = "record"
+				}
+				wantInvalid(t, b, where+": unknown member", "zzz")
+			}
+			// A name that looks like an approval, or like a secret, is not copied.
+			for _, name := range []string{"approve-token-0123456789", "APPROVE", "secret=hunter2"} {
+				for _, o := range []loc{nil, {"home"}, {"scope", 0}} {
+					b := mutate(t, func(root any) { get(root, o).(map[string]any)[name] = "x" })
+					wantInvalid(t, b, ": unknown member", name)
+					if _, err := Decode(b); strings.Contains(err.Error(), name) {
+						t.Fatalf("%v holds the member name", err)
+					}
+				}
 			}
 		})
 		t.Run("Missing", func(t *testing.T) {
@@ -101,9 +117,14 @@ func init() {
 			if dup == s {
 				t.Fatal("fixture has no format member")
 			}
-			wantInvalid(t, []byte(dup), `"format"`, "")
+			wantInvalid(t, []byte(dup), "duplicate member", "format")
 			dup = strings.Replace(s, `"store":"home-store"`, `"store":"home-store","store":"home-store"`, 1)
-			wantInvalid(t, []byte(dup), `"store"`, "")
+			wantInvalid(t, []byte(dup), "duplicate member", "store")
+			// The name of a duplicated member is not copied, whatever it is.
+			for _, name := range []string{"approve-token-0123456789", "APPROVE", "secret=hunter2"} {
+				raw := []byte(`{"` + name + `":1,"` + name + `":2}` + "\n")
+				wantInvalid(t, raw, "duplicate member", name)
+			}
 		})
 		t.Run("Counters", func(t *testing.T) {
 			for _, key := range []loc{{"activation_epoch"}, {"witness", "slot_epoch"}} {

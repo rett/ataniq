@@ -32,9 +32,17 @@ package tests
 //  4. the workflow names neither the tag nor make devlaunch-build;
 //  7. no non-test Go file outside internal/hostlayout fixes a host path of the
 //     production layout in a string literal, but the files of the debt list
-//     devLaunchHostPathAllowed.
+//     devLaunchHostPathAllowed;
+//  8. the test target: while any Go file names the tag the Makefile has make
+//     test-devlaunch, a rule of exactly "test-devlaunch: doctor", once, in
+//     .PHONY, with the recipe of make test-canary for the dev tag (the same
+//     grep, so that the tagged test targets stay in lockstep). The row that
+//     adds a CI job for it extends this check.
 //
-// Checks 5, 6, 8 and 9 are added by later rows.
+// The exact lines of make devlaunch-build and make test-devlaunch are held by
+// TestDevLaunchBuildTarget and check 8.
+//
+// Checks 5, 6 and 9 are added by later rows.
 
 import (
 	"encoding/json"
@@ -48,6 +56,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -458,7 +467,7 @@ var (
 // neither recipe names the canary or the owner channel tag. The rule of each
 // target is exactly "NAME: doctor", and there is one. The recipe of
 // devlaunch-build runs the Go command only through scripts/go-tool.sh (its
-// exact lines are the row that adds the target); the recipe of test-devlaunch
+// exact lines are held by TestDevLaunchBuildTarget); the recipe of test-devlaunch
 // runs only the verb test of the helper and builds nothing. No other line names
 // either target, so that no target depends on one and nothing else runs one,
 // but a comment, the .PHONY line and the target's own rule line. A rule or a
@@ -632,7 +641,6 @@ var devLaunchHostPrefixes = []string{"/etc/ataniq", "/usr/lib/ataniq", "/var/lib
 // test fails when a file of the list is not in the tree.
 var devLaunchHostPathAllowed = []string{
 	"cmd/ataniq-desk/conf_linux.go", // the desk reads one fixed path (design R2); untagged, on the desk's closure
-	"internal/activation/record.go", // debt: moves to internal/hostlayout (design R2)
 }
 
 // devLaunchCheckHostPaths is check (7): no non-test Go file outside
@@ -720,6 +728,18 @@ func TestDevLaunchTag(t *testing.T) {
 				t.Errorf("%s is in devLaunchHostPathAllowed and is not in the tree: %v", p, err)
 			}
 		}
+	})
+
+	t.Run("8_test_target", func(t *testing.T) {
+		makefile, err := os.ReadFile(filepath.Join(dir, "Makefile"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, named, err := devLaunchPackages(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reportCanaryProblems(t, devLaunchCheckTestTarget(string(makefile), named))
 	})
 }
 
@@ -1033,4 +1053,867 @@ func TestDevLaunchTagHostPathCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The recipes of the two targets, held to these exact lines (each without its
+// leading tab). make devlaunch-build is the one target that builds binaries
+// with the tag, and make test-devlaunch the one that tests the code behind it.
+// They are self-contained: a later row that removes the dev launch mode
+// deletes both targets, and nothing else refers to them.
+const devLaunchBuildDir = "build/devlaunch/"
+
+var devLaunchBuildRecipe = []string{
+	"@mkdir -p build/devlaunch",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniqd-devlaunch ./cmd/ataniqd",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-holder-devlaunch ./cmd/ataniq-holder",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home",
+}
+
+// devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
+// grep of make test-canary with the canary tag replaced by the dev tag; the
+// lines around the grep differ, since a failed scan (grep exits 2) must fail
+// the target while a scan that finds nothing (exit 1) falls back to ./tests/.
+var devLaunchTestRecipe = []string{
+	`@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \`,
+	`[ "$$rc" -le 1 ] || exit "$$rc"; \`,
+	`pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \`,
+	"sh scripts/go-tool.sh test -tags ataniq_devlaunch $${pkgs:-./tests/}",
+}
+
+// devLaunchBuildCommands are the commands the build target builds, in recipe
+// order, each into build/devlaunch/ with the suffix -devlaunch.
+var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home"}
+
+// devLaunchWitnessCommand is named only so that it can be refused: the dev
+// witness waits until the authority host runs a release whose release tool
+// refuses a binary that carries a dev build.
+const devLaunchWitnessCommand = "./cmd/ataniq-witness"
+
+var devLaunchGoBuild = regexp.MustCompile(`(go-tool\.sh|(^|[^A-Za-z0-9_-])go)\s+build\b`)
+
+// devLaunchRuleLines returns the rule lines of a Makefile text whose targets
+// include target: not a recipe line, not a continued line, not a .PHONY line.
+func devLaunchRuleLines(text, target string) []string {
+	var rules []string
+	continued := false
+	for _, line := range strings.Split(text, "\n") {
+		was := continued
+		continued = strings.HasSuffix(line, "\\")
+		if was || strings.HasPrefix(line, "\t") || makePhony.MatchString(line) {
+			continue
+		}
+		if m := makeRuleLine.FindStringSubmatch(line); m != nil && slices.Contains(strings.Fields(m[1]), target) {
+			rules = append(rules, line)
+		}
+	}
+	return rules
+}
+
+// devLaunchRecipeOf returns the recipe lines of the first rule whose only
+// target is target, each without its one leading tab. Blank lines and comment
+// lines between recipe lines are skipped, as make skips them; the line after a
+// backslash is a recipe line whatever it starts with.
+func devLaunchRecipeOf(text, target string) []string {
+	var recipe []string
+	in, found, continued := false, false, false
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case in && (continued || strings.HasPrefix(line, "\t")):
+			recipe = append(recipe, strings.TrimPrefix(line, "\t"))
+			continued = strings.HasSuffix(line, "\\")
+		case in && (strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#")):
+		case in:
+			return recipe
+		case !found && !makePhony.MatchString(line):
+			if m := makeRuleLine.FindStringSubmatch(line); m != nil {
+				if fields := strings.Fields(m[1]); len(fields) == 1 && fields[0] == target {
+					in, found = true, true
+				}
+			}
+		}
+	}
+	return recipe
+}
+
+// devLaunchPhonyHas reports whether a .PHONY line, with its continued lines,
+// lists target.
+func devLaunchPhonyHas(text, target string) bool {
+	continued := false
+	for _, line := range strings.Split(text, "\n") {
+		phony := continued || makePhony.MatchString(line)
+		if phony && slices.Contains(strings.Fields(line), target) {
+			return true
+		}
+		continued = phony && strings.HasSuffix(line, "\\")
+	}
+	return false
+}
+
+// devLaunchRuleProblems holds the rule of target to one line, exactly
+// "target: doctor", defined once and listed in a .PHONY line.
+func devLaunchRuleProblems(text, target string) []string {
+	var problems []string
+	rules := devLaunchRuleLines(text, target)
+	want := target + ": doctor"
+	for _, rule := range rules {
+		if rule != want {
+			problems = append(problems, fmt.Sprintf("the rule of %s is %q, and nothing but %q is allowed: doctor its sole prerequisite, no other target, no ::, no recipe on the rule line", target, rule, want))
+		}
+	}
+	switch {
+	case len(rules) == 0:
+		problems = append(problems, "no rule of "+target)
+	case len(rules) > 1:
+		problems = append(problems, fmt.Sprintf("%d rules of %s, and one is allowed", len(rules), target))
+	}
+	if !devLaunchPhonyHas(text, target) {
+		problems = append(problems, target+" is not in a .PHONY line")
+	}
+	return problems
+}
+
+// devLaunchBuildRuleProblems holds the rule of make devlaunch-build.
+func devLaunchBuildRuleProblems(text string) []string {
+	return devLaunchRuleProblems(text, devLaunchBuildTarget)
+}
+
+// devLaunchTabbed shows recipe lines as they stand in a Makefile.
+func devLaunchTabbed(lines []string) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString("\t" + line + "\n")
+	}
+	return b.String()
+}
+
+// devLaunchRecipeProblems holds the recipe of target to exactly want: no line
+// more or less, none reordered, none continued.
+func devLaunchRecipeProblems(text, target string, want []string) []string {
+	got := devLaunchRecipeOf(text, target)
+	if slices.Equal(got, want) {
+		return nil
+	}
+	return []string{fmt.Sprintf("the recipe of %s is\n%sand it must be exactly\n%s", target, devLaunchTabbed(got), devLaunchTabbed(want))}
+}
+
+// devLaunchBuildRecipeProblems holds the recipe of make devlaunch-build to
+// devLaunchBuildRecipe.
+func devLaunchBuildRecipeProblems(text string) []string {
+	return devLaunchRecipeProblems(text, devLaunchBuildTarget, devLaunchBuildRecipe)
+}
+
+// devLaunchBuildFlags reads the -o and -tags values of a Go build line and
+// its last word, the package.
+func devLaunchBuildFlags(fields []string) (outs, tags []string, pkg string) {
+	for i := 0; i < len(fields); i++ {
+		switch f := fields[i]; {
+		case f == "-o" || f == "-tags":
+			value := ""
+			if i+1 < len(fields) {
+				value = fields[i+1]
+				i++
+			}
+			if f == "-o" {
+				outs = append(outs, value)
+			} else {
+				tags = append(tags, value)
+			}
+		case strings.HasPrefix(f, "-o="):
+			outs = append(outs, strings.TrimPrefix(f, "-o="))
+		case strings.HasPrefix(f, "-tags="):
+			tags = append(tags, strings.TrimPrefix(f, "-tags="))
+		}
+	}
+	if len(fields) > 0 {
+		pkg = fields[len(fields)-1]
+	}
+	return outs, tags, pkg
+}
+
+// devLaunchBuildDirLineProblem is the first problem of one line, or "".
+func devLaunchBuildDirLineProblem(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	if strings.Contains(line, canaryTag) || strings.Contains(line, ownerTag) {
+		return fmt.Sprintf("%q names %s or %s, and the dev tag is never paired", line, canaryTag, ownerTag)
+	}
+	if fields[0] == "mkdir" && strings.Join(fields, " ") != "mkdir -p build/devlaunch" {
+		return fmt.Sprintf("%q makes a folder, and nothing but \"mkdir -p build/devlaunch\" is allowed", line)
+	}
+	if devLaunchGoBuild.MatchString(line) {
+		outs, tags, _ := devLaunchBuildFlags(fields)
+		if len(outs) != 1 {
+			return fmt.Sprintf("%q has %d -o flags, and exactly one is required: Go would write into the checkout root", line, len(outs))
+		}
+		out := outs[0]
+		switch {
+		case path.IsAbs(out):
+			return fmt.Sprintf("%q writes to the absolute path %s", line, out)
+		case !strings.HasPrefix(out, devLaunchBuildDir):
+			return fmt.Sprintf("%q writes %s, which is outside %s", line, out, devLaunchBuildDir)
+		case slices.Contains(strings.Split(out, "/"), ".."):
+			return fmt.Sprintf("%q writes %s, which climbs out with ..", line, out)
+		case path.Clean(out) != out:
+			return fmt.Sprintf("%q writes %s, which is not a clean path", line, out)
+		}
+		if len(tags) == 0 {
+			return fmt.Sprintf("%q builds without -tags", line)
+		}
+		for _, tag := range tags {
+			if tag != devLaunchTag {
+				return fmt.Sprintf("%q sets -tags %s, and nothing but %s is allowed", line, tag, devLaunchTag)
+			}
+		}
+	}
+	for _, field := range fields {
+		for from := 0; ; {
+			i := strings.Index(field[from:], "build/")
+			if i < 0 {
+				break
+			}
+			rest := field[from+i:]
+			if rest != "build/devlaunch" && !strings.HasPrefix(rest, devLaunchBuildDir) {
+				return fmt.Sprintf("%q names %s, outside build/devlaunch", line, rest)
+			}
+			from += i + len("build/")
+		}
+	}
+	return ""
+}
+
+// devLaunchBuildDirProblems reads recipe lines, or the lines make -n prints,
+// and refuses a build that writes outside build/devlaunch/. One problem is
+// reported per line.
+func devLaunchBuildDirProblems(lines []string) []string {
+	var problems []string
+	for _, line := range lines {
+		if p := devLaunchBuildDirLineProblem(strings.TrimPrefix(line, "@")); p != "" {
+			problems = append(problems, p)
+		}
+	}
+	return problems
+}
+
+// devLaunchBuildNameProblems reads the same lines and holds each build to its
+// command and its output name: the output base is the command's name and the
+// suffix -devlaunch, each of the four commands is built once, and the witness
+// is not built.
+func devLaunchBuildNameProblems(lines []string) []string {
+	var problems []string
+	built := map[string]int{}
+	for _, raw := range lines {
+		line := strings.TrimPrefix(raw, "@")
+		if !devLaunchGoBuild.MatchString(line) {
+			continue
+		}
+		outs, _, pkg := devLaunchBuildFlags(strings.Fields(line))
+		switch {
+		case pkg == devLaunchWitnessCommand:
+			problems = append(problems, fmt.Sprintf("%q builds the dev witness, which waits for an authority host release that refuses dev builds", line))
+		case !slices.Contains(devLaunchBuildCommands, pkg):
+			problems = append(problems, fmt.Sprintf("%q builds %s, which is not one of %v", line, pkg, devLaunchBuildCommands))
+		default:
+			built[pkg]++
+			if len(outs) != 1 || outs[0] == "" {
+				continue
+			}
+			base, want := path.Base(outs[0]), path.Base(pkg)+"-devlaunch"
+			switch {
+			case base == path.Base(pkg):
+				problems = append(problems, fmt.Sprintf("%q names its output %s, a release name without the suffix -devlaunch", line, base))
+			case base != want:
+				problems = append(problems, fmt.Sprintf("%q names its output %s, and the output of %s is %s", line, base, pkg, want))
+			}
+		}
+	}
+	for _, pkg := range devLaunchBuildCommands {
+		if built[pkg] != 1 {
+			problems = append(problems, fmt.Sprintf("%s is built %d times, and once is required", pkg, built[pkg]))
+		}
+	}
+	return problems
+}
+
+// devLaunchCheckTestTarget is check (8): while any Go file names the tag
+// (tagged), the Makefile has make test-devlaunch. Whenever it has the rule, it
+// is exactly "test-devlaunch: doctor", once, in .PHONY, with the recipe of
+// devLaunchTestRecipe; and when the Makefile has make test-canary, that
+// recipe with the canary tag replaced by the dev tag is that same recipe, so
+// that the three tagged test targets stay in lockstep. The CI half of the
+// check is added by the row that adds the job.
+func devLaunchCheckTestTarget(text string, tagged bool) []string {
+	rules := devLaunchRuleLines(text, devLaunchTestTarget)
+	if len(rules) == 0 {
+		if tagged {
+			return []string{"no " + devLaunchTestTarget + " while Go files name the tag"}
+		}
+		return nil
+	}
+	problems := devLaunchRuleProblems(text, devLaunchTestTarget)
+	if len(problems) > 0 {
+		return problems
+	}
+	problems = devLaunchRecipeProblems(text, devLaunchTestTarget, devLaunchTestRecipe)
+	if canary := devLaunchRecipeOf(text, "test-canary"); len(canary) > 0 {
+		replaced := devLaunchGrepOf(strings.ReplaceAll(strings.Join(canary, "\n"), canaryTag, devLaunchTag))
+		if replaced == "" || replaced != devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")) {
+			problems = append(problems, "the grep of "+devLaunchTestTarget+" is not the grep of test-canary: the grep of test-canary with the dev tag in place of the canary tag is not the grep of "+devLaunchTestTarget)
+		}
+	}
+	return problems
+}
+
+// devLaunchExpectOne checks a seeded case: no problem for want "", else
+// exactly one that holds want.
+func devLaunchExpectOne(t *testing.T, got []string, want string) {
+	t.Helper()
+	if want == "" {
+		if len(got) != 0 {
+			t.Fatalf("problems for a text that is allowed: %q", got)
+		}
+		return
+	}
+	if len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Fatalf("problems %q, want exactly one that holds %q", got, want)
+	}
+}
+
+// devLaunchGrepOf is the grep command of a recipe, from "grep -rl" to the
+// folder it scans (the first "' ." after the pattern), or "" when there is
+// none.
+func devLaunchGrepOf(recipe string) string {
+	start := strings.Index(recipe, "grep -rl")
+	if start < 0 {
+		return ""
+	}
+	end := strings.Index(recipe[start:], "' .")
+	if end < 0 {
+		return ""
+	}
+	return recipe[start : start+end+len("' .")]
+}
+
+// devLaunchCanaryRecipe is the recipe of make test-canary as the Makefile
+// holds it: the dev recipe's grep with the canary tag, piped into the folder
+// list, in one command.
+func devLaunchCanaryRecipe() []string {
+	grep := strings.ReplaceAll(devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")), devLaunchTag, canaryTag)
+	return []string{
+		`@pkgs=$$(` + grep + ` | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
+		"sh scripts/go-tool.sh test -tags ataniq_canary $${pkgs:-./tests/}",
+	}
+}
+
+// devLaunchRule joins a rule line and its recipe lines, each after one tab.
+func devLaunchRule(rule string, recipe []string) []string {
+	lines := []string{rule}
+	for _, line := range recipe {
+		lines = append(lines, "\t"+line)
+	}
+	return lines
+}
+
+func TestDevLaunchTagTestTargetCheck(t *testing.T) {
+	const phony = ".PHONY: test-canary test-devlaunch"
+	const rule = "test-devlaunch: doctor"
+	canary := devLaunchRule("test-canary: doctor", devLaunchCanaryRecipe())
+	text := func(phony string, rest ...string) string {
+		return devLaunchMk(append(append([]string{phony, ""}, canary...), append([]string{""}, rest...)...)...)
+	}
+	exact := devLaunchRule(rule, devLaunchTestRecipe)
+	edit := func(i int, from, to string) []string {
+		recipe := slices.Clone(devLaunchTestRecipe)
+		if !strings.Contains(recipe[i], from) {
+			t.Fatalf("the recipe line %d does not hold %q", i, from)
+		}
+		recipe[i] = strings.Replace(recipe[i], from, to, 1)
+		return devLaunchRule(rule, recipe)
+	}
+	differentCanary := slices.Clone(devLaunchCanaryRecipe())
+	differentCanary[0] = strings.Replace(differentCanary[0], " --exclude-dir=testdata", "", 1)
+	for _, tc := range []struct {
+		name   string
+		text   string
+		tagged bool
+		want   string // a substring of the one problem, or "" for none
+	}{
+		{"no_tagged_file_no_target", text(".PHONY: test-canary"), false, ""},
+		{"tagged_exact_target", text(phony, exact...), true, ""},
+		{"tagged_file_no_target", text(".PHONY: test-canary"), true, "no test-devlaunch while Go files name the tag"},
+		{"not_phony", text(".PHONY: test-canary", exact...), true, "test-devlaunch is not in a .PHONY line"},
+		{"second_rule", text(phony, append(append(slices.Clone(exact), ""), exact...)...), true, "2 rules of test-devlaunch"},
+		{"other_prerequisite", text(phony, devLaunchRule("test-devlaunch: doctor other", devLaunchTestRecipe)...), true, "nothing but \"test-devlaunch: doctor\" is allowed"},
+		{"recipe_drops_testdata_exclusion", text(phony, edit(0, " --exclude-dir=testdata", "")...), true, "the recipe of test-devlaunch"},
+		{"recipe_drops_plus_build_form", text(phony, edit(0, `|[[:space:]]*\+build`, "")...), true, "the recipe of test-devlaunch"},
+		{"recipe_without_fallback", text(phony, edit(3, ":-./tests/", "")...), true, "the recipe of test-devlaunch"},
+		{"recipe_scan_status_lost_to_a_pipe", text(phony, edit(0, ` .) || rc=$$?`, ` . || true)`)...), true, "the recipe of test-devlaunch"},
+		{"recipe_scan_status_not_held", text(phony, edit(1, "-le 1", "-le 2")...), true, "the recipe of test-devlaunch"},
+		{"recipe_extra_line", text(phony, append(slices.Clone(exact), "\t@echo extra")...), true, "the recipe of test-devlaunch"},
+		{"differs_from_test_canary", devLaunchMk(append(append([]string{phony, ""}, devLaunchRule("test-canary: doctor", differentCanary)...), append([]string{""}, exact...)...)...), true, "the grep of test-devlaunch is not the grep of test-canary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectOne(t, devLaunchCheckTestTarget(tc.text, tc.tagged), tc.want)
+		})
+	}
+}
+
+// devLaunchMakeFixture is a folder with the real Makefile, the go helper and
+// its pin, and the pin.
+func devLaunchMakeFixture(t *testing.T) (dir, pin string) {
+	t.Helper()
+	dir, pin = fixture(t)
+	makefile, err := os.ReadFile(filepath.Join(root(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, pin
+}
+
+// devLaunchLinkTool links a tool of the host into a fake PATH folder.
+func devLaunchLinkTool(t *testing.T, path, name string) {
+	t.Helper()
+	tool, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(tool, filepath.Join(path, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// devLaunchGrepStub replaces the grep of a fake PATH folder with one that runs
+// the host's grep, except that it exits with the status in GREP_FAIL, when that
+// is set, for the scan that discovers the tagged files (the one that names the
+// tag), so that a failed scan can be seeded without a file mode, which root
+// reads past.
+func devLaunchGrepStub(t *testing.T, path string) {
+	t.Helper()
+	real, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(path, "grep")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	script := testShebang + `case "$*" in *` + devLaunchTag + `*) [ -z "$GREP_FAIL" ] || exit "$GREP_FAIL";; esac
+exec ` + real + ` "$@"
+`
+	if err := os.WriteFile(link, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// devLaunchRunTestTarget runs make test-devlaunch over a tree of the given
+// files with a fake Go tool, which logs each test run and fails a run whose
+// arguments start with failPrefix, when that is not empty. It returns the log
+// and the output.
+func devLaunchRunTestTarget(t *testing.T, files map[string]string, failPrefix string, env ...string) (string, string, error) {
+	t.Helper()
+	dir, pin := devLaunchMakeFixture(t)
+	for name, content := range files {
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := fakePath(t, `case "$1" in
+version) printf 'go version go`+pin+` linux/amd64\n';;
+list|mod) :;;
+test) shift; printf '%s\n' "test $*" >> "$LOG"
+	case "$*" in "$FAIL"*) [ -z "$FAIL" ] || exit 1;; esac;;
+*) exit 10;;
+esac
+`)
+	devLaunchLinkTool(t, path, "sort")
+	devLaunchGrepStub(t, path)
+	log := filepath.Join(t.TempDir(), "log")
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", devLaunchTestTarget)
+	cmd.Dir = dir
+	cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix), env...)
+	out, err := cmd.CombinedOutput()
+	got, _ := os.ReadFile(log)
+	return string(got), string(out), err
+}
+
+// make test-devlaunch runs doctor, then the tests of every package that holds
+// a file whose constraint names the tag, found at run time, and with no such
+// package runs ./tests/ alone, so that go test is never given an empty list.
+func TestDevLaunchTagMakeTarget(t *testing.T) {
+	const run = "test -tags ataniq_devlaunch "
+	tagged := devLaunchHeader(devLaunchTag) + "\n\npackage a\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string // the packages of the one run
+	}{
+		{"no_tagged_package", map[string]string{
+			"internal/a/a.go": "package a\n",
+			"tests/x_test.go": "package tests\n\nconst tag = \"" + devLaunchTag + "\"\n",
+		}, "./tests/"},
+		{"finds_each_tagged_folder", map[string]string{
+			"cmd/ataniqd/d.go":                          tagged,
+			"internal/hostlayout/devlaunch_conflict.go": devLaunchHeader(devLaunchTag+" && ("+canaryTag+" || "+ownerTag+")") + "\n\npackage a\n",
+			"internal/activation/p_other.go":            devLaunchHeader("!"+devLaunchTag) + "\n\npackage a\n",
+			"internal/plain/e.go":                       "package a\n",
+			"internal/other/comment.go":                 "// the " + devLaunchTag + " tag\n\npackage a\n",
+			"tests/y_test.go":                           "package tests\n",
+		}, "./cmd/ataniqd ./internal/activation ./internal/hostlayout"},
+		{"every_constraint_form", map[string]string{
+			"internal/plusonly/p.go":     "// +build linux," + devLaunchTag + "\n\npackage a\n",
+			"internal/tabbed/t.go":       "//go:build\tlinux && " + devLaunchTag + "\n\npackage a\n",
+			"internal/indented/i.go":     "  \t" + tagged,
+			"internal/nested/build/n.go": tagged,
+		}, "./internal/indented ./internal/nested/build ./internal/plusonly ./internal/tabbed"},
+		{"skips_what_go_skips", map[string]string{
+			"cmd/ataniqd/o.go":                   tagged,
+			"cmd/ataniqd/testdata/f.go":          tagged,
+			"internal/leadcanary/_old/g.go":      tagged,
+			".hidden/a.go":                       tagged,
+			".tool/worktrees/w/go.mod":           "module ataniq\n",
+			".tool/worktrees/w/cmd/ataniqd/o.go": tagged,
+		}, "./cmd/ataniqd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := run + tc.want + "\n"
+			got, out, err := devLaunchRunTestTarget(t, tc.files, "")
+			if err != nil {
+				t.Fatalf("make %s: %s %v", devLaunchTestTarget, out, err)
+			}
+			if got != want {
+				t.Fatalf("go ran\n%s\nwant\n%s\n%s", got, want, out)
+			}
+			if !strings.Contains(out, "ok: go version go") {
+				t.Fatalf("doctor did not run first:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("failing_run_fails", func(t *testing.T) {
+		files := map[string]string{"cmd/ataniqd/o.go": tagged}
+		got, out, err := devLaunchRunTestTarget(t, files, "-tags "+devLaunchTag)
+		if err == nil {
+			t.Fatalf("make %s passed although the run failed:\n%s", devLaunchTestTarget, out)
+		}
+		if want := run + "./cmd/ataniqd\n"; got != want {
+			t.Fatalf("go ran\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	// A scan that fails (grep exits 2, not 1) must fail the target and run
+	// nothing: it may not fall back to ./tests/ alone, which would omit the
+	// tagged packages' tests without a word. A scan that finds nothing (exit
+	// 1) keeps the fallback.
+	t.Run("failed_scan_fails_and_runs_nothing", func(t *testing.T) {
+		files := map[string]string{"cmd/ataniqd/o.go": tagged}
+		got, out, err := devLaunchRunTestTarget(t, files, "", "GREP_FAIL=2")
+		if err == nil {
+			t.Fatalf("make %s passed although the scan failed:\n%s", devLaunchTestTarget, out)
+		}
+		if got != "" {
+			t.Fatalf("go ran after a failed scan:\n%s", got)
+		}
+	})
+
+	// make test ATANIQ_TEST_SH=... forwards the assignment to a nested make
+	// in MAKEFLAGS, in this form; the empty one on the command line wins, so
+	// the wrapper adds no -count=1.
+	t.Run("nested_make_assignment", func(t *testing.T) {
+		files := map[string]string{"cmd/ataniqd/o.go": tagged, "internal/hostlayout/l.go": tagged}
+		got, out, err := devLaunchRunTestTarget(t, files, "", "MAKEFLAGS= -- "+testShEnv+"=/usr/bin/dash")
+		if err != nil {
+			t.Fatalf("make %s: %s %v", devLaunchTestTarget, out, err)
+		}
+		if want := run + "./cmd/ataniqd ./internal/hostlayout\n"; got != want {
+			t.Fatalf("go ran\n%s\nwant\n%s\n%s", got, want, out)
+		}
+		if strings.Contains(got, "-count=1") {
+			t.Fatalf("the wrapper added -count=1:\n%s", got)
+		}
+		if !strings.Contains(out, "ok: go version go") {
+			t.Fatalf("doctor did not run first:\n%s", out)
+		}
+	})
+}
+
+// devLaunchMakeDryRun runs make -n devlaunch-build in a folder with the real
+// Makefile and a Go that fails everything, so that a line that ran would show,
+// and returns the lines it printed.
+func devLaunchMakeDryRun(t *testing.T) []string {
+	t.Helper()
+	dir, _ := devLaunchMakeFixture(t)
+	path := fakePath(t, "exit 10\n")
+	cmd := exec.Command(filepath.Join(path, "make"), "-n", "--no-print-directory", devLaunchBuildTarget)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+path, "MAKEFLAGS=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n %s: %s %v", devLaunchBuildTarget, out, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "build")); !os.IsNotExist(err) {
+		t.Errorf("make -n made build/: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+}
+
+// devLaunchRealBuildRun runs make devlaunch-build for real in a folder with a
+// Go that logs a build, prints "built" for it and fails anything else, and
+// returns the folder, the log and the output.
+func devLaunchRealBuildRun(t *testing.T) (dir, log, out string) {
+	t.Helper()
+	dir, pin := devLaunchMakeFixture(t)
+	path := fakePath(t, `case "$1" in
+version) printf 'go version go`+pin+` linux/amd64\n';;
+list|mod) :;;
+build) shift; printf '%s\n' "build $*" >> "$LOG"; printf 'built\n';;
+*) printf '%s\n' "other $*" >> "$LOG"; exit 10;;
+esac
+`)
+	devLaunchLinkTool(t, path, "mkdir")
+	logFile := filepath.Join(t.TempDir(), "log")
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, devLaunchBuildTarget)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "PATH="+path, "LOG="+logFile)
+	combined, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make %s: %s %v", devLaunchBuildTarget, combined, err)
+	}
+	got, _ := os.ReadFile(logFile)
+	return dir, string(got), string(combined)
+}
+
+// devLaunchBuildText is a sample Makefile with the rule of the build target.
+func devLaunchBuildText(phony, rule string, recipe []string) string {
+	return devLaunchMk(append([]string{phony, ""}, devLaunchRule(rule, recipe)...)...)
+}
+
+// devLaunchRecipeLines are the recipe lines make -n prints for the target: the
+// lines without their @.
+func devLaunchRecipeLines() []string {
+	lines := make([]string, len(devLaunchBuildRecipe))
+	for i, line := range devLaunchBuildRecipe {
+		lines[i] = strings.TrimPrefix(line, "@")
+	}
+	return lines
+}
+
+// devLaunchWith returns lines with the line at i replaced by repl, or removed
+// when repl is nil.
+func devLaunchWith(lines []string, i int, repl ...string) []string {
+	out := slices.Clone(lines[:i])
+	out = append(out, repl...)
+	return append(out, lines[i+1:]...)
+}
+
+func TestDevLaunchBuildTarget(t *testing.T) {
+	repo := os.DirFS(root(t))
+	makefile, err := os.ReadFile(filepath.Join(root(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(makefile)
+	const phony = ".PHONY: devlaunch-build"
+	const rule = "devlaunch-build: doctor"
+
+	t.Run("DoctorOnly", func(t *testing.T) {
+		if got := devLaunchBuildRuleProblems(mk); len(got) != 0 {
+			t.Fatalf("problems on the Makefile: %q", got)
+		}
+		lines := devLaunchMakeDryRun(t)
+		if lines[0] != "sh scripts/go-tool.sh doctor" {
+			t.Errorf("the first line of make -n is %q, want doctor's", lines[0])
+		}
+		if len(lines) != 1+len(devLaunchBuildRecipe) {
+			t.Errorf("make -n printed %d lines, and another target's line may be among them:\n%s", len(lines), strings.Join(lines, "\n"))
+		}
+		_, pin := fixture(t)
+		dir, log, out := devLaunchRealBuildRun(t)
+		doctor := strings.Index(out, "ok: go version go"+pin)
+		build := strings.Index(out, "built")
+		if doctor < 0 || build < 0 || doctor > build {
+			t.Errorf("doctor's line did not come before the first build:\n%s", out)
+		}
+		if log == "" {
+			t.Errorf("nothing was built in %s", dir)
+		}
+		for _, tc := range []struct{ name, text, want string }{
+			{"other_prerequisite", devLaunchBuildText(phony, "devlaunch-build: doctor other", devLaunchBuildRecipe), "nothing but \"devlaunch-build: doctor\" is allowed"},
+			{"no_prerequisite", devLaunchBuildText(phony, "devlaunch-build:", devLaunchBuildRecipe), "nothing but \"devlaunch-build: doctor\" is allowed"},
+			{"recipe_on_rule_line", devLaunchBuildText(phony, "devlaunch-build: doctor ; @echo hi", devLaunchBuildRecipe), "nothing but \"devlaunch-build: doctor\" is allowed"},
+			{"double_colon", devLaunchBuildText(phony, "devlaunch-build:: doctor", devLaunchBuildRecipe), "nothing but \"devlaunch-build: doctor\" is allowed"},
+			{"shared_rule", devLaunchBuildText(phony, "other devlaunch-build: doctor", devLaunchBuildRecipe), "nothing but \"devlaunch-build: doctor\" is allowed"},
+			{"not_phony", devLaunchBuildText(".PHONY: other", rule, devLaunchBuildRecipe), "devlaunch-build is not in a .PHONY line"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				devLaunchExpectOne(t, devLaunchBuildRuleProblems(tc.text), tc.want)
+			})
+		}
+	})
+
+	t.Run("ExactRecipe", func(t *testing.T) {
+		if got := devLaunchBuildRecipeProblems(mk); len(got) != 0 {
+			t.Fatalf("problems on the Makefile: %q", got)
+		}
+		want := append([]string{"sh scripts/go-tool.sh doctor"}, devLaunchRecipeLines()...)
+		if got := devLaunchMakeDryRun(t); !slices.Equal(got, want) {
+			t.Errorf("make -n printed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		dir, log, _ := devLaunchRealBuildRun(t)
+		var wantLog string
+		for _, line := range devLaunchRecipeLines()[1:] {
+			wantLog += strings.TrimPrefix(line, "sh scripts/go-tool.sh ") + "\n"
+		}
+		if log != wantLog {
+			t.Errorf("go ran\n%s\nwant\n%s", log, wantLog)
+		}
+		if fi, err := os.Stat(filepath.Join(dir, "build", "devlaunch")); err != nil || !fi.IsDir() {
+			t.Errorf("build/devlaunch/ was not made: %v", err)
+		}
+		reordered := slices.Clone(devLaunchBuildRecipe)
+		reordered[2], reordered[3] = reordered[3], reordered[2]
+		continued := slices.Clone(devLaunchBuildRecipe)
+		continued[2] += " \\"
+		for _, tc := range []struct {
+			name   string
+			recipe []string
+		}{
+			{"extra_line", append(slices.Clone(devLaunchBuildRecipe), "@echo extra")},
+			{"missing_line", devLaunchBuildRecipe[:len(devLaunchBuildRecipe)-1]},
+			{"reordered", reordered},
+			{"continued_line", continued},
+			{"runs_a_built_binary", append(slices.Clone(devLaunchBuildRecipe), "@./build/devlaunch/ataniqd-devlaunch --version")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				devLaunchExpectOne(t, devLaunchBuildRecipeProblems(devLaunchBuildText(phony, rule, tc.recipe)), "the recipe of devlaunch-build is")
+			})
+		}
+	})
+
+	t.Run("OnlyBuildDir", func(t *testing.T) {
+		if got := devLaunchBuildDirProblems(devLaunchBuildRecipe); len(got) != 0 {
+			t.Errorf("problems on the recipe: %q", got)
+		}
+		if got := devLaunchBuildDirProblems(devLaunchMakeDryRun(t)); len(got) != 0 {
+			t.Errorf("problems on make -n: %q", got)
+		}
+		ignore, err := os.ReadFile(filepath.Join(root(t), ".gitignore"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(strings.Split(string(ignore), "\n"), "build/") {
+			t.Error(".gitignore does not hold the line build/")
+		}
+		const build = "@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath "
+		for _, tc := range []struct{ name, line, want string }{
+			{"no_output_flag", build + "./cmd/ataniqd", "has 0 -o flags"},
+			{"output_outside_folder", build + "-o build/canary/x ./cmd/ataniqd", "outside build/devlaunch/"},
+			{"output_climbs_out", build + "-o build/devlaunch/../x ./cmd/ataniqd", "climbs out with .."},
+			{"absolute_output", build + "-o /tmp/x ./cmd/ataniqd", "absolute path"},
+			{"mkdir_other_folder", "@mkdir -p build/other", "nothing but \"mkdir -p build/devlaunch\" is allowed"},
+			{"paired_tag", "@sh scripts/go-tool.sh build -tags ataniq_devlaunch,ataniq_canary -trimpath -o build/devlaunch/x ./cmd/ataniqd", "the dev tag is never paired"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				devLaunchExpectOne(t, devLaunchBuildDirProblems(devLaunchWith(devLaunchBuildRecipe, 1, tc.line)), tc.want)
+			})
+		}
+	})
+
+	t.Run("NoOtherTargetNamesIt", func(t *testing.T) {
+		if got := devLaunchCheckMakefile(mk); len(got) != 0 {
+			t.Errorf("problems on the Makefile: %q", got)
+		}
+		if got := devLaunchCheckNoMentionUnder(repo, ".github", "scripts", "deploy"); len(got) != 0 {
+			t.Errorf("problems under .github, scripts and deploy: %q", got)
+		}
+		for _, target := range []string{devLaunchBuildTarget, devLaunchTestTarget} {
+			if rules := devLaunchRuleLines(mk, target); len(rules) != 1 {
+				t.Errorf("%d rules of %s, want 1: %q", len(rules), target, rules)
+			}
+		}
+		for _, line := range strings.Split(mk, "\n") {
+			if m := makeRuleLine.FindStringSubmatch(line); m != nil && !makePhony.MatchString(line) {
+				for _, target := range []string{devLaunchBuildTarget, devLaunchTestTarget} {
+					if slices.Contains(strings.Fields(line[len(m[1])+1:]), target) {
+						t.Errorf("a rule has %s as a prerequisite: %q", target, line)
+					}
+				}
+			}
+		}
+		own := strings.Join(devLaunchRule(rule, devLaunchBuildRecipe), "\n")
+		for _, tc := range []struct{ name, text, want string }{
+			{"prerequisite_of_another", devLaunchMk(".PHONY: devlaunch-build release", own, "release: doctor devlaunch-build"), "another line names devlaunch-build"},
+			{"recipe_calls_it", devLaunchMk(".PHONY: devlaunch-build release", own, "release: doctor", "\t@$(MAKE) devlaunch-build"), "another line names devlaunch-build"},
+			{"variable_names_it", devLaunchMk("T = test-devlaunch"), "another line names test-devlaunch"},
+			{"longer_name_allowed", devLaunchMk("my-devlaunch-build: doctor"), ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				devLaunchExpectOne(t, devLaunchCheckMakefile(tc.text), tc.want)
+			})
+		}
+	})
+
+	t.Run("EveryOutputHasSuffix", func(t *testing.T) {
+		if got := devLaunchBuildNameProblems(devLaunchBuildRecipe); len(got) != 0 {
+			t.Errorf("problems on the recipe: %q", got)
+		}
+		if got := devLaunchBuildNameProblems(devLaunchMakeDryRun(t)); len(got) != 0 {
+			t.Errorf("problems on make -n: %q", got)
+		}
+		const build = "@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o "
+		for _, tc := range []struct {
+			name   string
+			recipe []string
+			want   string
+		}{
+			{"release_name", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd ./cmd/ataniqd"), "a release name without the suffix -devlaunch"},
+			{"witness_built", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness"), "waits for an authority host release that refuses dev builds"},
+			{"name_of_another_command", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniq-home-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
+			{"suffix_twice", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd-devlaunch-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
+			{"command_missing", devLaunchWith(devLaunchBuildRecipe, 4), "./cmd/ataniq-home is built 0 times"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				devLaunchExpectOne(t, devLaunchBuildNameProblems(tc.recipe), tc.want)
+			})
+		}
+	})
+
+	// Both instruction files say what the two targets do, and neither says
+	// that the witness is built with the tag.
+	t.Run("Instructions", func(t *testing.T) {
+		both := []string{
+			"`make devlaunch-build` is the one target that builds binaries with the `ataniq_devlaunch` tag",
+			"`build/devlaunch/`",
+			"`make test-devlaunch`",
+			"no release and no CI job uses it",
+			"an agent never runs a file of `build/devlaunch/`",
+			"While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`",
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			data, err := os.ReadFile(filepath.Join(root(t), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wants := both
+			if name == "AGENTS.md" {
+				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`")
+			}
+			for _, want := range wants {
+				if !strings.Contains(string(data), want) {
+					t.Errorf("%s does not hold %q", name, want)
+				}
+			}
+			if strings.Contains(string(data), "ataniq-witness-devlaunch") {
+				t.Errorf("%s says the witness is built with the tag", name)
+			}
+		}
+	})
 }

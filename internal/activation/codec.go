@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,10 +31,26 @@ type wireRecord struct {
 	Phase           int         `json:"phase"`
 	Builds          Builds      `json:"builds"`
 	ProfileDigests  []string    `json:"profile_digests"`
-	ReportDigest    string      `json:"report_digest"`
+	ReportDigest    string      `json:"report_digest,omitempty"` // a dev waiver without s6-qualification has none
 	Providers       []Provider  `json:"providers"`
 	SignedAt        string      `json:"signed_at"`
+	// Waiver is embedded, so its members are members of the record: none in a
+	// release build.
+	Waiver
 }
+
+// nonNil returns a list that encodes as [] and never as null.
+func nonNil[T any](l []T) []T {
+	if l == nil {
+		return []T{}
+	}
+	return l
+}
+
+// baseKeys are the members of every record. The profile adds its own and may
+// drop report_digest (see memberSet).
+var baseKeys = []string{"format", "schema", "activation_epoch", "instance", "home", "witness", "scope", "phase",
+	"builds", "profile_digests", "report_digest", "providers", "signed_at"}
 
 // Encode validates r and returns the bytes of its file: the RFC 8785 bytes of
 // the record and one LF. It is the only way to make the bytes that Decode
@@ -58,10 +73,11 @@ func Encode(r Record) ([]byte, error) {
 		Scope:          r.Scope,
 		Phase:          r.Phase,
 		Builds:         r.Builds,
-		ProfileDigests: r.ProfileDigests,
+		ProfileDigests: nonNil(r.ProfileDigests),
 		ReportDigest:   r.ReportDigest,
-		Providers:      r.Providers,
+		Providers:      nonNil(r.Providers),
 		SignedAt:       r.SignedAt,
+		Waiver:         r.Waiver,
 	})
 	if err != nil {
 		return nil, invalid("record: not encodable")
@@ -128,14 +144,15 @@ func Decode(file []byte) (Record, error) {
 	return r, nil
 }
 
-// cause adds the member of a duplicate-member refusal; no other cause of the
-// canonicalizer carries more than a fixed phrase.
+// cause names the kind of a refusal of the canonicalizer, in fixed phrases. A
+// member name of the file is never copied into one: the file is not trusted,
+// and its names are content.
 func cause(err error) string {
 	if errors.Is(err, assignment.ErrLimit) {
 		return ": over the limit"
 	}
-	if _, rest, ok := strings.Cut(err.Error(), "duplicate member "); ok {
-		return ": duplicate member " + rest
+	if strings.Contains(err.Error(), "duplicate member ") {
+		return ": duplicate member"
 	}
 	if strings.Contains(err.Error(), "exact integer") {
 		return ": a number that is not an exact integer"
@@ -175,14 +192,22 @@ func (d *dec) object(v any, path string, keys ...string) object {
 		d.fail("%s: expected an object", path)
 		return object{path: path}
 	}
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if !slices.Contains(keys, k) {
-			d.fail("%s: unknown member", object{path: path}.name(k))
-		}
-	}
+	// The members the schema names come first, so that a renamed member is
+	// reported as the missing one. A member the schema does not name is never
+	// quoted: only the object that holds it is.
 	for _, k := range keys {
 		if _, ok := m[k]; !ok {
 			d.fail("%s: missing member", object{path: path}.name(k))
+		}
+	}
+	for k := range m {
+		if !slices.Contains(keys, k) {
+			where := path
+			if where == "" {
+				where = "record"
+			}
+			d.fail("%s: unknown member", where)
+			break
 		}
 	}
 	return object{m: m, path: path}
@@ -235,8 +260,7 @@ func (d *dec) list(o object, key string) []any {
 
 func build(v any) (Record, *Error) {
 	var d dec
-	top := d.object(v, "", "format", "schema", "activation_epoch", "instance", "home", "witness", "scope", "phase",
-		"builds", "profile_digests", "report_digest", "providers", "signed_at")
+	top := d.object(v, "", memberSet(v)...)
 	if d.err != nil {
 		return Record{}, d.err
 	}
@@ -284,7 +308,9 @@ func build(v any) (Record, *Error) {
 		}
 		r.ProfileDigests = append(r.ProfileDigests, s)
 	}
-	r.ReportDigest = d.str(top, "report_digest")
+	if _, ok := top.m["report_digest"]; ok {
+		r.ReportDigest = d.str(top, "report_digest")
+	}
 	for i, e := range d.list(top, "providers") {
 		o := d.object(e, top.name("providers")+"["+strconv.Itoa(i)+"]", "pack", "build")
 		if d.err != nil {
@@ -293,6 +319,7 @@ func build(v any) (Record, *Error) {
 		r.Providers = append(r.Providers, Provider{Pack: d.str(o, "pack"), Build: d.str(o, "build")})
 	}
 	r.SignedAt = d.str(top, "signed_at")
+	r.Waiver = d.waiver(top)
 	if d.err != nil {
 		return Record{}, d.err
 	}

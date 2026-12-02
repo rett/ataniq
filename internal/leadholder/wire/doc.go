@@ -79,6 +79,30 @@
 // writer ticket is accepted only while there is no writer). Any request may
 // carry a command id, which the holder records in its event log.
 //
+// A managed holder takes only bound viewer tickets: an [OpTicket] request for
+// [RoleViewer] with an [AttachBinding] (the desk connection hash the daemon
+// asserts for the desk stream, and the [LaunchID]), and the Hello that
+// presents the ticket carries the same binding. The holder compares the two,
+// and the launch with its own, before it claims a slot or sends anything; it
+// cannot see the desk's TLS, so the binding is the daemon's assertion, which it
+// compares but cannot verify. A managed holder answers a writer ticket
+// [CodeWriterRefused] and a binding for another launch [CodeWrongLaunch]. A
+// binding refuses a writer on encode and on decode, a present "bind": null is
+// refused, and a scratch holder refuses a binding in a ticket request or a
+// Hello. The member is additive: a request or a Hello without it is the bytes
+// it was, and the control version and [ProtocolVersion] are unchanged. The desk
+// connection hash never goes into a log.
+//
+// A managed holder can also be drained by desk connection: an [OpDrain]
+// request carries a [DrainOrder] (a revocation id and revision, the holder's
+// own [LaunchID] and up to [MaxDrainConns] desk connection hashes), and
+// the holder fences those hashes, voids their tickets, takes out their
+// viewers and answers with a [DrainReceipt] only after every drained viewer's
+// sender has returned. A fenced connection is refused at registration
+// ([CodeFenced]) and at attach, before a slot, a Welcome or a snapshot. The
+// operation and member are additive, a present "drain": null is refused, and
+// no desk connection hash goes into a log.
+//
 // An [OpInject] request carries a message id and a text ([CheckMessageID],
 // [CheckInjectText]), both or neither, and no other operation has them. The
 // answer of a delivery that was tried is an ok [Response] with an
@@ -122,13 +146,18 @@
 //
 // A holder started with a per-launch secret speaks [LaunchAuthVersion] on the
 // same frames and refuses everything else on its control socket. The daemon
-// opens with a [LaunchAuthOffer] (the lead role, home, binding, holder and epoch
-// it means, and a daemon nonce), the holder answers with a [LaunchAuthHello]
-// (the v2 hello members, its own nonce and an HMAC-SHA256 over both nonces and
-// the binding), and the daemon ends with a [LaunchAuthProof] (the same
+// opens with a [LaunchAuthOffer] (the lead role, home, binding, holder, role
+// epoch and launch intent it means, and a daemon nonce), the holder answers
+// with a [LaunchAuthHello] (the v2 hello members, the [LaunchID] it is for, its
+// own nonce and an HMAC-SHA256 over both nonces and the binding, intent
+// included), and the daemon ends with a [LaunchAuthProof] (the same
 // construction under the other endpoint label). Only then does the holder
 // accept one more frame, the spec or one legacy request. The secret is exactly
-// [LaunchAuthSecretSize] bytes; [LaunchAuthMAC] says what a MAC covers, and the
+// [LaunchAuthSecretSize] bytes. The role epoch alone does not name a launch (a
+// re-enrolled home restarts role epochs at 1), so the launch intent is in the
+// binding, in the MAC (label "ataniq.holder.launch-auth.v2") and in the hello,
+// and a hello that names another launch than the offer's is refused before any
+// MAC is computed. [LaunchAuthMAC] says what a MAC covers, and the
 // four halves ([SealLaunchAuthHello], [VerifyLaunchAuthProof],
 // [VerifyLaunchAuthHello], [SealLaunchAuthProof]) are the code both ends share.
 // The v2 payloads, decoders and fixtures are unchanged, so a scratch holder or

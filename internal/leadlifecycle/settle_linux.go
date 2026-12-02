@@ -88,6 +88,9 @@ const reasonNoPendingIntent = "no-pending-intent"
 // acted on by Reconcile, and an error only for a failure of the registry or of
 // the context.
 func (c *Controller) SettleLaunch(ctx context.Context, role leadrole.Role) (RoleReport, error) {
+	if c.managed {
+		return RoleReport{Role: role, Kind: role.Kind(), Action: ActionUnchanged}, c.notBuilt("settle a launch")
+	}
 	rec := c.reg.Recovery()
 	c.mu.Lock()
 	cut := rec.Cut() && !c.recovered

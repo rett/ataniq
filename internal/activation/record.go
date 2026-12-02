@@ -9,27 +9,32 @@ import (
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadrole"
 )
 
-// The fixed values of the record and its files.
+// The fixed values of the record and its files. Namespace (the SSHSIG
+// namespace of a release record's signature and the prefix of its digest) and
+// Format (the record's format member) are the build's profile's: see
+// profile_release.go and profile_devlaunch.go.
 const (
-	// Namespace is the SSHSIG namespace of the record's signature and the
-	// prefix of its digest.
-	Namespace = "ataniq.managed.activation.v1"
-	// Format is the record's format member.
-	Format = "ataniq-managed-activation"
 	// Schema is the record's schema member.
 	Schema = 1
-	// RecordPath, SignaturePath and SignersPath are the fixed paths of the
-	// three files, root:root, not writable by group or others.
-	RecordPath    = "/etc/ataniq/managed-activation.json"
-	SignaturePath = "/etc/ataniq/managed-activation.json.sig"
-	SignersPath   = "/etc/ataniq/activation-signers"
 	// MaxRecordBytes is the longest record file.
 	MaxRecordBytes = 16 << 10
 	// MaxScope is the most entries of the scope list.
 	MaxScope = 64
+)
+
+// RecordPath, SignaturePath and SignersPath are the paths of the three files,
+// as the build's layout (internal/hostlayout) names them: root:root, not
+// writable by group or others. The reader never reads these variables: it takes
+// the paths from the layout itself, so assigning one cannot redirect Load. They
+// exist so that a caller can compare its own layout with the record's.
+var (
+	RecordPath    = hostlayout.Current().RecordPath
+	SignaturePath = hostlayout.Current().RecordSigPath
+	SignersPath   = hostlayout.Current().RecordSignersPath
 )
 
 // The list bounds and identifier lengths of the record.
@@ -57,6 +62,9 @@ type Record struct {
 	ReportDigest    string   // report_digest
 	Providers       []Provider
 	SignedAt        string // signed_at, information only
+	// Waiver holds the members only the build's profile has: none in a release
+	// build, the waiver's five in a dev launch build.
+	Waiver Waiver
 }
 
 // Instance names the daemon: its authority (64 lower hex) and its incarnation
@@ -220,12 +228,24 @@ func (r Record) validate() *Error {
 	if err := r.validateScope(); err != nil {
 		return err
 	}
-	if r.Phase != 1 && r.Phase != 2 {
-		return invalid("phase: expected 1 or 2")
+	if err := r.validatePhase(); err != nil {
+		return err
 	}
 	if err := r.validateBuilds(); err != nil {
 		return err
 	}
+	if err := r.validateLists(); err != nil {
+		return err
+	}
+	if !signedAt(r.SignedAt) {
+		return invalid("signed_at: expected YYYY-MM-DDTHH:MM:SSZ, a valid UTC time")
+	}
+	return r.validateWaiver()
+}
+
+// The three lists whose rules the profile chooses. A release record has all
+// three; a dev waiver leaves out the ones that name a check it lacks.
+func (r Record) validateProfileDigests() *Error {
 	if n := len(r.ProfileDigests); n < 1 || n > maxProfiles {
 		return invalid("profile_digests: expected 1 to %d entries", maxProfiles)
 	}
@@ -237,9 +257,17 @@ func (r Record) validate() *Error {
 			return invalid("profile_digests[%d]: expected sorted entries without a duplicate", i)
 		}
 	}
+	return nil
+}
+
+func (r Record) validateReportDigest() *Error {
 	if !lowerHex(r.ReportDigest, 64) {
 		return invalid("report_digest: expected 64 lower hex")
 	}
+	return nil
+}
+
+func (r Record) validateProviders() *Error {
 	if n := len(r.Providers); n < 1 || n > maxProviders {
 		return invalid("providers: expected 1 to %d entries", maxProviders)
 	}
@@ -255,9 +283,6 @@ func (r Record) validate() *Error {
 				return invalid("providers[%d]: expected entries sorted by pack then build without a duplicate", i)
 			}
 		}
-	}
-	if !signedAt(r.SignedAt) {
-		return invalid("signed_at: expected YYYY-MM-DDTHH:MM:SSZ, a valid UTC time")
 	}
 	return nil
 }

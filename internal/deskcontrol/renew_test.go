@@ -205,4 +205,33 @@ func init() {
 		_, err = r.d.RenewRequest(deskP, conn, RenewRequest{Targets: []TargetRef{ref("zz", "L1")}, Nonce: nonce})
 		wantErr(t, err, ErrNoTarget)
 	})
+
+	// The seat's close names the epoch it read: after a renewal it closes
+	// nothing and changes nothing, and at the renewed epoch it closes.
+	n4("SeatCloseAtEpoch", func(t *testing.T) {
+		r := newRig(t)
+		wantErr(t, r.d.CloseFromSeatAt(deskP, 1), ErrWindowChanged)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"))
+		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.d.Decide(req.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		renewed := r.d.State(deskP).Window
+		ev, h := r.mark()
+		for _, epoch := range []uint64{0, w.Epoch, renewed.Epoch + 1} {
+			wantErr(t, r.d.CloseFromSeatAt(deskP, epoch), ErrWindowChanged)
+		}
+		r.noneSince(ev, h)
+		if st := r.d.State(deskP); st.Window == nil || st.Window.Epoch != renewed.Epoch {
+			t.Fatalf("a wrong epoch closed the window: %+v", st)
+		}
+		wantErr(t, r.d.CloseFromSeatAt(deskP, renewed.Epoch), nil)
+		if st := r.d.State(deskP); st.Window != nil || st.LastClosed == nil || st.LastClosed.Reason != CloseSeat {
+			t.Fatalf("after the close: %+v", st)
+		}
+	})
 }

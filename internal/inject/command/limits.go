@@ -41,9 +41,13 @@ type Limits struct {
 	// an idle lead before it is refused as not idle. The design gives no
 	// number, so there is no default: the caller must set it.
 	QueueTimeLimit time.Duration
+	// HeldTTL is how long a held desk send lives: HeldTTL after it was held
+	// a Tick resolves it as held-expired (N4 Q6: 8 hours).
+	HeldTTL time.Duration
 }
 
-// DefaultLimits returns the design's caps and the 30 s confirmation and fence limits.
+// DefaultLimits returns the design's caps, the 30 s confirmation and fence
+// limits and the 8 hours a held desk send lives.
 // QueueTimeLimit is zero and must be set before the limits are used.
 func DefaultLimits() Limits {
 	return Limits{
@@ -54,6 +58,7 @@ func DefaultLimits() Limits {
 		RateWindow:       time.Minute,
 		ConfirmTimeout:   30 * time.Second,
 		FenceTimeout:     30 * time.Second,
+		HeldTTL:          8 * time.Hour,
 	}
 }
 
@@ -73,5 +78,6 @@ func (l Limits) Validate() error {
 	check("ConfirmTimeout", l.ConfirmTimeout > 0)
 	check("FenceTimeout", l.FenceTimeout > 0)
 	check("QueueTimeLimit", l.QueueTimeLimit > 0)
+	check("HeldTTL", l.HeldTTL > 0)
 	return errors.Join(errs...)
 }

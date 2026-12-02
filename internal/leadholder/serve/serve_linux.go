@@ -45,6 +45,19 @@
 // expires. There is at most one writer and one viewer, and at most four
 // connections in handshake. After the Welcome the client gets a snapshot of
 // the emulator at a snapshot point, then Output frames from that position on.
+// A managed holder takes only bound viewer tickets and has no writer: the
+// Hello carries the ticket's binding (the desk connection hash the daemon
+// asserts, and the launch), which is compared, with the launch against the
+// holder's own, before a slot, a Welcome or a snapshot; the hash is never
+// logged. A scratch holder refuses a binding.
+//
+// The enrolled daemon can fence a revoked viewer with a drain request naming
+// desk connections: the holder fences them, voids their tickets, takes out
+// their viewers (attached or half open), closes those connections and
+// answers with a receipt only after the viewers' senders have returned. A
+// ticket for a fenced connection is refused when it is registered and when it
+// is presented, before a slot, a Welcome or a snapshot. A scratch holder
+// answers a drain bad-request.
 //
 // A snapshot point is the end of a PTY chunk (or the gap between two) where
 // the emulator's parser is at ground. With mode 2026 set the service waits
@@ -159,6 +172,9 @@ const (
 	MaxHandshakes = 4
 	// MaxTickets is the most tickets that wait for their Hello.
 	MaxTickets = 4
+	// MaxFenced is the most desk connections a managed holder keeps fenced
+	// after drains; a full fence drops its oldest.
+	MaxFenced = 64
 
 	DefaultTicketLifetime   = 30 * time.Second
 	DefaultCheckInterval    = 5 * time.Second
@@ -225,7 +241,8 @@ type Config struct {
 
 	// Enrolled makes the holder a managed holder: its sockets are in the
 	// launcher's ctl/ folder and their one peer is the daemon the root-written
-	// peer file names. Nil keeps the scratch rule (Dir and DaemonLock).
+	// peer file names. It takes only bound viewer tickets and never has a
+	// writer. Nil keeps the scratch rule (Dir and DaemonLock).
 	Enrolled *Enrolled
 	// Peers reads a peer's credentials in managed mode; nil means
 	// peercred.New(). The scratch rule never uses it.
@@ -368,6 +385,8 @@ type Server struct {
 	writer      *client              // the claimed slots, attached or not yet
 	viewer      *client
 	tickets     []ticketRec
+	fenced      []string  // drained desk connections, oldest first, at most MaxFenced
+	unjoined    []*client // bound viewers taken out whose sender may not have returned (drain_linux.go)
 	handshaking int
 	controlBusy int
 	conns       map[net.Conn]struct{}
@@ -666,6 +685,8 @@ const (
 	cntTooSlow          = "too_slow_disconnects"
 	cntStalled          = "stalled_disconnects"
 	cntWriterChanges    = "writer_changes"
+	cntViewersDrained   = "viewers_drained"
+	cntTicketsDrained   = "tickets_drained"
 	cntEventsDropped    = "events_dropped"
 	cntEventErrors      = "event_log_errors"
 )

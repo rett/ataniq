@@ -182,6 +182,22 @@ func (s *Store) LaunchHead() (checkpoint.LaunchHead, error) {
 	return s.launchHead(), nil
 }
 
+// Heads returns the checkpoint of the admitted ledger and the head of the
+// launch log, both read under one hold of the store lock: a pair the store
+// held at one instant, never a ledger read before an advance with a launch
+// head read after it. It refuses as Ledger and LaunchHead do.
+func (s *Store) Heads() (assignment.Checkpoint, checkpoint.LaunchHead, error) {
+	s.lock()
+	defer s.unlock()
+	if s.stopped || s.files == nil {
+		return assignment.Checkpoint{}, checkpoint.LaunchHead{}, refuse(Closed, nil)
+	}
+	if err := s.launchOpen(); err != nil {
+		return assignment.Checkpoint{}, checkpoint.LaunchHead{}, err
+	}
+	return s.ledger.Checkpoint(), s.launchHead(), nil
+}
+
 // launchOpen is nil for a store that has a launch log and can answer from it.
 func (s *Store) launchOpen() error {
 	switch {

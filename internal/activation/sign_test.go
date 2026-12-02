@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"ataniq/internal/assignment/wire"
+	"ataniq/internal/hostlayout"
 )
 
 // principal is the principal of the golden pin.
@@ -194,6 +195,9 @@ func sshKeygen(t *testing.T) string {
 }
 
 func TestActivationOpenSSH(t *testing.T) {
+	if hostlayout.Mode != "release" {
+		t.Skip("the dev profile has no signature")
+	}
 	t.Run("KeygenSignatureVerifies", func(t *testing.T) {
 		exe := sshKeygen(t)
 		dir := t.TempDir()

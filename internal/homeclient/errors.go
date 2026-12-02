@@ -30,6 +30,12 @@ const (
 	ReasonExpired           = "expired"
 	ReasonRefused           = "refused"
 	ReasonServeCheck        = "serve-check"
+	// ReasonSnapshotBehind: after the one refresh the snapshot's launch log is
+	// still below the record a live read is for (the live source).
+	ReasonSnapshotBehind = "snapshot-behind"
+	// ReasonRowMissing: the snapshot has no single, decodable row for the key
+	// (the live source).
+	ReasonRowMissing = "row-missing"
 )
 
 // MaxDetail bounds the detail of an [*Error].
@@ -73,6 +79,9 @@ var (
 	// ErrServeCheck matches a [*ServeError] and the refusal "serve-check" of
 	// StartAllowed.
 	ErrServeCheck error = &Error{Reason: ReasonServeCheck}
+	// ErrSnapshotBehind and ErrRowMissing are the refusals of the live source.
+	ErrSnapshotBehind error = &Error{Reason: ReasonSnapshotBehind}
+	ErrRowMissing     error = &Error{Reason: ReasonRowMissing}
 )
 
 var (
@@ -110,7 +119,7 @@ func (e *Error) Unwrap() error { return e.cause }
 func retryable(reason string) bool {
 	switch reason {
 	case ReasonUnreachable, ReasonRegistryBehind, ReasonWitnessStale, ReasonLaunchPending,
-		ReasonExpiredUnsent, ReasonSessionReplaced:
+		ReasonExpiredUnsent, ReasonSessionReplaced, ReasonSnapshotBehind:
 		return true
 	}
 	return false

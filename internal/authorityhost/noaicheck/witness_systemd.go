@@ -14,7 +14,7 @@ import (
 
 // systemctl reports the manager's in-memory policy, which can differ from
 // disk until daemon-reload. Only query the real host's system manager.
-func (t *tree) checkEffectiveEgress(address netip.Addr, requireLoaded bool) error {
+func (t *tree) checkEffectiveEgress(unit string, address netip.Addr, requireLoaded bool) error {
 	_, info, err := t.lstat("run/systemd/system")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -22,15 +22,15 @@ func (t *tree) checkEffectiveEgress(address netip.Addr, requireLoaded bool) erro
 	if err != nil || !info.IsDir() {
 		return errWitnessEgress
 	}
-	_, err = t.resolve(WitnessUnit)
+	_, err = t.resolve("etc/systemd/system/" + unit)
 	allowUnloaded := !requireLoaded && errors.Is(err, fs.ErrNotExist)
-	return queryWitnessEgress("/usr/bin/systemctl", address, allowUnloaded)
+	return queryWitnessEgress("/usr/bin/systemctl", unit, address, allowUnloaded)
 }
 
-func queryWitnessEgress(systemctl string, address netip.Addr, allowUnloaded bool) error {
+func queryWitnessEgress(systemctl, unit string, address netip.Addr, allowUnloaded bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, systemctl, "--system", "show", "--all", "-p", "IPAddressAllow,IPAddressDeny", "-p", "LoadState", "ataniq-witness.service")
+	cmd := exec.CommandContext(ctx, systemctl, "--system", "show", "--all", "-p", "IPAddressAllow,IPAddressDeny", "-p", "LoadState", unit)
 	cmd.Env = []string{"LC_ALL=C"}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

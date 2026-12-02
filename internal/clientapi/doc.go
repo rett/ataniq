@@ -119,8 +119,12 @@
 // Each row carries the assigned lead's target ID, also present in hello.
 // Use its display name for presentation and compare the target ID in full.
 // A changed directory can invalidate the list target and require a new hello.
-// A row's Launched is false for a lead never launched; its LaunchEpoch is then
-// a placeholder 0 and not an epoch.
+// A lead's target (prefix "lead2/") names its authority, project, role and the
+// generation and binding ID of the home's row: a relaunch keeps it and an
+// ownership commit changes it. A row's Launch is the current launch, epoch and
+// intent, whose [DirectoryLaunch.ID] is the opaque launch ID; it is null for a
+// lead never launched. A row not confirmed by a fresh snapshot of the home has
+// Stale set and a word in StaleReason.
 //
 // [ManagedClient] is the client side over a stream the caller opened: it
 // sends version 2 only, with the limits and error mapping of [Client], and it
@@ -288,6 +292,23 @@
 // an issuer, and a frame that names a principal is refused. The listener has no
 // [Handler], no extension and no version 1 path: a version 1 line is refused as
 // the managed server refuses it.
+//
+// # Admin socket
+//
+// [ListenAdminSocket] takes the daemon's root admin socket the same way: the
+// system manager makes it (root, group 0, mode 0600, in a folder owned by
+// root, group 0, that group and others cannot write) and passes the
+// descriptor in under the name "ataniq-admin", read from the same
+// socket-activation variables, which it leaves set. Before a listener is made
+// the descriptor must be a listening Unix stream socket whose inode root owns,
+// bound to exactly the path given, and the path must pass
+// [CheckAdminSocketPath]: unlike the desk's, the admin socket's folder is
+// searchable, so its path is looked up without following a link and its
+// owner, group and mode are checked, then its folder's and every folder's
+// above. The descriptor's own mode is never judged, since the kernel reports
+// its own bits for a socket descriptor. Root's client runs the same path rule
+// before it dials. Nothing here serves the socket: the daemon's admin service
+// does, on the listener it is given.
 //
 // # Boundary
 //

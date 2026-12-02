@@ -63,18 +63,35 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 		// desk itself on a new connection or from the seat again, does not
 		// rewrite it, so the unlock card names the lock that began it.
 		ps.lockedBy = by
+		if !ps.brakeOff {
+			ps.lockGen++
+		}
 	}
 	ps.locked = true
 	d.endConns(ps.p, ids)
 	d.emit(Event{Kind: EventLocked, Principal: ps.p, Reason: by})
 }
 
-// Unlock lifts a lock and brings the brake back. It is the effect of an
-// approved unlock card on the seat, or of root's "admin desk unlock". It
+// Unlock lifts a lock and brings the brake back. It is the effect of root's
+// "admin desk unlock" ([Desk.UnlockAt] is an approved unlock card's). It
 // returns [ErrNotLocked] for a desk that is neither locked nor without its
 // brake, and [ErrBadRequest], before any event, for a principal that the
 // control journal cannot encode.
 func (d *Desk) Unlock(p Principal) error {
+	return d.unlockDesk(p, false, 0)
+}
+
+// UnlockAt is [Desk.Unlock] of one lock: the lock instance gen that
+// [State].LockGen gave when the unlock card was raised. It is the effect of
+// an approved unlock card on the seat. When the desk was unlocked since and
+// is locked again, or lost its brake again, it lifts nothing and returns
+// [ErrLockChanged]: an approval lifts the lock it was raised for and no later
+// one. The check and the unlock are one step under the mutex.
+func (d *Desk) UnlockAt(p Principal, gen uint64) error {
+	return d.unlockDesk(p, true, gen)
+}
+
+func (d *Desk) unlockDesk(p Principal, check bool, gen uint64) error {
 	if !validPrincipal(p) {
 		return ErrBadRequest
 	}
@@ -83,6 +100,9 @@ func (d *Desk) Unlock(p Principal) error {
 	ps := d.pr[p]
 	if ps == nil || (!ps.locked && !ps.brakeOff) {
 		return ErrNotLocked
+	}
+	if check && ps.lockGen != gen {
+		return ErrLockChanged
 	}
 	ps.locked, ps.lockedBy, ps.brakeOff = false, "", false
 	d.emit(Event{Kind: EventUnlocked, Principal: p})
@@ -102,6 +122,9 @@ func (d *Desk) BrakeOff(p Principal) error {
 	defer d.unlock()
 	ps := d.state(p)
 	if !ps.brakeOff {
+		if !ps.locked {
+			ps.lockGen++
+		}
 		ps.brakeOff = true
 		d.emit(Event{Kind: EventBrakeOff, Principal: p})
 	}

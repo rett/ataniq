@@ -75,6 +75,11 @@ var dev = Layout{
 	UnitPrefix:  "ataniq-dev-",
 	SlicePrefix: "ataniq-dev-",
 	WitnessUnit: "ataniq-dev-witness.service",
+
+	DaemonUnit:     "ataniq-dev-daemon.service",
+	HomeUnit:       "ataniq-dev-home.service",
+	LauncherUnit:   "ataniq-dev-launcher.service",
+	LauncherSocket: "ataniq-dev-launcher.socket",
 }
 
 // Current returns the build's table: the dev values.
@@ -309,6 +314,21 @@ func MachineHash(root fs.FS) (string, error) {
 	if err != nil {
 		return "", &Refusal{CodeMachineMismatch, machineIDName, "unreadable"}
 	}
+	return MachineHashOf(data)
+}
+
+// MachineIDMaxBytes is the longest identity file: 32 hex digits and one
+// newline. A caller that reads the file itself reads at most this many bytes
+// plus one and hands them to [MachineHashOf] or [CheckMachineBytes].
+const MachineIDMaxBytes = 33
+
+// MachineHashOf is [MachineHash] of the bytes of the identity file as the
+// caller read them, for a caller that opens the file by a trusted descriptor
+// instead of a path: the same rules, so the hash is of exactly those bytes.
+func MachineHashOf(data []byte) (string, error) {
+	if len(data) > MachineIDMaxBytes {
+		return "", &Refusal{CodeMachineMismatch, machineIDName, "malformed"}
+	}
 	id := strings.TrimSuffix(string(data), "\n")
 	if !isLowerHex(id, 32) {
 		return "", &Refusal{CodeMachineMismatch, machineIDName, "malformed"}
@@ -324,7 +344,20 @@ func CheckMachine(root fs.FS, want string) error {
 	if !isLowerHex(want, 64) {
 		return &Refusal{CodeMachineMismatch, machineIDName, "the expected hash is malformed"}
 	}
-	got, err := MachineHash(root)
+	data, err := fs.ReadFile(root, machineIDName)
+	if err != nil {
+		return &Refusal{CodeMachineMismatch, machineIDName, "unreadable"}
+	}
+	return CheckMachineBytes(data, want)
+}
+
+// CheckMachineBytes is [CheckMachine] on the bytes of the identity file as the
+// caller read them.
+func CheckMachineBytes(data []byte, want string) error {
+	if !isLowerHex(want, 64) {
+		return &Refusal{CodeMachineMismatch, machineIDName, "the expected hash is malformed"}
+	}
+	got, err := MachineHashOf(data)
 	if err != nil {
 		return err
 	}

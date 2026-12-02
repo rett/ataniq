@@ -15,9 +15,9 @@ import (
 	"testing"
 )
 
-// Check the built Linux command's whole import graph, including dependencies
-// introduced indirectly by a shared checkpoint package.
-func forbiddenDependencies(t *testing.T, dir string) []string {
+// dependencies is the built Linux command's whole import graph, including
+// dependencies introduced indirectly by a shared checkpoint package.
+func dependencies(t *testing.T, dir string) []string {
 	t.Helper()
 	cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "list", "-deps", ".")
 	cmd.Dir = dir
@@ -26,9 +26,20 @@ func forbiddenDependencies(t *testing.T, dir string) []string {
 	if err != nil {
 		t.Fatalf("go list: %v\n%s", err, out)
 	}
+	return strings.Fields(string(out))
+}
+
+// forbiddenImports are the packages the home never reaches: nothing that
+// starts a process, and no lead, daemon or launcher package. The home client
+// is the daemon's side of the gate; a test may name it for the socket name.
+var forbiddenImports = []string{"os/exec", "plugin", "ataniq/internal/leadregistry", "ataniq/internal/leaddaemon",
+	"ataniq/internal/leadunit", "ataniq/internal/leadlifecycle", "ataniq/internal/launcher", "ataniq/internal/homeclient"}
+
+func forbiddenDependencies(t *testing.T, dir string) []string {
+	t.Helper()
 	var forbidden []string
-	for path := range strings.FieldsSeq(string(out)) {
-		for _, p := range []string{"os/exec", "plugin", "ataniq/internal/leadregistry", "ataniq/internal/leaddaemon", "ataniq/internal/leadunit"} {
+	for _, path := range dependencies(t, dir) {
+		for _, p := range forbiddenImports {
 			if path == p || strings.HasPrefix(path, p+"/") {
 				forbidden = append(forbidden, path)
 			}
@@ -37,10 +48,58 @@ func forbiddenDependencies(t *testing.T, dir string) []string {
 	return forbidden
 }
 
+// fixedHostPaths are the prefixes of the host's fixed paths: the layout table
+// (internal/hostlayout) names them, never the command.
+var fixedHostPaths = []string{"/etc/ataniq", "/usr/lib/ataniq", "/var/lib/ataniq", "/run/ataniq"}
+
 func TestImports(t *testing.T) {
-	if paths := forbiddenDependencies(t, "."); len(paths) != 0 {
-		t.Errorf("home imports forbidden packages: %v", paths)
-	}
+	t.Run("NoLeadOrDaemonPackages", func(t *testing.T) {
+		if paths := forbiddenDependencies(t, "."); len(paths) != 0 {
+			t.Errorf("home imports forbidden packages: %v", paths)
+		}
+	})
+	t.Run("ManagedPackagesPresent", func(t *testing.T) {
+		deps := dependencies(t, ".")
+		for _, p := range []string{"homegate", "homeserve", "assignment/launchrec", "homeproject", "peercred", "activation", "hostlayout"} {
+			if !slices.Contains(deps, "ataniq/internal/"+p) {
+				t.Errorf("the graph lacks ataniq/internal/%s", p)
+			}
+		}
+	})
+	t.Run("ActivationThroughLoadOnly", func(t *testing.T) {
+		got := selectors(t, "ataniq/internal/activation")
+		if got["Load"] != 1 {
+			t.Errorf("activation.Load is named %d times, want once", got["Load"])
+		}
+		for _, name := range []string{"Verify", "ParseSigners", "Decode", "RecordPath", "SignaturePath", "SignersPath"} {
+			if got[name] != 0 {
+				t.Errorf("activation.%s is named", name)
+			}
+		}
+	})
+	t.Run("NoFixedHostPath", func(t *testing.T) {
+		for _, f := range nonTestSources(t) {
+			file, err := parser.ParseFile(token.NewFileSet(), f, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for node := range ast.Preorder(file) {
+				lit, ok := node.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				value, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, prefix := range fixedHostPaths {
+					if strings.HasPrefix(value, prefix) {
+						t.Errorf("%s holds the host path %q", f, value)
+					}
+				}
+			}
+		}
+	})
 }
 
 func TestImportsDetectTransitiveLauncher(t *testing.T) {
@@ -121,7 +180,11 @@ func directStarts(t *testing.T, path string) []string {
 }
 
 func TestNoDirectProcessStarts(t *testing.T) {
-	for _, root := range []string{".", "../../internal/enrollment"} {
+	roots := []string{"."}
+	for _, p := range []string{"enrollment", "homegate", "homeserve", "assignment/launchrec", "homeproject", "peercred", "activation", "hostlayout"} {
+		roots = append(roots, "../../internal/"+p)
+	}
+	for _, root := range roots {
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".go") {
 				if calls := directStarts(t, path); len(calls) != 0 {

@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -145,25 +145,28 @@ func TestReadInputsIsStrict(t *testing.T) {
 		data []byte
 		want string
 	}{
-		{"unknown key", mutate(`"canary": true,`, `"canary": true, "extra": 1,`), "unknown key"},
+		{"unknown key", mutate(`"canary": false,`, `"canary": false, "extra": 1,`), "unknown key"},
 		{"unknown nested key", mutate(`"term": "xterm-256color"`, `"term": "xterm-256color", "rows": 24`), "unknown key"},
-		{"a field of the holder", mutate(`"canary": true,`, `"canary": true, "agent_argv": ["/x"],`), "unknown key"},
-		{"authority tag from file", mutate(`"canary": true,`, `"canary": true, "authority_tag": "0123456789abcdef",`), "unknown key"},
+		{"a field of the holder", mutate(`"canary": false,`, `"canary": false, "agent_argv": ["/x"],`), "unknown key"},
+		{"authority tag from file", mutate(`"canary": false,`, `"canary": false, "authority_tag": "0123456789abcdef",`), "unknown key"},
 		{"another case", mutate(`"project":`, `"Project":`), "unknown key"},
-		{"a key twice", mutate(`"canary": true,`, `"canary": true, "canary": false,`), "twice"},
+		{"a key twice", mutate(`"canary": false,`, `"canary": false, "canary": true,`), "twice"},
 		{"trailing data", append(append([]byte(nil), data...), []byte(` {}`)...), "after the inputs"},
 		{"not JSON", []byte(`nope`), "not JSON"},
 		{"a list", []byte(`[]`), "a list"},
-		{"wrong type", mutate(`"canary": true`, `"canary": "yes"`), "not an inputs file"},
+		{"wrong type", mutate(`"canary": false`, `"canary": "yes"`), "not an inputs file"},
+		{"a null boolean", mutate(`"canary": false`, `"canary": null`), "canary"},
+		{"a null string", mutate(`"project": "sample-one"`, `"project": null`), "project"},
+		{"a null number", mutate(`"time_limit_seconds": 5`, `"time_limit_seconds": null`), "time_limit_seconds"},
 		{"wrong version", mutate(`"version": 1`, `"version": 2`), "version"},
-		{"missing project", mutate(`"project": "throwaway-one"`, `"project": ""`), "project"},
+		{"missing project", mutate(`"project": "sample-one"`, `"project": ""`), "project"},
 		{"a relative path", mutate(`"state_root": "`, `"state_root": "rel/`), "state_root"},
 		{"an unclean path", mutate(`"runtime_root": "`, `"runtime_root": "/./`), "runtime_root"},
 		{"nested roots", nestedRoots(t, text), "runtime_root"},
 		{"two executables the same", sameExecutables(t, text), "executables"},
 		{"an unknown runtime", mutate(`"runtime": "`, `"runtime": "x`), "runtime"},
-		{"an unknown identity", mutate(`"canary": true,`, `"canary": true, "identity": "wheel",`), "identity"},
-		{"an owner for the root identity", mutate(`"canary": true,`, `"canary": true, "owner_user": "someone",`), "owner_user"},
+		{"an unknown identity", mutate(`"canary": false,`, `"canary": false, "identity": "wheel",`), "identity"},
+		{"an owner for the root identity", mutate(`"canary": false,`, `"canary": false, "owner_user": "someone",`), "owner_user"},
 		{"no time limit", mutate(`"time_limit_seconds": 5`, `"time_limit_seconds": 0`), "time_limit_seconds"},
 		{"a time limit too long", mutate(`"time_limit_seconds": 5`, `"time_limit_seconds": 3601`), "time_limit_seconds"},
 		{"no provider host", mutate(`"provider_host": "provider.example.test"`, `"provider_host": ""`), "provider_host"},

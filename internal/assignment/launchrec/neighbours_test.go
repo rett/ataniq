@@ -16,6 +16,7 @@ import (
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homeproject"
+	"ataniq/internal/leadregistry"
 	"ataniq/internal/pidfd"
 	"ataniq/internal/unitid"
 )
@@ -110,6 +111,33 @@ func init() {
 			}
 			if _, _, err := unitid.ParseName(w); err != nil {
 				t.Errorf("record %d: %v", i+1, err)
+			}
+		}
+	})
+
+	launchRecord("SupersededOutcomesAreRegistryWords", func(t *testing.T) {
+		// The registry's closed set of outcomes, without pending: a word the
+		// home signs in supersedes is one the registry takes back.
+		registry := []leadregistry.Outcome{leadregistry.OutcomeLaunched, leadregistry.OutcomeAdopted,
+			leadregistry.OutcomeFailed, leadregistry.OutcomeAbandoned, leadregistry.OutcomeExpiredUnsent}
+		var want []string
+		for _, o := range registry {
+			want = append(want, string(o))
+		}
+		got := launchrec.SupersededOutcomes()
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("superseded outcomes %v, the registry's %v", got, want)
+		}
+		for _, w := range want {
+			if !launchrec.SupersededOutcome(w) {
+				t.Errorf("%q refused", w)
+			}
+		}
+		for _, w := range []string{string(leadregistry.OutcomePending), "", "unrecognized", "stopped", "Launched", "launched "} {
+			if launchrec.SupersededOutcome(w) {
+				t.Errorf("%q accepted", w)
 			}
 		}
 	})

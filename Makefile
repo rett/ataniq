@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel ownerchannel-build scratch-seat-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # The patched charmbracelet modules in third_party/patched are directory
 # replacements, so ./... does not reach them; they are tested by package name
@@ -69,6 +69,24 @@ test-ownerchannel: doctor
 	sh scripts/go-tool.sh test -tags ataniq_ownerchannel $${own:-./tests/} && \
 	sh scripts/go-tool.sh test -tags ataniq_ownerchannel,ataniq_canary $${both:-./tests/}
 
+# The tests of the code behind the dev launch build tag, which make test does not
+# build. They run with that tag alone, over every package that holds a Go file
+# whose build constraint names it, found here by the same grep as make
+# test-canary (it reads the same folders and the same line forms), so that no
+# list needs editing. With no tagged package the target runs ./tests/ alone, so
+# that go test is never given an empty list, which would test the current
+# folder; ./tests/, which holds the checks of the tag, otherwise runs once, in
+# make test. It builds no binary and runs nothing but tests (make
+# devlaunch-build builds the commands). CI does not run it yet. A scan that
+# finds nothing (grep exits 1) falls back to ./tests/; a scan that fails (any
+# other status) fails the target before any test runs, so that a failed scan
+# never selects ./tests/ and drops the tagged packages' tests unseen.
+test-devlaunch: doctor
+	@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \
+	[ "$$rc" -le 1 ] || exit "$$rc"; \
+	pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \
+	sh scripts/go-tool.sh test -tags ataniq_devlaunch $${pkgs:-./tests/}
+
 # The daemon with the owner channel, built with the owner channel's build tag
 # into build/owner/, which git ignores, and nothing else: no console, no holder,
 # no other command. The owner channel is provisional and unqualified, so this
@@ -95,6 +113,23 @@ ownerchannel-build: doctor
 scratch-seat-build: doctor
 	@mkdir -p build/scratch-seat
 	@sh scripts/go-tool.sh build -tags ataniq_ownerchannel,ataniq_canary -trimpath -o build/scratch-seat/ataniqd ./cmd/ataniqd
+
+# The managed commands of the dev launch mode, built with the dev launch build
+# tag into build/devlaunch/, which git ignores: the daemon, the holder, the
+# launcher and the home, each named with a -devlaunch suffix so that none can be
+# taken for a release binary. They are for the scratch machine only: no
+# release, no CI job and no other target uses this one, and none depends on it.
+# It is the one target that builds binaries with that tag, never paired with
+# another tag. The dev witness is left out until the authority host runs a
+# release that refuses dev builds. Building them runs nothing, and no agent
+# runs what it builds. tests/devlaunch_tag_test.go holds its recipe to exactly
+# these lines and its prerequisite to doctor alone.
+devlaunch-build: doctor
+	@mkdir -p build/devlaunch
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniqd-devlaunch ./cmd/ataniqd
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-holder-devlaunch ./cmd/ataniq-holder
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home
 
 # Build the checkpoint home's Linux command for the local identity ceremony.
 home-build: doctor

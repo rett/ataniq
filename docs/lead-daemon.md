@@ -29,6 +29,21 @@ the owner's phone (see [the seat gate](#the-seat-gate) and
 [the seat gate operator guide](seat-gate.md)). Without that flag nothing listens
 on the network.
 
+**`ataniqd run --managed CONFIG` is the entry of managed mode, and no build runs
+it yet.** Every build refuses it before it reads any file, the config included,
+and before it makes any folder: a build with the `ataniq_canary` or the
+`ataniq_ownerchannel` tag at exit 2, with a line that names the tag, since a
+tagged build never runs managed; any other build at exit 2 when another flag of
+`run` is given with it (the roots and the mode are the config's) or when CONFIG
+is not a clean absolute path, and otherwise at exit 10 with the line
+`ataniqd run: managed-not-ready: this build does not run managed leads yet;
+nothing was read`. So the daemon stays read-only in every build: managed mode
+will make it manage leads only once a later change composes it and the owner
+has signed the activation record (see [the managed configuration and the
+activation record](#the-managed-configuration-and-the-activation-record)). The
+owner's two commands of that record, `ataniqd activation draft` and `ataniqd
+activation check`, only read and print.
+
 **The exception is canary mode.** In a build with the `ataniq_canary` tag, and
 only under `ataniqd run --canary CONFIG`, the daemon serves five more
 operations (`define`, `start`, `ticket`, `inject` and `stop`) for the one
@@ -66,7 +81,7 @@ imports the injection library's message rules.
 
 | Package or command | What it is | What the daemon does with it today |
 | --- | --- | --- |
-| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run`, `status`, `version`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
+| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, which every build refuses), `status`, `version`, `activation draft` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
 | [`internal/leaddaemon`](../internal/leaddaemon/doc.go) | Start-up order, shutdown, exit codes, the status handler and the status client. | All of it. |
 | [`internal/clientapi`](../internal/clientapi/doc.go) | The client protocol `ataniq.client/1`: socket, server, client. | Serves `hello` and `status`. |
 | [`internal/leadregistry`](../internal/leadregistry/doc.go) | The durable journal of lead roles. | Opens it and reads it. The reconcile at start writes what it finds about a role; nothing defines a role or launches one. |
@@ -108,8 +123,13 @@ ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
 ataniqd project-home --state-dir DIR --home self|AUTHORITY PROJECT
 ataniqd identity export [--state-dir DIR]
 ataniqd run [--state-dir DIR] [--runtime-dir DIR] [--owner-channel [--seat-gate ADDR]]
+ataniqd run --managed CONFIG
 ataniqd status [--socket PATH] [--json]
 ataniqd version
+ataniqd activation draft [--config CONFIG] --project P [--project P]... --phase 1|2
+        --epoch N --release NAME --profile-digest HEX [--profile-digest HEX]...
+        --report-digest HEX --provider PACK=BUILD [--provider PACK=BUILD]...
+ataniqd activation check
 ataniqd seat-gate init|pins [--state-dir DIR]
 ataniqd genesis list [--state-dir DIR]
 ataniqd genesis handoff TAG [--state-dir DIR]
@@ -124,10 +144,19 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `identity export --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The initialized state folder whose identity is printed. |
 | `run --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The state folder. |
 | `run --runtime-dir DIR` | `$XDG_RUNTIME_DIR/ataniq` | The folder that holds `daemon.sock`. |
+| `run --managed CONFIG` | none | Managed mode, whose roots and mode are the config's. Refused in every build before any file is read: `managed-not-ready` (exit 10); exit 2 in a tagged build, with any other flag of `run`, given twice, or with a CONFIG that is not a clean absolute path. |
 | `run --owner-channel` | off | Tagged build only (tag `ataniq_ownerchannel`): serve the owner connection. See [the owner channel](#the-owner-channel-tagged-build-only). |
 | `run --seat-gate ADDR` | off | Tagged build only, with `--owner-channel`: also serve the seat gate on ADDR. See [the seat gate](#the-seat-gate). |
 | `status --socket PATH` | `$XDG_RUNTIME_DIR/ataniq/daemon.sock` | The socket to ask. |
 | `status --json` | off | Print the status result as JSON. |
+| `activation draft --config CONFIG` | the build's fixed path of the managed configuration (`/etc/ataniq/managed.json` in a release build) | The managed configuration the draft reads. |
+| `activation draft --project P` | none, required | A project of the scope, under the home's ledger authority. Give it once per project; the same project twice is refused. |
+| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (adds send and interrupt). |
+| `activation draft --epoch N` | none, required | The activation epoch, a decimal of at least 1 without sign or leading zero; one higher than the installed record's. |
+| `activation draft --release NAME` | none, required | The release name of the executables. |
+| `activation draft --profile-digest HEX` | none, required | A qualified managed sandbox profile digest; once per digest. |
+| `activation draft --report-digest HEX` | none, required | The digest of the verified probe report on that profile. |
+| `activation draft --provider PACK=BUILD` | none, required | A provider pack and the build qualified for it, with exactly one `=`; once per pair. |
 
 A `$XDG_STATE_HOME`, `$HOME` or `$XDG_RUNTIME_DIR` that is not an absolute
 path is ignored. There is no default runtime folder without an absolute
@@ -224,8 +253,10 @@ completed. It writes no log file.
 | --- | --- |
 | 0 | Done: clean shutdown, or `status` was answered. |
 | 1 | A failure with no code of its own: a `status` call that timed out, or an unsupported platform. |
-| 2 | Usage: the command line is not valid. |
-| 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2). |
+| 2 | Usage: the command line is not valid; also `run --managed` in a tagged build or with another flag of `run`, and `activation draft` in a dev launch build or without one of its required flags. |
+| 3 | `activation check`: no activation record is installed (`activation off reason absent`). |
+| 4 | `activation check`: the record, its signature or its signer pin is not valid or not trusted (`activation invalid reason DETAIL`). |
+| 10 | Config: root, a folder that is not a clean absolute path, or no default for one (`run`; `status` without a default socket exits 2); also `run --managed` in any other build (`managed-not-ready`); `activation draft` as root, or with a config it refuses, an executable it cannot hash or a record that is not valid. |
 | 11 | State folder: cannot be made, not the caller's, or open to group or others. |
 | 12 | The daemon lock is held by another process. |
 | 13 | The daemon lock could not be taken for another reason. |
@@ -272,7 +303,16 @@ role=demo/lead kind=lead state=starting reason=launch-intent epoch=1 desired=run
 
 A coordinator line adds `parent=` and `instance=`; a reason detail adds
 `detail="..."`. `reconcile=` is `incomplete` when the reconcile did not
-complete. With `--json` it prints the `status` result alone, indented. Every
+complete. A daemon in the dev launch mode (see the protocol section) adds one
+line before the `daemon` line, which a release daemon never has:
+
+```text
+dev-launch epoch=3 expires=2026-01-08T00:00:00Z sha256=<64 hex digits> projects=alpha,beta words="acorn almond anchor anvil apple arrow aspen atlas"
+```
+
+The command prints it whenever the daemon sent it. `words` is the eight words
+of the waiver's digest, the same words `ataniqd activation check` prints for
+it. With `--json` it prints the `status` result alone, indented. Every
 string that came from the socket is escaped (see below), so a hostile or
 faulty daemon cannot put a control sequence on the terminal. `status` gives up
 after 10 s.
@@ -295,6 +335,122 @@ when the daemon goes away keeps running. A SIGKILL or a crash skips all of it;
 the kernel releases the locks, and a socket file may stay behind, which the
 next daemon removes after it holds both locks. A lock file that stays behind is
 no obstacle: the lock is the `flock`, not the file.
+
+## The managed configuration and the activation record
+
+No build runs managed mode yet: `run --managed CONFIG` is refused before it
+reads anything (see [what this is and is not](#what-this-is-and-is-not)). This
+section describes the file the managed daemon will read.
+
+### The managed configuration
+
+CONFIG is one JSON object of at most 16 KiB, valid UTF-8, with nothing after
+it. Every member is given exactly once: a duplicate, an unknown or a missing
+member is refused, and so is a value of the wrong JSON type. A refusal names the
+member and the rule it breaks, never the value. The config holds only what is
+particular to the host; the fixed paths (the activation record and its files,
+the executables, the sockets, the desk map and the seat pin file) are the
+build's own and are never named by the config or by a flag.
+
+| Member | Rule |
+| --- | --- |
+| `version` | The integer `1`. |
+| `state_dir`, `runtime_dir` | Clean absolute paths, not `/`, different from each other, and neither under the other. |
+| `daemon_uid`, `home_uid` | JSON integers from 1 to 4294967294 in canonical form (no sign, fraction, exponent or leading zero), different from each other. |
+| `instance` | `{"authority": 64 lower hex, "incarnation": 32 lower hex}`: the daemon's own, as `ataniqd identity export` prints them. |
+| `home` | `{"public_key", "ledger", "log_id"}`: `public_key` is the 64 lower hex of the 32 raw bytes of the home's Ed25519 key, as `ataniq-home pins` prints it, and must be a valid key; `ledger` is `{"authority": 64 lower hex, "store": token, "incarnation": 32 lower hex, "ledger_id": 32 lower hex}`; `log_id`, a token, may be absent, since the home makes its launch log only after the first activation record. A token is 1 to 128 printable ASCII characters without a space. |
+| `witness` | `{"public_key": 64 lower hex of a valid Ed25519 key, "slot": {"witness", "authority", "store"}, "slot_epoch": a canonical decimal string of at least 1}`. Each member of `slot` is printable ASCII (the space included) within the witness length limit, the home's own rule. |
+| `seat_gate` | Optional: `{"address", "origin"}`. `address` is one IP address of the host and a port (no wildcard, host name or zero port), written in canonical form; `origin` is `https://` and a lower-case domain name, in canonical form (no port, path, query or fragment). |
+
+The reader opens the file from `/` one folder at a time from descriptors,
+without following a link. Every folder on the way and the file must be owned by
+root (UID 0 and GID 0) and not writable by group or others; the file must be a
+regular file with one link. The config's state folder must not hold the root
+marker of a scratch or canary root (`scratch-root.json` or `canary-root.json`,
+whatever its kind); a place of the marker that cannot be checked is a refusal
+too. Managed mode never runs as root, and runs only as `daemon_uid`.
+
+### The activation record
+
+Managed mode stays off until the owner signs a managed activation record for
+this host. The record, its signature and its signer pin are at fixed root-owned
+paths of the build's layout, never named by a flag or by the config: in a
+release build `/etc/ataniq/managed-activation.json`,
+`/etc/ataniq/managed-activation.json.sig` and `/etc/ataniq/activation-signers`.
+The record file is one line of canonical JSON (RFC 8785) and exactly one final
+LF, at most 16 KiB. In a release build the signature is an SSHSIG over the
+exact file bytes in the namespace `ataniq.managed.activation.v1`, and the pin
+holds exactly one `ssh-ed25519` key line limited to that namespace. A record
+that is not there is `off`; anything else that is wrong (an untrusted owner or
+mode, a link, a damaged or non-canonical file, and in a release build a
+signature that does not verify) is `invalid`. A dev launch build has no
+signature and no signer pin: its record is the hand-written waiver, and the
+namespace `ataniq.devlaunch.waiver.v1` is only the domain of its digest.
+
+`ataniqd activation draft` prints the unsigned record of this host. It reads the
+managed configuration once (`--config`, by default the layout's path) and hashes
+the six executables of the build's folder (`ataniqd`, `ataniq-holder`,
+`ataniq-launcher`, `ataniq-probe`, `ataniq-hook` and `ataniq-home`), and reads
+nothing else: no state folder, no activation file, no socket. Every other input
+is a flag with no default, so no project, phase, epoch, release, profile,
+report or provider is ever guessed. The record's `instance`, `home` (its
+`key_id` is the OpenSSH fingerprint of the home's public key) and `witness` (its
+`public_key_sha256` is the SHA-256 of the witness's key) come from the config;
+`scope` is one entry per `--project` under the home's ledger authority, sorted;
+the lists are sorted; `signed_at` is the time of the draft in UTC, to the
+second, for information only. It writes the exact file bytes, and nothing else,
+on standard output, and on standard error the plain SHA-256 of those bytes
+(`sha256 HEX`) and a reminder that the draft is unsigned and comes from this
+host. It refuses to run as root (exit 10). In a dev launch build it is refused
+(exit 2): there the waiver is written by hand.
+
+The owner's steps:
+
+1. As the daemon user, run `ataniqd activation draft --project P --phase 1
+   --epoch N --release NAME --profile-digest HEX --report-digest HEX --provider
+   PACK=BUILD`, each list flag once per entry, and save its standard output as
+   `managed-activation.json`. The config's `log_id` may still be absent.
+2. Copy the file to the laptop and compare each member with a source that is not
+   this host's draft: the `builds` hashes with the release's published
+   checksums, `profile_digests`, `report_digest` and `providers` with the
+   sitting records, `home` with what `ataniq-home pins` printed at the home's
+   sitting, `witness` with the witness's printed identity, `instance` with
+   `ataniqd identity export`, and `scope`, `phase` and the epoch by reading
+   them. A member with nothing to compare it with is not signed.
+3. Sign the file as it is: `ssh-keygen -Y sign -n ataniq.managed.activation.v1
+   -f KEY managed-activation.json`, and note `sha256sum
+   managed-activation.json`. **The installed file must be the draft's exact
+   bytes: RFC 8785 and exactly one final LF.** A copy that loses or gains a
+   newline, or any other byte, is refused, and the signature would not verify
+   over it anyway.
+4. Root installs the record and its signature and, the first time, the signer
+   pin, root-owned and not writable by group or others.
+5. Once the home has made its launch log, root writes the `log_id` that
+   `ataniq-home pins` prints into the managed configuration.
+6. Run `ataniqd activation check` and compare its `sha256` with the one noted
+   in step 3.
+
+`ataniqd activation check` takes no flag and no argument. It reads and verifies
+the installed record, as the daemon's own reader does, and prints one line on
+standard output:
+
+```text
+activation ok epoch N sha256 HEX digest W1 W2 W3 W4 W5 W6 W7 W8
+activation off reason absent
+activation invalid reason DETAIL
+```
+
+It exits 0, 3 or 4 respectively. In a release build only a record whose
+signature verified prints `ok`. In a dev launch build `ok` means the
+hand-written waiver passed its own checks (its format, its machine, its pins
+file, its time window and the sunset), with no signature: nothing was signed
+or verified. `HEX` is the plain SHA-256 of the checked file bytes, the value
+`sha256sum` printed at signing in a release build. The eight words are the
+activation digest (the SHA-256 of the build's namespace, one NUL byte and the
+file bytes; `ataniq.managed.activation.v1` in a release build,
+`ataniq.devlaunch.waiver.v1` in a dev launch build) as the owner reads it: the
+first eight bytes of the digest, each the index of a word in the 256-word list
+of the seat fingerprint, lower case and one space apart.
 
 ## The owner channel (tagged build only)
 
@@ -827,6 +983,19 @@ left out of the entry of a lead and of the supervisor. The shown states are
 `last_reconcile_at`; this daemon always sends a time, the time its one reconcile
 ended. Compare an `identity` whole; it is an identifier and never a path or
 ref component.
+
+A daemon built for the dev launch mode on a scratch machine adds one more
+member, `dev_launch`, to the `hello` and the `status` result; a release daemon
+never sends it, and the results are then as shown above. Its members, in this
+order, are `waiver_sha256` (the waiver's digest, 64 lower-case hex digits),
+`words` (that digest as eight words, one space apart), `not_after` (when the
+waiver ends, in UTC to the second, `2026-01-08T00:00:00Z`), `epoch` (an integer
+of at least 1) and `projects` (1 to 64 project names, sorted, none twice). The
+waiver's reason is not on the wire: it is in the daemon's log line only. A
+client decodes the member strictly: a member with another name, a repeated or
+`null` member, a value of another form or a rule broken fails the whole call
+as a bad response, so a client never shows a daemon without the banner it sent.
+A client that shows a daemon's state shows `dev_launch` whenever it is there.
 
 The wire has no place for the proof text of a `stopped` or `ended` state, for
 the unit evidence (invocation, control group and boot identity) or for the
@@ -1534,10 +1703,12 @@ early or hold it open; the margin covers a small step only.
 
 The **stale-unit path** is what handles a late landing. Reconcile reports a
 unit of ours that landed after its intent was abandoned, and never signals it.
-An explicit stop ends a unit of ours that has the record's epoch and intent or
-an older epoch, since epochs only grow and an older one cannot be newer work.
-A unit of a newer epoch, of the same epoch with another intent, or that is not
-ours is never signalled.
+An explicit stop ends a unit of ours that has the record's epoch and intent, or
+an older epoch whose launch the registry recorded and left pending or abandoned
+(a start whose reply was lost). A unit of an older epoch with an intent the
+registry never recorded is shown `unknown` (`stale-unit`) and gets no signal,
+and neither does a unit of a newer epoch, of the same epoch with another intent,
+or that is not ours.
 
 A request of an abandoned launch can also land after the timer has settled the
 role to `stopped`. Until then the role is not told of it: the list shows the

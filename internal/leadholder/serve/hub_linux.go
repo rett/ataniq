@@ -65,6 +65,7 @@ type client struct {
 	done chan struct{} // closed when the sender returned
 
 	// Guarded by Server.mu.
+	deskConn     string // a managed holder's: the desk connection of the ticket's binding, set at the claim
 	role         wire.Role
 	q            []item
 	qBytes       int
@@ -101,10 +102,13 @@ type stateKey struct {
 	exit  int // -1 when unknown
 }
 
-// ticketRec is one registered, unused ticket.
+// ticketRec is one registered, unused ticket. bind is the binding of a
+// managed holder's viewer ticket (the daemon's desk connection hash and the
+// launch), nil on a scratch holder.
 type ticketRec struct {
 	ticket  string
 	role    wire.Role
+	bind    *wire.AttachBinding
 	expires time.Time
 }
 
@@ -456,6 +460,12 @@ func (s *Server) removeLocked(c *client, reason string, finReason wire.Reason, f
 			c.fin = p
 			time.AfterFunc(s.cfg.FlushWait, func() { c.conn.Close() })
 		}
+	}
+	if c.deskConn != "" {
+		// A bound viewer's sender may still be writing a frame it took
+		// before this removal: a drain that names its desk connection waits
+		// for it, whatever took it out (drain_linux.go).
+		s.unjoined = append(slices.DeleteFunc(s.unjoined, func(u *client) bool { return closed(u.done) }), c)
 	}
 	delete(s.clients, c)
 	wasWriter := s.writer == c

@@ -32,6 +32,11 @@ type CommandView struct {
 	// the command that replaced this one.
 	Of          string
 	Replacement string
+	// Desk is the binding of a desk send, with the digest and size of its
+	// text and never the text; nil for every other command. HeldSince is when
+	// a held desk send was held, and the zero time otherwise.
+	Desk      *DeskView
+	HeldSince time.Time
 }
 
 // LateNote is a late fence result or late delivery evidence, kept on a command
@@ -113,13 +118,20 @@ type TargetView struct {
 	// BlockedNotified is true during a blocked spell: the owner was already
 	// told that the lead is waiting for an approval.
 	BlockedNotified bool
+	// HeldSends are the desk sends of the target that are held, in the order
+	// they were held (held.list), each without its text. They are not in
+	// Commands and do not count against the queue's caps.
+	HeldSends []HeldSendView
 }
 
 // View is a read-only copy of the queues, for the daemon to show.
 type View struct {
-	// Targets lists the targets that have commands in their queue or a hold, by
-	// name.
+	// Targets lists the targets that have commands in their queue, a hold or
+	// held desk sends, by name.
 	Targets []TargetView
+	// TextsLeft are the ids of ended desk sends whose side text could not be
+	// removed yet, oldest first; Tick retries them.
+	TextsLeft []string
 }
 
 // View returns a copy of the queues. Ended commands are not in it; Command
@@ -131,7 +143,7 @@ func (m *Machine) View() View {
 		tv := TargetView{Target: key, BlockedNotified: m.blocked[key]}
 		for _, c := range q {
 			tv.Commands = append(tv.Commands, c.view())
-			tv.QueuedBytes += len(c.text)
+			tv.QueuedBytes += c.bytes()
 		}
 		if f := frozenBy(q); f != nil {
 			tv.Frozen, tv.FrozenBy = true, f.id
@@ -143,8 +155,12 @@ func (m *Machine) View() View {
 			}
 			tv.HeldPieces = append([]HeldPiece(nil), h.pieces...)
 		}
+		for _, c := range m.held[key] {
+			tv.HeldSends = append(tv.HeldSends, m.heldView(c))
+		}
 		v.Targets = append(v.Targets, tv)
 	}
+	v.TextsLeft = append([]string(nil), m.textsLeft...)
 	return v
 }
 
@@ -168,18 +184,29 @@ func (c *command) view() CommandView {
 		v.Submitted = c.enterAt
 	}
 	v.Late = append([]LateNote(nil), c.late...)
+	if c.desk != nil {
+		v.Desk = &DeskView{Binding: c.desk.b, Digest: c.desk.digest, Size: c.desk.size}
+		if c.state == StateHeld {
+			v.HeldSince = c.desk.heldAt
+		}
+	}
 	return v
 }
 
-// targetKeys returns the rendered names of the targets that have a queue or a
-// hold, sorted.
+// targetKeys returns the rendered names of the targets that have a queue, a
+// hold or held desk sends, sorted.
 func (m *Machine) targetKeys() []string {
-	keys := make([]string, 0, len(m.queues)+len(m.holds))
+	keys := make([]string, 0, len(m.queues)+len(m.holds)+len(m.held))
 	for k := range m.queues {
 		keys = append(keys, k)
 	}
 	for k := range m.holds {
 		if _, ok := m.queues[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	for k := range m.held {
+		if _, ok := m.queues[k]; !ok && m.holds[k] == nil {
 			keys = append(keys, k)
 		}
 	}

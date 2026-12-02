@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/hostlayout"
 )
 
 // ownerIsMe is the trust rule of the tests: the files of a temporary tree are
@@ -308,82 +310,92 @@ func init() {
 	})
 
 	register("PathsFixed", func(t *testing.T) {
-		for got, want := range map[string]string{
-			RecordPath:    "/etc/ataniq/managed-activation.json",
-			SignaturePath: "/etc/ataniq/managed-activation.json.sig",
-			SignersPath:   "/etc/ataniq/activation-signers",
-		} {
-			if got != want {
-				t.Fatalf("path %q, want %q", got, want)
+		l := hostlayout.Current()
+		if RecordPath != l.RecordPath || SignaturePath != l.RecordSigPath || SignersPath != l.RecordSignersPath {
+			t.Fatalf("the paths %q %q %q are not the layout's %q %q %q", RecordPath, SignaturePath, SignersPath, l.RecordPath, l.RecordSigPath, l.RecordSignersPath)
+		}
+		if hostlayout.Mode == "release" {
+			for got, want := range map[string]string{
+				RecordPath:    "/etc/ataniq/managed-activation.json",
+				SignaturePath: "/etc/ataniq/managed-activation.json.sig",
+				SignersPath:   "/etc/ataniq/activation-signers",
+			} {
+				if got != want {
+					t.Fatalf("path %q, want %q", got, want)
+				}
+			}
+			for rel, got := range map[string]string{recordRel: RecordPath, sigRel: SignaturePath, pinRel: SignersPath} {
+				if "/"+rel != got {
+					t.Fatalf("the test tree names %s differently from the code", rel)
+				}
 			}
 		}
 		if reflect.TypeOf(Load) != reflect.TypeOf(func() State { return State{} }) {
 			t.Fatalf("Load has type %T", Load)
 		}
-		for _, rel := range []string{recordRel, sigRel, pinRel} {
-			if "/"+rel != map[string]string{recordRel: RecordPath, sigRel: SignaturePath, pinRel: SignersPath}[rel] {
-				t.Fatalf("the test tree names %s differently from the code", rel)
-			}
-		}
-		// Each path literal appears once in the non-test files, in the const block.
-		paths := map[string]int{RecordPath: 0, SignaturePath: 0, SignersPath: 0}
+		hostPrefixes := []string{"/etc/ataniq", "/usr/lib/ataniq", "/var/lib/ataniq", "/run/ataniq"}
+		pathVars := map[string]bool{"RecordPath": true, "SignaturePath": true, "SignersPath": true}
 		for _, name := range nonTestFiles(t) {
 			src, err := os.ReadFile(name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fset := token.NewFileSet()
-			f, err := parser.ParseFile(fset, name, src, 0)
+			f, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			inConst := map[*ast.BasicLit]bool{}
-			for _, d := range f.Decls {
-				if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.CONST {
-					ast.Inspect(g, func(n ast.Node) bool {
-						if l, ok := n.(*ast.BasicLit); ok {
-							inConst[l] = true
-						}
-						return true
-					})
-				}
-			}
+			// No file holds a host path literal: the layout is the one place.
 			ast.Inspect(f, func(n ast.Node) bool {
-				l, ok := n.(*ast.BasicLit)
-				if !ok || l.Kind != token.STRING {
-					return true
-				}
-				s, err := strconv.Unquote(l.Value)
-				if err != nil {
-					return true
-				}
-				if _, fixed := paths[s]; fixed {
-					paths[s]++
-					if !inConst[l] {
-						t.Errorf("%s: the path literal %s is outside the const block", name, l.Value)
+				if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING {
+					if s, err := strconv.Unquote(l.Value); err == nil {
+						for _, p := range hostPrefixes {
+							if strings.HasPrefix(s, p) {
+								t.Errorf("%s: the literal %s starts with a host path", name, l.Value)
+							}
+						}
 					}
-				} else if strings.Contains(s, "/etc/") {
-					t.Errorf("%s: a literal that looks like another path: %s", name, l.Value)
 				}
 				return true
 			})
-			// No exported variable could let a caller change a path or the rule.
+			// The only exported variables are the sentinels and the three paths.
 			for _, d := range f.Decls {
 				if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.VAR {
 					for _, spec := range g.Specs {
 						for _, n := range spec.(*ast.ValueSpec).Names {
-							if n.IsExported() && !strings.HasPrefix(n.Name, "Err") {
+							if n.IsExported() && !strings.HasPrefix(n.Name, "Err") && !pathVars[n.Name] {
 								t.Errorf("%s: exported variable %s", name, n.Name)
 							}
 						}
 					}
 				}
 			}
-		}
-		for p, n := range paths {
-			if n != 1 {
-				t.Errorf("path %s appears %d times", p, n)
+			// The reader takes its paths from the layout, never from the variables.
+			if name == "load_linux.go" {
+				ast.Inspect(f, func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.SelectorExpr:
+						ast.Inspect(n.X, func(m ast.Node) bool {
+							if id, ok := m.(*ast.Ident); ok && pathVars[id.Name] {
+								t.Errorf("%s: the reader names %s", name, id.Name)
+							}
+							return true
+						})
+						return false
+					case *ast.Ident:
+						if pathVars[n.Name] {
+							t.Errorf("%s: the reader names %s", name, n.Name)
+						}
+					}
+					return true
+				})
 			}
+		}
+		// Assigning a variable cannot redirect the reader.
+		saved := [3]string{RecordPath, SignaturePath, SignersPath}
+		t.Cleanup(func() { RecordPath, SignaturePath, SignersPath = saved[0], saved[1], saved[2] })
+		RecordPath, SignaturePath, SignersPath = "/elsewhere/record", "/elsewhere/record.sig", "/elsewhere/signers"
+		if hostlayout.Mode == "release" {
+			wantState(t, load(installTree(t), ownerIsMe), Valid, "")
 		}
 	})
 }

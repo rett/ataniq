@@ -88,6 +88,12 @@ type Config struct {
 	// sets it only in a build with the ataniq_ownerchannel tag, and only for
 	// the owner channel's flag.
 	ServeHook func(l net.Listener, opts *clientapi.Options) (net.Listener, func(), error)
+	// DevLaunch is the banner of the dev launch mode, copied into every hello
+	// and status result. It is set only by the dev launch build of the command
+	// (cmd/ataniqd/devlaunch_linux.go), from its verified waiver; it is nil in
+	// every release build. A value that does not validate stops the daemon at
+	// [StepConfig], before anything is made.
+	DevLaunch *clientapi.DevLaunch
 	// Observe, when set, is called as each step begins. A test records the
 	// order with it.
 	Observe func(Step)
@@ -124,6 +130,9 @@ func (d *daemon) step(s Step) {
 // ataniq_canary tag) the operations of the canary extension do.
 func Run(ctx context.Context, cfg Config) error {
 	d := &daemon{Config: cfg, log: cfg.Log}
+	// The banner is copied once, here, before it is checked and served: a
+	// caller that changes its value after Run starts changes nothing served.
+	d.DevLaunch = cfg.DevLaunch.Clone()
 	if d.log == nil {
 		d.log = io.Discard
 	}
@@ -379,7 +388,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 	go func() {
-		done <- clientapi.Serve(serveCtx, l, &handler{reg: reg, version: d.Version, info: info}, srvOpts)
+		done <- clientapi.Serve(serveCtx, l, &handler{reg: reg, version: d.Version, info: info, devLaunch: d.DevLaunch.Clone()}, srvOpts)
 	}()
 	// The background observers of scratch mode (none otherwise) run under the
 	// server's context and are joined below, before the registry is closed.
@@ -454,6 +463,11 @@ func (d *daemon) checkConfig() error {
 		return fail(StepConfig, "the runtime folder %q is not a clean absolute path", d.RuntimeDir)
 	case d.NewManager == nil:
 		return fail(StepConfig, "no unit manager factory")
+	}
+	if d.DevLaunch != nil {
+		if err := d.DevLaunch.Validate(); err != nil {
+			return fail(StepConfig, "%s", err)
+		}
 	}
 	return nil
 }

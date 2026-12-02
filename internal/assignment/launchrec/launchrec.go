@@ -203,6 +203,30 @@ type Unit struct {
 	TupleDigest string `json:"tuple_digest"`
 }
 
+// The outcomes the home signs in supersedes: the terminal outcomes a managed
+// registry records for a launch (internal/leadregistry Outcome, without
+// pending). The home client writes the word back to the registry when it
+// recovers a lost outcome from the log (N1 section 1.4), so the home signs no
+// other. The record's codec keeps its wider rule, of a-z and hyphen, for the
+// lines already in a log.
+var supersededOutcomes = []string{"launched", "adopted", "failed", "abandoned", "expired-unsent"}
+
+// SupersededOutcome reports whether s is an outcome the home signs in
+// supersedes: one the registry records.
+func SupersededOutcome(s string) bool {
+	for _, o := range supersededOutcomes {
+		if s == o {
+			return true
+		}
+	}
+	return false
+}
+
+// SupersededOutcomes returns the outcomes SupersededOutcome accepts.
+func SupersededOutcomes() []string {
+	return append([]string(nil), supersededOutcomes...)
+}
+
 // Supersedes names the previous launch of the role, with the outcome the
 // daemon reported for it.
 type Supersedes struct {

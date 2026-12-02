@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux
 
 package sandboxstart
 
@@ -193,7 +193,9 @@ type Started struct {
 	ProfileVersion int
 	ProfileDigest  string
 	// Waived says assertion 10 was excused, and Waiver is then
-	// canaryroot.WaiverText, in full. Without a waiver both are zero.
+	// canaryroot.WaiverText, in full. Only canary mode in a build with the
+	// ataniq_canary tag applies the waiver; a build without the tag never
+	// does, and both are zero there. Without a waiver both are zero.
 	Waived bool
 	Waiver string
 	// Results are the result of each assertion, as the probe reported its

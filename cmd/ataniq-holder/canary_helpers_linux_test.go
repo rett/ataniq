@@ -21,6 +21,7 @@ import (
 
 	"ataniq/internal/leadholder/canaryroot"
 	"ataniq/internal/leadholder/fakeagent"
+	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
@@ -60,6 +61,11 @@ type canaryRig struct {
 	cgroupRoot string
 	// interval is the copy interval of the counters.
 	interval time.Duration
+	// The hook port's seams (canaryDeps), given to every holder of the rig.
+	hookBuild       *hookBuild
+	hookPeers       hookport.PeerReader
+	hookServe       func(context.Context, *hookport.Attempt) error
+	hookInvalidated func(error)
 
 	mu sync.Mutex
 	// launched are the session configurations the launcher seam was given, as
@@ -169,6 +175,10 @@ func (c *canaryRig) deps() deps {
 		getenv:          c.getenv,
 		cgroupRoot:      c.cgroupRoot,
 		counterInterval: c.interval,
+		hookBuild:       c.hookBuild,
+		hookPeers:       c.hookPeers,
+		hookServe:       c.hookServe,
+		hookInvalidated: c.hookInvalidated,
 		newSystem: func(cfg sandboxstart.SystemConfig) (sandboxstart.System, error) {
 			c.mu.Lock()
 			c.systems++
@@ -511,7 +521,9 @@ func (s *fakeSystem) NewCanary() (*assert.Canary, error) {
 }
 
 func (s *fakeSystem) CheckBindSources([]mountpoints.ResolvedSource) mountpoints.Report {
-	s.hit("CheckBindSources")
+	if err := s.hit("CheckBindSources"); err != nil {
+		return mountpoints.Report{Problems: []*mountpoints.Problem{{Kind: mountpoints.ErrUnreadable, Detail: err.Error(), Err: err}}}
+	}
 	return mountpoints.Report{}
 }
 

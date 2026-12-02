@@ -29,6 +29,9 @@ type Window struct {
 	AbsoluteDeadline time.Time
 	// Effects counts the operations that had an effect on a lead.
 	Effects int
+	// BreakGlass says root opened the window with [Desk.BreakGlass]; no
+	// owner's card did.
+	BreakGlass bool
 }
 
 // RequestInfo is a request that waits for a decision, with what a card is
@@ -65,6 +68,10 @@ type State struct {
 	Locked   bool
 	LockedBy string
 	BrakeOff bool
+	// LockGen names the lock the desk is under, while it is locked or
+	// without its brake: it rises each time a desk that was neither is locked
+	// or loses its brake, and [Desk.UnlockAt] lifts only the lock it names.
+	LockGen uint64
 	// Conn is the live control connection, valid when HasConn.
 	Conn       ConnID
 	HasConn    bool
@@ -106,6 +113,9 @@ type principal struct {
 	locked   bool
 	lockedBy string
 	brakeOff bool
+	// lockGen is the last lock instance drawn for the principal: it rises
+	// when a desk neither locked nor without its brake becomes either.
+	lockGen uint64
 
 	conn *controlConn
 	// epoch is the last window epoch drawn for the principal. It only rises.
@@ -152,6 +162,9 @@ type window struct {
 	// dropped says why each target that left the window left it, for the
 	// dispatch gate.
 	dropped map[Target]HoldReason
+	// breakGlass marks a window root opened with [Desk.BreakGlass]: it is
+	// never renewed.
+	breakGlass bool
 }
 
 type request struct {
@@ -320,13 +333,17 @@ func (d *Desk) withdraw(ps *principal, why string) {
 
 // snapshot copies the window of ps.
 func (d *Desk) snapshot(ps *principal) *Window {
-	w := ps.window
-	if w == nil {
+	if ps.window == nil {
 		return nil
 	}
+	return copyWindow(ps.p, ps.window)
+}
+
+// copyWindow copies w, a window of p.
+func copyWindow(p Principal, w *window) *Window {
 	return &Window{
-		Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
-		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects,
+		Principal: p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects, BreakGlass: w.breakGlass,
 	}
 }
 
@@ -353,7 +370,7 @@ func (d *Desk) State(p Principal) State {
 		return State{}
 	}
 	d.expire(ps)
-	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, Window: d.snapshot(ps)}
+	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, LockGen: ps.lockGen, Window: d.snapshot(ps)}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
 	}
