@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: DAEMON_USER is not a name of lower-case letters, digits and -, starting with a letter

@@ -2,17 +2,22 @@ package tests
 
 // The checks of the names files of the managed layout (deploy/ai-host/names/)
 // and of deploy/ai-host/svc-users/install.sh, the owner's install of that
-// layout. The tests read internal/hostlayout with go/parser and never import
-// it.
+// layout. No test runs install.sh with --run past its refusals: every run is
+// --self-test, --dry, or a --run that is refused before it reads the host. No
+// test opens a socket, runs systemd, sudo or root, or reads the host's
+// accounts. The tests read internal/hostlayout and the Go constants with
+// go/parser and never import them.
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +25,9 @@ import (
 
 const (
 	svcInstallNamesDir = "deploy/ai-host/names"
+	svcInstallScript   = "deploy/ai-host/svc-users/install.sh"
+	svcInstallSelfTest = "deploy/ai-host/svc-users/install-self-test"
+	svcInstallMyUid    = "my_uid() { id -u; }"
 )
 
 // svcInstallKey is one entry of the closed list of the names files: its NAME,
@@ -168,8 +176,18 @@ func svcInstallReadNames(t *testing.T, rel string) map[string]svcInstallEntry {
 	return out
 }
 
-// svcInstallMode returns the constant Mode of a file of internal/hostlayout.
-func svcInstallMode(t *testing.T, file string) string {
+// svcInstallValues returns the values of a names file by name.
+func svcInstallValues(t *testing.T, names string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for k, e := range svcInstallReadNames(t, svcInstallNamesDir+"/"+names) {
+		out[k] = e.value
+	}
+	return out
+}
+
+// svcInstallGoConst returns the string constant name of a Go file.
+func svcInstallGoConst(t *testing.T, file, name string) string {
 	t.Helper()
 	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), file), nil, 0)
 	if err != nil {
@@ -182,8 +200,11 @@ func svcInstallMode(t *testing.T, file string) string {
 		}
 		for _, s := range gd.Specs {
 			vs := s.(*ast.ValueSpec)
-			if len(vs.Names) == 1 && vs.Names[0].Name == "Mode" && len(vs.Values) == 1 {
-				if lit, ok := vs.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			for i, n := range vs.Names {
+				if n.Name != name || i >= len(vs.Values) {
+					continue
+				}
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 					v, err := strconv.Unquote(lit.Value)
 					if err != nil {
 						t.Fatal(err)
@@ -193,34 +214,41 @@ func svcInstallMode(t *testing.T, file string) string {
 			}
 		}
 	}
-	t.Fatalf("%s has no constant Mode", file)
+	t.Fatalf("%s has no string constant %s", file, name)
 	return ""
 }
 
 // svcInstallModes are the two names files with the table and the Mode
-// constant each one is held to.
+// constant each one is held to, and the golden folder of each.
 var svcInstallModes = []struct {
-	names, table, tableVar, modeFile string
+	names, table, tableVar, modeFile, golden string
 }{
-	{"release.names", "internal/hostlayout/production.go", "production", "internal/hostlayout/layout_release.go"},
-	{"dev.names", "internal/hostlayout/layout_devlaunch.go", "dev", "internal/hostlayout/layout_devlaunch.go"},
+	{"release.names", "internal/hostlayout/production.go", "production", "internal/hostlayout/layout_release.go", "release"},
+	{"dev.names", "internal/hostlayout/layout_devlaunch.go", "dev", "internal/hostlayout/layout_devlaunch.go", "dev"},
 }
 
 func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("NamesFromHostLayout", svcInstallNamesFromHostLayout)
 	t.Run("DevNamesDisjointFromRelease", svcInstallDevNamesDisjoint)
+	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
+	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
+	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
+	t.Run("ShellSyntax", svcInstallShellSyntax)
 }
+
+// --- the names files ------------------------------------------------------------
 
 // Both names files hold exactly the closed list, each entry from its source:
 // a hostlayout entry equals that field of the file's table (or the build's Mode
-// constant), and only the seven kit keys are kit values.
+// constant), and only the seven kit keys are kit values. The script's own list
+// of keys is the same list.
 func svcInstallNamesFromHostLayout(t *testing.T) {
 	for _, m := range svcInstallModes {
 		rel := svcInstallNamesDir + "/" + m.names
 		entries := svcInstallReadNames(t, rel)
 		table := deskKitLayoutFields(t, m.table, m.tableVar)
-		mode := svcInstallMode(t, m.modeFile)
+		mode := svcInstallGoConst(t, m.modeFile, "Mode")
 		if len(entries) != len(svcInstallKeys) {
 			t.Errorf("%s has %d entries, want %d", rel, len(entries), len(svcInstallKeys))
 		}
@@ -256,13 +284,31 @@ func svcInstallNamesFromHostLayout(t *testing.T) {
 			t.Errorf("the closed list has %d kit keys, want 7", kit)
 		}
 	}
+	// The script's list of keys: "key NAME:FIELD:KIND" lines, in order.
+	var keys []string
+	for _, l := range svcInstallCodeLines(t) {
+		if k, ok := strings.CutPrefix(l, "key "); ok {
+			keys = append(keys, k)
+		}
+	}
+	var want []string
+	for _, k := range svcInstallKeys {
+		f := k.field
+		if f == "" {
+			f = "-"
+		}
+		want = append(want, k.name+":"+f+":"+k.kind)
+	}
+	if !slices.Equal(keys, want) {
+		t.Errorf("the script's keys are\n%q\nwant\n%q", keys, want)
+	}
 }
 
 // svcInstallDerived returns the names the kit derives from a names file: the
 // top slice, the instance slice of the sample instance, and the names of the
 // two tmpfiles files and the sysctl file.
-func svcInstallDerived(e map[string]svcInstallEntry) []string {
-	prefix := e["SLICE_PREFIX"].value
+func svcInstallDerived(v map[string]string) []string {
+	prefix := v["SLICE_PREFIX"]
 	stem := strings.TrimSuffix(prefix, "-")
 	return []string{
 		stem + ".slice",
@@ -283,12 +329,12 @@ func svcInstallUnder(p, dir string) bool {
 // path or the reverse, no account, group, prefix, unit or derived name is
 // equal across the two, and the dev run and state folders carry the dev mark.
 func svcInstallDevNamesDisjoint(t *testing.T) {
-	rel := svcInstallReadNames(t, svcInstallNamesDir+"/release.names")
-	dev := svcInstallReadNames(t, svcInstallNamesDir+"/dev.names")
+	rel := svcInstallValues(t, "release.names")
+	dev := svcInstallValues(t, "dev.names")
 	shared := map[string]bool{"MODE": true, "PROBE_EXE": true, "HOOK_EXE": true, "DESK_EXE": true}
 	var relPaths, devPaths, relNames, devNames []string
 	for _, k := range svcInstallKeys {
-		r, d := rel[k.name].value, dev[k.name].value
+		r, d := rel[k.name], dev[k.name]
 		if !shared[k.name] && r == d {
 			t.Errorf("%s is %q in both names files", k.name, r)
 		}
@@ -296,15 +342,15 @@ func svcInstallDevNamesDisjoint(t *testing.T) {
 		case "path":
 			relPaths = append(relPaths, r)
 			devPaths = append(devPaths, d)
+			if strings.HasPrefix(d, "/run/") && !strings.HasPrefix(d, "/run/ataniq-devlaunch-") {
+				t.Errorf("the dev %s %s is not under /run/ataniq-devlaunch-", k.name, d)
+			}
+			if strings.HasPrefix(d, "/var/lib/") && !strings.HasPrefix(d, "/var/lib/ataniq-devlaunch-") {
+				t.Errorf("the dev %s %s is not under /var/lib/ataniq-devlaunch-", k.name, d)
+			}
 		case "account", "prefix", "sliceprefix", "service", "socket":
 			relNames = append(relNames, r)
 			devNames = append(devNames, d)
-		}
-		if k.kind == "path" && strings.HasPrefix(d, "/run/") && !strings.HasPrefix(d, "/run/ataniq-devlaunch-") {
-			t.Errorf("the dev %s %s is not under /run/ataniq-devlaunch-", k.name, d)
-		}
-		if k.kind == "path" && strings.HasPrefix(d, "/var/lib/") && !strings.HasPrefix(d, "/var/lib/ataniq-devlaunch-") {
-			t.Errorf("the dev %s %s is not under /var/lib/ataniq-devlaunch-", k.name, d)
 		}
 	}
 	for _, d := range devPaths {
@@ -317,13 +363,508 @@ func svcInstallDevNamesDisjoint(t *testing.T) {
 	relNames = append(relNames, svcInstallDerived(rel)...)
 	devNames = append(devNames, svcInstallDerived(dev)...)
 	for _, d := range devNames {
-		for _, r := range relNames {
-			if d == r {
-				t.Errorf("the dev name %s is a release name", d)
-			}
+		if slices.Contains(relNames, d) {
+			t.Errorf("the dev name %s is a release name", d)
 		}
 	}
 }
+
+// --- running the kit ----------------------------------------------------------------
+
+// svcInstallRunIn runs a script with the test shell in a folder of its own,
+// with a private HOME and TMPDIR that must be empty afterwards.
+func svcInstallRunIn(t *testing.T, script string, args ...string) (string, int) {
+	t.Helper()
+	env := svcUsersEnv(t)
+	cmd := exec.Command(testShPath, append([]string{script}, args...)...)
+	cmd.Dir = t.TempDir()
+	cmd.Env = env
+	cmd.Stdin = strings.NewReader("")
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if err != nil {
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("%s did not run: %v", script, err)
+		}
+		code = exit.ExitCode()
+	}
+	for _, e := range env {
+		k, v, _ := strings.Cut(e, "=")
+		if k != "HOME" && k != "TMPDIR" {
+			continue
+		}
+		if ents, err := os.ReadDir(v); err != nil || len(ents) != 0 {
+			t.Errorf("the run left something in %s: %v %v", k, ents, err)
+		}
+	}
+	return string(out), code
+}
+
+// svcInstallRun runs the kit of the checkout.
+func svcInstallRun(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	return svcInstallRunIn(t, filepath.Join(root(t), svcInstallScript), args...)
+}
+
+// svcInstallWithUid writes a copy of the kit, in a folder of its own, whose
+// my_uid prints the given number, and returns its path.
+func svcInstallWithUid(t *testing.T, uid string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), svcInstallMyUid); n != 1 {
+		t.Fatalf("the script has %d lines %q, want 1", n, svcInstallMyUid)
+	}
+	mod := strings.Replace(string(data), svcInstallMyUid, "my_uid() { printf '"+uid+"\\n'; }", 1)
+	path := filepath.Join(t.TempDir(), "install.sh")
+	if err := os.WriteFile(path, []byte(mod), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// --- the names parser ------------------------------------------------------------------
+
+// svcInstallBadCases are the names-bad cases, and the rule of the grammar each
+// one breaks: the list covers every rule.
+var svcInstallBadCases = map[string]string{
+	"unknown-key":               "a NAME of the closed list",
+	"duplicate-key":             "each NAME once",
+	"missing-key":               "each NAME present",
+	"relative-path":             "a path is absolute",
+	"unclean-path":              "a path is clean",
+	"root-path":                 "a path is not /",
+	"quote-in-value":            "no refused character",
+	"blank-in-value":            "no blank in a value, single blanks",
+	"bad-account":               "an account name's form",
+	"long-account":              "an account name's length",
+	"bad-unit-suffix":           "a unit's suffix is its key's",
+	"slice-prefix-without-dash": "SLICE_PREFIX ends in -",
+	"crlf":                      "no CR",
+	"tab":                       "no tab",
+	"no-final-lf":               "every line ends in LF",
+	"bad-mode":                  "MODE is release or devlaunch",
+	"no-source":                 "an entry has # SOURCE",
+	"bad-source":                "SOURCE is kit or hostlayout FIELD",
+}
+
+// --- the self-test ---------------------------------------------------------------------
+
+var svcInstallSelfTestOK = regexp.MustCompile(`^self-test: ok, (\d+) checks; it read only the kit's own files, in place, ran nothing on the host and wrote nothing$`)
+
+// The self-test passes on the checkout, unprivileged, names both modes and
+// counts at least the names-bad cases.
+func svcInstallSelfTestPasses(t *testing.T) {
+	svcUsersUnprivileged(t)
+	out, code := svcInstallRun(t, "--self-test")
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	m := svcInstallSelfTestOK.FindStringSubmatch(lines[len(lines)-1])
+	if code != 0 || m == nil {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	n, _ := strconv.Atoi(m[1])
+	if min := len(svcInstallBadCases); n < min {
+		t.Errorf("the self-test made %d checks, want at least %d", n, min)
+	}
+	for _, w := range []string{"self-test: ok names release (MODE release)", "self-test: ok names dev (MODE devlaunch)"} {
+		if !slices.Contains(lines, w) {
+			t.Errorf("the self-test does not say %q", w)
+		}
+	}
+	if strings.Contains(out, "FAIL") {
+		t.Errorf("a FAIL line:\n%s", out)
+	}
+}
+
+// The self-test refuses root before it reads anything: a copy whose my_uid
+// says 0, with no kit beside it, refuses; and the real script as root.
+func svcInstallSelfTestRefusesRoot(t *testing.T) {
+	out, code := svcInstallRunIn(t, svcInstallWithUid(t, "0"), "--self-test")
+	if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") || strings.Contains(out, "self-test: ") || strings.Contains(out, "FAIL") {
+		t.Errorf("as uid 0: exit %d\n%s", code, out)
+	}
+	if os.Geteuid() == 0 {
+		out, code := svcInstallRun(t, "--self-test")
+		if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") {
+			t.Errorf("as root: exit %d\n%s", code, out)
+		}
+	}
+}
+
+// --- the source --------------------------------------------------------------------
+
+// svcInstallCodeLines returns the script's lines without blanks and comments,
+// trimmed.
+func svcInstallCodeLines(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code []string
+	for _, line := range strings.Split(string(data), "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		code = append(code, trim)
+	}
+	return code
+}
+
+// svcInstallFunc returns the body of a function of the script, from its
+// definition line to its closing brace at the start of a line.
+func svcInstallFunc(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	i := strings.Index(text, "\n"+name+"() {\n")
+	if i < 0 {
+		t.Fatalf("the script has no function %s", name)
+	}
+	j := strings.Index(text[i+1:], "\n}\n")
+	if j < 0 {
+		t.Fatalf("the function %s is not closed", name)
+	}
+	return text[i+1 : i+1+j+2]
+}
+
+// svcInstallLex reads the script as the shell does, far enough for the source
+// checks: it takes comments out, replaces each single-quoted string by an empty one and
+// collects it, and replaces each double-quoted string by "" or, when it starts
+// with a variable, by that variable in quotes ("$WD"); a command substitution
+// inside double quotes stays as code. Line breaks stay where they are.
+func svcInstallLex(src string) (code string, singles []string) {
+	var b strings.Builder
+	var subst []bool // the open command substitutions: whether each is inside double quotes
+	var parens []int // the parentheses open in each
+	inDouble := false
+	dq := ""
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if inDouble {
+			switch {
+			case c == '\\' && i+1 < len(src):
+				i++
+			case c == '"':
+				inDouble = false
+				if m := regexp.MustCompile(`^\$[A-Za-z_0-9]+`).FindString(dq); m != "" {
+					b.WriteString(`"` + m + `"`)
+				} else {
+					b.WriteString(`""`)
+				}
+			case c == '$' && i+1 < len(src) && src[i+1] == '(':
+				b.WriteString(`""$(`)
+				subst = append(subst, true)
+				parens = append(parens, 0)
+				inDouble = false
+				i++
+			case c == '\n':
+				dq += "\n"
+				b.WriteByte('\n')
+			default:
+				dq += string(c)
+			}
+			continue
+		}
+		switch {
+		case c == '\'':
+			j := strings.IndexByte(src[i+1:], '\'')
+			if j < 0 {
+				j = len(src) - i - 1
+			}
+			s := src[i : i+j+2]
+			singles = append(singles, s)
+			b.WriteString("''" + strings.Repeat("\n", strings.Count(s, "\n")))
+			i += j + 1
+		case c == '"':
+			inDouble = true
+			dq = ""
+		case c == '\\' && i+1 < len(src) && src[i+1] == '\n':
+			// A continued line is one command.
+			b.WriteByte(' ')
+			i++
+		case c == '\\' && i+1 < len(src):
+			b.WriteByte(c)
+			b.WriteByte(src[i+1])
+			i++
+		case c == '#' && (i == 0 || strings.IndexByte(" \t\n;", src[i-1]) >= 0):
+			for i+1 < len(src) && src[i+1] != '\n' {
+				i++
+			}
+		case c == '$' && i+1 < len(src) && src[i+1] == '(':
+			b.WriteString("$(")
+			subst = append(subst, false)
+			parens = append(parens, 0)
+			i++
+		case c == '(' && len(subst) > 0:
+			parens[len(parens)-1]++
+			b.WriteByte(c)
+		case c == ')' && len(subst) > 0 && parens[len(parens)-1] > 0:
+			parens[len(parens)-1]--
+			b.WriteByte(c)
+		case c == ')' && len(subst) > 0:
+			b.WriteByte(c)
+			quoted := subst[len(subst)-1]
+			subst, parens = subst[:len(subst)-1], parens[:len(parens)-1]
+			if quoted {
+				inDouble = true
+				dq = "x"
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), singles
+}
+
+var (
+	svcInstallArith    = regexp.MustCompile(`\$\(\([^()]*\)\)`)
+	svcInstallParam    = regexp.MustCompile(`\$\{[^{}]*\}`)
+	svcInstallAssign   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	svcInstallRedirect = regexp.MustCompile(`^[0-9]*[<>]`)
+	svcInstallFuncDef  = regexp.MustCompile(`^([a-z_][a-z0-9_]*)\(\) \{`)
+)
+
+// svcInstallTokens splits a line of lexed code into words and the operators
+// ;; ; && || | & $( ( ), each operator marked with a leading NUL.
+func svcInstallTokens(line string) []string {
+	var out []string
+	word := ""
+	flush := func() {
+		if word != "" {
+			out = append(out, word)
+			word = ""
+		}
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		two := ""
+		if i+1 < len(line) {
+			two = line[i : i+2]
+		}
+		switch {
+		case c == ' ' || c == '\t':
+			flush()
+		case two == ";;" || two == "&&" || two == "||" || two == "$(":
+			flush()
+			out = append(out, "\x00"+two)
+			i++
+		case c == '&' && i > 0 && (line[i-1] == '>' || line[i-1] == '<'):
+			word += string(c)
+		case c == ';' || c == '|' || c == '&' || c == '(' || c == ')':
+			flush()
+			out = append(out, "\x00"+string(c))
+		default:
+			word += string(c)
+		}
+	}
+	flush()
+	return out
+}
+
+// svcInstallCommands returns the command words of lexed code, each with the
+// name of the function it is in ("" at the top level).
+func svcInstallCommands(code string) [][2]string {
+	keywords := map[string]bool{"if": true, "then": true, "else": true, "elif": true, "do": true, "while": true,
+		"until": true, "!": true, "{": true}
+	closers := map[string]bool{"fi": true, "done": true, "}": true}
+	var out [][2]string
+	fn := ""
+	var cases []bool // per open case: whether its patterns are being read
+	state := "cmd"   // cmd: a command comes next; args: inside one; for: until do; caseword: until in
+	for _, line := range strings.Split(code, "\n") {
+		if line == "}" {
+			fn = ""
+			continue
+		}
+		oneLine := false
+		if m := svcInstallFuncDef.FindStringSubmatch(line); m != nil {
+			fn = m[1]
+			line = line[len(m[0]):]
+			oneLine = strings.HasSuffix(strings.TrimSpace(line), "}")
+			state = "cmd"
+		}
+		line = svcInstallParam.ReplaceAllString(svcInstallArith.ReplaceAllString(line, "0"), "P")
+		for _, tok := range svcInstallTokens(line) {
+			inPat := len(cases) > 0 && cases[len(cases)-1]
+			if op, ok := strings.CutPrefix(tok, "\x00"); ok {
+				switch {
+				case state == "for":
+				case op == ";;":
+					if len(cases) > 0 {
+						cases[len(cases)-1] = true
+					}
+					state = "cmd"
+				case inPat && op == ")":
+					cases[len(cases)-1] = false
+					state = "cmd"
+				case inPat:
+				case op == ")":
+					state = "args"
+				default:
+					state = "cmd"
+				}
+				continue
+			}
+			if inPat {
+				if tok == "esac" {
+					cases = cases[:len(cases)-1]
+					state = "args"
+				}
+				continue
+			}
+			switch state {
+			case "for":
+				if tok == "do" {
+					state = "cmd"
+				}
+				continue
+			case "caseword":
+				if tok == "in" {
+					cases[len(cases)-1] = true
+					state = "args"
+				}
+				continue
+			case "args":
+				continue
+			}
+			switch {
+			case tok == "case":
+				cases = append(cases, false)
+				state = "caseword"
+			case tok == "for":
+				state = "for"
+			case tok == "esac" && len(cases) > 0:
+				cases = cases[:len(cases)-1]
+				state = "args"
+			case closers[tok]:
+				state = "args"
+			case keywords[tok], svcInstallAssign.MatchString(tok), svcInstallRedirect.MatchString(tok):
+			default:
+				out = append(out, [2]string{fn, tok})
+				state = "args"
+			}
+		}
+		if state == "args" {
+			state = "cmd"
+		}
+		if oneLine {
+			fn = ""
+		}
+	}
+	return out
+}
+
+// The script reads and writes only as allowed: it starts by fixing PATH; the
+// programs in command position are the allowed ones (the writers only in the
+// dispatcher, id only in my_uid, rm only in cleanup); no eval, no sourcing, no
+// exec, no heredoc; no redirection into a file but /dev/null and the private
+// folder; and the awk programs run and write nothing.
+func svcInstallSource(t *testing.T) {
+	code := svcInstallCodeLines(t)
+	for i, want := range []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export PATH", "set -eu", "LC_ALL=C", "export LC_ALL", "umask 077"} {
+		if i >= len(code) || code[i] != want {
+			t.Fatalf("code line %d is not %q: %q", i, want, code[:min(len(code), 6)])
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(data)
+	lexed, singles := svcInstallLex(src)
+	if strings.Contains(lexed, "<<") {
+		t.Error("the script has a heredoc")
+	}
+	if n := strings.Count(src, svcInstallMyUid); n != 1 {
+		t.Errorf("the script has %d lines %q", n, svcInstallMyUid)
+	}
+	funcs := map[string]bool{}
+	for _, l := range strings.Split(src, "\n") {
+		if m := svcInstallFuncDef.FindStringSubmatch(l); m != nil {
+			funcs[m[1]] = true
+		}
+	}
+	builtins := map[string]bool{"[": true, ":": true, "set": true, "shift": true, "exit": true, "return": true, "trap": true,
+		"umask": true, "export": true, "command": true, "break": true, "continue": true, "printf": true}
+	programs := map[string]string{"awk": "", "cat": "", "stat": "", "sha256sum": "", "getent": "", "mktemp": "",
+		"id": "my_uid", "rm": "cleanup", "groupadd": "dispatch", "useradd": "dispatch", "install": "dispatch",
+		"systemd-tmpfiles": "dispatch", "sysctl": "dispatch"}
+	seen := map[string]bool{}
+	for _, c := range svcInstallCommands(lexed) {
+		fn, word := c[0], c[1]
+		seen[word] = true
+		if builtins[word] || funcs[word] {
+			continue
+		}
+		only, ok := programs[word]
+		if !ok {
+			t.Errorf("the script runs %q (in %s), which is not an allowed program", word, fn)
+		} else if only != "" && fn != only {
+			t.Errorf("the script runs %s in %s; only %s may", word, fn, only)
+		}
+	}
+	for _, w := range []string{"awk", "cat", "stat", "id", "my_uid", "refuse"} {
+		if !seen[w] {
+			t.Errorf("the command scan did not see %s: it no longer reads the script", w)
+		}
+	}
+	for _, bad := range []string{"eval", ".", "source", "exec"} {
+		if seen[bad] {
+			t.Errorf("the script runs %s", bad)
+		}
+	}
+	// Redirections: a descriptor, /dev/null, or the private folder.
+	for _, l := range strings.Split(lexed, "\n") {
+		for i := strings.Index(l, ">"); i >= 0; {
+			rest := strings.TrimLeft(l[i+1:], " ")
+			if !strings.HasPrefix(rest, "&") && !strings.HasPrefix(rest, "/dev/null") && !strings.HasPrefix(rest, `"$WD"`) {
+				t.Errorf("a redirection into a file: %s", l)
+				break
+			}
+			j := strings.Index(l[i+1:], ">")
+			if j < 0 {
+				break
+			}
+			i += j + 1
+		}
+	}
+	// The awk programs (the single-quoted strings, their string literals taken
+	// out) write nothing and run nothing; no string spans lines but the
+	// L_MARKERS block.
+	literal := regexp.MustCompile(`"([^"\\]|\\.)*"`)
+	for _, s := range singles {
+		prog := literal.ReplaceAllString(s, `""`)
+		for _, bad := range []*regexp.Regexp{regexp.MustCompile(`system\s*\(`), regexp.MustCompile(`getline`), regexp.MustCompile(`\|\s*""`), regexp.MustCompile(`print[^;\n]*>>?\s*""`), regexp.MustCompile(`printf[^;\n]*>>?\s*""`)} {
+			if m := bad.FindString(prog); m != "" {
+				t.Errorf("an awk program holds %q, which writes or runs something", m)
+			}
+		}
+		if strings.Contains(s, "\n") && !strings.HasPrefix(s, "'\nfile etc/authority-host\n") {
+			t.Errorf("a string spans lines: %.60q", s)
+		}
+	}
+	// Until the arguments are checked, no program runs.
+	end := strings.Index(src, "\n# --- the names file")
+	if end < 0 {
+		t.Fatal("no names file section")
+	}
+	head, _ := svcInstallLex(src[:end])
+	for _, c := range svcInstallCommands(head) {
+		if _, ok := programs[c[1]]; ok && c[0] != "my_uid" {
+			t.Errorf("the script runs %s before its arguments are checked", c[1])
+		}
+	}
+}
+
+// --- private names and syntax ----------------------------------------------------------
 
 // svcInstallPrivatePatterns are the svc-users private-name rules: no home
 // folder, no mail address (a systemd template name looks like one), no local
@@ -335,7 +876,8 @@ var svcInstallPrivatePatterns = []*regexp.Regexp{
 }
 
 // svcInstallPrivate fails the test for each file under the paths (files or
-// folders) that names a private host, user or home path.
+// folders) that names a private host, user or home path, and returns the
+// number of files read.
 func svcInstallPrivate(t *testing.T, paths ...string) int {
 	t.Helper()
 	var private []string
@@ -396,9 +938,41 @@ func svcInstallPrivate(t *testing.T, paths ...string) int {
 	return n
 }
 
-// No file of the names folder names a private host, user or home path.
+// No file of the names folder or of the kit names a private host, user or
+// home path.
 func svcInstallNoPrivateNames(t *testing.T) {
-	if n := svcInstallPrivate(t, svcInstallNamesDir); n < 2 {
+	if n := svcInstallPrivate(t, svcInstallNamesDir, svcInstallScript, svcInstallSelfTest); n < 30 {
 		t.Fatalf("only %d files were read", n)
+	}
+}
+
+// The script is POSIX sh and shellcheck-clean, when shellcheck is installed;
+// it parses as sh in any case, starts with #!/bin/sh and is executable.
+func svcInstallShellSyntax(t *testing.T) {
+	script := filepath.Join(root(t), svcInstallScript)
+	if out, err := exec.Command(testShPath, "-n", script).CombinedOutput(); err != nil {
+		t.Errorf("sh -n: %v\n%s", err, out)
+	}
+	info, err := os.Stat(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Errorf("%s is not executable", svcInstallScript)
+	}
+	data, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "#!/bin/sh\n") {
+		t.Errorf("%s does not start with #!/bin/sh", svcInstallScript)
+	}
+	sc, err := exec.LookPath("shellcheck")
+	if err != nil {
+		t.Log("shellcheck is not installed: the script was only parsed")
+		return
+	}
+	if out, err := exec.Command(sc, "-s", "sh", script).CombinedOutput(); err != nil {
+		t.Errorf("shellcheck: %v\n%s", err, out)
 	}
 }

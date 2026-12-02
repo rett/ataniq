@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: the source of LIB_DIR is neither kit nor hostlayout FIELD

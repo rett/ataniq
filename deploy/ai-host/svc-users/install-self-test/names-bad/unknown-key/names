@@ -1,0 +1,3 @@
+# A names file that breaks one rule of the grammar.
+MODE release # hostlayout Mode
+LIB_DIRS /usr/lib/ataniq # hostlayout LibDir

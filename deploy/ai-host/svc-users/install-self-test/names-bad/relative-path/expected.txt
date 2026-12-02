@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: LIB_DIR is not an absolute path
