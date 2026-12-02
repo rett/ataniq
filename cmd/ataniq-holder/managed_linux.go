@@ -45,6 +45,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,7 +55,11 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadholder/hookport"
+	"ataniq/internal/leadholder/sandboxstart"
 	holderwire "ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
 )
 
@@ -118,6 +123,16 @@ const (
 	// message and the handoff message.
 	codeStateFolder   = "state-folder"
 	codeLaunchHandoff = "launch-handoff"
+
+	// codeProjectsFile refuses the launcher's projects file or the line of
+	// the launch's project; codeSandboxInputs refuses a role that has no
+	// sandbox inputs in this stage, root's inputs file of the role, or a
+	// source it names; codeAgentDigest refuses an agent whose file is not
+	// its pin; codeHookFolder refuses the launch's hook folder.
+	codeProjectsFile  = "projects-file"
+	codeSandboxInputs = "sandbox-inputs"
+	codeAgentDigest   = "agent-digest"
+	codeHookFolder    = "hook-folder"
 )
 
 // managedNotReadyText is the reason of the refusal every build ends in. It is
@@ -159,6 +174,26 @@ type managedDeps struct {
 	// handoffWait bounds the wait for the handoff message after the ready;
 	// zero is launchhandoff.HandoffTimeout.
 	handoffWait time.Duration
+	// host is the holder's host-only seam of the start sequence under a read
+	// rule; nil is sandboxstart.NewHolderHost.
+	host func(managedprovision.Rule) sandboxstart.HolderHost
+}
+
+// holderHost is the host of the read rule r, through the seam.
+func holderHost(m managedDeps, r managedprovision.Rule) sandboxstart.HolderHost {
+	if m.host != nil {
+		return m.host(r)
+	}
+	return sandboxstart.NewHolderHost(r)
+}
+
+// managedRule is the root-owned read rule of root's files below the managed
+// root ("/" when empty), with the trusted owner.
+func managedRule(root string) managedprovision.Rule {
+	if root == "" {
+		root = "/"
+	}
+	return managedprovision.Rule{Root: root, Owner: managedOwner}
 }
 
 // managedRefusal is the refusal parse makes of a line that carries --managed:
@@ -649,6 +684,198 @@ func checkBuilds(root string, lay hostlayout.Layout, builds activation.Builds) *
 		}
 	}
 	return nil
+}
+
+// checkLeadRole is step 7: stage 1 starts leads only, so only a project's lead
+// has sandbox inputs (N7 4.1). A coordinator record is refused here, before
+// any inputs file is looked for.
+func checkLeadRole(rec launchrec.Verified) *managedFault {
+	if k, err := unitid.ClassifyRole(rec.Role); err != nil || k != unitid.RoleLead {
+		return fault(codeSandboxInputs, "only a project's lead has sandbox inputs in this stage, and the launch's role is not a lead")
+	}
+	return nil
+}
+
+// The holder's own cgroup below the proc root, and the bound of its read.
+const (
+	cgroupFile   = "self/cgroup"
+	maxOwnCgroup = 4 << 10
+)
+
+// ownUnit is the holder's own unit as its cgroup shows it, and the workload's
+// peer that it gives: the workload unit's cgroup beside its own, in the
+// instance's slice, with the project's workload user and group.
+type ownUnit struct {
+	cgroup, slice string
+	peer          hookport.Managed
+}
+
+// checkOwnUnit is step 9: <procRoot>/self/cgroup (one "0::" line, at most 4
+// KiB) names a cgroup whose last element is the verified record's holder unit
+// and whose parent element is the instance's slice of the layout. The
+// workload's cgroup is that parent joined with the record's workload unit (N7
+// 2.6 step 3), and the hook port's managed peer of it must validate. A fault
+// is binding-mismatch, a reason of its own.
+func checkOwnUnit(procRoot string, lay hostlayout.Layout, place launchPlace, rec launchrec.Verified, p projectLine) (ownUnit, *managedFault) {
+	bad := func(rule string) (ownUnit, *managedFault) {
+		return ownUnit{}, fault(codeBindingMismatch, "the holder's own unit: %s", rule)
+	}
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	fd, err := unix.Open(path.Join(procRoot, cgroupFile), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return bad("its cgroup cannot be read")
+	}
+	f := os.NewFile(uintptr(fd), "cgroup")
+	b, err := io.ReadAll(io.LimitReader(f, maxOwnCgroup+1))
+	f.Close()
+	if err != nil || len(b) > maxOwnCgroup {
+		return bad("its cgroup cannot be read within its bound")
+	}
+	line, ok := strings.CutSuffix(string(b), "\n")
+	cg, unified := strings.CutPrefix(line, "0::")
+	if !ok || !unified || strings.ContainsAny(line, "\n\x00") {
+		return bad("its cgroup is not one line of the unified hierarchy")
+	}
+	slice, err := lay.Slice(place.inst16)
+	if err != nil || !path.IsAbs(cg) || path.Clean(cg) != cg || cg == "/" {
+		return bad("its cgroup is not an absolute, clean path")
+	}
+	parent := path.Dir(cg)
+	if path.Base(cg) != rec.HolderUnit || path.Base(parent) != slice {
+		return bad("the holder does not run in the record's holder unit in the instance's slice")
+	}
+	u := ownUnit{cgroup: cg, slice: slice, peer: hookport.Managed{UID: p.workloadUID, GID: p.workloadGID, Unit: path.Join(parent, rec.WorkloadUnit)}}
+	if u.peer.Validate() != nil {
+		return bad("the workload unit beside it is not a peer the hook port admits")
+	}
+	return u, nil
+}
+
+// rootInputs is root's sandbox inputs of the launch, as the holder judged them
+// before the handoff: the layout path, the read rule, the judged inputs and
+// the host-only seam under that rule.
+type rootInputs struct {
+	path string
+	rule managedprovision.Rule
+	mi   sandboxstart.ManagedInputs
+	host sandboxstart.HolderHost
+}
+
+// checkSandboxInputs is step 10. The path is the layout's folder of sandbox
+// inputs and the record's role (managedprovision.PathFor): never a flag, never
+// the starter's word (N7 4.1, "One active path"). The file is read by the
+// root-owned rule; its workspace must be the projects file's; the start
+// sequence's judge must take it for the record's tuple; the agent and every
+// root-owned source it names must pass the holder's host checks; and when the
+// installed activation record lists profile digests, the file's must be one of
+// them (N7 4.1, the agent pin). No content, path or value of the file is in a
+// refusal.
+func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, rec launchrec.Verified, act activation.Verified, p projectLine) (rootInputs, *managedFault) {
+	bad := func(code, rule string) (rootInputs, *managedFault) {
+		return rootInputs{}, fault(code, "root's sandbox inputs of the role: %s", rule)
+	}
+	role, err := leadrole.Parse(rec.Role)
+	if err != nil {
+		return bad(codeSandboxInputs, "the record's role has no inputs path")
+	}
+	in := rootInputs{rule: managedRule(m.root)}
+	if in.path, err = managedprovision.PathFor(lay.SandboxInputs, role); err != nil {
+		return bad(codeSandboxInputs, "the record's role has no inputs path")
+	}
+	file, raw, err := managedprovision.Read(in.rule, in.path)
+	switch {
+	case errors.Is(err, managedprovision.ErrRule):
+		return bad(codeSandboxInputs, "the file breaks the root-owned read rule (owner, mode, type, links, size, or a link or a loose folder on its way)")
+	case errors.Is(err, managedprovision.ErrKey):
+		return bad(codeSandboxInputs, "the file names another project than its path")
+	case err != nil:
+		return bad(codeSandboxInputs, "the file is not a managed inputs file of a lead")
+	case file.Workspace != p.workspace:
+		return bad(codeSandboxInputs, "the file's workspace is not the launcher's projects file's")
+	}
+	if in.mi, err = sandboxstart.JudgeManaged(file, raw, rec.Tuple()); err != nil {
+		return bad(codeSandboxInputs, "the start sequence's judge refuses the file for the launch")
+	}
+	in.host = holderHost(m, in.rule)
+	if _, err := in.host.CheckSources(in.mi.Inputs, in.mi.AgentHostPath, in.mi.AgentSHA256); err != nil {
+		if errors.Is(err, sandboxstart.ErrAgentDigest) {
+			return bad(codeAgentDigest, "the agent's file does not hash to the file's pin")
+		}
+		return bad(codeSandboxInputs, "a source or an executable it names breaks the root-owned rule or its digest")
+	}
+	if pins := act.Record.ProfileDigests; len(pins) > 0 && !slices.Contains(pins, file.ProfileDigest) {
+		return bad(codeAgentDigest, "the file's profile digest is not one the installed activation record lists")
+	}
+	return in, nil
+}
+
+// hooksFolder is the folder of the hook folders below the instance's run
+// folder, beside holderFolder (internal/launcher/names.go).
+const hooksFolder = "hook"
+
+// openHookFolder is step 11: <InstanceRun>/<inst16>/hook/<stem>, reached by
+// the trust walk from the root (every folder to hook/ owned by the trusted
+// owner, not writable by group or others, no link), and the folder itself
+// opened O_PATH|O_DIRECTORY|O_NOFOLLOW: owned by this process's user, mode
+// exactly 02750, and empty. Its group is the hook port's check, made when it
+// binds. It returns the folder's descriptor, which the caller keeps and
+// closes, and its path below the root.
+func openHookFolder(root string, lay hostlayout.Layout, place launchPlace) (int, string, *managedFault) {
+	bad := func(rule string) (int, string, *managedFault) {
+		return -1, "", fault(codeHookFolder, "the launch's hook folder: %s", rule)
+	}
+	rel := path.Join(lay.InstanceRun, place.inst16, hooksFolder, place.stem)
+	pfd, last, rule := walkTrusted(root, rel)
+	if rule != "" {
+		return bad(rule)
+	}
+	fd, err := unix.Openat(pfd, last, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		rule := "cannot be opened as a folder (missing, or not a folder)"
+		if isLink(pfd, last, err) {
+			rule = "is a symbolic link"
+		}
+		unix.Close(pfd)
+		return bad(rule)
+	}
+	unix.Close(pfd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return bad("cannot be inspected")
+	}
+	if rule := judgeHookFolder(&st, uint32(os.Geteuid())); rule != "" {
+		unix.Close(fd)
+		return bad(rule)
+	}
+	rd, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		unix.Close(fd)
+		return bad("cannot be listed")
+	}
+	empty, err := folderEmpty(rd)
+	unix.Close(rd)
+	if err != nil || !empty {
+		unix.Close(fd)
+		return bad("is not empty (no socket may be in it before the holder binds)")
+	}
+	return fd, hostJoin(root, rel), nil
+}
+
+// judgeHookFolder is the rule of the hook folder: a folder of the holder's
+// user, mode exactly 02750.
+func judgeHookFolder(st *unix.Stat_t, uid uint32) string {
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+		return "is not a folder"
+	case st.Uid != uid:
+		return "is not the holder's own"
+	case st.Mode&0o7777 != 0o2750:
+		return "is not of mode 02750"
+	}
+	return ""
 }
 
 // stateFolderName is the holder's state folder in the launch folder, which the

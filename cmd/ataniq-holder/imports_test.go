@@ -31,13 +31,27 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/agentsession/protocol", // D35: the holder parts use the shared protocol codec interface.
 	"ataniq/internal/hostlayout",            // the managed command line takes every host path from the layout (managed_linux.go).
 	"ataniq/internal/launchhandoff",         // the managed holder sends the ready message and receives the secret and the terminal (managed_handoff_linux.go).
+	// The managed holder's start (N7 10.1): the start sequence's managed half
+	// and what it drives, root's inputs, the starter's frames and the hook port.
+	"ataniq/internal/managedprovision",        // the managed holder reads root's sandbox inputs of its role by the root-owned rule (managed_linux.go).
+	"ataniq/internal/leadsandbox/startwire",   // the start sequence's frames with the starter (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadholder/sandboxstart", // the managed holder judges root's inputs and checks the sources they name (managed_linux.go).
+	"ataniq/internal/leadholder/hookport",     // the managed holder checks its workload peer by the hook port's rule (managed_linux.go).
+	"ataniq/internal/leadsandbox/profile",     // the start sequence judges root's inputs against the sandbox profile (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadsandbox/plan",        // the start sequence builds the plan it sends the starter (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadsandbox/mountpoints", // the start sequence plans the walks of the mount points (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadsandbox/assert",      // the start sequence's outside checks and the canary of assertion 3 (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadsandbox/safefile",    // the start sequence's and root's inputs' handle-based reads (managed_linux.go, through sandboxstart and managedprovision).
+	"ataniq/internal/leadsandbox/sandboxnet",  // the start sequence's network rows of the plan (managed_linux.go, through sandboxstart).
+	"ataniq/internal/agentsession/hookwire",   // the hook port's frames, which come with the hook port the managed holder uses (managed_linux.go, through hookport).
+	"ataniq/internal/sandboxfilter",           // the holder's filter, installed after the last socket (managed_linux.go, through hookport).
 	"ataniq/internal/leadholder/buildid",
 	"ataniq/internal/leadholder/eventlog",
 	"ataniq/internal/leadholder/ptyhost",
 	"ataniq/internal/leadholder/serve",
 	"ataniq/internal/leadholder/session",
 	"ataniq/internal/leadholder/wire",
-	"ataniq/internal/leadrole", // the activation record's scope names projects by their role rules (internal/activation); canary mode uses it for its own role checks.
+	"ataniq/internal/leadrole", // the activation record's scope names projects by their role rules (internal/activation); the managed holder's inputs path is its role's (managed_linux.go); canary mode uses it for its own role checks.
 	"ataniq/internal/pack",     // D35: the registry supplies the carried pack names and their built-in identities.
 	"ataniq/internal/peercred", // the managed holder reads its one peer through the shared leaf (leadholder/serve).
 	"ataniq/internal/terminalconsole/sessionpane",
@@ -229,7 +243,6 @@ func TestImportGuardCheck(t *testing.T) {
 		{module + "/internal/leaddaemon", "daemon"},
 		{module + "/internal/instanceid", "instance key"},
 		{module + "/internal/leadholder/fakeagent", "fake agent"},
-		{module + "/internal/leadholder/sandboxstart", "not on the written-out list"},
 		{module + "/internal/inject", "not on the written-out list"},
 		{module + "/internal/launcher", "root launcher"},
 		{module + "/internal/launcher/brokerwire", "root launcher"},

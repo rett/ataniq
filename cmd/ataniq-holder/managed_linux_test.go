@@ -1076,3 +1076,72 @@ func allPaths(t *testing.T, dir string) []string {
 	}
 	return out
 }
+
+// TestManagedReadOnlyChecks calls the checks after the six directly, on the
+// fixture: each passes on a whole valid launch and gives what the later steps
+// use. The refusals of each, through the command line and in their order, are
+// TestManagedHolder's cases.
+func TestManagedReadOnlyChecks(t *testing.T) {
+	f := newMFix(t)
+	lay := hostlayout.Current()
+	place := launchPlace{inst16: f.inst16, stem: f.stem}
+	rec := launchrec.Verified{Record: f.base, HolderUnit: f.base.Unit.Name}
+	wl, err := f.base.WorkloadName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.WorkloadUnit = wl
+	if bad := checkLeadRole(rec); bad != nil {
+		t.Fatalf("the lead role is refused: %v", bad)
+	}
+	p, bad := readProjectsFile(f.root, lay, "demo")
+	if bad != nil {
+		t.Fatalf("the projects file is refused: %v", bad)
+	}
+	if p.workloadUID != testWorkloadUID || p.workloadGID != testWorkloadGID || p.workspace != testWorkspace {
+		t.Errorf("the project's line reads as %+v", p)
+	}
+	u, bad := checkOwnUnit(filepath.Join(f.root, "proc"), lay, place, rec, p)
+	if bad != nil {
+		t.Fatalf("the own unit is refused: %v", bad)
+	}
+	if u.cgroup != f.ownCgroup() || u.peer.Unit != filepath.Join(filepath.Dir(f.ownCgroup()), wl) || u.peer.UID != testWorkloadUID {
+		t.Errorf("the own unit reads as %+v", u)
+	}
+	act := *f.act.Verified
+	in, bad := checkSandboxInputs(f.deps().managed, lay, rec, act, p)
+	if bad != nil {
+		t.Fatalf("the inputs are refused: %v", bad)
+	}
+	if in.path != f.inputsRel || in.mi.Workspace != testWorkspace || in.rule.Root != f.root {
+		t.Errorf("the inputs read as path %q, workspace %q, root %q", in.path, in.mi.Workspace, in.rule.Root)
+	}
+	fd, hook, bad := openHookFolder(f.root, lay, place)
+	if bad != nil {
+		t.Fatalf("the hook folder is refused: %v", bad)
+	}
+	unix.Close(fd)
+	if hook != f.hookDir {
+		t.Errorf("the hook folder is %q, want %q", hook, f.hookDir)
+	}
+	if bad := checkStateFolder(f.root, lay, place); bad != nil {
+		t.Fatalf("the state folder is refused: %v", bad)
+	}
+	// The judge of the hook folder, for owners the test user cannot be.
+	ok := unix.Stat_t{Mode: unix.S_IFDIR | 0o2750, Uid: 5}
+	if rule := judgeHookFolder(&ok, 5); rule != "" {
+		t.Fatalf("a good hook folder is refused: %s", rule)
+	}
+	for name, mod := range map[string]func(*unix.Stat_t){
+		"another owner": func(s *unix.Stat_t) { s.Uid = 6 },
+		"mode 0750":     func(s *unix.Stat_t) { s.Mode = unix.S_IFDIR | 0o750 },
+		"mode 02770":    func(s *unix.Stat_t) { s.Mode = unix.S_IFDIR | 0o2770 },
+		"a file":        func(s *unix.Stat_t) { s.Mode = unix.S_IFREG | 0o2750 },
+	} {
+		st := ok
+		mod(&st)
+		if judgeHookFolder(&st, 5) == "" {
+			t.Errorf("a hook folder with %s is not refused", name)
+		}
+	}
+}
