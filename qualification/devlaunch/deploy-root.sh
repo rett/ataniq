@@ -35,8 +35,11 @@
 # HOME/STAGE folder: the manifest and exactly the eight executables), copies
 # each executable into a temporary file in the dev executable folder, checks
 # its hash against the manifest and its build information (a dev executable
-# carries exactly the dev tag, a shared one no tag, the release ataniq-seat no
-# tag, CGO_ENABLED=0 and -trimpath), and prepares, still before any rename, the
+# carries exactly the dev tag, a shared one no tag; the release seat is judged
+# by its Go build information section, read from the ELF section headers of its
+# copy and not by searching its bytes: the seat's command, K_SEAT_PATH, built
+# for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0, -trimpath and no tag), and
+# prepares, still before any rename, the
 # two pins of the owner's rulings of 2026-12-01: the launcher's digests file
 # (the manifest's eight lines, the seat's among them) and, when the owner
 # installed a dev waiver, the waiver with only the six hashes of its builds
@@ -114,6 +117,8 @@ K_HELPER=ataniq-devlaunch-deploy # kit
 K_STAGE=.cache/ataniq-devlaunch/stage # kit
 K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
+K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
+K_SEAT_PLATFORM=linux/amd64 # kit
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -196,25 +201,116 @@ fi
 
 # --- the judgments ------------------------------------------------------------
 
-# judge_build dev|shared|seat: the build information of the file on standard
-# input. A line is a line as grep -a splits the file. A tags line starts with
-# "build", a tab and "-tags=". A dev executable needs at least one, and each is
-# exactly the dev tag; a shared one has none. The seat has none and is built as
-# DEPLOY.md's release recipe says: at least one line is exactly "build", a tab
-# and "CGO_ENABLED=0", no other line starts "build", a tab and "CGO_ENABLED=",
-# and at least one line is exactly "build", a tab and "-trimpath=true". Prints
-# ok or bad.
+# judge_build dev|shared: the build information of the file on standard input,
+# for the dev and the shared executables. A line is a line as grep -a splits
+# the file. A tags line starts with "build", a tab and "-tags=". A dev
+# executable needs at least one, and each is exactly the dev tag; a shared one
+# has none. Prints ok or bad; any other kind is bad.
 judge_build() {
-  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v cg="build${TAB}CGO_ENABLED=" -v tp="build$TAB-trimpath=true" -v kind="$1" '
-    index($0, tag) == 1 { n++; if ($0 != want) bad = 1; next }
-    index($0, cg) == 1 { if ($0 == cg "0") cgo0 = 1; else cgobad = 1; next }
-    $0 == tp { trim = 1 }
+  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
+    index($0, tag) == 1 { n++; if ($0 != want) bad = 1 }
     END {
       if (kind == "dev") ok = (n > 0 && !bad)
-      else if (kind == "seat") ok = (n == 0 && cgo0 && !cgobad && trim)
-      else ok = (n == 0)
+      else if (kind == "shared") ok = (n == 0)
+      else ok = 0
       print (ok ? "ok" : "bad")
     }'
+}
+
+# judge_seat FILE: prints ok or bad, and nothing else: whether FILE is the
+# release seat, judged by its Go build information, found by the ELF section
+# headers, and never by searching its bytes. FILE is read only with stat -c %s
+# and od -A n -v -t u1 (with -j and -N), is never run, and every number read
+# from it is checked against its size before it is used as an offset. It is ok
+# only for an ELF64 executable of K_SEAT_PLATFORM (linux/amd64) with exactly one
+# section .go.buildinfo (named in the section-name table) that holds the build
+# information header, the Go version and the module information between the
+# sentinels cmd/go writes, whose text has K_SEAT_PATH as its path, the module
+# as its mod, one line each of -buildmode=exe, CGO_ENABLED=0, -trimpath=true and
+# GOOS and GOARCH of K_SEAT_PLATFORM, and no -tags= line. See the README.
+judge_seat() {
+  case $1 in '' | -*) printf 'bad\n'; return 0 ;; esac
+  _jz=$(stat -c %s -- "$1" 2>/dev/null) || { printf 'bad\n'; return 0; }
+  case $_jz in '' | *[!0-9]*) printf 'bad\n'; return 0 ;; esac
+  # The program reads the file by its path in JS_FILE, a few bytes at a time,
+  # and compares the name of each section with .go.buildinfo, written in bytes.
+  _jr=$(JS_FILE=$1 awk -v sz="$_jz" -v spath="$K_SEAT_PATH" -v plat="$K_SEAT_PLATFORM" '
+    function fail() { print "bad"; exit }
+    function rd(off, n, arr,   cmd, row, m, k, i, a) {
+      split("", arr); k = 0
+      cmd = "od -A n -v -t u1 -j " off " -N " n " \"$JS_FILE\" 2>/dev/null"
+      while ((cmd | getline row) > 0) {
+        m = split(row, a, " ")
+        for (i = 1; i <= m; i++) {
+          if (a[i] !~ /^[0-9]+$/ || a[i] + 0 > 255 || k >= n) { close(cmd); fail() }
+          arr[k++] = a[i] + 0
+        }
+      }
+      close(cmd)
+      if (k != n) fail()
+    }
+    function le(arr, off, n,   v) { for (v = 0; n > 0; n--) v = v * 256 + arr[off + n - 1]; return v }
+    function uv(arr, p, lim,   v, i) {
+      for (v = i = 0; i < 3 && p + i < lim; i++) {
+        v += (arr[p + i] % 128) * 128 ^ i
+        if (arr[p + i] < 128) { UVN = i + 1; return v }
+      }
+      return -1
+    }
+    function same(arr, off, spec,   n, i, w) {
+      n = split(spec, w, " ")
+      for (i = 1; i <= n; i++) if (arr[off + i - 1] != w[i] + 0) return 0
+      return 1
+    }
+    function text(cur, ln,   k) {
+      if (ln == 1) { if (cur != "path\t" spath) fail(); return }
+      if (ln == 2) { if (index(cur, "mod\t" modname "\t") != 1) fail(); return }
+      if (index(cur, "path\t") == 1 || index(cur, "mod\t") == 1 || index(cur, "build\t-tags=") == 1) fail()
+      for (k = 1; k <= 5; k++) if (index(cur, "build\t" key[k]) == 1) { if (cur == "build\t" key[k] val[k]) cnt[k]++; else fail() }
+    }
+    BEGIN {
+      size = sz + 0; cm = index(spath, "/cmd/")
+      if (size < 64 || size > 268435456 || plat != "linux/amd64" || cm < 2 || length(spath) <= cm + 4) fail()
+      modname = substr(spath, 1, cm - 1)
+      split(plat, pp, "/")
+      split("-buildmode= CGO_ENABLED= -trimpath= GOOS= GOARCH=", key, " ")
+      split("exe 0 true " pp[1] " " pp[2], val, " ")
+      rd(0, 64, H)
+      if (!same(H, 0, "127 69 76 70 2 1 1") || le(H, 16, 2) != 2 || le(H, 18, 2) != 62 || le(H, 20, 4) != 1 || le(H, 58, 2) != 64) fail()
+      shnum = le(H, 60, 2); strndx = le(H, 62, 2); shoff = le(H, 40, 8)
+      if (shnum < 1 || shnum > 128 || strndx >= shnum || shoff < 64 || shoff + 64 * shnum > size) fail()
+      rd(shoff, 64 * shnum, S)
+      nt = strndx * 64; nsz = le(S, nt + 32, 8); noff = le(S, nt + 24, 8)
+      if (le(S, nt + 4, 4) != 3 || nsz < 1 || nsz > 65536 || noff + nsz > size) fail()
+      rd(noff, nsz, N)
+      for (i = 0; i < shnum; i++) {
+        nm = le(S, i * 64, 4)
+        for (e = nm; e < nsz && e < nm + 4096 && N[e] != 0; e++) ;
+        if (e >= nsz || N[e] != 0) fail()
+        if (e - nm == 13 && same(N, nm, "46 103 111 46 98 117 105 108 100 105 110 102 111")) { found++; bi = i }
+      }
+      bo = bi * 64; boff = le(S, bo + 24, 8); bsz = le(S, bo + 32, 8)
+      if (found != 1 || le(S, bo + 4, 4) != 1 || bsz < 32 || bsz > 65536 || boff + bsz > size) fail()
+      rd(boff, bsz, Z)
+      v1 = uv(Z, 32, bsz); p = 32 + UVN
+      if (!same(Z, 0, "255 32 71 111 32 98 117 105 108 100 105 110 102 58 8 2") || v1 < 4 || p + v1 > bsz || !same(Z, p, "103 111 49 46")) fail()
+      for (i = p; i < p + v1; i++) if (Z[i] < 33 || Z[i] > 126) fail()
+      p += v1; v2 = uv(Z, p, bsz); p += UVN
+      if (v2 < 33 || p + v2 > bsz || Z[p + v2 - 17] != 10) fail()
+      if (!same(Z, p, "48 119 175 12 146 116 8 2 65 225 193 7 230 214 24 230")) fail()
+      if (!same(Z, p + v2 - 16, "249 50 67 49 134 24 32 114 0 130 66 16 65 22 216 242")) fail()
+      for (i = p + 16; i <= p + v2 - 17; i++) {
+        b = Z[i]
+        if (b == 10) { text(cur, ++ln); cur = "" }
+        else if (b == 9 || (b >= 32 && b <= 126)) cur = cur sprintf("%c", b)
+        else fail()
+      }
+      for (k = 1; k <= 5; k++) if (cnt[k] != 1) fail()
+      if (ln < 2) fail()
+      print "ok"
+    }') || _jr=bad
+  case $_jr in ok) ;; *) _jr=bad ;; esac
+  printf '%s\n' "$_jr"
 }
 
 # The check of the rewritten waiver: one awk program over OLD (standard input,
@@ -479,10 +575,17 @@ do_install() {
     if [ -L "$_t" ] || [ ! -f "$_t" ]; then refuse stage "the copy of $_n is not a regular file"; fi
     _c=$(sha256sum < "$_t") || refuse stage "cannot hash $_n"
     [ "${_c%% *}" = "$_h" ] || refuse stage "$_n does not have the manifest's hash"
-    _k=shared
-    case " $DEV_EXES " in *" $_n "*) _k=dev ;; esac
-    [ "$_n" != "$K_SEAT_EXE" ] || _k=seat
-    [ "$(judge_build "$_k" < "$_t")" = ok ] || refuse build-info "$_n"
+    # The build information, of the copy and never of the staged file. The
+    # seat is judged by its Go build information section; the others, which a
+    # test may stand in for with a script, by the lines of their build
+    # information.
+    if [ "$_n" = "$K_SEAT_EXE" ]; then
+      [ "$(judge_seat "$_t")" = ok ] || refuse build-info "$_n"
+    else
+      _k=shared
+      case " $DEV_EXES " in *" $_n "*) _k=dev ;; esac
+      [ "$(judge_build "$_k" < "$_t")" = ok ] || refuse build-info "$_n"
+    fi
     chmod 0755 "$_t" || refuse stage "cannot set the mode of $_n"
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$_t" || refuse stage "cannot set the owner of $_n"; fi
     eval "T_$_i=\$_t H_$_i=\$_h"
@@ -650,18 +753,22 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 # st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
 # (with noconf, the executable folder alone), and a stage NAME/stage with the
 # eight executables and their manifest. The daemon is a script that prints
-# NAME/out; its tags line comes after its exit.
+# NAME/out; its tags line comes after its exit. The seat is a minimal ELF file
+# with the Go build information of the seat (st_elf), made at run time.
 st_tree() {
   _r=$STDIR/$1/root _s=$STDIR/$1/stage
   _dd=$_r${L_DIGESTS%/*}
   [ "${2-}" != noconf ] || _dd=$_r$L_LIB
   mkdir -p -- "$_r$L_LIB" "$_dd" "$_s" || st_fail "cannot make $1"
   for _n in $EXES; do
+    if [ "$_n" = "$K_SEAT_EXE" ]; then
+      st_elf "$_s/$_n" "$(st_text)"
+      continue
+    fi
     case " $DEV_EXES " in
       *" $_n "*) _tags="build$TAB-tags=$K_DEV_TAG" ;;
       *) _tags="build$TAB-trimpath=true" ;;
     esac
-    [ "$_n" != "$K_SEAT_EXE" ] || _tags="build${TAB}CGO_ENABLED=0${NL}build$TAB-trimpath=true"
     if [ "$_n" = "$L_DAEMON_EXE" ]; then
       printf '#!/bin/sh\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/out" "$_tags" > "$_s/$_n"
     else
@@ -669,6 +776,67 @@ st_tree() {
     fi
   done
   st_manifest "$1"
+}
+# st_byte N...: the bytes N (decimal) on standard output, by printf's octal
+# escapes. st_zero N: N zero bytes. st_le VALUE COUNT: VALUE as COUNT
+# little-endian bytes. st_uvarint VALUE: VALUE below 16384 as a uvarint.
+st_byte() {
+  [ $# -gt 0 ] || return 0
+  printf "$(printf '\\%03o' "$@")"
+}
+st_zero() {
+  _z=$1
+  while [ "$_z" -gt 0 ]; do printf '\000'; _z=$((_z - 1)); done
+}
+st_le() {
+  _v=$1 _c=$2 _l=''
+  while [ "$_c" -gt 0 ]; do _l="$_l $((_v % 256))"; _v=$((_v / 256)); _c=$((_c - 1)); done
+  st_byte $_l
+}
+st_uvarint() {
+  _u=$1
+  if [ "$_u" -lt 128 ]; then st_byte "$_u"; else st_byte $((_u % 128 + 128)) $((_u / 128)); fi
+}
+# st_shdr NAME TYPE OFFSET SIZE: one 64-byte ELF64 section header.
+st_shdr() {
+  st_le "$1" 4; st_le "$2" 4; st_le 0 8; st_le 0 8; st_le "$3" 8; st_le "$4" 8; st_le 0 4; st_le 0 4; st_le 1 8; st_le 0 8
+}
+# st_text [PATH [GOOS GOARCH]]: the module information text of the seat as the
+# Go toolchain writes it (path, mod, the build settings), for K_SEAT_PATH and
+# K_SEAT_PLATFORM unless told otherwise.
+st_text() {
+  _tp=${1-$K_SEAT_PATH} _to=${2-${K_SEAT_PLATFORM%/*}} _ta=${3-${K_SEAT_PLATFORM#*/}}
+  printf 'path\t%s\nmod\t%s\t(devel)\t\nbuild\t-buildmode=exe\nbuild\t-compiler=gc\nbuild\t-trimpath=true\nbuild\tCGO_ENABLED=0\nbuild\tGOARCH=%s\nbuild\tGOOS=%s\nbuild\tGOAMD64=v1\n' \
+    "$_tp" "${K_SEAT_PATH%%/cmd/*}" "$_ta" "$_to"
+}
+# st_elf FILE TEXT: a minimal ELF64 file (linux/amd64, ET_EXEC) of three
+# sections, the null one, the section-name table (.shstrtab and .go.buildinfo)
+# and a .go.buildinfo section with the magic, pointer size 8, flags 2, sixteen
+# zero bytes, the uvarint-prefixed version go1.0-sample and the uvarint-prefixed
+# module information: the two sentinels around TEXT and a newline. It is a
+# sample for the judgment, never run.
+st_elf() {
+  _txt="$2$NL"
+  _ml=$((32 + ${#_txt}))
+  _mv=1
+  [ "$_ml" -lt 128 ] || _mv=2
+  _ver=go1.0-sample
+  _bl=$((32 + 1 + ${#_ver} + _mv + _ml))
+  _so=$((96 + _bl))
+  {
+    st_byte 127 69 76 70 2 1 1 0 0 0 0 0 0 0 0 0
+    st_le 2 2; st_le 62 2; st_le 1 4; st_le 0 8; st_le 0 8; st_le "$_so" 8; st_le 0 4
+    st_le 64 2; st_le 0 2; st_le 0 2; st_le 64 2; st_le 3 2; st_le 1 2
+    st_zero 1; printf '.shstrtab'; st_zero 1; printf '.go.buildinfo'; st_zero 1; st_zero 7
+    st_byte 255 32 71 111 32 98 117 105 108 100 105 110 102 58 8 2; st_zero 16
+    st_uvarint "${#_ver}"; printf '%s' "$_ver"; st_uvarint "$_ml"
+    st_byte 48 119 175 12 146 116 8 2 65 225 193 7 230 214 24 230
+    printf '%s' "$_txt"
+    st_byte 249 50 67 49 134 24 32 114 0 130 66 16 65 22 216 242
+    st_zero 64
+    st_shdr 1 3 64 25
+    st_shdr 11 1 96 "$_bl"
+  } > "$1"
 }
 st_manifest() {
   : > "$STDIR/$1/stage/MANIFEST"
@@ -726,6 +894,24 @@ st_unitcase() {
   st_units "$1" "$2" "$3"
   st_run "$1" install "$STDIR/units-$1"
   { [ "$RC" = 2 ] && st_has "refused: unit-state $4" && st_untouched "$1"; } || st_fail "the unit $2 $3: $OUT"
+}
+
+# st_badseat NAME DESC: the stage of NAME holds a seat to refuse: the install
+# refuses it, build-info, with nothing renamed.
+st_badseat() {
+  st_manifest "$1"
+  st_old 3 > "$STDIR/$1/root$L_WAIVER"
+  st_old 3 > "$STDIR/$1/old"
+  st_run "$1" install
+  { [ "$RC" = 2 ] && st_has "refused: build-info $K_SEAT_EXE" && st_untouched "$1"; } || st_fail "$2: $OUT"
+  st_ok "$2"
+}
+# st_seatcase NAME DESC TEXT: a tree whose seat is the sample with the module
+# information TEXT, which the install refuses.
+st_seatcase() {
+  st_tree "$1"
+  st_elf "$STDIR/$1/stage/$K_SEAT_EXE" "$3"
+  st_badseat "$1" "$2"
 }
 
 self_test_all() {
@@ -824,23 +1010,19 @@ self_test_all() {
   { [ "$RC" = 2 ] && st_has "refused: build-info $L_HOLDER_EXE" && st_untouched untagged; } || st_fail "an untagged dev file: $OUT"
   st_ok 'an untagged dev file refuses'
 
-  st_tree dynseat
-  printf 'sample\nbuild\t-trimpath=true\n' > "$STDIR/dynseat/stage/$K_SEAT_EXE"
-  st_manifest dynseat
-  st_old 3 > "$STDIR/dynseat/root$L_WAIVER"
-  st_old 3 > "$STDIR/dynseat/old"
-  st_run dynseat install
-  { [ "$RC" = 2 ] && st_has "refused: build-info $K_SEAT_EXE" && st_untouched dynseat; } || st_fail "a dynamic seat: $OUT"
-  st_ok 'a dynamic seat refuses, nothing renamed'
+  st_seatcase dynseat 'a dynamic seat refuses, nothing renamed' "$(st_text | sed 's/CGO_ENABLED=0/CGO_ENABLED=1/')"
+  st_seatcase tagseat 'a tagged seat refuses, nothing renamed' "$(st_text; printf 'build\t-tags=%s' "$K_DEV_TAG")"
+  st_seatcase notrimseat 'a seat built without -trimpath refuses, nothing renamed' "$(st_text | sed '/-trimpath=true/d')"
+  st_seatcase otherseat 'another command of the module refuses, nothing renamed' "$(st_text "${K_SEAT_PATH%/*}/other")"
+  st_seatcase armseat 'a seat built for GOARCH=arm64 refuses, nothing renamed' "$(st_text "$K_SEAT_PATH" "${K_SEAT_PLATFORM%/*}" arm64)"
+  st_seatcase bsdseat 'a seat built for GOOS=freebsd refuses, nothing renamed' "$(st_text "$K_SEAT_PATH" freebsd "${K_SEAT_PLATFORM#*/}")"
 
-  st_tree tagseat
-  printf 'sample\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\nbuild\t-tags=%s\n' "$K_DEV_TAG" > "$STDIR/tagseat/stage/$K_SEAT_EXE"
-  st_manifest tagseat
-  st_old 3 > "$STDIR/tagseat/root$L_WAIVER"
-  st_old 3 > "$STDIR/tagseat/old"
-  st_run tagseat install
-  { [ "$RC" = 2 ] && st_has "refused: build-info $K_SEAT_EXE" && st_untouched tagseat; } || st_fail "a tagged seat: $OUT"
-  st_ok 'a tagged seat refuses, nothing renamed'
+  st_tree textseat
+  printf 'sample %s\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' "$K_SEAT_EXE" > "$STDIR/textseat/stage/$K_SEAT_EXE"
+  st_badseat textseat 'a text file with the build lines of a seat refuses, nothing renamed'
+  st_tree pathseat
+  { printf 'sample\n'; st_text; } > "$STDIR/pathseat/stage/$K_SEAT_EXE"
+  st_badseat pathseat 'a text file with the whole build information text refuses, nothing renamed'
 
   st_tree noseat
   rm -f -- "$STDIR/noseat/stage/$K_SEAT_EXE"

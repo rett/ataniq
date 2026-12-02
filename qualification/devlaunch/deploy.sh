@@ -31,8 +31,11 @@
 #     the release ataniq-seat (DEPLOY.md's static recipe: CGO_ENABLED=0,
 #     -trimpath, no tag);
 #  5. judges each executable's build information (a dev one carries exactly
-#     the dev tag, a shared one no tag, the seat no tag, CGO_ENABLED=0 and
-#     -trimpath) and writes the manifest;
+#     the dev tag, a shared one no tag) and writes the manifest. The seat is
+#     judged by its Go build information section, read from the ELF section
+#     headers, and not by searching its bytes: it must be the seat's command
+#     (K_SEAT_PATH), built for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0,
+#     -trimpath and no tag;
 #  6. copies the eight executables and the manifest into the lead's stage
 #     folder on HOST;
 #  7. runs the helper's install, which installs them into the dev executable
@@ -83,6 +86,8 @@ K_HELPER=ataniq-devlaunch-deploy # kit
 K_STAGE=.cache/ataniq-devlaunch/stage # kit
 K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
+K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
+K_SEAT_PLATFORM=linux/amd64 # kit
 
 ME=deploy.sh
 # The eight executables, in the order of every list and output line: the four
@@ -161,25 +166,116 @@ valid_rev() {
 
 # --- the judgments ------------------------------------------------------------
 
-# judge_build dev|shared|seat: the build information of the file on standard
-# input. A line is a line as grep -a splits the file. A tags line starts with
-# "build", a tab and "-tags=". A dev executable needs at least one, and each is
-# exactly the dev tag; a shared one has none. The seat has none and is built as
-# DEPLOY.md's release recipe says: at least one line is exactly "build", a tab
-# and "CGO_ENABLED=0", no other line starts "build", a tab and "CGO_ENABLED=",
-# and at least one line is exactly "build", a tab and "-trimpath=true". Prints
-# ok or bad.
+# judge_build dev|shared: the build information of the file on standard input,
+# for the dev and the shared executables. A line is a line as grep -a splits
+# the file. A tags line starts with "build", a tab and "-tags=". A dev
+# executable needs at least one, and each is exactly the dev tag; a shared one
+# has none. Prints ok or bad; any other kind is bad.
 judge_build() {
-  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v cg="build${TAB}CGO_ENABLED=" -v tp="build$TAB-trimpath=true" -v kind="$1" '
-    index($0, tag) == 1 { n++; if ($0 != want) bad = 1; next }
-    index($0, cg) == 1 { if ($0 == cg "0") cgo0 = 1; else cgobad = 1; next }
-    $0 == tp { trim = 1 }
+  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
+    index($0, tag) == 1 { n++; if ($0 != want) bad = 1 }
     END {
       if (kind == "dev") ok = (n > 0 && !bad)
-      else if (kind == "seat") ok = (n == 0 && cgo0 && !cgobad && trim)
-      else ok = (n == 0)
+      else if (kind == "shared") ok = (n == 0)
+      else ok = 0
       print (ok ? "ok" : "bad")
     }'
+}
+
+# judge_seat FILE: prints ok or bad, and nothing else: whether FILE is the
+# release seat, judged by its Go build information, found by the ELF section
+# headers, and never by searching its bytes. FILE is read only with stat -c %s
+# and od -A n -v -t u1 (with -j and -N), is never run, and every number read
+# from it is checked against its size before it is used as an offset. It is ok
+# only for an ELF64 executable of K_SEAT_PLATFORM (linux/amd64) with exactly one
+# section .go.buildinfo (named in the section-name table) that holds the build
+# information header, the Go version and the module information between the
+# sentinels cmd/go writes, whose text has K_SEAT_PATH as its path, the module
+# as its mod, one line each of -buildmode=exe, CGO_ENABLED=0, -trimpath=true and
+# GOOS and GOARCH of K_SEAT_PLATFORM, and no -tags= line. See the README.
+judge_seat() {
+  case $1 in '' | -*) printf 'bad\n'; return 0 ;; esac
+  _jz=$(stat -c %s -- "$1" 2>/dev/null) || { printf 'bad\n'; return 0; }
+  case $_jz in '' | *[!0-9]*) printf 'bad\n'; return 0 ;; esac
+  # The program reads the file by its path in JS_FILE, a few bytes at a time,
+  # and compares the name of each section with .go.buildinfo, written in bytes.
+  _jr=$(JS_FILE=$1 awk -v sz="$_jz" -v spath="$K_SEAT_PATH" -v plat="$K_SEAT_PLATFORM" '
+    function fail() { print "bad"; exit }
+    function rd(off, n, arr,   cmd, row, m, k, i, a) {
+      split("", arr); k = 0
+      cmd = "od -A n -v -t u1 -j " off " -N " n " \"$JS_FILE\" 2>/dev/null"
+      while ((cmd | getline row) > 0) {
+        m = split(row, a, " ")
+        for (i = 1; i <= m; i++) {
+          if (a[i] !~ /^[0-9]+$/ || a[i] + 0 > 255 || k >= n) { close(cmd); fail() }
+          arr[k++] = a[i] + 0
+        }
+      }
+      close(cmd)
+      if (k != n) fail()
+    }
+    function le(arr, off, n,   v) { for (v = 0; n > 0; n--) v = v * 256 + arr[off + n - 1]; return v }
+    function uv(arr, p, lim,   v, i) {
+      for (v = i = 0; i < 3 && p + i < lim; i++) {
+        v += (arr[p + i] % 128) * 128 ^ i
+        if (arr[p + i] < 128) { UVN = i + 1; return v }
+      }
+      return -1
+    }
+    function same(arr, off, spec,   n, i, w) {
+      n = split(spec, w, " ")
+      for (i = 1; i <= n; i++) if (arr[off + i - 1] != w[i] + 0) return 0
+      return 1
+    }
+    function text(cur, ln,   k) {
+      if (ln == 1) { if (cur != "path\t" spath) fail(); return }
+      if (ln == 2) { if (index(cur, "mod\t" modname "\t") != 1) fail(); return }
+      if (index(cur, "path\t") == 1 || index(cur, "mod\t") == 1 || index(cur, "build\t-tags=") == 1) fail()
+      for (k = 1; k <= 5; k++) if (index(cur, "build\t" key[k]) == 1) { if (cur == "build\t" key[k] val[k]) cnt[k]++; else fail() }
+    }
+    BEGIN {
+      size = sz + 0; cm = index(spath, "/cmd/")
+      if (size < 64 || size > 268435456 || plat != "linux/amd64" || cm < 2 || length(spath) <= cm + 4) fail()
+      modname = substr(spath, 1, cm - 1)
+      split(plat, pp, "/")
+      split("-buildmode= CGO_ENABLED= -trimpath= GOOS= GOARCH=", key, " ")
+      split("exe 0 true " pp[1] " " pp[2], val, " ")
+      rd(0, 64, H)
+      if (!same(H, 0, "127 69 76 70 2 1 1") || le(H, 16, 2) != 2 || le(H, 18, 2) != 62 || le(H, 20, 4) != 1 || le(H, 58, 2) != 64) fail()
+      shnum = le(H, 60, 2); strndx = le(H, 62, 2); shoff = le(H, 40, 8)
+      if (shnum < 1 || shnum > 128 || strndx >= shnum || shoff < 64 || shoff + 64 * shnum > size) fail()
+      rd(shoff, 64 * shnum, S)
+      nt = strndx * 64; nsz = le(S, nt + 32, 8); noff = le(S, nt + 24, 8)
+      if (le(S, nt + 4, 4) != 3 || nsz < 1 || nsz > 65536 || noff + nsz > size) fail()
+      rd(noff, nsz, N)
+      for (i = 0; i < shnum; i++) {
+        nm = le(S, i * 64, 4)
+        for (e = nm; e < nsz && e < nm + 4096 && N[e] != 0; e++) ;
+        if (e >= nsz || N[e] != 0) fail()
+        if (e - nm == 13 && same(N, nm, "46 103 111 46 98 117 105 108 100 105 110 102 111")) { found++; bi = i }
+      }
+      bo = bi * 64; boff = le(S, bo + 24, 8); bsz = le(S, bo + 32, 8)
+      if (found != 1 || le(S, bo + 4, 4) != 1 || bsz < 32 || bsz > 65536 || boff + bsz > size) fail()
+      rd(boff, bsz, Z)
+      v1 = uv(Z, 32, bsz); p = 32 + UVN
+      if (!same(Z, 0, "255 32 71 111 32 98 117 105 108 100 105 110 102 58 8 2") || v1 < 4 || p + v1 > bsz || !same(Z, p, "103 111 49 46")) fail()
+      for (i = p; i < p + v1; i++) if (Z[i] < 33 || Z[i] > 126) fail()
+      p += v1; v2 = uv(Z, p, bsz); p += UVN
+      if (v2 < 33 || p + v2 > bsz || Z[p + v2 - 17] != 10) fail()
+      if (!same(Z, p, "48 119 175 12 146 116 8 2 65 225 193 7 230 214 24 230")) fail()
+      if (!same(Z, p + v2 - 16, "249 50 67 49 134 24 32 114 0 130 66 16 65 22 216 242")) fail()
+      for (i = p + 16; i <= p + v2 - 17; i++) {
+        b = Z[i]
+        if (b == 10) { text(cur, ++ln); cur = "" }
+        else if (b == 9 || (b >= 32 && b <= 126)) cur = cur sprintf("%c", b)
+        else fail()
+      }
+      for (k = 1; k <= 5; k++) if (cnt[k] != 1) fail()
+      if (ln < 2) fail()
+      print "ok"
+    }') || _jr=bad
+  case $_jr in ok) ;; *) _jr=bad ;; esac
+  printf '%s\n' "$_jr"
 }
 
 # judge_preflight RC HASH REPLY: prints ok, the helper's refusal line, or
@@ -300,7 +396,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 self_test() {
   say 'names:'
   for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE \
-    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE K_SEAT_EXE K_SEAT_UNIT; do
+    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM; do
     eval "say \"  $_v=\$$_v\""
   done
   say 'executables, in order, and where the build puts them:'
@@ -317,13 +413,16 @@ self_test() {
   st_case "$(printf 'build\t-tags=%s,ataniq_canary\n' "$K_DEV_TAG" | judge_build dev)" bad 'a dev file with a paired tag'
   st_case "$(printf 'build\t-tags=%s\n' "$K_DEV_TAG" | judge_build shared)" bad 'a shared file with a tag'
   st_case "$(printf 'build\t-trimpath=true\n' | judge_build shared)" ok 'a shared file with no tag'
-  st_case "$(printf 'x\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' | judge_build seat)" ok 'a static untagged trimpath seat'
-  st_case "$(printf 'build\t-trimpath=true\n' | judge_build seat)" bad 'a seat without CGO_ENABLED=0'
-  st_case "$(printf 'build\tCGO_ENABLED=0\nbuild\tCGO_ENABLED=1\nbuild\t-trimpath=true\n' | judge_build seat)" bad 'a seat with CGO_ENABLED=1 beside CGO_ENABLED=0'
-  st_case "$(printf 'build\tCGO_ENABLED=1\nbuild\t-trimpath=true\n' | judge_build seat)" bad 'a seat with only CGO_ENABLED=1'
-  st_case "$(printf 'build\t-tags=%s\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' "$K_DEV_TAG" | judge_build seat)" bad 'a tagged seat'
-  st_case "$(printf 'build\tCGO_ENABLED=0\n' | judge_build seat)" bad 'a seat without -trimpath'
   st_case "$(printf 'build\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' | judge_build shared)" ok 'a static trimpath file judged as shared'
+  st_case "$(printf 'build\t-trimpath=true\n' | judge_build other)" bad 'a kind that is neither dev nor shared'
+
+  # The seat is judged by its Go build information, here over files that exist
+  # (the self-test writes none): a shell script, this script, an empty file and
+  # a path that is nothing.
+  st_case "$(judge_seat "$HELPER_SRC")" bad 'a shell script as the seat'
+  st_case "$(judge_seat "$ROOT/qualification/devlaunch/$ME")" bad 'this script as the seat'
+  st_case "$(judge_seat /dev/null)" bad 'an empty file as the seat'
+  st_case "$(judge_seat "$ROOT/qualification/devlaunch/no-such-file")" bad 'a missing path as the seat'
 
   # HOST.
   _long=$(printf '%0254d' 0 | tr 0 a)
@@ -425,7 +524,11 @@ run() {
   for _n in $EXES; do
     _f=$TMPTREE/$(place "$_n")
     if [ -L "$_f" ] || [ ! -f "$_f" ] || [ ! -x "$_f" ]; then refuse build "$_n is not a built executable"; fi
-    [ "$(judge_build "$(kind "$_n")" < "$_f")" = ok ] || refuse build-info "$_n"
+    if [ "$_n" = "$K_SEAT_EXE" ]; then
+      [ "$(judge_seat "$_f")" = ok ] || refuse build-info "$_n"
+    else
+      [ "$(judge_build "$(kind "$_n")" < "$_f")" = ok ] || refuse build-info "$_n"
+    fi
     _h=$(sha256sum < "$_f") || refuse build "cannot hash $_n"
     MAN="$MAN${_h%% *}  $_n$NL" HASHES="$HASHES ${_h%% *}" FILES="$FILES$NL$_f"
   done

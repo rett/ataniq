@@ -47,7 +47,7 @@ const (
 
 // devLaunchDeployPlainTools are the plain tools the scripts use, linked into
 // every test's PATH folder.
-var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout")
+var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout od")
 
 // devLaunchDeployNames are the values of internal/hostlayout's dev column the
 // kit uses, read with go/parser.
@@ -184,13 +184,13 @@ func devLaunchDeployNewFix(t *testing.T) *devLaunchDeployFix {
 	// The executables: good ones, each different.
 	f.exeBody = map[string][]byte{}
 	for _, name := range f.n.exes {
-		script := ""
 		if name == devLaunchDeploySeatExe {
-			// The seat sample records it if anything ever executes it; its
-			// build lines come after its exit.
-			script = strings.NewReplacer("CTL", f.ctl).Replace(shStub("#!/bin/sh\n: > 'CTL/seat-ran'\nexit 0\n"))
+			// A real Go executable, built once for the test process: it
+			// records itself in $HOME if anything ever executes it.
+			devLaunchDeploySetExe(f, name, devLaunchDeploySeatFixture(t, "seat"))
+			continue
 		}
-		devLaunchDeploySetExe(f, name, devLaunchDeployGoodBody(f.n, name, script))
+		devLaunchDeploySetExe(f, name, devLaunchDeployGoodBody(f.n, name, ""))
 	}
 	// The helper's copy.
 	f.helper = filepath.Join(base, "helper", "deploy-root.sh")
@@ -282,18 +282,15 @@ cp -- 'CTL/exe/'"${o##*/}" "$o" && chmod 755 "$o"
 }
 
 // devLaunchDeployGoodBody is an executable's sample bytes: a dev one carries
-// the dev tag line, a shared one none, the seat the static release lines
-// (CGO_ENABLED=0 and -trimpath, no tag). The build lines come after an exit.
+// the dev tag line, a shared one none. The build lines come after an exit. The
+// seat is no sample: it is a real Go executable (devLaunchDeploySeatFixture).
 func devLaunchDeployGoodBody(n devLaunchDeployNames, name, script string) []byte {
 	if script == "" {
 		script = "#!/bin/sh\nexit 0\n"
 	}
 	tags := "build\t-trimpath=true\n"
-	switch {
-	case devLaunchDeployIsDev(n, name):
+	if devLaunchDeployIsDev(n, name) {
 		tags = "build\t-tags=" + devLaunchTag + "\n"
-	case name == devLaunchDeploySeatExe:
-		tags = "build\tCGO_ENABLED=0\n"
 	}
 	return []byte(script + "# " + name + "\n" + "build\t-trimpath=true\n" + tags)
 }
@@ -659,6 +656,13 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"UnitStateMissingIsNotInstalled", devLaunchDeployUnitStateMissingIsNotInstalled},
 		{"UnitStateAfterRenameFailed", devLaunchDeployUnitStateAfterRenameFailed},
 		{"UnitActionFollowsState", devLaunchDeployUnitActionFollowsState},
+		{"SeatRealExecutableAccepted", devLaunchDeploySeatRealExecutableAccepted},
+		{"SeatTextBuildLinesRefused", devLaunchDeploySeatTextBuildLinesRefused},
+		{"SeatOtherCommandRefused", devLaunchDeploySeatOtherCommandRefused},
+		{"SeatWrongPlatformRefused", devLaunchDeploySeatWrongPlatformRefused},
+		{"SeatBuildSettingsRefused", devLaunchDeploySeatBuildSettingsRefused},
+		{"SeatStructureRefused", devLaunchDeploySeatStructureRefused},
+		{"SeatJudgedAlikeInBoth", devLaunchDeploySeatJudgedAlikeInBoth},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -804,7 +808,7 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 	for _, c := range []struct {
 		script string
 		min    int
-	}{{devLaunchDeployKit, 46}, {devLaunchDeployHelper, 32}} {
+	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 38}} {
 		f := devLaunchDeployNewFix(t)
 		script := filepath.Join(root(t), c.script)
 		if c.script == devLaunchDeployHelper {
@@ -940,6 +944,8 @@ var devLaunchDeployBlockLine = regexp.MustCompile(`^([LK]_[A-Z_]+)=('[^']*'|[^\s
 // devLaunchDeployWantBlock is the names block both scripts hold, line for line.
 func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 	t.Helper()
+	// The seat's command is the module of go.mod, /cmd/ and the seat's name.
+	module, _ := devLaunchDeployModule(t)
 	row := func(v, field string) string {
 		val := n.fields[field]
 		if val == "" {
@@ -968,6 +974,8 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		"K_STAGE=" + devLaunchDeployStage + " # kit",
 		"K_SEAT_EXE=" + devLaunchDeploySeatExe + " # kit",
 		"K_SEAT_UNIT=" + devLaunchDeploySeatUnit + " # kit",
+		"K_SEAT_PATH=" + module + "/cmd/" + devLaunchDeploySeatExe + " # kit",
+		"K_SEAT_PLATFORM=linux/amd64 # kit",
 	}
 }
 
@@ -2650,8 +2658,12 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 	if out, rc := devLaunchDeployRunScript(f, f.helper, "--self-test"); rc != 0 {
 		t.Fatalf("the helper's --self-test: exit %d\n%s", rc, out)
 	}
-	if _, err := os.Stat(filepath.Join(f.ctl, "seat-ran")); err == nil {
-		t.Error("the seat sample was executed")
+	// The fixture seat leaves a mark in its $HOME, the scripts' working folder,
+	// if anything ever runs it; the control folder is where a stub would.
+	for _, dir := range []string{f.cwd, f.ctl} {
+		if _, err := os.Stat(filepath.Join(dir, "seat-ran")); err == nil {
+			t.Errorf("the seat was executed (a mark in %s)", dir)
+		}
 	}
 	if p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe)); devLaunchDeploySha(devLaunchDeployRead(t, p)) != devLaunchDeployHashes(f)[7] {
 		t.Error("the installed seat is not the staged sample")

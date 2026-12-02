@@ -17,5 +17,6 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	canaryRealCleanup()
+	devLaunchDeploySeatCleanup()
 	os.Exit(code)
 }
