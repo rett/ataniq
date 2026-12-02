@@ -120,6 +120,32 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 	m.s.serveConn(ctx, conn)
 }
 
+// End ends the live connection with the ID id, a control connection (its view
+// streams then end with [CloseParent]) or a view stream, with
+// [CloseEndedByDaemon], and returns true. It returns false for an ID it does
+// not hold or one already ending, and ends nothing then. It does not wait for
+// the connection's goroutine, so that the connection's own handler or the
+// desk's EndConn may call it; OnClose still runs once, in that goroutine.
+func (m *ManagedServer) End(id ConnID) bool {
+	m.mu.Lock()
+	cs := m.controls[id]
+	for _, c := range m.controls {
+		for child := range c.children {
+			if cs == nil && child.id == id {
+				cs = child
+			}
+		}
+	}
+	if cs == nil || cs.ending || id.IsZero() {
+		m.mu.Unlock()
+		return false
+	}
+	cs.ending = true
+	m.mu.Unlock()
+	cs.closeNow(CloseEndedByDaemon)
+	return true
+}
+
 // finish runs when the connection's serving ended, before the stream is
 // closed by the deferred calls of ServeConn. It ends what hangs on the
 // connection (its view streams, its callback), then reports the end.

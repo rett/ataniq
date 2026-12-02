@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,9 +15,11 @@ import (
 	"time"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/checkpoint"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
+	"ataniq/internal/homewitness"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/leaddaemon"
@@ -69,14 +72,18 @@ func newRunRig(t *testing.T) *runRig {
 		Instance: activation.Instance{Authority: id.Authority, Incarnation: id.Incarnation},
 		Home: homegate.HomePin{PublicKey: runHomeKey, LogID: runLogID,
 			Ledger: homegate.Ledger{Authority: testLedgerAuth, Store: "home-store", Incarnation: testLedgerInc, LedgerID: runLedgerID}},
-		Witness:  managedWitness{PublicKey: runWitnessKey, Slot: activation.Slot{Witness: "w", Authority: "a", Store: "s"}, SlotEpoch: 1},
+		// The witness slot's authority and store are the ledger's, as a real
+		// enrollment derives them.
+		Witness: managedWitness{PublicKey: runWitnessKey, Slot: activation.Slot{Witness: "w", Authority: testLedgerAuth, Store: "home-store"},
+			SlotEpoch: 1},
 		SeatGate: &managedSeatGate{Address: netip.MustParseAddrPort("192.0.2.10:7443"), Origin: "https://seat.example.test"},
 	}
 	l := hostlayout.Current()
 	h1, _ := l.HolderUser(1)
 	h5, _ := l.HolderUser(5)
 	w1, _ := l.WorkloadUser(1)
-	r.ids = map[string]uint32{"group:" + l.LaunchGroup: 4100, "group:" + l.DeskGroup: 4200, h1: 5001, h5: 5005, w1: 6001}
+	r.ids = map[string]uint32{"group:" + l.LaunchGroup: 4100, "group:" + l.DeskGroup: 4200, "group:" + l.DaemonUser: 4300,
+		h1: 5001, h5: 5005, w1: 6001}
 	r.readManagedConfig = func(string) (managedConfig, error) { return r.cfg, nil }
 	r.loadActivation = func() activation.State { return activation.State{Status: activation.Off} }
 	r.lookupAccount = func(group bool, name string) (uint32, error) {
@@ -88,7 +95,10 @@ func newRunRig(t *testing.T) *runRig {
 		if id, ok := r.ids[key]; ok {
 			return id, nil
 		}
-		return 0, errors.New("no such account")
+		if group {
+			return 0, user.UnknownGroupError(name)
+		}
+		return 0, user.UnknownUserError(name)
 	}
 	r.runManaged = func(_ context.Context, mc leaddaemon.ManagedConfig) error {
 		r.runs++
@@ -118,6 +128,7 @@ func (r *runRig) build(local homeclient.LocalActivation) leaddaemon.ManagedConfi
 // configuration, with every port a fake.
 type composedRun struct {
 	mu       sync.Mutex
+	desks    int // TakeDesk's calls
 	log      strings.Builder
 	pinsRead []string
 	served   []*leaddaemon.SeatGateListener
@@ -144,7 +155,8 @@ func (d runDesk) Serve(ctx context.Context) error {
 	<-ctx.Done()
 	return nil
 }
-func (d runDesk) Close() error { return nil }
+func (d runDesk) Close() error              { return nil }
+func (d runDesk) End(clientapi.ConnID) bool { return false }
 
 // runListener is the admin socket's fake.
 type runListener struct {
@@ -176,6 +188,9 @@ func (c *composedRun) fakePorts(t *testing.T, mc *leaddaemon.ManagedConfig, anch
 	mc.Home.Dial = down
 	mc.RosterAnchor = anchor
 	mc.TakeDesk = func(clientapi.ManagedHandler, clientapi.ManagedOptions, clientapi.DeskOptions) (leaddaemon.DeskServer, error) {
+		c.mu.Lock()
+		c.desks++
+		c.mu.Unlock()
 		dm, err := clientapi.ParseDeskMap([]byte("4001 ataniq-desk-owner desk:owner owner\n"))
 		return runDesk{dm}, err
 	}
@@ -275,8 +290,8 @@ func TestManagedRun(t *testing.T) {
 			t.Fatal("the home client is not pinned to the config's home")
 		case mc.Home.Gate.Identity.Authority != c.Instance.Authority || mc.Home.Gate.Signer == nil || mc.Home.Activation != local:
 			t.Fatal("the home client's identity or activation")
-		case mc.Home.Units != nil || mc.Home.Witness != nil || mc.Home.Registry != nil:
-			t.Fatal("the command filled a port the composition fills or leaves empty")
+		case mc.Home.Units != nil || mc.Home.Witness == nil || mc.Home.Registry != nil:
+			t.Fatal("the command filled a port the composition fills, or set no witness verifier")
 		case mc.Seat == nil || mc.Seat.Addr != c.SeatGate.Address || mc.Seat.Origin != c.SeatGate.Origin:
 			t.Fatalf("seat %+v", mc.Seat)
 		case mc.Drive != nil || mc.Plan != nil || mc.Secret != nil || mc.Cards != nil || mc.NewManager != nil || mc.ServeHook != nil:
@@ -291,6 +306,42 @@ func TestManagedRun(t *testing.T) {
 			}
 			if r2.got.Home.Activation.State != homeclient.ActivationAbsent || r2.got.Cards != nil {
 				t.Fatalf("activation %+v", r2.got.Home.Activation)
+			}
+		}
+	})
+
+	t.Run("WitnessVerifierFromTheConfig", func(t *testing.T) {
+		r := newRunRig(t)
+		mc := r.build(homeclient.LocalActivation{})
+		v, ok := mc.Home.Witness.(*homewitness.Verifier)
+		want, err := checkpoint.KeyID(r.cfg.Witness.PublicKey)
+		if !ok || err != nil || v.KeyID() != want {
+			t.Fatalf("the witness port %T is not the verifier of the config's key %s (%v)", mc.Home.Witness, want, err)
+		}
+		if mc.Home.Units != nil {
+			t.Fatal("the command set the unit inspector, which the composition fills")
+		}
+	})
+
+	t.Run("WitnessPinNotTheLedgerRefused", func(t *testing.T) {
+		r := newRunRig(t)
+		r.cfg.Witness.Slot.Authority = strings.Repeat("e5", 32)
+		root, err := instanceid.OpenRoot(r.cfg.StateDir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		var mc leaddaemon.ManagedConfig
+		err = r.buildManaged(&mc, r.cfg, root, homeclient.LocalActivation{})
+		if err == nil || !errors.Is(err, homewitness.ErrBadPin) || !strings.Contains(err.Error(), "slot.authority") {
+			t.Fatalf("buildManaged of a slot that is not the ledger's: %v", err)
+		}
+		// The whole path refuses before the daemon runs (in the dev launch
+		// build its hook refuses the rig's absent waiver first).
+		if !managedComposes {
+			if code := r.managedRun("/etc/managed.json"); code != leaddaemon.ExitConfig || r.runs != 0 ||
+				!strings.Contains(r.err.String(), "slot.authority") {
+				t.Fatalf("exit %d, runs %d, stderr %q", code, r.runs, r.err.String())
 			}
 		}
 	})
@@ -334,14 +385,14 @@ func TestManagedRun(t *testing.T) {
 
 	t.Run("InstanceRunFromTheLayout", func(t *testing.T) {
 		// The drive's dial: the layout's instance run folder and the daemon's
-		// group (the launch group, ctl/'s group); the release path's root
-		// recheck stays empty.
+		// own group (ctl/'s group); the release path's root recheck stays
+		// empty.
 		r := newRunRig(t)
 		mc := r.build(homeclient.LocalActivation{})
 		if mc.InstanceRun == "" || mc.InstanceRun != hostlayout.Current().InstanceRun {
 			t.Fatalf("instance run folder %q, want the layout's %q", mc.InstanceRun, hostlayout.Current().InstanceRun)
 		}
-		if mc.DaemonGID != 4100 || mc.DaemonGID != int(mc.Desk.DaemonGID) {
+		if mc.DaemonGID != 4300 || mc.DaemonGID != int(mc.Desk.DaemonGID) {
 			t.Fatalf("the daemon's group %d", mc.DaemonGID)
 		}
 		if mc.RootRecheck != nil {
@@ -361,7 +412,7 @@ func TestManagedRun(t *testing.T) {
 				t.Fatalf("uid %d is %q, want %q", uid, mc.Desk.ServiceUIDs[uid], role)
 			}
 		}
-		if mc.Desk.DaemonGID != 4100 || mc.Desk.DeskGID != 4200 || mc.Desk.Authority != r.cfg.Instance.Authority {
+		if mc.Desk.DaemonGID != 4300 || mc.Desk.DeskGID != 4200 || mc.Desk.Authority != r.cfg.Instance.Authority {
 			t.Fatalf("groups %d %d", mc.Desk.DaemonGID, mc.Desk.DeskGID)
 		}
 		// A host without the layout's groups is refused.
@@ -371,6 +422,71 @@ func TestManagedRun(t *testing.T) {
 		var again leaddaemon.ManagedConfig
 		if err := r.buildManaged(&again, r.cfg, root, homeclient.LocalActivation{}); err == nil {
 			t.Fatal("a host without the desk group was taken")
+		}
+	})
+
+	t.Run("DeskMapGroupIsTheDaemons", func(t *testing.T) {
+		// The desk map is root:<the daemon's primary group> 0640 (U1 6,
+		// both kits), and ctl/ is of that group too: neither is the launch
+		// group.
+		r := newRunRig(t)
+		mc := r.build(homeclient.LocalActivation{})
+		daemon := r.ids["group:"+hostlayout.Current().DaemonUser]
+		if mc.Desk.DaemonGID != daemon || mc.DaemonGID != int(daemon) || mc.Desk.DaemonGID == 4100 || mc.DaemonGID == 4100 {
+			t.Fatalf("the desk map's group %d and ctl/'s %d, want the daemon's %d", mc.Desk.DaemonGID, mc.DaemonGID, daemon)
+		}
+		if mc.Desk.DeskGID != 4200 {
+			t.Fatalf("the desk socket's group %d", mc.Desk.DeskGID)
+		}
+	})
+
+	t.Run("NoDaemonGroupRefused", func(t *testing.T) {
+		r := newRunRig(t)
+		delete(r.ids, "group:"+hostlayout.Current().DaemonUser)
+		root, err := instanceid.OpenRoot(r.cfg.StateDir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		var mc leaddaemon.ManagedConfig
+		if err := r.buildManaged(&mc, r.cfg, root, homeclient.LocalActivation{}); err == nil {
+			t.Fatal("a host without the daemon's group was taken")
+		}
+	})
+
+	t.Run("IndeterminateLookupLeavesTheDeskOff", func(t *testing.T) {
+		r := newRunRig(t)
+		h5, _ := hostlayout.Current().HolderUser(5)
+		lookup := r.lookupAccount
+		r.lookupAccount = func(group bool, name string) (uint32, error) {
+			if !group && name == h5 {
+				return 0, errors.New("the account database did not answer")
+			}
+			return lookup(group, name)
+		}
+		c := runComposed(t, r.build(homeclient.LocalActivation{}), filepath.Join(r.base, "anchor"), nil)
+		if c.desks != 0 || !strings.Contains(c.text(), "desk: off:") {
+			t.Fatalf("TakeDesk called %d times\nlog:\n%s", c.desks, c.text())
+		}
+		if strings.Contains(c.text(), h5) {
+			t.Fatalf("the log names the account:\n%s", c.text())
+		}
+	})
+
+	t.Run("MissingAccountSkipped", func(t *testing.T) {
+		r := newRunRig(t)
+		l := hostlayout.Current()
+		h5, _ := l.HolderUser(5)
+		w1, _ := l.WorkloadUser(1)
+		delete(r.ids, h5)
+		delete(r.ids, w1)
+		mc := r.build(homeclient.LocalActivation{})
+		want := map[uint32]string{4242: clientapi.ServiceHome, 5001: clientapi.ServiceHolder}
+		if len(mc.Desk.ServiceUIDs) != len(want) || mc.Desk.ServiceUIDs[5001] != clientapi.ServiceHolder {
+			t.Fatalf("service uids %v, want %v", mc.Desk.ServiceUIDs, want)
+		}
+		if c := runComposed(t, mc, filepath.Join(r.base, "anchor"), nil); c.desks != 1 {
+			t.Fatalf("TakeDesk called %d times\nlog:\n%s", c.desks, c.text())
 		}
 	})
 

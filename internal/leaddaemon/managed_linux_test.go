@@ -3,6 +3,8 @@ package leaddaemon
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -142,6 +145,80 @@ func (x *mrRun) capabilities(p clientapi.Principal) clientapi.TargetCapabilities
 		x.t.Fatalf("hello: %+v", resp)
 	}
 	return hello.Capabilities
+}
+
+// mrWitness is a witness verifier that names the session it is given and
+// counts its calls.
+type mrWitness struct {
+	mu    sync.Mutex
+	sess  homeclient.WitnessSession
+	calls int
+}
+
+func (w *mrWitness) Verify(homegate.WitnessView, *[32]byte) (homeclient.WitnessSession, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls++
+	return w.sess, nil
+}
+
+func (w *mrWitness) called() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.calls
+}
+
+// mrKeyID is the production pins file's form of a 64-hex pin, computed here
+// apart from the daemon's own mapping.
+func mrKeyID(t *testing.T, pin string) string {
+	t.Helper()
+	b, err := hex.DecodeString(pin)
+	if err != nil || len(b) != 32 {
+		t.Fatalf("pin %q: %v", pin, err)
+	}
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(b)
+}
+
+// mrKeyCheck records the key IDs it is asked about and refuses those in
+// refuse, as the production pins check does.
+type mrKeyCheck struct {
+	mu     sync.Mutex
+	asked  [][]string
+	refuse map[string]bool
+}
+
+func (k *mrKeyCheck) check(ids []string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.asked = append(k.asked, slices.Clone(ids))
+	for _, id := range ids {
+		if k.refuse[id] {
+			return errors.New("hostlayout: refused: production-host: production-pins: " + id)
+		}
+	}
+	return nil
+}
+
+func TestSeatPinKeyID(t *testing.T) {
+	t.Run("Vectors", func(t *testing.T) {
+		for pin, want := range map[string]string{
+			strings.Repeat("0", 64): "SHA256:" + strings.Repeat("A", 43),
+			strings.Repeat("f", 64): "SHA256:" + strings.Repeat("/", 42) + "8",
+			"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f": "SHA256:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+		} {
+			if got, err := seatPinKeyID(pin); err != nil || got != want {
+				t.Fatalf("seatPinKeyID(%s) = %q, %v, want %q", pin, got, err, want)
+			}
+		}
+	})
+	t.Run("MalformedRefused", func(t *testing.T) {
+		for _, pin := range []string{strings.Repeat("A", 64), strings.Repeat("0", 63), strings.Repeat("0", 65),
+			strings.Repeat("0", 63) + "g", ""} {
+			if got, err := seatPinKeyID(pin); err == nil || got != "" {
+				t.Fatalf("seatPinKeyID(%q) = %q, %v", pin, got, err)
+			}
+		}
+	})
 }
 
 func TestManagedStartup(t *testing.T) {
@@ -630,6 +707,162 @@ func TestManagedStartup(t *testing.T) {
 		x.firstSleep()
 		if err := m.home.StartAllowed(r.key("alpha")); !errors.Is(err, homeclient.ErrWitnessStale) {
 			t.Fatalf("StartAllowed: %v", err)
+		}
+	})
+
+	t.Run("DeskLockEndsTheControlConnection", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		m := x.start()
+		owner := clientapi.Principal{Issuer: r.id.Authority, ClientID: "desk:owner"}
+		c, br, answer := x.openStream(owner, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
+		if strings.Contains(answer, `"error"`) {
+			t.Fatalf("control open: %s", answer)
+		}
+		var hello clientapi.ManagedHelloResult
+		if resp := mrAsk(t, c, br, "", clientapi.OpHello); !resp.OK || json.Unmarshal(resp.Result, &hello) != nil {
+			t.Fatalf("hello: %+v", resp)
+		}
+		target := ""
+		for tg, ops := range hello.Capabilities {
+			if slices.Contains(ops, clientapi.OpDirectoryList) {
+				target = tg
+			}
+		}
+		if target == "" {
+			t.Fatalf("the desk offers no directory: %+v", hello.Capabilities)
+		}
+		st := m.desk.State(owner)
+		if !st.HasConn {
+			t.Fatal("the desk did not take the control connection")
+		}
+		if err := m.desk.LockFromSeat(owner); err != nil {
+			t.Fatalf("LockFromSeat: %v", err)
+		}
+		// The old control stream answers nothing more: the write fails or
+		// the read ends, within the stream's deadline.
+		req := `{"protocol":"ataniq.client/2","request_id":"r","target":` + strconv.Quote(target) + `,"op":"` + clientapi.OpDirectoryList + `"}` + "\n"
+		if _, err := c.Write([]byte(req)); err == nil {
+			if line, err := br.ReadString('\n'); err == nil {
+				t.Fatalf("the locked desk's control stream answered %s", line)
+			}
+		}
+		if want := "connection " + st.Conn.Short() + " ended (desk locked)"; !strings.Contains(x.log.String(), want) {
+			t.Fatalf("log has no %q:\n%s", want, x.log)
+		}
+	})
+
+	t.Run("WitnessPortFromTheConfig", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		w := &mrWitness{}
+		w.sess.SessionKeyID, w.sess.Fence = x.home.session()
+		x.cfg.Home.Witness = w
+		m := x.start()
+		x.firstSleep()
+		if err := m.home.StartAllowed(r.key("alpha")); errors.Is(err, homeclient.ErrWitnessStale) {
+			t.Fatalf("StartAllowed with the config's verifier: %v\nlog:\n%s", err, x.log)
+		}
+		if w.called() == 0 {
+			t.Fatal("the config's witness verifier was never asked")
+		}
+	})
+
+	t.Run("UnitsPortIsTheLauncher", func(t *testing.T) {
+		r := newMRRig(t)
+		role := r.define("alpha")
+		// The home's record that the registry never got: its units are
+		// absent and its name was never consumed (N1 C6).
+		line := r.record("alpha")
+		holder, workload := mrUnits(t, line)
+		x := newMRRun(t, r)
+		x.broker.notLoaded(holder, workload)
+		x.home.mu.Lock()
+		x.home.lines = [][]byte{line}
+		x.home.mu.Unlock()
+		m := x.start()
+		x.firstSleep()
+		e, err := m.reg.Get(role)
+		if err != nil || e.Intent == nil {
+			t.Fatalf("no launch was caught up: %v\nlog:\n%s", err, x.log)
+		}
+		if in := e.Intent; in.Outcome != leadregistry.OutcomeAbandoned || in.OutcomeReason != leadregistry.OutcomeReasonNeverSent {
+			t.Fatalf("the caught-up launch is %s/%s\nlog:\n%s", in.Outcome, in.OutcomeReason, x.log)
+		}
+		if inh, err := m.reg.Inhibitions(); err != nil || len(inh) != 0 {
+			t.Fatalf("inhibitions %+v %v", inh, err)
+		}
+		if kinds, _ := x.broker.counts(); kinds[brokerwire.KindInspect] == 0 {
+			t.Fatalf("the launcher saw no inspect: %v", kinds)
+		}
+	})
+
+	t.Run("DeskOffTakesNoDesk", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		x.cfg.DeskOff = "the service accounts could not all be read"
+		took := 0
+		take := x.cfg.TakeDesk
+		x.cfg.TakeDesk = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
+			took++
+			return take(h, mo, o)
+		}
+		m := x.start()
+		if took != 0 || m.deskSrv != nil || m.admin != nil || m.adminL != nil {
+			t.Fatalf("desk taken %d times, desk %v, admin %v, admin socket %v", took, m.deskSrv != nil, m.admin != nil, m.adminL != nil)
+		}
+		if !strings.Contains(x.log.String(), "desk: off: the service accounts could not all be read") {
+			t.Fatalf("log:\n%s", x.log)
+		}
+	})
+
+	t.Run("KeyCheckSeesTheSeatPinsAndTheGateKey", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		k := &mrKeyCheck{}
+		x.cfg.KeyCheck = k.check
+		x.start()
+		if x.gate.served != 1 {
+			t.Fatalf("gate served %d times\nlog:\n%s", x.gate.served, x.log)
+		}
+		want := []string{mrKeyID(t, x.gate.l.Identity.Fingerprint()), mrKeyID(t, mrSeatPin)}
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if len(k.asked) != 1 || !slices.Equal(k.asked[0], want) {
+			t.Fatalf("the key check was asked %v, want %v", k.asked, want)
+		}
+	})
+
+	t.Run("KeyCheckRefusalLeavesTheSeatOff", func(t *testing.T) {
+		r := newMRRig(t)
+		x := newMRRun(t, r)
+		k := &mrKeyCheck{refuse: map[string]bool{mrKeyID(t, mrSeatPin): true}}
+		x.cfg.KeyCheck = k.check
+		m := x.start()
+		if x.gate.served != 0 || m.cards.Load() != nil || m.admin != nil || m.adminL != nil || m.keys != nil {
+			t.Fatalf("gate %d, cards %v, admin %v, admin socket %v", x.gate.served, m.cards.Load() != nil, m.admin != nil, m.adminL != nil)
+		}
+		if log := x.log.String(); !strings.Contains(log, "seat gate: off:") || !strings.Contains(log, "production-host") {
+			t.Fatalf("log:\n%s", log)
+		}
+	})
+
+	t.Run("StartKeyNotTheGrantsLeadRefused", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		m := x.start()
+		for name, mod := range map[string]func(*StartGrant){
+			"another role": func(g *StartGrant) { g.Start.Key.Role = "other" },
+			"another home": func(g *StartGrant) { g.Start.Key.Home = mrHex("e5") },
+		} {
+			g := r.rootGrant("alpha")
+			mod(&g)
+			if code := StartRefusalCode(m.starter.Begin(g)); code != startTargetMoved {
+				t.Fatalf("%s: %s", name, code)
+			}
 		}
 	})
 

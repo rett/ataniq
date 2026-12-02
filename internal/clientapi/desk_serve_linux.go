@@ -46,6 +46,10 @@ type DeskListener struct {
 // Map is the desk principal map that the listener was built with.
 func (d *DeskListener) Map() DeskMap { return d.dm }
 
+// End ends the admitted connection with the ID id, as [ManagedServer.End]
+// does, and reports whether one was live.
+func (d *DeskListener) End(id ConnID) bool { return d.m.End(id) }
+
 // Counters returns what the listener's server counted; refused peers are in
 // RefusedUID and PeerErrors.
 func (d *DeskListener) Counters() CounterSnapshot { return d.m.s.counters.Snapshot() }

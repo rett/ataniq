@@ -3,6 +3,8 @@ package leaddaemon
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -56,11 +58,15 @@ import (
 // login and the control cards. A listener that cannot be taken is off, logged,
 // and the daemon serves without it.
 //
+// What it composes of the home client: the command's witness verifier of the
+// config's witness pin (nil in a test that sets none: every view is then
+// stale), and the launcher client's unit inspector, bound at the manager step,
+// which adds the launcher's inspect calls to the launch check: a caught-up
+// record whose units are absent and whose name was never consumed is settled
+// abandoned, never-sent (N1 C6).
+//
 // What it leaves empty, so that each refuses. No systemd user manager is built
-// (S6) and NewManager and ServeHook must be nil. The home client's unit
-// inspector and witness verifier are nil (daemon-witness-verify is their row):
-// every caught-up record counts as used and is inhibited, and every view is
-// stale, so every start is refused witness-stale. The view's per-launch
+// (S6) and NewManager and ServeHook must be nil. The view's per-launch
 // secret is nil (managed_starter_linux.go), so every view ends no-launch; the
 // planner is made from the layout's inputs folder and refuses, before it
 // reads, in every build but the dev launch build (managed_plan_linux.go). With
@@ -92,16 +98,21 @@ type ManagedConfig struct {
 	// Pins are the registry's home pins; the composition fills BootID.
 	Pins leadregistry.HomePins
 	// Home is the home client's configuration minus what the composition
-	// fills: Registry, Notices, Consumed and BootID. Units and Witness stay
-	// nil. Home.Activation is the daemon's own local reading of the
-	// activation record (S4), never a refusal here.
+	// fills: Registry, Notices, Consumed, Units (the launcher client's unit
+	// inspector, bound at the manager step) and BootID. Home.Witness is the
+	// command's verifier of the config's witness pin, nil in a test that sets
+	// none (every view is then stale). Home.Activation is the daemon's own
+	// local reading of the activation record (S4), never a refusal here.
 	Home homeclient.Config
 	// Launcher is the launcher client's configuration: the dial of the
 	// layout's broker socket and the peer reader. Required: Dial.
 	Launcher client.Config
 	// Desk is the desk listener's options: the desk map, the inherited
-	// socket's path and groups and the service accounts.
-	Desk clientapi.DeskOptions
+	// socket's path and groups and the service accounts. DeskOff is a fixed
+	// reason the command found to leave the desk listener off (the service
+	// accounts could not all be read); empty serves it.
+	Desk    clientapi.DeskOptions
+	DeskOff string
 	// AdminSocket is the root admin socket's path; "" leaves it off.
 	AdminSocket string
 	// Seat is the seat gate's address and origin from the configuration; nil
@@ -162,6 +173,11 @@ type ManagedConfig struct {
 	// an InstanceRun; without one every approval ends start-not-built.
 	InstanceRun string
 	DaemonGID   int
+	// KeyCheck is the dev build's check of keys, by their OpenSSH
+	// fingerprints, against the production pins file: nil in every release
+	// path. The command runs it on the home's, the witness's and the
+	// instance's keys at start; seatTrust on the gate's key and the seat pins.
+	KeyCheck func(keyIDs []string) error
 	// RootRecheck is the dev request's recheck of the root desk's grant, run
 	// at recheck (a) and (b): the dev build's, nil in the release path, where
 	// the root desk's recheck fails.
@@ -189,6 +205,9 @@ type DeskServer interface {
 	Map() clientapi.DeskMap
 	Serve(ctx context.Context) error
 	Close() error
+	// End ends one live connection, a control connection with its view
+	// streams or a view stream, and reports whether it was live.
+	End(id clientapi.ConnID) bool
 }
 
 var _ DeskServer = (*clientapi.DeskListener)(nil)
@@ -584,8 +603,7 @@ func (m *managedDaemon) openRegistry(ctx context.Context, boot string) error {
 	hc.Notices = m.notices
 	hc.BootID = boot
 	m.late = &lateConsumed{}
-	hc.Consumed = m.late
-	hc.Units, hc.Witness = nil, nil
+	hc.Consumed, hc.Units = m.late, m.late
 	home, err := homeclient.New(hc)
 	if err != nil {
 		reg.Close()
@@ -606,10 +624,13 @@ func (m *managedDaemon) openRegistry(ctx context.Context, boot string) error {
 	return nil
 }
 
-// lateConsumed is the home client's consumed-name port, bound to the launcher
-// client once it is made (StepManager, before anything asks it).
+// lateConsumed is the home client's ports to the launcher: the launcher's
+// consumed-name query and unit inspector, bound to the launcher client once it
+// is made (StepManager, before anything asks them; the serve check asks
+// neither). While unbound each answers used, with an error.
 type lateConsumed struct {
 	q atomic.Pointer[consumedQuery]
+	c atomic.Pointer[client.Client]
 }
 
 func (l *lateConsumed) Consumed(ctx context.Context, holderUnit string) (bool, error) {
@@ -618,6 +639,16 @@ func (l *lateConsumed) Consumed(ctx context.Context, holderUnit string) (bool, e
 		return true, errors.New("leaddaemon: the launcher client is not made yet")
 	}
 	return q.Consumed(ctx, holderUnit)
+}
+
+// Present is the unit inspector: the launcher client's inspect of a unit of
+// the launch the record line binds.
+func (l *lateConsumed) Present(ctx context.Context, line []byte, unit string) (bool, error) {
+	c := l.c.Load()
+	if c == nil {
+		return true, errors.New("leaddaemon: the launcher client is not made yet")
+	}
+	return c.Present(ctx, line, unit)
 }
 
 // buildManager makes the launcher client and the controller. No unit manager
@@ -636,6 +667,7 @@ func (m *managedDaemon) buildManager() error {
 	m.launch = c
 	q := consumedQuery{c}
 	m.late.q.Store(&q)
+	m.late.c.Store(c)
 	funcs := launcherFuncs(c)
 	var drive *managedDrive
 	if m.cfg.InstanceRun != "" && m.cfg.Drive == nil {
@@ -800,7 +832,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
 	m.relay = relay
-	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
+	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
+		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
 		planner.plan = newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf).plan
@@ -851,7 +884,9 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	m.starter.desk = desk
 
 	var desks []ControlDeskName
-	if relay != nil {
+	if m.cfg.DeskOff != "" {
+		m.logf("desk: off: %s", SafeText(m.cfg.DeskOff))
+	} else if relay != nil {
 		take := m.cfg.TakeDesk
 		if take == nil {
 			take = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
@@ -912,6 +947,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		}
 	}
 
+	// The admin socket's off conditions, wider than N6 S8's, are written
+	// down in doc.go ("The root admin socket is off").
 	switch {
 	case m.admin == nil:
 		m.logf("admin: off: no admin service (it needs a desk and the seat's trust source)")
@@ -988,15 +1025,24 @@ func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
 	return j, err
 }
 
-// endConn is the desk's EndConn. A view stream's relay is ended; the desk
-// listener has no way to end one control connection, so a locked principal's
-// control connection stays open with its window closed and every request
-// refused, and the line says so.
+// endConn is the desk's EndConn: a lock ends every connection of the
+// principal, its control connection and its view streams (N4 2.3). A view
+// stream's relay is ended; any other connection is ended through the desk
+// listener, which ends a control connection's view streams with it. The
+// desk's OnClose then finds nothing to do: the lock already took the
+// connection off the principal's record.
 func (m *managedDaemon) endConn(p deskcontrol.Principal, id deskcontrol.ConnID) {
 	if m.relay != nil && m.relay.End(id) {
 		return
 	}
-	m.logf("desk: %s's connection %s is to end; it stays open with no window and every request refused", SafeText(p.ClientID), id.Short())
+	if m.deskSrv == nil {
+		return
+	}
+	if m.deskSrv.End(id) {
+		m.logf("desk: %s's connection %s ended (desk locked)", SafeText(p.ClientID), id.Short())
+	} else {
+		m.logf("desk: %s's connection %s was not live", SafeText(p.ClientID), id.Short())
+	}
 }
 
 // cardEvent logs a card that was raised or ended.
@@ -1019,10 +1065,12 @@ type seatTrustSource struct {
 // is none: no seat_gate in the configuration; a roster anchor on the host
 // (no roster replica exists yet, so the gate is off and neither the origin,
 // the root pin file nor the key list is read); an origin that is not
-// canonical; an identity that is damaged or partial (never replaced); or a key
-// list that does not open. The gate's identity is made once, the first time,
-// and its fingerprint logged so the seat can pin it. Pins that cannot be read
-// leave the gate off and the control on.
+// canonical; an identity that is damaged or partial (never replaced); a key
+// list that does not open; or, with a KeyCheck (the dev build), a gate key or
+// seat pin that it refuses or that does not map. The gate's identity is made
+// once, the first time, and its fingerprint logged so the seat can pin it.
+// Pins that cannot be read leave the gate off and the control on (with a
+// KeyCheck, only the gate key is then checked).
 func (m *managedDaemon) seatTrust() *seatTrustSource {
 	c := m.cfg
 	if c.Seat == nil {
@@ -1075,12 +1123,51 @@ func (m *managedDaemon) seatTrust() *seatTrustSource {
 		m.logf("seat gate: off: %s", SafeText(err.Error()))
 		pins = nil
 	}
+	if c.KeyCheck != nil {
+		// The dev build refuses a production gate key or seat pin (dev 4.2):
+		// the seat's trust source is then absent.
+		if err := seatKeysCheck(c.KeyCheck, append([]string{id.Fingerprint()}, pins...)); err != nil {
+			keys.Close()
+			m.keys = nil
+			m.logf("seat gate: off: %s", SafeText(err.Error()))
+			return nil
+		}
+	}
 	raw := make([][]byte, len(pins))
 	for i, p := range pins {
 		raw[i] = []byte(p)
 	}
 	return &seatTrustSource{auth: auth, keys: keys, id: id, pins: pins, pinned: pinnedIn(raw),
 		gate: ownerwire.Gate{Instance: id.Fingerprint(), Origin: origin, RPID: rpID}}
+}
+
+// seatPinKeyID is the production pins file's form of a seat pin or a gate
+// key's fingerprint: the same 32 SHA-256 bytes, written "SHA256:" and
+// unpadded standard base64. A pin that is not 64 lower-case hex is an error,
+// which names no value.
+func seatPinKeyID(pin string) (string, error) {
+	if !seatgate.ValidFingerprint(pin) {
+		return "", errors.New("a seat pin is not 64 lower-case hex digits")
+	}
+	b, err := hex.DecodeString(pin)
+	if err != nil {
+		return "", errors.New("a seat pin is not 64 lower-case hex digits")
+	}
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(b), nil
+}
+
+// seatKeysCheck asks check about the fingerprints, each in the production
+// pins file's form; a fingerprint that does not map refuses.
+func seatKeysCheck(check func(keyIDs []string) error, fingerprints []string) error {
+	ids := make([]string, 0, len(fingerprints))
+	for _, fp := range fingerprints {
+		k, err := seatPinKeyID(fp)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, k)
+	}
+	return check(ids)
 }
 
 // managedGateIdentity loads the gate's identity from dir, or makes it there

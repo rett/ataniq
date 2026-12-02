@@ -58,6 +58,9 @@ const (
 	// CloseParent: a view stream ended because its parent control connection
 	// ended.
 	CloseParent CloseReason = "parent"
+	// CloseEndedByDaemon: the daemon ended the connection
+	// ([ManagedServer.End]), as a desk lock does.
+	CloseEndedByDaemon CloseReason = "ended-by-daemon"
 )
 
 // Admitted is the result that a [ManagedHandler] returns for an operation

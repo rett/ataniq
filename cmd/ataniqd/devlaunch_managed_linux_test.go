@@ -4,9 +4,14 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +20,7 @@ import (
 
 	"ataniq/internal/activation"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
 	"ataniq/internal/leadlifecycle"
@@ -28,6 +34,8 @@ import (
 // Ready (or after during).
 type devRun struct {
 	*runRig
+	// root is the host root the production pins file is read under.
+	root   string
 	c      *composedRun
 	during func(*devRun, leaddaemon.ManagedConfig)
 	ran    bool
@@ -47,10 +55,14 @@ func newDevRun(t *testing.T) *devRun {
 	d := &devRun{runRig: newRunRig(t), c: &composedRun{}}
 	st := devWaiverNow(t)
 	d.loadActivation = func() activation.State { return st }
-	sunset, host := devManagedSunset, devManagedHost
+	sunset, host, at := devManagedSunset, devManagedHost, devManagedRoot
 	devManagedSunset = func(time.Time) error { return nil }
 	devManagedHost = func() error { return nil }
-	t.Cleanup(func() { devManagedSunset, devManagedHost = sunset, host })
+	// A production pins file that lists one unrelated key.
+	d.root = t.TempDir()
+	devManagedRoot = d.root
+	d.pins("SHA256:" + strings.Repeat("B", 43))
+	t.Cleanup(func() { devManagedSunset, devManagedHost, devManagedRoot = sunset, host, at })
 	d.runManaged = func(ctx context.Context, mc leaddaemon.ManagedConfig) error {
 		d.ran, d.got = true, mc
 		// No drive is composed (no instance run folder): its preflight reads
@@ -75,6 +87,28 @@ func newDevRun(t *testing.T) *devRun {
 		return <-done
 	}
 	return d
+}
+
+// pins writes the production pins file of the run's root with the lines.
+func (d *devRun) pins(lines ...string) {
+	d.t.Helper()
+	file := filepath.Join(d.root, strings.TrimPrefix(hostlayout.Current().ProductionPinsPath, "/"))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// pinKeyID is the production pins file's form of a 64-hex seat pin.
+func pinKeyID(t *testing.T, pin string) string {
+	t.Helper()
+	b, err := hex.DecodeString(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(b)
 }
 
 // adminCall makes one call on the composed admin socket as root.
@@ -125,6 +159,63 @@ func TestDevManagedComposes(t *testing.T) {
 		if code := h.run([]string{"--help"}); code != leaddaemon.ExitOK || !strings.Contains(h.out.String(), "composes run --managed CONFIG") ||
 			strings.Contains(usage, "composes run --managed") {
 			t.Fatalf("help %q", h.out.String())
+		}
+	})
+
+	t.Run("OwnPathOutsideTheDevFolderRefused", func(t *testing.T) {
+		l := hostlayout.Current()
+		tmp := t.TempDir()
+		root := os.DirFS(tmp)
+		code := func(err error) string {
+			var r *hostlayout.Refusal
+			if !errors.As(err, &r) {
+				return "not a refusal: " + fmt.Sprint(err)
+			}
+			return r.Code
+		}
+		if err := devHostCheck(root, path.Join(l.LibDir, l.DaemonExe)); err != nil {
+			t.Fatalf("the dev daemon in the dev folder: %v", err)
+		}
+		for name, exe := range map[string]string{
+			"the daemon elsewhere":    filepath.Join(tmp, l.DaemonExe),
+			"the home in the folder":  path.Join(l.LibDir, l.HomeExe),
+			"another name in the dir": path.Join(l.LibDir, "ataniqd"),
+		} {
+			if got := code(devHostCheck(root, exe)); got != hostlayout.CodeOutsideTrustRoot {
+				t.Fatalf("%s: %s", name, got)
+			}
+		}
+		if got := code(devHostCheck(root, "/usr/lib/ataniq/ataniqd")); got != hostlayout.CodeProductionHost {
+			t.Fatalf("the production folder: %s", got)
+		}
+		// The real host check reads the seams.
+		exe, at := devOwnExe, devManagedRoot
+		t.Cleanup(func() { devOwnExe, devManagedRoot = exe, at })
+		devOwnExe = func() (string, error) { return filepath.Join(tmp, l.DaemonExe), nil }
+		devManagedRoot = tmp
+		if got := code(devManagedHost()); got != hostlayout.CodeOutsideTrustRoot {
+			t.Fatalf("devManagedHost of a daemon outside the dev folder: %s", got)
+		}
+	})
+
+	t.Run("ProductionKeyRefusedBeforeServe", func(t *testing.T) {
+		d := newDevRun(t)
+		d.pins("SHA256:"+strings.Repeat("B", 43), homegate.KeyID(runHomeKey))
+		code := d.run([]string{"run", "--managed", "/etc/managed.json"})
+		if code != leaddaemon.ExitConfig || !strings.Contains(d.err.String(), hostlayout.CodeProductionHost) || d.ran {
+			t.Fatalf("exit %d, ran %v, stderr %q", code, d.ran, d.err.String())
+		}
+	})
+
+	t.Run("ProductionSeatPinLeavesTheGateOff", func(t *testing.T) {
+		d := newDevRun(t)
+		d.pins(pinKeyID(t, runSeatPin))
+		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK || !d.ran {
+			t.Fatalf("exit %d, ran %v, stderr %q", code, d.ran, d.err.String())
+		}
+		log := d.c.text()
+		if len(d.c.served) != 0 || !strings.Contains(log, "seat gate: off:") || !strings.Contains(log, hostlayout.CodeProductionHost) {
+			t.Fatalf("gate served %d times\nlog:\n%s", len(d.c.served), log)
 		}
 	})
 
