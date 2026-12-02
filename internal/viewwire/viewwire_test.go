@@ -2,7 +2,9 @@ package viewwire
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -351,6 +353,126 @@ func TestViewWire(t *testing.T) {
 		} {
 			if _, err := decodeLine([]byte(line)); !errors.Is(err, ErrLine) {
 				t.Errorf("decode %s: %v", line, err)
+			}
+		}
+	})
+
+	t.Run("OpenFrameAndAnswer", func(t *testing.T) {
+		token := strings.Repeat("0f", 16)
+		line, err := EncodeOpen("v1", token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"protocol":"ataniq.client/2","frame":"open","request_id":"v1","kind":"view-stream","token":"` + token + `"}`
+		if string(line) != want {
+			t.Fatalf("open line %s, want %s", line, want)
+		}
+		for _, bad := range []string{"", strings.Repeat("a", 65), "a\x01"} {
+			if _, err := EncodeOpen(bad, token); err == nil {
+				t.Errorf("request ID %q taken", bad)
+			}
+		}
+		if _, err := EncodeOpen("v1", strings.ToUpper(token)); err == nil {
+			t.Error("a malformed token taken")
+		}
+		ok := `{"protocol":"ataniq.client/2","request_id":"v1","ok":true,"result":{"kind":"view-stream","conn":"0a1b2c3d"}}`
+		if err := DecodeOpenAnswer([]byte(ok), "v1"); err != nil {
+			t.Fatalf("ok: %v", err)
+		}
+		forbidden := `{"protocol":"ataniq.client/2","request_id":"v1","ok":false,"error":{"code":"forbidden","message":"the managed request is not authorized"}}`
+		var re *RefusedError
+		if err := DecodeOpenAnswer([]byte(forbidden), "v1"); !errors.As(err, &re) || re.Code != "forbidden" {
+			t.Fatalf("forbidden: %v", err)
+		}
+		// clientapi answers a first line it cannot read with no request ID:
+		// a refusal of this stream.
+		noID := strings.Replace(forbidden, `"request_id":"v1"`, `"request_id":""`, 1)
+		if err := DecodeOpenAnswer([]byte(noID), "v1"); !errors.As(err, &re) {
+			t.Fatalf("a refusal without a request ID: %v", err)
+		}
+		unsupported := `{"protocol":"ataniq.client/2","request_id":"","ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":["ataniq.client/2"]}}`
+		if err := DecodeOpenAnswer([]byte(unsupported), "v1"); !errors.As(err, &re) || re.Code != "unsupported-protocol" {
+			t.Fatalf("unsupported protocol: %v", err)
+		}
+		for name, line := range map[string]string{
+			"OtherRequestOK":      strings.Replace(ok, `"v1"`, `"v2"`, 1),
+			"OtherRequestRefusal": strings.Replace(forbidden, `"v1"`, `"v2"`, 1),
+			"OkWithoutID":         strings.Replace(ok, `"request_id":"v1"`, `"request_id":""`, 1),
+			"ControlKind":         strings.Replace(ok, `"view-stream"`, `"control"`, 1),
+			"ExtraMember":         strings.Replace(ok, `"ok":true`, `"ok":true,"x":1`, 1),
+			"ExtraResult":         strings.Replace(ok, `"conn":`, `"x":1,"conn":`, 1),
+			"NullResult":          strings.Replace(ok, `{"kind":"view-stream","conn":"0a1b2c3d"}`, `null`, 1),
+			"OkText":              strings.Replace(ok, `"ok":true`, `"ok":"true"`, 1),
+			"BothMembers":         strings.Replace(ok, `}}`, `},"error":{"code":"forbidden","message":"m"}}`, 1),
+			"OtherProtocol":       strings.Replace(ok, `client/2`, `client/1`, 1),
+			"NotJSON":             `{"protocol":`,
+			"BadCode":             strings.Replace(forbidden, `"forbidden"`, `"Forbidden!"`, 1),
+		} {
+			if err := DecodeOpenAnswer([]byte(line), "v1"); !errors.Is(err, ErrLine) {
+				t.Errorf("%s: %v, want ErrLine", name, err)
+			}
+		}
+		// Through the reader: the answer, then the lines of the stream.
+		var e Encoder
+		lines := mustFrame(t, &e, wire.TypeOutput, make([]byte, 8))
+		r := NewReader(stream(append([][]byte{[]byte(ok)}, lines...)...))
+		if err := r.OpenAnswer("v1"); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := r.Next(); err != nil || f.Type != wire.TypeOutput {
+			t.Fatalf("after the answer: %v", err)
+		}
+	})
+
+	t.Run("ViewOpenStrict", func(t *testing.T) {
+		if err := DecodeOpenParams(OpenParams()); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{
+			``, `null`, `[]`, `{}`, `{"v":2}`, `{"v":"1"}`, `{"v":1.0}`, `{"v":null}`, `{"V":1}`,
+			`{"v":1,"v":1}`, `{"v":1,"x":0}`, `{"v":1}{}`,
+		} {
+			if err := DecodeOpenParams(json.RawMessage(p)); err == nil {
+				t.Errorf("params %s taken", p)
+			}
+		}
+		token := strings.Repeat("ab", 16)
+		res, err := NewOpenResult(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(res)
+		if err != nil || string(raw) != `{"v":1,"token":"`+token+`"}` {
+			t.Fatalf("result %s, %v", raw, err)
+		}
+		if got, err := DecodeOpenResult(raw); err != nil || got != token {
+			t.Fatalf("decode: %q, %v", got, err)
+		}
+		for _, s := range []string{fmt.Sprint(res), fmt.Sprintf("%v %+v %#v %s", res, res, res, res)} {
+			if strings.Contains(s, token) {
+				t.Fatalf("a formatted result holds the token: %s", s)
+			}
+		}
+		for _, bad := range []string{
+			strings.Repeat("a", 31), strings.Repeat("a", 33), strings.Repeat("AB", 16), strings.Repeat("g", 32), "",
+		} {
+			if CheckToken(bad) == nil {
+				t.Errorf("token %q taken", bad)
+			}
+			if _, err := NewOpenResult(bad); err == nil {
+				t.Errorf("result with token %q made", bad)
+			}
+			if _, err := DecodeOpenResult(json.RawMessage(`{"v":1,"token":"` + bad + `"}`)); err == nil {
+				t.Errorf("result with token %q decoded", bad)
+			}
+		}
+		for _, r := range []string{
+			`{"v":1}`, `{"token":"` + token + `"}`, `{"v":2,"token":"` + token + `"}`, `{"v":1,"token":null}`,
+			`{"v":1,"token":"` + token + `","x":1}`, `{"v":1,"Token":"` + token + `"}`,
+			`{"v":1,"token":"` + token + `","token":"` + token + `"}`,
+		} {
+			if _, err := DecodeOpenResult(json.RawMessage(r)); err == nil {
+				t.Errorf("result %s decoded", r)
 			}
 		}
 	})

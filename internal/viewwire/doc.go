@@ -3,9 +3,11 @@
 // client that shows it decode (the N4 control note, section 2.1 rule 4 and
 // section 2.2).
 //
-// The daemon copies a managed holder's frames onto a desk view stream, in
-// order and unparsed: each holder-to-client frame becomes one or more JSON
-// lines of the form
+// A desk principal asks [OpViewOpen] on its live control connection and gets
+// a single-use view token ([OpenResult]); it opens a view stream with that
+// token ([EncodeOpen], answered as [DecodeOpenAnswer] reads it). The daemon
+// then copies the holder's frames onto the stream, in order and unparsed: each
+// holder-to-client frame becomes one or more JSON lines of the form
 //
 //	{"protocol":"ataniq.client/2","frame":"view","seq":1,"type":"welcome","part":0,"last":true,"data":"..."}
 //
