@@ -61,11 +61,13 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 	if !ps.locked {
 		// The first lock says what locked the desk; a later lock, from the
 		// desk itself on a new connection or from the seat again, does not
-		// rewrite it, so the unlock card names the lock that began it.
+		// rewrite it, so the unlock card names the lock that began it. A
+		// desk that was not locked is a new instance, even when its brake
+		// was already off: a card raised for the brake-off alone then lifts
+		// nothing of this lock.
 		ps.lockedBy = by
-		if !ps.brakeOff {
-			ps.lockGen++
-		}
+		ps.lockGen++
+		ps.lockedAt = d.now()
 	}
 	ps.locked = true
 	d.endConns(ps.p, ids)
@@ -84,7 +86,8 @@ func (d *Desk) Unlock(p Principal) error {
 // UnlockAt is [Desk.Unlock] of one lock: the lock instance gen that
 // [State].LockGen gave when the unlock card was raised. It is the effect of
 // an approved unlock card on the seat. When the desk was unlocked since and
-// is locked again, or lost its brake again, it lifts nothing and returns
+// is locked again, or lost its brake again, or was locked since the card was
+// raised for its brake-off alone, it lifts nothing and returns
 // [ErrLockChanged]: an approval lifts the lock it was raised for and no later
 // one. The check and the unlock are one step under the mutex.
 func (d *Desk) UnlockAt(p Principal, gen uint64) error {
@@ -105,16 +108,32 @@ func (d *Desk) unlockDesk(p Principal, check bool, gen uint64) error {
 		return ErrLockChanged
 	}
 	ps.locked, ps.lockedBy, ps.brakeOff = false, "", false
+	ps.lockedAt, ps.brakeOffBy = time.Time{}, ""
 	d.emit(Event{Kind: EventUnlocked, Principal: p})
 	return nil
 }
 
-// BrakeOff switches the brake off for the desk, as "brake off for this desk"
-// on the seat or root's "admin desk brake-off" does. Nothing else changes: it
-// only reduces what the desk can do. The brake comes back with [Desk.Unlock].
-// A principal that the control journal cannot encode is [ErrBadRequest],
-// before any record of it is made or any event is emitted.
+// BrakeOff switches the brake off for the desk, as root's "admin desk
+// brake-off" does: the switch is unnamed, [State].BrakeOffBy stays empty.
+// Nothing else changes: it only reduces what the desk can do. The brake comes
+// back with [Desk.Unlock]. A desk that was not locked is under a new lock
+// instance from then on. A principal that the control journal cannot encode
+// is [ErrBadRequest], before any record of it is made or any event is
+// emitted.
 func (d *Desk) BrakeOff(p Principal) error {
+	return d.brakeOff(p, "")
+}
+
+// BrakeOffFromSeat is [Desk.BrakeOff] as "brake off for this desk" on the
+// seat: the same effect and the same event, with the seat as the name that
+// [State].BrakeOffBy gives, so an unlock card can say who switched the brake
+// off. The first brake-off names it; a later one, from either, does not
+// rewrite it until the unlock.
+func (d *Desk) BrakeOffFromSeat(p Principal) error {
+	return d.brakeOff(p, controlcard.LockedBySeat)
+}
+
+func (d *Desk) brakeOff(p Principal, by string) error {
 	if !validPrincipal(p) {
 		return ErrBadRequest
 	}
@@ -124,8 +143,10 @@ func (d *Desk) BrakeOff(p Principal) error {
 	if !ps.brakeOff {
 		if !ps.locked {
 			ps.lockGen++
+			ps.lockedAt = d.now()
 		}
 		ps.brakeOff = true
+		ps.brakeOffBy = by
 		d.emit(Event{Kind: EventBrakeOff, Principal: p})
 	}
 	return nil

@@ -267,7 +267,10 @@ func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
 		// the decision void, and the decider is not called. So does a drop
 		// of one of the window's targets, which keeps the epoch: the
 		// service withdraws the card for a drop it hears while the card
-		// waits, not for one that lands while it is being decided.
+		// waits, not for one that lands while it is being decided. This
+		// check narrows the window to the call of the decider; it does not
+		// close it, so the decider rechecks it under the desk's mutex
+		// ([deskcontrol.Desk.RecheckStart], [StartDecider]).
 		w := s.cfg.Desk.State(h.principal).Window
 		if w == nil || w.Epoch != h.epoch {
 			return "", deskcontrol.ErrNoWindow
