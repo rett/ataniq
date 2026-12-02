@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "state_dir": "/var/lib/ataniq-devlaunch-daemon",
+  "runtime_dir": "/run/ataniq-devlaunch-daemon",
+  "daemon_uid": 901,
+  "home_uid": 902,
+  "instance": {
+    "authority": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "incarnation": "00112233445566778899aabbccddeeff"
+  },
+  "home": {
+    "public_key": "732c3bd31ba4f1e66b0ac4729ca179baff6657be0f3d9586965a65d090bba9b6",
+    "ledger": {
+      "authority": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "store": "ataniqd",
+      "incarnation": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "ledger_id": "ffeeddccbbaa99887766554433221100"
+    },
+    "log_id": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+  },
+  "witness": {
+    "public_key": "8510dda19f547c6a8a54a95223c6ea5cbd8be90ab0646b2e9dfee2a9bddbf801",
+    "slot": {
+      "witness": "witness-one",
+      "authority": "authority-one",
+      "store": "witness-store"
+    },
+    "slot_epoch": "2"
+  },
+  "seat_gate": {
+    "address": "192.0.2.11:8443",
+    "origin": "https://seat.dev.invalid"
+  }
+}

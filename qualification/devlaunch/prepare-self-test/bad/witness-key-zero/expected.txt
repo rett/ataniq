@@ -1,0 +1,1 @@
+refused: inputs line 1: witness_public_key: not 64 lower-case hex digits, not all zero

@@ -1,0 +1,1 @@
+refused: inputs file: witness_public_key and witness_tls_pin go together
