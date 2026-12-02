@@ -14,7 +14,7 @@ import (
 // cmd/ataniq-holder that assigns either (in a function, an init or a
 // declaration with a value) and is not that file is a failure.
 func TestDevLaunchHolderSeamsAssignedOnlyByTheTaggedFile(t *testing.T) {
-	assign := regexp.MustCompile(`(?m)^\s*(managedRelease|proofOpensStart)\s*(:?=|\+=)`)
+	assign := regexp.MustCompile(`(?m)^\s*(?:[\w.]+\s*,\s*)*(managedRelease|proofOpensStart)\s*(?:,\s*[\w.]+\s*)*(:?=|\+=)`)
 	decl := regexp.MustCompile(`(?m)^var\s+(managedRelease|proofOpensStart)\s+[^=\n]*=`)
 	files, err := filepath.Glob("../cmd/ataniq-holder/*.go")
 	if err != nil || len(files) == 0 {
