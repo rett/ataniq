@@ -45,6 +45,7 @@ const (
 	optWrite    = "--write"
 	optWalkDir  = "--walk-dir"
 	optWalkFile = "--walk-file"
+	optConnect  = "--connect"
 	optEnd      = "--"
 
 	// optReleaseFD is the optional release descriptor of the inside mode.
@@ -67,6 +68,9 @@ const (
 	// maxWalkPath bounds how much of a walk's folder or path a message
 	// repeats.
 	maxWalkPath = 150
+	// maxConnectPath bounds the path of the socket --connect names: PATH_MAX
+	// is 4096 with its NUL byte.
+	maxConnectPath = 4095
 )
 
 // usageError is a refused command line. Its text is one line, without the
@@ -245,35 +249,64 @@ func (w fdWalk) option() string {
 	return optWalkFile
 }
 
+// fdConnect is the gate connection the pass-through mode makes:
+// --connect FD,FD2 DEV:INO PATH. The connection is placed at FD and at FD2.
+type fdConnect struct {
+	FD, FD2 int
+	// Dev and Ino are the device and inode, in the decimal form of st_dev and
+	// st_ino, that the socket at Path must have.
+	Dev, Ino uint64
+	// Path is the socket's path: absolute and clean, and not "/", so that its
+	// last element is one plain name.
+	Path string
+}
+
 // passArgs is the command line of the pass-through mode.
 type passArgs struct {
 	Files []fdFile
 	Walks []fdWalk
+	// Connect is the gate connection, or nil when none is asked for.
+	Connect *fdConnect
 	// Command is the argument vector executed: Command[0] is an absolute
 	// path.
 	Command []string
 }
 
+// count is how many descriptors the command line asks for, the two of the
+// gate connection included.
+func (a passArgs) count() int {
+	n := len(a.Walks) + len(a.Files)
+	if a.Connect != nil {
+		n += 2
+	}
+	return n
+}
+
 // targets are the descriptor numbers the command line asks for, the walks
-// first, as they are opened.
+// first, as they are opened, then the files, then the two of the gate
+// connection.
 func (a passArgs) targets() []int {
-	out := make([]int, 0, len(a.Walks)+len(a.Files))
+	out := make([]int, 0, a.count())
 	for _, w := range a.Walks {
 		out = append(out, w.FD)
 	}
 	for _, f := range a.Files {
 		out = append(out, f.FD)
 	}
+	if a.Connect != nil {
+		out = append(out, a.Connect.FD, a.Connect.FD2)
+	}
 	return out
 }
 
 // parsePassFDs reads the arguments after "pass-fds":
 //
-//	[--read FD=PATH]... [--write FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... -- COMMAND ARGV...
+//	[--read FD=PATH]... [--write FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... [--connect FD,FD2 DEV:INO PATH] -- COMMAND ARGV...
 //
 // strictly. Options may come in any order. FD is 3 to 1023 and each at most
 // once, whatever the option; PATH is absolute; ROOT is absolute and clean; REL
-// is relative and clean, without "..", and "." only with --walk-dir; there are
+// is relative and clean, without "..", and "." only with --walk-dir; --connect
+// is given at most once and counts two descriptors, its FD and FD2; there are
 // at most 128 descriptors in all; COMMAND is an absolute path. Anything else
 // is a *usageError.
 func parsePassFDs(args []string) (passArgs, error) {
@@ -297,7 +330,7 @@ func parsePassFDs(args []string) (passArgs, error) {
 			if seen[w.FD] {
 				return a, usagef("descriptor %d is given twice", w.FD)
 			}
-			if len(a.Files)+len(a.Walks) >= maxPassFDs {
+			if a.count() >= maxPassFDs {
 				return a, usagef("more than %d descriptors", maxPassFDs)
 			}
 			seen[w.FD] = true
@@ -315,11 +348,33 @@ func parsePassFDs(args []string) (passArgs, error) {
 			if seen[f.FD] {
 				return a, usagef("descriptor %d is given twice", f.FD)
 			}
-			if len(a.Files)+len(a.Walks) >= maxPassFDs {
+			if a.count() >= maxPassFDs {
 				return a, usagef("more than %d descriptors", maxPassFDs)
 			}
 			seen[f.FD] = true
 			a.Files = append(a.Files, f)
+		case optConnect:
+			if a.Connect != nil {
+				return a, usagef("%s is given twice", optConnect)
+			}
+			if i+3 >= len(args) || args[i+1] == optEnd || args[i+2] == optEnd || args[i+3] == optEnd {
+				return a, usagef("%s needs three values: FD,FD2 DEV:INO PATH", optConnect)
+			}
+			c, err := parseConnect(args[i+1], args[i+2], args[i+3])
+			if err != nil {
+				return a, err
+			}
+			i += 3
+			for _, fd := range []int{c.FD, c.FD2} {
+				if seen[fd] {
+					return a, usagef("descriptor %d is given twice", fd)
+				}
+			}
+			if a.count()+2 > maxPassFDs {
+				return a, usagef("more than %d descriptors", maxPassFDs)
+			}
+			seen[c.FD], seen[c.FD2] = true, true
+			a.Connect = &c
 		default:
 			if strings.HasPrefix(args[i], "-") {
 				return a, usagef("unknown option %s", quote(args[i]))
@@ -351,6 +406,54 @@ func parseFDFile(opt, val string) (fdFile, error) {
 		return fdFile{}, usagef("%s %s: the path must be absolute", opt, quote(val))
 	}
 	return fdFile{FD: fd, Path: path, Write: opt == optWrite}, nil
+}
+
+// parseConnect reads the three values of --connect. The path is checked as
+// text only: what it names is looked at when the connection is made.
+func parseConnect(nums, id, sock string) (fdConnect, error) {
+	if strings.Count(nums, ",") != 1 {
+		return fdConnect{}, usagef("%s %s: the descriptors have the form FD,FD2", optConnect, quote(nums))
+	}
+	n1, n2, _ := strings.Cut(nums, ",")
+	var c fdConnect
+	var err1, err2 error
+	c.FD, err1 = parseFD(n1)
+	c.FD2, err2 = parseFD(n2)
+	if err1 != nil {
+		return fdConnect{}, usagef("%s %s: the first descriptor %v", optConnect, quote(nums), err1)
+	}
+	if err2 != nil {
+		return fdConnect{}, usagef("%s %s: the second descriptor %v", optConnect, quote(nums), err2)
+	}
+	if c.FD == c.FD2 {
+		return fdConnect{}, usagef("%s %s: the two descriptors must differ", optConnect, quote(nums))
+	}
+	dev, ino, ok := strings.Cut(id, ":")
+	if !ok || strings.Contains(ino, ":") {
+		return fdConnect{}, usagef("%s %s: the identity has the form DEV:INO", optConnect, quote(id))
+	}
+	if c.Dev, ok = parseDecimal64(dev, true); !ok {
+		return fdConnect{}, usagef("%s %s: the device is not a decimal number of 64 bits without a leading zero", optConnect, quote(id))
+	}
+	if c.Ino, ok = parseDecimal64(ino, false); !ok {
+		return fdConnect{}, usagef("%s %s: the inode is not a decimal number of 64 bits, above 0, without a leading zero", optConnect, quote(id))
+	}
+	if !absolute(sock) || path.Clean(sock) != sock || sock == "/" || len(sock) > maxConnectPath {
+		return fdConnect{}, usagef("%s %s: the path must be absolute and clean, not \"/\", and at most %d bytes", optConnect, quote(sock), maxConnectPath)
+	}
+	c.Path = sock
+	return c, nil
+}
+
+// parseDecimal64 reads a number of 64 bits: decimal digits only (strconv
+// refuses a sign and a space), at most 20, no leading zero except the single
+// digit 0, which only zeroOK allows.
+func parseDecimal64(s string, zeroOK bool) (uint64, bool) {
+	if s == "" || len(s) > 20 || (len(s) > 1 && s[0] == '0') {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	return n, err == nil && (n != 0 || zeroOK)
 }
 
 // parseWalk reads the three values of --walk-dir or --walk-file. The paths are
