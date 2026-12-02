@@ -15,7 +15,8 @@ package main
 //   - the open rule: start.sock accepts no connection before the daemon is
 //     proven by an agreement (or by its proof, when proofOpensStart says so);
 //   - the start: RunHolder over the link and the status, then serving until
-//     the terminal ends (released) or until the refused phase was served
+//     the terminal ends or a stop comes (released; serve-ended when the
+//     service ends by itself) or until the refused phase was served
 //     (start-refused).
 //
 // The secret is in the handoff's array and the service's private copy, and
@@ -133,7 +134,8 @@ func nilRelease(r sandboxstart.Releaser) bool {
 }
 
 // serveManaged is everything after the handoff. It returns the exit status:
-// 0 after a released start whose terminal ended, 2 after a refusal.
+// 0 after a released start whose terminal ended or that was stopped, 2 after a
+// refusal.
 func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	defer h.drop()
 	sigc, stopSignals := d.signals()
@@ -156,6 +158,14 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	rec := l.rec
 	launchDir := hostJoin(l.root, l.lay.InstanceRun, l.place.inst16, holderFolder, l.place.stem)
 	stateDir := path.Join(launchDir, stateFolderName)
+	// N7 6 rule 2, again: the first check of state/ ran before the ready, and
+	// the handoff can wait up to its bound, during which a sibling holder of
+	// the same user could plant events.jsonl (which the event log would
+	// append to) or the role lock (which the session opens without O_EXCL).
+	// Nothing is written in state/ yet; this narrows the window to the open.
+	if bad := checkStateFolder(l.root, l.lay, l.place); bad != nil {
+		return bad.say(out)
+	}
 	log, err := eventlog.Open(stateDir, eventlog.Options{Clock: d.now})
 	if err != nil {
 		return setup("the event log cannot be opened in the state folder")
@@ -223,12 +233,27 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if err != nil {
 		return setup("start.sock cannot be bound in the launch's hook folder")
 	}
+	gateStat := d.managed.gateStat
+	if gateStat == nil {
+		gateStat = func(dirfd int, name string, st *unix.Stat_t) error {
+			return unix.Fstatat(dirfd, name, st, unix.AT_SYMLINK_NOFOLLOW)
+		}
+	}
 	var st unix.Stat_t
-	err = unix.Fstatat(l.hookFD, hookport.StartSocket, &st, unix.AT_SYMLINK_NOFOLLOW)
-	link.attach(ln, startwire.FileID{Dev: uint64(st.Dev), Ino: st.Ino})
-	if err != nil || st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+	if err := gateStat(l.hookFD, hookport.StartSocket, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		// The hook folder is the holder's own, mode 02750, checked empty at
+		// step 11, so a socket there is the one it bound; the listener's own
+		// descriptor cannot give the identity (a socket descriptor's stat is
+		// the socket file system's, not the entry's). Any other entry, or
+		// none, is left.
+		ln.Close()
+		var now unix.Stat_t
+		if unix.Fstatat(l.hookFD, hookport.StartSocket, &now, unix.AT_SYMLINK_NOFOLLOW) == nil && now.Mode&unix.S_IFMT == unix.S_IFSOCK {
+			_ = unix.Unlinkat(l.hookFD, hookport.StartSocket, 0)
+		}
 		return setup("start.sock is not the socket the holder bound")
 	}
+	link.attach(ln, startwire.FileID{Dev: uint64(st.Dev), Ino: st.Ino})
 	canary, err := l.in.host.NewCanary()
 	if err != nil {
 		return setup("the canary of assertion 3 cannot be made")
@@ -294,11 +319,12 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		case <-status.refused:
 		case <-timer.C:
 		case <-stop.c:
+		case <-serveEnded:
+		case <-sess.Done():
 		}
 		return fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
 	}
 	if started.Starter != nil {
-		defer started.Starter.Close()
 		waitEnd := d.managed.waitEnd
 		if waitEnd == nil {
 			waitEnd = (*sandboxstart.StarterConn).WaitEnd
@@ -309,10 +335,30 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 			}
 		}()
 	}
+	var end *managedFault
 	select {
 	case <-sess.Done():
 	case <-stop.c:
 	case <-serveEnded:
+		// The service also ends when the session does, after its Done has
+		// closed, so both may be ready here: the terminal's end wins.
+		select {
+		case <-sess.Done():
+		default:
+			end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
+		}
+	}
+	// The order of the serve brief, whatever ended the wait: the service,
+	// the starter's connection (when the starter sees it end, it stops the
+	// lead), the link, the session. The deferred closes then return at once.
+	srv.Close()
+	if started.Starter != nil {
+		started.Starter.Close()
+	}
+	link.Close()
+	sess.Close()
+	if end != nil {
+		return end.say(out)
 	}
 	return exitOK
 }

@@ -58,14 +58,19 @@ package main
 //
 //  14. The handoff: the ptrace floor, the ready message and the per-launch
 //      secret and terminal on the launcher's carrier (launch-handoff).
-//  15. The setup: the event log and the state file in state/, the release
-//      value (managed-not-ready when it is a nil value), the session over the
-//      handed terminal, the service with the launch's binding and secret,
-//      start.sock, the canary and the filter (managed-setup).
+//  15. The setup: state/ checked again, still empty (state-folder), the event
+//      log and the state file in state/, the release value (managed-not-ready
+//      when it is a nil value), the session over the handed terminal, the
+//      service with the launch's binding and secret, start.sock (removed when
+//      it fails the check after binding), the canary and the filter
+//      (managed-setup).
 //  16. The start: once the daemon is proven, the managed half of the start
 //      sequence over start.sock; a refused start ends in start-refused with
-//      its reason after the refused phase was served, a released one serves
-//      until its terminal ends.
+//      its reason once the refused phase was served, its wait passed, a stop
+//      came, or the service or the terminal ended; a released one serves
+//      until its terminal ends or a stop comes (exit 0), or its service ends
+//      by itself (serve-ended), and then closes the service, the starter's
+//      connection, the link and the session, in that order.
 //
 // Every step from 7 to 12 reads only and waits for nothing. The secret is in
 // no file, and the managed holder creates no child, in any step.
@@ -177,9 +182,12 @@ const (
 	codeHookFolder    = "hook-folder"
 
 	// codeManagedSetup refuses a step after the handoff and before serving;
-	// codeStartRefused ends a start that was refused, with its reason.
+	// codeStartRefused ends a start that was refused, with its reason;
+	// codeServeEnded ends a released start whose attach and control service
+	// ended by itself.
 	codeManagedSetup = "managed-setup"
 	codeStartRefused = "start-refused"
+	codeServeEnded   = "serve-ended"
 )
 
 // managedNotReadyText is the reason of the refusal of an empty seam. It is
@@ -242,6 +250,10 @@ type managedDeps struct {
 	// waitEnd reads a released start's last frame from the starter; nil is
 	// (*sandboxstart.StarterConn).WaitEnd.
 	waitEnd func(*sandboxstart.StarterConn) (startwire.End, error)
+	// gateStat stats start.sock through the hook folder's descriptor after
+	// binding; nil is unix.Fstatat with AT_SYMLINK_NOFOLLOW. Tests only; no
+	// flag, variable or file selects it.
+	gateStat func(dirfd int, name string, st *unix.Stat_t) error
 }
 
 // holderHost is the host of the read rule r, through the seam.

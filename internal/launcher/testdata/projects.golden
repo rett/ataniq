@@ -45,3 +45,4 @@ project=third-1 holder=@HOLDER@99:70001:70002 workload=@WORKLOAD@99:70003:70004 
 #! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap= tasks=512
 #! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0x0 tasks=512
 #! project=bad  holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=a/coord holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512

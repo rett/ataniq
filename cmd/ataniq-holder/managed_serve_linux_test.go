@@ -47,26 +47,47 @@ func (*fakeReleaser) Release(context.Context, sandboxstart.ReleaseRequest) error
 
 // fakeServer stands in for serve.New's server, whose enrolled folder must be
 // root's: its SetStart applies the wire's start rule, and it serves nothing.
+// Its Serve returns when it is closed and, when the rig set session, also
+// when the session is done, as serve.Server's does; returned is closed then.
 type fakeServer struct {
-	note    func(string)
-	mu      sync.Mutex
-	phase   wire.StartPhase
-	phases  []wire.StartPhase
-	serving chan struct{}
-	stop    chan struct{}
-	once    sync.Once
+	note     func(string)
+	mu       sync.Mutex
+	phase    wire.StartPhase
+	phases   []wire.StartPhase
+	session  <-chan struct{}
+	serving  chan struct{}
+	returned chan struct{}
+	stop     chan struct{}
+	once     sync.Once
 }
 
 func (s *fakeServer) Serve() error {
 	if s.note != nil {
 		s.note("serve")
 	}
+	defer close(s.returned)
 	close(s.serving)
-	<-s.stop
+	s.mu.Lock()
+	done := s.session // nil, which never fires, unless the rig set it
+	s.mu.Unlock()
+	select {
+	case <-s.stop:
+	case <-done:
+	}
 	return nil
 }
 
 func (s *fakeServer) Close() error { s.once.Do(func() { close(s.stop) }); return nil }
+
+// startPhase and startPhases read the phase and the phases taken under the
+// server's lock.
+func (s *fakeServer) startPhase() wire.StartPhase { s.mu.Lock(); defer s.mu.Unlock(); return s.phase }
+
+func (s *fakeServer) startPhases() []wire.StartPhase {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.phases)
+}
 
 func (s *fakeServer) SetStart(st wire.StartStatus) error {
 	s.mu.Lock()
@@ -357,6 +378,11 @@ type srig struct {
 	refusedWait time.Duration
 	start       func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error)
 	waitEnd     func(*sandboxstart.StarterConn) (startwire.End, error)
+	// serveEndsWithSession makes the fake server's Serve also return when
+	// the session is done, as the real one does.
+	serveEndsWithSession bool
+	// listened, when set, wraps the listener the listen seam binds.
+	listened func(net.Listener) net.Listener
 	// recorded
 	mu       sync.Mutex
 	order    []string
@@ -376,7 +402,7 @@ func newSRig(t *testing.T, f *mfix) *srig {
 		_, err := io.ReadAll(s)
 		return startwire.End{}, err
 	}
-	r.srv = &fakeServer{note: r.note, phase: wire.StartWaiting, serving: make(chan struct{}), stop: make(chan struct{})}
+	r.srv = &fakeServer{note: r.note, phase: wire.StartWaiting, serving: make(chan struct{}), returned: make(chan struct{}), stop: make(chan struct{})}
 	r.master, r.slave = openPTY(t)
 	wl, err := f.base.WorkloadName()
 	if err != nil {
@@ -419,6 +445,9 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			ln, err := net.Listen("unix", r.sockPath())
 			if err == nil {
 				ln.(*net.UnixListener).SetUnlinkOnClose(false) // as the hook port's file listener
+				if r.listened != nil {
+					ln = r.listened(ln)
+				}
 			}
 			return ln, err
 		}
@@ -428,6 +457,11 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			r.mu.Lock()
 			r.vcfg, r.vsecret = c, bytes.Clone(c.LaunchAuth.Secret)
 			r.mu.Unlock()
+			if r.serveEndsWithSession {
+				r.srv.mu.Lock()
+				r.srv.session = c.Session.Done()
+				r.srv.mu.Unlock()
+			}
 			return r.srv, nil
 		}
 		m.runHolder = func(ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
@@ -467,6 +501,20 @@ func (r *srig) called(s string) int {
 }
 
 func (r *srig) config() serve.Config { r.mu.Lock(); defer r.mu.Unlock(); return r.vcfg }
+
+// The other recorded fields, each read under the rig's lock as a copy: of the
+// bytes, of the listen calls, of the seam calls' slice (which the recorder only
+// appends to, so the elements it holds never change), and of the pointers the
+// recorders set once.
+func (r *srig) givenSecret() []byte { r.mu.Lock(); defer r.mu.Unlock(); return bytes.Clone(r.vsecret) }
+
+func (r *srig) binds() []listenCall { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.listens) }
+
+func (r *srig) seamCalls() []releaseContext { r.mu.Lock(); defer r.mu.Unlock(); return r.releases }
+
+func (r *srig) ranWith() *sandboxstart.HolderConfig { r.mu.Lock(); defer r.mu.Unlock(); return r.hcfg }
+
+func (r *srig) sessionConfig() *session.Config { r.mu.Lock(); defer r.mu.Unlock(); return r.scfg }
 
 // sockPath names start.sock through the test's descriptor of the hook folder,
 // so that the path's length never matters.
@@ -799,7 +847,7 @@ func managedServeCases(t *testing.T) {
 				r := newSRig(t, f)
 				r.secret = marker
 				if how == "released" {
-					r.start = releaseStart
+					r.start, r.serveEndsWithSession = releaseStart, true
 				}
 				r.serving()
 				if how == "stopped" {
@@ -814,7 +862,7 @@ func managedServeCases(t *testing.T) {
 				r.ended()
 				forms := []string{string(marker[:]), hex.EncodeToString(marker[:]), strings.ToUpper(hex.EncodeToString(marker[:])),
 					base64.StdEncoding.EncodeToString(marker[:]), base64.URLEncoding.EncodeToString(marker[:])}
-				texts := []string{r.stderr(), fmt.Sprintf("%v", r.config()), fmt.Sprintf("%#v", r.config())}
+				texts := []string{r.stderr()}
 				for _, p := range allPaths(t, f.root) {
 					if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
 						b, _ := os.ReadFile(p)
@@ -832,8 +880,159 @@ func managedServeCases(t *testing.T) {
 						}
 					}
 				}
-				if !bytes.Equal(r.vsecret, marker[:]) {
+				if !bytes.Equal(r.givenSecret(), marker[:]) {
 					t.Error("the service was not given the handed secret")
+				}
+			})
+		}
+	})
+
+	// The slice the service was given is the holder's own array: the clone at
+	// New is the handed secret, and from New's return on (at listen and
+	// inside RunHolder, both before the holder's drop) the array is zero.
+	t.Run("SecretClearedBeforeTheStart", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		marker := [32]byte(bytes.Repeat([]byte{0xa5}, 32))
+		r.secret = marker
+		var atListen, atRun []byte
+		tw := f.tweak
+		f.tweak = func(d *deps) {
+			tw(d)
+			listen := d.managed.listen
+			d.managed.listen = func(folder, name string, m hookport.Managed) (net.Listener, error) {
+				atListen = bytes.Clone(r.config().LaunchAuth.Secret)
+				return listen(folder, name, m)
+			}
+		}
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			atRun = bytes.Clone(r.config().LaunchAuth.Secret)
+			return refuseStart(cfg, wire.StartGateSilent)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		if !bytes.Equal(r.givenSecret(), marker[:]) {
+			t.Error("the service was not given the handed secret")
+		}
+		zero := make([]byte, 32)
+		if !bytes.Equal(atListen, zero) {
+			t.Errorf("at listen the holder's secret array is %x", atListen)
+		}
+		if !bytes.Equal(atRun, zero) {
+			t.Errorf("inside RunHolder the holder's secret array is %x", atRun)
+		}
+		if n := r.called("RunHolder"); n != 1 {
+			t.Errorf("RunHolder was called %d times", n)
+		}
+	})
+
+	// A planted entry of state/ after the ready is refused before anything is
+	// written there and before anything is made.
+	t.Run("StateRecheckedBeforeTheEventLog", func(t *testing.T) {
+		for _, c := range []struct{ how, name, data string }{
+			{"a file", "planted", "test bytes\n"},
+			{"an event log", eventlog.FileName, "{\"test\":1}\n"},
+			{"a role lock", managedRoleLock, ""},
+			{"a symbolic link", "planted", ""},
+		} {
+			t.Run(c.how, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				p := filepath.Join(f.stateDir, c.name)
+				r.begin()
+				r.carrier.awaitReady()
+				var err error
+				if c.how == "a symbolic link" {
+					err = os.Symlink("test-target", p)
+				} else {
+					err = os.WriteFile(p, []byte(c.data), 0o600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := launchhandoff.SendHandoff(r.carrier.launcher, &r.secret, r.master); err != nil {
+					t.Fatal(err)
+				}
+				r.endedWith(exitRefuse, codeStateFolder, "the state folder: is not empty")
+				if c.how == "a symbolic link" {
+					if got, err := os.Readlink(p); err != nil || got != "test-target" {
+						t.Errorf("the planted link reads %q, %v", got, err)
+					}
+				} else if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+					t.Errorf("the planted file is %v, %v", fi, err)
+				} else if b, _ := os.ReadFile(p); string(b) != c.data {
+					t.Errorf("the planted file holds %q", b)
+				}
+				if ents, err := os.ReadDir(f.stateDir); err != nil || len(ents) != 1 || ents[0].Name() != c.name {
+					t.Errorf("state/ holds %v, %v", ents, err)
+				}
+				for _, s := range []string{"release", "newServer", "listen", "filter", "RunHolder"} {
+					if r.called(s) != 0 {
+						t.Errorf("%s was called", s)
+					}
+				}
+				if e := r.hookEntries(); len(e) != 0 {
+					t.Errorf("the hook folder holds %v", e)
+				}
+			})
+		}
+	})
+
+	// A start.sock that fails the check after binding is removed when it is a
+	// socket, and any other entry is left.
+	t.Run("StartSockCheckFailureLeavesNoSocket", func(t *testing.T) {
+		for _, how := range []string{"stat fails", "not a socket"} {
+			t.Run(how, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				p := filepath.Join(f.hookDir, hookport.StartSocket)
+				tw := f.tweak
+				f.tweak = func(d *deps) {
+					tw(d)
+					if how == "stat fails" {
+						d.managed.gateStat = func(int, string, *unix.Stat_t) error { return errors.New("the test's stat fails") }
+						return
+					}
+					listen := d.managed.listen
+					d.managed.listen = func(folder, name string, m hookport.Managed) (net.Listener, error) {
+						ln, err := listen(folder, name, m)
+						if err == nil {
+							if err := os.Remove(p); err != nil {
+								t.Error(err)
+							}
+							if err := os.WriteFile(p, []byte("test"), 0o600); err != nil {
+								t.Error(err)
+							}
+						}
+						return ln, err
+					}
+				}
+				r.begin()
+				r.handoff()
+				r.endedWith(exitRefuse, codeManagedSetup, "start.sock is not the socket the holder bound; nothing was started")
+				if how == "stat fails" {
+					if e := r.hookEntries(); len(e) != 0 {
+						t.Errorf("the hook folder holds %v", e)
+					}
+				} else if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() || len(r.hookEntries()) != 1 {
+					t.Errorf("start.sock is %v, %v; the hook folder holds %v", fi, err, r.hookEntries())
+				} else if b, _ := os.ReadFile(p); string(b) != "test" {
+					t.Errorf("start.sock holds %q", b)
+				}
+				for _, s := range []string{"canary", "filter", "serve", "RunHolder"} {
+					if r.called(s) != 0 {
+						t.Errorf("%s was called", s)
+					}
 				}
 			})
 		}
@@ -887,8 +1086,8 @@ func managedServeCases(t *testing.T) {
 				r.closedWithNoByte()
 				r.signal(syscall.SIGTERM)
 				r.endedWith(exitRefuse, codeStartRefused, "stopped")
-				if r.called("RunHolder") != 0 || r.srv.phase != wire.StartWaiting {
-					t.Errorf("RunHolder called %d times, phase %s", r.called("RunHolder"), r.srv.phase)
+				if p := r.srv.startPhase(); r.called("RunHolder") != 0 || p != wire.StartWaiting {
+					t.Errorf("RunHolder called %d times, phase %s", r.called("RunHolder"), p)
 				}
 			})
 		}
@@ -1016,10 +1215,11 @@ func managedServeCases(t *testing.T) {
 			t.Errorf("while serving the hook folder holds %v", e)
 		}
 		r.stopped()
-		if len(r.listens) != 1 || r.listens[0].folder != f.hookDir || r.listens[0].name != hookport.StartSocket {
-			t.Fatalf("listen calls %+v", r.listens)
+		listens := r.binds()
+		if len(listens) != 1 || listens[0].folder != f.hookDir || listens[0].name != hookport.StartSocket {
+			t.Fatalf("listen calls %+v", listens)
 		}
-		m := r.listens[0].m
+		m := listens[0].m
 		if m.Validate() != nil || m.UID != testWorkloadUID || m.GID != testWorkloadGID || m.Unit != r.peers.cgroup {
 			t.Errorf("listen was given %+v", m)
 		}
@@ -1032,21 +1232,21 @@ func managedServeCases(t *testing.T) {
 		}
 		r := newSRig(t, f)
 		r.serving()
-		c := r.config()
+		c, secret := r.config(), r.givenSecret()
 		want := wire.LaunchBinding{
 			Role: f.base.Role, Home: f.base.Key.Home, BindingID: f.base.Holder.BindingID,
 			Holder: wire.LaunchHolder{Authority: f.base.Holder.Authority, Store: f.base.Holder.Store, Incarnation: f.base.Holder.Incarnation},
 			Epoch:  f.base.RoleEpoch, Intent: f.base.LaunchIntent,
 		}
 		if c.Enrolled == nil || c.Enrolled.LaunchDir != f.dir || c.Dir != "" || c.DaemonLock != "" || c.LaunchAuth == nil ||
-			c.LaunchAuth.Binding != want || want.Validate() != nil || !bytes.Equal(r.vsecret, r.secret[:]) ||
+			c.LaunchAuth.Binding != want || want.Validate() != nil || !bytes.Equal(secret, r.secret[:]) ||
 			c.DaemonProven == nil || c.StatusServed == nil || c.Lead != f.base.Role || c.Epoch != f.base.RoleEpoch {
 			t.Errorf("the service's config is %+v", c)
 		}
 		// The real service: with the handed secret it gets past the
 		// authentication's checks to the enrolled folder (root's, which the
 		// test's is not); without LaunchAuth it refuses before anything.
-		auth := serve.LaunchAuth{Binding: c.LaunchAuth.Binding, Secret: r.vsecret}
+		auth := serve.LaunchAuth{Binding: c.LaunchAuth.Binding, Secret: secret}
 		c.LaunchAuth = &auth
 		if _, err := serve.New(c); err == nil || strings.Contains(err.Error(), "LaunchAuth") {
 			t.Errorf("serve.New refused the launch's authentication: %v", err)
@@ -1099,8 +1299,8 @@ func managedServeCases(t *testing.T) {
 		r.serving()
 		r.open(serve.ProvenAgreement)
 		r.endedWith(exitRefuse, codeStartRefused, "daemon-silent")
-		if want := append(slices.Clone(phases), wire.StartRefused); !slices.Equal(r.srv.phases, want) {
-			t.Errorf("the server saw %v, want %v", r.srv.phases, want)
+		if want := append(slices.Clone(phases), wire.StartRefused); !slices.Equal(r.srv.startPhases(), want) {
+			t.Errorf("the server saw %v, want %v", r.srv.startPhases(), want)
 		}
 		var states []string
 		for _, e := range r.events() {
@@ -1120,7 +1320,7 @@ func managedServeCases(t *testing.T) {
 		}
 		r := newSRig(t, f)
 		r.serving()
-		if s := r.scfg; s == nil || s.AdoptedMaster == nil || len(s.Argv) != 0 || len(s.Env) != 0 || s.Dir != "" ||
+		if s := r.sessionConfig(); s == nil || s.AdoptedMaster == nil || len(s.Argv) != 0 || len(s.Env) != 0 || s.Dir != "" ||
 			s.Cols != managedCols || s.Rows != managedRows || s.Role != f.base.Role {
 			t.Errorf("the session's config is %+v", s)
 		}
@@ -1160,7 +1360,7 @@ func managedServeCases(t *testing.T) {
 	})
 
 	t.Run("RefusedStartIsServedThenEnds", func(t *testing.T) {
-		for _, how := range []string{"served", "timed out", "stopped"} {
+		for _, how := range []string{"served", "timed out", "stopped", "service ended", "terminal ended"} {
 			t.Run(how, func(t *testing.T) {
 				f := newMFix(t)
 				if f.underTag(f.lineArgs()...) {
@@ -1185,6 +1385,12 @@ func managedServeCases(t *testing.T) {
 					r.config().StatusServed(wire.StartRefused)
 				case "stopped":
 					r.signal(syscall.SIGTERM)
+				case "service ended":
+					r.stillServing()
+					r.srv.Close()
+				case "terminal ended":
+					r.stillServing()
+					r.slave.Close()
 				}
 				r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
 			})
@@ -1197,7 +1403,7 @@ func managedServeCases(t *testing.T) {
 			return
 		}
 		r := newSRig(t, f)
-		r.start = releaseStart
+		r.start, r.serveEndsWithSession = releaseStart, true
 		ended := make(chan struct{})
 		r.waitEnd = func(s *sandboxstart.StarterConn) (startwire.End, error) {
 			defer close(ended)
@@ -1220,6 +1426,107 @@ func managedServeCases(t *testing.T) {
 		}
 	})
 
+	// The real service ends when the session does, so a terminal that ended
+	// before the holder waits after the release has also ended the service:
+	// both ends are there at once, and the terminal's wins (exit 0), never
+	// serve-ended. The fake RunHolder returns the release only once the
+	// session is done and the fake Serve has returned.
+	t.Run("ReleasedTerminalEndIsNotServeEnded", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serveEndsWithSession = true
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			r.slave.Close()
+			<-r.config().Session.Done()
+			<-r.srv.returned
+			return releaseStart(r, ctx, cfg)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitOK, "", "")
+	})
+
+	// A released start whose service ends by itself is a refusal, never 0,
+	// and the holder still closes the starter's connection and the session.
+	t.Run("ReleasedServiceEndIsRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.start, r.serveEndsWithSession = releaseStart, true
+		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		starter := <-r.started
+		r.stillServing()
+		r.srv.Close()
+		r.endedWith(exitRefuse, codeServeEnded, "the attach and control service ended by itself after the release")
+		if _, err := starter.Write([]byte{1}); err == nil {
+			t.Error("the starter's connection is still open")
+		}
+		select {
+		case <-r.config().Session.Done():
+		default:
+			t.Error("the session is not done")
+		}
+	})
+
+	// After a release the holder closes the service, then the starter's
+	// connection, then the link, then the session: the connection's Close and
+	// the link's listener's Close each record, at their first call, what was
+	// closed then. The fake RunHolder leaves the link open (the real one
+	// closes it before the release), so that the holder's own close is seen.
+	t.Run("ReleasedClosesInOrder", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serveEndsWithSession = true
+		var seen []string
+		mark := func(what string) {
+			s, d := isClosed(r.srv.stop), isClosed(r.config().Session.Done())
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			for _, w := range seen {
+				if strings.HasPrefix(w, what+":") {
+					return
+				}
+			}
+			seen = append(seen, fmt.Sprintf("%s: service closed %v, session done %v", what, s, d))
+		}
+		r.listened = func(ln net.Listener) net.Listener { return markListener{ln, func() { mark("link") }} }
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			cfg.Link = keepLink{cfg.Link}
+			hs, err := releaseStart(r, ctx, cfg)
+			if hs.Starter != nil {
+				hs.Starter.LinkConn = orderConn{pipeConn: hs.Starter.LinkConn.(pipeConn), closed: func() { mark("starter") }}
+			}
+			return hs, err
+		}
+		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		<-r.started
+		r.stillServing()
+		r.signal(syscall.SIGTERM)
+		r.endedWith(exitOK, "", "")
+		r.mu.Lock()
+		got := slices.Clone(seen)
+		r.mu.Unlock()
+		want := []string{"starter: service closed true, session done false", "link: service closed true, session done false"}
+		if !slices.Equal(got, want) {
+			t.Errorf("the closes were %q, want %q", got, want)
+		}
+		if !isClosed(r.config().Session.Done()) {
+			t.Error("the session is not done after the end")
+		}
+	})
+
 	t.Run("ReleaseSeamGetsTheLaunch", func(t *testing.T) {
 		f := newMFix(t)
 		if f.underTag(f.lineArgs()...) {
@@ -1234,7 +1541,7 @@ func managedServeCases(t *testing.T) {
 			return old(rc)
 		}
 		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
-			rc := r.releases[0]
+			rc := r.seamCalls()[0]
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
 			if rc.JudgedServed(cancelled) == nil {
@@ -1249,10 +1556,11 @@ func managedServeCases(t *testing.T) {
 		r.serving()
 		r.open(serve.ProvenAgreement)
 		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
-		if len(r.releases) != 1 || !stateBefore {
-			t.Fatalf("the seam was called %d times, after the state file: %v", len(r.releases), stateBefore)
+		releases := r.seamCalls()
+		if len(releases) != 1 || !stateBefore {
+			t.Fatalf("the seam was called %d times, after the state file: %v", len(releases), stateBefore)
 		}
-		rc, h := r.releases[0], r.hcfg
+		rc, h := releases[0], r.ranWith()
 		if rc.Record.Role != f.base.Role || rc.Record.HolderUnit != f.base.Unit.Name || rc.Activation.Digest != f.digest ||
 			rc.HostRoot != f.root || rc.Log == nil || rc.Load == nil {
 			t.Errorf("the seam was given %+v", rc)
@@ -1282,6 +1590,38 @@ type pipeConn struct{ net.Conn }
 
 func (pipeConn) Admit() error      { return nil }
 func (pipeConn) CloseWrite() error { return nil }
+
+// orderConn is a starter's connection whose Close first calls closed.
+type orderConn struct {
+	pipeConn
+	closed func()
+}
+
+func (c orderConn) Close() error { c.closed(); return c.pipeConn.Close() }
+
+// markListener is a listener whose Close first calls closed.
+type markListener struct {
+	net.Listener
+	closed func()
+}
+
+func (l markListener) Close() error { l.closed(); return l.Listener.Close() }
+
+// keepLink is a fake RunHolder's view of the link whose Close does nothing,
+// so that the link stays open for the holder to close.
+type keepLink struct{ sandboxstart.StartLink }
+
+func (keepLink) Close() error { return nil }
+
+// isClosed says c is closed, without waiting.
+func isClosed[T any](c <-chan T) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
 
 // inputsRuntime is the runtime and its version that root's inputs file at p
 // names.

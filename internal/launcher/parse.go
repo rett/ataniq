@@ -251,7 +251,9 @@ func parseProject(l string, lay hostlayout.Layout) (*projectConf, error) {
 		val[i] = v
 	}
 	p := &projectConf{Name: val[0], Workspace: val[3]}
-	if _, err := unitid.ClassifyRole(p.Name + "/lead"); err != nil {
+	// A lead's role only, as the holder's reader: "a/coord" + "/lead" is a
+	// coordinator's role, not a project's lead.
+	if k, err := unitid.ClassifyRole(p.Name + "/lead"); err != nil || k != unitid.RoleLead {
 		return nil, errors.New("the project name is not a project name")
 	}
 	var nHolder, nWorkload int

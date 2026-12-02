@@ -445,9 +445,18 @@ launcher's carrier (after a ptrace floor of 2 or more is read, `launch-handoff`
 otherwise), the state file and event log in `state/`, the session over the
 handed terminal, the attach and control service that requires the daemon's
 proof under that secret, and `start.sock` in the hook folder, which accepts
-nothing before the daemon is proven. A failure there is `managed-setup`, and a
-start the sequence refused ends as `start-refused` with its reason. Not in this
-version: the release descriptor and the go.
+nothing before the daemon is proven. After the handoff, just before it opens
+its event log, the holder checks again that `state/` is still empty
+(`state-folder`). A `start.sock` that fails the holder's check after binding is
+removed when it is a socket. A failure there is `managed-setup`, and a start
+the sequence refused ends as `start-refused` with its reason, served until its
+refused phase was served, 30 seconds passed, a stop signal came, or the service
+or the terminal ended. A released start ends with exit 0 when its terminal
+ends or a stop signal comes (a service that ended with the terminal is the
+terminal's end), and with `serve-ended`, exit 2, when its attach and control
+service ended by itself; either way the holder then closes the service, then
+the starter's connection, then the session. Not in this version:
+the release descriptor and the go.
 
 ### In a dev launch build
 
