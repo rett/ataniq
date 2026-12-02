@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -143,6 +144,131 @@ func TestReleaseFrame(t *testing.T) {
 			if r := refusalOf(t, err); r.Field != "release frame" || f != nil {
 				t.Errorf("line %s: field %q frame %q", name, r.Field, f)
 			}
+		}
+	})
+}
+
+func TestReleaseBinding(t *testing.T) {
+	intent := strings.Repeat("0f", 16)
+	digest := strings.Repeat("ab", 32)
+	line := []byte(ReportPrefix + `{"version":2,"digest":"` + digest + `","results":[]}` + "\n")
+	b := ReleaseBinding{RoleEpoch: 7, Intent: intent, Digest: digest}
+
+	t.Run("ArgRoundTrip", func(t *testing.T) {
+		for _, e := range []uint64{1, 7, 10, 1<<63 + 5, ^uint64(0)} {
+			in := ReleaseBinding{RoleEpoch: e, Intent: intent, Digest: digest}
+			arg, err := in.Arg()
+			if err != nil {
+				t.Fatalf("epoch %d: %v", e, err)
+			}
+			if want := strconv.FormatUint(e, 10) + ":" + intent + ":" + digest; arg != want {
+				t.Fatalf("Arg %q, want %q", arg, want)
+			}
+			back, err := ParseReleaseBinding(arg)
+			if err != nil || back != in {
+				t.Fatalf("parse %q: %+v %v", arg, back, err)
+			}
+			again, err := back.Arg()
+			if err != nil || again != arg {
+				t.Fatalf("Arg of the parse %q, want %q (%v)", again, arg, err)
+			}
+		}
+	})
+
+	t.Run("ArgRefusals", func(t *testing.T) {
+		for name, bad := range map[string]ReleaseBinding{
+			"epoch 0":        {RoleEpoch: 0, Intent: intent, Digest: digest},
+			"upper intent":   {RoleEpoch: 1, Intent: strings.ToUpper(intent), Digest: digest},
+			"short intent":   {RoleEpoch: 1, Intent: intent[:31], Digest: digest},
+			"short digest":   {RoleEpoch: 1, Intent: intent, Digest: digest[:63]},
+			"not hex digest": {RoleEpoch: 1, Intent: intent, Digest: strings.Repeat("g", 64)},
+		} {
+			if arg, err := bad.Arg(); refusalOf(t, err).Field != "release binding" || arg != "" {
+				t.Errorf("%s: Arg gave %q", name, arg)
+			}
+		}
+		for name, s := range map[string]string{
+			"epoch 0":      "0:" + intent + ":" + digest,
+			"leading zero": "01:" + intent + ":" + digest,
+			"sign":         "+1:" + intent + ":" + digest,
+			"21 digits":    "100000000000000000000:" + intent + ":" + digest,
+			"overflow":     "18446744073709551616:" + intent + ":" + digest,
+			"upper intent": "1:" + strings.ToUpper(intent) + ":" + digest,
+			"short intent": "1:" + intent[:30] + ":" + digest,
+			"short digest": "1:" + intent + ":" + digest[:62],
+			"two fields":   "1:" + intent,
+			"four fields":  "1:" + intent + ":" + digest + ":x",
+			"a space":      "1 :" + intent + ":" + digest,
+			"empty":        "",
+			"other sep":    "1;" + intent + ":" + digest,
+		} {
+			got, err := ParseReleaseBinding(s)
+			if r := refusalOf(t, err); r.Field != "release binding" || got != (ReleaseBinding{}) {
+				t.Errorf("%s: field %q, got %+v", name, r.Field, got)
+			}
+		}
+	})
+
+	t.Run("BoundFrameGolden", func(t *testing.T) {
+		sum := sha256.Sum256(line)
+		want := "ATANIQ-PROBE-RELEASE v2 epoch=7 intent=" + intent + " spec=" + digest + " report=" + hex.EncodeToString(sum[:]) + "\n"
+		got, err := BoundReleaseFrame(b, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("frame %q, want %q", got, want)
+		}
+		if ReleaseVersionBound != 2 || !bytes.HasPrefix(got, []byte(ReleasePrefix+"v2 ")) {
+			t.Errorf("frame %q is not version 2", got)
+		}
+		max := b
+		max.RoleEpoch = ^uint64(0)
+		long, err := BoundReleaseFrame(max, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(long) != MaxBoundReleaseFrameBytes || MaxBoundReleaseFrameBytes != 233 {
+			t.Errorf("the frame of the largest epoch is %d bytes, want %d (233)", len(long), MaxBoundReleaseFrameBytes)
+		}
+		f0, err0 := BoundReleaseFrame(ReleaseBinding{Intent: intent, Digest: digest}, line)
+		f1, err1 := BoundReleaseFrame(b, bytes.TrimSuffix(line, []byte("\n")))
+		if refusalOf(t, err0).Field != "release binding" || refusalOf(t, err1).Field != "release frame" || f0 != nil || f1 != nil {
+			t.Errorf("an epoch of 0 or a line without its newline gave a frame: %q %q", f0, f1)
+		}
+	})
+
+	t.Run("BoundFrameBindsEveryMember", func(t *testing.T) {
+		base, err := BoundReleaseFrame(b, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := bytes.Clone(line)
+		changed[len(ReportPrefix)+3] ^= 0x01
+		others := map[string]func() ([]byte, error){
+			"epoch":  func() ([]byte, error) { o := b; o.RoleEpoch = 8; return BoundReleaseFrame(o, line) },
+			"intent": func() ([]byte, error) { o := b; o.Intent = strings.Repeat("1e", 16); return BoundReleaseFrame(o, line) },
+			"digest": func() ([]byte, error) { o := b; o.Digest = strings.Repeat("cd", 32); return BoundReleaseFrame(o, line) },
+			"report": func() ([]byte, error) { return BoundReleaseFrame(b, changed) },
+		}
+		for name, f := range others {
+			got, err := f()
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if bytes.Equal(got, base) {
+				t.Errorf("another %s gives the same frame", name)
+			}
+		}
+	})
+
+	t.Run("VersionOneUnchanged", func(t *testing.T) {
+		got, err := ReleaseFrame(digest, line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 166 || ReleaseFrameBytes != 166 || !bytes.HasPrefix(got, []byte("ATANIQ-PROBE-RELEASE v1 ")) {
+			t.Errorf("version 1 frame %q (%d bytes)", got, len(got))
 		}
 	})
 }

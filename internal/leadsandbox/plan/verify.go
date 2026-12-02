@@ -48,6 +48,7 @@ const (
 	ProbNotes        ProblemKind = "notes"            // the notes are not the exact set the inputs and options give
 	ProbTerminal     ProblemKind = "terminal"         // SetControllingTerminal is true
 	ProbSize         ProblemKind = "size"             // the command line is above the cap
+	ProbGate         ProblemKind = "gate"             // the gate: Plan.Gate, --connect, the probe's release options, the gate note
 )
 
 // Problem is one thing wrong with a plan. Detail says what is wrong with
@@ -222,6 +223,12 @@ func Verify(p *Plan, in profile.Inputs, opt Options) []Problem {
 		v.add(ProbShape, "there is no plan")
 		return v.out
 	}
+	// Before the options are checked: a plan with a gate under options without
+	// one, or the other way round, is a problem of the gate whatever else the
+	// options say.
+	if !sameGate(p.Gate, opt.Gate) {
+		v.add(ProbGate, "the plan's gate (present: %v) is not the options' gate (present: %v)", p.Gate != nil, opt.Gate != nil)
+	}
 	workDir, err := opt.check(in, f)
 	if err != nil {
 		v.add(ProbOptions, "%s", err)
@@ -230,7 +237,8 @@ func Verify(p *Plan, in profile.Inputs, opt Options) []Problem {
 	v.shape(p)
 	v.pasta(p, opt)
 	v.passFDs(p, in, opt, f)
-	v.inner(p, opt)
+	v.gate(p, opt)
+	v.inner(p, opt, f.digest)
 	v.size(p)
 	if bad := forbiddenIn(p.Argv); bad != "" {
 		v.add(ProbForbidden, "%s appears in the command line", bad)
@@ -317,6 +325,9 @@ func (v *verifier) passFDs(p *Plan, in profile.Inputs, opt Options, f *facts) {
 				v.add(ProbSeccomp, "the plan lists a seccomp descriptor and the inputs name no seccomp file")
 			}
 		case PurposeReport:
+			if opt.Gate != nil {
+				v.add(ProbGate, "Files lists a report descriptor and the plan has a gate, which carries no report path")
+			}
 		default:
 			v.add(ProbPassFDs, "Files lists a descriptor for a purpose nothing asks for")
 		}
@@ -334,7 +345,7 @@ func (v *verifier) passFDs(p *Plan, in profile.Inputs, opt Options, f *facts) {
 			}
 		}
 	}
-	if i := firstDiff(p.PassFDs, passFDs(in.ProbeBinary, want, walks)); i >= 0 {
+	if i := firstDiff(p.PassFDs, passFDs(in.ProbeBinary, want, walks, opt.Gate)); i >= 0 {
 		v.add(ProbPassFDs, "the pass-through step differs from the one the inputs and options give (first difference at element %d)", i)
 	}
 }
@@ -349,19 +360,80 @@ func firstDiff(a, b []string) int {
 	return -1
 }
 
+// sameGate says two gates are both absent, or both present and equal.
+func sameGate(a, b *Gate) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// gate checks the pass-through step's part of the gate, apart from the code
+// that writes it: with a gate in the options, exactly one --connect, with the
+// operands the gate gives, right before the step's final "--", and no --write;
+// without one, no --connect. It also requires the gate note of a gate plan.
+func (v *verifier) gate(p *Plan, opt Options) {
+	step := p.PassFDs
+	count, at := 0, -1
+	writes := 0
+	for i, a := range step {
+		switch a {
+		case PassFDsConnect:
+			count++
+			at = i
+		case PassFDsWrite:
+			writes++
+		}
+	}
+	g := opt.Gate
+	if g == nil {
+		if count > 0 {
+			v.add(ProbGate, "the pass-through step has %s %d times and the options give no gate", PassFDsConnect, count)
+		}
+		return
+	}
+	if writes > 0 {
+		v.add(ProbGate, "the pass-through step opens %d files with %s and a plan with a gate carries no report path", writes, PassFDsWrite)
+	}
+	switch {
+	case count != 1:
+		v.add(ProbGate, "the pass-through step has %s %d times, not once", PassFDsConnect, count)
+	case at != len(step)-5 || step[len(step)-1] != "--":
+		v.add(ProbGate, "%s is not the last option of the pass-through step, right before its final --", PassFDsConnect)
+	case !equal(step[at+1:at+4], g.connectArgs()):
+		v.add(ProbGate, "the operands of %s are not the descriptors, the identity and the path of the gate of the options", PassFDsConnect)
+	}
+	has := false
+	for _, n := range p.Notes {
+		has = has || n == NoteGate
+	}
+	if !has {
+		v.add(ProbGate, "the plan has a gate and not the gate note")
+	}
+}
+
 // inner checks the probe command line against the options: the fixed head
-// (the probe, --spec and the spec file, --report-fd with its number, --) and
-// the agent argv.
-func (v *verifier) inner(p *Plan, opt Options) {
+// (the probe, --spec and the spec file, --report-fd with its number, and with
+// a gate --release-fd with its number and --release-expect with the binding,
+// then --) and the agent argv.
+func (v *verifier) inner(p *Plan, opt Options, digest string) {
 	i := p.Inner
-	want := probeCommand(opt)
+	want := probeCommand(opt, digest)
 	head := len(want) - len(opt.AgentArgv)
 	if len(i) < head {
-		v.add(ProbInner, "the probe command line is shorter than its fixed head of %d elements", head)
+		kind := ProbInner
+		if opt.Gate != nil {
+			kind = ProbGate
+		}
+		v.add(kind, "the probe command line is shorter than its fixed head of %d elements", head)
 		return
 	}
 	for n := 0; n < head; n++ {
 		if i[n] == want[n] {
+			continue
+		}
+		if opt.Gate != nil && n >= 3 && n < head-1 {
+			v.add(ProbGate, "element %d of the probe command line is not the gate's: its report and release descriptors and the binding it expects (%s, %s, %s)", n, ProbeReportFD, ProbeReleaseFD, ProbeReleaseExpect)
 			continue
 		}
 		if n == 3 || n == 4 {
@@ -555,6 +627,9 @@ func (v *verifier) bindFDs(in profile.Inputs, opt Options, mounts []mount, walks
 	other := map[int]string{opt.ReportFD: "report"}
 	if in.SeccompEnabled() {
 		other[opt.SeccompFD] = "seccomp"
+	}
+	if g := opt.Gate; g != nil {
+		other[g.ReportFD], other[g.ReleaseFD] = "gate report", "gate release"
 	}
 	byFD := map[int]*stepWalk{}
 	twice := map[int]bool{}

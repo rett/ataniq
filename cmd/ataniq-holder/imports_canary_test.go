@@ -34,6 +34,10 @@ var canaryRepoDeps = []string{
 	"ataniq/internal/leadholder/hookport",
 	"ataniq/internal/agentsession/hookwire",
 	"ataniq/internal/sandboxfilter",
+	// The start sequence's managed files read root's provisioning file.
+	"ataniq/internal/managedprovision",
+	// The start sequence's managed files speak the starter's frames.
+	"ataniq/internal/leadsandbox/startwire",
 }
 
 // guardRepoDeps combines the scratch dependencies with the additions for canary mode.

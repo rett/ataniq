@@ -1,0 +1,149 @@
+//go:build linux
+
+package sandboxstart
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+
+	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/managedprovision"
+	"ataniq/internal/unitid"
+)
+
+// ErrManagedInputs is wrapped by every refusal of JudgeManaged. Its text names
+// the member that was refused and never a value or a path of the file: the
+// file is root's, but the words of a refusal travel further than the file.
+var ErrManagedInputs = errors.New("sandboxstart: managed inputs refused")
+
+// ManagedInputs are root's managed inputs file of one lead, judged: the inner
+// inputs as the sequence reads them, with the launch values the holder fills on
+// a scratch start filled from the file and the tuple, and the file's exact
+// bytes and their SHA-256 (start.inputs_sha256).
+type ManagedInputs struct {
+	Inputs        Inputs
+	Raw           []byte
+	SHA256        string
+	Workspace     string
+	AgentHostPath string
+	AgentSHA256   string
+}
+
+func managedErr(member, reason string) error {
+	return fmt.Errorf("%w: %s: %s", ErrManagedInputs, member, reason)
+}
+
+// JudgeManaged judges the managed inputs m, read from the exact bytes raw by
+// managedprovision.Read, for the launch t. It reads no file. In order: the
+// tuple is a lead's; the inner inputs decode strictly; the inner canary is
+// false; the inner project and layout role are the outer ones, which are the
+// tuple's <project>/<layout_role>; the identity is root's and no owner user is
+// named (the owner identity takes the caller's ids, which differ across the
+// UID line, so the two plans of a managed start could not agree); the state
+// root is <workspace>/state and the runtime root <workspace>/run; every
+// executable lies outside the workspace; sources.agent_install and
+// agent.host_path lie outside the workspace (the holder hashes the agent and
+// cannot see the workspace); agent.host_path lies below
+// sources.agent_install and agent.argv[0] is its image under the agent-install
+// bind (the file that is hashed is the file that runs); the agent's
+// environment passes the profile's name rule. It fills the agent's command
+// line and environment, the pinned digest (profile_digest) and the authority
+// tag, the first 16 hex digits of the tuple's authority. Every refusal wraps
+// ErrManagedInputs and names the member.
+func JudgeManaged(m managedprovision.Managed, raw []byte, t unitid.Tuple) (ManagedInputs, error) {
+	if t.Validate() != nil {
+		return ManagedInputs{}, managedErr("launch", "the tuple is not a valid launch tuple")
+	}
+	if k, err := unitid.ClassifyRole(t.Role); err != nil || k != unitid.RoleLead {
+		return ManagedInputs{}, managedErr("launch", "the role is not a project's lead (stage 1 starts leads only)")
+	}
+	mi, err := judgeManaged(m, raw, t.Role)
+	if err != nil {
+		return ManagedInputs{}, err
+	}
+	tag, err := profile.ShortAuthorityTag(t.Authority)
+	if err != nil {
+		return ManagedInputs{}, managedErr("launch", "the authority gives no tag")
+	}
+	mi.Inputs.AuthorityTag = tag
+	return mi, nil
+}
+
+// judgeManaged is JudgeManaged for a role given as its key, <project>/lead: the
+// prepare mode has no tuple, so the epoch and the intent are not judged there.
+func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedInputs, error) {
+	in, err := parseInputs(m.Inputs)
+	if err != nil {
+		return ManagedInputs{}, managedErr("inputs", "the inner inputs do not decode as the sequence's inputs")
+	}
+	ws := m.Workspace
+	within := func(p string) bool { return p == ws || below(p, ws) }
+	switch {
+	case in.Canary:
+		return ManagedInputs{}, managedErr("inputs.canary", "is true; a managed start is never a canary")
+	case in.Project != m.Project:
+		return ManagedInputs{}, managedErr("inputs.project", "is not the file's project")
+	case in.LayoutRole != m.LayoutRole:
+		return ManagedInputs{}, managedErr("inputs.layout_role", "is not the file's layout role")
+	case m.Project+"/"+m.LayoutRole != role:
+		return ManagedInputs{}, managedErr("project", "the file's key is not the launch's role")
+	case in.Identity != "" && in.Identity != string(profile.IdentityRoot):
+		return ManagedInputs{}, managedErr("inputs.identity", "is not root; the owner identity takes the caller's ids, which differ on the two sides")
+	case in.OwnerUser != "":
+		return ManagedInputs{}, managedErr("inputs.owner_user", "is given")
+	case in.StateRoot != path.Join(ws, "state"):
+		return ManagedInputs{}, managedErr("inputs.state_root", "is not the workspace's state folder")
+	case in.RuntimeRoot != path.Join(ws, "run"):
+		return ManagedInputs{}, managedErr("inputs.runtime_root", "is not the workspace's run folder")
+	}
+	for _, e := range []struct{ member, p string }{
+		{"inputs.executables.pasta", in.Executables.Pasta}, {"inputs.executables.bwrap", in.Executables.Bwrap}, {"inputs.executables.probe", in.Executables.Probe},
+	} {
+		if profile.CheckPath(e.member, e.p) != nil || within(e.p) {
+			return ManagedInputs{}, managedErr(e.member, "is not an absolute, clean path outside the workspace")
+		}
+	}
+	// The holder hashes the agent and cannot see the workspace, and the
+	// workload user can write there: an agent in it would run unhashed.
+	a := m.Agent
+	install := in.Sources.AgentInstall
+	if within(install) {
+		return ManagedInputs{}, managedErr("sources.agent_install", "lies in the workspace, where the holder cannot hash the agent")
+	}
+	if within(a.HostPath) {
+		return ManagedInputs{}, managedErr("agent.host_path", "lies in the workspace, where the holder cannot hash the agent")
+	}
+	if !below(a.HostPath, install) {
+		return ManagedInputs{}, managedErr("agent.host_path", "does not lie below sources.agent_install")
+	}
+	if len(a.Argv) == 0 || a.Argv[0] != profile.AgentInside+strings.TrimPrefix(a.HostPath, install) {
+		return ManagedInputs{}, managedErr("agent.argv", "its first entry is not the inside image of agent.host_path under the agent-install bind")
+	}
+	env := AgentEnvOf(a.Env)
+	for _, e := range env {
+		if profile.CheckEnvName(e.Name) != nil {
+			return ManagedInputs{}, managedErr("agent.env", "names a variable the profile refuses")
+		}
+	}
+	in.AgentArgv = append([]string(nil), a.Argv...)
+	in.AgentEnv = env
+	in.ExpectedDigest = m.ProfileDigest
+	in.NoLeadHasRun, in.PreviousInstanceStopped = false, false
+	// The profile's own check of the environment (reserved and repeated
+	// names) and of every other value, as a scratch start's validate step
+	// makes it. It reads no file; the ids do not count for the root identity.
+	if _, err := in.checkedProfileInputs(0, 0); err != nil {
+		member := "inputs"
+		var r *profile.Refusal
+		if errors.As(err, &r) && strings.HasPrefix(r.Field, "environment") {
+			member = "agent.env"
+		}
+		return ManagedInputs{}, managedErr(member, "the profile refuses the inputs")
+	}
+	return ManagedInputs{
+		Inputs: in, Raw: append([]byte(nil), raw...), SHA256: managedprovision.Digest(raw),
+		Workspace: ws, AgentHostPath: a.HostPath, AgentSHA256: a.SHA256,
+	}, nil
+}
