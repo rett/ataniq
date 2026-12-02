@@ -32,6 +32,10 @@ import (
 // to 11 and 14 of the sequence) and is the launcher that sequence asks for at
 // steps 12 and 13.
 //
+// The prepare mode is root's provisioning step run as the workload user: it
+// checks who it is and hands its facts to sandboxstart.PrepareWorkspace
+// (steps P4 to P8).
+//
 // This file is the one file of the command that may import sockpin, startwire
 // and sandboxstart together. It reads no environment variable and takes no
 // path from a layout or from the holder: the hook folder and the path of
@@ -58,6 +62,8 @@ const (
 
 	// stepNoExit is the step named for an "exited" result without a status.
 	stepNoExit = "no-exit"
+
+	prepareDone = "managed-prepare: done: the folders and mount points are made and checked; the stamp is root's"
 )
 
 // peerFacts is what the kernel says of the listener of a connection: its user
@@ -119,6 +125,7 @@ type managedDeps struct {
 	host      func() sandboxstart.WorkloadHost
 
 	runWorkload func(ctx context.Context, cfg sandboxstart.WorkloadConfig) sandboxstart.WorkloadResult
+	prepare     func(cfg sandboxstart.PrepareConfig) (string, error)
 
 	startProcess    func(path string, argv []string, attr *os.ProcAttr) (childProc, error)
 	releaseTerminal func() error
@@ -144,6 +151,7 @@ func hostManagedDeps() managedDeps {
 		ruleOwner:       0,
 		host:            sandboxstart.NewWorkloadHost,
 		runWorkload:     sandboxstart.RunWorkload,
+		prepare:         sandboxstart.PrepareWorkspace,
 		startProcess:    hostStartProcess,
 		releaseTerminal: hostReleaseTerminal,
 		childEnv:        func() []string { return []string{} },
@@ -685,4 +693,73 @@ func (c *managedChild) Close() error {
 		close(c.done)
 	})
 	return nil
+}
+
+// -------------------------------------------------------------------------
+// The prepare mode.
+
+// runManagedPrepare is the prepare mode, steps P1 to P3 and P9 of N7 2.4:
+// root's provisioning step run once as the workload user. It checks its
+// arguments, makes itself not dumpable, refuses root and a one-use unit of a
+// launch, and hands its facts to sandboxstart.PrepareWorkspace (steps P4 to
+// P8). It writes no stamp, runs no git, starts no process and writes nothing
+// to standard output. Success is exit 0 with one line; every refusal is exit
+// 98 with one line that starts with a code of the end list.
+func runManagedPrepare(args []string, stderr io.Writer, d managedDeps) int {
+	a, err := parseManagedPrepare(args)
+	if err != nil {
+		return fail(stderr, exitSetup, "usage: managed-prepare: %v", err)
+	}
+	denied := func(code, format string, args ...any) int {
+		return fail(stderr, exitSetup, "managed-prepare: %s: %s", code, fmt.Sprintf(format, args...))
+	}
+	if err := d.setNotDumpable(); err != nil {
+		return denied(startwire.CodeCheckFailed, "cannot make the process not dumpable: %v", errno(err))
+	}
+	if err := d.closeAbove2(); err != nil {
+		return denied(startwire.CodeCheckFailed, "cannot make the descriptors above 2 close-on-exec: %v", errno(err))
+	}
+	uid, gid := d.ids()
+	if uid == 0 {
+		return denied(startwire.CodeCheckFailed, "it runs as root: the step is the workload user's")
+	}
+	cg, err := ownCgroup(d)
+	if err != nil {
+		return denied(startwire.CodeCheckFailed, "%v", err)
+	}
+	if oneUseUnit(path.Base(cg)) {
+		return denied(startwire.CodeCheckFailed, "it runs in a one-use unit of a launch")
+	}
+	workDir, self, err := d.identities()
+	if err != nil {
+		return denied(startwire.CodeCheckFailed, "cannot identify the working folder or the program: %v", errno(err))
+	}
+	cfg := sandboxstart.PrepareConfig{InputsPath: a.Inputs, WorkDir: workDir, Self: self, UID: uid, GID: gid, Host: d.host()}
+	cfg.Rule.Root, cfg.Rule.Owner = d.ruleRoot, d.ruleOwner
+	code, err := d.prepare(cfg)
+	if code == "" && err == nil {
+		say(stderr, "%s", prepareDone)
+		return 0
+	}
+	detail := "the step refused"
+	if err != nil {
+		detail = strings.TrimPrefix(err.Error(), "sandboxstart: prepare refused: "+code+": ")
+	}
+	if code == "" || code == startwire.CodeExited || !startwire.ValidCode(code) {
+		code = startwire.CodeCheckFailed
+	}
+	return denied(code, "%s", detail)
+}
+
+// oneUseUnit says the leaf of a control group is the name of a one-use unit of
+// a launch: STEM-workload.service or STEM-holder.service, with the STEM that
+// the start mode accepts in a hook folder's name.
+func oneUseUnit(leaf string) bool {
+	for _, suffix := range []string{suffixWorkload, suffixHolder} {
+		if stem, ok := strings.CutSuffix(leaf, suffix); ok {
+			_, err := sandboxstart.LaunchFolderOf("/r/hook/" + stem)
+			return err == nil
+		}
+	}
+	return false
 }

@@ -1,6 +1,6 @@
 // Command ataniq-probe is the static helper of the lead sandbox proposal. It
-// has three modes (the inside mode, the pass-through mode and the managed
-// start mode), and it is a proposal that awaits qualification and an owner
+// has four modes (the inside mode, the pass-through mode and the two managed
+// modes), and it is a proposal that awaits qualification and an owner
 // decision: nothing here says the sandbox is qualified, safe or supported, and
 // nothing starts a managed lead yet. It states what it does and what it
 // checks. Only Linux is supported; on another system the command builds, says
@@ -381,6 +381,41 @@
 // Nothing starts a managed lead yet: the holder's release seam is empty in
 // every build, and no build runs this mode outside its tests.
 //
+//	ataniq-probe --managed-prepare --inputs INPUTS
+//
+// The prepare mode is root's provisioning step, run once as the workload user
+// before root writes the stamp: it makes the lead's folders and mount points
+// in the workspace and checks them. Root's printed kit step is the only
+// caller; no other code runs it. Its command line is --inputs INPUTS alone,
+// with the rules of the start mode's INPUTS, and --hook-dir is refused. In
+// order, the probe:
+//
+//  1. Reads the command line. A refusal is exit 98 with "ataniq-probe: usage:
+//     managed-prepare: REASON", and nothing has been asked of anything else.
+//  2. Makes itself not dumpable and every descriptor above 2 close-on-exec, as
+//     step 2 of the start mode does.
+//  3. Refuses to go on when its user is root, and when the leaf of its own
+//     control group is the name of a one-use unit of a launch,
+//     STEM-workload.service or STEM-holder.service with a STEM that the start
+//     mode accepts in a hook folder's name (the same stem check). A control
+//     group that cannot be read is refused too. The code is check-failed.
+//  4. Hands its facts to sandboxstart.PrepareWorkspace, steps P4 to P8 of the
+//     sequence (root's file by the read rule, the tools, the workspace lock,
+//     the lead's folders and mount points, then the checks), with INPUTS as it
+//     is, the identities of its working folder and of its own executable, its
+//     user and group, and root's read rule set member by member.
+//  5. On success exits 0 with exactly one line on standard error,
+//     "ataniq-probe: managed-prepare: done: the folders and mount points are
+//     made and checked; the stamp is root's". A refusal is exit 98 with one
+//     line, "ataniq-probe: managed-prepare: CODE: DETAIL", CODE a code of the
+//     end list other than exited (check-failed for the probe's own refusals,
+//     and for a code outside the list) and DETAIL fixed words or the escaped
+//     text of an error that holds no value.
+//
+// The mode writes no stamp, runs no git, starts no process, writes nothing to
+// standard output and nothing outside the workspace. Nothing starts a managed
+// lead yet.
+//
 // # Descriptors are closed by the exec
 //
 // Both modes close descriptors by close_range(2) with CLOSE_RANGE_CLOEXEC (and
@@ -437,8 +472,9 @@
 //     of them. Every line is escaped (assert.EscapeDetail) and at most 512
 //     bytes.
 //   - 98: a usage error, "ataniq-probe: usage: REASON" (inside mode),
-//     "ataniq-probe: usage: pass-fds: REASON" or "ataniq-probe: usage:
-//     managed-start: REASON", or any other failure to do what
+//     "ataniq-probe: usage: pass-fds: REASON", "ataniq-probe: usage:
+//     managed-start: REASON" or "ataniq-probe: usage: managed-prepare:
+//     REASON", or any other failure to do what
 //     the command is for, "ataniq-probe: MESSAGE", always one line. With
 //     --release-expect, a release descriptor that is not the report
 //     descriptor's own connected unix stream socket ("cannot use the release
@@ -458,6 +494,9 @@
 // the end list and STEP one to 40 bytes of a-z, 0-9 and hyphen ("ataniq-probe:
 // managed-start: a code outside the list" when it is not, and the child's
 // status is never guessed).
+//
+// The prepare mode's status is 0 with the one line of its success, and 98 with
+// the one line of its refusal, as above.
 //
 // A parent that waited for the agent returns the agent's own status, which can
 // be 95 to 98 too.

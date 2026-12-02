@@ -526,6 +526,11 @@ type managedStartArgs struct {
 	Inputs string
 }
 
+// managedPrepareArgs is the command line of the prepare mode.
+type managedPrepareArgs struct {
+	Inputs string
+}
+
 // parseManagedStart reads the arguments after the program name:
 //
 //	--managed-start --hook-dir HOOKDIR --inputs INPUTS
@@ -543,6 +548,16 @@ func parseManagedStart(args []string) (managedStartArgs, error) {
 	}
 	a.HookDir, a.Inputs = vals[optHookDir], vals[optInputs]
 	return a, nil
+}
+
+// parseManagedPrepare reads the arguments after the program name:
+//
+//	--managed-prepare --inputs INPUTS
+//
+// with the same rules as parseManagedStart; --hook-dir is refused here.
+func parseManagedPrepare(args []string) (managedPrepareArgs, error) {
+	vals, err := parseManagedOptions(args, optManagedPrepare, optInputs)
+	return managedPrepareArgs{Inputs: vals[optInputs]}, err
 }
 
 // parseManagedOptions reads mode and then each of the options once, each with

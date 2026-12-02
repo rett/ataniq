@@ -10,10 +10,11 @@ import (
 )
 
 // execute runs the command: the pass-through mode when the first argument is
-// "pass-fds", the start mode when it is "--managed-start", the inside mode
-// otherwise. A mode word anywhere but first is not a mode. It returns the exit
-// status; where the program is executed it does not return. Nothing here
-// writes to standard output.
+// "pass-fds", the start mode when it is "--managed-start", the prepare mode
+// when it is "--managed-prepare", the inside mode otherwise. A mode word
+// anywhere but first is not a mode. It returns the exit status; where the
+// program is executed it does not return. Nothing here writes to standard
+// output.
 func execute(args []string, stderr io.Writer) int {
 	if len(args) > 1 {
 		switch args[1] {
@@ -21,6 +22,8 @@ func execute(args []string, stderr io.Writer) int {
 			return runPassFDs(args[2:], stderr, hostPassDeps())
 		case optManagedStart:
 			return runManagedStart(args[1:], stderr, managedDepsFor())
+		case optManagedPrepare:
+			return runManagedPrepare(args[1:], stderr, managedDepsFor())
 		}
 	}
 	if len(args) < 1 {

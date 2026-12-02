@@ -98,6 +98,7 @@ func tripwire(t *testing.T) managedDeps {
 			trip("runWorkload")
 			return sandboxstart.WorkloadResult{}
 		},
+		prepare: func(sandboxstart.PrepareConfig) (string, error) { trip("prepare"); return "", nil },
 		startProcess: func(string, []string, *os.ProcAttr) (childProc, error) {
 			trip("startProcess")
 			return nil, nil
