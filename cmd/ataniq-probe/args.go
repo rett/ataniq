@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,6 +50,13 @@ const (
 	optWalkFile = "--walk-file"
 	optConnect  = "--connect"
 	optEnd      = "--"
+
+	// The managed modes' mode words are the first argument, like modePassFDs;
+	// they are options so that no other mode accepts one by mistake.
+	optManagedStart   = "--managed-start"
+	optManagedPrepare = "--managed-prepare"
+	optHookDir        = "--hook-dir"
+	optInputs         = "--inputs"
 
 	// optReleaseFD is the optional release descriptor of the inside mode.
 	optReleaseFD = "--release-fd"
@@ -504,4 +512,100 @@ func parseWalk(opt, num, root, rel string) (fdWalk, error) {
 		return fdWalk{}, usagef("%s %d: the path %s must be clean and must not leave the folder", opt, fd, quote(rel))
 	}
 	return w, nil
+}
+
+// managedStartArgs is the command line of the start mode.
+type managedStartArgs struct {
+	// HookDir is the hook folder of the launch: absolute and clean. Whether
+	// its last element is a stem under a folder named hook is judged by
+	// sandboxstart.LaunchFolderOf, which the mode asks next.
+	HookDir string
+	// Inputs is the path of root's inputs file: absolute and clean, ending in
+	// <project>/<name>.json. The project and the name are judged by the
+	// sequence.
+	Inputs string
+}
+
+// managedPrepareArgs is the command line of the prepare mode.
+type managedPrepareArgs struct {
+	Inputs string
+}
+
+// parseManagedStart reads the arguments after the program name:
+//
+//	--managed-start --hook-dir HOOKDIR --inputs INPUTS
+//
+// strictly: the two options come in either order, each once, and nothing else
+// follows (no "--", no positional argument, no other option, no second mode
+// word). A value that is missing, or starts with "--", is refused. Both paths
+// are absolute and clean and not "/", and INPUTS ends in
+// <project>/<name>.json below a folder. Anything else is a *usageError.
+func parseManagedStart(args []string) (managedStartArgs, error) {
+	var a managedStartArgs
+	vals, err := parseManagedOptions(args, optManagedStart, optHookDir, optInputs)
+	if err != nil {
+		return a, err
+	}
+	a.HookDir, a.Inputs = vals[optHookDir], vals[optInputs]
+	return a, nil
+}
+
+// parseManagedPrepare reads the arguments after the program name:
+//
+//	--managed-prepare --inputs INPUTS
+//
+// with the same rules as parseManagedStart; --hook-dir is refused here.
+func parseManagedPrepare(args []string) (managedPrepareArgs, error) {
+	vals, err := parseManagedOptions(args, optManagedPrepare, optInputs)
+	return managedPrepareArgs{Inputs: vals[optInputs]}, err
+}
+
+// parseManagedOptions reads mode and then each of the options once, each with
+// one value, and checks the values as text.
+func parseManagedOptions(args []string, mode string, opts ...string) (map[string]string, error) {
+	if len(args) == 0 || args[0] != mode {
+		return nil, usagef("the first argument must be %s", mode)
+	}
+	vals := map[string]string{}
+	for i := 1; i < len(args); i++ {
+		opt := args[i]
+		if !slices.Contains(opts, opt) {
+			if strings.HasPrefix(opt, "-") {
+				return nil, usagef("unknown option %s", quote(opt))
+			}
+			return nil, usagef("unexpected argument %s", quote(opt))
+		}
+		if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+			return nil, usagef("%s needs a value", opt)
+		}
+		i++
+		if _, dup := vals[opt]; dup {
+			return nil, usagef("%s is given twice", opt)
+		}
+		vals[opt] = args[i]
+	}
+	for _, opt := range opts {
+		v, ok := vals[opt]
+		switch {
+		case !ok:
+			return nil, usagef("%s is required", opt)
+		case !absolute(v) || path.Clean(v) != v || v == "/":
+			return nil, usagef("%s must be an absolute, clean path other than \"/\", not %s", opt, quote(v))
+		case opt == optInputs && !inputsShape(v):
+			return nil, usagef("%s must end in PROJECT/NAME.json below a folder, not %s", opt, quote(v))
+		}
+	}
+	return vals, nil
+}
+
+// inputsShape says p, absolute and clean, has a folder, then a project and a
+// name that ends in .json with something before it. That is the text only:
+// the project's grammar and the lead role are the sequence's to judge.
+func inputsShape(p string) bool {
+	elems := strings.Split(p[1:], "/")
+	if len(elems) < 3 {
+		return false
+	}
+	name := elems[len(elems)-1]
+	return len(name) > len(".json") && strings.HasSuffix(name, ".json")
 }
