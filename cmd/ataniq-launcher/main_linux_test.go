@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,6 +16,8 @@ import (
 
 	"ataniq/internal/activation"
 	"ataniq/internal/buildtags/buildtagstest"
+	"ataniq/internal/launcher"
+	"ataniq/internal/launcher/brokerwire"
 )
 
 func TestMain(m *testing.M) {
@@ -36,7 +39,55 @@ func asUser(t *testing.T, uid int) {
 	t.Cleanup(func() { geteuid, openSelf = oldEuid, oldOpen })
 }
 
+// asRootWithOwn makes the command believe it runs as root with no
+// socket-activation variables, and that its own executable checks as check
+// says.
+func asRootWithOwn(t *testing.T, check func() (string, error)) {
+	t.Helper()
+	oldEuid, oldEnv, oldOwn := geteuid, lookupEnv, ownCheck
+	geteuid = func() int { return 0 }
+	lookupEnv = func(string) (string, bool) { return "", false }
+	ownCheck = check
+	t.Cleanup(func() { geteuid, lookupEnv, ownCheck = oldEuid, oldEnv, oldOwn })
+}
+
 func TestLauncherCmd(t *testing.T) {
+	t.Run("UnhashedOwnBuildServes", func(t *testing.T) {
+		// A build the rule accepts but that cannot be hashed goes on to the
+		// socket: every start is then refused with build-mismatch. Here the
+		// inherited-socket check fails first, so nothing is bound.
+		asRootWithOwn(t, func() (string, error) {
+			return "", &launcher.Refusal{Code: brokerwire.CodeBuildMismatch, Detail: "builds.ataniq-launcher: own executable not hashed"}
+		})
+		var out, errb bytes.Buffer
+		if code := run([]string{"serve"}, &out, &errb); code != 1 {
+			t.Errorf("exit %d", code)
+		}
+		e := errb.String()
+		i, j := strings.Index(e, "every start is refused with build-mismatch"), strings.Index(e, "LISTEN_PID is not set")
+		if !strings.Contains(e, "own executable not hashed") || i < 0 || j < 0 || j < i {
+			t.Errorf("stderr %q", e)
+		}
+	})
+
+	t.Run("RefusedOwnBuildExits", func(t *testing.T) {
+		for name, err := range map[string]error{
+			"tagged":     &launcher.Refusal{Code: brokerwire.CodeTaggedExecutable, Detail: "own executable: ataniq_canary"},
+			"unreadable": &launcher.Refusal{Code: brokerwire.CodeTaggedExecutable, Detail: "own executable: unreadable"},
+			"not opened": fmt.Errorf("own executable: %w", os.ErrNotExist),
+		} {
+			asRootWithOwn(t, func() (string, error) { return "", err })
+			var out, errb bytes.Buffer
+			if code := run([]string{"serve"}, &out, &errb); code != 1 {
+				t.Errorf("%s: exit %d", name, code)
+			}
+			e := errb.String()
+			if !strings.Contains(e, err.Error()) || strings.Contains(e, "LISTEN_PID") || strings.Contains(e, "every start") {
+				t.Errorf("%s: stderr %q", name, e)
+			}
+		}
+	})
+
 	t.Run("ServeNeedsRoot", func(t *testing.T) {
 		asUser(t, 1000)
 		var out, errb bytes.Buffer

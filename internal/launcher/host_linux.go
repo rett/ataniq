@@ -93,7 +93,9 @@ func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 // returns the SHA-256 (64 lower hex digits) of the executable, hashed from the
 // same descriptor, which the command gives as [Config.SelfSHA256]; a file that
 // cannot be hashed (over 512 MiB, unreadable) is refused with build-mismatch.
-// The command applies it to its own /proc/self/exe.
+// The command applies it to its own /proc/self/exe: it exits on a refused
+// build, and serves with a launcher it could not hash, every start then
+// refused with build-mismatch.
 func CheckExecutable(mode string, f *os.File) (sha256Hex string, err error) {
 	st, err := f.Stat()
 	if err != nil {
