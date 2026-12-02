@@ -6,9 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"path"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/safefile"
+	"ataniq/internal/leadsandbox/startwire"
+	"ataniq/internal/sockpin"
 )
 
 // passDeps is what the pass-through mode needs from the world.
@@ -16,10 +23,12 @@ type passDeps struct {
 	exec        execFunc
 	environ     func() []string
 	closeAbove2 func(keep []int) error
+	// admitWait is how long --connect waits for the holder's admission byte.
+	admitWait time.Duration
 }
 
 func hostPassDeps() passDeps {
-	return passDeps{exec: unix.Exec, environ: os.Environ, closeAbove2: hostCloseOnExecAbove2}
+	return passDeps{exec: unix.Exec, environ: os.Environ, closeAbove2: hostCloseOnExecAbove2, admitWait: 10 * time.Second}
 }
 
 // runPassFDs is the pass-through mode. It walks to each bind source by
@@ -30,7 +39,9 @@ func hostPassDeps() passDeps {
 // its walk refuses is exit 96 with one line; any other error is exit 98 with
 // one line; and in both cases nothing is executed. The walks come first: they
 // open with O_PATH, which touches nothing, so a refused source ends the step
-// before the report channel has been opened for writing.
+// before the report channel has been opened for writing. The gate connection
+// (--connect, see connectGate) is made after every walk and file, so a refused
+// source or file ends the step before any connection exists.
 func runPassFDs(args []string, stderr io.Writer, d passDeps) int {
 	a, err := parsePassFDs(args)
 	if err != nil {
@@ -59,6 +70,16 @@ func runPassFDs(args []string, stderr io.Writer, d passDeps) int {
 		return fail(stderr, exitSetup, "pass-fds: %v", err)
 	}
 	placed = append(placed, files...)
+	if a.Connect != nil {
+		gate, err := connectGate(*a.Connect, d.admitWait)
+		if err != nil {
+			for _, p := range placed {
+				unix.Close(p.fd)
+			}
+			return fail(stderr, exitSetup, "pass-fds: %v", err)
+		}
+		placed = append(placed, gate...)
+	}
 	if err := placeFiles(placed); err != nil {
 		return fail(stderr, exitSetup, "pass-fds: %v", err)
 	}
@@ -67,6 +88,156 @@ func runPassFDs(args []string, stderr io.Writer, d passDeps) int {
 		keep[i] = f.target
 	}
 	return execProgram("command", a.Command, d.environ(), stderr, d.exec, func() error { return d.closeAbove2(keep) })
+}
+
+// connectGate makes the gate connection of --connect: it opens the folder of
+// the socket without following a link (safefile.OpenRootNoLinks, as a walk's
+// root is), pins the entry beneath it without following a link and requires a
+// socket with exactly the device and inode on the command line
+// (sockpin.OpenExpect, compared on the pinned descriptor), and connects through
+// the pin, never by name. The folder and the pin are closed before it returns.
+//
+// It then waits up to wait for the holder's one admission byte
+// (startwire.GateAdmit) and reads that byte and nothing more: what follows
+// belongs to the program that is executed. End of file, a read error, another
+// byte and the deadline are each a refusal and close the connection; the error
+// is one line that holds no byte the peer sent. On success it returns two
+// descriptors on the connection, close-on-exec, for placeFiles to put at FD
+// and at FD2.
+func connectGate(c fdConnect, wait time.Duration) ([]openedFile, error) {
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("%s %d,%d: %s (path %s)", optConnect, c.FD, c.FD2, fmt.Sprintf(format, args...), quoteN(c.Path, maxWalkPath))
+	}
+	conn, err := dialPinned(c)
+	if err != nil {
+		return nil, refuse("%s", pinReason(err))
+	}
+	if reason := waitAdmit(conn, wait); reason != "" {
+		unix.Close(conn)
+		return nil, refuse("%s", reason)
+	}
+	again, err := unix.FcntlInt(uintptr(conn), unix.F_DUPFD_CLOEXEC, minFD)
+	if err != nil {
+		unix.Close(conn)
+		return nil, refuse("cannot duplicate the connection: %v", errno(err))
+	}
+	desc := fmt.Sprintf("%s %d,%d", optConnect, c.FD, c.FD2)
+	return []openedFile{{fd: conn, target: c.FD, desc: desc}, {fd: again, target: c.FD2, desc: desc}}, nil
+}
+
+// stepError is a failure of a step of dialPinned, named by the step.
+type stepError struct {
+	step string
+	err  error
+}
+
+// folderStep names the steps that open the folder of the socket.
+const folderStep = "open the folder"
+
+func (e stepError) Error() string { return e.step + ": " + e.err.Error() }
+func (e stepError) Unwrap() error { return e.err }
+
+// dialPinned opens the folder of the socket, pins the entry and connects
+// through the pin. Every descriptor but the returned connection is closed.
+func dialPinned(c fdConnect) (int, error) {
+	root, err := safefile.OpenRootNoLinks(path.Dir(c.Path))
+	if err != nil {
+		return -1, stepError{folderStep, err}
+	}
+	defer root.Close()
+	dir, err := root.OpenDirHandle(".")
+	if err != nil {
+		return -1, stepError{folderStep, err}
+	}
+	defer dir.Close()
+	dirfd, err := dir.Fd()
+	if err != nil {
+		return -1, stepError{folderStep, err}
+	}
+	pin, err := sockpin.OpenExpect(dirfd, path.Base(c.Path), sockpin.ID{Dev: c.Dev, Ino: c.Ino})
+	if err != nil {
+		return -1, stepError{"pin the entry", err}
+	}
+	defer pin.Close()
+	conn, err := pin.Connect()
+	if err != nil {
+		return -1, stepError{"connect", err}
+	}
+	return conn, nil
+}
+
+// pinReason says why the connection was not made, in the closed set of words
+// of the command's line.
+func pinReason(err error) string {
+	var st stepError
+	if errors.As(err, &st) && st.step == folderStep {
+		return "the folder of the socket " + rootReason(st.err)
+	}
+	for _, r := range []struct {
+		err  error
+		text string
+	}{
+		{sockpin.ErrNotExist, "there is no entry at the path"},
+		{sockpin.ErrLink, "the entry is a symbolic link (not followed)"},
+		{sockpin.ErrNotSocket, "the entry is not a socket"},
+		{sockpin.ErrOtherInode, "the entry is not the socket named by DEV:INO"},
+		{sockpin.ErrRefused, "nothing listens on the socket"},
+		{sockpin.ErrBusy, "the listener's queue is full"},
+	} {
+		if errors.Is(err, r.err) {
+			return r.text
+		}
+	}
+	if errors.As(err, &st) {
+		return fmt.Sprintf("cannot %s: %v", st.step, errno(st.err))
+	}
+	return fmt.Sprintf("cannot connect: %v", errno(err))
+}
+
+// waitAdmit waits up to wait for one byte on the connection with poll(2), then
+// reads exactly one byte with read(2). It returns "" when that byte is
+// startwire.GateAdmit, and else the reason it is not. It reads no byte beyond
+// the first, and it never shows the byte it read.
+func waitAdmit(fd int, wait time.Duration) string {
+	deadline := time.Now().Add(wait)
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return fmt.Sprintf("no admission byte within %s", words(wait))
+		}
+		ms := min((left+time.Millisecond-1)/time.Millisecond, math.MaxInt32)
+		n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, int(ms))
+		if err != nil && err != unix.EINTR {
+			return fmt.Sprintf("cannot wait for the admission byte: %v", errno(err))
+		}
+		if n > 0 {
+			break
+		}
+	}
+	var b [1]byte
+	for {
+		n, err := unix.Read(fd, b[:])
+		if err == unix.EINTR {
+			continue
+		}
+		switch {
+		case err != nil:
+			return fmt.Sprintf("cannot read the admission byte: %v", errno(err))
+		case n == 0:
+			return "the holder closed the connection before its admission byte"
+		case b[0] != startwire.GateAdmit:
+			return "the admission byte is not the one expected"
+		}
+		return ""
+	}
+}
+
+// words says a wait in whole seconds when it is one.
+func words(d time.Duration) string {
+	if d%time.Second == 0 {
+		return fmt.Sprintf("%d seconds", d/time.Second)
+	}
+	return d.String()
 }
 
 // openedFile is a file, or the source a walk reached, opened at fd that is to

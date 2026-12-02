@@ -6,8 +6,10 @@
 // standard error and exits 98. It is built without cgo (CGO_ENABLED=0) as a
 // static program, and imports only the standard library, golang.org/x/sys/unix
 // and, of this module, the lead sandbox packages assert, profile and safefile
-// (it uses assert, and safefile for the walks of the pass-through mode). The
-// design is the lead-hosting design, sections 1.1, 3.6 and 3.8.
+// (it uses assert, and safefile for the walks of the pass-through mode) and,
+// in the pass-through mode's file alone, the leaves sockpin and startwire (for
+// its gate connection). The design is the lead-hosting design, sections 1.1,
+// 3.6 and 3.8.
 //
 // # Inside mode
 //
@@ -137,7 +139,7 @@
 //
 // # Pass-through mode
 //
-//	ataniq-probe pass-fds [--read FD=PATH]... [--write FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... -- COMMAND ARGV...
+//	ataniq-probe pass-fds [--read FD=PATH]... [--write FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... [--connect FD,FD2 DEV:INO PATH] -- COMMAND ARGV...
 //
 // The launch plan puts this step on the host between pasta and bubblewrap,
 // because pasta closes every descriptor it inherits before it starts its
@@ -145,7 +147,7 @@
 // whose descriptors bubblewrap inherits. The options come in any order. FD is
 // 3 to 1023 (decimal digits, no leading zero), each at most once whatever the
 // option, PATH and COMMAND are absolute paths, and at most 128 descriptors are
-// given in all: a hard cap. (The plan asks for one per bind row Ataniq
+// given in all (the two of --connect count): a hard cap. (The plan asks for one per bind row Ataniq
 // supplies, 23 in the bind table today, one per extra placeholder of the
 // tree, at most 64, the seccomp file and the report channel, 89 at most; 128
 // leaves room for rows the table gains.)
@@ -227,6 +229,48 @@
 // the state root for a source below it, else the folder that holds the
 // source).
 //
+// # The gate connection
+//
+// --connect FD,FD2 DEV:INO PATH, given at most once, makes the one channel to
+// the holder that the workload user cannot replace, and places it for the
+// program that is executed. FD and FD2 are two different descriptor numbers
+// (3 to 1023, none that another option gives), DEV:INO is the device and inode
+// of the socket in decimal (no sign, no leading zero, the inode not 0, at most
+// 20 digits and 64 bits each), and PATH is the socket's path, absolute and
+// clean, not "/", at most 4095 bytes. The values are checked as text when the
+// command line is read; what PATH names is looked at when the connection is
+// made, after every walk and every --read and --write file, so a refused
+// source or file (exit 96 or 98) ends the step before any connection exists.
+// In order, the step:
+//
+//  1. Opens the folder of PATH without following a symbolic link in any
+//     component of it, as the root of a walk is opened
+//     (safefile.OpenRootNoLinks).
+//  2. Pins the entry beneath that folder (sockpin.OpenExpect), opened with
+//     O_PATH and no link followed, and refuses it unless it is a socket with
+//     exactly the device and inode of DEV:INO, read from the pinned
+//     descriptor: a replaced entry, a link and a file of another type are
+//     refused, and nothing is connected.
+//  3. Connects a stream socket through the pin, never by name, so no name is
+//     looked up between the check and the connect and the address is short at
+//     any length of PATH. Nothing listening, and a listener whose queue is
+//     full, are refused at once.
+//  4. Waits up to 10 seconds, with poll(2) and a deadline, for the holder's one
+//     admission byte (startwire.GateAdmit), and executes nothing without it.
+//     It reads that one byte and nothing more: what follows on the
+//     connection belongs to the program that is executed. End of file before
+//     the byte, a read error, another byte and the deadline are each a
+//     refusal, and the line shows no byte the peer sent.
+//  5. Places the connection at FD and a second descriptor of it at FD2,
+//     without close-on-exec, both counted toward the cap of 128. No
+//     descriptor of the folder or the pin is open then, and the connection is
+//     blocking and not shut down in either direction.
+//
+// Any failure is exit 98 with one line and nothing is executed: a failed
+// connect or wait closes every descriptor opened so far, and a connection
+// reaches the program at both numbers or at neither. --read and --write are
+// not changed by this option. Nothing passes --connect yet.
+//
 // # Descriptors are closed by the exec
 //
 // Both modes close descriptors by close_range(2) with CLOSE_RANGE_CLOEXEC (and
@@ -283,7 +327,10 @@
 //     bytes.
 //   - 98: a usage error, "ataniq-probe: usage: REASON" (inside mode) or
 //     "ataniq-probe: usage: pass-fds: REASON", or any other failure to do what
-//     the command is for, "ataniq-probe: MESSAGE", always one line.
+//     the command is for, "ataniq-probe: MESSAGE", always one line. A refused
+//     --connect, and a missing or wrong admission byte, are 98 too, with
+//     "ataniq-probe: pass-fds: --connect FD,FD2: REASON (path PATH)", PATH
+//     quoted and cut to 150 bytes. Nothing was executed.
 //
 // A parent that waited for the agent returns the agent's own status, which can
 // be 95 to 98 too.
