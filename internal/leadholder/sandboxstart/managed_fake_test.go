@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
@@ -305,4 +307,353 @@ func (r *wRig) run() WorkloadResult {
 	res := RunWorkload(context.Background(), r.cfg)
 	r.frames = <-done
 	return res
+}
+
+// ---- the holder's rig ----
+
+// eventLog keeps the events of a start in order.
+type eventLog struct {
+	mu sync.Mutex
+	ev []string
+}
+
+func (l *eventLog) add(e string) { l.mu.Lock(); l.ev = append(l.ev, e); l.mu.Unlock() }
+func (l *eventLog) list() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.ev...)
+}
+
+// fakeClock gives one channel per limit; fire closes it.
+type fakeClock struct {
+	mu sync.Mutex
+	ch map[time.Duration]chan time.Time
+}
+
+func (c *fakeClock) get(d time.Duration) chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ch == nil {
+		c.ch = map[time.Duration]chan time.Time{}
+	}
+	if c.ch[d] == nil {
+		c.ch[d] = make(chan time.Time)
+	}
+	return c.ch[d]
+}
+func (c *fakeClock) after(d time.Duration) <-chan time.Time { return c.get(d) }
+func (c *fakeClock) fire(d time.Duration)                   { close(c.get(d)) }
+
+// halfConn is one end of two pipes, one per direction, so that CloseWrite
+// shuts the sending side alone; admit is its peer check. It records its
+// writes, those before the peer check, its shutdown and its closes.
+type halfConn struct {
+	r, w           net.Conn
+	admit          error
+	log            *eventLog
+	writes, early  [][]byte
+	admitted, shut bool
+	closes         int
+}
+
+func halfPair(admit error, log *eventLog) (holderSide, peer *halfConn) {
+	a1, a2 := net.Pipe()
+	b1, b2 := net.Pipe()
+	return &halfConn{r: a1, w: b1, admit: admit, log: log}, &halfConn{r: b2, w: a2}
+}
+
+func (c *halfConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+func (c *halfConn) Write(b []byte) (int, error) {
+	if c.log != nil && len(b) > 1 {
+		c.log.add("release written")
+	}
+	if !c.admitted {
+		c.early = append(c.early, append([]byte(nil), b...))
+	}
+	c.writes = append(c.writes, append([]byte(nil), b...))
+	return c.w.Write(b)
+}
+func (c *halfConn) Admit() error      { c.admitted = c.admit == nil; return c.admit }
+func (c *halfConn) CloseWrite() error { c.shut = true; return c.w.Close() }
+func (c *halfConn) Close() error      { c.closes++; c.w.Close(); return c.r.Close() }
+
+// recConn is the holder's end of the starter's pipe, with its closes.
+type recConn struct {
+	net.Conn
+	closes int
+}
+
+func (c *recConn) Admit() error      { return nil }
+func (c *recConn) CloseWrite() error { return c.Conn.Close() }
+func (c *recConn) Close() error      { c.closes++; return c.Conn.Close() }
+
+// fakeLink is start.sock: the test offers connections; Close unlinks it.
+type fakeLink struct {
+	conns   chan LinkConn
+	gate    startwire.FileID
+	mu      sync.Mutex
+	closes  int
+	closed  chan struct{}
+	notGone bool
+	log     *eventLog
+}
+
+func (l *fakeLink) Accept(ctx context.Context) (LinkConn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-l.closed:
+		return nil, errClosed
+	}
+}
+func (l *fakeLink) Gate() startwire.FileID { return l.gate }
+func (l *fakeLink) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closes++; l.closes == 1 {
+		close(l.closed)
+		l.log.add("link closed")
+	}
+	return nil
+}
+func (l *fakeLink) Gone() (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closes > 0 && !l.notGone, nil
+}
+
+// fakeStatus records the phases; served answers JudgedServed (nil: at once,
+// once judged was set).
+type fakeStatus struct {
+	mu     sync.Mutex
+	set    []wire.StartStatus
+	served func(ctx context.Context) error
+	log    *eventLog
+}
+
+func (s *fakeStatus) Set(st wire.StartStatus) error {
+	s.mu.Lock()
+	s.set = append(s.set, st)
+	s.mu.Unlock()
+	if st.Phase == wire.StartReported {
+		s.log.add("report read")
+	}
+	if st.Phase == wire.StartJudged {
+		s.log.add("judged")
+	}
+	return nil
+}
+func (s *fakeStatus) JudgedServed(ctx context.Context) error {
+	if s.served != nil {
+		return s.served(ctx)
+	}
+	if last := s.last(); last.Phase != wire.StartJudged {
+		return errors.New("judged was not written")
+	}
+	s.log.add("judged-served")
+	return nil
+}
+func (s *fakeStatus) last() wire.StartStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.set) == 0 {
+		return wire.StartStatus{}
+	}
+	return s.set[len(s.set)-1]
+}
+
+// countReleaser counts the asks of the release seam.
+type countReleaser struct {
+	asks int
+	err  error
+	log  *eventLog
+}
+
+func (f *countReleaser) Release(context.Context, ReleaseRequest) error {
+	f.asks++
+	f.log.add("release asked")
+	return f.err
+}
+
+// hHost is the holder's fake host: the sources pass, every row of the host is
+// its own real path, the canary is assert's, and the outside reads are logged.
+type hHost struct {
+	sys     *fakeSystem
+	log     *eventLog
+	srcErr  error
+	canary  []*assert.Canary
+	sysctl  string
+	records []string
+}
+
+func (h *hHost) CheckSources(Inputs, string, string) ([]ExeRecord, error) {
+	return []ExeRecord{{Name: "probe", Path: "/bin/probe", SHA256: strings.Repeat("0", 64)}}, h.srcErr
+}
+func (h *hHost) HostRows(pin profile.Inputs) (map[string]string, map[string]bool, error) {
+	res, err := mountpoints.ResolveSourcesWith(pin, func(p string) (string, error) { return p, nil }, func(string) (string, error) { return "", syscall.EINVAL })
+	present, _ := presentOf(pin, res, func(string) bool { return true })
+	return res.HostSources(), present, err
+}
+func (h *hHost) NewCanary() (*assert.Canary, error) {
+	c, err := assert.NewCanary()
+	h.canary = append(h.canary, c)
+	return c, err
+}
+func (h *hHost) Assert() assert.System { return hAssert{h.sys.assertSys, h.log} }
+func (h *hHost) Now() time.Time        { return h.sys.Now() }
+
+type hAssert struct {
+	*fakeAssertSystem
+	log *eventLog
+}
+
+func (a hAssert) ReadFile(p string, limit int) ([]byte, error) {
+	a.log.add("outside")
+	return a.fakeAssertSystem.ReadFile(p, limit)
+}
+
+// hRig is a holder over the starter's trees, with a scripted starter and
+// inside probe on the other ends of pipes.
+type hRig struct {
+	*wRig
+	link   *fakeLink
+	status *fakeStatus
+	rel    *countReleaser
+	hh     *hHost
+	clock  *fakeClock
+	log    *eventLog
+	hcfg   HolderConfig
+
+	noStarter, starterGone, preLaunch, badGate bool
+	editReady                                  func(*startwire.Ready)
+	endInstead                                 *startwire.End
+
+	starter             net.Conn
+	hStarter            *recConn
+	pre, bad, badHolder *halfConn
+	preGot              []byte
+	gate, gatePeer      *halfConn
+	admitByte           []byte
+	frame               []byte
+	peerDone            chan struct{}
+}
+
+func newHRig(t *testing.T) *hRig {
+	r := &hRig{wRig: newWRig(t, nil), log: &eventLog{}, clock: &fakeClock{}}
+	r.link = &fakeLink{conns: make(chan LinkConn, 4), gate: r.pinned, closed: make(chan struct{}), log: r.log}
+	r.status = &fakeStatus{log: r.log}
+	r.rel = &countReleaser{log: r.log}
+	r.hh = &hHost{sys: r.host.fakeSystem, log: r.log}
+	launchDir, _ := LaunchFolderOf(r.hook)
+	unit, _ := r.tup.UnitName(unitid.Holder)
+	r.hcfg = HolderConfig{
+		Tuple: r.tup, InputsPath: rigInputs, Workspace: r.ws, LaunchFolder: launchDir, HookFolder: r.hook,
+		Rule: r.cfg.Rule, Host: r.hh, Link: r.link, Status: r.status,
+		Unit:    assert.ManagedUnit{OwnCgroup: "/system.slice/ataniq-sample.slice/" + unit, HolderUnit: unit, Slice: "ataniq-sample.slice"},
+		Records: &fakeRecords{s: r.host.fakeSystem}, Release: r.rel, After: r.clock.after,
+	}
+	return r
+}
+
+// honestReady is the ready an honest starter sends for the start frame.
+func (r *hRig) honestReady(start startwire.Start) startwire.Ready {
+	p := r.expected()
+	pin, _ := r.pin()
+	mi, _ := JudgeManaged(r.m, r.raw, r.tup)
+	c := start.HolderFacts.Canary
+	facts := assert.HostFacts{HolderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, pin), LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2,
+		AbstractSocket: c.Abstract, ProviderHost: mi.Inputs.ProviderHost, ManagedMarker: mi.Inputs.Sources.ManagedMarker}
+	spec, err := specBytes(pin, p, facts, idsFromWire(start.HolderFacts.Identities), r.host.Assert())
+	if err != nil {
+		r.t.Error(err)
+	}
+	return startwire.Ready{V: startwire.Version, Plan: planRef(p), Spec: spec, Walk: startwire.Walk{Made: true}, LockHeld: true,
+		Steps: []startwire.Step{{Name: StepValidate, Status: "ok"}}, Versions: startwire.Versions{Pasta: "pasta 2024", Bwrap: "bubblewrap " + MinBwrapBindFD}, Notes: []string{}}
+}
+
+// offer puts a connection on start.sock and returns the peer's end.
+func (r *hRig) offerHalf(admit error) (*halfConn, *halfConn) {
+	h, p := halfPair(admit, r.log)
+	r.link.conns <- h
+	return h, p
+}
+
+// peer plays the starter and the inside probe.
+func (r *hRig) peer(sc net.Conn) {
+	defer close(r.peerDone)
+	if r.noStarter {
+		return
+	}
+	r.link.conns <- r.hStarter
+	stem, _ := StemOf(r.tup)
+	rd := startwire.NewStarterReader(sc)
+	if startwire.Write(sc, startwire.Hello{V: startwire.Version, Stem: stem}) != nil {
+		return
+	}
+	b, err := rd.Next()
+	if err != nil {
+		return
+	}
+	if r.starterGone {
+		sc.Close()
+		return
+	}
+	if r.preLaunch {
+		_, r.pre = r.offerHalf(nil)
+		r.preGot, _ = io.ReadAll(r.pre)
+	}
+	rdy := r.honestReady(b.(startwire.Start))
+	if r.editReady != nil {
+		r.editReady(&rdy)
+	}
+	var out startwire.Body = rdy
+	if r.endInstead != nil {
+		out = *r.endInstead
+	}
+	if startwire.Write(sc, out) != nil {
+		return
+	}
+	if _, err := rd.Next(); err != nil {
+		return
+	}
+	if r.badGate {
+		r.badHolder, r.bad = r.offerHalf(errors.New("another cgroup"))
+	}
+	r.gate, r.gatePeer = r.offerHalf(nil)
+	g := r.gatePeer
+	r.admitByte = make([]byte, 1)
+	if _, err := io.ReadFull(g, r.admitByte); err != nil {
+		r.admitByte = nil
+		return
+	}
+}
+
+// run runs the holder against the peer.
+func (r *hRig) run() (HolderStarted, error) {
+	r.peerDone = make(chan struct{})
+	sc, hc := net.Pipe()
+	r.starter, r.hStarter = sc, &recConn{Conn: hc}
+	go r.peer(sc)
+	st, err := RunHolder(context.Background(), r.hcfg)
+	if err != nil {
+		sc.Close()
+	}
+	<-r.peerDone
+	for _, c := range r.hh.canary {
+		c.Close()
+	}
+	return st, err
+}
+
+// phases are the phases the holder set, and reason the reason of the last.
+func (r *hRig) phases() []wire.StartPhase {
+	r.status.mu.Lock()
+	defer r.status.mu.Unlock()
+	var out []wire.StartPhase
+	for _, s := range r.status.set {
+		out = append(out, s.Phase)
+	}
+	return out
 }

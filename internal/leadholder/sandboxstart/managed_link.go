@@ -43,7 +43,9 @@ func StemOf(t unitid.Tuple) (string, error) {
 // WireLaunch is the tuple as the start frame carries it. A tuple unitid
 // refuses, and one whose role is not a lead (or that has a parent), are
 // refused.
-func WireLaunch(t unitid.Tuple) (startwire.Launch, error) {
+func WireLaunch(t unitid.Tuple) (startwire.Launch, error) { return launchWire(t) }
+
+func launchWire(t unitid.Tuple) (startwire.Launch, error) {
 	if err := t.Validate(); err != nil {
 		return startwire.Launch{}, err
 	}
