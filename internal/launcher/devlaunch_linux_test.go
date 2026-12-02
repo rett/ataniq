@@ -3,9 +3,11 @@
 package launcher
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +176,35 @@ func stopLine() *usesStop {
 func chainOf(line string) string {
 	s := sha256.Sum256([]byte("ataniq.launcher.waiver-uses.v1\x00" + line))
 	return hex.EncodeToString(s[:])
+}
+
+// treeSnapshot is every file and folder below root with its mode and content.
+func treeSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		v := info.Mode().String()
+		if info.Mode().IsRegular() {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			v += " " + string(b)
+		}
+		out[p] = v
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func init() {
@@ -363,4 +394,148 @@ func init() {
 			}
 		})
 	})
+
+	// The printer reads the record as the command does: through the trust
+	// root's rules, with no lock, writing nothing.
+	addCase("waiver-uses", "PrintShowsChain", func(t *testing.T) {
+		old := usesBootID
+		usesBootID = func() (string, error) { return bootA, nil }
+		t.Cleanup(func() { usesBootID = old })
+		print := func(rg *rig) (string, error) {
+			var b bytes.Buffer
+			err := PrintWaiverUses(rg.tree.root, rg.tree.lay, &b)
+			return b.String(), err
+		}
+		filled := func(t *testing.T) *rig {
+			rg := newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(seenLine(1), stopLine(), seenLine(2))
+			return rg
+		}
+		t.Run("the lines verbatim and the summary", func(t *testing.T) {
+			rg := filled(t)
+			before := treeSnapshot(t, rg.tree.root)
+			got, err := print(rg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := readFile(t, rg.tree.usesPath()) + "waiver-uses: 3 records, chain whole, run anchor agrees\n"
+			if got != want {
+				t.Errorf("printed %q, want %q", got, want)
+			}
+			if after := treeSnapshot(t, rg.tree.root); !equalSnapshots(before, after) {
+				t.Error("the printer changed the tree")
+			}
+		})
+		t.Run("the anchor's verdicts", func(t *testing.T) {
+			rg := filled(t)
+			head := rg.tree.usesAnchor()
+			write := func(a anchorFile) {
+				line, err := encodeUses(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(rg.tree.usesAnchorPath(), line, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lines := rg.tree.usesLines()
+			for name, c := range map[string]struct {
+				set  func()
+				word string
+			}{
+				"absent":   {func() { os.Remove(rg.tree.usesAnchorPath()) }, "absent"},
+				"another":  {func() { write(anchorFile{BootID: bootB, Hash: head.Hash, Seq: head.Seq}) }, "of another boot"},
+				"differs":  {func() { write(anchorFile{BootID: bootA, Hash: hexOf('1', 64), Seq: head.Seq}) }, "differs"},
+				"one line": {func() { write(anchorFile{BootID: bootA, Hash: chainOf(lines[2]), Seq: 2}) }, "agrees (one line ahead)"},
+				"two lines": {func() {
+					write(anchorFile{BootID: bootA, Hash: chainOf(lines[1]), Seq: 1})
+				}, "differs"},
+			} {
+				c.set()
+				got, err := print(rg)
+				if err != nil || !strings.HasSuffix(got, "chain whole, run anchor "+c.word+"\n") {
+					t.Errorf("%s: %q %v", name, got, err)
+				}
+			}
+		})
+		t.Run("a broken chain", func(t *testing.T) {
+			rg := filled(t)
+			b := readFile(t, rg.tree.usesPath())
+			lines := strings.SplitAfter(b, "\n")
+			bad := strings.Replace(b, "SIGTERM", "SIGKILL", 1)
+			if err := os.WriteFile(rg.tree.usesPath(), []byte(bad), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := print(rg)
+			if err == nil || !strings.Contains(err.Error(), "line 4") || strings.Contains(err.Error(), "SIG") || strings.Contains(err.Error(), "ataniq-m2") {
+				t.Fatalf("error %v", err)
+			}
+			// The lines before the break, the changed one among them.
+			if want := lines[0] + lines[1] + strings.Replace(lines[2], "SIGTERM", "SIGKILL", 1); got != want {
+				t.Errorf("printed %q, want %q", got, want)
+			}
+		})
+		t.Run("no record yet", func(t *testing.T) {
+			// No state folder at all.
+			tr := newTree(t)
+			var b bytes.Buffer
+			if err := PrintWaiverUses(tr.root, tr.lay, &b); err != nil || b.String() != "waiver-uses: no record yet\n" {
+				t.Errorf("%q %v", b.String(), err)
+			}
+			// The folder, and no file.
+			rg := newRig(t)
+			rg.srv.Close()
+			if err := os.Remove(rg.tree.usesPath()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := print(rg)
+			if err != nil || got != "waiver-uses: no record yet\n" {
+				t.Errorf("%q %v", got, err)
+			}
+		})
+		t.Run("a file others can read", func(t *testing.T) {
+			rg := filled(t)
+			if err := os.Chmod(rg.tree.usesPath(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := print(rg); err == nil || got != "" {
+				t.Errorf("%q %v", got, err)
+			}
+		})
+		t.Run("a torn tail", func(t *testing.T) {
+			rg := filled(t)
+			f, err := os.OpenFile(rg.tree.usesPath(), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.WriteString(`{"seq":4,"prev_`)
+			f.Close()
+			before := treeSnapshot(t, rg.tree.root)
+			got, err := print(rg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole := strings.TrimSuffix(readFile(t, rg.tree.usesPath()), `{"seq":4,"prev_`)
+			want := whole + "waiver-uses: 3 records, chain whole, run anchor agrees; the last line has no LF and is not shown\n"
+			if got != want {
+				t.Errorf("printed %q, want %q", got, want)
+			}
+			if after := treeSnapshot(t, rg.tree.root); !equalSnapshots(before, after) {
+				t.Error("the printer cut the torn tail or changed the tree")
+			}
+		})
+	})
+}
+
+func equalSnapshots(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
 }

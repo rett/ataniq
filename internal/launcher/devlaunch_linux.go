@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
 )
 
 // The waiver-uses record of a dev launch build (dev launch note 5.2): a
@@ -732,4 +733,127 @@ func (u *usesStore) Close() {
 			f.Close()
 		}
 	}
+}
+
+// usesBootID reads the current boot for the printer. Only a test of this
+// package replaces it.
+var usesBootID = func() (string, error) { return SystemClock{}.BootID() }
+
+// isMissing reports whether a trust-root error says that a folder does not exist.
+func isMissing(err error) bool {
+	var te *trustError
+	return errors.As(err, &te) && te.rule == "does not exist"
+}
+
+// PrintWaiverUses writes the waiver-uses record of root's launcher folders to w:
+// every complete line verbatim, then one summary line with the chain's verdict
+// and the run anchor's. It is the body of `ataniq-launcher devlaunch uses`, which
+// is root's. It reads only, through the trust root's rules, takes no lock and
+// never cuts a torn tail, so it is safe beside a running launcher: the anchor
+// is read before the file, so an append that lands between the two reads makes
+// the file at most one line ahead of the anchor, which the verdict accepts. A
+// file that does not pass the rules is an error and nothing is printed; a broken
+// chain prints the lines before the break and then an error that names the line
+// number and never its content.
+func PrintWaiverUses(root string, l hostlayout.Layout, w io.Writer) error {
+	stateRel, err := relOf(l.LauncherState)
+	if err != nil {
+		return err
+	}
+	runRel, err := relOf(l.LauncherRun)
+	if err != nil {
+		return err
+	}
+	boot, err := usesBootID()
+	if err != nil || !validBootID(boot) {
+		return errors.New("waiver-uses: the boot identity is not readable")
+	}
+	sd, err := openTrusted(root, stateRel, classDir)
+	if err != nil {
+		if isMissing(err) {
+			_, err = fmt.Fprintln(w, "waiver-uses: no record yet")
+		}
+		return err
+	}
+	defer sd.Close()
+	anchor, present, aerr := readUsesAnchorAt(root, runRel)
+	f, err := openAt(sd, usesFileName, unix.O_RDONLY, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			_, err = fmt.Fprintln(w, "waiver-uses: no record yet")
+		}
+		return err
+	}
+	defer f.Close()
+	if err := checkPrivate(f); err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxUsesFile+1))
+	if err != nil || len(data) > maxUsesFile {
+		return errors.New("waiver-uses: the file cannot be read within its size")
+	}
+	if len(data) == 0 {
+		_, err = fmt.Fprintln(w, "waiver-uses: no record yet")
+		return err
+	}
+	shown, torn := data, false
+	if data[len(data)-1] != '\n' {
+		shown, torn = data[:bytes.LastIndexByte(data, '\n')+1], true
+	}
+	if len(shown) == 0 {
+		return errors.New("waiver-uses: the file has no complete line yet")
+	}
+	st, bad, err := replayUses(shown)
+	if err != nil {
+		if bad > 1 {
+			// The lines before the break.
+			w.Write(bytes.Join(bytes.SplitAfterN(shown, []byte{'\n'}, bad)[:bad-1], nil))
+		}
+		if bad > 0 {
+			return fmt.Errorf("waiver-uses: the chain breaks at line %d", bad)
+		}
+		return errors.New("waiver-uses: the file is not whole lines")
+	}
+	if _, err := w.Write(shown); err != nil {
+		return err
+	}
+	summary := fmt.Sprintf("waiver-uses: %d records, chain whole, run anchor %s", st.records, anchorVerdict(anchor, present, aerr, boot, st))
+	if torn {
+		summary += "; the last line has no LF and is not shown"
+	}
+	_, err = fmt.Fprintln(w, summary)
+	return err
+}
+
+// readUsesAnchorAt reads the run anchor below root; a run folder that does not
+// exist has none.
+func readUsesAnchorAt(root, runRel string) (anchorFile, bool, error) {
+	rd, err := openTrusted(root, runRel, classDir)
+	if err != nil {
+		if isMissing(err) {
+			return anchorFile{}, false, nil
+		}
+		return anchorFile{}, true, err
+	}
+	defer rd.Close()
+	return readUsesAnchor(rd)
+}
+
+// anchorVerdict is the words for the run anchor of a record as the printer read
+// it. The file may be one line ahead of the anchor, a launcher's append that
+// landed after the anchor was read.
+func anchorVerdict(a anchorFile, present bool, aerr error, boot string, st *usesState) string {
+	switch {
+	case aerr != nil:
+		return "differs"
+	case !present:
+		return "absent"
+	case a.BootID != boot:
+		return "of another boot"
+	case a.Seq == st.headSeq && a.Hash == st.headHash:
+		return "agrees"
+	case a.Seq+1 == st.headSeq && st.prevHash == a.Hash:
+		return "agrees (one line ahead)"
+	}
+	return "differs"
 }
