@@ -3214,9 +3214,11 @@ and this folder's.
   `/run/seat`), with
   `--socket /run/seat-notify/notify.sock`, `--seat-user seat`,
   `--vapid-key /var/lib/seat-notify/vapid.pem`,
-  `--subscriptions /var/lib/seat-notify/subscriptions.json` and
-  `--vapid-subject ${NOTIFY_SUBJECT}`, the last from the owner's
-  `EnvironmentFile=/etc/authority-host/seat-notify/seat-notify.env`. The
+  `--subscriptions /var/lib/seat-notify/subscriptions.json`,
+  `--vapid-subject ${NOTIFY_SUBJECT}`, from the owner's
+  `EnvironmentFile=/etc/authority-host/seat-notify/seat-notify.env`, and
+  `--witness-notices on` (the witness's account is the command's constant,
+  so no `Exec` line of the unit names it; below). The
   push host is the command's default, exactly `web.push.apple.com`, and the
   TTL its default, one hour. `RuntimeDirectory=seat-notify` makes
   `/run/seat-notify` (`seat-notify:seat-notify`, 0750), where the unit makes
@@ -3457,6 +3459,12 @@ day (at most 200 calls of any end are made a day);
 the pages, the cards, the decisions and the phone's polls do not depend on
 the notifier.
 
+The witness's notices are the exception that matters: while the notifier is
+down, a witness notice is not delivered, so the witness's notice path turns
+not ready (`notice=not-ready` in its `slot-status`), and with automatic
+reclaim on, the witness refuses reclaims with `notice-not-ready` until a
+notice is delivered again. It tries again every 5 minutes.
+
 ### A notifier that cannot start
 
 The switch does not catch it. The unit is `Type=simple`, so
@@ -3518,6 +3526,16 @@ The optional `ataniq-witness.service` records the enrolled home's checkpoint
 and current writer fence. It polls one home over pinned TLS. The only listener
 is a private Unix socket for local root with the owner's separate TLS key.
 The seat, notifier and deploy accounts need no access to it.
+
+The witness pushes a notice to the owner's phone on every reclaim, every
+claim after a yield and the first advance held for the owner, through the
+notifier: its unit names `SupplementaryGroups=seat-notify`, its only
+supplementary group, to reach the notifier's socket as the seat does, and the
+notifier, which the release runs with `--witness-notices on`, serves the
+witness's account for the witness operation only. The witness's configuration
+names the socket in `notice_socket`; without it the witness sends no notice
+and automatic reclaim stays off. The witness gains no listener and no address
+for it.
 
 On the development host, add `witness/.` to the composed seat-and-notifier
 source **before** filling the baseline, and include the Linux witness binary

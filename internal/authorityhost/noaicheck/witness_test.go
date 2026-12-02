@@ -23,6 +23,11 @@ func TestWitnessReleaseScan(t *testing.T) {
 		{"shipped", unit, false},
 		{"wrong account", strings.Replace(unit, "User=ataniq-witness", "User=seat", 1), true},
 		{"IP listener", unit + "\n[Service]\nSocketBindAllow=ipv6:tcp:9000\n", true},
+		// The notifier's group is the one supplementary group: no second,
+		// and never the seat's.
+		{"second supplementary group", strings.Replace(unit, "SupplementaryGroups=seat-notify", "SupplementaryGroups=seat-notify seat", 1), true},
+		{"repeated supplementary group", strings.Replace(unit, "SupplementaryGroups=seat-notify", "SupplementaryGroups=seat-notify\nSupplementaryGroups=seat", 1), true},
+		{"the seat's group", strings.Replace(unit, "SupplementaryGroups=seat-notify", "SupplementaryGroups=seat", 1), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cleanFixture(t)
@@ -110,6 +115,9 @@ func TestWitnessExactUnitPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	unit := strings.ReplaceAll(string(data), "{release}", "/release")
+	if !WitnessUnitSafe(WitnessUnit, unit, "/release") || !strings.Contains(unit, "\nSupplementaryGroups=seat-notify\n") {
+		t.Fatal("the shipped unit, with its one supplementary group, is not the policy")
+	}
 	for line := range strings.Lines(unit) {
 		if !strings.HasPrefix(line, "#") && strings.Contains(line, "=") && WitnessUnitSafe(WitnessUnit, strings.Replace(unit, line, "", 1), "/release") {
 			t.Errorf("accepted missing %s", line)
