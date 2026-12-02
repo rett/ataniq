@@ -6,18 +6,27 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	mrand "math/rand/v2"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/record"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/peercred"
+	"ataniq/internal/seatgate"
 )
 
 // The tests of the dev launch build's one request on the admin socket
@@ -170,11 +179,64 @@ type drWorld struct {
 	t       *testing.T
 	r       *cgRig
 	dev     *DevRequests
+	spy     *drSpyDesk
 	admin   *Admin
 	rec     *adRec
 	planner *drPlanner
 	starter *drStarter
 	src     *drSource
+}
+
+// drSpyDesk is the real desk with a record of the principals every call of the
+// control cards' desk was made for: the test that the reserved desk's principal
+// never reaches the real desk reads it.
+type drSpyDesk struct {
+	ControlDesk
+	mu    sync.Mutex
+	calls []deskcontrol.Principal
+}
+
+func (d *drSpyDesk) saw(p deskcontrol.Principal) {
+	d.mu.Lock()
+	d.calls = append(d.calls, p)
+	d.mu.Unlock()
+}
+
+func (d *drSpyDesk) State(p deskcontrol.Principal) deskcontrol.State {
+	d.saw(p)
+	return d.ControlDesk.State(p)
+}
+
+func (d *drSpyDesk) CloseFromSeatAt(p deskcontrol.Principal, epoch uint64) error {
+	d.saw(p)
+	return d.ControlDesk.CloseFromSeatAt(p, epoch)
+}
+
+func (d *drSpyDesk) LockFromSeat(p deskcontrol.Principal) error {
+	d.saw(p)
+	return d.ControlDesk.LockFromSeat(p)
+}
+
+func (d *drSpyDesk) BrakeOffFromSeat(p deskcontrol.Principal) error {
+	d.saw(p)
+	return d.ControlDesk.BrakeOffFromSeat(p)
+}
+
+func (d *drSpyDesk) UnlockAt(p deskcontrol.Principal, gen uint64) error {
+	d.saw(p)
+	return d.ControlDesk.UnlockAt(p, gen)
+}
+
+// sawRoot says whether any call was made for the reserved desk's client id.
+func (d *drSpyDesk) sawRoot() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, p := range d.calls {
+		if p.ClientID == drRootClient {
+			return true
+		}
+	}
+	return false
 }
 
 // drConfig is the service's configuration over the rig and the fakes.
@@ -231,7 +293,8 @@ func newDRWorld(t *testing.T) *drWorld {
 		t.Fatal(err)
 	}
 	w.dev = dev
-	drRemake(t, r, r.desk, append(slices.Clone(adDesks), dev.DeskName()))
+	w.spy = &drSpyDesk{ControlDesk: r.desk}
+	drRemake(t, r, dev.Desk(w.spy), append(slices.Clone(adDesks), dev.DeskName()))
 	if err := dev.AttachCards(r.svc); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +422,7 @@ func init() {
 		if err := dev.AttachCards(r.svc); err == nil {
 			t.Error("cards without the dev request's desk were attached")
 		}
-		drRemake(t, r, r.desk, append(slices.Clone(adDesks), dev.DeskName()))
+		drRemake(t, r, dev.Desk(r.desk), append(slices.Clone(adDesks), dev.DeskName()))
 		if err := dev.AttachCards(r.svc); err != nil {
 			t.Fatal(err)
 		}
@@ -503,4 +566,573 @@ func init() {
 		}
 		c.Close()
 	})
+}
+
+// drRoot is the reserved desk's principal.
+var drRoot = deskcontrol.Principal{Issuer: drIssuer, ClientID: drRootClient}
+
+// rootDesk is the reserved desk as the seat's state lists it.
+func (w *drWorld) rootDesk() ownerwire.ControlDesk {
+	w.t.Helper()
+	for _, d := range w.r.state().Desks {
+		if d.Principal == drRootClient {
+			return d
+		}
+	}
+	w.t.Fatal("the state lists no dev request desk")
+	return ownerwire.ControlDesk{}
+}
+
+// card shows a card and decodes it.
+func (w *drWorld) card(id string) controlcard.Card {
+	w.t.Helper()
+	shown, code := w.r.show(id)
+	if code != "" {
+		w.t.Fatalf("show %s: %s", id, code)
+	}
+	c, err := controlcard.Decode(shown.Card)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return c
+}
+
+// noCard fails unless no card waits, none was ever raised, and the reserved
+// desk has no window.
+func (w *drWorld) noCard(what string) {
+	w.t.Helper()
+	if ids := w.r.pendingIDs(); len(ids) != 0 {
+		w.t.Fatalf("%s: cards wait: %v", what, ids)
+	}
+	for _, e := range w.r.cardEvents() {
+		if e.Kind == CardRaised {
+			w.t.Fatalf("%s: a card was raised", what)
+		}
+	}
+	if d := w.rootDesk(); d.Window != nil {
+		w.t.Fatalf("%s: the dev request desk has a window: %+v", what, d.Window)
+	}
+}
+
+func init() {
+	// A request raises one start card of the unchanged kind: the account root,
+	// the principal devlaunch-root, the request's own connection, the planner's
+	// start block under the request's epoch and opening, and the code the reply
+	// holds. The seat lists the reserved desk with one lead in its window.
+	drCase("RaisesSeatCard", func(t *testing.T) {
+		w := newDRWorld(t)
+		sup := &controlcard.Supersedes{RoleEpoch: "11", Intent: strings.Repeat("ab", 16), Outcome: "stopped"}
+		w.planner.fn = func(project, role string) (DevStartPlan, error) {
+			plan := drPlanFor(project, role)
+			plan.Start.Supersedes = sup
+			return plan, nil
+		}
+		out, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatalf("request: %s", word)
+		}
+		c := w.card(out.Card)
+		if c.Kind != controlcard.KindStart || c.Desk.Account != "root" || c.Desk.Principal != drRootClient || c.Start == nil {
+			t.Fatalf("the card is %+v", c)
+		}
+		if c.Desk.Conn == nil || c.Desk.Conn.Count != 1 || len(c.Desk.Conn.Hash) != 64 || len(c.Desk.Conn.Nonce) != 32 || c.Desk.Conn.Opened != record.FormatTime(cgStart) {
+			t.Fatalf("the card's connection is %+v", c.Desk.Conn)
+		}
+		want := drPlanFor("tools", "lead").Start
+		want.Supersedes = sup
+		want.WindowOpened, want.WindowEpoch = record.FormatTime(cgStart), 1
+		if !reflect.DeepEqual(*c.Start, want) {
+			t.Fatalf("the start block is\n%+v\nwant\n%+v", *c.Start, want)
+		}
+		if c.Code != out.Code || c.ID != out.Card || out.Project != "tools" || out.Role != "lead" || out.Target != "tools" ||
+			out.Supersedes != "11·ababab (stopped)" || out.WaiverSHA256 != drDigest || out.WaiverNotAfter != drNotAfter ||
+			out.ExpiresAt != record.FormatTime(cgStart.Add(cgStartLife)) {
+			t.Fatalf("the reply is %+v", out)
+		}
+		if shown, _ := w.r.show(out.Card); shown.State != "pending" || shown.ExpiresAt != out.ExpiresAt {
+			t.Fatalf("the shown card is %+v", shown)
+		}
+		d := w.rootDesk()
+		if d.Account != "root" || d.Window == nil || d.Window.Epoch != 1 || d.Window.Leads != 1 || d.Locked || d.BrakeOff {
+			t.Fatalf("the dev request desk is %+v", d)
+		}
+		st := w.r.state()
+		if got := st.Desks[0].Principal + "," + st.Desks[1].Principal + "," + st.Desks[2].Principal; got != "desk:owner,desk:other,devlaunch-root" {
+			t.Fatalf("the desks are %s", got)
+		}
+		if len(st.Pending) != 1 || st.Pending[0].ID != out.Card || st.Pending[0].Kind != "start" || st.Pending[0].Principal != drRootClient {
+			t.Fatalf("pending %+v", st.Pending)
+		}
+		evs := w.r.cardEvents()
+		if len(evs) != 1 || evs[0].Kind != CardRaised || evs[0].Card != out.Card || evs[0].CardKind != "start" || evs[0].Principal != drRootClient {
+			t.Fatalf("card events %+v", evs)
+		}
+		if w.planner.calls() != 1 || w.starter.calls() != 0 {
+			t.Fatalf("planner %d, starter %d", w.planner.calls(), w.starter.calls())
+		}
+		if len(w.r.deskEvs) != 0 || w.spy.sawRoot() {
+			t.Fatalf("the real desk saw the request: %d events, root %v", len(w.r.deskEvs), w.spy.sawRoot())
+		}
+		// A role's first launch has nothing to follow.
+		w2 := newDRWorld(t)
+		out2, word := w2.request("tools", "lead")
+		if word != "" || out2.Supersedes != "" {
+			t.Fatalf("the first launch: %q, %s", out2.Supersedes, word)
+		}
+	})
+
+	// Only root's peer is served: any other peer gets no byte, and nothing is
+	// called, read or raised.
+	drCase("RootOnly", func(t *testing.T) {
+		for name, peer := range map[string]*peercred.Fake{
+			"uid 1000":          {Cred: peercred.Cred{UID: 1000, PID: 7}},
+			"the daemon's uid":  {Cred: peercred.Cred{UID: adDaemonUID, PID: 7}},
+			"a peer read error": {Err: peercred.ErrNoPidfd},
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := newDRWorld(t)
+				cfg := adConfig(w.r, &adRec{})
+				cfg.Peer = peer
+				s := adNew(t, cfg)
+				if err := s.AttachDevRequests(w.dev); err != nil {
+					t.Fatal(err)
+				}
+				srv, cli := net.Pipe()
+				done := make(chan struct{})
+				go func() { defer close(done); s.ServeConn(context.Background(), srv) }()
+				cli.SetDeadline(time.Now().Add(5 * time.Second))
+				go cli.Write(drDevFrame(`{"project":"tools","role":"lead"}`))
+				n, err := io.Copy(io.Discard, cli)
+				<-done
+				if n != 0 || err != nil {
+					t.Fatalf("%d bytes written to a refused peer (%v)", n, err)
+				}
+				if w.src.read() != 0 || w.src.hostSeen != 0 || w.planner.calls() != 0 || w.starter.calls() != 0 {
+					t.Fatalf("a port was called: waiver %d, host %d, planner %d", w.src.read(), w.src.hostSeen, w.planner.calls())
+				}
+				w.noCard("a refused peer")
+			})
+		}
+	})
+
+	// Every refusal of the waiver, the host, the sunset and the scope raises no
+	// card; the planner is not called before the waiver and the seat check pass.
+	drCase("WaiverRefusals", func(t *testing.T) {
+		invalid := func(r activation.Reason) activation.State {
+			return activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: r}}
+		}
+		phase := func(n int) activation.State {
+			st := drWaiver()
+			st.Verified.Record.Phase = n
+			return st
+		}
+		nilVerified := activation.State{Status: activation.Valid}
+		ended := drWaiver()
+		ended.Verified.Record.Waiver.NotAfter = record.FormatTime(cgStart)
+		garbled := drWaiver()
+		garbled.Verified.Record.Waiver.NotAfter = "tomorrow"
+		for _, tc := range []struct {
+			name  string
+			state activation.State
+			word  string
+		}{
+			{"off", activation.State{Status: activation.Off, Reason: &activation.Error{Reason: activation.ReasonAbsent}}, "waiver-off"},
+			{"expired", invalid(activation.ReasonWaiverExpired), "waiver-expired"},
+			{"not yet valid", invalid(activation.ReasonWaiverNotYetValid), "waiver-not-yet-valid"},
+			{"another machine", invalid(activation.ReasonMachineMismatch), "machine-mismatch"},
+			{"no production pins", invalid(activation.ReasonProductionPinsMissing), "production-pins-missing"},
+			{"the waiver's sunset", invalid(activation.ReasonSunset), "devlaunch-sunset"},
+			{"another reason", invalid(activation.ReasonInvalid), "waiver-invalid"},
+			{"a rollback", invalid(activation.ReasonRollback), "waiver-invalid"},
+			{"invalid with no reason", activation.State{Status: activation.Invalid}, "waiver-invalid"},
+			{"valid with no verified record", nilVerified, "waiver-invalid"},
+			{"an unknown status", activation.State{Status: 9}, "waiver-invalid"},
+			{"an end that passed", ended, "waiver-expired"},
+			{"an end that is no time", garbled, "waiver-invalid"},
+			{"phase 3", phase(3), "phase"},
+			{"phase 0", phase(0), "phase"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newDRWorld(t)
+				w.src.set(tc.state)
+				if _, word := w.request("tools", "lead"); word != tc.word {
+					t.Fatalf("refused %q, want %q", word, tc.word)
+				}
+				if w.planner.calls() != 0 || w.starter.calls() != 0 {
+					t.Fatalf("planner %d, starter %d", w.planner.calls(), w.starter.calls())
+				}
+				w.noCard(tc.name)
+			})
+		}
+		t.Run("a host with a production marker", func(t *testing.T) {
+			w := newDRWorld(t)
+			w.src.hostErr = errors.New("a production marker at etc/ataniq")
+			if _, word := w.request("tools", "lead"); word != "production-host" {
+				t.Fatalf("refused %q", word)
+			}
+			if w.src.read() != 0 || w.planner.calls() != 0 {
+				t.Fatalf("the waiver was read %d times, the planner called %d", w.src.read(), w.planner.calls())
+			}
+			w.noCard("a production host")
+		})
+		t.Run("a clock at the sunset", func(t *testing.T) {
+			w := newDRWorld(t)
+			w.r.clk.mu.Lock()
+			w.r.clk.t = hostlayout.Sunset
+			w.r.clk.mu.Unlock()
+			if _, word := w.request("tools", "lead"); word != "devlaunch-sunset" {
+				t.Fatalf("refused %q", word)
+			}
+			if w.src.read() != 0 || w.src.hostSeen != 0 || w.planner.calls() != 0 {
+				t.Fatalf("a port was called after the sunset: waiver %d, host %d, planner %d", w.src.read(), w.src.hostSeen, w.planner.calls())
+			}
+			w.noCard("the sunset")
+		})
+		t.Run("a project outside the scope", func(t *testing.T) {
+			w := newDRWorld(t)
+			if _, word := w.request("web", "lead"); word != "out-of-scope" {
+				t.Fatalf("refused %q", word)
+			}
+			if w.planner.calls() != 1 {
+				t.Fatalf("planner %d", w.planner.calls())
+			}
+			w.noCard("a project outside the scope")
+		})
+		t.Run("a home outside the scope", func(t *testing.T) {
+			w := newDRWorld(t)
+			w.planner.fn = func(project, role string) (DevStartPlan, error) {
+				plan := drPlanFor(project, role)
+				plan.Start.Key.Home = strings.Repeat("1e", 32)
+				return plan, nil
+			}
+			if _, word := w.request("tools", "lead"); word != "out-of-scope" {
+				t.Fatalf("refused %q", word)
+			}
+			w.noCard("a home outside the scope")
+		})
+	})
+
+	// The planner's refusals have words, and a plan that is not the request's is
+	// no plan.
+	drCase("PlanRefusals", func(t *testing.T) {
+		plans := func(edit func(*DevStartPlan)) func(string, string) (DevStartPlan, error) {
+			return func(project, role string) (DevStartPlan, error) {
+				plan := drPlanFor(project, role)
+				edit(&plan)
+				return plan, nil
+			}
+		}
+		fail := func(err error) func(string, string) (DevStartPlan, error) {
+			return func(string, string) (DevStartPlan, error) { return DevStartPlan{}, err }
+		}
+		for _, tc := range []struct {
+			name string
+			fn   func(string, string) (DevStartPlan, error)
+			word string
+		}{
+			{"an unknown lead", fail(ErrDevLeadUnknown), "lead-unknown"},
+			{"a running lead", fail(ErrDevLeadRunning), "lead-running"},
+			{"the launch gate", fail(ErrDevLaunchGate), "launch-gate"},
+			{"a wrapped sentinel", fail(fmt.Errorf("the registry: %w", ErrDevLeadRunning)), "lead-running"},
+			{"another error", fail(errors.New("the registry could not be read")), "plan-invalid"},
+			{"another project", func(string, string) (DevStartPlan, error) { return drPlanFor("web", "lead"), nil }, "plan-invalid"},
+			{"another role", func(string, string) (DevStartPlan, error) { return drPlanFor("tools", "build"), nil }, "plan-invalid"},
+			{"another key role", plans(func(p *DevStartPlan) { p.Start.Key.Role = "build" }), "plan-invalid"},
+			{"another start role", plans(func(p *DevStartPlan) { p.Start.Role = "build" }), "plan-invalid"},
+			{"another start project", plans(func(p *DevStartPlan) { p.Start.Key.Project = "web" }), "plan-invalid"},
+			{"a target with a space", plans(func(p *DevStartPlan) { p.Target = "to ols" }), "plan-invalid"},
+			{"no target", plans(func(p *DevStartPlan) { p.Target = "" }), "plan-invalid"},
+			{"a launch with a quote", plans(func(p *DevStartPlan) { p.Launch = `L"1` }), "plan-invalid"},
+			{"a window epoch", plans(func(p *DevStartPlan) { p.Start.WindowEpoch = 3 }), "plan-invalid"},
+			{"a window opening", plans(func(p *DevStartPlan) { p.Start.WindowOpened = "2026-11-28T10:40:00Z" }), "plan-invalid"},
+			{"a start block the card does not take", plans(func(p *DevStartPlan) { p.Start.ProfileDigest = "x" }), "plan-invalid"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newDRWorld(t)
+				w.planner.fn = tc.fn
+				if _, word := w.request("tools", "lead"); word != tc.word {
+					t.Fatalf("refused %q, want %q", word, tc.word)
+				}
+				if w.planner.calls() != 1 || w.starter.calls() != 0 {
+					t.Fatalf("planner %d, starter %d", w.planner.calls(), w.starter.calls())
+				}
+				w.noCard(tc.name)
+			})
+		}
+		// The text of another error is logged, for the owner who reads the log.
+		w := newDRWorld(t)
+		w.planner.fn = func(string, string) (DevStartPlan, error) {
+			return DevStartPlan{}, errors.New("the registry could not be read")
+		}
+		w.request("tools", "lead")
+		if !strings.Contains(strings.Join(w.r.logLines(), "\n"), "the registry could not be read") {
+			t.Fatalf("the log has not the planner's error: %q", w.r.logLines())
+		}
+	})
+
+	// One request waits at a time, whichever way the second comes.
+	drCase("OneAtATime", func(t *testing.T) {
+		w := newDRWorld(t)
+		first, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatal(word)
+		}
+		if _, word := w.request("tools", "lead"); word != "request-waiting" {
+			t.Fatalf("a second request: %s", word)
+		}
+		if w.planner.calls() != 1 || len(w.r.pendingIDs()) != 1 {
+			t.Fatalf("planner %d, cards %v", w.planner.calls(), w.r.pendingIDs())
+		}
+		// After the card ran out, a new request raises a new card with the next
+		// epoch.
+		w.r.clk.advance(cgStartLife)
+		second, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatalf("a request after the card ran out: %s", word)
+		}
+		if w.card(second.Card).Start.WindowEpoch != 2 || second.Card == first.Card {
+			t.Fatalf("the new card: %+v", w.card(second.Card).Start)
+		}
+		if w.r.showState(first.Card) != "expired" || w.r.showState(second.Card) != "pending" {
+			t.Fatalf("the cards are %s and %s", w.r.showState(first.Card), w.r.showState(second.Card))
+		}
+
+		// A desk's own start card, under a desk window, waits: the one start
+		// card a home allows.
+		w = newDRWorld(t)
+		conn, epoch := w.r.openWindow(cgOwner, "tools")
+		deskCard, err := w.r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, word := w.request("tools", "lead"); word != "request-waiting" {
+			t.Fatalf("a request under a desk's start card: %s", word)
+		}
+		if w.r.showState(deskCard.ID) != "pending" || len(w.r.pendingIDs()) != 1 {
+			t.Fatalf("the desk's card is %s, cards %v", w.r.showState(deskCard.ID), w.r.pendingIDs())
+		}
+		if d := w.rootDesk(); d.Window != nil {
+			t.Fatalf("the refused request left a window: %+v", d.Window)
+		}
+
+		// Two requests at once over two connections: the planner holds both
+		// until each has passed it, and only one is raised.
+		w = newDRWorld(t)
+		var inPlanner atomic.Int32
+		both := make(chan struct{})
+		w.planner.fn = func(project, role string) (DevStartPlan, error) {
+			if inPlanner.Add(1) == 2 {
+				close(both)
+			}
+			select {
+			case <-both:
+			case <-time.After(5 * time.Second):
+			}
+			return drPlanFor(project, role), nil
+		}
+		type result struct {
+			out  AdminDevRequested
+			word string
+		}
+		results := make(chan result, 2)
+		for range 2 {
+			go func() {
+				var out AdminDevRequested
+				err := adCall(t, w.admin, AdminDevRequestStart, AdminDevRequestParams{Project: "tools", Role: "lead"}, &out)
+				results <- result{out, adWord(err)}
+			}()
+		}
+		var raised, waiting int
+		for range 2 {
+			switch r := <-results; r.word {
+			case "":
+				raised++
+			case "request-waiting":
+				waiting++
+			default:
+				t.Errorf("a concurrent request: %s", r.word)
+			}
+		}
+		if raised != 1 || waiting != 1 || w.planner.calls() != 2 || len(w.r.pendingIDs()) != 1 {
+			t.Fatalf("raised %d, waiting %d, planner %d, cards %v", raised, waiting, w.planner.calls(), w.r.pendingIDs())
+		}
+	})
+
+	// A seat that is away gets nothing queued: the request is refused before the
+	// planner, and also when the seat leaves while the plan is made.
+	drCase("SeatAwayRefused", func(t *testing.T) {
+		seat := seatgate.Peer{Fingerprint: ""}
+		w := newDRWorld(t)
+		seat.Fingerprint = w.r.seatID.Fingerprint()
+		w.r.svc.PeerUp(seat, false)
+		if _, word := w.request("tools", "lead"); word != "seat-unreachable" {
+			t.Fatalf("refused %q", word)
+		}
+		if w.planner.calls() != 0 {
+			t.Fatalf("the planner was called %d times with the seat away", w.planner.calls())
+		}
+		w.noCard("the seat away")
+		// The seat comes back: nothing was queued for it.
+		w.r.svc.PeerUp(seat, true)
+		if ids := w.r.pendingIDs(); len(ids) != 0 {
+			t.Fatalf("a request was queued: %v", ids)
+		}
+
+		w = newDRWorld(t)
+		seat.Fingerprint = w.r.seatID.Fingerprint()
+		w.planner.fn = func(project, role string) (DevStartPlan, error) {
+			w.r.svc.PeerUp(seat, false)
+			return drPlanFor(project, role), nil
+		}
+		if _, word := w.request("tools", "lead"); word != "seat-unreachable" {
+			t.Fatalf("a seat that left: %s", word)
+		}
+		w.noCard("a seat that left")
+		// The failed raise left no reservation: the next request is not
+		// waiting.
+		w.planner.fn = nil
+		w.r.svc.PeerUp(seat, true)
+		if _, word := w.request("tools", "lead"); word != "" {
+			t.Fatalf("a request after the seat came back: %s", word)
+		}
+	})
+
+	// The seat's acts on the reserved desk: a close withdraws the request, and
+	// the card with it; a lock, a brake-off and an unlock change nothing and
+	// reach nothing.
+	drCase("RootDeskActs", func(t *testing.T) {
+		w := newDRWorld(t)
+		out, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatal(word)
+		}
+		before := len(w.r.deskEvs)
+		// Another epoch is not the request's.
+		if _, code := w.r.act(ownerwire.ControlActClose, drRoot, 2); code != ownerwire.CodeWindowChanged {
+			t.Fatalf("a close of another epoch: %s", code)
+		}
+		if w.r.showState(out.Card) != "pending" {
+			t.Fatalf("the card is %s", w.r.showState(out.Card))
+		}
+		for act, want := range map[string]string{ownerwire.ControlActLock: "failed", ownerwire.ControlActBrakeOff: "failed", ownerwire.ControlActUnlock: ownerwire.CodeNotLocked} {
+			if _, code := w.r.act(act, drRoot, 0); code != want {
+				t.Errorf("act %s: %s, want %s", act, code, want)
+			}
+		}
+		if notices := w.notices(); len(notices) != 0 {
+			t.Fatalf("notices %+v", notices)
+		}
+		if w.r.showState(out.Card) != "pending" || w.rootDesk().Window == nil || len(w.r.deskEvs) != before {
+			t.Fatalf("an act of the seat changed the request: card %s, events %d", w.r.showState(out.Card), len(w.r.deskEvs)-before)
+		}
+		if _, code := w.r.act(ownerwire.ControlActClose, drRoot, 1); code != "" {
+			t.Fatalf("close: %s", code)
+		}
+		if got := w.r.showState(out.Card); got != "withdrawn" {
+			t.Fatalf("the card is %s after the close", got)
+		}
+		if w.rootDesk().Window != nil || len(w.r.pendingIDs()) != 0 {
+			t.Fatal("the window or the card stays after the close")
+		}
+		if got := w.r.cardEvents(); got[len(got)-1].Kind != CardWithdrawn || got[len(got)-1].Card != out.Card {
+			t.Fatalf("card events %+v", got)
+		}
+		// No request waits: a close has no window, an unlock nothing to lift.
+		wrapper := w.dev.Desk(w.spy)
+		if err := wrapper.CloseFromSeatAt(drRoot, 1); !errors.Is(err, deskcontrol.ErrNoWindow) {
+			t.Fatalf("a close with no request: %v", err)
+		}
+		if err := wrapper.LockFromSeat(drRoot); !errors.Is(err, deskcontrol.ErrBadRequest) {
+			t.Fatalf("lock: %v", err)
+		}
+		if err := wrapper.BrakeOffFromSeat(drRoot); !errors.Is(err, deskcontrol.ErrBadRequest) {
+			t.Fatalf("brake-off: %v", err)
+		}
+		if err := wrapper.UnlockAt(drRoot, 1); !errors.Is(err, deskcontrol.ErrBadRequest) {
+			t.Fatalf("unlock: %v", err)
+		}
+		// A principal of the reserved client id under another issuer is the
+		// reserved desk's too.
+		stranger := deskcontrol.Principal{Issuer: "elsewhere", ClientID: drRootClient}
+		if err := wrapper.LockFromSeat(stranger); !errors.Is(err, deskcontrol.ErrBadRequest) {
+			t.Fatalf("lock of another issuer's: %v", err)
+		}
+		if st := wrapper.State(stranger); st.Window != nil || st.HasConn {
+			t.Fatalf("state of another issuer's: %+v", st)
+		}
+		// Nothing of it reached the real desk.
+		if w.spy.sawRoot() {
+			t.Fatal("a call of the reserved desk's principal reached the inner desk")
+		}
+		if got := w.r.desk.State(drRoot); !reflect.DeepEqual(got, deskcontrol.State{}) {
+			t.Fatalf("the real desk holds state of the reserved desk: %+v", got)
+		}
+		if len(w.r.deskEvs) != before {
+			t.Fatalf("the real desk reported %d events", len(w.r.deskEvs)-before)
+		}
+		// The wrapper embeds nothing: a method added to ControlDesk must fail
+		// the build here, not pass through.
+		typ := reflect.TypeOf(devRootDesk{})
+		for i := 0; i < typ.NumField(); i++ {
+			if typ.Field(i).Anonymous {
+				t.Errorf("the wrapper embeds %s", typ.Field(i).Name)
+			}
+		}
+		if n := typ.NumMethod() + reflect.TypeOf(&devRootDesk{}).NumMethod(); n != 6 {
+			t.Errorf("the wrapper has %d methods", n)
+		}
+	})
+
+	// The real desks behave as they did without the wrapper: a window card
+	// opens a window and a start card of a desk decides.
+	drCase("OtherDesksUnchanged", func(t *testing.T) {
+		w := newDRWorld(t)
+		conn, _ := w.r.connect(cgOwner)
+		info := w.r.request(cgOwner, conn, "tools", "web")
+		ref, err := w.r.svc.RaiseRequest(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, code := w.r.decideCard(ref.ID, "approve"); code != "" || out.State != "approved" {
+			t.Fatalf("the window card: %+v %s", out, code)
+		}
+		win := w.r.desk.State(cgOwner).Window
+		if win == nil || len(win.Targets) != 2 {
+			t.Fatalf("no window opened: %+v", win)
+		}
+		var got []controlcard.Decision
+		start, err := w.r.svc.RaiseStart(cgOwner, conn, win.Epoch, cgNonce, cgStartBlock(), func(approve bool, d controlcard.Decision) error {
+			if !approve {
+				t.Error("an approval was a denial")
+			}
+			got = append(got, d)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, code := w.r.decideCard(start.ID, "approve"); code != "" || out.State != "approved" || len(got) != 1 || got[0].CardID != start.ID {
+			t.Fatalf("the desk's start card: %+v %s %+v", out, code, got)
+		}
+		// A lock from the seat reaches the real desk.
+		if _, code := w.r.act(ownerwire.ControlActLock, cgOwner, 0); code != "" || !w.r.desk.State(cgOwner).Locked {
+			t.Fatalf("lock: %s, state %+v", code, w.r.desk.State(cgOwner))
+		}
+		if w.spy.sawRoot() {
+			t.Fatal("the reserved desk's principal reached the inner desk")
+		}
+		if w.starter.calls() != 0 || w.planner.calls() != 0 {
+			t.Fatal("a desk's card called a port of the dev request")
+		}
+	})
+}
+
+// notices reads the seat's notices.
+func (w *drWorld) notices() []ownerwire.ControlNotice {
+	w.t.Helper()
+	res, code := w.r.call(ownerwire.SeatControlParams{Verb: ownerwire.ControlVerbNotices})
+	if code != "" {
+		w.t.Fatalf("notices: %s", code)
+	}
+	return res.Notices.Notices
 }

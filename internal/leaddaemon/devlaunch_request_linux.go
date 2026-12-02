@@ -3,6 +3,7 @@
 package leaddaemon
 
 import (
+	"encoding/hex"
 	"errors"
 	"io"
 	"slices"
@@ -12,9 +13,11 @@ import (
 
 	"ataniq/internal/activation"
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/record"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadrole"
 )
 
@@ -242,8 +245,34 @@ type DevRequestsConfig struct {
 type DevRequests struct {
 	cfg DevRequestsConfig
 
+	// mu guards the fields below. It is never held across a call of the
+	// control cards, a port, the log or the inner desk (the lock rule of
+	// controlgate_linux.go): ControlCards.RaiseStart reads the root desk's
+	// State, which takes it.
 	mu    sync.Mutex
 	cards *ControlCards
+	epoch uint64
+	req   *devRequest
+}
+
+// devRequest is the one request of the service, from the moment it is
+// reserved until it is taken out (decided, withdrawn or failed) or the card's
+// end passes. It is the root desk's one "window": the connection, the epoch
+// and the one lead the start card is raised under.
+type devRequest struct {
+	epoch uint64
+	conn  deskcontrol.ConnID
+	nonce string
+	// at is the request's time, which a start card shows as the window's
+	// opening and the connection's.
+	at time.Time
+	// ends is the card's end: at first the request's time plus the gate's
+	// start card life, then the card's own.
+	ends time.Time
+	// plan is the planner's plan with the window fields set to the card's.
+	plan   DevStartPlan
+	digest string
+	card   string
 }
 
 // NewDevRequests makes the service. It refuses a config with a required field
@@ -253,7 +282,14 @@ func NewDevRequests(cfg DevRequestsConfig) (*DevRequests, error) {
 	case cfg.Issuer == "", cfg.Activation == nil, cfg.Host == nil, cfg.Planner == nil, cfg.Starter == nil, cfg.Now == nil, cfg.Rand == nil:
 		return nil, errors.New("dev requests: a required field is missing")
 	}
+	cfg.Rand = &lockedReader{r: cfg.Rand}
 	return &DevRequests{cfg: cfg}, nil
+}
+
+func (d *DevRequests) logf(format string, a ...any) {
+	if d.cfg.Log != nil {
+		d.cfg.Log(format, a...)
+	}
 }
 
 // DeskName is the reserved desk of the dev request: the account root and the
@@ -292,7 +328,314 @@ func (d *DevRequests) attached() bool {
 	return d.cards != nil
 }
 
-// request is the operation. The checks come in the next commit.
-func (d *DevRequests) request(AdminDevRequestParams) (AdminDevRequested, error) {
-	return AdminDevRequested{}, refuse(AdminFailed)
+func (d *DevRequests) cardsRef() *ControlCards {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cards
+}
+
+// isDevRoot reports whether p is the reserved desk's principal, whatever its
+// issuer: nothing with that client id ever reaches the real desk.
+func isDevRoot(p deskcontrol.Principal) bool { return p.ClientID == devRootClientID }
+
+// devRootDesk is the [ControlDesk] the control cards are given in place of the
+// real desk. It implements every method itself and embeds none: for every
+// principal but the reserved desk's it calls the inner desk unchanged, and for
+// the reserved desk's it answers from the request and never calls the inner
+// one, so the real desk never sees the principal (its BrakeOffFromSeat and
+// LockFromSeat would keep state for any principal of a valid form, and journal
+// an event). A method added to [ControlDesk] fails the dev build here until
+// it is decided for the reserved desk.
+type devRootDesk struct {
+	inner ControlDesk
+	d     *DevRequests
+}
+
+var _ ControlDesk = (*devRootDesk)(nil)
+
+// Desk returns the wrapper of inner for the control cards. It is given to
+// [NewControlCards] and to nothing else: the admin service, the managed
+// server, the journal and the directory keep the real desk, so the root desk's
+// window exists only in the gate's view.
+func (d *DevRequests) Desk(inner ControlDesk) ControlDesk { return &devRootDesk{inner: inner, d: d} }
+
+// State of the reserved desk is the request, as one window that allows start
+// on one target at the launch the plan follows, open from the moment the
+// request is reserved until it is taken out or its card's end passes; for any
+// other principal it is the inner desk's. The window's epoch and opening are
+// the card's: for the root desk, the "window" of a dev request is the request.
+func (w *devRootDesk) State(p deskcontrol.Principal) deskcontrol.State {
+	if !isDevRoot(p) {
+		return w.inner.State(p)
+	}
+	now := w.d.cfg.Now()
+	w.d.mu.Lock()
+	defer w.d.mu.Unlock()
+	r := w.d.req
+	if r == nil || !now.Before(r.ends) {
+		return deskcontrol.State{}
+	}
+	return deskcontrol.State{
+		Conn: r.conn, HasConn: true, ConnOpened: r.at,
+		Window: &deskcontrol.Window{
+			Principal: w.d.root(), Conn: r.conn, Epoch: r.epoch,
+			Targets:  []deskcontrol.TargetRef{{Target: r.plan.Target, Launch: r.plan.Launch}},
+			Ops:      []deskcontrol.Op{deskcontrol.OpStart},
+			OpenedAt: r.at, IdleDeadline: r.ends, AbsoluteDeadline: r.ends,
+		},
+	}
+}
+
+func (w *devRootDesk) Decide(id deskcontrol.RequestID, approve bool) (deskcontrol.Outcome, error) {
+	return w.inner.Decide(id, approve)
+}
+
+// CloseFromSeatAt of the reserved desk withdraws the waiting request, and the
+// card ends withdrawn: the owner closes the "window" the seat shows. Another
+// epoch is [deskcontrol.ErrWindowChanged] and none waiting
+// [deskcontrol.ErrNoWindow].
+func (w *devRootDesk) CloseFromSeatAt(p deskcontrol.Principal, epoch uint64) error {
+	if !isDevRoot(p) {
+		return w.inner.CloseFromSeatAt(p, epoch)
+	}
+	now := w.d.cfg.Now()
+	w.d.mu.Lock()
+	r, cards := w.d.req, w.d.cards
+	switch {
+	case r == nil || !now.Before(r.ends):
+		w.d.mu.Unlock()
+		return deskcontrol.ErrNoWindow
+	case r.epoch != epoch:
+		w.d.mu.Unlock()
+		return deskcontrol.ErrWindowChanged
+	}
+	w.d.req = nil
+	w.d.mu.Unlock()
+	cards.Observe(deskcontrol.Event{Kind: deskcontrol.EventClosed, Principal: p, Epoch: epoch, At: now})
+	w.d.logf("devlaunch: the seat closed the dev start request, epoch %d", epoch)
+	return nil
+}
+
+// LockFromSeat, BrakeOffFromSeat and UnlockAt of the reserved desk are refused
+// as a bad request and call nothing: it has no lock and no brake, and the owner
+// denies the card instead.
+func (w *devRootDesk) LockFromSeat(p deskcontrol.Principal) error {
+	if isDevRoot(p) {
+		return deskcontrol.ErrBadRequest
+	}
+	return w.inner.LockFromSeat(p)
+}
+
+func (w *devRootDesk) BrakeOffFromSeat(p deskcontrol.Principal) error {
+	if isDevRoot(p) {
+		return deskcontrol.ErrBadRequest
+	}
+	return w.inner.BrakeOffFromSeat(p)
+}
+
+func (w *devRootDesk) UnlockAt(p deskcontrol.Principal, gen uint64) error {
+	if isDevRoot(p) {
+		return deskcontrol.ErrBadRequest
+	}
+	return w.inner.UnlockAt(p, gen)
+}
+
+// devWaiver reads a waiver state as a request needs it: the verified waiver,
+// or the word of the refusal. A waiver that is valid but whose end has passed
+// is refused as expired whatever the reader said.
+func devWaiver(st activation.State, now time.Time) (*activation.Verified, string) {
+	switch st.Status {
+	case activation.Off:
+		return nil, AdminDevWaiverOff
+	case activation.Invalid:
+		if st.Reason != nil {
+			switch st.Reason.Reason {
+			case activation.ReasonWaiverExpired:
+				return nil, AdminDevWaiverExpired
+			case activation.ReasonWaiverNotYetValid:
+				return nil, AdminDevWaiverNotYetValid
+			case activation.ReasonMachineMismatch:
+				return nil, AdminDevMachineMismatch
+			case activation.ReasonProductionPinsMissing:
+				return nil, AdminDevProductionPins
+			case activation.ReasonSunset:
+				return nil, AdminDevSunset
+			}
+		}
+		return nil, AdminDevWaiverInvalid
+	case activation.Valid:
+		v := st.Verified
+		if v == nil {
+			return nil, AdminDevWaiverInvalid
+		}
+		end, err := time.Parse("2006-01-02T15:04:05Z", v.Record.Waiver.NotAfter)
+		switch {
+		case err != nil:
+			return nil, AdminDevWaiverInvalid
+		case !now.Before(end):
+			return nil, AdminDevWaiverExpired
+		case v.Record.CheckPhase(activation.OpStart) != nil:
+			return nil, AdminDevPhase
+		}
+		return v, ""
+	}
+	return nil, AdminDevWaiverInvalid
+}
+
+// devPlanOK reports whether a plan is the plan of the request: the lead it
+// names is the one asked for, its target and launch are of the journal's
+// grammar, and its window fields are zero.
+func devPlanOK(plan DevStartPlan, project, role string) bool {
+	s := plan.Start
+	return plan.Project == project && plan.Role == role && s.Key.Project == project && s.Key.Role == role && s.Role == role &&
+		adminTargetOK(string(plan.Target)) && (plan.Launch == "" || adminTargetOK(string(plan.Launch))) &&
+		s.WindowOpened == "" && s.WindowEpoch == 0
+}
+
+// devSupersedes is how a reply and the command show the launch a start follows.
+func devSupersedes(s *controlcard.Supersedes) string {
+	if s == nil {
+		return ""
+	}
+	return controlcard.Launch{RoleEpoch: s.RoleEpoch, Intent: s.Intent}.Short() + " (" + s.Outcome + ")"
+}
+
+// refused logs the refusal of a request, with a detail that is no secret, and
+// returns it.
+func (d *DevRequests) refused(project, role, word string, detail string) error {
+	if detail != "" {
+		d.logf("devlaunch: request-start for %s/%s refused: %s (%s)", project, role, word, detail)
+	} else {
+		d.logf("devlaunch: request-start for %s/%s refused: %s", project, role, word)
+	}
+	return refuse(word)
+}
+
+// busyLocked reports whether a request waits whose card has not run out, and
+// forgets one whose end has passed; d.mu is held.
+func (d *DevRequests) busyLocked(now time.Time) bool {
+	if d.req != nil && !now.Before(d.req.ends) {
+		d.req = nil
+	}
+	return d.req != nil
+}
+
+// request is the operation (see the file's doc comment and the brief's step
+// list): the checks in their order, the first failure answers and nothing after
+// it runs, then the request is reserved and the start card raised.
+func (d *DevRequests) request(p AdminDevRequestParams) (AdminDevRequested, error) {
+	project, role := p.Project, p.Role
+	now := d.cfg.Now()
+	if err := hostlayout.CheckSunset(now); err != nil {
+		return AdminDevRequested{}, d.refused(project, role, AdminDevSunset, "")
+	}
+	if err := d.cfg.Host(); err != nil {
+		return AdminDevRequested{}, d.refused(project, role, AdminDevProductionHost, SafeText(err.Error()))
+	}
+	v, word := devWaiver(d.cfg.Activation(), now)
+	if word != "" {
+		return AdminDevRequested{}, d.refused(project, role, word, "")
+	}
+	d.mu.Lock()
+	busy, cards := d.busyLocked(now), d.cards
+	d.mu.Unlock()
+	if busy {
+		return AdminDevRequested{}, d.refused(project, role, AdminDevRequestWaiting, "")
+	}
+	if !cards.Reachable() {
+		return AdminDevRequested{}, d.refused(project, role, AdminDevSeatUnreachable, "")
+	}
+	plan, err := d.cfg.Planner.PlanStart(project, role)
+	switch {
+	case errors.Is(err, ErrDevLeadUnknown):
+		return AdminDevRequested{}, d.refused(project, role, AdminDevLeadUnknown, "")
+	case errors.Is(err, ErrDevLeadRunning):
+		return AdminDevRequested{}, d.refused(project, role, AdminDevLeadRunning, "")
+	case errors.Is(err, ErrDevLaunchGate):
+		return AdminDevRequested{}, d.refused(project, role, AdminDevLaunchGate, "")
+	case err != nil:
+		return AdminDevRequested{}, d.refused(project, role, AdminDevPlanInvalid, SafeText(err.Error()))
+	case !devPlanOK(plan, project, role):
+		return AdminDevRequested{}, d.refused(project, role, AdminDevPlanInvalid, "the plan is not the request's")
+	}
+	if err := v.Record.CheckScope(plan.Start.Key.Home, project); err != nil {
+		return AdminDevRequested{}, d.refused(project, role, AdminDevOutOfScope, "")
+	}
+	if plan.Start.Supersedes != nil {
+		prior := *plan.Start.Supersedes
+		plan.Start.Supersedes = &prior
+	}
+	var id [16]byte
+	var nb [16]byte
+	if _, err := io.ReadFull(d.cfg.Rand, id[:]); err != nil {
+		return AdminDevRequested{}, d.fail(project, role, "no random bytes")
+	}
+	if _, err := io.ReadFull(d.cfg.Rand, nb[:]); err != nil {
+		return AdminDevRequested{}, d.fail(project, role, "no random bytes")
+	}
+	nonce := hex.EncodeToString(nb[:])
+
+	// Reserve: two connections can be here at once; the loser is not raised.
+	d.mu.Lock()
+	if d.busyLocked(now) {
+		d.mu.Unlock()
+		return AdminDevRequested{}, d.refused(project, role, AdminDevRequestWaiting, "")
+	}
+	d.epoch++
+	plan.Start.WindowOpened, plan.Start.WindowEpoch = record.FormatTime(now), int(d.epoch)
+	r := &devRequest{epoch: d.epoch, conn: deskcontrol.ConnID(id), nonce: nonce, at: now, ends: now.Add(cgStartLife), plan: plan, digest: v.Digest}
+	d.req = r
+	d.mu.Unlock()
+
+	ref, err := cards.RaiseStart(d.root(), r.conn, r.epoch, nonce, plan.Start, d.decider(r.epoch))
+	if err != nil {
+		d.mu.Lock()
+		if d.req == r {
+			d.req = nil
+		}
+		d.mu.Unlock()
+		switch {
+		case errors.Is(err, ErrSeatUnreachable):
+			return AdminDevRequested{}, d.refused(project, role, AdminDevSeatUnreachable, "")
+		case errors.Is(err, ErrStartCardOutstanding):
+			return AdminDevRequested{}, d.refused(project, role, AdminDevRequestWaiting, "")
+		case errors.Is(err, ErrCardsFull):
+			return AdminDevRequested{}, d.refused(project, role, AdminDevCardsFull, "")
+		case errors.Is(err, ErrCardInvalid):
+			return AdminDevRequested{}, d.refused(project, role, AdminDevPlanInvalid, "the card does not encode")
+		}
+		return AdminDevRequested{}, d.fail(project, role, SafeText(err.Error()))
+	}
+	d.mu.Lock()
+	still := d.req == r
+	if still {
+		r.card, r.ends = ref.ID, ref.ExpiresAt
+	}
+	d.mu.Unlock()
+	if !still {
+		// The seat closed the request between its reservation and the card:
+		// the card is withdrawn, and nothing is promised.
+		cards.Observe(deskcontrol.Event{Kind: deskcontrol.EventClosed, Principal: d.root(), Epoch: r.epoch, At: now})
+		return AdminDevRequested{}, d.fail(project, role, "the request ended before its card was raised")
+	}
+	d.logf("devlaunch: start card %s raised for %s/%s, waiver %s, ends %s", ref.ID, project, role, v.Digest, record.FormatTime(ref.ExpiresAt))
+	return AdminDevRequested{
+		Card: ref.ID, Code: ref.Code, ExpiresAt: record.FormatTime(ref.ExpiresAt),
+		Project: project, Role: role, Target: string(plan.Target), Supersedes: devSupersedes(plan.Start.Supersedes),
+		WaiverSHA256: v.Digest, WaiverNotAfter: v.Record.Waiver.NotAfter,
+	}, nil
+}
+
+// fail logs an error of the operation, which answers failed, and returns it.
+func (d *DevRequests) fail(project, role, detail string) error {
+	d.logf("devlaunch: request-start for %s/%s failed: %s", project, role, detail)
+	return refuse(AdminFailed)
+}
+
+// decider is the start card's decider of the request at epoch. It refuses
+// every decision: the card ends void and nothing is handed to the starter.
+func (d *DevRequests) decider(epoch uint64) StartDecider {
+	return func(bool, controlcard.Decision) error {
+		return errors.New("dev requests: no decision is taken yet")
+	}
 }
