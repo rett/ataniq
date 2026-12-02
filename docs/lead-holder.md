@@ -449,6 +449,16 @@ nothing before the daemon is proven. A failure there is `managed-setup`, and a
 start the sequence refused ends as `start-refused` with its reason. Not in this
 version: the release descriptor and the go, and a dev-local release.
 
+### In a dev launch build
+
+The dev launch build of the holder (`ataniq-holder-devlaunch`, built by `make
+devlaunch-build`, never a release) writes the dev mark line on standard error
+at every invocation, before it reads its command line, and refuses, exit 2,
+with one more line, a host that carries a production marker or an executable
+outside the dev folder or not named as the holder (`--version` is exempt from
+the folder rule only). A release build has no such check and writes no such
+line.
+
 ## Input rules
 
 All bytes to the agent pass through one input lock, from three sources: the
