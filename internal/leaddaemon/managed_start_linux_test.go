@@ -739,23 +739,38 @@ func TestManagedStartDrive(t *testing.T) {
 				t.Fatalf("the drive holds a journal: %s", ty.Field(i).Name)
 			}
 		}
-		r := newMRRig(t)
-		r.define("alpha")
-		x := newMRRun(t, r)
-		x.cfg.InstanceRun = "/r"
-		x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
-		x.cfg.driveSeams = func(d *managedDrive) { d.ptrace = func() ([]byte, error) { return []byte("2"), nil } }
-		m := x.start()
-		x.firstSleep()
-		before := journalBytes(t, m)
-		for _, g := range []StartGrant{r.rootGrant("alpha"), func() StartGrant { g := r.rootGrant("alpha"); g.Root = false; return g }()} {
-			res := m.drive.Drive(bg, g, m.starter.startRechecks(g))
-			if res.Result != resultNotDone {
-				t.Fatalf("%+v", res)
-			}
-		}
-		if after := journalBytes(t, m); after != before {
-			t.Fatalf("the journal holds %d bytes, %d before the drives", after, before)
+		// Then three drives, each in a composed daemon whose control journal
+		// is open and whose drive runs over the dv rig's seams: each ends
+		// done, uncertain or not-done, and the journal's folder holds the bytes
+		// it held before.
+		for _, c := range []struct {
+			name           string
+			peers          func(x *dvRig) []pk4Peer
+			result, reason string
+		}{
+			{"released", func(x *dvRig) []pk4Peer {
+				return []pk4Peer{x.agree(), x.at(wire.StartJudged), x.at(wire.StartReleased)}
+			},
+				resultDone, codeDevLocalRelease},
+			{"refused after judged", func(x *dvRig) []pk4Peer {
+				return []pk4Peer{x.agree(), x.at(wire.StartJudged), x.at(wire.StartRefused, wire.StartGateNoise)}
+			}, resultUncertain, "holder-" + string(wire.StartGateNoise)},
+			{"refused before judged", func(x *dvRig) []pk4Peer {
+				return []pk4Peer{x.agree(), x.at(wire.StartPreparing), x.at(wire.StartRefused, wire.StartStarterRefused)}
+			}, resultNotDone, "holder-" + string(wire.StartStarterRefused)},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				x, m := newDVComposed(t)
+				if m.journal == nil {
+					t.Fatal("the composed daemon's control journal is not open")
+				}
+				before := journalBytes(t, m)
+				x.holder(c.peers(x)...)
+				wantResult(t, x.drive(), c.result, c.reason)
+				if after := journalBytes(t, m); after != before || before == 0 {
+					t.Fatalf("the journal holds %d bytes, %d before the drive", after, before)
+				}
+			})
 		}
 	})
 
@@ -1298,6 +1313,30 @@ func dvPrior(t *testing.T) (*dvRig, StartGrant) {
 	g.Launch = deskLaunchOf(in.Epoch, in.ID)
 	g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(leadregistry.OutcomeFailed)}
 	return x, g
+}
+
+// newDVComposed is a composed daemon (its control journal open) whose drive
+// runs over the dv rig's seams: the fake lifecycle, the counted secrets, the
+// fake clock, the snapshot, the ptrace floor, the activation, the dial and
+// the timeout. The rig's registry handle is the daemon's once it started (the
+// daemon opens the registry itself), the rig's launcher seam is the drive's,
+// and the drive has the rig's spec producer.
+func newDVComposed(t *testing.T) (*dvRig, *managedDaemon) {
+	t.Helper()
+	x := newDVRig(t)
+	run := newMRRun(t, x.r)
+	withDrive(run, x.d.ptrace)
+	run.cfg.driveSeams = func(d *managedDrive) {
+		d.life, d.secrets, d.clock, d.snapshot = x.life, x.secrets, x.clock, x.snapshot
+		d.ptrace, d.readActivation, d.openDial, d.timeout = x.d.ptrace, x.d.readActivation, x.d.openDial, x.d.timeout
+	}
+	m := run.start()
+	run.firstSleep()
+	x.r.reg = m.reg
+	x.d = m.drive
+	x.funcs = m.drive.launcherFuncs(x.broker.client(t))
+	x.withSpec()
+	return x, m
 }
 
 // withDrive gives the composed daemon its drive: an instance run folder, the

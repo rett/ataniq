@@ -1,15 +1,18 @@
 package leaddaemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
@@ -262,13 +265,69 @@ func restartCases(t *testing.T) {
 	})
 
 	t.Run("RestartReadsNoSecret", func(t *testing.T) {
+		// The pass and its close run through the real lifecycle and the
+		// drive's own launcher seam over a table that holds the launch's
+		// secret: the close makes the launch's handle through the seam, and
+		// the seam draws for a handle of an armed start only.
 		x := newRPRig(t)
-		x.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs}, nil, leadregistry.OutcomeLaunched)
-		s := &dvSecrets{t: newLaunchSecrets(nil)}
-		newManagedDrive(&managedDrive{closer: x.closer, secrets: s, life: &dvLife{}})
-		x.pass()
-		if dr, rd, fg := s.counts(); dr+rd+fg != 0 {
+		a := x.launch("alpha", []leadregistry.DispatchStage{rpReq, rpObs, rpGon}, nil, leadregistry.OutcomeLaunched)
+		role := mrRole(t, "alpha")
+		holder := ""
+		entries, err := x.r.reg.Dispatches(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Launch == a && e.Purpose == unitid.Holder {
+				holder = e.Name
+			}
+		}
+		table := newLaunchSecrets(nil)
+		if _, err := table.draw(holder); err != nil {
+			t.Fatal(err)
+		}
+		held, ok := table.secret(holder)
+		if !ok {
+			t.Fatal("the table holds no secret for the holder")
+		}
+		want := append([]byte(nil), held...)
+		clear(held)
+		counted := &dvSecrets{t: table}
+		broker := newMRBroker()
+		d := &managedDrive{reg: x.r.reg, secrets: counted, clock: x.clock, logf: func(string, ...any) {}}
+		f := d.launcherFuncs(broker.client(t))
+		var handles atomic.Int32
+		handle := f.LaunchFunc
+		f.LaunchFunc = func(line []byte) (leadlifecycle.LaunchUnits, error) {
+			handles.Add(1)
+			return handle(line)
+		}
+		ctl, err := managedController(x.r.reg, f, nil, refusePreflight{}, x.clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.life = ctl
+		newManagedDrive(d)
+		if err := restartPass(x.r.reg, d.closer, func(string, ...any) {}); err != nil {
+			t.Fatal(err)
+		}
+		if !d.closer.holds(role) {
+			t.Fatal("the pass did not put the role in the closing set")
+		}
+		res, err := d.closer.try(context.Background(), role)
+		if err != nil || !res.Closed() || res.StillOpen || res.Uncertain || d.closer.holds(role) {
+			t.Fatalf("close %+v, %v, held %t: want a done close", res, err, d.closer.holds(role))
+		}
+		kinds, asked := broker.counts()
+		if handles.Load() == 0 || len(asked) != 2 || kinds[brokerwire.KindConsumed] != 2 || len(kinds) != 1 {
+			t.Fatalf("%d handles, the launcher saw %v asking %v: want the close's two questions through the seam and no start", handles.Load(), kinds, asked)
+		}
+		if dr, rd, fg := counted.counts(); dr+rd+fg != 0 {
 			t.Fatalf("the pass drew %d, read %d and forgot %d secrets", dr, rd, fg)
+		}
+		got, ok := table.secret(holder)
+		if !ok || !bytes.Equal(got, want) {
+			t.Fatal("the pass changed the secret the table holds")
 		}
 	})
 
