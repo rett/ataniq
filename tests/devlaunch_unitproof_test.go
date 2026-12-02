@@ -297,6 +297,7 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"HelperMinimal", devLaunchUnitProofHelperMinimal},
 		{"RehearseStepRefusedWhenNotRoot", devLaunchUnitProofRehearseRefused},
 		{"RootNeverFollowsAccountLinks", devLaunchUnitProofSafeReads},
+		{"MissingEvidenceFails", devLaunchUnitProofMissingEvidence},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -1686,6 +1687,104 @@ func devLaunchUnitProofSafeReads(t *testing.T) {
 	// RUN reached through a link of its parent: RUN_REAL names the real place.
 	if got, err := try(":", "'"+filepath.Join(base, "behind")+"'", "'"+run+"'", "plain"); got != "ran x 1\n" || err != nil {
 		t.Errorf("safe_cat behind a link of RUN's parent: %q %v", got, err)
+	}
+}
+
+// Missing evidence never passes. Every judgment of the script is fed an empty
+// reading by the self-test (selftest_missing), and an empty reading fails it:
+// the "not equal" tests of a judgment would otherwise pass on a value that was
+// never read (a namespace link of a process that was gone, a state of a unit
+// the manager did not answer for).
+func devLaunchUnitProofMissingEvidence(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	body := devLaunchUnitProofFunc(script, "selftest_missing")
+	if body == "" {
+		t.Fatal("the script has no selftest_missing")
+	}
+	// A judge is covered when the empty-reading cases call it; the readings
+	// (jobs, gone) are not verdicts but judge_gone's empty case is there too.
+	covered := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\$\((judge_[a-z_]+)[ )]`).FindAllStringSubmatch(body, -1) {
+		covered[m[1]] = true
+	}
+	for _, m := range regexp.MustCompile(`(?m)^(judge_[a-z_]+)\(\) \{`).FindAllStringSubmatch(script, -1) {
+		if m[1] == "judge_jobs" {
+			continue // a reading of the job list, not a verdict
+		}
+		if !covered[m[1]] {
+			t.Errorf("%s is not fed an empty reading by selftest_missing", m[1])
+		}
+	}
+	// The namespace case of the check: an empty peer or starter namespace.
+	for _, want := range []string{"gate-connect-empty-peer-ns-fails", "gate-connect-empty-starter-ns-fails", "gate-connect-empty-main-facts-fails", "managed-units-unreachable-refused"} {
+		if !strings.Contains(body, "st "+want+" ") {
+			t.Errorf("selftest_missing has no case %s", want)
+		}
+	}
+	f := devLaunchUnitProofNew(t)
+	out, code := f.run("--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	n := 0
+	for _, m := range regexp.MustCompile(`(?m)^  st ([a-z0-9-]+) `).FindAllStringSubmatch(body, -1) {
+		n++
+		if !strings.Contains("\n"+out, "\nok "+m[1]+"\n") {
+			t.Errorf("the self-test does not print: ok %s", m[1])
+		}
+		// Every case of the block is a failure, a refusal or a "no": none passes.
+		if regexp.MustCompile(`(?m)^  st ` + m[1] + ` '?(pass|ok)`).MatchString(body) {
+			t.Errorf("%s expects a pass from an empty reading", m[1])
+		}
+	}
+	if n < 50 {
+		t.Errorf("selftest_missing holds %d cases, want at least 50", n)
+	}
+	f.noCalls("--self-test")
+	devLaunchUnitProofCheckUnits(t)
+}
+
+// check_units refuses when the manager cannot be asked (an empty answer of a
+// failed list-units is not "no unit is loaded"), refuses a loaded unit, and
+// goes on only when both lists are answered and empty.
+func devLaunchUnitProofCheckUnits(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	var defs []string
+	for _, n := range []string{"say", "refuse", "judge_units", "check_units"} {
+		d := devLaunchUnitProofLine(script, n)
+		if d == "" {
+			d = devLaunchUnitProofFunc(script, n)
+		}
+		if d == "" {
+			t.Fatalf("the script has no function %s", n)
+		}
+		defs = append(defs, d)
+	}
+	for _, c := range []struct {
+		name, stub, want string
+		code             int
+	}{
+		{"manager unreachable", "exit 1", "refused: manager", 2},
+		{"proof unit loaded", `case $5 in ataniq-unitproof-*) echo "ataniq-unitproof-x.service loaded active running x" ;; esac`, "refused: busy", 2},
+		{"managed unit loaded", `case $5 in ataniq-m2-*) echo "ataniq-m2-x.service loaded active running x" ;; esac`, "refused: managed-units-loaded", 2},
+		{"none loaded", "exit 0", "went on", 0},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(testShebang+c.stub+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(testShPath, "-c", strings.Join(defs, "\n")+"\nK_PREFIX=ataniq-unitproof L_UNIT_PREFIX=ataniq-m2-\ncheck_units\necho went on")
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LC_ALL=C"}
+		out, err := cmd.CombinedOutput()
+		got := 0
+		if exit, ok := err.(*exec.ExitError); ok {
+			got = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.code || !strings.HasPrefix(string(out), c.want) {
+			t.Errorf("check_units, %s: exit %d, output %q, want exit %d and %q", c.name, got, out, c.code, c.want)
+		}
 	}
 }
 

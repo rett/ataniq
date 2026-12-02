@@ -608,20 +608,24 @@ judge_accounts() {
   [ -z "$_iv" ] || [ "$_hu" != "$_iv" ] || { say "$_hn invoker"; return 0; }
   [ -z "$_iv" ] || [ "$_wu" != "$_iv" ] || { say "$_wn invoker"; return 0; }
   [ "$_hg" != "$_wg" ] || { say "$_wn same-group"; return 0; }
+  [ -n "$_gl" ] && [ "$(printf '%s\n' "$_gl" | cut -d: -f3)" = "$_wg" ] || { say "$_wn no-group"; return 0; }
   case ",$(printf '%s\n' "$_gl" | cut -d: -f4)," in *",$_hn,"*) say "$_hn in-workload-group"; return 0 ;; esac
   say ok
 }
 
-# judge_units TEXT: the lines systemctl list-units printed for a prefix: ok
-# when there are none, else loaded.
+# judge_units RC TEXT: the exit status of systemctl list-units for a prefix and
+# the lines it printed: ok when it succeeded and listed none, loaded when it
+# listed one, unreachable when it did not succeed (no answer is not "none").
 judge_units() {
-  case $1 in *[![:space:]]*) say loaded ;; *) say ok ;; esac
+  case $1 in 0) ;; *) say unreachable; return 0 ;; esac
+  case $2 in *[![:space:]]*) say loaded ;; *) say ok ;; esac
 }
 
 # judge_tally PLANNED REPORTED: REPORTED is words NAME:VERDICT. Prints the
 # run's last line; status 0 only when each planned case reported pass or fail
 # exactly once, none failed and nothing else reported.
 judge_tally() {
+  [ -n "$1" ] || { say "unitproof: failed, no planned cases"; return 1; }
   _n=0 _f=0
   for _c in $1; do
     _n=$((_n + 1)) _k=0 _v=''
@@ -663,6 +667,20 @@ pts_of_ttynr() {
 
 # field KEY: the value of KEY= in the text SHOW.
 field() { printf '%s\n' "$SHOW" | sed -n "s/^$1=//p" | head -n 1; }
+# Missing evidence never passes: a judgment that compares a reading first
+# requires it present and well formed, and fails with facts-missing otherwise
+# (an empty reading would pass a "not equal" test).
+# is_num V: decimal digits. is_word V: lower-case letters and hyphens.
+is_num() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+is_word() { case $1 in '' | *[!a-z-]*) return 1 ;; esac; }
+# is_ns KIND V: V is KIND:[digits], a namespace's name in /proc/PID/ns.
+is_ns() {
+  case $2 in "$1":\[*\]) ;; *) return 1 ;; esac
+  _nd=${2#*\[}
+  is_num "${_nd%\]}"
+}
+# has_key KEY: the text SHOW has a line KEY=, whatever its value.
+has_key() { printf '%s\n' "$SHOW" | grep -q "^$1="; }
 # count_marks UNIT: the number of lines "ran UNIT PID" on standard input: the
 # number of times the unit's text ran.
 count_marks() { awk -v u="ran $1" 'index($0, u " ") == 1 { n++ } END { print n + 0 }'; }
@@ -673,6 +691,7 @@ judge_jobs() { printf '%s\n' "$JOBS" | awk -v u="$1" '$2 == u && $3 == "start" {
 # loaded and not running (inactive or failed).
 judge_gone() {
   _gl=$(field LoadState) _ga=$(field ActiveState)
+  [ -n "$_gl" ] && [ -n "$_ga" ] || { say no; return 0; }
   case $_gl:$_ga in not-found:* | *:inactive | *:failed) say yes ;; *) say no ;; esac
 }
 # judge_show UNIT: the show of a unit that started: loaded, active,
@@ -680,8 +699,10 @@ judge_gone() {
 # file is allowed) and its go-file condition met. pass DETAIL or fail REASON.
 judge_show() {
   _t=$(field Transient) _fp=$(field FragmentPath) _sp=$(field SourcePath) _cr=$(field ConditionResult) _lo=$(field LoadState) _as=$(field ActiveState)
+  [ -n "$_lo" ] && [ -n "$_as" ] || { say "fail facts-missing"; return 0; }
   [ "$_lo" = loaded ] || { say "fail load-state-$_lo"; return 0; }
   [ "$_as" = active ] || { say "fail not-active-$_as"; return 0; }
+  { has_key FragmentPath && has_key SourcePath && [ -n "$_t" ] && [ -n "$_cr" ]; } || { say "fail facts-missing"; return 0; }
   [ "$_t" = yes ] || { say "fail not-transient"; return 0; }
   case $_fp in '' | */transient/"$1") ;; *) say "fail fragment-path"; return 0 ;; esac
   [ -z "$_sp" ] || { say "fail source-path"; return 0; }
@@ -690,6 +711,7 @@ judge_show() {
 }
 # judge_accepted UNIT START_RC MARKS: condition-accepted.
 judge_accepted() {
+  is_num "$2" && is_num "$3" || { say "fail facts-missing"; return 0; }
   [ "$2" = 0 ] || { say "fail refused"; return 0; }
   [ "$3" = 1 ] || { say "fail marks-$3"; return 0; }
   judge_show "$1"
@@ -697,6 +719,7 @@ judge_accepted() {
 # judge_not_run START_RC MARKS ACTIVESTATE: a unit whose condition was not met
 # ran nothing and is not active.
 judge_not_run() {
+  is_num "$1" && is_num "$2" && is_word "$3" || { say "fail facts-missing"; return 0; }
   [ "$1" = 0 ] || { say "fail refused"; return 0; }
   [ "$2" = 0 ] || { say "fail ran-$2"; return 0; }
   [ "$3" != active ] || { say "fail active"; return 0; }
@@ -705,6 +728,7 @@ judge_not_run() {
 # judge_survives MARKS: the show in SHOW is of a unit whose go-file went away
 # while it ran: still loaded and active, run once.
 judge_survives() {
+  [ -n "$(field LoadState)" ] && [ -n "$(field ActiveState)" ] && is_num "$1" || { say "fail facts-missing"; return 0; }
   [ "$(field LoadState)" = loaded ] || { say "fail not-loaded"; return 0; }
   [ "$(field ActiveState)" = active ] || { say "fail not-active"; return 0; }
   [ "$1" = 1 ] || { say "fail marks-$1"; return 0; }
@@ -713,6 +737,7 @@ judge_survives() {
 # judge_second START_RC MARKS: a second start of a loaded name is refused and
 # runs nothing.
 judge_second() {
+  is_num "$1" && is_num "$2" || { say "fail facts-missing"; return 0; }
   [ "$1" != 0 ] || { say "fail accepted"; return 0; }
   [ "$2" = 1 ] || { say "fail marks-$2"; return 0; }
   say "pass refused"
@@ -720,6 +745,7 @@ judge_second() {
 # judge_bound_active WORKLOAD_STATE HOLDER_MARKS: a workload bound to an
 # active holder is active and the holder ran once.
 judge_bound_active() {
+  is_word "$1" && is_num "$2" || { say "fail facts-missing"; return 0; }
   [ "$1" = active ] || { say "fail workload-$1"; return 0; }
   [ "$2" = 1 ] || { say "fail holder-marks-$2"; return 0; }
   say "pass bound-active"
@@ -728,6 +754,7 @@ judge_bound_active() {
 # a workload bound to a stopping or gone holder never runs, and the holder
 # never runs twice.
 judge_bound_not_run() {
+  is_num "$1" && is_num "$2" && is_word "$3" && is_word "$4" || { say "fail facts-missing"; return 0; }
   [ "$1" = 1 ] || { say "fail holder-marks-$1"; return 0; }
   [ "$2" = 0 ] || { say "fail workload-ran-$2"; return 0; }
   [ "$3" != active ] || { say "fail workload-active"; return 0; }
@@ -737,6 +764,8 @@ judge_bound_not_run() {
 # judge_holder_end WAS_ACTIVE NOW_STATE HOLDER_MARKS WORKLOAD_MARKS: the
 # workload was active, stopped with its holder, and each ran once.
 judge_holder_end() {
+  case $1 in yes | no) ;; *) say "fail facts-missing"; return 0 ;; esac
+  is_word "$2" && is_num "$3" && is_num "$4" || { say "fail facts-missing"; return 0; }
   [ "$1" = yes ] || { say "fail workload-never-active"; return 0; }
   [ "$2" != active ] || { say "fail workload-survived"; return 0; }
   [ "$3" = 1 ] && [ "$4" = 1 ] || { say "fail ran-twice"; return 0; }
@@ -746,11 +775,13 @@ judge_holder_end() {
 # holder-account unit read the same, and its open of a sibling's memory was
 # refused.
 judge_ptrace() {
+  [ -n "$1" ] || { say "fail facts-missing"; return 0; }
   case $1 in
     2 | 3) ;;
-    '' | *[!0-9]*) say "fail unreadable"; return 0 ;;
+    *[!0-9]*) say "fail unreadable"; return 0 ;;
     *) say "fail floor-$1"; return 0 ;;
   esac
+  [ -n "$2" ] || { say "fail facts-missing"; return 0; }
   _pf=$(printf '%s\n' "$2" | awk '$1 == "floor" { print $2; exit }')
   case $_pf in
     "$1") ;;
@@ -799,6 +830,7 @@ fd_mode_workload() {
 # active, its standard input is a socket that carried one ready message and a
 # handoff of 33 bytes with one descriptor, which is the master.
 judge_handoff() {
+  { [ -n "$HF" ] && [ -n "$SF" ] && is_num "$(fv "$SF" hp-start)" && is_word "$1"; } || { say "fail facts-missing"; return 0; }
   [ "$(fv "$SF" hp-start)" = 0 ] && [ "$1" = active ] || { say "fail not-started"; return 0; }
   case $(fv "$HF" stdin) in socket:*) ;; *) say "fail stdin-not-socket"; return 0 ;; esac
   [ "$(fv "$SF" ready)" = ok ] && [ "$(fv "$SF" sent)" = yes ] || { say "fail no-ready"; return 0; }
@@ -811,6 +843,7 @@ judge_handoff() {
 # judge_wstdio WUID SLAVE: the workload's start call was accepted, it runs as
 # the workload account, and its descriptors 0 to 2 are terminals, the slave.
 judge_wstdio() {
+  { [ -n "$WF" ] && [ -n "$SF" ] && is_num "$(fv "$SF" wp-start)" && is_num "$1" && [ -n "$2" ] && is_num "$(fv "$WF" uid)"; } || { say "fail facts-missing"; return 0; }
   [ "$(fv "$SF" wp-start)" = 0 ] || { say "fail not-started"; return 0; }
   [ "$(fv "$WF" uid)" = "$1" ] || { say "fail wrong-uid"; return 0; }
   for _n in 0 1 2; do
@@ -835,19 +868,22 @@ judge_gate_connect() {
   [ "$(fv "$HF" accept)" = yes ] || { say "fail no-accept"; return 0; }
   [ "$(fv "$HF" report)" = ok ] || { say "fail no-report"; return 0; }
   _pn=$(fv "$MF" peer-ns) _sn=$(fv "$MF" starter-ns)
-  [ -n "$_pn" ] && [ "$(tok "$_pn" net)" != "$(tok "$_sn" net)" ] && [ "$(tok "$_pn" user)" != "$(tok "$_sn" user)" ] || { say "fail same-netns"; return 0; }
+  { is_ns net "$(tok "$_pn" net)" && is_ns user "$(tok "$_pn" user)" && is_ns net "$(tok "$_sn" net)" && is_ns user "$(tok "$_sn" user)"; } || { say "fail facts-missing"; return 0; }
+  [ "$(tok "$_pn" net)" != "$(tok "$_sn" net)" ] && [ "$(tok "$_pn" user)" != "$(tok "$_sn" user)" ] || { say "fail same-netns"; return 0; }
   say "pass connect"
 }
 # judge_gate_peer WUID WGID: the peer is the workload's ids, there is a pidfd,
 # and every task of the peer is in the cgroup of the workload unit exactly
 # (the rule of AdmitManaged).
 judge_gate_peer() {
-  _pl=$(fv "$HF" peer)
+  _pl=$(fv "$HF" peer) _wc=$(fv "$MF" wp-cgroup)
+  { is_num "$1" && is_num "$2" && is_num "$(tok "$_pl" uid)" && is_num "$(tok "$_pl" gid)"; } || { say "fail facts-missing"; return 0; }
+  case $_wc in /?*) ;; *) say "fail facts-missing"; return 0 ;; esac
   [ "$(tok "$_pl" uid)" = "$1" ] || { say "fail uid"; return 0; }
   [ "$(tok "$_pl" gid)" = "$2" ] || { say "fail gid"; return 0; }
   [ "$(fv "$HF" peer-pidfd)" = yes ] || { say "fail no-pidfd"; return 0; }
   [ "$(printf '%s\n' "$HF" | awk '$1 == "peer-cgroup" { n++ } END { print n + 0 }')" != 0 ] || { say "fail no-tasks"; return 0; }
-  _bt=$(printf '%s\n' "$HF" | awk -v w="0::$(fv "$MF" wp-cgroup)" '$1 == "peer-cgroup" { l = $0; sub(/^[^ ]+ [^ ]+ /, "", l); if (l != w) { print $2; exit } }')
+  _bt=$(printf '%s\n' "$HF" | awk -v w="0::$_wc" '$1 == "peer-cgroup" { l = $0; sub(/^[^ ]+ [^ ]+ /, "", l); if (l != w) { print $2; exit } }')
   [ -z "$_bt" ] || { say "fail cgroup $_bt"; return 0; }
   say "pass peer"
 }
@@ -858,15 +894,18 @@ judge_hook_group() {
   case $CONNECT_V in pass*) ;; *) say "fail no-connect"; return 0 ;; esac
   _fm=$(fv "$MF" hook-stat)
   _fmode=$(printf '%s\n' "$_fm" | cut -d' ' -f1) _fu=$(printf '%s\n' "$_fm" | cut -d' ' -f2) _fg=$(printf '%s\n' "$_fm" | cut -d' ' -f3)
+  _sk=$(fv "$HF" sock)
+  _smode=$(printf '%s\n' "$_sk" | cut -d' ' -f1) _su=$(printf '%s\n' "$_sk" | cut -d' ' -f2) _sg=$(printf '%s\n' "$_sk" | cut -d' ' -f3)
+  { is_num "$1" && is_num "$2" && is_num "$3" && is_num "$_fmode" && is_num "$_fu" && is_num "$_fg" && is_num "$_smode" && is_num "$_su" && is_num "$_sg"; } || { say "fail facts-missing"; return 0; }
   [ "$_fu" != "$2" ] || { say "fail owner"; return 0; }
   [ "$_fmode" = 2750 ] && [ "$_fu" = "$1" ] && [ "$_fg" = "$3" ] || { say "fail folder $_fmode"; return 0; }
-  _sk=$(fv "$HF" sock)
-  [ "$(printf '%s\n' "$_sk" | cut -d' ' -f1)" = 660 ] && [ "$(printf '%s\n' "$_sk" | cut -d' ' -f2)" = "$1" ] && [ "$(printf '%s\n' "$_sk" | cut -d' ' -f3)" = "$3" ] || { say "fail socket $(printf '%s\n' "$_sk" | cut -d' ' -f1)"; return 0; }
+  [ "$_smode" = 660 ] && [ "$_su" = "$1" ] && [ "$_sg" = "$3" ] || { say "fail socket $_smode"; return 0; }
   say "pass group"
 }
 # judge_gate_eof: the holder read end of file on the gate after the release,
 # and the inside read the release.
 judge_gate_eof() {
+  { [ -n "$HF" ] && [ -n "$IN" ] && [ -n "$NONCE" ]; } || { say "fail facts-missing"; return 0; }
   case $(fv "$HF" gate-eof) in
     yes) ;;
     no) say "fail gate-unclosed"; return 0 ;;
@@ -881,6 +920,7 @@ judge_gate_eof() {
 judge_ctty() {
   _sc=$(fv "$AF" sctty) _as=$(fv "$AF" stat) _ca=$(fv "$WF" ctty-at-start) _ga=$(fv "$WF" gave-up) _hs=$(fv "$HF" stat)
   [ -n "$_sc" ] && [ -n "$_as" ] && [ -n "$_ca" ] && [ -n "$_ga" ] && [ -n "$_hs" ] || { say "fail facts-missing"; return 0; }
+  { is_num "${1##*/}" && is_num "$(tok "$_as" ttynr)" && is_num "$(tok "$_hs" ttynr)"; } || { say "fail facts-missing"; return 0; }
   [ "$_sc" = ok ] || { say "fail sctty $_sc"; return 0; }
   [ "$(tok "$_as" ttynr)" = "$(ttynr_of "${1##*/}")" ] || { say "fail inside-not-slave"; return 0; }
   case $_ca:$_ga in yes:yes | no:none) ;; *) say "fail not-given-up"; return 0 ;; esac
@@ -890,11 +930,13 @@ judge_ctty() {
 # judge_relay: the transcript, without carriage returns, has the agent's ready
 # line and, later, its line with what the holder wrote.
 judge_relay() {
+  { [ -n "$TR" ] && [ -n "$NONCE" ]; } || { say "fail facts-missing"; return 0; }
   printf '%s\n' "$TR" | tr -d '\015' | awk -v g="unitproof:w got unitproof:h in-$NONCE" '$0 == "unitproof:w ready" { r = NR } $0 == g && r && NR > r { ok = 1 } END { exit !ok }' || { say "fail no-relay"; return 0; }
   say "pass relay"
 }
 # judge_hangup: the holder closed the master and the agent got a hangup.
 judge_hangup() {
+  { [ -n "$AF" ] && [ -n "$HF" ]; } || { say "fail facts-missing"; return 0; }
   printf '%s\n' "$AF" | grep -qx hup || { say "fail no-hup"; return 0; }
   printf '%s\n' "$HF" | grep -qx master-closed || { say "fail hup-before-close"; return 0; }
   say "pass hangup"
@@ -1571,8 +1613,8 @@ selftest_judgments() {
   st accounts-holder-in-workload-group-refused 'holder-user in-workload-group' "$(judge_accounts holder-user workload-user "$_hp" "$_wp" 'workload-group:x:991:holder-user,other' 1000)"
   st accounts-same-primary-group-refused 'workload-user same-group' "$(judge_accounts holder-user workload-user "$_hp" 'workload-user:x:991:990::/:/bin/sh' "$_wgr" 1000)"
   # The units a managed prefix names.
-  st managed-units-loaded-refused loaded "$(judge_units "${L_UNIT_PREFIX}sample.service loaded active running sample")"
-  st managed-units-none-ok ok "$(judge_units '')"
+  st managed-units-loaded-refused loaded "$(judge_units 0 "${L_UNIT_PREFIX}sample.service loaded active running sample")"
+  st managed-units-none-ok ok "$(judge_units 0 '')"
   # The terminal numbers.
   st ttynr-decodes-pts 'ok 34823 7 35116 300' "ok $(ttynr_of 7) $(pts_of_ttynr 34823) $(ttynr_of 300) $(pts_of_ttynr 35116)"
   st ttynr-zero-none 'none other' "$(pts_of_ttynr 0) $(pts_of_ttynr 1088)"
@@ -1692,7 +1734,103 @@ selftest_judgments() {
   st hangup-missing-fails 'fail no-hup' "$(judge_hangup)"
   AF=$_af0 HF=$(swapl "$_hf0" 'master-closed' '')
   st hangup-before-close-fails 'fail hup-before-close' "$(judge_hangup)"
+  selftest_missing
   HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V=''
+}
+
+# selftest_missing: every judgment fed an empty or malformed reading fails,
+# with facts-missing where the reading is a fact it compares (missing evidence
+# never passes: an empty reading would satisfy a "not equal" test).
+selftest_missing() {
+  _fmiss=facts-missing
+  _p='aa bb cc'
+  st tally-no-planned-fails 'unitproof: failed' "$(judge_tally '' '')"
+  st tally-nothing-reported-fails 'unitproof: failed, 3 of 3 cases' "$(judge_tally "$_p" '')"
+  _hp='holder-user:x:990:990::/:/usr/sbin/nologin' _wp='workload-user:x:991:991::/:/usr/sbin/nologin'
+  st accounts-no-group-refused 'workload-user no-group' "$(judge_accounts holder-user workload-user "$_hp" "$_wp" '' 1000)"
+  st accounts-other-group-refused 'workload-user no-group' "$(judge_accounts holder-user workload-user "$_hp" "$_wp" 'other-group:x:5:' 1000)"
+  st managed-units-unreachable-refused unreachable "$(judge_units 1 '')"
+  st managed-units-no-status-refused unreachable "$(judge_units '' '')"
+  SHOW=''
+  st show-empty-fails "fail $_fmiss" "$(judge_show x.service)"
+  st gone-empty-is-not-gone no "$(judge_gone)"
+  st survives-empty-fails "fail $_fmiss" "$(judge_survives 1)"
+  SHOW="LoadState=loaded${NL}ActiveState=active${NL}Transient=yes${NL}FragmentPath=${NL}SourcePath="
+  st show-no-condition-result-fails "fail $_fmiss" "$(judge_show x.service)"
+  SHOW="LoadState=loaded${NL}ActiveState=active${NL}Transient=yes${NL}ConditionResult=yes${NL}FragmentPath="
+  st show-no-source-path-fails "fail $_fmiss" "$(judge_show x.service)"
+  SHOW=''
+  st accepted-empty-fails "fail $_fmiss" "$(judge_accepted x.service '' '')"
+  st not-run-empty-state-fails "fail $_fmiss" "$(judge_not_run 0 0 '')"
+  st not-run-empty-marks-fails "fail $_fmiss" "$(judge_not_run 0 '' inactive)"
+  st not-run-empty-status-fails "fail $_fmiss" "$(judge_not_run '' 0 inactive)"
+  st second-empty-status-fails "fail $_fmiss" "$(judge_second '' 1)"
+  st second-empty-marks-fails "fail $_fmiss" "$(judge_second 1 '')"
+  st bound-active-empty-fails "fail $_fmiss" "$(judge_bound_active '' '')"
+  st bound-not-run-empty-workload-state-fails "fail $_fmiss" "$(judge_bound_not_run 1 0 '' inactive)"
+  st bound-not-run-empty-holder-state-fails "fail $_fmiss" "$(judge_bound_not_run 1 0 inactive '')"
+  st bound-not-run-empty-marks-fails "fail $_fmiss" "$(judge_bound_not_run '' '' inactive inactive)"
+  st holder-end-empty-state-fails "fail $_fmiss" "$(judge_holder_end yes '' 1 1)"
+  st holder-end-empty-marks-fails "fail $_fmiss" "$(judge_holder_end yes inactive '' '')"
+  st holder-end-empty-was-fails "fail $_fmiss" "$(judge_holder_end '' inactive 1 1)"
+  st ptrace-empty-root-fails "fail $_fmiss" "$(judge_ptrace '' "floor 2${NL}attach-refused")"
+  st ptrace-empty-facts-fails "fail $_fmiss" "$(judge_ptrace 2 '')"
+  # The rehearsal's facts.
+  HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V=''
+  st handoff-empty-fails "fail $_fmiss" "$(judge_handoff active)"
+  sample_rehearsal
+  st handoff-empty-state-fails "fail $_fmiss" "$(judge_handoff '')"
+  SF=$(swapl "$_sf0" 'hp-start ' '')
+  st handoff-no-start-fact-fails "fail $_fmiss" "$(judge_handoff active)"
+  WF='' SF=''
+  st wstdio-empty-fails "fail $_fmiss" "$(judge_wstdio 991 /dev/pts/3)"
+  sample_rehearsal
+  st wstdio-empty-uid-fails "fail $_fmiss" "$(judge_wstdio '' /dev/pts/3)"
+  st wstdio-empty-slave-fails "fail $_fmiss" "$(judge_wstdio 991 '')"
+  WF=$(swapl "$_wf0" 'uid ' '')
+  st wstdio-no-uid-fact-fails "fail $_fmiss" "$(judge_wstdio 991 /dev/pts/3)"
+  WF=$_wf0
+  # An empty peer or starter namespace never counts as "not the same".
+  MF=$(swapl "$_mf0" 'peer-ns ' 'peer-ns net= user=')
+  st gate-connect-empty-peer-ns-fails "fail $_fmiss" "$(judge_gate_connect)"
+  MF=$(swapl "$_mf0" 'starter-ns ' 'starter-ns net= user=')
+  st gate-connect-empty-starter-ns-fails "fail $_fmiss" "$(judge_gate_connect)"
+  MF=$(swapl "$_mf0" 'starter-ns ' 'starter-ns net=net:[1] user=')
+  st gate-connect-empty-starter-user-ns-fails "fail $_fmiss" "$(judge_gate_connect)"
+  MF=$(swapl "$_mf0" 'peer-ns ' 'peer-ns net=net:[] user=user:[5]')
+  st gate-connect-malformed-ns-fails "fail $_fmiss" "$(judge_gate_connect)"
+  MF=$(swapl "$(swapl "$_mf0" 'peer-ns ' '')" 'starter-ns ' '')
+  st gate-connect-no-ns-facts-fails "fail $_fmiss" "$(judge_gate_connect)"
+  MF=''
+  st gate-connect-empty-main-facts-fails "fail $_fmiss" "$(judge_gate_connect)"
+  st gate-peer-empty-main-facts-fails "fail $_fmiss" "$(judge_gate_peer 991 991)"
+  MF=$_mf0
+  st gate-peer-empty-ids-fails "fail $_fmiss" "$(judge_gate_peer '' '')"
+  MF=$(swapl "$_mf0" 'wp-cgroup ' '')
+  st gate-peer-no-cgroup-reading-fails "fail $_fmiss" "$(judge_gate_peer 991 991)"
+  MF=$_mf0 HF=''
+  st gate-peer-empty-holder-facts-fails "fail $_fmiss" "$(judge_gate_peer 991 991)"
+  st gate-eof-empty-fails "fail $_fmiss" "$(judge_gate_eof)"
+  sample_rehearsal
+  CONNECT_V=pass
+  MF=''
+  st hook-group-empty-fails "fail $_fmiss" "$(judge_hook_group 990 991 991)"
+  MF=$_mf0 HF=$(swapl "$_hf0" 'sock ' '')
+  st hook-group-no-socket-fact-fails "fail $_fmiss" "$(judge_hook_group 990 991 991)"
+  HF=$_hf0
+  st hook-group-empty-ids-fails "fail $_fmiss" "$(judge_hook_group '' '' '')"
+  CONNECT_V=''
+  AF=$(swapl "$_af0" 'stat ' 'stat session=7 tpgid=7')
+  st ctty-empty-inside-ttynr-fails "fail $_fmiss" "$(judge_ctty /dev/pts/3)"
+  AF=$_af0 HF=$(swapl "$_hf0" 'stat ' 'stat session=1 tpgid=1')
+  st ctty-empty-holder-ttynr-fails "fail $_fmiss" "$(judge_ctty /dev/pts/3)"
+  HF=$_hf0
+  st ctty-empty-slave-fails "fail $_fmiss" "$(judge_ctty '')"
+  TR=''
+  st relay-empty-fails "fail $_fmiss" "$(judge_relay)"
+  AF='' HF=''
+  st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
+  sample_rehearsal
 }
 
 # sample_rehearsal: a good set of facts of the rehearsal in HF, WF, SF, AF, IN,
@@ -1775,9 +1913,19 @@ check_accounts() {
 # check_units: no proof unit and no managed unit is loaded.
 check_units() {
   _l=$(systemctl list-units --all --plain --no-legend "$K_PREFIX-*" 2>/dev/null)
-  [ "$(judge_units "$_l")" = ok ] || refuse busy "a unit named $K_PREFIX-* is loaded"
+  _rc=$?
+  case $(judge_units "$_rc" "$_l") in
+    ok) ;;
+    unreachable) refuse manager "systemctl list-units failed (status $_rc): the unit manager cannot be asked" ;;
+    *) refuse busy "a unit named $K_PREFIX-* is loaded" ;;
+  esac
   _l=$(systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*" 2>/dev/null)
-  [ "$(judge_units "$_l")" = ok ] || refuse managed-units-loaded "a managed unit is loaded: the proof runs where no managed launch is open"
+  _rc=$?
+  case $(judge_units "$_rc" "$_l") in
+    ok) ;;
+    unreachable) refuse manager "systemctl list-units failed (status $_rc): the unit manager cannot be asked" ;;
+    *) refuse managed-units-loaded "a managed unit is loaded: the proof runs where no managed launch is open" ;;
+  esac
 }
 
 # preflight_plan: what --run refuses, in its order, for --dry.
