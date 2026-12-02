@@ -22,7 +22,8 @@
 // decoder, one digest function (over their own namespace), one epoch, scope,
 // phase and build-hash check, and one reader of root-owned files; the profile
 // files supply the values and the extra rules. A release build is compiled
-// without the dev profile, and its reader never reads a clock.
+// without the dev profile, and its reader never reads a clock. A dev build
+// verifies no signature: Verify and ParseSigners refuse every call there.
 //
 // The package reads the files of its profile (the release record, its signature
 // and its pin; or the waiver and the production pins file) and the machine

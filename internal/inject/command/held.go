@@ -90,15 +90,34 @@ func (m *Machine) DropHeld(id string, p DeskPrincipal, operator string, now time
 	return m.commit(r)
 }
 
+// expired refuses a held send that was held HeldTTL or more before now, which
+// a Tick has not yet resolved as held-expired (ReasonWrongState, the same
+// words for show and release). It reads no text and writes nothing. DropHeld
+// does not use it: a drop of an expired send only resolves it sooner than the
+// Tick would, and delivers nothing.
+func (m *Machine) expired(c *command, now time.Time) *Refusal {
+	end := c.desk.heldAt.Add(m.limits.HeldTTL)
+	if now.Before(end) {
+		return nil
+	}
+	return refusal(ReasonWrongState, c.id, "held send %q expired at %s; the next Tick resolves it as held-expired", c.id, end.UTC().Format(time.RFC3339))
+}
+
 // HeldText is held.show: the text of the held desk send id of principal p,
-// read from the store and checked against its record. It refuses as DropHeld
-// does, and with ReasonTextLost when the text is missing or does not match. It
-// writes nothing.
-func (m *Machine) HeldText(id string, p DeskPrincipal) (string, error) {
+// read from the store and checked against its record, so the owner can decide
+// on it. It refuses as DropHeld does; a send held HeldTTL or more before now,
+// which a Tick has not yet resolved as held-expired, is refused as
+// ReleaseHeld refuses it (ReasonWrongState), before any text is read; and with
+// ReasonTextLost when the text is missing or does not match. It writes nothing,
+// and leaves an expired send's text for the Tick to remove.
+func (m *Machine) HeldText(id string, p DeskPrincipal, now time.Time) (string, error) {
 	if m.parts == nil {
 		return "", ErrNoDesk
 	}
 	c, ref := m.heldOf(id, p)
+	if ref == nil {
+		ref = m.expired(c, now)
+	}
 	if ref != nil {
 		return "", ref
 	}
