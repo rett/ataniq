@@ -446,9 +446,8 @@ otherwise), the state file and event log in `state/`, the session over the
 handed terminal, the attach and control service that requires the daemon's
 proof under that secret, and `start.sock` in the hook folder, which accepts
 nothing before the daemon is proven. A failure there is `managed-setup`, and a
-holder stopped before a start ends as `start-refused`. Not in this version: the
-start over `start.sock`, the release descriptor and the go, and a dev-local
-release.
+start the sequence refused ends as `start-refused` with its reason. Not in this
+version: the release descriptor and the go, and a dev-local release.
 
 ## Input rules
 

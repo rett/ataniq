@@ -1339,6 +1339,20 @@ func managedReadOnlyCases(t *testing.T) {
 				f.writeProjects(func(l []string) []string { l[1] = strings.Replace(l[1], testWorkspace, "/srv/demo/other", 1); return l })
 			}},
 		})
+		// Past the release seam, the start sequence is given the same path.
+		t.Run("the start is given it", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			r := newSRig(t, f)
+			r.serving()
+			r.open(serve.ProvenAgreement)
+			r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+			if r.hcfg == nil || r.hcfg.InputsPath != want || r.hcfg.Rule.Root != f.root {
+				t.Errorf("RunHolder was given %+v", r.hcfg)
+			}
+		})
 	})
 
 	// A coordinator has no sandbox inputs in this stage: its record is

@@ -13,10 +13,10 @@ package main
 //     the launch's binding and secret, start.sock in the hook folder, the
 //     canary of assertion 3 and the holder's filter, in that order;
 //   - the open rule: start.sock accepts no connection before the daemon is
-//     proven by an agreement (or by its proof, when proofOpensStart says so).
-//
-// The start over start.sock is not made yet: the holder serves until it is
-// stopped or its terminal ends.
+//     proven by an agreement (or by its proof, when proofOpensStart says so);
+//   - the start: RunHolder over the link and the status, then serving until
+//     the terminal ends (released) or until the refused phase was served
+//     (start-refused).
 //
 // The secret is in the handoff's array and the service's private copy, and
 // nowhere else. The holder creates no child and executes nothing.
@@ -243,6 +243,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	defer stop.end()
 
 	select {
+	case <-link.opened:
 	case <-stop.c:
 		return fault(codeStartRefused, "stopped: a stop signal came before the start; nothing was started").say(out)
 	case <-sess.Done():
@@ -250,6 +251,74 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	case <-serveEnded:
 		return fault(codeStartRefused, "stopped: the service ended before the start; nothing was started").say(out)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-stop.c:
+		case <-sess.Done():
+		case <-serveEnded:
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	runHolder := d.managed.runHolder
+	if runHolder == nil {
+		runHolder = sandboxstart.RunHolder
+	}
+	started, err := runHolder(ctx, sandboxstart.HolderConfig{
+		Tuple: rec.Tuple(), InputsPath: l.in.path, Workspace: l.proj.workspace,
+		LaunchFolder: launchDir, HookFolder: l.hookPath, Rule: l.in.rule, Host: host, Link: link, Status: status,
+		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
+		Release: rel,
+	})
+	if err != nil {
+		reason := holderwire.StartNoRelease
+		var me *sandboxstart.ManagedError
+		if errors.As(err, &me) && knownStartReason(me.Reason) {
+			reason = me.Reason
+		}
+		wait := d.managed.refusedWait
+		if wait <= 0 {
+			wait = refusedServeWait
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-status.refused:
+		case <-timer.C:
+		case <-stop.c:
+		}
+		return fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
+	}
+	if started.Starter != nil {
+		defer started.Starter.Close()
+		waitEnd := d.managed.waitEnd
+		if waitEnd == nil {
+			waitEnd = (*sandboxstart.StarterConn).WaitEnd
+		}
+		go func() {
+			if end, err := waitEnd(started.Starter); err == nil {
+				_ = log.Append(eventlog.KindHolder, eventlog.EventState, eventlog.Fields{Role: rec.Role, Epoch: epoch, State: "start-end", Reason: end.Code})
+			}
+		}()
+	}
+	select {
+	case <-sess.Done():
+	case <-stop.c:
+	case <-serveEnded:
+	}
+	return exitOK
+}
+
+// knownStartReason reports a reason of the closed list.
+func knownStartReason(r holderwire.StartReason) bool {
+	for _, k := range holderwire.StartReasons() {
+		if k == r {
+			return true
+		}
+	}
+	return false
 }
 
 // stopWatch closes c at the first stop signal of sigc. end ends its watch.

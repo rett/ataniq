@@ -351,8 +351,12 @@ type srig struct {
 	hookFD        int
 	exit          chan int
 	secret        [32]byte
+	started       chan net.Conn
 	// set before begin
-	release sandboxstart.Releaser
+	release     sandboxstart.Releaser
+	refusedWait time.Duration
+	start       func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error)
+	waitEnd     func(*sandboxstart.StarterConn) (startwire.End, error)
 	// recorded
 	mu       sync.Mutex
 	order    []string
@@ -360,13 +364,18 @@ type srig struct {
 	vcfg     serve.Config
 	vsecret  []byte
 	listens  []listenCall
+	hcfg     *sandboxstart.HolderConfig
 	releases []releaseContext
 }
 
 func newSRig(t *testing.T, f *mfix) *srig {
 	t.Helper()
 	r := &srig{mfix: f, carrier: newCarrierRig(t), sigc: make(chan os.Signal, 4), exit: make(chan int, 1),
-		secret: testSecret, release: &fakeReleaser{}}
+		secret: testSecret, started: make(chan net.Conn, 1), release: &fakeReleaser{}, refusedWait: time.Millisecond}
+	r.waitEnd = func(s *sandboxstart.StarterConn) (startwire.End, error) {
+		_, err := io.ReadAll(s)
+		return startwire.End{}, err
+	}
 	r.srv = &fakeServer{note: r.note, phase: wire.StartWaiting, serving: make(chan struct{}), stop: make(chan struct{})}
 	r.master, r.slave = openPTY(t)
 	wl, err := f.base.WorkloadName()
@@ -398,7 +407,7 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			c.StreamWait = 50 * time.Millisecond // the holder closes a terminal the test keeps open
 		}
 		m := &d.managed
-		m.carrier, m.handoffWait, m.peers = r.carrier.carrier, 10*time.Second, r.peers
+		m.carrier, m.handoffWait, m.peers, m.refusedWait, m.waitEnd = r.carrier.carrier, 10*time.Second, r.peers, r.refusedWait, r.waitEnd
 		m.host = func(rule managedprovision.Rule) sandboxstart.HolderHost {
 			return canaryHost{HolderHost: sandboxstart.NewHolderHost(rule), r: r}
 		}
@@ -421,8 +430,26 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			r.mu.Unlock()
 			return r.srv, nil
 		}
+		m.runHolder = func(ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			r.note("RunHolder")
+			r.mu.Lock()
+			r.hcfg = &cfg
+			r.mu.Unlock()
+			if r.start == nil {
+				return refuseStart(cfg, wire.StartGateSilent)
+			}
+			return r.start(r, ctx, cfg)
+		}
 	}
 	return r
+}
+
+// refuseStart is a fake RunHolder's refusal: the phase refused, the link
+// closed, and the merged refusal type.
+func refuseStart(cfg sandboxstart.HolderConfig, reason wire.StartReason) (sandboxstart.HolderStarted, error) {
+	cfg.Status.Set(wire.StartStatus{Phase: wire.StartRefused, Reason: reason})
+	cfg.Link.Close()
+	return sandboxstart.HolderStarted{}, &sandboxstart.ManagedError{Reason: reason, Step: "test", Err: errors.New("refused by the test")}
 }
 
 func (r *srig) note(s string) { r.mu.Lock(); r.order = append(r.order, s); r.mu.Unlock() }
@@ -459,6 +486,32 @@ func (r *srig) ended() int {
 		r.t.Fatal("the holder did not end")
 	}
 	return -1
+}
+
+// running says the holder has not returned yet.
+func (r *srig) running() bool {
+	select {
+	case c := <-r.exit:
+		r.exit <- c
+		return false
+	default:
+		return true
+	}
+}
+
+// stillServing requires that the holder still watches its signals: a SIGHUP,
+// which changes nothing, is taken on the rig's unbuffered channel, and the
+// holder has not returned.
+func (r *srig) stillServing() {
+	r.t.Helper()
+	select {
+	case r.sigc <- syscall.SIGHUP:
+	case c := <-r.exit:
+		r.t.Fatalf("the holder ended with %d: %q", c, r.stderr())
+	}
+	if !r.running() {
+		r.t.Fatal("the holder ended")
+	}
 }
 
 // handoff plays the launcher: the ready, then the secret and the master.
@@ -503,6 +556,17 @@ func (r *srig) signal(s os.Signal) {
 	case r.sigc <- s:
 	case c := <-r.exit:
 		r.exit <- c
+	}
+}
+
+// closedWithNoByte dials start.sock and requires end of file and no byte.
+func (r *srig) closedWithNoByte() {
+	r.t.Helper()
+	c := r.dial()
+	c.SetReadDeadline(time.Now().Add(20 * time.Second)) // a bound for a failure, never the proof
+	b, err := io.ReadAll(c)
+	if err != nil || len(b) != 0 {
+		r.t.Errorf("a dial read %d bytes, %v; want end of file and none", len(b), err)
 	}
 }
 
@@ -693,7 +757,8 @@ func managedServeCases(t *testing.T) {
 		}
 		r := newSRig(t, f)
 		r.serving()
-		r.stopped()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
 		b, err := os.ReadFile(filepath.Join(f.stateDir, StateFileName))
 		if err != nil {
 			t.Fatal(err)
@@ -725,7 +790,7 @@ func managedServeCases(t *testing.T) {
 
 	t.Run("NoSecretInStateOrEvents", func(t *testing.T) {
 		marker := [32]byte(bytes.Repeat([]byte{0xa5}, 32))
-		for _, how := range []string{"stopped"} {
+		for _, how := range []string{"stopped", "refused", "released"} {
 			t.Run(how, func(t *testing.T) {
 				f := newMFix(t)
 				if f.underTag(f.lineArgs()...) {
@@ -733,8 +798,19 @@ func managedServeCases(t *testing.T) {
 				}
 				r := newSRig(t, f)
 				r.secret = marker
+				if how == "released" {
+					r.start = releaseStart
+				}
 				r.serving()
-				r.signal(syscall.SIGTERM)
+				if how == "stopped" {
+					r.signal(syscall.SIGTERM)
+				} else {
+					r.open(serve.ProvenAgreement)
+				}
+				if how == "released" {
+					<-r.started
+					r.slave.Close()
+				}
 				r.ended()
 				forms := []string{string(marker[:]), hex.EncodeToString(marker[:]), strings.ToUpper(hex.EncodeToString(marker[:])),
 					base64.StdEncoding.EncodeToString(marker[:]), base64.URLEncoding.EncodeToString(marker[:])}
@@ -759,6 +835,172 @@ func managedServeCases(t *testing.T) {
 				if !bytes.Equal(r.vsecret, marker[:]) {
 					t.Error("the service was not given the handed secret")
 				}
+			})
+		}
+	})
+
+	t.Run("StartSockOnlyAfterAgreement", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		got := make(chan byte, 1)
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			got <- 0
+			c, err := cfg.Link.Accept(ctx)
+			if err == nil && c.Admit() == nil {
+				c.Write([]byte{7})
+				c.Close()
+			}
+			return refuseStart(cfg, wire.StartGateSilent)
+		}
+		r.serving()
+		r.closedWithNoByte()
+		r.open(serve.ProvenProof)
+		r.closedWithNoByte()
+		if r.called("RunHolder") != 0 {
+			t.Fatal("RunHolder was called before the agreement")
+		}
+		r.open(serve.ProvenAgreement)
+		<-got
+		if b, err := io.ReadAll(r.dial()); err != nil || !bytes.Equal(b, []byte{7}) {
+			t.Errorf("the dial after the agreement read %v, %v; want the start's byte", b, err)
+		}
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		if r.called("RunHolder") != 1 {
+			t.Errorf("RunHolder was called %d times", r.called("RunHolder"))
+		}
+	})
+
+	t.Run("ProofAloneOpensNothing", func(t *testing.T) {
+		for _, name := range []string{"nil", "false"} {
+			t.Run(name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				setProofOpens(t, name == "false", false)
+				r := newSRig(t, f)
+				r.serving()
+				r.open(serve.ProvenProof)
+				r.closedWithNoByte()
+				r.signal(syscall.SIGTERM)
+				r.endedWith(exitRefuse, codeStartRefused, "stopped")
+				if r.called("RunHolder") != 0 || r.srv.phase != wire.StartWaiting {
+					t.Errorf("RunHolder called %d times, phase %s", r.called("RunHolder"), r.srv.phase)
+				}
+			})
+		}
+		t.Run("true", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			setProofOpens(t, true, true)
+			r := newSRig(t, f)
+			r.serving()
+			r.open(serve.ProvenProof)
+			r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+			if r.called("RunHolder") != 1 {
+				t.Errorf("RunHolder was called %d times", r.called("RunHolder"))
+			}
+		})
+	})
+
+	t.Run("TwoConnectionsInOrderAndNoThird", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		step, closed := make(chan struct{}), make(chan struct{})
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			for i := byte(1); i <= 2; i++ {
+				step <- struct{}{}
+				c, err := cfg.Link.Accept(ctx)
+				if err != nil || c.Admit() != nil {
+					t.Errorf("connection %d: %v", i, err)
+					return refuseStart(cfg, wire.StartStarterRefused)
+				}
+				c.Write([]byte{i})
+				defer c.Close()
+			}
+			r.peers.setDeny(true)
+			step <- struct{}{}
+			if c, err := cfg.Link.Accept(ctx); err != nil {
+				t.Errorf("the third connection: %v", err)
+			} else {
+				if c.Admit() == nil {
+					t.Error("a peer the reader refuses was admitted")
+				}
+				if _, err := c.Write([]byte{9}); err == nil {
+					t.Error("a byte was written to a connection that was not admitted")
+				}
+				c.Close()
+			}
+			cfg.Link.Close()
+			if _, err := cfg.Link.Accept(ctx); err == nil {
+				t.Error("Accept after Close gave a connection")
+			}
+			close(closed)
+			return refuseStart(cfg, wire.StartGateSilent)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		var conns []net.Conn
+		for range 3 {
+			<-step
+			conns = append(conns, r.dial())
+		}
+		for i, c := range conns[:2] {
+			b := make([]byte, 1)
+			if _, err := io.ReadFull(c, b); err != nil || b[0] != byte(i+1) {
+				t.Errorf("dial %d read %v, %v", i+1, b, err)
+			}
+		}
+		<-closed
+		if c, err := net.Dial("unix", r.sockPath()); err == nil {
+			c.Close()
+			t.Error("a third dial after Close connected")
+		}
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+	})
+
+	t.Run("StartSockUnlinkedAfterTheGate", func(t *testing.T) {
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("replaced %v", replaced), func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+					if replaced {
+						os.Remove(filepath.Join(f.hookDir, hookport.StartSocket))
+						ln, err := net.Listen("unix", r.sockPath())
+						if err != nil {
+							t.Error(err)
+							return refuseStart(cfg, wire.StartGateSilent)
+						}
+						ln.(*net.UnixListener).SetUnlinkOnClose(false)
+						defer ln.Close()
+					}
+					if err := cfg.Link.Close(); err != nil {
+						t.Errorf("Close: %v", err)
+					}
+					gone, err := cfg.Link.Gone()
+					if err != nil || gone == replaced || (len(r.hookEntries()) == 1) != replaced {
+						t.Errorf("after Close: gone %v, %v, entries %v", gone, err, r.hookEntries())
+					}
+					if err := cfg.Link.Close(); err != nil {
+						t.Errorf("a second Close: %v", err)
+					}
+					return refuseStart(cfg, wire.StartGateSilent)
+				}
+				r.serving()
+				r.open(serve.ProvenAgreement)
+				r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
 			})
 		}
 	})
@@ -819,6 +1061,58 @@ func managedServeCases(t *testing.T) {
 		r.stopped()
 	})
 
+	t.Run("StartPhaseInStatus", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		phases := []wire.StartPhase{wire.StartPreparing, wire.StartLaunched, wire.StartReported, wire.StartJudged}
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			for _, p := range phases {
+				if err := cfg.Status.Set(wire.StartStatus{Phase: p}); err != nil {
+					t.Errorf("Set %s: %v", p, err)
+				}
+			}
+			n := len(r.events())
+			if cfg.Status.Set(wire.StartStatus{Phase: wire.StartPreparing}) == nil || len(r.events()) != n {
+				t.Error("a step back was taken or logged")
+			}
+			served := r.config().StatusServed
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			served(wire.StartReported)
+			if err := cfg.Status.JudgedServed(cancelled); !errors.Is(err, context.Canceled) {
+				t.Errorf("JudgedServed after reported: %v", err)
+			}
+			waiting := make(chan error, 1)
+			go func() { waiting <- cfg.Status.JudgedServed(ctx) }()
+			served(wire.StartJudged)
+			if err := <-waiting; err != nil {
+				t.Errorf("JudgedServed served after the call: %v", err)
+			}
+			if err := cfg.Status.JudgedServed(cancelled); err != nil {
+				t.Errorf("JudgedServed served before the call: %v", err)
+			}
+			return refuseStart(cfg, wire.StartDaemonSilent)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "daemon-silent")
+		if want := append(slices.Clone(phases), wire.StartRefused); !slices.Equal(r.srv.phases, want) {
+			t.Errorf("the server saw %v, want %v", r.srv.phases, want)
+		}
+		var states []string
+		for _, e := range r.events() {
+			if strings.HasPrefix(e.State, "start-") {
+				states = append(states, e.State)
+			}
+		}
+		if want := []string{"start-preparing", "start-launched", "start-reported", "start-judged", "start-refused"}; !slices.Equal(states, want) {
+			t.Errorf("the event log holds %v, want %v", states, want)
+		}
+	})
+
 	t.Run("StartsNoProcess", func(t *testing.T) {
 		f := newMFix(t)
 		if f.underTag(f.lineArgs()...) {
@@ -865,7 +1159,129 @@ func managedServeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("RefusedStartIsServedThenEnds", func(t *testing.T) {
+		for _, how := range []string{"served", "timed out", "stopped"} {
+			t.Run(how, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				returned := make(chan struct{})
+				r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+					defer close(returned)
+					return refuseStart(cfg, wire.StartGateSilent)
+				}
+				if how != "timed out" {
+					r.refusedWait = time.Hour
+				}
+				r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+				r.serving()
+				r.open(serve.ProvenAgreement)
+				<-returned
+				switch how {
+				case "served":
+					r.stillServing()
+					r.config().StatusServed(wire.StartRefused)
+				case "stopped":
+					r.signal(syscall.SIGTERM)
+				}
+				r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+			})
+		}
+	})
+
+	t.Run("ReleasedServesUntilTheTerminalEnds", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.start = releaseStart
+		ended := make(chan struct{})
+		r.waitEnd = func(s *sandboxstart.StarterConn) (startwire.End, error) {
+			defer close(ended)
+			_, err := io.ReadAll(s)
+			return startwire.End{Code: "test"}, err
+		}
+		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		starter := <-r.started
+		r.stillServing()
+		if _, err := starter.Write([]byte{1}); err != nil {
+			t.Fatalf("the starter's connection is closed while the terminal lives: %v", err)
+		}
+		r.slave.Close()
+		r.endedWith(exitOK, "", "")
+		<-ended
+		if _, err := starter.Write([]byte{1}); err == nil {
+			t.Error("the starter's connection is still open")
+		}
+	})
+
+	t.Run("ReleaseSeamGetsTheLaunch", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		stateBefore := false
+		old := managedRelease
+		managedRelease = func(rc releaseContext) sandboxstart.Releaser {
+			_, err := os.Stat(filepath.Join(f.stateDir, StateFileName))
+			stateBefore = err == nil
+			return old(rc)
+		}
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			rc := r.releases[0]
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
+			if rc.JudgedServed(cancelled) == nil {
+				t.Error("JudgedServed returned before the phase judged was served")
+			}
+			r.config().StatusServed(wire.StartJudged)
+			if err := rc.JudgedServed(ctx); err != nil {
+				t.Errorf("JudgedServed after judged was served: %v", err)
+			}
+			return refuseStart(cfg, wire.StartGateSilent)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		if len(r.releases) != 1 || !stateBefore {
+			t.Fatalf("the seam was called %d times, after the state file: %v", len(r.releases), stateBefore)
+		}
+		rc, h := r.releases[0], r.hcfg
+		if rc.Record.Role != f.base.Role || rc.Record.HolderUnit != f.base.Unit.Name || rc.Activation.Digest != f.digest ||
+			rc.HostRoot != f.root || rc.Log == nil {
+			t.Errorf("the seam was given %+v", rc)
+		}
+		if h.Release != r.release || h.InputsPath != f.inputsRel || h.Workspace != testWorkspace || h.LaunchFolder != f.dir ||
+			h.HookFolder != f.hookDir || h.Rule.Root != f.root || h.Unit.OwnCgroup != f.ownCgroup() ||
+			h.Unit.HolderUnit != f.base.Unit.Name || h.Records != nil || h.After != nil || h.Tuple != f.base.Tuple() {
+			t.Errorf("RunHolder was given %+v", h)
+		}
+	})
 }
+
+// releaseStart is a fake RunHolder that releases: every phase to released,
+// and a starter's connection that the test holds the other end of.
+func releaseStart(r *srig, _ context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+	for _, p := range []wire.StartPhase{wire.StartPreparing, wire.StartLaunched, wire.StartReported, wire.StartJudged, wire.StartReleased} {
+		cfg.Status.Set(wire.StartStatus{Phase: p})
+	}
+	cfg.Link.Close()
+	holder, test := net.Pipe()
+	r.started <- test
+	return sandboxstart.HolderStarted{Starter: &sandboxstart.StarterConn{LinkConn: pipeConn{holder}}}, nil
+}
+
+// pipeConn is a starter's connection over a pipe.
+type pipeConn struct{ net.Conn }
+
+func (pipeConn) Admit() error      { return nil }
+func (pipeConn) CloseWrite() error { return nil }
 
 // inputsRuntime is the runtime and its version that root's inputs file at p
 // names.

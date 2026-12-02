@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,6 +28,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/hookport"
+	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadrole"
@@ -137,6 +139,10 @@ func (h *mhost) deps() deps {
 				return nil, errors.New("no server in this test")
 			},
 			filter: func() error { never("filter"); return errors.New("no filter in this test") },
+			runHolder: func(context.Context, sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+				never("RunHolder")
+				return sandboxstart.HolderStarted{}, errors.New("no start in this test")
+			},
 		},
 	}
 	if h.tweak != nil {

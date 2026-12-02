@@ -60,8 +60,10 @@ package main
 //      value (managed-not-ready when it is a nil value), the session over the
 //      handed terminal, the service with the launch's binding and secret,
 //      start.sock, the canary and the filter (managed-setup).
-//  16. The start is not made yet: the holder serves until it is stopped or
-//      its terminal ends (start-refused).
+//  16. The start: once the daemon is proven, the managed half of the start
+//      sequence over start.sock; a refused start ends in start-refused with
+//      its reason after the refused phase was served, a released one serves
+//      until its terminal ends.
 //
 // Every step from 7 to 12 reads only and waits for nothing. The secret is in
 // no file, and the managed holder creates no child, in any step.
@@ -71,6 +73,7 @@ package main
 // digest, a file's content, a key or the record's line.
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -95,6 +98,7 @@ import (
 	"ataniq/internal/leadholder/serve"
 	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
 )
@@ -224,11 +228,18 @@ type managedDeps struct {
 	// start.sock; nil is hookport.ListenManaged. peers reads a start.sock
 	// peer's credentials; nil is the kernel. filter installs the holder's
 	// filter; nil is hookport.InstallFilter. newServer makes the attach and
-	// control service; nil is serve.New.
-	listen    func(folder, name string, m hookport.Managed) (net.Listener, error)
-	peers     hookport.PeerReader
-	filter    func() error
-	newServer func(serve.Config) (managedServer, error)
+	// control service; nil is serve.New. runHolder is the managed half of
+	// the start sequence; nil is sandboxstart.RunHolder. refusedWait bounds
+	// the serving of a refused start; zero is refusedServeWait.
+	listen      func(folder, name string, m hookport.Managed) (net.Listener, error)
+	peers       hookport.PeerReader
+	filter      func() error
+	newServer   func(serve.Config) (managedServer, error)
+	runHolder   func(context.Context, sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error)
+	refusedWait time.Duration
+	// waitEnd reads a released start's last frame from the starter; nil is
+	// (*sandboxstart.StarterConn).WaitEnd.
+	waitEnd func(*sandboxstart.StarterConn) (startwire.End, error)
 }
 
 // holderHost is the host of the read rule r, through the seam.
