@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -527,17 +528,44 @@ func (s *fakeStatus) last() wire.StartStatus {
 	return s.set[len(s.set)-1]
 }
 
-// countReleaser counts the asks of the release seam.
+// countReleaser counts the asks of the release seam. hold makes it a held
+// seam: it closes asked once, then returns ctx.Err() when its context ends
+// (and records that it did), or nil when refuseBound passes.
 type countReleaser struct {
-	asks int
-	err  error
-	log  *eventLog
+	asks     int
+	err      error
+	log      *eventLog
+	asked    chan struct{}
+	once     sync.Once
+	ctxEnded atomic.Bool
 }
 
-func (f *countReleaser) Release(context.Context, ReleaseRequest) error {
+func (f *countReleaser) hold() { f.asked = make(chan struct{}) }
+
+func (f *countReleaser) Release(ctx context.Context, _ ReleaseRequest) error {
 	f.asks++
 	f.log.add("release asked")
-	return f.err
+	if f.asked == nil {
+		return f.err
+	}
+	f.once.Do(func() { close(f.asked) })
+	select {
+	case <-ctx.Done():
+		f.ctxEnded.Store(true)
+		return ctx.Err()
+	case <-time.After(refuseBound):
+		return nil
+	}
+}
+
+// within waits for ch up to refuseBound and says whether it came.
+func within(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(refuseBound):
+		return false
+	}
 }
 
 // hHost is the holder's fake host: the sources pass, every row of the host is

@@ -254,6 +254,24 @@ func TestManagedHolderStart(t *testing.T) {
 			t.Errorf("%d asks, frame %q, phases %v", r.rel.asks, r.frame, r.phases())
 		}
 	})
+	t.Run("ByteWhileReleaseDecisionPendingZeroReleases", func(t *testing.T) {
+		// The seam is held; once it was asked, the inside probe writes a byte.
+		r := newHRig(t)
+		r.rel.hold()
+		r.afterReport = func(g *halfConn) {
+			go func() {
+				if within(r.rel.asked) {
+					g.Write([]byte("x"))
+				}
+			}()
+		}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateNoise, true)
+		if r.rel.asks != 1 || !r.rel.ctxEnded.Load() || len(r.frame) != 0 {
+			t.Errorf("%d asks, the seam's context ended %v, frame %q", r.rel.asks, r.rel.ctxEnded.Load(), r.frame)
+		}
+		r.notReleased()
+	})
 	t.Run("ReportBeforeOutsideBeforeRelease", func(t *testing.T) {
 		r := newHRig(t)
 		r.released(r.run())

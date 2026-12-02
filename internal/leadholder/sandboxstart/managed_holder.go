@@ -622,7 +622,14 @@ func (h *holder) outside() error {
 // seam asked once; then one bound frame in one write, the sending side shut,
 // and the end of the gate within its limit. Only end of file read after the
 // release write counts as the gate's end: anything the gate reader gave before
-// it refuses the start with no release written.
+// it refuses the start with no release written, a result that comes while the
+// seam decides included (decide ends the decision then).
+//
+// One instant remains: a holder cannot check a socket and write it in one
+// step, so a byte the kernel delivers between the last check and the write is
+// read in the wait after the release and refused there, gate-noise after a
+// release (the daemon's receipt is then uncertain). A byte that arrives while
+// the decision is pending writes no frame.
 func (h *holder) release() error {
 	sctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
@@ -650,11 +657,22 @@ func (h *holder) release() error {
 	}
 	sum := sha256.Sum256(h.line)
 	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Results: h.results}
-	if (&releaseAsk{r: h.cfg.Release}).ask(h.ctx, req) != nil {
-		return refused(wire.StartNoRelease, "the release seam gave no release")
+	askErr := h.decide(req)
+	var frame []byte
+	frameErr := askErr
+	if askErr == nil {
+		frame, frameErr = assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
 	}
-	frame, err := assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
-	if err != nil {
+	// The last check, with no wait between it and the write.
+	select {
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
+	default:
+	}
+	switch {
+	case askErr != nil:
+		return refused(wire.StartNoRelease, "the release seam gave no release")
+	case frameErr != nil:
 		return refused(wire.StartNoRelease, "no release frame can be made")
 	}
 	if _, err := h.gate.Write(frame); err != nil {
@@ -678,4 +696,28 @@ func (h *holder) release() error {
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased})
 	h.gate.Close()
 	return nil
+}
+
+// decide asks the release seam once, on the sequence's goroutine, under a
+// context of its own: while the seam decides, one watcher cancels that
+// context when the gate reader is done, and the seam must then return
+// (Releaser). Once the ask returned, the watcher is stopped and has exited
+// before decide returns, so that from then on the sequence's goroutine alone
+// looks at the readers and writes the gate.
+func (h *holder) decide(req ReleaseRequest) error {
+	actx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	returned, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-h.gateDone:
+			cancel()
+		case <-returned:
+		}
+	}()
+	err := (&releaseAsk{r: h.cfg.Release}).ask(actx, req)
+	close(returned)
+	<-stopped
+	return err
 }
