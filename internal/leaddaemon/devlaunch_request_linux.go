@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -175,9 +176,10 @@ type DevStartPlanner interface {
 // managed-start-drive's.
 type DevStarter interface {
 	// BeginStart is called only from the card's decider, on an approval, after
-	// the decider's recheck (plan, waiver, host, sunset). It must return once
-	// the start is queued, and must not call into [ControlCards]. An error
-	// makes the card void.
+	// the decider's recheck (plan, waiver, host, sunset), once, with the plan
+	// the card shows and the decision the seat signed (its CardSHA256 is the
+	// digest of that card). It must return once the start is queued, and must
+	// not call into [ControlCards]. An error makes the card void.
 	BeginStart(plan DevStartPlan, d controlcard.Decision) error
 }
 
@@ -189,8 +191,9 @@ type DevStartPlan struct {
 	// launch it follows, or "" for the role's first launch.
 	Target deskcontrol.Target
 	Launch deskcontrol.LaunchID
-	// Start is the card's start block, with WindowOpened and WindowEpoch
-	// zero: the service sets them to the request's.
+	// Start is the card's start block. The planner returns it with
+	// WindowOpened and WindowEpoch zero; the service sets them to the
+	// request's (the card's), and the plan the start port gets has them set.
 	Start controlcard.Start
 }
 
@@ -632,10 +635,87 @@ func (d *DevRequests) fail(project, role, detail string) error {
 	return refuse(AdminFailed)
 }
 
-// decider is the start card's decider of the request at epoch. It refuses
-// every decision: the card ends void and nothing is handed to the starter.
+// decider is the start card's decider of the request at epoch (the contract
+// of [StartDecider]: it binds and starts nothing itself).
+//
+// It is called once, without the service's mutex, with the owner's decision.
+// Unless the request still waits at that epoch it returns an error, so the card
+// is void; otherwise it takes the request out, whatever happens next, so the
+// root desk's window is gone and nothing can use the card again. A denial calls
+// nothing. An approval rechecks the sunset, the host, the waiver (the same one
+// as at the request, in scope and in phase) and the plan, and only then hands
+// the decision to the start port; any failure returns an error, the card is
+// void and the start port is not called. A card that runs out, is withdrawn or
+// is denied never reaches the start port.
 func (d *DevRequests) decider(epoch uint64) StartDecider {
-	return func(bool, controlcard.Decision) error {
-		return errors.New("dev requests: no decision is taken yet")
+	return func(approve bool, dec controlcard.Decision) error {
+		now := d.cfg.Now()
+		d.mu.Lock()
+		r := d.req
+		waits := r != nil && r.epoch == epoch && now.Before(r.ends)
+		if waits {
+			d.req = nil
+		}
+		d.mu.Unlock()
+		if !waits {
+			d.logf("devlaunch: the decision of a start card that is not the waiting request (epoch %d) is void", epoch)
+			return errors.New("dev requests: the request is not the one waiting")
+		}
+		lead := r.plan.Project + "/" + r.plan.Role
+		if !approve {
+			d.logf("devlaunch: the start card %s for %s was denied", dec.CardID, lead)
+			return nil
+		}
+		if word := d.recheck(r); word != "" {
+			d.logf("devlaunch: the approval of the start card %s for %s is void: %s", dec.CardID, lead, word)
+			return errors.New("dev requests: the approval is void: " + word)
+		}
+		if err := d.cfg.Starter.BeginStart(devClonePlan(r.plan), dec); err != nil {
+			d.logf("devlaunch: the start card %s for %s was approved and the start port refused it: %s", dec.CardID, lead, SafeText(err.Error()))
+			return err
+		}
+		d.logf("devlaunch: the start card %s for %s was approved and handed to the start port, waiver %s", dec.CardID, lead, r.digest)
+		return nil
 	}
+}
+
+// recheck is what an approval is held to again: the checks of the request that
+// can have changed since it was raised. It returns the word of the first that
+// fails, or "".
+func (d *DevRequests) recheck(r *devRequest) string {
+	now := d.cfg.Now()
+	if hostlayout.CheckSunset(now) != nil {
+		return AdminDevSunset
+	}
+	if d.cfg.Host() != nil {
+		return AdminDevProductionHost
+	}
+	v, word := devWaiver(d.cfg.Activation(), now)
+	switch {
+	case word != "":
+		return word
+	case v.Digest != r.digest:
+		return "waiver-changed"
+	case v.Record.CheckScope(r.plan.Start.Key.Home, r.plan.Project) != nil:
+		return AdminDevOutOfScope
+	}
+	plan, err := d.cfg.Planner.PlanStart(r.plan.Project, r.plan.Role)
+	if err != nil {
+		return AdminDevPlanChanged
+	}
+	// The window fields are the card's, not the planner's.
+	plan.Start.WindowOpened, plan.Start.WindowEpoch = r.plan.Start.WindowOpened, r.plan.Start.WindowEpoch
+	if !reflect.DeepEqual(plan, r.plan) {
+		return AdminDevPlanChanged
+	}
+	return ""
+}
+
+// devClonePlan copies a plan, so the start port holds nothing the service does.
+func devClonePlan(p DevStartPlan) DevStartPlan {
+	if p.Start.Supersedes != nil {
+		prior := *p.Start.Supersedes
+		p.Start.Supersedes = &prior
+	}
+	return p
 }

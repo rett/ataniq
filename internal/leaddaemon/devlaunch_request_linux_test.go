@@ -5,6 +5,8 @@ package leaddaemon
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -246,7 +248,7 @@ func drConfig(r *cgRig, planner *drPlanner, starter *drStarter, src *drSource) D
 		Now: r.clk.now, Rand: mrand.NewChaCha8([32]byte{11}),
 		Log: func(format string, a ...any) {
 			r.mu.Lock()
-			r.logs = append(r.logs, fmtLine(format, a...))
+			r.logs = append(r.logs, fmt.Sprintf(format, a...))
 			r.mu.Unlock()
 		},
 	}
@@ -263,7 +265,7 @@ func drRemake(t *testing.T, r *cgRig, desk ControlDesk, desks []ControlDeskName)
 		Desks:  desks, Leads: cgNames{}, Counts: r.counts, Now: r.clk.now, Rand: mrand.NewChaCha8([32]byte{9}),
 		Log: func(format string, a ...any) {
 			r.mu.Lock()
-			r.logs = append(r.logs, fmtLine(format, a...))
+			r.logs = append(r.logs, fmt.Sprintf(format, a...))
 			r.mu.Unlock()
 		},
 		Sink: func(e CardEvent) {
@@ -1135,4 +1137,383 @@ func (w *drWorld) notices() []ownerwire.ControlNotice {
 		w.t.Fatalf("notices: %s", code)
 	}
 	return res.Notices.Notices
+}
+
+// drWaiverEnding is a valid waiver that ends at end, with the digest.
+func drWaiverEnding(end, digest string) activation.State {
+	st := drWaiver()
+	st.Verified.Record.Waiver.NotAfter, st.Verified.Digest = end, digest
+	return st
+}
+
+// pending says the card waits, and returns its digest and a challenge for an
+// approval of it with the rig's phone.
+func (w *drWorld) challenge(card string) (digest string, ch ownerwire.SeatControlChallenge) {
+	w.t.Helper()
+	digest = w.r.digest(card)
+	ch, code := w.r.challenge(card, digest, "approve")
+	if code != "" {
+		w.t.Fatalf("challenge: %s", code)
+	}
+	return digest, ch
+}
+
+func init() {
+	// A request, a card that waits, a denial, a card that runs out and one that
+	// the seat withdraws never reach the start port.
+	drCase("NoStartWithoutDecision", func(t *testing.T) {
+		w := newDRWorld(t)
+		first, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatal(word)
+		}
+		if w.starter.calls() != 0 {
+			t.Fatal("the starter was called by a request")
+		}
+		// A denial with a real assertion.
+		if out, code := w.r.decideCard(first.Card, "deny"); code != "" || out.State != "denied" {
+			t.Fatalf("deny: %+v %s", out, code)
+		}
+		if w.starter.calls() != 0 || w.r.showState(first.Card) != "denied" || w.rootDesk().Window != nil {
+			t.Fatalf("a denial: starter %d, card %s", w.starter.calls(), w.r.showState(first.Card))
+		}
+		// A card that runs out, whose approval was signed in time.
+		second, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatalf("a request after a denial: %s", word)
+		}
+		w.r.clk.advance(4 * time.Minute)
+		digest, ch := w.challenge(second.Card)
+		w.r.clk.advance(90 * time.Second)
+		if _, code := w.r.decide(ch.ChallengeID, second.Card, digest, "approve", cgSign(t, w.r.phone, ch.Challenge)); code != "approval-expired" {
+			t.Fatalf("an approval after the card ran out: %s", code)
+		}
+		if w.starter.calls() != 0 || w.r.showState(second.Card) != "expired" {
+			t.Fatalf("an expired card: starter %d, card %s", w.starter.calls(), w.r.showState(second.Card))
+		}
+		// A card the seat withdrew.
+		third, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatalf("a request after the card ran out: %s", word)
+		}
+		digest, ch = w.challenge(third.Card)
+		if _, code := w.r.act(ownerwire.ControlActClose, drRoot, 3); code != "" {
+			t.Fatalf("close: %s", code)
+		}
+		if _, code := w.r.decide(ch.ChallengeID, third.Card, digest, "approve", cgSign(t, w.r.phone, ch.Challenge)); code != "approval-void" {
+			t.Fatalf("an approval of a withdrawn card: %s", code)
+		}
+		if _, code := w.r.decideCard(third.Card, "approve"); code == "" {
+			t.Fatal("a withdrawn card was approved")
+		}
+		if w.starter.calls() != 0 || w.r.showState(third.Card) != "withdrawn" {
+			t.Fatalf("a withdrawn card: starter %d, card %s", w.starter.calls(), w.r.showState(third.Card))
+		}
+	})
+
+	// One approval with the owner's passkey calls the start port once, with the
+	// plan the card shows and the decision whose digest the seat signed; a
+	// second approval of the card is refused, and the request is out.
+	drCase("ApprovalHandsTheDecision", func(t *testing.T) {
+		w := newDRWorld(t)
+		out, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatal(word)
+		}
+		digest := w.r.digest(out.Card)
+		res, code := w.r.decideCard(out.Card, "approve")
+		if code != "" || res.State != "approved" {
+			t.Fatalf("approve: %+v %s", res, code)
+		}
+		if w.starter.calls() != 1 {
+			t.Fatalf("the starter was called %d times", w.starter.calls())
+		}
+		wantPlan := drPlanFor("tools", "lead")
+		wantPlan.Start.WindowOpened, wantPlan.Start.WindowEpoch = record.FormatTime(cgStart), 1
+		if !reflect.DeepEqual(w.starter.plans[0], wantPlan) {
+			t.Fatalf("the plan is\n%+v\nwant\n%+v", w.starter.plans[0], wantPlan)
+		}
+		wantDecision := controlcard.Decision{Kind: "seat-start", CardID: out.Card, CardSHA256: digest, DecidedAt: record.FormatTime(cgStart)}
+		if w.starter.decs[0] != wantDecision {
+			t.Fatalf("the decision is %+v, want %+v", w.starter.decs[0], wantDecision)
+		}
+		// The planner was asked again, and so was the waiver.
+		if w.planner.calls() != 2 || w.src.read() != 2 || w.src.hostSeen != 2 {
+			t.Fatalf("planner %d, waiver %d, host %d", w.planner.calls(), w.src.read(), w.src.hostSeen)
+		}
+		if _, code := w.r.decideCard(out.Card, "approve"); code != "approval-void" {
+			t.Fatalf("a second approval: %s", code)
+		}
+		if w.starter.calls() != 1 || w.r.showState(out.Card) != "approved" {
+			t.Fatalf("a second approval: starter %d, card %s", w.starter.calls(), w.r.showState(out.Card))
+		}
+		// The request is out: no window stays, and the next request is
+		// raised at the next epoch.
+		if w.rootDesk().Window != nil {
+			t.Fatal("the window stays after the approval")
+		}
+		next, word := w.request("tools", "lead")
+		if word != "" || w.card(next.Card).Start.WindowEpoch != 2 {
+			t.Fatalf("the next request: %s", word)
+		}
+		evs := w.r.cardEvents()
+		if len(evs) < 2 || evs[1].Kind != CardApproved || evs[1].Card != out.Card {
+			t.Fatalf("card events %+v", evs)
+		}
+		// A starter that refuses makes the card void.
+		w = newDRWorld(t)
+		w.starter.err = errors.New("the start is refused")
+		out, _ = w.request("tools", "lead")
+		if _, code := w.r.decideCard(out.Card, "approve"); code != "approval-void" {
+			t.Fatalf("approve with a refusing starter: %s", code)
+		}
+		if w.r.showState(out.Card) != "void" || w.starter.calls() != 1 || w.rootDesk().Window != nil {
+			t.Fatalf("a refused start: card %s, starter %d", w.r.showState(out.Card), w.starter.calls())
+		}
+	})
+
+	// A waiver that ended, a clock past the sunset: no card is raised, and an
+	// approval after the waiver ended is void.
+	drCase("RefusedAfterExpiry", func(t *testing.T) {
+		w := newDRWorld(t)
+		w.src.set(activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: activation.ReasonWaiverExpired}})
+		if _, word := w.request("tools", "lead"); word != "waiver-expired" {
+			t.Fatalf("an expired waiver: %s", word)
+		}
+		if w.planner.calls() != 0 || w.starter.calls() != 0 {
+			t.Fatalf("planner %d, starter %d", w.planner.calls(), w.starter.calls())
+		}
+		w.noCard("an expired waiver")
+
+		w = newDRWorld(t)
+		w.r.clk.mu.Lock()
+		w.r.clk.t = hostlayout.Sunset
+		w.r.clk.mu.Unlock()
+		if _, word := w.request("tools", "lead"); word != "devlaunch-sunset" {
+			t.Fatalf("at the sunset: %s", word)
+		}
+		if w.src.read() != 0 || w.planner.calls() != 0 || w.starter.calls() != 0 {
+			t.Fatalf("a port was called at the sunset: waiver %d, planner %d", w.src.read(), w.planner.calls())
+		}
+		w.noCard("the sunset")
+
+		// The waiver expires between the raise and the approval: the reader says
+		// so, or the clock reaches its end.
+		for name, expire := range map[string]func(*drWorld){
+			"the reader says so": func(w *drWorld) {
+				w.src.set(activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: activation.ReasonWaiverExpired}})
+			},
+			"the clock reaches its end": func(w *drWorld) { w.r.clk.advance(3 * time.Minute) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := newDRWorld(t)
+				w.src.set(drWaiverEnding(record.FormatTime(cgStart.Add(2*time.Minute)), drDigest))
+				out, word := w.request("tools", "lead")
+				if word != "" {
+					t.Fatal(word)
+				}
+				digest, ch := w.challenge(out.Card)
+				expire(w)
+				if _, code := w.r.decide(ch.ChallengeID, out.Card, digest, "approve", cgSign(t, w.r.phone, ch.Challenge)); code != "approval-void" {
+					t.Fatalf("an approval after the waiver ended: %s", code)
+				}
+				if w.starter.calls() != 0 || w.r.showState(out.Card) != "void" {
+					t.Fatalf("starter %d, card %s", w.starter.calls(), w.r.showState(out.Card))
+				}
+				if w.rootDesk().Window != nil {
+					t.Fatal("the request was not taken out")
+				}
+			})
+		}
+	})
+
+	// An approval is held again to what the request was: the same waiver, the
+	// host, the sunset, the phase, the scope, the same plan and the same
+	// request.
+	drCase("RecheckedAtDecision", func(t *testing.T) {
+		later := func(w *drWorld) {
+			w.src.set(drWaiverEnding("2027-02-02T00:00:00Z", drDigest))
+		}
+		for _, tc := range []struct {
+			name   string
+			before func(*drWorld)
+			change func(*drWorld)
+			word   string
+		}{
+			{"the waiver's digest changes", nil, func(w *drWorld) { w.src.set(drWaiverEnding(drNotAfter, strings.Repeat("cd", 32))) }, "waiver-changed"},
+			{"the plan's launch changes", nil, func(w *drWorld) {
+				w.planner.mu.Lock()
+				w.planner.fn = func(p, r string) (DevStartPlan, error) { plan := drPlanFor(p, r); plan.Launch = "L2"; return plan, nil }
+				w.planner.mu.Unlock()
+			}, "plan-changed"},
+			{"the plan's target changes", nil, func(w *drWorld) {
+				w.planner.mu.Lock()
+				w.planner.fn = func(p, r string) (DevStartPlan, error) {
+					plan := drPlanFor(p, r)
+					plan.Target = "tools-2"
+					return plan, nil
+				}
+				w.planner.mu.Unlock()
+			}, "plan-changed"},
+			{"the plan's start block changes", nil, func(w *drWorld) {
+				w.planner.mu.Lock()
+				w.planner.fn = func(p, r string) (DevStartPlan, error) {
+					plan := drPlanFor(p, r)
+					plan.Start.ProfileDigest = strings.Repeat("e2", 32)
+					return plan, nil
+				}
+				w.planner.mu.Unlock()
+			}, "plan-changed"},
+			{"the plan follows another launch", nil, func(w *drWorld) {
+				w.planner.mu.Lock()
+				w.planner.fn = func(p, r string) (DevStartPlan, error) {
+					plan := drPlanFor(p, r)
+					plan.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: "1", Intent: strings.Repeat("ab", 16), Outcome: "stopped"}
+					return plan, nil
+				}
+				w.planner.mu.Unlock()
+			}, "plan-changed"},
+			{"the planner refuses", nil, func(w *drWorld) {
+				w.planner.mu.Lock()
+				w.planner.fn = func(string, string) (DevStartPlan, error) { return DevStartPlan{}, ErrDevLeadRunning }
+				w.planner.mu.Unlock()
+			}, "plan-changed"},
+			{"the host fails", nil, func(w *drWorld) {
+				w.src.mu.Lock()
+				w.src.hostErr = errors.New("a production marker")
+				w.src.mu.Unlock()
+			}, "production-host"},
+			{"the waiver goes off", nil, func(w *drWorld) { w.src.set(activation.State{Status: activation.Off}) }, "waiver-off"},
+			{"the phase drops", nil, func(w *drWorld) {
+				st := drWaiver()
+				st.Verified.Record.Phase = 0
+				w.src.set(st)
+			}, "phase"},
+			{"the scope drops the project", nil, func(w *drWorld) {
+				st := drWaiver()
+				st.Verified.Record.Scope = []activation.Scope{{Home: drHome[:64], Project: "web"}}
+				w.src.set(st)
+			}, "out-of-scope"},
+			{"the clock reaches the sunset", later, func(w *drWorld) {
+				w.r.clk.mu.Lock()
+				w.r.clk.t = hostlayout.Sunset.Add(time.Minute)
+				w.r.clk.mu.Unlock()
+			}, "devlaunch-sunset"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newDRWorld(t)
+				if tc.before != nil {
+					tc.before(w)
+				}
+				if tc.name == "the clock reaches the sunset" {
+					w.r.clk.mu.Lock()
+					w.r.clk.t = hostlayout.Sunset.Add(-2 * time.Minute)
+					w.r.clk.mu.Unlock()
+				}
+				out, word := w.request("tools", "lead")
+				if word != "" {
+					t.Fatal(word)
+				}
+				digest, ch := w.challenge(out.Card)
+				tc.change(w)
+				if _, code := w.r.decide(ch.ChallengeID, out.Card, digest, "approve", cgSign(t, w.r.phone, ch.Challenge)); code != "approval-void" {
+					t.Fatalf("an approval: %s", code)
+				}
+				if w.starter.calls() != 0 || w.r.showState(out.Card) != "void" || w.rootDesk().Window != nil {
+					t.Fatalf("starter %d, card %s", w.starter.calls(), w.r.showState(out.Card))
+				}
+				lines := strings.Join(w.r.logLines(), "\n")
+				if !strings.Contains(lines, "is void: "+tc.word) {
+					t.Fatalf("the log has not the word %q:\n%s", tc.word, lines)
+				}
+			})
+		}
+
+		// A decision for an epoch that is not the waiting one is void, and takes
+		// nothing out.
+		w := newDRWorld(t)
+		first, word := w.request("tools", "lead")
+		if word != "" {
+			t.Fatal(word)
+		}
+		dec := controlcard.Decision{Kind: "seat-start", CardID: first.Card, CardSHA256: strings.Repeat("0", 64), DecidedAt: record.FormatTime(cgStart)}
+		if err := w.dev.decider(2)(true, dec); err == nil {
+			t.Fatal("a decider of another epoch was accepted")
+		}
+		if w.rootDesk().Window == nil || w.starter.calls() != 0 {
+			t.Fatal("a decider of another epoch took the request out")
+		}
+		if err := w.dev.decider(1)(true, dec); err != nil || w.starter.calls() != 1 {
+			t.Fatalf("the decider of the waiting epoch: %v, starter %d", err, w.starter.calls())
+		}
+		if err := w.dev.decider(1)(true, dec); err == nil || w.starter.calls() != 1 {
+			t.Fatalf("a second decision of the epoch: %v, starter %d", err, w.starter.calls())
+		}
+		// A decision after the card's end is void.
+		w = newDRWorld(t)
+		if _, word := w.request("tools", "lead"); word != "" {
+			t.Fatal(word)
+		}
+		w.r.clk.advance(cgStartLife)
+		if err := w.dev.decider(1)(true, dec); err == nil || w.starter.calls() != 0 {
+			t.Fatalf("a decision after the end: %v, starter %d", err, w.starter.calls())
+		}
+	})
+
+	// No line of the log holds a code, a nonce, a connection id, a challenge or
+	// an assertion, over a raise, a denial, an approval and a void.
+	drCase("NoSecretsInLogs", func(t *testing.T) {
+		w := newDRWorld(t)
+		var secrets []string
+		note := func(out AdminDevRequested, ch ownerwire.SeatControlChallenge, sig []byte) {
+			c := w.card(out.Card)
+			w.dev.mu.Lock()
+			conn := w.dev.req.conn
+			w.dev.mu.Unlock()
+			secrets = append(secrets, out.Code, strings.ReplaceAll(out.Code, "-", ""), c.Desk.Conn.Nonce, c.Desk.Conn.Hash, c.Desk.Conn.Hash[:16],
+				hex.EncodeToString(conn[:]), ch.ChallengeID, hex.EncodeToString(ch.Challenge), base64.StdEncoding.EncodeToString(ch.Challenge),
+				base64.RawURLEncoding.EncodeToString(ch.Challenge), hex.EncodeToString(sig), base64.StdEncoding.EncodeToString(sig),
+				base64.RawURLEncoding.EncodeToString(sig))
+		}
+		flow := func(decision string, fail bool) {
+			out, word := w.request("tools", "lead")
+			if word != "" {
+				t.Fatal(word)
+			}
+			digest := w.r.digest(out.Card)
+			ch, code := w.r.challenge(out.Card, digest, decision)
+			if code != "" {
+				t.Fatal(code)
+			}
+			a := cgSign(t, w.r.phone, ch.Challenge)
+			note(out, ch, a.Signature)
+			if fail {
+				w.src.set(activation.State{Status: activation.Off})
+			}
+			w.r.decide(ch.ChallengeID, out.Card, digest, decision, a)
+			w.src.set(drWaiver())
+		}
+		flow("approve", false)
+		flow("deny", false)
+		flow("approve", true)
+		w.starter.err = errors.New("the start is refused")
+		flow("approve", false)
+		text := strings.Join(w.r.logLines(), "\n") + "\n" + w.rec.logText()
+		for _, want := range []string{"raised", "was denied", "handed to the start port", "is void: waiver-off", "start port refused it"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the log has no line with %q:\n%s", want, text)
+			}
+		}
+		if !strings.Contains(text, drDigest) {
+			t.Error("the log does not name the waiver")
+		}
+		for _, secret := range secrets {
+			if len(secret) < 6 {
+				t.Fatalf("a secret too short to look for: %q", secret)
+			}
+			if strings.Contains(text, secret) {
+				t.Errorf("the log holds %q", secret)
+			}
+		}
+	})
 }
