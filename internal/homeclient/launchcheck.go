@@ -594,7 +594,7 @@ func (c *Client) used(ctx context.Context, v launchrec.Verified) bool {
 		return true
 	}
 	for _, name := range []string{v.HolderUnit, v.WorkloadUnit} {
-		if present, err := c.cfg.Units.Present(ctx, name); err != nil || present {
+		if present, err := c.cfg.Units.Present(ctx, v.Line, name); err != nil || present {
 			return true
 		}
 	}
