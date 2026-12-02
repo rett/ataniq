@@ -477,7 +477,7 @@ def act_holder(args):
             pump(master, "", 20, transcript)
     for _ in range(60):
         try:
-            os.stat(run + "/marks-h/close-now")
+            os.stat(run + "/signal/close-now")
             break
         except OSError:
             pause(1.0)
@@ -1000,7 +1000,23 @@ result_of_last() {
 }
 job_is() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = "$2" ]; }
 job_over() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = none ] && is_off "$1"; }
-has_line() { grep -Eq -- "$2" "$1" 2>/dev/null; }
+# Root never writes to, or reads through, a path inside a folder an account
+# can write (RUN/marks-h, RUN/marks-w, RUN/hook): a link there would make root
+# truncate or copy whatever it names. The close signal lives in RUN/signal
+# (root's), and every read of a file of those folders goes through safe_cat.
+# plain_file PATH: a regular file that is not a link.
+plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+# safe_cat PATH: PATH's bytes when it is a regular file that is not a link,
+# else nothing and status 1. PATH is opened once and the opened file is
+# checked: it must be a regular file and its resolved name must be PATH's own
+# (RUN's resolved name replacing RUN), so a link put in place after the first
+# test is refused too.
+safe_cat() {
+  plain_file "$1" || return 1
+  _sc=${RUN_REAL:-$RUN}${1#"$RUN"}
+  { [ "$(readlink /proc/self/fd/9)" = "$_sc" ] && [ -f /proc/self/fd/9 ] && cat <&9; } 9<"$1" 2>/dev/null
+}
+has_line() { safe_cat "$1" | grep -Eq -- "$2"; }
 # active_of UNIT, marks_of UNIT ACCT: the unit's state and run count; the
 # placeholders in a dry run.
 active_of() {
@@ -1010,7 +1026,8 @@ active_of() {
 }
 marks_of() {
   if [ "$DRY" = 1 ]; then say MARKS; return 0; fi
-  if [ -f "$RUN/marks-$2/$1" ]; then count_marks "$1" <"$RUN/marks-$2/$1"; else say 0; fi
+  _mp=$RUN/marks-$2/$1
+  if plain_file "$_mp"; then safe_cat "$_mp" | count_marks "$1"; elif [ -e "$_mp" ] || [ -L "$_mp" ]; then say unreadable; else say 0; fi
 }
 show_triple() { unit_show "$1"; say "$(field LoadState)/$(field ActiveState)/$(field ConditionResult)"; }
 journal_has() { if journalctl -q -o cat -u "$1" 2>/dev/null | grep -qi condition; then say yes; else say no; fi; }
@@ -1294,7 +1311,7 @@ floor_of_root() {
   read -r _fv 2>/dev/null </proc/sys/kernel/yama/ptrace_scope || _fv=unreadable
   say "$_fv"
 }
-slurp() { if [ "$DRY" = 1 ]; then say FACTS; else cat -- "$1" 2>/dev/null; fi; }
+slurp() { if [ "$DRY" = 1 ]; then say FACTS; else safe_cat "$1"; fi; }
 case_ptrace_floor() {
   _c=ptrace-floor
   _t=$(unit_name "$RUNID" "$_c" target) _a=$(unit_name "$RUNID" "$_c" attacher)
@@ -1394,7 +1411,7 @@ rehearse_steps() {
   close_fd 56
   await "the holder recorded its listening socket" "$WAIT_MAX" has_line "$_hf" '^listen ' || sfail hp-listen
   drop_go "$_hp"
-  if [ "$DRY" = 1 ]; then _di=DEV:INO; else _di=$(awk '$1 == "listen" { print $2; exit }' "$_hf"); fi
+  if [ "$DRY" = 1 ]; then _di=DEV:INO; else _di=$(safe_cat "$_hf" | awk '$1 == "listen" { print $2; exit }'); fi
   IFS=$US
   set -- $(chain_argv "$_di")
   unset IFS
@@ -1445,7 +1462,7 @@ case_rehearsal() {
     say "    run: readlink /proc/PEER-PID/ns/net and /proc/PEER-PID/ns/user, and the same of the starter's MainPID (root reads them), and the starter's ControlGroup"
   fi
   drop_go "$_wp"
-  x cp /dev/null "$RUN/marks-h/close-now"
+  x cp /dev/null "$RUN/signal/close-now"
   await "the holder closed the master" "$CLOSE_WAIT" has_line "$_hf" '^master-closed$'
   await "the inside recorded its hangup, or the chain ended" "$WAIT_MAX" hup_or_end "$RUN/marks-w/agent" "$_wf"
   HF=$(slurp "$_hf") WF=$(slurp "$_wf") SF=$(slurp "$RUN/facts-step") AF=$(slurp "$RUN/marks-w/agent") IN=$(slurp "$RUN/marks-w/inside") TR=$(slurp "$RUN/marks-h/transcript")
@@ -1782,7 +1799,7 @@ prepare_run() {
     say "" "step folders: make the run folder and the results folder" \
       "    run: $(cmdline mktemp -d /run/ataniq-unitproof.XXXXXX)    (RUN)" \
       "    run: chmod 0711 RUN" \
-      "    run: mkdir RUN/go RUN/marks-h RUN/marks-w    (go: root 0700, the go-files; marks-h: the holder account; marks-w: the workload account)" \
+      "    run: mkdir RUN/go RUN/marks-h RUN/marks-w RUN/signal    (go: root 0700, the go-files; marks-h: the holder account; marks-w: the workload account; signal: root 0755, where root puts the close signal the holder reads)" \
       "    write: RUN/units (empty): the names this run starts, one per line" \
       "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
       "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
@@ -1790,9 +1807,10 @@ prepare_run() {
     return 0
   fi
   RUN=$(mktemp -d /run/ataniq-unitproof.XXXXXX) || refuse run-folder "cannot make the run folder"
+  RUN_REAL=$(readlink -f -- "$RUN") || RUN_REAL=$RUN
   trap on_exit EXIT
   trap 'trap - EXIT; cleanup; exit "$SIG_RC"' HUP INT TERM
-  { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" && chmod 0700 "$RUN/go" &&
+  { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" "$RUN/signal" && chmod 0700 "$RUN/go" && chmod 0755 "$RUN/signal" &&
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
@@ -1805,11 +1823,17 @@ on_exit() { _x=$?; trap - EXIT; cleanup; exit "$_x"; }
 # save_marks: the marks and facts of the run, into the results folder.
 save_marks() {
   for _d in marks-h marks-w; do
-    for _f in $(ls -A -- "$RUN/$_d" 2>/dev/null); do cp -- "$RUN/$_d/$_f" "$RESULTS/$_d.$_f" 2>/dev/null; done
+    ls -A -- "$RUN/$_d" 2>/dev/null | while IFS= read -r _f; do save_file "$RUN/$_d/$_f" "$RESULTS/$_d.$_f"; done
   done
   for _f in facts-step step.log; do
-    [ ! -f "$RUN/$_f" ] || cp -- "$RUN/$_f" "$RESULTS/$_f" 2>/dev/null
+    save_file "$RUN/$_f" "$RESULTS/$_f"
   done
+}
+# save_file SRC DST: SRC's bytes into DST when SRC is a regular file that is
+# not a link (safe_cat, which opens it without following one), else nothing
+# is left at DST.
+save_file() {
+  safe_cat "$1" >"$2" || rm -f -- "$2"
 }
 # cleanup: stops each name of RUN/units that is still loaded, resets it, and
 # removes the run folder; the results folder is kept.
@@ -1926,6 +1950,7 @@ do_step() {
   case $(readlink /proc/self/fd/6 2>/dev/null) in /dev/ptmx | /dev/pts/ptmx) ;; *) refuse rehearse-step "descriptor 6 is not a master" ;; esac
   DRY=0 RUN=$S_RUN RUNID=$S_RUNID HU=$S_HU WU=$S_WU NONCE=$S_NONCE RESULTS=''
   LOG=$RUN/step.log
+  RUN_REAL=$(readlink -f -- "$RUN") || RUN_REAL=$RUN
   derive_ids
   resolve_python
   rehearse_steps

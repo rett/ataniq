@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -230,6 +231,16 @@ func devLaunchUnitProofFunc(script, name string) string {
 	return ""
 }
 
+// devLaunchUnitProofLine returns a function written on one line.
+func devLaunchUnitProofLine(script, name string) string {
+	for _, l := range strings.Split(script, "\n") {
+		if strings.HasPrefix(l, name+"() {") && strings.HasSuffix(l, "}") {
+			return l
+		}
+	}
+	return ""
+}
+
 // devLaunchUnitProofCode is the script's code lines: no comment line, no
 // blank line, nothing of the TOOLS and VERSIONED lines or the block constants.
 func devLaunchUnitProofCode(script string) []string {
@@ -285,6 +296,7 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"HelperConstantsAreTheWires", devLaunchUnitProofWires},
 		{"HelperMinimal", devLaunchUnitProofHelperMinimal},
 		{"RehearseStepRefusedWhenNotRoot", devLaunchUnitProofRehearseRefused},
+		{"RootNeverFollowsAccountLinks", devLaunchUnitProofSafeReads},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -1557,6 +1569,123 @@ func devLaunchUnitProofRehearseRefused(t *testing.T) {
 		}
 		f.noCalls("--rehearse-step")
 		f.noID("--rehearse-step")
+	}
+}
+
+// Root never writes to, truncates, or reads through a path inside a folder an
+// account can write. The close signal lives in a root-owned folder; every read
+// of the marks and facts, and every copy into the results folder, takes only a
+// regular file that is not a link, opened once and checked.
+func devLaunchUnitProofSafeReads(t *testing.T) {
+	devLaunchUnitProofUnprivileged(t)
+	script := devLaunchUnitProofRead(t)
+	// The signal: root's folder, never an account's.
+	if strings.Contains(script, "marks-h/close-now") || strings.Contains(script, "marks-w/close-now") {
+		t.Error("the close signal is in a folder an account writes")
+	}
+	if n := strings.Count(script, `/signal/close-now`); n != 2 {
+		t.Errorf("the close signal's path is written %d times, want 2 (root's write and the holder's wait)", n)
+	}
+	dry := devLaunchUnitProofDry(t)
+	if !strings.Contains(dry, "mkdir RUN/go RUN/marks-h RUN/marks-w RUN/signal") || !strings.Contains(dry, "signal: root 0755") {
+		t.Errorf("--dry does not make the root-owned signal folder:\n%s", dry)
+	}
+	// No code line copies, truncates or redirects into an account's folder.
+	for _, l := range devLaunchUnitProofCode(script) {
+		if (strings.Contains(l, "cp ") || strings.Contains(l, ">")) && regexp.MustCompile(`>>?\s*"?\$RUN/marks-|cp [^|;]*"?\$RUN/marks-|cp [^|;]*\$RUN/\$_d`).MatchString(l) {
+			t.Errorf("root writes or copies in an account's folder: %s", l)
+		}
+	}
+	for _, name := range []string{"has_line", "slurp", "marks_of", "save_file"} {
+		// A one-line function is read as one line, never to the next closing brace.
+		body := devLaunchUnitProofLine(script, name)
+		if body == "" {
+			body = devLaunchUnitProofFunc(script, name)
+		}
+		if !strings.Contains(body, "safe_cat") && !strings.Contains(body, "plain_file") {
+			t.Errorf("%s does not read through safe_cat", name)
+		}
+	}
+	if b := devLaunchUnitProofFunc(script, "save_marks"); strings.Contains(b, "cp ") || !strings.Contains(b, "save_file") {
+		t.Errorf("save_marks copies without save_file:\n%s", b)
+	}
+	// The functions, run over real files: a plain file is read; a link, a
+	// folder, a pipe and a missing file are not; a link that appears after the
+	// first test is refused when the file is opened; RUN may sit behind a link.
+	fns := devLaunchUnitProofLine(script, "plain_file") + "\n" + devLaunchUnitProofFunc(script, "safe_cat")
+	if !strings.Contains(fns, "plain_file()") || !strings.Contains(fns, "safe_cat()") {
+		t.Fatal("plain_file or safe_cat is missing")
+	}
+	base := t.TempDir()
+	run := filepath.Join(base, "run")
+	if err := os.Mkdir(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(base, "secret")
+	for p, c := range map[string]string{secret: "root only\n", filepath.Join(run, "plain"): "ran x 1\n"} {
+		if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(secret, filepath.Join(run, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("plain", filepath.Join(run, "link-to-plain")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(run, filepath.Join(base, "behind")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(run, "dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(run, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realPath := os.Getenv("PATH")
+	try := func(pre, runVar, realVar, name string) (string, error) {
+		cmd := exec.Command(testShPath, "-c", fns+"\n"+pre+"\nRUN="+runVar+" RUN_REAL="+realVar+"\nsafe_cat \"$RUN/"+name+"\"")
+		cmd.Env = []string{"PATH=" + realPath, "LC_ALL=C"}
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		done := make(chan error, 1)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			return out.String(), err
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Fatalf("safe_cat %s did not return", name)
+		}
+		return "", nil
+	}
+	for _, c := range []struct {
+		name, pre string
+		want      string
+		ok        bool
+	}{
+		{"plain", ":", "ran x 1\n", true},
+		{"link", ":", "", false},
+		{"link-to-plain", ":", "", false},
+		{"dir", ":", "", false},
+		{"pipe", ":", "", false},
+		{"absent", ":", "", false},
+		// The first test says plain; the open must still refuse a link.
+		{"link", "plain_file() { return 0; }", "", false},
+		{"link-to-plain", "plain_file() { return 0; }", "", false},
+		{"dir", "plain_file() { return 0; }", "", false},
+	} {
+		got, err := try(c.pre, "'"+run+"'", "'"+run+"'", c.name)
+		if got != c.want || (err == nil) != c.ok {
+			t.Errorf("safe_cat %s (%s): got %q err %v, want %q ok=%v", c.name, c.pre, got, err, c.want, c.ok)
+		}
+	}
+	// RUN reached through a link of its parent: RUN_REAL names the real place.
+	if got, err := try(":", "'"+filepath.Join(base, "behind")+"'", "'"+run+"'", "plain"); got != "ran x 1\n" || err != nil {
+		t.Errorf("safe_cat behind a link of RUN's parent: %q %v", got, err)
 	}
 }
 
