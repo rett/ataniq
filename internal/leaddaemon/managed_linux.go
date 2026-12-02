@@ -738,6 +738,9 @@ func (m *managedDaemon) reconcile(ctx context.Context) (bool, error) {
 		m.logf("the registry journal was cut when it was opened (%d line(s), %d byte(s)) and the cut is not acknowledged; the reconcile is shown as not completed", rec.Lines, rec.Bytes)
 	}
 	err = m.judge.first(ctx)
+	if err == nil && m.drive != nil {
+		err = restartPass(m.reg, m.drive.closer, m.logf)
+	}
 	m.trace("restart")
 	if err != nil {
 		if ctx.Err() != nil {

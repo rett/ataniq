@@ -1169,6 +1169,8 @@ func TestManagedStartDrive(t *testing.T) {
 			t.Fatal("the stopped launch's secret is held")
 		}
 	})
+
+	restartCases(t)
 }
 
 // withDrive gives the composed daemon its drive: an instance run folder, the

@@ -3,13 +3,17 @@ package leaddaemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/leadlifecycle"
+	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/unitid"
 )
 
 // This file holds the set of the roles whose launch is still closing, and the
@@ -185,4 +189,73 @@ func nameWords(n leadlifecycle.NameState) string {
 		return "sent and open"
 	}
 	return "consumed and open"
+}
+
+// restartPass is the restart pass's start (N7 section 7): from the registry
+// alone, before the daemon is ready, it puts in the closing set every managed
+// role whose newest launch may still hold a unit or an open name, to be closed
+// by the loop with the reason daemon-restart. A restart resumes nothing and
+// adopts nothing, so a released lead is stopped like any other, and the pass
+// does not ask whether one was. Per role, for its newest launch (the role's
+// current one):
+//
+//   - the holder's entry is open, whatever the workload's shows: the close;
+//   - the holder's entry is closed and the workload's is open: the close;
+//   - no entry is open: the same close, whose stop has nothing to do, so only
+//     the launcher's half runs (a close cut off after the registry's writes
+//     is finished: an unsent consumed name fenced, a launch whose workload was
+//     never sent retired);
+//   - a pending launch whose holder entry is bound is owed an outcome: it is
+//     the restart judgement's (managed_restart_linux.go), and is left.
+//
+// An older launch of a role is never closed here: the launcher closed its
+// unsent names when it consumed the newer one. Each close retires only a
+// launch whose workload was never sent: a launch that ran keeps its folders
+// until the role's next start or an owner's stop.
+func restartPass(reg *leadregistry.Registry, c *launchCloser, logf func(string, ...any)) error {
+	ls, err := reg.BoundLaunches()
+	if err != nil {
+		return fmt.Errorf("restart pass: %w", err)
+	}
+	newest := map[leadrole.Role]leadregistry.BoundLaunch{}
+	for _, l := range ls {
+		newest[l.Role] = l
+	}
+	roles := make([]leadrole.Role, 0, len(newest))
+	for r := range newest {
+		roles = append(roles, r)
+	}
+	sort.Slice(roles, func(i, j int) bool { return roles[i].String() < roles[j].String() })
+	for _, role := range roles {
+		rec, err := launchrec.Decode(newest[role].Line)
+		if err != nil {
+			return fmt.Errorf("restart pass: a launch-begin of %s does not decode: %w", role, err)
+		}
+		launch := assignment.LaunchID{Epoch: rec.RoleEpoch, Intent: rec.LaunchIntent}
+		e, err := reg.Get(role)
+		if err != nil {
+			return fmt.Errorf("restart pass: %w", err)
+		}
+		if in := e.Intent; in == nil || in.Epoch != launch.Epoch || in.ID != launch.Intent {
+			continue
+		}
+		entries, err := reg.Dispatches(role)
+		if err != nil {
+			return fmt.Errorf("restart pass: %w", err)
+		}
+		owed := false
+		for _, d := range entries {
+			if d.Launch == launch && d.Purpose == unitid.Holder {
+				owed = e.Intent.Outcome == leadregistry.OutcomePending && d.Stage == leadregistry.StageBound
+			}
+		}
+		if owed {
+			continue
+		}
+		c.pend(role, launch, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
+	}
+	if n := c.left(); n > 0 {
+		logf("restart: %d managed launch(es) may still hold a unit or an open name; each is closed (%s), and its role refuses a start until then", n, codeDaemonRestart)
+	}
+	return nil
 }
