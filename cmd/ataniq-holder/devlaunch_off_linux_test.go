@@ -38,4 +38,28 @@ func TestNoDevChecksInRelease(t *testing.T) {
 			t.Errorf("entry: exit %d, out %q, diag %q, deps made %d times", code, out.String(), diag.String(), made)
 		}
 	})
+	// The help says what this build does with the managed line: the untagged
+	// build checks it and refuses it as not ready, the canary build refuses it
+	// before it reads anything; neither has the dev-local release.
+	t.Run("HelpSaysWhatThisBuildDoes", func(t *testing.T) {
+		var b bytes.Buffer
+		if code := run([]string{"--help"}, deps{stderr: &b}); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+		help := b.String()
+		want, not := []string{"--managed --launch-dir DIR", "managed-not-ready"}, []string{"dev-local", "No build", "Every build"}
+		if !managedBuild {
+			want, not = []string{"--managed --launch-dir DIR", "managed-tag"}, append(not, "managed-not-ready")
+		}
+		for _, w := range want {
+			if !strings.Contains(help, w) {
+				t.Errorf("the help does not say %q", w)
+			}
+		}
+		for _, w := range not {
+			if strings.Contains(help, w) {
+				t.Errorf("the help says %q", w)
+			}
+		}
+	})
 }

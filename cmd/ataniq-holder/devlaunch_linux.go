@@ -29,6 +29,20 @@ import (
 	"ataniq/internal/leadsandbox/assert"
 )
 
+// managedUsage is the help's paragraph of the managed command line in the dev
+// launch build.
+func managedUsage() string {
+	return `--managed --launch-dir DIR is the command line the root launcher builds for a
+holder unit, and nothing else may go with it. This is the dev launch build, for
+the scratch machine only: the line is checked as a release build checks it,
+then the holder takes the launcher's handoff, serves the attach and control
+service and, once the daemon is proven, runs the managed half of the start
+sequence. A start is released only by the dev-local release, under the dev
+waiver. A refused start ends in start-refused, exit 2; a released one runs until
+its terminal ends or a stop signal comes.
+`
+}
+
 // devOwnExe reads the path of the running executable. Only tests replace it.
 var devOwnExe = func() (string, error) { return os.Readlink("/proc/self/exe") }
 

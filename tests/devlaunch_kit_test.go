@@ -1984,8 +1984,8 @@ func devLaunchKitStopsAtTheDevWitness(t *testing.T) {
 // lists them for the row that prints them, with who types each.
 var devLaunchKitLaterSteps = [][2]string{
 	{"write-witness", "lead"}, {"home-config-full", "root, lead"}, {"enroll-prepare", "root, lead"}, {"enroll-receipt", "root, owner"},
-	{"enroll-finalize", "root, lead"}, {"client-enroll", "root, lead"}, {"project-enroll", "root, lead"}, {"home-pins", "root, lead"},
-	{"production-pins", "root, owner"}, {"write-full", "lead"}, {"files", "root, lead"}, {"managed-config", "root, lead"},
+	{"enroll-finalize", "root, lead"}, {"client-enroll", "root, lead"}, {"production-pins", "root, owner"}, {"project-enroll", "root, lead"},
+	{"home-pins", "root, lead"}, {"write-full", "lead"}, {"files", "root, lead"}, {"managed-config", "root, lead"},
 	{"seat-desk", "root, lead"}, {"waiver", "root, owner"}, {"check", "root, lead"}, {"enable", "root, lead"},
 	{"daemon-units", "root, owner"}, {"pair", "root, owner"},
 }

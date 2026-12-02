@@ -757,6 +757,23 @@ func TestDevHolder(t *testing.T) {
 			t.Errorf("RunHolder was given the release %+v", given)
 		}
 	})
+	t.Run("HelpSaysTheDevRelease", func(t *testing.T) {
+		var b bytes.Buffer
+		if code := run([]string{"--help"}, deps{stderr: &b}); code != exitOK {
+			t.Fatalf("exit %d", code)
+		}
+		help := b.String()
+		for _, w := range []string{"--managed --launch-dir DIR", "dev-local release", "scratch machine"} {
+			if !strings.Contains(help, w) {
+				t.Errorf("the help does not say %q", w)
+			}
+		}
+		for _, w := range []string{"No build", "Every build", "canary"} {
+			if strings.Contains(help, w) {
+				t.Errorf("the help says %q", w)
+			}
+		}
+	})
 	t.Run("DevBuildGoesPastTheSeam", func(t *testing.T) {
 		if buildRelease == nil {
 			t.Fatal("the dev launch build fills no release seam")

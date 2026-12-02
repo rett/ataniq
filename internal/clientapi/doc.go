@@ -94,6 +94,8 @@
 // when its parent ends, with [CloseParent]. The callback reads the principal
 // with [ViewStream.Principal] and ends a stream it is done with by
 // [ViewStream.Close]. A stream that the gate refuses gets no OnClose call. A
+// control stream that [ManagedServer.End] ended while the gate decided is
+// refused after it, with an OnClose call when the gate had admitted it. A
 // view stream that opened gets its own, with its own ID and [CloseParent]
 // when its parent ended first, and OnClose is told the kind ([KindControl] or
 // [KindViewStream]), so that a caller closes a control window only for a

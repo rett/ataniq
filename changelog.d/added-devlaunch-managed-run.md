@@ -5,5 +5,8 @@
   checks the home and catches the registry up, and settles the launches a
   previous run left unsent. It starts no lead: every start is refused until
   later changes, and a config without `home.log_id` is refused before the
-  registry is opened. Every release build still refuses `run --managed` with
-  `managed-not-ready` before it reads a file.
+  registry is opened. It refuses to run from outside its dev folder or with a
+  home, witness or instance key listed in the production pins file, and leaves
+  the seat gate off when the gate's key or a seat pin is listed there. Every
+  release build still refuses `run --managed` with `managed-not-ready` before
+  it reads a file.

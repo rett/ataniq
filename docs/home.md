@@ -467,8 +467,11 @@ is absent, holds no pin or holds a malformed line, or when it lists the home's
 key, the witness key the binding pins or the daemon's key. The file lists one
 OpenSSH fingerprint per line (`SHA256:` and 43 characters, the form `ssh-keygen
 -l` prints, and the form `pins` prints as `home_key_id=`); blank lines and lines
-that start with `#` are skipped. `client enroll`, which opens no witness
-session, does not run this check. The home reads the file
+that start with `#` are skipped. The dev daemon reads the same file for its
+seat: a seat pin or the seat gate's key, which `seat-pins` and the gate hold as
+64 hex digits, is listed as `SHA256:` and the unpadded standard base64 of the
+same 32 bytes. `client enroll`, which opens no witness session, does not run
+this check. The home reads the file
 as it is: its owner, its mode and its hash against the waiver's
 `production_pins_sha256` are checked by the activation reader at each
 `bind-launch`.

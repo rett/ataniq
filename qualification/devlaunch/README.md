@@ -528,15 +528,24 @@ commands: that row writes the commands, with the same quoting.
    daemon's pin, the daemon's user id and its cgroup, the home stopped. It
    refuses before an enrollment is finalized, and an export whose authority is
    not the ledger's, that is the slot's (the inputs' `slot_authority`).
-7. `project-enroll` (root, lead): the home's `project enroll`, once per
+7. `production-pins` (root, owner): the production pins file, root-owned, mode
+   0644, with at least one line, the fingerprint of a production key: the
+   owner's act. It comes before `project-enroll` because the dev home's
+   `project enroll` and `serve --managed` refuse while the file is absent.
+   Each line that is not blank and does not start with `#` is an OpenSSH
+   fingerprint, `SHA256:` and 43 characters: the production home's key, witness
+   key and daemon (instance) key in the form `ssh-keygen -l` prints, and the
+   production seat pin and gate key, which `seat-pins` and the gate print as 64
+   hex digits, as `SHA256:` and the unpadded standard base64 of the same 32
+   bytes. The dev daemon refuses to run with a listed home, witness or instance
+   key, and leaves its seat gate off when its gate key or a seat pin of its
+   `seat-pins` file is listed.
+8. `project-enroll` (root, lead): the home's `project enroll`, once per
    project, the home stopped; the one command seeds, confirms and opens in one
    session. When it prints that it is waiting, the owner gives the
    `slot-reclaim-ack` at the dev witness.
-8. `home-pins` (root, lead): the home's `pins` again, now eight lines, saved as
+9. `home-pins` (root, lead): the home's `pins` again, now eight lines, saved as
    a file of the lead's outside the checkout.
-9. `production-pins` (root, owner): the production pins file, root-owned, mode
-   0644, with at least one line, the fingerprint of a production key: the
-   owner's act.
 10. `write-full` (lead): `--write` with the export and the pins into a new
     `OUT`: the instance file, the managed configuration, the seat pins, the
     desk map, `desk.conf` and the waiver draft.
@@ -741,7 +750,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
   `standin`: the rule of that argument or file;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
-  existing folder, outside the checkout;
+  existing folder, outside the checkout, or its physical path holds a blank or
+  a byte that is not printable ASCII;
 - `production-host`: a production marker of `internal/hostlayout` is present
   (the first is named), the same list as the deploy kit's helper;
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
