@@ -1,0 +1,223 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+
+	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/homeclient"
+	"ataniq/internal/homegate"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/instanceid"
+	"ataniq/internal/launcher/client"
+	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadregistry"
+	"ataniq/internal/peercred"
+)
+
+// This file is run --managed CONFIG of a build that composes the managed
+// daemon: S1 to the call of leaddaemon.RunManaged. No build reaches it yet:
+// every build's managedParse refuses run --managed before this file is
+// called. It reads the configuration, checks the user, reads the
+// instance and the activation record, calls the dev hook, and builds the
+// daemon's configuration from the config's values and the build's layout:
+// every fixed path is the layout's (dev R2), none is written here. It passes
+// folders and values only: the seat's key list, the gate's identity and the
+// seat's authentication are opened by the daemon, and nothing here imports
+// internal/approval.
+
+// managedControlDirName is the control journal's folder in the state folder.
+const managedControlDirName = "control"
+
+// errManagedGroup is the refusal of a host without the layout's launch or
+// desk group.
+var errManagedGroup = errors.New("managed: a group of the layout does not exist")
+
+// managedRun is run --managed CONFIG in a build that composes. It returns the
+// exit code.
+func (a *app) managedRun(path string) int {
+	refuse := func(code int, format string, args ...any) int {
+		fmt.Fprintf(a.stderr, "ataniqd run: "+format+"\n", args...)
+		return code
+	}
+	c, err := a.managedConfigReader()(path)
+	if err != nil {
+		return refuse(leaddaemon.ExitConfig, "%s", leaddaemon.SafeText(err.Error()))
+	}
+	if err := checkManagedUser(c, a.effectiveUID()()); err != nil {
+		return refuse(leaddaemon.ExitConfig, "%s", leaddaemon.SafeText(err.Error()))
+	}
+	// Decision of the lead: no placeholder pin. The registry is pinned to the
+	// home's launch log, so a run without it would pin a value the home's log
+	// is not.
+	if c.Home.LogID == "" {
+		return refuse(leaddaemon.ExitConfig, "home-log-pending: the managed configuration has no home.log_id; the home makes its launch log after the first activation record, and run --managed waits for it; nothing was opened")
+	}
+	cfg := leaddaemon.Config{StateDir: c.StateDir, RuntimeDir: c.RuntimeDir, Signals: a.signals, Version: version, Log: a.stderr}
+	err = a.requireInstance(cfg, func(_ *os.File, b instanceid.Binding) error {
+		if b.Authority != c.Instance.Authority || b.Incarnation != c.Instance.Incarnation {
+			return errors.New("the state folder's instance is not the managed configuration's")
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd: %s\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitCode(err)
+	}
+	// S4: the daemon's own reading of the activation record, once, logged
+	// and never a refusal here.
+	act := a.activationReader()()
+	local := localActivation(act)
+	fmt.Fprintf(a.stderr, "ataniqd: activation %s\n", local.State)
+
+	mc := leaddaemon.ManagedConfig{Config: cfg}
+	mc.Instance.Authority, mc.Instance.Incarnation = c.Instance.Authority, c.Instance.Incarnation
+	stop, code := a.devLaunchManaged(&mc, act)
+	if code >= 0 {
+		return code
+	}
+	defer stop()
+
+	root, err := instanceid.OpenRoot(c.StateDir, false)
+	if err != nil {
+		return refuse(leaddaemon.ExitState, "%s", leaddaemon.SafeText(err.Error()))
+	}
+	defer root.Close()
+	if err := a.buildManaged(&mc, c, root, local); err != nil {
+		return refuse(leaddaemon.ExitConfig, "%s", leaddaemon.SafeText(err.Error()))
+	}
+	run := a.runManaged
+	if run == nil {
+		run = leaddaemon.RunManaged
+	}
+	if err := run(context.Background(), mc); err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd: %s\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitCode(err)
+	}
+	return leaddaemon.ExitOK
+}
+
+// localActivation is the daemon's local reading (S4): absent, valid with its
+// digest, or invalid.
+func localActivation(st activation.State) homeclient.LocalActivation {
+	switch {
+	case st.Status == activation.Valid && st.Verified != nil:
+		return homeclient.LocalActivation{State: homeclient.ActivationValid, Digest: st.Verified.Digest}
+	case st.Status == activation.Off:
+		return homeclient.LocalActivation{State: homeclient.ActivationAbsent}
+	}
+	return homeclient.LocalActivation{State: homeclient.ActivationInvalid}
+}
+
+// buildManaged fills the daemon's configuration from the config, the
+// instance's root (its public key and its signer) and the build's layout.
+func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *os.File, local homeclient.LocalActivation) error {
+	l := hostlayout.Current()
+	inst16 := c.Instance.Authority[:16]
+	view, err := instanceid.LoadPublicRoot(root)
+	if err != nil {
+		return err
+	}
+	desk, err := l.DeskSocket(inst16)
+	if err != nil {
+		return err
+	}
+	admin, err := l.AdminSocket(inst16)
+	if err != nil {
+		return err
+	}
+	launchGID, err := a.accountID(true, l.LaunchGroup)
+	if err != nil {
+		return err
+	}
+	deskGID, err := a.accountID(true, l.DeskGroup)
+	if err != nil {
+		return err
+	}
+	mc.Instance = view.Identity
+	mc.Pins = leadregistry.HomePins{Key: c.Home.PublicKey, LedgerID: c.Home.Ledger.LedgerID, LaunchLogID: c.Home.LogID}
+	mc.Home = homeclient.Config{
+		Gate: homegate.ClientConfig{
+			Identity: homegate.Identity{Authority: c.Instance.Authority, Incarnation: c.Instance.Incarnation,
+				Store: launchrec.DaemonStore, PublicKey: view.PublicKey},
+			Signer: homegate.InstanceSigner(root),
+			Home:   c.Home,
+		},
+		HomeUID:      c.HomeUID,
+		WitnessKeyID: homegate.KeyID(c.Witness.PublicKey),
+		Peers:        peercred.New(),
+		Clock:        homeclient.SystemClock{},
+		Activation:   local,
+	}
+	broker := l.BrokerSocket()
+	mc.Launcher = client.Config{Peers: peercred.New(), Dial: func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", broker)
+	}}
+	mc.Desk = clientapi.DeskOptions{Authority: c.Instance.Authority, MapPath: l.Desks, DaemonGID: launchGID,
+		SocketPath: desk, DeskGID: deskGID, ServiceUIDs: a.serviceUIDs(l, c)}
+	mc.AdminSocket = admin
+	mc.Seat, mc.SeatPins, mc.RosterAnchor = managedSeat(c, l)
+	mc.GateDir = filepath.Join(c.StateDir, leaddaemon.SeatGateDirName)
+	mc.ControlDir = filepath.Join(c.StateDir, managedControlDirName)
+	mc.HomeName = "home-" + inst16
+	return nil
+}
+
+// serviceUIDs are the accounts of the managed layout that are never a desk:
+// the home (the config's home_uid) and every holder and workload account of
+// the layout's prefixes that exists, numbers 1 to 99. The daemon's own user is
+// added by the listener.
+func (a *app) serviceUIDs(l hostlayout.Layout, c managedConfig) map[uint32]string {
+	out := map[uint32]string{c.HomeUID: clientapi.ServiceHome}
+	for n := 1; n <= 99; n++ {
+		for _, acct := range []struct {
+			name func(int) (string, error)
+			role string
+		}{{l.HolderUser, clientapi.ServiceHolder}, {l.WorkloadUser, clientapi.ServiceWorkload}} {
+			name, err := acct.name(n)
+			if err != nil {
+				continue
+			}
+			if uid, err := a.accountID(false, name); err == nil {
+				out[uid] = acct.role
+			}
+		}
+	}
+	return out
+}
+
+// accountID looks up a group's or a user's numeric ID: the seam of app, or
+// os/user.
+func (a *app) accountID(group bool, name string) (uint32, error) {
+	if a.lookupAccount != nil {
+		return a.lookupAccount(group, name)
+	}
+	var id string
+	if group {
+		g, err := user.LookupGroup(name)
+		if err != nil {
+			return 0, fmt.Errorf("%w: %s", errManagedGroup, name)
+		}
+		id = g.Gid
+	} else {
+		u, err := user.Lookup(name)
+		if err != nil {
+			return 0, err
+		}
+		id = u.Uid
+	}
+	n, err := strconv.ParseUint(id, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("managed: the id of %s is not a number", name)
+	}
+	return uint32(n), nil
+}

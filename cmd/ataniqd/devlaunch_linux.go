@@ -263,3 +263,9 @@ var devAdminExplanations = map[string]string{
 	leaddaemon.AdminDevSeatUnreachable:   "no seat is connected; nothing was queued",
 	leaddaemon.AdminDevCardsFull:         "the seat already lists as many cards as it can; decide some first",
 }
+
+// devLaunchManaged is the dev launch build's part of run --managed. No build
+// composes run --managed yet, so it does nothing.
+func (a *app) devLaunchManaged(*leaddaemon.ManagedConfig, activation.State) (stop func(), code int) {
+	return func() {}, -1
+}

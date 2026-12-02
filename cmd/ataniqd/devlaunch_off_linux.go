@@ -31,3 +31,9 @@ func (a *app) devLaunchCommand(args []string) (int, bool) {
 
 // devAdminExplain has no word of the dev launch build to explain.
 func devAdminExplain(string) string { return "" }
+
+// devLaunchManaged is the dev launch build's part of run --managed
+// (devlaunch_linux.go). In every other build it does nothing.
+func (a *app) devLaunchManaged(*leaddaemon.ManagedConfig, activation.State) (stop func(), code int) {
+	return func() {}, -1
+}

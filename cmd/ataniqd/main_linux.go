@@ -118,6 +118,11 @@ type app struct {
 	hashExe           func(path string) (string, error)
 	now               func() time.Time
 	geteuid           func() int
+	// The seams of a build that composes run --managed (managed_run_linux.go):
+	// the daemon's run (leaddaemon.RunManaged) and the lookup of an account's
+	// or a group's ID (os/user).
+	runManaged    func(ctx context.Context, cfg leaddaemon.ManagedConfig) error
+	lookupAccount func(group bool, name string) (uint32, error)
 }
 
 func main() {
