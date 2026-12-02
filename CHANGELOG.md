@@ -6,6 +6,208 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-01
+
+### Added
+
+- `ataniqd admin`, root's commands of a managed daemon's admin socket, run as
+  root on a managed host: `break-glass list` shows the live desk control
+  connections, and `break-glass open --conn CONN --lead TARGET --minutes N
+  --ops OP[,OP] [--reason TEXT]` opens a window of 1 to 30 minutes on one of
+  them that never allows start (a stop-only window in this phase), journaled
+  with root's reason and told to the seat; `pair` shows a one-time pairing
+  code only as a QR drawing and confirms the first seat credential on a typed
+  `yes` (a later one needs the seat's confirmation and is refused with
+  `seat-confirm-needed`); `desk unlock` and `desk brake-off --desk ACCOUNT`
+  act on one desk. The client checks the socket's path (root's, mode 0600)
+  and that the daemon's hello came from the configured daemon user. No build
+  serves the socket yet, so on a host every command ends at exit 20 (no
+  admin socket), or at exit 10 where there is no managed configuration; a
+  build with a tag refuses them at exit 2.
+- A read-only check of the desk accounts of an AI host,
+  `deploy/ai-host/desk/desk-kit.sh`, for the owner's sitting S5 and the
+  hardware-key sitting: it judges the desk account and its groups, its files,
+  sshd's effective settings for it, its key lines, its session-end rules, the
+  desk socket folder and socket, the desk map, `desk.conf` and Yama, from one
+  listing of the host, and prints plain steps for each finding, never a
+  command. It creates, changes and starts nothing, and under `--check` runs
+  only sshd's read-only test mode beside the listing tools. Agents run only its
+  `--self-test`, which judges saved listings in place.
+- `make devlaunch-build` builds the managed commands with the dev launch build
+  tag (`ataniq_devlaunch`) into `build/devlaunch/`, each named with a
+  `-devlaunch` suffix (`ataniqd-devlaunch`, `ataniq-holder-devlaunch`,
+  `ataniq-launcher-devlaunch`, `ataniq-home-devlaunch`), for the scratch
+  machine only. It runs doctor and starts nothing, and no release and no CI job
+  uses it. `make test-devlaunch` runs the tests of the code behind that tag; CI
+  does not run it yet.
+- The dev launch deploy kit, `qualification/devlaunch/deploy.sh`, builds the
+  dev launch binaries of a commit and installs them on the scratch machine
+  named as its argument, through a root helper the owner installs there
+  (`qualification/devlaunch/deploy-root.sh`) and his sudo rule for it. The
+  helper refuses a host that shows a production marker, and restarts only
+  the dev service units already running. After a deploy it pins the installed
+  hashes in the dev launcher's digests and in the dev waiver's `builds`,
+  through the dev build's `ataniqd activation set-builds`, raising the
+  waiver's epoch by one. The layout table names the service units of the
+  daemon, the home and the launcher.
+- `ataniqd activation set-builds` (the dev launch build only, never a release
+  build) reads an activation record on its standard input and writes it back to
+  standard output with the six executable hashes given as flags (`--ataniqd`,
+  `--ataniq-holder`, `--ataniq-launcher`, `--ataniq-probe`, `--ataniq-hook` and
+  `--ataniq-home`, each 64 lower hex digits) and its activation epoch raised by
+  one. It writes no file, refuses to run as root and installs nothing.
+- The `hello` and `status` results of the daemon may carry a `dev_launch`
+  member (the waiver's digest, its eight words, when it ends, its epoch and its
+  projects). Only a daemon built for the dev launch mode on a scratch machine
+  sends it, never a release build, and clients refuse a malformed one.
+  `ataniqd status` prints it first, as a `dev-launch` line.
+- The holder takes the managed command line the root launcher builds,
+  `ataniq-holder --managed --launch-dir DIR`. It reads and checks, writing and
+  starting nothing, the launch folder's place in the host layout, the
+  installed managed activation record, the launcher's root-owned instance file
+  and the launch record copy in the folder (against the home key in that file),
+  the record's binding to the activation record, and the hashes of the probe
+  and hook executables. It then refuses with `managed-not-ready` (exit 2) in
+  every build, since no release path exists yet. A build with the
+  `ataniq_canary` tag refuses `--managed` with `managed-tag` before it reads
+  anything.
+- `ataniq-home activation show --config FILE` reads the installed managed
+  activation record once and prints the line `ataniqd activation check`
+  prints, `activation ok epoch N sha256 HEX digest WORDS` (exit 0), or the
+  record's `off` (exit 3) or `invalid` (exit 4) reason, so the owner compares
+  the two lines and the hash noted when signing. It writes nothing.
+- `ataniq-home client enroll --config FILE --daemon-pin FILE --uid N
+  --cgroup PATH [--replace]` pins the one daemon a managed home serves: it
+  reads the line `ataniqd identity export` printed, checks that its authority
+  is the public key's and the ledger's, and writes the 0600 `daemon.pin` with
+  the daemon's user ID and unit control group in the binding directory. The
+  same pin again is `daemon pin unchanged`; another needs `--replace`, which
+  takes the exclusive installation lock. It refuses root and never opens the
+  daemon's state folder.
+- `ataniq-home project seed|confirm|open --config FILE --project NAME --actor
+  WORD --authorization WORD` enrolls a managed project at the home for the
+  enrolled daemon, one ledger step per command: it serves the witness link,
+  claims a session, opens the store with its launch log (the first managed
+  command creates the log), appends and advances the step and yields the
+  session. A repeated step prints `already applied`. A step whose claim
+  follows a yield waits for the owner's `slot-reclaim-ack` at the witness.
+  `ataniq-home pins` also prints `home_key_id`, the ledger's authority, store,
+  incarnation and ID, and the launch log's `log_id` (or `log_id=absent`) once
+  a binding exists, for the daemon's managed configuration.
+- `ataniq-home serve --config FILE --managed` serves the enrolled daemon on
+  the home gate socket of the build's layout (`/run/ataniq-home/gate.sock` in
+  a release build): it serves the witness link, opens the store with its
+  launch log, starts the witness refresh and only then the gate, which admits
+  only the pinned daemon's user ID and control group. A launch record is
+  issued only on a fresh witness view and a valid activation record whose
+  epoch is not below the one kept in `activation.seen` beside the binding;
+  lookups and snapshots need no fresh view. SIGTERM stops the gate, then
+  yields the witness session and prints `home serve managed stopped
+  yielded=true`; a fenced home exits 1 with `witness-fenced` and no yield. It
+  starts no unit and no process.
+- `ataniqd run --managed CONFIG`, the entry of the managed daemon, which no
+  build runs yet: every build refuses it before it reads any file, with
+  `managed-not-ready` (exit 10), and at exit 2 in a build with the
+  `ataniq_canary` or `ataniq_ownerchannel` tag or with any other flag of
+  `run`. The daemon stays read-only. Two read-only commands of the managed
+  activation record: `ataniqd activation draft` prints the unsigned record of
+  this host (the exact file bytes, RFC 8785 and one LF) from the managed
+  configuration and the hashes of the six executables, every other input a
+  required flag; `ataniqd activation check` prints `activation ok epoch N
+  sha256 HEX digest WORDS`, or the record's `off` or `invalid` reason (exit 3
+  or 4).
+- `ataniq-seat --seat-journal DIR` keeps the seat's own append-only journal on
+  the authority host: for every control card decision the seat relays, the
+  canonical bytes of the card the phone was shown, their digest, the decision,
+  the assertion's credential ID and the time, written and synced before the
+  decision is sent, and its outcome after; and the seat's own acts on a desk
+  (close, lock, brake off, unlock). The file is `DIR/seat-journal.v1.jsonl`,
+  one canonical record to a line chained by digest, with the folder at mode
+  0700 and the file at 0600 under an exclusive lock. For a start card the
+  digest is the `card_sha256` the home signs into the launch record, so the
+  owner can compare the two without trusting the daemon. Without the flag, or
+  while the journal cannot be opened, written or is full, the seat relays no
+  control card decision (fixed codes `seat-journal-off`,
+  `seat-journal-unusable`, `seat-journal-failed`, `seat-journal-full`);
+  Qargi decisions, pairing and reading go on. A torn last line is cut and
+  noted, and any other damage refuses the journal.
+  `ataniq-seat journal-check --seat-journal DIR [--card-sha256 HEX]` reads it
+  without a lock or a change and prints the counts, the decisions with no
+  outcome, and the decisions of a digest. The seat's guard now also passes
+  the control port through, which it did not before, so the control pages
+  and decisions are reachable once the gate offers them.
+- A read-only check of the service-user layout of an AI host,
+  `deploy/ai-host/svc-users/svc-users.sh`, for the owner's sitting S5: it
+  judges the accounts and groups of the managed path, the root-owned trust root
+  and its digest and instance files, the runtime folders and sockets, the units,
+  the polkit rules and Yama, from one listing of the host, and prints plain
+  steps for each finding, never a command. It creates, changes and starts
+  nothing. Agents run only its `--self-test`, which judges saved listings in
+  place.
+- `make test-dash` runs the tests of `./tests/` with their shell set to dash,
+  the shell CI's `/bin/sh` is, from a host whose `/bin/sh` is bash (it
+  refuses with `missing: dash` when dash is not installed; `DASH=PATH` names
+  another dash, and `/bin/sh` is not changed). The shell the shell tests
+  use is now `$ATANIQ_TEST_SH` (an absolute path to an executable) when set,
+  else `/bin/sh`: their stubs start with it and their scripts run with it.
+  A test run through `scripts/go-tool.sh` while `ATANIQ_TEST_SH` is set is
+  never cached (the wrapper adds `-count=1`), so a result under one shell
+  never stands for another. `make test` is unchanged, and CI does not run
+  the target.
+
+### Changed
+
+- `ataniq-desk` authenticates the daemon by its greeting, not by the desk
+  socket's peer credentials, which are root's once the system manager makes
+  the socket and the daemon only inherits it. The broker now requires that
+  root made the socket and that the daemon's first frame, a fixed greeting
+  line, came with the kernel-checked credentials (SCM_CREDENTIALS) of the
+  user that `desk.conf` names, before it sends a byte; a greeting without
+  credentials, from another user, or after any other byte is refused. The
+  daemon's desk listener sends that greeting only to a desk it admits; a peer
+  whose user is not the desk's gets one version 2 `unauthorized` line and the
+  connection closes, with no greeting. `desk.conf` is unchanged. The desk
+  guide describes this: the desk socket must be root's, made by the system
+  manager, and the broker sends nothing until the daemon's greeting has come
+  with the kernel-checked credentials of the user `desk.conf` names. It no
+  longer says the broker checks the socket's peer user.
+- The sandbox hook helper `ataniq-hook` no longer needs the `ataniq_canary`
+  build tag: ordinary builds and `make test` now include it. Its behaviour is
+  unchanged: it reports one bounded hook observation for its row and exits
+  silently, including when the hook port is unavailable. `make canary-build`
+  still builds it into `build/canary/ataniq-hook`.
+
+### Fixed
+
+- The canary run script's clean-up chain keeps waiting for the owner's key
+  after a signal when `/bin/sh` is dash: a read that a trapped signal cut
+  short made every later read of the same input fail at once under dash, so
+  the second wait of a chain took the end of the input for a missing key.
+  One no-op command with a redirection between the reads ends that state,
+  and bash behaves as before.
+- Stopping a scratch lead no longer signals a unit of an older epoch whose
+  launch intent the registry never recorded: such a unit is shown `unknown`
+  (`stale-unit`) and left alone. A late unit of a recorded launch whose reply
+  was lost is still stopped.
+- The AI host's service-user check (`deploy/ai-host/svc-users/svc-users.sh`)
+  now reads the `[Socket]` section of the desk socket unit as systemd does.
+  An indented `ListenStream` or a tab-indented `SocketMode` was dropped from
+  its listing, so a second listener or a wrong mode passed while systemd
+  applied it. Blanks at either end of a line are now stripped, blank and
+  comment lines are skipped, and a line it cannot read as `KEY=VALUE`, one
+  that ends in a backslash, or a section header that is not closed stops the
+  check instead of passing.
+
+### Security
+
+- `ah-release build` and `ah-release check`, and the no-AI check that
+  `ah-switch` and the boot check run on a release, now refuse a file of the
+  release's `bin/` that was built with the canary, owner-channel or dev launch
+  build tag, that holds the dev build's mark, or that is an executable whose
+  Go build information cannot be read: `FAIL: tagged-binary` for the builder
+  and the check (a build makes nothing), `HIT tagged-binary` for the no-AI
+  check. The detail names the tag, or says `mark` or `unreadable`.
+
 ## [0.0.17] - 2026-11-30
 
 ### Added
