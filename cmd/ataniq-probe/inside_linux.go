@@ -23,7 +23,8 @@ const maxFailedLines = 40
 
 // launchFunc runs the agent when the checks passed. It returns only the exit
 // status of a failure, or the agent's status when the agent ran as a child of
-// a waiting probe.
+// a waiting probe. reportFD is -1 when the report descriptor is already
+// closed (after a release).
 type launchFunc func(agent, env []string, reportFD int, stderr io.Writer) int
 
 // insideDeps is what the inside mode needs from the world.
@@ -42,11 +43,15 @@ func hostInsideDeps() insideDeps {
 }
 
 // runInside is the inside mode. In order: parse the command line; mark the
-// report descriptor close-on-exec; check that the agent is an executable
+// report descriptor close-on-exec; with a release descriptor, mark it
+// close-on-exec and check its kind; check that the agent is an executable
 // regular file; read the spec; run the inside checks; write the report line,
-// in full; decide from the report; give the agent its session; close the other
-// descriptors; execute the agent. It never issues TIOCSTI, never creates or writes a file, and never adds, removes or changes
-// an environment variable (what it passes on is os.Environ, see doc.go).
+// in full; decide from the report; with a release descriptor, close the report
+// descriptor, wait for one release frame and close the release descriptor;
+// give the agent its session; close the other descriptors; execute the agent.
+// It never issues TIOCSTI, never creates or writes a file, and never adds,
+// removes or changes an environment variable (what it passes on is os.Environ,
+// see doc.go).
 func runInside(args []string, stderr io.Writer, d insideDeps) int {
 	a, err := parseInside(args)
 	if err != nil {
@@ -61,26 +66,52 @@ func runInside(args []string, stderr io.Writer, d insideDeps) int {
 	if err := setCloexec(a.ReportFD); err != nil {
 		return fail(stderr, exitSetup, "cannot use the report descriptor %d: %v", a.ReportFD, err)
 	}
+	if a.ReleaseFD == 0 {
+		if _, _, code := checkAndReport(a, stderr, d); code != 0 {
+			return code
+		}
+		return d.launch(a.Agent, d.environ(), a.ReportFD, stderr)
+	}
+	// Before the agent check and the spec, so that a refused descriptor
+	// leaves no report. A refused descriptor is not closed; an accepted one is
+	// closed exactly once on every path from here: unread when the run ends
+	// before the wait, after the wait otherwise.
+	if code := acceptRelease(a.ReleaseFD, stderr); code != 0 {
+		return code
+	}
+	spec, line, code := checkAndReport(a, stderr, d)
+	if code != 0 {
+		unix.Close(a.ReleaseFD)
+		return code
+	}
+	return releaseThenLaunch(a, spec, line, stderr, d)
+}
+
+// checkAndReport is the middle of the inside mode: check the agent, read the
+// spec, run the checks, write the report line and judge it. It returns the
+// spec and the line written, and 0, when the agent may be started, or the exit
+// status when it may not.
+func checkAndReport(a insideArgs, stderr io.Writer, d insideDeps) (assert.Spec, []byte, int) {
 	// Before the checks run, so that the common cause of a failed exec after
 	// a good report is found while no report has been written.
 	if err := checkAgent(a.Agent[0]); err != nil {
-		return fail(stderr, exitSetup, "cannot use the agent %s: %v", quote(a.Agent[0]), err)
+		return assert.Spec{}, nil, fail(stderr, exitSetup, "cannot use the agent %s: %v", quote(a.Agent[0]), err)
 	}
 	spec, err := readSpec(a.Spec)
 	if err != nil {
 		// No report: the holder sees the exit status.
-		return fail(stderr, exitSetup, "cannot read the spec %s: %v", quote(a.Spec), err)
+		return assert.Spec{}, nil, fail(stderr, exitSetup, "cannot read the spec %s: %v", quote(a.Spec), err)
 	}
 	rep := assert.RunInside(spec, d.system(spec))
 	line := assert.EncodeLine(rep)
 	fd := a.ReportFD
 	if err := writeAll(func(p []byte) (int, error) { return unix.Write(fd, p) }, line); err != nil {
-		return fail(stderr, exitSetup, "cannot write the report to descriptor %d: %v", fd, err)
+		return assert.Spec{}, nil, fail(stderr, exitSetup, "cannot write the report to descriptor %d: %v", fd, err)
 	}
 	if code := afterReport(rep, spec, stderr); code != 0 {
-		return code
+		return assert.Spec{}, nil, code
 	}
-	return d.launch(a.Agent, d.environ(), a.ReportFD, stderr)
+	return spec, line, 0
 }
 
 // afterReport is the decision after the report is written: 0 when the agent

@@ -11,35 +11,52 @@
 //
 // # Inside mode
 //
-//	ataniq-probe --spec PATH --report-fd N -- AGENT ARGV...
+//	ataniq-probe --spec PATH --report-fd N [--release-fd M] -- AGENT ARGV...
 //
 // The probe runs inside the sandbox, as the program the launch plan starts
-// last. PATH and AGENT are absolute paths and N is a descriptor from 3 to
-// 1023, in decimal digits with no leading zero; the options come in either
-// order and each once. In order, the probe:
+// last. PATH and AGENT are absolute paths and N and M are descriptors from 3
+// to 1023, in decimal digits with no leading zero, and M is not N; the options
+// come in any order, --spec and --report-fd once each and --release-fd at most
+// once. In order, the probe:
 //
 //  1. Marks descriptor N close-on-exec, before anything else, so that no later
 //     step and no exec can leak it. A descriptor that is not open, or that is
 //     one of the Go runtime's own (see below), is exit 98.
-//  2. Checks that AGENT is an executable regular file (stat, following a
+//  2. With --release-fd only: refuses M when it is one of the Go runtime's
+//     own, marks it close-on-exec (it must be open), and checks that it is a
+//     pipe or a FIFO (fstat), open read-only and not with O_PATH (F_GETFL): a
+//     regular file, a socket, a terminal, a write-only end and a FIFO open for
+//     reading and writing are refused. A refusal is exit 98 with one line,
+//     before the agent check and the spec, so no report is written; the probe
+//     does not close a descriptor it refused. From here on the probe closes M
+//     exactly once on every path: unread when steps 3 to 6 end the run (a frame
+//     already in the pipe stays there), after the wait of step 7 otherwise.
+//  3. Checks that AGENT is an executable regular file (stat, following a
 //     link, and faccessat with X_OK for the effective ids), before the checks
 //     run. Otherwise it is exit 98 and no report is written: the holder sees
 //     the exit status alone.
-//  3. Reads the spec: opened without following a link at the last component,
+//  4. Reads the spec: opened without following a link at the last component,
 //     it must be a regular file, and assert.DecodeSpec reads at most
 //     assert.MaxSpecBytes and refuses anything else. A spec that is refused is
 //     exit 98 and no report is written: the holder sees the exit status.
-//  4. Runs assert.RunInside against the real system (assert.HostSystem) and
+//  5. Runs assert.RunInside against the real system (assert.HostSystem) and
 //     writes the one report line (assert.EncodeLine) to descriptor N, in full,
 //     on success and on failure: exactly one line, once, and no other byte,
 //     here or later (see "The report channel"). A write that fails, or that
 //     makes no progress, is exit 98; a partial write is continued until the
 //     line is whole.
-//  5. Judges the report with assert.Failed. When it says the report does not
+//  6. Judges the report with assert.Failed. When it says the report does not
 //     allow a start the probe exits 97 and executes nothing, after listing the
 //     problems on standard error (display only: the holder reads the
 //     descriptor and the exit status).
-//  6. When descriptor 0 is a terminal, gives the agent a new session with that
+//  7. With --release-fd only: computes the frame this attempt expects,
+//     assert.ReleaseFrame of the spec's digest and the report line it wrote
+//     (a failure is exit 98), closes descriptor N (the one line is written),
+//     waits for that frame on M (see "The release channel") and closes M.
+//     Without a complete matching frame it is exit 95 with one line, "not
+//     released: REASON; the agent is not started", and nothing is executed.
+//     Without --release-fd the probe goes on at once, as it always has.
+//  8. When descriptor 0 is a terminal, gives the agent a new session with that
 //     terminal as its controlling terminal (variant B of the design): setsid,
 //     then TIOCSCTTY. When setsid is refused (the probe leads a process
 //     group) the agent is started as a child in a new session that has the
@@ -47,18 +64,19 @@
 //     SIGTERM, SIGINT, SIGHUP and SIGQUIT to the child and exits with the
 //     child's status, or 128 plus the signal number when a signal ended it; it
 //     closes its copy of the report descriptor after the child has started
-//     (the child has none). When descriptor 0 is not a terminal it says so on
-//     standard error and skips this step. A failure to get the terminal when
-//     there is one is exit 98.
-//  7. Makes every descriptor above 2 close-on-exec, so that the execve closes
+//     (the child has none), unless step 7 closed it already. When descriptor
+//     0 is not a terminal it says so on standard error and skips this step.
+//     A failure to get the terminal when there is one is exit 98.
+//  9. Makes every descriptor above 2 close-on-exec, so that the execve closes
 //     it (the agent keeps none), and executes AGENT with the process's
 //     environment as Go reads it (see below). The agent starts as the probe's
 //     own process, and the exec closes the probe's copy of the report
-//     descriptor. A failure to execute is exit 98. The check of step 2 finds the usual
-//     causes (a missing, non-executable or non-regular file), but not all: a
-//     file that the kernel does not accept as a program, or one replaced since
-//     the check, fails here, after a good report. A holder cannot tell that
-//     exit 98 from an agent that started and exited 98.
+//     descriptor when step 7 has not closed it. A failure to execute is
+//     exit 98. The check of step 3 finds the usual causes (a missing,
+//     non-executable or non-regular file), but not all: a file that the
+//     kernel does not accept as a program, or one replaced since the check,
+//     fails here, after a good report. A holder cannot tell that exit 98 from
+//     an agent that started and exited 98.
 //
 // The probe never issues TIOCSTI, never creates or writes a file, never adds,
 // removes or changes an environment variable, and starts no program but the
@@ -81,11 +99,41 @@
 // copies that other processes of the sandbox hold (bubblewrap's) are not the
 // probe's. Standard error is another channel: it holds display-only lines and
 // is never part of the report. A refusal before the report (a usage error, a
-// report descriptor that is not open or that is one of the Go runtime's own, an
-// agent that cannot be executed, a spec that is refused) writes nothing to the
-// channel, and the holder sees the exit status alone. Tests read the channel
-// with the holder's own functions, assert.ReadProbeReport and
-// assert.CheckNoMore.
+// report descriptor that is not open or that is one of the Go runtime's own, a
+// release descriptor that is refused, an agent that cannot be executed, a spec
+// that is refused) writes nothing to the channel, and the holder sees the exit
+// status alone. Tests read the channel with the holder's own functions,
+// assert.ReadProbeReport and assert.CheckNoMore.
+//
+// # The release channel
+//
+// The release descriptor is opt-in: without --release-fd the agent is started
+// at once after a report that passes, and nothing passes the option yet. With
+// it, M must be the reading end of a pipe or a FIFO, open read-only, and the
+// probe starts the agent only after one complete release frame on it: the
+// bytes of assert.ReleaseFrame, "ATANIQ-PROBE-RELEASE v1 spec=SPEC
+// report=REPORT" and a newline, assert.ReleaseFrameBytes (166) long, where
+// SPEC is the spec's digest and REPORT the SHA-256 of the exact report line
+// the probe wrote. The probe reads M one byte at a time with plain read(2) and
+// compares each byte at once with the frame it expects; the first byte that
+// differs ends the wait ("the frame differs from this attempt's at byte N",
+// counted from 0), and so do end-of-file before the last byte ("end of file
+// after N of 166 bytes") and a read error other than EINTR, which is retried
+// ("reading the release descriptor: ERR"). A non-blocking M is waited on with
+// poll(2), without a timeout. It reads at most 166 bytes, so a second frame,
+// or any byte after the newline, is never consumed, and it never writes to M.
+// There is no timer: the holder ends the wait by closing its end, or by
+// stopping the sandbox, and a signal that ends the probe while it waits ends
+// it with nothing executed. M is closed before either launch path (direct
+// exec or waiting parent), so the agent never has it.
+//
+// The frame names the attempt and authenticates nothing: what keeps another
+// attempt's frame out is the private descriptor, of which only the holder
+// holds the write end. A FIFO whose writer is not open yet reads as
+// end-of-file, so the holder opens its write end before it starts the sandbox.
+// Who else holds a copy of the write end decides whether end-of-file comes
+// when the holder closes its own: a qualification item, as for the report
+// channel.
 //
 // # Pass-through mode
 //
@@ -218,6 +266,11 @@
 //
 //   - 0 is never returned by the command itself: a successful execve replaces
 //     it.
+//   - 95: the inside mode was given a release descriptor, and it reached
+//     end-of-file, broke off or did not match before a complete release
+//     frame, or could not be read. Standard error holds one line,
+//     "ataniq-probe: not released: REASON; the agent is not started". Nothing
+//     was executed.
 //   - 96: the pass-through mode refused a bind source in its walk. Standard
 //     error holds one line, "ataniq-probe: pass-fds: OPTION FD: REASON (folder
 //     ROOT, path REL)", with ROOT and REL quoted and each cut to 150 bytes.
@@ -233,7 +286,7 @@
 //     the command is for, "ataniq-probe: MESSAGE", always one line.
 //
 // A parent that waited for the agent returns the agent's own status, which can
-// be 96, 97 or 98 too.
+// be 95 to 98 too.
 //
 //go:debug containermaxprocs=0
 package main

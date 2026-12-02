@@ -15,9 +15,9 @@ func TestParseInside(t *testing.T) {
 		want insideArgs
 	}{
 		{"plain", []string{"--spec", "/s/spec.json", "--report-fd", "3", "--", "/bin/agent"},
-			insideArgs{"/s/spec.json", 3, []string{"/bin/agent"}}},
+			insideArgs{"/s/spec.json", 3, []string{"/bin/agent"}, 0}},
 		{"other order, agent arguments, a later --", []string{"--report-fd", "1023", "--spec", "/s", "--", "/a", "--spec", "x", "--", "-y"},
-			insideArgs{"/s", 1023, []string{"/a", "--spec", "x", "--", "-y"}}},
+			insideArgs{"/s", 1023, []string{"/a", "--spec", "x", "--", "-y"}, 0}},
 	}
 	for _, tc := range ok {
 		got, err := parseInside(tc.args)

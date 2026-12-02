@@ -8,9 +8,16 @@ import (
 )
 
 // Exit statuses of the command itself. An agent's own status is its own once
-// it is executed; the probe's 96, 97 and 98 mean nothing was started, except
-// that the waiting parent of a new session passes the agent's status on.
+// it is executed; the probe's 95, 96, 97 and 98 mean nothing was started,
+// except that the waiting parent of a new session passes the agent's status
+// on.
 const (
+	// exitNotReleased: the inside mode was given a release descriptor, and it
+	// reached end-of-file, broke off or did not match before a complete
+	// release frame, or could not be read. Nothing was executed. It is a
+	// status of its own so that a holder can tell a start it cancelled from a
+	// failure to set the probe up.
+	exitNotReleased = 95
 	// exitWalk: the pass-through mode refused a bind source: the folder a
 	// walk starts from could not be opened without following a link, or the
 	// path beneath it is a link, is missing, is not what the walk names, lies
@@ -39,6 +46,9 @@ const (
 	optWalkDir  = "--walk-dir"
 	optWalkFile = "--walk-file"
 	optEnd      = "--"
+
+	// optReleaseFD is the optional release descriptor of the inside mode.
+	optReleaseFD = "--release-fd"
 
 	// minFD and maxFD bound every descriptor number given: 0 to 2 are the
 	// standard streams, and the plan refuses a number above 1023.
@@ -89,25 +99,31 @@ type insideArgs struct {
 	// Agent is the argument vector of the agent: Agent[0] is an absolute
 	// path and is executed.
 	Agent []string
+	// ReleaseFD is the descriptor the release frame is read from, or 0 when
+	// none is given (0 is never a valid number here): then the agent is
+	// started at once after a report that passes.
+	ReleaseFD int
 }
 
 // parseInside reads the arguments after the program name:
 //
-//	--spec PATH --report-fd N -- AGENT ARGV...
+//	--spec PATH --report-fd N [--release-fd M] -- AGENT ARGV...
 //
-// strictly. Each option is required once, in either order. The spec path is
-// absolute, N is 3 to 1023 (decimal digits only, no leading zero), the agent argument vector is
-// not empty and its first element is an absolute path. An unknown option, a
-// missing value, a missing "--" and anything else is a *usageError.
+// strictly. --spec and --report-fd are required once, --release-fd is
+// optional and given at most once, and the options come in any order. The
+// spec path is absolute, N and M are 3 to 1023 (decimal digits only, no
+// leading zero), M differs from N, the agent argument vector is not empty and
+// its first element is an absolute path. An unknown option, a missing value,
+// a missing "--" and anything else is a *usageError.
 func parseInside(args []string) (insideArgs, error) {
 	var a insideArgs
-	var haveSpec, haveFD bool
+	var haveSpec, haveFD, haveRelease bool
 	end := -1
 	for i := 0; i < len(args) && end < 0; i++ {
 		switch args[i] {
 		case optEnd:
 			end = i
-		case optSpec, optReportFD:
+		case optSpec, optReportFD, optReleaseFD:
 			opt := args[i]
 			if i+1 >= len(args) || args[i+1] == optEnd {
 				return a, usagef("%s needs a value", opt)
@@ -122,6 +138,17 @@ func parseInside(args []string) (insideArgs, error) {
 					return a, usagef("%s must be an absolute path, not %s", opt, quote(val))
 				}
 				a.Spec, haveSpec = val, true
+				continue
+			}
+			if opt == optReleaseFD {
+				if haveRelease {
+					return a, usagef("%s is given twice", opt)
+				}
+				n, err := parseFD(val)
+				if err != nil {
+					return a, usagef("%s %s: %v", opt, quote(val), err)
+				}
+				a.ReleaseFD, haveRelease = n, true
 				continue
 			}
 			if haveFD {
@@ -146,6 +173,8 @@ func parseInside(args []string) (insideArgs, error) {
 		return a, usagef("%s is required", optReportFD)
 	case end < 0:
 		return a, usagef("%s and the agent command are required after the options", optEnd)
+	case haveRelease && a.ReleaseFD == a.ReportFD:
+		return a, usagef("the release descriptor must differ from the report descriptor")
 	}
 	agent := args[end+1:]
 	if err := checkProgram("agent", agent); err != nil {
