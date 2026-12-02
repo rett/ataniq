@@ -36,7 +36,7 @@ const devLaunchUnitProofScript = "qualification/devlaunch/unitproof.sh"
 // series has built: the script's PLANNED is exactly that prefix.
 var devLaunchUnitProofCases = strings.Fields("condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup")
 
-const devLaunchUnitProofBuilt = 12
+const devLaunchUnitProofBuilt = 19
 
 // devLaunchUnitProofPlain are the plain text tools the agent modes may run:
 // they are links to the real tools in the fixture's folder, never stubs.
@@ -279,6 +279,7 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"SelfTestComputesOnly", devLaunchUnitProofSelfTestComputesOnly},
 		{"SelfTestRefusesRoot", devLaunchUnitProofSelfTestRefusesRoot},
 		{"RunRefusedWhenNotRoot", devLaunchUnitProofRunRefused},
+		{"ChainIsThePlans", devLaunchUnitProofChain},
 		{"LauncherModesMirrored", devLaunchUnitProofLauncherModes},
 		{"HelperConstantsAreTheWires", devLaunchUnitProofWires},
 		{"HelperMinimal", devLaunchUnitProofHelperMinimal},
@@ -965,6 +966,13 @@ func devLaunchUnitProofForm(t *testing.T, c devLaunchUnitProofCall, fixed [][]st
 		next("Slice s system.slice")
 		next(strings.Join(cond, " ") + " RUN/go/" + c.unit)
 	}
+	// The observation unit carries one OpenFile, right after the condition.
+	if i < len(P) && P[i].name == "OpenFile" {
+		if !strings.HasSuffix(name, "-openfile-main") {
+			t.Errorf("%s: OpenFile outside the observation unit", c.unit)
+		}
+		next("OpenFile a(sst) 1 RUN/secret ataniq-secret 1")
+	}
 	// The stdio block of the rehearsal's two units is the golden's, exactly, and
 	// no other unit has one.
 	var stdio []string
@@ -1123,7 +1131,7 @@ func devLaunchUnitProofDeviations(t *testing.T) {
 			switch {
 			case p.name == "Type" && p.words[2] != "exec" && !strings.HasSuffix(c.unit, "-blocker.service"):
 				t.Errorf("%s: Type %s", c.unit, p.words[2])
-			case p.name == "OpenFile":
+			case p.name == "OpenFile" && !strings.HasSuffix(c.unit, "-openfile-main.service"):
 				t.Errorf("%s: OpenFile outside the observation unit", c.unit)
 			case strings.HasPrefix(p.name, "Memory") || p.name == "TasksMax":
 				t.Errorf("%s: a limit property %s", c.unit, p.name)
@@ -1254,7 +1262,7 @@ func devLaunchUnitProofNeverTouches(t *testing.T) {
 }
 
 // devLaunchUnitProofSelfTestNames are the judgment cases the self-test names.
-var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails")
+var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails gate-connect-passes gate-connect-no-accept-fails gate-connect-same-netns-fails gate-connect-probe-line-recorded gate-peer-passes gate-peer-wrong-uid-fails gate-peer-wrong-gid-fails gate-peer-other-cgroup-fails gate-peer-one-task-elsewhere-fails gate-peer-no-tasks-fails gate-peer-no-pidfd-fails hook-group-passes hook-group-other-bits-fails hook-group-owner-workload-fails hook-group-wrong-group-fails hook-group-without-connect-fails gate-eof-passes gate-unclosed-fails gate-noise-fails ctty-given-up-passes ctty-never-had-passes ctty-had-not-given-up-fails ctty-sctty-refused-fails ctty-inside-not-slave-fails ctty-holder-owns-fails ctty-facts-missing-fails relay-cr-stripped relay-got-before-ready-fails relay-wrong-nonce-fails hangup-passes hangup-missing-fails hangup-before-close-fails")
 
 func devLaunchUnitProofSelfTestNamesIt(t *testing.T) {
 	f := devLaunchUnitProofNew(t)
@@ -1573,4 +1581,89 @@ func devLaunchUnitProofGolden(t *testing.T) (holder, workload []string) {
 		t.Fatalf("the golden blocks are %q and %q", holder, workload)
 	}
 	return holder, workload
+}
+
+// --- the chain of the rehearsal ------------------------------------------------
+
+// devLaunchUnitProofFlagSet is the literal list of the profile's flagSet, with
+// its two parameters named WORKLOAD-UID and WORKLOAD-GID.
+func devLaunchUnitProofFlagSet(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	ast.Inspect(devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, "internal/leadsandbox/profile/flags.go"), "flagSet"), func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok && len(out) == 0 {
+			for _, e := range lit.Elts {
+				switch v := e.(type) {
+				case *ast.BasicLit:
+					s, _ := strconv.Unquote(v.Value)
+					out = append(out, s)
+				case *ast.Ident:
+					out = append(out, map[string]string{"uid": "WORKLOAD-UID", "gid": "WORKLOAD-GID"}[v.Name])
+				}
+			}
+			return false
+		}
+		return true
+	})
+	if len(out) != 11 {
+		t.Fatalf("flagSet = %q", out)
+	}
+	return out
+}
+
+// In the workload's start call the chain is the plan's: pasta with PastaArgs,
+// the installed probe's pass-through step with the gate connection,
+// bubblewrap with flagSet and the host rows, none of ForbiddenFlags.
+func devLaunchUnitProofChain(t *testing.T) {
+	pasta := devLaunchUnitProofLits(devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, "internal/leadsandbox/sandboxnet/pasta.go"), "PastaArgs"))
+	forbidden := devLaunchUnitProofLits(devLaunchUnitProofFuncDecl(t, devLaunchUnitProofParse(t, "internal/leadsandbox/profile/flags.go"), "ForbiddenFlags"))
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	binds := string(mustRead(t, filepath.Join(root(t), "internal/leadsandbox/profile/binds.go")))
+	for _, l := range []string{`{"/bin", "usr/bin", false}`, `{"/lib", "usr/lib", false}`, `{"/lib64", "usr/lib64", true}`, `{"/sbin", "usr/sbin", true}`} {
+		if !strings.Contains(binds, l) {
+			t.Errorf("the profile's link rows no longer hold %s", l)
+		}
+	}
+	want := append([]string{"PASTA-PATH"}, pasta...)
+	want = append(want, dev["LibDir"]+"/"+dev["ProbeExe"], "pass-fds", "--connect", "3,4", "DEV:INO", "RUN/hook/start.sock", "--", "BWRAP-PATH")
+	want = append(want, devLaunchUnitProofFlagSet(t)...)
+	want = append(want, strings.Fields("--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin --dev /dev --proc /proc --tmpfs /tmp --ro-bind RUN/up.py /ataniq/up.py --bind RUN/marks-w /ataniq/m --chdir / --remount-ro / -- /bin/sh -c")...)
+	found := false
+	for _, c := range devLaunchUnitProofCalls(t) {
+		if !strings.HasSuffix(c.unit, "-rehearsal-starter.service") {
+			continue
+		}
+		found = true
+		e := c.props[len(c.props)-1].words
+		argv := e[5 : len(e)-2]
+		at := -1
+		for i, w := range argv {
+			if w == "PASTA-PATH" {
+				at = i
+			}
+		}
+		if at < 0 || at+len(want)+1 != len(argv) {
+			t.Fatalf("the chain in %q is %d words long, want %d after the helper's", argv, len(argv)-at, len(want)+1)
+		}
+		if got := argv[at : at+len(want)]; strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("the chain is\n%q\nwant\n%q", got, want)
+		}
+		if argv[:at][len(argv[:at])-1] != "--" {
+			t.Error("the helper's own words do not end in -- before the chain")
+		}
+		inside := argv[len(argv)-1]
+		if strings.ContainsAny(inside, "'\n%") {
+			t.Errorf("the inside text holds a single quote, a newline or a percent sign: %s", inside)
+		}
+		for _, w := range argv {
+			for _, f := range forbidden {
+				if w == f {
+					t.Errorf("the chain holds %s", w)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Error("--dry prints no start call of the rehearsal's starter")
+	}
 }

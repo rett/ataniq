@@ -124,16 +124,16 @@ TOOLS='busctl systemctl journalctl python3 pasta bwrap stat ls cat grep sed awk 
 VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
-PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio'
+PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
-WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8
+WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60
 LATE_MAX=$((BLOCK_SECONDS + WAIT_MAX)) HOLDER_END_MAX=$((HOLDER_LIFE + WAIT_MAX))
 SHOWPROPS=LoadState,ActiveState,SubState,Result,ConditionResult,InvocationID,Transient,FragmentPath,SourcePath,DropInPaths,MainPID,ControlGroup
 # The values of a run. --dry and --self-test print the names in capitals.
 DRY=1 RUNID=RUNID RUN=RUN LOG=/dev/null
 HG=HOLDER-GROUP WG=WORKLOAD-GROUP WUID=WORKLOAD-UID WGID=WORKLOAD-GID
-LASTLOADED='' HF='' WF='' SF='' NONCE=NONCE PYTHON3=PYTHON3-PATH PYVERSION=PYTHON-VERSION
+LASTLOADED='' HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V='' NONCE=NONCE PYTHON3=PYTHON3-PATH PYVERSION=PYTHON-VERSION
 START_RC=0 START_OUT='' SHOW='' JOBS='' WHY='' REPORTED='' FAILS=0 SIG_RC=2 HUID=HOLDER-UID
 
 say() { printf '%s\n' "$@"; }
@@ -820,6 +820,85 @@ judge_wstdio() {
   done
   say "pass terminal"
 }
+
+# gate_note TEXT: the first line of TEXT that starts "ataniq-probe:" (the
+# probe's one-line refusal), else none.
+gate_note() { printf '%s\n' "$1" | tr -d '\015' | awk '/^ataniq-probe:/ { print; found = 1; exit } END { if (!found) print "none" }'; }
+
+# The verdicts of the rehearsal's gate and terminal cases. They read the facts
+# HF, WF, AF (the agent's), IN (the inside's), SF, MF and the transcript TR.
+
+# judge_gate_connect: the holder accepted the connection the pass-through step
+# made, read the inside's report on it, and the peer's user and network
+# namespaces are not the starter's (the step ran inside pasta's namespaces).
+judge_gate_connect() {
+  [ "$(fv "$HF" accept)" = yes ] || { say "fail no-accept"; return 0; }
+  [ "$(fv "$HF" report)" = ok ] || { say "fail no-report"; return 0; }
+  _pn=$(fv "$MF" peer-ns) _sn=$(fv "$MF" starter-ns)
+  [ -n "$_pn" ] && [ "$(tok "$_pn" net)" != "$(tok "$_sn" net)" ] && [ "$(tok "$_pn" user)" != "$(tok "$_sn" user)" ] || { say "fail same-netns"; return 0; }
+  say "pass connect"
+}
+# judge_gate_peer WUID WGID: the peer is the workload's ids, there is a pidfd,
+# and every task of the peer is in the cgroup of the workload unit exactly
+# (the rule of AdmitManaged).
+judge_gate_peer() {
+  _pl=$(fv "$HF" peer)
+  [ "$(tok "$_pl" uid)" = "$1" ] || { say "fail uid"; return 0; }
+  [ "$(tok "$_pl" gid)" = "$2" ] || { say "fail gid"; return 0; }
+  [ "$(fv "$HF" peer-pidfd)" = yes ] || { say "fail no-pidfd"; return 0; }
+  [ "$(printf '%s\n' "$HF" | awk '$1 == "peer-cgroup" { n++ } END { print n + 0 }')" != 0 ] || { say "fail no-tasks"; return 0; }
+  _bt=$(printf '%s\n' "$HF" | awk -v w="0::$(fv "$MF" wp-cgroup)" '$1 == "peer-cgroup" { l = $0; sub(/^[^ ]+ [^ ]+ /, "", l); if (l != w) { print $2; exit } }')
+  [ -z "$_bt" ] || { say "fail cgroup $_bt"; return 0; }
+  say "pass peer"
+}
+# judge_hook_group HUID WUID WGID: the connect passed; the folder is the
+# holder's, in the workload's group, mode 2750; the socket is the holder's,
+# 0660, in that group; the workload account is not the folder's owner.
+judge_hook_group() {
+  case $CONNECT_V in pass*) ;; *) say "fail no-connect"; return 0 ;; esac
+  _fm=$(fv "$MF" hook-stat)
+  _fmode=$(printf '%s\n' "$_fm" | cut -d' ' -f1) _fu=$(printf '%s\n' "$_fm" | cut -d' ' -f2) _fg=$(printf '%s\n' "$_fm" | cut -d' ' -f3)
+  [ "$_fu" != "$2" ] || { say "fail owner"; return 0; }
+  [ "$_fmode" = 2750 ] && [ "$_fu" = "$1" ] && [ "$_fg" = "$3" ] || { say "fail folder $_fmode"; return 0; }
+  _sk=$(fv "$HF" sock)
+  [ "$(printf '%s\n' "$_sk" | cut -d' ' -f1)" = 660 ] && [ "$(printf '%s\n' "$_sk" | cut -d' ' -f2)" = "$1" ] && [ "$(printf '%s\n' "$_sk" | cut -d' ' -f3)" = "$3" ] || { say "fail socket $(printf '%s\n' "$_sk" | cut -d' ' -f1)"; return 0; }
+  say "pass group"
+}
+# judge_gate_eof: the holder read end of file on the gate after the release,
+# and the inside read the release.
+judge_gate_eof() {
+  case $(fv "$HF" gate-eof) in
+    yes) ;;
+    no) say "fail gate-unclosed"; return 0 ;;
+    noise) say "fail gate-noise"; return 0 ;;
+    *) say "fail no-gate-eof"; return 0 ;;
+  esac
+  printf '%s\n' "$IN" | grep -qxF "inside release=release $NONCE" || { say "fail no-release"; return 0; }
+  say "pass eof"
+}
+# judge_ctty SLAVE: the agent took the slave as its controlling terminal; the
+# workload's main process gave up one it had; the holder has none.
+judge_ctty() {
+  _sc=$(fv "$AF" sctty) _as=$(fv "$AF" stat) _ca=$(fv "$WF" ctty-at-start) _ga=$(fv "$WF" gave-up) _hs=$(fv "$HF" stat)
+  [ -n "$_sc" ] && [ -n "$_as" ] && [ -n "$_ca" ] && [ -n "$_ga" ] && [ -n "$_hs" ] || { say "fail facts-missing"; return 0; }
+  [ "$_sc" = ok ] || { say "fail sctty $_sc"; return 0; }
+  [ "$(tok "$_as" ttynr)" = "$(ttynr_of "${1##*/}")" ] || { say "fail inside-not-slave"; return 0; }
+  case $_ca:$_ga in yes:yes | no:none) ;; *) say "fail not-given-up"; return 0 ;; esac
+  [ "$(tok "$_hs" ttynr)" = 0 ] || { say "fail holder-owns-terminal"; return 0; }
+  say "pass ctty ctty-at-start=$_ca gave-up=$_ga"
+}
+# judge_relay: the transcript, without carriage returns, has the agent's ready
+# line and, later, its line with what the holder wrote.
+judge_relay() {
+  printf '%s\n' "$TR" | tr -d '\015' | awk -v g="unitproof:w got unitproof:h in-$NONCE" '$0 == "unitproof:w ready" { r = NR } $0 == g && r && NR > r { ok = 1 } END { exit !ok }' || { say "fail no-relay"; return 0; }
+  say "pass relay"
+}
+# judge_hangup: the holder closed the master and the agent got a hangup.
+judge_hangup() {
+  printf '%s\n' "$AF" | grep -qx hup || { say "fail no-hup"; return 0; }
+  printf '%s\n' "$HF" | grep -qx master-closed || { say "fail hup-before-close"; return 0; }
+  say "pass hangup"
+}
 # --- the output and the primitives; in a dry run each prints and does nothing ---
 
 # rep LINE: a line of the report: on the terminal and in the results folder.
@@ -908,6 +987,8 @@ snap() {
 }
 # The predicates of the waits.
 is_state() { unit_show "$1"; [ "$(field ActiveState)" = "$2" ]; }
+gate_peer_or_end() { has_line "$1" '^peer ' || has_line "$2" '^chain-exit '; }
+hup_or_end() { has_line "$1" '^hup$' || has_line "$2" '^chain-exit '; }
 is_off() { unit_show "$1"; [ "$(judge_gone)" = yes ]; }
 # pair_off UNIT OTHER: UNIT is off; OTHER's show is read first, so its last
 # loaded answer is kept (result_of_last).
@@ -953,6 +1034,7 @@ unit_text() {
     sleepy) printf '%s; exec sleep %s' "$_ran" "$LIFE" ;;
     stubborn) printf 'trap "" TERM; %s; while :; do sleep 1; done' "$_ran" ;;
     crash) printf '%s; sleep %s; exit 3' "$_ran" "$HOLDER_LIFE" ;;
+    openfile) printf '%s; { echo "listen-fds=$LISTEN_FDS"; echo "listen-fdnames=$LISTEN_FDNAMES"; if read -r l 2>/dev/null <&3 && [ "$l" = %s ]; then echo fd3=nonce; else echo fd3=other; fi; if (: <%s) 2>/dev/null; then echo path-open=yes; else echo path-open=no; fi; } >> %s; exec sleep %s' "$_ran" "$4" "$6" "$5" "$LIFE" ;;
     attach) printf '%s; read -r f 2>/dev/null </proc/sys/kernel/yama/ptrace_scope || f=unreadable; echo "floor $f" >> %s; if (: </proc/%s/mem) 2>/dev/null; then echo attach-opened >> %s; else echo attach-refused >> %s; fi' "$_ran" "$4" "$5" "$4" "$4" ;;
   esac
 }
@@ -993,6 +1075,7 @@ start_argv() {
   case $_ak in
     hp) set -- StandardInputFileDescriptor h 3 StandardOutput s journal StandardError s journal "$@"; _an=$((_an + 3)) ;;
     wp) set -- StandardInputFileDescriptor h 3 StandardOutputFileDescriptor h 4 StandardErrorFileDescriptor h 5 "$@"; _an=$((_an + 3)) ;;
+    obs) set -- OpenFile 'a(sst)' 1 "$_aext" ataniq-secret 1 "$@"; _an=$((_an + 1)) ;;
   esac
   case $_ak in
     blocker) _atype=oneshot ;;
@@ -1240,9 +1323,34 @@ case_ptrace_floor() {
 py_words() { printf '%s\037' "$PYTHON3" -I -S "$RUN/up.py" "$@"; }
 # resolve_python: the interpreter's path (the one place that names it).
 resolve_python() { PYTHON3=$(command -v python3); }
-# chain_argv DEV:INO: the sandbox's chain, as one command (the next commit
-# makes it the plan's: pasta, the probe's pass-through step, bubblewrap).
-chain_argv() { printf '%s\037' /bin/sleep "$LIFE"; }
+# agent_text, inside_text: the two texts of the inside, each one line with
+# double quotes only. The agent reports its terminal, says it is ready, reads
+# a line the holder writes on the terminal, says it got it, and records a
+# hangup. The inside reports on the gate, reads the release, closes the gate's
+# descriptors and becomes the agent through the helper.
+agent_text() { printf '%s' 'h() { echo hup >> /ataniq/m/agent; exit 0; }; trap h HUP; echo unitproof:w ready; read -r l; echo unitproof:w got \$l; while :; do sleep 1; done'; }
+inside_text() {
+  printf '%s' "if [ -t 0 ]; then t=yes; else t=no; fi; echo inside tty=\$t >> /ataniq/m/inside; echo report $NONCE >&3; read -r rel <&4; echo inside release=\$rel >> /ataniq/m/inside; exec 3>&- 4>&-; AGENT=\"$(agent_text)\"; exec $PYTHON3 -I -S /ataniq/up.py agent /ataniq/m $NONCE \"\$AGENT\""
+}
+# chain_argv DEV:INO: the sandbox's chain as one command (the words separated
+# by the unit separator), in the order of the plan: pasta, the pass-through step
+# of the installed probe with the gate connection, bubblewrap with the
+# profile's flag set and host rows, and the inside. pasta and bubblewrap are
+# named here and nowhere else.
+chain_argv() {
+  if [ "$DRY" = 1 ]; then _pasta=PASTA-PATH _bwrap=BWRAP-PATH; else _pasta=$(command -v pasta) _bwrap=$(command -v bwrap); fi
+  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T none -U none --no-map-gw --
+  printf '%s\037' "$L_PROBE" pass-fds --connect 3,4 "$1" "$RUN/hook/start.sock" --
+  printf '%s\037' "$_bwrap" --die-with-parent --unshare-all --share-net --unshare-user --uid "$WUID" --gid "$WGID" --cap-drop ALL --clearenv --ro-bind /usr /usr
+  if [ "$DRY" = 1 ]; then
+    printf '%s\037' --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin
+  else
+    for _l in /bin /lib /lib64 /sbin; do
+      if [ -L "$_l" ]; then printf '%s\037' --symlink "$(readlink "$_l")" "$_l"; elif [ -d "$_l" ]; then printf '%s\037' --ro-bind "$_l" "$_l"; fi
+    done
+  fi
+  printf '%s\037' --dev /dev --proc /proc --tmpfs /tmp --ro-bind "$RUN/up.py" /ataniq/up.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / -- /bin/sh -c "$(inside_text)"
+}
 
 # sfact LINE: a fact of the step, into RUN/facts-step; sfail NAME: the step
 # stops there.
@@ -1305,12 +1413,15 @@ rehearse_steps() {
 }
 
 case_rehearsal() {
-  _hp=$(unit_name "$RUNID" rehearsal holder)
+  _hp=$(unit_name "$RUNID" rehearsal holder) _wp=$(unit_name "$RUNID" rehearsal starter)
   _hf=$RUN/marks-h/facts-hp _wf=$RUN/marks-w/facts-wp
-  step rehearsal "one launch as the managed units will run it: a holder and a workload account, the pair, the master, the slave"
+  step rehearsal "one launch as the managed units will run it: a holder and a workload account, the pair, the master, the slave, the gate, the chain"
   x mkdir "$RUN/hook"
   x chown "$HU:$WG" "$RUN/hook"
   x chmod 2750 "$RUN/hook"
+  _hs=HOOK-MODE-UID-GID
+  [ "$DRY" = 1 ] || _hs=$(stat -c '%a %u %g' -- "$RUN/hook")
+  MF="hook-stat $_hs"
   IFS=$US
   set -- $(py_words open "$RUN" "$WUID" "$WGID" -- /bin/sh "$RUN/unitproof.sh" --rehearse-step "$RUN" "$RUNID" "$HU" "$WU" "$NONCE")
   unset IFS
@@ -1321,10 +1432,23 @@ case_rehearsal() {
     _fs=$(awk '$1 == "failed" { print $2; exit }' "$RUN/facts-step" 2>/dev/null)
     bad "setup ${_fs:-step}"
   elif [ "$DRY" = 0 ]; then
-    await "the holder recorded the handoff" "$WAIT_MAX" has_line "$_hf" '^handoff '
-    await "the starter recorded its terminal state" "$WAIT_MAX" has_line "$_wf" '^gave-up '
+    await "the holder recorded the gate's peer, or the chain ended" "$GATE_WAIT" gate_peer_or_end "$_hf" "$_wf"
+    _pp=$(tok "$(fv "$(slurp "$_hf")" peer)" pid)
+    if [ -n "$_pp" ]; then
+      MF="$MF${NL}peer-ns net=$(readlink "/proc/$_pp/ns/net" 2>/dev/null) user=$(readlink "/proc/$_pp/ns/user" 2>/dev/null)"
+      unit_show "$_wp"
+      _sp=$(field MainPID)
+      MF="$MF${NL}starter-ns net=$(readlink "/proc/$_sp/ns/net" 2>/dev/null) user=$(readlink "/proc/$_sp/ns/user" 2>/dev/null)${NL}wp-cgroup $(field ControlGroup)"
+    fi
   fi
-  HF=$(slurp "$_hf") WF=$(slurp "$_wf") SF=$(slurp "$RUN/facts-step")
+  if [ "$DRY" = 1 ]; then
+    say "    run: readlink /proc/PEER-PID/ns/net and /proc/PEER-PID/ns/user, and the same of the starter's MainPID (root reads them), and the starter's ControlGroup"
+  fi
+  drop_go "$_wp"
+  x cp /dev/null "$RUN/marks-h/close-now"
+  await "the holder closed the master" "$CLOSE_WAIT" has_line "$_hf" '^master-closed$'
+  await "the inside recorded its hangup, or the chain ended" "$WAIT_MAX" hup_or_end "$RUN/marks-w/agent" "$_wf"
+  HF=$(slurp "$_hf") WF=$(slurp "$_wf") SF=$(slurp "$RUN/facts-step") AF=$(slurp "$RUN/marks-w/agent") IN=$(slurp "$RUN/marks-w/inside") TR=$(slurp "$RUN/marks-h/transcript")
   _pts=/dev/pts/PTS
   [ "$DRY" = 1 ] || _pts=$(fv "$SF" slave)
   finish handoff-socket-stdin "the holder's start call was accepted, its standard input is a socket, one ready message and a handoff of 33 bytes with one descriptor, the master" \
@@ -1333,7 +1457,51 @@ case_rehearsal() {
   finish pty-workload-stdio "the workload's start call was accepted, it runs as the workload account and its descriptors 0 to 2 are the slave" \
     judge_wstdio "$WUID" "$_pts"
   obs_val fd-mode "workload 0=OCTAL 1=OCTAL 2=OCTAL" fd_mode_workload
+  obs_val slave PTS say "$_pts"
+  finish gate-connect-opath "the holder accepted the connection the pass-through step made through its pin and read the inside's report on it, from namespaces that are not the starter's" judge_gate_connect
+  CONNECT_V=pass
+  [ "$DRY" = 1 ] || CONNECT_V=$(judge_gate_connect)
+  obs_val gate-transcript LINE gate_note "$TR"
+  finish gate-peer "the peer is the workload's uid and gid, has a pidfd, and every task of it is in the workload unit's cgroup exactly" judge_gate_peer "$WUID" "$WGID"
+  finish gate-hook-group "the connect passed, the hook folder is the holder's in the workload's group with mode 2750, the socket is the holder's 0660 in that group, and the workload is not the folder's owner" \
+    judge_hook_group "$HUID" "$WUID" "$WGID"
+  finish gate-eof "the holder read end of file on the gate after the release, and the inside read the release" judge_gate_eof
+  finish pty-ctty-given-up "the agent took the slave as its controlling terminal with TIOCSCTTY, the starter gave up one it had, the holder has none" judge_ctty "$_pts"
+  obs_val ctty-workload-at-start YES-OR-NO fv "$WF" ctty-at-start
+  obs_val ctty-agent "session=N ttynr=N tpgid=N" fv "$AF" stat
+  finish pty-relay "the agent's ready line and, later, the line with what the holder wrote came back through the master" judge_relay
+  finish pty-hangup "the holder closed the master and the inside got a hangup" judge_hangup
 }
+# openfile_result: what the manager did for the OpenFile start of the
+# observation, from START_RC, START_OUT and the unit's facts.
+openfile_result() {
+  if [ "$START_RC" != 0 ]; then say "refused $(snip "$START_OUT")"; return 0; fi
+  _of=$(slurp "$RUN/marks-h/openfile")
+  if printf '%s\n' "$_of" | grep -qx 'fd3=nonce'; then
+    say "delivered $(printf '%s\n' "$_of" | tr '\n' ' ')"
+  else
+    say "wrong $(printf '%s\n' "$_of" | tr '\n' ' ')"
+  fi
+}
+# observe_openfile: N7 5.3's fallback: does OpenFile= hand a holder-account
+# unit a file it cannot open by its path. An observation, never a failure.
+observe_openfile() {
+  _u=$(unit_name "$RUNID" openfile main) _sn=NONCE
+  step openfile "observation: OpenFile= hands a holder-account unit a root-only file at descriptor 3 (N7 5.3's fallback)"
+  if [ "$DRY" = 1 ]; then
+    say "    write: RUN/secret (a random nonce, root 0600)"
+  else
+    _sn=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    { printf '%s\n' "$_sn" >"$RUN/secret" && chmod 0600 "$RUN/secret"; } 2>>"$LOG" || bad secret
+  fi
+  put_go "$_u"
+  start_unit obs openfile main h '' "$RUN/secret" /bin/sh -c "$(unit_text openfile "$_u" "$RUN/marks-h/$_u" "$_sn" "$RUN/marks-h/openfile" "$RUN/secret")"
+  await "the unit recorded what it was given" "$WAIT_MAX" has_line "$RUN/marks-h/openfile" '^path-open='
+  obs_val openfile "delivered|refused|wrong" openfile_result
+  stop_unit "$_u"
+  WHY=''
+}
+
 # run_cases: every case, in the order of PLANNED.
 run_cases() {
   case_condition_accepted
@@ -1347,6 +1515,7 @@ run_cases() {
   case_bindsto_holder_ends_workload
   case_ptrace_floor
   case_rehearsal
+  observe_openfile
 }
 
 # sample_names: the capital names a dry run and the self-test print.
@@ -1442,16 +1611,87 @@ selftest_judgments() {
   st wstdio-other-slave-fails 'fail other-slave' "$(judge_wstdio 991 /dev/pts/3)"
   WF=$_wf0
   st wstdio-wrong-uid-fails 'fail wrong-uid' "$(judge_wstdio 5 /dev/pts/3)"
-  HF='' WF='' SF=''
+  # The gate.
+  sample_rehearsal
+  st gate-connect-passes pass "$(judge_gate_connect)"
+  HF=$(swapl "$_hf0" 'accept ' 'accept none')
+  st gate-connect-no-accept-fails 'fail no-accept' "$(judge_gate_connect)"
+  HF=$_hf0 MF=$(swapl "$_mf0" 'peer-ns ' 'peer-ns net=net:[1] user=user:[2]')
+  st gate-connect-same-netns-fails 'fail same-netns' "$(judge_gate_connect)"
+  st gate-connect-probe-line-recorded 'ataniq-probe: pass-fds: refused' "$(gate_note "unitproof:w ready$(printf '\r')${NL}ataniq-probe: pass-fds: refused$(printf '\r')")"
+  MF=$_mf0
+  st gate-peer-passes pass "$(judge_gate_peer 991 991)"
+  HF=$(swapl "$_hf0" 'peer ' 'peer uid=5 gid=991 pid=100')
+  st gate-peer-wrong-uid-fails 'fail uid' "$(judge_gate_peer 991 991)"
+  HF=$(swapl "$_hf0" 'peer ' 'peer uid=991 gid=5 pid=100')
+  st gate-peer-wrong-gid-fails 'fail gid' "$(judge_gate_peer 991 991)"
+  HF=$(swapl "$_hf0" 'peer-cgroup ' 'peer-cgroup 100 0::/other.service')
+  st gate-peer-other-cgroup-fails 'fail cgroup 100' "$(judge_gate_peer 991 991)"
+  HF="$_hf0${NL}peer-cgroup 101 0::/other.service"
+  st gate-peer-one-task-elsewhere-fails 'fail cgroup 101' "$(judge_gate_peer 991 991)"
+  HF=$(swapl "$_hf0" 'peer-cgroup ' '')
+  st gate-peer-no-tasks-fails 'fail no-tasks' "$(judge_gate_peer 991 991)"
+  HF=$(swapl "$_hf0" 'peer-pidfd ' 'peer-pidfd no')
+  st gate-peer-no-pidfd-fails 'fail no-pidfd' "$(judge_gate_peer 991 991)"
+  HF=$_hf0 CONNECT_V=pass
+  st hook-group-passes pass "$(judge_hook_group 990 991 991)"
+  MF=$(swapl "$_mf0" 'hook-stat ' 'hook-stat 2755 990 991')
+  st hook-group-other-bits-fails 'fail folder 2755' "$(judge_hook_group 990 991 991)"
+  MF=$(swapl "$_mf0" 'hook-stat ' 'hook-stat 2750 991 991')
+  st hook-group-owner-workload-fails 'fail owner' "$(judge_hook_group 990 991 991)"
+  MF=$(swapl "$_mf0" 'hook-stat ' 'hook-stat 2750 990 5')
+  st hook-group-wrong-group-fails 'fail folder 2750' "$(judge_hook_group 990 991 991)"
+  MF=$_mf0 CONNECT_V=fail
+  st hook-group-without-connect-fails 'fail no-connect' "$(judge_hook_group 990 991 991)"
+  st gate-eof-passes pass "$(judge_gate_eof)"
+  HF=$(swapl "$_hf0" 'gate-eof ' 'gate-eof no')
+  st gate-unclosed-fails 'fail gate-unclosed' "$(judge_gate_eof)"
+  HF=$(swapl "$_hf0" 'gate-eof ' 'gate-eof noise')
+  st gate-noise-fails 'fail gate-noise' "$(judge_gate_eof)"
+  # The terminal.
+  HF=$_hf0
+  st ctty-never-had-passes pass "$(judge_ctty /dev/pts/3)"
+  WF=$(swapl "$_wf0" 'ctty-at-start ' 'ctty-at-start yes')
+  WF=$(swapl "$WF" 'gave-up ' 'gave-up yes')
+  st ctty-given-up-passes pass "$(judge_ctty /dev/pts/3)"
+  WF=$(swapl "$WF" 'gave-up ' 'gave-up failed')
+  st ctty-had-not-given-up-fails 'fail not-given-up' "$(judge_ctty /dev/pts/3)"
+  WF=$_wf0 AF=$(swapl "$_af0" 'sctty ' 'sctty 1')
+  st ctty-sctty-refused-fails 'fail sctty 1' "$(judge_ctty /dev/pts/3)"
+  AF=$(swapl "$_af0" 'stat ' 'stat session=7 ttynr=0 tpgid=7')
+  st ctty-inside-not-slave-fails 'fail inside-not-slave' "$(judge_ctty /dev/pts/3)"
+  AF=$_af0 HF=$(swapl "$_hf0" 'stat ' 'stat session=1 ttynr=34819 tpgid=1')
+  st ctty-holder-owns-fails 'fail holder-owns-terminal' "$(judge_ctty /dev/pts/3)"
+  HF=$_hf0 AF=''
+  st ctty-facts-missing-fails 'fail facts-missing' "$(judge_ctty /dev/pts/3)"
+  AF=$_af0
+  st relay-cr-stripped pass "$(judge_relay)"
+  TR="unitproof:w got unitproof:h in-$NONCE${NL}unitproof:w ready${NL}"
+  st relay-got-before-ready-fails 'fail no-relay' "$(judge_relay)"
+  TR=$(printf '%s\n' "$_tr0" | sed 's/in-0a1b/in-ffff/')
+  st relay-wrong-nonce-fails 'fail no-relay' "$(judge_relay)"
+  st hangup-passes pass "$(judge_hangup)"
+  AF=$(swapl "$_af0" 'hup' '')
+  st hangup-missing-fails 'fail no-hup' "$(judge_hangup)"
+  AF=$_af0 HF=$(swapl "$_hf0" 'master-closed' '')
+  st hangup-before-close-fails 'fail hup-before-close' "$(judge_hangup)"
+  HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V=''
 }
 
-# sample_rehearsal: a good set of facts of the rehearsal in HF, WF and SF, and
-# in _hf0, _wf0 and _sf0 to go back to.
+# sample_rehearsal: a good set of facts of the rehearsal in HF, WF, SF, AF, IN,
+# TR and MF, and in _hf0 and the like to go back to. A carriage return is made
+# here, never written in this file.
 sample_rehearsal() {
+  _cr=$(printf '\r')
+  NONCE=0a1b
   SF="slave /dev/pts/3${NL}hp-start 0${NL}wp-start 0${NL}ready ok${NL}sent yes"
-  HF="uid 990${NL}gid 990${NL}stdin socket:[1234]${NL}stdin-flags 02${NL}stat session=1 ttynr=0 tpgid=0${NL}handoff bytes=33 version=1 fds=1 master=yes flags=0104002"
+  HF="uid 990${NL}gid 990${NL}stdin socket:[1234]${NL}stdin-flags 02${NL}stat session=1 ttynr=0 tpgid=0${NL}handoff bytes=33 version=1 fds=1 master=yes flags=0104002${NL}listen 1:2${NL}sock 660 990 991${NL}accept yes${NL}peer-cgroup 100 0::/system.slice/x.service${NL}peer-pidfd yes${NL}peer uid=991 gid=991 pid=100${NL}report ok${NL}gate-eof yes${NL}master-closed"
   WF="uid 991${NL}gid 991${NL}groups 991${NL}stdio 0 tty=yes name=/dev/pts/3 flags=0100002${NL}stdio 1 tty=yes name=/dev/pts/3 flags=0100002${NL}stdio 2 tty=yes name=/dev/pts/3 flags=0100002${NL}stat session=2 ttynr=0 tpgid=0${NL}ctty-at-start no${NL}gave-up none"
-  _sf0=$SF _hf0=$HF _wf0=$WF
+  AF="sctty ok${NL}stat session=7 ttynr=$(ttynr_of 3) tpgid=7${NL}hup"
+  IN="inside tty=yes${NL}inside release=release $NONCE"
+  MF="hook-stat 2750 990 991${NL}peer-ns net=net:[4] user=user:[5]${NL}starter-ns net=net:[1] user=user:[2]${NL}wp-cgroup /system.slice/x.service"
+  TR="unitproof:w ready$_cr${NL}unitproof:h in-$NONCE$_cr${NL}unitproof:w got unitproof:h in-$NONCE$_cr"
+  _sf0=$SF _hf0=$HF _wf0=$WF _af0=$AF _mf0=$MF _tr0=$TR
 }
 
 do_selftest() {
