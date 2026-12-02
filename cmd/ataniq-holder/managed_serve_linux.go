@@ -270,6 +270,9 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	// From here the holder makes no socket and starts nothing.
 	serveEnded := make(chan struct{})
 	go func() { srv.Serve(); close(serveEnded) }()
+	if d.managed.openWait != nil {
+		d.managed.openWait(serveEnded)
+	}
 	stop := watchStops(sigc)
 	defer stop.end()
 

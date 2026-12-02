@@ -1454,9 +1454,8 @@ func managedServeCases(t *testing.T) {
 	// started and before the open select (here in the filter, the last step
 	// before the service serves), so the service, which ends with the
 	// session, and the session may both be done there. The end is the
-	// terminal's. Without a seam the case cannot make both ready at the
-	// select every time, so it guards the fix and proves the tie only by
-	// chance.
+	// terminal's. The openWait seam waits for the service's end, so both are
+	// ready at the select every run.
 	t.Run("OpenTerminalEndIsNotServiceEnded", func(t *testing.T) {
 		f := newMFix(t)
 		if f.underTag(f.lineArgs()...) {
@@ -1473,6 +1472,8 @@ func managedServeCases(t *testing.T) {
 				<-r.config().Session.Done()
 				return nil
 			}
+			// Both channels are ready at the open select, every run.
+			d.managed.openWait = func(ended <-chan struct{}) { <-ended }
 		}
 		r.begin()
 		r.handoff()
