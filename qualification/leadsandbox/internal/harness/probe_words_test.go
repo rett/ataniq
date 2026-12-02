@@ -102,7 +102,14 @@ func TestPlanUsesTheOptionWordsTheProbeParses(t *testing.T) {
 	}
 	// The probe documents exactly the options the plan names, each with the
 	// operands the plan writes.
-	documented := optionWords(passFDs)
+	// One documented option is not the plan's: --connect belongs to the
+	// managed starter, which writes the pass-through step's words itself.
+	var documented []string
+	for _, w := range optionWords(passFDs) {
+		if w != "--connect" {
+			documented = append(documented, w)
+		}
+	}
 	named := []string{plan.PassFDsRead, plan.PassFDsWrite, plan.PassFDsWalkDir, plan.PassFDsWalkFile}
 	if strings.Join(documented, " ") != strings.Join(named, " ") {
 		t.Errorf("the probe documents the options %q for its pass-through mode, the plan names %q", documented, named)
