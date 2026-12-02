@@ -11,12 +11,24 @@ them up to date. It has two files:
   his sudo rule there: it checks the machine, installs the binaries, rewrites
   the pins and restarts the dev units that were already running.
 
+The kit also installs the release `ataniq-seat`, built from the deployed
+commit by the static recipe of `deploy/authority-host/DEPLOY.md`
+(`CGO_ENABLED=0`, `-trimpath`, no tag), into the dev executable folder
+beside the other seven, so that the dev seat runs from the deployed commit
+and a deploy never leaves it on an older build than the daemon whose gate it
+talks to. The seat is pinned in the launcher's digests with the others and
+is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
+`ataniq-dev-seat.service`, only when that unit is already running.
+
 What the kit does not do: it deploys no witness (the dev witness waits for
-its own row), no seat and no console. It creates, enables or starts no unit:
-a stopped unit stays stopped. It never installs a first waiver, never changes
-a member of the waiver but the six hashes of `builds` and its epoch, and
-never touches the production pins file. It never runs on a host that shows a
-production marker, and every start still needs the seat decision.
+its own row) and no console. It configures nothing of the seat: no unit
+file, account, origin, gate entry, pin, decision-guard folder or TLS front;
+that is the dev seat's own setup. It runs no executable it installs. It
+creates, enables or starts no unit: a stopped unit stays stopped. It never
+installs a first waiver, never changes a member of the waiver but the six
+hashes of `builds` and its epoch, and never touches the production pins file.
+It never runs on a host that shows a production marker, and every start still
+needs the seat decision.
 
 ## Who runs what
 
@@ -66,7 +78,9 @@ As root, on the scratch machine only:
    helper's hash against its own checkout's on every run. It compares it with
    the working tree's `deploy-root.sh`, not with the copy in `REV`: a
    `--rev` whose helper differs from the checkout's still deploys when the
-   installed helper matches the working tree's.
+   installed helper matches the working tree's. A change to the helper, such
+   as the seat's, needs this reinstall before the next deploy: a new
+   `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
 
 ## After each deploy
 
@@ -75,8 +89,9 @@ the same run, after it installs the binaries and before any restart, the
 helper rewrites:
 
 - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the
-  seven installed hashes (the lines `sha256sum` prints, in the kit's order);
-- only the six hashes of `builds` of the dev waiver,
+  eight installed hashes (the lines `sha256sum` prints, in the kit's order,
+  the seat's last);
+- only the six hashes of `builds` of the dev waiver (the seat is not one),
   `/etc/ataniq-devlaunch/waiver.json`, and its `activation_epoch`, raised by
   exactly one, so that the launcher's rollback rule (the same epoch with a new
   digest is refused) accepts the new waiver after an earlier start. It does
@@ -117,16 +132,20 @@ deploy.sh --self-test
 
 `--run HOST` builds `REV` (default `HEAD`, resolved in this checkout) in a
 temporary tree made by `git archive`: `make devlaunch-build`,
-`make desk-build`, `make qualification-leadsandbox-build` and the untagged
-hook (canary-build's hook line without its tag, into `build/hook/`). It does
-no git write. It refuses before any copy when the preflight fails: the helper
+`make desk-build`, `make qualification-leadsandbox-build`, the untagged
+hook (canary-build's hook line without its tag, into `build/hook/`) and the
+release seat (the static recipe of `DEPLOY.md`, `CGO_ENABLED=0 sh
+scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
+write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. It judges each executable's build
 information (the four dev ones carry exactly the dev launch tag, the three
-shared ones no tag), copies the seven executables and their manifest into
-the lead's stage folder `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the
-helper's `install`, judges its reply (the smoke check), empties the stage and
-prints the commit, `HOST`, the seven hashes and what is now pinned.
+shared ones no tag, the seat no tag, `CGO_ENABLED=0` and `-trimpath`), copies
+the eight executables and their manifest into the lead's stage folder
+`~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
+judges its reply (the smoke check), empties the stage and prints the commit,
+`HOST`, the eight hashes and what is now pinned. A seat that is tagged,
+dynamic or built without `-trimpath` is refused `build-info ataniq-seat`.
 
 `--dry` prints every step of `--run` with its exact command and runs nothing
 (but `id -u`, which every mode runs first to refuse root). `--self-test`
@@ -156,12 +175,12 @@ One item per line, exactly:
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
 - `check: ok`;
-- `installed NAME HEX`: seven lines, in order;
+- `installed NAME HEX`: eight lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
-- `unit UNIT BEFORE AFTER ACTION`: three lines, the home, the launcher and
-  the daemon; ACTION is `restarted`, `would-restart` (self-test only),
-  `not-active` or `not-installed`;
+- `unit UNIT BEFORE AFTER ACTION`: four lines, the home, the launcher, the
+  daemon and the seat (`ataniq-dev-seat.service`); ACTION is `restarted`,
+  `would-restart` (self-test only), `not-active` or `not-installed`;
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
@@ -178,7 +197,8 @@ The helper's refusal codes:
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
 - `stage`: the stage or a staged file is not as it must be;
-- `manifest`: the manifest is not the seven lines `HEX  NAME`;
+- `manifest`: the manifest is not the eight lines `HEX  NAME` (a stage and
+  manifest of an older kit's seven are refused too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
 - `waiver`: `set-builds` failed, timed out or printed nothing, its output
   changed more than it may (`waiver changed`), or the epoch is the largest

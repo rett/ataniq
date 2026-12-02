@@ -26,30 +26,35 @@
 # link, not the expected owner's or writable by group or others.
 #
 # install runs check again, then takes the stage (the lead's
-# HOME/STAGE folder: the manifest and exactly the seven executables), copies
+# HOME/STAGE folder: the manifest and exactly the eight executables), copies
 # each executable into a temporary file in the dev executable folder, checks
 # its hash against the manifest and its build information (a dev executable
-# carries exactly the dev tag, a shared one no tag), and prepares, still before
-# any rename, the two pins of the owner's rulings of 2026-12-01: the launcher's
-# digests file (the manifest's seven lines) and, when the owner installed a dev
-# waiver, the waiver with only the six hashes of its builds member replaced and
-# its activation_epoch raised by exactly one. The waiver goes through the
+# carries exactly the dev tag, a shared one no tag, the release ataniq-seat no
+# tag, CGO_ENABLED=0 and -trimpath), and prepares, still before any rename, the
+# two pins of the owner's rulings of 2026-12-01: the launcher's digests file
+# (the manifest's eight lines, the seat's among them) and, when the owner
+# installed a dev waiver, the waiver with only the six hashes of its builds
+# member replaced and its activation_epoch raised by exactly one. The waiver goes through the
 # freshly copied daemon's set-builds command, run as the lead's own user
 # (never as root), and its output is checked here, byte for byte, before it is
-# used. Then it renames everything into place, restarts the dev service units
-# that were already running (try-restart only: a stopped unit stays stopped),
-# and looks for the launcher's start line in its journal. It never installs a
-# first waiver, never changes another member of the waiver, never names the
-# production pins file, and starts, enables or creates no unit. Every start
-# still needs the seat decision.
+# used. The seat is not a party of the waiver: its hash is never an argument of
+# set-builds and never in the waiver. Then it renames everything into place,
+# restarts the dev service units that were already running, the dev seat's
+# among them (try-restart only: a stopped unit stays stopped), and looks for
+# the launcher's start line in its journal. It never installs a first waiver,
+# never changes another member of the waiver, never names the production pins
+# file, configures nothing of the seat (no unit file, account, origin, gate
+# entry, pin, decision-guard folder or TLS front), runs no executable it
+# installs, and starts, enables or creates no unit. Every start still needs the
+# seat decision.
 #
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
 #   check: ok
-#   installed NAME HEX          seven lines, in order
+#   installed NAME HEX          eight lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
-#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon; ACTION is
+#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat; ACTION is
 #                               restarted, would-restart (self-test only),
 #                               not-active or not-installed
 #   startline UNIT ok|missing|not-restarted
@@ -89,6 +94,8 @@ L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
 K_STAGE=.cache/ataniq-devlaunch/stage # kit
+K_SEAT_EXE=ataniq-seat # kit
+K_SEAT_UNIT=ataniq-dev-seat.service # kit
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -103,12 +110,12 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The seven executables, in the order of every list and output line: the four
-# dev ones, then the three every build shares.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE"
+# The eight executables, in the order of every list and output line: the four
+# dev ones, the three every build shares, then the release seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $K_SEAT_EXE"
 DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE"
 # The units, in the order of the restarts.
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT"
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
 # The keys of the waiver's builds member, in their canonical order. The two
 # shared executables keep their names there; the other four are the release
 # names of the dev executables.
@@ -168,14 +175,25 @@ fi
 
 # --- the judgments ------------------------------------------------------------
 
-# judge_build dev|shared: the build information of the file on standard input.
-# A tags line is a line, as grep -a splits the file, that starts with
+# judge_build dev|shared|seat: the build information of the file on standard
+# input. A line is a line as grep -a splits the file. A tags line starts with
 # "build", a tab and "-tags=". A dev executable needs at least one, and each is
-# exactly the dev tag; a shared one has none. Prints ok or bad.
+# exactly the dev tag; a shared one has none. The seat has none and is built as
+# DEPLOY.md's release recipe says: at least one line is exactly "build", a tab
+# and "CGO_ENABLED=0", no other line starts "build", a tab and "CGO_ENABLED=",
+# and at least one line is exactly "build", a tab and "-trimpath=true". Prints
+# ok or bad.
 judge_build() {
-  grep -a -- "^build$TAB-tags=" | awk -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
-    { n++; if ($0 != want) bad = 1 }
-    END { if (kind == "dev") ok = (n > 0 && !bad); else ok = (n == 0); print (ok ? "ok" : "bad") }'
+  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v cg="build${TAB}CGO_ENABLED=" -v tp="build$TAB-trimpath=true" -v kind="$1" '
+    index($0, tag) == 1 { n++; if ($0 != want) bad = 1; next }
+    index($0, cg) == 1 { if ($0 == cg "0") cgo0 = 1; else cgobad = 1; next }
+    $0 == tp { trim = 1 }
+    END {
+      if (kind == "dev") ok = (n > 0 && !bad)
+      else if (kind == "seat") ok = (n == 0 && cgo0 && !cgobad && trim)
+      else ok = (n == 0)
+      print (ok ? "ok" : "bad")
+    }'
 }
 
 # The check of the rewritten waiver: one awk program over OLD (standard input,
@@ -347,7 +365,7 @@ do_install() {
   fi
   _want=$(printf '%s\n' MANIFEST $EXES | sort)
   _got=$(ls -A -q . | sort)
-  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the seven executables"
+  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the eight executables"
   for _n in MANIFEST $EXES; do
     _cap=$STAGE_MAX
     [ "$_n" != MANIFEST ] || _cap=$MANIFEST_MAX
@@ -365,14 +383,14 @@ do_install() {
       if (NR > n || length($0) != 66 + length(want[NR]) || h ~ /[^0-9a-f]/ || substr($0, 65, 2) != "  " || substr($0, 67) != want[NR]) bad = 1
       out = out (NR > 1 ? " " : "") h }
     END { if (NR != n || bad) print "bad"; else print out }')
-  [ "$HASHES" != bad ] || refuse manifest "not the seven lines HEX  NAME of the executables, in order"
+  [ "$HASHES" != bad ] || refuse manifest "not the eight lines HEX  NAME of the executables, in order"
   _rebuilt='' _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
     _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
     _rebuilt="$_rebuilt$_h  $_n$NL"
   done
-  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the seven lines"
+  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the eight lines"
 
   # The executables, each into a temporary file of the dev folder.
   _i=0
@@ -387,6 +405,7 @@ do_install() {
     [ "${_c%% *}" = "$_h" ] || refuse stage "$_n does not have the manifest's hash"
     _k=shared
     case " $DEV_EXES " in *" $_n "*) _k=dev ;; esac
+    [ "$_n" != "$K_SEAT_EXE" ] || _k=seat
     [ "$(judge_build "$_k" < "$_t")" = ok ] || refuse build-info "$_n"
     chmod 0755 "$_t" || refuse stage "cannot set the mode of $_n"
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$_t" || refuse stage "cannot set the owner of $_n"; fi
@@ -537,7 +556,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 
 # st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
 # (with noconf, the executable folder alone), and a stage NAME/stage with the
-# seven executables and their manifest. The daemon is a script that prints
+# eight executables and their manifest. The daemon is a script that prints
 # NAME/out; its tags line comes after its exit.
 st_tree() {
   _r=$STDIR/$1/root _s=$STDIR/$1/stage
@@ -549,6 +568,7 @@ st_tree() {
       *" $_n "*) _tags="build$TAB-tags=$K_DEV_TAG" ;;
       *) _tags="build$TAB-trimpath=true" ;;
     esac
+    [ "$_n" != "$K_SEAT_EXE" ] || _tags="build${TAB}CGO_ENABLED=0${NL}build$TAB-trimpath=true"
     if [ "$_n" = "$L_DAEMON_EXE" ]; then
       printf '#!/bin/sh\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/out" "$_tags" > "$_s/$_n"
     else
@@ -596,7 +616,7 @@ st_untouched() {
 
 self_test_all() {
   STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
-  printf '%s loaded active\n' "$L_HOME_UNIT" "$L_LAUNCHER_UNIT" "$L_DAEMON_UNIT" > "$STDIR/units"
+  printf '%s loaded active\n' "$L_HOME_UNIT" "$L_LAUNCHER_UNIT" "$L_DAEMON_UNIT" "$K_SEAT_UNIT" > "$STDIR/units"
   printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
 
   st_tree clean
@@ -627,10 +647,15 @@ self_test_all() {
   st_old 3 > "$STDIR/ok/root$L_WAIVER"
   st_new ok 4 > "$STDIR/ok/out"
   st_run ok install
+  _sh=$(st_hash ok "$K_SEAT_EXE")
   { [ "$RC" = 0 ] && st_has 'pin digests written' && st_has 'pin waiver written' && st_has 'install: ok' &&
     [ "$(sha256sum < "$STDIR/ok/root$L_WAIVER")" = "$(sha256sum < "$STDIR/ok/out")" ] &&
-    [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ]; } || st_fail "an install: $OUT"
-  st_ok 'an install passes and pins the digests and the waiver'
+    [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ] &&
+    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 8 ] &&
+    [ "$(tail -n 1 -- "$STDIR/ok/root$L_DIGESTS")" = "$_sh  $K_SEAT_EXE" ] &&
+    ! grep -q -- "$_sh" "$STDIR/ok/root$L_WAIVER" &&
+    st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
+  st_ok 'an install passes and pins the digests (eight lines, the seat last) and the waiver (no seat)'
 
   st_tree nowaiver
   st_run nowaiver install
@@ -684,6 +709,38 @@ self_test_all() {
   st_run untagged install
   { [ "$RC" = 2 ] && st_has "refused: build-info $L_HOLDER_EXE" && st_untouched untagged; } || st_fail "an untagged dev file: $OUT"
   st_ok 'an untagged dev file refuses'
+
+  st_tree dynseat
+  printf 'sample\nbuild\t-trimpath=true\n' > "$STDIR/dynseat/stage/$K_SEAT_EXE"
+  st_manifest dynseat
+  st_old 3 > "$STDIR/dynseat/root$L_WAIVER"
+  st_old 3 > "$STDIR/dynseat/old"
+  st_run dynseat install
+  { [ "$RC" = 2 ] && st_has "refused: build-info $K_SEAT_EXE" && st_untouched dynseat; } || st_fail "a dynamic seat: $OUT"
+  st_ok 'a dynamic seat refuses, nothing renamed'
+
+  st_tree tagseat
+  printf 'sample\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\nbuild\t-tags=%s\n' "$K_DEV_TAG" > "$STDIR/tagseat/stage/$K_SEAT_EXE"
+  st_manifest tagseat
+  st_old 3 > "$STDIR/tagseat/root$L_WAIVER"
+  st_old 3 > "$STDIR/tagseat/old"
+  st_run tagseat install
+  { [ "$RC" = 2 ] && st_has "refused: build-info $K_SEAT_EXE" && st_untouched tagseat; } || st_fail "a tagged seat: $OUT"
+  st_ok 'a tagged seat refuses, nothing renamed'
+
+  st_tree noseat
+  rm -f -- "$STDIR/noseat/stage/$K_SEAT_EXE"
+  : > "$STDIR/noseat/stage/MANIFEST"
+  for _n in $EXES; do
+    [ "$_n" != "$K_SEAT_EXE" ] || continue
+    _h=$(sha256sum < "$STDIR/noseat/stage/$_n")
+    printf '%s  %s\n' "${_h%% *}" "$_n" >> "$STDIR/noseat/stage/MANIFEST"
+  done
+  st_old 3 > "$STDIR/noseat/root$L_WAIVER"
+  st_old 3 > "$STDIR/noseat/old"
+  st_run noseat install
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eight executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
+  st_ok 'a stage of the seven executables without the seat refuses, nothing renamed'
 
   st_tree link
   mv -- "$STDIR/link/stage/$L_HOOK_EXE" "$STDIR/link/hook"
