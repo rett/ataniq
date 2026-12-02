@@ -133,7 +133,8 @@ SHOWPROPS=LoadState,ActiveState,SubState,Result,ConditionResult,InvocationID,Tra
 # The values of a run. --dry and --self-test print the names in capitals.
 DRY=1 RUNID=RUNID RUN=RUN LOG=/dev/null
 HG=HOLDER-GROUP WG=WORKLOAD-GROUP WUID=WORKLOAD-UID WGID=WORKLOAD-GID
-START_RC=0 START_OUT='' SHOW='' JOBS='' WHY='' REPORTED='' FAILS=0
+LASTLOADED=''
+START_RC=0 START_OUT='' SHOW='' JOBS='' WHY='' REPORTED='' FAILS=0 SIG_RC=2 HUID=HOLDER-UID
 
 say() { printf '%s\n' "$@"; }
 usage() {
@@ -457,8 +458,8 @@ obs_val() {
 # finish CASE CRITERION CMD...: the case's verdict: a reason already given
 # fails it; else CMD (a judgment) prints "pass DETAIL" or "fail REASON".
 finish() {
-  _fc=$1
-  if [ "$DRY" = 1 ]; then say "    judge $_fc: $2"; WHY=''; return 0; fi
+  _fc=$1 _fcr=$2
+  if [ "$DRY" = 1 ]; then say "    judge $_fc: $_fcr"; WHY=''; return 0; fi
   shift 2
   if [ -n "$WHY" ]; then _fv="fail $WHY"; else _fv=$("$@"); fi
   WHY=''
@@ -469,11 +470,15 @@ finish() {
   esac
   REPORTED="$REPORTED $_fc:$_fo"
   [ "$_fo" = pass ] || FAILS=$((FAILS + 1))
-  rep "case $_fc $_fo${_fd# }"
+  rep "case $_fc $_fo${_fd:+ ${_fd# }}"
+  evid "$_fc" "verdict: $_fo${_fd:+ ${_fd# }} (criterion: $_fcr)"
 }
 
 # unit_show UNIT, unit_jobs UNIT: the manager's answer into SHOW, JOBS.
-unit_show() { SHOW=$(systemctl show --property="$SHOWPROPS" -- "$1" 2>&1); }
+unit_show() {
+  SHOW=$(systemctl show --property="$SHOWPROPS" -- "$1" 2>&1)
+  case $SHOW in *LoadState=loaded*) LASTLOADED=$SHOW ;; esac
+}
 unit_jobs() { JOBS=$(systemctl list-jobs --no-legend --plain -- "$1" 2>&1); }
 # snap CASE UNIT: SHOW and the evidence.
 snap() {
@@ -484,6 +489,14 @@ snap() {
 # The predicates of the waits.
 is_state() { unit_show "$1"; [ "$(field ActiveState)" = "$2" ]; }
 is_off() { unit_show "$1"; [ "$(judge_gone)" = yes ]; }
+# pair_off UNIT OTHER: UNIT is off; OTHER's show is read first, so its last
+# loaded answer is kept (result_of_last).
+pair_off() { unit_show "$2"; is_off "$1"; }
+result_of_last() {
+  SHOW=$LASTLOADED
+  _rl=$(field Result)
+  say "${_rl:-none}"
+}
 job_is() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = "$2" ]; }
 job_over() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = none ] && is_off "$1"; }
 has_line() { grep -Eq -- "$2" "$1" 2>/dev/null; }
@@ -581,6 +594,7 @@ start_unit() {
     say "    run: $(start_argv print "$@")"
     return 0
   fi
+  SIG_RC=1
   printf '%s\n' "$_su" >>"$RUN/units"
   START_OUT=$(start_argv run "$@" 2>&1)
   START_RC=$?
@@ -758,10 +772,11 @@ case_bindsto_holder_ends_workload() {
   launch bound "$_c" workload w "$_h" '' sleepy
   started
   await "$_w is active" "$WAIT_MAX" is_state "$_w" active && _was=yes
-  await "$_h has ended" "$HOLDER_END_MAX" is_off "$_h" || bad holder-did-not-end
+  LASTLOADED=''
+  await "$_h has ended" "$HOLDER_END_MAX" pair_off "$_h" "$_w" || bad holder-did-not-end
   await "$_w has ended" "$WAIT_MAX" is_off "$_w"
-  snap "$_c" "$_w"
-  obs_val bindsto-ends WORKLOAD-RESULT field Result
+  evid "$_c" "$LASTLOADED"
+  obs_val bindsto-ends WORKLOAD-RESULT result_of_last
   finish "$_c" "the workload was active, is not active now, and each unit ran once" \
     judge_holder_end "$_was" "$(active_of "$_w")" "$(marks_of "$_h" h)" "$(marks_of "$_w" w)"
 }
@@ -889,7 +904,7 @@ do_selftest() {
   fi
   sample_names
   say "planned: $PLANNED"
-  run_cases
+  plan_all
   selftest_judgments
   if [ "$ST_FAIL" != 0 ]; then say "self-test: FAILED $ST_FAIL of $ST_N cases"; return 1; fi
   say "self-test: ok, $ST_N cases"
@@ -898,15 +913,172 @@ do_selftest() {
 do_dry() {
   sample_names
   say "unitproof: dry run RUNID: nothing is started, no program runs and no file is read or written"
-  run_cases
+  plan_all
   say "" "planned: $PLANNED"
+}
+
+
+# --- the run: the refusals, the folders, the observations, the clean-up ---
+
+# check_probe: the installed dev probe is a regular file, root's, and not
+# writable by group or others.
+check_probe() {
+  _ps=$(stat -c '%F %u %a' -- "$L_PROBE" 2>&1) || refuse probe "cannot stat $L_PROBE"
+  case $_ps in "regular file 0 "*) ;; *) refuse probe "$L_PROBE is not a regular file of root's ($_ps)" ;; esac
+  [ $((0${_ps##* } & 022)) -eq 0 ] || refuse probe "$L_PROBE is writable by group or others"
+}
+# check_accounts: the two accounts, judged by judge_accounts; sets the ids and
+# the primary group names.
+check_accounts() {
+  _hl=$(getent passwd "$HU" 2>/dev/null) || _hl=''
+  _wl=$(getent passwd "$WU" 2>/dev/null) || _wl=''
+  HUID=$(printf '%s\n' "$_hl" | cut -d: -f3) _hgid=$(printf '%s\n' "$_hl" | cut -d: -f4)
+  WUID=$(printf '%s\n' "$_wl" | cut -d: -f3) WGID=$(printf '%s\n' "$_wl" | cut -d: -f4)
+  _gl=$(getent group "$WGID" 2>/dev/null) || _gl=''
+  _hgl=$(getent group "$_hgid" 2>/dev/null) || _hgl=''
+  _v=$(judge_accounts "$HU" "$WU" "$_hl" "$_wl" "$_gl" "${SUDO_UID:-}")
+  [ "$_v" = ok ] || refuse account "$_v"
+  [ -n "$_gl" ] || refuse account "$WU no-group"
+  [ -n "$_hgl" ] || refuse account "$HU no-group"
+  WG=$(printf '%s\n' "$_gl" | cut -d: -f1) HG=$(printf '%s\n' "$_hgl" | cut -d: -f1)
+}
+# check_units: no proof unit and no managed unit is loaded.
+check_units() {
+  _l=$(systemctl list-units --all --plain --no-legend "$K_PREFIX-*" 2>/dev/null)
+  [ "$(judge_units "$_l")" = ok ] || refuse busy "a unit named $K_PREFIX-* is loaded"
+  _l=$(systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*" 2>/dev/null)
+  [ "$(judge_units "$_l")" = ok ] || refuse managed-units-loaded "a managed unit is loaded: the proof runs where no managed launch is open"
+}
+
+# preflight_plan: what --run refuses, in its order, for --dry.
+preflight_plan() {
+  say "step preflight: refuse, before any unit or file is made, unless:" \
+    "    the user is root (PATH is fixed to /usr/sbin:/usr/bin:/sbin:/bin)" \
+    "    every tool is present: $TOOLS" \
+    "    the installed probe $L_PROBE is a regular file of root's, not writable by group or others" \
+    "    no production marker is found (the list of CheckHost) and $L_CONFIG exists" \
+    "    the two accounts are judged: they exist, are not root or the invoking user, differ by name, uid and primary group, and the holder is not in the workload's group" \
+    "    $(cmdline systemctl list-units --all --plain --no-legend "$K_PREFIX-*") and $(cmdline systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*") list no unit" \
+    "    the results folder does not exist yet"
+}
+
+# prepare_run: the run folder and the results folder.
+prepare_run() {
+  if [ "$DRY" = 1 ]; then
+    say "" "step folders: make the run folder and the results folder" \
+      "    run: $(cmdline mktemp -d /run/ataniq-unitproof.XXXXXX)    (RUN)" \
+      "    run: chmod 0711 RUN" \
+      "    run: mkdir RUN/go RUN/marks-h RUN/marks-w    (go: root 0700, the go-files; marks-h: the holder account; marks-w: the workload account)" \
+      "    write: RUN/units (empty): the names this run starts, one per line" \
+      "    run: mkdir -p RESULTS    (default /root/devlaunch-unitproof/RUNID, root 0700, kept)"
+    return 0
+  fi
+  RUN=$(mktemp -d /run/ataniq-unitproof.XXXXXX) || refuse run-folder "cannot make the run folder"
+  trap on_exit EXIT
+  trap 'trap - EXIT; cleanup; exit "$SIG_RC"' HUP INT TERM
+  { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" && chmod 0700 "$RUN/go" &&
+    chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units"; } || failed "cannot make the run folder"
+  mkdir -p -- "$RESULTS" || failed "cannot make the results folder"
+  LOG=$RESULTS/commands.log
+}
+failed() { say "failed: $*"; exit 1; }
+on_exit() { _x=$?; trap - EXIT; cleanup; exit "$_x"; }
+
+# save_marks: the marks and facts of the run, into the results folder.
+save_marks() {
+  for _d in marks-h marks-w; do
+    for _f in $(ls -A -- "$RUN/$_d" 2>/dev/null); do cp -- "$RUN/$_d/$_f" "$RESULTS/$_d.$_f" 2>/dev/null; done
+  done
+}
+# cleanup: stops each name of RUN/units that is still loaded, resets it, and
+# removes the run folder; the results folder is kept.
+cleanup() {
+  if [ "$DRY" = 1 ]; then
+    say "" "step cleanup: stop and remove what this run made, on exit and on a hangup, interrupt or terminate" \
+      "    run: $(cmdline systemctl stop -- NAME)    (each name of $RUN/units that is still loaded)" \
+      "    run: $(cmdline systemctl reset-failed -- NAME)    (the same names)" \
+      "    run: rm -rf -- $RUN    (the run folder, its hook folder and socket included; the results folder is kept)"
+    return 0
+  fi
+  [ -n "$RUN" ] && [ -d "$RUN" ] || return 0
+  _bad='' _loaded=''
+  if [ -f "$RUN/units" ]; then
+    while IFS= read -r _n; do
+      [ -n "$_n" ] || continue
+      case " $_loaded " in *" $_n "*) continue ;; esac
+      case $(systemctl show --property=LoadState --value -- "$_n" 2>/dev/null) in not-found | '') ;; *) _loaded="$_loaded $_n" ;; esac
+    done <"$RUN/units"
+    for _n in $_loaded; do systemctl stop -- "$_n" </dev/null >>"$LOG" 2>&1 || _bad="$_bad stop:$_n"; done
+    for _n in $_loaded; do systemctl reset-failed -- "$_n" </dev/null >>"$LOG" 2>&1; done
+  fi
+  save_marks
+  rm -rf -- "$RUN" 2>>"$LOG"
+  [ ! -e "$RUN" ] || _bad="$_bad $RUN"
+  if [ -z "$_bad" ]; then rep "cleanup: ok"; else rep "cleanup: could not remove:$_bad"; fi
+  RUN=''
+}
+
+# observe_host: what the host is.
+observe_host() {
+  if [ "$DRY" = 1 ]; then
+    say "" "step observe: the host, as observed lines" \
+      "    observe systemd: the first line of systemctl --version" \
+      "    observe kernel: /proc/sys/kernel/osrelease" \
+      "    observe sysctl NAME VALUE: kernel.yama.ptrace_scope, kernel.unprivileged_userns_clone, kernel.apparmor_restrict_unprivileged_userns, user.max_user_namespaces (absent when not there)" \
+      "    observe version TOOL LINE: $VERSIONED, each with --version, first line" \
+      "    observe probe SHA256: sha256sum of $L_PROBE"
+    return 0
+  fi
+  _o=$(systemctl --version 2>&1 | head -n 1)
+  rep "observe systemd $_o"
+  read -r _o </proc/sys/kernel/osrelease
+  rep "observe kernel $_o"
+  for _k in kernel.yama.ptrace_scope kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces; do
+    _p=/proc/sys/$(printf '%s' "$_k" | tr . /)
+    _v=absent
+    [ ! -r "$_p" ] || read -r _v <"$_p"
+    rep "observe sysctl $_k $_v"
+  done
+  for _t in $VERSIONED; do
+    _o=$("$_t" --version 2>&1 | head -n 1)
+    rep "observe version $_t $_o"
+  done
+  _o=$(sha256sum -- "$L_PROBE")
+  rep "observe probe ${_o%% *}"
+}
+
+# plan_all: every step of a run, in order: what --dry prints, and what --run
+# does (with DRY=0).
+plan_all() {
+  preflight_plan
+  prepare_run
+  observe_host
+  run_cases
+  cleanup
 }
 
 do_run() {
   PATH=/usr/sbin:/usr/bin:/sbin:/bin
   export PATH
   [ "$(id -u)" = 0 ] || refuse not-root "--run is the lead's to run, as root, on the scratch machine only; any other agent runs only --dry or --self-test"
-  refuse not-ready "this run has no steps yet"
+  RUNID=$(date -u +%Y%m%d%H%M%S) DRY=0
+  RESULTS=${RESULTS:-/root/devlaunch-unitproof/$RUNID}
+  for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || refuse missing "$_t"; done
+  check_probe
+  ROOT=''
+  check_host
+  check_accounts
+  check_units
+  [ ! -e "$RESULTS" ] && [ ! -L "$RESULTS" ] || refuse results-exists "$RESULTS"
+  prepare_run
+  rep "unitproof: run $RUNID"
+  observe_host
+  run_cases
+  cleanup
+  _tl=$(judge_tally "$PLANNED" "$REPORTED")
+  _rc=$?
+  rep "$_tl"
+  return "$_rc"
 }
 
 do_step() {

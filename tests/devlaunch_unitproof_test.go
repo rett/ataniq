@@ -853,6 +853,19 @@ func devLaunchUnitProofDryStartsNothing(t *testing.T) {
 		if !strings.Contains(out, "\nplanned: ") {
 			t.Errorf("%q: no planned line", args)
 		}
+		for _, want := range []string{
+			"\nstep preflight: ", "    run: mktemp -d /run/ataniq-unitproof.XXXXXX", "\nstep observe: ", "\nstep cleanup: ",
+			"    run: systemctl stop -- NAME ", "    run: systemctl reset-failed -- NAME ", "    run: rm -rf -- RUN ",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%q: --dry does not print %q", args, want)
+			}
+		}
+		// The names it was given are never printed: a name it cannot know is
+		// a name in capitals.
+		if strings.Contains(out, "holder-user") || strings.Contains(out, "workload-user") {
+			t.Errorf("%q: --dry prints an account name it was given", args)
+		}
 	}
 }
 
