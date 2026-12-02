@@ -1,0 +1,253 @@
+package leaddaemon
+
+import (
+	"errors"
+	"strconv"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/assignment"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homeclient"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadregistry"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
+)
+
+// This file is the planner behind the seam of managed_starter_linux.go
+// (ManagedConfig.Plan): what a start of one managed lead would be, as the
+// start card shows it. It fills the card's start block from three sources
+// and nothing else: the registry (the lead's entry and its current launch),
+// the home's ledger row as the home client last verified it (the head, and
+// whether the home allows a start), and root's managed inputs file of version
+// 2 (the workspace, the profile digest and the four groups of the card).
+//
+// Root's words. The provider, sandbox, egress, definition revision and budget
+// of the card are root's statement in the inputs file, not values this daemon
+// or anyone else checked. The owner accepted that for the dev launch build
+// (ruling O-pk4 (b)): the card shows them bound by the file's digest, which is
+// the definition's digest, so the seat signs the SHA-256 of the exact bytes
+// the planner read. A start of a release build needs the design row
+// pk4-launch-spec (N7 10.1), which builds the provider block from the launch
+// policy's verdict and checks the rest; until then every build but the dev
+// launch build refuses to plan, before it reads anything.
+//
+// The planner reads and writes nothing of its own: it opens no file except
+// through the inputs reader it is given, binds nothing, starts nothing,
+// dials nothing and calls no launcher. It keeps nothing between plans, so two
+// plans over unchanged sources are equal values, which the dev request's
+// decider compares at the decision (plan-changed on any difference).
+
+// The refusals of the planner. The dev build's adapter maps the first
+// three to the request's words of the same names and every other error to
+// plan-invalid; a refusal carries no path, no value of the file and no text
+// of a peer.
+var (
+	// ErrStartFactsUnchecked: this build does not take root's words for a
+	// start card; only the dev launch build does.
+	ErrStartFactsUnchecked = errors.New("leaddaemon: the start facts are root's words, taken only by the dev launch build")
+	// ErrPlanLeadUnknown: no managed lead of this name is known to the
+	// registry and the ledger of this daemon.
+	ErrPlanLeadUnknown = errors.New("leaddaemon: the lead is not known")
+	// ErrPlanLeadRunning: the lead has a launch pending or a dispatch open.
+	ErrPlanLeadRunning = errors.New("leaddaemon: the lead is running")
+	// ErrPlanLaunchGate: the home client or the home's snapshot does not allow
+	// a start now.
+	ErrPlanLaunchGate = errors.New("leaddaemon: the launch gate refuses the start")
+	// ErrPlanInvalid: the sources do not make a plan: the registry moved, or
+	// the inputs file is absent, refused, of version 1 or for another project.
+	ErrPlanInvalid = errors.New("leaddaemon: the start plan is not valid")
+)
+
+// The log codes of the planner (one per refusal; the project and role are
+// logged beside them through SafeText).
+const (
+	planFactsUnchecked   = "start-facts-unchecked"
+	planFactsAbsent      = "start-facts-absent"
+	planLeadUnknown      = "lead-unknown"
+	planLeadRunning      = "lead-running"
+	planLaunchGate       = "launch-gate"
+	planRegistryMoved    = "registry-moved"
+	planRegistryUnread   = "registry-unreadable"
+	planInputsRule       = "inputs-rule"
+	planInputsKey        = "inputs-key"
+	planInputsRole       = "inputs-role"
+	planInputsInvalid    = "inputs-invalid"
+	planInputsUnreadable = "inputs-unreadable"
+
+	// planRoleWord is the one role word of stage 1 (N7 4.1: lead roles only).
+	planRoleWord = "lead"
+)
+
+// planRegistry is what the planner reads of the registry.
+type planRegistry interface {
+	Get(role leadrole.Role) (leadregistry.Entry, error)
+	Dispatches(role leadrole.Role) ([]leadregistry.DispatchEntry, error)
+}
+
+var _ planRegistry = (*leadregistry.Registry)(nil)
+
+// planDirectory is what the planner reads of the directory: one snapshot of
+// the home's ledger and the rows read from it, as the desk's directory reads
+// them. *DirectoryHandler is one.
+type planDirectory interface {
+	snapshot() directoryView
+	readRows(scope DirectoryScope, snap directoryView) ([]clientapi.DirectoryRow, error)
+}
+
+var _ planDirectory = (*DirectoryHandler)(nil)
+
+// startPlanner makes the plan of a start. Every port is a field a test
+// replaces.
+type startPlanner struct {
+	reg          planRegistry
+	startAllowed func(key assignment.Key) error
+	dir          planDirectory
+	// readInputs reads the inputs file of the lead's project through root's
+	// rule: the decoded file and the exact bytes read.
+	readInputs func(role leadrole.Role) (managedprovision.Managed, []byte, error)
+	authority  string
+	logf       func(format string, a ...any)
+	// rootWords says whether this build takes root's words for a start card.
+	rootWords bool
+}
+
+// newManagedPlanner makes the planner of a composition. It reads nothing when
+// it is made. Only the dev launch build, by its build constant, takes root's
+// words; a release start needs the design row pk4-launch-spec.
+func newManagedPlanner(reg planRegistry, startAllowed func(assignment.Key) error, dir planDirectory,
+	readInputs func(leadrole.Role) (managedprovision.Managed, []byte, error), authority string, logf func(string, ...any)) *startPlanner {
+	return &startPlanner{reg: reg, startAllowed: startAllowed, dir: dir, readInputs: readInputs, authority: authority, logf: logf,
+		rootWords: hostlayout.Mode == "devlaunch"}
+}
+
+// rootInputsReader is the production reader of the inputs file: the path of
+// the project's file below the layout's folder, read by root's rule (owner 0,
+// mode 0644 or stricter, no link anywhere).
+func rootInputsReader(dir string) func(leadrole.Role) (managedprovision.Managed, []byte, error) {
+	return func(role leadrole.Role) (managedprovision.Managed, []byte, error) {
+		path, err := managedprovision.PathFor(dir, role)
+		if err != nil {
+			return managedprovision.Managed{}, nil, err
+		}
+		return managedprovision.Read(managedprovision.RootRule(), path)
+	}
+}
+
+// refuse logs the refusal's code and returns err.
+func (p *startPlanner) refuse(project, role, code string, err error) (StartPlan, error) {
+	if p.logf != nil {
+		p.logf("start plan of %s/%s: refused %s", SafeText(project), SafeText(role), code)
+	}
+	return StartPlan{}, err
+}
+
+// plan is ManagedConfig.Plan: the plan of a start of the role of the project.
+// In this order, the first failure answers and nothing after it runs.
+func (p *startPlanner) plan(project, role string) (StartPlan, error) {
+	if !p.rootWords {
+		return p.refuse(project, role, planFactsUnchecked, ErrStartFactsUnchecked)
+	}
+	lead, err := leadrole.Lead(project)
+	if role != planRoleWord || !leadrole.ValidProject(project) || err != nil {
+		return p.refuse(project, role, planLeadUnknown, ErrPlanLeadUnknown)
+	}
+	e, err := p.reg.Get(lead)
+	switch {
+	case errors.Is(err, leadregistry.ErrNoRole) || (err == nil && e.Assignment == nil):
+		return p.refuse(project, role, planLeadUnknown, ErrPlanLeadUnknown)
+	case err != nil:
+		return p.refuse(project, role, planRegistryUnread, ErrPlanInvalid)
+	}
+	key := e.Assignment.Head.Key
+	if key.Home != p.authority || key.Project != project || key.Role != planRoleWord {
+		return p.refuse(project, role, planLeadUnknown, ErrPlanLeadUnknown)
+	}
+	if e.Intent != nil && e.Intent.Outcome == leadregistry.OutcomePending {
+		return p.refuse(project, role, planLeadRunning, ErrPlanLeadRunning)
+	}
+	entries, err := p.reg.Dispatches(lead)
+	if err != nil {
+		return p.refuse(project, role, planRegistryUnread, ErrPlanInvalid)
+	}
+	for _, d := range entries {
+		if d.Open() {
+			return p.refuse(project, role, planLeadRunning, ErrPlanLeadRunning)
+		}
+	}
+	if err := p.startAllowed(key); err != nil {
+		reason := "refused"
+		var he *homeclient.Error
+		if errors.As(err, &he) && directoryWord(he.Reason) {
+			reason = he.Reason
+		}
+		return p.refuse(project, role, planLaunchGate+" "+reason, ErrPlanLaunchGate)
+	}
+	snap := p.dir.snapshot()
+	if !snap.present || snap.stale {
+		return p.refuse(project, role, planLaunchGate+" snapshot", ErrPlanLaunchGate)
+	}
+	rows, err := p.dir.readRows(DirectoryScope{project: ""}, snap)
+	if err != nil {
+		return p.refuse(project, role, planRegistryUnread, ErrPlanInvalid)
+	}
+	var row *clientapi.DirectoryRow
+	for i := range rows {
+		if rows[i].LeadRole == lead.String() {
+			row = &rows[i]
+		}
+	}
+	if row == nil {
+		return p.refuse(project, role, planLeadUnknown, ErrPlanLeadUnknown)
+	}
+	if !sameLaunch(row.Launch, e.Intent) {
+		return p.refuse(project, role, planRegistryMoved, ErrPlanInvalid)
+	}
+	m, raw, err := p.readInputs(lead)
+	switch {
+	case errors.Is(err, managedprovision.ErrRule):
+		return p.refuse(project, role, planInputsRule, ErrPlanInvalid)
+	case errors.Is(err, managedprovision.ErrKey):
+		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
+	case errors.Is(err, managedprovision.ErrRole):
+		return p.refuse(project, role, planInputsRole, ErrPlanInvalid)
+	case errors.Is(err, managedprovision.ErrInvalid):
+		return p.refuse(project, role, planInputsInvalid, ErrPlanInvalid)
+	case err != nil:
+		return p.refuse(project, role, planInputsUnreadable, ErrPlanInvalid)
+	case m.Project != project:
+		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
+	case m.Card == nil:
+		return p.refuse(project, role, planFactsAbsent, ErrPlanInvalid)
+	}
+	c := m.Card
+	start := controlcard.Start{
+		Key:           controlcard.Key{Home: key.Home, Project: key.Project, Role: key.Role},
+		Head:          controlcard.Head{BindingID: row.BindingID, Generation: strconv.FormatUint(row.Generation, 10)},
+		Role:          lead.String(),
+		ProfileDigest: m.ProfileDigest,
+		Definition:    controlcard.Definition{Revision: c.Definition.Revision, SHA256: managedprovision.Digest(raw)},
+		Provider: controlcard.Provider{Name: c.Provider.Name, Build: c.Provider.Build, PermissionMode: c.Provider.PermissionMode,
+			Class: c.Provider.Class, RemoteControlOff: c.Provider.RemoteControlOff, WorkspaceHooksOff: c.Provider.WorkspaceHooksOff,
+			HookSettingsReadOnly: c.Provider.HookSettingsReadOnly},
+		Sandbox:   controlcard.Sandbox{Profile: c.Sandbox.Profile, Revision: c.Sandbox.Revision, Egress: c.Sandbox.Egress, EgressRevision: c.Sandbox.EgressRevision},
+		Workspace: m.Workspace,
+		Budget:    c.Budget,
+	}
+	if in := e.Intent; in != nil {
+		start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(in.Outcome)}
+	}
+	// The launch is the desk's form of the row's, which the starter compares
+	// with the registry's current launch and the window's listing.
+	return StartPlan{Project: project, Role: role, Target: deskcontrol.Target(row.Target), Launch: rowLaunch(*row), Start: start}, nil
+}
+
+// sameLaunch reports whether the directory row's launch is the registry
+// entry's current one: both absent, or the same epoch and intent.
+func sameLaunch(l *clientapi.DirectoryLaunch, in *leadregistry.Intent) bool {
+	if l == nil || in == nil {
+		return l == nil && in == nil
+	}
+	return l.Epoch == in.Epoch && l.Intent == in.ID
+}
