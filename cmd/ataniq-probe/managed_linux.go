@@ -138,20 +138,24 @@ var managedDepsFor = hostManagedDeps
 
 func hostManagedDeps() managedDeps {
 	return managedDeps{
-		setNotDumpable:  func() error { return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) },
-		closeAbove2:     func() error { return hostCloseOnExecAbove2(nil) },
-		readCgroup:      func() (string, error) { return readSmall("/proc/self/cgroup") },
-		readProcs:       func(cg string) (string, error) { return readSmall(cgroupRoot + cg + "/cgroup.procs") },
-		pid:             unix.Getpid,
-		ids:             func() (uint32, uint32) { return uint32(unix.Geteuid()), uint32(unix.Getegid()) },
-		identities:      hostIdentities,
-		dial:            dialStart,
-		peer:            hostPeer,
-		ruleRoot:        "/",
-		ruleOwner:       0,
-		host:            sandboxstart.NewWorkloadHost,
-		runWorkload:     sandboxstart.RunWorkload,
-		prepare:         sandboxstart.PrepareWorkspace,
+		setNotDumpable: func() error { return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0) },
+		closeAbove2:    func() error { return hostCloseOnExecAbove2(nil) },
+		readCgroup:     func() (string, error) { return readSmall("/proc/self/cgroup") },
+		readProcs:      func(cg string) (string, error) { return readSmall(cgroupRoot + cg + "/cgroup.procs") },
+		pid:            unix.Getpid,
+		ids:            func() (uint32, uint32) { return uint32(unix.Geteuid()), uint32(unix.Getegid()) },
+		identities:     hostIdentities,
+		dial:           dialStart,
+		peer:           hostPeer,
+		ruleRoot:       "/",
+		ruleOwner:      0,
+		host:           func() sandboxstart.WorkloadHost { return sandboxstart.NewWorkloadHost() },
+		runWorkload: func(ctx context.Context, cfg sandboxstart.WorkloadConfig) sandboxstart.WorkloadResult {
+			return sandboxstart.RunWorkload(ctx, cfg)
+		},
+		prepare: func(cfg sandboxstart.PrepareConfig) (string, error) {
+			return sandboxstart.PrepareWorkspace(cfg)
+		},
 		startProcess:    hostStartProcess,
 		releaseTerminal: hostReleaseTerminal,
 		childEnv:        func() []string { return []string{} },
