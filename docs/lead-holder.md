@@ -439,9 +439,16 @@ log, makes no socket, opens no session, runs no sandbox start sequence and
 starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
 it reads anything (`managed-tag`).
 
-Not in this version: the state file and event log of a managed holder, the
-delivery of the per-launch secret and the service that needs it, the release
-descriptor and the go, the workload starter's frames, and a dev-local release.
+What comes after `managed-not-ready` is built, and no build reaches it until a
+release exists: the handoff of the per-launch secret and the terminal on the
+launcher's carrier (after a ptrace floor of 2 or more is read, `launch-handoff`
+otherwise), the state file and event log in `state/`, the session over the
+handed terminal, the attach and control service that requires the daemon's
+proof under that secret, and `start.sock` in the hook folder, which accepts
+nothing before the daemon is proven. A failure there is `managed-setup`, and a
+holder stopped before a start ends as `start-refused`. Not in this version: the
+start over `start.sock`, the release descriptor and the go, and a dev-local
+release.
 
 ## Input rules
 

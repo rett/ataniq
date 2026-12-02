@@ -890,6 +890,7 @@ func TestManagedHolder(t *testing.T) {
 	})
 
 	managedReadOnlyCases(t)
+	managedServeCases(t)
 
 	// Two faults report the earlier check's code.
 	t.Run("RefusalOrder", func(t *testing.T) {

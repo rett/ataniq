@@ -2,29 +2,58 @@
 
 package main
 
-// start.sock's link and the start status of the managed holder (N7 2.6 and
-// 2.8): the two halves of sandboxstart's StartLink and HolderStatus that the
-// command implements over the hook port and the service. Nothing makes them
-// yet.
+// What the managed holder does after the release seam (N7 2.6, 5.3, 5.4, 6
+// and 7), which no build reaches: managedRelease is nil in every build, so
+// runManaged ends in managed-not-ready before the handoff. A build that fills
+// the seam gets, after the handoff:
+//
+//   - the setup (managed-setup): the event log and the state file in state/,
+//     the release value (refused managed-not-ready when it is a nil value), the
+//     session over the handed terminal, the attach and control service with
+//     the launch's binding and secret, start.sock in the hook folder, the
+//     canary of assertion 3 and the holder's filter, in that order;
+//   - the open rule: start.sock accepts no connection before the daemon is
+//     proven by an agreement (or by its proof, when proofOpensStart says so).
+//
+// The start over start.sock is not made yet: the holder serves until it is
+// stopped or its terminal ends.
+//
+// The secret is in the handoff's array and the service's private copy, and
+// nowhere else. The holder creates no child and executes nothing.
 
 import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"path"
+	"reflect"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/session"
 	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/startwire"
 )
+
+// managedRelease is the release seam: what a build that can release a
+// managed start gives the start sequence. No file of this command assigns it,
+// so it is nil in every build and runManaged ends in managed-not-ready. The
+// dev build's devlaunch-holder and, after G-12, the signed go fill it.
+var managedRelease func(releaseContext) sandboxstart.Releaser
 
 // proofOpensStart, when set and true for the installed activation record,
 // lets the daemon's verified proof alone open start.sock. No file of this
@@ -32,12 +61,221 @@ import (
 // the dev rule is devlaunch-holder's.
 var proofOpensStart func(activation.Verified) bool
 
+// releaseContext is what the release seam is given to make its value. It
+// carries no secret.
+type releaseContext struct {
+	Record     launchrec.Verified
+	Activation activation.Verified
+	// HostRoot is the managed root, "/" in production.
+	HostRoot string
+	Log      *eventlog.Log
+	// JudgedServed returns once an authenticated status answer carrying the
+	// phase judged was written in full, or with ctx's error.
+	JudgedServed func(context.Context) error
+}
+
 // managedServer is what the holder uses of the attach and control service.
 type managedServer interface {
 	Serve() error
 	Close() error
 	SetStart(holderwire.StartStatus) error
 }
+
+// The terminal's first size, the role lock's name in state/, and the longest
+// the holder serves a refused start.
+const (
+	managedCols      = 80
+	managedRows      = 24
+	managedRoleLock  = "role.lock"
+	refusedServeWait = 30 * time.Second
+)
+
+// managedLaunch is what the checks before the seam found.
+type managedLaunch struct {
+	root     string
+	lay      hostlayout.Layout
+	place    launchPlace
+	act      activation.Verified
+	rec      launchrec.Verified
+	proj     projectLine
+	unit     ownUnit
+	in       rootInputs
+	hookFD   int
+	hookPath string
+}
+
+// launchBinding is the binding of the launch, from the verified record: the
+// one the daemon's drive builds for its proof.
+func launchBinding(rec launchrec.Verified) holderwire.LaunchBinding {
+	return holderwire.LaunchBinding{
+		Role: rec.Role, Home: rec.Key.Home, BindingID: rec.Holder.BindingID,
+		Holder: holderwire.LaunchHolder{Authority: rec.Holder.Authority, Store: rec.Holder.Store, Incarnation: rec.Holder.Incarnation},
+		Epoch:  rec.RoleEpoch, Intent: rec.LaunchIntent,
+	}
+}
+
+// nilRelease reports a release value that is no value: a nil interface, or
+// one that holds a nil pointer, map, slice, func or chan.
+func nilRelease(r sandboxstart.Releaser) bool {
+	if r == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(r); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	}
+	return false
+}
+
+// serveManaged is everything after the handoff. It returns the exit status:
+// 0 after a released start whose terminal ended, 2 after a refusal.
+func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
+	defer h.drop()
+	sigc, stopSignals := d.signals()
+	defer stopSignals()
+	setup := func(step string) int {
+		return fault(codeManagedSetup, "%s; nothing was started", step).say(out)
+	}
+	readBuild := d.build
+	if readBuild == nil {
+		readBuild = func() (buildid.Identity, error) { return buildid.OfProcess(os.Getpid()) }
+	}
+	build, err := readBuild()
+	if err != nil {
+		return setup("the holder's own build identity cannot be read")
+	}
+	ticks, err := selfStartTicks()
+	if err != nil {
+		return setup("this process's start time cannot be read")
+	}
+	rec := l.rec
+	launchDir := hostJoin(l.root, l.lay.InstanceRun, l.place.inst16, holderFolder, l.place.stem)
+	stateDir := path.Join(launchDir, stateFolderName)
+	log, err := eventlog.Open(stateDir, eventlog.Options{Clock: d.now})
+	if err != nil {
+		return setup("the event log cannot be opened in the state folder")
+	}
+	defer log.Close()
+	in := l.in.mi.Inputs
+	if err := writeStateFile(stateDir, stateFile{
+		Version: stateFileVersion, Role: rec.Role, Epoch: rec.RoleEpoch, LaunchIntent: rec.LaunchIntent,
+		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Pid: os.Getpid(), PidStartTicks: ticks,
+		Started: d.now().UTC(), Cols: managedCols, Rows: managedRows, Build: build,
+		Managed: true, Launch: &stateLaunch{RoleEpoch: rec.RoleEpoch, Intent: rec.LaunchIntent},
+	}); err != nil {
+		return setup("the state file cannot be written in the state folder")
+	}
+	epoch := strconv.FormatUint(rec.RoleEpoch, 10)
+	status := newManagedStatus(log, rec.Role, epoch)
+	hostRoot := l.root
+	if hostRoot == "" {
+		hostRoot = "/"
+	}
+	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed})
+	if nilRelease(rel) {
+		return notReady(rec).say(out)
+	}
+
+	scfg := session.Config{
+		Role: rec.Role, Epoch: epoch, Build: build.Token(), AdoptedMaster: h.master,
+		Cols: managedCols, Rows: managedRows, RoleLock: path.Join(stateDir, managedRoleLock), StateDir: stateDir, Log: log,
+	}
+	if d.tweakSession != nil {
+		d.tweakSession(&scfg)
+	}
+	h.master = nil // the session owns it from the call on, a failure included
+	sess, err := session.Start(scfg)
+	if err != nil {
+		return setup("the session over the handed terminal cannot start")
+	}
+	defer sess.Close()
+
+	link := newStartLink(l.hookFD, l.unit.peer, d.managed.peers, l.act)
+	defer link.Close()
+	newServer := d.managed.newServer
+	if newServer == nil {
+		newServer = func(c serve.Config) (managedServer, error) { return serve.New(c) }
+	}
+	srv, err := newServer(serve.Config{
+		Session: sess, Enrolled: &serve.Enrolled{LaunchDir: launchDir}, Lead: rec.Role, Epoch: rec.RoleEpoch,
+		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
+		LaunchAuth:   &serve.LaunchAuth{Binding: launchBinding(rec), Secret: h.secret[:]},
+		DaemonProven: link.proven, StatusServed: status.served,
+	})
+	clear(h.secret[:])
+	if err != nil {
+		return setup("the attach and control service cannot start")
+	}
+	defer srv.Close()
+	status.srv = srv
+
+	listen := d.managed.listen
+	if listen == nil {
+		listen = hookport.ListenManaged
+	}
+	ln, err := listen(l.hookPath, hookport.StartSocket, l.unit.peer)
+	if err != nil {
+		return setup("start.sock cannot be bound in the launch's hook folder")
+	}
+	var st unix.Stat_t
+	err = unix.Fstatat(l.hookFD, hookport.StartSocket, &st, unix.AT_SYMLINK_NOFOLLOW)
+	link.attach(ln, startwire.FileID{Dev: uint64(st.Dev), Ino: st.Ino})
+	if err != nil || st.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return setup("start.sock is not the socket the holder bound")
+	}
+	canary, err := l.in.host.NewCanary()
+	if err != nil {
+		return setup("the canary of assertion 3 cannot be made")
+	}
+	host := &givenCanaryHost{HolderHost: l.in.host, canary: canary}
+	defer host.closeUnused()
+	filter := d.managed.filter
+	if filter == nil {
+		filter = func() error { _, err := hookport.InstallFilter(); return err }
+	}
+	if err := filter(); err != nil {
+		return setup("the holder's filter cannot be installed")
+	}
+	// From here the holder makes no socket and starts nothing.
+	serveEnded := make(chan struct{})
+	go func() { srv.Serve(); close(serveEnded) }()
+	stop := watchStops(sigc)
+	defer stop.end()
+
+	select {
+	case <-stop.c:
+		return fault(codeStartRefused, "stopped: a stop signal came before the start; nothing was started").say(out)
+	case <-sess.Done():
+		return fault(codeStartRefused, "stopped: the terminal ended before the start; nothing was started").say(out)
+	case <-serveEnded:
+		return fault(codeStartRefused, "stopped: the service ended before the start; nothing was started").say(out)
+	}
+}
+
+// stopWatch closes c at the first stop signal of sigc. end ends its watch.
+type stopWatch struct {
+	c, done chan struct{}
+}
+
+func watchStops(sigc <-chan os.Signal) *stopWatch {
+	w := &stopWatch{c: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		for {
+			select {
+			case s := <-sigc:
+				if isStopSignal(s) {
+					close(w.c)
+					return
+				}
+			case <-w.done:
+				return
+			}
+		}
+	}()
+	return w
+}
+
+func (w *stopWatch) end() { close(w.done) }
 
 // givenCanaryHost is the host RunHolder is given: the holder's own, with the
 // canary made before the filter as its first and only NewCanary.

@@ -3,25 +3,47 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/launchhandoff"
+	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/hookport"
+	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/startwire"
+	"ataniq/internal/managedprovision"
 )
+
+// fakeReleaser is the value a test's release seam gives. It releases nothing.
+type fakeReleaser struct{}
+
+func (*fakeReleaser) Release(context.Context, sandboxstart.ReleaseRequest) error {
+	return errors.New("the test releases nothing")
+}
 
 // fakeServer stands in for serve.New's server, whose enrolled folder must be
 // root's: its SetStart applies the wire's start rule, and it serves nothing.
@@ -299,6 +321,572 @@ func TestManagedStartStatus(t *testing.T) {
 	if _, err := h.NewCanary(); err == nil {
 		t.Error("a second canary was given")
 	}
+}
+
+// canaryHost is the holder's real host with a canary that the test only
+// records.
+type canaryHost struct {
+	sandboxstart.HolderHost
+	r *srig
+}
+
+func (h canaryHost) NewCanary() (*assert.Canary, error) { h.r.note("canary"); return nil, nil }
+
+type listenCall struct {
+	folder, name string
+	m            hookport.Managed
+}
+
+// srig runs the holder past the release seam: it plays the launcher's end of
+// the carrier, owns the terminal's pair, sends the stop signals, and stands
+// in for the service, start.sock's parent rule, the peers, the filter and
+// RunHolder, recording what each was given and in which order.
+type srig struct {
+	*mfix
+	carrier       *carrierRig
+	master, slave *os.File
+	sigc          chan os.Signal
+	peers         *fakePeers
+	srv           *fakeServer
+	hookFD        int
+	exit          chan int
+	secret        [32]byte
+	// set before begin
+	release sandboxstart.Releaser
+	// recorded
+	mu       sync.Mutex
+	order    []string
+	scfg     *session.Config
+	vcfg     serve.Config
+	vsecret  []byte
+	listens  []listenCall
+	releases []releaseContext
+}
+
+func newSRig(t *testing.T, f *mfix) *srig {
+	t.Helper()
+	r := &srig{mfix: f, carrier: newCarrierRig(t), sigc: make(chan os.Signal, 4), exit: make(chan int, 1),
+		secret: testSecret, release: &fakeReleaser{}}
+	r.srv = &fakeServer{note: r.note, phase: wire.StartWaiting, serving: make(chan struct{}), stop: make(chan struct{})}
+	r.master, r.slave = openPTY(t)
+	wl, err := f.base.WorkloadName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.peers = &fakePeers{uid: testWorkloadUID, cgroup: path.Join(path.Dir(f.ownCgroup()), wl)}
+	if r.hookFD, err = unix.Open(f.hookDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(r.hookFD) })
+	old := managedRelease
+	managedRelease = func(rc releaseContext) sandboxstart.Releaser {
+		r.note("release")
+		r.mu.Lock()
+		r.releases = append(r.releases, rc)
+		r.mu.Unlock()
+		return r.release
+	}
+	t.Cleanup(func() { managedRelease = old })
+	f.tweak = func(d *deps) {
+		d.signals = func() (<-chan os.Signal, func()) { r.note("signals"); return r.sigc, func() {} }
+		d.build = func() (buildid.Identity, error) { return buildid.Identity{Module: "ataniq", Version: "(devel)"}, nil }
+		d.tweakSession = func(c *session.Config) {
+			cp := *c
+			r.mu.Lock()
+			r.scfg = &cp
+			r.mu.Unlock()
+			c.StreamWait = 50 * time.Millisecond // the holder closes a terminal the test keeps open
+		}
+		m := &d.managed
+		m.carrier, m.handoffWait, m.peers = r.carrier.carrier, 10*time.Second, r.peers
+		m.host = func(rule managedprovision.Rule) sandboxstart.HolderHost {
+			return canaryHost{HolderHost: sandboxstart.NewHolderHost(rule), r: r}
+		}
+		m.listen = func(folder, name string, mg hookport.Managed) (net.Listener, error) {
+			r.note("listen")
+			r.mu.Lock()
+			r.listens = append(r.listens, listenCall{folder, name, mg})
+			r.mu.Unlock()
+			ln, err := net.Listen("unix", r.sockPath())
+			if err == nil {
+				ln.(*net.UnixListener).SetUnlinkOnClose(false) // as the hook port's file listener
+			}
+			return ln, err
+		}
+		m.filter = func() error { r.note("filter"); return nil }
+		m.newServer = func(c serve.Config) (managedServer, error) {
+			r.note("newServer")
+			r.mu.Lock()
+			r.vcfg, r.vsecret = c, bytes.Clone(c.LaunchAuth.Secret)
+			r.mu.Unlock()
+			return r.srv, nil
+		}
+	}
+	return r
+}
+
+func (r *srig) note(s string) { r.mu.Lock(); r.order = append(r.order, s); r.mu.Unlock() }
+
+func (r *srig) calls() []string { r.mu.Lock(); defer r.mu.Unlock(); return slices.Clone(r.order) }
+
+func (r *srig) called(s string) int {
+	n := 0
+	for _, c := range r.calls() {
+		if c == s {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *srig) config() serve.Config { r.mu.Lock(); defer r.mu.Unlock(); return r.vcfg }
+
+// sockPath names start.sock through the test's descriptor of the hook folder,
+// so that the path's length never matters.
+func (r *srig) sockPath() string {
+	return fmt.Sprintf("/proc/self/fd/%d/%s", r.hookFD, hookport.StartSocket)
+}
+
+// begin runs the holder in a goroutine; ended takes its exit status.
+func (r *srig) begin() { go func() { r.exit <- r.run(r.lineArgs()...) }() }
+
+func (r *srig) ended() int {
+	r.t.Helper()
+	select {
+	case c := <-r.exit:
+		return c
+	case <-time.After(20 * time.Second):
+		r.t.Fatal("the holder did not end")
+	}
+	return -1
+}
+
+// handoff plays the launcher: the ready, then the secret and the master.
+func (r *srig) handoff() {
+	r.t.Helper()
+	r.carrier.awaitReady()
+	if err := launchhandoff.SendHandoff(r.carrier.launcher, &r.secret, r.master); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// serving runs the holder through the handoff to its service.
+func (r *srig) serving() {
+	r.t.Helper()
+	r.begin()
+	r.handoff()
+	select {
+	case <-r.srv.serving:
+	case c := <-r.exit:
+		r.t.Fatalf("the holder ended with %d before it served: %q", c, r.stderr())
+	case <-time.After(20 * time.Second):
+		r.t.Fatal("the holder does not serve")
+	}
+}
+
+// open is the daemon proven by kind.
+func (r *srig) open(kind serve.ProvenKind) { r.config().DaemonProven(kind) }
+
+func (r *srig) dial() net.Conn {
+	r.t.Helper()
+	c, err := net.Dial("unix", r.sockPath())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// signal sends s to the holder, unless it has ended.
+func (r *srig) signal(s os.Signal) {
+	select {
+	case r.sigc <- s:
+	case c := <-r.exit:
+		r.exit <- c
+	}
+}
+
+// endedWith requires the holder's end: the exit code and, unless line is "",
+// one refusal line of the code line that says substr; with line "" no output.
+func (r *srig) endedWith(code int, line, substr string) {
+	r.t.Helper()
+	if got := r.ended(); got != code {
+		r.t.Errorf("exit %d, want %d; stderr %q", got, code, r.stderr())
+	}
+	out := r.stderr()
+	if line == "" && out != "" || line != "" && (!strings.HasPrefix(out, "ataniq-holder: refused: "+line+": ") || strings.Count(out, "\n") != 1 || !strings.Contains(out, substr)) {
+		r.t.Errorf("stderr %q, want one line of %q that says %q", out, line, substr)
+	}
+}
+
+// stopped stops a holder that has not started and requires its end.
+func (r *srig) stopped() {
+	r.t.Helper()
+	r.signal(syscall.SIGTERM)
+	r.endedWith(exitRefuse, codeStartRefused, "stopped")
+}
+
+// hookEntries lists the hook folder.
+func (r *srig) hookEntries() []string {
+	r.t.Helper()
+	ents, err := os.ReadDir(r.hookDir)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+// events reads the event log of the launch.
+func (r *srig) events() []eventlog.Event {
+	r.t.Helper()
+	evs, err := eventlog.Read(r.stateDir)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return evs
+}
+
+// managedServeCases are TestManagedHolder's cases past the release seam,
+// which no build reaches: each sets managedRelease and puts it back.
+func managedServeCases(t *testing.T) {
+	// The seam is empty in every build: the run ends at it, before the
+	// carrier or a socket is touched; and a nil value it gives is no value.
+	t.Run("EmptySeamIsNotReady", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		rig := newCarrierRig(t)
+		f.tweak = func(d *deps) { d.managed.carrier = rig.carrier }
+		f.refusedWith(codeNotReady, f.lineArgs()...)
+		if rig.taken != 0 {
+			t.Error("the carrier was taken")
+		}
+		if f.stderr() != f.notReady() {
+			t.Errorf("stderr %q, want %q", f.stderr(), f.notReady())
+		}
+		rig.noReady()
+		var nilPtr *fakeReleaser
+		for name, rel := range map[string]sandboxstart.Releaser{"a nil interface": nil, "a nil pointer": nilPtr} {
+			t.Run(name, func(t *testing.T) {
+				r := newSRig(t, newMFix(t))
+				r.release = rel
+				r.begin()
+				r.handoff()
+				r.endedWith(exitRefuse, codeNotReady, managedNotReadyText)
+				if r.stderr() != r.notReady() {
+					t.Errorf("stderr %q, want %q", r.stderr(), r.notReady())
+				}
+				for _, s := range []string{"listen", "newServer", "filter", "canary"} {
+					if r.called(s) != 0 {
+						t.Errorf("%s was called", s)
+					}
+				}
+				if len(r.hookEntries()) != 0 {
+					t.Errorf("the hook folder holds %v", r.hookEntries())
+				}
+			})
+		}
+	})
+
+	t.Run("HandoffRefusals", func(t *testing.T) {
+		for _, c := range handoffFaults() {
+			t.Run(c.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				fds := c.descriptors(t)
+				if c.closeFirst {
+					r.carrier.launcher.Close()
+				}
+				before := openFDs(t)
+				r.begin()
+				if !c.closeFirst {
+					r.carrier.awaitReady()
+					if c.closeAfter {
+						r.carrier.launcher.Close()
+						before--
+					} else {
+						r.carrier.sendRaw(c.data, fds...)
+					}
+				}
+				r.endedWith(exitRefuse, codeLaunchHandoff, "")
+				if strings.Contains(r.stderr(), string(r.secret[:8])) || strings.Contains(r.stderr(), hex.EncodeToString(r.secret[:4])) {
+					t.Errorf("the refusal holds the secret: %q", r.stderr())
+				}
+				if ents, _ := os.ReadDir(r.stateDir); len(ents) != 0 || len(r.hookEntries()) != 0 {
+					t.Errorf("state/ holds %v and the hook folder %v", ents, r.hookEntries())
+				}
+				// The rig's copy of the holder's end went with the seam.
+				if after := openFDs(t); after != before-1 {
+					t.Errorf("descriptors: %d before, %d after, want %d", before, after, before-1)
+				}
+			})
+		}
+	})
+
+	t.Run("NotDumpableBeforeReady", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.begin()
+		r.carrier.awaitReady()
+		if len(f.dumpable) != 1 || f.dumpable[0] {
+			t.Errorf("when the ready came the dumpable calls were %v, want one with false", f.dumpable)
+		}
+		r.carrier.launcher.Close()
+		r.endedWith(exitRefuse, codeLaunchHandoff, "")
+	})
+
+	t.Run("PtraceScopeBelowTwoSendsNoReady", func(t *testing.T) {
+		for _, scope := range []string{"0", "1", "1\n", "2x", "22", "", "missing", "2\n", "3"} {
+			t.Run(fmt.Sprintf("%q", scope), func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				if scope == "missing" {
+					os.Remove(f.scope)
+				} else {
+					f.writeFile(f.scope, []byte(scope), 0o644)
+				}
+				r.begin()
+				if scope == "2\n" || scope == "3" {
+					r.carrier.awaitReady()
+					r.carrier.launcher.Close()
+					r.endedWith(exitRefuse, codeLaunchHandoff, "no well-formed handoff")
+					return
+				}
+				r.endedWith(exitRefuse, codeLaunchHandoff, "ptrace floor")
+				r.carrier.noReady()
+			})
+		}
+	})
+
+	t.Run("NoHandoffInTimeRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		tw := f.tweak
+		f.tweak = func(d *deps) { tw(d); d.managed.handoffWait = 20 * time.Millisecond }
+		r.begin()
+		r.carrier.awaitReady()
+		// The test waits on run's return, not on a clock.
+		r.endedWith(exitRefuse, codeLaunchHandoff, "no well-formed handoff")
+	})
+
+	t.Run("StateSaysManagedAndTheLaunch", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serving()
+		r.stopped()
+		b, err := os.ReadFile(filepath.Join(f.stateDir, StateFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st map[string]any
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+		launch, _ := st["launch"].(map[string]any)
+		in := inputsRuntime(t, f.inputs)
+		if st["managed"] != true || st["scratch"] != false || launch["intent"] != f.base.LaunchIntent ||
+			launch["role_epoch"] != float64(f.base.RoleEpoch) || st["runtime"] != in[0] || st["runtime_version"] != in[1] ||
+			st["role"] != f.base.Role || st["agent"] != "" {
+			t.Errorf("holder.json is %s", b)
+		}
+		for _, k := range []string{"canary", "waiver", "profile_version", "sandbox_started", "start_notes"} {
+			if _, ok := st[k]; ok {
+				t.Errorf("holder.json has %s", k)
+			}
+		}
+		found := false
+		for _, e := range r.events() {
+			found = found || e.Event == eventlog.EventStart && e.Role == f.base.Role && e.Epoch == fmt.Sprint(f.base.RoleEpoch)
+		}
+		if !found {
+			t.Error("the event log has no start event of the record's role and epoch")
+		}
+	})
+
+	t.Run("NoSecretInStateOrEvents", func(t *testing.T) {
+		marker := [32]byte(bytes.Repeat([]byte{0xa5}, 32))
+		for _, how := range []string{"stopped"} {
+			t.Run(how, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				r := newSRig(t, f)
+				r.secret = marker
+				r.serving()
+				r.signal(syscall.SIGTERM)
+				r.ended()
+				forms := []string{string(marker[:]), hex.EncodeToString(marker[:]), strings.ToUpper(hex.EncodeToString(marker[:])),
+					base64.StdEncoding.EncodeToString(marker[:]), base64.URLEncoding.EncodeToString(marker[:])}
+				texts := []string{r.stderr(), fmt.Sprintf("%v", r.config()), fmt.Sprintf("%#v", r.config())}
+				for _, p := range allPaths(t, f.root) {
+					if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+						b, _ := os.ReadFile(p)
+						texts = append(texts, string(b))
+					}
+				}
+				for _, e := range r.events() {
+					b, _ := json.Marshal(e)
+					texts = append(texts, string(b))
+				}
+				for _, s := range texts {
+					for _, form := range forms {
+						if strings.Contains(s, form) {
+							t.Errorf("the secret is in %.80q", s)
+						}
+					}
+				}
+				if !bytes.Equal(r.vsecret, marker[:]) {
+					t.Error("the service was not given the handed secret")
+				}
+			})
+		}
+	})
+
+	t.Run("BindsNoHookSocket", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serving()
+		if e := r.hookEntries(); len(e) != 1 || e[0] != hookport.StartSocket {
+			t.Errorf("while serving the hook folder holds %v", e)
+		}
+		r.stopped()
+		if len(r.listens) != 1 || r.listens[0].folder != f.hookDir || r.listens[0].name != hookport.StartSocket {
+			t.Fatalf("listen calls %+v", r.listens)
+		}
+		m := r.listens[0].m
+		if m.Validate() != nil || m.UID != testWorkloadUID || m.GID != testWorkloadGID || m.Unit != r.peers.cgroup {
+			t.Errorf("listen was given %+v", m)
+		}
+	})
+
+	t.Run("ControlNeedsLaunchAuth", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serving()
+		c := r.config()
+		want := wire.LaunchBinding{
+			Role: f.base.Role, Home: f.base.Key.Home, BindingID: f.base.Holder.BindingID,
+			Holder: wire.LaunchHolder{Authority: f.base.Holder.Authority, Store: f.base.Holder.Store, Incarnation: f.base.Holder.Incarnation},
+			Epoch:  f.base.RoleEpoch, Intent: f.base.LaunchIntent,
+		}
+		if c.Enrolled == nil || c.Enrolled.LaunchDir != f.dir || c.Dir != "" || c.DaemonLock != "" || c.LaunchAuth == nil ||
+			c.LaunchAuth.Binding != want || want.Validate() != nil || !bytes.Equal(r.vsecret, r.secret[:]) ||
+			c.DaemonProven == nil || c.StatusServed == nil || c.Lead != f.base.Role || c.Epoch != f.base.RoleEpoch {
+			t.Errorf("the service's config is %+v", c)
+		}
+		// The real service: with the handed secret it gets past the
+		// authentication's checks to the enrolled folder (root's, which the
+		// test's is not); without LaunchAuth it refuses before anything.
+		auth := serve.LaunchAuth{Binding: c.LaunchAuth.Binding, Secret: r.vsecret}
+		c.LaunchAuth = &auth
+		if _, err := serve.New(c); err == nil || strings.Contains(err.Error(), "LaunchAuth") {
+			t.Errorf("serve.New refused the launch's authentication: %v", err)
+		}
+		c.LaunchAuth, c.DaemonProven, c.StatusServed = nil, nil, nil
+		if _, err := serve.New(c); err == nil || !strings.Contains(err.Error(), "Config.Enrolled requires Config.LaunchAuth") {
+			t.Errorf("serve.New without LaunchAuth: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(f.dir, "ctl")); err == nil {
+			t.Error("serve.New made ctl/")
+		}
+		r.stopped()
+	})
+
+	t.Run("StartsNoProcess", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serving()
+		if s := r.scfg; s == nil || s.AdoptedMaster == nil || len(s.Argv) != 0 || len(s.Env) != 0 || s.Dir != "" ||
+			s.Cols != managedCols || s.Rows != managedRows || s.Role != f.base.Role {
+			t.Errorf("the session's config is %+v", s)
+		}
+		if pid := r.config().Session.Pid(); pid != 0 {
+			t.Errorf("the session's pid is %d", pid)
+		}
+		r.stopped()
+		files, _ := filepath.Glob("managed_*.go")
+		for _, name := range files {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []string{`"os/exec"`, "StartProcess", "ForkExec", "syscall.Exec", "unix.Exec"} {
+				if bytes.Contains(b, []byte(w)) {
+					t.Errorf("%s holds %s", name, w)
+				}
+			}
+		}
+	})
+
+	t.Run("FilterAfterTheLastSocket", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serving()
+		r.stopped()
+		want := []string{"signals", "release", "newServer", "listen", "canary", "filter", "serve"}
+		if got := r.calls(); !slices.Equal(got, want) {
+			t.Errorf("the seams were called in the order %v, want %v", got, want)
+		}
+	})
+
+}
+
+// inputsRuntime is the runtime and its version that root's inputs file at p
+// names.
+func inputsRuntime(t *testing.T, p string) [2]string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := managedprovision.Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Runtime        string `json:"runtime"`
+		RuntimeVersion string `json:"runtime_version"`
+	}
+	if err := json.Unmarshal(m.Inputs, &in); err != nil || in.Runtime == "" {
+		t.Fatalf("the inputs name no runtime: %v", err)
+	}
+	return [2]string{in.Runtime, in.RuntimeVersion}
 }
 
 // setProofOpens sets proofOpensStart for the test: nil, or a rule that says

@@ -9,8 +9,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadrole"
@@ -56,6 +59,9 @@ type mhost struct {
 	// process never gets in a test, and dumpableErr is what it returns.
 	dumpable    []bool
 	dumpableErr error
+	// tweak changes the deps of a run: the cases that go past the release
+	// seam put their own carrier, signals, build and serving seams there.
+	tweak func(d *deps)
 }
 
 func newMHost(t *testing.T) *mhost {
@@ -88,7 +94,7 @@ func (h *mhost) deps() deps {
 		h.t.Helper()
 		h.t.Errorf("the managed mode called %s", what)
 	}
-	return deps{
+	d := deps{
 		stderr:   h.errbuf,
 		procRoot: filepath.Join(h.root, "proc"),
 		now:      time.Now,
@@ -118,8 +124,25 @@ func (h *mhost) deps() deps {
 			},
 			boottime: func() (uint64, error) { return h.boot, h.bootErr },
 			dumpable: func(on bool) error { h.dumpable = append(h.dumpable, on); return h.dumpableErr },
+			carrier: func() (int, error) {
+				never("the launcher's carrier")
+				return -1, errors.New("no carrier in this test")
+			},
+			listen: func(string, string, hookport.Managed) (net.Listener, error) {
+				never("listen")
+				return nil, errors.New("no listener in this test")
+			},
+			newServer: func(serve.Config) (managedServer, error) {
+				never("newServer")
+				return nil, errors.New("no server in this test")
+			},
+			filter: func() error { never("filter"); return errors.New("no filter in this test") },
 		},
 	}
+	if h.tweak != nil {
+		h.tweak(&d)
+	}
+	return d
 }
 
 // run runs the holder with args and returns its exit status. The stderr of the

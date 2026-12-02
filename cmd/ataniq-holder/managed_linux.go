@@ -47,8 +47,24 @@ package main
 //  12. The state folder in the launch folder: the holder's own, mode 0700,
 //      empty (state-folder).
 //
-// Every step from 7 to 12 reads only and waits for nothing. The managed holder
-// creates no child, in any step.
+//  13. The release seam, the package variable managedRelease: no file of this
+//      command assigns it, so it is nil in every build, and every build ends
+//      here in managed-not-ready, before a ready message or a socket.
+//
+// A build that fills the seam goes on (managed_handoff_linux.go and
+// managed_serve_linux.go):
+//
+//  14. The handoff: the ptrace floor, the ready message and the per-launch
+//      secret and terminal on the launcher's carrier (launch-handoff).
+//  15. The setup: the event log and the state file in state/, the release
+//      value (managed-not-ready when it is a nil value), the session over the
+//      handed terminal, the service with the launch's binding and secret,
+//      start.sock, the canary and the filter (managed-setup).
+//  16. The start is not made yet: the holder serves until it is stopped or
+//      its terminal ends (start-refused).
+//
+// Every step from 7 to 12 reads only and waits for nothing. The secret is in
+// no file, and the managed holder creates no child, in any step.
 //
 // A refusal is one line, "ataniq-holder: refused: CODE: reason". The reason
 // names the check and the rule, never a path, an id, a user, a workspace, a
@@ -61,6 +77,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"slices"
@@ -75,6 +92,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadholder/serve"
 	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/managedprovision"
@@ -151,6 +169,11 @@ const (
 	codeSandboxInputs = "sandbox-inputs"
 	codeAgentDigest   = "agent-digest"
 	codeHookFolder    = "hook-folder"
+
+	// codeManagedSetup refuses a step after the handoff and before serving;
+	// codeStartRefused ends a start that was refused, with its reason.
+	codeManagedSetup = "managed-setup"
+	codeStartRefused = "start-refused"
 )
 
 // managedNotReadyText is the reason of the refusal every build ends in. It is
@@ -195,6 +218,17 @@ type managedDeps struct {
 	// host is the holder's host-only seam of the start sequence under a read
 	// rule; nil is sandboxstart.NewHolderHost.
 	host func(managedprovision.Rule) sandboxstart.HolderHost
+
+	// The seams after the release seam (managed_serve_linux.go), which no
+	// build reaches until a build fills managedRelease. listen binds
+	// start.sock; nil is hookport.ListenManaged. peers reads a start.sock
+	// peer's credentials; nil is the kernel. filter installs the holder's
+	// filter; nil is hookport.InstallFilter. newServer makes the attach and
+	// control service; nil is serve.New.
+	listen    func(folder, name string, m hookport.Managed) (net.Listener, error)
+	peers     hookport.PeerReader
+	filter    func() error
+	newServer func(serve.Config) (managedServer, error)
 }
 
 // holderHost is the host of the read rule r, through the seam.
@@ -353,13 +387,15 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 	if bad != nil {
 		return bad.say(out)
 	}
-	if _, bad := checkOwnUnit(d.procRoot, lay, place, rec, proj); bad != nil {
+	unit, bad := checkOwnUnit(d.procRoot, lay, place, rec, proj)
+	if bad != nil {
 		return bad.say(out)
 	}
-	if _, bad := checkSandboxInputs(d.managed, lay, rec, act, proj); bad != nil {
+	in, bad := checkSandboxInputs(d.managed, lay, rec, act, proj)
+	if bad != nil {
 		return bad.say(out)
 	}
-	hookFD, _, bad := openHookFolder(d.managed.root, lay, place)
+	hookFD, hookPath, bad := openHookFolder(d.managed.root, lay, place)
 	if bad != nil {
 		return bad.say(out)
 	}
@@ -367,12 +403,29 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 	if bad := checkStateFolder(d.managed.root, lay, place); bad != nil {
 		return bad.say(out)
 	}
-	// Every check passed, and no build has a release path yet.
+	// Every check passed. The release seam is empty in every build: nothing
+	// has been sent to the launcher and no socket exists.
+	if managedRelease == nil {
+		return notReady(rec).say(out)
+	}
+	h, bad := takeHandoff(d)
+	if bad != nil {
+		return bad.say(out)
+	}
+	return serveManaged(managedLaunch{
+		root: d.managed.root, lay: lay, place: place, act: act, rec: rec, proj: proj, unit: unit, in: in,
+		hookFD: hookFD, hookPath: hookPath,
+	}, h, d, out)
+}
+
+// notReady is the refusal every build ends in: the launch in the record's
+// own words, and the not-ready text.
+func notReady(rec launchrec.Verified) *managedFault {
 	intent := rec.LaunchIntent
 	if len(intent) > 6 {
 		intent = intent[:6]
 	}
-	return fault(codeNotReady, "launch %s epoch %d intent %s: %s", rec.Role, rec.RoleEpoch, intent, managedNotReadyText).say(out)
+	return fault(codeNotReady, "launch %s epoch %d intent %s: %s", rec.Role, rec.RoleEpoch, intent, managedNotReadyText)
 }
 
 // installedActivation reads the installed managed activation record, through
