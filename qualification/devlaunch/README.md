@@ -152,7 +152,11 @@ shared ones no tag, the seat no tag, `CGO_ENABLED=0` and `-trimpath`), copies
 the eight executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the eight hashes and what is now pinned. A seat that is tagged,
+`HOST`, the eight hashes and what is now pinned. The smoke check holds that
+the action of each unit line follows from its state before: a unit that was
+`active` was `restarted`, and one that was `inactive` or `failed` was
+`not-active` or `not-installed`; a line whose action does not follow is a
+smoke failure. A seat that is tagged,
 dynamic or built without `-trimpath` is refused `build-info ataniq-seat`.
 
 `--dry` prints every step of `--run` with its exact command and runs nothing
@@ -187,12 +191,19 @@ One item per line, exactly:
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
 - `unit UNIT BEFORE AFTER ACTION`: four lines, the home, the launcher, the
-  daemon and the seat (`ataniq-dev-seat.service`); ACTION is `restarted`,
+  daemon and the seat (`ataniq-dev-seat.service`); BEFORE and AFTER are the
+  active states read by a state query that succeeded in full (before the
+  first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
-- `failed: DETAIL`, exit 1: after a rename.
+- `failed: DETAIL`, exit 1: after a rename. One of them is
+  `failed: unit-state UNIT the state query failed after the restarts` (or
+  `the state query was incomplete after the restarts`): the helper reads each
+  unit's state again after the restarts, and a state it cannot read then is a
+  failure, not a missing unit. A state that is read but not settled is printed
+  as read, and `deploy.sh` judges it.
 
 The helper's refusal codes:
 
@@ -211,6 +222,19 @@ The helper's refusal codes:
 - `waiver`: `set-builds` failed, timed out or printed nothing, its output
   changed more than it may (`waiver changed`), or the epoch is the largest
   (`waiver epoch-max`);
+- `unit-state`: the state of one of the four units could not be read as
+  systemd gives it, or the unit is changing state. The helper reads each
+  unit's state with one query of `LoadState` and `ActiveState`, and judges its
+  exit status and its output: a query that failed (`UNIT the state query
+  failed`), or was cut short, or said a key twice or anything outside the
+  states systemd defines (`UNIT the state query was incomplete`), is never
+  taken for a unit that is not there. A state that is not settled refuses too
+  (`UNIT is LOAD ACTIVE; deploy again when it has settled`): the settled
+  states are `loaded active`, and any load state with `inactive` or
+  `failed`, so `activating`, `deactivating`, `reloading`, `refreshing`,
+  `maintenance`, and `active` of a unit that is not `loaded`, refuse. A unit
+  systemd reports as not found is `not-installed`, not a refusal. The refusal
+  comes before the first rename;
 - `busy`: another deploy holds the helper's lock;
 - `usage`: wrong arguments;
 - `self-test-as-root`: the self-test is run as root.

@@ -196,7 +196,11 @@ judge_preflight() {
 
 # judge_install RC HELPER-HASH HASHES REPLY: the install reply against the
 # helper's grammar; prints "ok written", "ok absent", the helper's refusal
-# line (exit 2 of the helper) or "smoke: DETAIL".
+# line (exit 2 of the helper) or "smoke: DETAIL". The action of a unit line
+# must follow from its state before: a unit that was active was restarted, and
+# one that was inactive or failed was left as it was (not-active or
+# not-installed); any other state before, and any other action, is a smoke
+# failure.
 judge_install() {
   printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" '
     BEGIN {
@@ -212,7 +216,11 @@ judge_install() {
       else if ($0 == "pin digests written") pd++
       else if ($0 == "pin waiver written") pw++
       else if ($0 == "pin waiver absent") pa++
-      else if ($1 == "unit" && NF == 5 && ($2 in isunit)) { uc[$2]++; if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4 }
+      else if ($1 == "unit" && NF == 5 && ($2 in isunit)) {
+        uc[$2]++
+        if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4
+        if (!(($3 == "active" && $5 == "restarted") || (($3 == "inactive" || $3 == "failed") && ($5 == "not-active" || $5 == "not-installed")))) err = err "; the action of " $2 " does not follow from its state"
+      }
       else if ($1 == "startline" && NF == 3 && $2 == lunit) { sc++; sl = $3 }
       else err = err "; an unexpected line: " $0
     }
@@ -367,6 +375,12 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an active seat unit left inactive'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT inactive inactive not-installed/")")
   st_case "$_r" 'ok written' 'a seat unit that is not installed'
+  for _v in 'inactive inactive restarted' 'active active not-active' 'active active would-restart' 'activating active restarted'; do
+    _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT $_v/")")
+    st_case "${_r%%:*}" smoke "a unit line whose action does not follow from its state: $_v"
+  done
+  _r="refused: unit-state $K_SEAT_UNIT the state query failed"
+  st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_r")" "$_r" 'a unit-state refusal of the helper, printed as it is'
 
   say "self-test: ok, $ST_N cases"
 }

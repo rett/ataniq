@@ -653,6 +653,12 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"SeatUnitRestartOnlyIfActive", devLaunchDeploySeatUnitRestartOnlyIfActive},
 		{"OlderStageRefused", devLaunchDeployOlderStageRefused},
 		{"SeatNeverRun", devLaunchDeploySeatNeverRun},
+		{"UnitStateQueryFailedRefused", devLaunchDeployUnitStateQueryFailedRefused},
+		{"UnitStateIncompleteRefused", devLaunchDeployUnitStateIncompleteRefused},
+		{"UnitStateChangingRefused", devLaunchDeployUnitStateChangingRefused},
+		{"UnitStateMissingIsNotInstalled", devLaunchDeployUnitStateMissingIsNotInstalled},
+		{"UnitStateAfterRenameFailed", devLaunchDeployUnitStateAfterRenameFailed},
+		{"UnitActionFollowsState", devLaunchDeployUnitActionFollowsState},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -798,7 +804,7 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 	for _, c := range []struct {
 		script string
 		min    int
-	}{{devLaunchDeployKit, 36}, {devLaunchDeployHelper, 22}} {
+	}{{devLaunchDeployKit, 46}, {devLaunchDeployHelper, 32}} {
 		f := devLaunchDeployNewFix(t)
 		script := filepath.Join(root(t), c.script)
 		if c.script == devLaunchDeployHelper {
@@ -2120,7 +2126,7 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 			t.Errorf("the README does not say: %s", want)
 		}
 	}
-	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver busy usage self-test-as-root") {
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver unit-state busy usage self-test-as-root") {
 		if !strings.Contains(readme, "`"+code+"`") {
 			t.Errorf("the README does not name the refusal code %s", code)
 		}
@@ -2681,5 +2687,259 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 				t.Errorf("%s configures or starts something of the seat: %s", s, l)
 			}
 		}
+	}
+}
+
+// --- the units' states -----------------------------------------------------------------
+
+// devLaunchDeployUnitList are the four units in the order of the restarts.
+func devLaunchDeployUnitList(f *devLaunchDeployFix) []string {
+	return []string{f.n.homeUnit, f.n.launcherUnit, f.n.daemonUnit, devLaunchDeploySeatUnit}
+}
+
+// devLaunchDeployUnitsWith is a units file for the four units: the line the
+// helper's self-test reads for unit (none when state is empty), and loaded
+// active for the others.
+func devLaunchDeployUnitsWith(f *devLaunchDeployFix, unit, state string) string {
+	var b strings.Builder
+	for _, u := range devLaunchDeployUnitList(f) {
+		switch {
+		case u != unit:
+			b.WriteString(u + " loaded active\n")
+		case state != "":
+			b.WriteString(u + " " + state + "\n")
+		}
+	}
+	return b.String()
+}
+
+// devLaunchDeployUnitResult is one install of the helper over a sample tree.
+type devLaunchDeployUnitResult struct {
+	f         *devLaunchDeployFix
+	out       string
+	rc        int
+	rootDiff  []string
+	stageDiff []string
+}
+
+// devLaunchDeployUnitInstall runs the helper's install over a sample tree with
+// an old waiver and set-builds' output ready, and the units file the callback
+// gives, and reports what changed in the tree and in the stage.
+func devLaunchDeployUnitInstall(t *testing.T, units func(f *devLaunchDeployFix) string) devLaunchDeployUnitResult {
+	t.Helper()
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	want := devLaunchDeployRewrite(f, old, 1)
+	devLaunchDeployCtlFile(f, "out", string(want))
+	devLaunchDeployCtlFile(f, "units", units(f))
+	rootBefore, stageBefore := devLaunchDeploySnapshot(t, f.rootDir), devLaunchDeploySnapshot(t, f.stageDir)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	return devLaunchDeployUnitResult{f: f, out: out, rc: rc,
+		rootDiff:  devLaunchDeployDiff(rootBefore, devLaunchDeploySnapshot(t, f.rootDir)),
+		stageDiff: devLaunchDeployDiff(stageBefore, devLaunchDeploySnapshot(t, f.stageDir))}
+}
+
+// devLaunchDeployUnitRefused checks a refusal before any rename: exit 2, the
+// line, no installed or unit line, the tree and the stage as they were.
+func devLaunchDeployUnitRefused(t *testing.T, name string, r devLaunchDeployUnitResult, want string) {
+	t.Helper()
+	if r.rc != 2 || !devLaunchDeployHas(r.out, want) {
+		t.Errorf("%s: exit %d, want 2 and the line %q\n%s", name, r.rc, want, r.out)
+	}
+	for _, l := range strings.Split(r.out, "\n") {
+		if strings.HasPrefix(l, "installed ") || strings.HasPrefix(l, "unit ") || l == "install: ok" {
+			t.Errorf("%s: the output holds %q after a refusal", name, l)
+		}
+	}
+	if len(r.rootDiff) != 0 {
+		t.Errorf("%s: the sample root changed: %v", name, r.rootDiff)
+	}
+	if len(r.stageDiff) != 0 {
+		t.Errorf("%s: the stage changed: %v", name, r.stageDiff)
+	}
+}
+
+func devLaunchDeployUnitStateQueryFailedRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for i := 0; i < 4; i++ {
+		var unit string
+		r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+			unit = devLaunchDeployUnitList(f)[i]
+			return devLaunchDeployUnitsWith(f, unit, "query-failed")
+		})
+		devLaunchDeployUnitRefused(t, unit+" query-failed", r, "refused: unit-state "+unit+" the state query failed")
+	}
+	// A units file that cannot be read is a failed query for every unit: the
+	// first of the order refuses.
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	f.unitsFile = filepath.Join(f.ctl, "no-such-units")
+	before := devLaunchDeploySnapshot(t, f.rootDir)
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	r := devLaunchDeployUnitResult{f: f, out: out, rc: rc, rootDiff: devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir))}
+	devLaunchDeployUnitRefused(t, "a units file that does not exist", r, "refused: unit-state "+f.n.homeUnit+" the state query failed")
+
+	// Statically: the one query line has no fallback, and the real query and
+	// the simulated one reach the same unit_parse.
+	var shows []string
+	for _, l := range devLaunchDeployCodeLines(t, devLaunchDeployHelper) {
+		if strings.Contains(l, "systemctl show") {
+			shows = append(shows, l)
+		}
+		if strings.Contains(l, "|| _o=") {
+			t.Errorf("the helper still has a fallback state: %s", l)
+		}
+	}
+	if len(shows) != 1 || strings.Contains(shows[0], "||") || !strings.Contains(shows[0], "systemctl show -p LoadState -p ActiveState") {
+		t.Errorf("the helper's systemctl show code lines are %q, want exactly one, with no ||", shows)
+	}
+	state := devLaunchDeployFuncText(t, devLaunchDeployHelper, "unit_state")
+	show, sim, parse := strings.Index(state, "systemctl show"), strings.Index(state, "unit_sim"), strings.Index(state, `unit_parse "`)
+	if show < 0 || sim < 0 || parse < 0 || parse < show || parse < sim {
+		t.Errorf("unit_state does not hand the output of both the real query and the simulated one to unit_parse:\n%s", state)
+	}
+	for _, l := range strings.Split(state, "\n") {
+		if devLaunchDeployCode(l) && strings.Contains(l, "||") {
+			t.Errorf("unit_state has a fallback: %s", l)
+		}
+	}
+}
+
+func devLaunchDeployUnitStateIncompleteRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for _, state := range []string{"query-partial", "query-twice", "loaded running", "Loaded active", "bogus active", "loaded active extra"} {
+		r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+			return devLaunchDeployUnitsWith(f, devLaunchDeploySeatUnit, state)
+		})
+		want := "refused: unit-state " + devLaunchDeploySeatUnit + " the state query was incomplete"
+		if state == "loaded active extra" {
+			// Four fields: no state line at all, so the query failed.
+			want = "refused: unit-state " + devLaunchDeploySeatUnit + " the state query failed"
+		}
+		devLaunchDeployUnitRefused(t, "the seat "+state, r, want)
+	}
+}
+
+func devLaunchDeployUnitStateChangingRefused(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for _, c := range []struct{ unit, state string }{
+		{devLaunchDeploySeatUnit, "loaded activating"}, {devLaunchDeploySeatUnit, "loaded deactivating"},
+		{devLaunchDeploySeatUnit, "loaded reloading"}, {devLaunchDeploySeatUnit, "loaded refreshing"},
+		{devLaunchDeploySeatUnit, "loaded maintenance"}, {devLaunchDeploySeatUnit, "masked active"},
+		{devLaunchDeploySeatUnit, "not-found active"}, {"daemon", "loaded activating"}, {"home", "loaded deactivating"},
+	} {
+		var unit string
+		r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+			unit = map[string]string{"daemon": f.n.daemonUnit, "home": f.n.homeUnit}[c.unit]
+			if unit == "" {
+				unit = c.unit
+			}
+			return devLaunchDeployUnitsWith(f, unit, c.state)
+		})
+		devLaunchDeployUnitRefused(t, unit+" "+c.state, r, "refused: unit-state "+unit+" is "+c.state+"; deploy again when it has settled")
+	}
+}
+
+func devLaunchDeployUnitStateMissingIsNotInstalled(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	seat := devLaunchDeploySeatUnit
+	for _, c := range []struct{ state, want string }{
+		{"", "unit " + seat + " inactive inactive not-installed"},
+		{"not-found inactive", "unit " + seat + " inactive inactive not-installed"},
+		{"not-found failed", "unit " + seat + " failed failed not-installed"},
+		{"loaded failed", "unit " + seat + " failed failed not-active"},
+		{"masked inactive", "unit " + seat + " inactive inactive not-active"},
+	} {
+		r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+			return devLaunchDeployUnitsWith(f, seat, c.state)
+		})
+		if r.rc != 0 || !devLaunchDeployHas(r.out, c.want) || !devLaunchDeployHas(r.out, "install: ok") {
+			t.Errorf("the seat %q: exit %d, want 0, %q and install: ok\n%s", c.state, r.rc, c.want, r.out)
+		}
+	}
+}
+
+func devLaunchDeployUnitStateAfterRenameFailed(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	seat := devLaunchDeploySeatUnit
+	r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+		return devLaunchDeployUnitsWith(f, seat, "query-failed-after")
+	})
+	f := r.f
+	want := "failed: unit-state " + seat + " the state query failed after the restarts"
+	lines := strings.Split(strings.TrimRight(r.out, "\n"), "\n")
+	if r.rc != 1 || lines[len(lines)-1] != want || devLaunchDeployHas(r.out, "install: ok") {
+		t.Errorf("exit %d, want 1 and the last line %q, no install: ok\n%s", r.rc, want, r.out)
+	}
+	installed := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "installed ") {
+			installed++
+		}
+	}
+	if installed != 8 {
+		t.Errorf("%d installed lines, want 8\n%s", installed, r.out)
+	}
+	for i, name := range f.n.exes {
+		got := devLaunchDeployRead(t, devLaunchDeployInRoot(f, filepath.Join(f.n.lib, name)))
+		if devLaunchDeploySha(got) != devLaunchDeployHashes(f)[i] {
+			t.Errorf("%s is not in place", name)
+		}
+	}
+	// deploy.sh meets that reply with the helper's exit 1: a smoke failure.
+	devLaunchDeployPreflightOK(f)
+	devLaunchDeployCtlFile(f, "install.out", r.out)
+	devLaunchDeployCtlFile(f, "install.rc", "1")
+	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+	if rc != 1 || !strings.Contains(out, "\nsmoke: ") {
+		t.Errorf("deploy.sh with that reply: exit %d, want 1 and smoke:\n%s", rc, out)
+	}
+}
+
+func devLaunchDeployUnitActionFollowsState(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	seatLine := "unit " + devLaunchDeploySeatUnit + " active active restarted"
+	for _, line := range []string{
+		"unit " + devLaunchDeploySeatUnit + " inactive inactive restarted",
+		"unit " + devLaunchDeploySeatUnit + " active active not-active",
+		"unit " + devLaunchDeploySeatUnit + " active active not-installed",
+		"unit " + devLaunchDeploySeatUnit + " active active would-restart",
+		"unit " + devLaunchDeploySeatUnit + " activating active restarted",
+		"unit " + devLaunchDeploySeatUnit + " failed failed restarted",
+		"unit " + devLaunchDeploySeatUnit + " inactive inactive would-restart",
+	} {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployPreflightOK(f)
+		reply := devLaunchDeployInstallReply(f, "pin waiver written")
+		if !strings.Contains(reply, seatLine+"\n") {
+			t.Fatalf("the good reply has no line %q", seatLine)
+		}
+		devLaunchDeployCtlFile(f, "install.out", strings.Replace(reply, seatLine, line, 1))
+		out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+		if rc != 1 || !strings.Contains(out, "\nsmoke: ") || !strings.Contains(out, "does not follow from its state") {
+			t.Errorf("%q: exit %d, want 1 and smoke: the action of the unit does not follow from its state\n%s", line, rc, out)
+		}
+	}
+	// A refusal of the helper about a unit's state is printed as it is, exit 2.
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployPreflightOK(f)
+	refusal := "refused: unit-state " + devLaunchDeploySeatUnit + " the state query failed"
+	devLaunchDeployCtlFile(f, "install.out", "helper-sha256 "+devLaunchDeployHelperSha(f)+"\ncheck: ok\n"+refusal+"\n")
+	devLaunchDeployCtlFile(f, "install.rc", "2")
+	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+	if rc != 2 || !devLaunchDeployHas(out, refusal) || strings.Contains(out, "step 9") {
+		t.Errorf("a unit-state refusal: exit %d, want 2, the line and no step 9\n%s", rc, out)
+	}
+	// And the good reply passes.
+	g := devLaunchDeployNewFix(t)
+	devLaunchDeployPreflightOK(g)
+	devLaunchDeployCtlFile(g, "install.out", devLaunchDeployInstallReply(g, "pin waiver written"))
+	if out, rc := devLaunchDeployRunKit(g, "--run", "scratch"); rc != 0 {
+		t.Errorf("the good reply: exit %d\n%s", rc, out)
 	}
 }

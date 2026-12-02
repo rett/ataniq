@@ -17,8 +17,14 @@
 # cases over sample trees it makes under a fresh temporary folder and removes;
 # with --root and --stage it runs one mode over a given sample tree, for the
 # Go tests. The self-test modes refuse root, run no sudo, chown, setpriv, unit
-# manager or journal, take unit states from --units (lines UNIT LOADSTATE
-# ACTIVESTATE) and the journal from --journal.
+# manager or journal, take unit states from --units and the journal from
+# --journal. A line of the units file is UNIT LOADSTATE ACTIVESTATE, or UNIT
+# and one word that simulates a query that went wrong: query-failed (it
+# failed), query-partial (it was cut short), query-twice (it said a key twice)
+# or query-failed-after (it works before the renames and fails after them);
+# the first line of a unit decides, and a unit with no line is one systemd does
+# not know (not-found inactive). The simulated query goes through the same
+# unit_parse as the real one.
 #
 # check refuses a host that shows any production marker of internal/hostlayout
 # (the list below is CheckHost's, in its order), a host without the dev
@@ -48,23 +54,35 @@
 # installs, and starts, enables or creates no unit. Every start still needs the
 # seat decision.
 #
+# The state of each of the four units is read once before the first rename and
+# once after the restarts, by one query (systemctl show of LoadState and
+# ActiveState) whose exit status and output are both judged: a query that
+# failed, was cut short or said anything outside the known states is never
+# taken for a unit that is not there. Before the renames, a failed or
+# incomplete query refuses (unit-state), and so does a unit that is changing
+# state: the settled states are loaded and active, or any load state with
+# inactive or failed. A unit systemd reports as not found is not-installed, not
+# a refusal.
+#
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
 #   check: ok
 #   installed NAME HEX          eight lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
-#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat; ACTION is
-#                               restarted, would-restart (self-test only),
-#                               not-active or not-installed
+#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat; BEFORE and
+#                               AFTER are the active states read by a query
+#                               that succeeded in full; ACTION is restarted,
+#                               would-restart (self-test only), not-active or
+#                               not-installed
 #   startline UNIT ok|missing|not-restarted
 #   install: ok
 #   refused: CODE DETAIL        exit 2, nothing was renamed into place
 #   failed: DETAIL              exit 1, after a rename
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
-# unsafe-file, not-sudo, stage, manifest, build-info, waiver, busy, usage,
-# self-test-as-root. POSIX sh only.
+# unsafe-file, not-sudo, stage, manifest, build-info, waiver, unit-state, busy,
+# usage, self-test-as-root. POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
 export LC_ALL=C
@@ -128,6 +146,9 @@ MODE='' SELFTEST=0 ROOT='' STAGE='' UNITS_FILE='' JOURNAL_FILE='' OWNER='' STAGE
 TMPS='' STDIR=''
 # The exit status of a signal: 2 until the first rename, 1 from it on.
 SIG_RC=2
+# Which read of the units' states is under way, for the self-test's
+# query-failed-after: before the renames, or after the restarts.
+UNIT_PHASE=before
 
 say() { printf '%s\n' "$@"; }
 cleanup() {
@@ -313,19 +334,74 @@ pin_ok() {
   [ "$#" = 5 ] && [ "$1" = "$OWNER" ] && [ "$2" = 1 ] && [ $((0$3 & 07133)) -eq 0 ] && [ "$4" -le "$5" ]
 }
 
-# unit_state UNIT: prints "LOADSTATE ACTIVESTATE".
+# unit_parse RC OUTPUT: the judgment of one state query. It prints "LOADSTATE
+# ACTIVESTATE" and returns 0 only when RC is 0 and OUTPUT is exactly two lines,
+# one LoadState=V and one ActiveState=W, in either order, V and W each one of
+# the states systemd defines. It returns 1 (the query failed) when RC is not 0,
+# and 2 (the query was incomplete) for any other OUTPUT: a missing, repeated or
+# unknown key, a value outside the lists, an extra line. It prints nothing then.
+unit_parse() {
+  [ "$1" = 0 ] || return 1
+  _up=$(printf '%s\n' "$2" | awk '
+    BEGIN {
+      nl = split("stub loaded not-found bad-setting error merged masked", lv, " ")
+      na = split("active reloading inactive failed activating deactivating maintenance refreshing", av, " ")
+      for (i = 1; i <= nl; i++) okl[lv[i]] = 1
+      for (i = 1; i <= na; i++) oka[av[i]] = 1
+    }
+    { n++
+      if (index($0, "LoadState=") == 1) { l++; lval = substr($0, 11); if (!(lval in okl)) bad = 1 }
+      else if (index($0, "ActiveState=") == 1) { a++; aval = substr($0, 13); if (!(aval in oka)) bad = 1 }
+      else bad = 1
+    }
+    END { if (n != 2 || l != 1 || a != 1 || bad) exit 1; print lval, aval }') || return 2
+  say "$_up"
+}
+
+# unit_sim UNIT: the self-test's simulation of one query, from the first line of
+# the units file whose first field is UNIT. It sets SIM_RC (the exit status the
+# query would have) and SIM_OUT (what it would print). No line is a unit systemd
+# does not know; a units file that cannot be read fails every query.
+unit_sim() {
+  SIM_RC=0 SIM_OUT="LoadState=not-found${NL}ActiveState=inactive"
+  [ -n "$UNITS_FILE" ] || return 0
+  if [ ! -f "$UNITS_FILE" ] || [ ! -r "$UNITS_FILE" ]; then SIM_RC=1 SIM_OUT=''; return 0; fi
+  _uv=$(awk -v u="$1" -v ph="$UNIT_PHASE" '
+    { c1 = $1; c2 = $2; c3 = $3 }
+    c1 == u { f = 1
+      if (NF == 3) print "ok", c2, c3
+      else if (NF == 2 && c2 == "query-partial") print "partial"
+      else if (NF == 2 && c2 == "query-twice") print "twice"
+      else if (NF == 2 && c2 == "query-failed-after" && ph == "before") print "ok loaded active"
+      else print "fail"
+      exit
+    }
+    END { if (!f) print "none" }' "$UNITS_FILE") || _uv=fail
+  case $_uv in
+    none) ;;
+    partial) SIM_OUT='LoadState=loaded' ;;
+    twice) SIM_OUT="LoadState=loaded${NL}ActiveState=active${NL}ActiveState=active" ;;
+    'ok '*)
+      set -- $_uv
+      SIM_OUT="LoadState=$2${NL}ActiveState=$3" ;;
+    *) SIM_RC=1 SIM_OUT='' ;;
+  esac
+  return 0
+}
+
+# unit_state UNIT: prints "LOADSTATE ACTIVESTATE" and returns 0, or returns 1
+# (the query failed) or 2 (it was incomplete), as unit_parse does, for the one
+# query: systemctl's, or the self-test's simulation of it. A query that went
+# wrong is never taken for a unit that is not there.
 unit_state() {
   if [ "$SELFTEST" = 1 ]; then
-    if [ -z "$UNITS_FILE" ]; then say 'not-found inactive'; return; fi
-    awk -v u="$1" '$1 == u && NF == 3 { print $2, $3; f = 1; exit } END { if (!f) print "not-found inactive" }' "$UNITS_FILE"
-    return
+    unit_sim "$1"
+    _uo=$SIM_OUT _ur=$SIM_RC
+  else
+    _uo=$(systemctl show -p LoadState -p ActiveState "$1" 2>/dev/null)
+    _ur=$?
   fi
-  _o=$(systemctl show -p LoadState -p ActiveState "$1" 2>/dev/null) || _o=''
-  _l=not-found _a=inactive
-  for _x in $_o; do
-    case $_x in LoadState=*) _l=${_x#*=} ;; ActiveState=*) _a=${_x#*=} ;; esac
-  done
-  say "$_l $_a"
+  unit_parse "$_ur" "$_uo"
 }
 
 # The set-builds runs: the freshly copied daemon, the six hashes in the order
@@ -466,9 +542,19 @@ do_install() {
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
   fi
 
-  # The units, before.
+  # The units, before: the last step before the first rename, so that the
+  # window between this read and the restarts is the smallest. A state the
+  # query could not give, and one that is not settled, refuse.
+  UNIT_PHASE=before
   for _u in $UNITS_ORDER; do
     _s=$(unit_state "$_u")
+    _r=$?
+    [ "$_r" != 1 ] || refuse unit-state "$_u the state query failed"
+    [ "$_r" = 0 ] || refuse unit-state "$_u the state query was incomplete"
+    case $_s in
+      'loaded active' | *' inactive' | *' failed') ;;
+      *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
+    esac
     eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
   done
 
@@ -519,10 +605,17 @@ do_install() {
     esac
     eval "A_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_act"
   done
+  # The units, after: a state that cannot be read is a failure now, since
+  # something is in place; one that is not settled is printed as read, and
+  # deploy.sh judges it.
+  UNIT_PHASE=after
   for _u in $UNITS_ORDER; do
     _k=$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')
     eval "_b=\$B_$_k _act=\$A_$_k"
     _a=$(unit_state "$_u")
+    _r=$?
+    [ "$_r" != 1 ] || failed unit-state "$_u the state query failed after the restarts"
+    [ "$_r" = 0 ] || failed unit-state "$_u the state query was incomplete after the restarts"
     say "unit $_u ${_b#* } ${_a#* } $_act"
   done
 
@@ -601,9 +694,10 @@ st_new() {
     "$(st_hash "$1" "$L_LAUNCHER_EXE")" "$(st_hash "$1" "$L_PROBE_EXE")" "$(st_hash "$1" "$L_DAEMON_EXE")"
 }
 st_old() { st_waiver "$1" "$(st_hex a)" "$(st_hex b)" "$(st_hex c)" "$(st_hex d)" "$(st_hex e)" "$(st_hex f)"; }
-# st_run NAME MODE: runs one self-test mode over the tree; sets OUT and RC.
+# st_run NAME MODE [UNITS]: runs one self-test mode over the tree, with the
+# units file UNITS (the common one by default); sets OUT and RC.
 st_run() {
-  OUT=$(sh "$0" --self-test --root "$STDIR/$1/root" --stage "$STDIR/$1/stage" --units "$STDIR/units" --journal "$STDIR/journal" "$2" 2>&1)
+  OUT=$(sh "$0" --self-test --root "$STDIR/$1/root" --stage "$STDIR/$1/stage" --units "${3-$STDIR/units}" --journal "$STDIR/journal" "$2" 2>&1)
   RC=$?
 }
 st_has() { case "$NL$OUT$NL" in *"$NL$1$NL"*) return 0 ;; esac; return 1; }
@@ -612,6 +706,26 @@ st_has() { case "$NL$OUT$NL" in *"$NL$1$NL"*) return 0 ;; esac; return 1; }
 st_untouched() {
   [ -z "$(ls -A -- "$STDIR/$1/root$L_LIB")" ] && [ -z "$(ls -A -- "$STDIR/$1/root${L_DIGESTS%/*}")" ] &&
     [ "$(sha256sum < "$STDIR/$1/root$L_WAIVER")" = "$(sha256sum < "$STDIR/$1/old")" ]
+}
+
+# st_units NAME UNIT STATE: the units file of the case NAME: UNIT with STATE
+# (the rest of a line of the units file), the other units loaded and active.
+st_units() {
+  : > "$STDIR/units-$1"
+  for _n in $UNITS_ORDER; do
+    if [ "$_n" = "$2" ]; then printf '%s %s\n' "$_n" "$3"; else printf '%s loaded active\n' "$_n"; fi >> "$STDIR/units-$1"
+  done
+}
+# st_unitcase NAME UNIT STATE WANT: an install with UNIT in STATE refuses with
+# the line "refused: unit-state WANT", exit 2, nothing renamed.
+st_unitcase() {
+  st_tree "$1"
+  st_old 3 > "$STDIR/$1/root$L_WAIVER"
+  st_old 3 > "$STDIR/$1/old"
+  st_new "$1" 4 > "$STDIR/$1/out"
+  st_units "$1" "$2" "$3"
+  st_run "$1" install "$STDIR/units-$1"
+  { [ "$RC" = 2 ] && st_has "refused: unit-state $4" && st_untouched "$1"; } || st_fail "the unit $2 $3: $OUT"
 }
 
 self_test_all() {
@@ -750,6 +864,52 @@ self_test_all() {
   st_run link install
   { [ "$RC" = 2 ] && st_has "refused: stage $L_HOOK_EXE is not a regular file" && st_untouched link; } || st_fail "a link in the stage: $OUT"
   st_ok 'a symbolic link in the stage refuses'
+
+  st_unitcase seatfail "$K_SEAT_UNIT" query-failed "$K_SEAT_UNIT the state query failed"
+  st_ok 'a failed state query of the seat refuses, nothing renamed'
+
+  st_unitcase homefail "$L_HOME_UNIT" query-failed "$L_HOME_UNIT the state query failed"
+  st_ok 'a failed state query of the first unit refuses, nothing renamed'
+
+  st_unitcase seatpartial "$K_SEAT_UNIT" query-partial "$K_SEAT_UNIT the state query was incomplete"
+  st_ok 'a state query cut short refuses, nothing renamed'
+
+  st_unitcase seattwice "$K_SEAT_UNIT" query-twice "$K_SEAT_UNIT the state query was incomplete"
+  st_ok 'a state query with a repeated key refuses, nothing renamed'
+
+  st_unitcase seatodd "$K_SEAT_UNIT" 'loaded running' "$K_SEAT_UNIT the state query was incomplete"
+  st_ok 'a state outside the known states refuses, nothing renamed'
+
+  st_unitcase daemonbusy "$L_DAEMON_UNIT" 'loaded activating' "$L_DAEMON_UNIT is loaded activating; deploy again when it has settled"
+  st_ok 'a unit that is activating refuses, nothing renamed'
+
+  st_unitcase seatgone "$K_SEAT_UNIT" 'not-found active' "$K_SEAT_UNIT is not-found active; deploy again when it has settled"
+  st_ok 'an active unit that is not loaded refuses, nothing renamed'
+
+  st_tree nounits
+  st_old 3 > "$STDIR/nounits/root$L_WAIVER"
+  st_old 3 > "$STDIR/nounits/old"
+  st_new nounits 4 > "$STDIR/nounits/out"
+  st_run nounits install "$STDIR/no-such-units"
+  { [ "$RC" = 2 ] && st_has "refused: unit-state $L_HOME_UNIT the state query failed" && st_untouched nounits; } || st_fail "a units file that does not exist: $OUT"
+  st_ok 'a units file that cannot be read fails every query, nothing renamed'
+
+  st_tree stopped
+  st_old 3 > "$STDIR/stopped/root$L_WAIVER"
+  st_new stopped 4 > "$STDIR/stopped/out"
+  st_units stopped "$K_SEAT_UNIT" 'not-found inactive'
+  st_run stopped install "$STDIR/units-stopped"
+  { [ "$RC" = 0 ] && st_has "unit $K_SEAT_UNIT inactive inactive not-installed" && st_has 'install: ok'; } || st_fail "a seat unit that is not found: $OUT"
+  st_ok 'a unit that is not found is not-installed and the install passes'
+
+  st_tree lateq
+  st_old 3 > "$STDIR/lateq/root$L_WAIVER"
+  st_new lateq 4 > "$STDIR/lateq/out"
+  st_units lateq "$K_SEAT_UNIT" query-failed-after
+  st_run lateq install "$STDIR/units-lateq"
+  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 8 ] && ! st_has 'install: ok' &&
+    [ "${OUT##*"$NL"}" = "failed: unit-state $K_SEAT_UNIT the state query failed after the restarts" ]; } || st_fail "a state query that fails after the restarts: $OUT"
+  st_ok 'a state query that fails after the restarts is a failure after the eight installs'
 
   say "self-test: ok, $ST_N cases"
 }
