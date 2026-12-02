@@ -163,7 +163,9 @@ judges its reply (the smoke check), empties the stage and prints the commit,
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
-smoke failure.
+smoke failure. So is a unit that was not running before the install and is
+running (or starting, reloading or stopping) after it, since
+it may run the old executable: restart that unit by hand, or deploy again.
 
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of

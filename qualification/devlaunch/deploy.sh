@@ -296,7 +296,9 @@ judge_preflight() {
 # must follow from its state before: a unit that was active was restarted, and
 # one that was inactive or failed was left as it was (not-active or
 # not-installed); any other state before, and any other action, is a smoke
-# failure.
+# failure. A unit that was not running before the install must not be running,
+# starting, reloading or stopping after it: it may have been started on the
+# old executable between the helper's read and its renames.
 judge_install() {
   printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" '
     BEGIN {
@@ -315,6 +317,7 @@ judge_install() {
       else if ($1 == "unit" && NF == 5 && ($2 in isunit)) {
         uc[$2]++
         if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4
+        if ($3 != "active" && $4 != "inactive" && $4 != "failed") err = err "; " $2 " was " $3 " and is " $4 " after the install: it may run the old executable"
         if (!(($3 == "active" && $5 == "restarted") || (($3 == "inactive" || $3 == "failed") && ($5 == "not-active" || $5 == "not-installed")))) err = err "; the action of " $2 " does not follow from its state"
       }
       else if ($1 == "startline" && NF == 3 && $2 == lunit) { sc++; sl = $3 }
@@ -464,6 +467,8 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an install without pin digests written'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT active failed restarted/")${NL}$_tail")
   st_case "${_r%%:*}" smoke 'an active unit left inactive'
+  _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT inactive active not-active/")${NL}$_tail")
+  st_case "${_r%%:*}" smoke 'a unit that started during the install'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}install: ok")
   st_case "${_r%%:*}" smoke 'a missing start line'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $K_SEAT_EXE ")")

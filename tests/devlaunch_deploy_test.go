@@ -656,6 +656,7 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"UnitStateMissingIsNotInstalled", devLaunchDeployUnitStateMissingIsNotInstalled},
 		{"UnitStateAfterRenameFailed", devLaunchDeployUnitStateAfterRenameFailed},
 		{"UnitActionFollowsState", devLaunchDeployUnitActionFollowsState},
+		{"UnitStartedDuringInstallFails", devLaunchDeployUnitStartedDuringInstallFails},
 		{"SeatRealExecutableAccepted", devLaunchDeploySeatRealExecutableAccepted},
 		{"SeatTextBuildLinesRefused", devLaunchDeploySeatTextBuildLinesRefused},
 		{"SeatOtherCommandRefused", devLaunchDeploySeatOtherCommandRefused},
@@ -2910,6 +2911,53 @@ func devLaunchDeployUnitStateAfterRenameFailed(t *testing.T) {
 	out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
 	if rc != 1 || !strings.Contains(out, "\nsmoke: ") {
 		t.Errorf("deploy.sh with that reply: exit %d, want 1 and smoke:\n%s", rc, out)
+	}
+}
+
+// devLaunchDeployUnitStartedDuringInstallFails: a unit that was not running
+// before the install and is running, starting, reloading or stopping after
+// it may run the old executable (the helper read its state before the
+// renames): a smoke failure. One that is inactive or failed after is judged
+// as before.
+func devLaunchDeployUnitStartedDuringInstallFails(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	seatLine := "unit " + devLaunchDeploySeatUnit + " active active restarted"
+	run := func(line string) (string, int) {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployPreflightOK(f)
+		reply := devLaunchDeployInstallReply(f, "pin waiver written")
+		if !strings.Contains(reply, seatLine+"\n") {
+			t.Fatalf("the good reply has no line %q", seatLine)
+		}
+		devLaunchDeployCtlFile(f, "install.out", strings.Replace(reply, seatLine, "unit "+devLaunchDeploySeatUnit+" "+line, 1))
+		return devLaunchDeployRunKit(f, "--run", "scratch")
+	}
+	for _, line := range []string{
+		"inactive active not-active",
+		"failed active not-active",
+		"inactive activating not-installed",
+		"inactive reloading not-active",
+		"failed deactivating not-active",
+	} {
+		out, rc := run(line)
+		if rc != 1 || !strings.Contains(out, "\nsmoke: ") || !strings.Contains(out, "may run the old executable") {
+			t.Errorf("%q: exit %d, want 1 and smoke: it may run the old executable\n%s", line, rc, out)
+		}
+	}
+	for _, line := range []string{
+		"inactive failed not-active",
+		"failed inactive not-active",
+		"inactive inactive not-installed",
+	} {
+		if out, rc := run(line); rc != 0 {
+			t.Errorf("%q: exit %d, want 0\n%s", line, rc, out)
+		}
+	}
+	// The kit's own self-test names the case.
+	f := devLaunchDeployNewFix(t)
+	out, rc := devLaunchDeployRunKit(f, "--self-test")
+	if rc != 0 || !strings.Contains(out, "ok: a unit that started during the install\n") {
+		t.Errorf("deploy.sh --self-test: exit %d, without the case of a unit that started during the install\n%s", rc, out)
 	}
 }
 
