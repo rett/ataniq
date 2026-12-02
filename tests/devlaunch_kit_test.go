@@ -398,6 +398,9 @@ func TestDevLaunchKit(t *testing.T) {
 		{"SkipsWhatItCannotRender", devLaunchKitSkips},
 		{"InstanceFileNeedsTheLogID", devLaunchKitNeedsLogID},
 		{"ExportAndPinsMustAgree", devLaunchKitMustAgree},
+		{"SlotIsTheDaemons", devLaunchKitSlotIsTheDaemons},
+		{"SampleOutMustResolveBelowRoot", devLaunchKitSampleOutBelowRoot},
+		{"PrintedPathsArePrintable", devLaunchKitPrintedPaths},
 		{"KeysAndHashesAgreeWithGo", devLaunchKitKeysAndHashes},
 		{"WaiverDraftHasTheFixturesMembers", devLaunchKitWaiverMembers},
 		{"SeatPinsAndDeskFilesFollowTheirRules", devLaunchKitSeatAndDesk},
@@ -589,8 +592,8 @@ func devLaunchKitBadCases(t *testing.T) []string {
 			out = append(out, e.Name())
 		}
 	}
-	if len(out) < 24 {
-		t.Fatalf("only %d bad cases, want at least 24", len(out))
+	if len(out) < 37 {
+		t.Fatalf("only %d bad cases, want at least 37", len(out))
 	}
 	return out
 }
@@ -1244,9 +1247,214 @@ func devLaunchKitMustAgree(t *testing.T) {
 	}
 	// A source check: the judgment comes before the folder is made.
 	body := devLaunchKitFunc(string(devLaunchKitRead(t, devLaunchKitScript)), "do_write")
-	judge, mk := strings.Index(body, "judge_all || refuse_err"), strings.Index(body, `mkdir "$OUT"`)
+	judge, mk := strings.Index(body, "judge_all || refuse_err"), strings.Index(body, `mkdir "$OUTP"`)
 	if judge < 0 || mk < 0 || judge > mk {
-		t.Errorf("judge_all is at %d, the mkdir of OUT at %d in do_write", judge, mk)
+		t.Errorf("judge_all is at %d, the mkdir of OUTP at %d in do_write", judge, mk)
+	}
+	if strings.Contains(body, `"$OUT"`) || strings.Contains(body, `"$OUT/`) {
+		t.Error("do_write makes or writes a path through OUT: every write goes to the physical OUTP")
+	}
+}
+
+// devLaunchKitSample is the path of a file of the samples.
+func devLaunchKitSample(t *testing.T, rel string) string {
+	t.Helper()
+	return filepath.Join(root(t), devLaunchKitSamples, rel)
+}
+
+func devLaunchKitSlotIsTheDaemons(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--self-test")
+	if code != 0 {
+		t.Fatalf("--self-test exited %d:\n%s", code, out)
+	}
+	notHex := regexp.MustCompile(`^refused: inputs line [0-9]+: slot_authority: not 64 lower-case hex digits, not all zero \(the daemon's authority\)\n$`)
+	want := map[string]*regexp.Regexp{
+		"slot-authority-not-hex":  notHex,
+		"mismatch-slot-authority": regexp.MustCompile(`^refused: mismatch the slot's authority is not the export's authority\n$`),
+		"mismatch-ledger-store":   regexp.MustCompile(`^refused: mismatch the pins' ledger is not the slot's authority and store\n$`),
+	}
+	for c, re := range want {
+		if !strings.Contains(out, "\nself-test: ok bad "+c+"\n") {
+			t.Errorf("the self-test did not run the bad case %s", c)
+		}
+		if exp := string(devLaunchKitRead(t, devLaunchKitSamples+"/bad/"+c+"/expected.txt")); !re.MatchString(exp) {
+			t.Errorf("%s/expected.txt is %q", c, exp)
+		}
+	}
+	// Through --write the same refusals come before OUT and before the host is looked at.
+	full := func(f string) string { return devLaunchKitSample(t, "full/"+f) }
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"another slot authority", []string{"--inputs", devLaunchKitSample(t, "bad/mismatch-slot-authority/inputs"), "--daemon-export", full("daemon-export"), "--home-pins", full("home-pins")}, "refused: mismatch the slot's authority is not the export's authority\n"},
+		{"another ledger store", []string{"--inputs", full("inputs"), "--daemon-export", full("daemon-export"), "--home-pins", devLaunchKitSample(t, "bad/mismatch-ledger-store/home-pins")}, "refused: mismatch the pins' ledger is not the slot's authority and store\n"},
+		{"a slot authority that is a word", []string{"--inputs", devLaunchKitSample(t, "bad/slot-authority-not-hex/inputs")}, ""},
+	} {
+		o := filepath.Join(t.TempDir(), "out")
+		text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, append([]string{"--write", o}, c.args...)...)
+		if code != 2 || (c.want != "" && text != c.want) || (c.want == "" && !notHex.MatchString(text)) {
+			t.Errorf("%s: exit %d: %q", c.name, code, text)
+		}
+		if _, err := os.Stat(o); err == nil {
+			t.Errorf("%s: --write made OUT", c.name)
+		}
+	}
+	// The samples agree: the slot is the daemon's and the ledger is the slot's.
+	var exp struct {
+		Authority string `json:"authority"`
+	}
+	if err := json.Unmarshal(devLaunchKitRead(t, devLaunchKitSamples+"/full/daemon-export"), &exp); err != nil || len(exp.Authority) != 64 {
+		t.Fatalf("the sample export: %v %q", err, exp.Authority)
+	}
+	slot := func(set string) map[string]string {
+		m := map[string]string{}
+		for _, line := range strings.Split(string(devLaunchKitRead(t, devLaunchKitSamples+"/"+set+"/inputs")), "\n") {
+			if k, v, ok := strings.Cut(line, " "); ok && !strings.HasPrefix(k, "#") {
+				m[k] = v
+			}
+		}
+		return m
+	}
+	for _, set := range []string{"early", "full"} {
+		if got := slot(set)["slot_authority"]; got != exp.Authority {
+			t.Errorf("%s/inputs slot_authority is %q, the export's authority is %q", set, got, exp.Authority)
+		}
+	}
+	store := slot("full")["slot_store"]
+	for _, p := range []string{"home-pins", "home-pins-absent"} {
+		pins := devLaunchKitPins(t, p)
+		if pins["ledger_authority"] != exp.Authority || pins["ledger_store"] != store {
+			t.Errorf("%s: ledger %q %q, want the slot's %q %q", p, pins["ledger_authority"], pins["ledger_store"], exp.Authority, store)
+		}
+	}
+	for _, g := range []string{"early/home-config.json", "full/home-config.json", "full/managed.json", "full/waiver.draft.json"} {
+		if b := devLaunchKitRead(t, devLaunchKitSamples+"/golden/"+g); !bytes.Contains(b, []byte(`"authority": "`+exp.Authority+`"`)) && !bytes.Contains(b, []byte(`"authority":"`+exp.Authority+`"`)) {
+			t.Errorf("golden/%s carries no authority of the export", g)
+		}
+	}
+	var managed struct {
+		Witness struct {
+			Slot struct{ Authority, Store string }
+		}
+		Home struct {
+			Ledger struct{ Authority, Store string }
+		}
+	}
+	if err := json.Unmarshal(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/managed.json"), &managed); err != nil {
+		t.Fatal(err)
+	}
+	if managed.Witness.Slot.Authority != exp.Authority || managed.Home.Ledger.Authority != exp.Authority ||
+		managed.Witness.Slot.Store != store || managed.Home.Ledger.Store != store {
+		t.Errorf("managed.json: slot %v, ledger %v, want %s and %s in both", managed.Witness.Slot, managed.Home.Ledger, exp.Authority, store)
+	}
+	var cfg struct {
+		Slot struct{ Authority, Store string }
+	}
+	if err := json.Unmarshal(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/home-config.json"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Slot.Authority != exp.Authority || cfg.Slot.Store != store {
+		t.Errorf("home-config.json: slot %v", cfg.Slot)
+	}
+}
+
+func devLaunchKitSampleOutBelowRoot(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	root_ := devLaunchKitRoot(t, "full")
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(root_, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root_, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root_, "real"), filepath.Join(root_, "inlink")); err != nil {
+		t.Fatal(err)
+	}
+	// A link on the way that leaves ROOT: refused before anything is made.
+	text, code, called := devLaunchKitSampleRun(t, root_, root_+"/link/out", "full")
+	if code != 2 || !strings.HasPrefix(text, "refused: sample ") {
+		t.Errorf("OUT through a link out of ROOT: exit %d: %s", code, text)
+	}
+	devLaunchKitNoCalls(t, called, "OUT through a link out of ROOT")
+	devLaunchKitEmpty(t, other, "a refused sample write")
+	// A link that stays below ROOT: written at the physical path, which the steps name.
+	text, code, called = devLaunchKitSampleRun(t, root_, root_+"/inlink/out", "full")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("OUT through a link below ROOT: exit %d: %s", code, text)
+	}
+	devLaunchKitNoCalls(t, called, "OUT through a link below ROOT")
+	for _, f := range devLaunchKitFiles {
+		if _, err := os.Stat(filepath.Join(root_, "real/out", f)); err != nil {
+			t.Errorf("the physical OUT lacks %s: %v", f, err)
+		}
+	}
+	line := ""
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "    install ") || strings.Contains(l, "step home-config ") {
+			line += l + "\n"
+		}
+	}
+	if !strings.Contains(line, root_+"/real/out/home-config.json") || strings.Contains(line, "/inlink/") {
+		t.Errorf("the home-config step does not name the physical OUT:\n%s", line)
+	}
+	if b, err := os.ReadFile(filepath.Join(root_, "real/out/STEPS")); err != nil || strings.Contains(string(b), "/inlink/") {
+		t.Errorf("STEPS names the link (%v)", err)
+	}
+}
+
+func devLaunchKitPrintedPaths(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	dir := t.TempDir()
+	goodInputs, goodExport := devLaunchKitSample(t, "full/inputs"), devLaunchKitSample(t, "full/daemon-export")
+	const refusal = "refused: %s path: a byte that is not printable ASCII\n"
+	for _, c := range []struct {
+		name, code string
+		args       []string
+	}{
+		{"a tab in the inputs path", "inputs", []string{"--inputs", dir + "/a\tb"}},
+		{"a newline in the inputs path", "inputs", []string{"--inputs", dir + "/a\nb"}},
+		{"an escape in the export path", "daemon-export", []string{"--inputs", goodInputs, "--daemon-export", dir + "/e\x1bx"}},
+		{"DEL in the export path", "daemon-export", []string{"--inputs", goodInputs, "--daemon-export", dir + "/e\x7fx"}},
+		{"a byte over 127 in the pins path", "home-pins", []string{"--inputs", goodInputs, "--daemon-export", goodExport, "--home-pins", dir + "/p\xc3\xa9x"}},
+		{"an escape in the pins path", "home-pins", []string{"--inputs", goodInputs, "--daemon-export", goodExport, "--home-pins", dir + "/p\x1bx"}},
+	} {
+		o := filepath.Join(dir, "out")
+		text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, append([]string{"--write", o}, c.args...)...)
+		if code != 2 || text != strings.Replace(refusal, "%s", c.code, 1) {
+			t.Errorf("%s: exit %d: %q", c.name, code, text)
+		}
+		if _, err := os.Stat(o); err == nil {
+			t.Errorf("%s: --write made OUT", c.name)
+		}
+	}
+	// A blank is allowed in these paths (the steps print it quoted): it goes on to the host
+	// checks, which refuse it where the dev folders are missing. Where they exist this machine
+	// is the scratch machine and no real --write is made.
+	if devLaunchKitHoldsDevFolders(t) {
+		t.Log("this machine holds the dev folders: no real --write here")
+		return
+	}
+	spaced := filepath.Join(dir, "with blank", "inputs")
+	if err := os.MkdirAll(filepath.Dir(spaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaced, devLaunchKitRead(t, devLaunchKitSamples+"/full/inputs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := filepath.Join(dir, "out-blank")
+	text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--write", o, "--inputs", spaced)
+	if code != 2 || !regexp.MustCompile(`^refused: (production-host|no-dev-config|no-dev-libdir)`).MatchString(text) {
+		t.Errorf("an inputs path with a blank: exit %d: %s", code, text)
+	}
+	if _, err := os.Stat(o); err == nil {
+		t.Error("--write made OUT")
 	}
 }
 

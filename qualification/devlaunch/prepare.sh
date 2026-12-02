@@ -388,7 +388,9 @@ BEGIN {
     if (f[1] in pname) bad("project: the name appears twice")
     if (f[2] in pnum) bad("project: NN appears twice")
     pname[f[1]] = 1; pnum[f[2]] = 1
-  } else if (k == "slot_witness" || k == "slot_authority" || k == "slot_store") {
+  } else if (k == "slot_authority") {
+    if (!lowhex(v, 64) || v ~ /^0*$/) bad(k ": not 64 lower-case hex digits, not all zero (the daemon\047s authority)")
+  } else if (k == "slot_witness" || k == "slot_store") {
     if (!printable(v, 1, 64)) bad(k ": not 1 to 64 printable bytes without a blank")
   } else if (k == "slot_epoch" || k == "waiver_epoch") {
     if (!u64(v)) bad(k ": not a canonical decimal of at least 1")
@@ -568,8 +570,10 @@ judge_pins() {
   return 0
 }
 
-# judge_all reads and judges every file the call names, and that the export and
-# the pins are one instance's. Nothing is written before it passes.
+# judge_all reads and judges every file the call names, that the export and the
+# pins are one instance's, and that the slot is the daemon's: the ledger's header
+# takes its authority and its store from the slot, and a home enrolls only against
+# the authority of its ledger. Nothing is written before it passes.
 judge_all() {
   ERR=''
   X_AUTH='' X_INC='' X_PUB='' X_INST16=''
@@ -579,6 +583,15 @@ judge_all() {
   if [ -n "$PINS_FILE" ]; then judge_pins || return 1; fi
   if [ -n "$EXPORT_FILE" ] && [ -n "$PINS_FILE" ] && [ "$X_AUTH" != "$P_LAUTH" ]; then
     ERR="refused: mismatch the export and the pins are not one instance's"
+    return 1
+  fi
+  _sa=$(iv slot_authority)
+  if [ -n "$EXPORT_FILE" ] && [ "$_sa" != "$X_AUTH" ]; then
+    ERR="refused: mismatch the slot's authority is not the export's authority"
+    return 1
+  fi
+  if [ -n "$PINS_FILE" ] && { [ "$_sa" != "$P_LAUTH" ] || [ "$(iv slot_store)" != "$P_LSTORE" ]; }; then
+    ERR="refused: mismatch the pins' ledger is not the slot's authority and store"
     return 1
   fi
   return 0
@@ -1002,7 +1015,7 @@ group_name() {
 # set_steps_values: what the written steps know.
 set_steps_values() {
   set_placeholders
-  S_OUT=$OUT S_INPUTS=$INPUTS_FILE
+  S_OUT=$OUTP S_INPUTS=$INPUTS_FILE
   [ -z "$EXPORT_FILE" ] || S_EXPORT=$EXPORT_FILE
   [ -z "$PINS_FILE" ] || S_PINS=$PINS_FILE
   [ -z "$X_INST16" ] || S_INST16=$X_INST16
@@ -1022,13 +1035,18 @@ do_write() {
   judge_all || refuse_err
   host_checks || refuse_err
   check_out || refuse_err
-  if [ "$SAMPLE" = 0 ]; then
+  if [ "$SAMPLE" = 1 ]; then
+    case $OUTP/ in
+      "$ROOT"/*) ;;
+      *) refuse sample 'the physical path of OUT is not below ROOT' ;;
+    esac
+  else
     seat_origin_real "$(iv seat_origin)" || refuse_err
   fi
   build
   set_steps_values
   _steps=$(all_steps)
-  mkdir "$OUT" || refuse out 'OUT could not be made'
+  mkdir "$OUTP" || refuse out 'OUT could not be made'
   _sums=''
   _i=0
   while [ $_i -lt 8 ]; do
@@ -1038,7 +1056,7 @@ do_write() {
       say "skipped $_nm: $_why"
       continue
     fi
-    if ! printf '%s\n' "$_ct" > "$OUT/$_nm"; then
+    if ! printf '%s\n' "$_ct" > "$OUTP/$_nm"; then
       printf 'failed: %s\n' "the file $_nm could not be written" >&2
       exit 1
     fi
@@ -1046,7 +1064,7 @@ do_write() {
     _sums="$_sums$_h  $_nm$NL"
     say "wrote $_nm sha256 $_h"
   done
-  if ! printf '%s' "$_sums" > "$OUT/SHA256SUMS" || ! printf '%s\n' "$_steps" > "$OUT/STEPS"; then
+  if ! printf '%s' "$_sums" > "$OUTP/SHA256SUMS" || ! printf '%s\n' "$_steps" > "$OUTP/STEPS"; then
     printf 'failed: %s\n' 'SHA256SUMS or STEPS could not be written' >&2
     exit 1
   fi
@@ -1081,6 +1099,19 @@ sample_write() {
 
 # --- --write -------------------------------------------------------------------
 
+# chk_path CODE PATH: a path the steps print is made of printable ASCII and
+# blanks (a blank prints quoted), so that no control byte, newline or byte over
+# 127 reaches a step line; checked before the file is opened. An empty PATH (an
+# argument not given) passes.
+chk_path() {
+  [ -n "$2" ] || return 0
+  if [ "$(printf '%s' "$2" | tr -d ' -~' | wc -c | tr -d ' ')" != 0 ]; then
+    ERR="refused: $1 path: a byte that is not printable ASCII"
+    return 1
+  fi
+  return 0
+}
+
 real_write() {
   OUT=${1-}
   [ -n "$OUT" ] || usage
@@ -1095,6 +1126,9 @@ real_write() {
     esac
     shift 2
   done
+  chk_path inputs "$INPUTS_FILE" || refuse_err
+  chk_path daemon-export "$EXPORT_FILE" || refuse_err
+  chk_path home-pins "$PINS_FILE" || refuse_err
   ROOT=/ ROOTP='' SAMPLE=0 LOOKUP=getent
   CLOCK=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   F_MACHINE_ID=/etc/machine-id F_DIGESTS=$N_LAUNCHER_DIGESTS F_PPINS=$L_PRODUCTION_PINS

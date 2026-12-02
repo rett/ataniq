@@ -293,9 +293,10 @@ input is a public value. The keys:
   configuration folder; `MEMORY`, `SWAP` and `TASKS` canonical decimals within
   the launcher's bounds (256 MiB to 64 GiB, 0 to 64 GiB, 16 to 65536); `NAME`
   and `NN` each once.
-- `slot_witness`, `slot_authority`, `slot_store` (1 to 64 printable bytes
-  without a blank) and `slot_epoch` (a canonical decimal of at least 1), all
-  four required.
+- `slot_witness` and `slot_store` (1 to 64 printable bytes without a blank),
+  `slot_authority` (64 lower-case hex digits, not all zero: the daemon's
+  authority, the one `ataniqd identity export` prints) and `slot_epoch` (a
+  canonical decimal of at least 1), all four required.
 - `home_listen`, a canonical IPv4 address and port, required; `trust_source`,
   `A.B.C.D/LEN` with `LEN` 1 to 32, 1 to 8 lines, required.
 - `witness_public_key` and `witness_tls_pin` (64 lower-case hex digits, not all
@@ -318,8 +319,20 @@ its LF: `{"version":1,"authority":"A","incarnation":"I","store":"ataniqd","publi
 lines `ataniq-home pins` prints, in order: `home_tls_pin`, `home_public_key`,
 `home_key_id`, `ledger_authority`, `ledger_store`, `ledger_incarnation`,
 `ledger_id` and `log_id` (`absent` before the launch log exists). With both,
-the export's authority must be the pins' `ledger_authority`. `INST16` is the
-first sixteen hex digits of that authority.
+the export's authority must be the pins' `ledger_authority`. The slot is the
+daemon's, because the home's ledger takes its authority and its store from the
+slot and a home enrolls only against the authority of its ledger: with
+`--daemon-export`, `slot_authority` must be the export's authority, and with
+`--home-pins`, the pins' `ledger_authority` must be `slot_authority` and their
+`ledger_store` must be `slot_store`. `INST16` is the first sixteen hex digits
+of that authority.
+
+The paths given to `--inputs`, `--daemon-export` and `--home-pins` hold only
+printable ASCII, blanks included (a blank is printed quoted); a control byte, a
+newline, DEL or a byte over 127 is refused before the file is opened. `OUT`
+holds no blank either. The kit writes into, and prints, the physical path of
+`OUT` (its parent with every link resolved), so that the folder root later
+installs from is the folder the kit wrote.
 
 ### The files
 
@@ -397,9 +410,13 @@ A refusal prints `refused: CODE DETAIL` and exits 2 before anything was made:
 - `names`: `dev.names` is missing a name, holds one twice or in a form the kit
   refuses, or its `MODE` is not `devlaunch`;
 - `usage`: wrong arguments, or `--write` without `--inputs`;
-- `inputs`: a rule of the inputs file above;
+- `inputs`: a rule of the inputs file above, or (`inputs path`) a byte of the
+  path that is not printable ASCII; `daemon-export path` and `home-pins path`
+  likewise;
 - `daemon-export` and `home-pins`: the saved output is not the form above;
-- `mismatch`: the export and the pins are not one instance's;
+- `mismatch`: the export and the pins are not one instance's, the slot's
+  authority is not the export's, or the pins' ledger is not the slot's
+  authority and store;
 - `production-host`: a production marker of `internal/hostlayout` is present
   (the first is named), the same list as the deploy kit's helper;
 - `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
@@ -407,7 +424,8 @@ A refusal prints `refused: CODE DETAIL` and exits 2 before anything was made:
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
   existing folder, outside the checkout;
 - `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical
-  path or holds no `.devlaunch-kit-sample`, or `OUT` is not below it.
+  path or holds no `.devlaunch-kit-sample`, or `OUT` is not below it, or the
+  physical path of `OUT` (a link on the way) is not below it.
 
 Exit codes:
 
