@@ -77,15 +77,54 @@ func (e *ManagedError) Unwrap() error { return e.Err }
 type StarterConn struct {
 	LinkConn
 	rd *startwire.Reader
+
+	// done is closed by the one reader RunHolder starts at launch, once it
+	// saved the end it read or its error; nil when no reader was started.
+	done chan struct{}
+	end  startwire.End
+	err  error
 }
 
-// WaitEnd reads the starter's last frame, its end.
+// WaitEnd gives the starter's last frame, its end. On the connection of a
+// start RunHolder released it waits for the reader the start began at launch
+// and returns that reader's result, the end it read or its error, the same on
+// every call, reading nothing more. On a connection with no reader started it
+// reads the frame itself. The caller must not read the connection itself.
 func (s *StarterConn) WaitEnd() (startwire.End, error) {
-	b, err := s.rd.Next()
-	if err != nil {
-		return startwire.End{}, err
+	if s.done == nil {
+		b, err := s.rd.Next()
+		if err != nil {
+			return startwire.End{}, err
+		}
+		return b.(startwire.End), nil
 	}
-	return b.(startwire.End), nil
+	<-s.done
+	return s.end, s.err
+}
+
+// watch starts the one reader of the starter's connection after launch: it
+// reads the starter's next frame or the end of the connection, stops the frame
+// timer as converse's reads do, so that the timer of a completed frame never
+// closes the connection, saves the end or the error, and closes done.
+func (s *StarterConn) watch(frameDone *chan struct{}) {
+	s.done = make(chan struct{})
+	go func() {
+		defer close(s.done)
+		b, err := s.rd.Next()
+		if *frameDone != nil {
+			close(*frameDone)
+			*frameDone = nil
+		}
+		end, ok := b.(startwire.End)
+		switch {
+		case err != nil:
+			s.err = err
+		case !ok:
+			s.err = errors.New("the starter's frame after launch is not its end")
+		default:
+			s.end = end
+		}
+	}()
 }
 
 // HolderStarted is a released start: the plan, the judged results, the
@@ -112,8 +151,9 @@ const (
 )
 
 var (
-	errTimeout = errors.New("the wait ran out")
-	errClosed  = errors.New("start.sock was closed")
+	errTimeout      = errors.New("the wait ran out")
+	errClosed       = errors.New("start.sock was closed")
+	errStarterEnded = errors.New("the starter's reader ended")
 )
 
 type holder struct {
@@ -124,7 +164,16 @@ type holder struct {
 	stopAcc  context.CancelFunc
 	starter  *StarterConn
 	gate     LinkConn
-	noise    chan int
+
+	// starterEnd is the starter's reader's done from launch on (nil before
+	// it): every wait from launch to the release write also ends on it.
+	starterEnd <-chan struct{}
+
+	// The gate reader, started after the report line, reads at most one
+	// byte once; it saves its count and error, then closes gateDone.
+	gateDone chan struct{}
+	gateN    int
+	gateErr  error
 
 	mi          ManagedInputs
 	pin         profile.Inputs
@@ -153,6 +202,28 @@ func refused(reason wire.StartReason, words string) error {
 	return &refusal{reason, errors.New(words)}
 }
 
+// starterEnded is the refusal of a starter whose reader completed before the
+// release frame was written: its end of file is workload-silent (the starter
+// is gone, and its workspace lock with it), an end frame, a refused frame or
+// another error starter-refused. The words hold no byte of the frame.
+func (h *holder) starterEnded() error {
+	if errors.Is(h.starter.err, io.EOF) {
+		return refused(wire.StartWorkloadSilent, "the starter is gone before the release")
+	}
+	return refused(wire.StartStarterRefused, "the starter ended before the release")
+}
+
+// starterCheck looks at the starter's reader without waiting: nil unless it
+// completed (and always nil before launch).
+func (h *holder) starterCheck() error {
+	select {
+	case <-h.starterEnd:
+		return h.starterEnded()
+	default:
+		return nil
+	}
+}
+
 // RunHolder is the holder's half of a managed start (N7 2.6). Before any
 // connection it reads root's file and judges it, checks the sources it can
 // see, builds and verifies the plan with the gate, and makes the canary. It
@@ -161,7 +232,13 @@ func refused(reason wire.StartReason, words string) error {
 // start.sock; reads the report line, makes the outside checks and judges; and
 // only after the daemon was served the judged phase, start.sock is gone and
 // the release seam said so, writes one release frame bound to this attempt and
-// shuts its sending side, and calls the start released once the gate ended.
+// shuts its sending side, and calls the start released only once it read end
+// of file on the gate after that write. Anything the gate gives before the
+// release (a byte, its end or a read error) refuses with gate-noise and writes
+// no release; after it, a byte is gate-noise and any end but end of file, or
+// none in time, is gate-unclosed. From launch to the release write the
+// starter's connection is watched: the starter gone is workload-silent, an
+// end or another frame from it starter-refused.
 // Every refusal sets the phase refused with its reason, closes both
 // connections and start.sock, and returns a *ManagedError. It starts no
 // process and asks no tool for its version.
@@ -335,9 +412,12 @@ func (h *holder) acceptLoop(ctx context.Context, out chan<- LinkConn) {
 
 // admitted waits for the next connection that passes the peer check; a
 // refused one is closed with no byte, and the wait goes on within its limit.
+// After launch the wait also ends when the starter's reader completed.
 func (h *holder) admitted(timer <-chan time.Time) (LinkConn, error) {
 	for {
 		select {
+		case <-h.starterEnd:
+			return nil, errStarterEnded
 		case c, ok := <-h.accepted:
 			if !ok {
 				return nil, errClosed
@@ -356,8 +436,9 @@ func (h *holder) admitted(timer <-chan time.Time) (LinkConn, error) {
 }
 
 // waitOn runs fn, which reads conn, within the timer: when the timer fires
-// first, conn is closed and errTimeout returned. Every connection accepted
-// meanwhile is closed with no byte.
+// first, conn is closed and errTimeout returned; after launch, when the
+// starter's reader completes first, conn is closed and errStarterEnded
+// returned. Every connection accepted meanwhile is closed with no byte.
 func (h *holder) waitOn(timer <-chan time.Time, conn io.Closer, fn func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
@@ -375,6 +456,10 @@ func (h *holder) waitOn(timer <-chan time.Time, conn io.Closer, fn func() error)
 			conn.Close()
 			<-done
 			return errTimeout
+		case <-h.starterEnd:
+			conn.Close()
+			<-done
+			return errStarterEnded
 		case <-h.ctx.Done():
 			conn.Close()
 			<-done
@@ -463,9 +548,15 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 	if startwire.Write(c, startwire.LaunchOrder{V: startwire.Version, PlanDigest: h.pl.Digest}) != nil {
 		return refused(wire.StartWorkloadSilent, "the starter is gone")
 	}
+	// From launch to the release write one reader watches the starter.
+	h.starter.watch(&frameDone)
+	h.starterEnd = h.starter.done
 	h.startAccept()
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartLaunched})
 	if h.gate, err = h.admitted(h.cfg.After(gateLimit)); err != nil {
+		if errors.Is(err, errStarterEnded) {
+			return h.starterEnded()
+		}
 		return refused(wire.StartGateSilent, "no gate connection came in time")
 	}
 	if _, err := h.gate.Write([]byte{startwire.GateAdmit}); err != nil {
@@ -513,7 +604,9 @@ func (h *holder) checkReady() error {
 }
 
 // readReport is step 5: the one report line, one byte at a time up to the
-// first LF and never a byte past it; then any byte on the gate is noise.
+// first LF and never a byte past it. It then starts the gate reader, whose
+// result, whatever it is, refuses the start before the release, and only end
+// of file lets it be released after.
 func (h *holder) readReport() error {
 	line := make([]byte, 0, 512)
 	read := func() error {
@@ -529,6 +622,8 @@ func (h *holder) readReport() error {
 		return errors.New("the report line is too long")
 	}
 	switch err := h.waitOn(h.cfg.After(time.Duration(h.mi.Inputs.TimeLimitSeconds)*time.Second), h.gate, read); {
+	case errors.Is(err, errStarterEnded):
+		return h.starterEnded()
 	case errors.Is(err, errTimeout):
 		return refused(wire.StartReportTimeout, "no report line came in time")
 	case err != nil:
@@ -543,13 +638,25 @@ func (h *holder) readReport() error {
 	}
 	h.line, h.results = line, rep.Results
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReported})
-	h.noise = make(chan int, 1)
+	h.gateDone = make(chan struct{})
 	go func() {
 		var b [1]byte
-		n, _ := h.gate.Read(b[:])
-		h.noise <- n
+		n, err := h.gate.Read(b[:])
+		h.gateN, h.gateErr = n, err
+		close(h.gateDone)
 	}()
 	return nil
+}
+
+// gateBeforeRelease is the refusal of a gate read that completed before the
+// release was written: a byte, the end or an error, all gate-noise (N7 2.3:
+// after the report line the gate may give only end of file, and only after
+// the release).
+func (h *holder) gateBeforeRelease() error {
+	if h.gateN > 0 {
+		return refused(wire.StartGateNoise, "a byte came on the gate before the release")
+	}
+	return refused(wire.StartGateNoise, "the gate ended before the release")
 }
 
 // managedJudge judges the whole report of a managed start: every result is
@@ -579,6 +686,11 @@ func (h *holder) outside() error {
 	full := assert.Report{Version: assert.ReportVersion, Digest: h.spec.Digest, Results: h.results}.With(outs...)
 	h.results = full.Results
 	if len(managedJudge(full, h.spec)) == 0 {
+		// The lock of assertion 9 is the starter's: a starter gone since
+		// ready is never judged.
+		if err := h.starterCheck(); err != nil {
+			return err
+		}
 		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
 		return nil
 	}
@@ -597,51 +709,72 @@ func (h *holder) outside() error {
 
 // release is steps 7 and 8: the judged answer served, start.sock gone, the
 // seam asked once; then one bound frame in one write, the sending side shut,
-// and the end of the gate within its limit.
+// and the end of the gate within its limit. Only end of file read after the
+// release write counts as the gate's end: anything the gate reader gave before
+// it refuses the start with no release written, a result that comes while the
+// seam decides included (decide ends the decision then). From launch to the
+// release write the starter is watched too: its end or its frame refuses
+// (starterEnded), in every wait and at the checks before judged and before
+// the write.
+//
+// One instant remains: a holder cannot check a socket and write it in one
+// step, so a byte the kernel delivers between the last check and the write is
+// read in the wait after the release and refused there, gate-noise after a
+// release (the daemon's receipt is then uncertain). A byte that arrives while
+// the decision is pending writes no frame.
 func (h *holder) release() error {
 	sctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- h.cfg.Status.JudgedServed(sctx) }()
 	timer := h.cfg.After(servedLimit)
-	gateEnded := false
-	for waiting := true; waiting; {
-		select {
-		case err := <-served:
-			if err != nil {
-				cancel()
-				return refused(wire.StartDaemonSilent, "the judged answer was not served")
-			}
-			waiting = false
-		case n := <-h.noise:
-			if n > 0 {
-				cancel()
-				return refused(wire.StartGateNoise, "a byte came on the gate before the release")
-			}
-			gateEnded = true
-		case <-timer:
-			cancel()
-			return refused(wire.StartDaemonSilent, "no judged answer was served in time")
+	select {
+	case err := <-served:
+		if err != nil {
+			return refused(wire.StartDaemonSilent, "the judged answer was not served")
 		}
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
+	case <-h.starterEnd:
+		return h.starterEnded()
+	case <-timer:
+		return refused(wire.StartDaemonSilent, "no judged answer was served in time")
 	}
 	cancel()
 	if gone, err := h.cfg.Link.Gone(); err != nil || !gone {
 		return refused(wire.StartNoRelease, "start.sock is not gone")
 	}
 	select {
-	case n := <-h.noise:
-		if n > 0 {
-			return refused(wire.StartGateNoise, "a byte came on the gate before the release")
-		}
-		gateEnded = true
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
 	default:
+	}
+	if err := h.starterCheck(); err != nil {
+		return err
 	}
 	sum := sha256.Sum256(h.line)
 	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Results: h.results}
-	if (&releaseAsk{r: h.cfg.Release}).ask(h.ctx, req) != nil {
-		return refused(wire.StartNoRelease, "the release seam gave no release")
+	askErr := h.decide(req)
+	var frame []byte
+	frameErr := askErr
+	if askErr == nil {
+		frame, frameErr = assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
 	}
-	frame, err := assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
-	if err != nil {
+	// The last checks, with no wait between them and the write. From the
+	// write on the starter is not watched: its end is the lead's end, which
+	// WaitEnd reports.
+	select {
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
+	default:
+	}
+	if err := h.starterCheck(); err != nil {
+		return err
+	}
+	switch {
+	case askErr != nil:
+		return refused(wire.StartNoRelease, "the release seam gave no release")
+	case frameErr != nil:
 		return refused(wire.StartNoRelease, "no release frame can be made")
 	}
 	if _, err := h.gate.Write(frame); err != nil {
@@ -650,17 +783,46 @@ func (h *holder) release() error {
 	if h.gate.CloseWrite() != nil {
 		return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
 	}
-	if !gateEnded {
-		select {
-		case n := <-h.noise:
-			if n > 0 {
-				return refused(wire.StartGateNoise, "a byte came on the gate after the release")
-			}
-		case <-h.cfg.After(endLimit):
-			return refused(wire.StartGateUnclosed, "the gate did not end after the release")
-		}
+	select {
+	case <-h.gateDone:
+	case <-h.cfg.After(endLimit):
+		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
+	}
+	switch {
+	case h.gateN > 0:
+		return refused(wire.StartGateNoise, "a byte came on the gate after the release")
+	case !errors.Is(h.gateErr, io.EOF):
+		// Only end of file proves the inside probe closed its end.
+		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
 	}
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased})
 	h.gate.Close()
 	return nil
+}
+
+// decide asks the release seam once, on the sequence's goroutine, under a
+// context of its own: while the seam decides, one watcher cancels that
+// context when the gate reader or the starter's reader is done, and the seam
+// must then return
+// (Releaser). Once the ask returned, the watcher is stopped and has exited
+// before decide returns, so that from then on the sequence's goroutine alone
+// looks at the readers and writes the gate.
+func (h *holder) decide(req ReleaseRequest) error {
+	actx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	returned, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-h.gateDone:
+			cancel()
+		case <-h.starterEnd:
+			cancel()
+		case <-returned:
+		}
+	}()
+	err := (&releaseAsk{r: h.cfg.Release}).ask(actx, req)
+	close(returned)
+	<-stopped
+	return err
 }

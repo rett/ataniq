@@ -9,6 +9,9 @@ import (
 	"os"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/managedprovision"
 )
 
@@ -101,4 +104,68 @@ func TestManagedHolderHost(t *testing.T) {
 			t.Error("an agent path that is the workspace was skipped")
 		}
 	})
+	t.Run("UnreadableOptionalRowRefused", func(t *testing.T) {
+		mi, rule, _ := hostTree(t)
+		pin, rows := optionalLinkRows(t, mi)
+		for _, row := range rows {
+			for _, errno := range []unix.Errno{unix.EIO, unix.EACCES} {
+				h := holderHost{rule: rule, lstat: failingLookup(row, errno)}
+				sources, present, err := h.HostRows(pin)
+				if !errors.Is(err, errno) || sources != nil || present != nil {
+					t.Errorf("%s with %v: HostRows gave %v, %v %v", row, errno, err, sources, present)
+				}
+			}
+		}
+	})
+	t.Run("MissingOptionalRowIsAbsent", func(t *testing.T) {
+		mi, rule, _ := hostTree(t)
+		pin, rows := optionalLinkRows(t, mi)
+		row := rows[0]
+		_, present, err := holderHost{rule: rule, lstat: failingLookup(row, unix.ENOENT)}.HostRows(pin)
+		if err != nil || present[row] {
+			t.Errorf("a missing %s: %v, present %v", row, err, present[row])
+		}
+		_, present, err = holderHost{rule: rule, lstat: failingLookup("", 0)}.HostRows(pin)
+		if err != nil || !present[row] {
+			t.Errorf("a found %s: %v, present %v", row, err, present[row])
+		}
+		if h := NewHolderHost(rule).(holderHost); h.lstat != nil {
+			t.Error("NewHolderHost sets a lookup of its own")
+		}
+	})
+}
+
+// optionalLinkRows gives the pin of the inputs and the inside paths of its
+// optional symbolic-link rows; it fails when there is none.
+func optionalLinkRows(t *testing.T, mi ManagedInputs) (profile.Inputs, []string) {
+	t.Helper()
+	pin, err := managedPin(mi.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binds, err := pin.Binds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for _, b := range binds {
+		if b.Kind == profile.KindSymlink && b.Optional {
+			rows = append(rows, b.Inside)
+		}
+	}
+	if len(rows) == 0 {
+		t.Fatal("the pin has no optional symbolic-link row")
+	}
+	return pin, rows
+}
+
+// failingLookup is a lookup that fails for row with errno and finds every
+// other path.
+func failingLookup(row string, errno unix.Errno) func(string, *unix.Stat_t) error {
+	return func(p string, _ *unix.Stat_t) error {
+		if p == row {
+			return errno
+		}
+		return nil
+	}
 }

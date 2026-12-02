@@ -35,7 +35,9 @@ type HolderHost interface {
 	CheckSources(in Inputs, agentPath, agentSHA256 string) ([]ExeRecord, error)
 	// HostRows gives the real path of each row of the host and which optional
 	// rows the host has, for the rows of the host and the symbolic-link rows
-	// only, as a scratch start's build step says them.
+	// only, as a scratch start's build step says them. Only a missing entry
+	// of an optional row is absent: any other failure to look up or resolve a
+	// row refuses.
 	HostRows(pin profile.Inputs) (sources map[string]string, present map[string]bool, err error)
 	NewCanary() (*assert.Canary, error)
 	Assert() assert.System
@@ -46,7 +48,12 @@ type HolderHost interface {
 // stats, resolves or lists a path under the workspace or the state root.
 func NewHolderHost(r managedprovision.Rule) HolderHost { return holderHost{rule: r} }
 
-type holderHost struct{ rule managedprovision.Rule }
+// holderHost is the real HolderHost; lstat is the lookup of an optional
+// symbolic-link row, nil meaning unix.Lstat.
+type holderHost struct {
+	rule  managedprovision.Rule
+	lstat func(path string, st *unix.Stat_t) error
+}
 
 func (holderHost) NewCanary() (*assert.Canary, error) { return assert.NewCanary() }
 func (holderHost) Assert() assert.System              { return assert.HostSystem{} }
@@ -147,17 +154,30 @@ func kindOf(dir bool) string {
 	return "regular file"
 }
 
-func (holderHost) HostRows(pin profile.Inputs) (map[string]string, map[string]bool, error) {
+func (h holderHost) HostRows(pin profile.Inputs) (map[string]string, map[string]bool, error) {
 	binds, err := pin.Binds()
 	if err != nil {
 		return nil, nil, err
+	}
+	lstat := h.lstat
+	if lstat == nil {
+		lstat = unix.Lstat
 	}
 	sources, present := map[string]string{}, map[string]bool{}
 	for _, b := range binds {
 		switch {
 		case b.Kind == profile.KindSymlink && b.Optional:
+			// Only a missing entry is absent; any other lookup failure (EIO,
+			// EACCES, ELOOP) says nothing of the row and refuses.
 			var st unix.Stat_t
-			present[b.Inside] = unix.Lstat(b.Inside, &st) == nil
+			switch err := lstat(b.Inside, &st); {
+			case err == nil:
+				present[b.Inside] = true
+			case errors.Is(err, unix.ENOENT):
+				present[b.Inside] = false
+			default:
+				return nil, nil, fmt.Errorf("the optional row of the host at %s cannot be looked up: %w", b.Inside, err)
+			}
 		case b.Kind == profile.KindRoBind && b.SourceRole == profile.RoleHost:
 			real, err := filepath.EvalSymlinks(b.Source)
 			if err != nil && b.Optional && errors.Is(err, unix.ENOENT) {

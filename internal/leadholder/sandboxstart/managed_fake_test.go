@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -357,12 +358,21 @@ func (c *fakeClock) fireCall(d time.Duration, n int) {
 	close(c.get(d, n))
 }
 
+// refuseBound is the failure bound of a held fake: a fake that a right holder
+// ends returns, or fires its wait, only when the bound passes, so that a wrong
+// holder fails the case instead of hanging the package. A passing run never
+// waits on it.
+const refuseBound = 5 * time.Second
+
 // halfConn is one end of two pipes, one per direction, so that CloseWrite
 // shuts the sending side alone; admit is its peer check. It records its
-// writes, those before the peer check, its shutdown and its closes.
+// writes, those before the peer check, its shutdown and its closes. When
+// eofAs is set (before the connection is offered), a read that the pipe ends
+// with io.EOF gives no byte and eofAs instead.
 type halfConn struct {
 	r, w           net.Conn
 	admit, shutErr error
+	eofAs          error
 	log            *eventLog
 	writes, early  [][]byte
 	admitted, shut bool
@@ -375,7 +385,13 @@ func halfPair(admit error, log *eventLog) (holderSide, peer *halfConn) {
 	return &halfConn{r: a1, w: b1, admit: admit, log: log}, &halfConn{r: b2, w: a2}
 }
 
-func (c *halfConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+func (c *halfConn) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	if err == io.EOF && c.eofAs != nil {
+		return 0, c.eofAs
+	}
+	return n, err
+}
 func (c *halfConn) Write(b []byte) (int, error) {
 	if c.log != nil && len(b) > 1 {
 		c.log.add("release written")
@@ -456,12 +472,29 @@ func (l *fakeLink) Gone() (bool, error) {
 }
 
 // fakeStatus records the phases; served answers JudgedServed (nil: at once,
-// once judged was set).
+// once judged was set). hold makes JudgedServed a held answer: it closes
+// entered, then returns ctx.Err() when its context ends, or nil when
+// refuseBound passes.
 type fakeStatus struct {
-	mu     sync.Mutex
-	set    []wire.StartStatus
-	served func(ctx context.Context) error
-	log    *eventLog
+	mu      sync.Mutex
+	set     []wire.StartStatus
+	served  func(ctx context.Context) error
+	log     *eventLog
+	entered chan struct{}
+}
+
+func (s *fakeStatus) hold() {
+	s.entered = make(chan struct{})
+	var once sync.Once
+	s.served = func(ctx context.Context) error {
+		once.Do(func() { close(s.entered) })
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(refuseBound):
+			return nil
+		}
+	}
 }
 
 func (s *fakeStatus) Set(st wire.StartStatus) error {
@@ -495,17 +528,44 @@ func (s *fakeStatus) last() wire.StartStatus {
 	return s.set[len(s.set)-1]
 }
 
-// countReleaser counts the asks of the release seam.
+// countReleaser counts the asks of the release seam. hold makes it a held
+// seam: it closes asked once, then returns ctx.Err() when its context ends
+// (and records that it did), or nil when refuseBound passes.
 type countReleaser struct {
-	asks int
-	err  error
-	log  *eventLog
+	asks     int
+	err      error
+	log      *eventLog
+	asked    chan struct{}
+	once     sync.Once
+	ctxEnded atomic.Bool
 }
 
-func (f *countReleaser) Release(context.Context, ReleaseRequest) error {
+func (f *countReleaser) hold() { f.asked = make(chan struct{}) }
+
+func (f *countReleaser) Release(ctx context.Context, _ ReleaseRequest) error {
 	f.asks++
 	f.log.add("release asked")
-	return f.err
+	if f.asked == nil {
+		return f.err
+	}
+	f.once.Do(func() { close(f.asked) })
+	select {
+	case <-ctx.Done():
+		f.ctxEnded.Store(true)
+		return ctx.Err()
+	case <-time.After(refuseBound):
+		return nil
+	}
+}
+
+// within waits for ch up to refuseBound and says whether it came.
+func within(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(refuseBound):
+		return false
+	}
 }
 
 // hHost is the holder's fake host: the sources pass, every row of the host is
@@ -558,8 +618,8 @@ type hRig struct {
 	hcfg   HolderConfig
 
 	noStarter, starterGone, preLaunch, badGate bool
-	lateAccept, noReport                       bool
-	gateShutErr                                error
+	lateAccept, noReport, goneAfterLaunch      bool
+	gateShutErr, gateEOFAs                     error
 	editReady                                  func(*startwire.Ready)
 	endInstead                                 *startwire.End
 	report                                     func(digest string) []byte
@@ -575,6 +635,8 @@ type hRig struct {
 	admitByte           []byte
 	frame               []byte
 	peerDone            chan struct{}
+	// ended is closed by run once RunHolder returned.
+	ended chan struct{}
 }
 
 func newHRig(t *testing.T) *hRig {
@@ -678,11 +740,24 @@ func (r *hRig) peer(sc net.Conn) {
 	if _, err := rd.Next(); err != nil {
 		return
 	}
+	if r.goneAfterLaunch {
+		// The starter is gone after launch and no gate comes: the gate wait
+		// runs out only after the bound, unless the run ended first.
+		sc.Close()
+		go func() {
+			select {
+			case <-time.After(refuseBound):
+				r.fireWait(waitGate)
+			case <-r.ended:
+			}
+		}()
+		return
+	}
 	if r.badGate {
 		r.badHolder, r.bad = r.offerHalf(errors.New("another cgroup"))
 	}
 	r.gate, r.gatePeer = halfPair(nil, r.log)
-	r.gate.shutErr = r.gateShutErr
+	r.gate.shutErr, r.gate.eofAs = r.gateShutErr, r.gateEOFAs
 	r.link.conns <- r.gate
 	g := r.gatePeer
 	r.admitByte = make([]byte, 1)
@@ -737,11 +812,12 @@ func (r *hRig) fireWait(w int) {
 
 // run runs the holder against the peer.
 func (r *hRig) run() (HolderStarted, error) {
-	r.peerDone = make(chan struct{})
+	r.peerDone, r.ended = make(chan struct{}), make(chan struct{})
 	sc, hc := net.Pipe()
 	r.starter, r.hStarter = sc, &recConn{Conn: hc}
 	go r.peer(sc)
 	st, err := RunHolder(context.Background(), r.hcfg)
+	close(r.ended)
 	if err != nil {
 		sc.Close()
 	}

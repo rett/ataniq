@@ -404,8 +404,11 @@ func (w *workload) verify() error {
 	return nil
 }
 
-// readPtraceScope reads the ptrace floor by the launcher's rule: one ASCII
-// digit and an optional LF.
+// readPtraceScope reads the ptrace floor by the launcher's rule
+// (parsePtraceScope): one ASCII digit 0 to 3, optionally followed by one LF,
+// and nothing else. The kernel's Yama has four levels, 0 to 3, so a fourth
+// digit or more is not a reading of the floor and is refused, as anything
+// else is; the error names no value it read.
 func readPtraceScope(sys assert.System) (int, error) {
 	b, err := sys.ReadFile(ptraceScopeFile, 16)
 	if err != nil {
@@ -414,8 +417,8 @@ func readPtraceScope(sys assert.System) (int, error) {
 	if len(b) == 2 && b[1] == '\n' {
 		b = b[:1]
 	}
-	if len(b) != 1 || b[0] < '0' || b[0] > '9' {
-		return 0, errors.New("the ptrace floor is not one digit")
+	if len(b) != 1 || b[0] < '0' || b[0] > '3' {
+		return 0, errors.New("the ptrace floor is not a value the kernel gives")
 	}
 	return int(b[0] - '0'), nil
 }
