@@ -246,6 +246,8 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
 	t.Run("AccountCasesPass", svcInstallAccountCases)
 	t.Run("AccountsReadOnce", svcInstallAccountsReadOnce)
+	t.Run("NssCasesPass", svcInstallNssCases)
+	t.Run("NssJudgedBeforeGetent", svcInstallNssBeforeGetent)
 	t.Run("ChainCasesPass", svcInstallChainCases)
 	t.Run("WritingPhasesCheckChains", svcInstallWritingPhasesCheckChains)
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
@@ -1009,6 +1011,140 @@ func svcInstallAccountsReadOnce(t *testing.T) {
 		if strings.Contains(svcInstallFunc(t, f), "host_db") {
 			t.Errorf("%s calls host_db", f)
 		}
+	}
+}
+
+// svcInstallNssPass and svcInstallNssRefused are the nss cases of
+// install-self-test/nss/: the six that pass (expected.txt is ok) and the nine
+// the host rule refuses, each with the fragment its one refusal line must hold.
+// Together they are exactly the folders there.
+var svcInstallNssPass = []string{"comments-and-blanks", "files-only", "files-systemd", "group-merge-action", "initgroups-files", "other-databases-ignored"}
+
+var svcInstallNssRefused = map[string]string{
+	"sss-first":       "the source sss for passwd",
+	"ldap-group":      "the source ldap for group",
+	"compat":          "the source compat for passwd",
+	"initgroups-sss":  "the source sss for initgroups",
+	"no-group-line":   "no group line",
+	"no-source":       "no source for passwd",
+	"unclosed-action": "for group that is not a source word",
+	"not-a-word":      "for passwd that is not a source word",
+	"empty":           "no passwd line",
+}
+
+// The self-test judges the fifteen nsswitch.conf cases, each by name: the kit
+// judges accounts and groups from what getent lists, so a host whose passwd,
+// group or initgroups line names a source other than files and systemd is
+// refused, and the refusal names only a word that passed the word rule.
+func svcInstallNssCases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcInstallSelfTest, "nss")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range ents {
+		have = append(have, e.Name())
+	}
+	want := slices.Clone(svcInstallNssPass)
+	for c := range svcInstallNssRefused {
+		want = append(want, c)
+	}
+	sort.Strings(want)
+	if !slices.Equal(have, want) || len(want) != 15 {
+		t.Fatalf("the nss cases are %q, want the fifteen %q", have, want)
+	}
+	out, code := svcInstallRun(t, "--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	for _, c := range want {
+		if !slices.Contains(lines, "self-test: ok nss "+c) {
+			t.Errorf("the self-test does not say it judged the nss case %s", c)
+		}
+		for _, f := range []string{"nsswitch.conf", "expected.txt"} {
+			data, err := os.ReadFile(filepath.Join(dir, c, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(data, []byte("\r")) {
+				t.Errorf("%s/%s holds a CR byte", c, f)
+			}
+			if f == "nsswitch.conf" && len(data) > 0 && data[len(data)-1] != '\n' {
+				t.Errorf("%s/%s does not end with an LF", c, f)
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(dir, c, "expected.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimSuffix(string(data), "\n")
+		if frag, ok := svcInstallNssRefused[c]; ok {
+			if !strings.HasPrefix(text, "refused: host: nsswitch.conf ") || strings.Contains(text, "\n") || !strings.Contains(text, frag) || !strings.HasSuffix(text, "; nothing changed") {
+				t.Errorf("%s: expected.txt is %q, want a nsswitch refusal that holds %q", c, text, frag)
+			}
+			if c == "not-a-word" && strings.Contains(text, "files,systemd") {
+				t.Errorf("%s: the refusal prints the word it refused: %q", c, text)
+			}
+		} else if text != "ok" {
+			t.Errorf("%s: expected.txt is %q, want ok", c, text)
+		}
+	}
+}
+
+// The name service file is read and judged in host_db, before the first
+// getent, once, and judge_nss reads its argument only.
+func svcInstallNssBeforeGetent(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(data)
+	if n := strings.Count(src, "\nNSSWITCH=/etc/nsswitch.conf\n"); n != 1 {
+		t.Errorf("the script has %d lines NSSWITCH=/etc/nsswitch.conf, want 1", n)
+	}
+	lexed, _ := svcInstallLex(src)
+	reads := 0
+	for _, c := range svcInstallCommands(lexed) {
+		switch c[1] {
+		case "judge_nss":
+			if c[0] != "host_db" && c[0] != "st_nss" {
+				t.Errorf("%s calls judge_nss: only host_db and the self-test's st_nss may", c[0])
+			}
+		case "rd":
+			if c[0] == "host_db" {
+				reads++
+			}
+		}
+	}
+	if reads == 0 {
+		t.Error(`host_db does not run rd "$NSSWITCH"`)
+	}
+	if n := strings.Count(src, `rd "$NSSWITCH"`); n != 1 {
+		t.Errorf(`the script has %d uses of rd "$NSSWITCH", want 1 (in host_db)`, n)
+	}
+	body := svcInstallFunc(t, "host_db")
+	rdAt, judgeAt, getentAt := strings.Index(body, `rd "$NSSWITCH"`), strings.Index(body, "judge_nss"), strings.Index(body, "getent passwd")
+	if rdAt < 0 || judgeAt < 0 || getentAt < 0 || !(rdAt < judgeAt && judgeAt < getentAt) {
+		t.Errorf("host_db does not read nsswitch.conf, judge it, then run getent (at %d, %d, %d):\n%s", rdAt, judgeAt, getentAt, body)
+	}
+	if !strings.Contains(body, "cannot be read: nothing changed") {
+		t.Error("host_db has no refusal for an nsswitch.conf that cannot be read")
+	}
+	for _, l := range strings.Split(svcInstallFunc(t, "judge_nss"), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
+		}
+		for _, bad := range []*regexp.Regexp{regexp.MustCompile(`(^|[^A-Za-z_])(rd|cat|getent|stat)([^A-Za-z_]|$)`), regexp.MustCompile(`\$NSSWITCH|\$\{NSSWITCH`)} {
+			if bad.MatchString(l) {
+				t.Errorf("judge_nss, which reads its argument only, has: %s", l)
+			}
+		}
+	}
+	if strings.Contains(svcInstallFunc(t, "st_nss"), "host_db") {
+		t.Error("st_nss calls host_db")
 	}
 }
 

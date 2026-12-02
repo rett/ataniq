@@ -14,5 +14,7 @@
   an existing account or group whose user or group number another has (or that
   has a member it must not have), checks every folder from `/` down to each
   input and each file it writes, and checks the form of every value of the
-  instance file, never printing a refused one. See its guide,
-  `deploy/ai-host/svc-users/INSTALL.md`.
+  instance file, never printing a refused one. It refuses a host whose
+  `/etc/nsswitch.conf` lists accounts or groups from a source other than
+  `files` and `systemd`, since its checks see only the accounts `getent`
+  lists. See its guide, `deploy/ai-host/svc-users/INSTALL.md`.
