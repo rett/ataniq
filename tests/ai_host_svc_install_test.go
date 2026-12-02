@@ -241,6 +241,8 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
 	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
 	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
+	t.Run("AccountCasesPass", svcInstallAccountCases)
+	t.Run("AccountsReadOnce", svcInstallAccountsReadOnce)
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
 	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
@@ -823,7 +825,7 @@ func svcInstallSelfTestPasses(t *testing.T) {
 		t.Fatalf("--self-test: exit %d\n%s", code, out)
 	}
 	n, _ := strconv.Atoi(m[1])
-	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases); n < min {
+	if min := len(svcInstallGoldenFiles["release"]) + len(svcInstallGoldenFiles["dev"]) + len(svcInstallBadCases) + len(svcInstallAccountPass) + len(svcInstallAccountRefused); n < min {
 		t.Errorf("the self-test made %d checks, want at least %d", n, min)
 	}
 	for _, w := range []string{"self-test: ok names release (MODE release)", "self-test: ok names dev (MODE devlaunch)"} {
@@ -847,6 +849,157 @@ func svcInstallSelfTestRefusesRoot(t *testing.T) {
 		out, code := svcInstallRun(t, "--self-test")
 		if code != 2 || !strings.Contains(out, "--self-test runs unprivileged") {
 			t.Errorf("as root: exit %d\n%s", code, out)
+		}
+	}
+}
+
+// svcInstallAccountPass are the account cases that pass, with their outcome;
+// svcInstallAccountRefused the ones the judges refuse, with the words their
+// text must hold. Together they are exactly the folders of
+// install-self-test/accounts/.
+var svcInstallAccountPass = map[string]string{
+	"absent":             "state do",
+	"clean":              "state already",
+	"clean-daemon":       "state already",
+	"group-absent":       "state do",
+	"group-clean":        "state already",
+	"desk-group-members": "state already",
+}
+
+var svcInstallAccountRefused = map[string]string{
+	"group-without-account": "without its account",
+	"shared-uid":            "user number 990",
+	"uid-zero":              "user number 0",
+	"dynamic-uid":           "61184 to 65519",
+	"shared-gid":            "group number",
+	"other-primary":         "primary group",
+	"own-group-member":      "lists sample-login",
+	"twice":                 "more than once",
+	"login-shell":           "login shell",
+	"wrong-groups":          "in the groups",
+	"group-extra-member":    "lists sample-login",
+	"group-shared-gid":      "group number",
+	"group-gid-zero":        "group number 0",
+}
+
+// The self-test judges the nineteen account cases of install-self-test/
+// accounts/, each by name, and the folder holds those and no other: the
+// finding that an account sharing its user number with another was accepted
+// as already there.
+func svcInstallAccountCases(t *testing.T) {
+	svcUsersUnprivileged(t)
+	dir := filepath.Join(root(t), svcInstallSelfTest, "accounts")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range ents {
+		have = append(have, e.Name())
+	}
+	var want []string
+	for c := range svcInstallAccountPass {
+		want = append(want, c)
+	}
+	for c := range svcInstallAccountRefused {
+		want = append(want, c)
+	}
+	sort.Strings(want)
+	if !slices.Equal(have, want) || len(want) != 19 {
+		t.Fatalf("the account cases are %q, want the nineteen %q", have, want)
+	}
+	out, code := svcInstallRun(t, "--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	lines := strings.Split(out, "\n")
+	n := 0
+	for _, l := range lines {
+		if strings.HasPrefix(l, "self-test: ok account ") {
+			n++
+		}
+	}
+	if n != 19 {
+		t.Errorf("%d account lines, want 19", n)
+	}
+	for _, c := range want {
+		if !slices.Contains(lines, "self-test: ok account "+c) {
+			t.Errorf("the self-test does not say it judged the account case %s", c)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, c, "expected.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimSuffix(string(data), "\n")
+		if outcome, ok := svcInstallAccountPass[c]; ok {
+			if text != outcome {
+				t.Errorf("%s: expected.txt is %q, want %q", c, text, outcome)
+			}
+		} else if !strings.HasPrefix(text, "refused: ") || strings.Contains(text, "\n") || !strings.Contains(text, svcInstallAccountRefused[c]) {
+			t.Errorf("%s: expected.txt is %q, want a refusal that holds %q", c, text, svcInstallAccountRefused[c])
+		}
+	}
+}
+
+// getent runs in one place, host_db, which --run's plan calls once and --dry
+// and --self-test never; the judges and the functions that call them read the
+// two databases and nothing of the host.
+func svcInstallAccountsReadOnce(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), svcInstallScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lexed, _ := svcInstallLex(string(data))
+	ran := false
+	for _, c := range svcInstallCommands(lexed) {
+		if c[1] == "getent" {
+			ran = true
+			if c[0] != "host_db" {
+				t.Errorf("getent runs in %s, not in host_db", c[0])
+			}
+		}
+	}
+	if !ran {
+		t.Error("the command scan did not see getent")
+	}
+	for _, f := range []string{"host_db"} {
+		body := svcInstallFunc(t, f)
+		if !strings.Contains(body, "getent passwd") || !strings.Contains(body, "getent group") {
+			t.Errorf("%s does not read both databases:\n%s", f, body)
+		}
+	}
+	// host_db is called from build_plan only, once, on the line that tests RUN.
+	calls := 0
+	for _, c := range svcInstallCommands(lexed) {
+		if c[1] == "host_db" {
+			calls++
+			if c[0] != "build_plan" {
+				t.Errorf("%s calls host_db", c[0])
+			}
+		}
+	}
+	if calls != 1 {
+		t.Errorf("host_db is called %d times, want once", calls)
+	}
+	if !strings.Contains(svcInstallFunc(t, "build_plan"), "\n  "+`[ "$RUN" = 0 ] || host_db`+"\n") {
+		t.Error(`build_plan does not call host_db on the line [ "$RUN" = 0 ] || host_db`)
+	}
+	for _, f := range []string{"judge_account", "judge_group", "state_account", "state_group", "need_accounts", "need_ids", "pw_ids", "judge_answer", "prog_account", "prog_group", "prog_db"} {
+		body := svcInstallFunc(t, f)
+		for _, l := range strings.Split(body, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "#") {
+				continue
+			}
+			for _, bad := range []string{"getent", "stat "} {
+				if strings.Contains(l, bad) {
+					t.Errorf("%s, which reads the databases only, names %s: %s", f, bad, l)
+				}
+			}
+		}
+	}
+	for _, f := range []string{"dry_main", "self_test", "st_accounts"} {
+		if strings.Contains(svcInstallFunc(t, f), "host_db") {
+			t.Errorf("%s calls host_db", f)
 		}
 	}
 }
@@ -904,6 +1057,9 @@ func svcInstallSelfTestCatchesDrift(t *testing.T) {
 		}},
 		{"expected.txt", "names-bad/crlf/expected.txt", func(p string) error {
 			return os.WriteFile(p, []byte("install.sh: refused: names file: something else\n"), 0o644)
+		}},
+		{"account expected.txt", "accounts/shared-uid/expected.txt", func(p string) error {
+			return os.WriteFile(p, []byte("state already\n"), 0o644)
 		}},
 	} {
 		script := svcInstallCopyKit(t)
@@ -2174,7 +2330,7 @@ func svcInstallSource(t *testing.T) {
 	}
 	builtins := map[string]bool{"[": true, ":": true, "set": true, "shift": true, "exit": true, "return": true, "trap": true,
 		"umask": true, "export": true, "command": true, "break": true, "continue": true, "printf": true}
-	programs := map[string]string{"awk": "", "cat": "", "stat": "", "sha256sum": "", "getent": "", "mktemp": "",
+	programs := map[string]string{"awk": "", "cat": "", "stat": "", "sha256sum": "", "getent": "host_db", "mktemp": "",
 		"id": "my_uid", "rm": "cleanup", "groupadd": "dispatch", "useradd": "dispatch", "install": "dispatch",
 		"systemd-tmpfiles": "dispatch", "sysctl": "dispatch"}
 	seen := map[string]bool{}

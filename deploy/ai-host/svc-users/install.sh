@@ -18,7 +18,8 @@
 #                beside the kit, it renders every file of every phase for the
 #                sample instance and compares each with its golden copy in
 #                install-self-test/golden/, runs the names parser on each case
-#                of install-self-test/names-bad/, and builds the plan of each
+#                of install-self-test/names-bad/, judges each account case of
+#                install-self-test/accounts/, and builds the plan of each
 #                phase. It reads only the kit's own files, in place, runs
 #                nothing on the host and writes nothing.
 #   --dry        any user. Prints the plan of one phase and its SHA-256. It
@@ -1011,48 +1012,178 @@ parent_ok() {
   different "the folder $_d is missing (run phase base first)"
 }
 
-state_group() {
-  if getent group "$1" >/dev/null; then STATE=already; else STATE='do'; fi
+# --- the host's accounts and groups ----------------------------------------------------
+# The one read of the host's accounts: the whole passwd and group databases,
+# once, before the plan of --run is built. The judges below read only these two
+# values, so --dry and --self-test never read the host.
+PW_DB=
+GR_DB=
+host_db() {
+  PW_DB=$(getent passwd) || refuse 'host: getent passwd failed: nothing changed'
+  GR_DB=$(getent group) || refuse 'host: getent group failed: nothing changed'
+  if [ -z "$PW_DB" ] || [ -z "$GR_DB" ]; then
+    refuse 'host: the account or the group database is empty: nothing changed'
+  fi
 }
 
-# state_account NAME GROUPS: GROUPS is the comma list of the account's extra
-# groups, or empty.
-state_account() {
-  if ! _pw=$(getent passwd "$1"); then
-    if getent group "$1" >/dev/null; then
-      different "a group $1 exists without its account"
-    fi
-    STATE='do'
-    return 0
-  fi
-  _ifs=$IFS
-  IFS=:
-  # shellcheck disable=SC2086  # the seven fields of a passwd line
-  set -- "$1" "$2" $_pw
-  IFS=$_ifs
-  _gr=$(getent group "$1") || different "the account $1 has no own group"
-  _gid=${_gr#*:*:}
-  _gid=${_gid%%:*}
-  [ "$_gid" = "$6" ] || different "the primary group of $1 is not its own group"
-  case " $SHELLS " in
-    *" ${9:-} "*) ;;
-    *) different "the account $1 has the login shell ${9:-none}" ;;
+# prog_db: the first half of the judges' awk programs. Input: the passwd
+# database, a line "=", then the group database. It collects the accounts (pn,
+# pu, pg, ps by number, pc and px by name) and the groups (gn, gi, gm by number,
+# gc and gx by name) and refuses a line that is not an entry.
+prog_db() {
+  PROG=
+  a 'BEGIN { sect = 1; ns = split(shells, sh, " "); nw = split(gl, gw, ","); for (i = 1; i <= nw; i++) if (gw[i] != "") want[gw[i]] = 1 }'
+  a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a '$0 == "=" { sect = 2; next }'
+  a '$0 == "" { next }'
+  a 'sect == 1 {'
+  a '  if (split($0, f, ":") < 7 || f[1] == "" || f[3] !~ /^[0-9]+$/ || f[4] !~ /^[0-9]+$/) fail("the account database holds a line that is not a passwd entry")'
+  a '  np++; pn[np] = f[1]; pu[np] = f[3] + 0; pg[np] = f[4] + 0; ps[np] = f[7]; pc[f[1]]++; px[f[1]] = np'
+  a '  next'
+  a '}'
+  a '{'
+  a '  if (split($0, f, ":") < 4 || f[1] == "" || f[3] !~ /^[0-9]+$/) fail("the group database holds a line that is not a group entry")'
+  a '  ng++; gn[ng] = f[1]; gi[ng] = f[3] + 0; gm[ng] = f[4]; gc[f[1]]++; gx[f[1]] = ng'
+  a '}'
+}
+
+# prog_account: the judge of one account n with the extra groups gl (a comma
+# list) and the login shells shells. Output: "do", "already", or "ERR WHY".
+prog_account() {
+  prog_db
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (np == 0 || ng == 0) fail("the account or the group database is empty")'
+  a '  if (!(n in pc)) {'
+  a '    if (n in gc) fail("a group " n " exists without its account")'
+  a '    print "do"; exit'
+  a '  }'
+  a '  if (pc[n] != 1) fail("the account " n " is listed more than once")'
+  a '  if (!(n in gc)) fail("the account " n " has no own group")'
+  a '  if (gc[n] != 1) fail("the group " n " is listed more than once")'
+  a '  i = px[n]; j = gx[n]'
+  a '  if (gi[j] != pg[i]) fail("the primary group of " n " is not its own group")'
+  a '  ok = 0'
+  a '  for (k = 1; k <= ns; k++) if (sh[k] == ps[i]) ok = 1'
+  a '  if (!ok) fail("the account " n " has the login shell " (ps[i] == "" ? "none" : ps[i]))'
+  a '  if (pu[i] == 0) fail(n " has user number 0")'
+  a '  if (pu[i] >= 61184 && pu[i] <= 65519) fail(n " has user number " pu[i] ", in the range of systemd dynamic users (61184 to 65519)")'
+  a '  for (k = 1; k <= np; k++) if (k != i && pu[k] == pu[i]) fail(n " has user number " pu[i] ", which " pn[k] " has too")'
+  a '  if (gi[j] == 0) fail("the group " n " has group number 0")'
+  a '  for (k = 1; k <= ng; k++) if (k != j && gi[k] == gi[j]) fail("the group " n " has group number " gi[j] ", which the group " gn[k] " has too")'
+  a '  for (k = 1; k <= np; k++) if (k != i && pg[k] == gi[j]) fail(pn[k] " has the group " n " as its primary group")'
+  a '  nm = split(gm[j], m, ",")'
+  a '  for (k = 1; k <= nm; k++) if (m[k] != "" && m[k] != n) fail("the group " n " lists " m[k] " as a member")'
+  a '  for (k = 1; k <= ng; k++) {'
+  a '    if (k == j) continue'
+  a '    nm = split(gm[k], m, ",")'
+  a '    for (l = 1; l <= nm; l++) if (m[l] == n) have[gn[k]] = 1'
+  a '  }'
+  a '  nh = 0; list = ""'
+  a '  for (k = 1; k <= ng; k++) if (k != j && (gn[k] in have) && !(gn[k] in seen)) { seen[gn[k]] = 1; nh++; list = list (list == "" ? "" : ",") gn[k] }'
+  a '  nwant = 0'
+  a '  for (w in want) nwant++'
+  a '  same = (nh == nwant)'
+  a '  for (w in want) if (!(w in have)) same = 0'
+  a '  if (!same) fail("the account " n " is in the groups " (list == "" ? "none" : list) ", not " (gl == "" ? "none" : gl))'
+  a '  print "already"'
+  a '}'
+}
+
+# prog_group: the judge of one group n whose members may be the accounts of gl
+# (a comma list; "-" for none; "*" for members not judged). A member is a name
+# in the group's list or an account with the group as its primary group.
+prog_group() {
+  prog_db
+  a 'END {'
+  a '  if (bad) exit'
+  a '  if (np == 0 || ng == 0) fail("the account or the group database is empty")'
+  a '  if (!(n in gc)) { print "do"; exit }'
+  a '  if (gc[n] != 1) fail("the group " n " is listed more than once")'
+  a '  j = gx[n]'
+  a '  if (gi[j] == 0) fail("the group " n " has group number 0")'
+  a '  for (k = 1; k <= ng; k++) if (k != j && gi[k] == gi[j]) fail("the group " n " has group number " gi[j] ", which the group " gn[k] " has too")'
+  a '  if (gl != "*") {'
+  a '    nm = split(gm[j], m, ",")'
+  a '    for (k = 1; k <= np; k++) if (pg[k] == gi[j]) m[++nm] = pn[k]'
+  a '    for (k = 1; k <= nm; k++) {'
+  a '      if (m[k] == "") continue'
+  a '      if (!(m[k] in want)) fail("the group " n " lists " m[k] " as a member")'
+  a '    }'
+  a '  }'
+  a '  print "already"'
+  a '}'
+}
+
+# judge_answer OUTPUT sets STATE (do or already) from an awk judge's output and
+# returns 0, or sets ERR and returns 1.
+judge_answer() {
+  case $1 in
+    "ERR "*)
+      ERR=${1#ERR }
+      return 1
+      ;;
+    do | already)
+      STATE=$1
+      return 0
+      ;;
   esac
-  _in=$(getent group | awk -F: -v u="$1" '{ n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) printf "%s,", $1 }')
-  _want=${2:+$2,}
-  if [ "${#_in}" -ne "${#_want}" ]; then
-    different "the account $1 is in the groups ${_in%,}, not ${2:-none}"
-  fi
-  _ifs=$IFS
-  IFS=,
-  for _g in $_want; do
-    case ",$_in" in
-      *",$_g,"*) ;;
-      *) different "the account $1 is in the groups ${_in%,}, not $2" ;;
+  ERR='the check gave no answer'
+  return 1
+}
+
+# db_text prints the two databases for a judge, a line "=" between them.
+db_text() { printf '%s\n=\n%s\n' "$PW_DB" "$GR_DB"; }
+
+# judge_account NAME GROUPS: GROUPS is the comma list of the account's extra
+# groups, or empty. Sets STATE to do or already and returns 0, or sets ERR and
+# returns 1. It reads PW_DB and GR_DB only.
+judge_account() {
+  prog_account
+  _o=$(db_text | awk -v n="$1" -v gl="${2:-}" -v shells="$SHELLS" "$PROG") || {
+    ERR="the check of the account $1 failed"
+    return 1
+  }
+  judge_answer "$_o"
+}
+
+# judge_group NAME MEMBERS: MEMBERS is the comma list of the accounts that may
+# be members, - for none, * for members not judged.
+judge_group() {
+  prog_group
+  _o=$(db_text | awk -v n="$1" -v gl="${2:--}" "$PROG") || {
+    ERR="the check of the group $1 failed"
+    return 1
+  }
+  judge_answer "$_o"
+}
+
+state_group() {
+  judge_group "$@" || different "$ERR"
+}
+
+state_account() {
+  judge_account "$@" || different "$ERR"
+}
+
+# pw_ids NAME sets IDS to UID:GID of the one account NAME of PW_DB, or returns
+# 1 when it is not listed exactly once.
+pw_ids() {
+  IDS=
+  _pn=0
+  _pifs=$IFS
+  IFS=$NL
+  for _pl in $PW_DB; do
+    case $_pl in
+      "$1":*)
+        _pn=$((_pn + 1))
+        IDS=${_pl#*:*:}
+        IDS=${IDS%:*:*:*}
+        ;;
     esac
   done
-  IFS=$_ifs
-  STATE=already
+  IFS=$_pifs
+  [ "$_pn" -eq 1 ]
 }
 
 # folder_is PATH OWNER GROUP MODE: 0 there in that form, 1 absent, 2 other
@@ -1167,9 +1298,9 @@ state_exe() {
 # need_accounts: the accounts and groups of phase base are there as it made
 # them (instance.preflight).
 need_accounts() {
-  for _g in "$N_HOMEGATE_GROUP" "$N_LAUNCH_GROUP" "$N_DESK_GROUP"; do
-    state_group "$_g"
-    [ "$STATE" = already ] || refuse "step $SID: the group $_g is missing: run phase base first"
+  for _g in "$N_HOMEGATE_GROUP:$N_DAEMON_USER" "$N_LAUNCH_GROUP:$N_DAEMON_USER" "$N_DESK_GROUP:*"; do
+    state_group "${_g%%:*}" "${_g#*:}"
+    [ "$STATE" = already ] || refuse "step $SID: the group ${_g%%:*} is missing: run phase base first"
   done
   state_account "$N_HOME_USER" ''
   [ "$STATE" = already ] || refuse "step $SID: the account $N_HOME_USER is missing: run phase base first"
@@ -1181,10 +1312,8 @@ need_accounts() {
 # of the projects file are the host's (files.instance and files.projects).
 need_ids() {
   if [ -n "$INST_FILE" ]; then
-    _pw=$(getent passwd "$N_DAEMON_USER") || refuse "step $SID: the account $N_DAEMON_USER is missing"
-    _ids=${_pw#*:*:}
-    _ids=${_ids%:*:*:*}
-    [ "UID ${_ids%%:*}${NL}GID ${_ids#*:}" = "$INST_IDS" ] || refuse "step $SID: daemon-uid and daemon-gid of the instance file are not the ids of $N_DAEMON_USER ($_ids)"
+    pw_ids "$N_DAEMON_USER" || refuse "step $SID: the account $N_DAEMON_USER is missing or listed twice"
+    [ "UID ${IDS%%:*}${NL}GID ${IDS#*:}" = "$INST_IDS" ] || refuse "step $SID: daemon-uid and daemon-gid of the instance file are not the ids of $N_DAEMON_USER ($IDS)"
   fi
   if [ -n "$PROJ_FILE" ]; then
     _ifs=$IFS
@@ -1194,10 +1323,8 @@ need_ids() {
       # shellcheck disable=SC2086  # ACCOUNT USER UID GID
       set -- $_l
       IFS=$NL
-      _pw=$(getent passwd "$2") || refuse "step $SID: the account $2 of the projects file is missing: run phase project first"
-      _ids=${_pw#*:*:}
-      _ids=${_ids%:*:*:*}
-      [ "$_ids" = "$3:$4" ] || refuse "step $SID: the projects file gives $2 the ids $3:$4, the host $_ids"
+      pw_ids "$2" || refuse "step $SID: the account $2 of the projects file is missing or listed twice: run phase project first"
+      [ "$IDS" = "$3:$4" ] || refuse "step $SID: the projects file gives $2 the ids $3:$4, the host $IDS"
     done
     IFS=$_ifs
   fi
@@ -1265,9 +1392,10 @@ pick_shell() {
   done
 }
 
+# group_step ID NAME MEMBERS: MEMBERS as for judge_group.
 group_step() {
   SID=$1
-  [ "$RUN" = 0 ] || state_group "$2"
+  [ "$RUN" = 0 ] || state_group "$2" "$3"
   rstep "$1" "$2" groupadd --system "$2"
 }
 
@@ -1315,9 +1443,9 @@ plan_base() {
       "/tmp is a folder of root's with the sticky bit" \
       "the tools are there: $TOOLS"
   fi
-  group_step base.group.homegate "$N_HOMEGATE_GROUP"
-  group_step base.group.launch "$N_LAUNCH_GROUP"
-  group_step base.group.desk "$N_DESK_GROUP"
+  group_step base.group.homegate "$N_HOMEGATE_GROUP" "$N_DAEMON_USER"
+  group_step base.group.launch "$N_LAUNCH_GROUP" "$N_DAEMON_USER"
+  group_step base.group.desk "$N_DESK_GROUP" '*'
   account_step base.account.home "$N_HOME_USER"
   account_step base.account.daemon "$N_DAEMON_USER" "$N_HOMEGATE_GROUP,$N_LAUNCH_GROUP"
   folder_step base.folder.lib "$N_LIB_DIR" root root 0755
@@ -1425,6 +1553,7 @@ build_plan() {
   DO=
   PLANNED=
   STATE=
+  [ "$RUN" = 0 ] || host_db
   pick_shell
   case $PHASE in
     base) plan_base ;;
@@ -1622,6 +1751,75 @@ st_walk() {
   set -f
 }
 
+# st_read FILE sets RB to the bytes of a regular file of the kit's own, or
+# returns 1 (a link, a missing file, or one that is not a regular file).
+st_read() {
+  if [ -L "$1" ] || [ ! -f "$1" ]; then
+    return 1
+  fi
+  rd "$1" 2>/dev/null
+}
+
+# st_accounts judges each case of install-self-test/accounts/: the files
+# passwd, group, check (one line: account NAME GROUPS, - for no extra group, or
+# group NAME MEMBERS) and expected.txt, which holds the outcome and one LF:
+# state do, state already, or refused: and the judge's text.
+st_accounts() {
+  set +f
+  for _c in "$KIT"/install-self-test/accounts/*; do
+    set -f
+    _x=$_c/expected.txt
+    st_read "$_c/passwd" || {
+      st_bad "$_x: $_c/passwd is missing, a link, or not a regular file"
+      continue
+    }
+    PW_DB=${RB%"$NL"}
+    st_read "$_c/group" || {
+      st_bad "$_x: $_c/group is missing, a link, or not a regular file"
+      continue
+    }
+    GR_DB=${RB%"$NL"}
+    st_read "$_c/check" || {
+      st_bad "$_x: $_c/check is missing, a link, or not a regular file"
+      continue
+    }
+    _chk=${RB%"$NL"}
+    st_read "$_x" || {
+      st_bad "$_x: missing, a link, or not a regular file"
+      continue
+    }
+    _want=$RB
+    # shellcheck disable=SC2086  # KIND NAME LIST: words free of blanks and globs
+    set -- $_chk
+    if [ $# -ne 3 ]; then
+      st_bad "$_x: the check line is not KIND NAME LIST"
+      continue
+    fi
+    case $1 in
+      account)
+        _l=$3
+        [ "$_l" != - ] || _l=
+        if judge_account "$2" "$_l"; then _got="state $STATE"; else _got="refused: $ERR"; fi
+        ;;
+      group)
+        if judge_group "$2" "$3"; then _got="state $STATE"; else _got="refused: $ERR"; fi
+        ;;
+      *)
+        st_bad "$_x: the check line is neither account nor group"
+        continue
+        ;;
+    esac
+    if [ "$_want" = "$_got$NL" ]; then
+      st_ok "account ${_c##*/}"
+    else
+      st_bad "$_x: the outcome is: $_got"
+    fi
+  done
+  set -f
+  PW_DB=
+  GR_DB=
+}
+
 self_test() {
   case $0 in
     */*) KIT=${0%/*} ;;
@@ -1686,6 +1884,7 @@ self_test() {
     fi
   done
   set -f
+  st_accounts
   if [ "$ST_FAIL" -ne 0 ]; then
     say "self-test: $ST_FAIL of $ST_N checks failed"
     exit 1

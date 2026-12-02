@@ -101,7 +101,12 @@ Do each as root, from your installed copy, with the names file of the host.
    groups, the home and daemon accounts (locked system accounts with a nologin
    shell, the daemon in the gate and launch groups only), the folders, the
    `tmpfiles.d` file and its run folders, the Yama file (`sysctl -p`), the top
-   slice, and the units of the home and the launcher. Then run
+   slice, and the units of the home and the launcher. An account or group that
+   is already there counts as `already` only when its numbers are its own: its
+   user number is not 0, is outside systemd's dynamic range (61184 to 65519) and
+   is no other account's, its group number is not 0 and is no other group's, no
+   other account has its group as a primary group, and its group, like the gate
+   and launch groups, has no member but the accounts that belong to it. Then run
    `systemctl daemon-reload` yourself.
 2. **Trust (release names only).** Copy the reviewed release's seven executables
    and its `MANIFEST` into a fresh folder only root can use (`mkdir -m 0700`, and
@@ -146,7 +151,10 @@ Do each as root, from your installed copy, with the names file of the host.
    disabled until the daemon's managed run exists: today `run --managed` ends in
    `managed-not-ready`, and a connection to either socket starts the daemon.
 9. **Check.** With the release names, run the read-only checks
-   `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say.
+   `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say. The
+   kit does not check the password field of an account, the `/etc/subuid` and
+   `/etc/subgid` ranges, the system range of `login.defs` or lingering:
+   `svc-users.sh --check` does, not this kit.
 
 The desk account, its sshd block, its key, `desk.conf` and its line in the desk
 map are not this kit's: follow the desk kit's README,
@@ -192,6 +200,10 @@ text, as root.
   names: a production marker, or the dev deploy kit has not run yet.
 - `step ID is different: ...`: something is already there in another form. Look
   at it as root and decide by hand; the kit never changes it.
+- `step ID is different: ...` with `another account or group has the same
+  number` (or `lists ... as a member`): an account or group of the layout that
+  is already there shares its number with another, or has a member it must not
+  have. Fix it by hand: the kit never changes an account or group.
 - `step ID: ... is not root's, can be written by its group or others, or cannot
   be searched by others`: a folder on the way to the trust root or the
   launcher's files. Set it right in place, by hand.
@@ -219,6 +231,7 @@ file and the files named on its command line and changes nothing, and
 `--self-test` (`sh deploy/ai-host/svc-users/install.sh --self-test`), which runs
 unprivileged, compares every file the kit renders, for both names files and the
 sample instance, with the goldens in `install-self-test/golden/`, runs the
-names parser on each case of `install-self-test/names-bad/`, reads only the
-kit's own files in place and writes nothing. The targeted check is
+names parser on each case of `install-self-test/names-bad/`, judges the
+account cases of `install-self-test/accounts/`, reads only the kit's own files
+in place and writes nothing. The targeted check is
 `sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall` after doctor.

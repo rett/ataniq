@@ -1,0 +1,1 @@
+refused: the account ataniq-home has the login shell /bin/sh
