@@ -1,0 +1,17 @@
+{
+  "state": "/var/lib/ataniq-devlaunch-home/state",
+  "home_key": "/var/lib/ataniq-devlaunch-home/seed",
+  "tls_dir": "/var/lib/ataniq-devlaunch-home/tls",
+  "binding": "/var/lib/ataniq-devlaunch-home-records/binding.json",
+  "listen": "192.0.2.10:7443",
+  "epoch": "2",
+  "slot": {
+    "witness": "witness-one",
+    "authority": "authority-one",
+    "store": "witness-store"
+  },
+  "trust_sources": ["198.51.100.0/24"],
+  "witness_cert": "/var/lib/ataniq-devlaunch-home/witness.pem",
+  "witness_tls_pin": "c0f3160f702a1a8cebd52cff9bfb22eb549c4f42be7fc1c3cd9ecc7de3135679",
+  "witness_public_key": "8510dda19f547c6a8a54a95223c6ea5cbd8be90ab0646b2e9dfee2a9bddbf801"
+}

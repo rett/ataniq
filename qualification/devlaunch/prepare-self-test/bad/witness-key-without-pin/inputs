@@ -1,0 +1,9 @@
+project alpha 01 /srv/devlaunch-sample/alpha 4294967296 0 512
+project beta 02 /srv/devlaunch-sample/beta 8589934592 1073741824 1024
+slot_witness witness-one
+slot_authority authority-one
+slot_store witness-store
+slot_epoch 2
+home_listen 192.0.2.10:7443
+trust_source 198.51.100.0/24
+witness_public_key 8510dda19f547c6a8a54a95223c6ea5cbd8be90ab0646b2e9dfee2a9bddbf801

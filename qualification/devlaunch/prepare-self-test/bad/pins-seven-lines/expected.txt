@@ -1,0 +1,1 @@
+refused: home-pins file: not eight lines

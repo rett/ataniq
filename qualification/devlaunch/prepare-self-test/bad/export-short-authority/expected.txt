@@ -1,0 +1,1 @@
+refused: daemon-export line 1: the authority is not 64 lower-case hex digits

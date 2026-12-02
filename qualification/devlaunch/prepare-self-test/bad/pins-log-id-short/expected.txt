@@ -1,0 +1,1 @@
+refused: home-pins line 8: log_id is not 32 lower-case hex digits or absent

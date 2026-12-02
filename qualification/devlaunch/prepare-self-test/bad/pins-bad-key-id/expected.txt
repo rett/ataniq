@@ -1,0 +1,1 @@
+refused: home-pins line 3: home_key_id is not SHA256: and 43 base64 characters
