@@ -47,22 +47,33 @@ func (*fakeReleaser) Release(context.Context, sandboxstart.ReleaseRequest) error
 
 // fakeServer stands in for serve.New's server, whose enrolled folder must be
 // root's: its SetStart applies the wire's start rule, and it serves nothing.
+// Its Serve returns when it is closed and, when the rig set session, also
+// when the session is done, as serve.Server's does; returned is closed then.
 type fakeServer struct {
-	note    func(string)
-	mu      sync.Mutex
-	phase   wire.StartPhase
-	phases  []wire.StartPhase
-	serving chan struct{}
-	stop    chan struct{}
-	once    sync.Once
+	note     func(string)
+	mu       sync.Mutex
+	phase    wire.StartPhase
+	phases   []wire.StartPhase
+	session  <-chan struct{}
+	serving  chan struct{}
+	returned chan struct{}
+	stop     chan struct{}
+	once     sync.Once
 }
 
 func (s *fakeServer) Serve() error {
 	if s.note != nil {
 		s.note("serve")
 	}
+	defer close(s.returned)
 	close(s.serving)
-	<-s.stop
+	s.mu.Lock()
+	done := s.session // nil, which never fires, unless the rig set it
+	s.mu.Unlock()
+	select {
+	case <-s.stop:
+	case <-done:
+	}
 	return nil
 }
 
@@ -367,6 +378,11 @@ type srig struct {
 	refusedWait time.Duration
 	start       func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error)
 	waitEnd     func(*sandboxstart.StarterConn) (startwire.End, error)
+	// serveEndsWithSession makes the fake server's Serve also return when
+	// the session is done, as the real one does.
+	serveEndsWithSession bool
+	// listened, when set, wraps the listener the listen seam binds.
+	listened func(net.Listener) net.Listener
 	// recorded
 	mu       sync.Mutex
 	order    []string
@@ -386,7 +402,7 @@ func newSRig(t *testing.T, f *mfix) *srig {
 		_, err := io.ReadAll(s)
 		return startwire.End{}, err
 	}
-	r.srv = &fakeServer{note: r.note, phase: wire.StartWaiting, serving: make(chan struct{}), stop: make(chan struct{})}
+	r.srv = &fakeServer{note: r.note, phase: wire.StartWaiting, serving: make(chan struct{}), returned: make(chan struct{}), stop: make(chan struct{})}
 	r.master, r.slave = openPTY(t)
 	wl, err := f.base.WorkloadName()
 	if err != nil {
@@ -429,6 +445,9 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			ln, err := net.Listen("unix", r.sockPath())
 			if err == nil {
 				ln.(*net.UnixListener).SetUnlinkOnClose(false) // as the hook port's file listener
+				if r.listened != nil {
+					ln = r.listened(ln)
+				}
 			}
 			return ln, err
 		}
@@ -438,6 +457,11 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			r.mu.Lock()
 			r.vcfg, r.vsecret = c, bytes.Clone(c.LaunchAuth.Secret)
 			r.mu.Unlock()
+			if r.serveEndsWithSession {
+				r.srv.mu.Lock()
+				r.srv.session = c.Session.Done()
+				r.srv.mu.Unlock()
+			}
 			return r.srv, nil
 		}
 		m.runHolder = func(ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
@@ -823,7 +847,7 @@ func managedServeCases(t *testing.T) {
 				r := newSRig(t, f)
 				r.secret = marker
 				if how == "released" {
-					r.start = releaseStart
+					r.start, r.serveEndsWithSession = releaseStart, true
 				}
 				r.serving()
 				if how == "stopped" {
@@ -1379,7 +1403,7 @@ func managedServeCases(t *testing.T) {
 			return
 		}
 		r := newSRig(t, f)
-		r.start = releaseStart
+		r.start, r.serveEndsWithSession = releaseStart, true
 		ended := make(chan struct{})
 		r.waitEnd = func(s *sandboxstart.StarterConn) (startwire.End, error) {
 			defer close(ended)
@@ -1402,6 +1426,29 @@ func managedServeCases(t *testing.T) {
 		}
 	})
 
+	// The real service ends when the session does, so a terminal that ended
+	// before the holder waits after the release has also ended the service:
+	// both ends are there at once, and the terminal's wins (exit 0), never
+	// serve-ended. The fake RunHolder returns the release only once the
+	// session is done and the fake Serve has returned.
+	t.Run("ReleasedTerminalEndIsNotServeEnded", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serveEndsWithSession = true
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			r.slave.Close()
+			<-r.config().Session.Done()
+			<-r.srv.returned
+			return releaseStart(r, ctx, cfg)
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitOK, "", "")
+	})
+
 	// A released start whose service ends by itself is a refusal, never 0,
 	// and the holder still closes the starter's connection and the session.
 	t.Run("ReleasedServiceEndIsRefused", func(t *testing.T) {
@@ -1410,7 +1457,7 @@ func managedServeCases(t *testing.T) {
 			return
 		}
 		r := newSRig(t, f)
-		r.start = releaseStart
+		r.start, r.serveEndsWithSession = releaseStart, true
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)

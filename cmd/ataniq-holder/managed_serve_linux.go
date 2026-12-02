@@ -340,7 +340,13 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	case <-sess.Done():
 	case <-stop.c:
 	case <-serveEnded:
-		end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
+		// The service also ends when the session does, after its Done has
+		// closed, so both may be ready here: the terminal's end wins.
+		select {
+		case <-sess.Done():
+		default:
+			end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
+		}
 	}
 	// The order of the serve brief, whatever ended the wait: the service,
 	// the starter's connection (when the starter sees it end, it stops the

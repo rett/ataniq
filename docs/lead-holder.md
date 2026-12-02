@@ -452,9 +452,10 @@ removed when it is a socket. A failure there is `managed-setup`, and a start
 the sequence refused ends as `start-refused` with its reason, served until its
 refused phase was served, 30 seconds passed, a stop signal came, or the service
 or the terminal ended. A released start ends with exit 0 when its terminal
-ends or a stop signal comes, and with `serve-ended`, exit 2, when its attach
-and control service ended by itself; either way the holder then closes the
-service, then the starter's connection, then the session. Not in this version:
+ends or a stop signal comes (a service that ended with the terminal is the
+terminal's end), and with `serve-ended`, exit 2, when its attach and control
+service ended by itself; either way the holder then closes the service, then
+the starter's connection, then the session. Not in this version:
 the release descriptor and the go.
 
 ### In a dev launch build
