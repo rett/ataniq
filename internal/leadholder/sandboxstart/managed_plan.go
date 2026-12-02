@@ -8,7 +8,6 @@ import (
 	"path"
 	"strings"
 
-	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
@@ -172,9 +171,9 @@ func presentOf(pin profile.Inputs, res mountpoints.Resolution, hostHas func(stri
 }
 
 // verifyManaged is the verify-plan step of a managed plan: plan.Verify, no
-// source from the runtime folder but its bound folder, no bind of a holder path
-// and the pinned digest.
-func verifyManaged(p *plan.Plan, opt plan.Options, in Inputs, pin profile.Inputs, holderPaths []string) error {
+// source from the runtime folder but its bound folder, and the pinned digest.
+// Each side checks the holder paths on its own (assert.CheckHolderBinds).
+func verifyManaged(p *plan.Plan, opt plan.Options, in Inputs, pin profile.Inputs) error {
 	var errs []error
 	if probs := plan.Verify(p, pin, opt); len(probs) > 0 {
 		errs = append(errs, fmt.Errorf("the plan fails its check (%d problems, first of kind %s)", len(probs), probs[0].Kind))
@@ -185,11 +184,6 @@ func verifyManaged(p *plan.Plan, opt plan.Options, in Inputs, pin profile.Inputs
 			errs = append(errs, errors.New("the plan binds a source in or above the runtime folder and not in the bound folder"))
 			break
 		}
-	}
-	if binds, err := pin.Binds(); err != nil {
-		errs = append(errs, err)
-	} else if r := assert.CheckHolderBinds(binds, holderPaths); r.Status != assert.StatusOK {
-		errs = append(errs, errors.New("the plan binds a path the holder owns"))
 	}
 	if in.ExpectedDigest == "" || p.Digest != in.ExpectedDigest {
 		errs = append(errs, errors.New("the profile digest of the plan is not the pinned one"))
