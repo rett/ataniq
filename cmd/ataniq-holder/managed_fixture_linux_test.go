@@ -785,7 +785,8 @@ func (f *mfix) lineArgs() []string { return []string{managedFlag, launchDirFlag,
 // intent6 is the first 6 hex of the fixture's launch intent.
 func (f *mfix) intent6() string { return f.base.LaunchIntent[:6] }
 
-// notReady is the line of the refusal every build ends in, for the fixture.
+// notReady is the line of the refusal a run ends in with the fixture's empty
+// seams.
 func (f *mfix) notReady() string {
 	return fmt.Sprintf("ataniq-holder: refused: %s: launch %s epoch %d intent %s: %s\n", codeNotReady, f.base.Role, f.base.RoleEpoch, f.intent6(), managedNotReadyText)
 }
