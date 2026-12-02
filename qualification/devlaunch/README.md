@@ -30,6 +30,10 @@ hashes of `builds` and its epoch, and never touches the production pins file.
 It never runs on a host that shows a production marker, and every start still
 needs the seat decision.
 
+A second kit, `prepare.sh`, renders the dev launch configuration files the
+deploy kit does not write and prints the bring-up steps in order; its section
+is [The configuration kit](#the-configuration-kit).
+
 ## Who runs what
 
 - `deploy.sh --run HOST` is the lead's to run, on the scratch machine only,
@@ -214,3 +218,201 @@ In addition to the dev launch mode's own teardown, the owner removes:
 - the sudo rule: `rm /etc/sudoers.d/ataniq-devlaunch-deploy`;
 - the helper, which goes with `/usr/lib/ataniq-devlaunch`;
 - the lead's stage folder `~/.cache/ataniq-devlaunch` and the lead's account.
+
+## The configuration kit
+
+`prepare.sh` is the dev configuration kit of the scratch machine. The deploy
+kit above installs the executables and pins them; the install kit makes the
+accounts, folders and units. The files below are written by neither, and each
+needs a value that exists only at runtime: an identity the daemon or the home
+prints, a number the accounts get, a key the witness has. From the line
+`ataniqd identity export` prints and the lines `ataniq-home pins` prints (each
+saved to a file) and an inputs file the lead writes, `prepare.sh` renders them
+into a new folder, and prints the bring-up steps in order, each with who types
+it. It takes every path, account and unit name from
+`deploy/ai-host/names/dev.names` of its own checkout, and its few other paths
+from `internal/hostlayout`'s dev table and the desk's `confPath`.
+
+It installs nothing, runs nothing as root, writes no unit file and never
+starts, enables or reloads a unit. It runs no executable of the managed path
+and no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`,
+`runuser`, `setpriv`, `ssh`, `scp`, `install`, `useradd`, `groupadd`,
+`usermod`, `chown`, `kill`, `curl` or `wget`: those words appear only in the
+text of the printed steps. It touches no file that `install.sh`, the deploy kit
+or the desk kit writes, and it does not make the workspace, the managed
+inputs, the agent copy or the stamp: those are the agent kit's
+(`devlaunch-agent-kit`). No managed lead can start after it: `run --managed`
+still ends in `managed-not-ready`, the steps say to leave the daemon's unit and
+its two sockets disabled until the managed run exists, and every start still
+needs the seat decision.
+
+### Modes and who runs each
+
+```
+prepare.sh --dry
+prepare.sh --self-test
+prepare.sh --self-test write ROOT OUT early|full|nolog
+prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
+```
+
+- `--write` is the lead's to run, on the scratch machine only, never on the
+  authority host or the AI host. It writes only into a new folder `OUT` of its
+  caller's.
+- Any other agent runs the kit only with `--dry` and `--self-test`. `--dry`
+  prints the steps with placeholders (`HOST`, `INST16`, `NN`, `NAME`, `OUT`,
+  `INPUTS`, `EXPORT`, `PINS`, `HEX`, `DAEMON_UID`, `DAEMON_GROUP`) and the file
+  table, reads only `dev.names` and runs no program but `id`. `--self-test`
+  renders two sample sets of `prepare-self-test/` and compares every file with
+  its golden, byte for byte, runs every case of `prepare-self-test/bad/`
+  and prints `self-test: ok CASE` per check and `prepare.sh self-test: N checks
+  passed`; it reads only the kit's own files, writes nothing and uses a fixed
+  clock.
+- `--self-test write ROOT OUT SET` is the write path itself over a sample tree:
+  `ROOT` is a folder at its physical path that holds the sample's `etc/passwd`,
+  `etc/group`, the dev folders and an empty file `.devlaunch-kit-sample`, and
+  `OUT` lies below it. The tests use it; the Go tests of `./tests/` run `--write`
+  only where the host refuses it.
+- Every mode first refuses user id 0.
+
+### The inputs file and the saved outputs
+
+`--inputs FILE` is written by the lead and read, never sourced: at most 8 KiB
+of printable ASCII and LF, every line ending in LF, no CR, no tab. A line is
+empty, a comment starting `#`, or `KEY VALUE` with one blank after the key and
+no leading or trailing blank in the value; no value holds `"` or `\`. Every
+input is a public value. The keys:
+
+- `project NAME NN WORKSPACE MEMORY SWAP TASKS`, 1 to 9 lines: `NAME` 1 to 63
+  bytes of lower-case letters, digits and inner hyphens, starting with a
+  letter; `NN` `01` to `99`; `WORKSPACE` an absolute clean path without a
+  blank, not `/` and not under the dev or the production library or
+  configuration folder; `MEMORY`, `SWAP` and `TASKS` canonical decimals within
+  the launcher's bounds (256 MiB to 64 GiB, 0 to 64 GiB, 16 to 65536); `NAME`
+  and `NN` each once.
+- `slot_witness`, `slot_authority`, `slot_store` (1 to 64 printable bytes
+  without a blank) and `slot_epoch` (a canonical decimal of at least 1), all
+  four required.
+- `home_listen`, a canonical IPv4 address and port, required; `trust_source`,
+  `A.B.C.D/LEN` with `LEN` 1 to 32, 1 to 8 lines, required.
+- `witness_public_key` and `witness_tls_pin` (64 lower-case hex digits, not all
+  zero): both or neither.
+- `seat_gate_address` (as `home_listen`), `seat_origin` (`https://` and a
+  lower-case domain name, no port, path or address) and `seat_pin` (64
+  lower-case hex digits, 1 to 4 lines, distinct): all three keys or none.
+- `waiver_days` (1 to 7), `waiver_epoch` (a canonical decimal of at least 1),
+  `waiver_release` (1 to 64 printable bytes without a blank) and
+  `waiver_reason` (1 to 200 printable bytes): all four or none.
+
+An unknown key, a key twice (but `project`, `trust_source` and `seat_pin`) and
+every rule above refuse with `refused: inputs line N: RULE`, naming the rule
+and never the value. With `--write`, a `seat_origin` whose name ends in
+`.invalid`, `.test`, `.example` or `.localhost` is refused as well.
+
+`--daemon-export FILE` is the one line `ataniqd identity export` prints and
+its LF: `{"version":1,"authority":"A","incarnation":"I","store":"ataniqd","public_key":"K"}`,
+`A` and `K` 64 lower-case hex digits, `I` 32. `--home-pins FILE` is the eight
+lines `ataniq-home pins` prints, in order: `home_tls_pin`, `home_public_key`,
+`home_key_id`, `ledger_authority`, `ledger_store`, `ledger_incarnation`,
+`ledger_id` and `log_id` (`absent` before the launch log exists). With both,
+the export's authority must be the pins' `ledger_authority`. `INST16` is the
+first sixteen hex digits of that authority.
+
+### The files
+
+Each file is rendered only when everything it needs is there; otherwise the
+kit prints `skipped NAME: REASON` and writes no placeholder. In `OUT` each is
+mode 0600 and `OUT` is mode 0700; the destinations and modes below are those
+the steps install them with. The kit installs none of them.
+
+| File | Destination | Owner, mode | Needs |
+|---|---|---|---|
+| `home-config.json` | `/etc/ataniq-devlaunch-home/config.json` | `root:root` 0644 | the inputs; with the witness pair, the full form |
+| `projects` | `/etc/ataniq-devlaunch/launcher/projects` | `root:root` 0644, by the files phase of the install kit | the inputs and the accounts of each project |
+| `INST16.conf` | `/etc/ataniq-devlaunch/launcher/instances/INST16.conf` | `root:root` 0644, by the files phase | the export, the pins with a `log_id`, the daemon's account |
+| `managed.json` | `/etc/ataniq-devlaunch/managed.json` | `root:root` 0644 | the export, the pins, the witness pair, the daemon's and the home's accounts |
+| `seat-pins` | `/etc/ataniq-devlaunch/seat-pins` | `root:root` 0644 | the seat inputs |
+| `desks` | `/etc/ataniq-devlaunch/desks` | `root:DAEMON_GROUP` 0640 | the desk account |
+| `desk.conf` | `/etc/ataniq/desk.conf` | `root:root` 0644 | the export, the daemon's and the desk account |
+| `waiver.draft.json` | `/etc/ataniq-devlaunch/waiver.json` | `root:root` 0644, the owner's | the export, the pins, the witness pair, the waiver inputs, a readable `etc/machine-id`, the launcher's digests and the production pins file |
+
+`DAEMON_GROUP` is the name of the daemon account's primary group. The waiver
+draft is unsigned and is the owner's to read, change and install: the kit never
+installs it, and the production pins file `/etc/ataniq-devlaunch/production-pins`
+is the owner's act as well. `SHA256SUMS` (in the form `sha256sum -c` takes, the
+files in the table's order) and `STEPS` (the step lines the write printed) are
+written beside them. `OUT` holds live identities and stays out of the
+repository: the kit refuses an `OUT` that lies in its checkout, that exists, or
+whose parent is not an existing folder.
+
+### The steps
+
+The steps print as `step ID (WHO): TEXT`. By the owner's rulings, the waiver,
+the production pins file, seat pairing and teardown are the owner's.
+`install.sh`'s own instruction line still reserves its phases to the owner's
+hand, and the steps the rulings do not name stay his until he answers for them.
+Only `managed-config` is a root step the lead types.
+
+| Step | Who | Text names |
+|---|---|---|
+| `one-time` | root, owner | the deploy kit's one-time steps, above |
+| `deploy` | lead | `deploy.sh --run HOST` |
+| `base` | root, owner | the install kit's `--phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
+| `daemon-init` | root, owner | `init` as the daemon account |
+| `daemon-export` | root, owner | `identity export`, saved as `EXPORT` and as the home's copy |
+| `instance` | root, owner | `--phase instance --instance INST16`, `--confirm`, `systemctl daemon-reload` |
+| `write-home` | lead | `prepare.sh --write OUT --inputs INPUTS` |
+| `home-config` | root, owner | `home-config.json` installed at the home's configuration path |
+| `home-init` | root, owner | `identity-init`, then `pins`, as the home account |
+| `witness` | owner | the dev witness's slot, epoch, public key, TLS pin and certificate |
+| `write-witness` | lead | `--write` again with the witness inputs |
+| `home-config-full` | root, owner | the full configuration installed, then `check` |
+| `client-enroll` | root, owner | `client enroll` with the daemon's pin, uid and cgroup |
+| `project` | root, owner | `--phase project --number NN`, once per project |
+| `project-enroll` | root, owner | `project seed`, `confirm` and `open`, once per project, and the slot-reclaim acknowledgement |
+| `home-pins` | root, owner | `pins`, saved as `PINS` |
+| `production-pins` | root, owner | the production pins file, at least one line: the owner's act |
+| `write-full` | lead | `--write` with the export and the pins |
+| `files` | root, owner | the instance and projects files into a root-only folder, their hashes compared, `--phase files` |
+| `managed-config` | root, lead | `managed.json` installed |
+| `seat-desk` | root, owner | `seat-pins`, `desks` and `desk.conf` installed |
+| `waiver` | root, owner | the draft read, changed only by the owner, installed by him |
+| `enable` | root, owner | the launcher's socket and the home's unit |
+| `check` | root, owner | `activation check` and `activation show`, the two lines compared |
+| `not-yet` | rule | the daemon's unit and its two sockets stay disabled until the managed run exists |
+| `pair` | root, owner | seat pairing through the root admin socket: the owner's act |
+
+The last line the steps print says that the workspace, the managed inputs, the
+agent copy, the prepare mode and the stamp are not steps of this kit.
+
+### Refusals and exit codes
+
+A refusal prints `refused: CODE DETAIL` and exits 2 before anything was made:
+
+- `root`: the user id is 0, or cannot be told;
+- `names`: `dev.names` is missing a name, holds one twice or in a form the kit
+  refuses, or its `MODE` is not `devlaunch`;
+- `usage`: wrong arguments, or `--write` without `--inputs`;
+- `inputs`: a rule of the inputs file above;
+- `daemon-export` and `home-pins`: the saved output is not the form above;
+- `mismatch`: the export and the pins are not one instance's;
+- `production-host`: a production marker of `internal/hostlayout` is present
+  (the first is named), the same list as the deploy kit's helper;
+- `no-dev-config` and `no-dev-libdir`: the dev configuration or executable
+  folder is missing: the deploy kit's one-time steps come first;
+- `out`: `OUT` is not an absolute clean path that does not exist, in an
+  existing folder, outside the checkout;
+- `sample`: the sample write's `ROOT` is `/`, is not a folder at its physical
+  path or holds no `.devlaunch-kit-sample`, or `OUT` is not below it.
+
+Exit codes:
+
+- 0: done; the self-test: all its checks passed;
+- 1: the self-test failed (`FAIL CASE: WHY`), or a write failed after `OUT` was
+  made (`failed: DETAIL`; `OUT` is kept as evidence);
+- 2: refused before anything was made, or usage.
+
+The targeted check of the kit is `sh scripts/go-tool.sh test ./tests/ -run
+DevLaunchKit` after doctor, with the five readers' own tests
+(`-run TestDevKitGolden` in `cmd/ataniqd`, `cmd/ataniq-home`, `cmd/ataniq-desk`,
+`internal/launcher` and `internal/clientapi`) holding the goldens to the code
+that reads them on the host.

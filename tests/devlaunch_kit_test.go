@@ -403,6 +403,8 @@ func TestDevLaunchKit(t *testing.T) {
 		{"SeatPinsAndDeskFilesFollowTheirRules", devLaunchKitSeatAndDesk},
 		{"PrintsRootSteps", devLaunchKitPrintsSteps},
 		{"NeverRunsAManagedExecutable", devLaunchKitNeverRuns},
+		{"ReadmeSection", devLaunchKitReadmeSection},
+		{"AgentRule", devLaunchKitAgentRule},
 		{"NoPrivateNames", devLaunchKitNoPrivateNames},
 	}
 	for _, c := range cases {
@@ -1612,6 +1614,115 @@ func devLaunchKitNeverRuns(t *testing.T) {
 	devLaunchKitNoCalls(t, called, "the kit")
 	if _, err := os.Stat(o); err == nil {
 		t.Error("a refused --write made OUT")
+	}
+}
+
+func devLaunchKitReadmeSection(t *testing.T) {
+	readme := string(devLaunchKitRead(t, devLaunchKitReadme))
+	i := strings.Index(readme, "\n## The configuration kit\n")
+	if i < 0 {
+		t.Fatal("the README has no section ## The configuration kit")
+	}
+	section := readme[i:]
+	intro := readme[:strings.Index(readme, "\n## ")]
+	if !strings.Contains(intro, "prepare.sh") || !strings.Contains(intro, "(#the-configuration-kit)") {
+		t.Error("the introduction does not name prepare.sh and link its section")
+	}
+	for _, mode := range []string{"--dry", "--self-test", "--self-test write ROOT OUT early|full|nolog", "--write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]"} {
+		if !strings.Contains(section, mode) {
+			t.Errorf("the section does not name the mode %s", mode)
+		}
+	}
+	for _, code := range strings.Fields("root names usage inputs daemon-export home-pins mismatch production-host no-dev-config no-dev-libdir out sample") {
+		if !strings.Contains(section, "`"+code+"`") {
+			t.Errorf("the section does not name the refusal code %s", code)
+		}
+	}
+	for _, want := range []string{"- 0:", "- 1:", "- 2:", "never on the authority host or the AI host", "only with `--dry` and `--self-test`",
+		"the waiver, the production pins file, seat pairing and teardown", "devlaunch-agent-kit", "never installs", "stays out of the repository"} {
+		if !strings.Contains(strings.Join(strings.Fields(section), " "), want) {
+			t.Errorf("the section does not say: %s", want)
+		}
+	}
+	names := devLaunchKitNameMap(t)
+	l := devLaunchKitLLines(t, string(devLaunchKitRead(t, devLaunchKitScript)))
+	for _, f := range []string{"home-config.json", "projects", "INST16.conf", "managed.json", "seat-pins", "desks", "desk.conf", "waiver.draft.json"} {
+		if !strings.Contains(section, "`"+f+"`") {
+			t.Errorf("the section does not name the file %s", f)
+		}
+	}
+	for _, p := range []string{names["HOME_CONFIG"], names["LAUNCHER_PROJECTS"], names["LAUNCHER_INSTANCES"], names["MANAGED_CONFIG"],
+		l["L_SEAT_PINS"][0], l["L_DESKS"][0], l["L_DESK_CONF"][0], l["L_WAIVER"][0], l["L_PRODUCTION_PINS"][0]} {
+		if !strings.Contains(section, p) {
+			t.Errorf("the section does not name the destination %s", p)
+		}
+	}
+	for _, m := range []string{"0644", "0640", "0600", "0700"} {
+		if !strings.Contains(section, m) {
+			t.Errorf("the section does not name the mode %s", m)
+		}
+	}
+	for _, s := range devLaunchKitWho {
+		if !strings.Contains(section, "`"+s[0]+"`") || !strings.Contains(section, "| `"+s[0]+"` | "+s[1]+" |") {
+			t.Errorf("the section does not list step %s with its who %q", s[0], s[1])
+		}
+	}
+	// The deploy kit's README tests read this file too.
+	for _, want := range []string{"visudo -f /etc/sudoers.d/ataniq-devlaunch-deploy", "never on the authority host or the AI host"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("the README lost: %s", want)
+		}
+	}
+}
+
+func devLaunchKitAgentRule(t *testing.T) {
+	phrases := []string{
+		"`qualification/devlaunch/prepare.sh`",
+		"its `--write` is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
+		"any other agent runs it only with `--dry` or `--self-test`",
+		"the waiver, the production pins file, seat pairing and teardown stay the owner's",
+		"the targeted check is `sh scripts/go-tool.sh test ./tests/ -run DevLaunchKit` after doctor",
+		"every start still needs the seat decision",
+	}
+	agentsOnly := []string{"`ataniqd identity export`", "`ataniq-home pins`", "outside the checkout", "never runs as root"}
+	others := []string{"deploy.sh", "deploy-root.sh", "unitproof.sh", "agent-kit.sh", "install.sh", "canary-prepare.sh", "scratch-seat/prepare.sh"}
+	for _, name := range aiHostInstructionFiles() {
+		text := string(devLaunchKitRead(t, name))
+		var hits []string
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "qualification/devlaunch/prepare.sh") {
+				hits = append(hits, line)
+			}
+		}
+		if len(hits) != 1 {
+			t.Errorf("%s: %d lines name qualification/devlaunch/prepare.sh, want 1", name, len(hits))
+			continue
+		}
+		for _, p := range phrases {
+			if !strings.Contains(hits[0], p) {
+				t.Errorf("%s: the line does not say: %s", name, p)
+			}
+		}
+		for _, o := range others {
+			if strings.Contains(hits[0], o) {
+				t.Errorf("%s: the line names %s", name, o)
+			}
+		}
+		if strings.Contains(hits[0], "writes neither the waiver") {
+			t.Errorf("%s: the line says the kit writes neither the waiver", name)
+		}
+		if name == "AGENTS.md" {
+			if !strings.Contains(hits[0], "[the kit's guide](qualification/devlaunch/README.md#the-configuration-kit)") {
+				t.Errorf("AGENTS.md: the line lacks the link")
+			}
+			for _, p := range agentsOnly {
+				if !strings.Contains(hits[0], p) {
+					t.Errorf("AGENTS.md: the line does not say: %s", p)
+				}
+			}
+		} else if strings.Contains(hits[0], "](qualification/devlaunch/README.md") {
+			t.Errorf("%s: the line has a link", name)
+		}
 	}
 }
 
