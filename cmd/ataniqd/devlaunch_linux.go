@@ -9,7 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -280,17 +282,41 @@ admin sockets and the seat gate, checks the home and settles the launches a
 previous run left unsent. It starts no lead.
 `
 
-// The host and sunset checks of the dev run; a test replaces them.
+// The host and sunset checks of the dev run, the daemon's own executable and
+// the root the host's markers are read under (the only place it is written);
+// a test replaces them.
 var (
 	devManagedSunset = hostlayout.CheckSunset
+	devOwnExe        = os.Executable
+	devManagedRoot   = "/"
 	devManagedHost   = func() error {
-		exe, err := os.Executable()
+		exe, err := devOwnExe()
 		if err != nil {
 			return errors.New("the daemon's own path cannot be read")
 		}
-		return hostlayout.CheckHost(os.DirFS("/"), exe)
+		if !path.IsAbs(exe) || path.Clean(exe) != exe {
+			return &hostlayout.Refusal{Code: hostlayout.CodeOutsideTrustRoot, Marker: "own-path", Detail: "not absolute and clean"}
+		}
+		return devHostCheck(os.DirFS(devManagedRoot), exe)
 	}
 )
+
+// devHostCheck is the dev daemon's check of the host and of itself, as the
+// home's, the launcher's and the witness's: no production marker under root,
+// exe one of the dev executables in the dev folder (dev R3: run --managed is
+// not one of the two exempt read-only commands), and exe the daemon's.
+func devHostCheck(root fs.FS, exe string) error {
+	if err := hostlayout.CheckHost(root, exe); err != nil {
+		return err
+	}
+	if err := hostlayout.CheckSelf(exe, "run"); err != nil {
+		return err
+	}
+	if path.Base(exe) != hostlayout.Current().DaemonExe {
+		return &hostlayout.Refusal{Code: hostlayout.CodeOutsideTrustRoot, Marker: "own-path", Detail: "not the daemon executable"}
+	}
+	return nil
+}
 
 // devLaunchManaged is the dev launch build's part of run --managed, after the
 // config, the instance and the activation record were read and before any

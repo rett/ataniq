@@ -5,8 +5,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -125,6 +128,42 @@ func TestDevManagedComposes(t *testing.T) {
 		if code := h.run([]string{"--help"}); code != leaddaemon.ExitOK || !strings.Contains(h.out.String(), "composes run --managed CONFIG") ||
 			strings.Contains(usage, "composes run --managed") {
 			t.Fatalf("help %q", h.out.String())
+		}
+	})
+
+	t.Run("OwnPathOutsideTheDevFolderRefused", func(t *testing.T) {
+		l := hostlayout.Current()
+		tmp := t.TempDir()
+		root := os.DirFS(tmp)
+		code := func(err error) string {
+			var r *hostlayout.Refusal
+			if !errors.As(err, &r) {
+				return "not a refusal: " + fmt.Sprint(err)
+			}
+			return r.Code
+		}
+		if err := devHostCheck(root, path.Join(l.LibDir, l.DaemonExe)); err != nil {
+			t.Fatalf("the dev daemon in the dev folder: %v", err)
+		}
+		for name, exe := range map[string]string{
+			"the daemon elsewhere":    filepath.Join(tmp, l.DaemonExe),
+			"the home in the folder":  path.Join(l.LibDir, l.HomeExe),
+			"another name in the dir": path.Join(l.LibDir, "ataniqd"),
+		} {
+			if got := code(devHostCheck(root, exe)); got != hostlayout.CodeOutsideTrustRoot {
+				t.Fatalf("%s: %s", name, got)
+			}
+		}
+		if got := code(devHostCheck(root, "/usr/lib/ataniq/ataniqd")); got != hostlayout.CodeProductionHost {
+			t.Fatalf("the production folder: %s", got)
+		}
+		// The real host check reads the seams.
+		exe, at := devOwnExe, devManagedRoot
+		t.Cleanup(func() { devOwnExe, devManagedRoot = exe, at })
+		devOwnExe = func() (string, error) { return filepath.Join(tmp, l.DaemonExe), nil }
+		devManagedRoot = tmp
+		if got := code(devManagedHost()); got != hostlayout.CodeOutsideTrustRoot {
+			t.Fatalf("devManagedHost of a daemon outside the dev folder: %s", got)
 		}
 	})
 
