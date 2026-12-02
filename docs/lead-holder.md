@@ -29,7 +29,8 @@ Three commands take part:
 
 - `ataniq-holder`, the holder. It refuses to run without `--scratch`, except
   for the one other command line it reads, `--managed --launch-dir DIR`, which
-  every build refuses (see [Managed mode](#managed-mode)); a build with the
+  a release build refuses and the dev launch build goes on with (see
+  [Managed mode](#managed-mode)); a build with the
   `ataniq_canary` tag has a second mode, `--canary`, in place of `--scratch`
   (see [the canary slice guide](canary-slice.md)). In that mode only,
   `--record-dir DIR` records the agent's screens, window titles and OSC 7501
@@ -455,7 +456,7 @@ or the terminal ended. A released start ends with exit 0 when its terminal
 ends or a stop signal comes (a service that ended with the terminal is the
 terminal's end), and with `serve-ended`, exit 2, when its attach and control
 service ended by itself; either way the holder then closes the service, then
-the starter's connection, then the session. Not in this version:
+the starter's connection, then the link, then the session. Not in this version:
 the release descriptor and the go.
 
 ### In a dev launch build
