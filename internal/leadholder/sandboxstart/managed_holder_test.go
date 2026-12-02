@@ -50,6 +50,18 @@ func (r *hRig) released(st HolderStarted, err error) {
 	}
 }
 
+// notReleased checks that the phase released was never set and that the gate
+// got only the admission byte.
+func (r *hRig) notReleased() {
+	r.t.Helper()
+	if slices.Contains(r.phases(), wire.StartReleased) {
+		r.t.Errorf("released was set: %v", r.phases())
+	}
+	if r.gate == nil || len(r.gate.writes) != 1 || !bytes.Equal(r.gate.writes[0], []byte{startwire.GateAdmit}) {
+		r.t.Errorf("the gate got %q", r.gate.writes)
+	}
+}
+
 // editSpec changes the spec of ready.
 func editSpec(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
 	return func(rdy *startwire.Ready) {
@@ -211,6 +223,36 @@ func TestManagedHolderStart(t *testing.T) {
 		r.afterFrame = func(g *halfConn) { g.CloseWrite() }
 		_, err = r.run()
 		r.refusedWith(err, wire.StartGateUnclosed, true)
+	})
+	t.Run("GateEndBeforeReleaseZeroReleases", func(t *testing.T) {
+		// The judged answer is held; the inside probe shuts its sending side
+		// after the report line and keeps reading.
+		r := newHRig(t)
+		r.status.hold()
+		r.afterReport = func(g *halfConn) { g.CloseWrite() }
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateNoise, false)
+		r.notReleased()
+	})
+	t.Run("GateReadErrorBeforeReleaseZeroReleases", func(t *testing.T) {
+		r := newHRig(t)
+		r.status.hold()
+		r.gateEOFAs = errors.New("sample read error")
+		r.afterReport = func(g *halfConn) { g.CloseWrite() }
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateNoise, false)
+		r.notReleased()
+	})
+	t.Run("GateReadErrorAfterReleaseIsNotTheEnd", func(t *testing.T) {
+		// After the frame the probe shuts its sending side, and the holder's
+		// read gives an error, not end of file.
+		r := newHRig(t)
+		r.gateEOFAs = errors.New("sample read error")
+		_, err := r.run()
+		r.refusedWith(err, wire.StartGateUnclosed, true)
+		if r.rel.asks != 1 || len(r.frame) == 0 || slices.Contains(r.phases(), wire.StartReleased) {
+			t.Errorf("%d asks, frame %q, phases %v", r.rel.asks, r.frame, r.phases())
+		}
 	})
 	t.Run("ReportBeforeOutsideBeforeRelease", func(t *testing.T) {
 		r := newHRig(t)

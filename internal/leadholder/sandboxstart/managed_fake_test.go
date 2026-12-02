@@ -357,12 +357,21 @@ func (c *fakeClock) fireCall(d time.Duration, n int) {
 	close(c.get(d, n))
 }
 
+// refuseBound is the failure bound of a held fake: a fake that a right holder
+// ends returns, or fires its wait, only when the bound passes, so that a wrong
+// holder fails the case instead of hanging the package. A passing run never
+// waits on it.
+const refuseBound = 5 * time.Second
+
 // halfConn is one end of two pipes, one per direction, so that CloseWrite
 // shuts the sending side alone; admit is its peer check. It records its
-// writes, those before the peer check, its shutdown and its closes.
+// writes, those before the peer check, its shutdown and its closes. When
+// eofAs is set (before the connection is offered), a read that the pipe ends
+// with io.EOF gives no byte and eofAs instead.
 type halfConn struct {
 	r, w           net.Conn
 	admit, shutErr error
+	eofAs          error
 	log            *eventLog
 	writes, early  [][]byte
 	admitted, shut bool
@@ -375,7 +384,13 @@ func halfPair(admit error, log *eventLog) (holderSide, peer *halfConn) {
 	return &halfConn{r: a1, w: b1, admit: admit, log: log}, &halfConn{r: b2, w: a2}
 }
 
-func (c *halfConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+func (c *halfConn) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	if err == io.EOF && c.eofAs != nil {
+		return 0, c.eofAs
+	}
+	return n, err
+}
 func (c *halfConn) Write(b []byte) (int, error) {
 	if c.log != nil && len(b) > 1 {
 		c.log.add("release written")
@@ -456,12 +471,29 @@ func (l *fakeLink) Gone() (bool, error) {
 }
 
 // fakeStatus records the phases; served answers JudgedServed (nil: at once,
-// once judged was set).
+// once judged was set). hold makes JudgedServed a held answer: it closes
+// entered, then returns ctx.Err() when its context ends, or nil when
+// refuseBound passes.
 type fakeStatus struct {
-	mu     sync.Mutex
-	set    []wire.StartStatus
-	served func(ctx context.Context) error
-	log    *eventLog
+	mu      sync.Mutex
+	set     []wire.StartStatus
+	served  func(ctx context.Context) error
+	log     *eventLog
+	entered chan struct{}
+}
+
+func (s *fakeStatus) hold() {
+	s.entered = make(chan struct{})
+	var once sync.Once
+	s.served = func(ctx context.Context) error {
+		once.Do(func() { close(s.entered) })
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(refuseBound):
+			return nil
+		}
+	}
 }
 
 func (s *fakeStatus) Set(st wire.StartStatus) error {
@@ -559,7 +591,7 @@ type hRig struct {
 
 	noStarter, starterGone, preLaunch, badGate bool
 	lateAccept, noReport                       bool
-	gateShutErr                                error
+	gateShutErr, gateEOFAs                     error
 	editReady                                  func(*startwire.Ready)
 	endInstead                                 *startwire.End
 	report                                     func(digest string) []byte
@@ -682,7 +714,7 @@ func (r *hRig) peer(sc net.Conn) {
 		r.badHolder, r.bad = r.offerHalf(errors.New("another cgroup"))
 	}
 	r.gate, r.gatePeer = halfPair(nil, r.log)
-	r.gate.shutErr = r.gateShutErr
+	r.gate.shutErr, r.gate.eofAs = r.gateShutErr, r.gateEOFAs
 	r.link.conns <- r.gate
 	g := r.gatePeer
 	r.admitByte = make([]byte, 1)

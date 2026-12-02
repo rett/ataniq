@@ -124,7 +124,12 @@ type holder struct {
 	stopAcc  context.CancelFunc
 	starter  *StarterConn
 	gate     LinkConn
-	noise    chan int
+
+	// The gate reader, started after the report line, reads at most one
+	// byte once; it saves its count and error, then closes gateDone.
+	gateDone chan struct{}
+	gateN    int
+	gateErr  error
 
 	mi          ManagedInputs
 	pin         profile.Inputs
@@ -161,7 +166,11 @@ func refused(reason wire.StartReason, words string) error {
 // start.sock; reads the report line, makes the outside checks and judges; and
 // only after the daemon was served the judged phase, start.sock is gone and
 // the release seam said so, writes one release frame bound to this attempt and
-// shuts its sending side, and calls the start released once the gate ended.
+// shuts its sending side, and calls the start released only once it read end
+// of file on the gate after that write. Anything the gate gives before the
+// release (a byte, its end or a read error) refuses with gate-noise and writes
+// no release; after it, a byte is gate-noise and any end but end of file, or
+// none in time, is gate-unclosed.
 // Every refusal sets the phase refused with its reason, closes both
 // connections and start.sock, and returns a *ManagedError. It starts no
 // process and asks no tool for its version.
@@ -513,7 +522,9 @@ func (h *holder) checkReady() error {
 }
 
 // readReport is step 5: the one report line, one byte at a time up to the
-// first LF and never a byte past it; then any byte on the gate is noise.
+// first LF and never a byte past it. It then starts the gate reader, whose
+// result, whatever it is, refuses the start before the release, and only end
+// of file lets it be released after.
 func (h *holder) readReport() error {
 	line := make([]byte, 0, 512)
 	read := func() error {
@@ -543,13 +554,25 @@ func (h *holder) readReport() error {
 	}
 	h.line, h.results = line, rep.Results
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReported})
-	h.noise = make(chan int, 1)
+	h.gateDone = make(chan struct{})
 	go func() {
 		var b [1]byte
-		n, _ := h.gate.Read(b[:])
-		h.noise <- n
+		n, err := h.gate.Read(b[:])
+		h.gateN, h.gateErr = n, err
+		close(h.gateDone)
 	}()
 	return nil
+}
+
+// gateBeforeRelease is the refusal of a gate read that completed before the
+// release was written: a byte, the end or an error, all gate-noise (N7 2.3:
+// after the report line the gate may give only end of file, and only after
+// the release).
+func (h *holder) gateBeforeRelease() error {
+	if h.gateN > 0 {
+		return refused(wire.StartGateNoise, "a byte came on the gate before the release")
+	}
+	return refused(wire.StartGateNoise, "the gate ended before the release")
 }
 
 // managedJudge judges the whole report of a managed start: every result is
@@ -597,42 +620,32 @@ func (h *holder) outside() error {
 
 // release is steps 7 and 8: the judged answer served, start.sock gone, the
 // seam asked once; then one bound frame in one write, the sending side shut,
-// and the end of the gate within its limit.
+// and the end of the gate within its limit. Only end of file read after the
+// release write counts as the gate's end: anything the gate reader gave before
+// it refuses the start with no release written.
 func (h *holder) release() error {
 	sctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- h.cfg.Status.JudgedServed(sctx) }()
 	timer := h.cfg.After(servedLimit)
-	gateEnded := false
-	for waiting := true; waiting; {
-		select {
-		case err := <-served:
-			if err != nil {
-				cancel()
-				return refused(wire.StartDaemonSilent, "the judged answer was not served")
-			}
-			waiting = false
-		case n := <-h.noise:
-			if n > 0 {
-				cancel()
-				return refused(wire.StartGateNoise, "a byte came on the gate before the release")
-			}
-			gateEnded = true
-		case <-timer:
-			cancel()
-			return refused(wire.StartDaemonSilent, "no judged answer was served in time")
+	select {
+	case err := <-served:
+		if err != nil {
+			return refused(wire.StartDaemonSilent, "the judged answer was not served")
 		}
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
+	case <-timer:
+		return refused(wire.StartDaemonSilent, "no judged answer was served in time")
 	}
 	cancel()
 	if gone, err := h.cfg.Link.Gone(); err != nil || !gone {
 		return refused(wire.StartNoRelease, "start.sock is not gone")
 	}
 	select {
-	case n := <-h.noise:
-		if n > 0 {
-			return refused(wire.StartGateNoise, "a byte came on the gate before the release")
-		}
-		gateEnded = true
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
 	default:
 	}
 	sum := sha256.Sum256(h.line)
@@ -650,15 +663,17 @@ func (h *holder) release() error {
 	if h.gate.CloseWrite() != nil {
 		return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
 	}
-	if !gateEnded {
-		select {
-		case n := <-h.noise:
-			if n > 0 {
-				return refused(wire.StartGateNoise, "a byte came on the gate after the release")
-			}
-		case <-h.cfg.After(endLimit):
-			return refused(wire.StartGateUnclosed, "the gate did not end after the release")
-		}
+	select {
+	case <-h.gateDone:
+	case <-h.cfg.After(endLimit):
+		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
+	}
+	switch {
+	case h.gateN > 0:
+		return refused(wire.StartGateNoise, "a byte came on the gate after the release")
+	case !errors.Is(h.gateErr, io.EOF):
+		// Only end of file proves the inside probe closed its end.
+		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
 	}
 	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased})
 	h.gate.Close()
