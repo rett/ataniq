@@ -1574,10 +1574,15 @@ func devLaunchUnitProofRehearseRefused(t *testing.T) {
 	}
 }
 
-// Root never writes to, truncates, or reads through a path inside a folder an
-// account can write. The close signal lives in a root-owned folder; every read
-// of the marks and facts, and every copy into the results folder, takes only a
-// regular file that is not a link, opened once and checked.
+// Root never writes to, truncates, or opens by its name an entry of a folder an
+// account can write: the account can swap the entry at any time for a link (to
+// a device an open would arm, or a terminal), a pipe (an open would wait
+// without end) or a hard link of another owner's file. The close signal lives
+// in a root-owned folder; every read of the marks and facts, and every copy
+// into the results folder, goes through safe_cat, which never opens the path
+// itself and leaves the open to the helper's read act: a path-only open
+// without following a link, then only a regular file of the folder's account,
+// read through its descriptor without blocking.
 func devLaunchUnitProofSafeReads(t *testing.T) {
 	devLaunchUnitProofUnprivileged(t)
 	script := devLaunchUnitProofRead(t)
@@ -1592,10 +1597,15 @@ func devLaunchUnitProofSafeReads(t *testing.T) {
 	if !strings.Contains(dry, "mkdir RUN/go RUN/marks-h RUN/marks-w RUN/signal") || !strings.Contains(dry, "signal: root 0755") {
 		t.Errorf("--dry does not make the root-owned signal folder:\n%s", dry)
 	}
-	// No code line copies, truncates or redirects into an account's folder.
+	// No code line copies, truncates or redirects into an account's folder, or
+	// opens or reads a path of one but through safe_cat.
+	reads := regexp.MustCompile(`<\s*"?\$(RUN/marks-|_hf|_wf|_f\b|_mp|RUN/\$_d)|(^|[\s;|&(])(cat|dd|head|tail|awk|sed|grep|cp|od|wc|sort|sha256sum|readlink)\s[^|;]*\$(RUN/marks-|_hf|_wf|_f"|_mp|RUN/\$_d)`)
 	for _, l := range devLaunchUnitProofCode(script) {
 		if (strings.Contains(l, "cp ") || strings.Contains(l, ">")) && regexp.MustCompile(`>>?\s*"?\$RUN/marks-|cp [^|;]*"?\$RUN/marks-|cp [^|;]*\$RUN/\$_d`).MatchString(l) {
 			t.Errorf("root writes or copies in an account's folder: %s", l)
+		}
+		if m := reads.FindString(l); m != "" {
+			t.Errorf("root opens a path of an account's folder by its name (%q): %s", m, l)
 		}
 	}
 	for _, name := range []string{"has_line", "slurp", "marks_of", "save_file"} {
@@ -1604,52 +1614,128 @@ func devLaunchUnitProofSafeReads(t *testing.T) {
 		if body == "" {
 			body = devLaunchUnitProofFunc(script, name)
 		}
-		if !strings.Contains(body, "safe_cat") && !strings.Contains(body, "plain_file") {
+		if !strings.Contains(body, "safe_cat") {
 			t.Errorf("%s does not read through safe_cat", name)
 		}
 	}
 	if b := devLaunchUnitProofFunc(script, "save_marks"); strings.Contains(b, "cp ") || !strings.Contains(b, "save_file") {
 		t.Errorf("save_marks copies without save_file:\n%s", b)
 	}
-	// The functions, run over real files: a plain file is read; a link, a
-	// folder, a pipe and a missing file are not; a link that appears after the
-	// first test is refused when the file is opened; RUN may sit behind a link.
-	fns := devLaunchUnitProofLine(script, "plain_file") + "\n" + devLaunchUnitProofFunc(script, "safe_cat")
-	if !strings.Contains(fns, "plain_file()") || !strings.Contains(fns, "safe_cat()") {
-		t.Fatal("plain_file or safe_cat is missing")
+	// safe_cat itself never opens its path: it hands it to the helper's read act
+	// and redirects nothing but /dev/null.
+	sc := devLaunchUnitProofFunc(script, "safe_cat")
+	if sc == "" {
+		t.Fatal("the script has no safe_cat")
 	}
+	if !strings.Contains(sc, `py_words read "$1"`) {
+		t.Errorf("safe_cat does not leave the open to the helper's read act:\n%s", sc)
+	}
+	if m := regexp.MustCompile(`[0-9]*<[^&/]|<[^&]*\$|\bcat\b|\bdd\b|\[ -[a-zA-Z] `).FindString(strings.ReplaceAll(sc, "</dev/null", "")); m != "" {
+		t.Errorf("safe_cat opens or tests its path itself (%q):\n%s", m, sc)
+	}
+	// The read act: a path-only open that does not follow a link, then only a
+	// regular file of the given owner, reopened through its descriptor without
+	// blocking and without taking a terminal, checked once more; nothing else
+	// is opened by the path.
+	py := devLaunchUnitProofHelper(t)
+	act := ""
+	if i := strings.Index(py, "\ndef act_read(args):\n"); i >= 0 {
+		act = py[i+1:]
+		if j := strings.Index(act, "\n\n\ndef "); j >= 0 {
+			act = act[:j]
+		}
+	}
+	if act == "" {
+		t.Error("the helper has no read act")
+	}
+	for _, want := range []string{
+		`pfd = os.open(args[0], os.O_PATH | os.O_NOFOLLOW)`,
+		`st = os.fstat(pfd)`,
+		`if (st.st_mode & 0o170000) != 0o100000 or st.st_uid != want:`,
+		`fd = os.open("/proc/self/fd/" + str(pfd), os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)`,
+		`again = os.fstat(fd)`,
+		`(again.st_dev, again.st_ino) != (st.st_dev, st.st_ino)`,
+		`sys.exit(3)`,
+	} {
+		if !strings.Contains(act, want) {
+			t.Errorf("the read act lacks: %s", want)
+		}
+	}
+	if n := strings.Count(act, "os.open("); n != 2 {
+		t.Errorf("the read act opens %d times, want 2 (the path-only open and the reopen through its descriptor)", n)
+	}
+	if !strings.Contains(py, `"read": act_read,`) {
+		t.Error("the helper's acts do not name read")
+	}
+	// The functions, run over real entries with a deterministic stand-in for
+	// the interpreter that answers as the read act does for each entry: the
+	// shell must hand every path to it with the folder's owner, and must never
+	// open one itself. The pipe and the link to a device-like path (a pipe that
+	// no one writes, so any open of it hangs) are planted where the first test
+	// (plain_file, which a racing account can pass) would have looked, so a
+	// shell open of them would hang the run.
 	base := t.TempDir()
 	run := filepath.Join(base, "run")
-	if err := os.Mkdir(run, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	secret := filepath.Join(base, "secret")
-	for p, c := range map[string]string{secret: "root only\n", filepath.Join(run, "plain"): "ran x 1\n"} {
-		if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
+	for _, d := range []string{run, filepath.Join(run, "marks-h"), filepath.Join(run, "marks-w")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(secret, filepath.Join(run, "link")); err != nil {
+	for p, c := range map[string]string{"marks-h/plain": "ran plain 1\n", "marks-w/plain": "ran plain 1\nran plain 2\n", "marks-h/other-owner": "ran other-owner 1\n", "facts-step": "ready ok\n"} {
+		if err := os.WriteFile(filepath.Join(run, p), []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watchdog := filepath.Join(base, "watchdog")
+	for _, p := range []string{filepath.Join(run, "marks-h/pipe"), watchdog} {
+		if err := syscall.Mkfifo(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(watchdog, filepath.Join(run, "marks-h/dev")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("plain", filepath.Join(run, "link-to-plain")); err != nil {
+	stubs := filepath.Join(base, "stubs")
+	if err := os.Mkdir(stubs, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(run, filepath.Join(base, "behind")); err != nil {
+	calls := filepath.Join(base, "calls")
+	interp := filepath.Join(stubs, "interp")
+	body := testShebang + "printf '%s\\n' \"$*\" >>'" + calls + "'\n" +
+		"[ \"$1 $2 $3 $4\" = \"-I -S " + run + "/up.py read\" ] && [ $# = 6 ] || exit 2\n" +
+		"case $5:$6 in\n" +
+		"*/marks-h/plain:990) printf 'ran plain 1\\n' ;;\n" +
+		"*/marks-w/plain:991) printf 'ran plain 1\\nran plain 2\\n' ;;\n" +
+		"*/facts-step:0) printf 'ready ok\\n' ;;\n" +
+		"*/absent:*) exit 3 ;;\n" +
+		"*) exit 1 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(interp, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(run, "dir"), 0o700); err != nil {
-		t.Fatal(err)
+	var defs []string
+	for _, n := range []string{"say", "py_words", "safe_cat", "has_line", "count_marks", "marks_of", "save_file"} {
+		d := devLaunchUnitProofLine(script, n)
+		if d == "" {
+			d = devLaunchUnitProofFunc(script, n)
+		}
+		if d == "" {
+			t.Fatalf("the script has no function %s", n)
+		}
+		defs = append(defs, d)
 	}
-	if err := syscall.Mkfifo(filepath.Join(run, "pipe"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	realPath := os.Getenv("PATH")
-	try := func(pre, runVar, realVar, name string) (string, error) {
-		cmd := exec.Command(testShPath, "-c", fns+"\n"+pre+"\nRUN="+runVar+" RUN_REAL="+realVar+"\nsafe_cat \"$RUN/"+name+"\"")
-		cmd.Env = []string{"PATH=" + realPath, "LC_ALL=C"}
+	pre := strings.Join(defs, "\n") + "\nplain_file() { return 0; }\nUS=$(printf '\\037') DRY=0 HUID=990 WUID=991 RUN='" + run + "' PYTHON3='" + interp + "'\n"
+	try := func(text string) (string, int) {
+		t.Helper()
+		cmd := exec.Command(testShPath, "-c", pre+text)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}
 		var out bytes.Buffer
 		cmd.Stdout = &out
+		// A shell blocked on a pipe may be a subshell of a pipeline or a
+		// substitution: the deadline kills the whole group, and Wait does not
+		// wait on the output past it.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.WaitDelay = 2 * time.Second
 		done := make(chan error, 1)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -1657,37 +1743,54 @@ func devLaunchUnitProofSafeReads(t *testing.T) {
 		go func() { done <- cmd.Wait() }()
 		select {
 		case err := <-done:
-			return out.String(), err
+			if exit, ok := err.(*exec.ExitError); ok {
+				return out.String(), exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			return out.String(), 0
 		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			t.Fatalf("safe_cat %s did not return", name)
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-done
+			t.Errorf("%q did not return within 10 s: the shell opened a pipe", text)
 		}
-		return "", nil
+		return "", -1
 	}
 	for _, c := range []struct {
-		name, pre string
-		want      string
-		ok        bool
+		text, want string
+		code       int
 	}{
-		{"plain", ":", "ran x 1\n", true},
-		{"link", ":", "", false},
-		{"link-to-plain", ":", "", false},
-		{"dir", ":", "", false},
-		{"pipe", ":", "", false},
-		{"absent", ":", "", false},
-		// The first test says plain; the open must still refuse a link.
-		{"link", "plain_file() { return 0; }", "", false},
-		{"link-to-plain", "plain_file() { return 0; }", "", false},
-		{"dir", "plain_file() { return 0; }", "", false},
+		{`safe_cat "$RUN/marks-h/plain"`, "ran plain 1\n", 0},
+		{`safe_cat "$RUN/marks-w/plain"`, "ran plain 1\nran plain 2\n", 0},
+		{`safe_cat "$RUN/facts-step"`, "ready ok\n", 0},
+		{`safe_cat "$RUN/marks-h/pipe"`, "", 1},
+		{`safe_cat "$RUN/marks-h/dev"`, "", 1},
+		{`safe_cat "$RUN/marks-h/other-owner"`, "", 1},
+		{`safe_cat "$RUN/marks-h/absent"`, "", 3},
+		{`has_line "$RUN/marks-h/pipe" .; echo "has_line $?"`, "has_line 1\n", 0},
+		{`has_line "$RUN/marks-h/dev" .; echo "has_line $?"`, "has_line 1\n", 0},
+		{`marks_of plain h; marks_of plain w; marks_of absent h`, "1\n2\n0\n", 0},
+		// A read the helper refused is unreadable, never zero runs.
+		{`marks_of pipe h; marks_of dev h; marks_of other-owner h`, "unreadable\nunreadable\nunreadable\n", 0},
+		{`save_file "$RUN/marks-h/pipe" "$RUN/saved"; [ -e "$RUN/saved" ] || echo none`, "none\n", 0},
 	} {
-		got, err := try(c.pre, "'"+run+"'", "'"+run+"'", c.name)
-		if got != c.want || (err == nil) != c.ok {
-			t.Errorf("safe_cat %s (%s): got %q err %v, want %q ok=%v", c.name, c.pre, got, err, c.want, c.ok)
+		got, code := try(c.text)
+		if got != c.want || code != c.code {
+			t.Errorf("%s: got %q exit %d, want %q exit %d", c.text, got, code, c.want, c.code)
 		}
 	}
-	// RUN reached through a link of its parent: RUN_REAL names the real place.
-	if got, err := try(":", "'"+filepath.Join(base, "behind")+"'", "'"+run+"'", "plain"); got != "ran x 1\n" || err != nil {
-		t.Errorf("safe_cat behind a link of RUN's parent: %q %v", got, err)
+	// Every path went to the read act with its folder's owner.
+	log := string(mustRead(t, calls))
+	for _, want := range []string{
+		"read " + run + "/marks-h/pipe 990", "read " + run + "/marks-h/dev 990", "read " + run + "/marks-w/plain 991",
+		"read " + run + "/facts-step 0", "read " + run + "/marks-h/absent 990",
+	} {
+		if !strings.Contains(log, "-I -S "+run+"/up.py "+want+"\n") {
+			t.Errorf("the read act was not asked: %s\n%s", want, log)
+		}
+	}
+	if fi, err := os.Lstat(filepath.Join(run, "marks-h/pipe")); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		t.Errorf("the planted pipe was changed: %v %v", fi, err)
 	}
 }
 

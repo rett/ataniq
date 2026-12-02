@@ -208,10 +208,12 @@ cmdline() {
 # one constant program to RUN/up.py and runs it with the interpreter in
 # isolated mode (-I -S). It imports seven modules, calls only the functions of
 # os the DONE lists, never runs a program but through os.execv of an argv it
-# was given, and writes only "KEY VALUE" fact lines to the file it is given.
-# Its acts: version, open (the launcher's part), handoff (the launcher's part),
-# holder (the holder's part), starter (the workload's main process) and agent
-# (the inside). The wire constants are literal lines the tests compare with Go.
+# was given, and writes only "KEY VALUE" fact lines to the file it is given
+# (the read act apart, whose bytes go to its standard output). Its acts:
+# version, read (root's one way to read a file of a folder an account can
+# write), open (the launcher's part), handoff (the launcher's part), holder
+# (the holder's part), starter (the workload's main process) and agent (the
+# inside). The wire constants are literal lines the tests compare with Go.
 UP_PY='
 import os
 import sys
@@ -231,6 +233,7 @@ LIFE = 60
 ACCEPT_WAIT = 60
 REPORT_WAIT = 30
 EOF_WAIT = 10
+READ_MAX = 1048576
 
 
 def slurp(path):
@@ -278,6 +281,51 @@ def link_of(fd):
 
 def pause(seconds):
     select.select([], [], [], seconds)
+
+
+def act_read(args):
+    # read PATH UID: root reads a file of a folder an account can write. PATH is
+    # first opened as a path only, without following a link (O_PATH, O_NOFOLLOW):
+    # nothing is opened for reading yet, so a pipe cannot hold the run and a
+    # device is not armed. It must then be a regular file owned by UID (a hard
+    # link of another owner refused). Only that inode is opened for reading,
+    # through its descriptor, without blocking and without taking a terminal,
+    # and checked once more. Exit 0 with its bytes on standard output; 3 and
+    # nothing when PATH does not exist; 1 and nothing for anything else (a
+    # link, a pipe, a device, a socket, a folder, another owner, more than
+    # READ_MAX bytes, an error).
+    want = int(args[1])
+    try:
+        pfd = os.open(args[0], os.O_PATH | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        sys.exit(3)
+    except OSError:
+        sys.exit(1)
+    data = b""
+    try:
+        st = os.fstat(pfd)
+        if (st.st_mode & 0o170000) != 0o100000 or st.st_uid != want:
+            sys.exit(1)
+        fd = os.open("/proc/self/fd/" + str(pfd), os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            again = os.fstat(fd)
+            if (again.st_mode & 0o170000) != 0o100000 or (again.st_dev, again.st_ino) != (st.st_dev, st.st_ino):
+                sys.exit(1)
+            while len(data) <= READ_MAX:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
+    except OSError:
+        sys.exit(1)
+    finally:
+        os.close(pfd)
+    if len(data) > READ_MAX:
+        sys.exit(1)
+    while data:
+        data = data[os.write(1, data):]
 
 
 def act_version(args):
@@ -555,6 +603,7 @@ def act_agent(args):
 
 ACTS = {
     "version": act_version,
+    "read": act_read,
     "open": act_open,
     "handoff": act_handoff,
     "holder": act_holder,
@@ -1051,21 +1100,30 @@ result_of_last() {
 }
 job_is() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = "$2" ]; }
 job_over() { unit_jobs "$1"; [ "$(judge_jobs "$1")" = none ] && is_off "$1"; }
-# Root never writes to, or reads through, a path inside a folder an account
-# can write (RUN/marks-h, RUN/marks-w, RUN/hook): a link there would make root
-# truncate or copy whatever it names. The close signal lives in RUN/signal
-# (root's), and every read of a file of those folders goes through safe_cat.
-# plain_file PATH: a regular file that is not a link.
-plain_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
-# safe_cat PATH: PATH's bytes when it is a regular file that is not a link,
-# else nothing and status 1. PATH is opened once and the opened file is
-# checked: it must be a regular file and its resolved name must be PATH's own
-# (RUN's resolved name replacing RUN), so a link put in place after the first
-# test is refused too.
+# Root never writes to, or opens by its name, an entry of a folder an account
+# can write (RUN/marks-h, RUN/marks-w, RUN/hook): the account can swap the
+# entry at any time, between any test and any open, for a link (root would
+# open what it names: a device is armed by an open, a terminal can be
+# acquired), a pipe (root would wait on it without end) or a hard link of
+# another owner's file. The close signal lives in RUN/signal (root's), and
+# every read of a file of those folders goes through safe_cat, which leaves
+# the open to the helper's read act: the shell never opens such a path.
+# safe_cat PATH: PATH's bytes, read by the helper's read act (a path-only open
+# without following a link, then the opened inode, never a name, read without
+# blocking): status 0 and the bytes when PATH is a regular file of its
+# account (RUN/marks-h the holder's, RUN/marks-w the workload's, any other
+# path root's); status 3 and nothing when there is no such file; else status 1
+# and nothing (a link, a pipe, a device, a socket, a folder, another owner).
 safe_cat() {
-  plain_file "$1" || return 1
-  _sc=${RUN_REAL:-$RUN}${1#"$RUN"}
-  { [ "$(readlink /proc/self/fd/9)" = "$_sc" ] && [ -f /proc/self/fd/9 ] && cat <&9; } 9<"$1" 2>/dev/null
+  case $1 in
+    "$RUN"/marks-h/*) _so=$HUID ;;
+    "$RUN"/marks-w/*) _so=$WUID ;;
+    *) _so=0 ;;
+  esac
+  IFS=$US
+  set -- $(py_words read "$1" "$_so")
+  unset IFS
+  "$@" </dev/null 2>/dev/null
 }
 has_line() { safe_cat "$1" | grep -Eq -- "$2"; }
 # active_of UNIT, marks_of UNIT ACCT: the unit's state and run count; the
@@ -1077,8 +1135,12 @@ active_of() {
 }
 marks_of() {
   if [ "$DRY" = 1 ]; then say MARKS; return 0; fi
-  _mp=$RUN/marks-$2/$1
-  if plain_file "$_mp"; then safe_cat "$_mp" | count_marks "$1"; elif [ -e "$_mp" ] || [ -L "$_mp" ]; then say unreadable; else say 0; fi
+  _mt=$(safe_cat "$RUN/marks-$2/$1")
+  case $? in
+    0) printf '%s\n' "$_mt" | count_marks "$1" ;;
+    3) say 0 ;;
+    *) say unreadable ;;
+  esac
 }
 show_triple() { unit_show "$1"; say "$(field LoadState)/$(field ActiveState)/$(field ConditionResult)"; }
 journal_has() { if journalctl -q -o cat -u "$1" 2>/dev/null | grep -qi condition; then say yes; else say no; fi; }
@@ -1970,7 +2032,6 @@ prepare_run() {
     return 0
   fi
   RUN=$(mktemp -d /run/ataniq-unitproof.XXXXXX) || refuse run-folder "cannot make the run folder"
-  RUN_REAL=$(readlink -f -- "$RUN") || RUN_REAL=$RUN
   trap on_exit EXIT
   trap 'trap - EXIT; cleanup; exit "$SIG_RC"' HUP INT TERM
   { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" "$RUN/signal" && chmod 0700 "$RUN/go" && chmod 0755 "$RUN/signal" &&
@@ -1992,9 +2053,8 @@ save_marks() {
     save_file "$RUN/$_f" "$RESULTS/$_f"
   done
 }
-# save_file SRC DST: SRC's bytes into DST when SRC is a regular file that is
-# not a link (safe_cat, which opens it without following one), else nothing
-# is left at DST.
+# save_file SRC DST: SRC's bytes into DST when SRC is a regular file of its
+# account (safe_cat: the shell never opens SRC), else nothing is left at DST.
 save_file() {
   safe_cat "$1" >"$2" || rm -f -- "$2"
 }
@@ -2113,7 +2173,6 @@ do_step() {
   case $(readlink /proc/self/fd/6 2>/dev/null) in /dev/ptmx | /dev/pts/ptmx) ;; *) refuse rehearse-step "descriptor 6 is not a master" ;; esac
   DRY=0 RUN=$S_RUN RUNID=$S_RUNID HU=$S_HU WU=$S_WU NONCE=$S_NONCE RESULTS=''
   LOG=$RUN/step.log
-  RUN_REAL=$(readlink -f -- "$RUN") || RUN_REAL=$RUN
   derive_ids
   resolve_python
   rehearse_steps
