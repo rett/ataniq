@@ -18,7 +18,15 @@
 # the seat's unit reaches it by naming seat-notify in its SupplementaryGroups=,
 # and the notifier, the one unit with egress, is in no group that reaches the
 # seat's own socket, /run/seat (group seat). The kernel's peer credentials
-# let only the seat user's id in (--seat-user).
+# let only the seat user's id in (--seat-user) for the seat's operations.
+#
+# --witness-notices on serves the authority host's witness too, for the
+# witness operation only: its account is a constant of the command, not a
+# value here, since no unit but the witness's may name that account in an
+# Exec line. The witness's unit joins the group seat-notify as the seat's
+# does; the peer check, not the group, decides what each may send. In a
+# release without the witness's part that account does not exist, and the
+# notifier logs that witness notices are off and serves the seat alone.
 #
 # Owner-local values are not here. The owner writes, on the host:
 #   /etc/authority-host/seat-notify/seat-notify.env
@@ -42,7 +50,7 @@ Type=simple
 User=seat-notify
 Group=seat-notify
 EnvironmentFile=/etc/authority-host/seat-notify/seat-notify.env
-ExecStart={release}/bin/ataniq-seat-notify run --socket /run/seat-notify/notify.sock --seat-user seat --vapid-key /var/lib/seat-notify/vapid.pem --subscriptions /var/lib/seat-notify/subscriptions.json --vapid-subject ${NOTIFY_SUBJECT}
+ExecStart={release}/bin/ataniq-seat-notify run --socket /run/seat-notify/notify.sock --seat-user seat --vapid-key /var/lib/seat-notify/vapid.pem --subscriptions /var/lib/seat-notify/subscriptions.json --vapid-subject ${NOTIFY_SUBJECT} --witness-notices on
 Restart=on-failure
 RestartSec=5s
 

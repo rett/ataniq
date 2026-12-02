@@ -16,6 +16,8 @@ func FuzzDecodeRequest(f *testing.F) {
 		`{"op":"unsubscribe","endpoint_sha256":"` + EndpointSHA256("https://push.example/x") + `"}`,
 		`{"op":"info","op":"info"}`, `{"op":"notify","N":1}`, ``, `{}`, `[]`, `null`, "\xff", `{"op":"\ud800"}`,
 		`{"op":"info","a":{"b":{"c":{"d":{}}}}}`,
+		`{"op":"witness","kind":"test"}`, `{"op":"witness","kind":"claim-after-yield"}`, `{"op":"witness","kind":"Hold"}`,
+		`{"op":"witness","kind":null}`, `{"op":"witness","kind":"reclaim","n":1}`, `{"op":"witness"}`,
 	} {
 		f.Add([]byte(p))
 	}
@@ -48,7 +50,7 @@ func FuzzDecodeResponse(f *testing.F) {
 	} {
 		f.Add([]byte(p))
 	}
-	ops := []string{OpInfo, OpNotify, OpSubscribe, OpUnsubscribe}
+	ops := []string{OpInfo, OpNotify, OpSubscribe, OpUnsubscribe, OpWitness}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		for _, op := range ops {
 			r, err := decodeResponse(op, data)

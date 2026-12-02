@@ -14,8 +14,8 @@ import (
 // bounds the reading of every request, notify's included.
 const DefaultDeadline = 2 * time.Second
 
-// DefaultNotifyDeadline is the deadline of the notify operation alone, on
-// both sides: a notify sends one push to each of up to four subscriptions,
+// DefaultNotifyDeadline is the deadline of the notify operation, and of the
+// witness operation, on both sides: a notify sends one push to each of up to four subscriptions,
 // and one push may take 5 seconds (the notifier's own bound is 12 seconds in
 // all, so that its answer is in before this ends). The seat's own bound on
 // the call must be longer than this, to leave the client's deadline the one
@@ -36,18 +36,29 @@ type Handler interface {
 	Notify(ctx context.Context, n int) (sent int, err error)
 	Subscribe(ctx context.Context, s Subscription) error
 	Unsubscribe(ctx context.Context, endpointSHA256 string) error
+	// Witness is told a witness notice's kind, one of [WitnessKinds], and
+	// returns how many pushes it sent. Only the witness's peer reaches it.
+	Witness(ctx context.Context, kind string) (sent int, err error)
 }
 
 // ServeConfig is what Serve needs.
 type ServeConfig struct {
-	// AllowedUID is the one user id whose connections are served: the
-	// peer's, as the kernel reports it (SO_PEERCRED). It has no default.
+	// AllowedUID is the user id of the seat's peer, as the kernel reports
+	// it (SO_PEERCRED): it may make info, notify, subscribe and unsubscribe,
+	// and nothing else. It has no default.
 	AllowedUID uint32
+	// ServeWitness says the witness's peer is served too; without it a
+	// witness request is closed unanswered whoever sends it.
+	ServeWitness bool
+	// WitnessUID is the user id of the witness's peer, when ServeWitness: it
+	// may make the witness operation and nothing else. It must differ from
+	// AllowedUID.
+	WitnessUID uint32
 	// Deadline is the server's turn with a connection, [DefaultDeadline]
 	// when zero.
 	Deadline time.Duration
-	// NotifyDeadline is the server's turn with a notify, measured from the
-	// accept, [DefaultNotifyDeadline] when zero. The request is still read
+	// NotifyDeadline is the server's turn with a notify or a witness
+	// notice, measured from the accept, [DefaultNotifyDeadline] when zero. The request is still read
 	// within Deadline.
 	NotifyDeadline time.Duration
 	// peerUID reads the peer's user id; the system's when nil. For tests of
@@ -56,13 +67,19 @@ type ServeConfig struct {
 }
 
 // Serve accepts connections on ln until ctx ends, and serves each with h: it
-// refuses the peers whose user id is not cfg.AllowedUID (closing the
-// connection unread, so nothing of the request is looked at), reads one
-// request, calls h, writes one response and closes. It closes ln when ctx
-// ends, waits for the connections in flight, and returns nil then; any other
-// end of the accept loop is its error. On a system that cannot read a peer's
-// user id every connection is refused.
+// refuses the peers whose user id is neither cfg.AllowedUID nor, with
+// cfg.ServeWitness, cfg.WitnessUID (closing the connection unread, so nothing
+// of the request is looked at), reads one request, closes unanswered a
+// request of an operation that peer may not make, calls h, writes one
+// response and closes. It closes ln when ctx ends, waits for the connections
+// in flight, and returns nil then; any other end of the accept loop is its
+// error. It accepts nothing and returns an error when cfg.ServeWitness and
+// the two ids are the same. On a system that cannot read a peer's user id
+// every connection is refused.
 func Serve(ctx context.Context, ln net.Listener, h Handler, cfg ServeConfig) error {
+	if cfg.ServeWitness && cfg.WitnessUID == cfg.AllowedUID {
+		return errors.New("seatnotice: the witness's user id is the seat's")
+	}
 	if cfg.Deadline <= 0 {
 		cfg.Deadline = DefaultDeadline
 	}
@@ -108,7 +125,15 @@ func Serve(ctx context.Context, ln net.Listener, h Handler, cfg ServeConfig) err
 
 func serveConn(ctx context.Context, c net.Conn, h Handler, cfg ServeConfig, peer func(net.Conn) (uint32, error)) {
 	uid, err := peer(c)
-	if err != nil || uid != cfg.AllowedUID {
+	if err != nil {
+		return
+	}
+	witness := false
+	switch {
+	case uid == cfg.AllowedUID:
+	case cfg.ServeWitness && uid == cfg.WitnessUID:
+		witness = true
+	default:
 		return
 	}
 	start := time.Now()
@@ -123,11 +148,16 @@ func serveConn(ctx context.Context, c net.Conn, h Handler, cfg ServeConfig, peer
 	if err != nil {
 		return
 	}
+	// The operations are split by peer: the witness's peer makes the
+	// witness operation only, the seat's peer every other one.
+	if witness != (req.Op == OpWitness) {
+		return
+	}
 	// The turn of the operation: the request was read within Deadline, and
-	// a notify then has NotifyDeadline from the accept in all, for its
-	// pushes and for writing the answer.
+	// a notify or a witness notice then has NotifyDeadline from the accept
+	// in all, for its pushes and for writing the answer.
 	dl := start.Add(cfg.Deadline)
-	if req.Op == OpNotify {
+	if req.Op == OpNotify || req.Op == OpWitness {
 		dl = start.Add(max(cfg.Deadline, cfg.NotifyDeadline))
 		if c.SetDeadline(dl) != nil {
 			return
@@ -148,6 +178,8 @@ func serveConn(ctx context.Context, c net.Conn, h Handler, cfg ServeConfig, peer
 		err = h.Subscribe(cctx, req.Sub)
 	case OpUnsubscribe:
 		err = h.Unsubscribe(cctx, req.EndpointSHA256)
+	case OpWitness:
+		sent, err = h.Witness(cctx, req.Kind)
 	}
 	code := ""
 	if err != nil {

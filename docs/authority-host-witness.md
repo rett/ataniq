@@ -175,9 +175,21 @@ store, incarnation and authority identifiers. Encode the nonzero activation epoc
   "home_tls_pin": "HOME_SPKI_SHA256",
   "home_endpoint": "192.0.2.20:7444",
   "signing_public_key": "WITNESS_ED25519_PUBLIC_HEX",
-  "home_public_key": "HOME_ED25519_PUBLIC_HEX"
+  "home_public_key": "HOME_ED25519_PUBLIC_HEX",
+  "notice_socket": "/run/seat-notify/notify.sock"
 }
 ```
+
+`notice_socket`, optional, is the socket of the seat's notifier
+(`ataniq-seat-notify`), through which the witness pushes its notices to the
+owner's phone: see [The pushed notice](#the-pushed-notice). The witness unit
+joins the notifier's group `seat-notify` to reach it, as the seat does; the
+notifier's peer check, not the group, decides what the witness may send. The
+value is a clean absolute path shorter than a socket address, and may not
+equal or sit inside or above `state`, `seed`, the guard folder, the owner
+socket's folder or either TLS folder. `check` validates it and never dials or
+looks at the socket. Without it the witness has no notice path: it sends no
+notice and automatic reclaim cannot be turned on.
 
 ### First activation
 
@@ -328,8 +340,10 @@ obtained.
    `seen_digest`: the same values as `reclaims_since_ack` and
    `last_reclaim_receipt` (`none` before any), in the spelling of the options
    of step 3, to copy across as they are.
-2. Check the pushed notice and the home's own record of what happened. A
-   reclaim you cannot explain is a reason to turn the policy off and to look
+2. Check the pushed notice (the phone shows one for each reclaim, each claim
+   after a yield and the first advance held for you; see
+   [The pushed notice](#the-pushed-notice)) and the home's own record of what
+   happened. A reclaim you cannot explain is a reason to turn the policy off and to look
    for a copy of the home's files.
 3. Run `WITNESS slot-reclaim-ack --config CONFIG --asked "WORDS"
    --seen-count N --seen-digest HEX`, with the `seen_count` and `seen_digest`
@@ -350,10 +364,13 @@ obtained.
    plus one.
 4. Turn the policy on or off with `WITNESS slot-policy --config CONFIG
    --auto-reclaim on --asked "WORDS"` (or `off`). The witness refuses `on`
-   until its notice path is configured and a test notice was delivered. No
-   notice path ships with this release, so the command answers
-   `automatic reclaim stays off: the witness has no ready notice path`; `off`
-   always works.
+   until its notice path is configured and a test notice was delivered. The
+   order: set `notice_socket` in the configuration, restart the witness, see
+   the test notice "Witness notices reach this phone" on the phone and
+   `notice=ready` in `slot-status`, then run `slot-policy --auto-reclaim on`.
+   Before that the command answers `automatic reclaim stays off: the witness
+   has no ready notice path; check notice_socket and that the phone showed the
+   test notice`; `off` always works.
 
 **The owner's controls have their own chain.** `slot-policy` and
 `slot-reclaim-ack` do not touch the slot's state. A running home proves its
@@ -381,6 +398,49 @@ bound. A durable witness that ended uncleanly is inhibited until the owner has
 checked its storage and run `acknowledge`, so a power loss on both hosts at
 once still needs the owner. Reclaim does not change the rule that only the
 owner's `slot-release` ends a session the holder did not yield.
+
+### The pushed notice
+
+The witness tells the owner's phone, through the seat's notifier, about every
+change of ownership the owner has to acknowledge. It sends one of five kinds,
+and the phone shows a fixed text for each:
+
+| Kind | When | The phone shows |
+| --- | --- | --- |
+| `test` | At every start of `run`, until a notice is delivered | Witness notices reach this phone |
+| `reclaim` | Every reclaim | Home session reclaimed: acknowledge at the authority host |
+| `reclaim-resumed` | A reclaim whose home resumed a staged change | Home session reclaimed with a resumed change: acknowledge at the authority host |
+| `claim-after-yield` | Every claim that follows a yield | Home restarted after a clean stop: acknowledge at the authority host |
+| `hold` | The first advance refused under a hold, once per hold | An ownership change waits for your acknowledgement at the authority host |
+
+The notice carries the kind and nothing else: no slot, home, boot or launch
+identifier, digest or count. The details are in `slot-status`. A tap opens the
+seat's card list. An exact retry of an operation sends nothing again, and
+neither does a claim after the owner's `slot-release`, which needs no
+acknowledgement. A reclaim whose answer to the home was lost, or that a later
+settle resolved, is still noticed. A restarted witness does not repeat the
+notices of what was already there when it started; the first advance refused
+under a hold still unacknowledged sends one `hold`, which also covers a notice
+that was still pending when the last run stopped.
+
+**Readiness.** A notice is delivered when the notifier answers that the push
+service accepted it for at least one of the phone's subscriptions. The phone
+cannot confirm a notice silently, so the push service's acceptance is the
+proof. The test notice at each start makes the path ready when it is
+delivered; any delivered notice keeps it ready. A notice that is not delivered
+(the notifier down, refusing the witness, answering an error or having no
+subscription) makes the path not ready and stays pending; the witness tries
+the pending notices again every 5 minutes, and a later delivery makes the
+path ready again. While it is not ready, `slot-status` says `notice=not-ready`,
+`slot-policy --auto-reclaim on` is refused and, with the policy on, a reclaim
+is refused with `notice-not-ready`: a reclaim the owner cannot be told of is
+not made. Sending is never on the home's turn: a slow or absent notifier never
+delays or fails a witness operation. The witness's notices have their own
+bound at the notifier, 12 pushes an hour, apart from the cards'.
+
+A witness without a notifier, such as the dev witness of the scratch machine,
+has no `notice_socket`: its notice path stays not ready and its policy stays
+off. A claim after a yield needs no policy.
 
 ## Outage or uncertain delivery
 

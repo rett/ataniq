@@ -19,7 +19,43 @@ const (
 	OpNotify      = "notify"
 	OpSubscribe   = "subscribe"
 	OpUnsubscribe = "unsubscribe"
+	// OpWitness is the authority host's witness's one operation: it names
+	// a kind of notice and nothing else. Only the witness's peer may make it.
+	OpWitness = "witness"
 )
+
+// The kinds of a witness notice: the only thing that crosses the socket for
+// one. Each is a fixed word the phone's service worker shows as a fixed text.
+const (
+	// WitnessTest proves the path at the witness's start.
+	WitnessTest = "test"
+	// WitnessReclaim is a reclaim of the home session.
+	WitnessReclaim = "reclaim"
+	// WitnessReclaimResumed is a reclaim whose staged change was resumed.
+	WitnessReclaimResumed = "reclaim-resumed"
+	// WitnessClaimAfterYield is a claim of the home session that follows a
+	// clean stop (a yield).
+	WitnessClaimAfterYield = "claim-after-yield"
+	// WitnessHold is the first ownership change refused under the advance
+	// hold, which waits for the owner's acknowledgement.
+	WitnessHold = "hold"
+)
+
+var witnessKinds = []string{WitnessTest, WitnessReclaim, WitnessReclaimResumed, WitnessClaimAfterYield, WitnessHold}
+
+// WitnessKinds returns the kinds of a witness notice, in their fixed order,
+// as a fresh slice.
+func WitnessKinds() []string { return append([]string(nil), witnessKinds...) }
+
+// ValidWitnessKind reports whether s is exactly one of [WitnessKinds].
+func ValidWitnessKind(s string) bool {
+	for _, k := range witnessKinds {
+		if s == k {
+			return true
+		}
+	}
+	return false
+}
 
 // The codes the notifier answers with. A code is [a-z0-9_]{1,40}; the client
 // takes any code of that grammar, these are the ones the notifier uses.
@@ -175,6 +211,7 @@ type request struct {
 	N              int
 	Sub            Subscription
 	EndpointSHA256 string
+	Kind           string
 }
 
 // response is a decoded response. When OK is false only Code is set.
@@ -318,7 +355,7 @@ var subSpec = fieldSpec{"endpoint": true, "p256dh": true, "auth": true}
 
 // decodeRequest decodes and checks one request.
 func decodeRequest(data []byte) (request, error) {
-	head, err := splitObject(data, fieldSpec{"op": true, "n": false, "sub": false, "endpoint_sha256": false})
+	head, err := splitObject(data, fieldSpec{"op": true, "n": false, "sub": false, "endpoint_sha256": false, "kind": false})
 	if err != nil {
 		return request{}, err
 	}
@@ -336,6 +373,8 @@ func decodeRequest(data []byte) (request, error) {
 		want = fieldSpec{"op": true, "sub": true}
 	case OpUnsubscribe:
 		want = fieldSpec{"op": true, "endpoint_sha256": true}
+	case OpWitness:
+		want = fieldSpec{"op": true, "kind": true}
 	default:
 		return request{}, violation("unknown op")
 	}
@@ -381,6 +420,13 @@ func decodeRequest(data []byte) (request, error) {
 		if !ValidEndpointHash(r.EndpointSHA256) {
 			return request{}, violation("not an endpoint hash")
 		}
+	case OpWitness:
+		if r.Kind, err = rawString(head["kind"]); err != nil {
+			return request{}, err
+		}
+		if !ValidWitnessKind(r.Kind) {
+			return request{}, violation("not a witness kind")
+		}
 	}
 	return r, nil
 }
@@ -416,6 +462,14 @@ func (r request) encode() ([]byte, error) {
 			Op             string `json:"op"`
 			EndpointSHA256 string `json:"endpoint_sha256"`
 		}{r.Op, r.EndpointSHA256})
+	case OpWitness:
+		if !ValidWitnessKind(r.Kind) {
+			return nil, violation("not a witness kind")
+		}
+		return json.Marshal(struct {
+			Op   string `json:"op"`
+			Kind string `json:"kind"`
+		}{r.Op, r.Kind})
 	}
 	return nil, violation("unknown op")
 }
@@ -447,7 +501,7 @@ func decodeResponse(op string, data []byte) (response, error) {
 	switch op {
 	case OpInfo:
 		want = fieldSpec{"ok": true, "vapid_public": true, "subscriptions": true}
-	case OpNotify:
+	case OpNotify, OpWitness:
 		want = fieldSpec{"ok": true, "sent": true}
 	case OpSubscribe, OpUnsubscribe:
 		want = fieldSpec{"ok": true}
@@ -476,7 +530,7 @@ func decodeResponse(op string, data []byte) (response, error) {
 		if r.Info.Subscriptions, err = rawCount(head["subscriptions"], MaxCount); err != nil {
 			return response{}, err
 		}
-	case OpNotify:
+	case OpNotify, OpWitness:
 		if r.Sent, err = rawCount(head["sent"], MaxCount); err != nil {
 			return response{}, err
 		}
@@ -506,7 +560,7 @@ func encodeResponse(op, code string, info Info, sent int) ([]byte, error) {
 			VAPIDPublic   string `json:"vapid_public"`
 			Subscriptions int    `json:"subscriptions"`
 		}{true, info.VAPIDPublic, info.Subscriptions})
-	case OpNotify:
+	case OpNotify, OpWitness:
 		if sent < 0 || sent > MaxCount {
 			return nil, violation("sent out of bounds")
 		}

@@ -26,9 +26,9 @@ type Client struct {
 	// Deadline is how long one call may last, [DefaultDeadline] when zero.
 	// A context that ends sooner ends the call sooner.
 	Deadline time.Duration
-	// NotifyDeadline is how long a notify may last,
-	// [DefaultNotifyDeadline] when zero: a notify waits for the pushes to
-	// the phone's subscriptions, which the other calls do not.
+	// NotifyDeadline is how long a notify or a witness notice may last,
+	// [DefaultNotifyDeadline] when zero: they wait for the pushes to the
+	// phone's subscriptions, which the other calls do not.
 	NotifyDeadline time.Duration
 }
 
@@ -54,7 +54,7 @@ func (c *Client) call(ctx context.Context, req request) (response, error) {
 	if d <= 0 {
 		d = DefaultDeadline
 	}
-	if req.Op == OpNotify {
+	if req.Op == OpNotify || req.Op == OpWitness {
 		d = c.NotifyDeadline
 		if d <= 0 {
 			d = DefaultNotifyDeadline
@@ -145,4 +145,15 @@ func (c *Client) Subscribe(ctx context.Context, s Subscription) error {
 func (c *Client) Unsubscribe(ctx context.Context, endpointSHA256 string) error {
 	_, err := c.call(ctx, request{Op: OpUnsubscribe, EndpointSHA256: endpointSHA256})
 	return err
+}
+
+// WitnessNotice tells the notifier a witness notice's kind, one of
+// [WitnessKinds], and nothing else, and returns how many pushes the notifier
+// sent. Only the witness's peer is served it.
+func (c *Client) WitnessNotice(ctx context.Context, kind string) (int, error) {
+	r, err := c.call(ctx, request{Op: OpWitness, Kind: kind})
+	if err != nil {
+		return 0, err
+	}
+	return r.Sent, nil
 }

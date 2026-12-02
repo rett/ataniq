@@ -24,6 +24,7 @@ import (
 	"ataniq/internal/checkpoint/durable"
 	"ataniq/internal/checkpoint/link"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/seatnotice"
 )
 
 const usage = `usage: ataniq-witness run|check|status|acknowledge|init|recover|complete-publication --config FILE
@@ -118,7 +119,7 @@ func run(ctx context.Context, hostRoot string, args []string, out, diag io.Write
 		fmt.Fprintln(diag, usage)
 		return 2
 	}
-	if err := execute(ctx, hostRoot, cmd, out); err != nil {
+	if err := execute(ctx, hostRoot, cmd, out, diag); err != nil {
 		diagnose(diag, cmd, err)
 		return 1
 	}
@@ -145,7 +146,7 @@ func diagnose(diag io.Writer, cmd command, err error) {
 	case errors.Is(err, errEgress), errors.Is(err, errConfig), errors.Is(err, errFiles), errors.Is(err, errIdentity):
 		fmt.Fprintln(diag, err)
 	case errors.As(err, &reason) && reason.Kind == cp.NoticeNotReady:
-		fmt.Fprintln(diag, "automatic reclaim stays off: the witness has no ready notice path")
+		fmt.Fprintln(diag, "automatic reclaim stays off: the witness has no ready notice path; check notice_socket and that the phone showed the test notice")
 	case errors.As(err, &reason) && reason.Kind == cp.ReclaimsChanged && cmd.op == "slot-reclaim-ack":
 		fmt.Fprintln(diag, "reclaims changed since you read slot-status; read it again and repeat the command with the new --seen-count and --seen-digest")
 	case errors.As(err, &reason) && reason.Kind == cp.PredecessorMismatch && (cmd.op == "slot-policy" || cmd.op == "slot-reclaim-ack"):
@@ -155,7 +156,7 @@ func diagnose(diag io.Writer, cmd command, err error) {
 	}
 }
 
-func execute(ctx context.Context, hostRoot string, cmd command, out io.Writer) (retErr error) {
+func execute(ctx context.Context, hostRoot string, cmd command, out, diag io.Writer) (retErr error) {
 	op := cmd.op
 	c, store, err := loadConfig(cmd.configPath)
 	if err != nil {
@@ -231,18 +232,32 @@ func execute(ctx context.Context, hostRoot string, cmd command, out io.Writer) (
 		return errSocket
 	}
 	g := &guardedWitness{Witness: w, slot: c.Slot, dir: guardDir, recoveryOnly: recoveryOnly, turn: make(chan struct{}, 1)}
+	// Only run pushes notices; recover serves the owner alone and sends none.
+	if op == "run" && c.NoticeSocket != "" {
+		client, err := seatnotice.NewClient(c.NoticeSocket)
+		if err != nil {
+			ln.Close()
+			return errConfig
+		}
+		g.notice = newNoticeSender(client, w, c.Slot, store.Pin, diag)
+		g.notice.seed(ctx, w)
+	}
 	return serve(ctx, server, g, ln, c.OwnerPin, ownerUID)
 }
 
 func serve(ctx context.Context, s *link.Server, g *guardedWitness, ln *net.UnixListener, pin string, uid uint32) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan error, 2)
+	done := make(chan error, 3)
 	go func() { done <- s.ServeOwner(ln, ownerAdmin{g}, g, pin, uid) }()
 	workers := 1
 	if !g.recoveryOnly {
 		workers++
 		go func() { done <- s.Poll(ctx, g) }()
+		if g.notice != nil {
+			workers++
+			go func() { done <- g.notice.run(ctx) }()
+		}
 	}
 	var err error
 	select {

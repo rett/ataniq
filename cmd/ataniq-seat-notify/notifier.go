@@ -22,6 +22,19 @@ const (
 	// subscriptions together, whatever the seat asks: a seat that went wrong
 	// cannot make the phone buzz without end. Each push attempt counts.
 	maxPushesPerHour = 30
+	// maxWitnessPushesPerHour is the bound of the witness's notices, apart
+	// from the seat's: a seat in a loop cannot spend the places a reclaim
+	// notice needs, and a witness in a loop cannot spend the cards'.
+	maxWitnessPushesPerHour = 12
+	// witnessTopicPrefix starts the Topic of a witness notice, which ends in
+	// its kind: a notice of one kind not yet delivered is replaced by the
+	// next of that kind only. The longest, witness-claim-after-yield, is 25
+	// characters, within webpush's 32 of the base64url alphabet.
+	witnessTopicPrefix = "witness-"
+	// witnessTTL is how long a push service keeps a witness notice for a
+	// phone it cannot reach: a reclaim stays relevant until the owner
+	// acknowledges it.
+	witnessTTL = 24 * time.Hour
 	// pushTimeout bounds one push; notifyTimeout bounds all the pushes of
 	// one notify, within the connection's turn for a notify (15 seconds, see
 	// seatnotice.DefaultNotifyDeadline) so the notifier answers before the
@@ -85,7 +98,9 @@ type notifier struct {
 	allow func(endpoint string) bool
 	ttl   time.Duration
 	limit *limiter
-	// turn lets one notify send at a time; a call that cannot get it before
+	// witnessLimit is the witness's own hourly bound.
+	witnessLimit *limiter
+	// turn lets one notify or witness notice send at a time; a call that cannot get it before
 	// its context ends is answered unavailable.
 	turn chan struct{}
 	// total bounds all the pushes of one notify, pushWait each; notifyTimeout
@@ -100,7 +115,8 @@ func newNotifier(key *webpush.VAPIDKey, st *store, push pusher, allow func(strin
 	return &notifier{
 		pub: key.PublicKeyString(), store: st, push: push, allow: allow, ttl: ttl,
 		limit: limit, turn: make(chan struct{}, 1), logf: logf,
-		total: notifyTimeout, pushWait: pushTimeout,
+		witnessLimit: newLimiter(maxWitnessPushesPerHour, time.Hour, nil),
+		total:        notifyTimeout, pushWait: pushTimeout,
 	}
 }
 
@@ -189,16 +205,45 @@ func (n *notifier) Notify(ctx context.Context, count int) (int, error) {
 	if len(subs) == 0 {
 		return 0, nil
 	}
+	payload := []byte(`{"n":` + strconv.Itoa(count) + `}`)
+	opt := webpush.Options{TTL: n.ttl, Urgency: webpush.UrgencyNormal, Topic: topic}
+	r := n.send(ctx, subs, payload, opt, n.limit)
+	n.logf("ataniq-seat-notify: notify: %d of %d pushes accepted, %d failed, %d dropped as gone, %d held back by the hourly bound\n",
+		r.sent, len(subs), r.failed, r.dropped, r.limited)
+	return r.answer()
+}
+
+// sendResult counts what one notify or witness notice did.
+type sendResult struct{ sent, failed, dropped, limited int }
+
+// answer is the answer to the caller: how many pushes the service accepted;
+// when none was and something other than a gone subscription stopped them,
+// rate_limited (the hour's pushes were spent) or unavailable; nothing to
+// send, or only gone subscriptions, is a success with none sent.
+func (r sendResult) answer() (int, error) {
+	if r.sent == 0 {
+		switch {
+		case r.limited > 0:
+			return 0, seatnotice.NewCodedError(codeRateLimited)
+		case r.failed > 0:
+			return 0, seatnotice.NewCodedError(seatnotice.CodeUnavailable)
+		}
+	}
+	return r.sent, nil
+}
+
+// send pushes payload to each of subs in turn, within the notifier's turn
+// (one sending at a time), the bound of all the pushes and the bound limit,
+// and drops the subscriptions the push service says are gone.
+func (n *notifier) send(ctx context.Context, subs []seatnotice.Subscription, payload []byte, opt webpush.Options, limit *limiter) sendResult {
 	ctx, cancelAll := context.WithTimeout(ctx, n.total)
 	defer cancelAll()
 	select {
 	case n.turn <- struct{}{}:
 		defer func() { <-n.turn }()
 	case <-ctx.Done():
-		return 0, seatnotice.NewCodedError(seatnotice.CodeUnavailable)
+		return sendResult{failed: len(subs)}
 	}
-	payload := []byte(`{"n":` + strconv.Itoa(count) + `}`)
-	opt := webpush.Options{TTL: n.ttl, Urgency: webpush.UrgencyNormal, Topic: topic}
 	var sent, failed, limited int
 	var gone []string
 	for i, s := range subs {
@@ -206,7 +251,7 @@ func (n *notifier) Notify(ctx context.Context, count int) (int, error) {
 			failed += len(subs) - i
 			break
 		}
-		if !n.limit.take() {
+		if !limit.take() {
 			limited = len(subs) - i
 			break
 		}
@@ -237,15 +282,30 @@ func (n *notifier) Notify(ctx context.Context, count int) (int, error) {
 			n.logf("ataniq-seat-notify: gone subscriptions could not be dropped: %v\n", err)
 		}
 	}
-	n.logf("ataniq-seat-notify: notify: %d of %d pushes accepted, %d failed, %d dropped as gone, %d held back by the hourly bound\n",
-		sent, len(subs), failed, dropped, limited)
-	if sent == 0 {
-		switch {
-		case limited > 0:
-			return 0, seatnotice.NewCodedError(codeRateLimited)
-		case failed > 0:
-			return 0, seatnotice.NewCodedError(seatnotice.CodeUnavailable)
-		}
+	return sendResult{sent: sent, failed: failed, dropped: dropped, limited: limited}
+}
+
+// Witness sends {"w":"KIND"} and nothing else to every subscription, one
+// after the other, with the topic witness-KIND, urgency high (normal for the
+// test notice) and a TTL of 24 hours, within the same turn, bounds and
+// answers as a notify, and the witness's own hourly bound of 12 pushes.
+func (n *notifier) Witness(ctx context.Context, kind string) (int, error) {
+	if !seatnotice.ValidWitnessKind(kind) {
+		return 0, seatnotice.NewCodedError(seatnotice.CodeUnavailable)
 	}
-	return sent, nil
+	subs := n.store.list()
+	if len(subs) == 0 {
+		n.logf("ataniq-seat-notify: witness notice %s: 0 of 0 pushes accepted, 0 failed, 0 dropped as gone, 0 held back by the hourly bound\n", kind)
+		return 0, nil
+	}
+	urgency := webpush.UrgencyHigh
+	if kind == seatnotice.WitnessTest {
+		urgency = webpush.UrgencyNormal
+	}
+	payload := []byte(`{"w":"` + kind + `"}`)
+	opt := webpush.Options{TTL: witnessTTL, Urgency: urgency, Topic: witnessTopicPrefix + kind}
+	r := n.send(ctx, subs, payload, opt, n.witnessLimit)
+	n.logf("ataniq-seat-notify: witness notice %s: %d of %d pushes accepted, %d failed, %d dropped as gone, %d held back by the hourly bound\n",
+		kind, r.sent, len(subs), r.failed, r.dropped, r.limited)
+	return r.answer()
 }

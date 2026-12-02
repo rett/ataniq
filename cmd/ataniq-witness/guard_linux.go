@@ -17,6 +17,9 @@ type guardedWitness struct {
 	dir          string
 	recoveryOnly bool
 	turn         chan struct{}
+	// notice detects the events that push a notice to the owner's phone;
+	// nil when the witness has no notice path.
+	notice *noticeSender
 }
 
 type ownerAdmin struct{ g *guardedWitness }
@@ -37,14 +40,26 @@ func guarded[T any](ctx context.Context, g *guardedWitness, op func() (T, error)
 func (g *guardedWitness) ReadHome(ctx context.Context, q cp.ReadRequest, k ed25519.PublicKey) (cp.View, error) {
 	return guarded(ctx, g, func() (cp.View, error) { return g.Witness.ReadHome(ctx, q, k) })
 }
+
+// RawSubmit and SettleHome look, after the inner call and within the same
+// turn, for an event the owner is told of, whatever the call returned: a
+// commit whose answer is lost, or one a later settle resolves, is still seen.
 func (g *guardedWitness) RawSubmit(ctx context.Context, s cp.Slot, k ed25519.PublicKey, op string, b, hs, ss []byte) (cp.Receipt, error) {
-	return guarded(ctx, g, func() (cp.Receipt, error) { return g.Witness.RawSubmit(ctx, s, k, op, b, hs, ss) })
+	return guarded(ctx, g, func() (cp.Receipt, error) {
+		r, err := g.Witness.RawSubmit(ctx, s, k, op, b, hs, ss)
+		g.notice.observe(ctx, g.Witness, op, b, err)
+		return r, err
+	})
 }
 func (g *guardedWitness) SessionReadHome(ctx context.Context, q cp.ReadRequest, home, session ed25519.PublicKey) (cp.View, error) {
 	return guarded(ctx, g, func() (cp.View, error) { return g.Witness.SessionReadHome(ctx, q, home, session) })
 }
 func (g *guardedWitness) SettleHome(ctx context.Context, e uint64, s cp.Slot, id cp.ID, k ed25519.PublicKey) (cp.Receipt, error) {
-	return guarded(ctx, g, func() (cp.Receipt, error) { return g.Witness.SettleHome(ctx, e, s, id, k) })
+	return guarded(ctx, g, func() (cp.Receipt, error) {
+		r, err := g.Witness.SettleHome(ctx, e, s, id, k)
+		g.notice.observe(ctx, g.Witness, "settle", nil, err)
+		return r, err
+	})
 }
 func (a ownerAdmin) Read(ctx context.Context, q cp.ReadRequest) (cp.View, error) {
 	if q.Slot != a.g.slot {
