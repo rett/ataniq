@@ -69,6 +69,13 @@ const (
 
 var knownChecks = []string{checkAssertion10, checkG12Go, checkPK4Client, checkS3Facts, checkS6Qualify, checkSB2Holder}
 
+// encoded is the waiver as the encoder writes it: an empty absent_checks is a
+// list, never null, which is the only form the decoder reads.
+func (w Waiver) encoded() Waiver {
+	w.AbsentChecks = nonNil(w.AbsentChecks)
+	return w
+}
+
 // signedProfile refuses Verify and ParseSigners: the waiver has no signature
 // (owner ruling Q2 (b)), so this build never accepts an SSHSIG, in the dev
 // namespace or in any other, through this package.

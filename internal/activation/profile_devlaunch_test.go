@@ -917,3 +917,37 @@ func init() {
 		}
 	})
 }
+
+func init() {
+	registerDev("EmptyAbsentChecksEncodeAsList", func(t *testing.T) {
+		// A later row empties the set of checks the build lacks; the waiver
+		// then lists none, and set-builds decodes and encodes it again.
+		saved := compiledMissing
+		t.Cleanup(func() { compiledMissing = saved })
+		r := fixtureRecord()
+		r.Waiver = devRecord().Waiver
+		r.Waiver.AbsentChecks = nil
+
+		// While the build lacks checks, a waiver that lists none is refused.
+		if _, err := Encode(r); err == nil {
+			t.Fatal("encoded a waiver that lists none of the checks this build lacks")
+		}
+
+		compiledMissing = nil
+		file, err := Encode(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(file, []byte(`"absent_checks":[]`)) || bytes.Contains(file, []byte(`"absent_checks":null`)) {
+			t.Fatalf("absent_checks is not an empty list: %s", file)
+		}
+		got, err := Decode(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := Encode(got)
+		if err != nil || !bytes.Equal(again, file) {
+			t.Fatal("decoding then encoding changed the bytes", err)
+		}
+	})
+}
