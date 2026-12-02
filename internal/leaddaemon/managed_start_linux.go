@@ -164,6 +164,15 @@ type managedDrive struct {
 	mu      sync.Mutex
 	armed   map[string]bool
 	refused map[string]string
+	// drawn is the launch whose handle took a role's arm: the line the bound
+	// start handed the launcher with this drive's secret.
+	drawn map[string]drawnLaunch
+}
+
+// drawnLaunch is the launch and holder of a line whose handle took an arm.
+type drawnLaunch struct {
+	launch assignment.LaunchID
+	holder string
 }
 
 // newManagedDrive completes the drive d: each nil seam is the production one.
@@ -186,7 +195,7 @@ func newManagedDrive(d *managedDrive) *managedDrive {
 	if d.closer == nil {
 		d.closer = newLaunchCloser(d.life, d.clock, d.logf)
 	}
-	d.armed, d.refused = map[string]bool{}, map[string]string{}
+	d.armed, d.refused, d.drawn = map[string]bool{}, map[string]string{}, map[string]drawnLaunch{}
 	return d
 }
 
@@ -431,6 +440,22 @@ func (d *managedDrive) takeArm(role string) bool {
 	return true
 }
 
+// noteDrawn keeps the launch of the line whose handle took the role's arm.
+func (d *managedDrive) noteDrawn(role string, l drawnLaunch) {
+	d.mu.Lock()
+	d.drawn[role] = l
+	d.mu.Unlock()
+}
+
+// takeDrawn is the launch whose handle took the role's arm, once.
+func (d *managedDrive) takeDrawn(role string) (drawnLaunch, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, ok := d.drawn[role]
+	delete(d.drawn, role)
+	return l, ok
+}
+
 // noteRefusal keeps the launcher's refusal code of a holder's start.
 func (d *managedDrive) noteRefusal(holder, code string) {
 	d.mu.Lock()
@@ -524,6 +549,7 @@ func (d *managedDrive) launchHandle(c *client.Client, line []byte) (*client.Laun
 	if !d.takeArm(rec.Role) {
 		return c.Launch(line)
 	}
+	d.noteDrawn(rec.Role, drawnLaunch{launch: assignment.LaunchID{Epoch: rec.RoleEpoch, Intent: rec.LaunchIntent}, holder: rec.Unit.Name})
 	s, err := d.secrets.draw(rec.Unit.Name)
 	if err != nil {
 		return nil, err
@@ -629,25 +655,52 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		return false
 	}
 	before, after := rechecks.For(nil)
+	key := e.Assignment.Head.Key
+	beforeBind := func(ctx context.Context) error {
+		if before != nil {
+			if err := before(ctx); err != nil {
+				return err
+			}
+		}
+		if !d.supersedesHolds(r.role, key, g.Start.Supersedes) {
+			r.logf("the card's supersedes is not the one the bind would send")
+			return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
+		}
+		return nil
+	}
 	d.arm(r.role.String())
 	e, err = d.life.StartBound(ctx, leadlifecycle.BoundStart{
 		Role: r.role, RequestID: requestIDOf(g.Decision.CardSHA256), Decision: decision,
-		Holder: holder, BeforeBind: before, AfterBind: after,
+		Holder: holder, BeforeBind: beforeBind, AfterBind: after,
 	})
 	d.disarm(r.role.String())
+	drawn, wasDrawn := d.takeDrawn(r.role.String())
 	bound := errors.Is(err, leadlifecycle.ErrStartFailed) || errors.Is(err, leadlifecycle.ErrLaunchUncertain) || err == nil
 	if bound {
 		in := e.Intent
 		if cur, gerr := d.reg.Get(r.role); gerr == nil {
 			in = cur.Intent
 		}
-		if in == nil {
+		switch {
+		case in != nil:
+			r.launch = assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+		case wasDrawn:
+			// The registry cannot name the launch it bound; the line the
+			// bound start handed the launcher with this drive's secret
+			// does, so the launch is closed and the secret zeroed.
+			r.launch = drawn.launch
+			r.end(resultUncertain, codeDriveLaunchUncertain)
+		default:
+			// Neither: the bound start made no handle of its line, so no
+			// start was sent and no secret drawn. The registry's entries
+			// are the restart pass's.
 			r.end(resultUncertain, codeDriveLaunchUncertain)
 			return false
 		}
-		r.launch = assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
 		if rec, ok := r.recordOf(); ok {
 			r.holder = rec.Unit.Name
+		} else if wasDrawn && drawn.launch == r.launch {
+			r.holder = drawn.holder
 		}
 	}
 	refusal := ""
@@ -670,6 +723,35 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		r.end(resultNotDone, codeDriveLaunchRefused)
 	}
 	return bound
+}
+
+// supersedesHolds says whether the card's supersedes is the one the bind
+// will send: the role's latest launch of the key in the registry's launches,
+// with the registry's outcome word, which is the list and the word
+// homeclient.Bind takes (managedRegistry.Launches); nil when the role has
+// none. The planner took the card's from the role's current intent, so a
+// difference is a registry that moved, or two readings that disagree: the
+// bind would carry a supersedes the seat did not see.
+func (d *managedDrive) supersedesHolds(role leadrole.Role, key assignment.Key, card *controlcard.Supersedes) bool {
+	ls, err := d.reg.BoundLaunches()
+	if err != nil {
+		return false
+	}
+	for i := len(ls) - 1; i >= 0; i-- {
+		if ls[i].Role != role {
+			continue
+		}
+		rec, err := launchrec.Decode(ls[i].Line)
+		if err != nil {
+			return false
+		}
+		if rec.Key != key || rec.Role != role.String() {
+			continue
+		}
+		return card != nil && card.RoleEpoch == strconv.FormatUint(rec.RoleEpoch, 10) &&
+			card.Intent == rec.LaunchIntent && card.Outcome == string(ls[i].Outcome)
+	}
+	return card == nil
 }
 
 // recordOf is the launch's record, from the registry's holder entry.
@@ -848,6 +930,9 @@ func (r *driveRun) poll(ctx context.Context, h *pk4Holder, deadline time.Time) b
 			return false
 		}
 		if st.Start == nil || st.Start.Validate() != nil {
+			// The answer was read in full and decoded, and it says no
+			// phase, so it did not say judged: not a lost answer but a
+			// holder out of order.
 			r.fail(codeHolderRefused)
 			r.logf("a status without a start")
 			return false

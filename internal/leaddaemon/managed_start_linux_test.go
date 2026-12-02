@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/controljournal"
@@ -25,6 +29,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/peercred"
 	"ataniq/internal/unitid"
 )
 
@@ -59,6 +64,11 @@ type dvLife struct {
 	afterWorkload uint64
 	// held is the launch's secret as the table held it at the close.
 	held *heldSecret
+	// lostReg closes the registry once the holder's handle was made and ends
+	// the bound start with this error, with the role's entry as it was read
+	// before (keepEntry) or none.
+	lostReg   error
+	keepEntry bool
 }
 
 func (l *dvLife) log(c dvCall) {
@@ -120,6 +130,14 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 	}
 	if _, err := x.funcs.Launch(line); err != nil {
 		return leadregistry.Entry{}, fmt.Errorf("%w: the handle: %w", leadlifecycle.ErrStartFailed, err)
+	}
+	if l.lostReg != nil {
+		var e leadregistry.Entry
+		if l.keepEntry {
+			e, _ = x.r.reg.Get(x.role)
+		}
+		x.r.reg.Close()
+		return e, l.lostReg
 	}
 	if l.boundAfter != nil {
 		e, _ := x.r.reg.Get(x.role)
@@ -276,9 +294,9 @@ func (x *dvRig) grant() StartGrant {
 }
 
 // rechecks are the starter's rechecks of the grant.
-func (x *dvRig) rechecks() StartRechecks {
+func (x *dvRig) rechecks(g StartGrant) StartRechecks {
 	s := &ManagedStarter{desk: noDesk{}, reg: x.r.reg}
-	return s.startRechecks(x.grant())
+	return s.startRechecks(g)
 }
 
 // fake is a holder of the bound launch.
@@ -337,7 +355,7 @@ func (x *dvRig) run(g StartGrant, step time.Duration) DriveResult {
 		x.holder(pk4Silent)
 	}
 	done := make(chan DriveResult, 1)
-	go func() { done <- x.d.Drive(context.Background(), g, x.rechecks()) }()
+	go func() { done <- x.d.Drive(context.Background(), g, x.rechecks(g)) }()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		select {
@@ -444,6 +462,31 @@ func TestManagedStartDrive(t *testing.T) {
 		}
 	})
 
+	t.Run("HolderPeerWrongCgroupRefused", func(t *testing.T) {
+		// The real peer check over the fake holder's connection: a sibling
+		// holder has the owner of ctl/ and not the recorded control group.
+		x := newDVRig(t)
+		x.withSpec()
+		x.holder(x.agree())
+		x.d.openDial = func(_ context.Context, _ string, cgroup string) (holderDialer, error) {
+			h := &holderDial{cfg: dialConfig{RootUID: 0, DaemonUID: dtDaemon,
+				Peers: &peercred.Fake{Cred: peercred.Cred{UID: dtOwner, Cgroup: "/test.slice/holder-sibling.service"}}},
+				cgroup: cgroup, owner: dtOwner}
+			return pipeDial{h: h, n: x.net}, nil
+		}
+		res := x.drive()
+		wantResult(t, res, resultNotDone, codeHolderPeer)
+		if x.net.calls.Load() != 1 || x.life.count("workload") != 0 {
+			t.Fatal("the holder was asked more, or a workload started")
+		}
+		for _, s := range x.net.wait(t) {
+			if len(s.frames) != 0 {
+				t.Fatal("a byte reached a peer outside the recorded control group")
+			}
+		}
+		x.wantClosed(res)
+	})
+
 	t.Run("NoSpecProducerStartsNoWorkload", func(t *testing.T) {
 		x := newDVRig(t)
 		x.holder(x.at(wire.StartWaiting))
@@ -473,6 +516,26 @@ func TestManagedStartDrive(t *testing.T) {
 		wantResult(t, res, resultNotDone, "holder-"+string(wire.RefusePack))
 		if x.life.count("workload") != 0 {
 			t.Fatal("a workload was asked after a refused agreement")
+		}
+		x.wantClosed(res)
+	})
+
+	t.Run("HolderGoneClosesTheLaunch", func(t *testing.T) {
+		x := newDVRig(t)
+		tree := newDTTree(t, "r")
+		tree.cfg.Clock = x.clock
+		x.d.openDial = func(ctx context.Context, _, cgroup string) (holderDialer, error) {
+			// The tree's launch folder, with no control socket.
+			h, err := openHolderDial(ctx, tree.cfg, dtHolder, cgroup)
+			if err != nil {
+				return nil, err
+			}
+			return h, nil
+		}
+		res := x.run(x.grant(), managedDialRetry)
+		wantResult(t, res, resultNotDone, codeDriveHolderUnreachable)
+		if got := x.clock.Now().Sub(dtT0); got < managedDialTimeout {
+			t.Fatalf("gave up after %s", got)
 		}
 		x.wantClosed(res)
 	})
@@ -530,6 +593,36 @@ func TestManagedStartDrive(t *testing.T) {
 		}
 	})
 
+	t.Run("NoReleaseWithoutHolderPhase", func(t *testing.T) {
+		for name, tail := range map[string][]pk4Peer{
+			"holder gone after judged": {func(conn net.Conn, _ *wire.Reader, _ *pk4Seen) { conn.Close() }},
+			"released before judged":   nil,
+		} {
+			t.Run(name, func(t *testing.T) {
+				x := newDVRig(t)
+				x.withSpec()
+				peers := []pk4Peer{x.agree(), x.at(wire.StartReported)}
+				if tail == nil {
+					peers = append(peers, x.at(wire.StartReleased))
+				} else {
+					peers = append(peers, x.at(wire.StartJudged))
+					peers = append(peers, tail...)
+				}
+				x.holder(peers...)
+				res := x.drive()
+				if res.Result == resultDone || res.Result != resultUncertain {
+					t.Fatalf("%+v", res)
+				}
+				x.wantClosed(res)
+			})
+		}
+		x := newDVRig(t)
+		x.withSpec()
+		x.holder(x.agree(), x.at(wire.StartJudged))
+		res := x.run(x.grant(), 100*time.Second)
+		wantResult(t, res, resultUncertain, codeStartTimeout)
+	})
+
 	t.Run("LostStatusAnswerIsUncertain", func(t *testing.T) {
 		x := newDVRig(t)
 		x.withSpec()
@@ -542,6 +635,22 @@ func TestManagedStartDrive(t *testing.T) {
 		res := x.drive()
 		wantResult(t, res, resultUncertain, codeStatusLost)
 		x.wantClosed(res)
+	})
+
+	t.Run("NoStatusRequestAfterALostAnswer", func(t *testing.T) {
+		x := newDVRig(t)
+		x.withSpec()
+		cut := func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+			f := x.fake()
+			f.answer = func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte { conn.Close(); return []byte("{}") }
+			f.peer(conn, r, s)
+		}
+		x.holder(x.agree(), x.at(wire.StartJudged), cut, x.at(wire.StartReleased))
+		res := x.drive()
+		wantResult(t, res, resultUncertain, codeStatusLost)
+		if n := x.net.calls.Load(); n != 3 {
+			t.Fatalf("%d connections, want none after the lost answer", n)
+		}
 	})
 
 	t.Run("FailureAfterJudgedIsUncertain", func(t *testing.T) {
@@ -567,10 +676,194 @@ func TestManagedStartDrive(t *testing.T) {
 		x.wantClosed(res)
 	})
 
+	t.Run("PhaseOrderIsChecked", func(t *testing.T) {
+		for _, c := range []struct {
+			phases         []wire.StartPhase
+			result, reason string
+		}{
+			{[]wire.StartPhase{wire.StartLaunched, wire.StartPreparing}, resultNotDone, codeHolderRefused},
+			{[]wire.StartPhase{wire.StartJudged, wire.StartReported}, resultUncertain, codeHolderRefused},
+			{[]wire.StartPhase{wire.StartPreparing, wire.StartReported, wire.StartJudged, wire.StartReleased}, resultDone, codeDevLocalRelease},
+			{[]wire.StartPhase{wire.StartWaiting, wire.StartWaiting, wire.StartJudged, wire.StartReleased}, resultDone, codeDevLocalRelease},
+		} {
+			x := newDVRig(t)
+			x.withSpec()
+			peers := []pk4Peer{x.agree()}
+			for _, p := range c.phases {
+				peers = append(peers, x.at(p))
+			}
+			x.holder(peers...)
+			wantResult(t, x.drive(), c.result, c.reason)
+		}
+	})
+
+	t.Run("ReleaseWritesNoRegistryState", func(t *testing.T) {
+		x := newDVRig(t)
+		x.withSpec()
+		x.holder(x.agree(), x.at(wire.StartJudged), x.at(wire.StartReleased))
+		res := x.drive()
+		wantResult(t, res, resultDone, codeDevLocalRelease)
+		rev, err := x.r.reg.Revision()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rev != x.life.afterWorkload || x.life.afterWorkload == 0 {
+			t.Fatalf("revision %d, %d at the end of D4", rev, x.life.afterWorkload)
+		}
+	})
+
 	t.Run("DeadlineCoversTheLongestLimit", func(t *testing.T) {
 		want := (60 + 120 + 30 + sandboxstart.MaxTimeLimitSeconds + 10 + 30) * time.Second
 		if startDeadline != want {
 			t.Fatalf("startDeadline %s, want %s", startDeadline, want)
+		}
+	})
+
+	t.Run("NoPeerTextIsWritten", func(t *testing.T) {
+		const marker = "zzmarker"
+		check := func(x *dvRig, res DriveResult) {
+			t.Helper()
+			journal := dvJournal(x)
+			kinds, asked := x.broker.counts()
+			for where, s := range map[string]string{
+				"log": x.log(), "result": fmt.Sprintf("%+v %s", res, formatResult(x.grant(), res)),
+				"registry": journal, "launcher": fmt.Sprint(kinds, asked),
+			} {
+				if strings.Contains(s, marker) {
+					t.Fatalf("the %s holds the holder's text", where)
+				}
+			}
+		}
+		// The status's free text, then a refusal's text.
+		x := newDVRig(t)
+		x.withSpec()
+		titled := func(phase wire.StartPhase) pk4Peer {
+			return func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+				f := x.fake()
+				f.status.Title, f.status.Runtime = marker, marker
+				f.status.Start = &wire.StartStatus{Phase: phase}
+				f.peer(conn, r, s)
+			}
+		}
+		x.holder(x.agree(), titled(wire.StartJudged), titled(wire.StartReleased))
+		check(x, x.drive())
+		x = newDVRig(t)
+		x.withSpec()
+		refusing := func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+			f := x.fake()
+			f.answer = func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte {
+				p, _ := wire.EncodeResponse(wire.Response{Code: marker, Text: marker})
+				return p
+			}
+			f.peer(conn, r, s)
+		}
+		x.holder(x.agree(), refusing)
+		check(x, x.drive())
+		// The hello's build and packs.
+		x = newDVRig(t)
+		x.withSpec()
+		x.holder(func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+			f := x.trial.fake(x.t)
+			x.mu.Lock()
+			f.binding = x.binding
+			x.mu.Unlock()
+			f.hello.Build.Version = marker
+			f.hello.Packs = append(f.hello.Packs, wire.PackIdentity{Name: marker + "@1.0+r1", DeclarationDigest: strings.Repeat("d", 64)})
+			f.peer(conn, r, s)
+		})
+		res := x.drive()
+		if res.Result != resultNotDone {
+			t.Fatalf("%+v", res)
+		}
+		check(x, res)
+	})
+
+	t.Run("FailureRetiresAndZeroesTheSecret", func(t *testing.T) {
+		x := newDVRig(t)
+		res := x.drive()
+		wantResult(t, res, resultNotDone, codeSpecMissing)
+		x.wantClosed(res)
+		_, _, forgets := x.secrets.counts()
+		if forgets != 1 {
+			t.Fatalf("%d forgets", forgets)
+		}
+		held := x.life.held
+		if held == nil || held.b != ([wire.LaunchAuthSecretSize]byte{}) {
+			t.Fatal("the secret's bytes were not zeroed")
+		}
+		// A close the launcher does not answer leaves the role closing and
+		// the result uncertain; the secret is zeroed all the same.
+		y := newDVRig(t)
+		y.life.closeErr = fmt.Errorf("down: %w", leadunit.ErrUnavailable)
+		y.life.closeRes = leadlifecycle.CloseResult{Uncertain: true}
+		res = y.drive()
+		wantResult(t, res, resultUncertain, codeSpecMissing)
+		if !y.d.closer.holds(y.role) {
+			t.Fatal("an unclosed launch's role is not held")
+		}
+		if _, ok := y.secrets.t.secret(y.holderName()); ok {
+			t.Fatal("the secret is held after a close that failed")
+		}
+		if err := y.d.Preflight(y.role); err == nil || err.(*DriveRefusal).Code != codeRestartClosing {
+			t.Fatalf("Preflight: %v", err)
+		}
+	})
+
+	t.Run("BoundWithoutTheRegistryStillCloses", func(t *testing.T) {
+		// The registry cannot be read after the bind: with no intent the
+		// launch is the one whose line the drive's secret was drawn for; with
+		// the intent but no readable holder entry, the holder is that line's.
+		// Either way the launch is closed and the secret zeroed.
+		x := newDVRig(t)
+		x.life.lostReg = fmt.Errorf("%w: the reply", leadlifecycle.ErrLaunchUncertain)
+		res := x.drive()
+		wantResult(t, res, resultUncertain, codeDriveLaunchUncertain)
+		x.wantClosed(res)
+		y := newDVRig(t)
+		y.life.lostReg, y.life.keepEntry = fmt.Errorf("%w: the holder", leadlifecycle.ErrStartFailed), true
+		res = y.drive()
+		wantResult(t, res, resultNotDone, codeDriveStartFailed)
+		y.wantClosed(res)
+		if _, _, forgets := y.secrets.counts(); forgets != 1 {
+			t.Fatalf("%d forgets", forgets)
+		}
+	})
+
+	t.Run("SupersedesIsTheOneTheBindSends", func(t *testing.T) {
+		// prior is a role whose last launch failed, and a grant whose card
+		// names it with the registry's word.
+		prior := func(t *testing.T) (*dvRig, StartGrant) {
+			x := newDVRig(t)
+			_, in := x.r.launch(dvProject)
+			x.r.outcome(dvProject, in, leadregistry.OutcomeFailed, "")
+			g := x.grant()
+			g.Launch = deskLaunchOf(in.Epoch, in.ID)
+			g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(leadregistry.OutcomeFailed)}
+			return x, g
+		}
+		refused := func(t *testing.T, x *dvRig, g StartGrant) {
+			t.Helper()
+			wantResult(t, x.run(g, pollInterval), resultNotDone, startTargetMoved)
+			if x.line != nil || x.broker.starts() != 0 || len(x.life.closes()) != 0 {
+				t.Fatal("a start whose card's supersedes is not the bind's was bound")
+			}
+			if d, _, _ := x.secrets.counts(); d != 0 {
+				t.Fatal("a refused start drew a secret")
+			}
+		}
+		x, g := prior(t)
+		g.Start.Supersedes.Outcome = string(leadregistry.OutcomeAbandoned)
+		refused(t, x, g)
+		x, g = prior(t)
+		g.Start.Supersedes = nil
+		refused(t, x, g)
+		x = newDVRig(t)
+		g = x.grant()
+		g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: "1", Intent: "launch-1", Outcome: string(leadregistry.OutcomeFailed)}
+		refused(t, x, g)
+		x, g = prior(t)
+		if res := x.run(g, pollInterval); res.Reason == startTargetMoved || x.line == nil {
+			t.Fatalf("the card's own supersedes was refused: %+v\n%s", res, x.log())
 		}
 	})
 
@@ -760,6 +1053,36 @@ func mrRow(t *testing.T, r *mrRig, project string) homegate.SnapshotRow {
 		t.Fatal(err)
 	}
 	return homegate.SnapshotRow{Head: head, Holder: holder, PublicDigest: mrHex("1d2c3b4a")}
+}
+
+// pipeDial is a dial of the fake holder's ends with the real peer check of a
+// holderDial before the first byte.
+type pipeDial struct {
+	h *holderDial
+	n *pk4Net
+}
+
+func (p pipeDial) Dial(ctx context.Context) (net.Conn, error) {
+	c, err := p.n.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.h.checkPeer(c); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (p pipeDial) Close() error { return nil }
+
+// dvJournal is the registry's journal on disk.
+func dvJournal(x *dvRig) string {
+	b, err := os.ReadFile(filepath.Join(x.r.regDir(), leadregistry.FileName))
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return string(b)
 }
 
 // phaseLines counts the log's lines that end with the phase's name.
