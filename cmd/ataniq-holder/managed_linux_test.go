@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -292,6 +294,59 @@ func TestManagedHolder(t *testing.T) {
 				f.expect(codeActivationMismatch, c.want)
 			})
 		}
+	})
+
+	// The installed record's phase must allow a start. activation.Verify refuses
+	// every phase that would fail the holder's check today (release 1 or 2, the
+	// dev launch waiver 1), so the check is defence in depth against a later
+	// phase, and these cases reach it through the activation seam: the refusal
+	// comes before the instance file, the launch folder and the executables are
+	// opened (they are gone here).
+	t.Run("ActivationPhaseRefusedZeroSteps", func(t *testing.T) {
+		for _, phase := range []int{0, 3} {
+			t.Run(fmt.Sprintf("phase %d", phase), func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				f.installPhase(phase)
+				f.removeAllFiles()
+				f.expect(codeActivationMismatch, "(phase)")
+			})
+		}
+		// A record signed with phase 3 never gets so far: Verify refuses it.
+		t.Run("a record signed with phase 3 is invalid", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			f.installActivation(actSpec{editFile: func(b []byte) []byte {
+				if n := bytes.Count(b, []byte(`"phase":1`)); n != 1 {
+					t.Fatalf("the encoded record has %d phase members, want 1", n)
+				}
+				return bytes.Replace(b, []byte(`"phase":1`), []byte(`"phase":3`), 1)
+			}})
+			if f.act.Status != activation.Invalid {
+				t.Fatalf("the fixture's state is %v, want invalid", f.act.Status)
+			}
+			f.expect(codeActivationInvalid, "invalid")
+		})
+		// Phase 2 allows a start: the launch goes on to the end of the checks.
+		t.Run("a record signed with phase 2 reaches not-ready", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			digest := f.installActivation(actSpec{mutate: func(r *activation.Record) { r.Phase = 2 }})
+			if f.act.Status != activation.Valid {
+				t.Fatalf("the fixture's state is %v, want valid", f.act.Status)
+			}
+			f.line = f.seal(func(r *launchrec.Record) { r.ActivationDigest = digest }, testHomeKey())
+			f.writeRecord(f.line)
+			if out := f.refusedWith(codeNotReady, f.lineArgs()...); out != f.notReady() {
+				t.Errorf("stderr %q, want %q", out, f.notReady())
+			}
+		})
 	})
 
 	// The launcher's instance file is read by its rules: its place, its owner
@@ -832,6 +887,10 @@ func TestManagedHolder(t *testing.T) {
 				os.Remove(f.instFile)
 				f.writeRecord([]byte("not a record\n"))
 			}},
+			{"the phase before the instance file", codeActivationMismatch, func(f *mfix) {
+				f.installPhase(3)
+				os.Remove(f.instFile)
+			}},
 			{"the instance file before the launch folder's parents", codeInstanceFile, func(f *mfix) {
 				os.Remove(f.instFile)
 				os.Chmod(f.parents()[0], 0o775)
@@ -897,6 +956,7 @@ func TestManagedHolder(t *testing.T) {
 			{"activation digest", func(f *mfix) {
 				f.installActivation(actSpec{mutate: func(r *activation.Record) { r.ActivationEpoch = 2 }})
 			}},
+			{"activation phase", func(f *mfix) { f.installPhase(3) }},
 			{"instance file missing", func(f *mfix) { os.Remove(f.instFile) }},
 			{"instance file loose", func(f *mfix) { os.Chmod(f.instFile, 0o666) }},
 			{"instance file form", func(f *mfix) {

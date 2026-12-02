@@ -303,6 +303,9 @@ type actSpec struct {
 	signer, pinKey ed25519.PrivateKey
 	// flip changes one byte of the record after it was signed.
 	flip bool
+	// editFile changes the encoded file before it is signed and its digest is
+	// taken, for a file that Encode itself would refuse to make.
+	editFile func([]byte) []byte
 }
 
 // makeActivation builds the record of the spec for the fixture launch and
@@ -336,6 +339,9 @@ func makeActivation(t *testing.T, base launchrec.Record, s actSpec) (activation.
 	file, err := activation.Encode(rec)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.editFile != nil {
+		file = s.editFile(file)
 	}
 	signer, pinKey := s.signer, s.pinKey
 	if signer == nil {
@@ -626,4 +632,19 @@ func (f *mfix) restoreModeAfter(mode os.FileMode, dirs ...string) {
 			os.Chmod(d, mode)
 		}
 	})
+}
+
+// installPhase replaces the installed state with a copy of the verified one
+// whose phase is phase, set after activation.Verify: a state that Verify itself
+// would not make, which the holder's own phase check must still refuse.
+func (f *mfix) installPhase(phase int) {
+	f.t.Helper()
+	if f.act == nil || f.act.Verified == nil {
+		f.t.Fatal("no verified activation record to copy")
+	}
+	v := *f.act.Verified
+	v.Record.Phase = phase
+	st := *f.act
+	st.Verified = &v
+	f.act = &st
 }
