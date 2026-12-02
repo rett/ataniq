@@ -15,6 +15,7 @@ import (
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/terminalconsole"
 	"ataniq/internal/terminalconsole/sessionpane"
+	"ataniq/internal/viewwire"
 )
 
 var _ terminalconsole.LiveSource = (*Client)(nil)
@@ -30,6 +31,9 @@ type Client struct {
 	// A viewer ticket service issues a fresh ticket for each dial attempt.
 	// Scratch ticket files are consumed only after the dial succeeds.
 	issueBeforeDial bool
+	// viewStream is set by NewViewStreamViewer: the source gives view tokens
+	// and each connection is a view stream of the daemon.
+	viewStream bool
 
 	// pin is the lifetime pin to one lead and epoch; only the attach
 	// goroutine reads or changes it.
@@ -544,9 +548,13 @@ func (c *Client) askTicket() (string, error) {
 		get = func() (string, error) { return source.ViewerTicket(c.ctx) }
 	}
 	c.mu.Unlock()
+	check := wire.CheckTicket
+	if c.viewStream {
+		check = viewwire.CheckToken
+	}
 	t, err := get()
 	if err == nil {
-		if wire.CheckTicket(t) == nil {
+		if check(t) == nil {
 			return t, nil
 		}
 		err = errors.New("the ticket source gave a malformed ticket")

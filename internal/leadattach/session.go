@@ -167,6 +167,10 @@ type session struct {
 // attach serves one connection: the Hello, the Welcome and then the frames
 // of the holder, in order, until the connection ends.
 func (c *Client) attach(nc net.Conn, ticket string, resync bool) (out outcome) {
+	if c.viewStream {
+		// Nothing of the client goes on a view stream after its open line.
+		nc = viewConn{nc}
+	}
 	cn := newConn(nc)
 	s := &session{c: c, cn: cn, resync: resync}
 	c.mu.Lock()
@@ -206,22 +210,29 @@ func (c *Client) attach(nc net.Conn, ticket string, resync bool) (out outcome) {
 		out.checked = s.checked
 	}()
 
-	payload, err := wire.EncodeHello(hello)
-	if err != nil {
-		return outcome{kind: outStop, reason: "cannot build the hello: " + shorten(err.Error(), 100)}
-	}
-	_ = nc.SetWriteDeadline(time.Now().Add(c.cfg.HandshakeTimeout))
-	if err := wire.Write(nc, wire.ToHolder, wire.TypeHello, payload); err != nil {
-		if c.ctx.Err() != nil {
-			return outcome{kind: outClosed}
+	var rd frameSource
+	if vc, ok := nc.(viewConn); ok {
+		var o *outcome
+		if rd, o = s.openView(vc, ticket); o != nil {
+			return *o
 		}
-		return outcome{kind: outLost, reason: "could not send the hello: " + netReason(err)}
+	} else {
+		payload, err := wire.EncodeHello(hello)
+		if err != nil {
+			return outcome{kind: outStop, reason: "cannot build the hello: " + shorten(err.Error(), 100)}
+		}
+		_ = nc.SetWriteDeadline(time.Now().Add(c.cfg.HandshakeTimeout))
+		if err := wire.Write(nc, wire.ToHolder, wire.TypeHello, payload); err != nil {
+			if c.ctx.Err() != nil {
+				return outcome{kind: outClosed}
+			}
+			return outcome{kind: outLost, reason: "could not send the hello: " + netReason(err)}
+		}
+		_ = nc.SetReadDeadline(time.Now().Add(c.cfg.HandshakeTimeout))
+		started = true
+		go c.sendLoop(cn)
+		rd = wire.NewReader(nc, wire.ToClient)
 	}
-	_ = nc.SetReadDeadline(time.Now().Add(c.cfg.HandshakeTimeout))
-	started = true
-	go c.sendLoop(cn)
-
-	rd := wire.NewReader(nc, wire.ToClient)
 	for {
 		if c.ctx.Err() != nil {
 			return outcome{kind: outClosed}
@@ -251,6 +262,9 @@ func (s *session) readError(err error) outcome {
 	}
 	if cause, _ := cn.failure(); cause != "" {
 		return outcome{kind: outLost, reason: cause}
+	}
+	if o, ok := viewReadError(err); ok && c.viewStream {
+		return o
 	}
 	switch {
 	case errors.Is(err, wire.ErrUnknownType):

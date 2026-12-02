@@ -144,6 +144,19 @@ func (v *ViewStream) Parent() ConnID { return v.parent }
 // Target returns the one target the stream carries.
 func (v *ViewStream) Target() string { return v.target }
 
+// Principal returns the principal that opened the stream: the one that the
+// gate resolved the token for, and the principal of its parent.
+func (v *ViewStream) Principal() Principal {
+	p, _ := v.cs.boundPrincipal()
+	return p
+}
+
+// Close ends the stream, as a failed Send does: its context ends and the peer
+// reads the end of the stream. ServeView calls it when it has nothing more to
+// send, so that a stream whose source ended does not stay open until the peer
+// closes it. It may be called more than once, from any goroutine.
+func (v *ViewStream) Close() { v.cs.closeNow(CloseEnded) }
+
 // ErrBadFrame is returned by [ViewStream.Send] for a frame that is not one
 // line within the response cap.
 var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within the response limit")
