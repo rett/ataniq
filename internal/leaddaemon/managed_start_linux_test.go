@@ -71,6 +71,10 @@ type dvLife struct {
 	// before (keepEntry) or none.
 	lostReg   error
 	keepEntry bool
+	// lostBeforeHandle begins the launch and writes the holder's entry
+	// requested, then closes the registry and ends the bound start with this
+	// error and no entry, before the holder's handle is made: nothing is drawn.
+	lostBeforeHandle error
 }
 
 func (l *dvLife) log(c dvCall) {
@@ -129,6 +133,10 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 	id := assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
 	if _, err := x.r.reg.RecordDispatch(x.role, id, unitid.Holder, leadregistry.DispatchChange{Stage: leadregistry.StageRequested}); err != nil {
 		return leadregistry.Entry{}, err
+	}
+	if l.lostBeforeHandle != nil {
+		x.r.reg.Close()
+		return leadregistry.Entry{}, l.lostBeforeHandle
 	}
 	if _, err := x.funcs.Launch(line); err != nil {
 		return leadregistry.Entry{}, fmt.Errorf("%w: the handle: %w", leadlifecycle.ErrStartFailed, err)
@@ -702,6 +710,76 @@ func TestManagedStartDrive(t *testing.T) {
 		}
 	})
 
+	t.Run("StatusWithoutAStartIsOutOfOrder", func(t *testing.T) {
+		// An answer read in full that has no start member did not say judged:
+		// a holder out of order, not a lost answer. It is not-done before the
+		// judged phase was read and uncertain after, and the launch is closed.
+		for _, c := range []struct{ name, result string }{
+			{"before judged", resultNotDone},
+			{"after judged", resultUncertain},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				x := newDVRig(t)
+				x.withSpec()
+				phase := wire.StartPreparing
+				if c.result == resultUncertain {
+					phase = wire.StartJudged
+				}
+				bare := func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+					f := x.fake()
+					f.status.Start = nil
+					f.peer(conn, r, s)
+				}
+				x.holder(x.agree(), x.at(phase), bare, x.at(wire.StartReleased))
+				res := x.drive()
+				wantResult(t, res, c.result, codeHolderRefused)
+				x.wantClosed(res)
+				if n := x.net.calls.Load(); n != 3 {
+					t.Fatalf("%d connections, want none after the answer without a start", n)
+				}
+			})
+		}
+	})
+
+	t.Run("MalformedStartIsALostAnswer", func(t *testing.T) {
+		// A malformed start member never reaches the drive's check: the wire's
+		// decoder refuses the answer, so it is a lost answer.
+		valid := `"start":{"phase":"preparing"}`
+		for _, member := range []string{
+			`"start":{"phase":"running"}`,
+			`"start":null`,
+			`"start":{"phase":"refused","reason":"because"}`,
+			`"start":{"phase":"judged","reason":"gate-silent"}`,
+		} {
+			t.Run(member, func(t *testing.T) {
+				x := newDVRig(t)
+				x.withSpec()
+				malformed := func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
+					f := x.fake()
+					f.status.Start = &wire.StartStatus{Phase: wire.StartPreparing}
+					f.answer = func(wire.LaunchAuthOffer, wire.LaunchAuthProof) []byte {
+						p, err := wire.EncodeResponse(wire.Response{OK: true, Status: &f.status})
+						if err != nil {
+							t.Error(err)
+						}
+						if bytes.Count(p, []byte(valid)) != 1 {
+							t.Errorf("the valid answer holds no %s member: %s", valid, p)
+						}
+						return bytes.Replace(p, []byte(valid), []byte(member), 1)
+					}
+					f.peer(conn, r, s)
+				}
+				x.holder(x.agree(), x.at(wire.StartPreparing), malformed, x.at(wire.StartReleased))
+				res := x.drive()
+				wantResult(t, res, resultUncertain, codeStatusLost)
+				x.wantClosed(res)
+				if n := x.net.calls.Load(); n != 3 {
+					t.Fatalf("%d connections, want none after the lost answer", n)
+				}
+			})
+		}
+	})
+
 	t.Run("ReleaseWritesNoRegistryState", func(t *testing.T) {
 		x := newDVRig(t)
 		x.withSpec()
@@ -731,23 +809,38 @@ func TestManagedStartDrive(t *testing.T) {
 				t.Fatalf("the drive holds a journal: %s", ty.Field(i).Name)
 			}
 		}
-		r := newMRRig(t)
-		r.define("alpha")
-		x := newMRRun(t, r)
-		x.cfg.InstanceRun = "/r"
-		x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
-		x.cfg.driveSeams = func(d *managedDrive) { d.ptrace = func() ([]byte, error) { return []byte("2"), nil } }
-		m := x.start()
-		x.firstSleep()
-		before := journalBytes(t, m)
-		for _, g := range []StartGrant{r.rootGrant("alpha"), func() StartGrant { g := r.rootGrant("alpha"); g.Root = false; return g }()} {
-			res := m.drive.Drive(bg, g, m.starter.startRechecks(g))
-			if res.Result != resultNotDone {
-				t.Fatalf("%+v", res)
-			}
-		}
-		if after := journalBytes(t, m); after != before {
-			t.Fatalf("the journal holds %d bytes, %d before the drives", after, before)
+		// Then three drives, each in a composed daemon whose control journal
+		// is open and whose drive runs over the dv rig's seams: each ends
+		// done, uncertain or not-done, and the journal's folder holds the bytes
+		// it held before.
+		for _, c := range []struct {
+			name           string
+			peers          func(x *dvRig) []pk4Peer
+			result, reason string
+		}{
+			{"released", func(x *dvRig) []pk4Peer {
+				return []pk4Peer{x.agree(), x.at(wire.StartJudged), x.at(wire.StartReleased)}
+			},
+				resultDone, codeDevLocalRelease},
+			{"refused after judged", func(x *dvRig) []pk4Peer {
+				return []pk4Peer{x.agree(), x.at(wire.StartJudged), x.at(wire.StartRefused, wire.StartGateNoise)}
+			}, resultUncertain, "holder-" + string(wire.StartGateNoise)},
+			{"refused before judged", func(x *dvRig) []pk4Peer {
+				return []pk4Peer{x.agree(), x.at(wire.StartPreparing), x.at(wire.StartRefused, wire.StartStarterRefused)}
+			}, resultNotDone, "holder-" + string(wire.StartStarterRefused)},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				x, m := newDVComposed(t)
+				if m.journal == nil {
+					t.Fatal("the composed daemon's control journal is not open")
+				}
+				before := journalBytes(t, m)
+				x.holder(c.peers(x)...)
+				wantResult(t, x.drive(), c.result, c.reason)
+				if after := journalBytes(t, m); after != before || before == 0 {
+					t.Fatalf("the journal holds %d bytes, %d before the drive", after, before)
+				}
+			})
 		}
 	})
 
@@ -862,17 +955,7 @@ func TestManagedStartDrive(t *testing.T) {
 	})
 
 	t.Run("SupersedesIsTheOneTheBindSends", func(t *testing.T) {
-		// prior is a role whose last launch failed, and a grant whose card
-		// names it with the registry's word.
-		prior := func(t *testing.T) (*dvRig, StartGrant) {
-			x := newDVRig(t)
-			_, in := x.r.launch(dvProject)
-			x.r.outcome(dvProject, in, leadregistry.OutcomeFailed, "")
-			g := x.grant()
-			g.Launch = deskLaunchOf(in.Epoch, in.ID)
-			g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(leadregistry.OutcomeFailed)}
-			return x, g
-		}
+		prior := dvPrior
 		refused := func(t *testing.T, x *dvRig, g StartGrant) {
 			t.Helper()
 			wantResult(t, x.run(g, pollInterval), resultNotDone, startTargetMoved)
@@ -896,6 +979,123 @@ func TestManagedStartDrive(t *testing.T) {
 		x, g = prior(t)
 		if res := x.run(g, pollInterval); res.Reason == startTargetMoved || x.line == nil {
 			t.Fatalf("the card's own supersedes was refused: %+v\n%s", res, x.log())
+		}
+	})
+
+	t.Run("BoundStartThatBeganNoLaunchClosesNothing", func(t *testing.T) {
+		// The role's last launch failed; the bound start ends before it
+		// begins one. The registry shows only the intent from before the
+		// bind, which is not this start's: it is not closed, the role is not
+		// held and nothing was drawn.
+		x, g := dvPrior(t)
+		x.life.boundErr = fmt.Errorf("%w: before any launch", leadlifecycle.ErrStartFailed)
+		res := x.run(g, pollInterval)
+		wantResult(t, res, resultNotDone, codeDriveStartFailed)
+		if cl := x.life.closes(); len(cl) != 0 {
+			t.Fatalf("closes %+v: the role's older launch was closed", cl)
+		}
+		if x.d.closer.holds(x.role) || x.d.Preflight(x.role) != nil {
+			t.Fatal("a start that began no launch holds its role")
+		}
+		if d, _, f := x.secrets.counts(); d != 0 || f != 0 {
+			t.Fatalf("%d draws, %d forgets", d, f)
+		}
+	})
+
+	t.Run("UnnamedBoundLaunchHoldsTheRole", func(t *testing.T) {
+		// The registry cannot name the launch and nothing was drawn: the role
+		// is held, and refused a start, until a try reads the registry.
+		x := newDVRig(t)
+		x.life.lostBeforeHandle = fmt.Errorf("%w: the reply", leadlifecycle.ErrLaunchUncertain)
+		res := x.drive()
+		wantResult(t, res, resultUncertain, codeDriveLaunchUncertain)
+		if res.Launch != (wire.LaunchID{}) || len(x.life.closes()) != 0 {
+			t.Fatalf("result %+v, closes %+v: a launch was named", res, x.life.closes())
+		}
+		if d, _, _ := x.secrets.counts(); d != 0 {
+			t.Fatalf("%d draws", d)
+		}
+		if !x.d.closer.holds(x.role) {
+			t.Fatal("the role is not held")
+		}
+		if err := x.d.Preflight(x.role); err == nil || err.(*DriveRefusal).Code != codeRestartClosing {
+			t.Fatalf("Preflight: %v", err)
+		}
+		if n := strings.Count(x.log(), "launch-unnamed"); n != 1 {
+			t.Fatalf("%d launch-unnamed lines:\n%s", n, x.log())
+		}
+		if _, err := x.d.closer.try(bg, x.role); err != nil || !x.d.closer.holds(x.role) {
+			t.Fatalf("a second try: %v, held %t", err, x.d.closer.holds(x.role))
+		}
+		if n := strings.Count(x.log(), "launch-unnamed"); n != 1 || len(x.life.closes()) != 0 {
+			t.Fatalf("a second try logged again or closed:\n%s", x.log())
+		}
+	})
+
+	t.Run("ShutdownJoinsTheDrives", func(t *testing.T) {
+		// A drive that waits on the clock, and the closer's loop ending: when
+		// the loop has returned the drive was cut off, had made its close and
+		// zeroed its secret.
+		x := newDVRig(t)
+		x.withSpec()
+		x.holder(x.agree(), x.at(wire.StartLaunched))
+		g := x.grant()
+		done := make(chan DriveResult, 1)
+		go func() { done <- x.d.Drive(bg, g, x.rechecks(g)) }()
+		wait, stopWait := context.WithTimeout(bg, 30*time.Second)
+		defer stopWait()
+		if err := x.clock.BlockUntil(wait, 1); err != nil {
+			t.Fatal("the drive did not wait on the clock in 30 s of real time")
+		}
+		ctx, cancel := context.WithCancel(bg)
+		ran := make(chan struct{})
+		go func() { defer close(ran); x.d.closer.run(ctx) }()
+		cancel()
+		select {
+		case <-ran:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the closer's loop did not return in 30 s of real time")
+		}
+		if n := len(x.life.closes()); n != 1 {
+			t.Fatalf("%d closes when the loop returned: the drive was not joined", n)
+		}
+		if _, ok := x.secrets.t.secret(x.holderName()); ok {
+			t.Fatal("the launch's secret is still held")
+		}
+		select {
+		case res := <-done:
+			wantResult(t, res, resultNotDone, codeDriveLaunchUncertain)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the drive did not return")
+		}
+	})
+
+	t.Run("DriveAfterShutdownStartsNothing", func(t *testing.T) {
+		x := newDVRig(t)
+		x.holder(pk4Silent)
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		x.d.closer.run(ctx)
+		g := x.grant()
+		done := make(chan DriveResult, 1)
+		go func() { done <- x.d.Drive(bg, g, x.rechecks(g)) }()
+		select {
+		case res := <-done:
+			wantResult(t, res, resultNotDone, codeDriveLaunchRefused)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the drive did not return in 30 s of real time")
+		}
+		x.mu.Lock()
+		reads := x.reads
+		x.mu.Unlock()
+		if x.life.count("bound") != 0 || reads != 0 || x.net.calls.Load() != 0 || x.broker.starts() != 0 {
+			t.Fatalf("a drive after the stop acted: %d bound, %d floor reads, %d connections", x.life.count("bound"), reads, x.net.calls.Load())
+		}
+		if d, _, _ := x.secrets.counts(); d != 0 {
+			t.Fatalf("%d draws", d)
+		}
+		if !strings.Contains(x.log(), "the daemon is stopping") {
+			t.Fatalf("log:\n%s", x.log())
 		}
 	})
 
@@ -1171,6 +1371,42 @@ func TestManagedStartDrive(t *testing.T) {
 	})
 
 	restartCases(t)
+}
+
+// dvPrior is a role whose last launch failed, and a grant whose card names it
+// with the registry's word.
+func dvPrior(t *testing.T) (*dvRig, StartGrant) {
+	x := newDVRig(t)
+	_, in := x.r.launch(dvProject)
+	x.r.outcome(dvProject, in, leadregistry.OutcomeFailed, "")
+	g := x.grant()
+	g.Launch = deskLaunchOf(in.Epoch, in.ID)
+	g.Start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(leadregistry.OutcomeFailed)}
+	return x, g
+}
+
+// newDVComposed is a composed daemon (its control journal open) whose drive
+// runs over the dv rig's seams: the fake lifecycle, the counted secrets, the
+// fake clock, the snapshot, the ptrace floor, the activation, the dial and
+// the timeout. The rig's registry handle is the daemon's once it started (the
+// daemon opens the registry itself), the rig's launcher seam is the drive's,
+// and the drive has the rig's spec producer.
+func newDVComposed(t *testing.T) (*dvRig, *managedDaemon) {
+	t.Helper()
+	x := newDVRig(t)
+	run := newMRRun(t, x.r)
+	withDrive(run, x.d.ptrace)
+	run.cfg.driveSeams = func(d *managedDrive) {
+		d.life, d.secrets, d.clock, d.snapshot = x.life, x.secrets, x.clock, x.snapshot
+		d.ptrace, d.readActivation, d.openDial, d.timeout = x.d.ptrace, x.d.readActivation, x.d.openDial, x.d.timeout
+	}
+	m := run.start()
+	run.firstSleep()
+	x.r.reg = m.reg
+	x.d = m.drive
+	x.funcs = m.drive.launcherFuncs(x.broker.client(t))
+	x.withSpec()
+	return x, m
 }
 
 // withDrive gives the composed daemon its drive: an instance run folder, the

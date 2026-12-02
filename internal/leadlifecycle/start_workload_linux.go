@@ -113,10 +113,17 @@ func (c *Controller) workloadPreChecks(role leadrole.Role, launch assignment.Lau
 	return e, wl, nil
 }
 
+// readDispatches is the read of a role's dispatch entries that launchEntries
+// makes. Only this package's tests replace it, to show an index that lacks an
+// entry of a launch: the registry indexes both entries of a launch with its
+// launch-begin and no call removes one, so a real registry cannot be brought to
+// hold such an index.
+var readDispatches = (*leadregistry.Registry).Dispatches
+
 // launchEntries returns the holder's and the workload's dispatch entries of
 // one launch of the role.
 func (c *Controller) launchEntries(role leadrole.Role, launch assignment.LaunchID) (holder, workload leadregistry.DispatchEntry, err error) {
-	all, err := c.reg.Dispatches(role)
+	all, err := readDispatches(c.reg, role)
 	if err != nil {
 		return holder, workload, fmt.Errorf("leadlifecycle: %w", err)
 	}

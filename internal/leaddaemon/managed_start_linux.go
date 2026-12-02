@@ -167,6 +167,12 @@ type managedDrive struct {
 	// drawn is the launch whose handle took a role's arm: the line the bound
 	// start handed the launcher with this drive's secret.
 	drawn map[string]drawnLaunch
+	// running holds the cancel of each running drive; stopping is set by
+	// stopDrives, after which no drive begins; drives is joined by it.
+	running  map[uint64]context.CancelFunc
+	nextRun  uint64
+	stopping bool
+	drives   sync.WaitGroup
 }
 
 // drawnLaunch is the launch and holder of a line whose handle took an arm.
@@ -195,8 +201,55 @@ func newManagedDrive(d *managedDrive) *managedDrive {
 	if d.closer == nil {
 		d.closer = newLaunchCloser(d.life, d.clock, d.logf)
 	}
+	if d.closer.current == nil && d.reg != nil {
+		d.closer.current = registryLaunch(d.reg)
+	}
+	if d.closer.onStop == nil {
+		d.closer.onStop = d.stopDrives
+	}
 	d.armed, d.refused, d.drawn = map[string]bool{}, map[string]string{}, map[string]drawnLaunch{}
+	d.running = map[uint64]context.CancelFunc{}
 	return d
+}
+
+// enter begins a drive: its context, derived from the caller's, and the call
+// that ends it. It reports false once the stop began.
+func (d *managedDrive) enter(ctx context.Context) (context.Context, func(), bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stopping {
+		return ctx, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	d.nextRun++
+	id := d.nextRun
+	d.running[id] = cancel
+	d.drives.Add(1)
+	return ctx, func() {
+		d.mu.Lock()
+		delete(d.running, id)
+		d.mu.Unlock()
+		cancel()
+		d.drives.Done()
+	}, true
+}
+
+// stopDrives is the daemon's stop of the drives, run when the closer's loop
+// ends: no drive begins after it, every running drive's context is cancelled,
+// and it waits until each has returned, holding no lock. It starts nothing,
+// closes nothing and sends nothing to a holder. A drive cut off ends as a
+// cancelled context ends it: its close runs under that context and fails, the
+// result is uncertain or not-done with its code and its secret is zeroed, and
+// the launch is the next restart pass's. A drive must return quickly once its
+// context ends: every call of the drive takes the context.
+func (d *managedDrive) stopDrives() {
+	d.mu.Lock()
+	d.stopping = true
+	for _, cancel := range d.running {
+		cancel()
+	}
+	d.mu.Unlock()
+	d.drives.Wait()
 }
 
 // ptraceScopeFile is the kernel's ptrace floor: a kernel interface, not a
@@ -601,6 +654,12 @@ func (r *driveRun) fail(reason string) {
 // close of the launch (N7 section 7). It returns the result; it writes no
 // journal record and no text a holder chose.
 func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRechecks) DriveResult {
+	ctx, leave, ok := d.enter(ctx)
+	if !ok {
+		d.logf("managed start of %s/%s, card %s: the daemon is stopping", SafeText(g.Project), SafeText(g.Role), SafeText(g.Decision.CardID))
+		return DriveResult{Result: resultNotDone, Reason: codeDriveLaunchRefused}
+	}
+	defer leave()
 	r := &driveRun{d: d, g: g}
 	if !g.Approve || g.Decision.Kind != controlcard.DecisionKindSeatStart {
 		return DriveResult{Result: resultNotDone, Reason: startNotApproval}
@@ -644,6 +703,11 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		r.end(resultNotDone, codeDriveLaunchRefused)
 		return false
 	}
+	// older is the launch the role had before the bind: not this start's.
+	var older *assignment.LaunchID
+	if in := e.Intent; in != nil {
+		older = &assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+	}
 	holder, ok := rowHolder(d.snapshot(), e.Assignment.Head.Key)
 	if !ok {
 		r.end(resultNotDone, codeDriveLaunchRefused)
@@ -676,13 +740,14 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 	d.disarm(r.role.String())
 	drawn, wasDrawn := d.takeDrawn(r.role.String())
 	bound := errors.Is(err, leadlifecycle.ErrStartFailed) || errors.Is(err, leadlifecycle.ErrLaunchUncertain) || err == nil
+	named := true
 	if bound {
-		in := e.Intent
+		in, read := e.Intent, false
 		if cur, gerr := d.reg.Get(r.role); gerr == nil {
-			in = cur.Intent
+			in, read = cur.Intent, true
 		}
 		switch {
-		case in != nil:
+		case in != nil && (older == nil || older.Epoch != in.Epoch || older.Intent != in.ID):
 			r.launch = assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
 		case wasDrawn:
 			// The registry cannot name the launch it bound; the line the
@@ -690,11 +755,25 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 			// does, so the launch is closed and the secret zeroed.
 			r.launch = drawn.launch
 			r.end(resultUncertain, codeDriveLaunchUncertain)
+		case read:
+			// The registry shows no launch newer than the one from before
+			// the bind, and the launch-begin writes the intent and both
+			// entries in one record: this start began none. Nothing of it
+			// is closed, and the role's older launch is not this start's.
+			named = false
+			if err == nil {
+				r.end(resultUncertain, codeDriveLaunchUncertain)
+			}
 		default:
-			// Neither: the bound start made no handle of its line, so no
-			// start was sent and no secret drawn. The registry's entries
-			// are the restart pass's.
+			// Nothing names the launch: no intent, no handle of this drive,
+			// and a registry that cannot be read. The role is held in the
+			// closing set until a try reads the registry (its entries of an
+			// unnamed launch are not left for the next restart pass, and a
+			// later start of the role does not rely on ErrPredecessorOpen
+			// alone), and the launch it names is closed then.
 			r.end(resultUncertain, codeDriveLaunchUncertain)
+			d.closer.pendUnnamed(r.role, older, r.res.Reason)
+			d.closer.try(ctx, r.role)
 			return false
 		}
 		if rec, ok := r.recordOf(); ok {
@@ -708,7 +787,7 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		refusal = d.takeRefusal(r.holder)
 	}
 	switch {
-	case err == nil:
+	case err == nil && named:
 		r.d.logf("managed start of %s, card %s, launch %d/%s: bound", r.role, SafeText(g.Decision.CardID), r.launch.Epoch, r.launch.Intent)
 		return true
 	case errors.Is(err, leadlifecycle.ErrRecheck):
@@ -722,7 +801,7 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 	default:
 		r.end(resultNotDone, codeDriveLaunchRefused)
 	}
-	return bound
+	return bound && named
 }
 
 // supersedesHolds says whether the card's supersedes is the one the bind
@@ -930,9 +1009,16 @@ func (r *driveRun) poll(ctx context.Context, h *pk4Holder, deadline time.Time) b
 			return false
 		}
 		if st.Start == nil || st.Start.Validate() != nil {
-			// The answer was read in full and decoded, and it says no
-			// phase, so it did not say judged: not a lost answer but a
-			// holder out of order.
+			// An answer read in full and decoded with no start member did
+			// not say judged: not a lost answer but a holder out of order
+			// (holder-refused, not-done before judged and uncertain after,
+			// through fail), and the launch is closed. A malformed start
+			// member never reaches this check: the wire's decoder refuses
+			// the answer (wire.DecodeResponse), pk4Status returns a
+			// response-step protocol error after the request was written,
+			// and that is a lost answer (status-lost, uncertain, no further
+			// request). The Validate half is a second line of defence, not
+			// reached through pk4Status.
 			r.fail(codeHolderRefused)
 			r.logf("a status without a start")
 			return false
