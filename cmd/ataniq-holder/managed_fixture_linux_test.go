@@ -3,14 +3,19 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -22,8 +27,12 @@ import (
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/leadholder/hookport"
+	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
 )
 
 // The made-up values of the managed tests. Every one is obvious test bytes.
@@ -48,6 +57,13 @@ type mhost struct {
 	// boot and bootErr are what the boot clock seam returns.
 	boot    uint64
 	bootErr error
+	// dumpable records the calls of the dumpable seam, which the real
+	// process never gets in a test, and dumpableErr is what it returns.
+	dumpable    []bool
+	dumpableErr error
+	// tweak changes the deps of a run: the cases that go past the release
+	// seam put their own carrier, signals, build and serving seams there.
+	tweak func(d *deps)
 }
 
 func newMHost(t *testing.T) *mhost {
@@ -80,7 +96,7 @@ func (h *mhost) deps() deps {
 		h.t.Helper()
 		h.t.Errorf("the managed mode called %s", what)
 	}
-	return deps{
+	d := deps{
 		stderr:   h.errbuf,
 		procRoot: filepath.Join(h.root, "proc"),
 		now:      time.Now,
@@ -109,15 +125,37 @@ func (h *mhost) deps() deps {
 				return *h.act
 			},
 			boottime: func() (uint64, error) { return h.boot, h.bootErr },
+			dumpable: func(on bool) error { h.dumpable = append(h.dumpable, on); return h.dumpableErr },
+			carrier: func() (int, error) {
+				never("the launcher's carrier")
+				return -1, errors.New("no carrier in this test")
+			},
+			listen: func(string, string, hookport.Managed) (net.Listener, error) {
+				never("listen")
+				return nil, errors.New("no listener in this test")
+			},
+			newServer: func(serve.Config) (managedServer, error) {
+				never("newServer")
+				return nil, errors.New("no server in this test")
+			},
+			filter: func() error { never("filter"); return errors.New("no filter in this test") },
+			runHolder: func(context.Context, sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+				never("RunHolder")
+				return sandboxstart.HolderStarted{}, errors.New("no start in this test")
+			},
 		},
 	}
+	if h.tweak != nil {
+		h.tweak(&d)
+	}
+	return d
 }
 
 // run runs the holder with args and returns its exit status. The stderr of the
 // run is h.errbuf.
 func (h *mhost) run(args ...string) int {
 	h.t.Helper()
-	h.actCalls = 0
+	h.actCalls, h.dumpable = 0, nil
 	h.errbuf.mu.Lock()
 	h.errbuf.b.Reset()
 	h.errbuf.mu.Unlock()
@@ -380,6 +418,17 @@ type mfix struct {
 	instFile, probe, hook string
 	// libDir and instDir are the folders of the executables and instance files.
 	libDir, instDir string
+	// stateDir is the launch's state folder: empty, mode 0700.
+	stateDir string
+	// projects is the launcher's projects file, cgroup the holder's own
+	// cgroup file and scope the ptrace floor, below the test root.
+	projects, cgroup, scope string
+	// inputs is root's sandbox inputs file of the record's role below the
+	// test root, and inputsRel the layout path the holder computes; agent
+	// is the agent's file and settings the managed settings below the root.
+	inputs, inputsRel, agent, settings string
+	// hookDir is the launch's hook folder: empty, mode 02750.
+	hookDir string
 	// base is the launch record as the fixture seals it, with no signature,
 	// and line the sealed line in the launch folder.
 	base launchrec.Record
@@ -430,8 +479,170 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	f.writeFile(filepath.Join(h.root, "proc", "sys", "kernel", "random", "boot_id"), []byte(testBootID+"\n"), 0o644)
 	f.line = f.seal(nil, testHomeKey())
 	f.writeRecord(f.line)
+	f.stateDir = filepath.Join(f.dir, stateFolderName)
+	mkdirMode(t, f.stateDir, 0o700)
 	h.boot = f.base.IssuedBoottimeNS
+
+	// What the holder reads after the six checks: the projects file, its own
+	// cgroup, the ptrace floor, root's inputs of the role with every source
+	// they name, and the empty hook folder.
+	f.projects = hostJoin(h.root, lay.LauncherProjects)
+	f.writeProjects(nil)
+	f.cgroup = filepath.Join(h.root, "proc", "self", "cgroup")
+	mkdirs(t, h.root, filepath.Dir(f.cgroup))
+	f.writeCgroup(f.ownCgroup())
+	f.scope = filepath.Join(h.root, "proc", ptraceScopeFile)
+	mkdirs(t, h.root, filepath.Dir(f.scope))
+	f.writeFile(f.scope, []byte("2\n"), 0o644)
+	f.writeInputs(nil)
+	f.hookDir = hostJoin(h.root, lay.InstanceRun, f.inst16, hooksFolder, f.stem)
+	mkdirs(t, h.root, filepath.Dir(f.hookDir))
+	mkdirMode(t, f.hookDir, os.ModeSetgid|0o750)
 	return f
+}
+
+// The sample ids of the workload account, and the workspace, of the fixture's
+// project. The holder account is the test user's own.
+const (
+	testWorkloadUID = 4201
+	testWorkloadGID = 4202
+	testWorkspace   = "/srv/demo/ws"
+)
+
+// projectLineOf is the projects file's line of the fixture's project.
+func (f *mfix) projectLineOf(project string) string {
+	lay := hostlayout.Current()
+	return fmt.Sprintf("project=%s holder=%s01:%d:%d workload=%s01:%d:%d workspace=%s memory=1073741824 swap=0 tasks=512",
+		project, lay.HolderUserPrefix, os.Geteuid(), os.Getegid(), lay.WorkloadUserPrefix, testWorkloadUID, testWorkloadGID, testWorkspace)
+}
+
+// writeProjects writes the launcher's projects file: a comment and the line
+// of the fixture's project, after edit changed the lines.
+func (f *mfix) writeProjects(edit func(lines []string) []string) {
+	f.t.Helper()
+	lines := []string{"# the projects of the test host", f.projectLineOf("demo")}
+	if edit != nil {
+		lines = edit(lines)
+	}
+	f.writeFile(f.projects, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+}
+
+// ownCgroup is the holder's cgroup in the fixture: its holder unit in the
+// instance's slice.
+func (f *mfix) ownCgroup() string {
+	slice, err := hostlayout.Current().Slice(f.inst16)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return "/" + slice + "/" + f.base.Unit.Name
+}
+
+// writeCgroup writes the holder's cgroup file: one unified line naming cg.
+func (f *mfix) writeCgroup(cg string) {
+	f.t.Helper()
+	f.writeFile(f.cgroup, []byte("0::"+cg+"\n"), 0o444)
+}
+
+// The bytes of the files the fixture's inputs name and hash.
+var (
+	testAgentBytes    = []byte("obvious test bytes: the agent\n")
+	testSettingsBytes = []byte("{\"obvious\":\"test bytes\"}\n")
+)
+
+// goldenInputs reads managedprovision's golden managed inputs file.
+func goldenInputs(t *testing.T) managedprovision.Managed {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "managedprovision", "testdata", "inputs.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := managedprovision.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// draftInputs is the fixture's managed inputs file for the project: the inner
+// object of the golden for the project and the workspace, with the probe the
+// layout's and the digests of the fixture's files, after edit changed the
+// inner object (decoded) and the file.
+func (f *mfix) draftInputs(project string, edit func(inner map[string]any, m *managedprovision.Managed)) []byte {
+	f.t.Helper()
+	lay := hostlayout.Current()
+	g := goldenInputs(f.t)
+	inner := strings.ReplaceAll(string(g.Inputs), "/srv/"+g.Project+"/ws", testWorkspace)
+	inner = strings.ReplaceAll(inner, `"project":"`+g.Project+`"`, `"project":"`+project+`"`)
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(inner), &obj); err != nil {
+		f.t.Fatal(err)
+	}
+	obj["executables"].(map[string]any)["probe"] = path.Join(lay.LibDir, lay.ProbeExe)
+	obj["sources"].(map[string]any)["managed_settings_sha256"] = sha256Hex(testSettingsBytes)
+	m := managedprovision.Managed{
+		Project: project, LayoutRole: managedprovision.LayoutRoleLead, Workspace: testWorkspace,
+		Agent:         managedprovision.Agent{Argv: g.Agent.Argv, HostPath: g.Agent.HostPath, SHA256: sha256Hex(testAgentBytes), Env: g.Agent.Env},
+		ProfileDigest: hexOf('6', 64),
+	}
+	if edit != nil {
+		edit(obj, &m)
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	raw, err := managedprovision.Draft(m.Project, m.Workspace, b, m.Agent, m.ProfileDigest)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return raw
+}
+
+// writeInputs writes root's inputs file of the fixture's role at the layout's
+// path below the root, and every source and executable it names outside the
+// workspace, after edit changed the draft.
+func (f *mfix) writeInputs(edit func(inner map[string]any, m *managedprovision.Managed)) {
+	f.t.Helper()
+	lay := hostlayout.Current()
+	raw := f.draftInputs("demo", edit)
+	m, err := managedprovision.Decode(raw)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	role, err := leadrole.Lead("demo")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if f.inputsRel, err = managedprovision.PathFor(lay.SandboxInputs, role); err != nil {
+		f.t.Fatal(err)
+	}
+	f.inputs = hostJoin(f.root, f.inputsRel)
+	mkdirs(f.t, f.root, filepath.Dir(f.inputs))
+	f.writeFile(f.inputs, raw, 0o644)
+	var in struct {
+		Executables map[string]string `json:"executables"`
+		Sources     map[string]any    `json:"sources"`
+	}
+	if err := json.Unmarshal(m.Inputs, &in); err != nil {
+		f.t.Fatal(err)
+	}
+	for _, k := range []string{"agent_install", "lead_skills", "git_identity_dir", "qargi_install", "assignment_dir", "projection_dir"} {
+		mkdirs(f.t, f.root, hostJoin(f.root, in.Sources[k].(string)))
+	}
+	f.settings = hostJoin(f.root, in.Sources["managed_settings"].(string))
+	mkdirs(f.t, f.root, filepath.Dir(f.settings))
+	f.writeFile(f.settings, testSettingsBytes, 0o644)
+	instr := hostJoin(f.root, in.Sources["instruction_file"].(string))
+	mkdirs(f.t, f.root, filepath.Dir(instr))
+	f.writeFile(instr, []byte("obvious test bytes: the instructions\n"), 0o644)
+	for _, k := range []string{"pasta", "bwrap"} {
+		p := hostJoin(f.root, in.Executables[k])
+		mkdirs(f.t, f.root, filepath.Dir(p))
+		f.writeFile(p, []byte("obvious test bytes: "+k+"\n"), 0o755)
+	}
+	f.agent = hostJoin(f.root, m.Agent.HostPath)
+	mkdirs(f.t, f.root, filepath.Dir(f.agent))
+	f.writeFile(f.agent, testAgentBytes, 0o755)
 }
 
 // installActivation replaces the installed record with a built one and returns
@@ -542,6 +753,17 @@ func mkdirs(t *testing.T, root, dir string) {
 	}
 }
 
+// mkdirMode makes the folder dir with exactly mode, whatever the umask.
+func mkdirMode(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // lineArgs is the command line of the fixture's launch folder.
 func (f *mfix) lineArgs() []string { return []string{managedFlag, launchDirFlag, f.dir} }
 
@@ -647,4 +869,38 @@ func (f *mfix) installPhase(phase int) {
 	st := *f.act
 	st.Verified = &v
 	f.act = &st
+}
+
+// reseal installs the activation record of the spec and seals the launch
+// record again with its digest, so that the launch still binds to it.
+func (f *mfix) reseal(s actSpec) {
+	f.t.Helper()
+	digest := f.installActivation(s)
+	f.line = f.seal(func(r *launchrec.Record) { r.ActivationDigest = digest }, testHomeKey())
+	f.writeRecord(f.line)
+}
+
+// coordinator replaces the launch with a coordinator's of the same project,
+// demo/coord/f1 under the fixture's lead launch, sealed and in its own launch
+// folder, whose state folder is moved with it. It returns the command line.
+func (f *mfix) coordinator() []string {
+	f.t.Helper()
+	mut := func(r *launchrec.Record) {
+		r.Role, r.Decision = "demo/coord/f1", nil
+		r.Parent = &launchrec.Parent{RoleEpoch: f.base.RoleEpoch, LaunchIntent: f.base.LaunchIntent}
+		r.LaunchIntent = hexOf('c', 32)
+	}
+	rec := f.base
+	mut(&rec)
+	unit, err := launchrec.DeriveUnit(rec)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	other := f.launchDir(f.inst16, strings.TrimSuffix(unit.Name, holderUnitSuffix))
+	if err := os.Rename(f.dir, other); err != nil {
+		f.t.Fatal(err)
+	}
+	f.dir, f.stateDir = other, filepath.Join(other, stateFolderName)
+	f.writeRecord(f.seal(mut, testHomeKey()))
+	return f.lineArgs()
 }

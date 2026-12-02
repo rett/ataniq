@@ -1,0 +1,47 @@
+# A sample projects file of the root launcher (lay.LauncherProjects), shared by
+# the launcher's parser and the holder's reader so that the two stay in step:
+# internal/launcher/projects_golden_linux_test.go and
+# cmd/ataniq-holder/managed_projects_linux_test.go read it. Every value is a
+# sample. @HOLDER@ and @WORKLOAD@ stand for the layout's two account prefixes,
+# which each test substitutes, so the file holds under every layout.
+#
+# A line "#= PROJECT HOLDERUSER HUID HGID WORKLOADUSER WUID WGID WORKSPACE" is
+# the entry both parsers must give for a project of the file. A line "#! LINE"
+# holds one project line that both parsers must refuse when it is the only
+# line of a file. Both kinds are comments to the parsers.
+
+project=demo holder=@HOLDER@01:4101:4101 workload=@WORKLOAD@01:4201:4201 workspace=/srv/demo/ws memory=1073741824 swap=0 tasks=512
+project=other holder=@HOLDER@02:4102:4112 workload=@WORKLOAD@02:4202:4212 workspace=/srv/other/ws memory=2147483648 swap=268435456 tasks=1024
+
+# a comment between the projects
+project=third-1 holder=@HOLDER@99:70001:70002 workload=@WORKLOAD@99:70003:70004 workspace=/srv/third/work/space memory=268435456 swap=0 tasks=16
+
+#= demo @HOLDER@01 4101 4101 @WORKLOAD@01 4201 4201 /srv/demo/ws
+#= other @HOLDER@02 4102 4112 @WORKLOAD@02 4202 4212 /srv/other/ws
+#= third-1 @HOLDER@99 70001 70002 @WORKLOAD@99 70003 70004 /srv/third/work/space
+
+#! project=bad holder=@HOLDER@03:4103:4103 workspace=/srv/bad/ws workload=@WORKLOAD@03:4203:4203 memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512 extra=1
+#! project=bad holder=@HOLDER@03:0:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:61184:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:65519 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:04103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:2147483648:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@WORKLOAD@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=sample03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@00:4103:4103 workload=@WORKLOAD@00:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@3:4103:4103 workload=@WORKLOAD@3:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4103:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4103 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@04:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/ memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/../ws memory=1073741824 swap=0 tasks=512
+#! project=Bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=01073741824 swap=0 tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap= tasks=512
+#! project=bad holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0x0 tasks=512
+#! project=bad  holder=@HOLDER@03:4103:4103 workload=@WORKLOAD@03:4203:4203 workspace=/srv/bad/ws memory=1073741824 swap=0 tasks=512
