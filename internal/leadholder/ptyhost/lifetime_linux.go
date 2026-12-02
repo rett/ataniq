@@ -50,8 +50,12 @@ func (h *Host) hasExited() bool {
 }
 
 // TreeMethod names the method TreeGone uses: "cgroup" when the process runs
-// in a control group of its own, else "session", the weaker fallback.
+// in a control group of its own, else "session", the weaker fallback; an
+// adopted host (see Adopt) has none, and answers TreeMethodNone.
 func (h *Host) TreeMethod() string {
+	if h.adopted {
+		return TreeMethodNone
+	}
 	if h.cgroupProcs != "" {
 		return "cgroup"
 	}
@@ -70,7 +74,13 @@ func (h *Host) TreeMethod() string {
 // empty (Close came first, or the wait for the child failed), the session id
 // is no longer reserved, and neither method proves the tree gone any more:
 // with the cgroup method too, because it needs the session scan.
+//
+// An adopted host (see Adopt) proves nothing: it answers false with
+// AdoptedTreeProof, before and after its end.
 func (h *Host) TreeGone() (gone bool, proof string) {
+	if h.adopted {
+		return false, AdoptedTreeProof
+	}
 	if !h.hasExited() {
 		return false, h.TreeMethod() + ": the direct child has not exited"
 	}
@@ -184,7 +194,14 @@ func (h *Host) sessionGone() (bool, string) {
 // group or session id only while the direct child's
 // zombie still reserves that id, and session members through a pidfd after
 // their session id was read again. It may be called again and concurrently.
+//
+// On an adopted host (see Adopt) Stop signals nothing and ignores grace: it
+// only ends the host, with ErrEndedByCaller, and returns at once.
 func (h *Host) Stop(grace time.Duration) {
+	if h.adopted {
+		h.endAdopted(ErrEndedByCaller)
+		return
+	}
 	h.signalGroup(syscall.SIGTERM)
 	h.signalCgroup(syscall.SIGTERM)
 	if h.waitGone(grace) {
@@ -252,7 +269,14 @@ func (h *Host) waitGone(d time.Duration) bool {
 // the leader cannot be reaped between the check and the signal. After the reap
 // the id is not reserved and nothing is signalled by it: by then the session
 // was proven empty, or the host was closed and has given up acting on it.
+//
+// An adopted host has no child, its pid is 0, and kill with -0 is kill with 0:
+// the caller's own process group. So nothing is signalled for an adopted host
+// or for a pid that is not a process id.
 func (h *Host) signalGroup(sig syscall.Signal) {
+	if h.adopted || h.pid <= 0 {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.reaped {
