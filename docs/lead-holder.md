@@ -429,25 +429,25 @@ faults reports the first.
   and group, of mode 0700, and empty: anything planted in it is a refusal,
   not an input.
 
-No build starts a managed lead yet: there is no release path (no release
-descriptor, no signed go, no per-launch secret delivered to a holder). So when
-every check has passed the managed mode ends in a refusal in every build,
-`managed-not-ready`, exit 2, after one line on stderr that names the launch the
-record serves (its role, role epoch and the first 6 hex digits of its intent,
-nothing secret), now after these reads too. It takes no role lock, writes no state file or event
-log, makes no socket, opens no session, runs no sandbox start sequence and
-starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
-it reads anything (`managed-tag`).
+No release build starts a managed lead yet: there is no release path (no
+release descriptor, no signed go). So when every check has passed the managed
+mode of the untagged build ends in a refusal, `managed-not-ready`, exit 2,
+after one line on stderr that names the launch the record serves (its role,
+role epoch and the first 6 hex digits of its intent, nothing secret). It takes
+no role lock, writes no state file or event log, makes no socket, opens no
+session, runs no sandbox start sequence and starts nothing. A build with the
+`ataniq_canary` tag refuses `--managed` before it reads anything
+(`managed-tag`). Only the dev launch build goes on (below).
 
-What comes after `managed-not-ready` is built, and no build reaches it until a
-release exists: the handoff of the per-launch secret and the terminal on the
+What comes after `managed-not-ready` is built, and only the dev launch build
+reaches it: the handoff of the per-launch secret and the terminal on the
 launcher's carrier (after a ptrace floor of 2 or more is read, `launch-handoff`
 otherwise), the state file and event log in `state/`, the session over the
 handed terminal, the attach and control service that requires the daemon's
 proof under that secret, and `start.sock` in the hook folder, which accepts
 nothing before the daemon is proven. A failure there is `managed-setup`, and a
 start the sequence refused ends as `start-refused` with its reason. Not in this
-version: the release descriptor and the go, and a dev-local release.
+version: the release descriptor and the go.
 
 ### In a dev launch build
 
@@ -458,6 +458,20 @@ with one more line, a host that carries a production marker or an executable
 outside the dev folder or not named as the holder (`--version` is exempt from
 the folder rule only). A release build has no such check and writes no such
 line.
+
+That build also fills the release seam with a dev-local release, so
+`--managed` goes on past the checks to the handoff, the setup and the managed
+half of the start sequence. The release needs, in this order: the judgement
+(every result required, a not-checked assertion 10 excused and nothing else),
+the holder's written `judged` answer, `start.sock` gone, no production marker
+on the host, and the dev waiver read again (its digest the launch's, a phase
+that allows a start, `g12-go` and, for an excused assertion 10,
+`assertion-10` still listed; an expired waiver, the sunset, another machine
+or other pins refuse). It then writes the event line `dev-local-release`
+(reason `dev-launch-waiver`, the waiver's digest) first and releases only when
+it was written. A refusal names the check and never a value. The daemon's
+proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
+agreement opens it in every build. The release build has none of this.
 
 ## Input rules
 

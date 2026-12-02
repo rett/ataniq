@@ -7,12 +7,14 @@ package main
 // case of buildSpec in internal/launcher/spec.go). The launch it serves comes
 // from the root-written record in DIR, never from a flag.
 //
-// No build starts a managed lead yet: there is no release path (no release
+// No release build starts a managed lead: there is no release path (no release
 // descriptor, no signed go). So the managed mode reads and checks, and then
-// ends in a refusal, managed-not-ready, exit 2, in every build. Up to that
+// ends in a refusal, managed-not-ready, exit 2, in the untagged build. Up to that
 // refusal it takes no role lock, writes no state file or event log, makes no
 // socket, opens no session, sends nothing to the launcher, runs no sandbox
-// start sequence and executes nothing.
+// start sequence and executes nothing. The canary build refuses the line
+// before it reads anything (managed-tag); the dev launch build fills the
+// release seam in devlaunch_linux.go and goes on past step 13.
 //
 // The steps, in this order, the first fault being the one reported:
 //
@@ -47,12 +49,12 @@ package main
 //  12. The state folder in the launch folder: the holder's own, mode 0700,
 //      empty (state-folder).
 //
-//  13. The release seam, the package variable managedRelease: no file of this
-//      command assigns it, so it is nil in every build, and every build ends
+//  13. The release seam, the package variable managedRelease: no file of the
+//      untagged or canary build assigns it, so it is nil there and the run ends
 //      here in managed-not-ready, before a ready message or a socket.
 //
-// A build that fills the seam goes on (managed_handoff_linux.go and
-// managed_serve_linux.go):
+// The dev launch build, which fills the seam in devlaunch_linux.go, goes on
+// (managed_handoff_linux.go and managed_serve_linux.go):
 //
 //  14. The handoff: the ptrace floor, the ready message and the per-launch
 //      secret and terminal on the launcher's carrier (launch-handoff).
@@ -180,7 +182,7 @@ const (
 	codeStartRefused = "start-refused"
 )
 
-// managedNotReadyText is the reason of the refusal every build ends in. It is
+// managedNotReadyText is the reason of the refusal of an empty seam. It is
 // one constant so that the dev-local release and the release row find one place
 // to change.
 const managedNotReadyText = "this build does not start managed leads yet; nothing was started"
@@ -223,8 +225,8 @@ type managedDeps struct {
 	// rule; nil is sandboxstart.NewHolderHost.
 	host func(managedprovision.Rule) sandboxstart.HolderHost
 
-	// The seams after the release seam (managed_serve_linux.go), which no
-	// build reaches until a build fills managedRelease. listen binds
+	// The seams after the release seam (managed_serve_linux.go), which only
+	// the dev launch build reaches (devlaunch_linux.go). listen binds
 	// start.sock; nil is hookport.ListenManaged. peers reads a start.sock
 	// peer's credentials; nil is the kernel. filter installs the holder's
 	// filter; nil is hookport.InstallFilter. newServer makes the attach and
@@ -414,7 +416,7 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 	if bad := checkStateFolder(d.managed.root, lay, place); bad != nil {
 		return bad.say(out)
 	}
-	// Every check passed. The release seam is empty in every build: nothing
+	// Every check passed. The seam is empty but in the dev launch build: nothing
 	// has been sent to the launcher and no socket exists.
 	if managedRelease == nil {
 		return notReady(rec).say(out)
@@ -429,7 +431,7 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 	}, h, d, out)
 }
 
-// notReady is the refusal every build ends in: the launch in the record's
+// notReady is the refusal of an empty seam: the launch in the record's
 // own words, and the not-ready text.
 func notReady(rec launchrec.Verified) *managedFault {
 	intent := rec.LaunchIntent

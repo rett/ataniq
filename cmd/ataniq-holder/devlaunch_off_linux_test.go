@@ -12,6 +12,14 @@ import (
 // TestNoDevChecksInRelease holds the build without the dev launch tag, the
 // release among them: it has none of the dev launch build's checks.
 func TestNoDevChecksInRelease(t *testing.T) {
+	// No file of this build fills a seam of the release: the package values,
+	// read before any fixture empties them, are nil.
+	release, proof := managedRelease, proofOpensStart
+	t.Run("SeamsAreEmpty", func(t *testing.T) {
+		if release != nil || proof != nil {
+			t.Errorf("the release seam is set %v, the open rule is set %v", release != nil, proof != nil)
+		}
+	})
 	// devStart writes nothing and reads nothing: over a root that does not
 	// exist it returns nil for every line, and entry passes --version to run
 	// with no word on its diagnostics.

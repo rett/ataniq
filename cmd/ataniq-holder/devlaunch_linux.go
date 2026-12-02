@@ -5,9 +5,10 @@ package main
 // This file is the dev launch build's own part of the holder, never the
 // untagged build's: the start check (devStart), and the dev-local release and
 // the dev open rule of start.sock (devManagedRelease and devProofOpens), the
-// values of the two seams of managed_serve_linux.go in this build. Nothing
-// assigns those seams yet. The release is deleted with the G-12 rows (dev 3.2,
-// 6.2), once the signed go releases a managed start.
+// values of the two seams of managed_serve_linux.go in this build, which init
+// fills: the one assignment of either seam in the command. The release is
+// deleted with the G-12 rows (dev 3.2, 6.2), once the signed go releases a
+// managed start.
 
 import (
 	"context"
@@ -81,6 +82,15 @@ func devCheck(hostRoot, op string) error {
 		return &hostlayout.Refusal{Code: hostlayout.CodeOutsideTrustRoot, Marker: "own-path", Detail: "not the holder executable"}
 	}
 	return nil
+}
+
+// init composes the dev launch build's managed start: the dev-local release
+// and the dev open rule of start.sock fill the two seams, so that runManaged
+// goes on past its step 13 in this build. The untagged and canary builds fill
+// neither.
+func init() {
+	managedRelease = devManagedRelease
+	proofOpensStart = devProofOpens
 }
 
 // The checks of the dev waiver this file reads, as the dev profile lists them

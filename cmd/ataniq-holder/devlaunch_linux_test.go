@@ -22,6 +22,8 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 )
 
@@ -387,6 +389,9 @@ func (r *devRig) release(req sandboxstart.ReleaseRequest) error {
 
 // TestDevHolder holds the dev launch build's release seam and open rule.
 func TestDevHolder(t *testing.T) {
+	// The build's own values of the seams, before any fixture empties them
+	// for its test.
+	buildRelease, buildProof := managedRelease, proofOpensStart
 	ok, excused := devRequest(assert.StatusOK, ""), devRequest(assert.StatusNotChecked, sandboxstart.DevWaiverText)
 	t.Run("ReleaseAfterEveryCheck", func(t *testing.T) {
 		for name, req := range map[string]sandboxstart.ReleaseRequest{
@@ -720,6 +725,54 @@ func TestDevHolder(t *testing.T) {
 		}
 		for _, p := range checkRepoDeps(deps, allowed) {
 			t.Error(p)
+		}
+	})
+	t.Run("SeamsAreTheDevFills", func(t *testing.T) {
+		if reflect.ValueOf(buildRelease).Pointer() != reflect.ValueOf(devManagedRelease).Pointer() {
+			t.Error("the release seam of the dev launch build is not devManagedRelease")
+		}
+		if reflect.ValueOf(buildProof).Pointer() != reflect.ValueOf(devProofOpens).Pointer() {
+			t.Error("the open rule of the dev launch build is not devProofOpens")
+		}
+	})
+	t.Run("ServeComposesTheDevFills", func(t *testing.T) {
+		f := newMFix(t)
+		r := newSRig(t, f)
+		managedRelease, proofOpensStart = devManagedRelease, devProofOpens
+		var given *devRelease
+		r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			given, _ = cfg.Release.(*devRelease)
+			return refuseStart(cfg, wire.StartGateSilent)
+		}
+		r.serving()
+		// The fixture's waiver lists pk4-client: the daemon's proof alone
+		// opens start.sock.
+		r.open(serve.ProvenProof)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		if r.called("RunHolder") != 1 {
+			t.Fatalf("RunHolder was called %d times", r.called("RunHolder"))
+		}
+		if given == nil || given.act.Digest != f.digest || given.rec.ActivationDigest != f.digest || given.log == nil ||
+			given.load == nil || given.judged == nil || given.hostRoot != f.root || given.recheck != devJudgedRecheck {
+			t.Errorf("RunHolder was given the release %+v", given)
+		}
+	})
+	t.Run("DevBuildGoesPastTheSeam", func(t *testing.T) {
+		if buildRelease == nil {
+			t.Fatal("the dev launch build fills no release seam")
+		}
+		f := newMFix(t)
+		r := newSRig(t, f)
+		managedRelease, proofOpensStart = buildRelease, buildProof
+		tw := f.tweak
+		f.tweak = func(d *deps) { tw(d); d.managed.handoffWait = 20 * time.Millisecond }
+		r.begin()
+		// The ready on the carrier is the run past the seam; the test waits on
+		// run's return, not on a clock.
+		r.carrier.awaitReady()
+		r.endedWith(exitRefuse, codeLaunchHandoff, "no well-formed handoff")
+		if r.carrier.taken != 1 || strings.Contains(r.stderr(), codeNotReady) {
+			t.Errorf("the carrier was taken %d times; stderr %q", r.carrier.taken, r.stderr())
 		}
 	})
 }
