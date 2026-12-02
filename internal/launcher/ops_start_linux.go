@@ -80,7 +80,9 @@ type exeUse struct {
 // with the activation record's builds (N6 3.3): the peer daemon's first (through
 // the peer's pidfd), then each executable that names a build, so every refusal
 // of the rows before keeps its code. A swap of a file between its hash and the
-// manager's exec needs root, which is inside the trust boundary.
+// manager's exec needs root, which is inside the trust boundary. Its last check
+// reads the kernel's ptrace floor (N7 5.3), once: at start-holder before any
+// name is consumed, at start-workload before the start is sent.
 func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
 	proj, ref := rc.project(v.Role)
 	if ref != nil {
@@ -119,7 +121,40 @@ func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ..
 			return nil, buildsRefusal(err)
 		}
 	}
+	if ref := rc.ptraceFloor(); ref != nil {
+		return nil, ref
+	}
 	return proj, nil
+}
+
+// ptraceFloor refuses a start when kernel.yama.ptrace_scope is below 2, or
+// cannot be read: the secret goes to a holder only while no sibling of its
+// user can attach to it (N7 5.3, C3). The detail says which, never the bytes.
+func (rc *reqCtx) ptraceFloor() *Refusal {
+	if rc.cfg.PtraceScope == nil {
+		return refuse(brokerwire.CodePtraceScope, "the kernel's ptrace floor cannot be read")
+	}
+	b, err := rc.cfg.PtraceScope()
+	level, ok := parsePtraceScope(b)
+	switch {
+	case err != nil || !ok:
+		return refuse(brokerwire.CodePtraceScope, "the kernel's ptrace floor cannot be read")
+	case level < 2:
+		return refuse(brokerwire.CodePtraceScope, "the kernel's ptrace floor is below 2")
+	}
+	return nil
+}
+
+// parsePtraceScope reads the floor as one ASCII digit 0 to 3, optionally
+// followed by one LF, and nothing else.
+func parsePtraceScope(b []byte) (int, bool) {
+	if len(b) == 2 && b[1] == '\n' {
+		b = b[:1]
+	}
+	if len(b) != 1 || b[0] < '0' || b[0] > '3' {
+		return 0, false
+	}
+	return int(b[0] - '0'), true
 }
 
 // readyWait bounds the wait of a start-holder's continuation for the holder's
@@ -212,7 +247,7 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	if ref != nil {
 		return nil, ref, nil
 	}
-	// 3. Root's policy.
+	// 3. Root's policy, the ptrace floor last.
 	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
 	if ref != nil {
 		return nil, ref, nil

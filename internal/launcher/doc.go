@@ -33,7 +33,10 @@
 // The operations are those of N2 section 3.1. A start passes, in this order,
 // the peer check (UID and control group against the instance file, before a
 // byte is read), launchrec.VerifyForStart against an Expect made from the
-// instance file and the clock, the activation record, root's policy, the
+// instance file and the clock, the activation record, root's policy (whose
+// last check is the kernel's ptrace floor: kernel.yama.ptrace_scope below 2, or
+// unreadable, refuses the start with ptrace-scope, at start-holder before any
+// name is consumed and at start-workload before the start is sent), the
 // consumed-name index, the runtime folders, and only then the durable
 // consumed record, the go-file and the one start call. A stop runs
 // launchrec.VerifyForStop (no expiry, no decision) and acts only on the two

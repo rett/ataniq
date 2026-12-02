@@ -171,6 +171,10 @@ const (
 	// group and could not be sent to others (leadunit.ErrPartialSignal). The
 	// signal is out: the daemon must not send it again on its next poll.
 	CodePartialSignal = "partial-signal"
+	// CodePtraceScope: the kernel's ptrace floor (kernel.yama.ptrace_scope)
+	// is below 2 or cannot be read. At start-holder no name was consumed; at
+	// start-workload no start was sent.
+	CodePtraceScope = "ptrace-scope"
 )
 
 // Codes returns the refusal codes, in the order of the list above.
@@ -184,7 +188,7 @@ func Codes() []string {
 		CodeOpenPredecessor, CodeParentNotLive, CodeNotNewest, CodeWorkloadSent, CodeHolderNotLive,
 		CodeGoFilePresent, CodeFolderExists, CodePtyLost, CodeRecordRollback, CodeNotConsumed, CodeNotSent,
 		CodeNotObserved, CodeInvocationChanged, CodeUnbound, CodeNotLoaded, CodeStillOpen, CodeUnavailable,
-		CodeStartLost, CodePartialSignal,
+		CodeStartLost, CodePartialSignal, CodePtraceScope,
 	}
 }
 

@@ -84,6 +84,41 @@ func PeerExecutable(p peercred.Peer) (*os.File, error) {
 	return f, nil
 }
 
+// ptraceScopePath is the kernel's ptrace floor. It is a kernel interface, not
+// a layout path, so it is read directly, as /proc/PID/exe is.
+const ptraceScopePath = "/proc/sys/kernel/yama/ptrace_scope"
+
+// maxPtraceScope is the most bytes ReadPtraceScope reads.
+const maxPtraceScope = 16
+
+// ReadPtraceScope reads the bytes of kernel.yama.ptrace_scope: it opens the
+// file read-only without following a link and reads at most 16 bytes. A kernel
+// without Yama has no such file, which is an error. It is the production
+// [Config.PtraceScope].
+func ReadPtraceScope() ([]byte, error) {
+	fd, err := unix.Open(ptraceScopePath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("launcher: the ptrace floor: %w", err)
+	}
+	defer unix.Close(fd)
+	buf := make([]byte, maxPtraceScope)
+	n := 0
+	for n < len(buf) {
+		m, err := unix.Read(fd, buf[n:])
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("launcher: the ptrace floor: %w", err)
+		}
+		if m == 0 {
+			break
+		}
+		n += m
+	}
+	return buf[:n], nil
+}
+
 // chownFile is the production [Config.Chown].
 func chownFile(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 

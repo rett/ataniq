@@ -612,6 +612,12 @@ func init() {
 			line, _ := testRecord(t, recOpts{})
 			check(t, rg, "an unknown project", good(t, line), brokerwire.CodeUnknownProject)
 		})
+		t.Run("the floor", func(t *testing.T) {
+			rg := newRig(t)
+			rg.ptrace = func() ([]byte, error) { return []byte("1\n"), nil }
+			line, _ := testRecord(t, recOpts{})
+			check(t, rg, "the floor", good(t, line), brokerwire.CodePtraceScope)
+		})
 		t.Run("folder exists", func(t *testing.T) {
 			rg := newRig(t)
 			line, rec := testRecord(t, recOpts{})

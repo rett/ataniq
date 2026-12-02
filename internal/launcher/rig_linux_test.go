@@ -141,6 +141,8 @@ type rig struct {
 	actSpec actSpec
 	// failRemove is the go-file store's failRemove (see goStore).
 	failRemove func(name string) error
+	// ptrace is what Config.PtraceScope returns; "2\n" by default.
+	ptrace func() ([]byte, error)
 	// holders are the fake holders of the starts, and play what the next one
 	// does (nil: it says it is ready and reads the handoff).
 	holders []*fakeHolder
@@ -179,6 +181,13 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		defer rg.mu.Unlock()
 		rg.chowns = append(rg.chowns, chownCall{name: f.Name(), uid: uid, gid: gid})
 		return nil
+	}
+	rg.ptrace = func() ([]byte, error) { return []byte("2\n"), nil }
+	rg.cfg.PtraceScope = func() ([]byte, error) {
+		rg.mu.Lock()
+		f := rg.ptrace
+		rg.mu.Unlock()
+		return f()
 	}
 	rg.units.holder = rg.fakeHolderStart
 	t.Cleanup(rg.waitHolders)

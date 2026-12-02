@@ -53,6 +53,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Chown == nil {
 		cfg.Chown = chownFile
 	}
+	if cfg.PtraceScope == nil {
+		cfg.PtraceScope = ReadPtraceScope
+	}
 	if _, err := loadTrust(cfg.Root, cfg.Layout); err != nil {
 		return nil, err
 	}
