@@ -264,7 +264,14 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartRequest) (*brokerwire.OK, *Re
 	if err := fchmod(slave, ptySlaveMode); err != nil {
 		return nil, rc.abortStart(v, folders, master, slave, false, "the pseudo-terminal cannot be given its mode")
 	}
+	// The holder's PTY host polls the master: it is handed non-blocking,
+	// through a duplicate whose mode no later Fd call changes.
+	hand, err := handoff(master, true)
+	if err != nil {
+		return nil, rc.abortStart(v, folders, master, slave, false, "the pseudo-terminal cannot be handed over")
+	}
 	if err := s.cfg.GoFiles.Place(v.HolderUnit); err != nil {
+		hand.Close()
 		if errors.Is(err, ErrGoFilePresent) {
 			return nil, rc.abortStart(v, folders, master, slave, false, "the holder's go-file exists")
 		}
@@ -273,10 +280,12 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartRequest) (*brokerwire.OK, *Re
 
 	// 9. The send, then the one start.
 	if err := s.store.appendRec(&sendRec{Name: v.HolderUnit}, true); err != nil {
+		hand.Close()
 		return nil, rc.abortStart(v, folders, master, slave, true, "the consumed record cannot be written")
 	}
-	spec.Stdio = &leadunit.Stdio{Input: master}
+	spec.Stdio = &leadunit.Stdio{Input: hand}
 	state, startErr := s.cfg.Units.Start(rc.ctx, spec)
+	hand.Close()
 	master.Close()
 
 	// 10. What came of it.

@@ -42,6 +42,15 @@
 // nothing. The drop-in allow-list is empty, so any drop-in makes a unit
 // unbound.
 //
+// The pseudo-terminal of a launch is opened at start-holder: the launcher
+// gives the slave to the workload's user and keeps it until start-workload,
+// and hands the master to the holder's unit. It hands the master non-blocking
+// and the slave blocking, each through a duplicate it wraps after setting the
+// mode, so that no Fd call, which os/exec makes for every file it hands down,
+// changes it. What the system manager does to the mode of a standard input
+// descriptor is still to verify (devlaunch-unit-proof), so the holder must
+// not rely on the mode it inherits.
+//
 // # The activation check
 //
 // A start is opened only by the owner-signed managed activation record (N6
