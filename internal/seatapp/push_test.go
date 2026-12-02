@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -787,20 +788,62 @@ func codeOnly(js string) string {
 	return strings.Join(out, "\n")
 }
 
+// swBannedWords are the words the service worker's script never holds,
+// whatever the case, in code, strings or comments. "claim" is the only one
+// with an exception: the witness table (witnessTable) may hold it.
+var swBannedWords = []string{
+	"fetch", "caches", "cache", "importScripts", "actions", "action", "skipWaiting", "claim", "localStorage", "sessionStorage",
+	"indexedDB", "XMLHttpRequest", "WebSocket", "sendBeacon", "eval(", "Function(", "innerHTML", "postMessage", "BroadcastChannel",
+	"sync", "url", "href", "icon", "badge", "image", "vibrate", "silent", "requireInteraction", "timestamp", "dir", "lang",
+}
+
+// witnessTable is the exact text of the witness's table in the script: each
+// kind and its text, from witnessTexts, in a fixed layout.
+func witnessTable() string {
+	var rows []string
+	for _, kt := range witnessTexts {
+		rows = append(rows, "  ["+strconv.Quote(kt[0])+", "+strconv.Quote(kt[1])+"]")
+	}
+	return "var WITNESS_TEXTS = [\n" + strings.Join(rows, ",\n") + "\n];"
+}
+
+// swBanned returns what the ban list finds in a script, each by its word. A
+// word is looked for in the whole script, lowercased; "claim" is looked for
+// in the script with the witness table cut out, so that it may appear only
+// inside the five rows of that one table, in code, strings or comments. A
+// script that does not hold the table exactly once is reported as "witness
+// table", and nothing is cut out of it.
+func swBanned(js string) []string {
+	var found []string
+	table := witnessTable()
+	rest := js
+	tableOK := strings.Count(js, table) == 1
+	if tableOK {
+		rest = strings.Replace(js, table, "", 1)
+	}
+	for _, bad := range swBannedWords {
+		where := js
+		if bad == "claim" {
+			where = rest
+		}
+		if strings.Contains(strings.ToLower(where), strings.ToLower(bad)) {
+			found = append(found, bad)
+		}
+	}
+	if !tableOK {
+		found = append(found, "witness table")
+	}
+	return found
+}
+
 // TestSeatServiceWorkerHoldsNothingItShouldNot: no request handler, no
 // store, no other script, no buttons, no data, and no address but the card
 // list's.
 func TestSeatServiceWorkerHoldsNothingItShouldNot(t *testing.T) {
 	js := swText(t)
 	code := codeOnly(js)
-	for _, bad := range []string{
-		"fetch", "caches", "cache", "importScripts", "actions", "action", "skipWaiting", "clients.claim", ".claim(", "localStorage", "sessionStorage",
-		"indexedDB", "XMLHttpRequest", "WebSocket", "sendBeacon", "eval(", "Function(", "innerHTML", "postMessage", "BroadcastChannel",
-		"sync", "url", "href", "icon", "badge", "image", "vibrate", "silent", "requireInteraction", "timestamp", "dir", "lang",
-	} {
-		if strings.Contains(strings.ToLower(js), strings.ToLower(bad)) {
-			t.Errorf("sw.js holds %q", bad)
-		}
+	for _, bad := range swBanned(js) {
+		t.Errorf("sw.js holds %q", bad)
 	}
 	if strings.Contains(code, "https:") || strings.Contains(code, "http:") || externalRe.MatchString(js) {
 		t.Error("sw.js holds an external address")
@@ -836,6 +879,37 @@ func TestSeatServiceWorkerHoldsNothingItShouldNot(t *testing.T) {
 	if mentionsDeciding(js) {
 		t.Error("sw.js mentions deciding")
 	}
+}
+
+// TestSeatServiceWorkerBanCatchesClaim: the ban on claim finds each spelling
+// of it outside the witness table, a changed table, and nothing in the real
+// script.
+func TestSeatServiceWorkerBanCatchesClaim(t *testing.T) {
+	js := swText(t)
+	const first = "\"use strict\";\n"
+	if strings.Count(js, first) != 1 {
+		t.Fatal("sw.js has no single \"use strict\"; line")
+	}
+	with := func(line string) string { return strings.Replace(js, first, first+line+"\n", 1) }
+	want := func(t *testing.T, script string, words ...string) {
+		t.Helper()
+		if got := swBanned(script); !reflect.DeepEqual(got, words) {
+			t.Errorf("the ban found %q, want %q", got, words)
+		}
+	}
+	t.Run("SpacedMember", func(t *testing.T) { want(t, with("self.clients. claim();"), "claim") })
+	t.Run("SpacedCall", func(t *testing.T) { want(t, with("self.clients .claim ();"), "claim") })
+	t.Run("UpperCase", func(t *testing.T) { want(t, with("self.clients.Claim();"), "claim") })
+	t.Run("Comment", func(t *testing.T) { want(t, with("// claim the open pages"), "claim") })
+	t.Run("KindOutsideTheTable", func(t *testing.T) { want(t, with(`var K = "reclaim";`), "claim") })
+	t.Run("TableChanged", func(t *testing.T) {
+		const hold = `"An ownership change waits for your acknowledgement at the authority host"`
+		if strings.Count(js, hold) != 1 {
+			t.Fatal("sw.js does not hold the text of hold once")
+		}
+		want(t, strings.Replace(js, hold, `"Claim waits"`, 1), "claim", "witness table")
+	})
+	t.Run("RealWorkerClean", func(t *testing.T) { want(t, js) })
 }
 
 // TestSeatServiceWorkerReadsOnlyN: the members of the payload it reads are
