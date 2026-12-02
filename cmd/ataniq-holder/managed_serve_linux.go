@@ -280,6 +280,13 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	case <-sess.Done():
 		return fault(codeStartRefused, "stopped: the terminal ended before the start; nothing was started").say(out)
 	case <-serveEnded:
+		// The service also ends when the session does, after its Done has
+		// closed, so both may be ready here: the terminal's end wins.
+		select {
+		case <-sess.Done():
+			return fault(codeStartRefused, "stopped: the terminal ended before the start; nothing was started").say(out)
+		default:
+		}
 		return fault(codeStartRefused, "stopped: the service ended before the start; nothing was started").say(out)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

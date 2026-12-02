@@ -1450,6 +1450,38 @@ func managedServeCases(t *testing.T) {
 		r.endedWith(exitOK, "", "")
 	})
 
+	// The same tie before the start: the terminal ends after the session
+	// started and before the open select (here in the filter, the last step
+	// before the service serves), so the service, which ends with the
+	// session, and the session may both be done there. The end is the
+	// terminal's. Without a seam the case cannot make both ready at the
+	// select every time, so it guards the fix and proves the tie only by
+	// chance.
+	t.Run("OpenTerminalEndIsNotServiceEnded", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		r := newSRig(t, f)
+		r.serveEndsWithSession = true
+		tw := f.tweak
+		f.tweak = func(d *deps) {
+			tw(d)
+			d.managed.filter = func() error {
+				r.note("filter")
+				r.slave.Close()
+				<-r.config().Session.Done()
+				return nil
+			}
+		}
+		r.begin()
+		r.handoff()
+		r.endedWith(exitRefuse, codeStartRefused, "the terminal ended before the start")
+		if r.called("RunHolder") != 0 {
+			t.Errorf("RunHolder was called %d times", r.called("RunHolder"))
+		}
+	})
+
 	// A released start whose service ends by itself is a refusal, never 0,
 	// and the holder still closes the starter's connection and the session.
 	t.Run("ReleasedServiceEndIsRefused", func(t *testing.T) {
