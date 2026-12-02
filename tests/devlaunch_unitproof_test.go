@@ -271,6 +271,7 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"UnitNamesOwnPrefix", devLaunchUnitProofUnitNames},
 		{"NeverTouchesOtherUnits", devLaunchUnitProofNeverTouches},
 		{"SelfTestNamesItsCases", devLaunchUnitProofSelfTestNamesIt},
+		{"AgentRule", devLaunchUnitProofAgentRule},
 		{"NoPrivateNames", devLaunchUnitProofNoPrivateNames},
 		{"ArgumentsCheckedFirst", devLaunchUnitProofArgumentsFirst},
 		{"MarkersFromHostlayout", devLaunchUnitProofMarkers},
@@ -1665,5 +1666,49 @@ func devLaunchUnitProofChain(t *testing.T) {
 	}
 	if !found {
 		t.Error("--dry prints no start call of the rehearsal's starter")
+	}
+}
+
+// --- the agent rule -------------------------------------------------------------
+
+// In each instruction file exactly one line names the script and says who runs
+// what; the line names no other kit's script.
+func devLaunchUnitProofAgentRule(t *testing.T) {
+	both := []string{
+		"`qualification/devlaunch/unitproof.sh`",
+		"its `--run` is the lead's to run, as root, on the scratch machine only, never on the authority host or the AI host",
+		"each run logged to the drafts",
+		"any other agent runs it only with `--dry` or `--self-test`",
+		"starts only its own transient units",
+		"no managed lead",
+		"`sh scripts/go-tool.sh test ./tests/ -run DevLaunchUnitProof`",
+	}
+	agentsOnly := []string{"`python3`", "pasta", "bubblewrap", "explicit owner-only inputs"}
+	others := []string{"deploy.sh", "deploy-root.sh", "prepare.sh", "agent-kit.sh", "qualify.sh", "svc-users.sh", "desk-kit.sh", "ap14-level1.sh", "install.sh", "canary-run.sh", "netcheck.sh"}
+	for _, name := range aiHostInstructionFiles() {
+		var lines []string
+		for _, l := range strings.Split(string(mustRead(t, filepath.Join(root(t), name))), "\n") {
+			if strings.Contains(l, "unitproof.sh") {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) != 1 {
+			t.Errorf("%s: %d lines name unitproof.sh, want 1", name, len(lines))
+			continue
+		}
+		want := both
+		if name == "AGENTS.md" {
+			want = append(append([]string{}, both...), agentsOnly...)
+		}
+		for _, w := range want {
+			if !strings.Contains(lines[0], w) {
+				t.Errorf("%s: the line does not say %s", name, w)
+			}
+		}
+		for _, o := range others {
+			if strings.Contains(lines[0], o) {
+				t.Errorf("%s: the line names %s", name, o)
+			}
+		}
 	}
 }
