@@ -34,13 +34,13 @@ var scratchRepoDeps = []string{
 	// The managed holder's start (N7 10.1): the start sequence's managed half
 	// and what it drives, root's inputs, the starter's frames and the hook port.
 	"ataniq/internal/managedprovision",        // the managed holder reads root's sandbox inputs of its role by the root-owned rule (managed_linux.go).
-	"ataniq/internal/leadsandbox/startwire",   // the start sequence's frames with the starter (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadsandbox/startwire",   // the start link gives the start sequence the gate's identity in the starter's frame type (managed_serve_linux.go).
 	"ataniq/internal/leadholder/sandboxstart", // the managed holder judges root's inputs and checks the sources they name (managed_linux.go).
 	"ataniq/internal/leadholder/hookport",     // the managed holder checks its workload peer by the hook port's rule (managed_linux.go).
 	"ataniq/internal/leadsandbox/profile",     // the start sequence judges root's inputs against the sandbox profile (managed_linux.go, through sandboxstart).
 	"ataniq/internal/leadsandbox/plan",        // the start sequence builds the plan it sends the starter (managed_linux.go, through sandboxstart).
 	"ataniq/internal/leadsandbox/mountpoints", // the start sequence plans the walks of the mount points (managed_linux.go, through sandboxstart).
-	"ataniq/internal/leadsandbox/assert",      // the start sequence's outside checks and the canary of assertion 3 (managed_linux.go, through sandboxstart).
+	"ataniq/internal/leadsandbox/assert",      // the start sequence's outside checks and the canary of assertion 3 (managed_serve_linux.go).
 	"ataniq/internal/leadsandbox/safefile",    // the start sequence's and root's inputs' handle-based reads (managed_linux.go, through sandboxstart and managedprovision).
 	"ataniq/internal/leadsandbox/sandboxnet",  // the start sequence's network rows of the plan (managed_linux.go, through sandboxstart).
 	"ataniq/internal/agentsession/hookwire",   // the hook port's frames, which come with the hook port the managed holder uses (managed_linux.go, through hookport).
