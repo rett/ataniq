@@ -524,3 +524,141 @@ func (d *mrDesk) window(p deskcontrol.Principal, conn deskcontrol.ConnID, ref de
 	}
 	return out.Window.Epoch
 }
+
+// ---- the composed daemon ----
+
+// mrDLog is the daemon's log.
+type mrDLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *mrDLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *mrDLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// mrRun is one composed daemon over the rig, every port a fake.
+type mrRun struct {
+	t      *testing.T
+	r      *mrRig
+	cfg    ManagedConfig
+	log    *mrDLog
+	broker *mrBroker
+	tmp    string
+
+	mu      sync.Mutex
+	traces  []string
+	steps   []Step
+	stops   []string
+	opens   int
+	m       *managedDaemon
+	ready   chan string
+	done    chan error
+	cancel  context.CancelFunc
+	onReady []func()
+}
+
+// newMRRun is the composed daemon's configuration over the rig: the launcher
+// answering, the home up with the activation valid, a desk, the admin socket,
+// the seat's pins and no roster anchor.
+func newMRRun(t *testing.T, r *mrRig) *mrRun {
+	t.Helper()
+	x := &mrRun{t: t, r: r, log: &mrDLog{}, broker: newMRBroker(), tmp: mrTemp(t), ready: make(chan string, 1), done: make(chan error, 1)}
+	pins := r.pins
+	pins.BootID = ""
+	hc := r.homeConfig()
+	hc.Gate.RequestDeadline, hc.Gate.KeepaliveTimeout = 5*time.Second, time.Minute
+	hc.Activation = homeclient.LocalActivation{State: homeclient.ActivationValid, Digest: mrHex("44556677")}
+	x.cfg = ManagedConfig{
+		Config: Config{StateDir: r.state, RuntimeDir: filepath.Join(x.tmp, "r"), Log: x.log,
+			BootID: func() (string, error) { return mrBoot, nil }, ShutdownGrace: 10 * time.Second,
+			Observe: func(s Step) { x.mu.Lock(); x.steps = append(x.steps, s); x.mu.Unlock() },
+			Ready: func(s string) {
+				x.mu.Lock()
+				for _, f := range x.onReady {
+					f()
+				}
+				x.mu.Unlock()
+				x.ready <- s
+			},
+		},
+		Instance: r.id, Pins: pins, Home: hc,
+		Launcher: client.Config{Dial: x.broker.dial, Peers: mrPeers(), Timeout: 5 * time.Second},
+		OpenRegistry: func(dir string, o leadregistry.Options, p leadregistry.HomePins) (*leadregistry.Registry, error) {
+			x.mu.Lock()
+			x.opens++
+			x.mu.Unlock()
+			return leadregistry.OpenManaged(dir, o, p)
+		},
+	}
+	x.cfg.trace = func(s string) { x.mu.Lock(); x.traces = append(x.traces, s); x.mu.Unlock() }
+	x.cfg.stopped = func(s string) { x.mu.Lock(); x.stops = append(x.stops, s); x.mu.Unlock() }
+	x.cfg.composed = func(m *managedDaemon) { x.mu.Lock(); x.m = m; x.mu.Unlock() }
+	return x
+}
+
+// launch starts the daemon (the rig's registry is closed first: the daemon
+// opens it) and returns once it is ready, or with the error it ended with.
+func (x *mrRun) launch() error {
+	x.t.Helper()
+	x.r.reg.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	x.cancel = cancel
+	go func() { x.done <- RunManaged(ctx, x.cfg) }()
+	select {
+	case <-x.ready:
+		x.t.Cleanup(func() { x.stop() })
+		return nil
+	case err := <-x.done:
+		cancel()
+		return err
+	case <-time.After(60 * time.Second):
+		x.t.Fatal("the daemon did not become ready")
+		return nil
+	}
+}
+
+// start is launch for a daemon that must be ready.
+func (x *mrRun) start() *managedDaemon {
+	x.t.Helper()
+	if err := x.launch(); err != nil {
+		x.t.Fatalf("RunManaged: %v\nlog:\n%s", err, x.log)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.m
+}
+
+// stop ends the daemon and returns what RunManaged returned; it may be
+// called more than once.
+func (x *mrRun) stop() error {
+	x.cancel()
+	select {
+	case err := <-x.done:
+		x.done <- err
+		return err
+	case <-time.After(60 * time.Second):
+		x.t.Fatal("the daemon did not stop")
+		return nil
+	}
+}
+
+func (x *mrRun) traceList() []string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return append([]string(nil), x.traces...)
+}
+
+func (x *mrRun) stopList() []string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return append([]string(nil), x.stops...)
+}
