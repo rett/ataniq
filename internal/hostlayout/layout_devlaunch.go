@@ -52,6 +52,8 @@ var dev = Layout{
 	InstanceRun:        "/run/ataniq-devlaunch-instance",
 	DeskState:          "/var/lib/ataniq-devlaunch-desk",
 	WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+	SandboxInputs:      "/etc/ataniq-devlaunch/sandbox-inputs",
+	AgentsDir:          "/usr/lib/ataniq-devlaunch-agents",
 
 	DaemonExe:   "ataniqd-devlaunch",
 	HomeExe:     "ataniq-home-devlaunch",

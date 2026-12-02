@@ -25,6 +25,8 @@ var production = Layout{
 	InstanceRun:        "/run/ataniq",
 	DeskState:          "/var/lib/ataniq-desk",
 	WitnessGuard:       "/var/lib/authority-host",
+	SandboxInputs:      "/etc/ataniq/sandbox-inputs",
+	AgentsDir:          "/usr/lib/ataniq-agents",
 
 	DaemonExe:   "ataniqd",
 	HomeExe:     "ataniq-home",
