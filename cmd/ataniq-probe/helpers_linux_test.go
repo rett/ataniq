@@ -382,6 +382,12 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		os.Exit(agentMain(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == sigAgentArg {
+		os.Exit(sigAgentMain(os.Args[2:]))
+	}
+	if mode == modeManaged {
+		managedDepsFor = executedManagedDeps
+	}
 	if mode == modeFake {
 		newSystem = func(s assert.Spec) assert.System { return passSystem(s) }
 	}
