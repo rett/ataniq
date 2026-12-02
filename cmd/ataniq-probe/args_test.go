@@ -15,9 +15,9 @@ func TestParseInside(t *testing.T) {
 		want insideArgs
 	}{
 		{"plain", []string{"--spec", "/s/spec.json", "--report-fd", "3", "--", "/bin/agent"},
-			insideArgs{"/s/spec.json", 3, []string{"/bin/agent"}, 0}},
+			insideArgs{"/s/spec.json", 3, []string{"/bin/agent"}, 0, nil}},
 		{"other order, agent arguments, a later --", []string{"--report-fd", "1023", "--spec", "/s", "--", "/a", "--spec", "x", "--", "-y"},
-			insideArgs{"/s", 1023, []string{"/a", "--spec", "x", "--", "-y"}, 0}},
+			insideArgs{"/s", 1023, []string{"/a", "--spec", "x", "--", "-y"}, 0, nil}},
 	}
 	for _, tc := range ok {
 		got, err := parseInside(tc.args)
@@ -172,6 +172,9 @@ func TestAgreesWithThePlan(t *testing.T) {
 		{"walk to a folder", optWalkDir, plan.PassFDsWalkDir},
 		{"walk to a file", optWalkFile, plan.PassFDsWalkFile},
 		{"report fd", optReportFD, plan.ProbeReportFD},
+		{"release fd", optReleaseFD, plan.ProbeReleaseFD},
+		{"release expect", optReleaseExpect, plan.ProbeReleaseExpect},
+		{"connect", optConnect, plan.PassFDsConnect},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: the probe reads %q, the plan writes %q", c.name, c.got, c.want)
