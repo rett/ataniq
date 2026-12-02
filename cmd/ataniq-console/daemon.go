@@ -105,6 +105,9 @@ func daemonProjection(r consoleclient.Result) terminalconsole.Projection {
 	}
 	v := r.View
 	p.OfflineHomes = v.OfflineHomes
+	if d := v.DevBand; d != nil {
+		p.DevBand = consoleBand(d.Words, d.NotAfter)
+	}
 	p.Facts = []terminalconsole.Check{
 		{Name: "Daemon version", State: orUnknown(v.Daemon.Version)},
 		{Name: "Daemon process", State: pidText(v.Daemon.PID)},
@@ -130,6 +133,13 @@ func daemonProjection(r consoleclient.Result) terminalconsole.Projection {
 		p.Projects = append(p.Projects, terminalconsole.Project{HomeID: pr.HomeID, ID: pr.ID, Name: pr.Name, Leads: []terminalconsole.Lead{lead}})
 	}
 	return p
+}
+
+// consoleBand is the console's value of the daemon's dev launch member, made
+// from the client's value only: its words and when it ends (the digest, the
+// epoch and the projects are not shown).
+func consoleBand(words string, notAfter time.Time) *terminalconsole.DevBand {
+	return &terminalconsole.DevBand{Words: words, NotAfter: notAfter}
 }
 
 // daemonLead maps a lead's entry. The profile is what was requested, not
@@ -212,6 +222,9 @@ type daemonRig struct {
 	// lead control.
 	leads  *leadsAdapter
 	closes []func()
+	// band is the dev launch band of the console that ended last, nil
+	// without one: the next console shows it until the daemon answers.
+	band *terminalconsole.DevBand
 }
 
 // newDaemonRig sets up the approvals and pairing backends for --daemon.
@@ -239,7 +252,14 @@ func newDaemonRig(cfg config, mk newLeadsFunc) (*daemonRig, error) {
 }
 
 // model returns a new console for the daemon's view.
-func (r *daemonRig) model() *terminalconsole.Model { return daemonModelWith(r.cfg, r.read) }
+func (r *daemonRig) model() *terminalconsole.Model {
+	cfg := r.cfg
+	if r.band != nil {
+		b := *r.band
+		cfg.options.DevBand = &b
+	}
+	return daemonModelWith(cfg, r.read)
+}
 
 // attachKind is the kind of attach a request of the leads view is for.
 func (r *daemonRig) attachKind(req terminalconsole.AttachRequest) attachKind {
