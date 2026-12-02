@@ -3,6 +3,8 @@ package leadlifecycle
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"ataniq/internal/assignment"
@@ -135,6 +137,46 @@ func TestCloseLaunch(t *testing.T) {
 			t.Fatalf("error %v, want the registry's, not a mismatch", err)
 		}
 		m.wantNoLauncher(calls)
+	})
+
+	t.Run("IndexWithoutBothEntriesIsNotAMismatch", func(t *testing.T) {
+		// The role's current launch, whose dispatch index (as this read
+		// shows it) lacks one of its two entries: the close is an error that
+		// is not a mismatch, so the caller that holds the launch keeps it.
+		for _, lacking := range []unitid.Purpose{unitid.Holder, unitid.Workload} {
+			t.Run(string(lacking), func(t *testing.T) {
+				m, _, l := launched(t)
+				real := readDispatches
+				t.Cleanup(func() { readDispatches = real })
+				readDispatches = func(reg *leadregistry.Registry, role leadrole.Role) ([]leadregistry.DispatchEntry, error) {
+					all, err := real(reg, role)
+					var kept []leadregistry.DispatchEntry
+					for _, d := range all {
+						if d.Launch == l.id && d.Purpose == lacking {
+							continue
+						}
+						kept = append(kept, d)
+					}
+					return kept, err
+				}
+				rev, calls, entry := m.revision(), m.fl.count(), m.get(l.role)
+				_, err := m.closeLaunch(l.role, l.id, RetireWhenClosed)
+				if err == nil || errors.Is(err, ErrLaunchMismatch) || !strings.Contains(err.Error(), "does not hold both entries") {
+					t.Fatalf("error %v, want one that says the index does not hold both entries and is not a mismatch", err)
+				}
+				m.wantNoLauncher(calls)
+				if m.revision() != rev || !reflect.DeepEqual(m.get(l.role), entry) {
+					t.Fatal("a refused close wrote to the registry")
+				}
+				// The read is the only change: restored, the same close passes.
+				readDispatches = real
+				r, err := m.closeLaunch(l.role, l.id, RetireWhenClosed)
+				noErr(t, err)
+				if !r.Closed() {
+					t.Fatalf("result %+v, want the launch closed", r)
+				}
+			})
+		}
 	})
 
 	t.Run("RetireIfNeverSentKeepsALaunchThatRan", func(t *testing.T) {
