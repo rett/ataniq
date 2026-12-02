@@ -75,7 +75,7 @@ func init() {
 		rg = newRig(t)
 		rg.units.tweakStart = notLoaded
 		line, rec = testRecord(t, recOpts{act: rg.actSpec})
-		cl, err := rg.client().Launch([]byte(line))
+		cl, err := rg.client().LaunchWithSecret([]byte(line), rigSecret)
 		if err != nil {
 			t.Fatal(err)
 		}

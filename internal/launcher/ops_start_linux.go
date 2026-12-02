@@ -147,9 +147,14 @@ func refusalOfStart(err error) *Refusal {
 }
 
 // startHolder is the order of N2 3.3: any refusal sends no start and, before
-// the consumed record is appended, writes nothing.
-func (rc *reqCtx) startHolder(req *brokerwire.StartRequest) (*brokerwire.OK, *Refusal) {
+// the consumed record is appended, writes nothing. The request's secret is
+// copied and zeroed in the request at once; the copy is zeroed on every
+// return. The launcher never logs, formats or writes a request body.
+func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.OK, *Refusal) {
 	s := rc.s
+	secret := req.HolderSecret
+	clear(req.HolderSecret[:])
+	defer clear(secret[:])
 	// 1. The record.
 	v, ref := rc.verifyStart(req.Line)
 	if ref != nil {

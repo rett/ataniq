@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -260,8 +261,12 @@ func (rg *rig) callErr(kind byte, req brokerwire.Request) (*brokerwire.OK, *brok
 	return ok, ref, nil
 }
 
+// rigSecret is the launch secret every start-holder of the rig carries: a
+// marker of 32 obvious test bytes, which a test searches every output for.
+var rigSecret = brokerwire.HolderSecret(bytes.Repeat([]byte{0x5a}, 32))
+
 func (rg *rig) startHolder(line string) (*brokerwire.OK, *brokerwire.Refused) {
-	return rg.call(brokerwire.KindStartHolder, &brokerwire.StartRequest{Seq: rg.next(), Line: line})
+	return rg.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret})
 }
 
 func (rg *rig) startWorkload(line string) (*brokerwire.OK, *brokerwire.Refused) {

@@ -147,6 +147,11 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		req, err := brokerwire.DecodeRequest(f.Kind, f.Body)
+		if f.Kind == brokerwire.KindStartHolder {
+			// The body held the launch's secret: no byte of it lingers in the
+			// read buffer (best effort; the decoder's copies are garbage).
+			clear(f.Body)
+		}
 		if err != nil {
 			s.reply(conn, 0, nil, refuse(brokerwire.CodeMalformed, "the request body is malformed"))
 			return
@@ -229,7 +234,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	rc := &reqCtx{s: s, cfg: &s.cfg, ctx: ctx, tr: tr, inst: inst, peer: id.peer}
 	switch kind {
 	case brokerwire.KindStartHolder:
-		ok, ref = rc.startHolder(req.(*brokerwire.StartRequest))
+		ok, ref = rc.startHolder(req.(*brokerwire.StartHolderRequest))
 	case brokerwire.KindStartWorkload:
 		ok, ref = rc.startWorkload(req.(*brokerwire.StartRequest))
 	case brokerwire.KindConsumed:
