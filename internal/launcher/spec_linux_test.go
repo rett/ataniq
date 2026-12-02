@@ -19,14 +19,15 @@ import (
 // files determine it.
 func holderGolden(tr *tree, holder, parent string, epoch uint64, intent byte) leadunit.Spec {
 	stem := strings.TrimSuffix(holder, "-holder.service")
-	lf := filepath.Join(tr.root, "run/ataniq", tInst16, "holder", stem)
+	g := profileNames()
+	lf := filepath.Join(tr.root, g.instRun, tInst16, "holder", stem)
 	return leadunit.Spec{
 		Unit: holder, Epoch: epoch, Intent: hexOf(intent, 32),
-		Argv:    []string{filepath.Join(tr.root, "usr/lib/ataniq/ataniq-holder"), "--managed", "--launch-dir", lf},
+		Argv:    []string{filepath.Join(tr.root, g.libDir, g.holderExe), "--managed", "--launch-dir", lf},
 		WorkDir: lf, Env: []string{"LANG=C", "PATH=/usr/bin:/bin"}, Parent: parent,
 		Limits: &leadunit.Limits{MemoryMax: 1073741824, SwapMax: 0, TasksMax: 512},
-		User:   "ataniq-h01", Group: "ataniq-h01", Slice: "ataniq-" + tInst16 + ".slice",
-		GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", holder),
+		User:   g.holderUser, Group: g.holderUser, Slice: g.slicePrefix + tInst16 + ".slice",
+		GoFile: filepath.Join(tr.root, g.launcherRun, "go", holder),
 	}
 }
 
@@ -34,14 +35,15 @@ func holderGolden(tr *tree, holder, parent string, epoch uint64, intent byte) le
 // holder.
 func workloadGolden(tr *tree, holder, workload string, epoch uint64, intent byte) leadunit.Spec {
 	stem := strings.TrimSuffix(holder, "-holder.service")
+	g := profileNames()
 	return leadunit.Spec{
 		Unit: workload, Epoch: epoch, Intent: hexOf(intent, 32),
-		Argv: []string{filepath.Join(tr.root, "usr/lib/ataniq/ataniq-probe"), "--managed-start", "--hook-dir", filepath.Join(tr.root, "run/ataniq", tInst16, "hook", stem),
-			"--inputs", filepath.Join(tr.root, "etc/ataniq/sandbox-inputs/p/lead.json")},
+		Argv: []string{filepath.Join(tr.root, g.libDir, "ataniq-probe"), "--managed-start", "--hook-dir", filepath.Join(tr.root, g.instRun, tInst16, "hook", stem),
+			"--inputs", filepath.Join(tr.root, g.cfg, "sandbox-inputs/p/lead.json")},
 		WorkDir: filepath.Join(tr.root, "work/p"), Env: []string{"LANG=C", "PATH=/usr/bin:/bin"}, Parent: holder,
 		Limits: &leadunit.Limits{MemoryMax: 1073741824, SwapMax: 0, TasksMax: 512},
-		User:   "ataniq-w01", Group: "ataniq-w01", Slice: "ataniq-" + tInst16 + ".slice",
-		GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", workload),
+		User:   g.workloadUser, Group: g.workloadUser, Slice: g.slicePrefix + tInst16 + ".slice",
+		GoFile: filepath.Join(tr.root, g.launcherRun, "go", workload),
 	}
 }
 
@@ -65,7 +67,7 @@ func TestBuildSpec(t *testing.T) {
 	build := func(tp unitid.Tuple, p unitid.Purpose) leadunit.Spec {
 		t.Helper()
 		s, err := buildSpec(specInput{Tuple: tp, Purpose: p, Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root,
-			GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", name(tp, p))})
+			GoFile: tr.goFile(name(tp, p))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +122,7 @@ func testBuildSpecInputs(t *testing.T, tr *tree, inst *instanceConf, proj *proje
 			t.Fatal(err)
 		}
 		return buildSpec(specInput{Tuple: tp, Purpose: p, Inst: inst, Proj: proj, Layout: lay, Root: tr.root,
-			GoFile: filepath.Join(tr.root, "run/ataniq-launcher/go", n)})
+			GoFile: tr.goFile(n)})
 	}
 	must := func(lay hostlayout.Layout, tp unitid.Tuple, p unitid.Purpose) leadunit.Spec {
 		t.Helper()

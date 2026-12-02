@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/unitid"
 )
 
@@ -49,7 +50,7 @@ func (c *fakeClock) set(boot string, now uint64) {
 
 // config returns the Config of the tree with the fake clock and no other seam.
 func (tr *tree) config(clock Clock) *Config {
-	return &Config{Root: tr.root, Layout: tr.lay, Mode: modeRelease, Clock: clock}
+	return &Config{Root: tr.root, Layout: tr.lay, Mode: hostlayout.Mode, Clock: clock}
 }
 
 // launchNames returns the holder and workload name of a launch of the fixture

@@ -104,4 +104,4 @@ func checkInherited(lookup func(string) (string, bool), pid int, got, want strin
 	return nil
 }
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() { os.Exit(entry("/", os.Args[1:], os.Stdout, os.Stderr)) }

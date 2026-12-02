@@ -296,7 +296,7 @@ func init() {
 		line, rec := testRecord(t, recOpts{})
 		holder := rec.Unit.Name
 		workload := mustWorkload(t, rec)
-		goPath := func(n string) string { return filepath.Join(rg.tree.root, "run/ataniq-launcher/go", n) }
+		goPath := rg.tree.goFile
 		type snapState struct{ holderGo, workloadGo, holderFake, workloadFake bool }
 		state := func() snapState {
 			_, h := os.Lstat(goPath(holder))
@@ -325,7 +325,7 @@ func init() {
 		// A go-file that was there before.
 		rg := newRig(t)
 		line, rec := testRecord(t, recOpts{})
-		if err := os.WriteFile(filepath.Join(rg.tree.root, "run/ataniq-launcher/go", rec.Unit.Name), nil, 0o644); err != nil {
+		if err := os.WriteFile(rg.tree.goFile(rec.Unit.Name), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		before := rg.snap()

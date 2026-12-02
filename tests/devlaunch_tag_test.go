@@ -951,7 +951,6 @@ type devLaunchPendingEntry struct {
 var devLaunchStartPending = []devLaunchPendingEntry{
 	{"cmd/ataniqd", "its dev files hold the banner setter and the waiver commands but no start check; the row devlaunch-start-checks gives it devStart and the entry that calls it, with its tagged TestDevStartRefusesProductionHost"},
 	{"cmd/ataniq-holder", "it has no dev file yet; the row devlaunch-holder adds the dev-local release and its start check"},
-	{"cmd/ataniq-launcher", "it has no dev file in the command yet, and the row devlaunch-launcher calls devStart from run after the argument and root checks, which is not an entry that starts with the call; the row devlaunch-start-checks moves it to the entry shape"},
 }
 
 // devLaunchHostlayoutImport is the import path of the layout, whose calls

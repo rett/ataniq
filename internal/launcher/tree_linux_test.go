@@ -99,6 +99,23 @@ func newTree(t *testing.T) *tree {
 
 func (tr *tree) abs(p string) string { return filepath.Join(tr.root, p) }
 
+// holderPath and probePath are the layout paths of the two installed
+// executables; goFile is the absolute path of a unit's go-file; instRun is a
+// layout path below the instances' run folder.
+func (tr *tree) holderPath() string { return path.Join(tr.lay.LibDir, tr.lay.HolderExe) }
+func (tr *tree) probePath() string  { return path.Join(tr.lay.LibDir, tr.lay.ProbeExe) }
+func (tr *tree) goFile(unit string) string {
+	return tr.abs(path.Join(tr.lay.LauncherRun, goFolderName, unit))
+}
+func (tr *tree) instRun(parts ...string) string {
+	return path.Join(append([]string{tr.lay.InstanceRun}, parts...)...)
+}
+
+// names puts the account names of a release projects text in the layout's.
+func (tr *tree) names(text string) string {
+	return strings.NewReplacer("ataniq-h", tr.lay.HolderUserPrefix, "ataniq-w", tr.lay.WorkloadUserPrefix).Replace(text)
+}
+
 // dir makes the folder p (a layout path) and every folder above it below the
 // root, each with the mode.
 func (tr *tree) dir(p string, mode os.FileMode) {
@@ -171,13 +188,13 @@ func (tr *tree) writeInstance(text string) {
 }
 
 func (tr *tree) projectsText() string {
-	return fmt.Sprintf("# the projects of the host\nproject=%s holder=ataniq-h01:%d:%d workload=ataniq-w01:%d:%d workspace=%s memory=1073741824 swap=0 tasks=512\n",
-		tProject, tHolderUID, tHolderUID, tWorkloadUID, tWorkloadUID, tWorkspace)
+	return tr.names(fmt.Sprintf("# the projects of the host\nproject=%s holder=ataniq-h01:%d:%d workload=ataniq-w01:%d:%d workspace=%s memory=1073741824 swap=0 tasks=512\n",
+		tProject, tHolderUID, tHolderUID, tWorkloadUID, tWorkloadUID, tWorkspace))
 }
 
 func (tr *tree) writeProjects(text string) {
 	tr.t.Helper()
-	tr.write(tr.lay.LauncherProjects, text, 0o644)
+	tr.write(tr.lay.LauncherProjects, tr.names(text), 0o644)
 }
 
 // install writes the executable name into the library folder and pins it.

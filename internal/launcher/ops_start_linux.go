@@ -306,6 +306,12 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 		return nil, ref, nil
 	}
 
+	// A dev launch build writes the start line (and the waiver's, when it is
+	// new) before anything below: no dev unit is sent without it on disk.
+	if ref := s.uses.beforeStart(rc, v, act); ref != nil {
+		return nil, ref, nil
+	}
+
 	// 7. The highest accepted activation epoch is made durable, then the names
 	// are consumed, durably, before anything is made. A start that refused
 	// before this step raised no epoch.

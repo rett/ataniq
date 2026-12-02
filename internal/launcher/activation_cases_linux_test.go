@@ -53,6 +53,9 @@ func init() {
 			"a pin of another key": {pinKey: otherActivationKey()},
 		} {
 			t.Run(name, func(t *testing.T) {
+				if !spec.flip {
+					releaseProfileOnly(t, "the record is signed")
+				}
 				rg := newRig(t)
 				l := rg.startLead(1, 'a')
 				a := makeActivation(t, spec)
@@ -143,7 +146,7 @@ func init() {
 		rg := newRig(t)
 		// The digest file pins the new holder, so the trust root accepts it; the
 		// record does not name it.
-		rg.tree.install("ataniq-holder", []byte("another holder"))
+		rg.tree.install(rg.tree.lay.HolderExe, []byte("another holder"))
 		line, rec := testRecord(t, recOpts{})
 		rg.refusedHolder(line, rec, brokerwire.CodeBuildMismatch, "builds.ataniq-holder: differs from the record")
 	})
@@ -175,7 +178,7 @@ func init() {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
 		calls := rg.act.count()
-		invalid := makeActivation(t, actSpec{signer: otherActivationKey()}).state()
+		invalid := makeActivation(t, actSpec{flip: true}).state()
 		readOnly := func(label string) {
 			ok, ref := rg.inspect(l.line, l.holder)
 			if a := rg.mustOK(ok, ref); a.State == nil || !a.State.Loaded {
@@ -257,7 +260,7 @@ func init() {
 	addCase("activation", "StarterHashMismatchZeroUnits", func(t *testing.T) {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
-		rg.tree.install("ataniq-probe", []byte("another starter"))
+		rg.tree.install(rg.tree.lay.ProbeExe, []byte("another starter"))
 		rg.refusedWorkload(l, brokerwire.CodeBuildMismatch, "builds.ataniq-probe: differs from the record")
 		if rg.starts() != 1 {
 			t.Errorf("starts %d", rg.starts())
@@ -266,7 +269,7 @@ func init() {
 		// check is the holder's (N6 3.3), and the launcher compares it where it
 		// names it in the workload unit.
 		rg2 := newRig(t)
-		rg2.tree.install("ataniq-probe", []byte("another starter"))
+		rg2.tree.install(rg2.tree.lay.ProbeExe, []byte("another starter"))
 		rg2.startLead(1, 'a')
 	})
 
@@ -343,9 +346,7 @@ func init() {
 	})
 
 	addCase("activation", "LayoutRecordPathsAgree", func(t *testing.T) {
-		if hostlayout.Mode != modeRelease {
-			t.Skip("the layout of a dev launch build names another record")
-		}
+		releaseProfileOnly(t, "the layout of a dev launch build names another record")
 		l := hostlayout.Current()
 		if l.RecordPath != activation.RecordPath || l.RecordSigPath != activation.SignaturePath || l.RecordSignersPath != activation.SignersPath {
 			t.Fatalf("the release layout's record %q %q %q is not the activation record", l.RecordPath, l.RecordSigPath, l.RecordSignersPath)
@@ -396,25 +397,25 @@ func init() {
 				rg.start()
 			}},
 			{name: "a tagged holder before a holder hash not in builds", code: brokerwire.CodeTaggedExecutable, setup: func(rg *rig) {
-				rg.tree.install("ataniq-holder", canary)
+				rg.tree.install(rg.tree.lay.HolderExe, canary)
 			}},
 			{name: "a tagged peer before a peer hash not in builds", code: brokerwire.CodeTaggedExecutable, setup: func(rg *rig) {
 				writePeerExe(rg, canary)
 			}},
 			{name: "a digest mismatch before a holder hash not in builds", code: brokerwire.CodeDigestMismatch, setup: func(rg *rig) {
-				rg.tree.write("/usr/lib/ataniq/ataniq-holder", "changed", 0o755)
+				rg.tree.write(rg.tree.holderPath(), "changed", 0o755)
 			}},
 			{name: "a peer hash before a holder hash", code: brokerwire.CodeBuildMismatch, detail: "builds.ataniqd", setup: func(rg *rig) {
 				writePeerExe(rg, untaggedBuild(t))
-				rg.tree.install("ataniq-holder", []byte("another holder"))
+				rg.tree.install(rg.tree.lay.HolderExe, []byte("another holder"))
 			}},
 			{name: "the layout before an absent record", code: brokerwire.CodeActivationOff, setup: func(rg *rig) {
 				rg.act.set(offState())
 				rg.cfg.Layout.RecordPath += "x"
 				rg.start()
 			}},
-			{name: "a bad signature before a bad binding", code: brokerwire.CodeActivationInvalid, detail: "invalid: signature", mutate: other, setup: func(rg *rig) {
-				rg.act.set(makeActivation(t, actSpec{signer: otherActivationKey()}).state())
+			{name: "a bad record before a bad binding", code: brokerwire.CodeActivationInvalid, detail: flippedDetail, mutate: other, setup: func(rg *rig) {
+				rg.act.set(makeActivation(t, actSpec{flip: true}).state())
 			}},
 			{name: "a rollback before another instance", code: brokerwire.CodeActivationInvalid, detail: "rollback", act: actSpec{epoch: 4, mutate: func(r *activation.Record) { r.Instance.Incarnation = hexOf('9', 32) }}, setup: func(rg *rig) {
 				rg.useActivation(actSpec{epoch: 5})

@@ -51,6 +51,30 @@ func asRootWithOwn(t *testing.T, check func() (string, error)) {
 	t.Cleanup(func() { geteuid, lookupEnv, ownCheck = oldEuid, oldEnv, oldOwn })
 }
 
+// usageGolden is the release usage, and usageCases the argument lists that get
+// it: the dev build's start check is the only thing that may come before it.
+const usageGolden = `usage: ataniq-launcher serve
+       ataniq-launcher settle --instance INST16
+
+serve   serves the broker socket the system manager passes in. Root only.
+settle  closes the open names of an old incarnation of one instance after root
+        has stopped its units. Root only. Stop the launcher's socket and
+        service first: settle refuses while serve runs.
+`
+
+var usageCases = map[string][]string{
+	"no argument":             nil,
+	"an unknown subcommand":   {"start"},
+	"serve with an argument":  {"serve", "--socket", "/x"},
+	"settle without instance": {"settle"},
+	"settle with a bad one":   {"settle", "--instance", "xyz"},
+	"settle with upper case":  {"settle", "--instance", "0123456789ABCDEF"},
+	"settle with a longer":    {"settle", "--instance", "0123456789abcdef0"},
+	"settle with extra":       {"settle", "--instance", "0123456789abcdef", "--force"},
+	"a flag that names a key": {"serve", "--home-key", "/x"},
+	"help":                    {"--help"},
+}
+
 func TestLauncherCmd(t *testing.T) {
 	t.Run("UnhashedOwnBuildServes", func(t *testing.T) {
 		// A build the rule accepts but that cannot be hashed goes on to the
@@ -158,6 +182,12 @@ func TestLauncherCmd(t *testing.T) {
 		} {
 			openSelf = func() (*os.File, error) { return os.Open(fx[variant]) }
 			sha, err := checkOwn()
+			if acceptsOwnTag(word) {
+				if err != nil || sha == "" {
+					t.Errorf("%s: %q %v, want the build accepted and hashed", variant, sha, err)
+				}
+				continue
+			}
 			if err == nil || !strings.Contains(err.Error(), word) || sha != "" {
 				t.Errorf("%s: %q %v, want a refusal naming %s and no hash", variant, sha, err, word)
 			}
@@ -200,6 +230,9 @@ func TestLauncherCmd(t *testing.T) {
 		}
 		// A refused build gives no hash.
 		for _, variant := range []string{buildtagstest.Canary, buildtagstest.Owner, buildtagstest.DevLaunch} {
+			if variant == buildtagstest.DevLaunch && acceptsOwnTag("ataniq_devlaunch") {
+				continue
+			}
 			openSelf = func() (*os.File, error) { return os.Open(fx[variant]) }
 			if got, err := checkOwn(); err == nil || got != "" {
 				t.Errorf("%s: %q %v", variant, got, err)
@@ -250,37 +283,18 @@ func TestLauncherCmd(t *testing.T) {
 	})
 
 	t.Run("UsageGolden", func(t *testing.T) {
-		const golden = `usage: ataniq-launcher serve
-       ataniq-launcher settle --instance INST16
-
-serve   serves the broker socket the system manager passes in. Root only.
-settle  closes the open names of an old incarnation of one instance after root
-        has stopped its units. Root only. Stop the launcher's socket and
-        service first: settle refuses while serve runs.
-`
 		asUser(t, 0) // the usage is judged before the user
-		for name, args := range map[string][]string{
-			"no argument":             nil,
-			"an unknown subcommand":   {"start"},
-			"serve with an argument":  {"serve", "--socket", "/x"},
-			"settle without instance": {"settle"},
-			"settle with a bad one":   {"settle", "--instance", "xyz"},
-			"settle with upper case":  {"settle", "--instance", "0123456789ABCDEF"},
-			"settle with a longer":    {"settle", "--instance", "0123456789abcdef0"},
-			"settle with extra":       {"settle", "--instance", "0123456789abcdef", "--force"},
-			"a flag that names a key": {"serve", "--home-key", "/x"},
-			"help":                    {"--help"},
-		} {
+		for name, args := range usageCases {
 			var out, errb bytes.Buffer
 			if code := run(args, &out, &errb); code != 2 {
 				t.Errorf("%s: exit %d", name, code)
 			}
-			if out.Len() != 0 || errb.String() != golden {
+			if out.Len() != 0 || errb.String() != usageGolden {
 				t.Errorf("%s: stdout %q stderr %q", name, out.String(), errb.String())
 			}
 		}
 		// Only the two commands are named.
-		for _, w := range strings.Fields(golden) {
+		for _, w := range strings.Fields(usageGolden) {
 			if strings.HasPrefix(w, "--") && w != "--instance" {
 				t.Errorf("the usage names the flag %s", w)
 			}
