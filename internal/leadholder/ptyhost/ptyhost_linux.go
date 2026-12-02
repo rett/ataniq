@@ -128,6 +128,23 @@
 //     the window between fork and exec, which this package does not contain.
 //     So the holder must not ignore signals the agent should not ignore, and
 //     asserts it at start with IgnoredSignals.
+//
+// # An adopted terminal
+//
+// Adopt makes a host over a pseudo-terminal master the caller gives, for a
+// holder whose master comes from the launcher and which starts no process: the
+// host has no child (Pid is 0), signals nothing, waits for no process and
+// reads neither /proc nor a control group. It claims no tree proof at all:
+// TreeMethod is TreeMethodNone and TreeGone says "not gone" with
+// AdoptedTreeProof, whatever happened, because a process this host did not
+// start is not something it can prove gone. It ends once, for good, and the
+// first end wins: when Read sees the terminal hang up (ErrHungUp), or when the
+// caller says so with Stop or Close (ErrEndedByCaller). Stop only ends the
+// host; Close closes the master, which hangs the terminal up for whoever still
+// holds the slave. Adopted tells the two kinds of host apart; every guard that
+// keeps a process-touching call from running is on that mark, among them
+// signalGroup, which would otherwise signal the caller's own process group
+// (kill with pid 0).
 package ptyhost
 
 import (
@@ -304,6 +321,11 @@ type Host struct {
 
 	sessionEmpty atomic.Bool // latched: the session had no live member
 
+	// adopted marks a host made by Adopt: no child (pid 0), no signal, no
+	// tree proof. endOnce ends it (see adopt_linux.go).
+	adopted bool
+	endOnce sync.Once
+
 	scanTruncated atomic.Uint64
 	scanErrors    atomic.Uint64
 
@@ -466,8 +488,8 @@ func (h *Host) Pid() int { return h.pid }
 // Read reads terminal output from the master, at most ReadBufferSize bytes
 // at a time. EIO, which the kernel reports once the slave side has closed
 // and the output was drained, is the normal end of the terminal stream and
-// is returned as io.EOF. After Close it returns an error wrapping
-// os.ErrClosed.
+// is returned as io.EOF; an adopted host ends there (see Adopt). After Close
+// it returns an error wrapping os.ErrClosed.
 func (h *Host) Read(p []byte) (int, error) {
 	if len(p) > ReadBufferSize {
 		p = p[:ReadBufferSize]
@@ -475,6 +497,9 @@ func (h *Host) Read(p []byte) (int, error) {
 	n, err := h.master.Read(p)
 	if err != nil && errors.Is(err, syscall.EIO) {
 		err = io.EOF
+	}
+	if err == io.EOF && h.adopted {
+		h.endAdopted(ErrHungUp) // the only way an adopted host learns of a hangup
 	}
 	return n, err
 }
@@ -578,11 +603,18 @@ func (h *Host) Resize(cols, rows int) error {
 // and lets the zombie be reaped whether the tree is gone or not, and the
 // host stops acting on the child's group and session ids. It is safe to call
 // more than once. After the child has exited and Close has returned, the
-// host holds no goroutine and no descriptor.
+// host holds no goroutine and no descriptor. On an adopted host (see Adopt)
+// Close closes the master, which hangs the terminal up for whoever holds the
+// slave, and ends the host if it has not ended (ErrEndedByCaller); there is no
+// zombie and no tree proof.
 func (h *Host) Close() error {
 	var err error
 	h.closeOnce.Do(func() {
 		err = h.master.Close()
+		if h.adopted {
+			h.endAdopted(ErrEndedByCaller) // no zombie to let go, no tree proof to try
+			return
+		}
 		// The last chance to prove the tree gone while the zombie still
 		// reserves its ids; then the zombie is let go, proven or not.
 		if h.hasExited() {
