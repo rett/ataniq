@@ -166,7 +166,10 @@
 // always carries its decision, a coordinator's may, and a record that holds a
 // start line of any other role, or a lead's without its decision, is not
 // trusted), stop (a signal the broker
-// delivered; asked_by is "daemon", the only party that reaches the broker),
+// delivered, at most one line per launch, unit, signal and party that asked,
+// so a daemon cannot grow the file by repeating a signal to a unit that
+// outlives it, and a file that already holds repeats is still trusted;
+// asked_by is "daemon", the only party that reaches the broker),
 // refused (a refused start-holder or start-workload of a launch the home
 // signed: at most one line per operation, launch and code, so a daemon cannot
 // grow the file by repeating refusals) and expired (the newest waiver's time

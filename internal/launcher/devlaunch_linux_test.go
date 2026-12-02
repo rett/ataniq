@@ -1328,3 +1328,85 @@ func init() {
 		}
 	})
 }
+
+func init() {
+	// One stop line per launch, unit, signal and party that asked: a daemon
+	// that keeps signalling a unit that outlives it grows no file. The signal
+	// is delivered and answered as ever; only the line is not written again.
+	addCase("waiver-uses", "StopsBounded", func(t *testing.T) {
+		stops := func(rg *rig) int {
+			n := 0
+			for _, r := range rg.tree.usesRecords() {
+				if _, ok := r.(*usesStop); ok {
+					n++
+				}
+			}
+			return n
+		}
+		rg := newRig(t)
+		// Both holders outlive SIGTERM and SIGKILL, so every signal is
+		// accepted again.
+		_, lrec := testRecord(t, recOpts{epoch: 1, intent: 'a', act: rg.actSpec})
+		_, crec := testRecord(t, recOpts{role: "p/coord/f", intent: 'c', parent: leadParent(), noDecide: true, act: rg.actSpec})
+		for _, unit := range []string{lrec.Unit.Name, crec.Unit.Name} {
+			rg.fake.SetProcs(unit, leadunit.ProcScript{Behavior: leadunit.SurviveKill})
+		}
+		l := rg.startLead(1, 'a')
+		c := rg.startCoord(l)
+		send := func(target started, sig string, times int) {
+			t.Helper()
+			for range times {
+				ok, ref := rg.signal(target.line, target.holder, sig, target.state)
+				rg.mustOK(ok, ref)
+			}
+		}
+		round := func(stage string, want ...int) {
+			t.Helper()
+			before := rg.signals()
+			send(l, "SIGTERM", 3)
+			if got := stops(rg); got != want[0] {
+				t.Errorf("%s: three SIGTERM leave %d stop lines, want %d", stage, got, want[0])
+			}
+			send(l, "SIGKILL", 2)
+			if got := stops(rg); got != want[1] {
+				t.Errorf("%s: two SIGKILL leave %d stop lines, want %d", stage, got, want[1])
+			}
+			send(c, "SIGTERM", 1)
+			if got := stops(rg); got != want[2] {
+				t.Errorf("%s: the coordinator's SIGTERM leaves %d stop lines, want %d", stage, got, want[2])
+			}
+			if got := rg.signals() - before; got != 6 {
+				t.Errorf("%s: %d signals were delivered, want 6", stage, got)
+			}
+		}
+		round("first", 1, 2, 3)
+		// A restart replays the set: the same signals write nothing.
+		rg.start()
+		round("after a restart", 3, 3, 3)
+		// The three lines are the three keys.
+		var got []string
+		for _, r := range rg.tree.usesRecords() {
+			if s, ok := r.(*usesStop); ok {
+				got = append(got, s.Unit+" "+s.Signal)
+			}
+		}
+		if want := []string{l.holder + " SIGTERM", l.holder + " SIGKILL", c.holder + " SIGTERM"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("stop lines %q, want %q", got, want)
+		}
+
+		// A file written before the bound may hold repeats: it replays as
+		// trusted, and takes a start.
+		t.Run("repeats written before replay", func(t *testing.T) {
+			rg := newRig(t)
+			rg.useClock(usesT0)
+			rg.appendUses(stopLine(), stopLine())
+			if u := rg.restartAt(usesT0); u.degraded {
+				t.Fatalf("degraded: %s", u.why)
+			}
+			rg.startLead(1, 'a')
+			if got := rg.tree.usesKinds(); got != "stop,stop,waiver-seen,start" {
+				t.Errorf("kinds %s", got)
+			}
+		})
+	})
+}

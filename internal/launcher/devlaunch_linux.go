@@ -256,6 +256,14 @@ type usesRefusedKey struct {
 	code   string
 }
 
+// usesStopKey is what the store deduplicates a stop line by: a signal to a unit
+// of a launch, by the party that asked.
+type usesStopKey struct {
+	launch       launchRef
+	unit, signal string
+	askedBy      string
+}
+
 // usesSeenInfo is what the replay keeps of a waiver-seen line.
 type usesSeenInfo struct {
 	epoch    uint64
@@ -282,6 +290,10 @@ type usesState struct {
 	newest  string
 	expired map[string]bool
 	refused map[usesRefusedKey]bool
+	// stops are the stop lines the file holds, one entry for each key: the
+	// store writes no second line of a key, and a file that holds repeats
+	// (written before the store knew this key) replays all the same.
+	stops map[usesStopKey]bool
 }
 
 func newUsesState(header []byte) (*usesState, error) {
@@ -294,7 +306,7 @@ func newUsesState(header []byte) (*usesState, error) {
 	}
 	return &usesState{
 		headHash: headerHash(header), seen: map[string]*usesSeenInfo{}, expired: map[string]bool{},
-		refused: map[usesRefusedKey]bool{},
+		refused: map[usesRefusedKey]bool{}, stops: map[usesStopKey]bool{},
 	}, nil
 }
 
@@ -385,6 +397,8 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 		case r.AskedBy != usesAskedByDaemon:
 			return nil, errors.New("a stop line's asked_by is not a party that asks")
 		}
+		key := usesStopKey{r.Launch, r.Unit, r.Signal, r.AskedBy}
+		return func() { s.stops[key] = true }, nil
 	case *usesRefused:
 		switch {
 		case r.Op != usesOpStartHolder && r.Op != usesOpStartWork:
@@ -838,7 +852,11 @@ func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activatio
 //     instance and boot: anything else appends nothing) and only when no
 //     refused line of the file has the same (op, launch, code), so a daemon
 //     cannot grow root's file by repeating or alternating refusals;
-//   - a stop line for an accepted signal.
+//   - a stop line for an accepted signal, only when no stop line of the file
+//     has the same (launch, unit, signal, party that asked): at most one per
+//     launch, unit, signal and party, so a daemon cannot grow root's file by
+//     repeating a signal to a unit that outlives it (a launch is bound to one
+//     boot, so the bound is per boot too).
 //
 // Nothing else appends. A stop is never refused, delayed or changed by the
 // store: a failed append marks the store failed (later starts are refused) and
@@ -907,16 +925,22 @@ func (u *usesStore) refused(rc *reqCtx, op, line string, ref *Refusal) {
 	u.append(&usesRefused{Op: op, Launch: launch, Code: ref.Code, Detail: ref.Detail})
 }
 
-// stopped appends the stop line of an accepted signal. The broker's only
-// caller is the daemon: the control journal says whether a card, a brake or
-// root's admin socket asked.
+// stopped appends the stop line of an accepted signal, once per launch, unit,
+// signal and party that asked: a later signal of the same key is delivered and
+// answered as ever and writes nothing, so a daemon that keeps signalling a unit
+// that outlives it cannot grow root's file. The broker's only caller is the
+// daemon: the control journal says whether a card, a brake or root's admin
+// socket asked.
 func (u *usesStore) stopped(rc *reqCtx, req *brokerwire.SignalRequest) {
 	v, bad := rc.verifyStop(req.Line)
 	if bad != nil {
 		return
 	}
-	u.append(&usesStop{Launch: launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Unit: req.Name,
-		Signal: req.Signal, AskedBy: usesAskedByDaemon})
+	launch := launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}
+	if u.st.stops[usesStopKey{launch, req.Name, req.Signal, usesAskedByDaemon}] {
+		return
+	}
+	u.append(&usesStop{Launch: launch, Unit: req.Name, Signal: req.Signal, AskedBy: usesAskedByDaemon})
 }
 
 // usesBootID reads the current boot for the printer. Only a test of this
