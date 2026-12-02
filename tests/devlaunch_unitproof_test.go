@@ -298,6 +298,7 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"RehearseStepRefusedWhenNotRoot", devLaunchUnitProofRehearseRefused},
 		{"RootNeverFollowsAccountLinks", devLaunchUnitProofSafeReads},
 		{"MissingEvidenceFails", devLaunchUnitProofMissingEvidence},
+		{"LabelsAreTheirOwn", devLaunchUnitProofLabels},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -1785,6 +1786,73 @@ func devLaunchUnitProofCheckUnits(t *testing.T) {
 		if got != c.code || !strings.HasPrefix(string(out), c.want) {
 			t.Errorf("check_units, %s: exit %d, output %q, want exit %d and %q", c.name, got, out, c.code, c.want)
 		}
+	}
+}
+
+// devLaunchUnitProofShell runs shell text with the script's functions named in
+// fns (each defined on one line or closed by a line holding only a brace) and
+// the stubs of a folder first on PATH; it returns the output.
+func devLaunchUnitProofShell(t *testing.T, stubs string, fns []string, text string) string {
+	t.Helper()
+	script := devLaunchUnitProofRead(t)
+	var defs []string
+	for _, n := range fns {
+		d := devLaunchUnitProofLine(script, n)
+		if d == "" {
+			d = devLaunchUnitProofFunc(script, n)
+		}
+		if d == "" {
+			t.Fatalf("the script has no function %s", n)
+		}
+		defs = append(defs, d)
+	}
+	cmd := exec.Command(testShPath, "-c", strings.Join(defs, "\n")+"\n"+text)
+	cmd.Env = []string{"PATH=" + stubs + ":" + os.Getenv("PATH"), "LC_ALL=C"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("shell: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+// A case's own labels. The observation of a workload's Result is the
+// workload's, never the holder's that is shown after it in the same poll; a
+// rehearsal whose setup failed fails each case its facts cannot judge with
+// that setup step; the relay's header names its source as the brief does; and
+// the terminal numbers are the kernel's own encoding.
+func devLaunchUnitProofLabels(t *testing.T) {
+	devLaunchUnitProofUnprivileged(t)
+	script := devLaunchUnitProofRead(t)
+	if !regexp.MustCompile(`(?m)^#   pty-relay \(N2 §3\.5\): `).MatchString(script) {
+		t.Error("the header does not tag pty-relay with N2 §3.5")
+	}
+	stubs := t.TempDir()
+	body := testShebang + `case $4 in
+w.service) printf 'LoadState=loaded\nResult=success\n' ;;
+h.service) printf 'LoadState=loaded\nResult=exit-code\n' ;;
+*) printf 'LoadState=not-found\nResult=success\n' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(stubs, "systemctl"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := devLaunchUnitProofShell(t, stubs, []string{"say", "field", "unit_show", "pair_off", "is_off", "judge_gone", "result_of_last"},
+		"SHOWPROPS=Result KEEP_UNIT=w.service KEPT=''\nunit_show w.service\npair_off h.service w.service\nunit_show gone.service\nresult_of_last")
+	if strings.TrimSpace(out) != "success" {
+		t.Errorf("the workload's Result is read as %q, want success (the holder's is exit-code)", out)
+	}
+	out = devLaunchUnitProofShell(t, stubs, []string{"say", "rep", "evid", "finish"},
+		`DRY=0 RESULTS='' REPORTED='' FAILS=0 WHY='' RSETUP='setup hp-start'
+judge_none() { say "fail facts-missing"; }
+judge_good() { say "pass fine"; }
+finish alpha crit judge_none
+finish beta crit judge_good
+RSETUP=''
+finish gamma crit judge_none
+say "reported:$REPORTED fails=$FAILS"`)
+	want := "case alpha fail setup hp-start\ncase beta pass fine\ncase gamma fail facts-missing\nreported: alpha:fail beta:pass gamma:fail fails=2\n"
+	if out != want {
+		t.Errorf("finish under a setup failure:\n%s\nwant:\n%s", out, want)
 	}
 }
 

@@ -70,7 +70,7 @@
 #   gate-hook-group (N7 2.5): the hook folder's group permission admits the workload to the socket
 #   gate-eof (N7 2.5): the holder reads end of file on the gate once the inside closed its descriptors
 #   pty-ctty-given-up (N7 2.7): the workload's main process gives up a terminal it had and the inside takes it with TIOCSCTTY
-#   pty-relay (N7 2.7): bytes cross the master and the slave both ways
+#   pty-relay (N2 §3.5): bytes cross the master and the slave both ways
 #   pty-hangup (N7 2.7): the inside gets a hangup when the holder closes the master
 # Observations (printed as "observe NAME VALUE", never a failure): the
 # system manager, kernel and tool versions, the sysctls that matter, the dev
@@ -133,7 +133,7 @@ SHOWPROPS=LoadState,ActiveState,SubState,Result,ConditionResult,InvocationID,Tra
 # The values of a run. --dry and --self-test print the names in capitals.
 DRY=1 RUNID=RUNID RUN=RUN LOG=/dev/null
 HG=HOLDER-GROUP WG=WORKLOAD-GROUP WUID=WORKLOAD-UID WGID=WORKLOAD-GID
-LASTLOADED='' HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V='' NONCE=NONCE PYTHON3=PYTHON3-PATH PYVERSION=PYTHON-VERSION
+KEPT='' KEEP_UNIT='' RSETUP='' HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V='' NONCE=NONCE PYTHON3=PYTHON3-PATH PYVERSION=PYTHON-VERSION
 START_RC=0 START_OUT='' SHOW='' JOBS='' WHY='' REPORTED='' FAILS=0 SIG_RC=2 HUID=HOLDER-UID
 
 say() { printf '%s\n' "$@"; }
@@ -651,16 +651,17 @@ valid_unit_name() {
   case $1 in "$L_UNIT_PREFIX"* | *[!A-Za-z0-9.-]*) return 1 ;; esac
 }
 
-# ttynr_of N: the tty_nr field of /proc/PID/stat for /dev/pts/N: the major
-# 136 plus N/256, the minor N mod 256, as major * 256 + minor.
-ttynr_of() { printf '%s' $(((136 + $1 / 256) * 256 + $1 % 256)); }
-# pts_of_ttynr T: the pts number of a tty_nr, none for 0, other for a
-# terminal that is not a pts.
+# ttynr_of N: the tty_nr field of /proc/PID/stat for /dev/pts/N, as the kernel
+# writes it (new_encode_dev): the pts folder's device is 136:N with a minor of
+# up to 2^20, written as (minor & 0xff) | (major << 8) | ((minor & ~0xff) << 12).
+ttynr_of() { printf '%s' $((136 * 256 + $1 % 256 + $1 / 256 * 1048576)); }
+# pts_of_ttynr T: the pts number of a tty_nr (the same encoding), none for 0,
+# other for a terminal that is not a pts.
 pts_of_ttynr() {
   case $1 in '' | *[!0-9]*) say other; return 0 ;; esac
   [ "$1" -gt 0 ] || { say none; return 0; }
-  _mj=$(($1 / 256)) _mn=$(($1 % 256))
-  if [ "$_mj" -ge 136 ] && [ "$_mj" -le 143 ]; then say "$(((_mj - 136) * 256 + _mn))"; else say other; fi
+  _mj=$(($1 / 256 % 4096)) _mn=$(($1 % 256 + $1 / 1048576 * 256))
+  if [ "$_mj" -eq 136 ]; then say "$_mn"; else say other; fi
 }
 
 # --- the readings: pure functions over the text of a show or a jobs list ---
@@ -997,13 +998,17 @@ obs_val() {
   rep "observe $_on $_ov"
 }
 # finish CASE CRITERION CMD...: the case's verdict: a reason already given
-# fails it; else CMD (a judgment) prints "pass DETAIL" or "fail REASON".
+# fails it; else CMD (a judgment) prints "pass DETAIL" or "fail REASON". While
+# RSETUP holds a setup failure ("setup STEP", the rehearsal's), every case that
+# does not pass on the facts it has fails with that reason: the facts it lacks
+# are missing because the setup stopped, and the report says so for each case.
 finish() {
   _fc=$1 _fcr=$2
   if [ "$DRY" = 1 ]; then say "    judge $_fc: $_fcr"; WHY=''; return 0; fi
   shift 2
   if [ -n "$WHY" ]; then _fv="fail $WHY"; else _fv=$("$@"); fi
   WHY=''
+  case $_fv in pass | pass\ *) ;; *) [ -z "$RSETUP" ] || _fv="fail $RSETUP" ;; esac
   case $_fv in
     pass | pass\ *) _fo=pass _fd=${_fv#pass} ;;
     fail\ *) _fo=fail _fd=${_fv#fail} ;;
@@ -1015,10 +1020,12 @@ finish() {
   evid "$_fc" "verdict: $_fo${_fd:+ ${_fd# }} (criterion: $_fcr)"
 }
 
-# unit_show UNIT, unit_jobs UNIT: the manager's answer into SHOW, JOBS.
+# unit_show UNIT, unit_jobs UNIT: the manager's answer into SHOW, JOBS. The
+# last loaded answer for the one unit named in KEEP_UNIT is also kept, in KEPT
+# (a unit that is collected at once shows loaded only while it ends).
 unit_show() {
   SHOW=$(systemctl show --property="$SHOWPROPS" -- "$1" 2>&1)
-  case $SHOW in *LoadState=loaded*) LASTLOADED=$SHOW ;; esac
+  case $SHOW in *LoadState=loaded*) [ "$1" != "$KEEP_UNIT" ] || KEPT=$SHOW ;; esac
 }
 unit_jobs() { JOBS=$(systemctl list-jobs --no-legend --plain -- "$1" 2>&1); }
 # snap CASE UNIT: SHOW and the evidence.
@@ -1032,11 +1039,13 @@ is_state() { unit_show "$1"; [ "$(field ActiveState)" = "$2" ]; }
 gate_peer_or_end() { has_line "$1" '^peer ' || has_line "$2" '^chain-exit '; }
 hup_or_end() { has_line "$1" '^hup$' || has_line "$2" '^chain-exit '; }
 is_off() { unit_show "$1"; [ "$(judge_gone)" = yes ]; }
-# pair_off UNIT OTHER: UNIT is off; OTHER's show is read first, so its last
-# loaded answer is kept (result_of_last).
+# pair_off UNIT OTHER: UNIT is off; OTHER is shown first on every poll, so its
+# last loaded answer is kept when it is the KEEP_UNIT (result_of_last).
 pair_off() { unit_show "$2"; is_off "$1"; }
+# result_of_last: the Result of the last loaded show of the KEEP_UNIT, never
+# another unit's.
 result_of_last() {
-  SHOW=$LASTLOADED
+  SHOW=$KEPT
   _rl=$(field Result)
   say "${_rl:-none}"
 }
@@ -1337,12 +1346,13 @@ case_bindsto_holder_ends_workload() {
   put_go "$_w"
   launch bound "$_c" workload w "$_h" '' sleepy
   started
+  KEEP_UNIT=$_w KEPT=''
   await "$_w is active" "$WAIT_MAX" is_state "$_w" active && _was=yes
-  LASTLOADED=''
   await "$_h has ended" "$HOLDER_END_MAX" pair_off "$_h" "$_w" || bad holder-did-not-end
   await "$_w has ended" "$WAIT_MAX" is_off "$_w"
-  evid "$_c" "$LASTLOADED"
+  evid "$_c" "$KEPT"
   obs_val bindsto-ends WORKLOAD-RESULT result_of_last
+  KEEP_UNIT=''
   finish "$_c" "the workload was active, is not active now, and each unit ran once" \
     judge_holder_end "$_was" "$(active_of "$_w")" "$(marks_of "$_h" h)" "$(marks_of "$_w" w)"
 }
@@ -1489,7 +1499,7 @@ case_rehearsal() {
   [ "$DRY" = 0 ] || rehearse_steps
   if [ "$_sr" != 0 ]; then
     _fs=$(awk '$1 == "failed" { print $2; exit }' "$RUN/facts-step" 2>/dev/null)
-    bad "setup ${_fs:-step}"
+    RSETUP="setup ${_fs:-step}"
   elif [ "$DRY" = 0 ]; then
     await "the holder recorded the gate's peer, or the chain ended" "$GATE_WAIT" gate_peer_or_end "$_hf" "$_wf"
     _pp=$(tok "$(fv "$(slurp "$_hf")" peer)" pid)
@@ -1530,6 +1540,7 @@ case_rehearsal() {
   obs_val ctty-agent "session=N ttynr=N tpgid=N" fv "$AF" stat
   finish pty-relay "the agent's ready line and, later, the line with what the holder wrote came back through the master" judge_relay
   finish pty-hangup "the holder closed the master and the inside got a hangup" judge_hangup
+  RSETUP=''
 }
 # openfile_result: what the manager did for the OpenFile start of the
 # observation, from START_RC, START_OUT and the unit's facts.
@@ -1616,8 +1627,12 @@ selftest_judgments() {
   st managed-units-loaded-refused loaded "$(judge_units 0 "${L_UNIT_PREFIX}sample.service loaded active running sample")"
   st managed-units-none-ok ok "$(judge_units 0 '')"
   # The terminal numbers.
-  st ttynr-decodes-pts 'ok 34823 7 35116 300' "ok $(ttynr_of 7) $(pts_of_ttynr 34823) $(ttynr_of 300) $(pts_of_ttynr 35116)"
+  st ttynr-decodes-pts 'ok 34823 7 1083436 300' "ok $(ttynr_of 7) $(pts_of_ttynr 34823) $(ttynr_of 300) $(pts_of_ttynr 1083436)"
   st ttynr-zero-none 'none other' "$(pts_of_ttynr 0) $(pts_of_ttynr 1088)"
+  # The kernel's own encoding (new_encode_dev) of 136:N, for the pts numbers a
+  # busy host reaches (256 and above put the minor's high bits above bit 19).
+  st ttynr-pts-round-trips '0 255 256 1000 65535 1048575' "$(for _n in 0 255 256 1000 65535 1048575; do printf '%s ' "$(pts_of_ttynr "$(ttynr_of "$_n")")"; done | sed 's/ $//')"
+  st ttynr-pts-256-encodes 1083392 "$(ttynr_of 256)"
   # The unit names.
   _n=$(unit_name RUNID some-case main)
   st unit-name-form 'ataniq-unitproof-RUNID-some-case-main.service yes' "$_n $(valid_unit_name "$_n" RUNID && echo yes || echo no)"
