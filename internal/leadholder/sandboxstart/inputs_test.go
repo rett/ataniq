@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"ataniq/internal/leadrole"
 )
 
 // writeInputs writes bytes to a new file with an exact mode and returns its
@@ -244,5 +246,16 @@ func TestInputsDocumentEveryKey(t *testing.T) {
 		if !strings.Contains(text, leaf) {
 			t.Errorf("key %s is not documented in inputs.go", k)
 		}
+	}
+}
+
+// The holder's name for the variable is leadrole's, so the daemon and the
+// holder agree without the daemon importing this package.
+func TestAuthorityTagEnvIsTheRoleName(t *testing.T) {
+	if AuthorityTagEnv != leadrole.AuthorityTagEnv {
+		t.Fatalf("AuthorityTagEnv = %q, leadrole's is %q", AuthorityTagEnv, leadrole.AuthorityTagEnv)
+	}
+	if AuthorityTagEnv != "ATANIQ_AUTHORITY_TAG" {
+		t.Fatalf("AuthorityTagEnv = %q", AuthorityTagEnv)
 	}
 }
