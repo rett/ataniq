@@ -9,7 +9,10 @@ package tests
 // go/parser and never import them.
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"go/ast"
@@ -256,6 +259,9 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("DryRefusesBadArguments", svcInstallDryRefusesBadArguments)
 	t.Run("DevTrustPhaseRefused", svcInstallDevTrustRefused)
 	t.Run("InstanceFileChecks", svcInstallInstanceFileChecks)
+	t.Run("HomeKeyGrammar", svcInstallHomeKeyGrammar)
+	t.Run("RejectedValueNeverPrinted", svcInstallRejectedValueNeverPrinted)
+	t.Run("PrepareGoldenInputsPass", svcInstallPrepareGoldenInputsPass)
 	t.Run("ProjectsFileChecks", svcInstallProjectsFileChecks)
 	t.Run("TrustPhaseChecksManifest", svcInstallTrustManifest)
 	t.Run("RunRefusedUnlessRoot", svcInstallRunRefusedUnlessRoot)
@@ -1170,6 +1176,171 @@ func svcInstallWritingPhasesCheckChains(t *testing.T) {
 	}
 }
 
+// svcInstallHomeKeyOK is the grammar of the home key as the launcher applies it,
+// built from Go's own decoder: "ssh-ed25519 " and the text, with no comment,
+// which strict standard base64 decodes to the 51 bytes of an ssh-ed25519 public
+// key blob (the 19-byte header and 32 key bytes).
+func svcInstallHomeKeyOK(v string) bool {
+	text, ok := strings.CutPrefix(v, "ssh-ed25519 ")
+	if !ok {
+		return false
+	}
+	blob, err := base64.StdEncoding.Strict().DecodeString(text)
+	return err == nil && len(blob) == 51 && bytes.HasPrefix(blob, svcInstallKeyHeader(0x20))
+}
+
+// svcInstallKeyHeader is the blob header of an ssh-ed25519 key: the string
+// "ssh-ed25519" and the length of the key bytes, here n.
+func svcInstallKeyHeader(n byte) []byte {
+	h := binary.BigEndian.AppendUint32(nil, 11)
+	h = append(h, "ssh-ed25519"...)
+	return binary.BigEndian.AppendUint32(h, uint32(n))
+}
+
+// The home key of the instance file is checked in the form the launcher takes:
+// each value below is accepted by --dry exactly when Go's strict base64 reads
+// it as the 51-byte blob of an ssh-ed25519 key and no comment follows.
+func svcInstallHomeKeyGrammar(t *testing.T) {
+	sample := make([]byte, 32)
+	for i := range sample {
+		sample[i] = byte(i)
+	}
+	ff := bytes.Repeat([]byte{0xff}, 32)
+	enc := func(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+	blob := func(key []byte) []byte { return append(svcInstallKeyHeader(0x20), key...) }
+	valid := enc(blob(sample))
+	validFF := enc(blob(ff))
+	golden, err := os.ReadFile(filepath.Join(root(t), "qualification/devlaunch/prepare-self-test/golden/full/0123456789abcdef.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goldenKey := ""
+	for _, l := range strings.Split(string(golden), "\n") {
+		if v, ok := strings.CutPrefix(l, "home-key ssh-ed25519 "); ok {
+			goldenKey = v
+		}
+	}
+	if goldenKey == "" {
+		t.Fatal("the prepare golden has no home-key line")
+	}
+	blob0x21 := append(svcInstallKeyHeader(0x21), sample...)
+	cases := []struct{ name, value string }{
+		{"sample bytes 0x00 to 0x1f", "ssh-ed25519 " + valid},
+		{"all 0xff", "ssh-ed25519 " + validFF},
+		{"the prepare golden's", "ssh-ed25519 " + goldenKey},
+		{"with a comment", "ssh-ed25519 " + valid + " sample@example"},
+		{"with a trailing blank and comment", "ssh-ed25519 " + valid + " "},
+		{"padded (50 bytes)", "ssh-ed25519 " + enc(blob(sample)[:50])},
+		{"one character short", "ssh-ed25519 " + valid[:67]},
+		{"one character long", "ssh-ed25519 " + valid + "A"},
+		{"ssh-rsa", "ssh-rsa " + valid},
+		{"header length byte 0x21", "ssh-ed25519 " + enc(blob0x21)},
+		{"base64url characters", "ssh-ed25519 " + strings.NewReplacer("+", "-", "/", "_").Replace(validFF)},
+		{"two blanks", "ssh-ed25519  " + valid},
+		{"a PEM header", "-----BEGIN PUBLIC KEY-----"},
+		{"another type, same blob", "ssh-ed25519-cert " + valid},
+	}
+	if !svcInstallHomeKeyOK(cases[0].value) || !svcInstallHomeKeyOK(cases[1].value) || !svcInstallHomeKeyOK(cases[2].value) {
+		t.Fatal("the test's own grammar rejects a valid key")
+	}
+	dir := t.TempDir()
+	for i, c := range cases {
+		p := filepath.Join(dir, fmt.Sprintf("i%d.conf", i))
+		text := strings.Replace(svcInstallGoodInstance, "home-key ssh-ed25519 "+svcInstallSampleKey, "home-key "+c.value, 1)
+		svcInstallWrite(t, p, text)
+		out, code := svcInstallFilesDry(t, "--instance-file", p)
+		want := svcInstallHomeKeyOK(c.value)
+		if want && (code != 0 || svcInstallParse(t, out).files()["/etc/ataniq/launcher/instances/"+svcUsersInst+".conf"] != text) {
+			t.Errorf("%s: a valid key was refused: exit %d\n%s", c.name, code, out)
+		}
+		if !want && (code != 2 || strings.Contains(out, "step ") || !strings.Contains(out, "the instance file: line 4: ") || !strings.Contains(out, "home-key")) {
+			t.Errorf("%s: an invalid key was accepted or refused in other words: exit %d\n%s", c.name, code, out)
+		}
+	}
+}
+
+// A refusal of the instance file or the projects file names a line, a key of
+// the closed list or a rule, and never a byte of the file: a marker put in
+// every place a value or a key can be is not in any output, and no plan is
+// printed.
+func svcInstallRejectedValueNeverPrinted(t *testing.T) {
+	const marker = "QXSENTINEL"
+	replace := func(old, new string) string { return strings.Replace(svcInstallGoodInstance, old, new, 1) }
+	dir := t.TempDir()
+	instances := map[string]string{
+		"home-key":           replace(svcInstallSampleKey, marker+"-sample"),
+		"home-key comment":   replace(svcInstallSampleKey+"\n", svcInstallSampleKey+" "+marker+"\n"),
+		"incarnation":        replace("incarnation 00112233445566778899aabbccddeeff", "incarnation "+marker),
+		"log-id":             replace("log-id "+svcInstallLogID, "log-id "+marker),
+		"daemon-uid":         replace("daemon-uid 989", "daemon-uid "+marker),
+		"daemon-gid":         replace("daemon-gid 989", "daemon-gid "+marker),
+		"daemon-cgroup":      replace("/system.slice/ataniqd.service", "/system.slice/"+marker+".service"),
+		"authority":          replace("authority 0123456789abcdef0011", "authority 0123456789abcdef"+marker),
+		"a key":              svcInstallGoodInstance + marker + "KEY 1\n",
+		"a line without one": svcInstallGoodInstance + marker + "\n",
+		"a trailing blank":   replace("log-id "+svcInstallLogID, "log-id "+marker+" "),
+		"a leading blank":    replace("log-id "+svcInstallLogID, "log-id  "+marker),
+		"a doubled key":      svcInstallGoodInstance + "log-id " + marker + "\n",
+		"a byte 0x80":        replace("log-id "+svcInstallLogID, "log-id "+marker+"\x80"),
+	}
+	n := 0
+	for name, data := range instances {
+		n++
+		p := filepath.Join(dir, fmt.Sprintf("i%d.conf", n))
+		svcInstallWrite(t, p, data)
+		out, code := svcInstallFilesDry(t, "--instance-file", p)
+		if code != 2 || strings.Contains(out, "step ") || strings.Contains(out, marker) || !strings.Contains(out, "the instance file: ") {
+			t.Errorf("instance file, %s: exit %d\n%s", name, code, out)
+		}
+	}
+	line := strings.Split(svcInstallGoodProjects, "\n")[1]
+	projects := map[string]string{
+		"holder":                strings.Replace(line, "holder=ataniq-h01:988:988", "holder="+marker, 1),
+		"holder name":           strings.Replace(line, "holder=ataniq-h01", "holder="+marker, 1),
+		"holder ids":            strings.Replace(line, "ataniq-h01:988:988", "ataniq-h01:"+marker+":988", 1),
+		"workload":              strings.Replace(line, "workload=ataniq-w01:987:987", "workload="+marker, 1),
+		"workload name":         strings.Replace(line, "workload=ataniq-w01", "workload="+marker, 1),
+		"workload ids":          strings.Replace(line, "ataniq-w01:987:987", "ataniq-w01:987:"+marker, 1),
+		"a member in a project": strings.Replace(line, "workspace=/srv/sample", marker+"=/srv/sample", 1),
+		"the number":            strings.Replace(strings.Replace(line, "h01", "h"+marker, 1), "w01", "w"+marker, 1),
+	}
+	for name, l := range projects {
+		n++
+		p := filepath.Join(dir, fmt.Sprintf("p%d", n))
+		svcInstallWrite(t, p, "# projects\n"+l+"\n")
+		out, code := svcInstallFilesDry(t, "--projects-file", p)
+		if code != 2 || strings.Contains(out, "step ") || strings.Contains(out, marker) || !strings.Contains(out, "the projects file: ") {
+			t.Errorf("projects file, %s: exit %d\n%s", name, code, out)
+		}
+	}
+}
+
+// The dev configuration kit's rendered instance and projects files pass the
+// kit's checks with the dev names, and the plan's two file blocks are their
+// bytes.
+func svcInstallPrepareGoldenInputsPass(t *testing.T) {
+	const inst = "0123456789abcdef"
+	golden := filepath.Join(root(t), "qualification/devlaunch/prepare-self-test/golden/full")
+	conf, err := os.ReadFile(filepath.Join(golden, inst+".conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err := os.ReadFile(filepath.Join(golden, "projects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	confPath, projectsPath := filepath.Join(dir, inst+".conf"), filepath.Join(dir, "projects")
+	svcInstallWrite(t, confPath, string(conf))
+	svcInstallWrite(t, projectsPath, string(projects))
+	v := svcInstallValues(t, "dev.names")
+	out := svcInstallDry(t, svcInstallNames(t, "dev.names"), "--phase", "files", "--instance", inst, "--instance-file", confPath, "--projects-file", projectsPath)
+	files := svcInstallParse(t, out).files()
+	if files[v["LAUNCHER_INSTANCES"]+"/"+inst+".conf"] != string(conf) || files[v["LAUNCHER_PROJECTS"]] != string(projects) {
+		t.Errorf("the plan's file blocks are not the golden files:\n%s", out)
+	}
+}
+
 // svcInstallCopyKit copies the kit (the script, its self-test folder and the
 // names files) into a temporary tree and returns the copy's script path.
 func svcInstallCopyKit(t *testing.T) string {
@@ -1687,10 +1858,16 @@ func svcInstallRelease(t *testing.T, dir string) string {
 }
 
 const (
+	// svcInstallLogID is a sample log id: 32 lower-case hex digits.
+	svcInstallLogID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	// svcInstallSampleKey is the base64 of an ssh-ed25519 public key blob of
+	// the sample bytes 0x00 to 0x1f.
+	svcInstallSampleKey = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+
 	svcInstallGoodInstance = "authority 0123456789abcdef0011223344556677889900aabbccddeeff00112233445566\n" +
 		"incarnation 00112233445566778899aabbccddeeff\n" +
-		"log-id 1\n" +
-		"home-key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleKeyTextOnlyForTheTestsXXXXXXXXXXXX\n" +
+		"log-id " + svcInstallLogID + "\n" +
+		"home-key ssh-ed25519 " + svcInstallSampleKey + "\n" +
 		"daemon-uid 989\n" +
 		"daemon-gid 989\n" +
 		"daemon-cgroup /system.slice/ataniqd.service\n"
@@ -1990,19 +2167,38 @@ func svcInstallInstanceFileChecks(t *testing.T) {
 	}
 	replace := func(old, new string) string { return strings.Replace(svcInstallGoodInstance, old, new, 1) }
 	cases := map[string]string{
-		"missing key":         replace("log-id 1\n", ""),
+		"missing key":         replace("log-id "+svcInstallLogID+"\n", ""),
 		"unknown key":         svcInstallGoodInstance + "extra 1\n",
-		"doubled key":         svcInstallGoodInstance + "log-id 2\n",
+		"doubled key":         svcInstallGoodInstance + "log-id " + svcInstallLogID + "\n",
 		"other authority":     replace("authority 0123456789abcdef", "authority fedcba9876543210"),
 		"short authority":     replace("ff00112233445566\n", "ff\n"),
 		"other cgroup":        replace("/system.slice/ataniqd.service", "/system.slice/other.service"),
 		"empty":               "",
 		"no final LF":         strings.TrimSuffix(svcInstallGoodInstance, "\n"),
-		"CR":                  replace("log-id 1\n", "log-id 1\r\n"),
-		"NUL":                 replace("log-id 1", "log-id \x001"),
+		"CR":                  replace("log-id "+svcInstallLogID+"\n", "log-id "+svcInstallLogID+"\r\n"),
+		"NUL":                 replace("log-id a", "log-id \x00"),
 		"line without blank":  svcInstallGoodInstance + "lonely\n",
 		"larger than 64 KiB":  svcInstallGoodInstance + "#" + strings.Repeat("x", 65536) + "\n",
-		"empty line in place": replace("log-id 1\n", "log-id 1\n\n"),
+		"empty line in place": replace("log-id "+svcInstallLogID+"\n", "log-id "+svcInstallLogID+"\n\n"),
+
+		"home-key not ssh-ed25519":    replace("home-key ssh-ed25519 ", "home-key ssh-rsa "),
+		"home-key with a comment":     replace(svcInstallSampleKey+"\n", svcInstallSampleKey+" a comment\n"),
+		"home-key short":              replace(svcInstallSampleKey+"\n", svcInstallSampleKey[:67]+"\n"),
+		"incarnation short":           replace("incarnation 00112233445566778899aabbccddeeff", "incarnation 00112233445566778899aabbccddee"),
+		"incarnation upper case":      replace("incarnation 00112233445566778899aabbccddeeff", "incarnation 00112233445566778899AABBCCDDEEFF"),
+		"log-id of 1":                 replace("log-id "+svcInstallLogID, "log-id 1"),
+		"log-id of 33 digits":         replace("log-id "+svcInstallLogID, "log-id "+svcInstallLogID+"0"),
+		"daemon-uid 0":                replace("daemon-uid 989", "daemon-uid 0"),
+		"daemon-uid with a leading 0": replace("daemon-uid 989", "daemon-uid 0989"),
+		"daemon-uid dynamic":          replace("daemon-uid 989", "daemon-uid 61200"),
+		"daemon-uid too large":        replace("daemon-uid 989", "daemon-uid 2147483648"),
+		"daemon-uid not a number":     replace("daemon-uid 989", "daemon-uid nine"),
+		"daemon-gid not a number":     replace("daemon-gid 989", "daemon-gid 9x9"),
+		"trailing blank":              replace("daemon-gid 989\n", "daemon-gid 989 \n"),
+		"leading blank":               replace("daemon-gid 989\n", "daemon-gid  989\n"),
+		"empty value":                 replace("daemon-gid 989\n", "daemon-gid \n"),
+		"byte 0x80":                   replace("daemon-gid 989\n", "daemon-gid 989\x80\n"),
+		"a tab":                       replace("daemon-gid 989\n", "daemon-gid\t989\n"),
 	}
 	for name, data := range cases {
 		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))

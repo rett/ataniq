@@ -144,11 +144,17 @@ Do each as root, from your installed copy, with the names file of the host.
    folder only root can use, then
    `install.sh --run --names FILE --phase files --instance INST16 --instance-file PATH --projects-file PATH`
    and `--confirm` (either file alone is fine). The kit checks the instance file
-   as far as it can (the seven keys once each, the authority starting with
-   `INST16`, `daemon-cgroup`, and the daemon account's ids) and each project line
-   (the seven members in order, the holder and workload of one `NN` with the
-   host's ids), installs both 0644, and checks that every folder on the way can be
-   searched by others: the holder reads the instance file as its own account.
+   as far as it can: printable ASCII only; the seven keys once each, one blank
+   and a value with no blank at either end; the authority starting with
+   `INST16`; the incarnation and the log id 32 lower-case hex digits each;
+   `home-key` an `ssh-ed25519` public key in the form of one line, with no
+   comment; `daemon-uid` and `daemon-gid` canonical ids outside systemd's dynamic
+   range; `daemon-cgroup`; and the daemon account's ids. The kit checks the form
+   of the key, not the key: that it is the home's public key is yours to check
+   before you write the file. It checks each project line (the seven members in
+   order, the holder and workload of one `NN` with the host's ids), installs both
+   0644, and checks that every folder on the way can be searched by others: the
+   holder reads the instance file as its own account.
 8. **Enable.** Enable and start the launcher's socket and the home once the home
    is configured: `systemctl enable --now` with the launcher socket unit and the
    home unit. Leave the desk socket, the admin socket and the daemon's unit
@@ -199,6 +205,9 @@ text, as root.
   input file, the release folder): install it as root's own file, as above.
 - `names file: ...`: the names file breaks its grammar; reinstall it from the
   reviewed commit.
+- `the instance file: ...`: the file breaks the launcher's grammar. The kit names
+  the line and the key (or the rule), never the value, so the refusal does not
+  print what you wrote: open the file and fix that line.
 - `host: ...`: the host rule of the layout. With the release names: this is the
   authority host or a dev host, and the layout does not go there. With the dev
   names: a production marker, or the dev deploy kit has not run yet.

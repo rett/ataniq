@@ -670,29 +670,53 @@ text_for() {
 }
 
 # --- the inputs of the files and trust phases ----------------------------------------
-# prog_instance: the instance file, as far as the kit can cross-check it with
-# the host: lines KEY VALUE (split at the first blank), the seven keys of the
-# launcher each once, the authority 64 lower-case hex digits starting with the
-# instance, and the daemon's control group. Output: "ERR WHY", or the daemon's
-# ids as "UID V" and "GID V".
+# prog_instance: the instance file, as far as the text of a file can be checked
+# against the launcher's grammar: printable ASCII; lines KEY VALUE (split at the
+# first blank), the seven keys of the launcher each once, a value never empty
+# and never blank at either end; the authority 64 lower-case hex digits
+# starting with the instance; the incarnation and the log id 32 lower-case hex
+# digits; the home key "ssh-ed25519 " and the 68 base64 characters of the
+# 51-byte blob of an ssh-ed25519 public key (a form check: the kit cannot tell
+# a public key from 32 other bytes framed as one), no comment; the daemon's ids
+# canonical decimal from 1 to 2147483647 outside 61184 to 65519; and the
+# daemon's control group. A refusal names a line number, a key of the closed
+# list, the instance or the cgroup of the names, never a byte of the file.
+# Output: "ERR WHY", or the daemon's ids as "UID V" and "GID V".
 prog_instance() {
   PROG=
   a 'BEGIN { nk = split("authority incarnation log-id home-key daemon-uid daemon-gid daemon-cgroup", ks, " "); for (i = 1; i <= nk; i++) known[ks[i]] = 1 }'
   a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a 'function hex(v, n) { return length(v) == n && v !~ /[^0-9a-f]/ }'
+  a 'function ident(v) { return v ~ /^[1-9][0-9]*$/ && length(v) <= 10 && v + 0 <= 2147483647 && (v + 0 < 61184 || v + 0 > 65519) }'
+  a 'function goodkey(v,   b) {'
+  a '  if (substr(v, 1, 12) != "ssh-ed25519 ") return 0'
+  a '  b = substr(v, 13)'
+  a '  if (length(b) != 68 || substr(b, 1, 25) != "AAAAC3NzaC1lZDI1NTE5AAAAI") return 0'
+  a '  if (index("ABCDEFGHIJKLMNOP", substr(b, 26, 1)) == 0) return 0'
+  a '  return substr(b, 27) !~ /[^A-Za-z0-9+\/]/'
+  a '}'
   a '{'
+  a '  if ($0 ~ /[^ -~]/) fail("line " NR ": a byte that is not printable ASCII")'
   a '  sp = index($0, " ")'
   a '  if (sp < 2) fail("line " NR " is not KEY VALUE")'
   a '  k = substr($0, 1, sp - 1)'
-  a '  if (!(k in known)) fail("line " NR ": unknown key " k)'
+  a '  if (!(k in known)) fail("line " NR ": unknown key")'
   a '  if (k in val) fail("line " NR ": key " k " appears twice")'
-  a '  val[k] = substr($0, sp + 1)'
+  a '  v = substr($0, sp + 1)'
+  a '  if (v == "" || substr(v, 1, 1) == " " || substr(v, length(v), 1) == " ") fail("line " NR ": the value of " k " is empty or has a blank at either end")'
+  a '  val[k] = v; ln[k] = NR'
   a '}'
   a 'END {'
   a '  if (bad) exit'
   a '  for (i = 1; i <= nk; i++) if (!(ks[i] in val)) { print "ERR no line " ks[i]; exit }'
   a '  au = val["authority"]'
-  a '  if (length(au) != 64 || au ~ /[^0-9a-f]/ || substr(au, 1, 16) != inst) { print "ERR the authority is not 64 lower-case hex digits starting with the instance " inst; exit }'
-  a '  if (val["daemon-cgroup"] != cgroup) { print "ERR daemon-cgroup is not " cgroup; exit }'
+  a '  if (!hex(au, 64) || substr(au, 1, 16) != inst) fail("line " ln["authority"] ": the authority is not 64 lower-case hex digits starting with the instance " inst)'
+  a '  if (!hex(val["incarnation"], 32)) fail("line " ln["incarnation"] ": incarnation is not 32 lower-case hex digits")'
+  a '  if (!hex(val["log-id"], 32)) fail("line " ln["log-id"] ": log-id is not 32 lower-case hex digits")'
+  a '  if (!goodkey(val["home-key"])) fail("line " ln["home-key"] ": home-key is not ssh-ed25519, one blank and the 68 base64 characters of a public key, with no comment")'
+  a '  if (!ident(val["daemon-uid"])) fail("line " ln["daemon-uid"] ": daemon-uid is not a canonical id from 1 to 2147483647 outside 61184 to 65519")'
+  a '  if (!ident(val["daemon-gid"])) fail("line " ln["daemon-gid"] ": daemon-gid is not a canonical id from 1 to 2147483647 outside 61184 to 65519")'
+  a '  if (val["daemon-cgroup"] != cgroup) fail("line " ln["daemon-cgroup"] ": daemon-cgroup is not " cgroup)'
   a '  print "UID " val["daemon-uid"]'
   a '  print "GID " val["daemon-gid"]'
   a '}'
