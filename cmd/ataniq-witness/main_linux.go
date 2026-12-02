@@ -24,7 +24,6 @@ import (
 	"ataniq/internal/checkpoint/durable"
 	"ataniq/internal/checkpoint/link"
 	"ataniq/internal/hostlayout"
-	"ataniq/internal/seatnotice"
 )
 
 const usage = `usage: ataniq-witness run|check|status|acknowledge|init|recover|complete-publication --config FILE
@@ -234,13 +233,16 @@ func execute(ctx context.Context, hostRoot string, cmd command, out, diag io.Wri
 	g := &guardedWitness{Witness: w, slot: c.Slot, dir: guardDir, recoveryOnly: recoveryOnly, turn: make(chan struct{}, 1)}
 	// Only run pushes notices; recover serves the owner alone and sends none.
 	if op == "run" && c.NoticeSocket != "" {
-		client, err := seatnotice.NewClient(c.NoticeSocket)
+		client, err := newNoticeClient(c.NoticeSocket, diag)
 		if err != nil {
 			ln.Close()
 			return errConfig
 		}
-		g.notice = newNoticeSender(client, w, c.Slot, store.Pin, diag)
-		g.notice.seed(ctx, w)
+		// No client means no notifier user on this host: no notice path.
+		if client != nil {
+			g.notice = newNoticeSender(client, w, c.Slot, store.Pin, diag)
+			g.notice.seed(ctx, w)
+		}
 	}
 	return serve(ctx, server, g, ln, c.OwnerPin, ownerUID)
 }

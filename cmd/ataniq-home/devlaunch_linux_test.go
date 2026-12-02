@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -360,10 +361,52 @@ func TestDevHome(t *testing.T) {
 		}
 		r.noLaunchLog()
 		r.expectCalls()
-		// project enroll does not run the key check: with the same pins
-		// file, the home key listed, it runs to completion.
-		if code, out, diag := r.runKeys(root, r.projectArgs("alpha")...); code != 0 {
+		// project enroll opens the witness session too, so it runs the key
+		// check: with the same pins file, the home key listed, it is
+		// refused the same way, before anything is opened.
+		code, out, diag = enter(t, root, r.projectArgs("alpha")...)
+		if code != 1 || out != "" || diag != want {
 			t.Fatalf("project enroll: exit %d, out %q, diag %q", code, out, diag)
+		}
+		if !sameFiles(state, snapshotTree(t, r.c.State)) || !sameFiles(binding, snapshotTree(t, r.bindingDir)) {
+			t.Error("the refused project enroll changed the state root or the binding folder")
+		}
+		r.noLaunchLog()
+		r.expectCalls()
+	})
+	t.Run("ProjectEnrollChecksKeys", func(t *testing.T) {
+		r := newHomeRig(t)
+		ids := r.keyIDs(t)
+		before := r.witness()
+		state, binding := snapshotTree(t, r.c.State), snapshotTree(t, r.bindingDir)
+		refused := func(what, root, want string) {
+			t.Helper()
+			code, out, diag := r.runKeys(root, r.projectArgs("alpha")...)
+			if code != 1 || out != "" || diag != want {
+				t.Errorf("%s: exit %d, out %q, diag %q", what, code, out, diag)
+			}
+			r.expectCalls()
+			r.noLaunchLog()
+			if !sameFiles(state, snapshotTree(t, r.c.State)) || !sameFiles(binding, snapshotTree(t, r.bindingDir)) {
+				t.Errorf("%s: the refused command changed the state root or the binding folder", what)
+			}
+			if !reflect.DeepEqual(before, r.witness()) {
+				t.Errorf("%s: the witness's slot changed: a session was claimed", what)
+			}
+		}
+		for i, name := range []string{"home", "witness", "daemon"} {
+			pins := []string{otherPin1, otherPin2}
+			pins = slices.Insert(pins, 1, ids[i])
+			refused(name+" key", pinsRoot(t, pins...), "hostlayout: refused: production-host: production-pins: "+ids[i]+"\n")
+		}
+		refused("pins file absent", t.TempDir(), "hostlayout: refused: production-pins-missing: production-pins: absent\n")
+		// Pins that list none of the keys: the command runs to completion.
+		code, out, diag := r.runKeys(pinsRoot(t, otherPin1, otherPin2), r.projectArgs("alpha")...)
+		if code != 0 || !strings.Contains(out, "project alpha open done ") || diag != "" {
+			t.Fatalf("exit %d, out %q, diag %q", code, out, diag)
+		}
+		if got := r.recorded(); len(got) < 3 || !slices.Equal(got[:3], []string{"link-listen", "witness-connect", "store-start"}) {
+			t.Fatalf("calls %v", got)
 		}
 	})
 	t.Run("WaiverDigestInLaunchBound", func(t *testing.T) {

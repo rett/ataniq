@@ -56,5 +56,9 @@
 // caller serves it, the witness operation only. A request of an operation
 // its peer may not make is closed with no answer and reaches no handler; any
 // other id is closed unread. On a system without peer credentials the server
-// refuses every connection.
+// refuses every connection. A client made with [NewPeerClient] reads the
+// server's user id from the kernel the same way, after it connects and before
+// it writes, and closes the connection unwritten with [ErrServerPeer] when it
+// is not the one it was given or cannot be read; a client of [NewClient] does
+// not check.
 package seatnotice

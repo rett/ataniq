@@ -221,7 +221,14 @@ func TestServeManaged(t *testing.T) {
 			"another cgroup": {UID: testDaemonUID, Cgroup: "/system.slice/other.service"},
 		} {
 			c := s.dial(cred)
-			must(t, c.SetDeadline(time.Now().Add(30*time.Second)))
+			// The gate may refuse and close its end before this side sets a
+			// deadline, and a closed pipe answers SetDeadline with
+			// io.ErrClosedPipe: that is the refusal, not a failure. The read
+			// below then sees the end of the stream at once; when the pipe is
+			// still open the deadline bounds it.
+			if err := c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("%s: %v", name, err)
+			}
 			n, err := c.Read(make([]byte, 1))
 			if n != 0 || !errors.Is(err, io.EOF) {
 				t.Errorf("%s: read %d bytes, %v; want the connection closed without a reply", name, n, err)

@@ -76,12 +76,13 @@ func devCheck(hostRoot, op string) error {
 	return nil
 }
 
-// devKeyCheck returns the key check of serve --managed in a dev launch build:
+// devKeyCheck returns the key check of every command that opens the managed
+// witness session (serve --managed and project enroll) in a dev launch build:
 // it refuses a key whose OpenSSH fingerprint (the form ssh-keygen -l prints and
 // pins prints as home_key_id=) is listed in the production pins file, and
 // refuses when that file is absent, holds no pin or holds a malformed line
-// (hostlayout.CheckPins). It reads nothing until the function is called, at
-// serve --managed after the preflight and before any listener. It reads the
+// (hostlayout.CheckPins). It reads nothing until the function is called, first
+// in openManaged, after the preflight and before any listener. It reads the
 // file as it is: its owner, its mode and its hash against the waiver's
 // production_pins_sha256 are the reader's checks at each bind (activation.Load),
 // not this one's.
