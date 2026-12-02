@@ -261,6 +261,9 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		f    func(*testing.T)
 	}{
 		{"ShellSyntax", devLaunchUnitProofShellSyntax},
+		{"DryStartsNothing", devLaunchUnitProofDryStartsNothing},
+		{"DryPrintsEveryCase", devLaunchUnitProofDryPrintsEveryCase},
+		{"SelfTestNamesItsCases", devLaunchUnitProofSelfTestNamesIt},
 		{"ArgumentsCheckedFirst", devLaunchUnitProofArgumentsFirst},
 		{"MarkersFromHostlayout", devLaunchUnitProofMarkers},
 		{"EachMarkerRefuses", devLaunchUnitProofEachMarker},
@@ -581,3 +584,90 @@ func devLaunchUnitProofRunRefused(t *testing.T) {
 		f.noID(strings.Join(args, " "))
 	}
 }
+
+// devLaunchUnitProofDry runs --dry with no option and returns its output.
+func devLaunchUnitProofDry(t *testing.T, args ...string) string {
+	t.Helper()
+	f := devLaunchUnitProofNew(t)
+	out, code := f.run(append([]string{"--dry"}, args...)...)
+	if code != 0 {
+		t.Fatalf("--dry: exit %d\n%s", code, out)
+	}
+	f.noCalls("--dry")
+	f.noID("--dry")
+	return out
+}
+
+// --- --dry and the start forms -------------------------------------------------
+
+// --dry, with and without the user options, runs nothing at all (the id stub
+// included), writes nothing, and prints the steps of every planned case.
+func devLaunchUnitProofDryStartsNothing(t *testing.T) {
+	for _, args := range [][]string{{"--dry"}, {"--dry", "--holder-user", "holder-user", "--workload-user", "workload-user", "--results", "/root/x"}} {
+		out := devLaunchUnitProofDry(t, args[1:]...)
+		for _, c := range devLaunchUnitProofCases[:devLaunchUnitProofBuilt] {
+			if !strings.Contains(out, "\nstep "+c+": ") {
+				t.Errorf("%q: no step line of %s", args, c)
+			}
+		}
+		if !strings.Contains(out, "\nplanned: ") {
+			t.Errorf("%q: no planned line", args)
+		}
+	}
+}
+
+// The planned lines of --dry and --self-test are the script's PLANNED, which
+// is the built prefix of the finished plan; the header names each case.
+func devLaunchUnitProofDryPrintsEveryCase(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	want := strings.Join(devLaunchUnitProofCases[:devLaunchUnitProofBuilt], " ")
+	if got := devLaunchUnitProofVar(t, script, "PLANNED"); got != want {
+		t.Fatalf("PLANNED = %q, want %q", got, want)
+	}
+	f := devLaunchUnitProofNew(t)
+	st, code := f.run("--self-test")
+	if code != 0 {
+		t.Fatalf("--self-test: exit %d\n%s", code, st)
+	}
+	for name, out := range map[string]string{"--dry": devLaunchUnitProofDry(t), "--self-test": st} {
+		if !strings.Contains("\n"+out, "\nplanned: "+want+"\n") {
+			t.Errorf("%s does not print the planned line", name)
+		}
+	}
+	header := script[:strings.Index(script, "\nexport LC_ALL=C")]
+	for _, c := range devLaunchUnitProofCases[:devLaunchUnitProofBuilt] {
+		ok := false
+		for _, l := range strings.Split(header, "\n") {
+			ok = ok || (strings.HasPrefix(l, "#   "+c+" (") && (strings.Contains(l, "(N2 ") || strings.Contains(l, "(N7 ")))
+		}
+		if !ok {
+			t.Errorf("the header does not name %s with its source", c)
+		}
+	}
+}
+
+// devLaunchUnitProofSelfTestNames are the judgment cases the self-test names.
+var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails")
+
+func devLaunchUnitProofSelfTestNamesIt(t *testing.T) {
+	f := devLaunchUnitProofNew(t)
+	out, code := f.run("--self-test")
+	if code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("--self-test: exit %d\n%s", code, out)
+	}
+	for _, n := range devLaunchUnitProofSelfTestNames {
+		if !strings.Contains("\n"+out, "\nok "+n+"\n") {
+			t.Errorf("the self-test does not print: ok %s", n)
+		}
+	}
+	m := regexp.MustCompile(`(?m)^self-test: ok, (\d+) cases$`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatal("no self-test tally")
+	}
+	if n, _ := strconv.Atoi(m[1]); n < len(devLaunchUnitProofSelfTestNames) {
+		t.Errorf("the self-test runs %d cases, want at least %d", n, len(devLaunchUnitProofSelfTestNames))
+	}
+}
+
+// No private name, home path, mail-shaped word, local host name, name of the
+// test machine or its user, or address outside the documentation nets.
