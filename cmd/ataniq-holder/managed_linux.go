@@ -208,6 +208,11 @@ type managedConfig struct {
 // managedDeps are the seams of the managed mode. The zero value is the real
 // host. No flag, environment variable or file selects any of them.
 type managedDeps struct {
+	// openWait, when set, is called once after the service's goroutine
+	// started and before the open select, with the channel that closes
+	// when the service ended. Tests only: it makes the select's tie
+	// certain.
+	openWait func(serveEnded <-chan struct{})
 	// root is the prefix joined to every host-layout path; empty is "/". It
 	// never comes from the command line.
 	root string
