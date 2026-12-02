@@ -5,13 +5,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/startwire"
+	"ataniq/internal/managedprovision"
+	"ataniq/internal/sockpin"
 	"ataniq/internal/unitid"
 )
 
@@ -72,6 +82,161 @@ func tripwire(t *testing.T) managedDeps {
 			trip("runWorkload")
 			return sandboxstart.WorkloadResult{}
 		},
+	}
+}
+
+// ---- the in-process rig ----
+
+// mdRig is a hook folder with a listener at start.sock, as the holder leaves
+// it, and the deps of the managed modes, all fake but the dial, which is real.
+// The folder is the test's own, so the probe's own user, which the fake deps
+// give, is another one.
+type mdRig struct {
+	t        *testing.T
+	base     string
+	stem     string
+	hook     string
+	gd       gateDir
+	l        *ownedFD
+	owner    uint32 // the folder's owner and group
+	ownerGID uint32
+
+	uid, gid uint32 // the probe's own, as the deps say
+	cgroup   string
+	holderCg string
+	procs    string
+	cgErr    error
+	procsErr error
+	dumpErr  error
+	peer     peerFunc
+	work     assert.FileIdentity
+	self     assert.FileIdentity
+	result   sandboxstart.WorkloadResult
+
+	mu    sync.Mutex
+	calls []string
+	cfg   *sandboxstart.WorkloadConfig
+	d     managedDeps
+}
+
+func (r *mdRig) log(call string) {
+	r.mu.Lock()
+	r.calls = append(r.calls, call)
+	r.mu.Unlock()
+}
+
+func (r *mdRig) callList() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
+}
+
+func (r *mdRig) ran() bool { return slices.Contains(r.callList(), "run") }
+
+// newMDRig makes the folder (mode 2750, as the holder's hook folder) and, when
+// listen is true, the listener.
+func newMDRig(t *testing.T, listen bool) *mdRig {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	r := &mdRig{t: t, base: base, stem: sampleStem(t)}
+	r.hook = filepath.Join(base, "run", "hook", r.stem)
+	must(t, os.MkdirAll(r.hook, 0o755))
+	r.chmod(r.hook, 0o2750)
+	var st unix.Stat_t
+	must(t, unix.Stat(r.hook, &st))
+	r.owner, r.ownerGID = st.Uid, st.Gid
+	r.gd = newGateDir(t, r.hook)
+	if listen {
+		r.l = r.gd.listen(t, startSockName)
+	}
+	r.uid, r.gid = r.owner+1, r.ownerGID
+	r.cgroup = "0::/system.slice/" + r.stem + "-workload.service\n"
+	r.holderCg = "/system.slice/" + r.stem + "-holder.service"
+	r.procs = strconv.Itoa(os.Getpid()) + "\n"
+	r.peer = func(int) (peerFacts, error) { return peerFacts{UID: r.owner, Cgroup: r.holderCg}, nil }
+	r.work = assert.FileIdentity{Device: 5, Inode: 55}
+	r.self = assert.FileIdentity{Device: 6, Inode: 66}
+	r.result = sandboxstart.WorkloadResult{Code: startwire.CodeExited, Exit: &startwire.Exit{How: startwire.HowExited}}
+	r.d = managedDeps{
+		setNotDumpable: func() error { r.log("dumpable"); return r.dumpErr },
+		closeAbove2:    func() error { r.log("cloexec"); return nil },
+		readCgroup:     func() (string, error) { r.log("cgroup"); return r.cgroup, r.cgErr },
+		readProcs:      func(string) (string, error) { r.log("procs"); return r.procs, r.procsErr },
+		pid:            os.Getpid,
+		ids:            func() (uint32, uint32) { r.log("ids"); return r.uid, r.gid },
+		identities: func() (assert.FileIdentity, assert.FileIdentity, error) {
+			r.log("identities")
+			return r.work, r.self, nil
+		},
+		dial: func(req dialRequest, peer peerFunc) (dialed, error) {
+			r.log("dial")
+			return dialStart(req, peer)
+		},
+		peer: func(sock int) (peerFacts, error) {
+			r.log("peer")
+			return r.peer(sock)
+		},
+		ruleRoot: "/rule", ruleOwner: 77,
+		host: func() sandboxstart.WorkloadHost { r.log("host"); return sandboxstart.NewWorkloadHost() },
+		runWorkload: func(_ context.Context, cfg sandboxstart.WorkloadConfig) sandboxstart.WorkloadResult {
+			r.log("run")
+			r.mu.Lock()
+			r.cfg = &cfg
+			r.mu.Unlock()
+			cfg.Conn.Close()
+			return r.result
+		},
+	}
+	return r
+}
+
+func (r *mdRig) chmod(p string, mode uint32) {
+	r.t.Helper()
+	must(r.t, unix.Chmod(p, mode))
+	var st unix.Stat_t
+	must(r.t, unix.Stat(p, &st))
+	if got := st.Mode & 0o7777; got != mode {
+		r.t.Fatalf("%s has mode %#o after chmod %#o: the file system dropped a bit", p, got, mode)
+	}
+}
+
+// args is a valid command line.
+func (r *mdRig) args() []string {
+	return []string{optManagedStart, optHookDir, r.hook, optInputs, testInputs}
+}
+
+// run runs the start mode in this process on a valid command line.
+func (r *mdRig) run() (int, string) { return r.runArgs(r.args()) }
+
+// runArgs runs it on args.
+func (r *mdRig) runArgs(args []string) (int, string) {
+	r.t.Helper()
+	var buf bytes.Buffer
+	code := runManagedStart(args, &buf, r.d)
+	return code, buf.String()
+}
+
+// refused says the run ended with exit 98 and one line "managed-start: CODE:".
+func (r *mdRig) refused(code int, line, want string) {
+	r.t.Helper()
+	if code != exitSetup {
+		r.t.Errorf("exit %d, want %d (stderr %q)", code, exitSetup, line)
+	}
+	oneLine(r.t, line)
+	if !strings.HasPrefix(line, "ataniq-probe: managed-start: "+want+": ") {
+		r.t.Errorf("stderr %q, want a line that starts with the code %s", line, want)
+	}
+}
+
+// eof says the accepted end reads end of file with no byte at all.
+func eof(t *testing.T, c *ownedFD, what string) {
+	t.Helper()
+	if !waitReadable(t, c.fd) {
+		t.Fatalf("%s: the probe did not close the connection", what)
+	}
+	if n, err := unix.Read(c.fd, make([]byte, 8)); n != 0 || err != nil {
+		t.Errorf("%s: read %d bytes and %v, want end of file with no byte", what, n, err)
 	}
 }
 
@@ -188,6 +353,374 @@ func TestProbeManagedStart(t *testing.T) {
 		swapped := []string{vec[1], vec[4], vec[5], vec[2], vec[3]}
 		if got, err := parseManagedStart(swapped); err != nil || got != a {
 			t.Errorf("swapped options: %+v, %v", got, err)
+		}
+	})
+
+	// ---- NotDumpableFirst ----
+
+	t.Run("NotDumpableFirst", func(t *testing.T) {
+		t.Run("InProcess", func(t *testing.T) {
+			r := newMDRig(t, true)
+			if code, line := r.run(); code != 0 || line != "" {
+				t.Fatalf("exit %d, stderr %q", code, line)
+			}
+			log := r.callList()
+			if len(log) == 0 || log[0] != "dumpable" {
+				t.Fatalf("the first call is %v, want the dumpable call", log)
+			}
+			for _, later := range []string{"cloexec", "cgroup", "dial"} {
+				if i := slices.Index(log, later); i < 1 {
+					t.Errorf("%s is at %d of %v", later, i, log)
+				}
+			}
+		})
+		t.Run("FailureEndsAtOnce", func(t *testing.T) {
+			r := newMDRig(t, true)
+			r.dumpErr = unix.EPERM
+			code, line := r.run()
+			r.refused(code, line, startwire.CodeCheckFailed)
+			if log := r.callList(); !slices.Equal(log, []string{"dumpable"}) {
+				t.Errorf("calls after the failure: %v", log)
+			}
+			nothingConnected(t, r.l, "a failed dumpable call")
+		})
+	})
+
+	// ---- NotAloneInCgroupRefused ----
+
+	t.Run("NotAloneInCgroupRefused", func(t *testing.T) {
+		pid := os.Getpid()
+		for _, c := range []struct {
+			name, code string
+			edit       func(r *mdRig)
+		}{
+			{"two pids", startwire.CodeCheckFailed, func(r *mdRig) { r.procs = fmt.Sprintf("%d\n%d\n", pid, pid+1) }},
+			{"another pid", startwire.CodeCheckFailed, func(r *mdRig) { r.procs = strconv.Itoa(pid+1) + "\n" }},
+			{"an empty file", startwire.CodeCheckFailed, func(r *mdRig) { r.procs = "" }},
+			{"an unreadable file", startwire.CodeCheckFailed, func(r *mdRig) { r.procs, r.procsErr = "", unix.EACCES }},
+			{"an unreadable cgroup", startwire.CodeCheckFailed, func(r *mdRig) { r.cgErr = unix.EACCES }},
+			{"cgroup version 1", startwire.CodeCheckFailed, func(r *mdRig) { r.cgroup = "12:cpu:/x\n11:memory:/x\n" }},
+			{"the holder's leaf", startwire.CodeStartLaunch, func(r *mdRig) { r.cgroup = "0::/system.slice/" + r.stem + "-holder.service\n" }},
+			{"another stem's workload leaf", startwire.CodeStartLaunch, func(r *mdRig) {
+				r.cgroup = "0::/system.slice/ataniq-m2-" + strings.Repeat("0f", 16) + "-workload.service\n"
+			}},
+			{"a leaf that is no launch's", startwire.CodeStartLaunch, func(r *mdRig) { r.cgroup = "0::/system.slice/sample.service\n" }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				r := newMDRig(t, true)
+				c.edit(r)
+				code, line := r.run()
+				r.refused(code, line, c.code)
+				if log := r.callList(); slices.Contains(log, "dial") || r.ran() {
+					t.Errorf("the hook folder was opened or the sequence run: %v", log)
+				}
+				nothingConnected(t, r.l, c.name)
+			})
+		}
+	})
+
+	// ---- HookDirNotTheHoldersRefused ----
+
+	t.Run("HookDirNotTheHoldersRefused", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			edit func(r *mdRig)
+		}{
+			{"owned by the probe's own user", func(r *mdRig) { r.uid = r.owner }},
+			{"another group", func(r *mdRig) { r.gid = r.ownerGID + 1 }},
+			{"mode 0750", func(r *mdRig) { r.chmod(r.hook, 0o750) }},
+			{"mode 2770", func(r *mdRig) { r.chmod(r.hook, 0o2770) }},
+			{"mode 2755", func(r *mdRig) { r.chmod(r.hook, 0o2755) }},
+			{"mode 0700", func(r *mdRig) { r.chmod(r.hook, 0o700) }},
+			{"a symbolic link at the hook folder", func(r *mdRig) {
+				moved := r.base + "/elsewhere"
+				must(r.t, os.Rename(r.hook, moved))
+				must(r.t, os.Symlink(moved, r.hook))
+			}},
+			{"a symbolic link on a folder above it", func(r *mdRig) {
+				must(r.t, os.Rename(r.base+"/run", r.base+"/run2"))
+				must(r.t, os.Symlink(r.base+"/run2", r.base+"/run"))
+			}},
+			{"a regular file", func(r *mdRig) {
+				must(r.t, os.RemoveAll(r.hook))
+				must(r.t, os.WriteFile(r.hook, []byte("x"), 0o600))
+			}},
+			{"a missing folder", func(r *mdRig) { must(r.t, os.RemoveAll(r.hook)) }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				r := newMDRig(t, true)
+				c.edit(r)
+				code, line := r.run()
+				r.refused(code, line, startwire.CodeStartPeer)
+				if r.ran() {
+					t.Error("the sequence was run")
+				}
+				nothingConnected(t, r.l, c.name)
+			})
+		}
+	})
+
+	// ---- ForeignListenerRefused ----
+
+	t.Run("ForeignListenerRefused", func(t *testing.T) {
+		other := "ataniq-m2-" + strings.Repeat("0f", 16)
+		for _, c := range []struct {
+			name string
+			peer func(r *mdRig) (peerFacts, error)
+		}{
+			{"another user", func(r *mdRig) (peerFacts, error) { return peerFacts{UID: r.owner + 1, Cgroup: r.holderCg}, nil }},
+			{"another stem's holder", func(r *mdRig) (peerFacts, error) {
+				return peerFacts{UID: r.owner, Cgroup: "/system.slice/" + other + "-holder.service"}, nil
+			}},
+			{"the workload's own leaf", func(r *mdRig) (peerFacts, error) {
+				return peerFacts{UID: r.owner, Cgroup: "/system.slice/" + r.stem + "-workload.service"}, nil
+			}},
+			{"the holder leaf under another slice", func(r *mdRig) (peerFacts, error) {
+				return peerFacts{UID: r.owner, Cgroup: "/other.slice/" + r.stem + "-holder.service"}, nil
+			}},
+			{"unreadable", func(r *mdRig) (peerFacts, error) { return peerFacts{}, unix.EACCES }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				r := newMDRig(t, true)
+				r.peer = func(int) (peerFacts, error) { return c.peer(r) }
+				code, line := r.run()
+				r.refused(code, line, startwire.CodeStartPeer)
+				if r.ran() {
+					t.Error("the sequence was run")
+				}
+				eof(t, accept(t, r.l), c.name)
+			})
+		}
+	})
+
+	// ---- HookDirNotAStemRefused ----
+
+	t.Run("HookDirNotAStemRefused", func(t *testing.T) {
+		r := newMDRig(t, false)
+		hex := strings.TrimPrefix(r.stem, "ataniq-m2-")
+		run := filepath.Join(r.base, "run")
+		for name, hook := range map[string]string{
+			"not a stem":          filepath.Join(run, "hook", "notastem"),
+			"31 hex digits":       filepath.Join(run, "hook", "ataniq-m2-"+hex[:31]),
+			"upper-case hex":      filepath.Join(run, "hook", "ataniq-m2-"+strings.ToUpper(hex)),
+			"a unit name":         filepath.Join(run, "hook", r.stem+"-holder.service"),
+			"another prefix":      filepath.Join(run, "hook", "ataniq-m1-"+hex),
+			"not under hook":      filepath.Join(run, "holder", r.stem),
+			"directly under root": "/" + r.stem,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fresh := newMDRig(t, false)
+				code, line := fresh.runArgs([]string{optManagedStart, optHookDir, hook, optInputs, testInputs})
+				if code != exitSetup || !strings.HasPrefix(line, "ataniq-probe: usage: managed-start: ") {
+					t.Errorf("exit %d, stderr %q", code, line)
+				}
+				oneLine(t, line)
+				if log := fresh.callList(); len(log) != 0 {
+					t.Errorf("the deps were asked: %v", log)
+				}
+			})
+		}
+	})
+
+	// ---- DialsThroughTheFolderDescriptor ----
+
+	t.Run("DialsThroughTheFolderDescriptor", func(t *testing.T) {
+		// deep makes a rig whose hook folder lies at a path too long for a
+		// socket address.
+		deep := func(t *testing.T) *mdRig {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			must(t, err)
+			dir := base
+			for len(dir) < 130 {
+				dir = filepath.Join(dir, strings.Repeat("d", 30))
+			}
+			r := newMDRig(t, false)
+			hook := filepath.Join(dir, "hook", r.stem)
+			must(t, os.MkdirAll(hook, 0o755))
+			r.chmod(hook, 0o2750)
+			r.hook = hook
+			r.gd = newGateDir(t, hook)
+			return r
+		}
+		t.Run("Connects", func(t *testing.T) {
+			r := deep(t)
+			r.l = r.gd.listen(t, startSockName)
+			if len(r.hook)+len("/"+startSockName) <= 108 {
+				t.Fatalf("the path is %d bytes: it fits an address", len(r.hook))
+			}
+			dev, ino := r.gd.idParts(t, startSockName)
+			r.d.runWorkload = func(_ context.Context, cfg sandboxstart.WorkloadConfig) sandboxstart.WorkloadResult {
+				r.log("run")
+				r.mu.Lock()
+				r.cfg = &cfg
+				r.mu.Unlock()
+				if _, err := cfg.Conn.Write([]byte{0x2a}); err != nil {
+					t.Errorf("writing the byte: %v", err)
+				}
+				cfg.Conn.Close()
+				return r.result
+			}
+			if code, line := r.run(); code != 0 || line != "" {
+				t.Fatalf("exit %d, stderr %q", code, line)
+			}
+			if r.cfg == nil || r.cfg.Pinned != (startwire.FileID{Dev: dev, Ino: ino}) {
+				t.Errorf("pinned %+v, want the socket's %d:%d", r.cfg, dev, ino)
+			}
+			c := accept(t, r.l)
+			var b [4]byte
+			if n, err := unix.Read(c.fd, b[:]); n != 1 || err != nil || b[0] != 0x2a {
+				t.Errorf("the accepted end reads %d bytes %v and %v, want the one byte", n, b[:n], err)
+			}
+		})
+		for _, c := range []struct {
+			name  string
+			setup func(t *testing.T, r *mdRig)
+		}{
+			{"a symbolic link at the socket", func(t *testing.T, r *mdRig) {
+				r.l = r.gd.listen(t, "real.sock")
+				must(t, os.Symlink(r.gd.join("real.sock"), r.gd.join(startSockName)))
+			}},
+			{"a regular file", func(t *testing.T, r *mdRig) { must(t, os.WriteFile(r.gd.join(startSockName), nil, 0o600)) }},
+			{"a FIFO", func(t *testing.T, r *mdRig) { must(t, unix.Mkfifo(r.gd.join(startSockName), 0o600)) }},
+			{"no entry", func(t *testing.T, r *mdRig) {}},
+			{"a closed listener", func(t *testing.T, r *mdRig) { r.gd.listen(t, startSockName).close() }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				r := deep(t)
+				c.setup(t, r)
+				code, line := r.run()
+				r.refused(code, line, startwire.CodeStartPeer)
+				if r.ran() {
+					t.Error("the sequence was run")
+				}
+				if r.l != nil {
+					nothingConnected(t, r.l, c.name)
+				}
+			})
+		}
+	})
+
+	// ---- ExitStatusIsTheChilds ----
+
+	t.Run("ExitStatusIsTheChilds", func(t *testing.T) {
+		t.Run("results", func(t *testing.T) {
+			for _, c := range []struct {
+				name string
+				res  sandboxstart.WorkloadResult
+				code int
+				line string
+			}{
+				{"exited without a status", sandboxstart.WorkloadResult{Code: startwire.CodeExited}, exitSetup, "managed-start: exited (step no-exit)"},
+				{"holder gone", sandboxstart.WorkloadResult{Code: startwire.CodeHolderGone, Step: "wait"}, exitSetup, "managed-start: holder-gone (step wait)"},
+				{"plan mismatch", sandboxstart.WorkloadResult{Code: startwire.CodePlanMismatch, Step: "verify"}, exitSetup, "managed-start: plan-mismatch (step verify)"},
+				{"a code outside the list", sandboxstart.WorkloadResult{Code: "no-such-code", Step: "hello"}, exitSetup, "managed-start: a code outside the list"},
+				{"a step outside the rule", sandboxstart.WorkloadResult{Code: startwire.CodeCheckFailed, Step: "Bad\nStep"}, exitSetup, "managed-start: a code outside the list"},
+				{"no step", sandboxstart.WorkloadResult{Code: startwire.CodeCheckFailed}, exitSetup, "managed-start: a code outside the list"},
+				{"signaled", sandboxstart.WorkloadResult{Code: startwire.CodeExited, Exit: &startwire.Exit{How: startwire.HowSignaled, Signal: 15}}, 143, ""},
+				{"a status out of range", sandboxstart.WorkloadResult{Code: startwire.CodeExited, Exit: &startwire.Exit{How: startwire.HowExited, Code: 256}}, exitSetup, "managed-start: a code outside the list"},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					r := newMDRig(t, true)
+					r.result = c.res
+					code, line := r.run()
+					if code != c.code {
+						t.Errorf("exit %d, want %d", code, c.code)
+					}
+					if c.line == "" {
+						if line != "" {
+							t.Errorf("stderr %q, want nothing", line)
+						}
+						return
+					}
+					oneLine(t, line)
+					if line != "ataniq-probe: "+c.line+"\n" {
+						t.Errorf("stderr %q, want %q", line, c.line)
+					}
+				})
+			}
+		})
+	})
+
+	// ---- HandsRunWorkloadItsOwnFacts ----
+
+	t.Run("HandsRunWorkloadItsOwnFacts", func(t *testing.T) {
+		r := newMDRig(t, true)
+		r.d.ruleRoot, r.d.ruleOwner = "/rule-root", 4242
+		if code, line := r.run(); code != 0 || line != "" {
+			t.Fatalf("exit %d, stderr %q", code, line)
+		}
+		cfg := r.cfg
+		if cfg == nil {
+			t.Fatal("RunWorkload was not called")
+		}
+		dev, ino := r.gd.idParts(t, startSockName)
+		if cfg.HookDir != r.hook || cfg.InputsPath != testInputs {
+			t.Errorf("hook folder %q inputs %q, want the command line's", cfg.HookDir, cfg.InputsPath)
+		}
+		if cfg.Pinned != (startwire.FileID{Dev: dev, Ino: ino}) {
+			t.Errorf("pinned %+v", cfg.Pinned)
+		}
+		if cfg.WorkDir != r.work || cfg.Self != r.self || cfg.GID != r.gid {
+			t.Errorf("work %+v self %+v gid %d, want the deps' %+v %+v %d", cfg.WorkDir, cfg.Self, cfg.GID, r.work, r.self, r.gid)
+		}
+		if cfg.Rule != (managedprovision.Rule{Root: "/rule-root", Owner: 4242}) {
+			t.Errorf("rule %+v, want the deps'", cfg.Rule)
+		}
+		if cfg.Host == nil {
+			t.Error("no host")
+		}
+		if _, ok := cfg.Launcher.(managedLauncher); !ok {
+			t.Errorf("the launcher is %T, want the probe's", cfg.Launcher)
+		}
+		if cfg.After != nil {
+			t.Error("a clock was given")
+		}
+		h := hostManagedDeps()
+		if got := (managedprovision.Rule{Root: h.ruleRoot, Owner: h.ruleOwner}); !reflect.DeepEqual(got, managedprovision.RootRule()) {
+			t.Errorf("the host's rule is %+v, want root's %+v", got, managedprovision.RootRule())
+		}
+	})
+
+	// ---- PeerFactsFromTheKernel ----
+
+	t.Run("PeerFactsFromTheKernel", func(t *testing.T) {
+		d := newGateDir(t, t.TempDir())
+		l := d.listen(t, "s")
+		pin, err := sockpin.Open(d.fd, "s")
+		must(t, err)
+		defer pin.Close()
+		sock, err := pin.Connect()
+		must(t, err)
+		own(t, sock)
+		text, err := os.ReadFile("/proc/self/cgroup")
+		must(t, err)
+		want, err := parseCgroup(string(text))
+		if err != nil {
+			t.Fatalf("this host's own cgroup is not read by the probe's parser: %v", err)
+		}
+		got, err := hostPeer(sock)
+		must(t, err)
+		if got.UID != uint32(os.Geteuid()) || got.Cgroup != want {
+			t.Errorf("peer %+v, want user %d and group %s", got, os.Geteuid(), want)
+		}
+		_ = l
+		for _, c := range []struct {
+			name, text, want string
+		}{
+			{"one line", "0::/a/b.service", "/a/b.service"},
+			{"a newline at its end", "0::/a/b.service\n", "/a/b.service"},
+			{"cgroup version 1", "12:cpu:/a\n11:memory:/a\n", ""},
+			{"hybrid", "1:name=systemd:/a\n0::/a\n", ""},
+			{"two version 2 lines", "0::/a\n0::/b\n", ""},
+			{"empty", "", ""},
+			{"a deleted group", "0::/a/b (deleted)\n", ""},
+			{"an unclean path", "0::/a/../b\n", ""},
+			{"a relative path", "0::a/b\n", ""},
+		} {
+			p, err := parseCgroup(c.text)
+			if (err == nil) != (c.want != "") || p != c.want {
+				t.Errorf("%s: %q, %v; want %q", c.name, p, err, c.want)
+			}
 		}
 	})
 }
