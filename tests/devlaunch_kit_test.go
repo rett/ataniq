@@ -47,12 +47,8 @@ const (
 // each.
 var devLaunchKitWho = [][2]string{
 	{"one-time", "root, owner"}, {"deploy", "lead"}, {"base", "root, lead"}, {"daemon-init", "root, lead"},
-	{"daemon-export", "root, lead"}, {"instance", "root, lead"}, {"write-home", "lead"}, {"home-config", "root, lead"},
-	{"home-init", "root, lead"}, {"witness", "owner"}, {"write-witness", "lead"}, {"home-config-full", "root, lead"},
-	{"client-enroll", "root, lead"}, {"project", "root, lead"}, {"project-enroll", "root, lead"}, {"home-pins", "root, lead"},
-	{"production-pins", "root, owner"}, {"write-full", "lead"}, {"files", "root, lead"}, {"managed-config", "root, lead"},
-	{"seat-desk", "root, lead"}, {"waiver", "root, owner"}, {"enable", "root, lead"}, {"check", "root, lead"},
-	{"not-yet", "rule"}, {"pair", "root, owner"},
+	{"daemon-export", "root, lead"}, {"instance", "root, lead"}, {"project", "root, lead"}, {"write-home", "lead"},
+	{"home-config", "root, lead"}, {"home-init", "root, lead"}, {"witness", "owner"},
 }
 
 // devLaunchKitForbidden are the programs the kit never runs, in any mode.
@@ -398,10 +394,16 @@ func TestDevLaunchKit(t *testing.T) {
 		{"SkipsWhatItCannotRender", devLaunchKitSkips},
 		{"InstanceFileNeedsTheLogID", devLaunchKitNeedsLogID},
 		{"ExportAndPinsMustAgree", devLaunchKitMustAgree},
+		{"SlotIsTheDaemons", devLaunchKitSlotIsTheDaemons},
+		{"SampleOutMustResolveBelowRoot", devLaunchKitSampleOutBelowRoot},
+		{"PrintedPathsArePrintable", devLaunchKitPrintedPaths},
 		{"KeysAndHashesAgreeWithGo", devLaunchKitKeysAndHashes},
 		{"WaiverDraftHasTheFixturesMembers", devLaunchKitWaiverMembers},
 		{"SeatPinsAndDeskFilesFollowTheirRules", devLaunchKitSeatAndDesk},
 		{"PrintsRootSteps", devLaunchKitPrintsSteps},
+		{"StepsQuoteEveryPath", devLaunchKitStepsQuoteEveryPath},
+		{"StopsAtTheDevWitness", devLaunchKitStopsAtTheDevWitness},
+		{"ReadmeLaterSteps", devLaunchKitReadmeLaterSteps},
 		{"NeverRunsAManagedExecutable", devLaunchKitNeverRuns},
 		{"ReadmeSection", devLaunchKitReadmeSection},
 		{"AgentRule", devLaunchKitAgentRule},
@@ -492,8 +494,8 @@ func devLaunchKitDryPrintsEveryStep(t *testing.T) {
 	if seen != 8 {
 		t.Errorf("the file table has %d files, want 8", seen)
 	}
-	for _, ph := range []string{"HOST", "INST16", "NN", "NAME", "OUT", "INPUTS", "EXPORT", "PINS", "HEX", "DAEMON_UID", "DAEMON_GROUP"} {
-		if !strings.Contains(out, ph) {
+	for _, ph := range []string{"HOST", "INSTALL", "NAMES", "HEX", "NN", "OUT", "NEW_OUT", "INPUTS", "EXPORT", "INST16"} {
+		if !regexp.MustCompile(`\b` + ph + `\b`).MatchString(out) {
 			t.Errorf("--dry prints no placeholder %s", ph)
 		}
 	}
@@ -512,8 +514,8 @@ func devLaunchKitSelfTestComputesOnly(t *testing.T) {
 	if m == nil {
 		t.Fatalf("the last line is %q", lines[len(lines)-1])
 	}
-	if n, _ := strconv.Atoi(m[1]); n < 34 {
-		t.Errorf("the self-test ran %d checks, want at least 34", n)
+	if n, _ := strconv.Atoi(m[1]); n < 38 {
+		t.Errorf("the self-test ran %d checks, want at least 38", n)
 	}
 	if strings.Contains(out, "FAIL") {
 		t.Errorf("the self-test printed FAIL:\n%s", out)
@@ -589,8 +591,8 @@ func devLaunchKitBadCases(t *testing.T) []string {
 			out = append(out, e.Name())
 		}
 	}
-	if len(out) < 24 {
-		t.Fatalf("only %d bad cases, want at least 24", len(out))
+	if len(out) < 37 {
+		t.Fatalf("only %d bad cases, want at least 37", len(out))
 	}
 	return out
 }
@@ -1025,25 +1027,28 @@ func devLaunchKitStepsStatic(t *testing.T, script string) {
 	if !strings.Contains(script, "\nTOOLS='") || devLaunchKitFunc(script, "steps") == "" {
 		t.Error("the kit has no TOOLS constant or no steps()")
 	}
-	// Every line of steps() is a call of step or a continuation of one.
+	// Every line of steps() is a call of step, or the continuation of a call: the line before
+	// it ends in a backslash. The lines of a call hold whole words, so each has an even
+	// number of quotes.
 	body := devLaunchKitFunc(script, "steps")
-	inText := false
+	continued := false
 	for _, line := range strings.Split(body, "\n")[1:] {
 		if line == "}" || line == "" {
 			continue
 		}
 		switch {
-		case inText:
-			if strings.Count(line, `"`)%2 == 1 {
-				inText = false
-			}
+		case continued:
 		case strings.HasPrefix(line, "step "):
-			if strings.Count(line, `"`)%2 == 1 {
-				inText = true
-			}
 		default:
 			t.Errorf("steps() holds a line that is no step call: %s", line)
 		}
+		if strings.Count(line, `"`)%2 == 1 {
+			t.Errorf("steps() holds a line that cuts a word: %s", line)
+		}
+		continued = strings.HasSuffix(line, `\`)
+	}
+	if !strings.Contains(script, "\nshq() {\n") {
+		t.Error("the kit has no shq()")
 	}
 	if got := devLaunchKitBlock(script, "K_WHO"); len(got) != len(devLaunchKitWho) {
 		t.Errorf("K_WHO has %d lines", len(got))
@@ -1244,9 +1249,214 @@ func devLaunchKitMustAgree(t *testing.T) {
 	}
 	// A source check: the judgment comes before the folder is made.
 	body := devLaunchKitFunc(string(devLaunchKitRead(t, devLaunchKitScript)), "do_write")
-	judge, mk := strings.Index(body, "judge_all || refuse_err"), strings.Index(body, `mkdir "$OUT"`)
+	judge, mk := strings.Index(body, "judge_all || refuse_err"), strings.Index(body, `mkdir "$OUTP"`)
 	if judge < 0 || mk < 0 || judge > mk {
-		t.Errorf("judge_all is at %d, the mkdir of OUT at %d in do_write", judge, mk)
+		t.Errorf("judge_all is at %d, the mkdir of OUTP at %d in do_write", judge, mk)
+	}
+	if strings.Contains(body, `"$OUT"`) || strings.Contains(body, `"$OUT/`) {
+		t.Error("do_write makes or writes a path through OUT: every write goes to the physical OUTP")
+	}
+}
+
+// devLaunchKitSample is the path of a file of the samples.
+func devLaunchKitSample(t *testing.T, rel string) string {
+	t.Helper()
+	return filepath.Join(root(t), devLaunchKitSamples, rel)
+}
+
+func devLaunchKitSlotIsTheDaemons(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--self-test")
+	if code != 0 {
+		t.Fatalf("--self-test exited %d:\n%s", code, out)
+	}
+	notHex := regexp.MustCompile(`^refused: inputs line [0-9]+: slot_authority: not 64 lower-case hex digits, not all zero \(the daemon's authority\)\n$`)
+	want := map[string]*regexp.Regexp{
+		"slot-authority-not-hex":  notHex,
+		"mismatch-slot-authority": regexp.MustCompile(`^refused: mismatch the slot's authority is not the export's authority\n$`),
+		"mismatch-ledger-store":   regexp.MustCompile(`^refused: mismatch the pins' ledger is not the slot's authority and store\n$`),
+	}
+	for c, re := range want {
+		if !strings.Contains(out, "\nself-test: ok bad "+c+"\n") {
+			t.Errorf("the self-test did not run the bad case %s", c)
+		}
+		if exp := string(devLaunchKitRead(t, devLaunchKitSamples+"/bad/"+c+"/expected.txt")); !re.MatchString(exp) {
+			t.Errorf("%s/expected.txt is %q", c, exp)
+		}
+	}
+	// Through --write the same refusals come before OUT and before the host is looked at.
+	full := func(f string) string { return devLaunchKitSample(t, "full/"+f) }
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"another slot authority", []string{"--inputs", devLaunchKitSample(t, "bad/mismatch-slot-authority/inputs"), "--daemon-export", full("daemon-export"), "--home-pins", full("home-pins")}, "refused: mismatch the slot's authority is not the export's authority\n"},
+		{"another ledger store", []string{"--inputs", full("inputs"), "--daemon-export", full("daemon-export"), "--home-pins", devLaunchKitSample(t, "bad/mismatch-ledger-store/home-pins")}, "refused: mismatch the pins' ledger is not the slot's authority and store\n"},
+		{"a slot authority that is a word", []string{"--inputs", devLaunchKitSample(t, "bad/slot-authority-not-hex/inputs")}, ""},
+	} {
+		o := filepath.Join(t.TempDir(), "out")
+		text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, append([]string{"--write", o}, c.args...)...)
+		if code != 2 || (c.want != "" && text != c.want) || (c.want == "" && !notHex.MatchString(text)) {
+			t.Errorf("%s: exit %d: %q", c.name, code, text)
+		}
+		if _, err := os.Stat(o); err == nil {
+			t.Errorf("%s: --write made OUT", c.name)
+		}
+	}
+	// The samples agree: the slot is the daemon's and the ledger is the slot's.
+	var exp struct {
+		Authority string `json:"authority"`
+	}
+	if err := json.Unmarshal(devLaunchKitRead(t, devLaunchKitSamples+"/full/daemon-export"), &exp); err != nil || len(exp.Authority) != 64 {
+		t.Fatalf("the sample export: %v %q", err, exp.Authority)
+	}
+	slot := func(set string) map[string]string {
+		m := map[string]string{}
+		for _, line := range strings.Split(string(devLaunchKitRead(t, devLaunchKitSamples+"/"+set+"/inputs")), "\n") {
+			if k, v, ok := strings.Cut(line, " "); ok && !strings.HasPrefix(k, "#") {
+				m[k] = v
+			}
+		}
+		return m
+	}
+	for _, set := range []string{"early", "full"} {
+		if got := slot(set)["slot_authority"]; got != exp.Authority {
+			t.Errorf("%s/inputs slot_authority is %q, the export's authority is %q", set, got, exp.Authority)
+		}
+	}
+	store := slot("full")["slot_store"]
+	for _, p := range []string{"home-pins", "home-pins-absent"} {
+		pins := devLaunchKitPins(t, p)
+		if pins["ledger_authority"] != exp.Authority || pins["ledger_store"] != store {
+			t.Errorf("%s: ledger %q %q, want the slot's %q %q", p, pins["ledger_authority"], pins["ledger_store"], exp.Authority, store)
+		}
+	}
+	for _, g := range []string{"early/home-config.json", "full/home-config.json", "full/managed.json", "full/waiver.draft.json"} {
+		if b := devLaunchKitRead(t, devLaunchKitSamples+"/golden/"+g); !bytes.Contains(b, []byte(`"authority": "`+exp.Authority+`"`)) && !bytes.Contains(b, []byte(`"authority":"`+exp.Authority+`"`)) {
+			t.Errorf("golden/%s carries no authority of the export", g)
+		}
+	}
+	var managed struct {
+		Witness struct {
+			Slot struct{ Authority, Store string }
+		}
+		Home struct {
+			Ledger struct{ Authority, Store string }
+		}
+	}
+	if err := json.Unmarshal(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/managed.json"), &managed); err != nil {
+		t.Fatal(err)
+	}
+	if managed.Witness.Slot.Authority != exp.Authority || managed.Home.Ledger.Authority != exp.Authority ||
+		managed.Witness.Slot.Store != store || managed.Home.Ledger.Store != store {
+		t.Errorf("managed.json: slot %v, ledger %v, want %s and %s in both", managed.Witness.Slot, managed.Home.Ledger, exp.Authority, store)
+	}
+	var cfg struct {
+		Slot struct{ Authority, Store string }
+	}
+	if err := json.Unmarshal(devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/home-config.json"), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Slot.Authority != exp.Authority || cfg.Slot.Store != store {
+		t.Errorf("home-config.json: slot %v", cfg.Slot)
+	}
+}
+
+func devLaunchKitSampleOutBelowRoot(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	root_ := devLaunchKitRoot(t, "full")
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(root_, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root_, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root_, "real"), filepath.Join(root_, "inlink")); err != nil {
+		t.Fatal(err)
+	}
+	// A link on the way that leaves ROOT: refused before anything is made.
+	text, code, called := devLaunchKitSampleRun(t, root_, root_+"/link/out", "full")
+	if code != 2 || !strings.HasPrefix(text, "refused: sample ") {
+		t.Errorf("OUT through a link out of ROOT: exit %d: %s", code, text)
+	}
+	devLaunchKitNoCalls(t, called, "OUT through a link out of ROOT")
+	devLaunchKitEmpty(t, other, "a refused sample write")
+	// A link that stays below ROOT: written at the physical path, which the steps name.
+	text, code, called = devLaunchKitSampleRun(t, root_, root_+"/inlink/out", "full")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("OUT through a link below ROOT: exit %d: %s", code, text)
+	}
+	devLaunchKitNoCalls(t, called, "OUT through a link below ROOT")
+	for _, f := range devLaunchKitFiles {
+		if _, err := os.Stat(filepath.Join(root_, "real/out", f)); err != nil {
+			t.Errorf("the physical OUT lacks %s: %v", f, err)
+		}
+	}
+	line := ""
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "    install ") || strings.Contains(l, "step home-config ") {
+			line += l + "\n"
+		}
+	}
+	if !strings.Contains(line, root_+"/real/out/home-config.json") || strings.Contains(line, "/inlink/") {
+		t.Errorf("the home-config step does not name the physical OUT:\n%s", line)
+	}
+	if b, err := os.ReadFile(filepath.Join(root_, "real/out/STEPS")); err != nil || strings.Contains(string(b), "/inlink/") {
+		t.Errorf("STEPS names the link (%v)", err)
+	}
+}
+
+func devLaunchKitPrintedPaths(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	dir := t.TempDir()
+	goodInputs, goodExport := devLaunchKitSample(t, "full/inputs"), devLaunchKitSample(t, "full/daemon-export")
+	const refusal = "refused: %s path: a byte that is not printable ASCII\n"
+	for _, c := range []struct {
+		name, code string
+		args       []string
+	}{
+		{"a tab in the inputs path", "inputs", []string{"--inputs", dir + "/a\tb"}},
+		{"a newline in the inputs path", "inputs", []string{"--inputs", dir + "/a\nb"}},
+		{"an escape in the export path", "daemon-export", []string{"--inputs", goodInputs, "--daemon-export", dir + "/e\x1bx"}},
+		{"DEL in the export path", "daemon-export", []string{"--inputs", goodInputs, "--daemon-export", dir + "/e\x7fx"}},
+		{"a byte over 127 in the pins path", "home-pins", []string{"--inputs", goodInputs, "--daemon-export", goodExport, "--home-pins", dir + "/p\xc3\xa9x"}},
+		{"an escape in the pins path", "home-pins", []string{"--inputs", goodInputs, "--daemon-export", goodExport, "--home-pins", dir + "/p\x1bx"}},
+	} {
+		o := filepath.Join(dir, "out")
+		text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, append([]string{"--write", o}, c.args...)...)
+		if code != 2 || text != strings.Replace(refusal, "%s", c.code, 1) {
+			t.Errorf("%s: exit %d: %q", c.name, code, text)
+		}
+		if _, err := os.Stat(o); err == nil {
+			t.Errorf("%s: --write made OUT", c.name)
+		}
+	}
+	// A blank is allowed in these paths (the steps print it quoted): it goes on to the host
+	// checks, which refuse it where the dev folders are missing. Where they exist this machine
+	// is the scratch machine and no real --write is made.
+	if devLaunchKitHoldsDevFolders(t) {
+		t.Log("this machine holds the dev folders: no real --write here")
+		return
+	}
+	spaced := filepath.Join(dir, "with blank", "inputs")
+	if err := os.MkdirAll(filepath.Dir(spaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaced, devLaunchKitRead(t, devLaunchKitSamples+"/full/inputs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := filepath.Join(dir, "out-blank")
+	text, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--write", o, "--inputs", spaced)
+	if code != 2 || !regexp.MustCompile(`^refused: (production-host|no-dev-config|no-dev-libdir)`).MatchString(text) {
+		t.Errorf("an inputs path with a blank: exit %d: %s", code, text)
+	}
+	if _, err := os.Stat(o); err == nil {
+		t.Error("--write made OUT")
 	}
 }
 
@@ -1475,7 +1685,6 @@ func devLaunchKitPrintsSteps(t *testing.T) {
 		t.Fatalf("--dry exited %d", code)
 	}
 	_, _, sample := devLaunchKitWriteSample(t, "full")
-	names := devLaunchKitNameMap(t)
 	for what, text := range map[string]string{"--dry": dry, "the sample write": sample} {
 		got := devLaunchKitStepLines(text)
 		if !slices.Equal(got, devLaunchKitWho) {
@@ -1484,46 +1693,321 @@ func devLaunchKitPrintsSteps(t *testing.T) {
 		count := map[string]int{}
 		for _, s := range got {
 			count[s[1]]++
-			if (s[0] == "waiver" || s[0] == "production-pins" || s[0] == "pair") && s[1] != "root, owner" {
-				t.Errorf("%s: step %s is typed by %q, want root, owner", what, s[0], s[1])
-			}
 		}
-		// The owner's rulings: the steps that stay the owner's are these four root steps
-		// and the witness's keys; every other root step is the lead's on the scratch machine.
-		if count["root, owner"] != 4 || count["owner"] != 1 || count["root, lead"] != 16 {
-			t.Errorf("%s: %d root, owner, %d owner and %d root, lead steps, want 4, 1 and 16", what, count["root, owner"], count["owner"], count["root, lead"])
+		// The owner's rulings: the one-time step and the dev witness's keys are the owner's;
+		// every other root step of the bring-up is the lead's, typed in its root shell on the
+		// scratch machine.
+		if count["root, owner"] != 1 || count["owner"] != 1 || count["root, lead"] != 7 || count["lead"] != 2 {
+			t.Errorf("%s: %d root, owner, %d owner, %d root, lead and %d lead steps, want 1, 1, 7 and 2", what, count["root, owner"], count["owner"], count["root, lead"], count["lead"])
 		}
-		for _, line := range strings.Split(text, "\n") {
-			if strings.HasPrefix(line, "step project-enroll ") && (!strings.Contains(line, " project enroll ") || strings.Contains(line, "project seed")) {
-				t.Errorf("%s: the project-enroll step is not the one command: %s", what, line)
-			}
-		}
-		// No step but not-yet names a start or the unit and socket units the daemon's run needs.
-		for _, line := range strings.Split(text, "\n") {
-			m := regexp.MustCompile(`^step ([a-z-]+) `).FindStringSubmatch(line)
-			if m == nil || m[1] == "not-yet" {
-				continue
-			}
-			for _, bad := range []string{"request-start", "run --managed", names["DESK_SOCKET_UNIT"], names["ADMIN_SOCKET_UNIT"]} {
-				if strings.Contains(line, bad) {
-					t.Errorf("%s: step %s names %q", what, m[1], bad)
-				}
-			}
-			if strings.Contains(strings.ReplaceAll(line, "/system.slice/"+names["DAEMON_UNIT"], ""), names["DAEMON_UNIT"]) {
-				t.Errorf("%s: step %s names the daemon's unit outside its cgroup path", what, m[1])
-			}
-			if regexp.MustCompile(`\bstart(s|ed)?\b`).MatchString(line) {
-				t.Errorf("%s: step %s says start: %s", what, m[1], line)
-			}
+		if got[0] != [2]string{"one-time", "root, owner"} || got[len(got)-1] != [2]string{"witness", "owner"} {
+			t.Errorf("%s: the steps start with %v and end with %v", what, got[0], got[len(got)-1])
 		}
 	}
-	for _, want := range []string{devLaunchKitInst16, "01 02", "alpha beta"} {
+	for _, want := range []string{devLaunchKitInst16, "01 02"} {
 		if !strings.Contains(sample, want) {
 			t.Errorf("the steps of the sample write do not carry %q", want)
 		}
 	}
 	if !strings.Contains(sample, "the workspace, the managed inputs, the agent copy, the prepare mode and the stamp are not steps of this kit") {
 		t.Error("the steps do not end with the note on the agent kit")
+	}
+}
+
+// devLaunchKitCommands are the command lines of a step in an output: the lines of four
+// blanks and the command that follow its step line.
+func devLaunchKitCommands(out, id string) []string {
+	var cmds []string
+	in := false
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "step "):
+			in = strings.HasPrefix(line, "step "+id+" (")
+		case in && strings.HasPrefix(line, "    "):
+			cmds = append(cmds, strings.TrimPrefix(line, "    "))
+		default:
+			in = false
+		}
+	}
+	return cmds
+}
+
+// devLaunchKitStubRecording makes a folder of stubs that record their arguments, one per
+// line, in NAME.args of a second folder; the folder is the whole PATH of a run.
+func devLaunchKitStubRecording(t *testing.T, names ...string) (bin, rec string) {
+	t.Helper()
+	bin, rec = t.TempDir(), t.TempDir()
+	for _, n := range names {
+		body := testShebang + "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '" + filepath.Join(rec, n+".args") + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, n), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin, rec
+}
+
+// devLaunchKitTypeLine types one printed command line into a POSIX shell with only the
+// recording stubs on PATH, and returns the argument vector the stub recorded.
+func devLaunchKitTypeLine(t *testing.T, bin, rec, prog, line string) []string {
+	t.Helper()
+	file := filepath.Join(rec, prog+".args")
+	os.Remove(file)
+	cmd := exec.Command(testShPath, "-c", line)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"PATH=" + bin, "HOME=" + cmd.Dir, "LC_ALL=C"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("typing %q: %v\n%s", line, err, out)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Errorf("the line did not reach %s: %s", prog, line)
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+func devLaunchKitStepsQuoteEveryPath(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	names := devLaunchKitNameMap(t)
+	lib := names["LIB_DIR"] + "/"
+	for _, name := range []string{"run[1]", "q'x$(id);y*"} {
+		root_ := devLaunchKitRoot(t, "full")
+		if err := os.Mkdir(filepath.Join(root_, "run1"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root_, "run1/home-config.json"), []byte("decoy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(root_, name)
+		text, code, called := devLaunchKitSampleRun(t, root_, out, "full")
+		if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+			t.Fatalf("the sample write with OUT %q exited %d:\n%s", name, code, text)
+		}
+		devLaunchKitNoCalls(t, called, "the sample write")
+		steps := string(devLaunchKitReadPath(t, filepath.Join(out, "STEPS")))
+		bin, rec := devLaunchKitStubRecording(t, "install", "runuser")
+		type run struct {
+			id, prog string
+			n        int
+			want     []string
+		}
+		for _, r := range []run{
+			{"home-config", "install", 0, []string{"-o", "root", "-g", "root", "-m", "0644", filepath.Join(out, "home-config.json"), names["HOME_CONFIG"]}},
+			{"daemon-init", "runuser", 0, []string{"-u", names["DAEMON_USER"], "--", lib + names["DAEMON_EXE"], "init", "--state-dir", names["DAEMON_STATE"]}},
+			{"daemon-export", "runuser", 0, []string{"-u", names["DAEMON_USER"], "--", lib + names["DAEMON_EXE"], "identity", "export", "--state-dir", names["DAEMON_STATE"]}},
+			{"home-init", "runuser", 0, []string{"-u", names["HOME_USER"], "--", lib + names["HOME_EXE"], "identity-init", "--config", names["HOME_CONFIG"]}},
+			{"home-init", "runuser", 1, []string{"-u", names["HOME_USER"], "--", lib + names["HOME_EXE"], "pins", "--config", names["HOME_CONFIG"]}},
+		} {
+			cmds := devLaunchKitCommands(steps, r.id)
+			if r.n >= len(cmds) {
+				t.Errorf("OUT %q: step %s prints %d commands, want one at %d", name, r.id, len(cmds), r.n)
+				continue
+			}
+			got := devLaunchKitTypeLine(t, bin, rec, r.prog, cmds[r.n])
+			if !slices.Equal(got, r.want) {
+				t.Errorf("OUT %q: step %s typed as it stands runs %s with\n%q\nwant\n%q", name, r.id, r.prog, got, r.want)
+			}
+			for _, a := range got {
+				if strings.Contains(a, "/run1/") {
+					t.Errorf("OUT %q: step %s names the sibling folder: %q", name, r.id, a)
+				}
+			}
+		}
+		if b := devLaunchKitReadPath(t, filepath.Join(root_, "run1/home-config.json")); string(b) != "decoy\n" {
+			t.Errorf("the sibling changed: %q", b)
+		}
+	}
+	// On the source: nothing steps() prints is a bare value.
+	body := devLaunchKitFunc(string(devLaunchKitRead(t, devLaunchKitScript)), "steps")
+	if body == "" {
+		t.Fatal("no steps()")
+	}
+	body = regexp.MustCompile(`\$\(shq "[^"]*"\)`).ReplaceAllString(body, "")
+	body = strings.NewReplacer("${S_NNS}", "", "$S_NNS", "").Replace(body)
+	if m := regexp.MustCompile(`\$\{?(S_|N_|L_)[A-Z0-9_]*|\$\{?OUTP`).FindString(body); m != "" {
+		t.Errorf("steps() prints a value that does not go through shq: %s", m)
+	}
+	// shq gives back each value as one word.
+	script := string(devLaunchKitRead(t, devLaunchKitScript))
+	fn := devLaunchKitFunc(script, "shq")
+	if fn == "" {
+		t.Fatal("no shq()")
+	}
+	bin, _ := devLaunchKitStubRecording(t)
+	for _, v := range []string{"a'b", "''", "run[1]", "$(id)", "`id`", "x;y", "~u", "a b"} {
+		cmd := exec.Command(testShPath, "-c", "SQ=\"'\"\n"+fn+"shq \"$1\"\n", "sh", v)
+		cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+		word, err := cmd.Output()
+		if err != nil {
+			t.Errorf("shq %q: %v", v, err)
+			continue
+		}
+		back := exec.Command(testShPath, "-c", "printf '%s\\n' "+string(word))
+		back.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+		got, err := back.Output()
+		if err != nil || string(got) != v+"\n" {
+			t.Errorf("shq %q is the word %s, which the shell reads as %q (%v)", v, word, got, err)
+		}
+	}
+}
+
+func devLaunchKitStopsAtTheDevWitness(t *testing.T) {
+	devLaunchKitUnprivileged(t)
+	dry, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--dry")
+	if code != 0 {
+		t.Fatalf("--dry exited %d", code)
+	}
+	_, _, sample := devLaunchKitWriteSample(t, "full")
+	names := devLaunchKitNameMap(t)
+	forbidden := []string{"run --managed", "request-start", "managed-not-ready", "client enroll", "enroll prepare", "enroll finalize",
+		"enroll-submit", "project enroll", "activation", "systemctl enable", names["DESK_SOCKET_UNIT"], names["ADMIN_SOCKET_UNIT"], names["DAEMON_UNIT"]}
+	startWord := regexp.MustCompile(`(^|[^A-Za-z-])start(s|ed)?([^A-Za-z-]|$)`)
+	for what, text := range map[string]string{"--dry": dry, "the sample write": sample} {
+		ids := devLaunchKitStepLines(text)
+		if !slices.Equal(ids, devLaunchKitWho) || ids[len(ids)-1][0] != "witness" {
+			t.Errorf("%s: the steps are %v, want the eleven of K_WHO with witness last", what, ids)
+		}
+		lines := strings.Split(text, "\n")
+		at := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "step witness (") })
+		if at < 0 || at+2 >= len(lines) || !strings.HasPrefix(lines[at+1], "stop: ") || !strings.HasPrefix(lines[at+2], "note: ") {
+			t.Errorf("%s: the witness step is not followed by the stop line and the note", what)
+			continue
+		}
+		for _, l := range lines[at+3:] {
+			if strings.HasPrefix(l, "step ") || strings.HasPrefix(l, "stop: ") || strings.HasPrefix(l, "note: ") || strings.HasPrefix(l, "    ") {
+				t.Errorf("%s: a line after the note: %s", what, l)
+			}
+		}
+		if !strings.Contains(lines[at+1], "witness") || !strings.Contains(lines[at+1], "After the dev witness") || !strings.Contains(lines[at+1], "devlaunch-witness-build") {
+			t.Errorf("%s: the stop line does not name the witness, the README section and the row: %s", what, lines[at+1])
+		}
+		ot := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "step one-time (") })
+		if ot < 0 {
+			t.Errorf("%s: no one-time step", what)
+			continue
+		}
+		for _, w := range []string{"the owner's, once", "sudo rule", "root shell", "on this machine only"} {
+			if !strings.Contains(lines[ot], w) {
+				t.Errorf("%s: the one-time line does not say %q", what, w)
+			}
+		}
+		for _, w := range []string{"the dev witness's keys are the owner's", "No dev witness exists yet", "devlaunch-witness-build"} {
+			if !strings.Contains(lines[at], w) {
+				t.Errorf("%s: the witness line does not say %q", what, w)
+			}
+		}
+		if cmds := devLaunchKitCommands(text, "witness"); len(cmds) != 0 {
+			t.Errorf("%s: the witness step prints commands: %v", what, cmds)
+		}
+		if cmds := devLaunchKitCommands(text, "one-time"); len(cmds) != 0 {
+			t.Errorf("%s: the one-time step prints commands: %v", what, cmds)
+		}
+		// Of the printed lines, none says start or names a step that comes after the witness.
+		for _, l := range lines {
+			if !strings.HasPrefix(l, "step ") && !strings.HasPrefix(l, "stop: ") && !strings.HasPrefix(l, "    ") {
+				continue
+			}
+			if startWord.MatchString(l) {
+				t.Errorf("%s: a printed line says start: %s", what, l)
+			}
+			for _, f := range forbidden {
+				if strings.Contains(l, f) {
+					t.Errorf("%s: a printed line names %q: %s", what, f, l)
+				}
+			}
+			if i := strings.Index(l, "systemctl"); i >= 0 && !strings.HasSuffix(l, "systemctl daemon-reload") {
+				t.Errorf("%s: systemctl other than daemon-reload: %s", what, l)
+			}
+		}
+		pos := map[string]int{}
+		for i, s := range ids {
+			pos[s[0]] = i
+		}
+		if pos["project"] >= pos["write-home"] {
+			t.Errorf("%s: project comes at %d, after write-home at %d: its accounts are what the projects file needs", what, pos["project"], pos["write-home"])
+		}
+	}
+}
+
+// devLaunchKitLaterSteps are the steps after the dev witness, in the order the README
+// lists them for the row that prints them, with who types each.
+var devLaunchKitLaterSteps = [][2]string{
+	{"write-witness", "lead"}, {"home-config-full", "root, lead"}, {"enroll-prepare", "root, lead"}, {"enroll-receipt", "root, owner"},
+	{"enroll-finalize", "root, lead"}, {"client-enroll", "root, lead"}, {"project-enroll", "root, lead"}, {"home-pins", "root, lead"},
+	{"production-pins", "root, owner"}, {"write-full", "lead"}, {"files", "root, lead"}, {"managed-config", "root, lead"},
+	{"seat-desk", "root, lead"}, {"waiver", "root, owner"}, {"check", "root, lead"}, {"enable", "root, lead"},
+	{"daemon-units", "root, owner"}, {"pair", "root, owner"},
+}
+
+func devLaunchKitReadmeLaterSteps(t *testing.T) {
+	readme := string(devLaunchKitRead(t, devLaunchKitReadme))
+	if strings.Contains(readme, "managed-not-ready") {
+		t.Error("the README still says managed-not-ready")
+	}
+	const head = "\n## The configuration kit\n"
+	i := strings.Index(readme, head)
+	if i < 0 {
+		t.Fatal("the README has no section ## The configuration kit")
+	}
+	section := readme[i+len(head):]
+	if j := strings.Index(section, "\n## "); j >= 0 {
+		section = section[:j]
+	}
+	k := strings.Index(section, "\n### After the dev witness\n")
+	if k < 0 {
+		t.Fatal("the section has no ### After the dev witness")
+	}
+	body := section[k+1:]
+	if strings.Contains(body[len("### After the dev witness"):], "\n### ") {
+		t.Error("another subsection follows ### After the dev witness: it is the section's last")
+	}
+	if strings.Contains(body, "--run") || strings.Contains(body, "--dry") {
+		t.Error("the later steps hold a command line (--run or --dry): they are prose")
+	}
+	flat := strings.Join(strings.Fields(body), " ")
+	pos := -1
+	for n, s := range devLaunchKitLaterSteps {
+		item := regexp.MustCompile("(?m)^" + strconv.Itoa(n+1) + `\. ` + "`" + regexp.QuoteMeta(s[0]) + "`")
+		loc := item.FindStringIndex(body)
+		if loc == nil {
+			t.Errorf("the list has no item %d for `%s`", n+1, s[0])
+			continue
+		}
+		if loc[0] <= pos {
+			t.Errorf("item %d, `%s`, is out of order", n+1, s[0])
+		}
+		pos = loc[0]
+		end := strings.Index(body[loc[1]:], "\n"+strconv.Itoa(n+2)+". `")
+		if end < 0 {
+			end = len(body) - loc[1]
+		}
+		item1 := strings.Join(strings.Fields(body[loc[0]:loc[1]+end]), " ")
+		if !strings.Contains(item1, "("+s[1]) {
+			t.Errorf("item %d, `%s`, does not say who types it: want (%s…", n+1, s[0], s[1])
+		}
+	}
+	for _, want := range []string{"sha256sum", "devlaunch-witness-build", "starts no lead", "the receipt", "the waiver", "owner",
+		"`activation check`", "`activation show`", "no deploy between", "slot-reclaim-ack", "prepared_sha256", "receipt_digest"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the later steps do not say: %s", want)
+		}
+	}
+	if !strings.Contains(flat, "none of them is printed today") {
+		t.Error("the later steps do not say that none is printed today")
+	}
+	// "Who runs what" and step 3 of the one-time steps give the lead its root shell.
+	for _, h := range []string{"\n## Who runs what\n", "\n## The owner's one-time steps on the scratch machine\n"} {
+		j := strings.Index(readme, h)
+		if j < 0 {
+			t.Fatalf("the README has no %q", strings.TrimSpace(h))
+		}
+		part := readme[j+len(h):]
+		if e := strings.Index(part, "\n## "); e >= 0 {
+			part = part[:e]
+		}
+		if !strings.Contains(strings.Join(strings.Fields(part), " "), "root shell") {
+			t.Errorf("%q does not say root shell", strings.TrimSpace(h))
+		}
 	}
 }
 

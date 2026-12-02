@@ -1,0 +1,1 @@
+refused: inputs line 5: slot_authority: not 64 lower-case hex digits, not all zero (the daemon's authority)

@@ -7,7 +7,7 @@
   "epoch": "2",
   "slot": {
     "witness": "witness-one",
-    "authority": "authority-one",
+    "authority": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "store": "witness-store"
   },
   "trust_sources": ["198.51.100.0/24"],
