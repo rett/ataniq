@@ -73,7 +73,7 @@ const (
 func drPlanFor(project, role string) DevStartPlan {
 	start := cgStartBlock()
 	start.Key.Home = drHome[:64]
-	start.Key.Project, start.Key.Role, start.Role = project, role, role
+	start.Key.Project, start.Key.Role, start.Role = project, role, project+"/"+role
 	return DevStartPlan{Project: project, Role: role, Target: deskcontrol.Target(project), Launch: "L1", Start: start}
 }
 
@@ -870,6 +870,26 @@ func init() {
 		if !strings.Contains(strings.Join(w.r.logLines(), "\n"), "the registry could not be read") {
 			t.Fatalf("the log has not the planner's error: %q", w.r.logLines())
 		}
+	})
+
+	// The start block's role is the canonical role text, the one bind-launch
+	// carries; the key's role is the ledger's short word.
+	drCase("PlanRoleIsTheCanonicalRole", func(t *testing.T) {
+		w := newDRWorld(t)
+		out, word := w.request("tools", "lead")
+		if c := w.card(out.Card); word != "" || c.Start == nil || c.Start.Role != "tools/lead" || c.Start.Key.Role != "lead" {
+			t.Fatalf("request %q, card %+v", word, c.Start)
+		}
+		w = newDRWorld(t)
+		w.planner.fn = func(project, role string) (DevStartPlan, error) {
+			plan := drPlanFor(project, role)
+			plan.Start.Role = role
+			return plan, nil
+		}
+		if _, word := w.request("tools", "lead"); word != "plan-invalid" {
+			t.Fatalf("a start role of the short word: %q", word)
+		}
+		w.noCard("a start role of the short word")
 	})
 
 	// One request waits at a time, whichever way the second comes.

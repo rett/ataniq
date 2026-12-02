@@ -58,8 +58,10 @@ import (
 // (S6) and NewManager and ServeHook must be nil. The home client's unit
 // inspector and witness verifier are nil (daemon-witness-verify is their row):
 // every caught-up record counts as used and is inhibited, and every view is
-// stale, so every start is refused witness-stale. The drive, the planner and
-// the per-launch secret are nil (managed_starter_linux.go). No roster replica
+// stale, so every start is refused witness-stale. The drive and the per-launch
+// secret are nil (managed_starter_linux.go); the planner is made from the
+// layout's inputs folder and refuses, before it reads, in every build but the
+// dev launch build (managed_plan_linux.go). No roster replica
 // exists: with the roster anchor present the gate is off. Nothing here starts
 // a unit: the only launcher calls of this composition are the restart
 // judgement's consumed-name queries and the managed reconcile's inspections of
@@ -139,8 +141,14 @@ type ManagedConfig struct {
 	// Starts, when set, is bound to the composed starter and planner, for a
 	// service the command made before RunManaged (the dev request).
 	Starts *StartPort
-	// Drive, Plan and Secret are the seams of managed_starter_linux.go, nil
-	// in this build.
+	// SandboxInputs is the layout's root-owned folder of the managed inputs
+	// files. When it is set and Plan is nil, the composition makes the start
+	// planner over the registry, the home client, the directory and root's
+	// files in this folder (managed_plan_linux.go); empty, a test wants none.
+	SandboxInputs string
+	// Drive, Plan and Secret are the seams of managed_starter_linux.go. Drive
+	// and Secret are nil in this build; Plan is nil in production, which makes
+	// the planner from SandboxInputs, and a test's replaces it.
 	Drive  func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
 	Plan   func(project, role string) (StartPlan, error)
 	Secret func(launch wire.LaunchID) ([]byte, bool)
@@ -704,6 +712,9 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	m.relay = relay
 	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
+	if planner.plan == nil && m.cfg.SandboxInputs != "" {
+		planner.plan = newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf).plan
+	}
 	defer func() {
 		if s := m.cfg.Starts; s != nil {
 			s.bind(m.starter, planner)

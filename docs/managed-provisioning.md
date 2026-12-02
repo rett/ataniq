@@ -2,9 +2,9 @@
 
 This guide describes the files root writes on a host for one managed lead, and
 the package that holds their format and the rule by which they are read,
-`internal/managedprovision`. Nothing reads these files yet and no build starts
-a managed lead: the package has no caller but the canary provisioning's folder
-code, which behaves as it did before. The files are written by an operator (the
+`internal/managedprovision`. No build starts a managed lead; only the dev launch
+build's daemon reads them yet, to plan a start card (below), besides the canary
+provisioning's folder code. The files are written by an operator (the
 steps below), and the later work that reads them (the holder, the starter and
 the prepare mode of `ataniq-probe`) is separate.
 
@@ -27,7 +27,7 @@ For a project `P` (a valid project name, one per host in stage 1), root writes:
 
 | Path | Owner and mode | Holds | Read by |
 |---|---|---|---|
-| `SandboxInputs/P/lead.json` | root, 0644 | the managed inputs file, below | the holder and the starter, each by itself |
+| `SandboxInputs/P/lead.json` | root, 0644 | the managed inputs file, below | the holder and the starter, each by itself, and the dev launch build's daemon |
 | `SandboxInputs/P/lead.lock` | root, the project's workload group, 0640, empty | nothing: it is the object of the workspace lock | the starter and the prepare mode open it read-only and lock it |
 | `SandboxInputs/P/lead.provisioned` | root, 0644, empty | nothing: the stamp, written when the workspace is prepared | the starter requires it; the prepare mode refuses when it exists |
 | `SandboxInputs/P/lead.d/` | root, folders 0755, files 0644 | the role's root-written sources: managed settings, skills, instruction file, git identity folder, assignment and projection folders, seccomp file | both; bound read-only |
@@ -54,11 +54,12 @@ LF follows the object:
 
 | Member | Content |
 |---|---|
-| `version` | the number `1` |
+| `version` | the number `1`, or `2` (a version 2 file has `card`) |
 | `project`, `layout_role`, `workspace` | the file's key (`layout_role` is `lead`), and the project's absolute, clean workspace folder, not `/` |
 | `inputs` | the sandbox inputs object, version 1, with `"canary":false`, kept as the exact bytes: the package checks only that it is a compact JSON object, and the start sequence decodes and judges it |
 | `agent` | `argv` (1 to 64 entries, the first an absolute clean path: the agent's image inside the sandbox), `host_path` (the agent file on the host, an absolute clean path), `sha256` (64 lower-case hex digits) and `env` (at most 64 entries of `NAME=VALUE`, each at most 128 bytes, a name of upper-case letters, digits and underscores that does not start with a digit, once only) |
 | `profile_digest` | 64 lower-case hex digits: the pinned profile digest |
+| `card` | version 2 only, last: root's words for a lead's start card, below; a `card` (even `null`) in a version 1 file is refused, and a version 2 file needs every member of it |
 
 Every string outside `inputs` is printable ASCII without `"`, `\`, `<`, `>` or
 `&`, so the canonical form needs no escape. The decoder is strict: an unknown,
@@ -69,6 +70,34 @@ what the holder sends and the starter compares. The golden
 `internal/managedprovision/testdata/inputs.golden` is the file of a sample
 project, and its digest is pinned in a test; the kits build their files with
 `Draft` from the same parameters.
+
+### The card member
+
+`card` holds, in this order, root's words for the four groups of a lead's start
+card. The grammars are the card's own, except that text is the file's stricter
+printable ASCII (no quote, backslash, angle bracket or ampersand):
+
+| Member | Content |
+|---|---|
+| `definition` | `revision`: an unsigned decimal that fits 64 bits, without a leading zero |
+| `provider` | `name`, `permission_mode`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
+| `sandbox` | `profile`, `egress`: 1 to 96 bytes of text; `revision`, `egress_revision`: unsigned decimals |
+| `budget` | 1 to 96 bytes of text |
+
+The three rules must be `true`: a file cannot state a start the card refuses. A
+refusal names the member and never its value.
+
+## Root's words on the start card
+
+The daemon of the dev launch build reads the file by the same rule to plan a
+lead's start card. The card shows the file's `card`, `profile_digest` and
+`workspace`, and, as the definition's digest, the SHA-256 of the exact bytes
+read, so the seat signs the digest of root's statement and a changed file
+changes the plan and voids the grant. The card's role is the canonical role
+text, `P/lead`. These are root's statement, not checked values. A release build
+refuses to plan a start from them (`start-facts-unchecked`, before it reads
+anything) until the provider, sandbox, definition and budget have their own
+design. A version 1 file raises no card.
 
 ## The read rule
 

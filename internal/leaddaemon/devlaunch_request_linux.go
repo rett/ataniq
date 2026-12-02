@@ -490,7 +490,7 @@ func devWaiver(st activation.State, now time.Time) (*activation.Verified, string
 // grammar, and its window fields are zero.
 func devPlanOK(plan DevStartPlan, project, role string) bool {
 	s := plan.Start
-	return plan.Project == project && plan.Role == role && s.Key.Project == project && s.Key.Role == role && s.Role == role &&
+	return plan.Project == project && plan.Role == role && s.Key.Project == project && s.Key.Role == role && s.Role == project+"/"+role &&
 		adminTargetOK(string(plan.Target)) && (plan.Launch == "" || adminTargetOK(string(plan.Launch))) &&
 		s.WindowOpened == "" && s.WindowEpoch == 0
 }

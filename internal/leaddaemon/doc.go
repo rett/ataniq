@@ -336,9 +336,14 @@
 // the daemon socket (hello and status only), the inherited desk socket (the
 // directory and view.open), the inherited root admin socket and the seat gate
 // (pairing, login and the control cards), each off and logged when it cannot
-// be taken. The launch check loop starts after Ready. The drive of a start,
-// its planner, the per-launch secret, the witness verifier and the unit
-// inspector are left empty, so every start is refused and no unit is started.
+// be taken. The launch check loop starts after Ready. The drive of a start, the
+// per-launch secret, the witness verifier and the unit inspector are left
+// empty, so every start is refused and no unit is started. The dev launch build
+// plans a start card (managed_plan_linux.go) from the registry, the ledger row
+// and root's version 2 inputs file: the provider, sandbox, egress, definition
+// revision and budget are root's words, bound by the file's digest (the card's
+// definition digest), not checked values; every other build refuses to plan
+// before it reads anything (start-facts-unchecked).
 //
 // # What it does not prove
 //

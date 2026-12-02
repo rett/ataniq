@@ -345,12 +345,20 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 }
 
 // devPlanner adapts the composed planner to the dev request's planner port:
-// the plan's members, and the planner's error as it is (the request answers
-// any other than its three words plan-invalid). It holds no logic.
+// the plan's members, and the planner's three words as the request's (any other
+// error is the request's plan-invalid). It holds no other logic.
 type devPlanner struct{ port *leaddaemon.StartPort }
 
 func (p devPlanner) PlanStart(project, role string) (leaddaemon.DevStartPlan, error) {
 	plan, err := p.port.PlanStart(project, role)
+	switch {
+	case errors.Is(err, leaddaemon.ErrPlanLeadUnknown):
+		err = leaddaemon.ErrDevLeadUnknown
+	case errors.Is(err, leaddaemon.ErrPlanLeadRunning):
+		err = leaddaemon.ErrDevLeadRunning
+	case errors.Is(err, leaddaemon.ErrPlanLaunchGate):
+		err = leaddaemon.ErrDevLaunchGate
+	}
 	if err != nil {
 		return leaddaemon.DevStartPlan{}, err
 	}
