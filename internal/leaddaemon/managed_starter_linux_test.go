@@ -43,7 +43,7 @@ func newMSRig(t *testing.T, launched bool) *msRig {
 }
 
 func (r *msRig) starter(drive func(context.Context, StartGrant, StartRechecks) error) *ManagedStarter {
-	return &ManagedStarter{desk: r.d.desk, reg: r.reg, drive: drive, logf: r.lines.logf}
+	return &ManagedStarter{desk: r.d.desk, reg: r.reg, drive: drive, home: r.id.Authority, logf: r.lines.logf}
 }
 
 // grant is the approved grant of the owner's window.
@@ -93,6 +93,29 @@ func TestManagedStarter(t *testing.T) {
 		g = r2.grant()
 		g.Start.Key.Project = "beta"
 		wantRefused(t, r2.starter(drive).Begin(g), startTargetMoved)
+		if called != 0 {
+			t.Fatal("the drive was called")
+		}
+	})
+
+	t.Run("StartKeyMustNameTheGrantsLead", func(t *testing.T) {
+		r := newMSRig(t, true)
+		called := 0
+		drive := func(context.Context, StartGrant, StartRechecks) error { called++; return nil }
+		for name, mod := range map[string]func(*StartGrant){
+			"another role": func(g *StartGrant) { g.Start.Key.Role = "other" },
+			"another home": func(g *StartGrant) { g.Start.Key.Home = mrHex("e5") },
+		} {
+			g := r.grant()
+			mod(&g)
+			if err := r.starter(drive).Begin(g); StartRefusalCode(err) != startTargetMoved {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		// A starter that knows no home starts nothing.
+		s := r.starter(drive)
+		s.home = ""
+		wantRefused(t, s.Begin(r.grant()), startTargetMoved)
 		if called != 0 {
 			t.Fatal("the drive was called")
 		}

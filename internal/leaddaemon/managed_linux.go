@@ -832,7 +832,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
 	m.relay = relay
-	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
+	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
+		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
 		planner.plan = newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf).plan

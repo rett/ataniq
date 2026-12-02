@@ -849,6 +849,23 @@ func TestManagedStartup(t *testing.T) {
 		}
 	})
 
+	t.Run("StartKeyNotTheGrantsLeadRefused", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		m := x.start()
+		for name, mod := range map[string]func(*StartGrant){
+			"another role": func(g *StartGrant) { g.Start.Key.Role = "other" },
+			"another home": func(g *StartGrant) { g.Start.Key.Home = mrHex("e5") },
+		} {
+			g := r.rootGrant("alpha")
+			mod(&g)
+			if code := StartRefusalCode(m.starter.Begin(g)); code != startTargetMoved {
+				t.Fatalf("%s: %s", name, code)
+			}
+		}
+	})
+
 	t.Run("ShutdownInOrder", func(t *testing.T) {
 		r := newMRRig(t)
 		x := newMRRun(t, r)

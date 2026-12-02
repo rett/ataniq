@@ -55,7 +55,7 @@ const (
 	// startTargetMoved: the window no longer holds the target at the grant's
 	// epoch on its connection, or the registry's current launch of the role is
 	// not the one the grant follows, or the role has a pending launch or an
-	// open dispatch entry.
+	// open dispatch entry, or the start block names another lead or home.
 	startTargetMoved = "target-moved"
 	// startNotBuilt: no drive is wired; the card is void.
 	startNotBuilt = "start-not-built"
@@ -150,6 +150,9 @@ type ManagedStarter struct {
 	desk  starterDesk
 	reg   *leadregistry.Registry
 	drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
+	// home is the instance authority, which a grant's start block must name;
+	// empty refuses every grant.
+	home string
 	// rootRecheck is the dev request's recheck of a root desk's grant
 	// (ManagedConfig.RootRecheck); nil fails every root desk's recheck.
 	rootRecheck func(ctx context.Context, g StartGrant) error
@@ -160,9 +163,10 @@ type ManagedStarter struct {
 
 // Begin checks a decided start and hands it to the drive. In this order, any
 // failure an error, so the card is void: the decision is an approval of a
-// start card; the project is not a scratch or throwaway one; the target is
-// still held (for a desk principal its window is open at the grant's epoch on
-// the grant's connection and lists the target, the desk not locked; for every
+// start card; the project is not a scratch or throwaway one; the start block
+// names this home; the target is still held (for a desk principal its window
+// is open at the grant's epoch on the grant's connection and lists the
+// target, the desk not locked; for every
 // principal the role's current launch in the registry is the grant's Launch,
 // with no pending launch and no open dispatch entry); and a drive is wired. A
 // drive gets the grant in its own goroutine and Begin returns at once.
@@ -172,6 +176,12 @@ func (s *ManagedStarter) Begin(g StartGrant) error {
 	}
 	if strings.HasPrefix(g.Project, leadrole.ScratchPrefix) || strings.HasPrefix(g.Project, leadrole.ThrowawayPrefix) {
 		return s.refuse(g, startScratchProject)
+	}
+	// The start block's key names this home: a card of another home's lead
+	// starts nothing here. Both are fixed for the grant, so the rechecks need
+	// not ask again.
+	if s.home == "" || g.Start.Key.Home != s.home {
+		return s.refuse(g, startTargetMoved)
 	}
 	if !g.Root && !windowHolds(s.desk.State(g.Principal), g) {
 		return s.refuse(g, startTargetMoved)
@@ -222,10 +232,11 @@ func windowHolds(st deskcontrol.State, g StartGrant) bool {
 // grant follows, with no pending launch and no open dispatch entry. The
 // grant's target and start block must name the grant's lead: nothing else ties
 // the target the window holds to the project and role the registry is read
-// for.
+// for. The start block's key names the grant's project and role: the lead the
+// card shows is the one started.
 func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 	role, err := leadrole.Parse(g.Project + "/" + g.Role)
-	if err != nil || role.Project() != g.Project || g.Start.Key.Project != g.Project {
+	if err != nil || role.Project() != g.Project || g.Start.Key.Project != g.Project || g.Start.Key.Role != g.Role {
 		return false
 	}
 	if project, lead, ok := targetLead(g.Target); !ok || project != g.Project || lead != role.String() {
