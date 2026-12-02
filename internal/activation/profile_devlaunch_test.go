@@ -4,6 +4,7 @@ package activation
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -878,3 +879,41 @@ func init() {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func init() {
+	registerDev("VerifyRefused", func(t *testing.T) {
+		const detail = "signature: a dev launch build verifies no signed record"
+		key := signerKey(t)
+		pub := key.Public().(ed25519.PublicKey)
+		file := devFile(t)
+		const releaseNamespace = "ataniq.managed.activation.v1"
+		releasePin := []byte(principal + ` namespaces="` + releaseNamespace + `" ssh-ed25519 ` + keyBase64(pub) + "\n")
+		for _, c := range []struct {
+			name string
+			ns   string
+			pin  []byte
+		}{
+			{"the dev namespace", Namespace, pinFor(pub)},
+			{"the release namespace", releaseNamespace, releasePin},
+		} {
+			sig := signRecord(t, key, c.ns, file)
+			got, err := Verify(file, sig, c.pin)
+			wantRefused(t, err, ReasonInvalid)
+			var e *Error
+			if !errors.As(err, &e) || e.Detail != detail {
+				t.Fatalf("%s: Verify detail %v, want %q", c.name, err, detail)
+			}
+			if !reflect.DeepEqual(got, Verified{}) {
+				t.Fatalf("%s: Verify returned %+v", c.name, got)
+			}
+			k, id, err := ParseSigners(c.pin)
+			wantRefused(t, err, ReasonInvalid)
+			if !errors.As(err, &e) || e.Detail != detail {
+				t.Fatalf("%s: ParseSigners detail %v, want %q", c.name, err, detail)
+			}
+			if k != nil || id != "" {
+				t.Fatalf("%s: ParseSigners returned a key %v %q", c.name, k, id)
+			}
+		}
+	})
+}

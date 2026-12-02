@@ -69,6 +69,13 @@ const (
 
 var knownChecks = []string{checkAssertion10, checkG12Go, checkPK4Client, checkS3Facts, checkS6Qualify, checkSB2Holder}
 
+// signedProfile refuses Verify and ParseSigners: the waiver has no signature
+// (owner ruling Q2 (b)), so this build never accepts an SSHSIG, in the dev
+// namespace or in any other, through this package.
+func signedProfile() *Error {
+	return invalid("signature: a dev launch build verifies no signed record")
+}
+
 // compiledMissing is the set of checks this build does not have. A waiver must
 // list every one of them. Each later row removes its own entry.
 var compiledMissing = slices.Clone(knownChecks)

@@ -18,6 +18,10 @@ const (
 // Waiver holds the members only a dev profile adds: none in a release build.
 type Waiver struct{}
 
+// signedProfile is nil: this profile's record is signed, so Verify and
+// ParseSigners work.
+func signedProfile() *Error { return nil }
+
 // memberSet returns the member names the record's top level must have exactly.
 func memberSet(any) []string { return baseKeys }
 
