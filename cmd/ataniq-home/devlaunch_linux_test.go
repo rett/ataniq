@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -17,7 +19,10 @@ import (
 	"time"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/approval/seatpair"
+	"ataniq/internal/assignment/launchrec"
 	cp "ataniq/internal/checkpoint"
+	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
 )
 
@@ -362,6 +367,149 @@ func TestDevHome(t *testing.T) {
 				t.Fatalf("project %s: exit %d, out %q, diag %q", step, code, out, diag)
 			}
 		}
+	})
+	t.Run("WaiverDigestInLaunchBound", func(t *testing.T) {
+		r := newHomeRig(t)
+		r.enrollProject("alpha")
+		rec := r.activationRecord(5, "alpha")
+		rec.Waiver = activation.Waiver{Machine: fill("machine", 64), NotAfter: "2026-12-05T10:00:00Z",
+			Reason: "trial of the managed path", AbsentChecks: showRecord().Waiver.AbsentChecks,
+			ProductionPinsSHA256: fill("pins", 64)}
+		rec.ProfileDigests, rec.ReportDigest, rec.Providers = nil, "", nil
+		file, err := activation.Encode(rec)
+		must(t, err)
+		again, err := activation.Decode(file)
+		must(t, err)
+		if reencoded, err := activation.Encode(again); err != nil || !bytes.Equal(reencoded, file) || again.ActivationEpoch != 5 {
+			t.Fatalf("the waiver does not decode to itself: %v", err)
+		}
+		// The digest, computed here and not by activation.Digest: SHA-256 of the
+		// waiver's namespace, a zero byte and the file, which cannot equal the
+		// release record's digest of the same bytes.
+		sum := func(namespace string) string {
+			h := sha256.Sum256(append([]byte(namespace+"\x00"), file...))
+			return hex.EncodeToString(h[:])
+		}
+		want, release := sum("ataniq.devlaunch.waiver.v1"), sum("ataniq.managed.activation.v1")
+		if got := activation.Digest(file); got != want || want == release {
+			t.Fatalf("Digest %s, want %s, which must differ from the release digest %s", got, want, release)
+		}
+		st := activation.State{Status: activation.Valid, Verified: &activation.Verified{Record: rec, Digest: activation.Digest(file)}}
+		r.setState(st)
+		s := r.startServe()
+		line, err := s.daemon().BindLaunch(t.Context(), s.bindBody(reqID(1), "alpha"))
+		must(t, err)
+		pins := call(t, r.path, "pins")
+		logID := pins[strings.Index(pins, "log_id=")+len("log_id=") : len(pins)-1]
+		v, err := launchrec.VerifyForStart(append(bytes.Clone(line), '\n'), launchrec.Expect{
+			HomeKey: r.p.home.key.Public().(ed25519.PublicKey), LogID: logID, Authority: r.authority,
+			Incarnation: testIncarnation, BootID: testBoot}, r.clock.Boottime())
+		must(t, err)
+		if v.Record.ActivationDigest != want || v.Record.Sequence != 1 {
+			t.Fatalf("the record names digest %s at sequence %d, want %s at 1", v.Record.ActivationDigest, v.Record.Sequence, want)
+		}
+		logFile := string(read(t, filepath.Join(r.c.State, "launches.v1.jsonl")))
+		if n := strings.Count(logFile, `"activation_digest":"`+want+`"`); n != 1 {
+			t.Fatalf("the launch log names the waiver's digest %d times", n)
+		}
+		if got := string(read(t, filepath.Join(r.bindingDir, seenName))); got != "5 "+want+"\n" {
+			t.Fatalf("activation.seen %q", got)
+		}
+		raw, _ := hex.DecodeString(want)
+		var words []string
+		for _, b := range raw[:8] {
+			words = append(words, strings.ToLower(seatpair.WordList()[b]))
+		}
+		fileSum := sha256.Sum256(file)
+		wantLine := "activation ok epoch 5 sha256 " + hex.EncodeToString(fileSum[:]) + " digest " + strings.Join(words, " ") + "\n"
+		if code, out, diag := show(t, st); code != 0 || out != wantLine || diag != "" {
+			t.Fatalf("activation show: exit %d, stdout %q, stderr %q; want %q", code, out, diag, wantLine)
+		}
+		if _, out, _ := s.stop(); !strings.Contains(out, "\n"+wantLine) {
+			t.Fatalf("serve --managed printed %q, want it to hold %q", out, wantLine)
+		}
+	})
+	t.Run("ReleaseRecordRefused", func(t *testing.T) {
+		l := hostlayout.Current()
+		if l.RecordPath != "/etc/ataniq-devlaunch/waiver.json" || l.RecordSigPath != "" || l.RecordSignersPath != "" ||
+			activation.Namespace != "ataniq.devlaunch.waiver.v1" || activation.Format != "ataniq-devlaunch-waiver" {
+			t.Fatalf("the build reads %q, %q, %q as %q in %q", l.RecordPath, l.RecordSigPath, l.RecordSignersPath, activation.Format, activation.Namespace)
+		}
+		ownExe(t, devExe(), nil)
+		r := newHomeRig(t)
+		for _, tc := range productionMarkers {
+			if tc.name != "record" && tc.name != "signature" && tc.name != "signers" {
+				continue
+			}
+			root := t.TempDir()
+			tc.seed(t, root)
+			missing := filepath.Join(root, "no-such-config")
+			want := refusedLine(hostlayout.CodeProductionHost, tc.marker, "present")
+			for _, args := range [][]string{{"serve", "--managed", "--config", missing}, {"activation", "show", "--config", missing},
+				r.serveArgs(), {"activation", "show", "--config", r.path}} {
+				if code, out, diag := enter(t, root, args...); code != 1 || out != "" || diag != want {
+					t.Errorf("%s, %q: exit %d, out %q, diag %q", tc.name, args, code, out, diag)
+				}
+			}
+		}
+		// The release golden's bytes where the waiver should be: the build's
+		// decoder refuses them, and the state the reader makes of that
+		// refusal keeps the home from issuing anything.
+		golden, err := os.ReadFile("../../internal/activation/testdata/record.json")
+		must(t, err)
+		_, err = activation.Decode(golden)
+		var refusal *activation.Error
+		if !errors.As(err, &refusal) {
+			t.Fatalf("the release record decodes in this build: %v", err)
+		}
+		r.enrollProject("alpha")
+		st := activation.State{Status: activation.Invalid, Reason: refusal}
+		r.setState(st)
+		s := r.startServe()
+		ref := s.refusedBind(s.daemon(), s.bindBody(reqID(1), "alpha"), homegate.CodeActivationOff)
+		if !strings.HasPrefix(ref.Detail, "invalid") {
+			t.Fatalf("detail %q", ref.Detail)
+		}
+		if got := s.logState(); got.store.Sequence != 0 || got.file.Sequence != 0 {
+			t.Fatalf("a record was written: %+v", got)
+		}
+		_, out, _ := s.stop()
+		if want := "\nactivation invalid reason " + safeText(refusal.Detail) + "\n"; !strings.Contains(out, want) {
+			t.Fatalf("stdout %q, want it to hold %q", out, want)
+		}
+		if code, out, diag := show(t, st); code != exitActivationInvalid || !strings.HasPrefix(out, "activation invalid reason ") || diag != "" {
+			t.Fatalf("activation show: exit %d, stdout %q, stderr %q", code, out, diag)
+		}
+	})
+	t.Run("SunsetBindRefusedLookupsServed", func(t *testing.T) {
+		r := newHomeRig(t)
+		r.enrollProject("alpha")
+		// As the reader returns it at the compiled sunset date.
+		sunset := hostlayout.CheckSunset(hostlayout.Sunset)
+		if sunset == nil {
+			t.Fatal("the sunset date does not refuse")
+		}
+		r.setState(activation.State{Status: activation.Invalid,
+			Reason: &activation.Error{Reason: activation.ReasonSunset, Detail: "sunset: " + hostlayout.Sunset.Format(time.RFC3339)}})
+		s := r.startServe()
+		conn := s.daemon()
+		ref := s.refusedBind(conn, s.bindBody(reqID(1), "alpha"), homegate.CodeActivationOff)
+		if !strings.HasPrefix(ref.Detail, "devlaunch-sunset") {
+			t.Fatalf("detail %q", ref.Detail)
+		}
+		if got := s.logState(); got.store.Sequence != 0 || got.file.Sequence != 0 {
+			t.Fatalf("a record was written: %+v", got)
+		}
+		if _, err := conn.LookupLaunch(t.Context(), homegate.LookupLaunchRequest{RequestID: reqID(1)}); err != nil {
+			t.Fatalf("lookup-launch: %v", err)
+		}
+		if _, err := conn.Snapshot(t.Context(), homegate.Raw(`"all"`), ""); err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		if code, out, diag := s.stop(); code != 0 || !strings.HasSuffix(out, "home serve managed stopped yielded=true\n") || diag != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, diag)
+		}
+		r.yielded()
 	})
 }
 
