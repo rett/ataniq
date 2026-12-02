@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homegate"
@@ -28,6 +30,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/unitid"
 )
 
 // This file is the daemon's half of a managed start after the seat's decision
@@ -529,6 +532,381 @@ func (d *managedDrive) launchHandle(c *client.Client, line []byte) (*client.Laun
 	copy(hs[:], s)
 	clear(s)
 	return c.LaunchWithSecret(line, hs)
+}
+
+// driveRun is one drive's state.
+type driveRun struct {
+	d      *managedDrive
+	g      StartGrant
+	role   leadrole.Role
+	launch assignment.LaunchID
+	holder string
+	dial   holderDialer
+	res    DriveResult
+	judged bool
+	// writes counts the writes begun on the status call's connection.
+	writes *atomic.Int64
+}
+
+func (r *driveRun) logf(format string, a ...any) {
+	r.d.logf("managed start of %s, card %s, launch %d/%s: "+format,
+		append([]any{r.role, SafeText(r.g.Decision.CardID), r.launch.Epoch, r.launch.Intent}, a...)...)
+}
+
+// end sets the result, unless it was set already.
+func (r *driveRun) end(result, reason string) {
+	if r.res.Result == "" {
+		r.res.Result, r.res.Reason = result, reason
+	}
+}
+
+// fail ends a step after the judgement was read as uncertain, before it as
+// not-done.
+func (r *driveRun) fail(reason string) {
+	if r.judged {
+		r.end(resultUncertain, reason)
+		return
+	}
+	r.end(resultNotDone, reason)
+}
+
+// Drive carries a granted start: the grant, the preflight again, the bound
+// start, then D1 to D6 and, after any failure once the launch is bound, the
+// close of the launch (N7 section 7). It returns the result; it writes no
+// journal record and no text a holder chose.
+func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRechecks) DriveResult {
+	r := &driveRun{d: d, g: g}
+	if !g.Approve || g.Decision.Kind != controlcard.DecisionKindSeatStart {
+		return DriveResult{Result: resultNotDone, Reason: startNotApproval}
+	}
+	if !g.Root {
+		// A desk principal's grant is spent through the desk's Admit and
+		// rechecks, which managed-control-ops builds.
+		return DriveResult{Result: resultNotDone, Reason: startNotBuilt}
+	}
+	role, err := leadrole.Parse(g.Project + "/" + g.Role)
+	if err != nil {
+		return DriveResult{Result: resultNotDone, Reason: startTargetMoved}
+	}
+	r.role = role
+	if err := d.Preflight(role); err != nil {
+		var dr *DriveRefusal
+		errors.As(err, &dr)
+		return DriveResult{Result: resultNotDone, Reason: dr.Code}
+	}
+	if !r.bind(ctx, rechecks) {
+		return r.res
+	}
+	r.res.Launch = wire.LaunchID{Epoch: r.launch.Epoch, Intent: r.launch.Intent}
+	if r.res.Result == "" && r.steps(ctx) {
+		if r.dial != nil {
+			r.dial.Close()
+		}
+		return r.res
+	}
+	r.closeAfter(ctx)
+	return r.res
+}
+
+// bind is the bound start. It reports false when nothing was bound (the
+// result is set) and true when a launch was bound: then the result is set
+// when the bound start failed after the bind, and the drive closes it.
+func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
+	d, g := r.d, r.g
+	e, err := d.reg.Get(r.role)
+	if err != nil || e.Assignment == nil {
+		r.end(resultNotDone, codeDriveLaunchRefused)
+		return false
+	}
+	holder, ok := rowHolder(d.snapshot(), e.Assignment.Head.Key)
+	if !ok {
+		r.end(resultNotDone, codeDriveLaunchRefused)
+		return false
+	}
+	decision, err := json.Marshal(g.Decision)
+	if err != nil {
+		r.end(resultNotDone, codeDriveLaunchRefused)
+		return false
+	}
+	before, after := rechecks.For(nil)
+	d.arm(r.role.String())
+	e, err = d.life.StartBound(ctx, leadlifecycle.BoundStart{
+		Role: r.role, RequestID: requestIDOf(g.Decision.CardSHA256), Decision: decision,
+		Holder: holder, BeforeBind: before, AfterBind: after,
+	})
+	d.disarm(r.role.String())
+	bound := errors.Is(err, leadlifecycle.ErrStartFailed) || errors.Is(err, leadlifecycle.ErrLaunchUncertain) || err == nil
+	if bound {
+		in := e.Intent
+		if cur, gerr := d.reg.Get(r.role); gerr == nil {
+			in = cur.Intent
+		}
+		if in == nil {
+			r.end(resultUncertain, codeDriveLaunchUncertain)
+			return false
+		}
+		r.launch = assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+		if rec, ok := r.recordOf(); ok {
+			r.holder = rec.Unit.Name
+		}
+	}
+	refusal := ""
+	if r.holder != "" {
+		refusal = d.takeRefusal(r.holder)
+	}
+	switch {
+	case err == nil:
+		r.d.logf("managed start of %s, card %s, launch %d/%s: bound", r.role, SafeText(g.Decision.CardID), r.launch.Epoch, r.launch.Intent)
+		return true
+	case errors.Is(err, leadlifecycle.ErrRecheck):
+		r.end(resultNotDone, startTargetMoved)
+	case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
+		r.end(resultUncertain, codeDriveLaunchUncertain)
+	case errors.Is(err, leadlifecycle.ErrStartFailed) && refusal == codePtraceScope:
+		r.end(resultNotDone, codePtraceScope)
+	case errors.Is(err, leadlifecycle.ErrStartFailed):
+		r.end(resultNotDone, codeDriveStartFailed)
+	default:
+		r.end(resultNotDone, codeDriveLaunchRefused)
+	}
+	return bound
+}
+
+// recordOf is the launch's record, from the registry's holder entry.
+func (r *driveRun) recordOf() (launchrec.Record, bool) {
+	ent, ok := r.entry(unitid.Holder)
+	if !ok {
+		return launchrec.Record{}, false
+	}
+	rec, err := launchrec.Decode(ent.Binding)
+	return rec, err == nil
+}
+
+// entry is one dispatch entry of the launch.
+func (r *driveRun) entry(p unitid.Purpose) (leadregistry.DispatchEntry, bool) {
+	all, err := r.d.reg.Dispatches(r.role)
+	if err != nil {
+		return leadregistry.DispatchEntry{}, false
+	}
+	for _, e := range all {
+		if e.Launch == r.launch && e.Purpose == p {
+			return e, true
+		}
+	}
+	return leadregistry.DispatchEntry{}, false
+}
+
+// steps runs D1 to D6. It reports true only for a start released.
+func (r *driveRun) steps(ctx context.Context) bool {
+	d := r.d
+	deadline := d.clock.Now().Add(startDeadline)
+	ent, ok := r.entry(unitid.Holder)
+	if !ok || ent.Stage != leadregistry.StageObserved {
+		r.end(resultUncertain, codeDriveLaunchUncertain)
+		return false
+	}
+	// D1.
+	dial, err := d.openDial(ctx, ent.Name, ent.ControlGroupPath)
+	if err != nil {
+		r.end(resultNotDone, dialCode(err))
+		r.logf("D1: %s", dialCode(err))
+		return false
+	}
+	r.dial = dial
+	r.logf("holder-observed")
+	// D2.
+	h, ok := r.prove(ctx, ent)
+	if !ok {
+		return false
+	}
+	// D3 and D4.
+	if _, err := d.life.StartWorkload(ctx, r.role, r.launch); err != nil {
+		switch code, known := launchCodeOf(err); {
+		case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
+			r.end(resultUncertain, codeDriveLaunchUncertain)
+		case known:
+			r.end(resultNotDone, code)
+		default:
+			r.end(resultNotDone, codeDriveStartFailed)
+		}
+		r.logf("D3: %s", r.res.Reason)
+		return false
+	}
+	r.logf("workload-observed")
+	// D5 and D6.
+	return r.poll(ctx, h, deadline)
+}
+
+// prove is D2: the client of the launch, the proof and, with a producer, the
+// spec agreement; without one the dev build's waived proof.
+func (r *driveRun) prove(ctx context.Context, ent leadregistry.DispatchEntry) (*pk4Holder, bool) {
+	d := r.d
+	secret, ok := d.secrets.secret(ent.Name)
+	if !ok {
+		r.logf("D2: the daemon holds no secret for the launch (the daemon's own fault)")
+		r.end(resultNotDone, codeDriveHolderUnreachable)
+		return nil, false
+	}
+	defer clear(secret)
+	b, err := bindingOf(ent.Binding)
+	if err != nil {
+		r.end(resultNotDone, codeDriveHolderUnreachable)
+		return nil, false
+	}
+	writes := &atomic.Int64{}
+	dial := r.dial
+	h, err := pk4NewHolder(pk4Config{
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			c, err := dial.Dial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return countConn{Conn: c, writes: writes}, nil
+		},
+		Binding: b, Secret: secret, Nonce: d.nonce,
+		Local: wire.VersionRange{Min: wire.ControlVersion, Max: wire.LaunchAuthVersion}, Timeout: d.timeout,
+	})
+	if err != nil {
+		r.end(resultNotDone, codeDriveHolderUnreachable)
+		return nil, false
+	}
+	r.writes = writes
+	if d.spec != nil {
+		in, err := d.spec(ctx, b)
+		if err != nil {
+			r.end(resultNotDone, codeSpecMissing)
+			r.logf("D2: %s", codeSpecMissing)
+			return nil, false
+		}
+		ag, err := h.pk4Launch(ctx, in)
+		if err != nil {
+			r.end(resultNotDone, holderCode(nil, err))
+			r.logf("D2: %s", r.res.Reason)
+			return nil, false
+		}
+		r.logf("agreed, spec digest %s", SafeText(ag.SpecDigest))
+		return h, true
+	}
+	st, err := h.pk4ProveWaived(ctx, d.readActivation())
+	switch {
+	case errors.Is(err, errPK4SpecMissing):
+		r.end(resultNotDone, codeSpecMissing)
+	case errors.Is(err, errPK4StartRefused):
+		r.res.LastPhase = st.Phase
+		r.end(resultNotDone, holderCode(&st, nil))
+	case err != nil:
+		r.end(resultNotDone, holderCode(nil, err))
+	default:
+		r.res.LastPhase = st.Phase
+		r.logf("holder-proven")
+		return h, true
+	}
+	r.logf("D2: %s", r.res.Reason)
+	return nil, false
+}
+
+// phaseOrder is a phase's place in the order of a start, -1 for refused.
+func phaseOrder(p wire.StartPhase) int {
+	for i, q := range []wire.StartPhase{wire.StartWaiting, wire.StartPreparing, wire.StartLaunched, wire.StartReported, wire.StartJudged, wire.StartReleased} {
+		if p == q {
+			return i
+		}
+	}
+	return -1
+}
+
+// poll is D5 and D6: the holder's authenticated status every pollInterval
+// until it is released (done) or the start ends otherwise.
+//
+// The drive checks the phases' order and not their adjacency: a phase may be
+// read twice (the holder did not move) or skipped (the holder moved faster
+// than the poll). A phase earlier than the last one read ends the start with
+// holder-refused: the holder is out of order. released read before any judged
+// is holder-refused and uncertain: the holder releases only after it wrote
+// judged in answer to this daemon's request, and every such answer is either
+// read or ends the drive with status-lost, so a holder that says released
+// without it is out of order, and may have released.
+func (r *driveRun) poll(ctx context.Context, h *pk4Holder, deadline time.Time) bool {
+	d := r.d
+	last := r.res.LastPhase
+	for {
+		if !d.clock.Now().Before(deadline) {
+			r.fail(codeStartTimeout)
+			r.logf("%s", codeStartTimeout)
+			return false
+		}
+		r.writes.Store(0)
+		st, _, _, err := h.pk4Status(ctx)
+		if err != nil {
+			if statusLost(err, r.writes.Load()) {
+				// No further status request is sent for this launch.
+				r.end(resultUncertain, codeStatusLost)
+			} else {
+				r.fail(holderCode(nil, err))
+			}
+			r.logf("%s", r.res.Reason)
+			return false
+		}
+		if st.Start == nil || st.Start.Validate() != nil {
+			r.fail(codeHolderRefused)
+			r.logf("a status without a start")
+			return false
+		}
+		phase := st.Start.Phase
+		r.res.LastPhase = phase
+		if phase != last {
+			r.logf("%s", phase)
+		}
+		switch {
+		case phase == wire.StartRefused:
+			r.fail(holderCode(st.Start, nil))
+			return false
+		case phase == wire.StartReleased && !r.judged:
+			r.end(resultUncertain, codeHolderRefused)
+			return false
+		case phase == wire.StartReleased:
+			r.end(resultDone, codeDevLocalRelease)
+			return true
+		case last != "" && phaseOrder(phase) < phaseOrder(last):
+			r.fail(codeHolderRefused)
+			return false
+		case phase == wire.StartJudged:
+			r.judged = true
+		}
+		last = phase
+		if err := d.clock.Sleep(ctx, pollInterval); err != nil {
+			r.fail(codeDriveLaunchUncertain)
+			return false
+		}
+	}
+}
+
+// closeAfter closes a bound launch after a failure (N7 section 7): it logs the
+// last start status read, closes the launch through the lifecycle once (a
+// close the launcher did not finish stays in the closing set, which tries it
+// again every closeRetry and refuses a new start of the role meanwhile),
+// turns the result uncertain when the close is not done, a name stayed open
+// or a reply was lost, zeroes the launch's secret and closes the dial.
+func (r *driveRun) closeAfter(ctx context.Context) {
+	d := r.d
+	if r.res.LastPhase != "" {
+		r.logf("the last start status read was %s", r.res.LastPhase)
+	}
+	if r.launch.Intent != "" {
+		res, err := d.closer.closeNow(ctx, r.role, r.launch, leadlifecycle.RetireWhenClosed, r.res.Reason)
+		if err != nil || res.Uncertain || res.StillOpen || !res.Closed() {
+			if res.StillOpen {
+				r.logf("still-open")
+			}
+			r.res.Result = resultUncertain
+		}
+	}
+	if r.holder != "" {
+		d.secrets.forget(r.holder)
+	}
+	if r.dial != nil {
+		r.dial.Close()
+	}
 }
 
 // formatResult is the log line of a drive's result: codes and the daemon's
