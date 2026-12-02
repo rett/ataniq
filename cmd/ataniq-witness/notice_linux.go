@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/user"
+	"strconv"
 	"sync"
 	"time"
 
@@ -22,6 +24,37 @@ const noticeRetry = 5 * time.Minute
 // noticeReadTimeout bounds the one status read that follows a home call. The
 // read is the witness's own, in process; it waits only for the store's lock.
 const noticeReadTimeout = 5 * time.Second
+
+// noticeUser is the account the notifier's unit runs as (the `User=` of
+// ataniq-seat-notify.service). It is a constant of the command, as the notifier
+// holds the witness's account as a constant, so that nothing an operator can
+// set names it. The witness counts a notice as delivered only from a socket
+// this user serves.
+const noticeUser = "seat-notify"
+
+// lookupNoticeUID reads the user id of a user name. It is a variable so a test
+// can stand in for the host's user database; the command never sets it.
+var lookupNoticeUID = func(name string) (uint32, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseUint(u.Uid, 10, 32)
+	return uint32(n), err
+}
+
+// newNoticeClient makes the client of the notifier's socket at path, which
+// checks from the kernel that the user [noticeUser] serves the socket before
+// it writes a byte. A host without that user has no notice path: the client
+// is nil and the error is nil, with one fixed line on diag.
+func newNoticeClient(path string, diag io.Writer) (*seatnotice.Client, error) {
+	uid, err := lookupNoticeUID(noticeUser)
+	if err != nil {
+		fmt.Fprintf(diag, "ataniq-witness: witness notices off: the user %s is not a user of this host; the notice path stays not ready\n", noticeUser)
+		return nil, nil
+	}
+	return seatnotice.NewPeerClient(path, uid)
+}
 
 // noticeOrder is the order the pending notices are sent in: the reclaims
 // first, the test notice last.
@@ -203,8 +236,8 @@ func (n *noticeSender) run(ctx context.Context) error {
 }
 
 // flush sends the pending notices in their order and reports whether all of
-// them were delivered. A notice is delivered when the notifier answers that it
-// sent at least one push: that makes the notice path ready, and the test
+// them were delivered. A notice is delivered when the notifier, served by the
+// user [noticeUser], answers that it sent at least one push: that makes the notice path ready, and the test
 // notice is not needed any more. One that is not stays pending, makes the path
 // not ready, and ends this attempt.
 func (n *noticeSender) flush(ctx context.Context) bool {
@@ -222,6 +255,10 @@ func (n *noticeSender) flush(ctx context.Context) bool {
 				return false
 			}
 			n.witness.SetNoticeReady(false)
+			if errors.Is(err, seatnotice.ErrServerPeer) {
+				n.logf("ataniq-witness: witness notice %s not delivered: the notice socket is not served by the user %s; the notice path is not ready, next try in 5 minutes\n", kind, noticeUser)
+				return false
+			}
 			n.logf("ataniq-witness: witness notice %s not delivered; the notice path is not ready, next try in 5 minutes\n", kind)
 			return false
 		}

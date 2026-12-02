@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -217,8 +218,22 @@ type noticeRig struct {
 	nextID byte
 }
 
+// ownNoticeUID answers the test's own effective user id for the notifier's
+// account: the stub notifier is served by this test.
+func ownNoticeUID(string) (uint32, error) { return uint32(os.Geteuid()), nil }
+
 func newNoticeRig(t *testing.T, notices bool) *noticeRig {
 	t.Helper()
+	return newNoticeRigAs(t, notices, ownNoticeUID)
+}
+
+// newNoticeRigAs is newNoticeRig with lookup standing in for the host's user
+// database, set before the sender is made and restored when the test ends.
+func newNoticeRigAs(t *testing.T, notices bool, lookup func(string) (uint32, error)) *noticeRig {
+	t.Helper()
+	was := lookupNoticeUID
+	lookupNoticeUID = lookup
+	t.Cleanup(func() { lookupNoticeUID = was })
 	c, path := fixture(t)
 	c.Identity.Witness, c.Slot.Witness = "wit-node-q", "wit-node-q"
 	c.Slot.Authority, c.Slot.Store = "auth-zq", "store-zq"
@@ -253,10 +268,13 @@ func newNoticeRig(t *testing.T, notices bool) *noticeRig {
 
 // sender makes a notice sender on the relay, as execute does for run, seeded
 // from the store, with the readiness and the retry's timer in the test's
-// hands.
+// hands. A host without the notifier's user has none, as in execute.
 func (r *noticeRig) sender() *noticeSender {
-	client, err := seatnotice.NewClient(r.c.NoticeSocket)
+	client, err := newNoticeClient(r.c.NoticeSocket, r.diag)
 	must(r.t, err)
+	if client == nil {
+		return nil
+	}
 	n := newNoticeSender(client, r.w, r.c.Slot, r.store.Pin, r.diag)
 	r.ready, r.retry, r.waits = make(chan bool, 64), make(chan time.Time), make(chan time.Duration, 8)
 	n.witness = readyLog{r.w, r.ready}
@@ -749,6 +767,123 @@ func TestReclaimNotice(t *testing.T) {
 		must(t, err)
 		if sent, err := client.WitnessNotice(t.Context(), seatnotice.WitnessTest); err != nil || sent != 1 {
 			t.Fatalf("the stub: %d, %v", sent, err)
+		}
+	})
+
+	t.Run("NotifierOfAnotherUserNotCounted", func(t *testing.T) {
+		// The socket is served by this test's user, and the notifier's
+		// account is another: whatever the socket answers is no delivery.
+		r := newNoticeRigAs(t, true, func(string) (uint32, error) { return uint32(os.Geteuid()) + 1, nil })
+		notDelivered := func() {
+			t.Helper()
+			if r.n.flush(r.ctx) {
+				t.Fatal("a notice from a socket of another user was delivered")
+			}
+			for {
+				select {
+				case ready := <-r.ready:
+					if ready {
+						t.Fatal("the notice path was made ready")
+					}
+				default:
+					return
+				}
+			}
+		}
+		notDelivered()
+		r.wantNotice("not-ready")
+		wantReason(t, r.setPolicy(true), cp.NoticeNotReady)
+		r.wantSeen()
+		if frames, _ := r.relay.record(); len(frames) != 0 {
+			t.Fatalf("the client wrote to the socket: %v", frames)
+		}
+		r.wantPending(seatnotice.WitnessTest)
+		line := "ataniq-witness: witness notice test not delivered: the notice socket is not served by the user seat-notify; the notice path is not ready, next try in 5 minutes\n"
+		if got := r.diag.String(); got != line {
+			t.Fatalf("the log:\n%s", got)
+		}
+		// A claim after a yield is refused the same way.
+		s1 := newSession(t)
+		r.claim(s1)
+		r.yield(s1)
+		r.claim(newSession(t))
+		r.wantPending(seatnotice.WitnessClaimAfterYield, seatnotice.WitnessTest)
+		notDelivered()
+		r.wantSeen()
+		r.wantNotice("not-ready")
+		r.wantPending(seatnotice.WitnessClaimAfterYield, seatnotice.WitnessTest)
+		want := "ataniq-witness: witness notice claim-after-yield not delivered: the notice socket is not served by the user seat-notify; the notice path is not ready, next try in 5 minutes\n"
+		if got := r.diag.String(); got != line+want {
+			t.Fatalf("the log:\n%s", got)
+		}
+		for _, bad := range []string{r.relay.path, r.c.NoticeSocket, strconv.Itoa(os.Geteuid()), strconv.Itoa(os.Geteuid() + 1)} {
+			if strings.Contains(r.diag.String(), bad) {
+				t.Errorf("the log names %q", bad)
+			}
+		}
+	})
+
+	t.Run("NotifierUserUnknownNoPath", func(t *testing.T) {
+		unknown := func(string) (uint32, error) { return 0, errors.New("unknown user") }
+		was := lookupNoticeUID
+		lookupNoticeUID = unknown
+		t.Cleanup(func() { lookupNoticeUID = was })
+		var diag bytes.Buffer
+		client, err := newNoticeClient(shortSocket(t, "n.sock"), &diag)
+		if client != nil || err != nil {
+			t.Fatalf("a client of an unknown user: %v, %v", client, err)
+		}
+		const line = "ataniq-witness: witness notices off: the user seat-notify is not a user of this host; the notice path stays not ready\n"
+		if diag.String() != line {
+			t.Fatalf("the log %q", diag.String())
+		}
+		// A rig built the way execute builds it has no sender, and the
+		// policy stays refused.
+		r := newNoticeRigAs(t, true, unknown)
+		if r.g.notice != nil || r.n != nil {
+			t.Fatal("a sender without the notifier's user")
+		}
+		if got := r.diag.String(); got != line {
+			t.Fatalf("the log %q", got)
+		}
+		if strings.Contains(r.diag.String(), r.relay.path) {
+			t.Error("the log names the socket")
+		}
+		r.claim(newSession(t))
+		wantReason(t, r.setPolicy(true), cp.NoticeNotReady)
+		r.wantNotice("not-ready")
+		if frames, conns := r.relay.record(); len(frames) != 0 || conns != 0 {
+			t.Fatalf("the notifier was reached: %d connections", conns)
+		}
+	})
+
+	t.Run("NotifierUserIsTheUnits", func(t *testing.T) {
+		unitUser := func(path string) string {
+			t.Helper()
+			b, err := os.ReadFile(path)
+			must(t, err)
+			var users []string
+			for _, l := range strings.Split(string(b), "\n") {
+				l = strings.TrimSpace(l)
+				if strings.HasPrefix(l, "#") {
+					continue
+				}
+				if v, ok := strings.CutPrefix(l, "User="); ok {
+					users = append(users, v)
+				}
+			}
+			if len(users) != 1 {
+				t.Fatalf("%s names %d users", path, len(users))
+			}
+			return users[0]
+		}
+		notifier := unitUser("../../deploy/authority-host/notify/etc/systemd/system/ataniq-seat-notify.service")
+		witness := unitUser("../../deploy/authority-host/witness/etc/systemd/system/ataniq-witness.service")
+		if noticeUser != notifier {
+			t.Errorf("noticeUser %q, the notifier unit runs as %q", noticeUser, notifier)
+		}
+		if noticeUser == witness {
+			t.Error("the notifier's user is the witness's")
 		}
 	})
 

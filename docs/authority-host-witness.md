@@ -185,6 +185,9 @@ store, incarnation and authority identifiers. Encode the nonzero activation epoc
 owner's phone: see [The pushed notice](#the-pushed-notice). The witness unit
 joins the notifier's group `seat-notify` to reach it, as the seat does; the
 notifier's peer check, not the group, decides what the witness may send. The
+witness checks the other side too: it counts an answer only from a socket
+served by the user `seat-notify`, as the kernel reports it, and on a host
+without that user it logs one line and has no notice path. The
 value is a clean absolute path shorter than a socket address, and may not
 equal or sit inside or above `state`, `seed`, the guard folder, the owner
 socket's folder or either TLS folder. `check` validates it and never dials or
@@ -428,10 +431,10 @@ service accepted it for at least one of the phone's subscriptions. The phone
 cannot confirm a notice silently, so the push service's acceptance is the
 proof. The test notice at each start makes the path ready when it is
 delivered; any delivered notice keeps it ready. A notice that is not delivered
-(the notifier down, refusing the witness, answering an error or having no
-subscription) makes the path not ready and stays pending; the witness tries
-the pending notices again every 5 minutes, and a later delivery makes the
-path ready again. While it is not ready, `slot-status` says `notice=not-ready`,
+(the notifier down, refusing the witness, answering an error, having no
+subscription or a socket not served by `seat-notify`) makes the path not ready
+and stays pending; the witness tries the pending notices again every 5
+minutes, and a later delivery makes the path ready again. While it is not ready, `slot-status` says `notice=not-ready`,
 `slot-policy --auto-reclaim on` is refused and, with the policy on, a reclaim
 is refused with `notice-not-ready`: a reclaim the owner cannot be told of is
 not made. Sending is never on the home's turn: a slow or absent notifier never
