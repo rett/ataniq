@@ -81,7 +81,8 @@ func newRunRig(t *testing.T) *runRig {
 	h1, _ := l.HolderUser(1)
 	h5, _ := l.HolderUser(5)
 	w1, _ := l.WorkloadUser(1)
-	r.ids = map[string]uint32{"group:" + l.LaunchGroup: 4100, "group:" + l.DeskGroup: 4200, h1: 5001, h5: 5005, w1: 6001}
+	r.ids = map[string]uint32{"group:" + l.LaunchGroup: 4100, "group:" + l.DeskGroup: 4200, "group:" + l.DaemonUser: 4300,
+		h1: 5001, h5: 5005, w1: 6001}
 	r.readManagedConfig = func(string) (managedConfig, error) { return r.cfg, nil }
 	r.loadActivation = func() activation.State { return activation.State{Status: activation.Off} }
 	r.lookupAccount = func(group bool, name string) (uint32, error) {
@@ -376,14 +377,14 @@ func TestManagedRun(t *testing.T) {
 
 	t.Run("InstanceRunFromTheLayout", func(t *testing.T) {
 		// The drive's dial: the layout's instance run folder and the daemon's
-		// group (the launch group, ctl/'s group); the release path's root
-		// recheck stays empty.
+		// own group (ctl/'s group); the release path's root recheck stays
+		// empty.
 		r := newRunRig(t)
 		mc := r.build(homeclient.LocalActivation{})
 		if mc.InstanceRun == "" || mc.InstanceRun != hostlayout.Current().InstanceRun {
 			t.Fatalf("instance run folder %q, want the layout's %q", mc.InstanceRun, hostlayout.Current().InstanceRun)
 		}
-		if mc.DaemonGID != 4100 || mc.DaemonGID != int(mc.Desk.DaemonGID) {
+		if mc.DaemonGID != 4300 || mc.DaemonGID != int(mc.Desk.DaemonGID) {
 			t.Fatalf("the daemon's group %d", mc.DaemonGID)
 		}
 		if mc.RootRecheck != nil {
@@ -403,7 +404,7 @@ func TestManagedRun(t *testing.T) {
 				t.Fatalf("uid %d is %q, want %q", uid, mc.Desk.ServiceUIDs[uid], role)
 			}
 		}
-		if mc.Desk.DaemonGID != 4100 || mc.Desk.DeskGID != 4200 || mc.Desk.Authority != r.cfg.Instance.Authority {
+		if mc.Desk.DaemonGID != 4300 || mc.Desk.DeskGID != 4200 || mc.Desk.Authority != r.cfg.Instance.Authority {
 			t.Fatalf("groups %d %d", mc.Desk.DaemonGID, mc.Desk.DeskGID)
 		}
 		// A host without the layout's groups is refused.
@@ -413,6 +414,35 @@ func TestManagedRun(t *testing.T) {
 		var again leaddaemon.ManagedConfig
 		if err := r.buildManaged(&again, r.cfg, root, homeclient.LocalActivation{}); err == nil {
 			t.Fatal("a host without the desk group was taken")
+		}
+	})
+
+	t.Run("DeskMapGroupIsTheDaemons", func(t *testing.T) {
+		// The desk map is root:<the daemon's primary group> 0640 (U1 6,
+		// both kits), and ctl/ is of that group too: neither is the launch
+		// group.
+		r := newRunRig(t)
+		mc := r.build(homeclient.LocalActivation{})
+		daemon := r.ids["group:"+hostlayout.Current().DaemonUser]
+		if mc.Desk.DaemonGID != daemon || mc.DaemonGID != int(daemon) || mc.Desk.DaemonGID == 4100 || mc.DaemonGID == 4100 {
+			t.Fatalf("the desk map's group %d and ctl/'s %d, want the daemon's %d", mc.Desk.DaemonGID, mc.DaemonGID, daemon)
+		}
+		if mc.Desk.DeskGID != 4200 {
+			t.Fatalf("the desk socket's group %d", mc.Desk.DeskGID)
+		}
+	})
+
+	t.Run("NoDaemonGroupRefused", func(t *testing.T) {
+		r := newRunRig(t)
+		delete(r.ids, "group:"+hostlayout.Current().DaemonUser)
+		root, err := instanceid.OpenRoot(r.cfg.StateDir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		var mc leaddaemon.ManagedConfig
+		if err := r.buildManaged(&mc, r.cfg, root, homeclient.LocalActivation{}); err == nil {
+			t.Fatal("a host without the daemon's group was taken")
 		}
 	})
 

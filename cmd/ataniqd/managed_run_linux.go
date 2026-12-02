@@ -40,8 +40,8 @@ import (
 // managedControlDirName is the control journal's folder in the state folder.
 const managedControlDirName = "control"
 
-// errManagedGroup is the refusal of a host without the layout's launch or
-// desk group.
+// errManagedGroup is the refusal of a host without one of the layout's three
+// groups: the daemon's own, the launch group or the desk group.
 var errManagedGroup = errors.New("managed: a group of the layout does not exist")
 
 // managedRun is run --managed CONFIG in a build that composes. It returns the
@@ -145,8 +145,15 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 	if err != nil {
 		return err
 	}
-	launchGID, err := a.accountID(true, l.LaunchGroup)
+	// The three groups: the daemon's own (its primary group, named after the
+	// layout's daemon account: the desk map's and ctl/'s group), the launch
+	// group (the daemon reaches the broker through it) and the desk group
+	// (the desk socket's).
+	daemonGID, err := a.accountID(true, l.DaemonUser)
 	if err != nil {
+		return err
+	}
+	if _, err := a.accountID(true, l.LaunchGroup); err != nil {
 		return err
 	}
 	deskGID, err := a.accountID(true, l.DeskGroup)
@@ -174,12 +181,12 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", broker)
 	}}
-	mc.Desk = clientapi.DeskOptions{Authority: c.Instance.Authority, MapPath: l.Desks, DaemonGID: launchGID,
+	mc.Desk = clientapi.DeskOptions{Authority: c.Instance.Authority, MapPath: l.Desks, DaemonGID: daemonGID,
 		SocketPath: desk, DeskGID: deskGID, ServiceUIDs: a.serviceUIDs(l, c)}
 	mc.AdminSocket = admin
 	// The drive dials a holder below the layout's instance run folder,
-	// through ctl/ of the daemon's group.
-	mc.InstanceRun, mc.DaemonGID = l.InstanceRun, int(launchGID)
+	// through ctl/ of the daemon's own group.
+	mc.InstanceRun, mc.DaemonGID = l.InstanceRun, int(daemonGID)
 	mc.Seat, mc.SeatPins, mc.RosterAnchor = managedSeat(c, l)
 	mc.GateDir = filepath.Join(c.StateDir, leaddaemon.SeatGateDirName)
 	mc.ControlDir = filepath.Join(c.StateDir, managedControlDirName)
