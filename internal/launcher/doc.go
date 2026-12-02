@@ -51,6 +51,9 @@
 // descriptor is still to verify (devlaunch-unit-proof), so the holder must
 // not rely on the mode it inherits.
 //
+// The launch folder also holds state/, the holder's own state folder: the
+// holder user and group, mode 0700, made beside ctl/ and removed by retire.
+//
 // # The activation check
 //
 // A start is opened only by the owner-signed managed activation record (N6

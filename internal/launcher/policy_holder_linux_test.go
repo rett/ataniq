@@ -518,7 +518,7 @@ func init() {
 		}
 		want := [][2]int{
 			{os.Geteuid(), -1}, {os.Geteuid(), tHolderUID}, {os.Geteuid(), tHolderUID},
-			{tHolderUID, tDaemonGID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
+			{tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
 		}
 		if !reflect.DeepEqual(calls, want) {
 			t.Errorf("chown calls %v, want %v", calls, want)

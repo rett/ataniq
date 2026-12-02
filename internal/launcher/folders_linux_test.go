@@ -60,6 +60,9 @@ func TestLaunchFolders(t *testing.T) {
 			t.Errorf("%s %v", d, m)
 		}
 	}
+	if m := mode(filepath.Join(lf.launch, holderStateFolderName)); !m.IsDir() || m.Perm() != 0o700 || m&os.ModeSetgid != 0 {
+		t.Errorf("state folder %v", m)
+	}
 	for _, f := range []string{recordFileName, holderwire.PeerFileName} {
 		if m := mode(filepath.Join(lf.launch, f)); !m.IsRegular() || m.Perm() != 0o440 {
 			t.Errorf("%s %v", f, m)
@@ -80,10 +83,10 @@ func TestLaunchFolders(t *testing.T) {
 		got = append(got, [2]int{c.uid, c.gid})
 		names = append(names, filepath.Base(c.name))
 	}
-	if exp := [][2]int{{root, -1}, {root, tHolderUID}, {root, tHolderUID}, {tHolderUID, tDaemonGID}, {tHolderUID, tWorkloadUID}}; !reflect.DeepEqual(got, exp) {
+	if exp := [][2]int{{root, -1}, {root, tHolderUID}, {root, tHolderUID}, {tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}}; !reflect.DeepEqual(got, exp) {
 		t.Errorf("owners %v, want %v", got, exp)
 	}
-	if exp := []string{filepath.Base(lf.launch), recordFileName, holderwire.PeerFileName, holderwire.ControlFolderName, filepath.Base(lf.hook)}; !reflect.DeepEqual(names, exp) {
+	if exp := []string{filepath.Base(lf.launch), recordFileName, holderwire.PeerFileName, holderwire.ControlFolderName, holderStateFolderName, filepath.Base(lf.hook)}; !reflect.DeepEqual(names, exp) {
 		t.Errorf("chowned %v, want %v", names, exp)
 	}
 
