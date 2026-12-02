@@ -336,7 +336,7 @@
 // the daemon socket (hello and status only), the inherited desk socket (the
 // directory and view.open), the inherited root admin socket and the seat gate
 // (pairing, login and the control cards), each off and logged when it cannot
-// be taken. The launch check loop starts after Ready. The drive of a start, the
+// be taken. The launch check loop starts after Ready. The view's
 // per-launch secret, the witness verifier and the unit inspector are left
 // empty, so every start is refused and no unit is started. The dev launch build
 // plans a start card (managed_plan_linux.go) from the registry, the ledger row
@@ -344,6 +344,14 @@
 // revision and budget are root's words, bound by the file's digest (the card's
 // definition digest), not checked values; every other build refuses to plan
 // before it reads anything (start-facts-unchecked).
+//
+// A root desk's grant goes to the drive (managed_start_linux.go): the ptrace
+// floor, the bound start, the holder dialled only through root's ctl/ folder
+// with its peer (ctl/'s owner, the recorded control group) checked before a
+// byte, the secret's proof, one workload start and the authenticated status
+// until judged and released. It writes no journal record and no holder text; a
+// failure closes the launch and zeroes its secret; a restarted daemon stops
+// every managed launch it finds open, refusing its role a start till then.
 //
 // # What it does not prove
 //

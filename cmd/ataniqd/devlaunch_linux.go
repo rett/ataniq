@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
@@ -330,6 +331,16 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	}
 	starter.root = dev.DeskName().Principal
 	mc.Starts = port
+	// The drive's recheck (a) and (b) of the root desk's grant is the
+	// request's recheck again, of the plan the grant carries.
+	mc.RootRecheck = func(_ context.Context, g leaddaemon.StartGrant) error {
+		plan := leaddaemon.DevStartPlan{Project: g.Project, Role: g.Role, Target: g.Target, Launch: g.Launch, Start: g.Start}
+		if word := dev.RecheckPlan(plan); word != "" {
+			fmt.Fprintf(a.stderr, "ataniqd: devlaunch: the start of %s/%s is void at its recheck: %s\n", leaddaemon.SafeText(g.Project), leaddaemon.SafeText(g.Role), word)
+			return leadlifecycle.RecheckFailure{}
+		}
+		return nil
+	}
 	mc.Cards = func(desk leaddaemon.ControlDesk, desks []leaddaemon.ControlDeskName) (leaddaemon.ControlDesk, []leaddaemon.ControlDeskName, func(*leaddaemon.ControlCards, *leaddaemon.Admin) error) {
 		return dev.Desk(desk), append(desks, dev.DeskName()), func(cards *leaddaemon.ControlCards, admin *leaddaemon.Admin) error {
 			if err := dev.AttachCards(cards); err != nil {

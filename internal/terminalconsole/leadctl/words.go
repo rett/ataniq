@@ -162,6 +162,57 @@ var reasonWords = map[string]string{
 	"forged-header":         "the message holds text that looks like a message header",
 	"bad-body":              "the message body was not accepted",
 	"bad-text":              "the message text was not accepted",
+
+	// A managed start after the seat's approval (the daemon's drive, and the
+	// starter before it). "Uncertain" codes say the lead may have run.
+	"scratch-project":   "a scratch project is never a managed lead",
+	"target-moved":      "the lead or its launch changed since the card; ask again",
+	"start-not-built":   "this daemon does not carry out this start; nothing was started",
+	"not-an-approval":   "the seat's answer was not an approval; nothing was started",
+	"ptrace-scope":      "the host's ptrace floor is below 2; nothing was started",
+	"restart-closing":   "the daemon restarted and still closes this lead's last launch; try later",
+	"holder-peer":       "the holder's folder or peer is not the launch's; the start was closed",
+	"spec-missing":      "this build has no launch spec to agree; the start was closed",
+	"workload-silent":   "the agent's starter never came; the start was closed",
+	"holder-refused":    "the holder refused the start; the start was closed",
+	"start-timeout":     "the start took too long; the lead may have run and was stopped",
+	"release-refused":   "the release was refused; the lead may have run and was stopped",
+	"status-lost":       "the answer was lost after the agent may have been released; the lead was stopped",
+	"daemon-restart":    "the daemon restarted; the lead was stopped",
+	"pty-lost":          "the launcher lost the lead's terminal; the start was closed",
+	"holder-not-live":   "the holder was not running when the agent was asked; the start was closed",
+	"not-newest":        "a newer launch of the lead exists; the start was closed",
+	"workload-sent":     "the agent of this launch was started already; the start was closed",
+	"dev-local-release": "released by the dev build's holder under the dev waiver",
+
+	// The holder's reasons for refusing a managed start.
+	"holder-starter-refused": "the holder refused the agent's starter; the start was closed",
+	"holder-plan-mismatch":   "the starter's plan was not the holder's; the start was closed",
+	"holder-spec-refused":    "the starter carried another spec; the start was closed",
+	"holder-gate-silent":     "the agent never reached its release gate; the start was closed",
+	"holder-gate-noise":      "the gate saw stray bytes; the lead may have run and was stopped",
+	"holder-gate-unclosed":   "the gate did not close; the lead may have run and was stopped",
+	"holder-report-timeout":  "the start's report came too late; the start was closed",
+	"holder-inside-failed":   "a check inside the sandbox failed; the start was closed",
+	"holder-outside-failed":  "a check of the holder's failed; the start was closed",
+	"holder-not-qualified":   "this build may not make this start; the start was closed",
+	"holder-daemon-silent":   "the daemon did not ask after the judgement; nothing was released",
+	"holder-no-release":      "this build has no release; the start was closed",
+
+	// The holder's refusals of the daemon's control connection.
+	"holder-invalid-version-range":       "the holder refused the daemon's protocol range",
+	"holder-no-common-version":           "the holder and the daemon share no protocol version",
+	"holder-wrong-selected-version":      "the holder selected a wrong protocol version",
+	"holder-hello-required":              "the holder wants a hello the daemon did not send",
+	"holder-launch-version-unsupported":  "the holder does not speak the launch protocol",
+	"holder-build-mismatch":              "the holder's build is not the one the launch expects",
+	"holder-pack-identity-mismatch":      "the holder's pack is not the one the launch expects",
+	"holder-capability-unavailable":      "the holder lacks a capability the launch needs",
+	"holder-launch-spec-digest-mismatch": "the holder's launch spec is not the daemon's",
+	"holder-launch-auth-required":        "the holder wants an authenticated offer",
+	"holder-launch-auth-unavailable":     "the holder has no launch secret",
+	"holder-launch-binding-mismatch":     "the holder is bound to another launch",
+	"holder-launch-auth-failed":          "the holder and the daemon do not share the launch's secret",
 }
 
 // holderSkewWords are the words of holder-version-skew, which refuses a start

@@ -1,0 +1,261 @@
+package leaddaemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+
+	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/leadlifecycle"
+	"ataniq/internal/leadregistry"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/leadunit"
+	"ataniq/internal/unitid"
+)
+
+// This file holds the set of the roles whose launch is still closing, and the
+// loop that tries their closes again every closeRetry until the launcher has
+// answered and nothing of the launch is open (N7 section 7). A role in the set
+// is refused a new start with restart-closing by the preflight, before any
+// card is asked for; other roles are not held. The drive's failed closes put
+// their role in it, and so does the restart pass. Nothing here touches the
+// launch secrets, sends anything to a holder or asks the home.
+
+// closeLife is what the closer needs of the lifecycle controller.
+type closeLife interface {
+	CloseLaunch(ctx context.Context, role leadrole.Role, launch assignment.LaunchID, opt leadlifecycle.CloseOptions) (leadlifecycle.CloseResult, error)
+}
+
+// pendingClose is a role's launch still to be closed.
+type pendingClose struct {
+	launch assignment.LaunchID
+	rule   leadlifecycle.RetireRule
+	why    string
+	last   string
+}
+
+// launchCloser closes launches and holds the roles still closing.
+type launchCloser struct {
+	life  closeLife
+	clock leadunit.Clock
+	logf  func(format string, a ...any)
+
+	mu      sync.Mutex
+	pending map[leadrole.Role]*pendingClose
+	// kick wakes the loop when a close is put in the set.
+	kick chan struct{}
+}
+
+func newLaunchCloser(life closeLife, clock leadunit.Clock, logf func(string, ...any)) *launchCloser {
+	return &launchCloser{life: life, clock: clock, logf: logf, pending: map[leadrole.Role]*pendingClose{}, kick: make(chan struct{}, 1)}
+}
+
+// holds says whether the role is still closing.
+func (c *launchCloser) holds(role leadrole.Role) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending[role] != nil
+}
+
+// pend puts the role's launch in the set, to be closed by the loop.
+func (c *launchCloser) pend(role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) {
+	c.mu.Lock()
+	c.pending[role] = &pendingClose{launch: launch, rule: rule, why: why}
+	c.mu.Unlock()
+	select {
+	case c.kick <- struct{}{}:
+	default:
+	}
+}
+
+// left says how many roles are still closing.
+func (c *launchCloser) left() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.pending)
+}
+
+// closeCode is the code of one try of a close, for the log: "" for a close
+// that is done.
+func closeCode(res leadlifecycle.CloseResult, err error) string {
+	switch {
+	case err != nil && errors.Is(err, leadunit.ErrUnavailable):
+		return "launcher-unavailable"
+	case err != nil:
+		return "close-failed"
+	case res.StillOpen:
+		return "still-open"
+	case !res.Closed():
+		return "name-open"
+	}
+	return ""
+}
+
+// closeNow puts the role in the set and tries its close once. The role leaves
+// the set only when the close returned with both names closed and none still
+// open (or the launch is no longer the role's: then there is nothing of it to
+// close here); otherwise the loop tries again.
+func (c *launchCloser) closeNow(ctx context.Context, role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) (leadlifecycle.CloseResult, error) {
+	c.pend(role, launch, rule, why)
+	return c.try(ctx, role)
+}
+
+// try is one close of the role's pending launch.
+func (c *launchCloser) try(ctx context.Context, role leadrole.Role) (leadlifecycle.CloseResult, error) {
+	c.mu.Lock()
+	p := c.pending[role]
+	c.mu.Unlock()
+	if p == nil {
+		return leadlifecycle.CloseResult{}, nil
+	}
+	res, err := c.life.CloseLaunch(ctx, role, p.launch, leadlifecycle.CloseOptions{Retire: p.rule})
+	code := closeCode(res, err)
+	if code == "" || errors.Is(err, leadlifecycle.ErrLaunchMismatch) {
+		c.mu.Lock()
+		if c.pending[role] == p {
+			delete(c.pending, role)
+		}
+		c.mu.Unlock()
+		c.logClosed(role, p, res, err)
+		return res, err
+	}
+	c.mu.Lock()
+	changed := code != p.last
+	p.last = code
+	c.mu.Unlock()
+	if changed {
+		c.logf("managed close of %s, launch %d/%s (%s): %s; it is tried again every %s", role, p.launch.Epoch, p.launch.Intent, p.why, code, closeRetry)
+	}
+	return res, err
+}
+
+// run tries every close of the set, and while one is left tries again every
+// closeRetry on the clock; with none left it waits for the next, until ctx
+// ends. A stop of the daemon never waits for it.
+func (c *launchCloser) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		c.mu.Lock()
+		roles := make([]leadrole.Role, 0, len(c.pending))
+		for r := range c.pending {
+			roles = append(roles, r)
+		}
+		c.mu.Unlock()
+		if len(roles) == 0 {
+			select {
+			case <-c.kick:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		sort.Slice(roles, func(i, j int) bool { return roles[i].String() < roles[j].String() })
+		for _, r := range roles {
+			if ctx.Err() != nil {
+				return
+			}
+			c.try(ctx, r)
+		}
+		if c.left() > 0 && c.clock.Sleep(ctx, closeRetry) != nil {
+			return
+		}
+	}
+}
+
+// logClosed logs what a close returned, by stage names and codes only.
+func (c *launchCloser) logClosed(role leadrole.Role, p *pendingClose, res leadlifecycle.CloseResult, err error) {
+	retire := res.RetireCode
+	if res.Retired {
+		retire = "retired"
+	}
+	state := "closed"
+	if err != nil {
+		state = "not the role's launch"
+	}
+	c.logf("managed close of %s, launch %d/%s (%s): %s; holder %s, workload %s, stopped %t, still open %t, uncertain %t, retire %s",
+		role, p.launch.Epoch, p.launch.Intent, p.why, state, nameWords(res.Holder), nameWords(res.Workload),
+		res.Stopped, res.StillOpen, res.Uncertain, SafeText(retire))
+}
+
+func nameWords(n leadlifecycle.NameState) string {
+	switch {
+	case !n.Consumed:
+		return "not consumed"
+	case n.Closed != "":
+		return "closed " + SafeText(n.Closed)
+	case n.Sent:
+		return "sent and open"
+	}
+	return "consumed and open"
+}
+
+// restartPass is the restart pass's start (N7 section 7): from the registry
+// alone, before the daemon is ready, it puts in the closing set every managed
+// role whose newest launch may still hold a unit or an open name, to be closed
+// by the loop with the reason daemon-restart. A restart resumes nothing and
+// adopts nothing, so a released lead is stopped like any other, and the pass
+// does not ask whether one was. Per role, for its newest launch (the role's
+// current one):
+//
+//   - the holder's entry is open, whatever the workload's shows: the close;
+//   - the holder's entry is closed and the workload's is open: the close;
+//   - no entry is open: the same close, whose stop has nothing to do, so only
+//     the launcher's half runs (a close cut off after the registry's writes
+//     is finished: an unsent consumed name fenced, a launch whose workload was
+//     never sent retired);
+//   - a pending launch whose holder entry is bound is owed an outcome: it is
+//     the restart judgement's (managed_restart_linux.go), and is left.
+//
+// An older launch of a role is never closed here: the launcher closed its
+// unsent names when it consumed the newer one. Each close retires only a
+// launch whose workload was never sent: a launch that ran keeps its folders
+// until the role's next start or an owner's stop.
+func restartPass(reg *leadregistry.Registry, c *launchCloser, logf func(string, ...any)) error {
+	ls, err := reg.BoundLaunches()
+	if err != nil {
+		return fmt.Errorf("restart pass: %w", err)
+	}
+	newest := map[leadrole.Role]leadregistry.BoundLaunch{}
+	for _, l := range ls {
+		newest[l.Role] = l
+	}
+	roles := make([]leadrole.Role, 0, len(newest))
+	for r := range newest {
+		roles = append(roles, r)
+	}
+	sort.Slice(roles, func(i, j int) bool { return roles[i].String() < roles[j].String() })
+	for _, role := range roles {
+		rec, err := launchrec.Decode(newest[role].Line)
+		if err != nil {
+			return fmt.Errorf("restart pass: a launch-begin of %s does not decode: %w", role, err)
+		}
+		launch := assignment.LaunchID{Epoch: rec.RoleEpoch, Intent: rec.LaunchIntent}
+		e, err := reg.Get(role)
+		if err != nil {
+			return fmt.Errorf("restart pass: %w", err)
+		}
+		if in := e.Intent; in == nil || in.Epoch != launch.Epoch || in.ID != launch.Intent {
+			continue
+		}
+		entries, err := reg.Dispatches(role)
+		if err != nil {
+			return fmt.Errorf("restart pass: %w", err)
+		}
+		owed := false
+		for _, d := range entries {
+			if d.Launch == launch && d.Purpose == unitid.Holder {
+				owed = e.Intent.Outcome == leadregistry.OutcomePending && d.Stage == leadregistry.StageBound
+			}
+		}
+		if owed {
+			continue
+		}
+		c.pend(role, launch, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
+	}
+	if n := c.left(); n > 0 {
+		logf("restart: %d managed launch(es) may still hold a unit or an open name; each is closed (%s), and its role refuses a start until then", n, codeDaemonRestart)
+	}
+	return nil
+}

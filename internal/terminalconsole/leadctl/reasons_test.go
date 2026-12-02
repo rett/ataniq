@@ -105,6 +105,7 @@ func daemonCodes(t *testing.T) []string {
 	}
 	all = append(all, constStrings(t, "../../leadcontrol/table.go", "CodeInterrupted")...)
 	all = append(all, "bad-message")
+	all = append(all, driveCodes(t)...)
 	sort.Strings(all)
 	out := all[:0]
 	for i, c := range all {
@@ -112,10 +113,112 @@ func daemonCodes(t *testing.T) []string {
 			out = append(out, c)
 		}
 	}
-	if len(out) < 50 {
+	if len(out) < 100 {
 		t.Fatalf("read %d codes: the daemon's sources were not read", len(out))
 	}
 	return out
+}
+
+// driveCodes are the codes of a managed start (the daemon's drive): (a) the
+// code constants of the drive's file, (b) the starter's four refusals, read by
+// their names, (c) the holder's negotiation refusals and (d) its start
+// reasons, each mapped as the drive maps it. A file that is missing fails the
+// test: it is never skipped.
+func driveCodes(t *testing.T) []string {
+	t.Helper()
+	const dir = "../../leaddaemon/"
+	out := constStrings(t, dir+"managed_start_linux.go", "code")
+	names := constNames(t, dir+"managed_starter_linux.go")
+	for _, n := range []string{"startNotApproval", "startScratchProject", "startTargetMoved", "startNotBuilt"} {
+		v, ok := names[n]
+		if !ok {
+			t.Fatalf("the starter has no constant %s", n)
+		}
+		out = append(out, v)
+	}
+	for _, c := range typedConstStrings(t, "../../leadholder/wire/control_hello.go", "NegotiationRefusal") {
+		out = append(out, holderCodeRule(c))
+	}
+	for _, c := range typedConstStrings(t, "../../leadholder/wire/start_status.go", "StartReason") {
+		out = append(out, holderCodeRule(c))
+	}
+	return out
+}
+
+// holderCodeRule is the drive's rule for a code the holder gives (its
+// holderCode): workload-silent is the daemon's own code, a code that starts
+// with holder- is kept, and every other gets holder- before it.
+func holderCodeRule(c string) string {
+	if c == "workload-silent" || strings.HasPrefix(c, "holder-") {
+		return c
+	}
+	return "holder-" + c
+}
+
+// typedConstStrings returns the string value of every constant of the Go file
+// declared with the named type.
+func typedConstStrings(t *testing.T, path, typeName string) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.FromSlash(path), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			vs := sp.(*ast.ValueSpec)
+			if id, ok := vs.Type.(*ast.Ident); !ok || id.Name != typeName {
+				continue
+			}
+			for i := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					s, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s holds no constant of type %s", path, typeName)
+	}
+	return out
+}
+
+func TestReasonReader(t *testing.T) {
+	t.Run("SeesTheDriveFileAndTheHolderRefusals", func(t *testing.T) {
+		codes := map[string]bool{}
+		for _, c := range daemonCodes(t) {
+			codes[c] = true
+		}
+		for _, c := range []string{"status-lost", "restart-closing", "holder-peer", "ptrace-scope", "dev-local-release",
+			"target-moved", "holder-gate-silent", "holder-launch-auth-failed", "holder-build-mismatch"} {
+			if !codes[c] {
+				t.Errorf("the reader does not see %q", c)
+			}
+		}
+		// The drive's rule, held to the samples the drive's own test holds.
+		for in, want := range map[string]string{
+			"gate-silent": "holder-gate-silent", "workload-silent": "workload-silent", "holder-build-mismatch": "holder-build-mismatch",
+		} {
+			if got := holderCodeRule(in); got != want {
+				t.Errorf("%s maps to %s, want %s", in, got, want)
+			}
+		}
+		// The drive's file is read, not skipped: it must be there.
+		if _, err := os.Stat("../../leaddaemon/managed_start_linux.go"); err != nil {
+			t.Fatalf("the drive's file: %v", err)
+		}
+	})
 }
 
 func TestEveryReasonCodeHasWords(t *testing.T) {

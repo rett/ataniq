@@ -600,6 +600,8 @@ type mrHomeGate struct {
 	act  homegate.Activation
 	dial chan struct{}
 	n    int
+	// rows are the ledger rows of the snapshot.
+	rows []homegate.SnapshotRow
 }
 
 const (
@@ -688,9 +690,9 @@ func (h *mrHomeGate) Ready(context.Context, homegate.Session) (homegate.ReadyBod
 
 func (h *mrHomeGate) Snapshot(_ context.Context, _ homegate.Session, req homegate.SnapshotRequest) (homegate.SnapshotBody, error) {
 	h.mu.Lock()
-	act := h.act
+	act, rows := h.act, h.rows
 	h.mu.Unlock()
-	return homegate.SnapshotBody{Ledger: homegate.LedgerHead{Sequence: 5, Digest: mrHex("9a8b7c6d")},
+	return homegate.SnapshotBody{Ledger: homegate.LedgerHead{Sequence: 5, Digest: mrHex("9a8b7c6d")}, Rows: rows,
 		LaunchLog: h.head(), Witness: h.view(req.Nonce != ""), Activation: act}, nil
 }
 
