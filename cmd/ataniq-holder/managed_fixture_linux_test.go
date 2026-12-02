@@ -52,6 +52,10 @@ type mhost struct {
 	// boot and bootErr are what the boot clock seam returns.
 	boot    uint64
 	bootErr error
+	// dumpable records the calls of the dumpable seam, which the real
+	// process never gets in a test, and dumpableErr is what it returns.
+	dumpable    []bool
+	dumpableErr error
 }
 
 func newMHost(t *testing.T) *mhost {
@@ -113,6 +117,7 @@ func (h *mhost) deps() deps {
 				return *h.act
 			},
 			boottime: func() (uint64, error) { return h.boot, h.bootErr },
+			dumpable: func(on bool) error { h.dumpable = append(h.dumpable, on); return h.dumpableErr },
 		},
 	}
 }
@@ -121,7 +126,7 @@ func (h *mhost) deps() deps {
 // run is h.errbuf.
 func (h *mhost) run(args ...string) int {
 	h.t.Helper()
-	h.actCalls = 0
+	h.actCalls, h.dumpable = 0, nil
 	h.errbuf.mu.Lock()
 	h.errbuf.b.Reset()
 	h.errbuf.mu.Unlock()
@@ -835,4 +840,38 @@ func (f *mfix) installPhase(phase int) {
 	st := *f.act
 	st.Verified = &v
 	f.act = &st
+}
+
+// reseal installs the activation record of the spec and seals the launch
+// record again with its digest, so that the launch still binds to it.
+func (f *mfix) reseal(s actSpec) {
+	f.t.Helper()
+	digest := f.installActivation(s)
+	f.line = f.seal(func(r *launchrec.Record) { r.ActivationDigest = digest }, testHomeKey())
+	f.writeRecord(f.line)
+}
+
+// coordinator replaces the launch with a coordinator's of the same project,
+// demo/coord/f1 under the fixture's lead launch, sealed and in its own launch
+// folder, whose state folder is moved with it. It returns the command line.
+func (f *mfix) coordinator() []string {
+	f.t.Helper()
+	mut := func(r *launchrec.Record) {
+		r.Role, r.Decision = "demo/coord/f1", nil
+		r.Parent = &launchrec.Parent{RoleEpoch: f.base.RoleEpoch, LaunchIntent: f.base.LaunchIntent}
+		r.LaunchIntent = hexOf('c', 32)
+	}
+	rec := f.base
+	mut(&rec)
+	unit, err := launchrec.DeriveUnit(rec)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	other := f.launchDir(f.inst16, strings.TrimSuffix(unit.Name, holderUnitSuffix))
+	if err := os.Rename(f.dir, other); err != nil {
+		f.t.Fatal(err)
+	}
+	f.dir, f.stateDir = other, filepath.Join(other, stateFolderName)
+	f.writeRecord(f.seal(mut, testHomeKey()))
+	return f.lineArgs()
 }

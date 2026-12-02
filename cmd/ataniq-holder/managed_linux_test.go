@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,6 +26,8 @@ import (
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
 )
 
 // TestManagedHolder holds the cases of the managed command line. Every case
@@ -886,6 +889,8 @@ func TestManagedHolder(t *testing.T) {
 		}
 	})
 
+	managedReadOnlyCases(t)
+
 	// Two faults report the earlier check's code.
 	t.Run("RefusalOrder", func(t *testing.T) {
 		cases := []struct {
@@ -937,6 +942,35 @@ func TestManagedHolder(t *testing.T) {
 				f.flipByte(f.probe)
 				f.flipByte(f.hook)
 			}},
+			{"the hook before the lead role", codeBuildMismatch, func(f *mfix) {
+				f.flipByte(f.hook)
+				f.coordinator()
+			}},
+			{"the lead role before the projects file", codeSandboxInputs, func(f *mfix) {
+				f.coordinator()
+				os.Remove(f.projects)
+			}},
+			{"the projects file before the own unit", codeProjectsFile, func(f *mfix) {
+				os.Remove(f.projects)
+				os.Remove(f.cgroup)
+			}},
+			{"the own unit before the inputs", codeBindingMismatch, func(f *mfix) {
+				os.Remove(f.cgroup)
+				os.Remove(f.inputs)
+			}},
+			{"the inputs before the hook folder", codeSandboxInputs, func(f *mfix) {
+				os.Remove(f.inputs)
+				os.Chmod(f.hookDir, 0o750)
+			}},
+			{"the agent before the hook folder", codeAgentDigest, func(f *mfix) {
+				f.flipByte(f.agent)
+				os.Chmod(f.hookDir, 0o750)
+			}},
+			{"the hook folder before the state folder", codeHookFolder, func(f *mfix) {
+				os.Chmod(f.hookDir, 0o750)
+				os.Chmod(f.stateDir, 0o750)
+			}},
+			{"the state folder before not-ready", codeStateFolder, func(f *mfix) { os.Chmod(f.stateDir, 0o750) }},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -957,6 +991,18 @@ func TestManagedHolder(t *testing.T) {
 			f.act = nil
 			f.removeAllFiles()
 			f.refusedBeforeRead(codeLaunchDir, managedFlag, launchDirFlag, filepath.Join(f.root, "elsewhere"))
+		})
+		// The dumpable step is first of all, and called once with false.
+		t.Run("the dumpable step before everything", func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			f.dumpableErr = errors.New("refused by the test")
+			f.refusedBeforeRead(codeLaunchHandoff, managedFlag, launchDirFlag, filepath.Join(f.root, "elsewhere"))
+			if len(f.dumpable) != 1 || f.dumpable[0] {
+				t.Errorf("dumpable calls %v, want one with false", f.dumpable)
+			}
 		})
 	})
 
@@ -1009,6 +1055,27 @@ func TestManagedHolder(t *testing.T) {
 			{"hook hash", func(f *mfix) { f.flipByte(f.hook) }},
 			{"probe trust", func(f *mfix) { os.Chmod(f.probe, 0o775) }},
 			{"hook missing", func(f *mfix) { os.Remove(f.hook) }},
+			{"coordinator", func(f *mfix) { f.coordinator() }},
+			{"projects no line", func(f *mfix) {
+				f.writeProjects(func(l []string) []string { l[1] = f.projectLineOf("other"); return l })
+			}},
+			{"projects form", func(f *mfix) {
+				f.writeProjects(func(l []string) []string { return append(l, "project=other holder=x") })
+			}},
+			{"own unit", func(f *mfix) { f.writeCgroup("/other.slice/" + f.base.Unit.Name) }},
+			{"inputs loose", func(f *mfix) { os.Chmod(f.inputs, 0o664) }},
+			{"inputs workspace", func(f *mfix) {
+				f.writeProjects(func(l []string) []string { l[1] = strings.Replace(l[1], testWorkspace, "/srv/demo/other", 1); return l })
+			}},
+			{"inputs of another project", func(f *mfix) { f.writeFile(f.inputs, f.draftInputs("other", nil), 0o644) }},
+			{"inputs source", func(f *mfix) { os.Chmod(f.settings, 0o664) }},
+			{"agent digest", func(f *mfix) { f.flipByte(f.agent) }},
+			{"profile digest", func(f *mfix) {
+				f.reseal(actSpec{mutate: func(r *activation.Record) { r.ProfileDigests = []string{hexOf('7', 64)} }})
+			}},
+			{"hook folder entry", func(f *mfix) { f.writeFile(filepath.Join(f.hookDir, "start.sock"), nil, 0o600) }},
+			{"hook folder mode", func(f *mfix) { os.Chmod(f.hookDir, 0o750) }},
+			{"state folder entry", func(f *mfix) { f.writeFile(filepath.Join(f.stateDir, "role.lock"), nil, 0o600) }},
 			{"not ready", func(f *mfix) {}},
 		}
 		for _, c := range faults {
@@ -1021,6 +1088,10 @@ func TestManagedHolder(t *testing.T) {
 				f.run(managedFlag, launchDirFlag, f.dir)
 				out := f.stderr()
 				lay := hostlayout.Current()
+				wl, err := f.base.WorkloadName()
+				if err != nil {
+					t.Fatal(err)
+				}
 				secrets := append(f.parents(), []string{
 					f.root, filepath.Dir(f.root), f.dir, f.stem, strings.TrimPrefix(f.stem, stemPrefix), f.inst16,
 					lay.InstanceRun, lay.LauncherInstances, lay.LibDir, lay.ProbeExe, lay.HookExe,
@@ -1034,6 +1105,10 @@ func TestManagedHolder(t *testing.T) {
 					f.base.PublicDigest, f.base.ProfileDigest, f.base.ActivationDigest, f.digest, f.base.Unit.Name, f.base.Unit.TupleDigest,
 					f.base.LaunchIntent[6:], f.base.Decision.CardID, f.base.Session.SessionKeyID, f.base.Head.BindingID,
 					f.base.Ledger.Digest, f.base.PreviousHash,
+					testWorkspace, "/srv/demo", lay.HolderUserPrefix + "01", lay.WorkloadUserPrefix + "01",
+					strconv.Itoa(testWorkloadUID), strconv.Itoa(testWorkloadGID), lay.LauncherProjects, lay.SandboxInputs,
+					f.inputsRel, f.base.Role + ".json", sha256Hex(testAgentBytes), f.ownCgroup(), filepath.Dir(f.ownCgroup())[1:],
+					wl, f.hookDir, f.stateDir, hooksFolder + "/", stateFolderName + "/", hexOf('6', 64), hexOf('7', 64),
 				}...)
 				for _, secret := range secrets {
 					if secret != "" && strings.Contains(out, secret) {
@@ -1144,4 +1219,183 @@ func TestManagedReadOnlyChecks(t *testing.T) {
 			t.Errorf("a hook folder with %s is not refused", name)
 		}
 	}
+}
+
+// mcase is one fault of a fixture.
+type mcase struct {
+	name string
+	set  func(f *mfix)
+}
+
+// expectEach runs each case on a fixture of its own and requires the refusal
+// of code that says substr, with nothing changed and nothing sent.
+func expectEach(t *testing.T, code, substr string, cases []mcase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newMFix(t)
+			if f.underTag(f.lineArgs()...) {
+				return
+			}
+			c.set(f)
+			f.expect(code, substr)
+		})
+	}
+}
+
+// managedReadOnlyCases are TestManagedHolder's cases of the steps after the
+// six (7 to 12): each fault is refused by its own code, before anything is
+// sent to the launcher, and reading changes nothing.
+func managedReadOnlyCases(t *testing.T) {
+	t.Run("ProjectsFileRefused", func(t *testing.T) {
+		holder := fmt.Sprintf(":%d:%d ", os.Geteuid(), os.Getegid())
+		account := func(uid, gid int) func(f *mfix) {
+			return func(f *mfix) {
+				f.writeProjects(func(l []string) []string {
+					l[1] = strings.Replace(l[1], holder, fmt.Sprintf(":%d:%d ", uid, gid), 1)
+					return l
+				})
+			}
+		}
+		edit := func(e func(f *mfix, l []string) []string) func(f *mfix) {
+			return func(f *mfix) { f.writeProjects(func(l []string) []string { return e(f, l) }) }
+		}
+		expectEach(t, codeProjectsFile, "the launcher's projects file", []mcase{
+			{"no line for the project", edit(func(f *mfix, l []string) []string { l[1] = f.projectLineOf("other"); return l })},
+			{"two lines for it", edit(func(f *mfix, l []string) []string { return append(l, l[1]) })},
+			{"the holder's uid not this process's", account(4301, os.Getegid())},
+			{"the holder's gid not this process's", account(os.Geteuid(), 4302)},
+			{"the file loose", func(f *mfix) { os.Chmod(f.projects, 0o664) }},
+			{"a link", func(f *mfix) { f.linkInstead(f.projects) }},
+			{"a CR", edit(func(f *mfix, l []string) []string { l[0] += "\r"; return l })},
+			{"a malformed line elsewhere", edit(func(f *mfix, l []string) []string { return append(l, "project=other holder=x") })},
+			{"missing", func(f *mfix) { os.Remove(f.projects) }},
+		})
+	})
+
+	t.Run("OwnUnitNotTheHoldersRefused", func(t *testing.T) {
+		expectEach(t, codeBindingMismatch, "the holder's own unit", []mcase{
+			{"the leaf another unit", func(f *mfix) {
+				f.writeCgroup(filepath.Dir(f.ownCgroup()) + "/" + stemPrefix + hexOf('c', 32) + holderUnitSuffix)
+			}},
+			{"the parent not the instance's slice", func(f *mfix) { f.writeCgroup("/other.slice/" + f.base.Unit.Name) }},
+			{"two lines", func(f *mfix) {
+				f.writeFile(f.cgroup, []byte("0::"+f.ownCgroup()+"\n0::"+f.ownCgroup()+"\n"), 0o444)
+			}},
+			{"another hierarchy", func(f *mfix) { f.writeFile(f.cgroup, []byte("1:name=x:"+f.ownCgroup()+"\n"), 0o444) }},
+			{"unreadable", func(f *mfix) { os.Remove(f.cgroup) }},
+		})
+	})
+
+	t.Run("SandboxInputsNotRootOwnedRefused", func(t *testing.T) {
+		expectEach(t, codeSandboxInputs, "root's sandbox inputs of the role", []mcase{
+			{"mode 0664", func(f *mfix) { os.Chmod(f.inputs, 0o664) }},
+			{"a folder on its way writable by its group", func(f *mfix) { os.Chmod(filepath.Dir(f.inputs), 0o775) }},
+			{"a link", func(f *mfix) { f.linkInstead(f.inputs) }},
+			{"absent", func(f *mfix) { os.Remove(f.inputs) }},
+			{"a source it names writable by its group", func(f *mfix) { os.Chmod(f.settings, 0o664) }},
+		})
+	})
+
+	// The one path is the layout's folder and the record's role: the
+	// launcher's workload line names the same file, and no other file
+	// stands in for it.
+	t.Run("InputsPathIsTheLayoutsAndTheRecords", func(t *testing.T) {
+		lay := hostlayout.Current()
+		role, err := leadrole.Lead("demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := managedprovision.PathFor(lay.SandboxInputs, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line6 := strings.Split(readLauncherSource(t, "testdata/workload-argv.golden"), "\n")[5]
+		if got := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead").Replace(line6); got != want {
+			t.Errorf("the launcher's workload line names %q, the holder reads %q", got, want)
+		}
+		f := newMFix(t)
+		if f.inputsRel != want {
+			t.Errorf("the fixture writes %q, the holder reads %q", f.inputsRel, want)
+		}
+		otherRole, err := leadrole.Lead("other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPath, err := managedprovision.PathFor(lay.SandboxInputs, otherRole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectEach(t, codeSandboxInputs, "root's sandbox inputs of the role", []mcase{
+			{"another project's file at its own path", func(f *mfix) {
+				p := hostJoin(f.root, otherPath)
+				mkdirs(f.t, f.root, filepath.Dir(p))
+				f.writeFile(p, f.draftInputs("other", nil), 0o644)
+				os.Remove(f.inputs)
+			}},
+			{"another project's file at this path", func(f *mfix) { f.writeFile(f.inputs, f.draftInputs("other", nil), 0o644) }},
+			{"the workspace not the projects file's", func(f *mfix) {
+				f.writeProjects(func(l []string) []string { l[1] = strings.Replace(l[1], testWorkspace, "/srv/demo/other", 1); return l })
+			}},
+		})
+	})
+
+	// A coordinator has no sandbox inputs in this stage: its record is
+	// refused by its role, before any inputs file is looked for.
+	t.Run("CoordinatorRecordRefused", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		args := f.coordinator()
+		out := f.refusedWith(codeSandboxInputs, args...)
+		if !strings.Contains(out, "only a project's lead has sandbox inputs in this stage") {
+			t.Errorf("stderr %q is not the lead-role rule", out)
+		}
+		folder := hostJoin(f.root, hostlayout.Current().SandboxInputs)
+		f.restoreModeAfter(0o755, folder)
+		if err := os.Chmod(folder, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.run(args...); got != exitRefuse || f.stderr() != out {
+			t.Errorf("with the inputs folder unreadable: exit %d, stderr %q; want %q", got, f.stderr(), out)
+		}
+	})
+
+	t.Run("AgentDigestMismatchRefused", func(t *testing.T) {
+		expectEach(t, codeAgentDigest, "the agent's file", []mcase{
+			{"the agent's bytes changed", func(f *mfix) { f.flipByte(f.agent) }},
+		})
+		expectEach(t, codeAgentDigest, "profile digest", []mcase{
+			{"a profile digest the installed record does not list", func(f *mfix) {
+				f.reseal(actSpec{mutate: func(r *activation.Record) { r.ProfileDigests = []string{hexOf('7', 64)} }})
+			}},
+		})
+	})
+
+	t.Run("HookFolderRefused", func(t *testing.T) {
+		expectEach(t, codeHookFolder, "the launch's hook folder", []mcase{
+			{"mode 0750", func(f *mfix) { os.Chmod(f.hookDir, 0o750) }},
+			{"mode 02770", func(f *mfix) { os.Chmod(f.hookDir, os.ModeSetgid|0o770) }},
+			{"an entry inside", func(f *mfix) { f.writeFile(filepath.Join(f.hookDir, "start.sock"), nil, 0o600) }},
+			{"a link", func(f *mfix) { f.linkInstead(f.hookDir) }},
+			{"a parent writable by its group", func(f *mfix) { os.Chmod(filepath.Dir(f.hookDir), 0o775) }},
+			{"missing", func(f *mfix) { os.Remove(f.hookDir) }},
+		})
+	})
+
+	t.Run("StateNotEmptyRefused", func(t *testing.T) {
+		expectEach(t, codeStateFolder, "the state folder", []mcase{
+			{"a file", func(f *mfix) { f.writeFile(filepath.Join(f.stateDir, "planted"), []byte("x"), 0o600) }},
+			{"a folder", func(f *mfix) { mkdirMode(f.t, filepath.Join(f.stateDir, "planted"), 0o700) }},
+			{"a symbolic link", func(f *mfix) {
+				if err := os.Symlink("/nowhere", filepath.Join(f.stateDir, "planted")); err != nil {
+					f.t.Fatal(err)
+				}
+			}},
+			{"a role lock", func(f *mfix) { f.writeFile(filepath.Join(f.stateDir, "role.lock"), nil, 0o600) }},
+			{"mode 0750", func(f *mfix) { os.Chmod(f.stateDir, 0o750) }},
+			{"a link to a folder", func(f *mfix) { f.linkInstead(f.stateDir) }},
+		})
+	})
 }

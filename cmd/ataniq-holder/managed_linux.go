@@ -8,15 +8,16 @@ package main
 // from the root-written record in DIR, never from a flag.
 //
 // No build starts a managed lead yet: there is no release path (no release
-// descriptor, no signed go, no per-launch secret delivered to a holder). So the
-// managed mode reads and checks, and then ends in a refusal, managed-not-ready,
-// exit 2, in every build. It takes no role lock, writes no state file or event
-// log, makes no socket, opens no session, runs no sandbox start sequence and
-// executes nothing: no code path leads from here to any of those, and the DONE
-// check of the row greps this file for them.
+// descriptor, no signed go). So the managed mode reads and checks, and then
+// ends in a refusal, managed-not-ready, exit 2, in every build. Up to that
+// refusal it takes no role lock, writes no state file or event log, makes no
+// socket, opens no session, sends nothing to the launcher, runs no sandbox
+// start sequence and executes nothing.
 //
-// The checks, in this order, the first fault being the one reported:
+// The steps, in this order, the first fault being the one reported:
 //
+//  0. First of all, the process is made non-dumpable (launch-handoff). It
+//     writes nothing.
 //  1. The launch folder's place in the host layout (launch-dir); nothing is read.
 //  2. The installed managed activation record, through internal/activation
 //     (activation-off, activation-invalid, activation-mismatch for its phase).
@@ -31,10 +32,27 @@ package main
 //     activation-mismatch).
 //  6. The probe and hook executables the sandbox will use, hashed and compared
 //     with the record's builds (executable, build-mismatch).
+//  7. The record's role is a project's lead: stage 1 has sandbox inputs for
+//     leads only (sandbox-inputs).
+//  8. The launcher's projects file: the project's one line, whose holder
+//     account is this process (projects-file).
+//  9. The holder's own unit: its cgroup is the record's holder unit in the
+//     instance's slice, and the workload unit beside it is a peer the hook
+//     port admits (binding-mismatch).
+//  10. Root's sandbox inputs of the role, at the one path the layout and the
+//      record give, the sources they name and the agent's pin (sandbox-inputs,
+//      agent-digest).
+//  11. The launch's hook folder: the holder's own, mode 02750, empty
+//      (hook-folder).
+//  12. The state folder in the launch folder: the holder's own, mode 0700,
+//      empty (state-folder).
+//
+// Every step from 7 to 12 reads only and waits for nothing. The managed holder
+// creates no child, in any step.
 //
 // A refusal is one line, "ataniq-holder: refused: CODE: reason". The reason
-// names the check and the rule, never a path, a file's content, a key or the
-// record's line.
+// names the check and the rule, never a path, an id, a user, a workspace, a
+// digest, a file's content, a key or the record's line.
 
 import (
 	"crypto/ed25519"
@@ -302,6 +320,9 @@ func fault(code, format string, args ...any) *managedFault {
 // runManaged is the managed mode. It returns the exit status, 2, after one
 // line on stderr.
 func runManaged(m managedConfig, d deps, out holderOut) int {
+	if bad := makeNotDumpable(d.managed); bad != nil {
+		return bad.say(out)
+	}
 	lay := hostlayout.Current()
 	place, bad := placeOf(m.launchDir, d.managed.root, lay)
 	if bad != nil {
@@ -323,6 +344,27 @@ func runManaged(m managedConfig, d deps, out holderOut) int {
 		return bad.say(out)
 	}
 	if bad := checkBuilds(d.managed.root, lay, act.Record.Builds); bad != nil {
+		return bad.say(out)
+	}
+	if bad := checkLeadRole(rec); bad != nil {
+		return bad.say(out)
+	}
+	proj, bad := readProjectsFile(d.managed.root, lay, rec.Key.Project)
+	if bad != nil {
+		return bad.say(out)
+	}
+	if _, bad := checkOwnUnit(d.procRoot, lay, place, rec, proj); bad != nil {
+		return bad.say(out)
+	}
+	if _, bad := checkSandboxInputs(d.managed, lay, rec, act, proj); bad != nil {
+		return bad.say(out)
+	}
+	hookFD, _, bad := openHookFolder(d.managed.root, lay, place)
+	if bad != nil {
+		return bad.say(out)
+	}
+	defer unix.Close(hookFD)
+	if bad := checkStateFolder(d.managed.root, lay, place); bad != nil {
 		return bad.say(out)
 	}
 	// Every check passed, and no build has a release path yet.

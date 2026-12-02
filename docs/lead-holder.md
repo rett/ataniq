@@ -344,6 +344,9 @@ else with `--managed` (a fourth argument, `--` and a command, `--scratch`,
 `--launch-dir=DIR`) is refused as `managed-usage`, exit 2, and the refusal names
 no argument.
 
+First of all the holder makes itself non-dumpable, so that no process of its
+user can read its memory; when it cannot, it refuses as `launch-handoff`.
+
 `DIR` must be below the host layout's run folder of the instances, as
 `INSTANCE/holder/STEM`: `INSTANCE` is 16 lower-case hex digits and `STEM` is
 `ataniq-m2-` and 32 lower-case hex digits (the holder unit's name without
@@ -353,7 +356,9 @@ path comes from `internal/hostlayout`; none is written in the holder.
 After that place check the holder reads, in this order and with nothing
 written, opened for writing or started, the installed managed activation record
 (through `internal/activation`), the launcher's instance file for the instance,
-the launch record copy in `DIR` and the executables of the sandbox. Each fault
+the launch record copy in `DIR`, the executables of the sandbox, the
+launcher's projects file, its own unit, root's sandbox inputs for its role, the
+launch's hook folder and its state folder. Each fault
 is one refusal line, `CODE: reason`, exit 2; the reason names the check and the
 rule and never a path, a key or a file's content, and a command line with two
 faults reports the first.
@@ -392,13 +397,44 @@ faults reports the first.
   the way and the file owned by root and not writable by group or others, the
   file regular and with no setuid or setgid bit), or does not hash (SHA-256) to
   the activation record's build for it. The probe is read first.
+- `sandbox-inputs`: the record's role is not a project's lead. Stage 1 has
+  sandbox inputs for leads only, so a coordinator's record is refused here,
+  before any inputs file is looked for.
+- `projects-file`: the launcher's projects file, in the host layout's folder of
+  the launcher, breaks a rule. The holder reads it with the rules of the
+  instance file and in the launcher's form (one line of seven members per
+  project, each project once; any fault refuses the whole file), and the
+  launch's project must have exactly one line whose holder account is the
+  holder's own user and group. The line gives the workload's account and the
+  workspace.
+- `binding-mismatch`: the holder does not run in its own unit: its cgroup, as
+  the kernel shows it, is not the record's holder unit in the instance's
+  slice, or the record's workload unit beside it is not a peer the hook port
+  admits.
+- `sandbox-inputs`, `agent-digest`: root's sandbox inputs of the role, the file
+  `ROLE.json` in the host layout's folder of sandbox inputs (`ROLE` the
+  record's role, never a flag), break the rule of root's files (every folder
+  on the way and the file owned by root and not writable by group or others,
+  no link), name another project or another workspace than the projects
+  file's, are refused by the start sequence's judge for the launch, or name a
+  source or an executable that breaks that rule or its digest
+  (`sandbox-inputs`); the agent's file does not hash to the file's pin, or the
+  installed activation record lists profile digests and not the file's
+  (`agent-digest`).
+- `hook-folder`: the launch's hook folder, `INSTANCE/hook/STEM` below the run
+  folder of the instances, is reached through folders that break the rule of
+  root's folders, or is not a folder of the holder's own user, of mode 02750,
+  and empty.
+- `state-folder`: `state` in `DIR` is not a folder of the holder's own user
+  and group, of mode 0700, and empty: anything planted in it is a refusal,
+  not an input.
 
 No build starts a managed lead yet: there is no release path (no release
 descriptor, no signed go, no per-launch secret delivered to a holder). So when
 every check has passed the managed mode ends in a refusal in every build,
 `managed-not-ready`, exit 2, after one line on stderr that names the launch the
 record serves (its role, role epoch and the first 6 hex digits of its intent,
-nothing secret). It takes no role lock, writes no state file or event
+nothing secret), now after these reads too. It takes no role lock, writes no state file or event
 log, makes no socket, opens no session, runs no sandbox start sequence and
 starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
 it reads anything (`managed-tag`).
