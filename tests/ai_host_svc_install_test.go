@@ -235,6 +235,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("NamesFromHostLayout", svcInstallNamesFromHostLayout)
 	t.Run("DevNamesDisjointFromRelease", svcInstallDevNamesDisjoint)
 	t.Run("SocketNamesAgreeWithCode", svcInstallSocketNames)
+	t.Run("HostRulesFromHostLayout", svcInstallHostRules)
 	t.Run("NamesFileRefusals", svcInstallNamesFileRefusals)
 	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
 	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
@@ -252,6 +253,8 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("InstanceFileChecks", svcInstallInstanceFileChecks)
 	t.Run("ProjectsFileChecks", svcInstallProjectsFileChecks)
 	t.Run("TrustPhaseChecksManifest", svcInstallTrustManifest)
+	t.Run("RunRefusedUnlessRoot", svcInstallRunRefusedUnlessRoot)
+	t.Run("RunRefusesUntrustedFiles", svcInstallRunRefusesUntrusted)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
 	t.Run("AgentRule", svcInstallAgentRule)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
@@ -580,6 +583,149 @@ func svcInstallSocketNames(t *testing.T) {
 	if unit != "ataniqd-desk.socket" {
 		t.Errorf("the release desk socket unit is %s", unit)
 	}
+}
+
+// svcInstallMarkersBlock returns the L_MARKERS block of a script, from its
+// comment line to the closing quote.
+func svcInstallMarkersBlock(t *testing.T, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root(t), rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	i := strings.Index(text, "# markers: hostlayout dev CheckHost, in its order\nL_MARKERS='\n")
+	if i < 0 {
+		t.Fatalf("%s has no L_MARKERS block", rel)
+	}
+	j := strings.Index(text[i:], "\n'\n")
+	if j < 0 {
+		t.Fatalf("%s: the L_MARKERS block is not closed", rel)
+	}
+	return text[i : i+j+3]
+}
+
+// svcInstallCheckHostMarkers returns the markers of hostlayout.CheckHost, in
+// its order, as "file PATH" or "dir PATH" with the production values.
+func svcInstallCheckHostMarkers(t *testing.T) []string {
+	t.Helper()
+	prod := deskKitLayoutFields(t, "internal/hostlayout/production.go", "production")
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "CheckHost" {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			rs, ok := n.(*ast.RangeStmt)
+			if !ok {
+				return true
+			}
+			lit, ok := rs.X.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			for _, e := range lit.Elts {
+				el, ok := e.(*ast.CompositeLit)
+				if !ok || len(el.Elts) != 2 {
+					t.Fatalf("a marker of CheckHost is not {name, folder}")
+				}
+				var name string
+				switch v := el.Elts[0].(type) {
+				case *ast.BasicLit:
+					name, _ = strconv.Unquote(v.Value)
+				case *ast.CallExpr:
+					sel, ok := v.Args[0].(*ast.SelectorExpr)
+					if !ok {
+						t.Fatalf("a marker of CheckHost is not rel(production.FIELD)")
+					}
+					name = strings.TrimPrefix(prod[sel.Sel.Name], "/")
+				}
+				kind := "file"
+				if id, ok := el.Elts[1].(*ast.Ident); ok && id.Name == "true" {
+					kind = "dir"
+				}
+				out = append(out, kind+" "+name)
+			}
+			return false
+		})
+	}
+	if len(out) != 9 {
+		t.Fatalf("CheckHost has %d markers, want 9: %q", len(out), out)
+	}
+	return out
+}
+
+// The two host rules of --run are data held to their sources: L_MARKERS is
+// the dev deploy kit's block byte for byte and names CheckHost's markers in
+// order, L_DEV_RESIDUE is DevResidue, and no other code line names a fixed
+// layout path.
+func svcInstallHostRules(t *testing.T) {
+	mine := svcInstallMarkersBlock(t, svcInstallScript)
+	theirs := svcInstallMarkersBlock(t, "qualification/devlaunch/deploy-root.sh")
+	if mine != theirs {
+		t.Errorf("the L_MARKERS block differs from the deploy kit's:\n%s\nwant\n%s", mine, theirs)
+	}
+	var lines []string
+	for _, l := range strings.Split(mine, "\n")[2:] {
+		if l != "" && l != "'" {
+			lines = append(lines, l)
+		}
+	}
+	if want := svcInstallCheckHostMarkers(t); !slices.Equal(lines, want) {
+		t.Errorf("the markers are\n%q\nCheckHost's are\n%q", lines, want)
+	}
+	residue := svcInstallGoFuncString(t, "internal/hostlayout/residue.go", "DevResidue")
+	want := "L_DEV_RESIDUE=" + strings.TrimPrefix(residue, "/") + " # hostlayout DevResidue"
+	code := svcInstallCodeLines(t)
+	if !slices.Contains(code, want) {
+		t.Errorf("the script has no line %q", want)
+	}
+	literal := regexp.MustCompile(`/etc/ataniq|/usr/lib/ataniq|/var/lib/ataniq|/run/ataniq|/authority-host`)
+	inBlock := false
+	for _, l := range code {
+		if strings.HasPrefix(l, "L_MARKERS='") {
+			inBlock = true
+		}
+		if !inBlock && l != want {
+			if m := literal.FindString(l); m != "" {
+				t.Errorf("a code line names the fixed path %s: %s", m, l)
+			}
+		}
+		if inBlock && l == "'" {
+			inBlock = false
+		}
+	}
+}
+
+// svcInstallGoFuncString returns the string a one-line Go function returns.
+func svcInstallGoFuncString(t *testing.T, file, name string) string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), file), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != name || len(fd.Body.List) != 1 {
+			continue
+		}
+		if ret, ok := fd.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			if lit, ok := ret.Results[0].(*ast.BasicLit); ok {
+				v, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v
+			}
+		}
+	}
+	t.Fatalf("%s has no function %s that returns a literal", file, name)
+	return ""
 }
 
 // --- the names parser ------------------------------------------------------------------
@@ -1410,7 +1556,8 @@ func svcInstallAllDry(t *testing.T) (outs, libs []string) {
 }
 
 // No --dry plans a command that starts, manages or edits what the kit must
-// not, or runs anything under LIB_DIR.
+// not, or runs anything under LIB_DIR; and the apply has one call site, in the
+// --run branch after the comparison of --confirm.
 func svcInstallNoStartInDry(t *testing.T) {
 	forbidden := map[string]bool{}
 	for _, w := range []string{"systemctl", "busctl", "systemd-run", "loginctl", "sudo", "su", "runuser", "ssh", "kill", "usermod", "userdel", "groupdel", "passwd"} {
@@ -1429,6 +1576,19 @@ func svcInstallNoStartInDry(t *testing.T) {
 				}
 			}
 		}
+	}
+	text := strings.Join(svcInstallCodeLines(t), "\n")
+	if n := strings.Count(text, "apply_plan"); n != 2 {
+		t.Errorf("apply_plan is named %d times, want its definition and one call", n)
+	}
+	run := svcInstallFunc(t, "run_main")
+	confirm := strings.Index(run, `[ "$CONFIRM" = "$DIGEST" ] || refuse`)
+	call := strings.Index(run, "\n  apply_plan\n")
+	if confirm < 0 || call < confirm {
+		t.Errorf("apply_plan is not called after the --confirm comparison in run_main:\n%s", run)
+	}
+	if !strings.Contains(text, "--run)\n[ \"$(my_uid)\" = 0 ] || refuse") || !strings.Contains(text, "run_main\n;;\nesac") {
+		t.Error("run_main is not called from the --run branch after the root check")
 	}
 }
 
@@ -1631,6 +1791,82 @@ func svcInstallTrustManifest(t *testing.T) {
 		change(release)
 		if out, code := dry(release); code != 2 || strings.Contains(out, "step ") {
 			t.Errorf("%s: exit %d\n%s", name, code, out)
+		}
+	}
+}
+
+// --- --run's refusals ------------------------------------------------------------------
+
+// svcInstallRunArgs are the --run arguments of each phase, with inputs that
+// need not exist (the refusals come before any read).
+func svcInstallRunArgs(names string) [][]string {
+	var out [][]string
+	for _, phase := range []string{"base", "project", "instance", "files", "trust"} {
+		out = append(out, append([]string{"--run", "--names", names}, svcInstallPhaseArgs(phase, "/srv/none/instance.conf", "/srv/none/projects", "/srv/none/release")...))
+	}
+	out = append(out, []string{"--run", "--names", names, "--phase", "base", "--confirm", strings.Repeat("ab", 32)})
+	return out
+}
+
+// --run refuses a user who is not root before it reads the names file.
+func svcInstallRunRefusedUnlessRoot(t *testing.T) {
+	copyPath := svcInstallWithUid(t, "1000")
+	names := filepath.Join(t.TempDir(), "no-such-folder", "release.names")
+	for _, args := range svcInstallRunArgs(names) {
+		out, code := svcInstallRunIn(t, copyPath, args...)
+		if code != 2 || !strings.Contains(out, "--run runs as root") || strings.Contains(out, "step ") || strings.Contains(out, "no-such-folder") {
+			t.Errorf("%q: exit %d\n%s", args, code, out)
+		}
+	}
+}
+
+// --run as root refuses a script that is not root's own file before anything
+// else; the order of the later trust checks is held in the source.
+func svcInstallRunRefusesUntrusted(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a copy made by root would pass the script's trust check, and a test never takes --run past it")
+	}
+	copyPath := svcInstallWithUid(t, "0")
+	names := svcInstallNames(t, "release.names")
+	for _, args := range svcInstallRunArgs(names) {
+		out, code := svcInstallRunIn(t, copyPath, args...)
+		if code != 2 || !strings.Contains(out, "the script's own file "+copyPath) || strings.Contains(out, "step ") || strings.Contains(out, ":x:") {
+			t.Errorf("%q: exit %d\n%s", args, code, out)
+		}
+	}
+	run := svcInstallFunc(t, "run_main")
+	order := []string{
+		`trust_input "the script's own file" "$0"`,
+		`trust_input 'the names file' "$NAMES"`,
+		`load_names "$NAMES"`,
+		`trust_other_inputs`,
+		`inputs`,
+		`host_rules`,
+		`build_plan`,
+		`[ "$CONFIRM" = "$DIGEST" ]`,
+		`apply_plan`,
+	}
+	last := -1
+	for _, o := range order {
+		i := strings.Index(run, "\n  "+o)
+		if i <= last {
+			t.Errorf("run_main does not run %q after %q:\n%s", o, order[max(0, slices.Index(order, o)-1)], run)
+		}
+		last = i
+	}
+	// No getent, stat of a host path or mktemp in what runs before the
+	// other inputs' trust: the trust functions and the names reader.
+	for _, f := range []string{"trust_dir", "trust_file", "trust_input", "trust_other_inputs", "load_names", "read_text", "rd", "dir_of"} {
+		body := svcInstallFunc(t, f)
+		for _, bad := range []string{"getent", "mktemp", "host_rules", "/tmp", "/proc"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s, which runs before the host is read, names %s", f, bad)
+			}
+		}
+	}
+	for _, l := range svcInstallCodeLines(t) {
+		if strings.Contains(l, "mktemp") && !strings.Contains(l, "mktemp -d /tmp/ataniq-install.XXXXXXXX") {
+			t.Errorf("mktemp without its fixed template: %s", l)
 		}
 	}
 }
@@ -1952,7 +2188,7 @@ func svcInstallSource(t *testing.T) {
 			t.Errorf("the script runs %s in %s; only %s may", word, fn, only)
 		}
 	}
-	for _, w := range []string{"awk", "cat", "stat", "sha256sum", "id", "my_uid", "refuse"} {
+	for _, w := range []string{"awk", "cat", "stat", "sha256sum", "getent", "mktemp", "groupadd", "useradd", "install", "systemd-tmpfiles", "sysctl", "rm", "id", "my_uid", "refuse"} {
 		if !seen[w] {
 			t.Errorf("the command scan did not see %s: it no longer reads the script", w)
 		}
@@ -1961,6 +2197,10 @@ func svcInstallSource(t *testing.T) {
 		if seen[bad] {
 			t.Errorf("the script runs %s", bad)
 		}
+	}
+	// rm removes the private folder only.
+	if body := svcInstallFunc(t, "cleanup"); !strings.Contains(body, `rm -rf -- "$WD"`) || strings.Count(body, "rm ") != 1 {
+		t.Errorf("cleanup:\n%s", body)
 	}
 	// Redirections: a descriptor, /dev/null, or the private folder.
 	for _, l := range strings.Split(lexed, "\n") {
