@@ -683,6 +683,21 @@ func (d *DevRequests) decider(epoch uint64) StartDecider {
 // can have changed since it was raised. It returns the word of the first that
 // fails, or "".
 func (d *DevRequests) recheck(r *devRequest) string {
+	return d.recheckPlan(r.plan, r.digest)
+}
+
+// RecheckPlan is the request's recheck of a plan that does not need the
+// request, for the managed start's drive (its recheck (a) and (b) of a root
+// desk's grant): the sunset, the host, a valid waiver in phase and in scope for
+// the plan's home and project, and the plan again. It returns the word of the
+// first that fails, or "". The waiver's digest is the decider's own check, made
+// once before the grant.
+func (d *DevRequests) RecheckPlan(plan DevStartPlan) string {
+	return d.recheckPlan(plan, "")
+}
+
+// recheckPlan is recheck with the waiver's digest compared when digest is set.
+func (d *DevRequests) recheckPlan(want DevStartPlan, digest string) string {
 	now := d.cfg.Now()
 	if hostlayout.CheckSunset(now) != nil {
 		return AdminDevSunset
@@ -694,18 +709,18 @@ func (d *DevRequests) recheck(r *devRequest) string {
 	switch {
 	case word != "":
 		return word
-	case v.Digest != r.digest:
+	case digest != "" && v.Digest != digest:
 		return "waiver-changed"
-	case v.Record.CheckScope(r.plan.Start.Key.Home, r.plan.Project) != nil:
+	case v.Record.CheckScope(want.Start.Key.Home, want.Project) != nil:
 		return AdminDevOutOfScope
 	}
-	plan, err := d.cfg.Planner.PlanStart(r.plan.Project, r.plan.Role)
+	plan, err := d.cfg.Planner.PlanStart(want.Project, want.Role)
 	if err != nil {
 		return AdminDevPlanChanged
 	}
 	// The window fields are the card's, not the planner's.
-	plan.Start.WindowOpened, plan.Start.WindowEpoch = r.plan.Start.WindowOpened, r.plan.Start.WindowEpoch
-	if !reflect.DeepEqual(plan, r.plan) {
+	plan.Start.WindowOpened, plan.Start.WindowEpoch = want.Start.WindowOpened, want.Start.WindowEpoch
+	if !reflect.DeepEqual(plan, want) {
 		return AdminDevPlanChanged
 	}
 	return ""

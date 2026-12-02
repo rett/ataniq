@@ -26,6 +26,7 @@ import (
 	"ataniq/internal/controljournal/deskevent"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
+	"ataniq/internal/homegate"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/launcher/client"
 	"ataniq/internal/leadholder/wire"
@@ -37,12 +38,13 @@ import (
 	"ataniq/internal/peercred"
 	"ataniq/internal/pidfd"
 	"ataniq/internal/seatgate"
+
+	"golang.org/x/sys/unix"
 )
 
 // This file is the managed daemon (N6 4.2 and 4.3): RunManaged composes the
 // serve check, the listeners, the launch check loop, the restart judgement of
-// owed outcomes and the start path up to the drive seam, which stays empty in
-// this build. Only the dev launch build of the command calls it (the release
+// owed outcomes and the start path with its drive. Only the dev launch build of the command calls it (the release
 // build refuses run --managed with managed-not-ready before it reads a file).
 //
 // What it serves. The daemon socket in the runtime folder answers hello and
@@ -58,14 +60,15 @@ import (
 // (S6) and NewManager and ServeHook must be nil. The home client's unit
 // inspector and witness verifier are nil (daemon-witness-verify is their row):
 // every caught-up record counts as used and is inhibited, and every view is
-// stale, so every start is refused witness-stale. The drive and the per-launch
-// secret are nil (managed_starter_linux.go); the planner is made from the
-// layout's inputs folder and refuses, before it reads, in every build but the
-// dev launch build (managed_plan_linux.go). No roster replica
-// exists: with the roster anchor present the gate is off. Nothing here starts
-// a unit: the only launcher calls of this composition are the restart
-// judgement's consumed-name queries and the managed reconcile's inspections of
-// open entries.
+// stale, so every start is refused witness-stale. The view's per-launch
+// secret is nil (managed_starter_linux.go), so every view ends no-launch; the
+// planner is made from the layout's inputs folder and refuses, before it
+// reads, in every build but the dev launch build (managed_plan_linux.go). With
+// the layout's instance run folder the drive of a granted start is composed
+// (managed_start_linux.go), with its secret draw in the launcher seam and the
+// closing set; the lifecycle's preflight still refuses every bound start. No
+// roster replica exists: with the roster anchor present the gate is off.
+// Nothing here starts a unit but the drive, under a seat's approved grant.
 
 // The bounds of the launch check loop (N6 4.3).
 const (
@@ -147,17 +150,30 @@ type ManagedConfig struct {
 	// files in this folder (managed_plan_linux.go); empty, a test wants none.
 	SandboxInputs string
 	// Drive, Plan and Secret are the seams of managed_starter_linux.go. Drive
-	// and Secret are nil in this build; Plan is nil in production, which makes
-	// the planner from SandboxInputs, and a test's replaces it.
+	// replaces the composed drive (a test's); Secret is nil in this build; Plan
+	// is nil in production, which makes the planner from SandboxInputs, and a
+	// test's replaces it.
 	Drive  func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
 	Plan   func(project, role string) (StartPlan, error)
 	Secret func(launch wire.LaunchID) ([]byte, bool)
+	// InstanceRun is the layout's run folder of the instances and DaemonGID
+	// the daemon's group, which the dial of a holder's control socket needs.
+	// The drive, its secret draw and the restart pass are composed only with
+	// an InstanceRun; without one every approval ends start-not-built.
+	InstanceRun string
+	DaemonGID   int
+	// RootRecheck is the dev request's recheck of the root desk's grant, run
+	// at recheck (a) and (b): the dev build's, nil in the release path, where
+	// the root desk's recheck fails.
+	RootRecheck func(ctx context.Context, g StartGrant) error
 
 	// The test seams: a trace of the composition's steps, the composed
 	// daemon and the shutdown's steps.
 	trace    func(string)
 	composed func(*managedDaemon)
 	stopped  func(string)
+	// driveSeams changes the composed drive before it is completed.
+	driveSeams func(*managedDrive)
 }
 
 // ManagedSeat is the seat gate's address and the seat origin of the managed
@@ -233,6 +249,8 @@ type managedDaemon struct {
 	notices *managedNotices
 	starter *ManagedStarter
 	late    *lateConsumed
+	// drive is the managed start's drive, nil without an InstanceRun.
+	drive *managedDrive
 
 	dir      *DirectoryHandler
 	desk     *deskcontrol.Desk
@@ -490,7 +508,15 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			if m.drive != nil {
+				m.drive.closer.run(loopCtx)
+			}
+		}()
 		m.loop(loopCtx)
+		<-closed
 	}()
 
 	var serveErr error
@@ -610,13 +636,50 @@ func (m *managedDaemon) buildManager() error {
 	m.launch = c
 	q := consumedQuery{c}
 	m.late.q.Store(&q)
-	ctl, err := managedController(m.reg, launcherFuncs(c), m.home, refusePreflight{}, m.Clock)
+	funcs := launcherFuncs(c)
+	var drive *managedDrive
+	if m.cfg.InstanceRun != "" && m.cfg.Drive == nil {
+		drive = m.newDrive()
+		funcs = drive.launcherFuncs(c)
+	}
+	ctl, err := managedController(m.reg, funcs, m.home, refusePreflight{}, m.Clock)
 	if err != nil {
 		return &StartupError{Step: StepManager, Err: fmt.Errorf("build the lifecycle controller: %w", err)}
 	}
 	m.ctl = ctl
+	if drive != nil {
+		drive.life = ctl
+		if m.cfg.driveSeams != nil {
+			m.cfg.driveSeams(drive)
+		}
+		m.drive = newManagedDrive(drive)
+	}
 	m.judge = &restartJudge{reg: m.reg, launcher: q, notices: m.notices, logf: m.logf}
 	return nil
+}
+
+// newDrive is the drive of the managed start before its controller: the
+// secrets' table, the home client's snapshot for the holder binding, and the
+// dial of the layout's instance run folder with the daemon's own user and
+// group, peercred and the clock.
+func (m *managedDaemon) newDrive() *managedDrive {
+	dcfg := dialConfig{Root: "/", InstanceRun: m.cfg.InstanceRun, RootUID: 0, DaemonUID: uint32(m.EUID()),
+		DaemonGID: uint32(m.cfg.DaemonGID), Peers: peercred.New(), Fstat: unix.Fstat, Clock: m.Clock,
+		DialTimeout: managedDialTimeout, Retry: managedDialRetry}
+	if a := m.cfg.Instance.Authority; len(a) >= 16 {
+		dcfg.Inst16 = a[:16]
+	}
+	return &managedDrive{
+		reg: m.reg, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot },
+		secrets: newLaunchSecrets(nil), clock: m.Clock, logf: m.logf,
+		openDial: func(ctx context.Context, holder, cgroup string) (holderDialer, error) {
+			h, err := openHolderDial(ctx, dcfg, holder, cgroup)
+			if err != nil {
+				return nil, err
+			}
+			return h, nil
+		},
+	}
 }
 
 // launcherFuncs is the controller's launcher seam over the launcher client: a
@@ -690,10 +753,34 @@ func (m *managedDaemon) reconcile(ctx context.Context) (bool, error) {
 // no admission (N1 2.4). No desk operation calls it in this build;
 // managed-control-ops does.
 func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, error) {
-	if _, err := m.home.StopRecord(key, role.String(), id); err != nil {
+	v, err := m.home.StopRecord(key, role.String(), id)
+	if err != nil {
 		return leadregistry.Entry{}, err
 	}
-	return m.ctl.StopLaunch(ctx, role, id)
+	e, err := m.ctl.StopLaunch(ctx, role, id)
+	if m.drive != nil && m.launchClosed(role, id) {
+		// A stopped launch keeps no secret (N7 5.1).
+		m.drive.secrets.forget(v.HolderUnit)
+	}
+	return e, err
+}
+
+// launchClosed says whether both dispatch entries of the launch are closed.
+func (m *managedDaemon) launchClosed(role leadrole.Role, id assignment.LaunchID) bool {
+	entries, err := m.reg.Dispatches(role)
+	if err != nil {
+		return false
+	}
+	n := 0
+	for _, e := range entries {
+		if e.Launch == id {
+			if e.Open() {
+				return false
+			}
+			n++
+		}
+	}
+	return n == 2
 }
 
 // compose makes the desk, the control cards, the admin service and the seat
@@ -710,10 +797,17 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
 	m.relay = relay
-	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, ctx: ctx, logf: m.logf}
+	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
 		planner.plan = newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf).plan
+	}
+	if d := m.drive; d != nil {
+		m.starter.drive = func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {
+			m.logf("%s", formatResult(g, d.Drive(ctx, g, rechecks)))
+			return nil
+		}
+		planner.plan = m.preflightFirst(planner.plan)
 	}
 	defer func() {
 		if s := m.cfg.Starts; s != nil {
@@ -862,6 +956,23 @@ func (m *managedDaemon) compose(ctx context.Context) {
 }
 
 func slicesClone(d []ControlDeskName) []ControlDeskName { return append([]ControlDeskName(nil), d...) }
+
+// preflightFirst is the planner seam with the drive's preflight before it: a
+// refused preflight raises no card and asks nothing of the home or the
+// launcher, and the dev request answers it as any planner error.
+func (m *managedDaemon) preflightFirst(plan func(project, role string) (StartPlan, error)) func(project, role string) (StartPlan, error) {
+	return func(project, role string) (StartPlan, error) {
+		if r, err := leadrole.Parse(project + "/" + role); err == nil {
+			if err := m.drive.Preflight(r); err != nil {
+				var dr *DriveRefusal
+				errors.As(err, &dr)
+				m.logf("managed start of %s: no card is asked for: %s", r, dr.Code)
+				return StartPlan{}, err
+			}
+		}
+		return managedPlanner{plan: plan}.PlanStart(project, role)
+	}
+}
 
 // openJournal opens the control journal in its folder, and makes it there
 // the first time.

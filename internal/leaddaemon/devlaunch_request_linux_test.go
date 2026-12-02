@@ -1537,3 +1537,54 @@ func init() {
 		}
 	})
 }
+
+func init() {
+	// The drive's recheck of a root desk's grant (managed-start-drive): the
+	// request's recheck without the request, over the plan the grant carries.
+	drCase("RecheckPlanForTheDrive", func(t *testing.T) {
+		plan := drPlanFor("tools", "lead")
+		for _, tc := range []struct {
+			name   string
+			change func(*drWorld)
+			plan   func(DevStartPlan) DevStartPlan
+			word   string
+		}{
+			{"the request's plan", nil, nil, ""},
+			{"the window fields are the grant's", nil, func(p DevStartPlan) DevStartPlan { p.Start.WindowEpoch = 9; return p }, ""},
+			{"the sunset", func(w *drWorld) {
+				w.r.clk.mu.Lock()
+				w.r.clk.t = hostlayout.Sunset.Add(time.Minute)
+				w.r.clk.mu.Unlock()
+			}, nil, AdminDevSunset},
+			{"a production host", func(w *drWorld) {
+				w.src.mu.Lock()
+				w.src.hostErr = errors.New("a production marker")
+				w.src.mu.Unlock()
+			}, nil, AdminDevProductionHost},
+			{"a waiver out of scope", func(w *drWorld) {
+				st := drWaiver()
+				st.Verified.Record.Scope = []activation.Scope{{Home: drHome[:64], Project: "web"}}
+				w.src.set(st)
+			}, nil, AdminDevOutOfScope},
+			{"a changed plan", nil, func(p DevStartPlan) DevStartPlan { p.Launch = "L2"; return p }, AdminDevPlanChanged},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newDRWorld(t)
+				if tc.change != nil {
+					tc.change(w)
+				}
+				p := plan
+				if tc.plan != nil {
+					p = tc.plan(p)
+				}
+				calls := w.starter.calls()
+				if got := w.dev.RecheckPlan(p); got != tc.word {
+					t.Fatalf("RecheckPlan: %q, want %q", got, tc.word)
+				}
+				if w.starter.calls() != calls {
+					t.Fatal("the recheck called the start port")
+				}
+			})
+		}
+	})
+}

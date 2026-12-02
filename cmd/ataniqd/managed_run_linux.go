@@ -166,6 +166,9 @@ func (a *app) buildManaged(mc *leaddaemon.ManagedConfig, c managedConfig, root *
 	mc.Desk = clientapi.DeskOptions{Authority: c.Instance.Authority, MapPath: l.Desks, DaemonGID: launchGID,
 		SocketPath: desk, DeskGID: deskGID, ServiceUIDs: a.serviceUIDs(l, c)}
 	mc.AdminSocket = admin
+	// The drive dials a holder below the layout's instance run folder,
+	// through ctl/ of the daemon's group.
+	mc.InstanceRun, mc.DaemonGID = l.InstanceRun, int(launchGID)
 	mc.Seat, mc.SeatPins, mc.RosterAnchor = managedSeat(c, l)
 	mc.GateDir = filepath.Join(c.StateDir, leaddaemon.SeatGateDirName)
 	mc.ControlDir = filepath.Join(c.StateDir, managedControlDirName)

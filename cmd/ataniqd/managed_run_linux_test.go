@@ -332,6 +332,23 @@ func TestManagedRun(t *testing.T) {
 		}
 	})
 
+	t.Run("InstanceRunFromTheLayout", func(t *testing.T) {
+		// The drive's dial: the layout's instance run folder and the daemon's
+		// group (the launch group, ctl/'s group); the release path's root
+		// recheck stays empty.
+		r := newRunRig(t)
+		mc := r.build(homeclient.LocalActivation{})
+		if mc.InstanceRun == "" || mc.InstanceRun != hostlayout.Current().InstanceRun {
+			t.Fatalf("instance run folder %q, want the layout's %q", mc.InstanceRun, hostlayout.Current().InstanceRun)
+		}
+		if mc.DaemonGID != 4100 || mc.DaemonGID != int(mc.Desk.DaemonGID) {
+			t.Fatalf("the daemon's group %d", mc.DaemonGID)
+		}
+		if mc.RootRecheck != nil {
+			t.Fatal("the release path set a root recheck")
+		}
+	})
+
 	t.Run("ServiceUIDsFromTheLayout", func(t *testing.T) {
 		r := newRunRig(t)
 		mc := r.build(homeclient.LocalActivation{})

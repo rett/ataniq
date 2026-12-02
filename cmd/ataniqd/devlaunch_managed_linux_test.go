@@ -9,6 +9,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/peercred"
 	"ataniq/internal/seatgate"
 )
@@ -51,6 +53,10 @@ func newDevRun(t *testing.T) *devRun {
 	t.Cleanup(func() { devManagedSunset, devManagedHost = sunset, host })
 	d.runManaged = func(ctx context.Context, mc leaddaemon.ManagedConfig) error {
 		d.ran, d.got = true, mc
+		// No drive is composed (no instance run folder): its preflight reads
+		// the host's ptrace floor, which a test host does not fix. The drive
+		// is proven in internal/leaddaemon; d.got is the command's config.
+		mc.InstanceRun = ""
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		ready := make(chan struct{})
@@ -202,6 +208,47 @@ func TestDevManagedComposes(t *testing.T) {
 			if strings.Contains(out, notReadyLine) || strings.Contains(out, "managed-not-ready") {
 				t.Fatalf("stderr %q", out)
 			}
+		}
+	})
+
+	t.Run("DriveRootRecheckIsTheRequests", func(t *testing.T) {
+		d := newDevRun(t)
+		home := strings.Repeat("0123456789abcdef", 4)
+		var mu sync.Mutex
+		launch := leaddaemon.StartPlan{}.Launch
+		plan := func() leaddaemon.StartPlan {
+			mu.Lock()
+			defer mu.Unlock()
+			p := leaddaemon.StartPlan{Project: "alpha", Role: "lead", Target: "lead2/alpha", Launch: launch}
+			p.Start.Key.Home, p.Start.Key.Project, p.Start.Key.Role, p.Start.Role = home, "alpha", "lead", "lead"
+			return p
+		}
+		run := d.runManaged
+		d.runManaged = func(ctx context.Context, mc leaddaemon.ManagedConfig) error {
+			// The request's planner is the composed one: a plan of the
+			// test's.
+			mc.Plan = func(string, string) (leaddaemon.StartPlan, error) { return plan(), nil }
+			return run(ctx, mc)
+		}
+		var unchanged, changed error
+		d.during = func(_ *devRun, mc leaddaemon.ManagedConfig) {
+			p := plan()
+			g := leaddaemon.StartGrant{Root: true, Project: p.Project, Role: p.Role, Target: p.Target, Launch: p.Launch, Start: p.Start}
+			unchanged = mc.RootRecheck(context.Background(), g)
+			mu.Lock()
+			launch = "1/abababababababababababababababab"
+			mu.Unlock()
+			changed = mc.RootRecheck(context.Background(), g)
+		}
+		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK || d.got.RootRecheck == nil {
+			t.Fatalf("exit %d, stderr %q", code, d.err.String())
+		}
+		if unchanged != nil {
+			t.Fatalf("the unchanged plan: %v\nstderr:\n%s", unchanged, d.err.String())
+		}
+		var f leadlifecycle.RecheckFailure
+		if !errors.As(changed, &f) || !strings.Contains(d.err.String(), "void at its recheck: "+leaddaemon.AdminDevPlanChanged) {
+			t.Fatalf("a changed plan: %v\nstderr:\n%s", changed, d.err.String())
 		}
 	})
 

@@ -20,12 +20,14 @@ import (
 // (the dev request's DevStarter through the dev build's adapter now,
 // managed-control-ops' lead.start later), the "target still held" recheck at
 // that call (the gx-controlgate residual: a drop between the card service's
-// read of the window and the decider's call is seen here), and three seams
-// this row leaves empty, each of which refuses:
+// read of the window and the decider's call is seen here), and three seams,
+// each of which refuses while it is empty:
 //
-//   - the drive (ManagedConfig.Drive): what binds and starts a granted start,
-//     managed-start-drive's. Nil: every approval ends start-not-built, the card
-//     is void and nothing else happens;
+//   - the drive: what binds and starts a granted start, the composition's
+//     managedDrive (managed_start_linux.go), which carries the root desk's
+//     grants only; it is composed only with the instance's run folder. Empty:
+//     every approval ends start-not-built, the card is void and nothing else
+//     happens;
 //   - the planner (ManagedConfig.Plan): what a start of a lead would be,
 //     pk4-launch-spec's and managed-provision's (the card's definition,
 //     sandbox, workspace and budget have no source yet). Nil: every plan is
@@ -123,12 +125,12 @@ type StartGrant struct {
 // admission at the desk). A failure is a [leadlifecycle.RecheckFailure] with
 // the reason of the abandoned outcome.
 type StartRechecks struct {
-	recheck func(adm *deskcontrol.Admission) error
+	recheck func(ctx context.Context, adm *deskcontrol.Admission) error
 }
 
 // For returns recheck (a) and recheck (b) of the admission.
 func (r StartRechecks) For(adm *deskcontrol.Admission) (beforeBind, afterBind func(context.Context) error) {
-	check := func(context.Context) error { return r.recheck(adm) }
+	check := func(ctx context.Context) error { return r.recheck(ctx, adm) }
 	return check, check
 }
 
@@ -148,6 +150,9 @@ type ManagedStarter struct {
 	desk  starterDesk
 	reg   *leadregistry.Registry
 	drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
+	// rootRecheck is the dev request's recheck of a root desk's grant
+	// (ManagedConfig.RootRecheck); nil fails every root desk's recheck.
+	rootRecheck func(ctx context.Context, g StartGrant) error
 	// ctx is the daemon's serving context, which a drive runs under.
 	ctx  context.Context
 	logf func(format string, a ...any)
@@ -252,11 +257,13 @@ func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 
 // startRechecks builds recheck (a) and recheck (b) of a grant: for a desk
 // principal the desk's RecheckStart of the drive's admission, then for every
-// principal the registry's check of the target. A failure names its reason:
-// the desk's (desk-locked, window-closed, launch-changed), or launch-changed
-// for the registry's.
+// principal the registry's check of the target, then for the root desk the
+// dev request's own recheck (rootRecheck; none fails, so no start of the root
+// desk runs without it). A failure names its reason: the desk's (desk-locked,
+// window-closed, launch-changed), launch-changed for the registry's, and none
+// for the dev request's.
 func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
-	return StartRechecks{recheck: func(adm *deskcontrol.Admission) error {
+	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission) error {
 		if !g.Root {
 			if adm == nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
@@ -271,6 +278,9 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 		}
 		if !s.registryHolds(g) {
 			return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
+		}
+		if g.Root && (s.rootRecheck == nil || s.rootRecheck(ctx, g) != nil) {
+			return leadlifecycle.RecheckFailure{}
 		}
 		return nil
 	}}

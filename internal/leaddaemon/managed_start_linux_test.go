@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/controljournal"
+	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
@@ -293,9 +295,10 @@ func (x *dvRig) grant() StartGrant {
 	return x.r.rootGrant(dvProject)
 }
 
-// rechecks are the starter's rechecks of the grant.
+// rechecks are the starter's rechecks of the grant with a root recheck that
+// passes.
 func (x *dvRig) rechecks(g StartGrant) StartRechecks {
-	s := &ManagedStarter{desk: noDesk{}, reg: x.r.reg}
+	s := &ManagedStarter{desk: noDesk{}, reg: x.r.reg, rootRecheck: func(context.Context, StartGrant) error { return nil }}
 	return s.startRechecks(g)
 }
 
@@ -414,6 +417,8 @@ func (x *dvRig) wantClosed(res DriveResult) {
 }
 
 func TestManagedStartDrive(t *testing.T) {
+	bg := context.Background()
+
 	t.Run("PtraceScopeCheckedAgainBeforeBind", func(t *testing.T) {
 		for _, floor := range [][]byte{[]byte("1\n"), []byte("0"), nil, []byte("2x"), []byte("-3")} {
 			x := newDVRig(t)
@@ -716,6 +721,33 @@ func TestManagedStartDrive(t *testing.T) {
 		want := (60 + 120 + 30 + sandboxstart.MaxTimeLimitSeconds + 10 + 30) * time.Second
 		if startDeadline != want {
 			t.Fatalf("startDeadline %s, want %s", startDeadline, want)
+		}
+	})
+
+	t.Run("WritesNoJournalRecord", func(t *testing.T) {
+		ty := reflect.TypeOf(managedDrive{})
+		for i := 0; i < ty.NumField(); i++ {
+			if ty.Field(i).Type == reflect.TypeOf((*controljournal.Journal)(nil)) {
+				t.Fatalf("the drive holds a journal: %s", ty.Field(i).Name)
+			}
+		}
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		x.cfg.InstanceRun = "/r"
+		x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
+		x.cfg.driveSeams = func(d *managedDrive) { d.ptrace = func() ([]byte, error) { return []byte("2"), nil } }
+		m := x.start()
+		x.firstSleep()
+		before := journalBytes(t, m)
+		for _, g := range []StartGrant{r.rootGrant("alpha"), func() StartGrant { g := r.rootGrant("alpha"); g.Root = false; return g }()} {
+			res := m.drive.Drive(bg, g, m.starter.startRechecks(g))
+			if res.Result != resultNotDone {
+				t.Fatalf("%+v", res)
+			}
+		}
+		if after := journalBytes(t, m); after != before {
+			t.Fatalf("the journal holds %d bytes, %d before the drives", after, before)
 		}
 	})
 
@@ -1038,6 +1070,113 @@ func TestManagedStartDrive(t *testing.T) {
 		}
 	})
 
+	t.Run("PtraceScopeBelowTwoAsksNoCard", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		var mu sync.Mutex
+		var floor []byte
+		var floorErr error
+		withDrive(x, func() ([]byte, error) { mu.Lock(); defer mu.Unlock(); return floor, floorErr })
+		port := &StartPort{}
+		x.cfg.Starts = port
+		planned := 0
+		x.cfg.Plan = func(project, role string) (StartPlan, error) {
+			planned++
+			return StartPlan{Project: project, Role: role, Target: r.target(project)}, nil
+		}
+		x.start()
+		x.firstSleep()
+		dials := x.home.dials()
+		kinds, _ := x.broker.counts()
+		for _, c := range []struct {
+			b   []byte
+			err error
+		}{{[]byte("1\n"), nil}, {[]byte{}, nil}, {nil, errors.New("unreadable")}} {
+			mu.Lock()
+			floor, floorErr = c.b, c.err
+			mu.Unlock()
+			_, err := port.PlanStart("alpha", "lead")
+			var dr *DriveRefusal
+			if !errors.As(err, &dr) || dr.Code != codePtraceScope {
+				t.Fatalf("PlanStart: %v", err)
+			}
+		}
+		if planned != 0 || x.home.dials() != dials {
+			t.Fatal("a refused floor planned, or called the home")
+		}
+		if now, _ := x.broker.counts(); !reflect.DeepEqual(now, kinds) {
+			t.Fatalf("the launcher saw %v, %v before", now, kinds)
+		}
+		if !strings.Contains(x.log.String(), "no card is asked for: "+codePtraceScope) {
+			t.Fatalf("log:\n%s", x.log)
+		}
+		mu.Lock()
+		floor, floorErr = []byte("2\n"), nil
+		mu.Unlock()
+		if plan, err := port.PlanStart("alpha", "lead"); err != nil || planned != 1 || plan.Project != "alpha" {
+			t.Fatalf("a floor of 2: %+v %v", plan, err)
+		}
+	})
+
+	t.Run("ActivationOffStartsNothing", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		withDrive(x, func() ([]byte, error) { return []byte("2"), nil })
+		x.cfg.Home.Activation = homeclient.LocalActivation{}
+		x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+		m := x.start()
+		x.firstSleep()
+		kinds, _ := x.broker.counts()
+		spy := &homeSpy{Client: m.home}
+		ctl, err := managedController(m.reg, m.drive.launcherFuncs(m.launch), spy, passPreflight{}, m.Clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.drive.life = ctl
+		g := r.rootGrant("alpha")
+		res := m.drive.Drive(bg, g, m.starter.startRechecks(g))
+		wantResult(t, res, resultNotDone, codeDriveLaunchRefused)
+		if !errors.Is(spy.err, homeclient.ErrActivationOff) {
+			t.Fatalf("the home's bind answered %v, want activation-off", spy.err)
+		}
+		if now, _ := x.broker.counts(); !reflect.DeepEqual(now, kinds) {
+			t.Fatalf("the launcher saw %v, %v before", now, kinds)
+		}
+		if e, err := m.reg.Get(mrRole(t, "alpha")); err != nil || e.Intent != nil {
+			t.Fatalf("a launch was recorded: %+v %v", e.Intent, err)
+		}
+	})
+
+	t.Run("ComposedStopForgetsTheSecret", func(t *testing.T) {
+		r := newMRRig(t)
+		role := r.define("alpha")
+		line, in := r.requested("alpha")
+		holder, _ := mrUnits(t, line)
+		x := newMRRun(t, r)
+		withDrive(x, func() ([]byte, error) { return []byte("2"), nil })
+		x.home.setDown(true)
+		m := x.start()
+		x.firstSleep()
+		if _, err := m.drive.secrets.draw(holder); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.stopLaunch(bg, r.key("alpha"), role, assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}); err != nil {
+			t.Fatalf("stopLaunch: %v", err)
+		}
+		if _, ok := m.drive.secrets.secret(holder); ok {
+			t.Fatal("the stopped launch's secret is held")
+		}
+	})
+}
+
+// withDrive gives the composed daemon its drive: an instance run folder, the
+// daemon's group, a root recheck that passes and the ptrace floor's reader.
+func withDrive(x *mrRun, floor func() ([]byte, error)) {
+	x.cfg.InstanceRun, x.cfg.DaemonGID = "/r", mrDaemonUID
+	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
+	x.cfg.driveSeams = func(d *managedDrive) { d.ptrace = floor }
 }
 
 // mrRow is the ledger row of the project's lead with the daemon's holder.
@@ -1054,6 +1193,23 @@ func mrRow(t *testing.T, r *mrRig, project string) homegate.SnapshotRow {
 	}
 	return homegate.SnapshotRow{Head: head, Holder: holder, PublicDigest: mrHex("1d2c3b4a")}
 }
+
+// homeSpy is the home client with the bind's answer kept.
+type homeSpy struct {
+	*homeclient.Client
+	err error
+}
+
+func (h *homeSpy) Bind(ctx context.Context, req homeclient.BindRequest) (launchrec.Verified, error) {
+	v, err := h.Client.Bind(ctx, req)
+	h.err = err
+	return v, err
+}
+
+// passPreflight is a lifecycle preflight that passes.
+type passPreflight struct{}
+
+func (passPreflight) Check(context.Context, leadrole.Role, leadregistry.Entry) error { return nil }
 
 // pipeDial is a dial of the fake holder's ends with the real peer check of a
 // holderDial before the first byte.
@@ -1083,6 +1239,24 @@ func dvJournal(x *dvRig) string {
 		x.t.Fatal(err)
 	}
 	return string(b)
+}
+
+// journalBytes is the size of the control journal's folder.
+func journalBytes(t *testing.T, m *managedDaemon) int64 {
+	t.Helper()
+	entries, err := os.ReadDir(m.cfg.ControlDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += info.Size()
+	}
+	return n
 }
 
 // phaseLines counts the log's lines that end with the phase's name.
