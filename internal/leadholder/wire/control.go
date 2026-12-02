@@ -276,7 +276,10 @@ func DecodeRequest(payload []byte) (Request, error) {
 // Status is the holder's answer to a status request: what the cockpit shows
 // of a lead. Idle is the idle classification ([IdleUnknown] in this feature)
 // and Title the title of the lead's screen, as a [State] frame carries them;
-// Facts are the three lifetime facts.
+// Facts are the three lifetime facts. Start is the start of a managed launch
+// as the holder sees it ([StartStatus]); a scratch holder has none. The daemon
+// reads it and decides nothing from a reason it does not know, because the
+// decoder refuses one.
 type Status struct {
 	Lead          string            `json:"lead"`
 	Epoch         uint64            `json:"epoch" wire:"required"`
@@ -289,6 +292,7 @@ type Status struct {
 	ViewerPresent bool              `json:"viewer_present" wire:"required"`
 	Counters      map[string]uint64 `json:"counters"`
 	Facts         Facts             `json:"facts"`
+	Start         *StartStatus      `json:"start,omitempty"`
 }
 
 func (s *Status) validate() error {
@@ -316,7 +320,13 @@ func (s *Status) validate() error {
 	if err := checkCounters(s.Counters); err != nil {
 		return err
 	}
-	return s.Facts.validate()
+	if err := s.Facts.validate(); err != nil {
+		return err
+	}
+	if s.Start != nil {
+		return s.Start.Validate()
+	}
+	return nil
 }
 
 // Response is the payload of a control response: OK, or a refusal with a
@@ -402,6 +412,9 @@ func DecodeResponse(payload []byte) (Response, error) {
 	}
 	if err == nil {
 		err = checkDrainReceipt(r.Drain, hasMember(payload, "drain"))
+	}
+	if err == nil {
+		err = checkStartMembers(payload)
 	}
 	return pick(r, err)
 }
