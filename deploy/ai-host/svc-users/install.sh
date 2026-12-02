@@ -25,7 +25,8 @@
 #                reads only the names file, the files named on its command
 #                line and whether the login shells it chooses from exist, and
 #                changes nothing.
-#   --run        root only, the owner's. Checks that this script, the names
+#   --run        root only: the owner's, or the lead's on the scratch machine
+#                with the dev names. Checks that this script, the names
 #                file and every other input are root's own files, checks the
 #                host, and prints the plan with the state of each step (do or
 #                already). Without --confirm it changes nothing. With --confirm
@@ -1755,7 +1756,7 @@ case $MODE_ARG in
     ;;
   --dry) dry_main ;;
   --run)
-    [ "$(my_uid)" = 0 ] || refuse "--run runs as root: it is the owner's, at sitting S5 or on the scratch machine; an agent runs only --dry and --self-test"
+    [ "$(my_uid)" = 0 ] || refuse "--run runs as root: the owner's, or the lead's on the scratch machine with the dev names file; any other agent runs only --dry and --self-test"
     run_main
     ;;
 esac

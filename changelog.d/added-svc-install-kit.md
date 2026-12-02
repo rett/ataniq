@@ -7,7 +7,8 @@
   sockets, the two slices, the launcher's instance and projects files and,
   with the release names, the trust root's executables and digest file from a
   release manifest. It prints every step with its exact command and every
-  file's text; `--run` is root's, the owner's, and applies a plan only with
-  `--confirm` of that plan's SHA-256. It never starts, enables or reloads a
-  unit. Agents run only `--dry` and `--self-test`. See its guide,
-  `deploy/ai-host/svc-users/INSTALL.md`.
+  file's text; `--run` is root's and applies a plan only with `--confirm` of
+  that plan's SHA-256: the owner's with the release names, and, on the scratch
+  machine only, the lead's with the dev names. It never starts, enables or
+  reloads a unit. Other agents run only `--dry` and `--self-test`. See its
+  guide, `deploy/ai-host/svc-users/INSTALL.md`.
