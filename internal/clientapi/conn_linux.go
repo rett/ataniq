@@ -237,14 +237,31 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 	m, gate := cs.m, cs.m.gate
 	switch f.kind {
 	case KindControl:
-		if guardGate(func() error { return gate.OpenControl(ctx, p, cs.id) }) != nil {
-			return forbidden
-		}
-		cs.bind(p)
+		// Recorded unbound before the gate decides, so that End reaches the
+		// stream while the gate admits it (a desk lock may end the gate's
+		// record of it then). A refused stream is dropped, still unbound, and
+		// gets no OnClose. An admitted one is bound first, so that one End
+		// reached meanwhile is refused here and reported by OnClose, which
+		// releases the gate's record. No view opens under an unbound parent.
 		m.mu.Lock()
 		cs.kind = KindControl
 		m.controls[cs.id] = cs
 		m.mu.Unlock()
+		if guardGate(func() error { return gate.OpenControl(ctx, p, cs.id) }) != nil {
+			m.mu.Lock()
+			if m.controls[cs.id] == cs {
+				delete(m.controls, cs.id)
+			}
+			m.mu.Unlock()
+			return forbidden
+		}
+		cs.bind(p)
+		m.mu.Lock()
+		ending := cs.ending
+		m.mu.Unlock()
+		if ending {
+			return forbidden
+		}
 	case KindViewStream:
 		var grant ViewGrant
 		err := guardGate(func() (err error) {
