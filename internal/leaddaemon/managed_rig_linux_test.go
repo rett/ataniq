@@ -1,0 +1,288 @@
+package leaddaemon
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/assignment/wire"
+	"ataniq/internal/homeclient"
+	"ataniq/internal/homegate"
+	"ataniq/internal/instanceid"
+	"ataniq/internal/leadregistry"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/peercred"
+)
+
+// The rig of the managed composition's tests: a state root with an instance,
+// the real version 3 registry pinned to a fixture home, and the home's signed
+// launch records, chained as the home's log chains them. Every value is made
+// up: no host, user, path or secret.
+
+var (
+	mrSeed   = []byte("managed rig fixture home key....")
+	mrLedger = strings.Repeat("5e7a01b2", 4)
+	mrLog    = strings.Repeat("6c1d9e04", 4)
+)
+
+const mrBoot = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+
+func mrHomeKey() ed25519.PrivateKey { return ed25519.NewKeyFromSeed(mrSeed) }
+
+func mrHomePub() ed25519.PublicKey { return mrHomeKey().Public().(ed25519.PublicKey) }
+
+func mrHex(seed string) string { return strings.Repeat(seed, 64/len(seed)) }
+
+// mrRig is a managed state root and its registry.
+type mrRig struct {
+	t     *testing.T
+	state string // the state folder, short enough for a Unix socket below it
+	id    instanceid.Identity
+	pins  leadregistry.HomePins
+	reg   *leadregistry.Registry
+
+	mu   sync.Mutex
+	seq  uint64 // the home's last launch sequence
+	prev []byte // the home's last record line
+}
+
+// mrTemp makes a short temporary folder, mode 0700, under TMPDIR.
+func mrTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "mr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// newMRRig makes a state root with a new instance and opens its managed
+// registry.
+func newMRRig(t *testing.T) *mrRig {
+	t.Helper()
+	state := filepath.Join(mrTemp(t), "s")
+	f, err := instanceid.OpenRoot(state, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := instanceid.InitAt(f, "")
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &mrRig{t: t, state: state, id: id,
+		pins: leadregistry.HomePins{Key: mrHomePub(), LedgerID: mrLedger, LaunchLogID: mrLog, BootID: mrBoot}}
+	r.open()
+	return r
+}
+
+func (r *mrRig) regDir() string { return filepath.Join(r.state, RegistryDirName) }
+
+func (r *mrRig) open() {
+	r.t.Helper()
+	reg, err := leadregistry.OpenManaged(r.regDir(), leadregistry.Options{}, r.pins)
+	if err != nil {
+		r.t.Fatalf("OpenManaged: %v", err)
+	}
+	r.reg = reg
+	r.t.Cleanup(func() { reg.Close() })
+}
+
+// reopen closes the registry and replays its journal.
+func (r *mrRig) reopen() {
+	r.t.Helper()
+	r.reg.Close()
+	r.open()
+}
+
+// port is the home client's registry port over the rig's registry.
+func (r *mrRig) port() *managedRegistry { return newManagedRegistry(r.reg, r.id.Binding, r.pins) }
+
+func (r *mrRig) key(project string) assignment.Key {
+	return assignment.Key{Home: r.id.Authority, Project: project, Role: "lead"}
+}
+
+func (r *mrRig) head(project string) assignment.Head {
+	return assignment.Head{BindingID: "bind-" + project, Generation: 1, Key: r.key(project),
+		Phase: assignment.PhaseConfirmed, Revision: 1}
+}
+
+func mrProfile() leadregistry.Requested {
+	return leadregistry.Requested{Provider: leadregistry.ProviderClaude, Version: "2.1.0", Model: "model-a",
+		Effort: "high", PermissionMode: "default", AccessMode: "workspace"}
+}
+
+func mrRole(t *testing.T, project string) leadrole.Role {
+	t.Helper()
+	role, err := leadrole.Lead(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return role
+}
+
+// define defines the lead of project, run by ataniq, with its home row.
+func (r *mrRig) define(project string) leadrole.Role {
+	r.t.Helper()
+	role := mrRole(r.t, project)
+	a := leadregistry.Assignment{Head: r.head(project), PublicDigest: mrHex("1d2c3b4a"),
+		Ledger: leadregistry.LedgerRef{Digest: mrHex("9a8b7c6d"), LedgerID: mrLedger, Sequence: 5}}
+	if _, err := r.reg.DefineBound(role, leadregistry.ManagerAtaniq, mrProfile(), a); err != nil {
+		r.t.Fatalf("DefineBound(%s): %v", role, err)
+	}
+	return role
+}
+
+// record is the home's next signed record of the lead of project: the next
+// sequence, chained from the home's last line, the role's next epoch and the
+// supersedes of its current launch. It does not reach the registry.
+func (r *mrRig) record(project string, mods ...func(*launchrec.Record)) []byte {
+	r.t.Helper()
+	role := mrRole(r.t, project)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seq, prevHash := r.seq+1, mrHex("00112233")
+	if r.prev != nil {
+		prevHash = launchrec.ChainHash(r.prev)
+	}
+	epoch := uint64(1)
+	var sup *launchrec.Supersedes
+	if e, err := r.reg.Get(role); err == nil {
+		epoch = e.Epoch + 1
+		if in := e.Intent; in != nil {
+			sup = &launchrec.Supersedes{RoleEpoch: in.Epoch, LaunchIntent: in.ID, Outcome: string(in.Outcome)}
+		}
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s#%d", role, epoch)))
+	req := sha256.Sum256([]byte(fmt.Sprintf("%s#request#%d", role, epoch)))
+	rec := launchrec.Record{
+		Schema:       launchrec.Schema,
+		Sequence:     seq,
+		PreviousHash: prevHash,
+		LogID:        mrLog,
+		Ledger:       launchrec.LedgerRef{Digest: mrHex("9a8b7c6d"), LedgerID: mrLedger, Sequence: 5},
+		Key:          r.key(project),
+		Head:         r.head(project),
+		PublicDigest: mrHex("1d2c3b4a"),
+		Holder: launchrec.Holder{Authority: r.id.Authority, BindingID: "bind-" + project,
+			Incarnation: r.id.Incarnation, Store: launchrec.DaemonStore},
+		Role:               role.String(),
+		RoleEpoch:          epoch,
+		LaunchIntent:       hex.EncodeToString(sum[:16]),
+		ProfileDigest:      mrProfile().Digest(),
+		BootID:             mrBoot,
+		IssuedBoottimeNS:   1_000_000_000_000 + seq*1_000_000,
+		NotAfterBoottimeNS: 1_000_000_000_000 + seq*1_000_000 + launchrec.StartWindowNS,
+		Supersedes:         sup,
+		Session: launchrec.Session{Fence: 7, WitnessRevision: 12,
+			SessionKeyID: wire.KeyID(ed25519.NewKeyFromSeed([]byte("managed rig fixture session.....")).Public().(ed25519.PublicKey))},
+		WitnessView:      launchrec.WitnessView{FreshReceiptDigest: mrHex("0e1f2a3b"), SentBoottimeNS: 999_000_000_000, SentRealtimeNS: 1_795_000_000_000_000_000},
+		ActivationDigest: mrHex("44556677"),
+		RequestID:        hex.EncodeToString(req[:16]),
+		RequestDigest:    mrHex("f1e2d3c4"),
+	}
+	for _, m := range mods {
+		m(&rec)
+	}
+	u, err := launchrec.DeriveUnit(rec)
+	if err != nil {
+		r.t.Fatalf("DeriveUnit: %v", err)
+	}
+	rec.Unit = u
+	line, err := launchrec.Seal(mrHomeKey(), rec)
+	if err != nil {
+		r.t.Fatalf("Seal: %v", err)
+	}
+	r.seq, r.prev = seq, line
+	return line
+}
+
+// launch records the home's next record of project in the registry and
+// returns the line and its intent.
+func (r *mrRig) launch(project string) ([]byte, leadregistry.Intent) {
+	r.t.Helper()
+	line := r.record(project)
+	in, err := r.reg.BeginLaunchBound(mrRole(r.t, project), line)
+	if err != nil {
+		r.t.Fatalf("BeginLaunchBound(%s): %v", project, err)
+	}
+	return line, in
+}
+
+// outcome closes the launch with the outcome and reason.
+func (r *mrRig) outcome(project string, in leadregistry.Intent, o leadregistry.Outcome, reason leadregistry.OutcomeReason) {
+	r.t.Helper()
+	if _, err := r.reg.RecordOutcomeWith(mrRole(r.t, project), in.ID, in.Epoch, o, leadregistry.UnitEvidence{},
+		leadregistry.OutcomeOptions{Reason: reason}); err != nil {
+		r.t.Fatalf("RecordOutcomeWith(%s): %v", project, err)
+	}
+}
+
+// units are the holder and workload unit names of a record line.
+func mrUnits(t *testing.T, line []byte) (holder, workload string) {
+	t.Helper()
+	rec, err := launchrec.Decode(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workload, err = rec.WorkloadName()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Unit.Name, workload
+}
+
+// mrClock is a fixed CLOCK_BOOTTIME for the home client.
+type mrClock struct{ ns uint64 }
+
+func (c mrClock) BoottimeNS() uint64 { return c.ns }
+
+// mrNoticeLog records the dispositions a home client raised.
+type mrNoticeLog struct {
+	mu  sync.Mutex
+	got []homeclient.Disposition
+}
+
+func (n *mrNoticeLog) Raise(d homeclient.Disposition) {
+	n.mu.Lock()
+	n.got = append(n.got, d)
+	n.mu.Unlock()
+}
+
+// homeConfig is the home client's configuration of the rig, minus the ports
+// the composition fills: the daemon's identity and signer, the home's pins,
+// a peer reader and a clock. A dial is never made unless a test sets one.
+func (r *mrRig) homeConfig() homeclient.Config {
+	r.t.Helper()
+	root, err := instanceid.OpenRoot(r.state, false)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { root.Close() })
+	view, err := instanceid.LoadPublicRoot(root)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return homeclient.Config{
+		Gate: homegate.ClientConfig{
+			Identity: homegate.Identity{Authority: r.id.Authority, Incarnation: r.id.Incarnation,
+				Store: launchrec.DaemonStore, PublicKey: view.PublicKey},
+			Signer: homegate.InstanceSigner(root),
+			Home: homegate.HomePin{PublicKey: mrHomePub(), LogID: mrLog,
+				Ledger: homegate.Ledger{Authority: mrHex("7a"), Store: "ataniq-home", Incarnation: strings.Repeat("3c", 16), LedgerID: mrLedger}},
+		},
+		HomeUID: 4242,
+		BootID:  mrBoot,
+		Peers:   &peercred.Fake{Cred: peercred.Cred{UID: 4242}},
+		Clock:   mrClock{ns: 1_000_000_000_000},
+	}
+}
