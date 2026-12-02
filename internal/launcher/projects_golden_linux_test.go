@@ -68,4 +68,38 @@ func TestProjectsGolden(t *testing.T) {
 			}
 		}
 	})
+
+	// A project is one whose NAME/lead is a lead's role, as the holder's
+	// reader requires: the rule is the role's kind, not a word.
+	t.Run("LeadProjectsOnly", func(t *testing.T) {
+		lay := hostlayout.Current()
+		b, err := os.ReadFile(filepath.Join("testdata", "projects.golden"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := strings.NewReplacer("@HOLDER@", lay.HolderUserPrefix, "@WORKLOAD@", lay.WorkloadUserPrefix).Replace(string(b))
+		coord, demo := 0, ""
+		for _, l := range strings.Split(file, "\n") {
+			if strings.HasPrefix(l, "#! project=a/coord ") {
+				coord++
+			}
+			if strings.HasPrefix(l, "project=demo ") {
+				demo = l
+			}
+		}
+		if coord != 1 || demo == "" {
+			t.Fatalf("the golden has %d refused lines of a/coord, want 1, and demo line %q", coord, demo)
+		}
+		as := func(name string) string { return strings.Replace(demo, "project=demo ", "project="+name+" ", 1) }
+		for _, name := range []string{"a/coord", "x/coord", "demo/coord"} {
+			if p, err := parseProjects([]byte(as(name)+"\n"), lay); err == nil {
+				t.Errorf("project %s is taken: %v", name, p)
+			}
+		}
+		for _, name := range []string{"coord", "coordinator"} {
+			if got, err := parseProjects([]byte(as(name)+"\n"), lay); err != nil || got[name] == nil {
+				t.Errorf("project %s is not taken: %v, %v", name, got, err)
+			}
+		}
+	})
 }
