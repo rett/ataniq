@@ -9,6 +9,8 @@ package tests
 // go/parser and never import them.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -18,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -231,14 +234,21 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("NamesFromHostLayout", svcInstallNamesFromHostLayout)
 	t.Run("DevNamesDisjointFromRelease", svcInstallDevNamesDisjoint)
 	t.Run("SocketNamesAgreeWithCode", svcInstallSocketNames)
+	t.Run("NamesFileRefusals", svcInstallNamesFileRefusals)
 	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
 	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
 	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
+	t.Run("UnitGoldens", svcInstallUnitGoldens)
+	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
 	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
 	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
+	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
+	t.Run("NoStartInDry", svcInstallNoStartInDry)
+	t.Run("DryRefusesBadArguments", svcInstallDryRefusesBadArguments)
 	t.Run("SourceRunsOnlyAllowedTools", svcInstallSource)
+	t.Run("AgentRule", svcInstallAgentRule)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
 	t.Run("ShellSyntax", svcInstallShellSyntax)
 }
@@ -413,6 +423,22 @@ func svcInstallRun(t *testing.T, args ...string) (string, int) {
 	return svcInstallRunIn(t, filepath.Join(root(t), svcInstallScript), args...)
 }
 
+// svcInstallNames is the path of a names file of the checkout.
+func svcInstallNames(t *testing.T, names string) string {
+	return filepath.Join(root(t), svcInstallNamesDir, names)
+}
+
+// svcInstallDry runs --dry with a names file and fails the test unless it
+// exits 0.
+func svcInstallDry(t *testing.T, names string, args ...string) string {
+	t.Helper()
+	out, code := svcInstallRun(t, append([]string{"--dry", "--names", names}, args...)...)
+	if code != 0 {
+		t.Fatalf("--dry %v: exit %d\n%s", args, code, out)
+	}
+	return out
+}
+
 // svcInstallWithUid writes a copy of the kit, in a folder of its own, whose
 // my_uid prints the given number, and returns its path.
 func svcInstallWithUid(t *testing.T, uid string) string {
@@ -430,6 +456,93 @@ func svcInstallWithUid(t *testing.T, uid string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// svcInstallStep is one step of a printed plan.
+type svcInstallStep struct {
+	id, target string
+	lines      []string
+}
+
+// svcInstallPlan is a printed plan: its steps, its digest line, whether the
+// digest is the SHA-256 of the plan's bytes, and the lines after it.
+type svcInstallPlan struct {
+	steps    []svcInstallStep
+	digest   string
+	digestOK bool
+	after    []string
+}
+
+// svcInstallParse reads the plan of a --dry output.
+func svcInstallParse(t *testing.T, out string) svcInstallPlan {
+	t.Helper()
+	var p svcInstallPlan
+	start := strings.Index(out, "\nstep ")
+	end := strings.Index(out, "\nplan sha256 ")
+	if start < 0 || end < start {
+		t.Fatalf("no plan in the output:\n%s", out)
+	}
+	body := out[start+1 : end+1]
+	sum := sha256.Sum256([]byte(body))
+	rest := out[end+1:]
+	digestLine, after, _ := strings.Cut(rest, "\n")
+	p.digest = strings.TrimPrefix(digestLine, "plan sha256 ")
+	p.digestOK = p.digest == hex.EncodeToString(sum[:])
+	p.after = strings.Split(strings.TrimSuffix(after, "\n"), "\n")
+	for _, l := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
+		if s, ok := strings.CutPrefix(l, "step "); ok {
+			id, target, _ := strings.Cut(s, " ")
+			p.steps = append(p.steps, svcInstallStep{id: id, target: target})
+			continue
+		}
+		if len(p.steps) == 0 || !strings.HasPrefix(l, "  ") {
+			t.Fatalf("a plan line outside a step: %q", l)
+		}
+		p.steps[len(p.steps)-1].lines = append(p.steps[len(p.steps)-1].lines, l)
+	}
+	return p
+}
+
+// ids returns the step IDs of a plan in order.
+func (p svcInstallPlan) ids() []string {
+	var out []string
+	for _, s := range p.steps {
+		out = append(out, s.id)
+	}
+	return out
+}
+
+// files returns the file blocks of a plan: path to text.
+func (p svcInstallPlan) files() map[string]string {
+	out := map[string]string{}
+	for _, s := range p.steps {
+		path := ""
+		var text strings.Builder
+		for _, l := range s.lines {
+			if f, ok := strings.CutPrefix(l, "  file: "); ok {
+				path = strings.Fields(f)[0]
+			} else if v, ok := strings.CutPrefix(l, "  | "); ok && path != "" {
+				text.WriteString(v + "\n")
+			}
+		}
+		if path != "" {
+			out[path] = text.String()
+		}
+	}
+	return out
+}
+
+// runs returns the run: lines of a plan.
+func (p svcInstallPlan) runs() []string {
+	var out []string
+	for _, s := range p.steps {
+		for _, l := range s.lines {
+			if r, ok := strings.CutPrefix(l, "  run: "); ok {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
 }
 
 // --- the code the kit is held to -------------------------------------------------------
@@ -487,6 +600,38 @@ var svcInstallBadCases = map[string]string{
 	"bad-mode":                  "MODE is release or devlaunch",
 	"no-source":                 "an entry has # SOURCE",
 	"bad-source":                "SOURCE is kit or hostlayout FIELD",
+}
+
+// Each names-bad case is refused by --dry with exactly its expected line, and
+// no plan; the cases are exactly the list above.
+func svcInstallNamesFileRefusals(t *testing.T) {
+	dir := filepath.Join(root(t), svcInstallSelfTest, "names-bad")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range ents {
+		have = append(have, e.Name())
+	}
+	var want []string
+	for c := range svcInstallBadCases {
+		want = append(want, c)
+	}
+	sort.Strings(want)
+	if !slices.Equal(have, want) {
+		t.Errorf("the names-bad cases are %q, want %q", have, want)
+	}
+	for _, c := range have {
+		expected, err := os.ReadFile(filepath.Join(dir, c, "expected.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, code := svcInstallRun(t, "--dry", "--names", filepath.Join(dir, c, "names"), "--phase", "base")
+		if code != 2 || out != string(expected) || strings.Contains(out, "\nstep ") || strings.HasPrefix(out, "step ") {
+			t.Errorf("%s: exit %d, output\n%s\nwant exit 2 and\n%s", c, code, out, expected)
+		}
+	}
 }
 
 // --- the self-test ---------------------------------------------------------------------
@@ -653,9 +798,206 @@ func svcInstallGolden(t *testing.T, mode string) map[string]string {
 	return out
 }
 
+// svcInstallRendered returns the file blocks of the --dry plans of phases base
+// and instance (sample instance) with a names file, by path without its
+// leading slash.
+func svcInstallRendered(t *testing.T, names string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, args := range [][]string{{"--phase", "base"}, {"--phase", "instance", "--instance", svcUsersInst}} {
+		for p, text := range svcInstallParse(t, svcInstallDry(t, names, args...)).files() {
+			out[strings.TrimPrefix(p, "/")] = text
+		}
+	}
+	return out
+}
+
 // svcInstallUnitLines returns the lines of a unit file.
 func svcInstallUnitLines(text string) []string {
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+// The golden trees hold exactly the listed files; --dry prints each with the
+// golden's bytes; and each unit has the key lines of its kind.
+func svcInstallUnitGoldens(t *testing.T) {
+	prodPrefix := deskKitLayoutFields(t, "internal/hostlayout/production.go", "production")["UnitPrefix"]
+	if prodPrefix != "ataniq-m2-" {
+		t.Fatalf("the production UnitPrefix is %q", prodPrefix)
+	}
+	for _, m := range svcInstallModes {
+		golden := svcInstallGolden(t, m.golden)
+		var have []string
+		for p := range golden {
+			have = append(have, p)
+		}
+		sort.Strings(have)
+		want := slices.Clone(svcInstallGoldenFiles[m.golden])
+		sort.Strings(want)
+		if !slices.Equal(have, want) {
+			t.Errorf("golden/%s holds %q, want %q", m.golden, have, want)
+		}
+		rendered := svcInstallRendered(t, svcInstallNames(t, m.names))
+		for p, text := range golden {
+			if r, ok := rendered[p]; !ok || r != text {
+				t.Errorf("--dry with %s prints %s as\n%s\nthe golden is\n%s", m.names, p, r, text)
+			}
+		}
+		if len(rendered) != len(golden) {
+			t.Errorf("--dry with %s prints %d files, the golden tree holds %d", m.names, len(rendered), len(golden))
+		}
+		v := svcInstallValues(t, m.names)
+		units := map[string][]string{
+			v["HOME_UNIT"]: {"User=" + v["HOME_USER"], "Group=" + v["HOME_USER"],
+				"ExecStart=" + v["LIB_DIR"] + "/" + v["HOME_EXE"] + " serve --managed --config " + v["HOME_CONFIG"],
+				"TimeoutStopSec=30", "Restart=no", "Wants=network-online.target", "WantedBy=multi-user.target"},
+			v["LAUNCHER_UNIT"]: {"ExecStart=" + v["LIB_DIR"] + "/" + v["LAUNCHER_EXE"] + " serve", "Restart=no",
+				"Requires=" + v["LAUNCHER_SOCKET"]},
+			v["DAEMON_UNIT"]: {"User=" + v["DAEMON_USER"], "Group=" + v["DAEMON_USER"],
+				"ExecStart=" + v["LIB_DIR"] + "/" + v["DAEMON_EXE"] + " run --managed " + v["MANAGED_CONFIG"],
+				"Sockets=" + v["DESK_SOCKET_UNIT"] + " " + v["ADMIN_SOCKET_UNIT"], "Restart=no",
+				"Wants=network-online.target", "WantedBy=multi-user.target"},
+			v["LAUNCHER_SOCKET"]: {"ListenStream=" + v["LAUNCHER_SOCK"] + "/broker.sock", "SocketUser=root",
+				"SocketGroup=" + v["LAUNCH_GROUP"], "SocketMode=0660", "FileDescriptorName=ataniq-broker",
+				"Service=" + v["LAUNCHER_UNIT"], "WantedBy=sockets.target"},
+			v["DESK_SOCKET_UNIT"]: {"ListenStream=" + v["INSTANCE_RUN"] + "/" + svcUsersInst + "/desk/desk.sock",
+				"SocketUser=root", "SocketGroup=" + v["DESK_GROUP"], "SocketMode=0660",
+				"FileDescriptorName=ataniq-desk", "Service=" + v["DAEMON_UNIT"], "WantedBy=sockets.target"},
+			v["ADMIN_SOCKET_UNIT"]: {"ListenStream=" + v["INSTANCE_RUN"] + "/" + svcUsersInst + "/admin.sock",
+				"SocketUser=root", "SocketGroup=root", "SocketMode=0600", "FileDescriptorName=ataniq-admin",
+				"Service=" + v["DAEMON_UNIT"], "WantedBy=sockets.target"},
+		}
+		for unit, keys := range units {
+			lines := svcInstallUnitLines(golden["etc/systemd/system/"+unit])
+			for _, k := range keys {
+				if !slices.Contains(lines, k) {
+					t.Errorf("%s/%s lacks the line %s", m.golden, unit, k)
+				}
+			}
+		}
+		for p, text := range golden {
+			lines := svcInstallUnitLines(text)
+			base := filepath.Base(p)
+			if strings.HasPrefix(base, prodPrefix) || strings.Contains(text, prodPrefix) {
+				t.Errorf("%s/%s names the one-use unit prefix %s", m.golden, p, prodPrefix)
+			}
+			if !strings.HasPrefix(p, "etc/systemd/system/") {
+				continue
+			}
+			counts := map[string]int{}
+			for _, l := range lines {
+				k, val, ok := strings.Cut(l, "=")
+				if !ok {
+					continue
+				}
+				counts[k]++
+				if k == "Wants" && val != "network-online.target" {
+					t.Errorf("%s/%s wants %s", m.golden, p, val)
+				}
+				if k == "TimeoutStopSec" && base != v["HOME_UNIT"] {
+					t.Errorf("%s/%s has TimeoutStopSec", m.golden, p)
+				}
+				if k == "Slice" {
+					t.Errorf("%s/%s names a slice", m.golden, p)
+				}
+			}
+			switch {
+			case strings.HasSuffix(base, ".service"):
+				if counts["Restart"] != 1 || !slices.Contains(lines, "Restart=no") {
+					t.Errorf("%s/%s does not have Restart=no once", m.golden, p)
+				}
+				if base == v["LAUNCHER_UNIT"] && slices.Contains(lines, "[Install]") {
+					t.Errorf("%s/%s has an [Install] section: the socket starts it", m.golden, p)
+				}
+			case strings.HasSuffix(base, ".socket"):
+				for _, k := range []string{"ListenStream", "SocketUser", "SocketGroup", "SocketMode", "FileDescriptorName", "Service"} {
+					if counts[k] != 1 {
+						t.Errorf("%s/%s has %d lines %s, want 1", m.golden, p, counts[k], k)
+					}
+				}
+			}
+		}
+	}
+}
+
+// svcInstallProbeValue is the probe value of a key: made from its name, so
+// that each value says which key it came from.
+func svcInstallProbeValue(k svcInstallKey) string {
+	stem := strings.ToLower(strings.ReplaceAll(k.name, "_", "-"))
+	switch k.kind {
+	case "mode":
+		return "release"
+	case "path":
+		return "/p/" + stem
+	case "sliceprefix":
+		return "p-slice-"
+	case "service":
+		return "p-" + stem + ".service"
+	case "socket":
+		return "p-" + stem + ".socket"
+	}
+	return "p-" + stem
+}
+
+// Both golden trees come from one template: a probe names file, whose every
+// value says its key, renders files that turn into each mode's golden tree, path
+// for path and byte for byte, by replacing each probe value by the mode's value.
+func svcInstallDevGoldens(t *testing.T) {
+	var lines []string
+	probe := map[string]string{}
+	for _, k := range svcInstallKeys {
+		v := svcInstallProbeValue(k)
+		probe[k.name] = v
+		src := "kit"
+		if k.field != "" {
+			src = "hostlayout " + k.field
+		}
+		lines = append(lines, k.name+" "+v+" # "+src)
+	}
+	for a, va := range probe {
+		for b, vb := range probe {
+			if a != b && a != "MODE" && b != "MODE" && vb != "p-slice-" && strings.Contains(va, vb) {
+				t.Fatalf("the probe value %s of %s holds %s of %s", va, a, vb, b)
+			}
+		}
+	}
+	dir := t.TempDir()
+	names := filepath.Join(dir, "probe.names")
+	if err := os.WriteFile(names, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rendered := svcInstallRendered(t, names)
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		type pair struct{ from, to string }
+		var pairs []pair
+		for _, k := range svcInstallKeys {
+			if k.name != "MODE" {
+				pairs = append(pairs, pair{probe[k.name], v[k.name]})
+			}
+		}
+		pairs = append(pairs, pair{"p-slice", strings.TrimSuffix(v["SLICE_PREFIX"], "-")})
+		sort.SliceStable(pairs, func(i, j int) bool { return len(pairs[i].from) > len(pairs[j].from) })
+		var args []string
+		for _, p := range pairs {
+			args = append(args, p.from, p.to)
+		}
+		r := strings.NewReplacer(args...)
+		got := map[string]string{}
+		for p, text := range rendered {
+			got[r.Replace(p)] = r.Replace(text)
+		}
+		golden := svcInstallGolden(t, m.golden)
+		for p, text := range golden {
+			if got[p] != text {
+				t.Errorf("%s: the probe rendering of %s is\n%s\nthe golden is\n%s", m.golden, p, got[p], text)
+			}
+		}
+		for p := range got {
+			if _, ok := golden[p]; !ok {
+				t.Errorf("%s: the probe renders %s, which is no golden file", m.golden, p)
+			}
+		}
+	}
 }
 
 // svcInstallTmpfilesWant returns the lines of the two tmpfiles files of a mode.
@@ -803,6 +1145,237 @@ func svcInstallDeskSocketPasses(t *testing.T) {
 	report, code := svcUsersSockunitJudged(t, lines)
 	if code != 0 || slices.Contains(svcUsersKinds(report), "DeskSocketNotFromManager") {
 		t.Errorf("exit %d\n%s", code, report)
+	}
+}
+
+// --- the plans -------------------------------------------------------------------------
+
+// svcInstallShell is the login shell the kit chooses on this host.
+func svcInstallShell() string {
+	for _, s := range []string{"/usr/sbin/nologin", "/usr/bin/nologin", "/sbin/nologin"} {
+		if info, err := os.Stat(s); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return s
+		}
+	}
+	return "/bin/false"
+}
+
+// svcInstallWantSteps returns the step IDs, targets and run lines of a phase,
+// from a names file's values ("" run for a step with none).
+func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
+	sh := svcInstallShell()
+	useradd := "useradd --system --user-group --no-create-home --home-dir / --shell " + sh + " "
+	stem := strings.TrimSuffix(v["SLICE_PREFIX"], "-")
+	tmp := "/etc/tmpfiles.d/" + stem + ".conf"
+	sys := "/etc/sysctl.d/60-" + stem + "-yama.conf"
+	unit := func(n string) string { return "/etc/systemd/system/" + n }
+	dir := func(p, o, g, m string) string { return "install -d -o " + o + " -g " + g + " -m " + m + " " + p }
+	hu, du := v["HOME_USER"], v["DAEMON_USER"]
+	switch phase {
+	case "base":
+		return [][3]string{
+			{"base.preflight", "host", ""},
+			{"base.group.homegate", v["HOMEGATE_GROUP"], "groupadd --system " + v["HOMEGATE_GROUP"]},
+			{"base.group.launch", v["LAUNCH_GROUP"], "groupadd --system " + v["LAUNCH_GROUP"]},
+			{"base.group.desk", v["DESK_GROUP"], "groupadd --system " + v["DESK_GROUP"]},
+			{"base.account.home", hu, useradd + hu},
+			{"base.account.daemon", du, strings.Replace(useradd, "--shell "+sh+" ", "--shell "+sh+" --groups "+v["HOMEGATE_GROUP"]+","+v["LAUNCH_GROUP"]+" ", 1) + du},
+			{"base.folder.lib", v["LIB_DIR"], dir(v["LIB_DIR"], "root", "root", "0755")},
+			{"base.folder.config", v["CONFIG_DIR"], dir(v["CONFIG_DIR"], "root", "root", "0755")},
+			{"base.folder.launcher-config", filepath.Dir(v["LAUNCHER_DIGESTS"]), dir(filepath.Dir(v["LAUNCHER_DIGESTS"]), "root", "root", "0755")},
+			{"base.folder.instances", v["LAUNCHER_INSTANCES"], dir(v["LAUNCHER_INSTANCES"], "root", "root", "0755")},
+			{"base.folder.home-config", filepath.Dir(v["HOME_CONFIG"]), dir(filepath.Dir(v["HOME_CONFIG"]), "root", "root", "0755")},
+			{"base.folder.home-root", v["HOME_ROOT"], dir(v["HOME_ROOT"], hu, hu, "0700")},
+			{"base.folder.home-state", v["HOME_ROOT"] + "/state", dir(v["HOME_ROOT"]+"/state", hu, hu, "0700")},
+			{"base.folder.home-records", v["HOME_RECORDS"], dir(v["HOME_RECORDS"], hu, hu, "0700")},
+			{"base.folder.daemon-state", v["DAEMON_STATE"], dir(v["DAEMON_STATE"], du, du, "0700")},
+			{"base.traverse", "folders", ""},
+			{"base.file.tmpfiles", tmp, ""},
+			{"base.tmpfiles", tmp, "systemd-tmpfiles --create " + tmp},
+			{"base.file.sysctl", sys, ""},
+			{"base.sysctl", sys, "sysctl -p " + sys},
+			{"base.unit.top-slice", unit(stem + ".slice"), ""},
+			{"base.unit.home", unit(v["HOME_UNIT"]), ""},
+			{"base.unit.launcher-socket", unit(v["LAUNCHER_SOCKET"]), ""},
+			{"base.unit.launcher", unit(v["LAUNCHER_UNIT"]), ""},
+		}
+	case "project":
+		return [][3]string{
+			{"project.account.holder", v["HOLDER_PREFIX"] + "01", useradd + v["HOLDER_PREFIX"] + "01"},
+			{"project.account.workload", v["WORKLOAD_PREFIX"] + "01", useradd + v["WORKLOAD_PREFIX"] + "01"},
+		}
+	case "instance":
+		it := "/etc/tmpfiles.d/" + v["SLICE_PREFIX"] + svcUsersInst + ".conf"
+		return [][3]string{
+			{"instance.preflight", "accounts", ""},
+			{"instance.file.tmpfiles", it, ""},
+			{"instance.tmpfiles", it, "systemd-tmpfiles --create " + it},
+			{"instance.unit.slice", unit(v["SLICE_PREFIX"] + svcUsersInst + ".slice"), ""},
+			{"instance.unit.desk-socket", unit(v["DESK_SOCKET_UNIT"]), ""},
+			{"instance.unit.admin-socket", unit(v["ADMIN_SOCKET_UNIT"]), ""},
+			{"instance.unit.daemon", unit(v["DAEMON_UNIT"]), ""},
+		}
+	case "files":
+		return [][3]string{
+			{"files.instance", v["LAUNCHER_INSTANCES"] + "/" + svcUsersInst + ".conf", ""},
+			{"files.projects", v["LAUNCHER_PROJECTS"], ""},
+			{"files.traverse", "folders", ""},
+		}
+	}
+	return nil
+}
+
+// svcInstallPhaseArgs returns the arguments of a phase for the tests' inputs.
+func svcInstallPhaseArgs(phase, inst, projects, release string) []string {
+	switch phase {
+	case "project":
+		return []string{"--phase", "project", "--number", "01"}
+	case "instance":
+		return []string{"--phase", "instance", "--instance", svcUsersInst}
+	case "files":
+		return []string{"--phase", "files", "--instance", svcUsersInst, "--instance-file", inst, "--projects-file", projects}
+	case "trust":
+		return []string{"--phase", "trust", "--release", release}
+	}
+	return []string{"--phase", phase}
+}
+
+// --dry of every phase, with both names files, prints exactly the steps of the
+// phase in order, each with its command or its file, a digest that is the
+// SHA-256 of the plan's bytes, and then the owner's steps; and it prints the
+// same bytes twice.
+func svcInstallDryPrintsEveryStep(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		names := svcInstallNames(t, m.names)
+		for _, phase := range []string{"base", "project", "instance"} {
+			args := svcInstallPhaseArgs(phase, "", "", "")
+			out := svcInstallDry(t, names, args...)
+			if again := svcInstallDry(t, names, args...); again != out {
+				t.Errorf("%s %s: two runs print different bytes", m.names, phase)
+			}
+			p := svcInstallParse(t, out)
+			if !p.digestOK {
+				t.Errorf("%s %s: plan sha256 %s is not the SHA-256 of the plan's bytes", m.names, phase, p.digest)
+			}
+			if len(p.after) == 0 || p.after[0] != "== by hand, for the owner" {
+				t.Errorf("%s %s: no owner's steps after the digest: %q", m.names, phase, p.after)
+			}
+			want := svcInstallWantSteps(v, phase)
+			if len(p.steps) != len(want) {
+				t.Errorf("%s %s: steps %q, want %d steps", m.names, phase, p.ids(), len(want))
+				continue
+			}
+			for i, w := range want {
+				s := p.steps[i]
+				if s.id != w[0] || s.target != w[1] {
+					t.Errorf("%s %s: step %d is %s %s, want %s %s", m.names, phase, i, s.id, s.target, w[0], w[1])
+				}
+				var runs, files []string
+				for _, l := range s.lines {
+					if r, ok := strings.CutPrefix(l, "  run: "); ok {
+						runs = append(runs, r)
+					}
+					if f, ok := strings.CutPrefix(l, "  file: "); ok {
+						files = append(files, f)
+					}
+				}
+				switch {
+				case w[2] != "":
+					if !slices.Equal(runs, []string{w[2]}) {
+						t.Errorf("%s %s: %s runs %q, want %q", m.names, phase, s.id, runs, w[2])
+					}
+				case strings.Contains(s.id, ".file.") || strings.Contains(s.id, ".unit.") || s.id == "files.instance" || s.id == "files.projects":
+					if len(runs) != 0 || !slices.Equal(files, []string{w[1] + " root root 0644"}) {
+						t.Errorf("%s %s: %s has runs %q and files %q", m.names, phase, s.id, runs, files)
+					}
+				default:
+					if len(runs) != 0 || len(files) != 0 || len(s.lines) == 0 {
+						t.Errorf("%s %s: the check step %s has %q", m.names, phase, s.id, s.lines)
+					}
+				}
+			}
+		}
+	}
+}
+
+// svcInstallAllDry runs --dry of every phase with both names files and returns
+// the outputs and the LIB_DIR of each.
+func svcInstallAllDry(t *testing.T) (outs, libs []string) {
+	t.Helper()
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		for _, phase := range []string{"base", "project", "instance"} {
+			outs = append(outs, svcInstallDry(t, svcInstallNames(t, m.names), svcInstallPhaseArgs(phase, "", "", "")...))
+			libs = append(libs, v["LIB_DIR"])
+		}
+	}
+	return outs, libs
+}
+
+// No --dry plans a command that starts, manages or edits what the kit must
+// not, or runs anything under LIB_DIR.
+func svcInstallNoStartInDry(t *testing.T) {
+	forbidden := map[string]bool{}
+	for _, w := range []string{"systemctl", "busctl", "systemd-run", "loginctl", "sudo", "su", "runuser", "ssh", "kill", "usermod", "userdel", "groupdel", "passwd"} {
+		forbidden[w] = true
+	}
+	outs, libs := svcInstallAllDry(t)
+	for i, out := range outs {
+		for _, r := range svcInstallParse(t, out).runs() {
+			f := strings.Fields(r)
+			for j, w := range f {
+				if forbidden[filepath.Base(w)] {
+					t.Errorf("a run line names %s: %s", w, r)
+				}
+				if svcInstallUnder(w, libs[i]) && w != libs[i] && !(f[0] == "install" && j == len(f)-1) {
+					t.Errorf("a run line runs or reads under %s: %s", libs[i], r)
+				}
+			}
+		}
+	}
+}
+
+// Bad arguments are refused before anything is read, with no plan.
+func svcInstallDryRefusesBadArguments(t *testing.T) {
+	names := svcInstallNames(t, "release.names")
+	hex64 := strings.Repeat("ab", 32)
+	for _, args := range [][]string{
+		{},
+		{"--dry"},
+		{"--dry", "--phase", "base"},
+		{"--dry", "--names", names},
+		{"--dry", "--names", names, "--phase", "nope"},
+		{"--dry", "--names", names, "--phase", "trust", "--release", "release"},
+		{"--dry", "--names", names, "--phase", "trust", "--release", "/srv/a release"},
+		{"--dry", "--names", names, "--phase", "trust", "--release", "/srv/re*"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst, "--instance-file", "inst.conf"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst, "--instance-file", "/srv/a b"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst, "--instance-file", "/srv/a*"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst, "--projects-file", "projects"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst, "--projects-file", "/srv/p q"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst, "--projects-file", "/srv/p*"},
+		{"--dry", "--names", names, "--phase", "project", "--number", "00"},
+		{"--dry", "--names", names, "--phase", "project", "--number", "100"},
+		{"--dry", "--names", names, "--phase", "project", "--number", "1"},
+		{"--dry", "--names", names, "--phase", "project", "--number", "x"},
+		{"--dry", "--names", names, "--phase", "project"},
+		{"--dry", "--names", names, "--phase", "instance", "--instance", "0123456789abcde"},
+		{"--dry", "--names", names, "--phase", "instance", "--instance", "0123456789abcdef0"},
+		{"--dry", "--names", names, "--phase", "instance", "--instance", "0123456789ABCDEF"},
+		{"--dry", "--names", names, "--phase", "files", "--instance", svcUsersInst},
+		{"--dry", "--names", names, "--phase", "base", "--confirm", hex64},
+		{"--dry", "--names", names, "--phase", "base", "--unknown"},
+		{"--dry", "--names", names, "--phase", "base", "--phase", "base"},
+		{"--dry", "--names", names, "--names", names, "--phase", "base"},
+		{"--dry", "--dry", "--names", names, "--phase", "base"},
+		{"--dry", "--names", names, "--phase", "base", "--number", "01"},
+		{"--self-test", "--names", names},
+	} {
+		out, code := svcInstallRun(t, args...)
+		if code != 2 || strings.Contains(out, "step ") {
+			t.Errorf("%q: exit %d\n%s", args, code, out)
+		}
 	}
 }
 
@@ -1123,7 +1696,7 @@ func svcInstallSource(t *testing.T) {
 			t.Errorf("the script runs %s in %s; only %s may", word, fn, only)
 		}
 	}
-	for _, w := range []string{"awk", "cat", "stat", "id", "my_uid", "refuse"} {
+	for _, w := range []string{"awk", "cat", "stat", "sha256sum", "id", "my_uid", "refuse"} {
 		if !seen[w] {
 			t.Errorf("the command scan did not see %s: it no longer reads the script", w)
 		}
@@ -1172,6 +1745,40 @@ func svcInstallSource(t *testing.T) {
 	for _, c := range svcInstallCommands(head) {
 		if _, ok := programs[c[1]]; ok && c[0] != "my_uid" {
 			t.Errorf("the script runs %s before its arguments are checked", c[1])
+		}
+	}
+}
+
+// --- the agent rule and the guides ------------------------------------------------------
+
+// The agent instruction files name the kit, say who runs it and how, and name
+// the targeted check; the line of the kit names no other kit's script.
+func svcInstallAgentRule(t *testing.T) {
+	for _, name := range aiHostInstructionFiles() {
+		data, err := os.ReadFile(filepath.Join(root(t), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		for _, want := range []string{
+			"`deploy/ai-host/svc-users/install.sh`",
+			"run only by the owner's hand",
+			"an agent runs it only with `--dry` or `--self-test`, never with `--run`",
+			"never starts, stops, enables or reloads a unit",
+			"`sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall`",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s does not say: %s", name, want)
+			}
+		}
+		for _, l := range strings.Split(text, "\n") {
+			if strings.Contains(l, "svc-users/install.sh") {
+				for _, other := range []string{"ap14-level1", "svc-users.sh", "desk-kit.sh"} {
+					if strings.Contains(l, other) {
+						t.Errorf("%s: the line of the install kit names %s", name, other)
+					}
+				}
+			}
 		}
 	}
 }

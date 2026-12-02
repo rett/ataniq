@@ -2,30 +2,37 @@
 # install.sh: the owner's install of the managed layout of N2 sections 3 and 4,
 # on an AI host with the release names, or on the scratch machine with the dev
 # names. It reads the layout's names from a names file (deploy/ai-host/names/),
-# never from code, and renders the layout's files from them: the units, the
-# tmpfiles.d files and the sysctl.d file.
+# never from code, and prints a plan: every step with its exact command and the
+# whole text of every file it would write. INSTALL.md is the owner's guide.
 #
 #   install.sh --self-test
+#   install.sh --dry --names FILE --phase base
+#   install.sh --dry --names FILE --phase project --number NN
+#   install.sh --dry --names FILE --phase instance --instance INST16
 #
 #   --self-test  unprivileged only (it refuses root). For both names files
-#                beside the kit, it renders every file for the sample instance
-#                and compares each with its golden copy in
-#                install-self-test/golden/, and runs the names parser on each
-#                case of install-self-test/names-bad/. It reads only the kit's
-#                own files, in place, runs nothing on the host and writes
-#                nothing.
+#                beside the kit, it renders every file of every phase for the
+#                sample instance and compares each with its golden copy in
+#                install-self-test/golden/, runs the names parser on each case
+#                of install-self-test/names-bad/, and builds the plan of each
+#                phase. It reads only the kit's own files, in place, runs
+#                nothing on the host and writes nothing.
+#   --dry        any user. Prints the plan of one phase and its SHA-256. It
+#                reads only the names file and whether the login shells it chooses from exist, and
+#                changes nothing.
 #
 # The kit never starts, stops, restarts, enables, disables, masks or reloads a
 # unit, and never runs systemctl, busctl, systemd-run, loginctl, sudo, su,
 # runuser, ssh, kill, userdel, groupdel, usermod, passwd or any executable of
-# the managed path.
+# the managed path. It prints the owner's next steps, never runs them.
 #
 # PATH is set to the system folders before the first external command. POSIX
-# sh and awk, and GNU coreutils (stat -c); Linux only. Until the arguments are
-# checked it runs no program.
+# sh and awk, and GNU coreutils (stat -c, sha256sum); Linux
+# only. Until the arguments are checked it runs no program.
 #
-# Exit status: 0 a self-test that passed; 1 a self-test that found a
-# difference; 2 refused (bad arguments, root for --self-test).
+# Exit status: 0 done (a plan printed, or a self-test that passed); 1 a
+# self-test that found a difference; 2 refused before any plan (bad arguments,
+# root for --self-test, a names file or an input that breaks its rules).
 
 # The first commands: from here on every program comes from the system folders.
 # shellcheck disable=SC2016  # the awk programs are single-quoted on purpose
@@ -56,8 +63,32 @@ BROKER_SOCK=broker.sock
 UNIT_DIR=/etc/systemd/system
 TMPFILES_DIR=/etc/tmpfiles.d
 SYSCTL_DIR=/etc/sysctl.d
-# The instance the self-test renders.
+# The login shells an account of the kit may have, in the order they are
+# chosen; /bin/false when none of the three is there.
+SHELLS='/usr/sbin/nologin /usr/bin/nologin /sbin/nologin /bin/false'
+# The tools the --run mode of a later change needs on the host.
+TOOLS='groupadd useradd install systemd-tmpfiles sysctl getent stat sha256sum'
+# The instance the self-test renders, and the project number its plan uses.
 SAMPLE_INST=0123456789abcdef
+SAMPLE_NUMBER=01
+
+# The two host rules the --run mode of a later change checks, as data in the dev deploy kit's relative form.
+# L_MARKERS is copied line for line from qualification/devlaunch/deploy-root.sh,
+# whose list is hostlayout.CheckHost's; L_DEV_RESIDUE is hostlayout.DevResidue
+# without its leading slash. A test holds both equal to their sources.
+# markers: hostlayout dev CheckHost, in its order
+L_MARKERS='
+file etc/authority-host
+file opt/authority-host
+file var/lib/authority-host
+file etc/ataniq/managed-activation.json
+file etc/ataniq/managed-activation.json.sig
+file etc/ataniq/activation-signers
+dir etc/ataniq/launcher/instances
+dir usr/lib/ataniq
+file etc/ataniq/roster-anchor
+'
+L_DEV_RESIDUE=etc/ataniq-devlaunch # hostlayout DevResidue
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -65,7 +96,10 @@ refuse() {
   exit 2
 }
 usage() {
-  printf '%s\n' "usage: $ME --self-test" >&2
+  printf '%s\n' "usage: $ME --self-test" \
+    "       $ME --dry --names FILE --phase base" \
+    "       $ME --dry --names FILE --phase project --number NN" \
+    "       $ME --dry --names FILE --phase instance --instance INST16" >&2
   exit 2
 }
 
@@ -75,14 +109,79 @@ my_uid() { id -u; }
 # --- arguments -----------------------------------------------------------------
 # Every refusal here comes before anything is read or run.
 MODE_ARG=
-for _a in "$@"; do
-  case $_a in
-    --self-test) [ -z "$MODE_ARG" ] || usage ;;
+NAMES=
+PHASE=
+NUMBER=
+INST=
+SEEN=' '
+# once FLAG refuses a flag given twice.
+once() {
+  case $SEEN in
+    *" $1 "*) usage ;;
+  esac
+  SEEN="$SEEN$1 "
+}
+# allow FLAG... refuses any flag given that is not one of FLAG...
+allow() {
+  for _f in $SEEN; do
+    case " $* " in
+      *" $_f "*) ;;
+      *) usage ;;
+    esac
+  done
+}
+# need FLAG... refuses a missing FLAG.
+need() {
+  for _f in "$@"; do
+    case $SEEN in
+      *" $_f "*) ;;
+      *) usage ;;
+    esac
+  done
+}
+while [ $# -gt 0 ]; do
+  case $1 in
+    --self-test | --dry)
+      once mode
+      MODE_ARG=$1
+      ;;
+    --names | --phase | --number | --instance)
+      once "$1"
+      [ $# -ge 2 ] || usage
+      case $1 in
+        --names) NAMES=$2 ;;
+        --phase) PHASE=$2 ;;
+        --number) NUMBER=$2 ;;
+        *) INST=$2 ;;
+      esac
+      shift
+      ;;
     *) usage ;;
   esac
-  MODE_ARG=$_a
+  shift
 done
-[ -n "$MODE_ARG" ] || usage
+case $MODE_ARG in
+  --self-test) allow mode ;;
+  --dry)
+    need --names --phase
+    case $PHASE in
+      base) allow mode --names --phase ;;
+      project) allow mode --names --phase --number && need --number ;;
+      instance) allow mode --names --phase --instance && need --instance ;;
+      *) usage ;;
+    esac
+    ;;
+  *) usage ;;
+esac
+case $NUMBER in
+  '' | [0-9][0-9]) ;;
+  *) usage ;;
+esac
+[ "$NUMBER" != 00 ] || usage
+case $INST in
+  *[!0-9a-f]*) usage ;;
+esac
+[ -z "$INST" ] || [ ${#INST} -eq 16 ] || usage
 
 # --- the names file --------------------------------------------------------------
 # The closed list of keys, in the order of the names files:
@@ -264,7 +363,6 @@ load_names() {
   esac
   _ifs=$IFS
   IFS=$NL
-  # shellcheck disable=SC2034  # a value no file of this part renders stays unread
   for _l in $_out; do
     _v=${_l#* }
     case ${_l%% *} in
@@ -311,12 +409,14 @@ load_names() {
   # The names derived from the file, never keys of it.
   STEM=${N_SLICE_PREFIX%-}
   TOP_SLICE=$STEM.slice
+  DAEMON_CGROUP=/system.slice/$N_DAEMON_UNIT
   BROKER_PATH=$N_LAUNCHER_SOCK/$BROKER_SOCK
   TMPFILES_BASE=$TMPFILES_DIR/$STEM.conf
   SYSCTL_FILE=$SYSCTL_DIR/60-$STEM-yama.conf
   LAUNCHER_CONFIG=$(dir_of "$N_LAUNCHER_DIGESTS")
   HOME_CONFIG_DIR=$(dir_of "$N_HOME_CONFIG")
   PROJECTS_DIR=$(dir_of "$N_LAUNCHER_PROJECTS")
+  EXES="$N_DAEMON_EXE $N_HOLDER_EXE $N_LAUNCHER_EXE $N_HOME_EXE $N_PROBE_EXE $N_HOOK_EXE $N_DESK_EXE"
   for _d in "$LAUNCHER_CONFIG" "$HOME_CONFIG_DIR" "$PROJECTS_DIR"; do
     if [ "$_d" = / ]; then
       ERR='names file: a file of the layout lies in the root folder'
@@ -507,6 +607,213 @@ text_for() {
   esac
 }
 
+# --- the plan --------------------------------------------------------------------
+# A plan is a list of steps. Each step is "step ID TARGET", then indented
+# lines: "  run: COMMAND" (the exact command), "  file: PATH OWNER GROUP MODE"
+# with the file's text as "  | LINE" lines, or "  check: WHAT".
+PLAN=
+p() { PLAN=$PLAN$1$NL; }
+step() { p "step $1 $2"; }
+
+# rstep ID TARGET COMMAND...: a step that runs one command.
+rstep() {
+  _id=$1 _tg=$2
+  shift 2
+  step "$_id" "$_tg"
+  p "  run: $*"
+}
+
+# fstep ID PATH OWNER GROUP MODE: a step that writes the text of ID.
+fstep() {
+  text_for "$1"
+  step "$1" "$2"
+  p "  file: $2 $3 $4 $5"
+  _rest=$T
+  while [ -n "$_rest" ]; do
+    p "  | ${_rest%%"$NL"*}"
+    _rest=${_rest#*"$NL"}
+  done
+}
+
+# cstep ID TARGET WHAT...: a step that checks the host, one check line each.
+# The --run mode of a later change makes the checks.
+cstep() {
+  step "$1" "$2"
+  shift 2
+  for _c in "$@"; do
+    p "  check: $_c"
+  done
+}
+
+# pick_shell sets SHELL_LOGIN to the first nologin that is a regular executable
+# file, or /bin/false.
+pick_shell() {
+  for SHELL_LOGIN in $SHELLS; do
+    if [ -f "$SHELL_LOGIN" ] && [ -x "$SHELL_LOGIN" ]; then
+      return 0
+    fi
+  done
+}
+
+group_step() {
+  rstep "$1" "$2" groupadd --system "$2"
+}
+
+# account_step ID NAME [GROUPS]: the one form of every account the kit makes.
+account_step() {
+  if [ -n "${3:-}" ]; then
+    rstep "$1" "$2" useradd --system --user-group --no-create-home --home-dir / --shell "$SHELL_LOGIN" --groups "$3" "$2"
+  else
+    rstep "$1" "$2" useradd --system --user-group --no-create-home --home-dir / --shell "$SHELL_LOGIN" "$2"
+  fi
+}
+
+# folder_step ID PATH OWNER GROUP MODE
+folder_step() {
+  rstep "$1" "$2" install -d -o "$3" -g "$4" -m "$5" "$2"
+}
+
+# tmpfiles_step ID FILE-STEP PATH: systemd-tmpfiles makes the folders of a file.
+tmpfiles_step() {
+  rstep "$1" "$3" systemd-tmpfiles --create "$3"
+}
+
+plan_base() {
+  if [ "$N_MODE" = release ]; then
+    cstep base.preflight host \
+      "absent: /$L_DEV_RESIDUE (the dev residue: a host set up for a dev launch)" \
+      "absent: the authority host's markers (the managed layout never goes there): $(markers 3)" \
+      "/tmp is a folder of root's with the sticky bit" \
+      "the tools are there: $TOOLS"
+  else
+    cstep base.preflight host \
+      "no production marker: $(markers 9)" \
+      "every folder on the way to a marker can be searched by others, and a dir marker read" \
+      "present: $N_LIB_DIR and $N_CONFIG_DIR (the dev deploy kit's one-time folders)" \
+      "/tmp is a folder of root's with the sticky bit" \
+      "the tools are there: $TOOLS"
+  fi
+  group_step base.group.homegate "$N_HOMEGATE_GROUP"
+  group_step base.group.launch "$N_LAUNCH_GROUP"
+  group_step base.group.desk "$N_DESK_GROUP"
+  account_step base.account.home "$N_HOME_USER"
+  account_step base.account.daemon "$N_DAEMON_USER" "$N_HOMEGATE_GROUP,$N_LAUNCH_GROUP"
+  folder_step base.folder.lib "$N_LIB_DIR" root root 0755
+  folder_step base.folder.config "$N_CONFIG_DIR" root root 0755
+  folder_step base.folder.launcher-config "$LAUNCHER_CONFIG" root root 0755
+  folder_step base.folder.instances "$N_LAUNCHER_INSTANCES" root root 0755
+  folder_step base.folder.home-config "$HOME_CONFIG_DIR" root root 0755
+  folder_step base.folder.home-root "$N_HOME_ROOT" "$N_HOME_USER" "$N_HOME_USER" 0700
+  folder_step base.folder.home-state "$N_HOME_ROOT/state" "$N_HOME_USER" "$N_HOME_USER" 0700
+  folder_step base.folder.home-records "$N_HOME_RECORDS" "$N_HOME_USER" "$N_HOME_USER" 0700
+  folder_step base.folder.daemon-state "$N_DAEMON_STATE" "$N_DAEMON_USER" "$N_DAEMON_USER" 0700
+  cstep base.traverse folders \
+    "every folder from / down to $N_LIB_DIR is root's, not group- or other-writable, not a link, and searchable by others" \
+    "the same for every folder from / down to $N_LAUNCHER_INSTANCES"
+  fstep base.file.tmpfiles "$TMPFILES_BASE" root root 0644
+  tmpfiles_step base.tmpfiles base.file.tmpfiles "$TMPFILES_BASE"
+  fstep base.file.sysctl "$SYSCTL_FILE" root root 0644
+  rstep base.sysctl "$SYSCTL_FILE" sysctl -p "$SYSCTL_FILE"
+  fstep base.unit.top-slice "$UNIT_DIR/$TOP_SLICE" root root 0644
+  fstep base.unit.home "$UNIT_DIR/$N_HOME_UNIT" root root 0644
+  fstep base.unit.launcher-socket "$UNIT_DIR/$N_LAUNCHER_SOCKET" root root 0644
+  fstep base.unit.launcher "$UNIT_DIR/$N_LAUNCHER_UNIT" root root 0644
+}
+
+# markers N prints the first N markers of L_MARKERS as absolute paths.
+markers() {
+  _ifs=$IFS
+  IFS=$NL
+  _i=0
+  _o=
+  for _l in $L_MARKERS; do
+    _i=$((_i + 1))
+    [ "$_i" -le "$1" ] || break
+    _o="$_o${_o:+, }${_l%% *} /${_l#* }"
+  done
+  IFS=$_ifs
+  printf '%s\n' "$_o"
+}
+
+plan_project() {
+  account_step project.account.holder "$N_HOLDER_PREFIX$NUMBER"
+  account_step project.account.workload "$N_WORKLOAD_PREFIX$NUMBER"
+}
+
+plan_instance() {
+  cstep instance.preflight accounts \
+    "the accounts $N_DAEMON_USER and $N_HOME_USER and the groups $N_HOMEGATE_GROUP, $N_LAUNCH_GROUP and $N_DESK_GROUP exist as phase base made them"
+  fstep instance.file.tmpfiles "$TMPFILES_INST" root root 0644
+  tmpfiles_step instance.tmpfiles instance.file.tmpfiles "$TMPFILES_INST"
+  fstep instance.unit.slice "$UNIT_DIR/$INST_SLICE" root root 0644
+  fstep instance.unit.desk-socket "$UNIT_DIR/$N_DESK_SOCKET_UNIT" root root 0644
+  fstep instance.unit.admin-socket "$UNIT_DIR/$N_ADMIN_SOCKET_UNIT" root root 0644
+  fstep instance.unit.daemon "$UNIT_DIR/$N_DAEMON_UNIT" root root 0644
+}
+
+# build_plan sets PLAN to the plan of PHASE and DIGEST to the SHA-256 of the
+# plan's bytes.
+build_plan() {
+  PLAN=
+  pick_shell
+  case $PHASE in
+    base) plan_base ;;
+    project) plan_project ;;
+    instance) plan_instance ;;
+  esac
+  DIGEST=$(printf '%s' "$PLAN" | sha256sum)
+  DIGEST=${DIGEST%% *}
+}
+
+# --- the owner's next steps --------------------------------------------------------
+# Printed after the plan, outside its digest. The kit never runs them.
+next_steps() {
+  say '== by hand, for the owner'
+  say 'The kit never runs these. Each is yours, in this order, when its time comes.'
+  case $PHASE in
+    base) next_base ;;
+    project) next_project ;;
+    instance) next_instance ;;
+  esac
+  say "- After any step that writes a unit file, reload the system manager: systemctl daemon-reload"
+  say "- Never enable or start $N_DESK_SOCKET_UNIT, $N_ADMIN_SOCKET_UNIT or $N_DAEMON_UNIT before the daemon's managed run exists (today run --managed ends in managed-not-ready): a connection to either socket starts the daemon."
+}
+
+next_base() {
+  if [ "$N_MODE" = release ]; then
+    say "- Install the trust root next, from a verified root-owned copy of the reviewed release ($N_LIB_DIR is empty until then; its seven executables, in the order of the manifest: $EXES): phase trust, a later change of this kit"
+  else
+    say "- The dev deploy kit (qualification/devlaunch/) installs the dev executables in $N_LIB_DIR and their digests; this kit does not."
+  fi
+  next_init
+  say "- Then the home: docs/home.md, Managed serving, with --config $N_HOME_CONFIG (state root $N_HOME_ROOT/state, binding folder $N_HOME_RECORDS); the home's config file and $N_MANAGED_CONFIG are yours to write."
+  say "- Then phase project once per project: $ME --dry --names FILE --phase project --number NN"
+  say "- Then phase files (the launcher's instance and projects files), a later change of this kit."
+  say "- Enable and start the launcher's socket and the home once the home is configured: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
+  say "- The desk account ($N_DESK_USER), its sshd block, its key, desk.conf and its desk map line are the desk kit's: deploy/ai-host/desk/README.md, never this kit."
+  if [ "$N_MODE" = release ]; then
+    say '- At the end of sitting S5, run the read-only checks svc-users.sh --check and desk-kit.sh --check as their READMEs say.'
+  fi
+}
+
+next_init() {
+  say "- As the account $N_DAEMON_USER, make the daemon's state: $N_LIB_DIR/$N_DAEMON_EXE init --state-dir $N_DAEMON_STATE"
+  say "- As the account $N_DAEMON_USER, read its identity: $N_LIB_DIR/$N_DAEMON_EXE identity export --state-dir $N_DAEMON_STATE (the first 16 hex digits of its authority are the instance, INST16)."
+  say "- Then phase instance: $ME --dry --names FILE --phase instance --instance INST16"
+}
+
+next_project() {
+  say "- Write the project's line in $N_LAUNCHER_PROJECTS with phase files: holder=$N_HOLDER_PREFIX$NUMBER:UID:GID workload=$N_WORKLOAD_PREFIX$NUMBER:UID:GID, the numbers getent passwd gives."
+}
+
+next_instance() {
+  say "daemon_cgroup $DAEMON_CGROUP"
+  say "- That is the daemon's control group: the home's client enroll --cgroup and the instance file's daemon-cgroup take it."
+  say "- The desk socket is $DESK_PATH, the root admin socket $ADMIN_PATH, and the instance's slice $INST_SLICE."
+  say "- Bounds of CPU and memory for the leads go in a drop-in of $INST_SLICE, as INSTALL.md says."
+  say "- When the managed run exists: systemctl enable --now $N_DESK_SOCKET_UNIT $N_ADMIN_SOCKET_UNIT, and the daemon starts at the first connection."
+}
+
 # --- the self-test -----------------------------------------------------------------
 ST_N=0
 ST_FAIL=0
@@ -589,6 +896,11 @@ self_test() {
     st_cmp "$_m" base.file.tmpfiles "$TMPFILES_BASE"
     st_cmp "$_m" instance.file.tmpfiles "$TMPFILES_INST"
     st_cmp "$_m" base.file.sysctl "$SYSCTL_FILE"
+    NUMBER=$SAMPLE_NUMBER
+    for PHASE in base project instance; do
+      build_plan
+      st_ok "plan $_m $PHASE"
+    done
   done
   st_walk "$GOLDEN" ''
   set +f
@@ -619,9 +931,24 @@ self_test() {
 
 # --- the modes ---------------------------------------------------------------------
 
+print_plan() {
+  say "$ME $MODE_ARG: the plan of phase $PHASE of the $N_MODE layout, from $NAMES"
+  printf '%s' "$PLAN"
+  say "plan sha256 $DIGEST"
+}
+
+dry_main() {
+  load_names "$NAMES" || refuse "$ERR"
+  [ -z "$INST" ] || set_instance "$INST"
+  build_plan
+  print_plan
+  next_steps
+}
+
 case $MODE_ARG in
   --self-test)
     [ "$(my_uid)" != 0 ] || refuse "--self-test runs unprivileged: run it as an ordinary user, never as root"
     self_test
     ;;
+  --dry) dry_main ;;
 esac
