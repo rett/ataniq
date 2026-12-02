@@ -27,7 +27,8 @@ var Sunset = time.Date(2027, 1, 30, 0, 0, 0, 0, time.UTC)
 
 // dev is the dev column of the table. No path of it equals a production path
 // or lies under one, and no name of it is a production name, but the three
-// executables every build shares.
+// executables every build shares and the one-use unit prefix, which
+// internal/unitid derives in every build.
 var dev = Layout{
 	LibDir:             "/usr/lib/ataniq-devlaunch",
 	ConfigDir:          "/etc/ataniq-devlaunch",
@@ -72,7 +73,7 @@ var dev = Layout{
 	LaunchGroup:   "ataniq-launch-dev",
 	DeskGroup:     "ataniq-desk-dev",
 
-	UnitPrefix:  "ataniq-dev-",
+	UnitPrefix:  "ataniq-m2-",
 	SlicePrefix: "ataniq-dev-",
 	WitnessUnit: "ataniq-dev-witness.service",
 
