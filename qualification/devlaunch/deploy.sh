@@ -27,19 +27,26 @@
 #     folders the owner made) and its own hash, which must be step 2's;
 #  4. builds REV (default HEAD) in a temporary tree from git archive: the
 #     four dev executables (make devlaunch-build), the desk and the probe
-#     (make desk-build qualification-leadsandbox-build) and the untagged hook;
+#     (make desk-build qualification-leadsandbox-build), the untagged hook and
+#     the release ataniq-seat (DEPLOY.md's static recipe: CGO_ENABLED=0,
+#     -trimpath, no tag);
 #  5. judges each executable's build information (a dev one carries exactly
-#     the dev tag, a shared one no tag) and writes the manifest;
-#  6. copies the seven executables and the manifest into the lead's stage
+#     the dev tag, a shared one no tag, the seat no tag, CGO_ENABLED=0 and
+#     -trimpath) and writes the manifest;
+#  6. copies the eight executables and the manifest into the lead's stage
 #     folder on HOST;
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
 #     the dev waiver (raising its activation_epoch by one), restarts the dev
-#     service units that were already running, and looks for the launcher's
-#     start line; deploy.sh judges its reply (the smoke check);
+#     service units that were already running (the dev seat's too), and looks
+#     for the launcher's start line; deploy.sh judges its reply (the smoke
+#     check). The seat is pinned in the launcher's digests with the others
+#     and is not in the waiver's builds;
 #  8. empties the stage, best effort;
-#  9. prints the commit, HOST, the seven hashes and what is now pinned.
-# Every start still needs the seat decision.
+#  9. prints the commit, HOST, the eight hashes and what is now pinned.
+# The kit configures nothing of the seat (no unit file, account, origin, gate
+# entry, pin, decision-guard folder or TLS front) and runs no executable it
+# installs. Every start still needs the seat decision.
 #
 # Exit status: 0 deployed and the smoke check passed; 1 something was
 # installed and a later step or the smoke check failed (smoke: DETAIL); 2
@@ -74,13 +81,15 @@ L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
 K_STAGE=.cache/ataniq-devlaunch/stage # kit
+K_SEAT_EXE=ataniq-seat # kit
+K_SEAT_UNIT=ataniq-dev-seat.service # kit
 
 ME=deploy.sh
-# The seven executables, in the order of every list and output line: the four
-# dev ones, then the three every build shares.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE"
+# The eight executables, in the order of every list and output line: the four
+# dev ones, the three every build shares, then the release seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $K_SEAT_EXE"
 DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE"
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT"
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
 HELPER_ON_HOST=$L_LIB/$K_HELPER
 MAKE_TARGETS='devlaunch-build desk-build qualification-leadsandbox-build'
 # The stage commands: fixed strings, HOST is never inside one.
@@ -114,10 +123,15 @@ place() {
     "$L_PROBE_EXE") printf 'build/%s' "$1" ;;
     "$L_HOOK_EXE") printf 'build/hook/%s' "$1" ;;
     "$L_DESK_EXE") printf 'build/desk/%s' "$1" ;;
+    "$K_SEAT_EXE") printf 'build/seat/%s' "$1" ;;
     *) printf 'build/devlaunch/%s' "$1" ;;
   esac
 }
-kind() { case " $DEV_EXES " in *" $1 "*) printf dev ;; *) printf shared ;; esac; }
+kind() {
+  case " $DEV_EXES " in *" $1 "*) printf dev; return ;; esac
+  [ "$1" != "$K_SEAT_EXE" ] || { printf seat; return; }
+  printf shared
+}
 
 # valid_host VALUE: an ssh name, [user@]name, with builtins only:
 # ^([a-z_][a-z0-9_-]{0,31}@)?[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$,
@@ -147,14 +161,25 @@ valid_rev() {
 
 # --- the judgments ------------------------------------------------------------
 
-# judge_build dev|shared: the build information of the file on standard input.
-# A tags line is a line, as grep -a splits the file, that starts with
+# judge_build dev|shared|seat: the build information of the file on standard
+# input. A line is a line as grep -a splits the file. A tags line starts with
 # "build", a tab and "-tags=". A dev executable needs at least one, and each is
-# exactly the dev tag; a shared one has none. Prints ok or bad.
+# exactly the dev tag; a shared one has none. The seat has none and is built as
+# DEPLOY.md's release recipe says: at least one line is exactly "build", a tab
+# and "CGO_ENABLED=0", no other line starts "build", a tab and "CGO_ENABLED=",
+# and at least one line is exactly "build", a tab and "-trimpath=true". Prints
+# ok or bad.
 judge_build() {
-  grep -a -- "^build$TAB-tags=" | awk -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
-    { n++; if ($0 != want) bad = 1 }
-    END { if (kind == "dev") ok = (n > 0 && !bad); else ok = (n == 0); print (ok ? "ok" : "bad") }'
+  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v cg="build${TAB}CGO_ENABLED=" -v tp="build$TAB-trimpath=true" -v kind="$1" '
+    index($0, tag) == 1 { n++; if ($0 != want) bad = 1; next }
+    index($0, cg) == 1 { if ($0 == cg "0") cgo0 = 1; else cgobad = 1; next }
+    $0 == tp { trim = 1 }
+    END {
+      if (kind == "dev") ok = (n > 0 && !bad)
+      else if (kind == "seat") ok = (n == 0 && cgo0 && !cgobad && trim)
+      else ok = (n == 0)
+      print (ok ? "ok" : "bad")
+    }'
 }
 
 # judge_preflight RC HASH REPLY: prints ok, the helper's refusal line, or
@@ -235,8 +260,9 @@ steps() {
   say "  $(cmdline cp -- "$ROOT/build/go-toolchain" "$_T/build/go-toolchain") (when it exists)"
   # shellcheck disable=SC2086
   say "  $(cmdline make -C "$_T" $MAKE_TARGETS)"
-  say "  $(cmdline mkdir -p "$_T/build/hook")"
+  say "  $(cmdline mkdir -p "$_T/build/hook" "$_T/build/seat")"
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE")"
+  say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE")"
   say "step 5: the build information of each executable, and the manifest $_T/MANIFEST (sha256sum of each, in order)"
   say "step 6: the stage"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$STAGE_CMD")"
@@ -246,7 +272,7 @@ steps() {
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" sudo -n "$HELPER_ON_HOST" install)"
   say "step 8: the stage's clean-up, best effort"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$CLEAN_CMD")"
-  say "step 9: the summary: the commit, HOST, the seven hashes and what is now pinned"
+  say "step 9: the summary: the commit, HOST, the eight hashes and what is now pinned"
 }
 
 # --- the self-test ------------------------------------------------------------
@@ -266,7 +292,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 self_test() {
   say 'names:'
   for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE \
-    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE; do
+    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE K_SEAT_EXE K_SEAT_UNIT; do
     eval "say \"  $_v=\$$_v\""
   done
   say 'executables, in order, and where the build puts them:'
@@ -283,6 +309,13 @@ self_test() {
   st_case "$(printf 'build\t-tags=%s,ataniq_canary\n' "$K_DEV_TAG" | judge_build dev)" bad 'a dev file with a paired tag'
   st_case "$(printf 'build\t-tags=%s\n' "$K_DEV_TAG" | judge_build shared)" bad 'a shared file with a tag'
   st_case "$(printf 'build\t-trimpath=true\n' | judge_build shared)" ok 'a shared file with no tag'
+  st_case "$(printf 'x\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' | judge_build seat)" ok 'a static untagged trimpath seat'
+  st_case "$(printf 'build\t-trimpath=true\n' | judge_build seat)" bad 'a seat without CGO_ENABLED=0'
+  st_case "$(printf 'build\tCGO_ENABLED=0\nbuild\tCGO_ENABLED=1\nbuild\t-trimpath=true\n' | judge_build seat)" bad 'a seat with CGO_ENABLED=1 beside CGO_ENABLED=0'
+  st_case "$(printf 'build\tCGO_ENABLED=1\nbuild\t-trimpath=true\n' | judge_build seat)" bad 'a seat with only CGO_ENABLED=1'
+  st_case "$(printf 'build\t-tags=%s\nbuild\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' "$K_DEV_TAG" | judge_build seat)" bad 'a tagged seat'
+  st_case "$(printf 'build\tCGO_ENABLED=0\n' | judge_build seat)" bad 'a seat without -trimpath'
+  st_case "$(printf 'build\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' | judge_build shared)" ok 'a static trimpath file judged as shared'
 
   # HOST.
   _long=$(printf '%0254d' 0 | tr 0 a)
@@ -314,7 +347,7 @@ self_test() {
     _hs="$_hs $_x" _inst="$_inst${NL}installed $_n $_x"
   done
   _head="helper-sha256 $_s${NL}check: ok$_inst${NL}pin digests written"
-  _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted"
+  _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
   _tail="startline $L_LAUNCHER_UNIT ok${NL}install: ok"
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}$_tail")" 'ok written' 'an install with pin waiver written'
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver absent${NL}$_units${NL}$_tail")" 'ok absent' 'an install with pin waiver absent'
@@ -326,6 +359,14 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an active unit left inactive'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}install: ok")
   st_case "${_r%%:*}" smoke 'a missing start line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $K_SEAT_EXE ")")
+  st_case "${_r%%:*}" smoke 'an install reply without the seat installed line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^unit $K_SEAT_UNIT ")")
+  st_case "${_r%%:*}" smoke 'an install reply without the seat unit line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT active failed restarted/")")
+  st_case "${_r%%:*}" smoke 'an active seat unit left inactive'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT inactive inactive not-installed/")")
+  st_case "$_r" 'ok written' 'a seat unit that is not installed'
 
   say "self-test: ok, $ST_N cases"
 }
@@ -361,8 +402,9 @@ run() {
   fi
   # shellcheck disable=SC2086
   make -C "$TMPTREE" $MAKE_TARGETS >&2 || refuse build "make $MAKE_TARGETS failed"
-  mkdir -p -- "$TMPTREE/build/hook" || refuse build 'cannot make the hook folder'
+  mkdir -p -- "$TMPTREE/build/hook" "$TMPTREE/build/seat" || refuse build 'cannot make the hook and seat folders'
   (cd "$TMPTREE" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE") >&2 || refuse build 'the hook did not build'
+  (cd "$TMPTREE" && CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE") >&2 || refuse build 'the seat did not build'
 
   say "step 5: the build information of each executable, and the manifest"
   MAN='' HASHES='' FILES=''

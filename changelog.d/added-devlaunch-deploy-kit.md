@@ -6,5 +6,7 @@
   the dev service units already running. After a deploy it pins the installed
   hashes in the dev launcher's digests and in the dev waiver's `builds`,
   through the dev build's `ataniqd activation set-builds`, raising the
-  waiver's epoch by one. The layout table names the service units of the
-  daemon, the home and the launcher.
+  waiver's epoch by one. The kit also installs the release `ataniq-seat` for
+  the dev seat, pins it in the launcher's digests, and restarts the dev seat's
+  unit only when it is running. The layout table names the service units of
+  the daemon, the home and the launcher.
