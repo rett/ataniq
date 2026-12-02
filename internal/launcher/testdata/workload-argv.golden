@@ -1,0 +1,6 @@
+@PROBE@
+--managed-start
+--hook-dir
+@HOOKDIR@
+--inputs
+@SANDBOX_INPUTS@/@ROLE@.json
