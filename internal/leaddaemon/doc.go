@@ -355,6 +355,19 @@
 // failure closes the launch and zeroes its secret; a restarted daemon stops
 // every managed launch it finds open, refusing its role a start till then.
 //
+// The root admin socket is off unless the admin service is made, and it is
+// made only with the control journal open, a desk (an entry of the desk map,
+// the desk socket taken, DeskOff empty) and the seat's trust source (a
+// seat_gate member, no roster anchor and its absence readable, a canonical
+// origin, a gate identity that loads or is made, a key list that opens, and in
+// the dev build no production key), with the control cards made; the socket
+// only when it is named and taken. Seat pins that cannot be read leave the gate
+// off and the admin service on. Without the service, root's break-glass, pair,
+// desk unlock and desk brake-off and the dev start request end at the client
+// (exit 20); a locked desk then waits for the seat's unlock card. This set is
+// wider than N6 S8's (an absent or failing descriptor) and fails closed;
+// managed-control-ops decides whether to narrow it.
+//
 // # What it does not prove
 //
 // The same-user check of the socket is the protocol's: the peer's UID from

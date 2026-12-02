@@ -947,6 +947,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		}
 	}
 
+	// The admin socket's off conditions, wider than N6 S8's, are written
+	// down in doc.go ("The root admin socket is off").
 	switch {
 	case m.admin == nil:
 		m.logf("admin: off: no admin service (it needs a desk and the seat's trust source)")
