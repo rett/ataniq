@@ -46,12 +46,12 @@ const (
 // devLaunchKitWho is the table of the steps: the ids in order and who types
 // each.
 var devLaunchKitWho = [][2]string{
-	{"one-time", "root, owner"}, {"deploy", "lead"}, {"base", "root, owner"}, {"daemon-init", "root, owner"},
-	{"daemon-export", "root, owner"}, {"instance", "root, owner"}, {"write-home", "lead"}, {"home-config", "root, owner"},
-	{"home-init", "root, owner"}, {"witness", "owner"}, {"write-witness", "lead"}, {"home-config-full", "root, owner"},
-	{"client-enroll", "root, owner"}, {"project", "root, owner"}, {"project-enroll", "root, owner"}, {"home-pins", "root, owner"},
-	{"production-pins", "root, owner"}, {"write-full", "lead"}, {"files", "root, owner"}, {"managed-config", "root, lead"},
-	{"seat-desk", "root, owner"}, {"waiver", "root, owner"}, {"enable", "root, owner"}, {"check", "root, owner"},
+	{"one-time", "root, owner"}, {"deploy", "lead"}, {"base", "root, lead"}, {"daemon-init", "root, lead"},
+	{"daemon-export", "root, lead"}, {"instance", "root, lead"}, {"write-home", "lead"}, {"home-config", "root, lead"},
+	{"home-init", "root, lead"}, {"witness", "owner"}, {"write-witness", "lead"}, {"home-config-full", "root, lead"},
+	{"client-enroll", "root, lead"}, {"project", "root, lead"}, {"project-enroll", "root, lead"}, {"home-pins", "root, lead"},
+	{"production-pins", "root, owner"}, {"write-full", "lead"}, {"files", "root, lead"}, {"managed-config", "root, lead"},
+	{"seat-desk", "root, lead"}, {"waiver", "root, owner"}, {"enable", "root, lead"}, {"check", "root, lead"},
 	{"not-yet", "rule"}, {"pair", "root, owner"},
 }
 
@@ -1487,12 +1487,11 @@ func devLaunchKitPrintsSteps(t *testing.T) {
 			if (s[0] == "waiver" || s[0] == "production-pins" || s[0] == "pair") && s[1] != "root, owner" {
 				t.Errorf("%s: step %s is typed by %q, want root, owner", what, s[0], s[1])
 			}
-			if s[1] == "root, lead" && s[0] != "managed-config" {
-				t.Errorf("%s: step %s is root, lead", what, s[0])
-			}
 		}
-		if count["root, lead"] != 1 {
-			t.Errorf("%s has %d root, lead steps, want only managed-config", what, count["root, lead"])
+		// The owner's rulings: the steps that stay the owner's are these four root steps
+		// and the witness's keys; every other root step is the lead's on the scratch machine.
+		if count["root, owner"] != 4 || count["owner"] != 1 || count["root, lead"] != 16 {
+			t.Errorf("%s: %d root, owner, %d owner and %d root, lead steps, want 4, 1 and 16", what, count["root, owner"], count["owner"], count["root, lead"])
 		}
 		// No step but not-yet names a start or the unit and socket units the daemon's run needs.
 		for _, line := range strings.Split(text, "\n") {

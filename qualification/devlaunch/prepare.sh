@@ -68,28 +68,28 @@ file etc/ataniq/roster-anchor
 K_WHO='
 one-time root, owner
 deploy lead
-base root, owner
-daemon-init root, owner
-daemon-export root, owner
-instance root, owner
+base root, lead
+daemon-init root, lead
+daemon-export root, lead
+instance root, lead
 write-home lead
-home-config root, owner
-home-init root, owner
+home-config root, lead
+home-init root, lead
 witness owner
 write-witness lead
-home-config-full root, owner
-client-enroll root, owner
-project root, owner
-project-enroll root, owner
-home-pins root, owner
+home-config-full root, lead
+client-enroll root, lead
+project root, lead
+project-enroll root, lead
+home-pins root, lead
 production-pins root, owner
 write-full lead
-files root, owner
+files root, lead
 managed-config root, lead
-seat-desk root, owner
+seat-desk root, lead
 waiver root, owner
-enable root, owner
-check root, owner
+enable root, lead
+check root, lead
 not-yet rule
 pair root, owner
 '

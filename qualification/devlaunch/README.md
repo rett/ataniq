@@ -347,37 +347,38 @@ whose parent is not an existing folder.
 ### The steps
 
 The steps print as `step ID (WHO): TEXT`. By the owner's rulings, the waiver,
-the production pins file, seat pairing and teardown are the owner's.
-`install.sh`'s own instruction line still reserves its phases to the owner's
-hand, and the steps the rulings do not name stay his until he answers for them.
-Only `managed-config` is a root step the lead types.
+the production pins file, seat pairing and teardown are the owner's, and so are
+the dev witness's keys. On the scratch machine the lead types every other root step of the
+bring-up (`root, lead`), each logged to the drafts, among them the phases of
+`install.sh`: the owner's ruling gives them to the lead there, and the install
+kit's own instruction line is not changed by this kit.
 
 | Step | Who | Text names |
 |---|---|---|
 | `one-time` | root, owner | the deploy kit's one-time steps, above |
 | `deploy` | lead | `deploy.sh --run HOST` |
-| `base` | root, owner | the install kit's `--phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
-| `daemon-init` | root, owner | `init` as the daemon account |
-| `daemon-export` | root, owner | `identity export`, saved as `EXPORT` and as the home's copy |
-| `instance` | root, owner | `--phase instance --instance INST16`, `--confirm`, `systemctl daemon-reload` |
+| `base` | root, lead | the install kit's `--phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
+| `daemon-init` | root, lead | `init` as the daemon account |
+| `daemon-export` | root, lead | `identity export`, saved as `EXPORT` and as the home's copy |
+| `instance` | root, lead | `--phase instance --instance INST16`, `--confirm`, `systemctl daemon-reload` |
 | `write-home` | lead | `prepare.sh --write OUT --inputs INPUTS` |
-| `home-config` | root, owner | `home-config.json` installed at the home's configuration path |
-| `home-init` | root, owner | `identity-init`, then `pins`, as the home account |
+| `home-config` | root, lead | `home-config.json` installed at the home's configuration path |
+| `home-init` | root, lead | `identity-init`, then `pins`, as the home account |
 | `witness` | owner | the dev witness's slot, epoch, public key, TLS pin and certificate |
 | `write-witness` | lead | `--write` again with the witness inputs |
-| `home-config-full` | root, owner | the full configuration installed, then `check` |
-| `client-enroll` | root, owner | `client enroll` with the daemon's pin, uid and cgroup |
-| `project` | root, owner | `--phase project --number NN`, once per project |
-| `project-enroll` | root, owner | `project seed`, `confirm` and `open`, once per project, and the slot-reclaim acknowledgement |
-| `home-pins` | root, owner | `pins`, saved as `PINS` |
+| `home-config-full` | root, lead | the full configuration installed, then `check` |
+| `client-enroll` | root, lead | `client enroll` with the daemon's pin, uid and cgroup |
+| `project` | root, lead | `--phase project --number NN`, once per project |
+| `project-enroll` | root, lead | `project seed`, `confirm` and `open`, once per project, and the slot-reclaim acknowledgement |
+| `home-pins` | root, lead | `pins`, saved as `PINS` |
 | `production-pins` | root, owner | the production pins file, at least one line: the owner's act |
 | `write-full` | lead | `--write` with the export and the pins |
-| `files` | root, owner | the instance and projects files into a root-only folder, their hashes compared, `--phase files` |
+| `files` | root, lead | the instance and projects files into a root-only folder, their hashes compared, `--phase files` |
 | `managed-config` | root, lead | `managed.json` installed |
-| `seat-desk` | root, owner | `seat-pins`, `desks` and `desk.conf` installed |
+| `seat-desk` | root, lead | `seat-pins`, `desks` and `desk.conf` installed |
 | `waiver` | root, owner | the draft read, changed only by the owner, installed by him |
-| `enable` | root, owner | the launcher's socket and the home's unit |
-| `check` | root, owner | `activation check` and `activation show`, the two lines compared |
+| `enable` | root, lead | the launcher's socket and the home's unit |
+| `check` | root, lead | `activation check` and `activation show`, the two lines compared |
 | `not-yet` | rule | the daemon's unit and its two sockets stay disabled until the managed run exists |
 | `pair` | root, owner | seat pairing through the root admin socket: the owner's act |
 
