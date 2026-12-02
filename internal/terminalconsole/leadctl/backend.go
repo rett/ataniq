@@ -265,6 +265,30 @@ type Listing struct {
 	// LeftOut counts the rows the backend did not return. The view adds the
 	// rows it drops itself, and shows a fixed line when the sum is not zero.
 	LeftOut int
+	// DevBand is the daemon's dev launch band, nil unless the daemon is in
+	// the dev launch mode. While the last listing had one, every row carries
+	// a DEV badge.
+	DevBand *DevBand
+}
+
+// DevBand is what the console shows of a daemon in the dev launch mode: the
+// waiver's eight words and when it ends. It is the console's own value; the
+// parent fills it from the daemon's member, and the view checks the words
+// itself before it draws any of them.
+type DevBand struct {
+	// Words are the waiver's eight words, one space apart.
+	Words string
+	// NotAfter is when the waiver ends.
+	NotAfter time.Time
+}
+
+// clone returns a copy of b; nil gives nil.
+func (b *DevBand) clone() *DevBand {
+	if b == nil {
+		return nil
+	}
+	c := *b
+	return &c
 }
 
 // Colors are the colours the view draws with. The parent fills them from its
@@ -326,6 +350,9 @@ type AttachRequest struct {
 	Writer     bool
 	Folder     string
 	TicketFile string
+	// DevBand is the view's dev launch band when the ticket was done, a copy,
+	// so that the attach console shows it too; nil without one.
+	DevBand *DevBand
 }
 
 // Action is what Update returns. Attach is set for the Attach kind.

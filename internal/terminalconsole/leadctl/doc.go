@@ -76,6 +76,18 @@
 // terminal would act on reaches a cell. The reason codes and outcomes of
 // receipts are looked up in tables of fixed texts.
 //
+// # The dev launch badge
+//
+// A listing of a daemon in the dev launch mode carries its band
+// (Listing.DevBand). While the last listing had one, every row of the table
+// starts with a DEV badge in the warning colour, the columns move right to
+// make room for it, and the head line says DEV and the first two of the
+// waiver's eight words, which the view checks against the waiver's rule
+// itself ("words unreadable" otherwise). A list error keeps the badge with
+// the rows it keeps; a listing without a band drops it. An attach made under
+// a band carries a copy of it (AttachRequest.DevBand), so that the attach
+// console shows it too.
+//
 // This package imports nothing of this repository. It starts no program,
 // opens no file and no socket.
 package leadctl
