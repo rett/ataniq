@@ -140,9 +140,21 @@ func (s *Store) inspectStage(ctx context.Context, raw, last []byte, head assignm
 // AppendAndAdvance prepares and authenticates the event before writing. The
 // caller may publish the result only after success. An uncertain write or CAS
 // disables the handle. Close it and start again to inspect the durable state.
-func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*AdvanceReceipt, error) {
+//
+// A call that learns the slot is retired, in its read before anything is
+// staged or in the settlement of its advance, answers Retired and fences the
+// store, as WitnessView does: every later bind answers WitnessFenced, and the
+// caller closes the store (N1 section 2.4).
+func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (rec *AdvanceReceipt, err error) {
 	s.lock()
 	defer s.unlock()
+	// Registered after the unlock, so it runs before it, under the store lock
+	// this call holds: latchRetired takes that lock itself and would deadlock.
+	defer func() {
+		if isReason(err, Retired) {
+			s.latchRetiredLocked()
+		}
+	}()
 	if s.stopped || s.files == nil {
 		return nil, refuse(Closed, nil)
 	}
@@ -297,9 +309,15 @@ type pendingAdvance struct {
 // receipt if it had committed, and commits now if it had not. A refusal leaves
 // the store as it was: still stopped, the stage still on disk for the next
 // process to resume. It applies only to an advance whose record was appended.
-func (s *Store) RetryAdvance(ctx context.Context) (*AdvanceReceipt, error) {
+// A retirement the settlement finds fences the store, as in AppendAndAdvance.
+func (s *Store) RetryAdvance(ctx context.Context) (rec *AdvanceReceipt, err error) {
 	s.lock()
 	defer s.unlock()
+	defer func() {
+		if isReason(err, Retired) {
+			s.latchRetiredLocked()
+		}
+	}()
 	if s.files == nil {
 		return nil, refuse(Closed, nil)
 	}
