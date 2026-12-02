@@ -1,4 +1,6 @@
-// Command ataniq-home serves witness polls and provisions the home ledger.
+// Command ataniq-home serves witness polls and provisions the home ledger. A
+// build with the dev launch tag checks its host and its own place before
+// anything else and refuses a production host.
 package main
 
 import (
@@ -22,7 +24,19 @@ const usage = `usage: ataniq-home identity-init|pins|check|status|retire --confi
        ataniq-home activation show --config FILE`
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
+	os.Exit(entry("/", os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
+}
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build), then the command. main is its only caller, and the
+// dev checks are composed only here, so every test that calls run or runEnv
+// runs the command without them. hostRoot is the root of the host's files, "/"
+// for main.
+func entry(hostRoot string, args []string, out, diag io.Writer, uid int) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	return run(args, out, diag, uid)
 }
 
 type command struct {
