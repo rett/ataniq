@@ -1,22 +1,29 @@
 package leaddaemon
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/assignment/wire"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
+	"ataniq/internal/homegate/frame"
 	"ataniq/internal/instanceid"
+	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/launcher/client"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/peercred"
@@ -285,4 +292,103 @@ func (r *mrRig) homeConfig() homeclient.Config {
 		Peers:   &peercred.Fake{Cred: peercred.Cred{UID: 4242}},
 		Clock:   mrClock{ns: 1_000_000_000_000},
 	}
+}
+
+// mrBroker is a fake root launcher behind net.Pipe: it answers the
+// consumed-name question from its set and refuses every other request with
+// unavailable, and counts the requests by kind. down makes every dial fail.
+type mrBroker struct {
+	mu       sync.Mutex
+	consumed map[string]bool
+	down     bool
+	kinds    map[byte]int
+	asked    []string
+}
+
+func newMRBroker() *mrBroker {
+	return &mrBroker{consumed: map[string]bool{}, kinds: map[byte]int{}}
+}
+
+func (b *mrBroker) setDown(down bool) {
+	b.mu.Lock()
+	b.down = down
+	b.mu.Unlock()
+}
+
+func (b *mrBroker) consume(names ...string) {
+	b.mu.Lock()
+	for _, n := range names {
+		b.consumed[n] = true
+	}
+	b.mu.Unlock()
+}
+
+var errMRBrokerDown = errors.New("the fake launcher is down")
+
+func (b *mrBroker) dial(context.Context) (net.Conn, error) {
+	b.mu.Lock()
+	down := b.down
+	b.mu.Unlock()
+	if down {
+		return nil, errMRBrokerDown
+	}
+	c, s := net.Pipe()
+	go b.serve(s)
+	return c, nil
+}
+
+func (b *mrBroker) serve(s net.Conn) {
+	defer s.Close()
+	f, err := brokerwire.ReadFrame(s, 5*time.Second, 5*time.Second)
+	if err != nil {
+		return
+	}
+	b.mu.Lock()
+	b.kinds[f.Kind]++
+	b.mu.Unlock()
+	req, err := brokerwire.DecodeRequest(f.Kind, f.Body)
+	if err != nil {
+		return
+	}
+	seq := frame.Counter(req.RequestSeq())
+	if cr, ok := req.(*brokerwire.ConsumedRequest); ok {
+		b.mu.Lock()
+		b.asked = append(b.asked, cr.Name)
+		consumed := b.consumed[cr.Name]
+		b.mu.Unlock()
+		brokerwire.WriteOK(s, brokerwire.OK{Seq: seq, Consumed: &brokerwire.ConsumedBody{Consumed: consumed, Sent: consumed}})
+		return
+	}
+	brokerwire.WriteRefused(s, brokerwire.Refused{Seq: seq, Code: brokerwire.CodeUnavailable})
+}
+
+// counts are the requests by kind, and the names asked.
+func (b *mrBroker) counts() (map[byte]int, []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	kinds := map[byte]int{}
+	for k, n := range b.kinds {
+		kinds[k] = n
+	}
+	return kinds, append([]string(nil), b.asked...)
+}
+
+// starts is how many start-holder and start-workload requests reached it.
+func (b *mrBroker) starts() int {
+	kinds, _ := b.counts()
+	return kinds[brokerwire.KindStartHolder] + kinds[brokerwire.KindStartWorkload]
+}
+
+// mrPeers is the peer reader of the launcher's socket: root, as the client
+// demands.
+func mrPeers() *peercred.Fake { return &peercred.Fake{Cred: peercred.Cred{UID: 0}} }
+
+// client is the real launcher client over the fake.
+func (b *mrBroker) client(t *testing.T) *client.Client {
+	t.Helper()
+	c, err := client.New(client.Config{Dial: b.dial, Peers: mrPeers(), Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
