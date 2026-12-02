@@ -438,3 +438,47 @@ instance, home, witness, phase, scope and epoch at each `bind-launch`.
 **Deactivation.** Root removes the record and its signature. The home answers
 `activation-off` at the next `bind-launch` and issues nothing more; lookups
 and snapshots go on, and running leads keep running and can be stopped.
+
+### In a dev launch build
+
+The dev launch build of the home (`ataniq-home-devlaunch`, from `make
+devlaunch-build`) is for the scratch machine only. At every invocation it writes
+the dev mark line on standard error, so that standard output keeps what `pins`,
+`status` and `activation show` print, and then checks its host and its own
+place before it reads its configuration. It exits 1 with one more line, a fixed
+code and marker, when:
+- its executable is not `ataniq-home-devlaunch` in
+  `/usr/lib/ataniq-devlaunch/`, or its path cannot be read: `help` and
+  `--help` are refused outside that folder too; or
+- the host shows a production marker: the authority host's three folders, the
+  production activation record, its signature or its signers file, any entry of
+  the production launcher's instances folder, any entry of the production
+  executables folder, the production roster anchor, or the executable itself
+  under that folder. A marker folder it cannot read counts as present.
+
+`serve --managed` also refuses, before it opens any listener or calls the
+witness, when the production pins file, `/etc/ataniq-devlaunch/production-pins`,
+is absent, holds no pin or holds a malformed line, or when it lists the home's
+key, the witness key the binding pins or the daemon's key. The file lists one
+OpenSSH fingerprint per line (`SHA256:` and 43 characters, the form `ssh-keygen
+-l` prints, and the form `pins` prints as `home_key_id=`); blank lines and lines
+that start with `#` are skipped. The project steps (`project seed`, `confirm`
+and `open`) and `client enroll` do not run this check. The home reads the file
+as it is: its owner, its mode and its hash against the waiver's
+`production_pins_sha256` are checked by the activation reader at each
+`bind-launch`.
+
+A release build of the home has none of these checks and starts as before.
+
+The activation record of this build is the dev waiver,
+`/etc/ataniq-devlaunch/waiver.json`, read through the same reader as the
+release record, and every launch record the home writes names the waiver's
+digest in `activation_digest`. The digest is in the waiver's own namespace, so
+it can never equal a production record's. `activation show` prints exactly the
+line `ataniqd activation check` prints in the same build, so the owner compares
+two identical lines.
+
+After the build's compiled sunset the home keeps answering lookups and
+snapshots, so that stops can settle, but every `bind-launch` is refused with
+`activation-off` and nothing is written. Its gate socket is
+`/run/ataniq-devlaunch-home/gate.sock`.

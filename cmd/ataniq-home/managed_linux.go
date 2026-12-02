@@ -67,6 +67,12 @@ type managedEnv struct {
 	listenGate func(path string) (homegate.Listener, error)
 	// serveGate serves the gate until ctx ends and every connection ended.
 	serveGate func(ctx context.Context, srv *homegate.Server, l homegate.Listener) error
+	// checkKeys refuses serve --managed when a key the home signs or trusts
+	// with is a production key: it is given the OpenSSH fingerprints of the
+	// home's key, the witness key the binding pins and the daemon's key, in
+	// that order. nil means no check. Only entry sets it, to devKeyCheck, which
+	// is nil in every build without the dev launch tag.
+	checkKeys func(keyIDs []string) error
 }
 
 // holdRetry is how often a project step retries an advance under the
