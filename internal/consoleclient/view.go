@@ -1,6 +1,10 @@
 package consoleclient
 
-import "time"
+import (
+	"time"
+
+	"ataniq/internal/clientapi"
+)
 
 // The bounds of a view. A value over a bound is cut or left out, and the view
 // says so; it is never an error.
@@ -100,6 +104,12 @@ type View struct {
 	// a lead or coordinator without a project, and a second supervisor or a
 	// second lead of one project.
 	LeftOut int
+	// DevBand is the daemon's dev launch member, a copy, from the status
+	// result or else from the hello: nil unless the daemon sent it. The
+	// console shows it whenever it is set. A malformed member gives no view
+	// at all (the client refuses the call). A managed view has none. (The
+	// field is not named after the wire's type: only the daemon sets that.)
+	DevBand *clientapi.DevLaunch
 }
 
 // Daemon is the daemon block of a view.
