@@ -72,6 +72,9 @@ type releaseContext struct {
 	// JudgedServed returns once an authenticated status answer carrying the
 	// phase judged was written in full, or with ctx's error.
 	JudgedServed func(context.Context) error
+	// Load reads the installed activation record again, through the managed
+	// mode's own seam; nil is activation.Load.
+	Load func() activation.State
 }
 
 // managedServer is what the holder uses of the attach and control service.
@@ -171,7 +174,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if hostRoot == "" {
 		hostRoot = "/"
 	}
-	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed})
+	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed,
+		Load: d.managed.activation})
 	if nilRelease(rel) {
 		return notReady(rec).say(out)
 	}
