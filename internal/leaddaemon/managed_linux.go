@@ -189,6 +189,9 @@ type DeskServer interface {
 	Map() clientapi.DeskMap
 	Serve(ctx context.Context) error
 	Close() error
+	// End ends one live connection, a control connection with its view
+	// streams or a view stream, and reports whether it was live.
+	End(id clientapi.ConnID) bool
 }
 
 var _ DeskServer = (*clientapi.DeskListener)(nil)
@@ -988,15 +991,24 @@ func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
 	return j, err
 }
 
-// endConn is the desk's EndConn. A view stream's relay is ended; the desk
-// listener has no way to end one control connection, so a locked principal's
-// control connection stays open with its window closed and every request
-// refused, and the line says so.
+// endConn is the desk's EndConn: a lock ends every connection of the
+// principal, its control connection and its view streams (N4 2.3). A view
+// stream's relay is ended; any other connection is ended through the desk
+// listener, which ends a control connection's view streams with it. The
+// desk's OnClose then finds nothing to do: the lock already took the
+// connection off the principal's record.
 func (m *managedDaemon) endConn(p deskcontrol.Principal, id deskcontrol.ConnID) {
 	if m.relay != nil && m.relay.End(id) {
 		return
 	}
-	m.logf("desk: %s's connection %s is to end; it stays open with no window and every request refused", SafeText(p.ClientID), id.Short())
+	if m.deskSrv == nil {
+		return
+	}
+	if m.deskSrv.End(id) {
+		m.logf("desk: %s's connection %s ended (desk locked)", SafeText(p.ClientID), id.Short())
+	} else {
+		m.logf("desk: %s's connection %s was not live", SafeText(p.ClientID), id.Short())
+	}
 }
 
 // cardEvent logs a card that was raised or ended.

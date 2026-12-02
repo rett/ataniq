@@ -633,6 +633,49 @@ func TestManagedStartup(t *testing.T) {
 		}
 	})
 
+	t.Run("DeskLockEndsTheControlConnection", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("alpha")
+		x := newMRRun(t, r)
+		m := x.start()
+		owner := clientapi.Principal{Issuer: r.id.Authority, ClientID: "desk:owner"}
+		c, br, answer := x.openStream(owner, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
+		if strings.Contains(answer, `"error"`) {
+			t.Fatalf("control open: %s", answer)
+		}
+		var hello clientapi.ManagedHelloResult
+		if resp := mrAsk(t, c, br, "", clientapi.OpHello); !resp.OK || json.Unmarshal(resp.Result, &hello) != nil {
+			t.Fatalf("hello: %+v", resp)
+		}
+		target := ""
+		for tg, ops := range hello.Capabilities {
+			if slices.Contains(ops, clientapi.OpDirectoryList) {
+				target = tg
+			}
+		}
+		if target == "" {
+			t.Fatalf("the desk offers no directory: %+v", hello.Capabilities)
+		}
+		st := m.desk.State(owner)
+		if !st.HasConn {
+			t.Fatal("the desk did not take the control connection")
+		}
+		if err := m.desk.LockFromSeat(owner); err != nil {
+			t.Fatalf("LockFromSeat: %v", err)
+		}
+		// The old control stream answers nothing more: the write fails or
+		// the read ends, within the stream's deadline.
+		req := `{"protocol":"ataniq.client/2","request_id":"r","target":` + strconv.Quote(target) + `,"op":"` + clientapi.OpDirectoryList + `"}` + "\n"
+		if _, err := c.Write([]byte(req)); err == nil {
+			if line, err := br.ReadString('\n'); err == nil {
+				t.Fatalf("the locked desk's control stream answered %s", line)
+			}
+		}
+		if want := "connection " + st.Conn.Short() + " ended (desk locked)"; !strings.Contains(x.log.String(), want) {
+			t.Fatalf("log has no %q:\n%s", want, x.log)
+		}
+	})
+
 	t.Run("ShutdownInOrder", func(t *testing.T) {
 		r := newMRRig(t)
 		x := newMRRun(t, r)

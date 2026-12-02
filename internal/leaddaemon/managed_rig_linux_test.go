@@ -730,6 +730,8 @@ func (d *mrDeskServer) Serve(ctx context.Context) error {
 	return nil
 }
 
+func (d *mrDeskServer) End(id clientapi.ConnID) bool { return d.srv.End(id) }
+
 func (d *mrDeskServer) Close() error {
 	d.mu.Lock()
 	d.closed++

@@ -144,7 +144,8 @@ func (d runDesk) Serve(ctx context.Context) error {
 	<-ctx.Done()
 	return nil
 }
-func (d runDesk) Close() error { return nil }
+func (d runDesk) Close() error              { return nil }
+func (d runDesk) End(clientapi.ConnID) bool { return false }
 
 // runListener is the admin socket's fake.
 type runListener struct {
