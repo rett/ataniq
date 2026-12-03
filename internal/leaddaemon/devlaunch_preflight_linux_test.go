@@ -457,6 +457,36 @@ func TestDevPasswdMappingChanges(t *testing.T) {
 	}
 }
 
+// A line longer than the scanner's 64 KiB buffer refuses the start, a comment
+// too: the scan fails before the parser can skip it. A long line under the
+// buffer is read.
+func TestDevPasswdLineLimit(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := managedprovision.Rule{Root: trustedRoot(t), Owner: uint32(os.Geteuid())}
+	dir := filepath.Join(rule.Root, "etc")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	row := fmt.Sprintf("%s:x:%d:42::/:/bin/false\n", current.Username, rule.Owner)
+	for _, c := range []struct {
+		name    string
+		comment int
+		refused bool
+	}{{"short comment", 100, false}, {"comment under the buffer", 60 << 10, false}, {"comment over the buffer", 70 << 10, true}} {
+		data := row + "#" + strings.Repeat("x", c.comment) + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "passwd"), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+		id, err := devPasswdID(rule, current.Username)
+		if c.refused != (err != nil) || (err == nil && id != rule.Owner) {
+			t.Errorf("%s: got UID %d, error %v; refused want %t", c.name, id, err, c.refused)
+		}
+	}
+}
+
 // The preflight reads the account database through devPasswdRule, not through
 // the process's cached user lookup: the real devAccountID runs here over a
 // temporary root whose passwd maps the daemon's account to another uid than
