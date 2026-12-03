@@ -70,6 +70,10 @@ func (d *DeskListener) resolve(_ context.Context, c net.Conn) (Principal, error)
 	if !ok {
 		return Principal{}, errors.New("clientapi: the connection was not admitted as a desk")
 	}
+	e, mapped := d.dm.Lookup(dc.entry.UID)
+	if _, service := d.service[dc.entry.UID]; service || !mapped || e != dc.entry || e.UID == 0 {
+		return Principal{}, errors.New("clientapi: the desk proof does not match the principal map")
+	}
 	return Principal{Issuer: d.authority, ClientID: dc.entry.ClientID()}, nil
 }
 
