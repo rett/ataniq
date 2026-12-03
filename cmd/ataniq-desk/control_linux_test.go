@@ -46,6 +46,7 @@ type controlFixture struct {
 	refuseLists      int
 	refuseOp         string
 	directoryVersion int
+	directoryOps     []string // overrides the directory offer when set
 	requests         []clientapi.Request
 	epoch            uint64
 	pending          string
@@ -226,6 +227,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
 		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
+		if f.directoryOps != nil {
+			caps[dir] = f.directoryOps
+		}
 		for _, o := range f.others {
 			caps[o.Target] = []string{} // listed, nothing offered
 			if f.othersOffer {

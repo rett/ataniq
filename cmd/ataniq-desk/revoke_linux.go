@@ -13,8 +13,8 @@ func revocation(op string) bool {
 }
 
 func (s deskState) operationTarget(op string) string {
-	if t := s.row().Target; t != "" || !revocation(op) {
-		return t
+	if !revocation(op) {
+		return s.row().Target
 	}
 	// Directory() has checked that hello names at most one list target.
 	for target, ops := range s.caps {

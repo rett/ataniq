@@ -287,7 +287,9 @@ in the directory row. An unknown count leaves both confirmations unavailable.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
 
 Send `window.close` or `desk.lock` with empty parameters on a row or on
-the directory target. Close withdraws a pending request and returns the
+the directory target. The broker checks the directory offer and sends both
+operations there. When you confirm a close, it reads again and cancels if the
+request or window has ended. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
 `journal` as `available` or `unavailable`, including when there was no

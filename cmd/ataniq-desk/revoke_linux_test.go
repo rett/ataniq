@@ -56,7 +56,7 @@ func init() {
 				f.mu.Unlock()
 				w.press('y')
 				f.checkOperations(before, clientapi.OpWindowClose)
-				checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+				checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
 				want := "Window closed."
 				if unavailable {
 					want = "Window closed; the control journal is unavailable, so the close may be unrecorded."
@@ -80,7 +80,7 @@ func init() {
 			t.Fatalf("close prompt on 60 columns: %s", page)
 		}
 		w.press('y')
-		checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+		checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
 		if strings.Contains(w.painted(), "K7Q-4MZ") || w.screen.requestID != "" || w.screen.card.ID != "" {
 			t.Fatal("withdrawn card still shown")
 		}
@@ -108,7 +108,7 @@ func init() {
 			if f.parent == old || w.screen.note != "Desk locked. Unlock it on the seat." {
 				t.Fatalf("reconnect: %s", w.painted())
 			}
-			checkRevocation(t, f, clientapi.OpDeskLock, f.row.Target)
+			checkRevocation(t, f, clientapi.OpDeskLock, "dir-0")
 		})
 	})
 	n4Case("LockKeyReceiptLost", func(t *testing.T) {
@@ -332,7 +332,7 @@ func TestDeskRowReturnsAfterApproval(t *testing.T) {
 		}
 		w.press('c')
 		w.press('y')
-		checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+		checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
 	})
 }
 
@@ -441,7 +441,7 @@ func TestDeskDeniedRequestIsRetired(t *testing.T) {
 				t.Fatalf("close confirmation = %q", w.screen.confirm.Op)
 			}
 			w.press('y')
-			checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+			checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
 			if w.screen.requestID != "" {
 				t.Fatal("desk kept the request it closed")
 			}
@@ -646,4 +646,39 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDeskDirectoryRevocationOffer(t *testing.T) {
+	for _, directoryOffers := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			w := f.worker()
+			w.press('w')
+			f.mu.Lock()
+			f.omitWindowOps = directoryOffers
+			if !directoryOffers {
+				f.directoryOps = []string{clientapi.OpDirectoryList}
+			}
+			f.mu.Unlock()
+			w.next()
+			for _, op := range []string{clientapi.OpWindowClose, clientapi.OpDeskLock} {
+				if got := w.screen.can(op); got != directoryOffers {
+					t.Errorf("%s offered = %t, directory offer = %t", op, got, directoryOffers)
+				}
+			}
+		})
+	}
+}
+
+func TestDeskCloseAfterDenial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('w')
+		w.press('c')
+		f.setWorld(deskWorld{"ended", "readable"})
+		before := f.requestIndex()
+		w.press('y')
+		f.checkOperations(before)
+	})
 }

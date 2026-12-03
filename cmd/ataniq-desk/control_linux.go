@@ -363,9 +363,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 // epoch cannot invalidate that intent. Lead commands bind the full selection.
 func (s deskState) canSubmit(c desk.Confirmation) bool {
 	switch c.Op {
-	case clientapi.OpWindowClose:
-		return s.offered(c.Op)
-	case clientapi.OpDeskLock:
+	case clientapi.OpWindowClose, clientapi.OpDeskLock:
 		return s.can(c.Op)
 	default:
 		return s.selection() == c.Selection && s.can(c.Op)
