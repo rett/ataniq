@@ -361,6 +361,9 @@ func TestDeskDeniedRequestIsRetired(t *testing.T) {
 				}
 			}
 			w.press('c')
+			if op := w.screen.confirm.Op; op != "" {
+				t.Fatalf("a denied request opened the confirmation %q", op)
+			}
 			if got := f.effects(); len(got) != 0 {
 				t.Fatalf("a denied request's close sent %+v", got)
 			}
