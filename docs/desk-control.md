@@ -13,16 +13,22 @@ selection while it holds a request or window of its own. A request the desk has
 read as ended, because a status read of its lead showed it neither pending nor
 open (the seat denied it, or it ran out), is not held any more: the close is
 then not offered for it, and the desk selects the only remaining row as
-usual; while that status cannot be read the request is kept. A status read
-the daemon refuses (the row can leave between the directory read and the
-status read) does not end the session: the desk stays connected, the header
-shows `window status unavailable`, no comparison code and no window controls
-are offered, `c` stays offered for the request it holds, and the next refresh
-reads the status again. A lost connection or an answer that is not a status
-still ends it. When the row
-returns, also as the only row, the desk selects that lead again and reads its
-window status, and while it holds a request it cannot read, `c` stays offered
-even after the card expires.
+usual; while that status cannot be read the request is kept. A status the
+desk cannot read does not end the session: the daemon can refuse the read (the
+row can leave between the directory read and the status read), or stop offering
+`window.status` on the row (a root break-glass window opens). The desk stays
+connected, the header shows `window status unavailable`, no comparison code and
+no window controls are offered, `c` stays offered for the request it holds,
+and the next refresh reads the status again when the daemon offers it. If the
+connection drops during the read, the desk reconnects as a viewer with the
+request, card and confirmation forgotten, as for any dropped parent (see "What
+the broker does"). An answer that is not a status, or a refusal other than the
+`forbidden` one, ends the session. When the row returns, also as the only row,
+the desk selects that lead again and reads its window status, and while it
+holds a request it cannot read, `c` stays offered even after the card
+expires. So it does while the daemon still reports the request pending after
+the card ran out: the desk keeps the request, offers `c` and no second window
+request until a status read shows the request ended.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon

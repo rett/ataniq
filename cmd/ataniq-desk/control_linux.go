@@ -23,10 +23,11 @@ type deskState struct {
 	index  int
 	caps   clientapi.TargetCapabilities
 	status clientapi.DeskWindowStatus
-	// statusUnavailable is set when the daemon refused the last window.status
-	// read of the selected row (it may have left between the directory read
-	// and the status read). status then holds nothing, whatever it held
-	// before.
+	// statusUnavailable is set when the desk cannot read the window status of
+	// the selected row: the daemon refused the last window.status read (the
+	// row may have left between the directory read and the status read) or
+	// hello no longer offers it (a root break-glass window). status then
+	// holds nothing, whatever it held before, and no card is shown.
 	statusUnavailable bool
 	requestID         string
 	card              clientapi.DeskCard
@@ -87,11 +88,13 @@ func (s deskState) can(op string) bool {
 	case clientapi.OpWindowClose:
 		// Without a row the desk cannot read whether the seat approved this
 		// connection's request, so the close stays offered while it is live.
-		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID))
+		// So it does while the status still reports the request pending, even
+		// when the card ran out first.
+		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID || s.status.PendingID == s.requestID))
 	case clientapi.OpDeskLock:
 		return !s.status.Locked
 	case clientapi.OpWindowRequest:
-		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
+		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == "" && s.status.PendingID == ""
 	case clientapi.OpStartRequest:
 		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
 	case clientapi.OpLeadStart:
@@ -168,7 +171,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	} else {
 		s.status = clientapi.DeskWindowStatus{}
 	}
-	s.statusUnavailable = false
+	s.statusUnavailable = !s.offered(clientapi.OpWindowStatus)
 	if s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
 		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
