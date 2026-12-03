@@ -77,34 +77,74 @@ func (s deskState) selection() desk.Selection {
 func (s deskState) offered(op string) bool {
 	return slices.Contains(s.caps[s.operationTarget(op)], op)
 }
-func (s deskState) can(op string) bool {
-	if !s.offered(op) {
-		return false
+
+// can reports whether the desk offers op now. deriveView decides.
+func (s deskState) can(op string) bool { return s.viewAt(time.Now()).Ops.has(op) }
+
+func (s deskState) viewAt(now time.Time) deskView { return deriveView(s.viewInput(now)) }
+
+// viewInput reduces the state to the facts deriveView reads.
+func (s deskState) viewInput(now time.Time) viewInput {
+	row, sel := s.row(), s.selection()
+	in := viewInput{
+		Locked:     s.status.Locked,
+		Rows:       len(s.rows),
+		RowPresent: row.Target != "",
+		HasLaunch:  sel.Launch != "",
+		StaleFirst: row.Launch == nil && row.Stale,
+		Status:     s.statusFact(),
+		Request:    requestNone,
+		Card:       cardNone,
+		StartCard:  s.startCard != "",
+		Epoch:      sel.Epoch,
+		Count:      sel.Count,
+		Offered: deskOps{
+			View:         s.offered(viewwire.OpViewOpen),
+			Request:      s.offered(clientapi.OpWindowRequest),
+			StartRequest: s.offered(clientapi.OpStartRequest),
+			Start:        s.offered(clientapi.OpLeadStart),
+			Stop:         s.offered(clientapi.OpLeadStop),
+			Brake:        s.offered(clientapi.OpBrakeStop),
+			Close:        s.offered(clientapi.OpWindowClose),
+			Lock:         s.offered(clientapi.OpDeskLock),
+		},
 	}
-	sel := s.selection()
-	switch op {
-	case viewwire.OpViewOpen:
-		return sel.Launch != ""
-	case clientapi.OpWindowClose:
-		// Without a row the desk cannot read whether the seat approved this
-		// connection's request, so the close stays offered while it is live.
-		// So it does while the status still reports the request pending, even
-		// when the card ran out first.
-		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID || s.status.PendingID == s.requestID))
-	case clientapi.OpDeskLock:
-		return !s.status.Locked
-	case clientapi.OpWindowRequest:
-		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == "" && s.status.PendingID == ""
-	case clientapi.OpStartRequest:
-		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
-	case clientapi.OpLeadStart:
-		return sel.Epoch != 0 && sel.CardID != "" && s.card.ID == ""
-	case clientapi.OpLeadStop:
-		return sel.Epoch != 0 && sel.Count >= 0 && sel.Launch != ""
-	case clientapi.OpBrakeStop:
-		return sel.Count >= 0 && sel.Launch != ""
+	if s.requestID != "" {
+		in.Request = requestHeldAway
+		if sel.Target == s.requestTarget && sel.Launch == s.requestLaunch {
+			in.Request = requestHeldHere
+		}
 	}
-	return false
+	if s.card.ID != "" {
+		in.Card = cardExpired
+		if now.Before(s.card.Expires) {
+			in.Card = cardLive
+		}
+	}
+	return in
+}
+
+// statusFact is what the last read of the selected lead's window status
+// showed. Anything the desk could not read is unreadable.
+func (s deskState) statusFact() statusFact {
+	if s.row().Target == "" || s.statusUnavailable || !s.offered(clientapi.OpWindowStatus) {
+		return statusUnreadable
+	}
+	sel, st := s.selection(), s.status
+	switch {
+	case s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
+		st.PendingID != s.requestID && st.OpenedRequest != s.requestID:
+		return statusDenied
+	case sel.Epoch != 0 && st.PendingID != "":
+		return statusOpenPending
+	case sel.Epoch != 0:
+		return statusOpen
+	case st.Epoch != 0:
+		return statusForeign
+	case st.PendingID != "":
+		return statusPending
+	}
+	return statusNone
 }
 
 type deskRPC interface {
@@ -230,8 +270,7 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	// pending nor open says it ended, as a denial does: the desk holds no
 	// request then, and a vanished row must not bring the close back. A
 	// refused status read never gets here and keeps the request.
-	if s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
-		s.status.PendingID != s.requestID && s.status.OpenedRequest != s.requestID {
+	if s.statusFact() == statusDenied {
 		s.requestID, s.requestTarget, s.requestLaunch = "", "", ""
 	}
 	if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
@@ -281,6 +320,9 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 		return errors.New("seat card expired")
 	}
 	s.card = card
+	// The reply says the card is pending, as a status read would.
+	expires := card.Expires
+	s.status.PendingID, s.status.ShortCode, s.status.PendingExpiresAt = card.ID, card.Code, &expires
 	if op == clientapi.OpWindowRequest {
 		s.requestID = card.ID
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch

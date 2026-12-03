@@ -35,6 +35,21 @@ expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
 request until a status read shows the request ended.
 
+The desk derives what it shows and offers from its whole state in one place:
+the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
+`b`, `c` and `L` are offered, and whether `j` and `k` move the selection. A
+status it cannot read, or does not know, offers only what cannot open or start
+anything, as far as the daemon offers it: `v`, `b` (with a recorded launch and
+a known coordinator count), `c` (for a request or window it holds) and `L`.
+No window request, start request, start or stop is offered then, and no code is
+shown. `c` is offered exactly while the desk holds a request or a window. `j`
+and `k` do not move the selection while the desk holds a card, or a request
+that its window has not opened (also after the card ran out, and on whichever
+lead is selected), or while the status shows a card pending, so a second
+request cannot withdraw the one the seat has not decided; `c` ends the request
+and frees the selection. While the daemon shows a start card pending, also
+after the desk's own card for it ran out, `s` offers no second start request.
+
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon
 refuses a valid `run --managed CONFIG` with `managed-not-ready` before reading

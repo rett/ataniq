@@ -17,6 +17,7 @@ import (
 //
 //	seat: pending   the seat has not decided; the card is live
 //	      open      the seat approved; the window is open on this connection
+//	      start     the window is open and a start card waits for the seat
 //	      ended     the seat denied it, it ran out, or the window closed
 //	view: readable  the row is listed and window.status answers
 //	      refused   the row is listed and the daemon refuses window.status
@@ -34,20 +35,31 @@ var (
 
 // deskObs is what the screen shows and what the desk holds.
 type deskObs struct {
-	header string // a part of the header row
-	code   bool   // the comparison code is painted
-	card   bool   // the desk keeps a card, painted or not
-	held   bool   // the desk keeps the window request it made
+	header    string // a part of the header row
+	code      bool   // the comparison code is painted
+	card      bool   // the desk keeps a card, painted or not
+	held      bool   // the desk keeps the window request it made
+	startCode bool   // the comparison code of a start card is painted
+	second    bool   // the second of two listed leads is selected
 	// What the desk offers.
-	closeOK, requestOK, stopOK bool
+	closeOK, requestOK, stopOK, startRequestOK, startOK bool
 }
 
 // Outcomes of reading the window status, as the screen shows them.
 var (
 	showsPending = deskObs{header: "seat decision pending", code: true, card: true, held: true, closeOK: true}
-	showsOpen    = deskObs{header: "control window open   epoch 7", held: true, closeOK: true, stopOK: true}
+	showsOpen    = deskObs{header: "control window open   epoch 7", held: true, closeOK: true, stopOK: true, startRequestOK: true}
 	showsEnded   = deskObs{header: "no active control window", requestOK: true}
+	// A start card waits for the seat in the open window: its code is shown,
+	// and no second start request or start is offered.
+	showsStartPending = deskObs{header: "control window open   epoch 7", startCode: true, card: true, held: true, closeOK: true, stopOK: true}
+	// The start card ran out while the daemon still reports it pending: no
+	// code, no second start request.
+	showsStartLate = deskObs{header: "control window open   epoch 7", held: true, closeOK: true, stopOK: true}
 )
+
+// onSecond is obs on the second of two listed leads.
+func onSecond(o deskObs) deskObs { o.second = true; return o }
 
 // An unreadable status shows no window state and no code, offers no window or
 // lead command, and keeps the request (and the card, until it expires) the
@@ -65,6 +77,8 @@ func (f *controlFixture) setWorld(w deskWorld) {
 		f.pending = windowID
 	case "open":
 		f.epoch = 7
+	case "start":
+		f.epoch, f.pending = 7, startID
 	}
 	f.noRows = w.view == "gone"
 	f.omitStatusOp = w.view == "unoffered"
@@ -78,13 +92,17 @@ func (w *controlWorker) observe() deskObs {
 	page := w.painted()
 	header, _, _ := strings.Cut(page[strings.Index(page, "\x1b[1;1H"):], "\x1b[2;1H")
 	return deskObs{
-		header:    styleSequence.ReplaceAllString(header, ""),
-		code:      strings.Contains(page, "K7Q-4MZ"),
-		card:      w.screen.card.ID != "",
-		held:      w.screen.requestID != "",
-		closeOK:   w.screen.can(clientapi.OpWindowClose),
-		requestOK: w.screen.can(clientapi.OpWindowRequest),
-		stopOK:    w.screen.can(clientapi.OpLeadStop),
+		header:         styleSequence.ReplaceAllString(header, ""),
+		code:           strings.Contains(page, "K7Q-4MZ"),
+		card:           w.screen.card.ID != "",
+		held:           w.screen.requestID != "",
+		startCode:      strings.Contains(page, "R2D-9XK"),
+		second:         w.screen.row().LeadRole == "other/lead",
+		closeOK:        w.screen.can(clientapi.OpWindowClose),
+		requestOK:      w.screen.can(clientapi.OpWindowRequest),
+		stopOK:         w.screen.can(clientapi.OpLeadStop),
+		startRequestOK: w.screen.can(clientapi.OpStartRequest),
+		startOK:        w.screen.can(clientapi.OpLeadStart),
 	}
 }
 
@@ -92,15 +110,22 @@ func (got deskObs) check(t *testing.T, when string, want deskObs) {
 	t.Helper()
 	header := got.header
 	got.header, want.header = "", strings.TrimSpace(want.header)
-	if !strings.Contains(header, want.header) || got != (deskObs{code: want.code, card: want.card, held: want.held, closeOK: want.closeOK, requestOK: want.requestOK, stopOK: want.stopOK}) {
+	if !strings.Contains(header, want.header) || got != (deskObs{code: want.code, card: want.card, held: want.held, startCode: want.startCode, second: want.second, closeOK: want.closeOK, requestOK: want.requestOK, stopOK: want.stopOK, startRequestOK: want.startRequestOK, startOK: want.startOK}) {
 		t.Fatalf("%s: header %q, got %+v, want header containing %q and %+v", when, strings.TrimSpace(header), got, want.header, want)
 	}
 }
 
 // deskStart is the screen after a window request: pending, or the seat's
-// approval read.
-func deskStart(t *testing.T, start string) (*controlFixture, *controlWorker) {
+// approval read. With two it lists a second lead, which offers what the
+// first does.
+func deskStart(t *testing.T, start string, two bool) (*controlFixture, *controlWorker) {
 	f := newControlPeer(t)
+	if two {
+		other := f.row
+		other.ProjectID, other.LeadRole, other.BindingID = "other", "other/lead", "binding-other"
+		other.Target = other.DirectoryTarget.ID()
+		f.others, f.othersOffer = []clientapi.DirectoryRow{other}, true
+	}
 	w := f.worker()
 	w.press('w')
 	w.observe().check(t, "after the request", showsPending)
@@ -129,7 +154,10 @@ type deskStep struct {
 	// refusal named by ends, send no close, and publish no other screen.
 	keys string
 	ends clientapi.ErrorCode
-	want deskObs
+	// requests, when set, is how many window requests the desk has sent in
+	// all by the end of the step.
+	requests int
+	want     deskObs
 }
 
 func (s deskStep) String() string {
@@ -178,6 +206,19 @@ func (s deskStep) run(t *testing.T, f *controlFixture, w *controlWorker) {
 		w.press(k)
 	}
 	w.observe().check(t, s.String(), s.want)
+	if s.requests != 0 {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		sent := 0
+		for _, r := range f.requests {
+			if r.Op == clientapi.OpWindowRequest {
+				sent++
+			}
+		}
+		if sent != s.requests {
+			t.Fatalf("%s: the desk sent %d window requests, want %d", s, sent, s.requests)
+		}
+	}
 }
 
 func deskCases() map[string][]deskStep {
@@ -241,6 +282,31 @@ func deskCases() map[string][]deskStep {
 	}
 	add("pending/refused, then the read before the close is refused", closeThenRefused("pending", true)...)
 	add("open/refused, then the read before the close is refused", closeThenRefused("open", false)...)
+	// The selection stays on the lead while the desk holds a request that
+	// has not ended, even after its card ran out: the daemon still reports
+	// the request pending on that lead only, and the other lead would offer
+	// a second request that withdraws it.
+	add("two/pending/the card ran out, then the selection key moves nowhere", late,
+		deskStep{world: deskWorld{"pending", "readable"}, late: true, hold: true, keys: "j", requests: 1, want: lateObs},
+		deskStep{world: deskWorld{"pending", "readable"}, late: true, hold: true, keys: "w", requests: 1, want: lateObs})
+	add("two/pending/the card ran out, then the request is denied and the selection moves",
+		late, read("ended", showsEnded),
+		deskStep{world: deskWorld{"ended", "readable"}, hold: true, keys: "j", want: onSecond(showsEnded)})
+	add("two/pending/the card ran out and the status cannot be read",
+		late, seen("pending", "refused", false, true),
+		deskStep{world: deskWorld{"pending", "refused"}, hold: true, keys: "j", want: unreadable(false, true)})
+	add("two/open/the window is open, the selection moves", read("open", showsOpen),
+		deskStep{world: deskWorld{"open", "readable"}, hold: true, keys: "j", want: onSecond(showsOpen)})
+	// A start card inside the open window: its code shows while it is
+	// pending, and neither a second start request nor a start is offered
+	// while the daemon reports it, also after the card ran out.
+	add("open/start card pending",
+		deskStep{world: deskWorld{"open", "readable"}, keys: "s", want: showsStartPending},
+		read("start", showsStartPending))
+	add("open/start card pending after the card ran out",
+		deskStep{world: deskWorld{"open", "readable"}, keys: "s", want: showsStartPending},
+		deskStep{world: deskWorld{"start", "readable"}, late: true, want: showsStartLate},
+		deskStep{world: deskWorld{"start", "readable"}, late: true, hold: true, keys: "s", want: showsStartLate})
 	return cases
 }
 
@@ -267,13 +333,16 @@ func (b *belief) after(w deskWorld) deskObs {
 func init() {
 	n4Case("DeskStates", func(t *testing.T) {
 		for name, steps := range deskCases() {
+			// The name's first words say how it starts: "two/" for two listed
+			// leads, then "open/" for a window the seat approved.
+			rest, two := strings.CutPrefix(name, "two/")
 			start := "pending"
-			if strings.HasPrefix(name, "open/") {
+			if strings.HasPrefix(rest, "open/") {
 				start = "open"
 			}
 			t.Run(name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					f, w := deskStart(t, start)
+					f, w := deskStart(t, start, two)
 					for _, step := range steps {
 						step.run(t, f, w)
 					}
@@ -309,7 +378,7 @@ func init() {
 					seq := []deskWorld{a, b, c}
 					t.Run(fmt.Sprint(seq), func(t *testing.T) {
 						synctest.Test(t, func(t *testing.T) {
-							f, w := deskStart(t, "pending")
+							f, w := deskStart(t, "pending", false)
 							know := belief{card: true, held: true}
 							for _, world := range seq {
 								deskStep{world: world, want: know.after(world)}.run(t, f, w)
