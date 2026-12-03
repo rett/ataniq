@@ -311,10 +311,16 @@ func TestDeskRowReturnsAfterApproval(t *testing.T) {
 		if page := w.painted(); !strings.Contains(page, "window status unavailable") {
 			t.Fatalf("without the row: %s", page)
 		}
+		for range 40 { // the 1 minute card runs out with the row still absent
+			w.next()
+		}
+		if w.screen.card.ID != "" || !w.screen.can(clientapi.OpWindowClose) {
+			t.Fatal("close unavailable after the card expired with its row absent")
+		}
 		f.mu.Lock()
 		f.noRows = false
 		f.mu.Unlock()
-		for range 40 { // the 1 minute card runs out
+		for range 40 {
 			w.next()
 		}
 		if page := w.painted(); !strings.Contains(page, "control window open") || !w.screen.can(clientapi.OpWindowClose) {
