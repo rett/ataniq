@@ -57,6 +57,7 @@ type RequestInfo struct {
 	Epoch                    uint64
 	Requested                time.Time
 	ExpiresAt                time.Time
+	AbsoluteDeadline         time.Time // closes_by on the seat card, to the second
 	IdleLimit, AbsoluteLimit time.Duration
 }
 
@@ -197,6 +198,7 @@ type request struct {
 	epoch     uint64
 	requested time.Time
 	expires   time.Time
+	absolute  time.Time
 }
 
 // New makes a Desk. It fails when a required field of cfg is missing or a
@@ -397,7 +399,7 @@ func (d *Desk) info(ps *principal, r *request) *RequestInfo {
 	return &RequestInfo{
 		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
 		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
-		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires,
+		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires, AbsoluteDeadline: r.absolute,
 		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout,
 	}
 }
