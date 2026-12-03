@@ -163,7 +163,8 @@ of the signed assertion (`assertion_digest`). A failed append refuses the
 opening. Close and lock records identify the actor and reason. New journals
 use format 2. Opening an existing format 1 file preserves its history and
 writes the format change on the next run record. Older daemon versions will
-refuse the upgraded file.
+refuse the upgraded file. Replay requires each extended target to name
+a nonempty authority, project, role and binding with a positive generation.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
