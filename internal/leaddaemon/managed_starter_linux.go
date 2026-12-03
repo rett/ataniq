@@ -129,6 +129,7 @@ type StartGrant struct {
 // the reason of the abandoned outcome.
 type StartRechecks struct {
 	before  func(context.Context) error
+	after   func(context.Context) error
 	recheck func(ctx context.Context, adm *deskcontrol.Admission) error
 }
 
@@ -136,13 +137,20 @@ type StartRechecks struct {
 func (r StartRechecks) For(adm *deskcontrol.Admission) (beforeBind, afterBind func(context.Context) error) {
 	check := func(ctx context.Context) error { return r.recheck(ctx, adm) }
 	return func(ctx context.Context) error {
-		if r.before != nil {
-			if err := r.before(ctx); err != nil {
-				return err
+			if r.before != nil {
+				if err := r.before(ctx); err != nil {
+					return err
+				}
 			}
+			return check(ctx)
+		}, func(ctx context.Context) error {
+			if r.after != nil {
+				if err := r.after(ctx); err != nil {
+					return err
+				}
+			}
+			return check(ctx)
 		}
-		return check(ctx)
-	}, check
 }
 
 // starterDesk is what the starter needs of the desk: the principal's state for
@@ -361,7 +369,8 @@ func parseDeskLaunch(l deskcontrol.LaunchID) (wire.LaunchID, bool) {
 // managedPlanner is the planner seam: the composition's ManagedConfig.Plan,
 // or ErrStartPlanNotBuilt while none is wired. It reads nothing itself.
 type managedPlanner struct {
-	plan func(project, role string) (StartPlan, error)
+	boundFacts func(project, role string) (StartPlan, error)
+	plan       func(project, role string) (StartPlan, error)
 }
 
 // PlanStart returns the plan of a start of the lead, or ErrStartPlanNotBuilt.

@@ -218,9 +218,12 @@ func (s *ControlCards) withdrawStart(id string) {
 
 // checkPlan recomputes the signed digest with the entire newly read start
 // block. Only the immutable display fields of the original card are reused.
-func (s *deskStarts) checkPlan(a approvedStart) error {
+func (s *deskStarts) checkPlan(a approvedStart, read func(string, string) (StartPlan, error)) error {
+	if read == nil {
+		return ErrCardInvalid
+	}
 	g := a.grant
-	plan, err := s.planner.PlanStart(g.Project, g.Role)
+	plan, err := read(g.Project, g.Role)
 	if err != nil || plan.Project != g.Project || plan.Role != g.Role || plan.Target != g.Target || plan.Launch != g.Launch {
 		return ErrCardInvalid
 	}
@@ -250,7 +253,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 	}
 	s := h.starts
 	a, ok := s.take(cmd.Card, p, conn, req)
-	if !ok || s.checkPlan(a) != nil || s.drive == nil || !windowHolds(h.m.desk.State(p), a.grant) || !h.m.starter.registryHolds(a.grant) {
+	if !ok || s.checkPlan(a, s.planner.PlanStart) != nil || s.drive == nil || !windowHolds(h.m.desk.State(p), a.grant) || !h.m.starter.registryHolds(a.grant) {
 		h.m.desk.NoteRefusal(p, conn)
 		return nil, controlForbidden
 	}
@@ -271,7 +274,12 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 		g := a.grant
 		both := h.m.starter.startRechecks(g)
 		rechecks := StartRechecks{before: func(context.Context) error {
-			if !s.now().Before(deadline) || s.checkPlan(a) != nil {
+			if !s.now().Before(deadline) || s.checkPlan(a, s.planner.PlanStart) != nil {
+				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
+			}
+			return nil
+		}, after: func(context.Context) error {
+			if s.checkPlan(a, s.planner.boundFacts) != nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 			}
 			return nil

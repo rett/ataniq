@@ -146,6 +146,16 @@ func (p *startPlanner) refuse(project, role, code string, err error) (StartPlan,
 // plan is ManagedConfig.Plan: the plan of a start of the role of the project.
 // In this order, the first failure answers and nothing after it runs.
 func (p *startPlanner) plan(project, role string) (StartPlan, error) {
+	return p.readPlan(project, role, true)
+}
+
+// boundFacts rereads the signed inputs while the home's bound launch awaits
+// registry insertion. StartAllowed is the admission gate for a new bind.
+func (p *startPlanner) boundFacts(project, role string) (StartPlan, error) {
+	return p.readPlan(project, role, false)
+}
+
+func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPlan, error) {
 	if !p.rootWords {
 		return p.refuse(project, role, planFactsUnchecked, ErrStartFactsUnchecked)
 	}
@@ -176,13 +186,15 @@ func (p *startPlanner) plan(project, role string) (StartPlan, error) {
 			return p.refuse(project, role, planLeadRunning, ErrPlanLeadRunning)
 		}
 	}
-	if err := p.startAllowed(key); err != nil {
-		reason := "refused"
-		var he *homeclient.Error
-		if errors.As(err, &he) && directoryWord(he.Reason) {
-			reason = he.Reason
+	if beforeBind {
+		if err := p.startAllowed(key); err != nil {
+			reason := "refused"
+			var he *homeclient.Error
+			if errors.As(err, &he) && directoryWord(he.Reason) {
+				reason = he.Reason
+			}
+			return p.refuse(project, role, planLaunchGate+" "+reason, ErrPlanLaunchGate)
 		}
-		return p.refuse(project, role, planLaunchGate+" "+reason, ErrPlanLaunchGate)
 	}
 	snap := p.dir.snapshot()
 	if !snap.present || snap.stale {

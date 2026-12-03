@@ -347,6 +347,23 @@ func init() {
 			t.Fatal("bound on replacement connection")
 		}
 	})
+	cgCase("StartTupleChangedDuringBind", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
+			f.changed.Store(true)
+			return f.boundReply(bind)
+		}
+		r := f.start(card, "changed-at-bind")
+		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"launch-changed"`) {
+			t.Fatalf("receipt after budget changed during bind: %s", r.Result)
+		}
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || f.x.broker.starts() != 0 {
+			t.Fatalf("changed card facts: launches %+v, error %v, launcher starts %d", ls, err, f.x.broker.starts())
+		}
+	})
 	cgCase("StartTupleChangedVoid", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()
