@@ -14,6 +14,7 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
+	"ataniq/internal/leadholder/wire"
 )
 
 func newFirstWindowFixture(t *testing.T) *windowFixture {
@@ -105,23 +106,41 @@ func init() {
 		firstWindowForbidden(t, f.ask("window.request", f.params()))
 	})
 	cgCase("FirstLaunchDecisionVoidWhenLaunched", func(t *testing.T) {
-		for _, open := range []bool{false, true} {
-			f := newFirstWindowFixture(t)
-			_, id := f.requestWindow()
-			if open {
-				f.approveWindow(id)
-			}
-			// The directory takes its launch from the local verified registry.
-			f.x.r.reg = f.m.reg
+		f := newFirstWindowFixture(t)
+		_, id := f.requestWindow()
+		f.x.r.reg = f.m.reg
+		f.x.r.launch("alpha")
+		firstWindowVoid(t, f, id)
+	})
+	cgCase("FirstLaunchClosesForeignWindow", func(t *testing.T) {
+		f := newStartFixture(t)
+		other := f.x.r.owner()
+		other.ClientID = "desk:second"
+		foreign := &windowFixture{openOpsPeer(t, f.x, other), f.x, f.m, f.seat}
+		foreignEpoch := f.window(other)
+		if st, _ := foreign.status(); st.Epoch != foreignEpoch {
+			t.Fatal("second desk has no first-launch window")
+		}
+		// The fixture drive records the verified launch without dispatching units.
+		f.x.r.reg = f.m.reg
+		f.x.desk.h.(*deskOperations).starts.drive = func(context.Context, StartGrant, StartRechecks, *deskcontrol.Admission) DriveResult {
 			_, in := f.x.r.launch("alpha")
-			if !open {
-				firstWindowVoid(t, f, id)
-				continue
-			}
-			f.m.desk.LaunchChanged(deskcontrol.Target(f.target), deskLaunchOf(in.Epoch, in.ID))
-			if st := f.m.desk.State(f.x.r.owner()); st.Window != nil || st.LastClosed.Reason != deskcontrol.CloseNoTargets {
-				t.Fatalf("foreign launch left window: %+v", st)
-			}
+			return DriveResult{Result: resultDone, Reason: codeDevLocalRelease, Launch: wire.LaunchID{Epoch: in.Epoch, Intent: in.ID}}
+		}
+		card := f.card()
+		f.approve(card)
+		r := f.start(card, "first-launch")
+		receipt, err := clientapi.DecodeDeskReceipt(r.Result, "first-launch")
+		if !r.OK || err != nil || receipt.Result != resultDone || receipt.Launch == "" {
+			t.Fatalf("start receipt: %s", r.Result)
+		}
+		starter := &windowFixture{f.p, f.x, f.m, f.seat}
+		starter.launch, foreign.launch = receipt.Launch, receipt.Launch
+		if st, _ := starter.status(); st.Epoch != f.epoch {
+			t.Fatalf("starter lost its window: %+v", st)
+		}
+		if st, _ := foreign.status(); st.Epoch != 0 || f.m.desk.State(other).LastClosed.Reason != deskcontrol.CloseNoTargets {
+			t.Fatalf("foreign window still open or closed for another reason: %+v", st)
 		}
 	})
 	cgCase("FirstLaunchWindowStopNotOffered", func(t *testing.T) {

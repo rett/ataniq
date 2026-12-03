@@ -156,7 +156,8 @@ the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. The seat card shows
 “no launch yet”. The window can start that lead once with the start's own
 seat card. That start rebinds the target to the recorded launch so the window
-can stop it. Any other launch drops the target from the window. The seat
+can stop it. A verified launch from another desk drops that target from the
+window. If it was the last target, window status shows the window closed. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
