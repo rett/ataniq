@@ -14,6 +14,7 @@ import (
 	"ataniq/internal/approval/record"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homeclient"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
@@ -308,7 +309,8 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 			}
 			return nil
 		}}
-		res := s.drive(h.m.starter.ctx, g, rechecks, &adm)
+		worker := homeclient.WithBindDeadline(h.m.starter.ctx, deadline, s.now)
+		res := s.drive(worker, g, rechecks, &adm)
 		out := clientapi.LeadReceipt{Result: res.Result, Reason: res.Reason}
 		if res.Launch.Validate() == nil {
 			launch := deskLaunchOf(res.Launch.Epoch, res.Launch.Intent)

@@ -837,6 +837,8 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskco
 		}
 	case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
 		r.end(resultUncertain, codeDriveLaunchUncertain)
+	case errors.Is(err, homeclient.ErrBindDeadline):
+		r.end(resultNotDone, string(leadregistry.OutcomeReasonLaunchChanged))
 	case errors.Is(err, leadlifecycle.ErrStartFailed) && refusal == codePtraceScope:
 		r.end(resultNotDone, codePtraceScope)
 	case errors.Is(err, leadlifecycle.ErrStartFailed):

@@ -254,7 +254,10 @@ After seat approval, `lead.start` takes the same version, launch and epoch,
 the approved `card_id` and a stable `command_id`. The grant belongs to
 that connection and target, expires after five minutes, and is single use.
 The daemon checks the full card against the current plan before binding.
-A receipt still pending at 40 seconds reports `uncertain`. Repeat the
+A receipt still pending at 40 seconds reports `uncertain`. If the deadline
+passes before the daemon writes the bind to the home, the command settles
+as `not-done`. If the bind may have reached the home, the daemon looks up
+the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 
 The start handler and broker implement this exchange. The current dev

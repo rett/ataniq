@@ -1,0 +1,80 @@
+package homeclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestBindWriteDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The peer withholds its read so the socket deadline, not just the
+		// clock check before Write, must stop the frame.
+		client, peer := net.Pipe()
+		defer client.Close()
+		defer peer.Close()
+		w := &bindWrite{bindDeadline: bindDeadline{time.Now().Add(25 * time.Millisecond), time.Now}}
+		c := bindTransport{Conn: client, limit: w}
+		if err := c.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := c.Write([]byte("frame"))
+		if err == nil || n != 0 || !w.expiredUnsent() || time.Now().Before(w.at) {
+			t.Fatalf("blocked write returned %d, %v, wrote %t", n, err, w.wrote)
+		}
+		if !time.Now().Equal(w.at) {
+			t.Fatal("blocked write waited for the gate timeout")
+		}
+	})
+}
+
+func TestBindDeadlineReconciliation(t *testing.T) {
+	for _, stored := range []bool{true, false} {
+		name := "absent"
+		if stored {
+			name = "stored"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, h, c := readyRigWith(t, func(r *rig) { r.cfg.Gate.RequestDeadline = 250 * time.Millisecond })
+			deadline := time.Now().Add(time.Hour)
+			var expired atomic.Bool
+			loseReply := func(ctx context.Context, _ int) error {
+				expired.Store(true)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			if stored {
+				h.hook = func(ctx context.Context, n int, _ []byte) error { return loseReply(ctx, n) }
+			} else {
+				h.before = loseReply
+			}
+			ctx := WithBindDeadline(t.Context(), deadline, func() time.Time {
+				if expired.Load() {
+					return deadline
+				}
+				return deadline.Add(-time.Hour)
+			})
+			req := bindReq("alpha", "deadline")
+			lookups := h.count("lookup")
+			v, err := c.Bind(ctx, req)
+			if n := h.sends(req.RequestID); n != 1 || h.count("lookup") <= lookups {
+				t.Fatalf("home received %d binds and %d lookups", n, h.count("lookup")-lookups)
+			}
+			if !stored {
+				if !errors.Is(err, ErrUnreachable) {
+					t.Fatalf("unconfirmed bind: %v", err)
+				}
+				return
+			}
+			_, line, ok := h.log.Lookup(req.RequestID)
+			if err != nil || !ok || !bytes.Equal(v.Line, line) {
+				t.Fatalf("did not recover the stored binding: %v", err)
+			}
+		})
+	}
+}
