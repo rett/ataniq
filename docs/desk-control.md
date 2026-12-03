@@ -130,7 +130,10 @@ On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
 start or both) and a hexadecimal `nonce`. The selected target must appear in
 the list. The current seat window card needs a recorded launch for every
-target, so a row awaiting its first launch cannot request one. The reply
+target, so a row awaiting its first launch cannot request one. The seat
+card also requires a binding ID of 1 to 128 printable ASCII bytes without
+spaces. A binding outside that format can identify a brake target, but
+the seat card cannot be issued for it. The reply
 carries `request_id`, `short_code` and `expires_at`. Compare that code
 with the seat card before approving. Only a verified decision can open the
 requested window, and a start still needs its own card.
