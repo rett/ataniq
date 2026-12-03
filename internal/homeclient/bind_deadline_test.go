@@ -161,7 +161,7 @@ func TestBindWriteDeadline(t *testing.T) {
 	// it and so can only be shorter.
 	t0 := time.Now().Round(0)
 	var mu sync.Mutex
-	var first time.Time
+	var first, beforePause time.Time
 	now := func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
@@ -171,6 +171,7 @@ func TestBindWriteDeadline(t *testing.T) {
 			// between the two shortens the socket's window below the grant
 			// and must not fail the test: the socket may then time out
 			// before the command clock has run out.
+			beforePause = real
 			time.Sleep(30 * time.Millisecond)
 			real = time.Now()
 			first = real
@@ -193,13 +194,15 @@ func TestBindWriteDeadline(t *testing.T) {
 		t.Fatalf("blocked write returned %d, %v, wrote %t", n, err, w.wrote)
 	}
 	// The socket's deadline is the grant's, not the gate's: a late return
-	// would otherwise pass for the grant being honoured. The write window
-	// opened no later than the first sample of the command clock.
+	// would otherwise pass for the grant being honoured. Write samples the
+	// socket clock before the command clock's first sample, so the deadline
+	// is at most 25 ms after the instant just before the injected pause, not
+	// after the sample taken once the pause had ended.
 	mu.Lock()
-	sampled := first
+	sampled := beforePause
 	mu.Unlock()
 	if d := client.last(); d.IsZero() || d.After(sampled.Add(25*time.Millisecond)) || !d.Before(gate) {
-		t.Fatalf("deadline installed on the socket %v, first sample %v, gate %v", d, sampled, gate)
+		t.Fatalf("deadline installed on the socket %v, last sample before the pause %v, gate %v", d, sampled, gate)
 	}
 }
 
