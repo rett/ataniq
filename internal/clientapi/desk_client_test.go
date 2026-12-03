@@ -3,6 +3,7 @@ package clientapi
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -106,6 +107,44 @@ func TestDeskClientLiveness(t *testing.T) {
 	case <-c.Done():
 	case <-ctx.Done():
 		t.Fatal("missed disconnect")
+	}
+}
+
+func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
+	const id = "0157af30dcb84e69b32322f144921c2e"
+	for _, tc := range []struct{ name, response string }{
+		{"envelope", `{"protocol":"ataniq.client/2","request_id":"wrong","ok":true,"result":{}}`},
+		{"receipt", `{"protocol":"ataniq.client/2","request_id":"c-1","ok":true,"result":{"command_id":"wrong","admission":"a","receipt":{"result":"done"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, daemon := net.Pipe()
+			defer daemon.Close()
+			go func() {
+				br := bufio.NewReader(daemon)
+				if _, err := br.ReadString('\n'); err != nil {
+					return
+				}
+				fmt.Fprintln(daemon, `{"protocol":"ataniq.client/2","request_id":"desk","ok":true,"result":{"kind":"control","conn":"1234abcd"}}`)
+				if _, err := br.ReadString('\n'); err == nil {
+					fmt.Fprintln(daemon, tc.response)
+				}
+			}()
+			desk, err := OpenDesk(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer desk.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			var raw json.RawMessage
+			err = desk.Call(ctx, "row", OpBrakeStop, LeadCommand{CommandID: id}, &raw)
+			if err == nil {
+				_, err = DecodeDeskReceipt(raw, id)
+			}
+			if !errors.Is(err, ErrBadResponse) || !strings.Contains(err.Error(), "Outcome unknown for command "+id) || strings.Contains(err.Error(), "wrong") {
+				t.Fatalf("diagnostic for a submitted command: %v", err)
+			}
+		})
 	}
 }
 

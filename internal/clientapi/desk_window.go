@@ -2,6 +2,7 @@ package clientapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -89,6 +90,13 @@ func DecodeDeskCard(op string, raw json.RawMessage) (DeskCard, error) {
 	return DeskCard{id, code, expires}, nil
 }
 
+func unknownDeskOutcome(localID string, err error) error {
+	if !validCommandName(localID) {
+		return err
+	}
+	return fmt.Errorf("Outcome unknown for command %s: %w", localID, err)
+}
+
 // DecodeDeskReceipt checks the admitted reply against the command the
 // keyboard confirmed. Only the closed set of outcome words is displayed.
 func DecodeDeskReceipt(raw json.RawMessage, id string) (LeadReceipt, error) {
@@ -96,16 +104,16 @@ func DecodeDeskReceipt(raw json.RawMessage, id string) (LeadReceipt, error) {
 	cmd, _ := strictString(fields["command_id"])
 	admission, _ := strictString(fields["admission"])
 	if !ok || cmd != id || !validRequestID(admission) {
-		return LeadReceipt{}, ErrBadResponse
+		return LeadReceipt{}, unknownDeskOutcome(id, ErrBadResponse)
 	}
 	raw = fields["receipt"]
 	var r LeadReceipt
 	if !envelopeMembersOnce(raw) || !exactKeys(raw, "result", "reason", "launch") || json.Unmarshal(raw, &r) != nil {
-		return LeadReceipt{}, ErrBadResponse
+		return LeadReceipt{}, unknownDeskOutcome(id, ErrBadResponse)
 	}
 	switch r.Result {
 	case "done", "not-done", "uncertain":
 		return r, nil
 	}
-	return LeadReceipt{}, ErrBadResponse
+	return LeadReceipt{}, unknownDeskOutcome(id, ErrBadResponse)
 }
