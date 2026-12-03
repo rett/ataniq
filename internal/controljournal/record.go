@@ -2,12 +2,15 @@ package controljournal
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // FileName is the journal's file in the daemon's state root.
@@ -279,7 +282,27 @@ func invalid(format string, args ...any) error {
 // (0x21 to 0x7e) that are neither a quote nor a backslash, so that no field can
 // hold a space, a line break, a non-ASCII byte or a quote.
 func idOK(s string) bool {
-	if len(s) < 1 || len(s) > maxIDLen {
+	return boundedID(s, maxIDLen)
+}
+
+func targetOK(s string) bool {
+	const maxDirectoryTarget = 512
+	if encoded, ok := strings.CutPrefix(s, "base64 "); ok {
+		if len(encoded) > base64.RawURLEncoding.EncodedLen(maxDirectoryTarget) {
+			return false
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+		s := string(raw)
+		return err == nil && strings.HasPrefix(s, "lead2/") && utf8.ValidString(s) &&
+			!boundedID(s, maxDirectoryTarget) && !strings.ContainsFunc(s, func(r rune) bool {
+			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		}) && base64.RawURLEncoding.EncodeToString(raw) == encoded
+	}
+	return idOK(s) || (strings.HasPrefix(s, "lead2/") && boundedID(s, maxDirectoryTarget))
+}
+
+func boundedID(s string, limit int) bool {
+	if len(s) < 1 || len(s) > limit {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -393,7 +416,7 @@ func (r *Record) validate() error {
 		{fClientID, idOK(r.ClientID)},
 		{fConnHash, hexOK(r.ConnHash, 64)},
 		{fRequestID, idOK(r.RequestID)},
-		{fTarget, idOK(r.Target)},
+		{fTarget, targetOK(r.Target)},
 		{fLaunchID, idOK(r.LaunchID)},
 		{fOp, knownOp(r.Op) || (r.Kind == KindAdmitted && r.Op == OpBrakeStop)},
 		{fPayload, hexOK(r.PayloadDigest, 64)},
@@ -431,7 +454,7 @@ func (r *Record) validateBreakGlass() error {
 	}
 	seen := map[string]bool{}
 	for _, t := range r.Targets {
-		if !idOK(t.Target) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
+		if !targetOK(t.Target) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
 			return invalid("break-glass: a target is outside its rule")
 		}
 		if seen[t.Target] {

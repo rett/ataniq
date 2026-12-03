@@ -3,6 +3,9 @@ package deskevent
 import (
 	"bytes"
 	"context"
+	"strings"
+
+	"ataniq/internal/clientapi"
 	"errors"
 	"os"
 	"path/filepath"
@@ -32,6 +35,34 @@ func admit(r *rig, id deskcontrol.ConnID, cmd string, op deskcontrol.Op, turn *d
 func journalLines(t *testing.T, dir string) int { return len(fileRecords(t, dir)) }
 
 func init() {
+	n4("FullDirectoryTarget", func(t *testing.T) {
+		project := strings.Repeat("p", 63)
+		for _, binding := range []string{strings.Repeat("b", 64), "quoted \"雪\""} {
+			r := newRig(t, newOptions(), phase2...)
+			id := clientapi.DirectoryTarget{Authority: strings.Repeat("a", 64), ProjectID: project, LeadRole: project + "/lead", Generation: 1, BindingID: binding}
+			target := deskcontrol.Target(id.ID())
+			if binding == strings.Repeat("b", 64) && len(target) != 280 {
+				t.Fatalf("fixture target is %d bytes", len(target))
+			}
+			if encoded := target.JournalID(); encoded != string(target) && deskcontrol.Target(encoded).JournalID() == encoded {
+				t.Fatal("encoded key aliases a raw target")
+			}
+			r.rows.set(target, "L1")
+			c := connID(1)
+			r.open(c)
+			ref := deskcontrol.TargetRef{Target: target, Launch: "L1"}
+			r.approve(r.request(c, nonce1, []deskcontrol.Op{deskcontrol.OpStop}, ref).ID)
+			r.home.session("")
+			adm, err := r.d.AdmitBrake(deskP, c, deskcontrol.AdmitRequest{Ref: ref, Op: deskcontrol.OpBrakeStop, CommandID: "long-brake", PayloadDigest: digest})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd, ok := r.reopen().Lookup(controljournal.Principal(deskP), "long-brake")
+			if !ok || cmd.AdmissionID != adm.Record.AdmissionID || cmd.LaunchID != "L1" || cmd.Target != target.JournalID() {
+				t.Fatalf("replayed brake: %+v", cmd)
+			}
+		}
+	})
 	n4("AdmissionLogAppends", func(t *testing.T) {
 		r := newRig(t, newOptions(), phase2...)
 		c1 := connID(1)

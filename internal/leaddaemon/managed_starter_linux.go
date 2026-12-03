@@ -327,23 +327,7 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 // (clientapi.DirectoryTarget.ID: "lead2/" and five fields, each its decimal
 // byte length, a colon and its bytes).
 func targetLead(t deskcontrol.Target) (project, lead string, ok bool) {
-	rest, ok := strings.CutPrefix(string(t), "lead2/")
-	if !ok {
-		return "", "", false
-	}
-	var fields []string
-	for len(fields) < 5 {
-		n, after, found := strings.Cut(rest, ":")
-		size, err := strconv.Atoi(n)
-		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
-			return "", "", false
-		}
-		fields, rest = append(fields, after[:size]), after[size:]
-	}
-	if rest != "" {
-		return "", "", false
-	}
-	return fields[1], fields[2], true
+	return t.DirectoryLead()
 }
 
 // deskLaunchOf is the desk's form of a full launch ID (an opaque value to the

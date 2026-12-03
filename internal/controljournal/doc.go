@@ -48,8 +48,10 @@
 //     of the `admitted` record it settles.
 //
 // There is no field for instruction text, tool input, a secret, a nonce or a
-// short code, and no field can hold one: every identifier is 1 to 256 bytes of
-// printable ASCII without a quote or a backslash, a reason is 1 to 64 bytes of
+// short code. Identifiers are 1 to 256 printable ASCII bytes without quotes,
+// spaces or backslashes. Directory targets can be up to 512 bytes. A target
+// outside the printable identifier grammar is carried as canonical raw URL
+// base64 following the literal prefix "base64 ". A reason is 1 to 64 bytes of
 // [a-z0-9-], every digest and identity is exact-length lower-case
 // hexadecimal, and the one free text, root_reason, is root's own words on a
 // break-glass record only. The short code is never journaled at all.

@@ -172,7 +172,7 @@ func (h *deskOperations) previous(p clientapi.Principal, req deskcontrol.AdmitRe
 	if !ok {
 		return previousCommand{}, false
 	}
-	if c.WindowEpoch != req.Epoch || c.Target != string(req.Ref.Target) || c.LaunchID != string(req.Ref.Launch) || c.Op != controljournal.Op(req.Op) || c.PayloadDigest != req.PayloadDigest {
+	if c.WindowEpoch != req.Epoch || c.Target != req.Ref.Target.JournalID() || c.LaunchID != string(req.Ref.Launch) || c.Op != controljournal.Op(req.Op) || c.PayloadDigest != req.PayloadDigest {
 		return previousCommand{}, true
 	}
 	out := clientapi.LeadReceipt{Result: string(c.State), Reason: c.Reason, Launch: c.OutcomeLaunchID}
