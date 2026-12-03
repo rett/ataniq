@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -39,6 +40,8 @@ type controlFixture struct {
 	row           clientapi.DirectoryRow
 	mu            sync.Mutex
 	parent        net.Conn
+	client        net.Conn
+	refuseOpens   int
 	requests      []clientapi.Request
 	epoch         uint64
 	pending       string
@@ -69,6 +72,7 @@ func newControlFixture(t *testing.T) *controlFixture {
 	views.exe = os.Args[0]
 	views.args = []string{"hostile-grid"}
 	client, _ := f.dial()
+	f.client = client
 	done := make(chan error, 1)
 	go func() { done <- session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
@@ -100,6 +104,16 @@ func (f *controlFixture) dial() (net.Conn, error) {
 			return
 		}
 		if open.Kind != "control" && (open.Kind != "view-stream" || open.Token != strings.Repeat("c", 32)) {
+			return
+		}
+		f.mu.Lock()
+		refuse := open.Kind == "control" && f.refuseOpens > 0
+		if refuse {
+			f.refuseOpens--
+		}
+		f.mu.Unlock()
+		if refuse {
+			fmt.Fprintf(peer, `{"protocol":"%s","request_id":"%s","ok":false,"error":{"code":"forbidden","message":"the managed request is not authorized"}}`+"\n", clientapi.ProtocolV2, open.RequestID)
 			return
 		}
 		answer := func(id string, result any) error {
@@ -524,16 +538,17 @@ func init() {
 		f.sees(testRows-1, "Stop tools/lead")
 		f.mu.Lock()
 		old := f.parent
+		f.refuseOpens = 1 // the daemon has yet to release the old parent
 		f.mu.Unlock()
-		old.Close()
+		f.client.Close()
 		// Even if an erroneous peer repeats the old epoch and caps, reconnect
 		// cannot inherit the local request ID or half-confirmed stop.
 		f.sees(1, "view tier   control window unavailable")
 		f.key("y")
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if old == f.parent {
-			t.Fatal("no new parent")
+		if old == f.parent || f.refuseOpens != 0 {
+			t.Fatal("did not open a fresh parent after the refusal")
 		}
 		n := 0
 		for _, r := range f.requests {
@@ -557,6 +572,30 @@ func init() {
 		f.sees(testRows-2, "Waiting on a dialog nobody can answer here.")
 		if len(f.effects()) != 0 {
 			t.Fatal("dialog was answered")
+		}
+	})
+}
+
+func TestDeskReconnectRefusalLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.refuseOpens = 5
+		var attempts []time.Time
+		c, err := reconnectDesk(t.Context(), func() (net.Conn, error) {
+			attempts = append(attempts, time.Now())
+			return f.dial()
+		})
+		if c != nil {
+			c.Close()
+		}
+		if err == nil || len(attempts) != 4 {
+			t.Fatalf("permanent refusal: %d dials, error %v", len(attempts), err)
+		}
+		for i := 1; i < len(attempts); i++ {
+			delay := attempts[i].Sub(attempts[i-1])
+			if delay != (250*time.Millisecond)<<i {
+				t.Fatalf("delay before dial %d = %v", i+1, delay)
+			}
 		}
 	})
 }

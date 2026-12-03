@@ -453,7 +453,9 @@ the terminal.
 A window expires after 30 minutes without an admitted operation that changed
 a lead, or after eight hours in total. Watching output does not extend it.
 If the parent socket drops while the terminal is still open, the broker
-closes the pane and reconnects as a viewer. An SSH hangup ends the broker.
+closes the pane and reconnects as a viewer. It backs off while the daemon
+releases the old connection and exits after four refused parent opens.
+An SSH hangup ends the broker.
 Log in again as a viewer and request a fresh window for control. Losing the
 connection does not stop a running lead or replay a command. If the broker
 stays up, it can still show the command ID for a reply that was lost.

@@ -55,6 +55,9 @@ lead, and accepts only a grid back.
    or it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D). If an open
    parent stream drops, the broker closes the pane and reconnects to the
    configured socket as a viewer. Every dial repeats both credential checks.
+   If the daemon still holds the old parent, the broker retries the refused
+   open with increasing delays of up to two seconds. A fourth refused open
+   ends the session. A failed credential check ends it immediately.
    A new parent starts with an empty selection of controls, cards and
    confirmations. No command is replayed.
 
