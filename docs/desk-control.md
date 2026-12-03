@@ -196,7 +196,8 @@ Send `window.close` or `desk.lock` with empty parameters on a row or on
 the directory target. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
-`journal` as `available` or `unavailable`. An unavailable journal can
+`journal` as `available` or `unavailable`, including when there was no
+window or pending request to close. An unavailable journal can
 leave the effect unrecorded. Lock revokes the parent before writing its
 receipt and ends the stream after that write attempt. These two operations have no broker key bindings.
 Use the phone's **Close window** or **Lock this desk**. Quitting the broker

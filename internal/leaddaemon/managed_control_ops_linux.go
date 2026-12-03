@@ -50,7 +50,7 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		if st.Window == nil || !st.Window.BreakGlass {
 			ops = append(ops, clientapi.OpWindowStatus)
 		}
-		if !st.Locked && st.Window == nil && !h.m.journalFailed.Load() {
+		if !st.Locked && st.Window == nil && h.m.journal.Available() {
 			ops = append(ops, clientapi.OpWindowRequest)
 		}
 		if !st.BrakeOff {

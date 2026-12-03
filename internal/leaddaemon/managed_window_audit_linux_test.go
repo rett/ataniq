@@ -161,7 +161,7 @@ func init() {
 	cgCase("AppendFailureRefusesCard", func(t *testing.T) {
 		f := newWindowFixture(t)
 		f.seat.svc.cfg.Leads = breakJournalOnCard{f.seat.svc.cfg.Leads, f.m.journal}
-		if f.ask("window.request", f.params()).OK || !f.m.journalFailed.Load() || len(f.seat.pendingIDs()) != 0 || f.m.desk.State(f.x.r.owner()).Pending != nil {
+		if f.ask("window.request", f.params()).OK || f.m.journal.Available() || len(f.seat.pendingIDs()) != 0 || f.m.desk.State(f.x.r.owner()).Pending != nil {
 			t.Fatal("card escaped without its synced request")
 		}
 	})

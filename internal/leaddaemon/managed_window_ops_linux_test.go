@@ -203,6 +203,15 @@ func init() {
 		}
 	})
 	cgCase("RevocationReceiptWithBrokenJournal", func(t *testing.T) {
+		t.Run("close without window", func(t *testing.T) {
+			f := newWindowFixture(t)
+			f.m.journal.Break()
+			r := f.ask("window.close", "{}")
+			var receipt clientapi.RevocationReceipt
+			if !r.OK || json.Unmarshal(r.Result, &receipt) != nil || receipt.Effect != "closed" || receipt.Journal != "unavailable" {
+				t.Fatalf("close without a window: %+v", r)
+			}
+		})
 		for op, effect := range map[string]string{"window.close": "closed", "desk.lock": "locked"} {
 			t.Run(op, func(t *testing.T) {
 				f := newWindowFixture(t)

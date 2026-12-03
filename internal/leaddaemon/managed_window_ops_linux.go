@@ -46,7 +46,7 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	if err != nil {
 		return nil, controlForbidden
 	}
-	if h.m.journalFailed.Load() {
+	if !h.m.journal.Available() {
 		receipt.Journal = "unavailable"
 	}
 	return receipt, nil
@@ -86,7 +86,7 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}
 	// Request returned after its journal sink. An unrecorded request must
 	// never acquire a seat card.
-	if h.m.journalFailed.Load() {
+	if !h.m.journal.Available() {
 		h.m.desk.WithdrawUnraised(p, conn, info.ID)
 		return nil, controlForbidden
 	}
