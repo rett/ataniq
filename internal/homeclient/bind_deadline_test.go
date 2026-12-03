@@ -154,9 +154,24 @@ func (c *deadlineRecorder) last() time.Time {
 func TestBindWriteDeadline(t *testing.T) {
 	socket, _, _ := fullBindSocket(t)
 	client := &deadlineRecorder{Conn: socket}
-	grant := time.Now().Add(25 * time.Millisecond)
-	later := time.Now().Add(time.Minute)
-	w := &bindWrite{bindDeadline: bindDeadline{later, grant.Round(0), later, time.Now}}
+	// The command clock starts at its first sample, inside Write, so a
+	// scheduling pause before the call cannot use up the grant: the grant is
+	// 25 ms after that sample.
+	t0 := time.Now().Round(0)
+	var mu sync.Mutex
+	var first time.Time
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		real := time.Now()
+		if first.IsZero() {
+			first = real
+		}
+		return t0.Add(real.Sub(first))
+	}
+	grant := t0.Add(25 * time.Millisecond)
+	later := t0.Add(time.Hour)
+	w := &bindWrite{bindDeadline: bindDeadline{later, grant, later, now}}
 	c := bindTransport{Conn: client, limit: w}
 	gate := time.Now().Add(3 * time.Second)
 	if err := c.SetWriteDeadline(gate); err != nil {
@@ -167,12 +182,38 @@ func TestBindWriteDeadline(t *testing.T) {
 		t.Fatalf("blocked write returned %d, %v, wrote %t", n, err, w.wrote)
 	}
 	// The socket's deadline is the grant's, not the gate's: a late return
-	// would otherwise pass for the grant being honoured.
-	if d := client.last(); d.IsZero() || d.After(grant) || d.Equal(gate) {
-		t.Fatalf("deadline installed on the socket %v, grant %v, gate %v", d, grant, gate)
+	// would otherwise pass for the grant being honoured. The write window
+	// opened no later than the first sample of the command clock.
+	mu.Lock()
+	sampled := first
+	mu.Unlock()
+	if d := client.last(); d.IsZero() || d.After(sampled.Add(25*time.Millisecond)) || d.Equal(gate) {
+		t.Fatalf("deadline installed on the socket %v, first sample %v, gate %v", d, sampled, gate)
 	}
 	if !time.Now().Before(gate) {
 		t.Fatal("blocked write waited for the gate timeout")
+	}
+}
+
+// A grant that has already run out refuses the frame before any byte is
+// sent and before a shorter deadline is installed on the socket.
+func TestBindWriteAfterGrantExpired(t *testing.T) {
+	socket, _, _ := fullBindSocket(t)
+	client := &deadlineRecorder{Conn: socket}
+	t0 := time.Now().Round(0)
+	over := t0.Add(-time.Second)
+	w := &bindWrite{bindDeadline: bindDeadline{t0.Add(time.Hour), over, t0.Add(time.Hour), func() time.Time { return t0 }}}
+	c := bindTransport{Conn: client, limit: w}
+	gate := time.Now().Add(3 * time.Second)
+	if err := c.SetWriteDeadline(gate); err != nil {
+		t.Fatal(err)
+	}
+	n, err := c.Write([]byte("frame"))
+	if !errors.Is(err, ErrBindDeadline) || n != 0 || w.wrote || !w.expiredUnsent() {
+		t.Fatalf("expired grant: wrote %d bytes, %v, wrote %t", n, err, w.wrote)
+	}
+	if d := client.last(); !d.Equal(gate) {
+		t.Fatalf("a refused write installed deadline %v, want the gate's %v only", d, gate)
 	}
 }
 
@@ -184,6 +225,10 @@ type partialServer struct {
 	armed *atomic.Bool
 	gate  chan struct{}
 	after atomic.Int64
+	// got is closed once the home read bytes of this socket after the bind
+	// was armed.
+	got     chan struct{}
+	gotOnce sync.Once
 }
 
 // Read holds back the home's reading once the bind is armed, so the client's
@@ -192,6 +237,9 @@ func (c *partialServer) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if c.armed.Load() {
 		c.after.Add(int64(n))
+		if n > 0 {
+			c.gotOnce.Do(func() { close(c.got) })
+		}
 		<-c.gate
 	}
 	return n, err
@@ -252,7 +300,7 @@ func TestBindPartialWriteIsUncertain(t *testing.T) {
 			}); err != nil || sockErr != nil {
 				return nil, errors.Join(err, sockErr)
 			}
-			ps := &partialServer{Conn: ss, armed: &armed, gate: gate}
+			ps := &partialServer{Conn: ss, armed: &armed, gate: gate, got: make(chan struct{})}
 			mu.Lock()
 			servers = append(servers, ps)
 			mu.Unlock()
@@ -277,14 +325,23 @@ func TestBindPartialWriteIsUncertain(t *testing.T) {
 	dec.CardID = strings.Repeat("c", 16<<10)
 	req.Decision, _ = json.Marshal(dec)
 	lookups := home.lookups(req.RequestID)
+	// The bind goes out on the socket that is open now. The lookup that
+	// reconciles it opens another, whose handshake and request are not bind
+	// bytes.
+	mu.Lock()
+	if len(servers) == 0 {
+		mu.Unlock()
+		t.Fatal("the client holds no connection before the bind")
+	}
+	bindPeer := servers[len(servers)-1]
+	mu.Unlock()
 	armed.Store(true)
 	_, err := client.Bind(ctx, req)
-	mu.Lock()
-	var prefix int64
-	for _, s := range servers {
-		prefix += s.after.Load()
+	select {
+	case <-bindPeer.got:
+	case <-time.After(10 * time.Second):
 	}
-	mu.Unlock()
+	prefix := bindPeer.after.Load()
 	switch {
 	case !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrBindDeadline):
 		t.Fatalf("a partly written bind returned %v, want %v and not %v", err, ErrUnreachable, ErrBindDeadline)
@@ -293,7 +350,7 @@ func TestBindPartialWriteIsUncertain(t *testing.T) {
 	case home.lookups(req.RequestID) <= lookups:
 		t.Fatal("the home was not asked for the request ID after a partial write")
 	case prefix == 0:
-		t.Fatal("no part of the frame reached the home: the write was not partial")
+		t.Fatal("no part of the frame reached the home on the bind's own socket: the write was not partial")
 	}
 }
 

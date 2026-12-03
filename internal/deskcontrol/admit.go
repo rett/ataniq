@@ -345,6 +345,12 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 		return Admission{}, fmt.Errorf("%w: %w", ErrJournal, err)
 	}
 	d.seq++
+	if req.Op == OpStart {
+		if w.starts == nil {
+			w.starts = map[string]Target{}
+		}
+		w.starts[id] = req.Ref.Target
+	}
 	switch req.Op {
 	case OpStop:
 		ps.stops = append(ps.stops, now)

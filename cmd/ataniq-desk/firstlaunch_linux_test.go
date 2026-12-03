@@ -90,7 +90,7 @@ func init() {
 		f.mu.Unlock()
 		w.next()
 		w.press('s')
-		if got := w.screen.confirm.Line(); got != "Start tools/lead, its first launch, using its approved seat card?" {
+		if got := w.screen.confirm.Line(); got != "Start tools/lead (first launch) with its seat card?" {
 			t.Fatalf("confirmation: %q", got)
 		}
 		w.press('y')

@@ -484,6 +484,13 @@ type Config struct {
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op
+	// LaunchSupersedes says whether a launch that [Desk.LaunchChanged] reports
+	// replaces the one a window holds, which is false for a launch that is
+	// the same or older, so that a notice that was read before a window
+	// opened on a newer launch cannot revoke it. It is called with the
+	// package's lock held and must not call the desk. Nil means any other
+	// launch replaces it.
+	LaunchSupersedes func(held, reported LaunchID) bool
 	// Limits are the numbers; a zero field takes its default.
 	Limits Limits
 }

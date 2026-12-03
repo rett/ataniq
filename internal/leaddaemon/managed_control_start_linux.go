@@ -340,9 +340,11 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 				h.m.desk.StartRebind(adm.Authorization, launch)
 			}
 		}
-		// The successful starter now holds the verified launch (rebound above).
-		// A launch the registry bound invalidates every other window, also when
+		// The starter's window holds the verified launch (rebound above); its
+		// start ends, and a launch it did not rebind to leaves it stale. A
+		// launch the registry bound invalidates every other window, also when
 		// the drive could not prove its outcome and reports no launch.
+		h.m.desk.EndStart(adm)
 		h.m.grantLaunchChanged(g, res.Launch)
 		done <- h.finish(adm, out)
 	}()

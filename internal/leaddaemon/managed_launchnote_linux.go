@@ -1,70 +1,76 @@
 package leaddaemon
 
 import (
-	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadrole"
 )
 
+// launchSupersedes says whether the reported launch replaces the one a window
+// holds (deskcontrol.Config.LaunchSupersedes): the desk's form of a launch is
+// "<role epoch>/<intent>", and the role epoch only rises, so a launch replaces
+// a held one of a lower epoch, and the empty launch of a lead that was never
+// launched. A launch of a higher epoch or of the same epoch is never replaced
+// by a notice, and a held launch that does not read is replaced (fail closed).
+func launchSupersedes(held, reported deskcontrol.LaunchID) bool {
+	r, ok := parseDeskLaunch(reported)
+	if !ok {
+		return false
+	}
+	h, ok := parseDeskLaunch(held)
+	return !ok || h.Epoch < r.Epoch || (h.Epoch == r.Epoch && h.Intent != r.Intent)
+}
+
 // launchChanged tells the desk that the registry's launch of role is no longer
-// the one its windows hold, so every window that holds the role's target at
-// another launch drops it (and closes when it has no target left).
+// the one its windows hold, so every window that holds a target of the role at
+// an older launch drops it (and closes when it has no target left).
 //
-// The launch it announces is the one the registry shows, which is the one the
-// directory rows carry and so the one a window opened now holds: a start's
-// own result (seen) is announced only when it is newer by role epoch, so a
-// completion that arrives late, after the role has moved on, cannot revoke a
-// window that holds the newer launch. The read and the announcement are one
-// step under launchNotes, so two notices reach the desk in the order of the
-// registry's reads. A launch the registry bound counts even when the drive
-// could not prove its outcome (res.Launch empty) and even when the home client
-// recorded it at a launch check, which no drive reports.
+// The launch it announces is the newest one known: the registry's, which is
+// the one the directory rows carry and so the one a window opened now holds,
+// and seen, the launch the caller bound or recorded, which counts when the
+// registry cannot be read. The desk compares the announced launch with the
+// one each window holds under its own lock, so a notice read before a newer
+// launch, and delivered after a window opened on it, revokes nothing, and a
+// notice of a launch the registry did not change revokes nothing. A start
+// still running under a window keeps its target until it ends (see
+// [deskcontrol.Desk.LaunchChanged]), so a notice caused by another start
+// cannot close the window of the start that bound the launch.
 //
-// targets are the targets the caller knows; the directory's rows of the role
-// are added, so a launch recorded without a drive reaches every desk too. The
-// starter's own window is rebound before this is called (StartRebind).
-func (m *managedDaemon) launchChanged(role leadrole.Role, seen wire.LaunchID, targets ...deskcontrol.Target) {
-	if m.desk == nil || m.reg == nil {
+// The desk's windows are walked by the role the targets name, not by the
+// directory's rows, so a launch recorded for a row the latest snapshot does
+// not show reaches the windows that hold it. A launch the registry bound
+// counts even when the drive could not prove its outcome (seen empty) and
+// even when the home client recorded it at a launch check, which no drive
+// reports.
+func (m *managedDaemon) launchChanged(role leadrole.Role, seen wire.LaunchID) {
+	if m.desk == nil {
 		return
 	}
-	m.launchNotes.Lock()
-	defer m.launchNotes.Unlock()
 	if seen.Validate() != nil {
 		seen = wire.LaunchID{}
 	}
-	if e, err := m.reg.Get(role); err == nil {
-		if l, ok := directoryLaunchOf(e.Intent); ok && l != nil && l.Epoch >= seen.Epoch {
-			seen = wire.LaunchID{Epoch: l.Epoch, Intent: l.Intent}
+	if m.reg != nil {
+		if e, err := m.reg.Get(role); err == nil {
+			if l, ok := directoryLaunchOf(e.Intent); ok && l != nil && l.Epoch >= seen.Epoch {
+				seen = wire.LaunchID{Epoch: l.Epoch, Intent: l.Intent}
+			}
 		}
 	}
 	if seen.Validate() != nil {
 		return
 	}
-	launch := deskLaunchOf(seen.Epoch, seen.Intent)
-	p := clientapi.Principal{Issuer: m.cfg.Instance.Authority, ClientID: "desk:any"}
-	for _, r := range m.rowsOf(p) {
-		if r.LeadRole == role.String() {
-			targets = append(targets, deskcontrol.Target(r.Target))
-		}
-	}
-	done := map[deskcontrol.Target]bool{}
-	for _, t := range targets {
-		if t != "" && !done[t] {
-			done[t] = true
-			m.desk.LaunchChanged(t, launch)
-		}
-	}
+	m.desk.LeadLaunchChanged(role.String(), deskLaunchOf(seen.Epoch, seen.Intent))
 }
 
 // grantLaunchChanged is launchChanged for the lead a start grant names.
 func (m *managedDaemon) grantLaunchChanged(g StartGrant, seen wire.LaunchID) {
 	if role, err := leadrole.Parse(g.Project + "/" + g.Role); err == nil {
-		m.launchChanged(role, seen, g.Target)
+		m.launchChanged(role, seen)
 	}
 }
 
-// registryLaunched is the registry port's notice of a launch-begin it wrote.
-func (m *managedDaemon) registryLaunched(role leadrole.Role) {
-	m.launchChanged(role, wire.LaunchID{})
+// registryLaunched is the registry port's notice of a launch-begin it wrote,
+// with the launch the line names.
+func (m *managedDaemon) registryLaunched(role leadrole.Role, launch wire.LaunchID) {
+	m.launchChanged(role, launch)
 }

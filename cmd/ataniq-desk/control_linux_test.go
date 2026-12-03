@@ -57,6 +57,8 @@ type controlFixture struct {
 	loseLockReceipt    bool
 	journalUnavailable bool
 	noRows             bool
+	// others are rows of other leads that the directory keeps showing.
+	others []clientapi.DirectoryRow
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -189,7 +191,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	switch r.Op {
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
-		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}}
+		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
+		for _, o := range f.others {
+			caps[o.Target] = []string{} // listed, nothing offered
+		}
+		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: caps}
 	case "directory.list":
 		if f.refuseLists > 0 {
 			f.refuseLists--
@@ -198,10 +204,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if r.Target != fmt.Sprintf("dir-%d", f.directoryVersion) {
 			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "directory changed"}
 		}
-		if f.noRows {
-			return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{}}
+		rows := []clientapi.DirectoryRow{}
+		if !f.noRows {
+			rows = append(rows, f.row)
 		}
-		return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{f.row}}
+		return clientapi.DirectoryListResult{Rows: append(rows, f.others...)}
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":
@@ -562,7 +569,7 @@ func init() {
 		f := newControlFixture(t)
 		f.open()
 		f.key("x")
-		f.sees(testRows-1, "and its 2 coordinators?")
+		f.sees(testRows-1, "), 2 coordinators?")
 		f.mu.Lock()
 		f.count = 3
 		f.mu.Unlock()
@@ -572,7 +579,7 @@ func init() {
 			t.Fatal("changed count confirmed")
 		}
 		f.key("b")
-		f.sees(testRows-1, "and its 3 coordinators?")
+		f.sees(testRows-1, "), 3 coordinators?")
 	})
 	n4Case("WindowIndicator", func(t *testing.T) {
 		f := newControlFixture(t)
@@ -825,7 +832,7 @@ func TestDeskBrakeWithDirectoryCount(t *testing.T) {
 		t.Error("brake availability did not reflect the directory count")
 	}
 	w.press('b')
-	if !strings.Contains(w.screen.confirm.Line(), "and its 2 coordinators?") {
+	if !strings.Contains(w.screen.confirm.Line(), "), 2 coordinators?") {
 		t.Fatal("brake confirmation did not show the selected launch's count")
 	}
 	f.mu.Lock()
@@ -835,7 +842,7 @@ func TestDeskBrakeWithDirectoryCount(t *testing.T) {
 	w.press('y')
 	f.checkOperations(before)
 	w.press('b')
-	if !strings.Contains(w.screen.confirm.Line(), "and its 0 coordinators?") {
+	if !strings.Contains(w.screen.confirm.Line(), "), 0 coordinators?") {
 		t.Fatal("explicit zero was not shown")
 	}
 	w.press('y')
