@@ -158,6 +158,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
 	header := " ataniq-desk   view tier"
 	switch {
+	case s.status.Locked:
+		header += "   desk locked; unlock on the seat"
 	case s.waiting != "":
 		header += "   " + s.waiting
 	case s.selection().Epoch != 0:
@@ -238,6 +240,7 @@ var bindings = []struct {
 	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
 	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
 	{'x', "stop", clientapi.OpLeadStop}, {'b', "brake-stop", clientapi.OpBrakeStop},
+	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
 }
 
 // session keeps terminal hangup and quit responsive during a slow handshake,

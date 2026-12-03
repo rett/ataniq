@@ -219,7 +219,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				case clientapi.OpWindowRequest, clientapi.OpStartRequest:
 					err = s.request(call, c, b.op)
 				default:
-					if confirmable(s.selection()) {
+					if revocation(b.op) || confirmable(s.selection()) {
 						s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
 					}
 				}

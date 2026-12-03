@@ -117,11 +117,15 @@ that this connection's request opened a window, the header shows its epoch.
 | `x` | Review a window stop for the recorded launch and its reported coordinator count. |
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `c` | Close the control window or withdraw its pending request after confirmation. |
+| `L` | Lock the desk after confirmation. Unlocking requires the seat’s unlock card or root. |
 | `y` | Submit the displayed confirmation. Another key cancels it. |
 | `q` | Leave the desk. |
 
 A confirmation must fit completely. The desk re-reads the selection, count,
-epoch and capabilities before submitting. A changed selection cancels it.
+epoch and capabilities before submitting. A changed selection cancels a lead
+command. Close and lock apply to the connection and still require the daemon
+to offer the operation.
 If the daemon refuses a directory list because its target changed, the
 desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
@@ -223,8 +227,10 @@ request until the desk is unlocked. The receipt reports `effect` as `closed` or 
 `journal` as `available` or `unavailable`, including when there was no
 window or pending request to close. An unavailable journal can
 leave the effect unrecorded. Lock revokes the parent before writing its
-receipt and ends the stream after that write attempt. These two operations have no broker key bindings.
-Use the phone's **Close window** or **Lock this desk**. Quitting the broker
+receipt and ends the stream after that write attempt. Press `c` to close or withdraw and
+`L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
+after a lock and shows the lock in the header when the row status reports it.
+The phone also offers **Close window** and **Lock this desk**. Quitting the broker
 also closes its window. There is no managed desk operation to request a
 renewal.
 
