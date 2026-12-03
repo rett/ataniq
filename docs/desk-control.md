@@ -49,6 +49,11 @@ lead is selected), or while the status shows a card pending, so a second
 request cannot withdraw the one the seat has not decided; `c` ends the request
 and frees the selection. While the daemon shows a start card pending, also
 after the desk's own card for it ran out, `s` offers no second start request.
+A start card that waits for the seat survives the absence of its row, unseen:
+when the row returns with the same window and launch, the desk checks the card
+against that lead's status, shows its code again and still offers no second
+start request. A window or launch that changed, a card that ran out, or an
+approved card it no longer shows is forgotten.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon

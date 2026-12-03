@@ -40,6 +40,11 @@ type deskState struct {
 	// open retires it.
 	requestTarget, requestLaunch string
 
+	// startTarget and startLaunch name the lead startCard was raised for. A
+	// card that waits for the seat survives the row's absence only to be
+	// checked against the status of that lead when the row returns.
+	startTarget, startLaunch string
+
 	// lastTarget and lastLaunch name the lead last selected. While this
 	// connection's window request is live they stand in for a selection that
 	// a vanished row emptied, so the row finds its lead again when it returns.
@@ -155,7 +160,7 @@ type deskRPC interface {
 
 func (s *deskState) clearCard() {
 	s.card = clientapi.DeskCard{}
-	s.startCard = ""
+	s.startCard, s.startTarget, s.startLaunch = "", "", ""
 }
 func (s *deskState) forgetSelection() {
 	s.status = clientapi.DeskWindowStatus{}
@@ -205,11 +210,18 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if sel.Target != "" && (old.Target != sel.Target || old.Launch != sel.Launch) {
 		s.forgetSelection()
 	}
+	if s.startCard != "" && sel.Target != "" && (sel.Target != s.startTarget || sel.Launch != s.startLaunch) {
+		s.clearCard()
+	}
 	if sel.Target == "" {
 		// The directory offers connection revocation but has no row status. Keep
 		// only the window this parent requested and its last known lock state.
 		s.status = clientapi.DeskWindowStatus{Epoch: old.Epoch, OpenedRequest: s.status.OpenedRequest, Locked: s.status.Locked}
-		if s.card.ID != s.requestID || s.startCard != "" {
+		// Keep the card of the request, and a start card that still waits:
+		// neither is shown without a row, and the status of the lead
+		// confirms or ends them when it returns. An approved start card,
+		// which the status does not show, is forgotten.
+		if s.card.ID == "" || (s.card.ID != s.requestID && s.card.ID != s.startCard) {
 			s.clearCard()
 		}
 	} else {
@@ -327,7 +339,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 		s.requestID = card.ID
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
-		s.startCard = card.ID
+		s.startCard, s.startTarget, s.startLaunch = card.ID, sel.Target, sel.Launch
 	}
 	return nil
 }

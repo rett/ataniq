@@ -154,6 +154,8 @@ type deskStep struct {
 	// refusal named by ends, send no close, and publish no other screen.
 	keys string
 	ends clientapi.ErrorCode
+	// relaunch gives the lead a new recorded launch.
+	relaunch bool
 	// requests, when set, is how many window requests the desk has sent in
 	// all by the end of the step.
 	requests int
@@ -171,6 +173,9 @@ func (s deskStep) run(t *testing.T, f *controlFixture, w *controlWorker) {
 	f.lateExpiry = s.late
 	if s.refuse != "" {
 		f.refuseCode = s.refuse
+	}
+	if s.relaunch {
+		f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
 	}
 	f.mu.Unlock()
 	switch {
@@ -307,6 +312,21 @@ func deskCases() map[string][]deskStep {
 		deskStep{world: deskWorld{"open", "readable"}, keys: "s", want: showsStartPending},
 		deskStep{world: deskWorld{"start", "readable"}, late: true, want: showsStartLate},
 		deskStep{world: deskWorld{"start", "readable"}, late: true, hold: true, keys: "s", want: showsStartLate})
+	// The row leaves the directory while a start card waits, and returns. The
+	// desk keeps the card it raised and, once the row is back with the same
+	// window and launch, shows its code and offers no second start request
+	// or start. A changed window or launch, or a card that ran out, forgets it.
+	startCard := deskStep{world: deskWorld{"open", "readable"}, keys: "s", want: showsStartPending}
+	add("open/start card pending, the row leaves and returns", startCard,
+		seen("start", "gone", true, true), read("start", showsStartPending))
+	add("open/start card pending, the row is gone while the card runs out", startCard,
+		deskStep{world: deskWorld{"start", "gone"}, expire: true, want: unreadable(false, true)},
+		deskStep{world: deskWorld{"start", "readable"}, want: showsStartLate})
+	add("open/start card pending, the row is gone and the window closes", startCard,
+		seen("start", "gone", true, true), read("ended", showsEnded))
+	add("open/start card pending, the row is gone and returns with a new launch", startCard,
+		seen("start", "gone", true, true),
+		deskStep{world: deskWorld{"start", "readable"}, relaunch: true, want: showsStartLate})
 	return cases
 }
 
