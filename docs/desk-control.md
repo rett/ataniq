@@ -167,8 +167,10 @@ use format 2. Opening an existing format 1 file preserves its history and
 writes the format change on the next run record. Older daemon versions will
 refuse the upgraded file. Format 2 requires every `lead2/` directory
 target, including a short printable one, to name a nonempty authority,
-project, role and binding with a positive generation. Format 1 records
-retain their original target grammar during replay.
+project, role and binding with a positive generation. Format 1 replay
+treats printable journal identifiers up to 256 bytes as opaque. Longer
+targets and base64-encoded targets must pass the current directory identity
+checks. An older journal containing a malformed extended target fails to open.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row

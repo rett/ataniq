@@ -79,6 +79,28 @@ func init() {
 			t.Fatalf("legacy target: %+v", commands)
 		}
 	})
+	n4("LegacyExtendedDirectoryReplay", func(t *testing.T) {
+		old, err := os.ReadFile("testdata/window-v1.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, target := range map[string]string{
+			"long":    "lead2/" + strings.Repeat("x", 251),
+			"encoded": "base64 " + base64.RawURLEncoding.EncodeToString([]byte("lead2/opaque binding")),
+		} {
+			t.Run(name, func(t *testing.T) {
+				dir := newDir(t)
+				writeFile(t, dir, bytes.Replace(old, []byte(`"target":"lead-a"`), []byte(`"target":"`+target+`"`), 1))
+				j, err := Open(dir, testOpts())
+				if j != nil {
+					j.Close()
+				}
+				if !errors.Is(err, ErrCorrupt) {
+					t.Fatalf("format 1 replay of malformed extended target = %v, want ErrCorrupt", err)
+				}
+			})
+		}
+	})
 	n4("OldJournalStillReplays", func(t *testing.T) {
 		old, err := os.ReadFile("testdata/window-v1.jsonl")
 		if err != nil {
