@@ -434,6 +434,15 @@ daemon's section. The console's own part of the cases (hostile text in a
 card) is covered by the console's tests. If a request is interrupted, the
 daemon answers it request-invalid and the lead must ask again.
 
+## Managed desk
+
+The managed login shell, `ataniq-desk`, has its own keyboard and frame.
+It shows the window tier, the comparison code for a seat card and
+confirmations for the selected launch outside the live output pane.
+A disconnect returns the desk to the view tier. The provisional controls
+and the daemon operations they require are described in the
+[desk guide](desk-control.md#using-the-managed-view).
+
 ## Lead control (scratch daemon only)
 
 With `--daemon DIR`, the console offers the leads view when the daemon's
