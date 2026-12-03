@@ -61,6 +61,12 @@ type controlFixture struct {
 	loseLockReceipt    bool
 	journalUnavailable bool
 	noRows             bool
+	// dropOp closes the parent's connection, once, when this operation arrives.
+	dropOp string
+	// refuseCode is the error code of refuseOp's refusal (forbidden when empty).
+	refuseCode clientapi.ErrorCode
+	// badStatus answers window.status with a reply that is not a status.
+	badStatus bool
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
 }
@@ -153,6 +159,9 @@ func (f *controlFixture) dial() (net.Conn, error) {
 				return
 			}
 			result := f.result(r)
+			if _, ok := result.(dropConn); ok {
+				return
+			}
 			if refusal, ok := result.(clientapi.ErrorBody); ok {
 				if err := json.NewEncoder(peer).Encode(clientapi.Response{Protocol: clientapi.ProtocolV2, RequestID: r.RequestID, Error: &refusal}); err != nil {
 					return
@@ -170,12 +179,24 @@ func (f *controlFixture) dial() (net.Conn, error) {
 	return c, nil
 }
 
+// dropConn is the result that makes the fixture close the parent's connection
+// instead of answering.
+type dropConn struct{}
+
 func (f *controlFixture) result(r clientapi.Request) any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r)
+	if r.Op == f.dropOp {
+		f.dropOp = ""
+		return dropConn{}
+	}
 	if r.Op == f.refuseOp {
-		return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "operation refused"}
+		code := clientapi.CodeForbidden
+		if f.refuseCode != "" {
+			code = f.refuseCode
+		}
+		return clientapi.ErrorBody{Code: code, Message: "operation refused"}
 	}
 	ops := []string{"view.open", "window.status", "lead.brake-stop", "window.close", "desk.lock"}
 	if !f.locked && f.epoch == 0 {
@@ -219,6 +240,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":
+		if f.badStatus {
+			return map[string]any{"v": 1, "target": "another-target"}
+		}
 		var launch string
 		if f.row.Launch != nil {
 			launch = f.row.Launch.ID()
@@ -366,24 +390,35 @@ type controlWorker struct {
 	updates chan *deskScreen
 	keys    chan deskKey
 	screen  *deskScreen
+	cancel  context.CancelFunc
 }
 
 func (f *controlFixture) worker() *controlWorker {
 	t := f.t
-	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
-	conn, _ := f.dial()
-	f.client = conn
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	w, done := f.startWorker()
 	t.Cleanup(func() {
-		cancel()
+		w.cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
 	w.next()
 	return w
+}
+
+// startWorker runs manageDesk and returns the channel of its result. The
+// caller owns the worker's end: worker waits for the first screen and checks
+// that cancelling it ends the worker cleanly.
+func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
+	t := f.t
+	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	conn, _ := f.dial()
+	f.client = conn
+	ctx, cancel := context.WithCancel(t.Context())
+	w.cancel = cancel
+	done := make(chan error, 1)
+	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	return w, done
 }
 
 func (w *controlWorker) next() {

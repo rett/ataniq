@@ -522,6 +522,74 @@ func checkStatusUnreadable(t *testing.T, w *controlWorker) {
 	}
 }
 
+// Only a refused window.status read keeps the session (see the test above).
+// The other failures of that read follow the rules of every read: a lost
+// connection reconnects the desk as a viewer with nothing carried over, and a
+// malformed reply or any other refusal ends the session.
+func TestDeskStatusReadFailures(t *testing.T) {
+	t.Run("lost connection reconnects as a viewer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			w := f.worker()
+			w.press('w')
+			f.mu.Lock()
+			old := f.parent
+			f.dropOp = clientapi.OpWindowStatus
+			f.mu.Unlock()
+			w.next()
+			if w.screen.waiting == "" {
+				t.Fatal("a lost connection during the status read did not reach the reconnect screen")
+			}
+			w.next()
+			f.mu.Lock()
+			fresh := f.parent != old
+			f.mu.Unlock()
+			if !fresh || w.screen.waiting != "" || w.screen.requestID != "" || w.screen.card.ID != "" || w.screen.can(clientapi.OpWindowClose) {
+				t.Fatalf("the new parent inherited the old request: %s", w.painted())
+			}
+			if page := w.painted(); strings.Contains(page, "K7Q-4MZ") || strings.Contains(page, "seat decision pending") {
+				t.Fatalf("the new parent shows the old card: %s", page)
+			}
+		})
+	})
+	for name, tc := range map[string]struct {
+		set  func(*controlFixture)
+		want func(error) bool
+	}{
+		"malformed status": {
+			func(f *controlFixture) { f.badStatus = true },
+			func(err error) bool { return errors.Is(err, clientapi.ErrBadResponse) },
+		},
+		"other refusal": {
+			func(f *controlFixture) { f.refuseOp, f.refuseCode = clientapi.OpWindowStatus, clientapi.CodeInternal },
+			func(err error) bool {
+				var refusal *clientapi.Error
+				return errors.As(err, &refusal) && refusal.Code == clientapi.CodeInternal
+			},
+		},
+	} {
+		t.Run(name+" ends the session", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				w, done := f.startWorker()
+				w.next()
+				w.press('w')
+				f.mu.Lock()
+				tc.set(f)
+				f.mu.Unlock()
+				select {
+				case err := <-done:
+					if !tc.want(err) {
+						t.Fatalf("session ended with %v", err)
+					}
+				case <-w.updates:
+					t.Fatal("the desk published another screen instead of ending")
+				}
+			})
+		})
+	}
+}
+
 // statusFails makes the window.status read fail with err and passes the rest
 // to the real connection.
 type statusFails struct {

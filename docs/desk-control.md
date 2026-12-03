@@ -18,13 +18,15 @@ desk cannot read does not end the session: the daemon can refuse the read (the
 row can leave between the directory read and the status read), or stop offering
 `window.status` on the row (a root break-glass window opens). The desk stays
 connected, the header shows `window status unavailable`, no comparison code and
-no window controls are offered, `c`
-stays offered for the request it holds, and the next refresh reads the status
-again when the daemon offers it. A lost connection or an answer that is not a status
-still ends it. When the row
-returns, also as the only row, the desk selects that lead again and reads its
-window status, and while it holds a request it cannot read, `c` stays offered
-even after the card expires.
+no window controls are offered, `c` stays offered for the request it holds,
+and the next refresh reads the status again when the daemon offers it. If the
+connection drops during the read, the desk reconnects as a viewer with the
+request, card and confirmation forgotten, as for any dropped parent (see "What
+the broker does"). An answer that is not a status, or a refusal other than the
+`forbidden` one, ends the session. When the row returns, also as the only row,
+the desk selects that lead again and reads its window status, and while it
+holds a request it cannot read, `c` stays offered even after the card
+expires.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon
