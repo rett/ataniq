@@ -376,16 +376,37 @@ func TestCF03ViewerRenewal(t *testing.T) {
 		// With the daemon down the client waits with no reason, and connects
 		// when the daemon is back.
 		place := newTicketPlace(t)
-		var minted []string
+		minted := make(chan string, 16)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		var once sync.Once
 		down := fail(&consoleclient.Unavailable{State: consoleclient.StateNoDaemon})
-		up := place.mints(3, &minted)
+		up := func(int) (consoleclient.LeadReceipt, error) {
+			once.Do(func() { close(entered); <-release })
+			ticket := place.put()
+			select {
+			case minted <- ticket:
+			default:
+			}
+			return place.done(3), nil
+		}
 		leads = &scriptedTickets{steps: []func(int) (consoleclient.LeadReceipt, error){down, down, up}}
 		e := startViewer(t, leads, place, 3, "")
-		st := e.until("a wait", func(st terminalconsole.LiveStatus) bool { return st.Conn == terminalconsole.LiveWaitingTicket })
+		select {
+		case <-entered:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the client did not retry after the daemon outage")
+		}
+		st := e.c.Status()
+		if st.Conn != terminalconsole.LiveWaitingTicket {
+			t.Fatalf("during the outage: status %v, want waiting for a ticket", st.Conn)
+		}
 		if st.Reason != "waiting for a ticket" {
 			t.Fatalf("reason %q", st.Reason)
 		}
-		if got := e.holder.next(t); len(minted) == 0 || got != minted[0] {
+		release <- struct{}{}
+		if got := e.holder.next(t); got != <-minted {
 			t.Fatalf("the connection did not use the ticket of the command after the outage")
 		}
 	})
