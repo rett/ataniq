@@ -23,7 +23,12 @@ and the next refresh reads the status again when the daemon offers it. If the
 connection drops during the read, the desk reconnects as a viewer with the
 request, card and confirmation forgotten, as for any dropped parent (see "What
 the broker does"). An answer that is not a status, or a refusal other than the
-`forbidden` one, ends the session. When the row returns, also as the only row,
+`forbidden` one, ends the session. So does such a failure in the reads the desk
+makes after you confirm an action and before it sends it, the status read
+included: the session ends before the action is sent, and the desk draws no
+further screen, so the card of a request it can no longer confirm is not shown
+again. While a pass of reads has not succeeded the desk treats the window
+status as unreadable. When the row returns, also as the only row,
 the desk selects that lead again and reads its window status, and while it
 holds a request it cannot read, `c` stays offered even after the card
 expires. So it does while the daemon still reports the request pending after

@@ -68,7 +68,7 @@ func (f *controlFixture) setWorld(w deskWorld) {
 	}
 	f.noRows = w.view == "gone"
 	f.omitStatusOp = w.view == "unoffered"
-	f.refuseOp = ""
+	f.refuseOp, f.refuseCode = "", ""
 	if w.view == "refused" {
 		f.refuseOp = clientapi.OpWindowStatus
 	}
@@ -111,17 +111,29 @@ func deskStart(t *testing.T, start string) (*controlFixture, *controlWorker) {
 	return f, w
 }
 
-// deskStep is one change of the world, and what the screen then shows.
+// deskStep is one change of the world, the keys then pressed, and what the
+// screen then shows.
 type deskStep struct {
 	world  deskWorld
 	late   bool // the daemon still reports the request pending, past its expiry
 	drop   bool // the daemon closes the parent connection
 	expire bool // time passes until the card has run out
-	want   deskObs
+	// hold acts on the screen as it is shown: the world changed, but the
+	// desk has not read it yet.
+	hold bool
+	// refuse is the code of the daemon's refusal of a refused view
+	// (forbidden when empty).
+	refuse clientapi.ErrorCode
+	// keys are pressed after the change; the last one is the key that ends
+	// the session when ends is set: the worker then must end with the
+	// refusal named by ends, send no close, and publish no other screen.
+	keys string
+	ends clientapi.ErrorCode
+	want deskObs
 }
 
 func (s deskStep) String() string {
-	return fmt.Sprintf("%v late=%v drop=%v expire=%v", s.world, s.late, s.drop, s.expire)
+	return fmt.Sprintf("%v late=%v drop=%v expire=%v hold=%v refuse=%q keys=%q ends=%q", s.world, s.late, s.drop, s.expire, s.hold, s.refuse, s.keys, s.ends)
 }
 
 func (s deskStep) run(t *testing.T, f *controlFixture, w *controlWorker) {
@@ -129,8 +141,12 @@ func (s deskStep) run(t *testing.T, f *controlFixture, w *controlWorker) {
 	f.setWorld(s.world)
 	f.mu.Lock()
 	f.lateExpiry = s.late
+	if s.refuse != "" {
+		f.refuseCode = s.refuse
+	}
 	f.mu.Unlock()
 	switch {
+	case s.hold:
 	case s.drop:
 		f.mu.Lock()
 		f.parent.Close()
@@ -143,6 +159,23 @@ func (s deskStep) run(t *testing.T, f *controlFixture, w *controlWorker) {
 		}
 	default:
 		w.next()
+	}
+	keys := []byte(s.keys)
+	if s.ends != "" {
+		before := f.requestIndex()
+		for _, k := range keys[:len(keys)-1] {
+			w.press(k)
+		}
+		w.ends(s.ends, keys[len(keys)-1])
+		for _, r := range f.requests[before:] {
+			if r.Op == clientapi.OpWindowClose {
+				t.Fatalf("%s: the session ended, but not before the close was sent", s)
+			}
+		}
+		return
+	}
+	for _, k := range keys {
+		w.press(k)
 	}
 	w.observe().check(t, s.String(), s.want)
 }
@@ -196,6 +229,18 @@ func deskCases() map[string][]deskStep {
 		add("ended/"+view, read("ended", showsEnded), seen("ended", view, false, false))
 		add("ended/"+view+" then readable", read("ended", showsEnded), seen("ended", view, false, false), read("ended", showsEnded))
 	}
+	// The read before a confirmed close is refused with a code that ends the
+	// session. It is not the close's refusal: the desk ends before it sends
+	// the close, and leaves no screen that shows the card it cannot confirm.
+	closeThenRefused := func(seat string, card bool) []deskStep {
+		return []deskStep{
+			seen(seat, "refused", card, true),
+			{world: deskWorld{seat, "refused"}, hold: true, keys: "c", want: unreadable(card, true)},
+			{world: deskWorld{seat, "refused"}, hold: true, refuse: clientapi.CodeInternal, keys: "y", ends: clientapi.CodeInternal},
+		}
+	}
+	add("pending/refused, then the read before the close is refused", closeThenRefused("pending", true)...)
+	add("open/refused, then the read before the close is refused", closeThenRefused("open", false)...)
 	return cases
 }
 

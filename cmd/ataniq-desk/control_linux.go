@@ -137,6 +137,10 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		old.Target, old.Launch = s.lastTarget, s.lastLaunch
 	}
 	prompt := s.confirm
+	// Until a status read of this pass succeeds the desk does not know the
+	// window status, whatever the last pass read: a pass that fails leaves it
+	// unknown, so no card is shown from it.
+	s.statusUnavailable = true
 	hello, err := c.Hello(ctx)
 	if err != nil {
 		return err
@@ -171,7 +175,6 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	} else {
 		s.status = clientapi.DeskWindowStatus{}
 	}
-	s.statusUnavailable = !s.offered(clientapi.OpWindowStatus)
 	if s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
 		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
@@ -184,7 +187,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			// desk keeps, so keep both, show no window state or comparison
 			// code, and let the next refresh read the status again. A lost
 			// connection or a malformed answer still ends the refresh.
-			s.status, s.statusUnavailable = clientapi.DeskWindowStatus{}, true
+			s.status = clientapi.DeskWindowStatus{}
 		case err != nil:
 			return err
 		default:
@@ -217,6 +220,7 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	if err != nil {
 		return err
 	}
+	s.statusUnavailable = false
 	if old.Epoch != 0 && s.selection().Epoch != old.Epoch {
 		s.requestID = ""
 		s.clearCard()
@@ -299,10 +303,26 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 	}
 }
 
+// errReadFailed marks a failed read that an action made before it acted. Such
+// a read ends the session like any other failed read: the refusal is not the
+// action's, and the screen it would leave still holds what the desk could not
+// confirm.
+var errReadFailed = errors.New("read before the action failed")
+
+// reread is refresh for an action: a failure other than a superseded
+// directory, which the caller retries, is marked as a failed read.
+func (s *deskState) reread(ctx context.Context, c deskRPC) error {
+	err := s.refresh(ctx, c)
+	if err == nil || errors.Is(err, errStaleDirectory) {
+		return err
+	}
+	return errors.Join(errReadFailed, err)
+}
+
 // submit re-reads the facts and capabilities after explicit confirmation.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
 	s.confirm = desk.Confirmation{}
-	if err := s.refresh(ctx, c); err != nil {
+	if err := s.reread(ctx, c); err != nil {
 		return err
 	}
 	if !s.canSubmit(shown) {

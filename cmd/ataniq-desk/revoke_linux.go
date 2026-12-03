@@ -47,5 +47,5 @@ func (s *deskState) revoke(ctx context.Context, c deskRPC, op string, outcome *s
 	if r.Journal == "unavailable" {
 		s.note = "Window closed; the control journal is unavailable, so the close may be unrecorded."
 	}
-	return s.refresh(ctx, c)
+	return s.reread(ctx, c)
 }
