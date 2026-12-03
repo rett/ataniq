@@ -128,6 +128,8 @@ A stale launch ID cannot redirect either operation to a replacement lead.
 An admitted reply carries the command and admission IDs and a receipt with
 `result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the
 same command ID and payload to recover a receipt.
+Reusing an ID with different parameters on an authorized operation returns
+`command-conflict`.
 
 ### Managed start requests
 

@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
+	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadunit"
 )
 
@@ -27,6 +28,7 @@ type bindCapture struct {
 	*homeclient.Client
 	calls chan homeclient.BindRequest
 	hold  chan struct{}
+	reply func(homeclient.BindRequest) (launchrec.Verified, error)
 }
 
 func (c *bindCapture) Bind(ctx context.Context, r homeclient.BindRequest) (launchrec.Verified, error) {
@@ -37,18 +39,22 @@ func (c *bindCapture) Bind(ctx context.Context, r homeclient.BindRequest) (launc
 		case <-ctx.Done():
 		}
 	}
+	if c.reply != nil {
+		return c.reply(r)
+	}
 	return launchrec.Verified{}, errors.New("fixture home refused the bind")
 }
 
 type startFixture struct {
-	x       *mrRun
-	m       *managedDaemon
-	p       opsPeer
-	clock   *leadunit.FakeClock
-	seat    *cgRig
-	home    *bindCapture
-	changed atomic.Bool
-	epoch   uint64
+	x          *mrRun
+	m          *managedDaemon
+	p          opsPeer
+	clock      *leadunit.FakeClock
+	seat       *cgRig
+	home       *bindCapture
+	changed    atomic.Bool
+	beforePlan func()
+	epoch      uint64
 }
 
 func newStartFixture(t *testing.T) *startFixture {
@@ -64,6 +70,9 @@ func newStartFixture(t *testing.T) *startFixture {
 	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
 	x.cfg.Home.Witness = w
 	x.cfg.Plan = func(project, role string) (StartPlan, error) {
+		if f.beforePlan != nil {
+			f.beforePlan()
+		}
 		start := cgStartBlock()
 		start.Key = controlcard.Key{Home: r.id.Authority, Project: project, Role: role}
 		start.Role, start.Head.Generation, start.Head.BindingID, start.ProfileDigest = project+"/"+role, "1", "bind-"+project, mrProfile().Digest()
@@ -151,6 +160,60 @@ func (f *startFixture) bind() homeclient.BindRequest {
 	}
 }
 func init() {
+	cgCase("UnverifiedStartPolicyRefused", func(t *testing.T) {
+		f := newStartFixture(t)
+		if h, ok := f.x.desk.h.(interface{ clearStartPolicy() }); ok {
+			h.clearStartPolicy()
+		}
+		r := f.request()
+		if r.OK || r.Error == nil || r.Error.Code != "policy-unavailable" || len(f.seat.pendingIDs()) != 0 || len(f.home.calls) != 0 {
+			t.Fatalf("a start without verified policy: %+v", r)
+		}
+	})
+	cgCase("StartCloseBeforeBind", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		// The second plan read is inside the bind lane, after admission.
+		reads := 0
+		f.beforePlan = func() {
+			reads++
+			if reads == 2 {
+				f.m.desk.CloseFromSeat(f.x.r.owner())
+			}
+		}
+		r := f.start(card, "before-bind")
+		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"window-closed"`) {
+			t.Fatalf("pre-bind receipt = %+v", r)
+		}
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 0 || len(f.home.calls) != 0 {
+			t.Fatal("pre-bind refusal reached the home or wrote a launch")
+		}
+	})
+	cgCase("StartCloseAfterBind", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
+			f.m.desk.CloseFromSeat(f.x.r.owner())
+			var decision launchrec.Decision
+			if err := json.Unmarshal(bind.Decision, &decision); err != nil {
+				return launchrec.Verified{}, err
+			}
+			line := f.x.r.record("alpha", func(r *launchrec.Record) { r.Decision, r.RequestID = &decision, bind.RequestID })
+			h := mrBindHome{r: f.x.r, line: line}
+			return h.Bind(context.Background(), bind)
+		}
+		r := f.start(card, "at-bind")
+		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"window-closed"`) {
+			t.Fatalf("post-bind receipt = %+v", r)
+		}
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || ls[0].Reason != leadregistry.OutcomeReasonWindowClosed || f.x.broker.starts() != 0 {
+			t.Fatalf("post-bind abandonment: %+v, %v", ls, err)
+		}
+	})
 	cgCase("StartNeedsSeat", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()

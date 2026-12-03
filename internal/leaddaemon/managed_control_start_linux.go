@@ -97,6 +97,10 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		h.m.desk.NoteRefusal(p, conn)
 		return nil, controlForbidden
 	}
+	if launch, visible := (managedDeskDirectory{h.m}).Launch(p, g.Target); !visible || launch != g.Launch {
+		h.m.desk.NoteRefusal(p, conn)
+		return nil, controlForbidden
+	}
 	project, full, ok := targetLead(g.Target)
 	role, err := leadrole.Parse(full)
 	if !ok || err != nil || role.Kind() != leadrole.KindLead || role.Project() != project ||
@@ -113,10 +117,8 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		return startFailure("lead-running", "the target must be stopped")
 	}
 	cards := h.m.cards.Load()
-	if cards == nil || !cards.Reachable() {
-		return startFailure("seat-unreachable", "decisions need the seat")
-	}
-	if cards.startWaiting() {
+	if cards != nil && cards.startWaiting() {
+		h.m.desk.NoteRefusal(p, conn)
 		return startFailure("start-pending", "a start card is pending for this home")
 	}
 	if err := h.m.desk.CheckStartRequest(p, conn, req.Epoch, req.Ref); err != nil {
@@ -128,6 +130,9 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 	}
 	if err != nil || plan.Target != g.Target || plan.Launch != g.Launch || plan.Project != g.Project || plan.Role != g.Role {
 		return nil, controlForbidden
+	}
+	if cards == nil || !cards.Reachable() {
+		return startFailure("seat-unreachable", "decisions need the seat")
 	}
 	if s.judge == nil || s.judge(plan) != nil || s.drive == nil {
 		return startFailure("policy-unavailable", "the start lacks a verified launch policy")
@@ -238,7 +243,7 @@ func commandRequestID(p clientapi.Principal, id string) string {
 
 func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn clientapi.ConnID, cmd clientapi.LeadCommand, req deskcontrol.AdmitRequest) (any, *clientapi.ErrorBody) {
 	if old, ok := h.previous(p, req, cmd.Card); ok {
-		return old.reply()
+		return old.reply(h.m.desk, p, conn)
 	}
 	if code := h.m.starter.startRefusal(); code != "" {
 		return startFailure(clientapi.ErrorCode(code), "the start waiver has expired")
@@ -252,7 +257,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 	adm, err := h.m.desk.Admit(p, conn, req)
 	if err != nil {
 		if old, ok := h.previous(p, req, cmd.Card); ok {
-			return old.reply()
+			return old.reply(h.m.desk, p, conn)
 		}
 		return nil, controlForbidden
 	}
@@ -272,6 +277,9 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 			return nil
 		}, recheck: func(c context.Context, actual *deskcontrol.Admission) error {
 			if ctx.Err() != nil || c.Err() != nil || actual == nil || actual.Record.AdmissionID != adm.Record.AdmissionID {
+				if err := both.recheck(c, actual); err != nil {
+					return err
+				}
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
 			}
 			if !s.now().Before(a.expires) || adm.Record.BoundSession == "" ||
@@ -301,6 +309,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 	case <-timer:
 	}
 	pending := clientapi.LeadReceipt{Result: resultUncertain, Reason: "receipt-pending"}
-	h.finish(adm, pending)
+	// The admission is already durable. Do not wait for an outcome fsync
+	// on the response deadline. The worker alone settles this command.
 	return adm.Receipt(pending), nil
 }

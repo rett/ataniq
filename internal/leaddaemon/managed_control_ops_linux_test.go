@@ -146,6 +146,9 @@ func init() {
 		if retry := p.ask("lead.brake-stop", params); !retry.OK || string(retry.Result) != string(first.Result) {
 			t.Fatalf("brake retry = %+v", retry)
 		}
+		if conflict := wrong.ask("lead.brake-stop", wrong.stopParams("brake", 0)); conflict.OK || conflict.Error == nil || conflict.Error.Code != "command-conflict" {
+			t.Fatalf("changed command binding = %+v", conflict)
+		}
 	})
 	cgCase("BrakeWithHomeDown", func(t *testing.T) {
 		x, m, p := stopFixture(t, true)

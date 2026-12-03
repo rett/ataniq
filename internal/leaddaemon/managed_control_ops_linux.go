@@ -100,12 +100,15 @@ func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, r
 		admit = h.m.desk.AdmitBrake
 	}
 	if old, ok := h.previous(p, req, ""); ok {
-		return old.reply()
+		return old.reply(h.m.desk, p, conn)
 	}
 	adm, err := admit(p, conn, req)
 	if err != nil {
 		if old, ok := h.previous(p, req, ""); ok {
-			return old.reply()
+			return old.reply(h.m.desk, p, conn)
+		}
+		if op == clientapi.OpBrakeStop && (errors.Is(err, deskcontrol.ErrRate) || errors.Is(err, deskcontrol.ErrBrakeOff) || errors.Is(err, deskcontrol.ErrNoTarget)) {
+			h.m.desk.NoteRefusal(p, conn)
 		}
 		return nil, controlForbidden
 	}
@@ -142,9 +145,10 @@ func commandAdmission(cmd clientapi.LeadCommand, target string, op deskcontrol.O
 
 type previousCommand struct{ receipt *clientapi.Admitted }
 
-func (c previousCommand) reply() (any, *clientapi.ErrorBody) {
+func (c previousCommand) reply(d *deskcontrol.Desk, p clientapi.Principal, conn clientapi.ConnID) (any, *clientapi.ErrorBody) {
 	if c.receipt == nil {
-		return nil, controlForbidden
+		d.NoteRefusal(p, conn)
+		return nil, &clientapi.ErrorBody{Code: "command-conflict", Message: "the command ID belongs to a different request"}
 	}
 	return *c.receipt, nil
 }
@@ -161,6 +165,9 @@ func (h *deskOperations) previous(p clientapi.Principal, req deskcontrol.AdmitRe
 	if c.State == controljournal.StatePending {
 		out.Result = resultUncertain
 		out.Reason = "in-progress"
+		if req.Op == deskcontrol.OpStart {
+			out.Reason = "receipt-pending"
+		}
 	}
 	if out.Result == resultUncertain && out.Launch == "" && req.Op == deskcontrol.OpStart && card != "" {
 		out.Launch = h.recoveredLaunch(p, req, card)
@@ -206,11 +213,6 @@ func (h *deskOperations) recoveredLaunch(p clientapi.Principal, req deskcontrol.
 func (h *deskOperations) finish(adm deskcontrol.Admission, out clientapi.LeadReceipt) clientapi.Admitted {
 	if err := h.m.journal.Outcome(controljournal.Outcome{Issuer: adm.Principal.Issuer, ClientID: adm.Principal.ClientID,
 		CommandID: adm.Record.CommandID, Result: controljournal.Result(out.Result), Reason: out.Reason, LaunchID: out.Launch}); err != nil {
-		if errors.Is(err, controljournal.ErrBadTransition) {
-			if c, ok := h.m.journal.Lookup(controljournal.Principal(adm.Principal), adm.Record.CommandID); ok {
-				return adm.Receipt(clientapi.LeadReceipt{Result: string(c.State), Reason: c.Reason, Launch: c.OutcomeLaunchID})
-			}
-		}
 		out.Result, out.Reason = resultUncertain, "journal-unavailable"
 	}
 	return adm.Receipt(out)

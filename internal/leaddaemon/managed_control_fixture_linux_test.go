@@ -7,3 +7,5 @@ func (h *deskOperations) setStartFixture(d *managedDrive) {
 	h.starts.judge = func(StartPlan) error { return nil }
 	h.starts.drive = d.driveGranted
 }
+
+func (h *deskOperations) clearStartPolicy() { h.starts.judge = nil }

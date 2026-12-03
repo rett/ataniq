@@ -821,6 +821,20 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskco
 		if adm != nil && errors.As(err, &failure) && failure.Reason != "" {
 			r.res.Reason = string(failure.Reason)
 		}
+		if adm != nil && bindAttempted {
+			// At (b) both entries of a proved abandonment are still bound.
+			// No launcher call or retirement is necessary for this start.
+			rec, ok := r.recordOf()
+			in := e.Intent
+			if ok && e.Shown.State == leadregistry.StateStopped && in != nil && in.ID == r.launch.Intent && in.Epoch == r.launch.Epoch &&
+				in.Outcome == leadregistry.OutcomeAbandoned && in.OutcomeReason == failure.Reason &&
+				rec.RequestID == id && rec.Decision != nil && rec.Decision.CardSHA256 == g.Decision.CardSHA256 {
+				r.res.Launch = wire.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+			} else {
+				r.end(resultUncertain, codeDriveLaunchUncertain)
+			}
+			return false
+		}
 	case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
 		r.end(resultUncertain, codeDriveLaunchUncertain)
 	case errors.Is(err, leadlifecycle.ErrStartFailed) && refusal == codePtraceScope:
