@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
+
+	"ataniq/internal/clientapi/directoryid"
 )
 
 // FileName is the journal's file in the daemon's state root.
@@ -345,12 +346,20 @@ func targetOK(s string) bool {
 		}
 		raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 		s := string(raw)
-		return err == nil && strings.HasPrefix(s, "lead2/") && utf8.ValidString(s) &&
+		_, _, framed := directoryid.Lead(s)
+		return err == nil && framed &&
 			!boundedID(s, maxDirectoryTarget) && !strings.ContainsFunc(s, func(r rune) bool {
 			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 		}) && base64.RawURLEncoding.EncodeToString(raw) == encoded
 	}
-	return idOK(s) || (strings.HasPrefix(s, "lead2/") && boundedID(s, maxDirectoryTarget))
+	if idOK(s) {
+		return true
+	}
+	if !boundedID(s, maxDirectoryTarget) {
+		return false
+	}
+	_, _, framed := directoryid.Lead(s)
+	return framed
 }
 
 func boundedID(s string, limit int) bool {

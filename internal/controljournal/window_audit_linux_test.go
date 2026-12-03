@@ -2,12 +2,45 @@ package controljournal
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
 func init() {
+	n4("MalformedExtendedTargetRefused", func(t *testing.T) {
+		long := strings.Repeat("x", 260)
+		encoded := func(s string) string { return "base64 " + base64.RawURLEncoding.EncodeToString([]byte(s)) }
+		for _, target := range []string{
+			"lead2/" + long,
+			"lead2/1:a1:b1:c1:1259:" + long,
+			encoded("lead2/missing fields "),
+			encoded("lead2/1:a1:b1:c1:102: x"),
+		} {
+			dir := newDir(t)
+			j := mustCreate(t, dir, testOpts())
+			mustAdmit(t, j, "stop", 1)
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			b := bytes.Replace(fileBytes(t, dir), []byte(`"target":"lead-a"`), []byte(`"target":"`+target+`"`), 1)
+			end := len(b) - 1 // the admission is the final newline-terminated line
+			start := bytes.LastIndexByte(b[:end], '\n') + 1
+			if _, err := Decode(b[start:]); !errors.Is(err, ErrCorrupt) {
+				t.Errorf("decode accepted malformed target: %v", err)
+			}
+			writeFile(t, dir, b)
+			reopened, err := Open(dir, testOpts())
+			if reopened != nil {
+				reopened.Close()
+			}
+			if !errors.Is(err, ErrCorrupt) {
+				t.Errorf("reopen accepted malformed target: %v", err)
+			}
+		}
+	})
 	n4("OldJournalStillReplays", func(t *testing.T) {
 		old, err := os.ReadFile("testdata/window-v1.jsonl")
 		if err != nil {
