@@ -225,6 +225,10 @@ func (s *dvSecrets) secret(h string) ([]byte, bool) {
 	return s.t.secret(h)
 }
 
+func (s *dvSecrets) markReleased(h string) bool { return s.t.markReleased(h) }
+
+func (s *dvSecrets) releasedSecret(h string) ([]byte, bool) { return s.t.releasedSecret(h) }
+
 func (s *dvSecrets) forget(h string) {
 	s.mu.Lock()
 	s.forgets++
