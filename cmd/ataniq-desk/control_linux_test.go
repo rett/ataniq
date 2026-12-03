@@ -940,6 +940,32 @@ func TestDeskBrakeWithDirectoryCount(t *testing.T) {
 	f.checkOperations(before, clientapi.OpBrakeStop)
 }
 
+// A root break-glass window removes window.status from the lead's offer. Only
+// the commands that cannot open or start anything stay: the view-tier brake
+// still works from the directory's count (see the changelog).
+func TestDeskBrakeStaysWithoutStatusOffer(t *testing.T) {
+	f := newControlPeer(t)
+	f.omitStatusOp = true
+	count := 2
+	f.row.Coordinators = &count
+	w := f.worker()
+	if !strings.Contains(w.painted(), "window status unavailable") {
+		t.Fatalf("status not offered, but not shown unavailable: %s", w.painted())
+	}
+	for op, want := range map[string]bool{
+		clientapi.OpBrakeStop: true, clientapi.OpDeskLock: true, viewwire.OpViewOpen: true,
+		clientapi.OpWindowRequest: false, clientapi.OpStartRequest: false, clientapi.OpLeadStart: false, clientapi.OpLeadStop: false,
+	} {
+		if got := w.screen.can(op); got != want {
+			t.Errorf("%s offered = %v, want %v", op, got, want)
+		}
+	}
+	before := f.requestIndex()
+	w.press('b')
+	w.press('y')
+	f.checkOperations(before, clientapi.OpBrakeStop)
+}
+
 func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 	f := newControlPeer(t)
 	count := 3
