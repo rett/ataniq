@@ -1,4 +1,10 @@
-- On the scratch machine, waiver expiry stops running dev leads. The launcher
-  enforces the deadline even while the daemon is down. Its waiver-uses record
-  names the open launches, marks a launch `unstoppable` when it cannot prove the stop,
-  and records expiry signals with `asked_by` set to `expiry`.
+- At waiver expiry, the running dev daemon refuses new starts and requests
+  stops for leads with open dispatches. The dev launcher attempts stops for
+  each expired waiver it has seen, even when the daemon is down, while the
+  launcher process runs and trusts its waiver-uses record. When writable, the
+  record attributes delivered expiry signals with `asked_by` set to `expiry`.
+  The expiry snapshot lists open launches from the trusted consumed record.
+  It marks a launch `stopping` when its remaining groups await proof of exit
+  after a verified SIGTERM, and `unstoppable` for other unproven stops. If the
+  launcher cannot trust the consumed record, it records `launches: null` and
+  `unstoppable: true`.

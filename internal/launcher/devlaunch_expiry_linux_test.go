@@ -143,6 +143,29 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("deadline retired without a durable expired line")
 		}
 	})
+	t.Run("DeadlineAtStart", func(t *testing.T) {
+		rg := newRig(t) // the activation reader still returns Valid
+		rg.useClock(fixtureNotAfter)
+		line, rec := testRecord(t, recOpts{})
+		rg.refusedHolder(line, rec, brokerwire.CodeActivationInvalid, "waiver-expired")
+	})
+	t.Run("RecordedExpiryAfterClockRollback", func(t *testing.T) {
+		rg := newRig(t)
+		before := fixtureNotAfter.Add(-time.Second)
+		rg.useClock(before)
+		act := rg.act.state.Verified
+		// The clock can roll back between observing the deadline and
+		// stamping the expired line. After replay the file's highest time
+		// then permits this start, but the recorded expiry still forbids it.
+		rg.appendUses(
+			&usesSeen{WaiverSHA256: act.Digest, Epoch: frame.Counter(act.Record.ActivationEpoch),
+				NotAfter: act.Record.Waiver.NotAfter, AbsentChecks: act.Record.Waiver.AbsentChecks},
+			&usesExpired{WaiverSHA256: act.Digest, NotAfter: act.Record.Waiver.NotAfter, Launches: []usesOpen{}},
+		)
+		rg.restartAt(before)
+		line, rec := testRecord(t, recOpts{})
+		rg.refusedHolder(line, rec, brokerwire.CodeActivationInvalid, "waiver-expired")
+	})
 	t.Run("DeadlineAtDispatch", func(t *testing.T) {
 		for _, purpose := range []string{"holder", "workload"} {
 			t.Run(purpose, func(t *testing.T) {
@@ -230,6 +253,25 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("missing signed line allowed a signal or repeated expiry")
 		}
 	})
+	t.Run("UntrustedWaiverUses", func(t *testing.T) {
+		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
+		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+		l := rg.startLead(1, 'a')
+		before := readFile(t, rg.tree.usesPath())
+		if err := os.Remove(rg.tree.usesAnchorPath()); err != nil {
+			t.Fatal(err)
+		}
+		clk.Advance(time.Second)
+		rg.start()
+		if !rg.srv.uses.degraded || rg.srv.store.degraded {
+			t.Fatal("expected only the waiver-uses record to be untrusted")
+		}
+		serveExpiry(t, rg, clk)
+		st, err := rg.fake.Inspect(context.Background(), l.holder)
+		if err != nil || !st.Live() || rg.signals() != 0 || readFile(t, rg.tree.usesPath()) != before {
+			t.Fatalf("expiry with an untrusted waiver-uses record: holder %+v, signals %d, error %v", st, rg.signals(), err)
+		}
+	})
 	t.Run("ChangedInvocationIsUnstoppable", func(t *testing.T) {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
@@ -310,6 +352,28 @@ func TestDevExpiry(t *testing.T) {
 		rg.mustOK(ok, ref)
 		if rg.signals() != 1 || !strings.Contains(strings.Join(rg.tree.usesLines(), "\n"), `"asked_by":"expiry"`) {
 			t.Fatal("missing daemon expiry stop")
+		}
+	})
+	t.Run("DelayedTermExit", func(t *testing.T) {
+		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
+		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+		l := rg.startLead(1, 'a')
+		if _, ok := rg.fake.AddProcess(l.holder, leadunit.ProcScript{Behavior: leadunit.ExitOnTermAfter, Delay: 100 * time.Millisecond}); !ok {
+			t.Fatal("no holder")
+		}
+		clk.Advance(time.Second)
+		rg.srv.uses.expire(context.Background(), rg.srv)
+		lines := rg.tree.usesLines()
+		last := lines[len(lines)-1]
+		if !strings.Contains(last, `"kind":"expired"`) || !strings.Contains(last, `"stopping":true`) || strings.Contains(last, `"unstoppable"`) {
+			t.Fatalf("expiry snapshot while TERM takes effect: %s", last)
+		}
+		rg.fclk.Advance(100 * time.Millisecond)
+		clk.Advance(time.Second)
+		serveExpiry(t, rg, clk)
+		calls := rg.fake.CallsOf(leadunit.MethodEmpty)
+		if len(calls) != 2 || calls[0].Empty || !calls[1].Empty || calls[1].Invocation != l.state.InvocationID || rg.signals() != 1 {
+			t.Fatalf("expected one signal and a later proof of exit: %+v", calls)
 		}
 	})
 	t.Run("TermSurvivorGetsKill", func(t *testing.T) {
