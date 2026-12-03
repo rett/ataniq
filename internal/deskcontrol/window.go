@@ -303,6 +303,8 @@ func (d *Desk) decide(id RequestID, approve bool, evidence DecisionEvidence) (Ou
 			return fail(VoidWindow)
 		}
 	case KindRenew:
+		// The predecessor must still be live after the directory read.
+		d.expireAt(ps, now)
 		old := ps.window
 		if old == nil || old.epoch != r.epoch || old.conn != r.conn {
 			return fail(VoidWindow)

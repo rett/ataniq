@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate"
 	"ataniq/internal/leadregistry"
@@ -20,6 +22,16 @@ import (
 )
 
 type unavailableWindowLead struct{ ControlLeads }
+
+type delayedSnapshot struct {
+	directorySnapshots
+	advance func()
+}
+
+func (s delayedSnapshot) DirectorySnapshot() DirectorySnapshot {
+	s.advance()
+	return s.directorySnapshots.DirectorySnapshot()
+}
 
 func (unavailableWindowLead) Lead(deskcontrol.Target) (controlcard.Lead, bool) {
 	return controlcard.Lead{}, false
@@ -90,6 +102,48 @@ func (f *windowFixture) status() (clientapi.DeskWindowStatus, map[string]json.Ra
 }
 
 func init() {
+	cgCase("WindowExpiresDuringDirectoryRead", func(t *testing.T) {
+		for _, op := range []string{"stop", "renew"} {
+			t.Run(op, func(t *testing.T) {
+				f := newWindowFixture(t)
+				_, id := f.requestWindow()
+				f.approveWindow(id)
+				p := f.x.r.owner()
+				st := f.m.desk.State(p)
+				clock := f.m.Clock.(*leadunit.FakeClock)
+				var renewal deskcontrol.RequestInfo
+				delay := st.Window.AbsoluteDeadline.Sub(clock.Now())
+				if op == "renew" {
+					clock.Advance(st.Window.IdleDeadline.Sub(clock.Now()) - time.Second)
+					var err error
+					renewal, err = f.m.desk.RenewRequest(p, st.Conn, deskcontrol.RenewRequest{Nonce: cgNonce})
+					if err != nil {
+						t.Fatal(err)
+					}
+					delay = time.Second
+				}
+				// The capability handler retains its own directory. Delay the
+				// desk's lookup under its mutex, after the initial expiry check.
+				dir := *f.m.dir
+				dir.snapshots = delayedSnapshot{dir.snapshots, func() { clock.Advance(delay) }}
+				f.m.dir = &dir
+				if op == "renew" {
+					out, err := f.m.desk.DecideVerified(renewal.ID, true, fixtureDecision)
+					if !errors.Is(err, deskcontrol.ErrVoid) || out.Approved || f.m.desk.State(p).Window != nil {
+						t.Fatalf("renewal after previous window expired: %+v, %v", out, err)
+					}
+					return
+				}
+				const command = "late-stop"
+				reply := f.ask("lead.stop", f.stopParams(command, st.Window.Epoch))
+				_, admitted := f.m.journal.Lookup(controljournal.Principal(p), command)
+				_, calls := f.x.broker.counts()
+				if reply.OK || admitted || len(calls) != 0 || f.m.desk.State(p).Window != nil {
+					t.Fatalf("late stop: receipt %+v, admitted %t, launcher calls %v", reply, admitted, calls)
+				}
+			})
+		}
+	})
 	cgCase("WindowRequestRaisesCard", func(t *testing.T) {
 		f := newWindowFixture(t)
 		ref, id := f.requestWindow()

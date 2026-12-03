@@ -1,0 +1,1 @@
+- The daemon rechecks the desk window before recording a fresh command or approving a renewal when a directory read spans the deadline.
