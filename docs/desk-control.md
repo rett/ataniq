@@ -228,7 +228,8 @@ request until the desk is unlocked. The receipt reports `effect` as `closed` or 
 `journal` as `available` or `unavailable`, including when there was no
 window or pending request to close. An unavailable journal can
 leave the effect unrecorded. Lock revokes the parent before writing its
-receipt and ends the stream after that write attempt. Press `c` to close or withdraw and
+receipt and ends the stream after that write attempt. Press `c` to close this
+desk's current window or withdraw its pending request at confirmation time, and
 `L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
 after a lock and shows the lock in the header when the row status reports it.
 The phone also offers **Close window** and **Lock this desk**. Quitting the broker

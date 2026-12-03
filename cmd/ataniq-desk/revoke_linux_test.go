@@ -42,7 +42,7 @@ func init() {
 				f.approveWorkerWindow(w)
 				before := f.requestIndex()
 				w.press('c')
-				if line := w.screen.confirm.Line(); line != "Close control window 7? A new window needs the seat." || !strings.Contains(w.painted(), line) {
+				if line := w.screen.confirm.Line(); line != "Close this desk's current window or withdraw its pending request?" || !strings.Contains(w.painted(), line) {
 					t.Fatalf("close prompt: %q", line)
 				}
 				f.checkOperations(before)
@@ -68,7 +68,7 @@ func init() {
 		w := f.worker()
 		w.press('w')
 		w.press('c')
-		if line := w.screen.confirm.Line(); line != "Withdraw the window request? A new request needs the seat." {
+		if line := w.screen.confirm.Line(); line != "Close this desk's current window or withdraw its pending request?" {
 			t.Fatal(line)
 		}
 		w.press('y')
