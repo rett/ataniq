@@ -399,12 +399,24 @@ func preflightRootStart(t *testing.T, valid bool) {
 	}
 }
 
+// trustedRoot is a temporary folder the passwd rule accepts as its root: not
+// writable by its group or others, whatever the process's umask (t.TempDir
+// makes its folder with the mode 0777 less the umask).
+func trustedRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func TestDevPasswdMappingChanges(t *testing.T) {
 	current, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule := managedprovision.Rule{Root: t.TempDir(), Owner: uint32(os.Geteuid())}
+	rule := managedprovision.Rule{Root: trustedRoot(t), Owner: uint32(os.Geteuid())}
 	dir := filepath.Join(rule.Root, "etc")
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -451,7 +463,7 @@ func TestDevPasswdMappingChanges(t *testing.T) {
 // the daemon's. Only the group lookups, which the host's own database would
 // answer, are stubbed.
 func TestDevPreflightAccountsReadThePasswdRule(t *testing.T) {
-	rule := managedprovision.Rule{Root: t.TempDir(), Owner: uint32(os.Geteuid())}
+	rule := managedprovision.Rule{Root: trustedRoot(t), Owner: uint32(os.Geteuid())}
 	dir := filepath.Join(rule.Root, "etc")
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
