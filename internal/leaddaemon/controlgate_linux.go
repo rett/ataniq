@@ -478,12 +478,19 @@ func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.
 		ClosesBy: record.FormatTime(info.AbsoluteDeadline), Held: s.held(info.Principal),
 	}
 	for _, t := range info.Targets {
-		lead, ok1 := s.cfg.Leads.Lead(t.Target)
-		launch, ok2 := s.cfg.Leads.Launch(t.Launch)
-		if !ok1 || !ok2 {
+		lead, ok := s.cfg.Leads.Lead(t.Target)
+		if !ok {
 			return nil, ErrNoLead
 		}
-		w.Targets = append(w.Targets, controlcard.Target{Lead: lead, Launch: launch})
+		target := controlcard.Target{Lead: lead}
+		if t.Launch != "" {
+			launch, ok := s.cfg.Leads.Launch(t.Launch)
+			if !ok {
+				return nil, ErrNoLead
+			}
+			target.Launch = &launch
+		}
+		w.Targets = append(w.Targets, target)
 	}
 	for _, o := range info.Ops {
 		w.Ops = append(w.Ops, string(o))

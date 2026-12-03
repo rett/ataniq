@@ -35,24 +35,28 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
-	t                *testing.T
-	master           *os.File
-	screen           *sink
-	row              clientapi.DirectoryRow
-	mu               sync.Mutex
-	parent           net.Conn
-	client           net.Conn
-	refuseOpens      int
-	refuseLists      int
-	refuseOp         string
-	directoryVersion int
-	requests         []clientapi.Request
-	epoch            uint64
-	pending          string
-	approved         bool
-	dialog           bool
-	count            int
-	omitWindowOps    bool
+	t                  *testing.T
+	master             *os.File
+	screen             *sink
+	row                clientapi.DirectoryRow
+	mu                 sync.Mutex
+	parent             net.Conn
+	client             net.Conn
+	refuseOpens        int
+	refuseLists        int
+	refuseOp           string
+	directoryVersion   int
+	requests           []clientapi.Request
+	epoch              uint64
+	pending            string
+	approved           bool
+	dialog             bool
+	count              int
+	omitWindowOps      bool
+	locked             bool
+	loseLockReceipt    bool
+	journalUnavailable bool
+	noRows             bool
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -149,7 +153,10 @@ func (f *controlFixture) dial() (net.Conn, error) {
 				}
 				continue
 			}
-			if err := answer(r.RequestID, result); err != nil {
+			if r.Op == clientapi.OpDeskLock && f.loseLockReceipt {
+				return
+			}
+			if err := answer(r.RequestID, result); err != nil || r.Op == clientapi.OpDeskLock {
 				return
 			}
 		}
@@ -164,7 +171,10 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	if r.Op == f.refuseOp {
 		return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "operation refused"}
 	}
-	ops := []string{"view.open", "window.request", "window.status", "lead.brake-stop"}
+	ops := []string{"view.open", "window.status", "lead.brake-stop", "window.close", "desk.lock"}
+	if !f.locked && f.epoch == 0 {
+		ops = append(ops, "window.request")
+	}
 	if f.omitWindowOps {
 		ops = []string{"view.open", "lead.brake-stop"}
 	}
@@ -179,7 +189,7 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	switch r.Op {
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
-		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{dir: {"directory.list"}, f.row.Target: ops}}
+		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}}
 	case "directory.list":
 		if f.refuseLists > 0 {
 			f.refuseLists--
@@ -187,6 +197,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		}
 		if r.Target != fmt.Sprintf("dir-%d", f.directoryVersion) {
 			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "directory changed"}
+		}
+		if f.noRows {
+			return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{}}
 		}
 		return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{f.row}}
 	case "view.open":
@@ -196,7 +209,7 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if f.row.Launch != nil {
 			launch = f.row.Launch.ID()
 		}
-		status := map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		status := map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
 		if f.pending != "" {
 			code := "K7Q-4MZ"
 			if f.pending == startID {
@@ -205,6 +218,17 @@ func (f *controlFixture) result(r clientapi.Request) any {
 			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
 		}
 		return status
+	case "window.close", "desk.lock":
+		f.epoch, f.pending, f.approved = 0, "", false
+		receipt := clientapi.RevocationReceipt{Effect: "closed", Journal: "available"}
+		if r.Op == "desk.lock" {
+			receipt.Effect = "locked"
+			f.locked = true
+		}
+		if f.journalUnavailable {
+			receipt.Journal = "unavailable"
+		}
+		return receipt
 	case "window.request":
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
@@ -831,16 +855,4 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 	if state.can(clientapi.OpBrakeStop) {
 		t.Fatal("used directory count when advertised status omitted its count")
 	}
-}
-
-func TestDeskWindowNeedsRecordedLaunch(t *testing.T) {
-	f := newControlPeer(t)
-	f.row.Launch = nil
-	w := f.worker()
-	if strings.Contains(string(w.screen.paint(testRows, testCols, time.Now())), "w request window") {
-		t.Error("offered a window for a never-launched row")
-	}
-	before := f.requestIndex()
-	w.press('w')
-	f.checkOperations(before)
 }

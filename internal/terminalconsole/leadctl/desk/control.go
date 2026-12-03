@@ -36,6 +36,13 @@ func launchLabel(id string) string {
 
 func (c Confirmation) Line() string {
 	switch c.Op {
+	case "window.close":
+		if c.Epoch == 0 {
+			return "Withdraw the window request? A new request needs the seat."
+		}
+		return fmt.Sprintf("Close control window %d? A new window needs the seat.", c.Epoch)
+	case "desk.lock":
+		return "Lock this desk? Only the seat or root can unlock it."
 	case "lead.stop", "lead.brake-stop":
 		if c.Count < 0 || c.Launch == "" {
 			return ""
@@ -53,11 +60,10 @@ func (c Confirmation) Line() string {
 		if c.Epoch == 0 || c.CardID == "" {
 			return ""
 		}
-		lead := c.Role
-		if c.Launch != "" {
-			lead += " after " + launchLabel(c.Launch)
+		if c.Launch == "" {
+			return "Start " + c.Role + ", its first launch, using its approved seat card?"
 		}
-		return "Start " + lead + " using its approved seat card?"
+		return "Start " + c.Role + " after " + launchLabel(c.Launch) + " using its approved seat card?"
 	}
 	return ""
 }

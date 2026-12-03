@@ -446,8 +446,8 @@ the terminal.
 
 | Tier | What you can do on the selected row |
 | --- | --- |
-| View | Browse with `j` and `k`, toggle live output with `v`, request a window for a recorded launch with `w`, or use the brake-stop with `b` when offered. |
-| Control | After the seat approves this connection's window request, the header shows `control window open` and its epoch (window number). The footer offers the actions allowed for that launch, including stop (`x`) or request start (`s`). |
+| View | Browse with `j` and `k`, toggle live output with `v`, request a window with `w` for a launched lead or one awaiting its first launch, or use the brake-stop with `b` when offered. |
+| Control | After the seat approves this connection's window request, the header shows `control window open` and its epoch (window number). The footer offers the actions allowed for that launch, including stop (`x`) or request start (`s`). Press `c` to close the window or withdraw its request, or `L` to lock the desk. Confirm either with `y`. |
 | Start-approved | A separate seat decision grants one start. With a usable grant, `s` opens the start confirmation. The current dev launch daemon lacks the policy check needed to issue the start card. |
 
 A window expires after 30 minutes without an admitted operation that changed

@@ -59,7 +59,7 @@ func (s deskState) selection() desk.Selection {
 }
 
 func (s deskState) offered(op string) bool {
-	return slices.Contains(s.caps[s.row().Target], op)
+	return slices.Contains(s.caps[s.operationTarget(op)], op)
 }
 func (s deskState) can(op string) bool {
 	if !s.offered(op) {
@@ -69,8 +69,12 @@ func (s deskState) can(op string) bool {
 	switch op {
 	case viewwire.OpViewOpen:
 		return sel.Launch != ""
+	case clientapi.OpWindowClose:
+		return sel.Epoch != 0 || (s.requestID != "" && s.card.ID == s.requestID)
+	case clientapi.OpDeskLock:
+		return !s.status.Locked
 	case clientapi.OpWindowRequest:
-		return sel.Launch != "" && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
+		return sel.Target != "" && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
 	case clientapi.OpStartRequest:
 		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
 	case clientapi.OpLeadStart:
@@ -107,6 +111,7 @@ var errStaleDirectory = errors.New("directory target superseded")
 // display label. A change discards the card and any half-entered action.
 func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	old := s.selection()
+	prompt := s.confirm
 	hello, err := c.Hello(ctx)
 	if err != nil {
 		return err
@@ -125,10 +130,19 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		s.index = 0
 	}
 	sel := s.selection()
-	if old.Target != sel.Target || old.Launch != sel.Launch {
+	if sel.Target != "" && (old.Target != sel.Target || old.Launch != sel.Launch) {
 		s.forgetSelection()
 	}
-	s.status = clientapi.DeskWindowStatus{}
+	if sel.Target == "" {
+		// The directory offers connection revocation but has no row status. Keep
+		// only the window this parent requested and its last known lock state.
+		s.status = clientapi.DeskWindowStatus{Epoch: old.Epoch, OpenedRequest: s.status.OpenedRequest, Locked: s.status.Locked}
+		if s.card.ID != s.requestID || s.startCard != "" {
+			s.clearCard()
+		}
+	} else {
+		s.status = clientapi.DeskWindowStatus{}
+	}
 	if s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
 		if err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw); err != nil {
@@ -160,8 +174,12 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if s.startCard != "" && s.card.ID == "" && !s.offered(clientapi.OpLeadStart) {
 		s.clearCard()
 	}
-	if s.confirm.Op != "" && (s.selection() != s.confirm.Selection || !s.can(s.confirm.Op)) {
-		s.confirm = desk.Confirmation{}
+	if prompt.Op != "" {
+		if s.canSubmit(prompt) {
+			s.confirm = prompt
+		} else {
+			s.confirm = desk.Confirmation{}
+		}
 	}
 	return nil
 }
@@ -208,16 +226,31 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	return nil
 }
 
-// submit is entered only on an explicit confirmation. Repeat the read first
-// so a changed launch, epoch, count, capability or grant cancels the action.
+// A close or lock reduces access across the connection. A changed row or
+// epoch cannot invalidate that intent. Lead commands bind the full selection.
+func (s deskState) canSubmit(c desk.Confirmation) bool {
+	switch c.Op {
+	case clientapi.OpWindowClose:
+		return s.offered(c.Op)
+	case clientapi.OpDeskLock:
+		return s.can(c.Op)
+	default:
+		return s.selection() == c.Selection && s.can(c.Op)
+	}
+}
+
+// submit re-reads the facts and capabilities after explicit confirmation.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
 	s.confirm = desk.Confirmation{}
 	if err := s.refresh(ctx, c); err != nil {
 		return err
 	}
-	if s.selection() != shown.Selection || !s.can(shown.Op) {
+	if !s.canSubmit(shown) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil
+	}
+	if revocation(shown.Op) {
+		return s.revoke(ctx, c, shown.Op, outcome)
 	}
 	id := freshID()
 	cmd := clientapi.LeadCommand{Version: 1, CommandID: id, Launch: shown.Launch}

@@ -1,0 +1,214 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"ataniq/internal/clientapi"
+)
+
+func checkRevocation(t *testing.T, f *controlFixture, op, target string) {
+	t.Helper()
+	r := f.operation(op)
+	if r.Target != target || string(r.Params) != "{}" {
+		t.Fatalf("revocation: %+v", r)
+	}
+}
+
+func checkLocked(t *testing.T, w *controlWorker) {
+	t.Helper()
+	page := w.painted()
+	if !strings.Contains(page, "view tier   desk locked; unlock on the seat") || strings.Contains(page, "w request window") || strings.Contains(page, "L lock desk") {
+		t.Fatalf("locked screen: %s", page)
+	}
+}
+
+func init() {
+	n4Case("CloseKeyClosesWindow", func(t *testing.T) {
+		for _, unavailable := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				f.journalUnavailable = unavailable
+				w := f.worker()
+				if strings.Contains(w.painted(), "c close window") {
+					t.Fatal("offered close without a window")
+				}
+				w.press('c')
+				f.checkOperations(0)
+				w.press('w')
+				f.approveWorkerWindow(w)
+				before := f.requestIndex()
+				w.press('c')
+				if line := w.screen.confirm.Line(); line != "Close control window 7? A new window needs the seat." || !strings.Contains(w.painted(), line) {
+					t.Fatalf("close prompt: %q", line)
+				}
+				f.checkOperations(before)
+				f.mu.Lock()
+				f.count++
+				f.epoch++ // only a reduction, even when the displayed epoch moves
+				f.mu.Unlock()
+				w.press('y')
+				f.checkOperations(before, clientapi.OpWindowClose)
+				checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+				want := "Window closed."
+				if unavailable {
+					want = "Window closed; the control journal is unavailable, so the close may be unrecorded."
+				}
+				if !strings.Contains(w.painted(), "no active control window") || w.screen.note != want || w.screen.requestID != "" || w.screen.confirm.Op != "" {
+					t.Fatalf("after close: %s", w.painted())
+				}
+			})
+		}
+	})
+	n4Case("CloseKeyWithdrawsPendingRequest", func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('w')
+		w.press('c')
+		if line := w.screen.confirm.Line(); line != "Withdraw the window request? A new request needs the seat." {
+			t.Fatal(line)
+		}
+		w.press('y')
+		checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+		if strings.Contains(w.painted(), "K7Q-4MZ") || w.screen.requestID != "" || w.screen.card.ID != "" {
+			t.Fatal("withdrawn card still shown")
+		}
+	})
+	n4Case("LockKeyLocksDesk", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			w := f.worker()
+			w.press('l')
+			if w.screen.confirm.Op != "" {
+				t.Fatal("lowercase l opened a prompt")
+			}
+			w.press('L')
+			if line := w.screen.confirm.Line(); line != "Lock this desk? Only the seat or root can unlock it." || !strings.Contains(w.painted(), line) {
+				t.Fatal(line)
+			}
+			f.checkOperations(0)
+			old := f.parent
+			w.press('y')
+			if w.screen.waiting == "" {
+				t.Fatal("parent did not disconnect")
+			}
+			w.next()
+			checkLocked(t, w)
+			if f.parent == old || w.screen.note != "Desk locked. Unlock it on the seat." {
+				t.Fatalf("reconnect: %s", w.painted())
+			}
+			checkRevocation(t, f, clientapi.OpDeskLock, f.row.Target)
+		})
+	})
+	n4Case("LockKeyReceiptLost", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.loseLockReceipt = true
+			w := f.worker()
+			w.press('L')
+			w.press('y')
+			if w.screen.waiting == "" {
+				t.Fatal("expected reconnect")
+			}
+			w.next()
+			checkLocked(t, w)
+			if w.screen.note != "" {
+				t.Fatalf("claimed a receipt: %q", w.screen.note)
+			}
+			f.checkOperations(0, clientapi.OpDeskLock)
+		})
+	})
+	n4Case("CloseAndLockNeedConfirmation", func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('w')
+		f.approveWorkerWindow(w)
+		before := f.requestIndex()
+		for _, key := range []byte{'c', 'L'} {
+			w.press(key)
+			w.press('n')
+			if w.screen.confirm.Op != "" {
+				t.Fatal("confirmation survived cancel")
+			}
+			w.press(key)
+			if page := string(w.screen.paint(testRows, 30, time.Now())); !strings.Contains(page, "Enlarge terminal to confirm") {
+				t.Fatalf("narrow screen: %s", page)
+			}
+			w.keys <- deskKey{w.screen, 'y', testRows, 30}
+			w.next()
+			f.checkOperations(before)
+		}
+		r, keyboard, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer keyboard.Close()
+		keys := readKeys(t.Context(), r)
+		for _, part := range []string{"\x1b[200~", "c", "y", "L", "y", "\x1b[201~"} {
+			if _, err := keyboard.WriteString(part); err != nil {
+				t.Fatal(err)
+			}
+			k := <-keys
+			if k.err != nil {
+				t.Fatal(k.err)
+			}
+			var key byte
+			if len(k.data) == 1 {
+				key = k.data[0]
+			}
+			w.press(key)
+			if w.screen.confirm.Op != "" {
+				t.Fatalf("paste opened %s", w.screen.confirm.Op)
+			}
+		}
+		f.checkOperations(before)
+		f.mu.Lock()
+		f.refuseOp = clientapi.OpWindowClose
+		f.mu.Unlock()
+		w.press('c')
+		w.press('y')
+		if !strings.Contains(w.screen.note, "forbidden") || w.screen.selection().Epoch != 7 {
+			t.Fatalf("after refusal: %s", w.painted())
+		}
+		f.checkOperations(before, clientapi.OpWindowClose)
+	})
+	n4Case("LockedHeaderShown", func(t *testing.T) {
+		f := newControlPeer(t)
+		f.locked = true
+		checkLocked(t, f.worker())
+	})
+}
+
+func TestDeskRevokeOnDirectory(t *testing.T) {
+	for _, key := range []byte{'L', 'c'} {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			w := f.worker()
+			w.press('w')
+			f.approveWorkerWindow(w)
+			// The row disappears, but the parent's directory can still receive
+			// either operation. Lock also works when the change happens on y.
+			if key == 'L' {
+				w.press(key)
+			}
+			f.mu.Lock()
+			f.noRows = true
+			f.mu.Unlock()
+			if key == 'c' {
+				w.next()
+				w.press(key)
+			}
+			w.press('y')
+			if key == 'c' {
+				checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
+			} else {
+				checkRevocation(t, f, clientapi.OpDeskLock, "dir-0")
+				w.next()
+			}
+		})
+	}
+}

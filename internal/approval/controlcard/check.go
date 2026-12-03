@@ -93,7 +93,9 @@ func (c *checker) window(w *Window, requested time.Time) {
 	seen := map[Lead]bool{}
 	for _, t := range w.Targets {
 		c.lead(t.Lead, "window.targets")
-		c.launch(t.Launch, "window.targets")
+		if t.Launch != nil {
+			c.launch(*t.Launch, "window.targets")
+		}
 		c.need(!seen[t.Lead], "window.targets names a lead twice")
 		seen[t.Lead] = true
 	}

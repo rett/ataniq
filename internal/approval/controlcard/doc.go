@@ -35,6 +35,10 @@
 // one. They are plain JSON, not a binary frame, so a field has a name and a
 // place; the challenge frames the card's id and digest with their lengths.
 //
+// A window or renewal target awaiting its first launch omits launch. The
+// phone shows "no launch yet". The window holds that target at no launch
+// until its separately approved start rebinds it. Only then can it stop it.
+//
 // # The start card and the request
 //
 // A start card carries, under the names the bind-launch request gives them,

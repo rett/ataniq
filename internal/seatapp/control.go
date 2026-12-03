@@ -181,6 +181,7 @@ type ControlConn struct {
 
 // ControlLead is one lead of a window: its project and role, the first
 // digits of its authority, and the launch as the card draws it, "12·a3f09c".
+// Launch is empty for a lead awaiting its first launch.
 type ControlLead struct {
 	Project, Role, Authority, Launch string
 }

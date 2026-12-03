@@ -50,7 +50,12 @@ func newWindowFixture(t *testing.T) *windowFixture {
 	r := newMRRig(t)
 	r.define("alpha")
 	_, in := r.requested("alpha")
-	x := newMRRun(t, r)
+	return composeWindowFixture(t, newMRRun(t, r), fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID))
+}
+
+func composeWindowFixture(t *testing.T, x *mrRun, launch string) *windowFixture {
+	t.Helper()
+	r := x.r
 	x.cfg.Clock = leadunit.NewFakeClock(cgStart)
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
 	m := composeDeskFixture(t, x)
@@ -61,7 +66,7 @@ func newWindowFixture(t *testing.T) *windowFixture {
 	m.cards.Store(seat.svc)
 	seat.seatUp()
 	p := openOpsPeer(t, x, r.owner())
-	p.launch = fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID)
+	p.launch = launch
 	return &windowFixture{p, x, m, seat}
 }
 
