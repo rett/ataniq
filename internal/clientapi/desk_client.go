@@ -116,7 +116,7 @@ func validDeskReply(line []byte) bool {
 			return false
 		}
 	}
-	_, protocolOK := strictString(fields["protocol"])
+	protocol, protocolOK := strictString(fields["protocol"])
 	_, idOK := strictString(fields["request_id"])
 	if !protocolOK || !idOK {
 		return false
@@ -142,7 +142,8 @@ func validDeskReply(line []byte) bool {
 	protocols := body["supported_protocols"]
 	if ErrorCode(code) == CodeUnsupportedProtocol {
 		var names []string
-		return json.Unmarshal(protocols, &names) == nil && len(names) > 0 && !slices.Contains(names, "")
+		return json.Unmarshal(protocols, &names) == nil && slices.Contains(names, protocol) &&
+			!slices.Contains(names, ProtocolV2) && !slices.Contains(names, "")
 	}
 	return protocols == nil && (validExtensionCode(ErrorCode(code)) ||
 		ErrorCode(code) == CodeBusy || ErrorCode(code) == CodeUnauthorized || ErrorCode(code) == CodeTooLarge)

@@ -135,6 +135,8 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 		{"unexpected protocols", prefix + `"ok":false,"error":{"code":"busy","message":"busy","supported_protocols":["p"]}}`},
 		{"missing protocols", prefix + `"ok":false,"error":{"code":"unsupported-protocol","message":"m"}}`},
 		{"null protocol entry", prefix + `"ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":[null]}}`},
+		{"requested protocol listed", `{"protocol":"ataniq.client/1","request_id":"c-1","ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":["ataniq.client/1","ataniq.client/2"]}}`},
+		{"responding protocol absent", `{"protocol":"ataniq.client/1","request_id":"c-1","ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":["ataniq.client/3"]}}`},
 		{"invalid liveness", `{"protocol":"ataniq.client/2","frame":"liveness","seq":2}`},
 		{"oversize", strings.Repeat("x", MaxResponseBytes+1)},
 		{"envelope", `{"protocol":"ataniq.client/2","request_id":"wrong","ok":true,"result":{}}`},

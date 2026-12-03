@@ -128,8 +128,10 @@ reply is lost, the broker retains the command ID across a socket reconnect
 in the same process. If the daemon sends a malformed response to a submitted
 command, the diagnostic after terminal restoration includes the local command
 ID for reconciliation. A refusal needs an explicit string `request_id`, a
-Boolean `ok` of false and a well-formed error body. Conflicting or misspelled
-members also require reconciliation. A submitted start, stop or brake-stop
+Boolean `ok` of false and a well-formed error body. An `unsupported-protocol`
+reply must list the responding protocol and exclude the requested protocol.
+Conflicting or misspelled members also require reconciliation.
+A submitted start, stop or brake-stop
 can receive `forbidden` or `internal` after admission. The desk reports its
 outcome as unknown and names the local command ID. The ID lasts only for
 this SSH login.
