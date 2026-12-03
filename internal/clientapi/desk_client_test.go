@@ -1,0 +1,78 @@
+package clientapi
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The parent socket can receive liveness frames both between calls and in
+// the middle of one. A read of a stale deadline must not lose the stream.
+func TestDeskClientLiveness(t *testing.T) {
+	client, daemon := net.Pipe()
+	defer daemon.Close()
+	daemon.SetDeadline(time.Now().Add(3 * time.Second))
+	first := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		br := bufio.NewReader(daemon)
+		line, err := br.ReadString('\n')
+		if err != nil || !strings.Contains(line, `"kind":"control"`) {
+			done <- fmt.Errorf("parent open %q: %w", line, err)
+			return
+		}
+		fmt.Fprintf(daemon, `{"protocol":"%s","request_id":"desk","ok":true,"result":{"kind":"control","conn":"1234abcd"}}`+"\n", ProtocolV2)
+		for seq := 1; seq <= 2; seq++ {
+			if seq == 2 {
+				line, err := br.ReadString('\n')
+				if err != nil || !strings.Contains(line, `"op":"hello"`) {
+					done <- fmt.Errorf("hello %q: %w", line, err)
+					return
+				}
+			}
+			ping := fmt.Sprintf(`{"protocol":"%s","frame":"liveness","seq":%d}`+"\n", ProtocolV2, seq)
+			fmt.Fprint(daemon, ping)
+			if echo, err := br.ReadString('\n'); err != nil || echo != ping {
+				done <- fmt.Errorf("echo %q: %w", echo, err)
+				return
+			}
+			if seq == 1 {
+				close(first)
+			}
+		}
+		_, err = fmt.Fprintf(daemon, `{"protocol":"%s","request_id":"c-1","ok":true,"result":{"capabilities":{}}}`+"\n", ProtocolV2)
+		done <- err
+	}()
+	c, err := OpenDesk(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// The first echo is delivered asynchronously and may race hello.
+	// Synchronize on the peer receiving it before the caller writes.
+	select {
+	case <-first:
+	case err := <-done:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal("idle echo timed out")
+	}
+	if _, err := c.Hello(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	daemon.Close()
+	select {
+	case <-c.Done():
+	case <-ctx.Done():
+		t.Fatal("missed disconnect")
+	}
+}
