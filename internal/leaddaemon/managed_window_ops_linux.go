@@ -102,11 +102,12 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 		}
 		return nil, controlForbidden
 	}
+	now := h.m.Clock.Now()
 	return struct {
 		RequestID deskcontrol.RequestID `json:"request_id"`
 		Code      string                `json:"short_code"`
 		Expires   time.Time             `json:"expires_at"`
-	}{info.ID, card.Code, card.ExpiresAt}, nil
+	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, now.Round(0))}, nil
 }
 
 func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.ConnID, target, launch string) (any, *clientapi.ErrorBody) {
@@ -124,24 +125,31 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	s := clientapi.DeskWindowStatus{Version: 1, Target: target, Launch: launch, Locked: st.Locked, Coordinators: row.Coordinators, DialogWaiting: row.DialogWaiting}
+	now := h.m.Clock.Now()
+	wallNow := now.Round(0)
 	if w := st.Window; w != nil {
 		if w.Conn != conn || w.Request == "" {
 			return nil, controlForbidden
 		}
 		s.Epoch, s.OpenedRequest = w.Epoch, string(w.Request)
-		now := h.m.Clock.Now()
-		expires := windowStatusExpiry(w, now, now.Round(0))
+		expires := windowStatusExpiry(w, now, wallNow)
 		s.ExpiresAt = &expires
 	}
 	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: rowLaunch(row)}
 	if req := st.Pending; req != nil && req.Conn == conn && slices.Contains(req.Targets, ref) {
-		s.PendingID, s.ShortCode, s.PendingExpiresAt = string(req.ID), req.Code, &req.ExpiresAt
+		expires := pendingExpiry(req.ExpiresAt, now, wallNow)
+		s.PendingID, s.ShortCode, s.PendingExpiresAt = string(req.ID), req.Code, &expires
 	} else if cards := h.m.cards.Load(); cards != nil && s.Epoch != 0 {
 		if c, ok := cards.pendingStart(p, conn, s.Epoch, row); ok {
-			s.PendingID, s.ShortCode, s.PendingExpiresAt = c.ID, c.Code, &c.ExpiresAt
+			expires := pendingExpiry(c.ExpiresAt, now, wallNow)
+			s.PendingID, s.ShortCode, s.PendingExpiresAt = c.ID, c.Code, &expires
 		}
 	}
 	return s, nil
+}
+
+func pendingExpiry(deadline, elapsedNow, wallNow time.Time) time.Time {
+	return wallNow.Add(deadline.Sub(elapsedNow))
 }
 
 // Project the two elapsed limits onto the current wall clock. The wall

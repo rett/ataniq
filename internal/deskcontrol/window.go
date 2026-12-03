@@ -229,9 +229,10 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // process restarted since), the request expired, its connection is not the
 // live control connection, the principal is
 // locked, a target is gone or at another launch, or (for a renewal) the
-// window it was bound to is not the current one or holds a kept target at
-// another launch than the renewal names. Otherwise a denial drops the
-// request, and an approval opens the window, or replaces the open one with a
+// window it was bound to is not the current one or no longer holds every
+// requested target at its named launch. Before approving a renewal, Decide
+// rechecks the predecessor's deadlines after the directory read, at commit.
+// A denial drops the request. An approval opens the window or replaces it with a
 // new window epoch and fresh deadlines, on the same connection; at a renewal
 // the sends queued under the old epoch become held (window-renewed).
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
@@ -313,7 +314,7 @@ func (d *Desk) decide(id RequestID, approve bool, evidence DecisionEvidence) (Ou
 		// A target the window holds stays at the launch the window holds it
 		// at; the directory alone is not enough.
 		for _, t := range r.targets {
-			if held := old.holds(t.Target); held != nil && held.Launch != t.Launch {
+			if held := old.holds(t.Target); held == nil || held.Launch != t.Launch {
 				return fail(VoidTarget)
 			}
 		}
@@ -374,12 +375,12 @@ func (d *Desk) Authorize(p Principal, conn ConnID, ref TargetRef, op Op) (Author
 }
 
 // live returns the window an authorization still stands under, or nil.
-func (d *Desk) live(a Authorization) (*principal, *window) {
+func (d *Desk) live(a Authorization, now time.Time) (*principal, *window) {
 	ps := d.pr[a.Principal]
 	if ps == nil {
 		return nil, nil
 	}
-	d.expire(ps)
+	d.expireAt(ps, now)
 	if w := ps.window; w != nil && w.epoch == a.Epoch && w.conn == a.Conn {
 		return ps, w
 	}
@@ -396,11 +397,12 @@ func (d *Desk) live(a Authorization) (*principal, *window) {
 func (d *Desk) Effected(a Authorization) error {
 	d.lock()
 	defer d.unlock()
-	_, w := d.live(a)
+	now := d.now()
+	_, w := d.live(a, now)
 	if w == nil {
 		return ErrNoWindow
 	}
-	w.idle = d.now().Add(d.lim.IdleTimeout)
+	w.idle = now.Add(d.lim.IdleTimeout)
 	w.effects++
 	return nil
 }

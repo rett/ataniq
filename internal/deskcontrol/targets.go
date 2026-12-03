@@ -13,7 +13,8 @@ func (d *Desk) StartRebind(a Authorization, launch LaunchID) error {
 	}
 	d.lock()
 	defer d.unlock()
-	ps, w := d.live(a)
+	now := d.now()
+	ps, w := d.live(a, now)
 	if w == nil {
 		return ErrNoWindow
 	}
@@ -22,7 +23,7 @@ func (d *Desk) StartRebind(a Authorization, launch LaunchID) error {
 		return ErrTargetNotHeld
 	}
 	held.Launch = launch
-	w.idle = d.now().Add(d.lim.IdleTimeout)
+	w.idle = now.Add(d.lim.IdleTimeout)
 	w.effects++
 	d.emit(Event{Kind: EventRebound, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Target: a.Ref.Target, Launch: launch})
 	return nil

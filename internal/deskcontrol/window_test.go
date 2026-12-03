@@ -55,6 +55,41 @@ func wantErr(t *testing.T, got, want error) {
 }
 
 func init() {
+	n4("EffectIdleFromEligibility", func(t *testing.T) {
+		for _, op := range []Op{OpStop, OpStart} {
+			t.Run(string(op), func(t *testing.T) {
+				r := newRig(t)
+				conn := r.connect(deskP)
+				target := ref("a", "L1")
+				w := r.window(deskP, conn, target)
+				a, err := r.d.Authorize(deskP, conn, target, op)
+				if err != nil {
+					t.Fatal(err)
+				}
+				effect := w.IdleDeadline.Add(-time.Second)
+				next := effect
+				r.d.now = func() time.Time {
+					now := next
+					next = effect.Add(time.Second)
+					return now
+				}
+				if op == OpStart {
+					err = r.d.StartRebind(a, "L2")
+				} else {
+					err = r.d.Effected(a)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := r.d.State(deskP).Window
+				want := effect.Add(r.d.lim.IdleTimeout)
+				if got == nil || !got.IdleDeadline.Equal(want) {
+					t.Fatalf("window after effect = %+v, want idle deadline %v", got, want)
+				}
+			})
+		}
+	})
+
 	n4("ControlWithoutWindowZeroEffects", func(t *testing.T) {
 		r := newRig(t)
 		r.rows.set(deskP, "a", "L1")

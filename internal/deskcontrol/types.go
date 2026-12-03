@@ -71,8 +71,8 @@ func validID(s string, empty bool) bool {
 // validTarget reports whether t can be named by a request that may reach the
 // control journal. Only a framed directory ID can use the wider target grammar.
 func validTarget(t Target) bool {
-	if journalSafe(string(t), maxIDLen) {
-		return true
+	if !strings.HasPrefix(string(t), "lead2/") {
+		return journalSafe(string(t), maxIDLen)
 	}
 	if len(t) > maxDirectoryTarget || !utf8.ValidString(string(t)) || strings.ContainsFunc(string(t), func(r rune) bool {
 		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
@@ -110,12 +110,16 @@ func (t Target) DirectoryLead() (project, lead string, ok bool) {
 	for len(fields) < 5 {
 		n, after, found := strings.Cut(rest, ":")
 		size, err := strconv.Atoi(n)
-		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
+		if !found || err != nil || size <= 0 || size > len(after) || strconv.Itoa(size) != n {
 			return "", "", false
 		}
 		fields, rest = append(fields, after[:size]), after[size:]
 	}
 	if rest != "" {
+		return "", "", false
+	}
+	generation, err := strconv.ParseUint(fields[3], 10, 64)
+	if err != nil || generation == 0 || strconv.FormatUint(generation, 10) != fields[3] {
 		return "", "", false
 	}
 	return fields[1], fields[2], true

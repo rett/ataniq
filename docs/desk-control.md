@@ -127,8 +127,9 @@ input to a lead. The owner can leave the lead waiting or stop it. If a
 reply is lost, the broker retains the command ID across a socket reconnect
 in the same process. If the daemon sends a malformed response to a submitted
 command, the diagnostic after terminal restoration includes the local command
-ID for reconciliation. This includes a reply that omits the Boolean `ok`
-or carries both a result and an error. It does not save the ID across SSH logins.
+ID for reconciliation. A refusal needs an explicit string `request_id`, a
+Boolean `ok` of false and a well-formed error body. Conflicting or misspelled
+members also require reconciliation. The ID lasts only for this SSH login.
 
 ### Window requests and status
 
@@ -140,7 +141,8 @@ target, so a row awaiting its first launch cannot request one. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
-carries `request_id`, `short_code` and `expires_at`. Compare that code
+carries `request_id`, `short_code` and `expires_at`. The daemon projects
+the card's remaining lifetime onto the wall clock when it replies. Compare that code
 with the seat card before approving. Only a verified decision can open the
 requested window, and a start still needs its own card.
 
@@ -166,8 +168,10 @@ use format 2. Opening an existing format 1 file preserves its history and
 writes the format change on the next run record. Older daemon versions will
 refuse the upgraded file. Format 2 requires every `lead2/` directory
 target, including a short printable one, to name a nonempty authority,
-project, role and binding with a positive generation. Format 1 records
-retain their original target grammar during replay.
+project, role and binding with a positive generation. Format 1 replay
+treats printable journal identifiers up to 256 bytes as opaque. Longer
+targets and base64-encoded targets must pass the current directory identity
+checks. An older journal containing a malformed extended target fails to open.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
@@ -180,7 +184,8 @@ the window again before recording a fresh admission and checks the old
 window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
-row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
+row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
+the remaining lifetime of a pending window or start card in the same way. The ID is
 empty after the decision. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
 Root's break-glass window can allow a stop for at most 30 minutes. It

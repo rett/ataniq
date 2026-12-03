@@ -59,6 +59,10 @@ func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref Tar
 		return d.refuse(ps, conn, ErrOpNotAllowed)
 	}
 	now := d.now()
+	d.expireAt(ps, now)
+	if ps.window != w {
+		return ErrNoWindow
+	}
 	if d.soon(d.startLast, ref.Target, now, d.lim.StartRequestSpacing) {
 		return d.refuse(ps, conn, ErrRate)
 	}
