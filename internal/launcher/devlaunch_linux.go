@@ -66,11 +66,12 @@ const (
 
 // The kinds of line.
 const (
-	usesKindSeen    = "waiver-seen"
-	usesKindStart   = "start"
-	usesKindStop    = "stop"
-	usesKindRefused = "refused"
-	usesKindExpired = "expired"
+	usesKindSeen      = "waiver-seen"
+	usesKindStart     = "start"
+	usesKindStop      = "stop"
+	usesKindRefused   = "refused"
+	usesKindInventory = "expiry-inventory"
+	usesKindExpired   = "expired"
 )
 
 // The values of the members that name a party or an operation.
@@ -179,6 +180,21 @@ type usesOpen struct {
 	Unstoppable bool          `json:"unstoppable,omitempty"`
 }
 
+// Eight entries fit even with a holder name, the longest coordinator role,
+// a full-width epoch and an unstoppable flag on every entry.
+const expiryBatch = 8
+
+type inventoryLaunch struct {
+	Holder string `json:"holder"`
+	usesOpen
+}
+
+type usesInventory struct {
+	usesBase
+	WaiverSHA256 string            `json:"waiver_sha256"`
+	Launches     []inventoryLaunch `json:"launches"`
+}
+
 // usesExpired records that a seen waiver's time passed: the launches that
 // were open then, or null while the consumed record was not trusted.
 type usesExpired struct {
@@ -189,11 +205,12 @@ type usesExpired struct {
 	Unstoppable  bool       `json:"unstoppable,omitempty"` // no trusted consumed-name inventory
 }
 
-func (*usesSeen) kind() string    { return usesKindSeen }
-func (*usesStart) kind() string   { return usesKindStart }
-func (*usesStop) kind() string    { return usesKindStop }
-func (*usesRefused) kind() string { return usesKindRefused }
-func (*usesExpired) kind() string { return usesKindExpired }
+func (*usesSeen) kind() string      { return usesKindSeen }
+func (*usesStart) kind() string     { return usesKindStart }
+func (*usesStop) kind() string      { return usesKindStop }
+func (*usesRefused) kind() string   { return usesKindRefused }
+func (*usesExpired) kind() string   { return usesKindExpired }
+func (*usesInventory) kind() string { return usesKindInventory }
 
 // newUsesRecord returns an empty line of the kind, or nil.
 func newUsesRecord(kind string) usesRecord {
@@ -208,6 +225,8 @@ func newUsesRecord(kind string) usesRecord {
 		return &usesRefused{}
 	case usesKindExpired:
 		return &usesExpired{}
+	case usesKindInventory:
+		return &usesInventory{}
 	}
 	return nil
 }
@@ -293,7 +312,10 @@ type usesState struct {
 
 	starts  map[string]*usesStart // holder unit to the start that named it
 	expired map[string]bool
-	refused map[usesRefusedKey]bool
+	// inventory remembers durable batches by holder until the final expired
+	// line. A restart can finish a partial inventory without repeating it.
+	inventory map[string]map[string]bool
+	refused   map[usesRefusedKey]bool
 	// stops are the stop lines the file holds, one entry for each key: the
 	// store writes no second line of a key, and a file that holds repeats
 	// (written before the store knew this key) replays all the same.
@@ -310,7 +332,8 @@ func newUsesState(header []byte) (*usesState, error) {
 	}
 	return &usesState{
 		headHash: headerHash(header), seen: map[string]time.Time{}, expired: map[string]bool{},
-		starts: map[string]*usesStart{}, refused: map[usesRefusedKey]bool{}, stops: map[usesStopKey]bool{},
+		inventory: make(map[string]map[string]bool),
+		starts:    map[string]*usesStart{}, refused: map[usesRefusedKey]bool{}, stops: map[usesStopKey]bool{},
 	}, nil
 }
 
@@ -410,6 +433,27 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 		}
 		key := usesRefusedKey{r.Op, r.Launch, r.Code}
 		return func() { s.refused[key] = true }, nil
+	case *usesInventory:
+		d := r.WaiverSHA256
+		if s.seen[d].IsZero() || s.expired[d] || len(r.Launches) == 0 || len(r.Launches) > expiryBatch {
+			return nil, errors.New("invalid expiry inventory batch")
+		}
+		batch := make(map[string]bool, len(r.Launches))
+		for _, l := range r.Launches {
+			_, purpose, err := unitid.ParseName(l.Holder)
+			if err != nil || purpose != unitid.Holder || batch[l.Holder] || s.inventory[d][l.Holder] ||
+				!isLowerHex(l.Intent, 32) || l.RoleEpoch < 1 || l.Role == "" {
+				return nil, errors.New("invalid or duplicate expiry inventory launch")
+			}
+			batch[l.Holder] = true
+		}
+		return func() {
+			if s.inventory[d] == nil {
+				s.inventory[d] = batch
+			} else {
+				maps.Copy(s.inventory[d], batch)
+			}
+		}, nil
 	case *usesExpired:
 		notAfter, err := parseUsesTime(r.NotAfter)
 		seen := s.seen[r.WaiverSHA256]
@@ -424,7 +468,10 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 				return nil, errors.New("an expired line names an open launch that is not one")
 			}
 		}
-		return func() { s.expired[r.WaiverSHA256] = true }, nil
+		return func() {
+			s.expired[r.WaiverSHA256] = true
+			delete(s.inventory, r.WaiverSHA256)
+		}, nil
 	default:
 		return nil, errors.New("not a line")
 	}
@@ -503,8 +550,11 @@ type usesStore struct {
 	// waiting is rebuilt on restart, including every waiver with
 	// an expired line, since that line is a snapshot, never a stop proof.
 	waiting map[string]time.Time
-	pending map[*launchInfo]*usesStart
-	sync    func(*os.File) error
+	// A failed append closes the store to writes until replay. Keep its
+	// deadline in waiting, but leave stop retries to pending in the meantime.
+	expiryWriteFailed map[string]bool
+	pending           map[*launchInfo]*usesStart
+	sync              func(*os.File) error
 
 	// degraded is set when the chain or the anchor does not agree, or the file
 	// cannot be read within its size: nothing is written, starts are refused
@@ -526,6 +576,7 @@ func openUses(cfg *Config) (u *usesStore, err error) {
 	u = &usesStore{
 		cfg: cfg, now: time.Now, sleep: leadunit.SystemClock{}.Sleep, sync: (*os.File).Sync,
 		pending: make(map[*launchInfo]*usesStart), max: maxUsesFile,
+		expiryWriteFailed: make(map[string]bool),
 	}
 	if clock, ok := cfg.Clock.(leadunit.Clock); ok {
 		u.now, u.sleep = clock.Now, clock.Sleep
@@ -821,7 +872,7 @@ func (u *usesStore) check(rc *reqCtx, act *activation.Verified) *Refusal {
 
 func (u *usesStore) deadlinePassed(act *activation.Verified) bool {
 	end, err := parseUsesTime(act.Record.Waiver.NotAfter)
-	return err != nil || !u.now().Before(end) || u.st.expired[act.Digest]
+	return err != nil || !u.now().Before(end) || u.st.expired[act.Digest] || u.st.inventory[act.Digest] != nil
 }
 
 // beforeStart is the record-before-start of start-holder: after step 6, so
@@ -938,8 +989,10 @@ func (s *Server) watchDevExpiry(ctx context.Context) func() {
 				}
 				u.expire(op, s)
 				end()
-				for _, deadline := range u.waiting {
-					wait = min(wait, deadline.Sub(u.now()))
+				for digest, deadline := range u.waiting {
+					if !u.expiryWriteFailed[digest] {
+						wait = min(wait, deadline.Sub(u.now()))
+					}
 				}
 			}
 			s.mu.Unlock()
@@ -964,10 +1017,11 @@ func hasSentOpen(l *launchInfo) bool {
 // with the waiver that authorized it, even across a renewal or restart.
 func (u *usesStore) expire(ctx context.Context, s *Server) {
 	for digest, seen := range u.waiting {
-		if !u.st.expired[digest] && u.now().Before(seen) {
+		if u.expiryWriteFailed[digest] || (!u.st.expired[digest] && u.st.inventory[digest] == nil && u.now().Before(seen)) {
 			continue
 		}
 		ex := &usesExpired{WaiverSHA256: digest, NotAfter: seen.Format(usesTimeLayout)}
+		var inventory []inventoryLaunch
 		if c := s.store; !c.degraded && c.st != nil {
 			ex.Launches = []usesOpen{}
 			for _, l := range c.st.launches {
@@ -979,8 +1033,10 @@ func (u *usesStore) expire(ctx context.Context, s *Server) {
 					continue
 				}
 				ok := start != nil && u.stopExpired(ctx, s, l, start)
-				ex.Launches = append(ex.Launches, usesOpen{Intent: l.launchID.Intent, RoleEpoch: l.launchID.RoleEpoch,
-					Role: l.role, Unstoppable: !ok})
+				if !u.st.expired[digest] && !u.st.inventory[digest][l.holder().name] {
+					inventory = append(inventory, inventoryLaunch{Holder: l.holder().name, usesOpen: usesOpen{
+						Intent: l.launchID.Intent, RoleEpoch: l.launchID.RoleEpoch, Role: l.role, Unstoppable: !ok}})
+				}
 				if start != nil && !ok {
 					u.pending[l] = start
 				}
@@ -989,13 +1045,30 @@ func (u *usesStore) expire(ctx context.Context, s *Server) {
 			ex.Unstoppable = true
 		}
 		if !u.st.expired[digest] {
-			if err := u.append(ex); err != nil {
+			if err := u.appendExpiry(ex, inventory); err != nil {
 				u.failed = err
+				u.expiryWriteFailed[digest] = true
 				fmt.Fprintf(os.Stderr, "ataniq-launcher: cannot record waiver expiry: %v\n", err)
+				continue
 			}
 		}
 		delete(u.waiting, digest)
 	}
+}
+
+// Small snapshots retain the original single-line format. For larger ones
+// commit bounded batches, then seal the snapshot with the remaining entries.
+func (u *usesStore) appendExpiry(ex *usesExpired, inventory []inventoryLaunch) error {
+	for len(inventory) > expiryBatch {
+		if err := u.append(&usesInventory{WaiverSHA256: ex.WaiverSHA256, Launches: inventory[:expiryBatch]}); err != nil {
+			return err
+		}
+		inventory = inventory[expiryBatch:]
+	}
+	for _, l := range inventory {
+		ex.Launches = append(ex.Launches, l.usesOpen)
+	}
+	return u.append(ex)
 }
 
 // stopExpired uses the signed copy that the launcher wrote before sending the

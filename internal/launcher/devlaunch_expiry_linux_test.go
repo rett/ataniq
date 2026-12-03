@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -54,6 +55,94 @@ func waitExpiryTick(t *testing.T, clock *leadunit.FakeClock) {
 }
 
 func TestDevExpiry(t *testing.T) {
+	t.Run("FullScopeInventory", func(t *testing.T) {
+		rg := newRig(t)
+		seen := seenLine(1)
+		rg.appendUses(seen)
+		end, err := parseUsesTime(seen.NotAfter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rg.useClock(end)
+		// The consumed ledger has a sent, open holder for every project.
+		// Without a matching start in the waiver ledger each stays unstoppable.
+		var roles []string
+		for i := range 64 {
+			role := fmt.Sprintf("p%02d/lead", i)
+			roles = append(roles, role)
+			c := consumedFor(t, role, 1, fmt.Sprintf("%032x", i+1), nil, bootA)
+			for _, rec := range []record{c, &sendRec{Name: c.Names[0]}} {
+				if err := rg.srv.store.appendRec(rec, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := rg.srv.store.writeAnchor(); err != nil {
+			t.Fatal(err)
+		}
+		u := rg.srv.uses
+		// Permit one batch, then simulate a full ledger. On restart the
+		// durable prefix must survive and the final record must still be due.
+		u.sync = func(f *os.File) error {
+			if f == u.file {
+				st, err := f.Stat()
+				if err != nil {
+					return err
+				}
+				u.max = st.Size()
+			}
+			return f.Sync()
+		}
+		u.expire(context.Background(), rg.srv)
+		if _, pending := u.waiting[seen.WaiverSHA256]; !pending || u.st.expired[seen.WaiverSHA256] || rg.tree.lastUses().kind() != "expiry-inventory" {
+			t.Fatalf("partial inventory lost its deadline or durable batch: %v", u.failed)
+		}
+		u = rg.restartAt(end)
+		u.expire(context.Background(), rg.srv)
+		lines := rg.tree.usesLines()
+		last := lines[len(lines)-1]
+		if !strings.Contains(last, `"kind":"expired"`) || u.failed != nil {
+			t.Fatalf("expiry incomplete: kind %s, error %v", rg.tree.lastUses().kind(), u.failed)
+		}
+		for i, l := range lines {
+			if len(l) > maxUsesLine {
+				t.Fatalf("line %d has %d bytes", i+1, len(l))
+			}
+		}
+		file := strings.Join(lines, "\n") + "\n"
+		if strings.Count(file, `"unstoppable":true`) != len(roles) {
+			t.Fatal("the inventory lost an unproven stop")
+		}
+		for _, role := range roles {
+			if strings.Count(file, `"role":"`+role+`"`) != 1 {
+				t.Fatalf("missing or repeated inventory for %s", role)
+			}
+		}
+		for _, complete := range []bool{false, true} {
+			prefix := file
+			if !complete {
+				prefix = strings.TrimSuffix(file, last+"\n")
+			}
+			st, _, err := replayUses([]byte(prefix))
+			if err != nil || st.expired[seen.WaiverSHA256] != complete {
+				t.Fatalf("replay complete=%v: %v", complete, err)
+			}
+		}
+		rg.appendUses(seenLine(2))
+	})
+	t.Run("FailedExpiryRemainsPending", func(t *testing.T) {
+		clk := leadunit.NewFakeClock(fixtureNotAfter)
+		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+		seen := seenLine(1)
+		seen.NotAfter = fixtureNotAfter.Format(usesTimeLayout)
+		rg.appendUses(seen)
+		u := rg.srv.uses
+		u.max = u.size
+		serveExpiry(t, rg, clk)
+		if _, pending := u.waiting[seen.WaiverSHA256]; !pending || u.st.expired[seen.WaiverSHA256] {
+			t.Fatal("deadline retired without a durable expired line")
+		}
+	})
 	t.Run("DeadlineAtDispatch", func(t *testing.T) {
 		for _, purpose := range []string{"holder", "workload"} {
 			t.Run(purpose, func(t *testing.T) {

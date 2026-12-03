@@ -212,7 +212,7 @@ func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.
 	return spec, nil
 }
 
-var errDispatchExpired = errors.New(string(activation.ReasonWaiverExpired))
+var errDispatchExpired = errors.New("waiver-expired")
 
 // submit rechecks the waiver after the durable send intent, at the last
 // point the launcher controls before submitting the unit to the manager.
