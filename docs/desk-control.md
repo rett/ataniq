@@ -282,7 +282,8 @@ launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
 `v: 1`, `window_epoch`, the directory row's full `launch` ID and a
 fresh hexadecimal `nonce`. The reply names the seat card,
-its short code and expiry. One start card may wait per home. If it expires
+its short code and expiry. The expiry reflects the card's remaining lifetime
+on the wall clock at reply time. One start card may wait per home. If it expires
 during the final directory check, the daemon refuses the request and the
 target remains eligible for a fresh request without a spacing delay.
 

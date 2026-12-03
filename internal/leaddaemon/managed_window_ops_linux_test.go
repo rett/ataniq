@@ -139,14 +139,19 @@ func TestPendingExpiryInReplies(t *testing.T) {
 	})
 	t.Run("start", func(t *testing.T) {
 		f := newStartFixture(t)
-		f.card()
 		stepWall(f.x, time.Hour)
+		reply := f.request()
+		card, err := clientapi.DecodeDeskCard(clientapi.OpStartRequest, reply.Result)
+		want := cgStart.Add(cgStartLife + time.Hour)
+		if !reply.OK || err != nil || !card.Expires.Equal(want) {
+			t.Fatalf("first start card expiry = %v, want %v (error %v)", card.Expires, want, err)
+		}
 		res := f.p.ask("window.status", `{"v":1,"launch":""}`)
 		s, err := clientapi.DecodeDeskWindowStatus(res.Result, f.p.target, "")
 		if !res.OK || err != nil {
 			t.Fatalf("status = %+v, %v", res, err)
 		}
-		if want := cgStart.Add(cgStartLife + time.Hour); s.PendingExpiresAt == nil || !s.PendingExpiresAt.Equal(want) {
+		if s.PendingExpiresAt == nil || !s.PendingExpiresAt.Equal(want) {
 			t.Errorf("pending start expiry = %v, want %v", s.PendingExpiresAt, want)
 		}
 	})

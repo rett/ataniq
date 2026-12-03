@@ -195,7 +195,9 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	ready = true
-	return clientapi.StartCardRef{ID: ref.ID, ShortCode: ref.Code, ExpiresAt: record.FormatTime(ref.ExpiresAt)}, nil
+	now, wallNow := h.replyTime()
+	expires := pendingExpiry(ref.ExpiresAt, now, wallNow)
+	return clientapi.StartCardRef{ID: ref.ID, ShortCode: ref.Code, ExpiresAt: record.FormatTime(expires)}, nil
 }
 
 const maxDeskStartGrants = 128
