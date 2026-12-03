@@ -147,7 +147,8 @@ returns `seat-unreachable`. Closing the parent ends its window and
 withdraws its pending request.
 
 The daemon syncs the request to `control.v1.jsonl` before publishing its seat
-card. The record names the principal, connection hash, request ID, target and
+card. The default journal line limit is 20 KiB for a format 2 request,
+enough for all 16 targets, and 4096 bytes for other records. The record names the principal, connection hash, request ID, target and
 launch pairs, operations, and the configured idle, absolute and request time
 limits in nanoseconds. It stores SHA-256 digests of the nonce, short code and
 canonical card bytes. If card preparation fails, the card digest is absent.

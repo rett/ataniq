@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/clientapi"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 )
@@ -588,4 +590,49 @@ func (r *rig) request2(id deskcontrol.ConnID, nonce string) string {
 		r.t.Fatalf("RenewRequest: %v", err)
 	}
 	return info.Code
+}
+
+func TestFullWindowRequestSurvivesRestart(t *testing.T) {
+	r := newRig(t, newOptions())
+	conn := connID(1)
+	r.open(conn)
+	var refs []deskcontrol.TargetRef
+	for i := range 16 {
+		project := fmt.Sprintf("p%02d", i)
+		row := clientapi.DirectoryTarget{Authority: digest, ProjectID: project, LeadRole: project + "/lead", Generation: 1, BindingID: strings.Repeat("b", 128)}
+		target := ref(row.ID(), "1/"+nonce1)
+		r.rows.set(target.Target, target.Launch)
+		refs = append(refs, target)
+	}
+	req := r.request(conn, nonce1, stopStart, refs...)
+	if errs := r.sinkErrs(); len(errs) != 0 {
+		t.Fatalf("full request: %v", errs)
+	}
+	r.approve(req.ID)
+	other := deskcontrol.Principal{Issuer: deskP.Issuer, ClientID: "desk:second"}
+	brake := func(id string) {
+		t.Helper()
+		c := connID(100)
+		if err := r.d.OpenControl(connCtx{context.Background(), c}, other, c); err != nil {
+			t.Fatal(err)
+		}
+		_, err := r.d.AdmitBrake(other, c, deskcontrol.AdmitRequest{CommandID: id, Ref: refs[0], Op: deskcontrol.OpBrakeStop, PayloadDigest: digest})
+		if err != nil {
+			t.Fatalf("independent brake: %v", err)
+		}
+	}
+	brake("before-restart")
+	r.d = r.desk(r.reopen())
+	brake("after-restart")
+	for _, rec := range fileRecords(t, r.dir) {
+		if rec.Kind == controljournal.KindRequested && rec.RequestID == string(req.ID) && len(rec.Targets) == len(refs) {
+			for i, ref := range refs {
+				if rec.Targets[i].Target != ref.Target.JournalID() || rec.Targets[i].LaunchID != string(ref.Launch) {
+					t.Fatal("request scope changed")
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("full request missing after restart")
 }

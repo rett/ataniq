@@ -75,3 +75,34 @@ func init() {
 		}
 	})
 }
+
+func TestLargeLineAllowanceIsOnlyForV2Requests(t *testing.T) {
+	dir := newDir(t)
+	j := mustCreate(t, dir, testOpts())
+	rec := event(KindBreakGlass, 1)
+	rec.Targets = nil
+	for i := range 16 {
+		rec.Targets = append(rec.Targets, TargetLaunch{Target: strings.Repeat(string(rune('a'+i)), 256), LaunchID: "L1"})
+	}
+	if err := j.Event(rec); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("overlong break-glass append: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec.N, rec.At = 3, testAt
+	line, err := Encode(rec)
+	if err != nil || len(line) <= DefaultMaxLine {
+		t.Fatalf("fixture length %d: %v", len(line), err)
+	}
+	file := fileBytes(t, dir)
+	for _, tail := range [][]byte{line, line[:len(line)-1]} {
+		writeFile(t, dir, append(file, tail...))
+		if j, err := Open(dir, testOpts()); !errors.Is(err, ErrCorrupt) {
+			if j != nil {
+				j.Close()
+			}
+			t.Fatalf("overlong break-glass replay: %v", err)
+		}
+	}
+}
