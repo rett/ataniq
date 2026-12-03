@@ -1139,20 +1139,34 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 	_, bad := rc.signal(req)
 	if bad == nil {
 		u.recordStop(n.launch.launchID, req, usesAskedByExpiry)
-	} else if bad.Code != brokerwire.CodeNotLoaded {
+	} else if bad.Code != brokerwire.CodeNotLoaded && bad.Code != brokerwire.CodeInvocationChanged {
 		return false
 	}
 	// Signal delivery is not proof of exit. Leave the consumed observation
 	// for the lifecycle to close. A restart before the expired line commits
 	// can still reconstruct the snapshot and check the original group.
 	st, err := rc.cfg.Units.Inspect(rc.ctx, n.name)
-	if err != nil || st.Loaded {
+	if err != nil || (st.Loaded && st.InvocationID != o.invocationID) {
 		return false
+	}
+	if bad != nil && bad.Code == brokerwire.CodeInvocationChanged {
+		// systemd can clear the group after exit. The signal's identity
+		// check then refuses even though the same ended invocation is loaded.
+		if !st.Loaded || st.MainPID != 0 || st.ControlGroup != "" ||
+			(st.Active != leadunit.ActiveInactive && st.Active != leadunit.ActiveFailed) {
+			return false
+		}
 	}
 	recorded := leadunit.State{Unit: n.name, InvocationID: o.invocationID,
 		ControlGroup: o.cgroupPath, ControlGroupID: o.cgroupID}
 	empty, err := rc.cfg.Units.Empty(rc.ctx, recorded)
-	return err == nil && empty
+	if err != nil || !empty {
+		return false
+	}
+	// Empty may prove an old group gone even if a replacement appeared
+	// during the proof. Such a unit still needs operator attention.
+	st, err = rc.cfg.Units.Inspect(rc.ctx, n.name)
+	return err == nil && (!st.Loaded || st.InvocationID == o.invocationID)
 }
 
 // refused appends the refused line of a refusal, once per (op, launch, code).

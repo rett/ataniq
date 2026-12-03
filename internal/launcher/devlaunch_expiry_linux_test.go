@@ -240,6 +240,59 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("expiry did not refuse the changed invocation")
 		}
 	})
+	t.Run("LoadedAfterExit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			active      leadunit.ActiveState
+			alreadyOver bool
+			replaced    bool
+		}{
+			{"inactive after signal", leadunit.ActiveInactive, false, false},
+			{"failed before signal", leadunit.ActiveFailed, true, false},
+			{"replacement with empty old group", leadunit.ActiveInactive, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				original, err := rg.fake.Inspect(context.Background(), l.holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.alreadyOver {
+					if err := rg.fake.Signal(context.Background(), original, syscall.SIGTERM); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The fake collects an empty group. Have inspection retain
+				// systemd's loaded unit while Empty sees the real group state.
+				rg.units.tweak = func(st *leadunit.State) {
+					if st.Unit == l.holder && !st.Loaded {
+						*st = original
+						st.Active, st.MainPID = tc.active, 0
+						st.ControlGroup, st.ControlGroupID = "", ""
+						if tc.replaced {
+							st.InvocationID = strings.Repeat("f", 32)
+						}
+					}
+				}
+				signals := rg.signals()
+				rg.useClock(fixtureNotAfter)
+				rg.mustOK(rg.inspect(l.line, l.holder))
+				ex := rg.tree.lastUses().(*usesExpired)
+				if len(ex.Launches) != 1 || ex.Launches[0].Unstoppable != tc.replaced {
+					t.Fatalf("expiry inventory %+v", ex.Launches)
+				}
+				calls := rg.fake.CallsOf(leadunit.MethodEmpty)
+				if tc.replaced {
+					if len(calls) != 0 || rg.signals() != signals {
+						t.Fatal("expiry acted on the replacement")
+					}
+				} else if len(calls) != 1 || !calls[0].Empty || calls[0].Invocation != original.InvocationID {
+					t.Fatalf("missing emptiness proof for original invocation: %+v", calls)
+				}
+			})
+		}
+	})
 	t.Run("DaemonExpirySignalIsAttributed", func(t *testing.T) {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
