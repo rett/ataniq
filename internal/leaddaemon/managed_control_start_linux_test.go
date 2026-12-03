@@ -99,7 +99,7 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
+	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, secrets: newLaunchSecrets(nil), clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
 	// The production composition has no source of a verified policy yet.
 	if h, ok := x.desk.h.(interface{ setStartFixture(*managedDrive) }); ok {
 		h.setStartFixture(d)
@@ -167,7 +167,43 @@ func (f *startFixture) bind() homeclient.BindRequest {
 		return homeclient.BindRequest{}
 	}
 }
+func (f *startFixture) boundReply(bind homeclient.BindRequest) (launchrec.Verified, error) {
+	var decision launchrec.Decision
+	if err := json.Unmarshal(bind.Decision, &decision); err != nil {
+		return launchrec.Verified{}, err
+	}
+	line := f.x.r.record("alpha", func(r *launchrec.Record) { r.Decision, r.RequestID = &decision, bind.RequestID })
+	h := mrBindHome{r: f.x.r, line: line}
+	return h.Bind(context.Background(), bind)
+}
+
 func init() {
+	cgCase("StartPeerClosedDuringBind", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = f.boundReply
+		f.home.hold = make(chan struct{})
+		release := sync.OnceFunc(func() { close(f.home.hold) })
+		defer func() { release(); f.m.startWorkers.Wait() }()
+		_, err := fmt.Fprintf(f.p.c, `{"protocol":"ataniq.client/2","request_id":"r","target":%q,"op":"lead.start","params":%s}`+"\n", f.p.target, startParams("peer-closed", card, f.epoch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-f.home.calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("bind did not reach home")
+		}
+		f.p.c.Close()
+		cgEventually(t, "peer close while bind is held", func() bool { return !f.m.desk.State(f.x.r.owner()).HasConn })
+		release()
+		f.m.startWorkers.Wait()
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || ls[0].Reason != leadregistry.OutcomeReasonWindowClosed || f.x.broker.starts() != 0 {
+			t.Fatalf("peer close during bind: launches %+v, error %v, launcher starts %d", ls, err, f.x.broker.starts())
+		}
+	})
 	cgCase("StartBindLane", func(t *testing.T) {
 		f := newStartFixture(t, "beta")
 		first := f.card()
@@ -252,13 +288,7 @@ func init() {
 		f.approve(card)
 		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
 			f.m.desk.CloseFromSeat(f.x.r.owner())
-			var decision launchrec.Decision
-			if err := json.Unmarshal(bind.Decision, &decision); err != nil {
-				return launchrec.Verified{}, err
-			}
-			line := f.x.r.record("alpha", func(r *launchrec.Record) { r.Decision, r.RequestID = &decision, bind.RequestID })
-			h := mrBindHome{r: f.x.r, line: line}
-			return h.Bind(context.Background(), bind)
+			return f.boundReply(bind)
 		}
 		r := f.start(card, "at-bind")
 		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"window-closed"`) {
