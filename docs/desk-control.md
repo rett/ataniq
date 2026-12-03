@@ -166,7 +166,9 @@ Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. An open seat-approved window carries `window_epoch`, its
 opening `window_request_id` and `expires_at`, the earlier of its idle and
-absolute deadlines. A closed window has epoch zero and an empty opening
+absolute deadlines. Approval and use must fall within both the elapsed
+absolute limit and the closing time signed on the card. A clock step in
+either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
 empty after the decision. A root break-glass window has no seat request

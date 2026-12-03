@@ -508,3 +508,57 @@ func init() {
 		}
 	})
 }
+
+func TestSignedDeadlineKeepsElapsedLimit(t *testing.T) {
+	now := time.Now()
+	r := newRig(t, func(cfg *Config) { cfg.Now = func() time.Time { return now } })
+	w := r.window(deskP, r.connect(deskP), ref("a", "L1"))
+	deadline := w.AbsoluteDeadline
+	if deadline == deadline.Round(0) || deadline.Nanosecond() != 0 {
+		t.Fatalf("rounded window deadline lost its monotonic reading: %v", deadline)
+	}
+}
+
+// Set the deadlines independently to model a clock step without changing
+// the host clock. Exercise approval and the live admission check.
+func TestWindowChecksBothClockBounds(t *testing.T) {
+	for _, boundary := range []string{"elapsed", "signed"} {
+		for _, stage := range []string{"approval", "open"} {
+			t.Run(stage+"/"+boundary, func(t *testing.T) {
+				now := time.Now()
+				r := newRig(t, func(cfg *Config) { cfg.Now = func() time.Time { return now } })
+				conn := r.connect(deskP)
+				target := ref("a", "L1")
+				r.rows.set(deskP, target.Target, target.Launch)
+				req, err := r.d.Request(deskP, conn, WindowRequest{Targets: []TargetRef{target}, Ops: []Op{OpStop}, Nonce: nonce})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ps := r.d.pr[deskP]
+				atBoundary := func(elapsed, wall *time.Time) {
+					if boundary == "signed" {
+						*wall = now.Round(0)
+					} else {
+						*elapsed = now
+					}
+				}
+				if stage == "approval" {
+					atBoundary(&ps.pending.absolute, &ps.pending.closesBy)
+					if out, err := r.d.Decide(req.ID, true); err == nil || out.Approved {
+						t.Fatal("approved an expired request")
+					}
+					return
+				}
+				if _, err := r.d.Decide(req.ID, true); err != nil {
+					t.Fatal(err)
+				}
+				atBoundary(&ps.window.absolute, &ps.window.closesBy)
+				_, err = r.d.Authorize(deskP, conn, target, OpStop)
+				wantErr(t, err, ErrNoWindow)
+				if reason := r.closedReason(); reason != CloseAbsolute {
+					t.Fatalf("closed for %s", reason)
+				}
+			})
+		}
+	}
+}
