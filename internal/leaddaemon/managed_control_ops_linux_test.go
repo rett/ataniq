@@ -9,8 +9,10 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate"
 )
@@ -133,6 +135,69 @@ func init() {
 		m.desk.CloseFromSeat(principal)
 		if retry := p.ask("lead.stop", params); !retry.OK || string(retry.Result) != string(first.Result) {
 			t.Fatalf("closed window retry = %+v", retry)
+		}
+	})
+	cgCase("DisconnectCancelsAdmittedStop", func(t *testing.T) {
+		for _, op := range []string{clientapi.OpLeadStop, clientapi.OpBrakeStop} {
+			t.Run(op, func(t *testing.T) {
+				x, m, p := stopFixture(t, true)
+				principal := x.r.owner()
+				var epoch uint64
+				if op == clientapi.OpLeadStop {
+					conn := m.desk.State(principal).Conn
+					info, err := m.desk.Request(principal, conn, deskcontrol.WindowRequest{
+						Ops: []deskcontrol.Op{deskcontrol.OpStop}, Targets: m.targetsOf(principal), Nonce: cgNonce,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					win, err := m.desk.DecideVerified(info.ID, true, fixtureDecision)
+					if err != nil {
+						t.Fatal(err)
+					}
+					epoch = win.Window.Epoch
+				}
+				atLauncher := make(chan context.Context, 1)
+				release := make(chan struct{})
+				defer close(release)
+				launcher := launcherFuncs(m.launch)
+				launcher.ConsumedFunc = func(ctx context.Context, name string) (bool, bool, string, error) {
+					select {
+					case atLauncher <- ctx:
+					case <-release:
+					}
+					select {
+					case <-ctx.Done():
+						return false, false, "", ctx.Err()
+					case <-release:
+						return false, false, "", nil
+					}
+				}
+				var err error
+				m.ctl, err = managedController(m.reg, launcher, m.home, mrAccept{}, m.Clock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				const id = "disconnected-stop"
+				if _, err := fmt.Fprintf(p.c, `{"protocol":"ataniq.client/2","request_id":"r","target":%q,"op":%q,"params":%s}`+"\n", p.target, op, p.stopParams(id, epoch)); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case ctx := <-atLauncher:
+					p.c.Close()
+					select {
+					case <-ctx.Done():
+					case <-time.After(5 * time.Second):
+						t.Fatal("disconnect did not cancel the in-flight stop")
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("stop did not reach the launcher")
+				}
+				cgEventually(t, "uncertain stop receipt", func() bool {
+					cmd, ok := m.journal.Lookup(controljournal.Principal(principal), id)
+					return ok && cmd.State == controljournal.StateUncertain && cmd.Reason == "stop-unproven"
+				})
+			})
 		}
 	})
 	cgCase("BrakeStopsExactLaunch", func(t *testing.T) {
