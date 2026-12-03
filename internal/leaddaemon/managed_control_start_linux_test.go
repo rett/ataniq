@@ -68,6 +68,11 @@ type startFixture struct {
 
 func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 	t.Helper()
+	return newStartFixtureWith(t, nil, extraProjects...)
+}
+
+func newStartFixtureWith(t *testing.T, before func(*mrRun), extraProjects ...string) *startFixture {
+	t.Helper()
 	r := newMRRig(t)
 	r.define("alpha")
 	for _, project := range extraProjects {
@@ -101,6 +106,9 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 			start.Budget = "changed"
 		}
 		return StartPlan{Project: project, Role: role, Target: r.target(project), Start: start}, nil
+	}
+	if before != nil {
+		before(x)
 	}
 	m := composeDeskFixture(t, x)
 	f.m = m

@@ -129,6 +129,31 @@ func TestDevDeskStartCard(t *testing.T) {
 		}
 	})
 
+	t.Run("ComposedApprovalReachesTheHome", func(t *testing.T) {
+		lookups := preflightDaemonLookups(t)
+		f := &dsjFixture{startFixture: newStartFixtureWith(t, func(x *mrRun) { preflightDevDrive(x, true) })}
+		f.planner = managedPlanner{plan: f.m.cfg.Plan, boundFacts: f.m.cfg.Plan}
+		f.dsjCompose(f.m.drive)
+		if f.m.drive.life != driveLifecycle(f.m.ctl) {
+			t.Fatal("drive lost the composed controller")
+		}
+		starts := f.x.broker.starts()
+		id := f.card()
+		digest := f.seat.digest(id)
+		f.approve(id)
+		r := f.start(id, "approved")
+		f.m.startWorkers.Wait()
+		var got struct{ Receipt clientapi.LeadReceipt }
+		if !r.OK || json.Unmarshal(r.Result, &got) != nil || got.Receipt.Result != resultNotDone || got.Receipt.Reason != codeDriveLaunchRefused {
+			t.Fatalf("refused bind receipt = %+v", r)
+		}
+		checkPreflightBind(t, f.x.home, id, digest)
+		if len(f.home.calls) != 0 || f.x.broker.starts() != starts || lookups.Load() != 1 {
+			t.Fatalf("fixture binds %d, launcher starts %d, daemon lookups %d", len(f.home.calls), f.x.broker.starts()-starts, lookups.Load())
+		}
+	})
+
+	// This checks the bind request over the fixture's lifecycle. ComposedApprovalReachesTheHome covers the composed controller.
 	t.Run("ApprovalLeadsToOneBind", func(t *testing.T) {
 		f := dsjNew(t)
 		f.home.reply = func(homeclient.BindRequest) (launchrec.Verified, error) {

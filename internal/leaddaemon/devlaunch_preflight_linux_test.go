@@ -4,15 +4,20 @@ package leaddaemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/user"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
@@ -241,6 +246,9 @@ func TestDevLifecyclePreflight(t *testing.T) {
 		newPreflightFixture(t).check(t, ctx, preflightRecheck, 1, 4, 1)
 	})
 
+	t.Run("ComposedRootGrantReachesTheBind", func(t *testing.T) { preflightRootStart(t, true) })
+	t.Run("ComposedRefusalStopsBeforeBind", func(t *testing.T) { preflightRootStart(t, false) })
+
 	t.Run("ExcusedWordsAreTheProfiles", func(t *testing.T) {
 		if !slices.Equal(devPreflightExcused, []string{"assertion-10", "s3-provider-facts", "s6-qualification"}) {
 			t.Fatalf("excused checks = %v", devPreflightExcused)
@@ -298,5 +306,92 @@ func preflightRefusals(t *testing.T, failLater bool) {
 			tc.breakStep(f)
 			f.check(t, context.Background(), tc.code, tc.reads, tc.lookups, tc.rechecks)
 		})
+	}
+}
+
+// preflightDevDrive configures the inputs of buildManager before it makes the
+// controller. Both the root grant and the desk approval use its real drive.
+func preflightDevDrive(x *mrRun, valid bool) {
+	floor := func() ([]byte, error) { return []byte("2"), nil }
+	withDrive(x, floor)
+	x.cfg.EUID = os.Geteuid
+	state := preflightState(x.r.id.Authority, x.r.id.Incarnation, "alpha")
+	if !valid {
+		w := &state.Verified.Record.Waiver
+		w.AbsentChecks = slices.DeleteFunc(w.AbsentChecks, func(s string) bool { return s == "s6-qualification" })
+	}
+	x.cfg.driveSeams = func(d *managedDrive) {
+		d.ptrace = floor
+		d.readActivation = func() activation.State { return state }
+	}
+	x.cfg.DeskRecheck = func(context.Context, StartGrant) error { return nil }
+}
+
+func preflightDaemonLookups(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var count atomic.Int32
+	setPreflightLookup(t, func(group bool, name string) (uint32, error) {
+		if !group && name == hostlayout.Current().DaemonUser {
+			count.Add(1)
+		}
+		return uint32(os.Geteuid()), nil
+	})
+	return &count
+}
+
+func checkPreflightBind(t *testing.T, h *mrHomeGate, id, digest string) {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.binds.Load() != 1 || len(h.bindBodies) != 1 {
+		t.Fatalf("home saw %d binds, kept %d", h.binds.Load(), len(h.bindBodies))
+	}
+	var decision launchrec.Decision
+	if err := json.Unmarshal(h.bindBodies[0].Decision, &decision); err != nil {
+		t.Fatal(err)
+	}
+	if decision.CardID != id || decision.CardSHA256 != digest || decision.Kind != launchrec.DecisionKindSeatStart {
+		t.Fatalf("home received decision %+v, want seat-start for %s, digest %s", decision, id, digest)
+	}
+}
+
+func preflightRootStart(t *testing.T, valid bool) {
+	t.Helper()
+	r := newMRRig(t)
+	role := r.define("alpha")
+	x := newMRRun(t, r)
+	lookups := preflightDaemonLookups(t)
+	preflightDevDrive(x, valid)
+	rechecks := 0
+	x.cfg.DeskRecheck = func(context.Context, StartGrant) error { rechecks++; return nil }
+	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	w := &mrWitness{}
+	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
+	x.cfg.Home.Witness = w
+	m := x.start()
+	x.firstSleep()
+	if m.drive.life != driveLifecycle(m.ctl) {
+		t.Fatal("drive lost the composed controller")
+	}
+	kinds, names := x.broker.counts()
+	g := r.rootGrant("alpha")
+	res := m.drive.Drive(context.Background(), g, m.starter.startRechecks(g))
+	wantResult(t, res, resultNotDone, codeDriveLaunchRefused)
+	if valid {
+		if strings.Contains(x.log.String(), "lifecycle preflight refused") || lookups.Load() != 1 || rechecks != 1 {
+			t.Fatalf("lookups %d, rechecks %d, log %s", lookups.Load(), rechecks, x.log)
+		}
+		checkPreflightBind(t, x.home, g.Decision.CardID, g.Decision.CardSHA256)
+	} else {
+		const line = "ataniqd: managed start of alpha/lead: lifecycle preflight refused: waiver-check-missing"
+		if !slices.Contains(strings.Split(x.log.String(), "\n"), line) || x.home.binds.Load() != 0 || lookups.Load() != 0 || rechecks != 0 {
+			t.Fatalf("binds %d, lookups %d, rechecks %d, log %s", x.home.binds.Load(), lookups.Load(), rechecks, x.log)
+		}
+	}
+	if now, asked := x.broker.counts(); !maps.Equal(now, kinds) || !slices.Equal(asked, names) {
+		t.Fatalf("launcher calls changed from %v %v to %v %v", kinds, names, now, asked)
+	}
+	if e, err := m.reg.Get(role); err != nil || e.Intent != nil {
+		t.Fatalf("intent = %+v, error %v", e.Intent, err)
 	}
 }
