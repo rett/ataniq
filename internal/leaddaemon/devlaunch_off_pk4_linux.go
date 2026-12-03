@@ -20,3 +20,7 @@ import (
 func (_ *pk4Holder) pk4ProveWaived(_ context.Context, _ activation.State) (wire.StartStatus, error) {
 	return wire.StartStatus{}, errPK4SpecMissing
 }
+
+// Only the dev launch build has a judge. Every desk start request that
+// reaches the policy check in this build is refused with policy-unavailable.
+func (*managedDaemon) devDeskJudge(func() activation.State) func(StartPlan) error { return nil }

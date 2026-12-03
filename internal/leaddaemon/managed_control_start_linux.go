@@ -37,8 +37,9 @@ func (a approvedStart) live(now time.Time) bool {
 
 type deskStarts struct {
 	planner managedPlanner
-	// judge must check the plan against the actual launch policy and inputs.
-	// The managed planner currently supplies only the provisioning file's words.
+	// The dev launch judge accepts root's words while the waiver lists
+	// pk4-client (O-pk4 (b)). Other builds have no judge and refuse with
+	// policy-unavailable. pk4-launch-spec replaces it with the policy verdict.
 	judge    func(StartPlan) error
 	drive    func(context.Context, StartGrant, StartRechecks, *deskcontrol.Admission) DriveResult
 	requests sync.Mutex
@@ -48,9 +49,14 @@ type deskStarts struct {
 }
 
 func (m *managedDaemon) deskStarts(planner managedPlanner) *deskStarts {
+	return m.deskStartsWith(planner, m.drive)
+}
+
+func (m *managedDaemon) deskStartsWith(planner managedPlanner, drive *managedDrive) *deskStarts {
 	s := &deskStarts{planner: planner, grants: make(map[string]approvedStart), now: m.Clock.Now}
-	if hostlayout.Mode == "devlaunch" && m.drive != nil && m.cfg.DeskRecheck != nil {
-		s.drive = m.drive.driveGranted
+	if hostlayout.Mode == "devlaunch" && drive != nil && m.cfg.DeskRecheck != nil {
+		s.drive = drive.driveGranted
+		s.judge = m.devDeskJudge(drive.readActivation)
 	}
 	return s
 }
@@ -141,7 +147,13 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 	if cards == nil || !cards.Reachable() {
 		return startFailure("seat-unreachable", "decisions need the seat")
 	}
-	if s.judge == nil || s.judge(plan) != nil || s.drive == nil {
+	if s.judge == nil || s.drive == nil {
+		err = errors.New("no judge in this build")
+	} else {
+		err = s.judge(plan)
+	}
+	if err != nil {
+		h.m.logf("desk start of %s/lead: policy-unavailable: %s", SafeText(project), SafeText(err.Error()))
 		return startFailure("policy-unavailable", "the start lacks a verified launch policy")
 	}
 	g.Start = plan.Start

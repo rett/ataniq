@@ -59,6 +59,7 @@ type startFixture struct {
 	clock       *leadunit.FakeClock
 	seat        *cgRig
 	home        *bindCapture
+	drive       *managedDrive
 	changed     atomic.Bool
 	beforePlan  func()
 	registryNow func() time.Time
@@ -112,7 +113,8 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 		t.Fatal(err)
 	}
 	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, secrets: newLaunchSecrets(nil), clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
-	// The production composition has no source of a verified policy yet.
+	f.drive = d
+	// The control operation tests supply their own policy judgment.
 	if h, ok := x.desk.h.(interface{ setStartFixture(*managedDrive) }); ok {
 		h.setStartFixture(d)
 	}
