@@ -326,6 +326,7 @@ func (f *controlFixture) worker() *controlWorker {
 	t := f.t
 	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
 	conn, _ := f.dial()
+	f.client = conn
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
@@ -553,36 +554,49 @@ func init() {
 		f.sees(1, "no active control window")
 	})
 	n4Case("ReconnectAsViewer", func(t *testing.T) {
-		f := newControlFixture(t)
-		f.open()
-		f.key("x")
-		f.sees(testRows-1, "Stop tools/lead")
-		f.mu.Lock()
-		old := f.parent
-		f.refuseOpens = 1 // the daemon has yet to release the old parent
-		f.mu.Unlock()
-		f.client.Close()
-		// Even if an erroneous peer repeats the old epoch and caps, reconnect
-		// cannot inherit the local request ID or half-confirmed stop.
-		f.sees(1, "view tier   control window unavailable")
-		f.key("y")
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if old == f.parent || f.refuseOpens != 0 {
-			t.Fatal("did not open a fresh parent after the refusal")
-		}
-		n := 0
-		for _, r := range f.requests {
-			switch r.Op {
-			case "window.request":
-				n++
-			case "directory.list", "hello", "window.status":
-			default:
-				t.Fatalf("replayed operation %q", r.Op)
-			}
-		}
-		if n != 1 {
-			t.Fatalf("window requests = %d", n)
+		for _, side := range []string{"peer", "client"} {
+			t.Run(side, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := newControlPeer(t)
+					w := f.worker()
+					w.press('w')
+					f.mu.Lock()
+					f.epoch, f.pending = 7, ""
+					f.mu.Unlock()
+					w.next()
+					w.press('x')
+					if w.screen.confirm.Op != clientapi.OpLeadStop {
+						t.Fatal("missing stop confirmation")
+					}
+					f.mu.Lock()
+					old := f.parent
+					if side == "client" {
+						f.refuseOpens = 1
+					}
+					f.mu.Unlock()
+					if side == "peer" {
+						old.Close()
+					} else {
+						f.client.Close()
+					}
+					w.next()
+					if w.screen.waiting == "" {
+						t.Fatal("missing disconnect screen")
+					}
+					w.next()
+					if !strings.Contains(string(w.screen.paint(testRows, testCols, time.Now())), "view tier   control window unavailable") ||
+						w.screen.confirm.Op != "" || w.screen.can(clientapi.OpLeadStop) {
+						t.Fatal("inherited the old connection's control state")
+					}
+					w.press('y') // waits for the screen published after handling this key
+					f.checkOperations(0, clientapi.OpWindowRequest)
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if old == f.parent || f.refuseOpens != 0 {
+						t.Fatal("did not open a fresh parent")
+					}
+				})
+			})
 		}
 	})
 	n4Case("DialogWaitingShown", func(t *testing.T) {
