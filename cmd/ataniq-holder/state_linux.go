@@ -84,11 +84,11 @@ type stateFile struct {
 	SandboxStarted bool `json:"sandbox_started,omitempty"`
 	// StartNotes are what the start sequence noticed and did not refuse on.
 	StartNotes []string `json:"start_notes,omitempty"`
-	// DevLaunch and WaiverDigest are the dev launch build's (the scratch
+	// DevLaunchMode and WaiverSHA256 are the dev launch build's (the scratch
 	// machine only): true, and the digest of the dev waiver the holder runs
 	// under. Every other build writes neither, and the file is what it was.
-	DevLaunch    bool   `json:"dev_launch,omitempty"`
-	WaiverDigest string `json:"waiver_digest,omitempty"`
+	DevLaunchMode bool   `json:"dev_launch,omitempty"`
+	WaiverSHA256  string `json:"waiver_digest,omitempty"`
 }
 
 // stateLaunch is the launch a managed holder serves: the record's role epoch

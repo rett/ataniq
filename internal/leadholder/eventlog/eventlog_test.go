@@ -1264,8 +1264,8 @@ var reviewedFields = []frozenField{
 	{"TUIExited", "*bool", `json:"tui_exited,omitempty"`},
 	{"TreeGone", "*bool", `json:"tree_gone,omitempty"`},
 	{"Build", "string", `json:"build,omitempty"`},
-	{"DevLaunch", "bool", `json:"dev_launch,omitempty"`},
-	{"WaiverDigest", "string", `json:"waiver_digest,omitempty"`},
+	{"DevLaunchMode", "bool", `json:"dev_launch,omitempty"`},
+	{"WaiverSHA256", "string", `json:"waiver_digest,omitempty"`},
 }
 
 // diffFields returns every difference between the exported fields of typ and
@@ -1359,7 +1359,7 @@ func TestStampOnEveryLine(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	t.Run("EveryLineCarriesIt", func(t *testing.T) {
 		dir := newDir(t)
-		l := openLog(t, dir, Options{Stamp: Stamp{DevLaunch: true, WaiverDigest: digest}})
+		l := openLog(t, dir, Options{Stamp: Stamp{DevLaunchMode: true, WaiverSHA256: digest}})
 		mustAppend(t, l, KindHolder, EventStart, Fields{Role: "proj/lead"})
 		mustAppend(t, l, KindHolder, EventState, Fields{State: "x", Digest: "other"})
 		mustAppend(t, l, KindOwnerDecision, EventResize, Fields{Cols: 120, Rows: 40})
@@ -1368,8 +1368,8 @@ func TestStampOnEveryLine(t *testing.T) {
 			t.Fatalf("%d events, want 3", len(evs))
 		}
 		for _, e := range evs {
-			if !e.DevLaunch || e.WaiverDigest != digest {
-				t.Errorf("event %d (%s) has dev_launch %v, waiver_digest %q", e.Seq, e.Event, e.DevLaunch, e.WaiverDigest)
+			if !e.DevLaunchMode || e.WaiverSHA256 != digest {
+				t.Errorf("event %d (%s) has dev_launch %v, waiver_digest %q", e.Seq, e.Event, e.DevLaunchMode, e.WaiverSHA256)
 			}
 		}
 		if evs[1].Digest != "other" {
@@ -1379,7 +1379,7 @@ func TestStampOnEveryLine(t *testing.T) {
 	t.Run("ACallerCannotSetItOnALine", func(t *testing.T) {
 		dir := newDir(t)
 		l := openLog(t, dir, Options{})
-		mustAppend(t, l, KindHolder, EventStart, Fields{DevLaunch: true, WaiverDigest: digest})
+		mustAppend(t, l, KindHolder, EventStart, Fields{DevLaunchMode: true, WaiverSHA256: digest})
 		raw, err := os.ReadFile(filepath.Join(dir, FileName))
 		if err != nil {
 			t.Fatal(err)
@@ -1401,7 +1401,7 @@ func TestStampOnEveryLine(t *testing.T) {
 		}
 	})
 	t.Run("OneWithoutTheOtherIsRefused", func(t *testing.T) {
-		for name, s := range map[string]Stamp{"flag only": {DevLaunch: true}, "digest only": {WaiverDigest: digest}} {
+		for name, s := range map[string]Stamp{"flag only": {DevLaunchMode: true}, "digest only": {WaiverSHA256: digest}} {
 			if l, err := Open(newDir(t), Options{Stamp: s}); err == nil {
 				l.Close()
 				t.Errorf("%s: Open accepted it", name)
@@ -1410,16 +1410,16 @@ func TestStampOnEveryLine(t *testing.T) {
 	})
 	t.Run("DigestIsACodeAndCapped", func(t *testing.T) {
 		dir := newDir(t)
-		l := openLog(t, dir, Options{Stamp: Stamp{DevLaunch: true, WaiverDigest: "a b\n" + strings.Repeat("c", 200)}})
+		l := openLog(t, dir, Options{Stamp: Stamp{DevLaunchMode: true, WaiverSHA256: "a b\n" + strings.Repeat("c", 200)}})
 		mustAppend(t, l, KindHolder, EventStart, Fields{})
-		got := readAll(t, dir)[0].WaiverDigest
+		got := readAll(t, dir)[0].WaiverSHA256
 		if len(got) != MaxDigest || strings.ContainsAny(got, " \n") {
 			t.Errorf("waiver_digest %q, want %d bytes of code characters", got, MaxDigest)
 		}
 	})
 	t.Run("WorstCaseLineStillFits", func(t *testing.T) {
 		dir := newDir(t)
-		l := openLog(t, dir, Options{Stamp: Stamp{DevLaunch: true, WaiverDigest: strings.Repeat("d", 4*MaxDigest)}})
+		l := openLog(t, dir, Options{Stamp: Stamp{DevLaunchMode: true, WaiverSHA256: strings.Repeat("d", 4*MaxDigest)}})
 		mustAppend(t, l, KindHolder, EventStart, worst())
 	})
 }

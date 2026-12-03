@@ -237,13 +237,13 @@ type Fields struct {
 	// Build is the holder's build identity, a code (see the holder's
 	// buildid.Identity.Token), set on the start event.
 	Build string `json:"build,omitempty"`
-	// DevLaunch and WaiverDigest are the two facts of a dev launch build
+	// DevLaunchMode and WaiverSHA256 are the two facts of a dev launch build
 	// (build tag ataniq_devlaunch, the scratch machine only): that the line
 	// was written by one, and the digest of the dev waiver it runs under. A
 	// caller cannot set them on a line: Open's [Options.Stamp] is their only
 	// source, and every other log leaves them out of its lines.
-	DevLaunch    bool   `json:"dev_launch,omitempty"`
-	WaiverDigest string `json:"waiver_digest,omitempty"` // digest of the waiver, never the waiver
+	DevLaunchMode bool   `json:"dev_launch,omitempty"`
+	WaiverSHA256  string `json:"waiver_digest,omitempty"` // digest of the waiver, never the waiver
 }
 
 // Stamp is the pair of facts a log puts on every line it writes, the zero
@@ -252,8 +252,8 @@ type Fields struct {
 // so a line of a release, canary, owner channel or untagged build is what it
 // was. The two go together: Open refuses one without the other.
 type Stamp struct {
-	DevLaunch    bool
-	WaiverDigest string
+	DevLaunchMode bool
+	WaiverSHA256  string
 }
 
 // Event is one line of the log.
@@ -333,7 +333,7 @@ func Open(dir string, o Options) (*Log, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	if o.Stamp.DevLaunch != (o.Stamp.WaiverDigest != "") {
+	if o.Stamp.DevLaunchMode != (o.Stamp.WaiverSHA256 != "") {
 		return nil, errors.New("eventlog: a stamp carries the dev launch flag and the waiver digest together, or neither")
 	}
 	dfd, err := openDir(dir)
@@ -565,7 +565,7 @@ func (l *Log) bound(f Fields) Fields {
 	f.Outcome = l.code(f.Outcome, MaxOutcome)
 	f.CommandID = l.code(f.CommandID, MaxCommandID)
 	// The stamp is the only source of the two dev launch facts.
-	f.DevLaunch, f.WaiverDigest = l.stamp.DevLaunch, l.code(l.stamp.WaiverDigest, MaxDigest)
+	f.DevLaunchMode, f.WaiverSHA256 = l.stamp.DevLaunchMode, l.code(l.stamp.WaiverSHA256, MaxDigest)
 	if len(f.Guard) > 0 {
 		n := min(len(f.Guard), MaxGuardCodes)
 		g := make([]string, n)
