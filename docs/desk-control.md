@@ -190,8 +190,9 @@ window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
-the remaining lifetime of a pending window or start card in the same way. The ID is
-empty after the decision. A root break-glass window has no seat request
+the remaining lifetime of a pending window or start card in the same way.
+The desk refreshes the displayed card’s deadline when the pending ID and code
+match. The ID is empty after the decision. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
 Root's break-glass window can allow a stop for at most 30 minutes. It
 cannot grant a start.

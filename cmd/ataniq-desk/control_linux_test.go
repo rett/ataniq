@@ -196,7 +196,15 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if f.row.Launch != nil {
 			launch = f.row.Launch.ID()
 		}
-		return map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		status := map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		if f.pending != "" {
+			code := "K7Q-4MZ"
+			if f.pending == startID {
+				code = "R2D-9XK"
+			}
+			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
+		}
+		return status
 	case "window.request":
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
@@ -684,6 +692,35 @@ func TestDeskStaleDirectory(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestDeskRefreshPendingExpiry(t *testing.T) {
+	f := newControlPeer(t)
+	f.pending = windowID
+	conn, _ := f.dial()
+	c, err := clientapi.OpenDesk(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, tc := range []struct{ id, code string }{
+		{windowID, "K7Q-4MZ"}, {startID, "K7Q-4MZ"}, {windowID, "R2D-9XK"},
+	} {
+		s := deskState{rows: []clientapi.DirectoryRow{f.row}, card: clientapi.DeskCard{
+			ID: tc.id, Code: tc.code, Expires: time.Now().Add(-time.Minute),
+		}}
+		if err := s.refresh(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if tc.id == windowID && tc.code == "K7Q-4MZ" {
+			if s.card.ID != tc.id || s.card.Code != tc.code || s.status.PendingExpiresAt == nil ||
+				!s.card.Expires.Equal(*s.status.PendingExpiresAt) {
+				t.Fatalf("refreshed card = %+v, status = %+v", s.card, s.status)
+			}
+		} else if s.card.ID != "" {
+			t.Fatalf("extended mismatched card %+v", s.card)
+		}
 	}
 }
 
