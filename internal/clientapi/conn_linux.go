@@ -419,7 +419,7 @@ func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connStat
 		line, tooLarge, err := readLine(br, nil, MaxRequestBytes)
 		if err != nil {
 			// End the authority of a handler that is still processing a request.
-			cs.closeNow(CloseEnded)
+			cs.closeNow(cs.finalReason(ctx))
 			return
 		}
 		if !tooLarge {
@@ -434,7 +434,7 @@ func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connStat
 				}
 				s.counters.invalid.Add(1)
 				if cs.write(encodeError(ProtocolV2, f.requestID, fail)) != nil {
-					cs.closeNow(CloseEnded)
+					cs.closeNow(cs.finalReason(ctx))
 					return
 				}
 				continue
