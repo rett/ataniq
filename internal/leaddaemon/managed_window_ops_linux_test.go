@@ -148,6 +148,23 @@ func init() {
 			t.Fatalf("open status = %s", fields)
 		}
 	})
+	cgCase("RevocationReceiptWithBrokenJournal", func(t *testing.T) {
+		for op, effect := range map[string]string{"window.close": "closed", "desk.lock": "locked"} {
+			t.Run(op, func(t *testing.T) {
+				f := newWindowFixture(t)
+				_, id := f.requestWindow()
+				f.approveWindow(id)
+				f.m.journal.Break()
+				r := f.ask(op, "{}")
+				var receipt struct{ Effect, Journal string }
+				st := f.m.desk.State(f.x.r.owner())
+				if !r.OK || json.Unmarshal(r.Result, &receipt) != nil || receipt.Effect != effect || receipt.Journal != "unavailable" ||
+					st.Window != nil || st.Locked != (op == "desk.lock") {
+					t.Fatalf("applied %s: reply %+v, error %+v, locked %t, window open %t", op, r, r.Error, st.Locked, st.Window != nil)
+				}
+			})
+		}
+	})
 	cgCase("WindowCloseEndsControl", func(t *testing.T) {
 		f := newWindowFixture(t)
 		_, id := f.requestWindow()
@@ -166,9 +183,9 @@ func init() {
 		f := newWindowFixture(t)
 		_, id := f.requestWindow()
 		f.approveWindow(id)
-		_, err := fmt.Fprintf(f.c, `{"protocol":"ataniq.client/2","request_id":"lock","target":%q,"op":"desk.lock","params":{}}`+"\n", f.target)
-		if err != nil {
-			t.Fatal(err)
+		r := f.ask("desk.lock", "{}")
+		if !r.OK || !strings.Contains(string(r.Result), `"effect":"locked"`) {
+			t.Fatalf("lock receipt: %+v", r)
 		}
 		if line, err := f.br.ReadString('\n'); err != io.EOF || line != "" {
 			t.Fatalf("lock left stream open: %q, %v", line, err)

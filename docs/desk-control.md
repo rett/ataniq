@@ -186,8 +186,10 @@ The daemon omits `dialog_waiting` while it has no provider dialog evidence.
 Send `window.close` or `desk.lock` with empty parameters on a row or on
 the directory target. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
-request until the desk is unlocked. The control stream can reach EOF as
-the lock takes effect. These two operations have no broker key bindings.
+request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
+`journal` as `available` or `unavailable`. An unavailable journal can
+leave the effect unrecorded. Lock revokes the parent before writing its
+receipt and ends the stream after that write attempt. These two operations have no broker key bindings.
 Use the phone's **Close window** or **Lock this desk**. Quitting the broker
 also closes its window. There is no managed desk operation to request a
 renewal.
