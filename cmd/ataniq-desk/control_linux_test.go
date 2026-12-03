@@ -250,6 +250,30 @@ func (f *controlFixture) effects() []clientapi.Request {
 	})
 }
 
+func (f *controlFixture) requestIndex() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+// Every operation except a periodic state read must be accounted for.
+func (f *controlFixture) checkOperations(from int, want ...string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var got []string
+	for _, req := range f.requests[from:] {
+		switch req.Op {
+		case clientapi.OpHello, clientapi.OpDirectoryList, clientapi.OpWindowStatus:
+			continue
+		}
+		got = append(got, req.Op)
+	}
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("desk operations = %q, want %q", got, want)
+	}
+}
+
 // Drive the worker one published screen at a time, so a timer repaint or
 // two keyboard writes coalescing cannot stand in for handling a key.
 type controlWorker struct {
@@ -317,6 +341,7 @@ func testPastedStop(t *testing.T) {
 	defer r.Close()
 	defer keyboard.Close()
 	keys := readKeys(t.Context(), r)
+	before := f.requestIndex()
 	for _, part := range []string{"\x1b[200~", "x", "y", "\x1b[201~"} {
 		if _, err := keyboard.WriteString(part); err != nil {
 			t.Fatal(err)
@@ -334,9 +359,7 @@ func testPastedStop(t *testing.T) {
 			t.Errorf("paste %q opened confirmation %q", part, line)
 		}
 	}
-	if got := f.effects(); len(got) != 0 {
-		t.Fatalf("paste submitted %v", got)
-	}
+	f.checkOperations(before)
 }
 func init() {
 	// A lying renderer fills more rows than its pane. It only paints the
@@ -405,6 +428,7 @@ func init() {
 		t.Run("PastedStop", testPastedStop)
 		f := newControlFixture(t)
 		f.ready()
+		before := f.requestIndex()
 		f.key("b")
 		f.sees(testRows-1, "Brake-stop")
 		f.key("n")
@@ -418,16 +442,15 @@ func init() {
 				t.Fatalf("lead reached frame row %d", r)
 			}
 		}
-		if strings.Contains(f.screen.String(), "\x1b]52;") || len(f.effects()) != 0 {
-			t.Fatal("lead escaped its pane or submitted a command")
+		if strings.Contains(f.screen.String(), "\x1b]52;") {
+			t.Fatal("lead escaped its pane")
 		}
+		f.checkOperations(before, viewwire.OpViewOpen)
 		f.key("\x1b[200~")
 		f.key("y")
 		f.key("\x1b[201~")
 		f.sees(testRows, "brake-stop")
-		if len(f.effects()) != 0 {
-			t.Fatal("paste confirmed a command")
-		}
+		f.checkOperations(before, viewwire.OpViewOpen)
 	})
 	n4Case("ConfirmationOutsidePanes", func(t *testing.T) {
 		f := newControlFixture(t)
@@ -537,18 +560,19 @@ func init() {
 // The pinned daemon lists the brake but has no window.status operation.
 // An absent count cannot be used as a confirmation for zero coordinators.
 func TestDeskWithoutWindowStatus(t *testing.T) {
-	f := newControlFixture(t)
-	f.mu.Lock()
+	f := newControlPeer(t)
 	f.omitWindowOps = true
-	f.mu.Unlock()
-	f.sees(1, "window status unavailable")
-	f.sees(testRows-2, "coordinator count unknown")
-	for _, key := range []string{"b", "y", "w", "s", "x"} {
-		prior := len(f.screen.String())
-		f.key(key)
-		waitFor(t, "keyboard redraw", func() bool { return len(f.screen.String()) > prior })
+	w := f.worker()
+	paint := string(w.screen.paint(testRows, testCols, time.Now()))
+	if !strings.Contains(paint, "window status unavailable") || !strings.Contains(paint, "coordinator count unknown") {
+		t.Fatal("missing status or unknown count was not shown")
 	}
-	if strings.Contains(f.line(testRows-1), "coordinators?") || len(f.effects()) != 0 {
-		t.Fatal("acted without authoritative facts")
+	before := f.requestIndex()
+	for _, key := range []byte("bywsx") {
+		w.press(key)
+		if w.screen.confirm.Op != "" {
+			t.Fatalf("key %q opened a confirmation without authoritative facts", key)
+		}
+		f.checkOperations(before)
 	}
 }
