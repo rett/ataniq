@@ -59,6 +59,9 @@ const (
 	startTargetMoved = "target-moved"
 	// startNotBuilt: no drive is wired; the card is void.
 	startNotBuilt = "start-not-built"
+	// AdminDevWaiverExpired is the original refusal word for a start after
+	// the dev daemon's boot waiver has expired.
+	AdminDevWaiverExpired = "waiver-expired"
 )
 
 // startRefusal is a refusal of [ManagedStarter.Begin]; its code is one of the

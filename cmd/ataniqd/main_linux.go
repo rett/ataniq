@@ -221,10 +221,6 @@ func (a *app) run(args []string) int {
 	if code, ok := a.canaryCommand(args); ok {
 		return code
 	}
-	// The command that only a build with the ataniq_devlaunch tag has.
-	if code, ok := a.devLaunchCommand(args); ok {
-		return code
-	}
 	fmt.Fprint(a.stderr, usageText())
 	return leaddaemon.ExitUsage
 }

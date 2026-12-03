@@ -81,8 +81,10 @@ kept to 4 KiB and never drawn.
 ## Locking a desk
 
 A lock closes the window and invalidates its epoch before connection cleanup
-begins. For a desk principal's start, the managed drive currently returns a
-not-done outcome with reason `start-not-built` before requesting a home binding.
+begins. A desk start requires a journaled admission for that connection and
+epoch. Without a matching admission the drive returns `start-not-built`
+before requesting a home binding. With one, the drive rechecks the
+admission before and after binding.
 
 The lifecycle test exercises a lock during binding directly. When the binding
 returns, the recheck sees the locked desk. The lifecycle records the launch as
@@ -143,4 +145,9 @@ identical command to read its receipt and any verified launch ID.
 
 The dev daemon refuses a start request with `policy-unavailable` while its
 planner cannot supply the verified launch-policy judgment for the card.
+At the boot waiver's deadline, a new request or start is refused with
+`waiver-expired`, and a pending card's approval is void. The daemon requests
+stops for running leads. The launcher independently watches the deadline
+while it is running with a trusted waiver-uses record.
 Release daemons continue to refuse `run --managed`.
+The desk operations replace the former dev-only root request command.

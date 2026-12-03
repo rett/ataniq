@@ -52,8 +52,8 @@ import (
 // What it serves. The daemon socket in the runtime folder answers hello and
 // status and nothing else: no extension, no owner and no control operation.
 // The inherited desk socket serves the directory, view relay and lead controls.
-// The root admin socket (inherited, never made) serves the admin service, and
-// in a dev build its dev request. The seat gate serves the gate's pairing and
+// The root admin socket (inherited, never made) serves the admin service.
+// The seat gate serves the gate's pairing and
 // login and the control cards. A listener that cannot be taken is off, logged,
 // and the daemon serves without it.
 //
@@ -359,6 +359,8 @@ func (m *managedDaemon) checkConfig() error {
 		return fail(StepConfig, "a managed daemon builds no systemd user manager (N6 S6): NewManager must be nil")
 	case m.ServeHook != nil:
 		return fail(StepConfig, "a managed daemon takes no serve hook: its socket answers hello and status only")
+	case len(m.Server.Extra) != 0:
+		return fail(StepConfig, "the managed daemon socket accepts no extensions")
 	case c.Instance.Authority == "" || c.Instance.Incarnation == "":
 		return fail(StepConfig, "no instance")
 	case len(c.Pins.Key) == 0 || c.Pins.LedgerID == "" || c.Pins.LaunchLogID == "":

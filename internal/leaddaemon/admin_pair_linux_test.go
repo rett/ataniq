@@ -212,10 +212,7 @@ func init() {
 				}
 			}
 		}
-		// The dev launch build's one added method (devlaunch_request_linux.go)
-		// is the only other one there can be; TestDevRequestOff holds that a
-		// build without the dev tag has none.
-		got := slices.DeleteFunc(adMethodNames(reflect.TypeOf(&Admin{})), func(m string) bool { return m == "AttachDevRequests" })
+		got := adMethodNames(reflect.TypeOf(&Admin{}))
 		if !slices.Equal(got, []string{"Serve", "ServeConn"}) {
 			t.Fatalf("Admin methods %v", got)
 		}

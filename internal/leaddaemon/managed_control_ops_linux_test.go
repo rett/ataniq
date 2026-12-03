@@ -101,6 +101,15 @@ func expectStop(t *testing.T, r clientapi.Response) {
 }
 
 func init() {
+	cgCase("ManagedDaemonHasNoOwnerExtension", func(t *testing.T) {
+		x := newMRRun(t, newMRRig(t))
+		x.cfg.Server.Extra = []clientapi.Extension{nil}
+		x.cfg.EUID = func() int { return 1000 }
+		m := &managedDaemon{cfg: x.cfg, daemon: daemon{Config: x.cfg.Config}}
+		if err := m.checkConfig(); err == nil || !strings.Contains(err.Error(), "accepts no extensions") {
+			t.Fatalf("managed listener accepted extension registration: %v", err)
+		}
+	})
 	cgCase("StopNeedsWindow", func(t *testing.T) {
 		x, m, p := stopFixture(t, false)
 		if r := p.ask("lead.stop", p.stopParams("stop", 1)); r.OK {

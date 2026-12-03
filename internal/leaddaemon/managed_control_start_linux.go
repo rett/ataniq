@@ -104,6 +104,9 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	g.Project, g.Role = project, planRoleWord
+	if code := h.m.starter.startRefusal(); code != "" {
+		return startFailure(clientapi.ErrorCode(code), "the start waiver has expired")
+	}
 	cur, err := h.m.reg.Get(role)
 	if err != nil || (cur.Shown.State != leadregistry.StateStopped && cur.Shown.State != leadregistry.StateDesired && cur.Shown.State != leadregistry.StateEnded) {
 		h.m.desk.NoteRefusal(p, conn)
@@ -142,6 +145,9 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		}
 		if !approve {
 			return nil
+		}
+		if code := h.m.starter.startRefusal(); code != "" {
+			return h.m.starter.refuse(g, code)
 		}
 		cards.mu.Lock()
 		held := cards.cards[dec.CardID]
@@ -233,6 +239,9 @@ func commandRequestID(p clientapi.Principal, id string) string {
 func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn clientapi.ConnID, cmd clientapi.LeadCommand, req deskcontrol.AdmitRequest) (any, *clientapi.ErrorBody) {
 	if old, ok := h.previous(p, req, cmd.Card); ok {
 		return old.reply()
+	}
+	if code := h.m.starter.startRefusal(); code != "" {
+		return startFailure(clientapi.ErrorCode(code), "the start waiver has expired")
 	}
 	s := h.starts
 	a, ok := s.take(cmd.Card, p, conn, req)

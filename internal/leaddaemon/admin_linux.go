@@ -100,9 +100,6 @@ type AdminConfig struct {
 // Admin is the root admin service.
 type Admin struct {
 	cfg AdminConfig
-	// dev is the dev launch build's one added operation; it holds nothing
-	// in any other build.
-	dev adminDev
 }
 
 // The notices the admin service queues for the seat.
@@ -254,7 +251,7 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 func (s *Admin) run(f frame.Frame) (any, error) {
 	op, ok := adminOpOfKind(f.Kind)
 	if !ok {
-		return s.runDev(f)
+		return nil, refuse(AdminUnknownOp)
 	}
 	decode := func(v any) error {
 		if err := frame.Unmarshal(f.Body, v, adminBodyMax); err != nil {

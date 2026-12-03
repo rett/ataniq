@@ -4,3 +4,6 @@
   The managed desk protocol adds seat-decided start requests, single-use grants
   and recoverable start receipts. Start requests require a verified launch-policy
   judgment.
+  The dev build retires the temporary root command
+  `ataniqd devlaunch request-start`. Its waiver deadline applies to desk
+  requests, approvals and starts.
