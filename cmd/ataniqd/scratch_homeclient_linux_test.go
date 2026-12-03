@@ -6,11 +6,17 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -144,13 +150,12 @@ func scratchHCEval(e constraint.Expr, tags []string) bool {
 // scratchHCRead parses one file and judges its build constraint under each tag
 // set with go/build/constraint. The constraint is the //go:build line before
 // the package clause.
-func scratchHCRead(fsys fs.FS, dir, name string) (scratchHCFile, error) {
+func scratchHCRead(fset *token.FileSet, fsys fs.FS, dir, name string) (scratchHCFile, error) {
 	src, err := fs.ReadFile(fsys, path.Join(dir, name))
 	if err != nil {
 		return scratchHCFile{}, err
 	}
-	fset := token.NewFileSet()
-	tree, err := parser.ParseFile(fset, name, src, parser.ParseComments)
+	tree, err := parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return scratchHCFile{}, err
 	}
@@ -216,45 +221,50 @@ func scratchHCTopLevel(tree *ast.File) []string {
 	return names
 }
 
-// scratchHCUses returns the names of a file's unresolved identifiers (those
-// the file does not declare itself), leaving out the selected member of a
-// selector and the key of a composite literal.
-func scratchHCUses(tree *ast.File) map[string]bool {
-	used := map[string]bool{}
-	var walk func(n ast.Node)
-	walk = func(n ast.Node) {
-		ast.Inspect(n, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.FuncDecl:
-				if x.Recv != nil {
-					// The method name declares a member. Its receiver,
-					// signature and body can still use package names.
-					walk(x.Recv)
-					walk(x.Type)
-					if x.Body != nil {
-						walk(x.Body)
-					}
-					return false
-				}
-			case *ast.SelectorExpr:
-				walk(x.X)
-				return false
-			case *ast.KeyValueExpr:
-				if _, isName := x.Key.(*ast.Ident); !isName {
-					walk(x.Key)
-				}
-				walk(x.Value)
-				return false
-			case *ast.Ident:
-				if x.Obj == nil {
-					used[x.Name] = true
+// Resolve the identifiers in each scratch build. Only a package-scope
+// object can be a managed declaration, including when used as a literal key.
+func scratchHCUses(fset *token.FileSet, files []scratchHCFile, declared map[string]string, imports func(string, int) (types.Importer, error)) ([]string, error) {
+	var hits []string
+	for set := 1; set < len(scratchHCTagSets); set++ {
+		var inputs, tagged []*ast.File
+		for _, f := range files {
+			if f.builds[set] {
+				inputs = append(inputs, f.tree)
+				if f.tagged() {
+					tagged = append(tagged, f.tree)
 				}
 			}
-			return true
-		})
+		}
+		if len(tagged) == 0 {
+			continue
+		}
+		dir := files[0].dir
+		imp, err := imports(dir, set)
+		if err != nil {
+			return nil, err
+		}
+		conf := types.Config{Importer: imp}
+		info := types.Info{Uses: make(map[*ast.Ident]types.Object)}
+		pkg, err := conf.Check("ataniq/"+dir, fset, inputs, &info)
+		if err != nil {
+			return nil, fmt.Errorf("check %s with %v: %w", dir, scratchHCTagSets[set], err)
+		}
+		for _, tree := range tagged {
+			ast.Inspect(tree, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				from, managed := declared[id.Name]
+				if obj := info.Uses[id]; managed && obj != nil && obj.Parent() == pkg.Scope() {
+					hits = append(hits, fmt.Sprintf("%s is built only with a tag and uses %s (of %s)", fset.PositionFor(tree.Pos(), false).Filename, id.Name, from))
+				}
+				return true
+			})
+		}
 	}
-	walk(tree)
-	return used
+	slices.Sort(hits)
+	return slices.Compact(hits), nil
 }
 
 // scratchHCList returns the non-test Go files of the folders, each as a dir
@@ -287,14 +297,15 @@ func scratchHCList(fsys fs.FS, dirs []string) ([][2]string, error) {
 
 // scratchHCCheck reads the folders and returns what it found wrong, and how many
 // files and tagged files of cmd/ataniqd it judged.
-func scratchHCCheck(fsys fs.FS, dirs []string) (problems []string, files, taggedInCmd int, err error) {
+func scratchHCCheck(fsys fs.FS, dirs []string, imports func(string, int) (types.Importer, error)) (problems []string, files, taggedInCmd int, err error) {
 	list, err := scratchHCList(fsys, dirs)
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	fset := token.NewFileSet()
 	byDir := map[string][]scratchHCFile{}
 	for _, l := range list {
-		f, err := scratchHCRead(fsys, l[0], l[1])
+		f, err := scratchHCRead(fset, fsys, l[0], l[1])
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -330,32 +341,50 @@ func scratchHCCheck(fsys fs.FS, dirs []string) (problems []string, files, tagged
 			case f.imports && f.namesTag():
 				problems = append(problems, f.path()+" imports the home client and its constraint names a scratch tag")
 			}
-			if !f.tagged() || len(declared) == 0 {
-				continue
+		}
+		if len(declared) != 0 {
+			hits, err := scratchHCUses(fset, byDir[d], declared, imports)
+			if err != nil {
+				return nil, 0, 0, err
 			}
-			used := scratchHCUses(f.tree)
-			var hit []string
-			for n, from := range declared {
-				if used[n] {
-					hit = append(hit, n+" (of "+from+")")
-				}
-			}
-			sort.Strings(hit)
-			for _, h := range hit {
-				problems = append(problems, f.path()+" is built only with a tag and uses "+h)
-			}
+			problems = append(problems, hits...)
 		}
 	}
 	return problems, files, taggedInCmd, nil
 }
 
 func TestScratchNeverOpensHomeClient(t *testing.T) {
+	// Load the selected toolchain's offline export data once per package and build.
+	byBuild := map[string]types.Importer{}
+	imports := func(dir string, set int) (types.Importer, error) {
+		tags := strings.Join(scratchHCTagSets[set], ",")
+		key := dir + ":" + tags
+		if imp := byBuild[key]; imp != nil {
+			return imp, nil
+		}
+		cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"), "list", "-deps", "-export", "-tags", tags, "-f", "{{.ImportPath}} {{.Export}}", "ataniq/"+dir)
+		cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOTOOLCHAIN=local", "GOPROXY=off", "GOWORK=off", "GOFLAGS=")
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("list dependencies of %s: %w", key, err)
+		}
+		archives := map[string]string{}
+		for line := range strings.Lines(string(out)) {
+			name, file, _ := strings.Cut(strings.TrimSpace(line), " ")
+			archives[name] = file
+		}
+		imp := importer.ForCompiler(token.NewFileSet(), "gc", func(name string) (io.ReadCloser, error) {
+			return os.Open(archives[name])
+		})
+		byBuild[key] = imp
+		return imp, nil
+	}
 	t.Run("Tree", func(t *testing.T) {
 		root := os.DirFS("../..")
 		if _, err := fs.Stat(root, "go.mod"); err != nil {
 			t.Fatalf("the module root is not two folders up: %v", err)
 		}
-		problems, files, taggedInCmd, err := scratchHCCheck(root, scratchHCDirs)
+		problems, files, taggedInCmd, err := scratchHCCheck(root, scratchHCDirs, imports)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -421,9 +450,21 @@ func TestScratchNeverOpensHomeClient(t *testing.T) {
 			{"a canary-only file calls the managed composition", map[string]string{
 				"cmd/ataniqd/managed_run_linux.go": "//go:build linux\n\n" + hdr + imp + "func runManaged() {}\n",
 				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "func other() { runManaged() }\n"}, "uses runManaged (of managed_run_linux.go)"},
+			{"a map key can name a managed constant", map[string]string{
+				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "const index = 1\n",
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "type counts map[int]int\nvar _ = []counts{{index: 2}}\n"}, "uses index"},
+			{"a keyed array index can name a managed constant", map[string]string{
+				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "const index = 1\n",
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "var _ = [...]int{index: 2}\n"}, "uses index"},
+			{"a struct label is not a package constant", map[string]string{
+				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "const index = 1\n",
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "type entry struct{ index int }; var _ = []entry{{index: 2}}\n"}, ""},
+			{"a shadowing map key is local", map[string]string{
+				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "const index = 1\n",
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "func other() { index := 2; _ = map[int]int{index: 1} }\n"}, ""},
 			{"a local name is not the managed one", map[string]string{
 				"cmd/ataniqd/managed_run_linux.go": "//go:build linux\n\n" + hdr + imp + "func runManaged() {}\n",
-				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "func other() { runManaged := 1; _ = runManaged; _ = x.runManaged; _ = T{runManaged: 2} }\n"}, ""},
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "type T struct { runManaged int }; var x T\nfunc other() { runManaged := 1; _ = runManaged; _ = x.runManaged; _ = T{runManaged: 2} }\n"}, ""},
 			{"a method may share a managed name", map[string]string{
 				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "func runManaged() {}\n",
 				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "type T struct{}\nfunc (T) runManaged() {}\n"}, ""},
@@ -434,7 +475,7 @@ func TestScratchNeverOpensHomeClient(t *testing.T) {
 				"cmd/ataniqd/canary_z_windows.go": canaryOnly + hdr + imp}, ""},
 		}
 		for _, tc := range cases {
-			problems, files, tagged, err := scratchHCCheck(with(tc.files), []string{"cmd/ataniqd", "internal/leaddaemon"})
+			problems, files, tagged, err := scratchHCCheck(with(tc.files), []string{"cmd/ataniqd", "internal/leaddaemon"}, imports)
 			if err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
@@ -451,7 +492,7 @@ func TestScratchNeverOpensHomeClient(t *testing.T) {
 
 		// With no tagged file in cmd/ataniqd the positive control reports none.
 		_, _, tagged, err := scratchHCCheck(tree(map[string]string{
-			"cmd/ataniqd/main_linux.go": "//go:build linux\n\n" + hdr + "func main() {}\n"}), []string{"cmd/ataniqd"})
+			"cmd/ataniqd/main_linux.go": "//go:build linux\n\n" + hdr + "func main() {}\n"}), []string{"cmd/ataniqd"}, imports)
 		if err != nil || tagged != 0 {
 			t.Fatalf("an untagged tree: tagged %d, %v", tagged, err)
 		}
