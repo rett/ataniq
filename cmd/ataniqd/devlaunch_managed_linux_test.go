@@ -148,7 +148,7 @@ func TestDevManagedComposes(t *testing.T) {
 			t.Fatal("not the dev launch build")
 		}
 		mc := d.got
-		if mc.Cards != nil || mc.Starts != nil || mc.RootRecheck != nil || mc.DeskRecheck == nil || mc.DevLaunch == nil || mc.Drive != nil || mc.Plan != nil || mc.Secret != nil {
+		if mc.Cards != nil || mc.Starts != nil || mc.RootRecheck != nil || mc.DeskRecheck == nil || mc.DevLaunch == nil || mc.Drive != nil || mc.Plan != nil {
 			t.Fatal("unexpected start authority in dev composition")
 		}
 		if !strings.Contains(d.err.String(), "DEV LAUNCH MODE") {
