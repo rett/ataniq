@@ -337,7 +337,7 @@ func idOK(s string) bool {
 	return boundedID(s, maxIDLen)
 }
 
-func targetOK(s string) bool {
+func targetOK(s string, legacy bool) bool {
 	const maxDirectoryTarget = 512
 	if encoded, ok := strings.CutPrefix(s, "base64 "); ok {
 		if len(encoded) > base64.RawURLEncoding.EncodedLen(maxDirectoryTarget) {
@@ -350,7 +350,9 @@ func targetOK(s string) bool {
 			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 		}) && base64.RawURLEncoding.EncodeToString(raw) == encoded
 	}
-	if idOK(s) {
+	// In v1 a short printable target was opaque even with this prefix.
+	// In v2 the prefix selects the directory grammar at every length.
+	if idOK(s) && (legacy || !strings.HasPrefix(s, "lead2/")) {
 		return true
 	}
 	if !boundedID(s, maxDirectoryTarget) {
@@ -507,7 +509,7 @@ func (r *Record) validate(legacy bool) error {
 		{fClientID, idOK(r.ClientID)},
 		{fConnHash, hexOK(r.ConnHash, 64)},
 		{fRequestID, idOK(r.RequestID)},
-		{fTarget, targetOK(r.Target)},
+		{fTarget, targetOK(r.Target, legacy)},
 		{fLaunchID, idOK(r.LaunchID)},
 		{fOp, knownOp(r.Op) || (r.Kind == KindAdmitted && r.Op == OpBrakeStop)},
 		{fPayload, hexOK(r.PayloadDigest, 64)},
@@ -544,7 +546,7 @@ func (r *Record) validate(legacy bool) error {
 			if len(r.Targets) > 16 {
 				return invalid("requested: too many targets")
 			}
-			return r.validateTargetsAndOps()
+			return r.validateTargetsAndOps(legacy)
 		case KindRenewed:
 			old, err := strconv.ParseUint(r.Reason, 10, 64)
 			if err != nil || old == 0 || old >= r.WindowEpoch || strconv.FormatUint(old, 10) != r.Reason {
@@ -579,7 +581,7 @@ func (r *Record) validate(legacy bool) error {
 			return invalid("admitted: launch_id may be empty only for a start")
 		}
 	case KindBreakGlass:
-		if err := r.validateTargetsAndOps(); err != nil {
+		if err := r.validateTargetsAndOps(legacy); err != nil {
 			return err
 		}
 	default:
@@ -590,13 +592,13 @@ func (r *Record) validate(legacy bool) error {
 	return nil
 }
 
-func (r *Record) validateTargetsAndOps() error {
+func (r *Record) validateTargetsAndOps(legacy bool) error {
 	if len(r.Targets) > maxTargets {
 		return invalid("%s: more than %d targets", r.Kind, maxTargets)
 	}
 	seen := map[string]bool{}
 	for _, t := range r.Targets {
-		if !targetOK(t.Target) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
+		if !targetOK(t.Target, legacy) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
 			return invalid("%s: a target is outside its rule", r.Kind)
 		}
 		if seen[t.Target] {
