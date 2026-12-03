@@ -1083,7 +1083,7 @@ host_rules() {
     refuse 'host: /tmp is not a folder'
   fi
   _st=$(stat -c '%u %a' /tmp) || refuse 'host: /tmp is unreadable'
-  [ "${_st%% *}" = 0 ] && [ $((0${_st#* } & 01000)) -ne 0 ] || refuse "host: /tmp is not a folder of root's with the sticky bit"
+  if [ "${_st%% *}" != 0 ] || [ $((0${_st#* } & 01000)) -eq 0 ]; then refuse "host: /tmp is not a folder of root's with the sticky bit"; fi
   for _t in $TOOLS; do
     command -v "$_t" >/dev/null 2>&1 || refuse "host: the tool $_t is not there"
   done
