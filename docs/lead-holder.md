@@ -459,6 +459,11 @@ service ended by itself; either way the holder then closes the service, then
 the starter's connection, then the link, then the session. Not in this version:
 the release descriptor and the go.
 
+A drain on the authenticated control connection fences the named views and
+waits for their senders to finish. The holder reports command completion
+after writing the full drain receipt. An interrupted receipt leaves the fence
+in place, so the daemon can retry.
+
 ### In a dev launch build
 
 The dev launch build of the holder (`ataniq-holder-devlaunch`, built by `make
