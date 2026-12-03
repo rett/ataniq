@@ -344,11 +344,21 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	if err != nil {
 		return refuse("%s", leaddaemon.SafeText(err.Error()))
 	}
+	now := time.Now
+	if mc.Clock != nil {
+		now = mc.Clock.Now
+	}
+	banner := mc.DevLaunch.Clone()
+	reason := st.Verified.Record.Waiver.Reason
+	log := mc.Log
+	mc.Expiry = leaddaemon.NewDevExpiry(banner.NotAfter, now, func(event string) {
+		fmt.Fprint(log, devLaunchPrefix+event+"\n"+devLaunchLine(*banner, reason, now()))
+	})
 	port := &leaddaemon.StartPort{}
 	starter := &devStarter{port: port}
 	dev, err := leaddaemon.NewDevRequests(leaddaemon.DevRequestsConfig{
 		Issuer: mc.Instance.Authority, Activation: a.activationReader(), Host: devManagedHost,
-		Planner: devPlanner{port}, Starter: starter, Now: time.Now, Rand: rand.Reader,
+		Planner: devPlanner{port}, Starter: starter, Expiry: mc.Expiry, Now: now, Rand: rand.Reader,
 		Log: func(format string, args ...any) { fmt.Fprintf(a.stderr, "ataniqd: "+format+"\n", args...) },
 	})
 	if err != nil {

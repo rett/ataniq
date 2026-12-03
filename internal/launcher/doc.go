@@ -169,27 +169,21 @@
 // delivered, at most one line per launch, unit, signal and party that asked,
 // so a daemon cannot grow the file by repeating a signal to a unit that
 // outlives it, and a file that already holds repeats is still trusted;
-// asked_by is "daemon", the only party that reaches the broker),
+// asked_by is "daemon" or "expiry"),
 // refused (a refused start-holder or start-workload of a launch the home
 // signed: at most one line per operation, launch and code, so a daemon cannot
-// grow the file by repeating refusals) and expired (the newest waiver's time
+// grow the file by repeating refusals) and expired (a seen waiver's time
 // has passed, with the launches open then, or null while the consumed record is
 // not trusted). Times are not required to rise: a refused or stop line is
 // written whatever the clock says, and the clock-back rule compares a start
 // with the highest time of the file.
 //
-// Dev launch note 5.2 asks the start line for the seat key ID of the decision
-// and the stop line for who asked (card, brake, expiry, admin). The launcher
-// sees neither, so the record holds neither. The signed launch record carries
-// the card's ID, hash and time and no seat key: a start line has card_id,
-// card_sha256 and decided_at, where the hash binds the card the seat signed and
-// the seat's journal names its key. The broker's signal request says nothing of
-// why: a stop line says asked_by "daemon", and the daemon's control journal says
-// whether a card, a brake or root's admin socket asked (devlaunch-expiry writes
-// "expiry" for the launcher's own stops). Either member would first need the
-// signed launch record or the broker's request to carry it, and would still be
-// the daemon's word, which the launcher copies and cannot check. The owner
-// rules on 5.2.
+// The signed launch record carries the decision card's ID, hash and time.
+// The hash binds the card the seat signed, and the seat's journal names its
+// key. The daemon's control journal identifies ordinary stop callers. For
+// expiry, the dev daemon sends its lifecycle signals in a dedicated frame
+// carrying the normal signal body. The launcher verifies the launch's own
+// deadline before attributing a delivered daemon signal to expiry.
 //
 // A start line, and the waiver's when it is new, is synced and anchored before
 // the activation epoch and the consumed line of the launch are written, so no
@@ -207,10 +201,14 @@
 //
 // `ataniq-launcher devlaunch uses` (root only) prints the record through
 // PrintWaiverUses with its chain verdict and the run anchor's: it reads only,
-// takes no lock and cuts no torn tail. The expiry's stops of the running dev
-// leads are devlaunch-expiry's; this record only says that the time passed. A
-// release build has none of this: no file, no command and no marker check of
-// each start.
+// takes no lock and cuts no torn tail. While serving, the launcher enforces
+// each accepted waiver's deadline independently of broker traffic. It takes
+// the names from both records, reads the signed launch.record through trusted
+// directories, compares its digest with the consumed record, and applies the
+// ordinary stop checks before signalling. The expired line marks a launch
+// unstoppable if the launcher cannot prove it stopped at the snapshot. An
+// untrusted consumed record gives launches null and unstoppable true. Open
+// groups are checked again, with SIGKILL after the two-second SIGTERM grace.
 //
 // # Go-files
 //
@@ -232,8 +230,7 @@
 //
 // # What is not here
 //
-// The stops at the waiver's expiry (devlaunch-expiry), the drop-in allow-list
-// and the transient fragment path, the socket as the standard input of a
+// The drop-in allow-list and the transient fragment path, the socket as the standard input of a
 // transient system unit, the PTY handoff and the go-file condition of a
 // transient system unit on a real manager (the qualification cases of N2
 // section 8) are later rows or qualification. No holder reads the handoff

@@ -62,6 +62,9 @@ const DefaultTimeout = 30 * time.Second
 
 // Config configures a [Client].
 type Config struct {
+	// SignalFrame optionally selects the signal frame for a caller. Its body
+	// is always the validated signal request. Nil uses the standard frame.
+	SignalFrame func(context.Context) byte
 	// Dial opens a connection to the broker socket.
 	Dial func(ctx context.Context) (net.Conn, error)
 	// Peers reads the peer of a connection.
@@ -192,7 +195,15 @@ func (c *Client) exchange(ctx context.Context, kind byte, req brokerwire.Request
 		}
 		return fmt.Errorf("%w: the launcher's answer was not received: %w", leadunit.ErrUnavailable, err)
 	}
-	if err := brokerwire.WriteRequest(conn, kind, req); err != nil {
+	if sig, ok := req.(*brokerwire.SignalRequest); ok && c.cfg.SignalFrame != nil {
+		if err := sig.Validate(); err != nil {
+			return nil, err
+		}
+		err = frame.WriteValue(conn, c.cfg.SignalFrame(ctx), sig, frame.MaxFrame)
+	} else {
+		err = brokerwire.WriteRequest(conn, kind, req)
+	}
+	if err != nil {
 		return nil, lost(err)
 	}
 	f, err := brokerwire.ReadFrame(conn, c.cfg.Timeout, c.cfg.Timeout)

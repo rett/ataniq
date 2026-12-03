@@ -147,6 +147,7 @@ var _ starterDesk = (*deskcontrol.Desk)(nil)
 // values; it holds no reference to the control cards and never calls into
 // them.
 type ManagedStarter struct {
+	devExpiryConfig
 	desk  starterDesk
 	reg   *leadregistry.Registry
 	drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
@@ -188,6 +189,9 @@ func (s *ManagedStarter) Begin(g StartGrant) error {
 	}
 	if !s.registryHolds(g) {
 		return s.refuse(g, startTargetMoved)
+	}
+	if code := s.startRefusal(); code != "" {
+		return s.refuse(g, code)
 	}
 	if s.drive == nil {
 		return s.refuse(g, startNotBuilt)
@@ -275,6 +279,9 @@ func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 // for the dev request's.
 func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission) error {
+		if s.startRefusal() != "" {
+			return leadlifecycle.RecheckFailure{}
+		}
 		if !g.Root {
 			if adm == nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}

@@ -92,6 +92,7 @@ const managedKeysFile = "keys.log"
 // build's layout. The ports a test replaces are nil in production.
 type ManagedConfig struct {
 	Config
+	devExpiryConfig
 
 	// Instance is the daemon's instance, the state root's.
 	Instance instanceid.Identity
@@ -655,6 +656,7 @@ func (l *lateConsumed) Present(ctx context.Context, line []byte, unit string) (b
 // no refusal.
 func (m *managedDaemon) buildManager() error {
 	lc := m.cfg.Launcher
+	m.configureDevExpiry(&lc)
 	if lc.Peers == nil {
 		lc.Peers = peercred.New()
 	}
@@ -830,7 +832,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	if err != nil {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
-	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
+	m.starter = &ManagedStarter{devExpiryConfig: m.cfg.devExpiryConfig, desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
@@ -1385,6 +1387,7 @@ func (m *managedDaemon) closeStores() {
 // LaunchCheck when a refresh fails (the home connection dropped). Each round
 // first judges the owed outcomes still left. A stop never waits for it.
 func (m *managedDaemon) loop(ctx context.Context) {
+	defer m.watchDevExpiry(ctx)()
 	wait := managedRetryMin
 	last := ""
 	for ctx.Err() == nil {

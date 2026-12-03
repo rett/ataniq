@@ -213,8 +213,10 @@ const (
 )
 
 // DevRequestsConfig is what a [DevRequests] is made of. Every field is
-// required but Log.
+// required but Log and Expiry.
 type DevRequestsConfig struct {
+	// Expiry binds requests and grants to the lifetime of this daemon run.
+	Expiry *DevExpiry
 	// Issuer is the instance authority, the Issuer of every desk principal.
 	Issuer string
 	// Activation reads the dev waiver; the composition passes activation.Load.
@@ -443,6 +445,13 @@ func (w *devRootDesk) UnlockAt(p deskcontrol.Principal, gen uint64) error {
 	return w.inner.UnlockAt(p, gen)
 }
 
+func (d *DevRequests) waiver(now time.Time) (*activation.Verified, string) {
+	if d.cfg.Expiry.expired() {
+		return nil, AdminDevWaiverExpired
+	}
+	return devWaiver(d.cfg.Activation(), now)
+}
+
 // devWaiver reads a waiver state as a request needs it: the verified waiver,
 // or the word of the refusal. A waiver that is valid but whose end has passed
 // is refused as expired whatever the reader said.
@@ -535,7 +544,7 @@ func (d *DevRequests) request(p AdminDevRequestParams) (AdminDevRequested, error
 	if err := d.cfg.Host(); err != nil {
 		return AdminDevRequested{}, d.refused(project, role, AdminDevProductionHost, SafeText(err.Error()))
 	}
-	v, word := devWaiver(d.cfg.Activation(), now)
+	v, word := d.waiver(now)
 	if word != "" {
 		return AdminDevRequested{}, d.refused(project, role, word, "")
 	}
@@ -705,7 +714,7 @@ func (d *DevRequests) recheckPlan(want DevStartPlan, digest string) string {
 	if d.cfg.Host() != nil {
 		return AdminDevProductionHost
 	}
-	v, word := devWaiver(d.cfg.Activation(), now)
+	v, word := d.waiver(now)
 	switch {
 	case word != "":
 		return word

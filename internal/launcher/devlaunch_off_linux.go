@@ -3,6 +3,8 @@
 package launcher
 
 import (
+	"context"
+
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/launcher/brokerwire"
@@ -27,9 +29,13 @@ func (*usesStore) note(*reqCtx, byte, brokerwire.Request, *brokerwire.OK, *Refus
 
 // check refuses nothing: a release launcher has no per-start marker check and no
 // clock rule of its own.
-func (*usesStore) check(*reqCtx) *Refusal { return nil }
+func (*usesStore) check(*reqCtx, *activation.Verified) *Refusal { return nil }
 
 // beforeStart records nothing and refuses nothing.
 func (*usesStore) beforeStart(*reqCtx, launchrec.Verified, *activation.Verified) *Refusal {
 	return nil
 }
+
+func (*Server) watchDevExpiry(context.Context) func() { return func() {} }
+
+func operationKind(kind byte) byte { return kind }
