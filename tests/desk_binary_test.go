@@ -20,6 +20,10 @@ const deskCommand = "ataniq/cmd/ataniq-desk"
 // client of the daemon adds its package here, deliberately.
 var deskAllowedOwn = []string{
 	"ataniq/internal/peercred",
+	"ataniq/internal/clientapi",
+	"ataniq/internal/leadholder/wire",
+	"ataniq/internal/terminalconsole/leadctl/desk",
+	"ataniq/internal/viewwire",
 	"ataniq/internal/sandboxfilter",
 	"ataniq/internal/terminalconsole/deskgrid",
 }

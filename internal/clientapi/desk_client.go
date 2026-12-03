@@ -1,0 +1,183 @@
+// The broker's parent connection. The open frame declares a stream kind.
+// Opening this stream grants only the view tier.
+package clientapi
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"sync"
+	"time"
+)
+
+// DeskClient owns one already authenticated desk socket. It reads liveness
+// frames even when the keyboard is idle or a command is awaiting a receipt.
+type DeskClient struct {
+	*ManagedClient
+	done chan struct{}
+}
+
+// OpenDesk opens the parent stream and takes ownership of conn, including
+// on failure. The caller must first verify the daemon's greeting.
+func OpenDesk(conn net.Conn) (*DeskClient, error) {
+	br := bufio.NewReader(conn)
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	const open = `{"protocol":"` + ProtocolV2 + `","request_id":"desk","frame":"open","kind":"control"}` + "\n"
+	if _, err := conn.Write([]byte(open)); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	raw, err := readResponseLine(br)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	fields, ok := strictObject(raw, "protocol", "request_id", "ok", "result")
+	result, good := strictObject(fields["result"], "kind", "conn")
+	id, _ := strictString(result["conn"])
+	if !ok || !good || string(fields["ok"]) != "true" || string(fields["request_id"]) != `"desk"` ||
+		string(fields["protocol"]) != `"`+ProtocolV2+`"` || string(result["kind"]) != `"control"` || !controlHex(id, 8, 8) {
+		conn.Close()
+		return nil, errors.New("desk parent stream refused or invalid")
+	}
+	conn.SetDeadline(time.Time{})
+	reader, writer := net.Pipe()
+	// Only replies cross this in-memory pipe. Requests and liveness echoes
+	// each reach the authenticated socket in a single Write.
+	transport := &deskTransport{Conn: conn, reader: reader}
+	d := &DeskClient{ManagedClient: NewManagedClient(transport), done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		defer transport.Close()
+		defer writer.Close()
+		var seq uint64
+		for {
+			line, err := readResponseLine(br)
+			if err != nil {
+				return
+			}
+			f, frame, fail := parseFrame(line)
+			if frame {
+				if fail != nil || f.name != FrameLiveness || f.seq != seq+1 {
+					return
+				}
+				if _, valid := strictObject(line, "protocol", "frame", "seq"); !valid {
+					return
+				}
+				seq = f.seq
+				echo := fmt.Appendf(nil, `{"protocol":"%s","frame":"liveness","seq":%d}`+"\n", ProtocolV2, seq)
+				conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+				if _, err := conn.Write(echo); err != nil {
+					return
+				}
+				continue
+			}
+			if !envelopeMembersOnce(line) {
+				return
+			}
+			writer.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := writer.Write(append(line, '\n')); err != nil {
+				return
+			}
+		}
+	}()
+	return d, nil
+}
+
+// Done closes when the peer disconnects or violates the parent stream grammar.
+func (d *DeskClient) Done() <-chan struct{} { return d.done }
+
+type deskTransport struct {
+	net.Conn
+	reader net.Conn
+	once   sync.Once
+}
+
+func (t *deskTransport) Read(p []byte) (int, error) { return t.reader.Read(p) }
+func (t *deskTransport) SetDeadline(d time.Time) error {
+	if err := t.reader.SetReadDeadline(d); err != nil {
+		return err
+	}
+	return t.Conn.SetWriteDeadline(d)
+}
+func (t *deskTransport) Close() error {
+	t.once.Do(func() { t.reader.Close(); t.Conn.Close() })
+	return nil
+}
+
+// Hello reads the explicit v2 capabilities for this connection. These
+// control which operations the broker offers, so ambiguous keys fail closed.
+func (d *DeskClient) Hello(ctx context.Context) (ManagedHelloResult, error) {
+	var raw json.RawMessage
+	if err := d.c.call(ctx, "", OpHello, nil, &raw); err != nil {
+		return ManagedHelloResult{}, err
+	}
+	fields, ok := strictObject(raw, "protocols", "limits", "capabilities")
+	var result ManagedHelloResult
+	if !ok || repeatsKey(fields["capabilities"]) || json.Unmarshal(raw, &result) != nil || !slices.Contains(result.Protocols, ProtocolV2) {
+		return ManagedHelloResult{}, ErrBadResponse
+	}
+	return result, nil
+}
+
+// Directory reads the one directory named in the current capabilities.
+func (d *DeskClient) Directory(ctx context.Context, caps TargetCapabilities) (DirectoryListResult, error) {
+	var directory string
+	for target, ops := range caps {
+		if slices.Contains(ops, OpDirectoryList) {
+			if directory != "" {
+				return DirectoryListResult{}, ErrBadResponse
+			}
+			directory = target
+		}
+	}
+	var list DirectoryListResult
+	if directory == "" {
+		return list, nil
+	}
+	var raw json.RawMessage
+	if err := d.Call(ctx, directory, OpDirectoryList, nil, &raw); err != nil {
+		return list, err
+	}
+	fields, ok := strictObject(raw, "rows")
+	var rows []json.RawMessage
+	if !ok || json.Unmarshal(fields["rows"], &rows) != nil {
+		return list, ErrBadResponse
+	}
+	seen := map[string]bool{}
+	for _, rawRow := range rows {
+		row, ok := deskDirectoryRow(rawRow)
+		if _, listed := caps[row.Target]; !ok || !listed || seen[row.Target] {
+			return DirectoryListResult{}, ErrBadResponse
+		}
+		list.Rows = append(list.Rows, row)
+		seen[row.Target] = true
+	}
+	return list, nil
+}
+
+// The directory allows a null launch for a never-launched lead. A missing
+// launch is an incomplete row, and must never turn into a first-start request.
+func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
+	var row DirectoryRow
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available") ||
+		json.Unmarshal(raw, &row) != nil || row.Authority == "" || row.ProjectID == "" || row.LeadRole == "" || row.Generation == 0 || row.BindingID == "" || row.Target != row.DirectoryTarget.ID() {
+		return DirectoryRow{}, false
+	}
+	launch := rawField(raw, "launch")
+	if len(launch) == 0 {
+		return DirectoryRow{}, false
+	}
+	if !bytes.Equal(bytes.TrimSpace(launch), []byte("null")) {
+		_, ok := strictObject(launch, "epoch", "intent")
+		if !ok || row.Launch == nil || !row.Launch.Valid() {
+			return DirectoryRow{}, false
+		}
+	}
+	return row, true
+}

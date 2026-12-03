@@ -1,10 +1,10 @@
 # The desk binary
 
 `ataniq-desk` is the one program of the desk account on the AI host: its login
-shell and forced command. It is provisional and unqualified, and this build has
-no control or view screen yet: it takes the terminal, checks the daemon and shows
-a bare frame (header, body, footer). The broker and its renderers below are the
-part that is built.
+shell and forced command. Its provisional managed view lists the leads visible
+to the authenticated desk and shows which controls the daemon can serve. The fixed header shows the
+connection's tier and control window. The seat comparison code and action
+confirmations have reserved rows outside the lead pane.
 
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
@@ -14,8 +14,8 @@ architecture.
 
 ## Two parts, one binary
 
-The **broker** (no argument) holds the one connection to the daemon's desk
-socket, reads the keyboard and draws the screen. A **renderer** (the argument
+The **broker** (no argument) holds the parent connection and its child view
+streams on the daemon's desk socket, reads the keyboard and draws the screen. A **renderer** (the argument
 `render`, given only by the broker to a copy of itself) turns the output of one
 lead into a grid of cells. Lead output is hostile text, so the broker never
 parses it: it hands the bytes to the lead's own renderer, one process per viewed
@@ -42,8 +42,11 @@ lead, and accepts only a grid back.
    without credentials, from another user, or after any other byte, or no
    greeting within five seconds, ends the run with nothing sent.
 6. Runs the screen until the terminal hangs up or fails (SIGHUP, a read error),
-   it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D), or the daemon's end
-   goes away.
+   or it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D). If an open
+   parent stream drops, the broker closes the pane and reconnects to the
+   configured socket as a viewer. Every dial repeats both credential checks.
+   A new parent starts with an empty selection of controls, cards and
+   confirmations. No command is replayed.
 
 It starts no process but its own renderers (from `/proc/self/exe`, with an empty
 environment) and imports no approval, owner-channel or scratch-writer package;
@@ -77,6 +80,50 @@ filter before it is drawn.
 
 A lead's renderer is restarted at most three times in ten minutes. Its log is
 kept to 4 KiB and never drawn.
+
+## Using the managed view
+
+Select a directory row with `j` or `k`. The footer lists actions for that
+row. Press `v` to open or close its live output. The pane starts at the
+position of the holder's snapshot and shows subsequent terminal output.
+A new snapshot clears the pane. The broker never gives the renderer the
+keyboard, a card code or the desk socket.
+
+Press `w` to request stop and start for the selected target and its recorded
+launch. Compare the code in the fixed row with the code on the phone before
+approving there. Each request has its own code. When the daemon reports
+that this connection's request opened a window, the header shows its epoch.
+
+| Key | Action |
+| --- | --- |
+| `x` | Review a window stop for the recorded launch and its reported coordinator count. |
+| `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
+| `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `y` | Submit the displayed confirmation. Another key cancels it. |
+| `q` | Leave the desk. |
+
+A confirmation must fit completely. The desk re-reads the selection, count,
+epoch and capabilities before submitting. A changed selection cancels it.
+A provider waiting on a dialog stays waiting. Phase 1 offers no keyboard
+input to a lead and no interrupt. If a reply is lost, the broker shows
+the command ID for the unresolved outcome across a reconnect.
+
+### Availability on the current daemon
+
+The four lead operations are implemented in the daemon. Its desk socket
+has no handler for `window.request` or `window.status` yet. On this build
+the broker reports that window status is unavailable. A missing coordinator
+count also leaves the brake unavailable in the UI.
+
+The client-side status contract reads `window.status` on the selected
+target with `v: 1` and the full `launch` (empty for a first launch).
+Its version 1 reply binds `target` and `launch` to the directory and
+carries `window_epoch`, `window_request_id`, `pending_id`, and
+`dialog_waiting`. A closed window has epoch zero and an empty opening
+request ID. The pending ID is empty after a decision. The optional
+nonnegative `coordinator_count` distinguishes a reported zero from an
+unknown count. These facts must come from the authenticated daemon.
+The broker exercises this contract against a protocol fixture.
 
 ## Locking a desk
 

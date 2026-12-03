@@ -1,14 +1,22 @@
 package main
 
 import (
-	"errors"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/leadctl/desk"
+	"ataniq/internal/viewwire"
+	"context"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"strings"
 	"syscall"
+	"time"
 
 	"ataniq/internal/terminalconsole/deskgrid"
 
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/parser"
 	"golang.org/x/sys/unix"
 )
 
@@ -16,8 +24,8 @@ import (
 // autowrap off (a row can then never wrap onto the next, whatever a width
 // table says) and a hidden cursor.
 const (
-	screenOn  = "\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[2J"
-	screenOff = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l"
+	screenOn  = "\x1b[?2004h\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[2J"
+	screenOff = "\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l"
 )
 
 // makeRaw puts the terminal of f in raw mode and returns the function that
@@ -58,39 +66,56 @@ type keyMsg struct {
 
 // readKeys reads the keyboard until it fails. The reader goroutine ends with
 // the process; a read error (the terminal hung up) is the last message.
-func readKeys(f *os.File) <-chan keyMsg {
+func readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
+		p := ansi.NewParser()
+		pasting := false
+		mouseBytes := 0
+		p.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
+			if cmd == 'M' && len(params) == 0 {
+				mouseBytes = 3
+			}
+			if cmd != '~' || len(params) != 1 {
+				return
+			}
+			switch params[0].Param(-1) {
+			case 200:
+				pasting = true
+			case 201:
+				pasting = false
+			}
+		}})
 		buf := make([]byte, 256)
 		for {
 			n, err := f.Read(buf)
 			if n > 0 {
-				ch <- keyMsg{data: append([]byte(nil), buf[:n]...)}
+				single := n == 1 && !pasting && mouseBytes == 0 && p.State() == parser.GroundState
+				for _, b := range buf[:n] {
+					if mouseBytes > 0 {
+						mouseBytes--
+						continue
+					}
+					p.Advance(b)
+				}
+				var key []byte
+				if single && !pasting && p.State() == parser.GroundState {
+					key = []byte{buf[0]}
+				}
+				select {
+				case ch <- keyMsg{data: key}:
+				case <-ctx.Done():
+					return
+				}
 			}
 			if err != nil {
-				ch <- keyMsg{err: err}
+				select {
+				case ch <- keyMsg{err: err}:
+				case <-ctx.Done():
+				}
 				return
 			}
 		}
-	}()
-	return ch
-}
-
-// watchConn reports when the daemon's end of conn is gone. Nothing is
-// expected from the daemon after its greeting yet (the broker has sent it
-// nothing), so a byte is as much a violation as a close: either ends the
-// session.
-func watchConn(conn net.Conn) <-chan error {
-	ch := make(chan error, 1)
-	go func() {
-		var b [1]byte
-		_, err := conn.Read(b[:])
-		if err == nil {
-			err = errors.New("the daemon sent a frame before the desk asked for one")
-		} else if errors.Is(err, io.EOF) {
-			err = errors.New("the daemon closed the connection")
-		}
-		ch <- err
 	}()
 	return ch
 }
@@ -99,29 +124,6 @@ func watchConn(conn net.Conn) <-chan error {
 // Ctrl-D. A paste that holds a q is not a key.
 func isQuit(b []byte) bool {
 	return len(b) == 1 && (b[0] == 'q' || b[0] == 3 || b[0] == 4)
-}
-
-// frame paints the screen: the body first, then the header and footer, so that
-// the fixed frame is the last thing written and no pane can end up over it.
-func frame(rows, cols int) []byte {
-	var out []byte
-	if rows < 3 || cols < 24 {
-		return deskgrid.Text(out, 1, 1, cols, "terminal too small")
-	}
-	body := &deskgrid.Grid{}
-	for _, line := range []string{
-		"No lead is shown yet.",
-		"The desk's control and view screens are not part of this build.",
-	} {
-		var row []deskgrid.Cell
-		for _, r := range line {
-			row = append(row, deskgrid.Cell{Rune: r})
-		}
-		body.Rows = append(body.Rows, row)
-	}
-	out = deskgrid.Draw(out, deskgrid.Rect{Row: 2, Col: 1, Rows: rows - 2, Cols: cols}, body)
-	out = bar(out, 1, cols, " ataniq-desk   daemon connected")
-	return bar(out, rows, cols, " q  quit")
 }
 
 // bar draws a reversed row of text across the screen.
@@ -136,11 +138,111 @@ func bar(dst []byte, row, cols int, text string) []byte {
 	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
 }
 
-// session runs the broker's screen over the checked connection until the
-// terminal goes (hangup, a read error), a signal asks for the end, the owner
-// quits, or the daemon's end of the connection goes. It returns nil for the
-// first four and an error for the last.
-func session(d *deps, conn net.Conn) error {
+// Each published screen belongs to one reading of one connection. A key for
+// a superseded screen cannot act on a new selection or survive a reconnect.
+type deskScreen struct {
+	deskState
+	view    *View
+	waiting string
+}
+type deskKey struct {
+	screen     *deskScreen
+	key        byte
+	rows, cols int
+}
+
+func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
+	if rows < 8 || cols < 24 {
+		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
+	}
+	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
+	header := " ataniq-desk   view tier"
+	switch {
+	case s.waiting != "":
+		header += "   " + s.waiting
+	case s.selection().Epoch != 0:
+		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", s.selection().Epoch)
+	case s.status.Epoch != 0:
+		header += "   control window unavailable"
+	case s.card.ID != "" && now.Before(s.card.Expires):
+		header += "   seat decision pending"
+	case !s.offered(clientapi.OpWindowStatus):
+		header += "   window status unavailable"
+	default:
+		header += "   no active control window"
+	}
+	// All lead cells are confined to rows 4..rows-3. Every other row is
+	// broker-owned and is painted after the pane.
+	var grid *deskgrid.Grid
+	label := "No lead selected"
+	if r := s.row(); r.Target != "" {
+		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		if r.Stale {
+			label += "   stale: " + r.StaleReason
+		}
+	}
+	info := s.note
+	if s.view != nil {
+		if s.view.State() == StateRunning {
+			grid = s.view.Grid()
+			label += "   live output since attach"
+		} else {
+			info = s.view.State()
+		}
+	}
+	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: rows - 6, Cols: cols}, grid)
+	out = bar(out, 1, cols, header)
+	out = deskgrid.Text(out, 2, 1, cols, label)
+	cardLine := desk.CardLine(s.card.Code, s.card.Expires, now)
+	if len(cardLine) > cols {
+		cardLine = "Seat card code: " + s.card.Code
+	}
+	out = bar(out, 3, cols, cardLine)
+	if info == "" && s.offered(clientapi.OpBrakeStop) && s.status.Coordinators == nil {
+		info = "Brake-stop unavailable: coordinator count unknown."
+	}
+	if s.status.DialogWaiting {
+		info = "Waiting on a dialog nobody can answer here."
+	}
+	out = deskgrid.Text(out, rows-2, 1, cols, info)
+	line := s.confirm.Line()
+	help := "j/k select   q quit"
+	if line != "" {
+		if s.fits(rows, cols) {
+			help = "y confirm   any other key cancels"
+		} else {
+			help = "Enlarge terminal to confirm"
+		}
+	} else {
+		var hints []string
+		for _, b := range bindings {
+			if s.can(b.op) {
+				hints = append(hints, string(b.key)+" "+b.label)
+			}
+		}
+		if len(hints) > 0 {
+			help += "   " + strings.Join(hints, "   ")
+		}
+	}
+	out = bar(out, rows-1, cols, line)
+	return bar(out, rows, cols, help)
+}
+func (s *deskScreen) fits(rows, cols int) bool {
+	return rows >= 8 && cols >= 24 && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
+}
+
+var bindings = []struct {
+	key       byte
+	label, op string
+}{
+	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
+	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
+	{'x', "stop", clientapi.OpLeadStop}, {'b', "brake-stop", clientapi.OpBrakeStop},
+}
+
+// session keeps terminal hangup and quit responsive during a slow handshake,
+// directory read or start. The worker owns the connections and view lifetimes.
+func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
 	restore, err := makeRaw(d.stdin)
 	if err != nil {
 		return err
@@ -148,28 +250,59 @@ func session(d *deps, conn net.Conn) error {
 	defer restore()
 	sigs, stop := d.signals()
 	defer stop()
-	keys := readKeys(d.stdin)
-	gone := watchConn(conn)
+	ctx, cancel := context.WithCancel(context.Background())
+	keys := readKeys(ctx, d.stdin)
+	updates := make(chan *deskScreen)
+	actions := make(chan deskKey)
+	ended := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() { defer close(finished); ended <- manageDesk(ctx, conn, dial, views, updates, actions) }()
+	defer func() { cancel(); <-finished }()
 	if _, err := io.WriteString(d.stdout, screenOn); err != nil {
 		return err
 	}
 	defer io.WriteString(d.stdout, screenOff)
+	s := &deskScreen{waiting: "connecting"}
+	var changed <-chan struct{}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
 	for {
 		rows, cols := termSize(d.stdout)
-		if _, err := d.stdout.Write(frame(rows, cols)); err != nil {
-			return nil // the terminal is gone
+		if _, err := d.stdout.Write(s.paint(rows, cols, time.Now())); err != nil {
+			return nil
 		}
 		select {
 		case sig := <-sigs:
-			if sig == syscall.SIGWINCH {
-				continue
+			if sig != syscall.SIGWINCH {
+				return nil
 			}
-			return nil
 		case k := <-keys:
 			if k.err != nil || isQuit(k.data) {
 				return nil
 			}
-		case err := <-gone:
+			key := byte(0)
+			if len(k.data) == 1 {
+				key = k.data[0]
+			}
+			paintedInFull := s.fits(rows, cols)
+			rows, cols = termSize(d.stdout)
+			if key == 'y' && (!paintedInFull || !s.fits(rows, cols)) {
+				key = 0
+			}
+			if rows >= 8 && cols >= 24 {
+				select {
+				case actions <- deskKey{s, key, rows, cols}:
+				default:
+				}
+			}
+		case s = <-updates:
+			changed = nil
+			if s.view != nil {
+				changed = s.view.Updated()
+			}
+		case <-changed:
+		case <-tick.C:
+		case err := <-ended:
 			return err
 		}
 	}

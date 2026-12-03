@@ -1,0 +1,457 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/viewwire"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	testRows = 14
+	testCols = 148
+	windowID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	startID  = "cc-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+// The fixture begins after the authenticated greeting. The existing UID
+// cases cover the bytes before it. Both parent and child speak the v2 wire.
+type controlFixture struct {
+	t             *testing.T
+	master        *os.File
+	screen        *sink
+	row           clientapi.DirectoryRow
+	mu            sync.Mutex
+	parent        net.Conn
+	requests      []clientapi.Request
+	epoch         uint64
+	pending       string
+	approved      bool
+	dialog        bool
+	count         int
+	omitWindowOps bool
+}
+
+func newControlFixture(t *testing.T) *controlFixture {
+	master, slave := openPty(t)
+	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
+		t.Fatal(err)
+	}
+	f := &controlFixture{t: t, master: master, screen: newSink(master), count: 2}
+	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
+	f.row.Target = f.row.DirectoryTarget.ID()
+	d, _, _ := testDeps(t, slave, slave, nil, 0)
+	sigs := make(chan os.Signal, 1)
+	d.signals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
+	views := NewViews()
+	views.exe = os.Args[0]
+	views.args = []string{"hostile-grid"}
+	client, _ := f.dial()
+	done := make(chan error, 1)
+	go func() { done <- session(d, client, f.dial, views) }()
+	t.Cleanup(func() {
+		sigs <- syscall.SIGTERM
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("session failed to quit")
+		}
+		client.Close()
+	})
+	return f
+}
+func (f *controlFixture) dial() (net.Conn, error) {
+	c, peer := net.Pipe()
+	go func() {
+		defer peer.Close()
+		br := bufio.NewReader(peer)
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var open struct {
+			Kind      string
+			RequestID string `json:"request_id"`
+			Token     string
+		}
+		if json.Unmarshal(line, &open) != nil {
+			return
+		}
+		if open.Kind != "control" && (open.Kind != "view-stream" || open.Token != strings.Repeat("c", 32)) {
+			return
+		}
+		answer := func(id string, result any) error {
+			return json.NewEncoder(peer).Encode(map[string]any{"protocol": clientapi.ProtocolV2, "request_id": id, "ok": true, "result": result})
+		}
+		if err := answer(open.RequestID, clientapi.OpenResult{Kind: open.Kind, Conn: "12345678"}); err != nil {
+			return
+		}
+		if open.Kind == "view-stream" {
+			f.writeLead(peer)
+			return
+		}
+		f.mu.Lock()
+		f.parent = peer
+		f.mu.Unlock()
+		for {
+			line, err := br.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var r clientapi.Request
+			if json.Unmarshal(line, &r) != nil {
+				return
+			}
+			result := f.result(r)
+			if err := answer(r.RequestID, result); err != nil {
+				return
+			}
+		}
+	}()
+	return c, nil
+}
+
+func (f *controlFixture) result(r clientapi.Request) any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, r)
+	ops := []string{"view.open", "window.request", "window.status", "lead.brake-stop"}
+	if f.omitWindowOps {
+		ops = []string{"view.open", "lead.brake-stop"}
+	}
+	opened := ""
+	if f.epoch != 0 {
+		ops = append(ops, "lead.stop", "lead.start-request")
+		opened = windowID
+	}
+	if f.approved {
+		ops = append(ops, "lead.start")
+	}
+	switch r.Op {
+	case "hello":
+		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{"dir": {"directory.list"}, f.row.Target: ops}}
+	case "directory.list":
+		return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{f.row}}
+	case "view.open":
+		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
+	case "window.status":
+		return map[string]any{"v": 1, "target": f.row.Target, "launch": f.row.Launch.ID(), "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+	case "window.request":
+		f.pending = windowID
+		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
+	case "lead.start-request":
+		f.pending = startID
+		return map[string]any{"card_id": f.pending, "short_code": "R2D-9XK", "expires_at": time.Now().UTC().Add(time.Minute)}
+	case "lead.brake-stop", "lead.stop", "lead.start":
+		cmd, err := clientapi.DecodeLeadCommand(r.Op, r.Params)
+		if err != nil {
+			return nil
+		}
+		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: "done", Launch: cmd.Launch}}
+	}
+	return nil
+}
+
+const paneText = "PANE_ONLY y w s x"
+
+func (f *controlFixture) writeLead(c net.Conn) {
+	var enc viewwire.Encoder
+	send := func(typ byte, b []byte) {
+		lines, err := enc.Frame(typ, b)
+		if err != nil {
+			return
+		}
+		for _, l := range lines {
+			c.Write(append(l, '\n'))
+		}
+	}
+	w, _ := wire.EncodeWelcome(wire.Welcome{Version: wire.ProtocolVersion, Role: wire.RoleViewer, Lead: f.row.LeadRole, Epoch: 12, Runtime: "test", Caps: wire.DefaultCaps()})
+	send(wire.TypeWelcome, w)
+	snap, _ := wire.EncodeSnapshot(1, []byte("opaque"))
+	send(wire.TypeSnapshot, snap)
+	out, _ := wire.EncodeOutput(1, []byte("\x1b[1;1H\x1b[2J"+paneText+"\x1b]52;c;YQ==\a\r\ny\n"))
+	send(wire.TypeOutput, out)
+	b := make([]byte, 1)
+	if n, _ := c.Read(b); n != 0 {
+		f.t.Error("lead stream received keyboard input")
+	}
+}
+
+var styleSequence = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func (f *controlFixture) line(row int) string {
+	text := f.screen.String()
+	at := fmt.Sprintf("\x1b[%d;1H", row)
+	i := strings.LastIndex(text, at)
+	if i < 0 {
+		return ""
+	}
+	rest := text[i+len(at):]
+	if next := cursorMove.FindStringIndex(rest); next != nil {
+		rest = rest[:next[0]]
+	}
+	return strings.TrimSpace(styleSequence.ReplaceAllString(rest, ""))
+}
+
+var cursorMove = regexp.MustCompile("\x1b\\[[0-9]+;[0-9]+H")
+
+func (f *controlFixture) sees(row int, words string) {
+	f.t.Helper()
+	waitFor(f.t, fmt.Sprintf("%q on row %d", words, row), func() bool { return strings.Contains(f.line(row), words) })
+}
+func (f *controlFixture) key(b string) {
+	f.t.Helper()
+	if _, err := f.master.WriteString(b); err != nil {
+		f.t.Fatal(err)
+	}
+}
+func (f *controlFixture) ready()   { f.t.Helper(); f.sees(testRows, "request window") }
+func (f *controlFixture) request() { f.t.Helper(); f.ready(); f.key("w"); f.sees(3, "K7Q-4MZ") }
+func (f *controlFixture) open() {
+	f.t.Helper()
+	f.request()
+	f.mu.Lock()
+	f.epoch = 7
+	f.pending = ""
+	f.mu.Unlock()
+	f.sees(1, "control window open")
+}
+func (f *controlFixture) effects() []clientapi.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(f.requests), func(r clientapi.Request) bool {
+		switch r.Op {
+		case "hello", "directory.list", "view.open", "window.status", "window.request", "lead.start-request":
+			return true
+		}
+		return false
+	})
+}
+func init() {
+	// A lying renderer fills more rows than its pane. It only paints the
+	// marker after receiving actual lead bytes on its input pipe.
+	childModes["hostile-grid"] = func() int {
+		var grid deskgrid.Grid
+		for {
+			frame, err := deskgrid.ReadFrame(os.Stdin)
+			if err == io.EOF {
+				return 0
+			}
+			if err != nil {
+				return 1
+			}
+			if frame.Kind == deskgrid.KindBytes && strings.Contains(string(frame.Payload), paneText) {
+				var row []deskgrid.Cell
+				for _, r := range paneText {
+					row = append(row, deskgrid.Cell{Rune: r})
+				}
+				for range testRows + 2 {
+					grid.Rows = append(grid.Rows, row)
+				}
+			}
+			if deskgrid.EncodeGrid(os.Stdout, &grid) != nil {
+				return 1
+			}
+		}
+	}
+	n4Case("ShortCodeFrameOutsidePanes", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.ready()
+		f.key("v")
+		f.sees(4, paneText)
+		f.request()
+		f.sees(3, "Approve on your phone only if the card shows K7Q-4MZ")
+		if strings.Contains(f.line(3), paneText) {
+			t.Fatal("pane overwrote short code")
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, r := range f.requests {
+			if r.Op == "window.request" {
+				var params struct {
+					Targets []map[string]string
+					Ops     []string
+					Nonce   string
+				}
+				if json.Unmarshal(r.Params, &params) != nil || r.Target != f.row.Target || len(params.Targets) != 1 || params.Targets[0]["target"] != f.row.Target || params.Targets[0]["launch_id"] != f.row.Launch.ID() || !slices.Equal(params.Ops, []string{"stop", "start"}) || len(params.Nonce) != 32 {
+					t.Fatalf("window request %s", r.Params)
+				}
+				return
+			}
+		}
+		t.Fatal("no window request")
+	})
+	n4Case("CodeOfPendingCardShown", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.open()
+		f.key("s")
+		f.sees(3, "R2D-9XK")
+		if strings.Contains(f.line(3), "K7Q-4MZ") || len(f.effects()) != 0 {
+			t.Fatal("old code or unsolicited start")
+		}
+	})
+	n4Case("LeadOutputCannotReachComposer", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.ready()
+		f.key("b")
+		f.sees(testRows-1, "Brake-stop")
+		f.key("n")
+		f.sees(testRows, "brake-stop")
+		f.key("v")
+		f.sees(4, paneText)
+		f.key("b")
+		f.sees(testRows-1, "Brake-stop")
+		for _, r := range []int{1, 2, 3, testRows - 2, testRows - 1, testRows} {
+			if strings.Contains(f.line(r), paneText) {
+				t.Fatalf("lead reached frame row %d", r)
+			}
+		}
+		if strings.Contains(f.screen.String(), "\x1b]52;") || len(f.effects()) != 0 {
+			t.Fatal("lead escaped its pane or submitted a command")
+		}
+		f.key("\x1b[200~")
+		f.key("y")
+		f.key("\x1b[201~")
+		f.sees(testRows, "brake-stop")
+		if len(f.effects()) != 0 {
+			t.Fatal("paste confirmed a command")
+		}
+	})
+	n4Case("ConfirmationOutsidePanes", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.open()
+		f.key("v")
+		f.sees(4, paneText)
+		for _, tc := range []struct{ key, word, op string }{{"x", "Stop", "lead.stop"}, {"b", "Brake-stop", "lead.brake-stop"}, {"s", "Start", "lead.start"}} {
+			if tc.op == "lead.start" {
+				f.key("s")
+				f.sees(3, "R2D-9XK")
+				f.mu.Lock()
+				f.approved = true
+				f.pending = ""
+				f.mu.Unlock()
+				f.sees(testRows, "s start")
+			}
+			before := len(f.effects())
+			f.key(tc.key)
+			f.sees(testRows-1, tc.word+" tools/lead")
+			f.sees(4, paneText)
+			if len(f.effects()) != before {
+				t.Fatal("command before confirmation")
+			}
+			f.key("y")
+			f.sees(testRows-2, tc.op+": done")
+			got := f.effects()
+			if len(got) != before+1 || got[before].Op != tc.op || got[before].Target != f.row.Target {
+				t.Fatalf("bad command sequence: %+v", got)
+			}
+			cmd, err := clientapi.DecodeLeadCommand(tc.op, got[before].Params)
+			if err != nil || cmd.Launch != f.row.Launch.ID() || tc.op != "lead.brake-stop" && cmd.WindowEpoch != 7 || tc.op == "lead.start" && cmd.Card != startID {
+				t.Fatalf("wrong command: %+v, %v", cmd, err)
+			}
+		}
+	})
+	n4Case("StopShowsCoordinatorCount", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.open()
+		f.key("x")
+		f.sees(testRows-1, "and its 2 coordinators?")
+		f.mu.Lock()
+		f.count = 3
+		f.mu.Unlock()
+		f.key("y")
+		f.sees(testRows-2, "cancelled")
+		if len(f.effects()) != 0 {
+			t.Fatal("changed count confirmed")
+		}
+		f.key("b")
+		f.sees(testRows-1, "and its 3 coordinators?")
+	})
+	n4Case("WindowIndicator", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.ready()
+		f.sees(1, "view tier")
+		f.open()
+		f.sees(1, "epoch 7")
+		f.mu.Lock()
+		f.epoch = 0
+		f.mu.Unlock()
+		f.sees(1, "no active control window")
+	})
+	n4Case("ReconnectAsViewer", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.open()
+		f.key("x")
+		f.sees(testRows-1, "Stop tools/lead")
+		f.mu.Lock()
+		old := f.parent
+		f.mu.Unlock()
+		old.Close()
+		// Even if an erroneous peer repeats the old epoch and caps, reconnect
+		// cannot inherit the local request ID or half-confirmed stop.
+		f.sees(1, "view tier   control window unavailable")
+		f.key("y")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if old == f.parent {
+			t.Fatal("no new parent")
+		}
+		n := 0
+		for _, r := range f.requests {
+			switch r.Op {
+			case "window.request":
+				n++
+			case "directory.list", "hello", "window.status":
+			default:
+				t.Fatalf("replayed operation %q", r.Op)
+			}
+		}
+		if n != 1 {
+			t.Fatalf("window requests = %d", n)
+		}
+	})
+	n4Case("DialogWaitingShown", func(t *testing.T) {
+		f := newControlFixture(t)
+		f.mu.Lock()
+		f.dialog = true
+		f.mu.Unlock()
+		f.sees(testRows-2, "Waiting on a dialog nobody can answer here.")
+		if len(f.effects()) != 0 {
+			t.Fatal("dialog was answered")
+		}
+	})
+}
+
+// The pinned daemon lists the brake but has no window.status operation.
+// An absent count cannot be used as a confirmation for zero coordinators.
+func TestDeskWithoutWindowStatus(t *testing.T) {
+	f := newControlFixture(t)
+	f.mu.Lock()
+	f.omitWindowOps = true
+	f.mu.Unlock()
+	f.sees(1, "window status unavailable")
+	f.sees(testRows-2, "coordinator count unknown")
+	for _, key := range []string{"b", "y", "w", "s", "x"} {
+		prior := len(f.screen.String())
+		f.key(key)
+		waitFor(t, "keyboard redraw", func() bool { return len(f.screen.String()) > prior })
+	}
+	if strings.Contains(f.line(testRows-1), "coordinators?") || len(f.effects()) != 0 {
+		t.Fatal("acted without authoritative facts")
+	}
+}
