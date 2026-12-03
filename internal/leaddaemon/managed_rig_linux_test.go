@@ -630,6 +630,8 @@ type mrHomeGate struct {
 	rows []homegate.SnapshotRow
 	// lines are the records lookup-launch serves, from sequence 1.
 	lines [][]byte
+	// bindBodies are the bind requests the fake refused.
+	bindBodies []homegate.BindLaunchBody
 }
 
 const (
@@ -741,7 +743,10 @@ func (h *mrHomeGate) Watch(context.Context, homegate.Session, homegate.WatchRequ
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 
-func (h *mrHomeGate) BindLaunch(context.Context, homegate.Session, homegate.BindLaunchBody) (homegate.Raw, error) {
+func (h *mrHomeGate) BindLaunch(_ context.Context, _ homegate.Session, body homegate.BindLaunchBody) (homegate.Raw, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.bindBodies = append(h.bindBodies, body)
 	h.binds.Add(1)
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }

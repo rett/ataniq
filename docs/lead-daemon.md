@@ -40,6 +40,18 @@ Until `dev-lifecycle-preflight` lands, an approved dev desk start stops at
 the lifecycle preflight before the home bind and returns `not-done` with
 reason `launch-refused`.
 See the [managed desk guide](desk-control.md).
+
+In the dev launch build, after the seat approves a start and before the home
+binds it, the daemon's start preflight checks that the role is a lead and its
+registry entry belongs to this daemon. The waiver must be valid for this
+instance and project, allow a phase 1 start and list the checks this build
+lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
+accounts must exist and the daemon must run as its own user. It checks the
+host for production markers and requires the dev sunset to be in the future.
+The preflight starts nothing. A refusal ends the start `not-done` with
+`launch-refused` and a log line naming the check. Every other build's
+preflight refuses every start.
+
 The owner's `ataniqd activation draft` and `ataniqd activation check`
 commands only read and print.
 
