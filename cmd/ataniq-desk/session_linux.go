@@ -169,6 +169,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   control window unavailable"
 	case headerPending:
 		header += "   seat decision pending"
+	case headerUnresolved:
+		header += "   request pending or unknown"
 	case headerNone:
 		header += "   no active control window"
 	default:

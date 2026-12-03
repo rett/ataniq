@@ -115,16 +115,22 @@ func (got deskObs) check(t *testing.T, when string, want deskObs) {
 	}
 }
 
+func addOtherLead(f *controlFixture) clientapi.DirectoryRow {
+	other := f.row
+	other.ProjectID, other.LeadRole, other.BindingID = "other", "other/lead", "binding-other"
+	other.Target = other.DirectoryTarget.ID()
+	other.Launch = &clientapi.DirectoryLaunch{Epoch: 14, Intent: strings.Repeat("c", 32)}
+	f.others = []clientapi.DirectoryRow{other}
+	f.otherOps = []string{clientapi.OpWindowStatus, clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStop}
+	return other
+}
+
 // deskStart is the screen after a window request: pending, or the seat's
-// approval read. With two it lists a second lead, which offers what the
-// first does.
+// approval read. With two it lists a second lead with its own launch and offers.
 func deskStart(t *testing.T, start string, two bool) (*controlFixture, *controlWorker) {
 	f := newControlPeer(t)
 	if two {
-		other := f.row
-		other.ProjectID, other.LeadRole, other.BindingID = "other", "other/lead", "binding-other"
-		other.Target = other.DirectoryTarget.ID()
-		f.others, f.othersOffer = []clientapi.DirectoryRow{other}, true
+		addOtherLead(f)
 	}
 	w := f.worker()
 	w.press('w')
@@ -246,7 +252,7 @@ func deskCases() map[string][]deskStep {
 	// The seat's decision is read as pending after the card ran out, as when
 	// the daemon has not yet swept the request: the desk cannot tell it
 	// ended, so it keeps the request, its close and no second request.
-	lateObs := deskObs{header: "no active control window", held: true, closeOK: true}
+	lateObs := deskObs{header: "request pending or unknown", held: true, closeOK: true}
 	late := deskStep{world: deskWorld{"pending", "readable"}, late: true, want: lateObs}
 	add("pending/still pending after the card ran out", late)
 	add("pending/still pending after the card ran out, then denied", late, read("ended", showsEnded))
@@ -301,7 +307,7 @@ func deskCases() map[string][]deskStep {
 		late, seen("pending", "refused", false, true),
 		deskStep{world: deskWorld{"pending", "refused"}, hold: true, keys: "j", want: unreadable(false, true)})
 	add("two/open/the window is open, the selection moves", read("open", showsOpen),
-		deskStep{world: deskWorld{"open", "readable"}, hold: true, keys: "j", want: onSecond(showsOpen)})
+		deskStep{world: deskWorld{"open", "readable"}, hold: true, keys: "jw", requests: 1, want: onSecond(deskObs{header: "control window unavailable", held: true, closeOK: true})})
 	// The window is open and a status the desk cannot read, on this lead or
 	// the one it moves to, does not take the selection back: the request is
 	// answered, so only a request still waiting for the seat pins it.

@@ -16,11 +16,22 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f := newControlPeer(t)
-				w := f.worker()
-				w.press('w')
+				f, w := deskStart(t, "pending", true)
 				if approved {
 					f.approveWorkerWindow(w)
+					w.press('s')
+					f.mu.Lock()
+					f.pending, f.approved = "", true
+					f.mu.Unlock()
+					w.next()
+					before := f.requestIndex()
+					w.press('j')
+					if w.screen.row().Target != f.row.Target {
+						t.Fatal("selection moved while holding the approved start card")
+					}
+					w.press('s')
+					w.press('y')
+					f.checkOperations(before, clientapi.OpLeadStart)
 				}
 				launch := &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
 				f.mu.Lock()

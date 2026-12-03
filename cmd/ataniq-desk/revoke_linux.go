@@ -16,6 +16,10 @@ func (s deskState) operationTarget(op string) string {
 	if !revocation(op) {
 		return s.row().Target
 	}
+	return s.directoryTarget()
+}
+
+func (s deskState) directoryTarget() string {
 	// Directory() has checked that hello names at most one list target.
 	for target, ops := range s.caps {
 		if slices.Contains(ops, clientapi.OpDirectoryList) {

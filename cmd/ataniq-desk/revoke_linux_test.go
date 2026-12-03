@@ -671,14 +671,16 @@ func TestDeskDirectoryRevocationOffer(t *testing.T) {
 }
 
 func TestDeskCloseAfterDenial(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newControlPeer(t)
-		w := f.worker()
-		w.press('w')
-		w.press('c')
-		f.setWorld(deskWorld{"ended", "readable"})
-		before := f.requestIndex()
-		w.press('y')
-		f.checkOperations(before)
-	})
+	for _, state := range []string{"pending", "open"} {
+		t.Run(state, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, w := deskStart(t, state, true)
+				w.press('c')
+				f.setWorld(deskWorld{"ended", "readable"})
+				before := f.requestIndex()
+				w.press('y')
+				f.checkOperations(before)
+			})
+		})
+	}
 }
