@@ -295,6 +295,37 @@ func TestDeskRowVanishesWhileAnotherStays(t *testing.T) {
 	}
 }
 
+// The selected row vanishes after the window request and returns, as the only
+// row, before the desk has read the seat's approval. The desk must find its
+// lead again and read the window status, so that the connection-wide close
+// stays offered after the card expires.
+func TestDeskRowReturnsAfterApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('w')
+		f.mu.Lock()
+		f.epoch, f.pending, f.noRows = 7, "", true // approved on the seat, row gone
+		f.mu.Unlock()
+		w.next()
+		if page := w.painted(); !strings.Contains(page, "window status unavailable") {
+			t.Fatalf("without the row: %s", page)
+		}
+		f.mu.Lock()
+		f.noRows = false
+		f.mu.Unlock()
+		for range 40 { // the 1 minute card runs out
+			w.next()
+		}
+		if page := w.painted(); !strings.Contains(page, "control window open") || !w.screen.can(clientapi.OpWindowClose) {
+			t.Fatalf("after the row returned and the card expired: %s", page)
+		}
+		w.press('c')
+		w.press('y')
+		checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+	})
+}
+
 // Every confirmation must be confirmable on a 60-column terminal for the
 // fixture's lead, as the close prompt is: a prompt that does not fit makes
 // the desk say "Enlarge terminal to confirm" and the action cannot be taken.

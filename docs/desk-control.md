@@ -9,7 +9,9 @@ If the selected row disappears, also while a window request waits for the seat,
 the header shows `window status unavailable`, the comparison code is not shown,
 and the desk can still close its window through the directory, on every later
 refresh too, even when other leads stay listed: the desk keeps the vanished
-selection while it holds a request or window of its own.
+selection while it holds a request or window of its own. When the row returns, also as the only
+row, the desk selects that lead again and reads its window status, and while it
+holds a request it cannot read, `c` stays offered even after the card expires.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon

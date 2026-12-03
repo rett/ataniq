@@ -28,6 +28,11 @@ type deskState struct {
 	startCard string
 	confirm   desk.Confirmation
 	note      string
+
+	// lastTarget and lastLaunch name the lead last selected. While this
+	// connection's window request is live they stand in for a selection that
+	// a vanished row emptied, so the row finds its lead again when it returns.
+	lastTarget, lastLaunch string
 }
 
 func (s deskState) row() clientapi.DirectoryRow {
@@ -70,7 +75,9 @@ func (s deskState) can(op string) bool {
 	case viewwire.OpViewOpen:
 		return sel.Launch != ""
 	case clientapi.OpWindowClose:
-		return sel.Epoch != 0 || (s.requestID != "" && s.card.ID == s.requestID)
+		// Without a row the desk cannot read whether the seat approved this
+		// connection's request, so the close stays offered while it is live.
+		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.card.ID == s.requestID))
 	case clientapi.OpDeskLock:
 		return !s.status.Locked
 	case clientapi.OpWindowRequest:
@@ -111,6 +118,11 @@ var errStaleDirectory = errors.New("directory target superseded")
 // display label. A change discards the card and any half-entered action.
 func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	old := s.selection()
+	if old.Target != "" {
+		s.lastTarget, s.lastLaunch = old.Target, old.Launch
+	} else if s.requestID != "" {
+		old.Target, old.Launch = s.lastTarget, s.lastLaunch
+	}
 	prompt := s.confirm
 	hello, err := c.Hello(ctx)
 	if err != nil {
