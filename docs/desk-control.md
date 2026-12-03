@@ -288,7 +288,9 @@ target remains eligible for a fresh request without a spacing delay.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,
 the approved `card_id` and a stable `command_id`. The grant belongs to
-that connection and target, expires after five minutes, and is single use.
+that connection and target and is single use. It expires at the earlier of
+five elapsed minutes after approval and the recorded decision time plus five
+minutes. The daemon rechecks both limits during the start.
 The daemon checks the full card against the current plan before binding.
 A receipt still pending at 40 seconds reports `uncertain`. If the deadline
 passes before the daemon writes the bind to the home, the command settles

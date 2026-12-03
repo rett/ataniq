@@ -280,7 +280,8 @@ func (s *ControlCards) apply(h *heldCard, approve bool, evidence deskcontrol.Dec
 		if len(h.targets) == 0 || !slices.Equal(cgTargetsOf(w), h.targets) {
 			return "", deskcontrol.ErrTargetNotHeld
 		}
-		d, err := h.card.SeatStartDecision(s.cfg.Now())
+		decidedAt := s.cfg.Now()
+		d, err := h.card.SeatStartDecision(decidedAt)
 		if err != nil {
 			return "", err
 		}
@@ -288,7 +289,7 @@ func (s *ControlCards) apply(h *heldCard, approve bool, evidence deskcontrol.Dec
 		if d.CardSHA256 != h.digest {
 			return "", ErrCardInvalid
 		}
-		if err := h.decider(approve, d); err != nil {
+		if err := h.decider(approve, d, decidedAt); err != nil {
 			return "", err
 		}
 		if approve {
