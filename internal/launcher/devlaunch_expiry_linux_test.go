@@ -253,6 +253,25 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("missing signed line allowed a signal or repeated expiry")
 		}
 	})
+	t.Run("UntrustedWaiverUses", func(t *testing.T) {
+		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
+		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+		l := rg.startLead(1, 'a')
+		before := readFile(t, rg.tree.usesPath())
+		if err := os.Remove(rg.tree.usesAnchorPath()); err != nil {
+			t.Fatal(err)
+		}
+		clk.Advance(time.Second)
+		rg.start()
+		if !rg.srv.uses.degraded || rg.srv.store.degraded {
+			t.Fatal("expected only the waiver-uses record to be untrusted")
+		}
+		serveExpiry(t, rg, clk)
+		st, err := rg.fake.Inspect(context.Background(), l.holder)
+		if err != nil || !st.Live() || rg.signals() != 0 || readFile(t, rg.tree.usesPath()) != before {
+			t.Fatalf("expiry with an untrusted waiver-uses record: holder %+v, signals %d, error %v", st, rg.signals(), err)
+		}
+	})
 	t.Run("ChangedInvocationIsUnstoppable", func(t *testing.T) {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
