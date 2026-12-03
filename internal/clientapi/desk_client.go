@@ -117,7 +117,7 @@ func validDeskReply(line []byte) bool {
 		}
 	}
 	protocol, protocolOK := strictString(fields["protocol"])
-	_, idOK := strictString(fields["request_id"])
+	id, idOK := strictString(fields["request_id"])
 	if !protocolOK || !idOK {
 		return false
 	}
@@ -140,13 +140,15 @@ func validDeskReply(line []byte) bool {
 		return false
 	}
 	protocols := body["supported_protocols"]
-	if ErrorCode(code) == CodeUnsupportedProtocol {
+	switch ErrorCode(code) {
+	case CodeUnsupportedProtocol:
 		var names []string
 		return json.Unmarshal(protocols, &names) == nil && slices.Contains(names, protocol) &&
 			!slices.Contains(names, ProtocolV2) && !slices.Contains(names, "")
+	case CodeBusy, CodeUnauthorized, CodeTooLarge:
+		return protocols == nil && id == ""
 	}
-	return protocols == nil && (validExtensionCode(ErrorCode(code)) ||
-		ErrorCode(code) == CodeBusy || ErrorCode(code) == CodeUnauthorized || ErrorCode(code) == CodeTooLarge)
+	return protocols == nil && validExtensionCode(ErrorCode(code))
 }
 
 // Done closes when the peer disconnects or violates the parent stream grammar.

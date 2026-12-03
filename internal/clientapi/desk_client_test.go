@@ -117,6 +117,9 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 	const refusal = `"error":{"code":"forbidden","message":"refused"}`
 	const busy = `"ok":false,"error":{"code":"busy","message":"busy"}}`
 	for _, tc := range []struct{ name, response string }{
+		{"busy with command request id", prefix + busy},
+		{"unauthorized with command request id", prefix + `"ok":false,"error":{"code":"unauthorized","message":"refused"}}`},
+		{"too-large with command request id", prefix + `"ok":false,"error":{"code":"too-large","message":"refused"}}`},
 		{"duplicate", prefix + `"ok":true,"ok":true,` + result + `}`},
 		{"contradictory refusal", prefix + `"ok":false,` + result + `,` + refusal + `}`},
 		{"receipt withheld after admission", prefix + `"ok":false,"error":{"code":"forbidden","message":"the managed request is not authorized"}}`},
@@ -177,6 +180,8 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 func TestDeskReplyRefusalShape(t *testing.T) {
 	for _, raw := range []string{
 		`{"protocol":"ataniq.client/2","request_id":"","ok":false,"error":{"code":"busy","message":"busy"}}`,
+		`{"protocol":"ataniq.client/2","request_id":"","ok":false,"error":{"code":"unauthorized","message":"refused"}}`,
+		`{"protocol":"ataniq.client/2","request_id":"","ok":false,"error":{"code":"too-large","message":"refused"}}`,
 		`{"protocol":"ataniq.client/1","request_id":"c-1","ok":false,"error":{"message":"m","supported_protocols":["ataniq.client/1"],"code":"unsupported-protocol"}}`,
 	} {
 		if !validDeskReply([]byte(raw)) {
