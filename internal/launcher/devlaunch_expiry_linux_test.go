@@ -54,7 +54,61 @@ func waitExpiryTick(t *testing.T, clock *leadunit.FakeClock) {
 	}
 }
 
+// The daemon closes the last sent name while the waiver audit is full.
+// Only the consumed chain can carry its expiry membership across restart.
+func (rg *rig) checkDaemonExpiryClose(t *testing.T, op string, l started) {
+	t.Helper()
+	u := rg.srv.uses
+	u.max = u.size
+	stage := stageFenced
+	if op == "fence" {
+		rg.mustOK(rg.fence(l.line, l.holder))
+	} else {
+		stage = stageGone
+		rg.mustOK(rg.empty(l.line, l.holder, l.state))
+	}
+	if got := rg.srv.store.st.names[l.holder].closed; got != stage {
+		t.Fatalf("daemon %s closed name as %q, want %q", op, got, stage)
+	}
+	u = rg.restartAt(fixtureNotAfter)
+	u.expire(context.Background(), rg.srv)
+	ex, ok := rg.tree.lastUses().(*usesExpired)
+	if !ok || len(ex.Launches) != 1 || ex.Launches[0].Intent != l.rec.LaunchIntent || ex.Launches[0].Role != l.rec.Role {
+		t.Fatalf("expiry inventory after daemon %s and restart: %+v", op, ex)
+	}
+}
+
+// closingUnits advances the waiver clock while the manager is answering.
+type closingUnits struct {
+	Units
+	atReply func()
+}
+
+func (u closingUnits) Inspect(ctx context.Context, name string) (leadunit.State, error) {
+	st, err := u.Units.Inspect(ctx, name)
+	u.atReply()
+	return st, err
+}
+
+func (u closingUnits) Empty(ctx context.Context, st leadunit.State) (bool, error) {
+	empty, err := u.Units.Empty(ctx, st)
+	u.atReply()
+	return empty, err
+}
+
 func TestDevExpiry(t *testing.T) {
+	t.Run("DaemonCloseSpansExpiry", func(t *testing.T) {
+		for _, op := range []string{"fence", "empty"} {
+			t.Run(op, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				rg.mustOK(rg.signal(l.line, l.holder, "SIGTERM", l.state))
+				rg.useClock(fixtureNotAfter.Add(-time.Second))
+				rg.srv.cfg.Units = closingUnits{rg.units, func() { rg.useClock(fixtureNotAfter) }}
+				rg.checkDaemonExpiryClose(t, op, l)
+			})
+		}
+	})
 	t.Run("FullScopeInventory", func(t *testing.T) {
 		rg := newRig(t)
 		seen := seenLine(1)
@@ -150,6 +204,17 @@ func TestDevExpiry(t *testing.T) {
 		ex, okExpiry := rg.tree.lastUses().(*usesExpired)
 		if !okExpiry || len(ex.Launches) != 1 || ex.Launches[0].Intent != rec.LaunchIntent || ex.Launches[0].Role != rec.Role {
 			t.Fatalf("replayed expiry lost the fenced launch: %+v", ex)
+		}
+	})
+	t.Run("DaemonCloseAfterExpiry", func(t *testing.T) {
+		for _, op := range []string{"fence", "empty"} {
+			t.Run(op, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				rg.mustOK(rg.signal(l.line, l.holder, "SIGTERM", l.state))
+				rg.useClock(fixtureNotAfter)
+				rg.checkDaemonExpiryClose(t, op, l)
+			})
 		}
 	})
 	t.Run("FailedExpiryRemainsPending", func(t *testing.T) {

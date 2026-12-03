@@ -76,7 +76,7 @@ func init() {
 		if nw.Epoch <= w.Epoch || nw.Conn != conn || nw.Effects != 0 {
 			t.Fatalf("renewed window: %+v", nw)
 		}
-		if !nw.OpenedAt.Equal(r.clk.now()) || !nw.IdleDeadline.Equal(r.clk.now().Add(30*time.Minute)) || !nw.AbsoluteDeadline.Equal(r.clk.now().Add(8*time.Hour)) {
+		if !nw.OpenedAt.Equal(r.clk.now()) || !nw.IdleDeadline.Equal(r.clk.now().Add(30*time.Minute)) || !nw.AbsoluteDeadline.Equal(req.Requested.Add(8*time.Hour)) {
 			t.Fatalf("deadlines are not fresh: %+v", nw)
 		}
 		if nw.Targets[0] != ref("a", "L2") || nw.Targets[1] != ref("b", "L1") {

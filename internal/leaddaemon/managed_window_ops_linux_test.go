@@ -105,6 +105,27 @@ func init() {
 			t.Fatalf("request opened or changed: %+v", st)
 		}
 	})
+	cgCase("WindowEndsBySignedDeadline", func(t *testing.T) {
+		f := newWindowFixture(t)
+		clock := f.m.Clock.(*leadunit.FakeClock)
+		clock.Advance(850 * time.Millisecond)
+		_, id := f.requestWindow()
+		shown, refusal := f.seat.show(id)
+		card, err := controlcard.Decode(shown.Card)
+		if refusal != "" || err != nil {
+			t.Fatalf("window card: %s, %v", refusal, err)
+		}
+		closes, err := time.Parse(time.RFC3339, card.Window.ClosesBy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock.Advance(4 * time.Minute)
+		f.seat.clk.advance(4 * time.Minute)
+		f.approveWindow(id)
+		if got := f.m.desk.State(f.x.r.owner()).Window.AbsoluteDeadline; !got.Equal(closes) {
+			t.Fatalf("installed deadline %v, signed deadline %v", got, closes)
+		}
+	})
 	cgCase("WindowStatusShowsState", func(t *testing.T) {
 		f := newWindowFixture(t)
 		s, fields := f.status()
@@ -204,7 +225,12 @@ func init() {
 		if s, _ := f.status(); s.PendingID != "" {
 			t.Fatal("failed raise left request pending")
 		}
-		f.requestWindow() // failed raises spent none of the hourly allowance
+		if r := f.ask("window.request", f.params()); r.OK || r.Error.Code != clientapi.CodeForbidden || len(f.seat.pendingIDs()) != 0 {
+			t.Fatalf("seventh request after failed raises: %+v", r)
+		}
+		f.m.Clock.(*leadunit.FakeClock).Advance(time.Hour)
+		f.seat.clk.advance(time.Hour)
+		f.requestWindow() // the failed requests have left the rolling hour
 		if !f.ask("window.close", "{}").OK {
 			t.Fatal("close refused")
 		}

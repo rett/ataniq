@@ -126,6 +126,7 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 		id: RequestID(id), kind: kind, conn: conn, nonce: nonce, code: code,
 		targets: slices.Clone(refs), ops: slices.Clone(ops), epoch: epoch,
 		requested: now, expires: now.Add(d.lim.RequestTTL),
+		absolute: now.Add(d.lim.AbsoluteTimeout).Truncate(time.Second),
 	}, nil
 }
 
@@ -138,7 +139,7 @@ func digestText(s string) string {
 func (d *Desk) raise(ps *principal, r *request, prepare func(RequestInfo) string) {
 	d.withdraw(ps, "replaced")
 	ps.pending = r
-	ps.requests = append(ps.requests, windowCharge{r.id, r.conn, r.requested})
+	ps.requests = append(ps.requests, r.requested)
 	audit := &RequestAudit{
 		Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops), NonceDigest: digestText(r.nonce), ShortCodeDigest: digestText(r.code),
 		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout, RequestTTL: d.lim.RequestTTL,
@@ -285,9 +286,12 @@ func (d *Desk) decide(id RequestID, approve bool, evidence DecisionEvidence) (Ou
 		return fail(VoidTarget)
 	}
 	now := d.now()
+	if !now.Before(r.absolute) || !now.Before(r.expires) {
+		return fail(VoidExpired)
+	}
 	w := &window{
 		request: r.id, conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
-		idle: now.Add(d.lim.IdleTimeout), absolute: now.Add(d.lim.AbsoluteTimeout),
+		idle: now.Add(d.lim.IdleTimeout), absolute: r.absolute,
 	}
 	ev := Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: ps.epoch + 1, Decision: evidence}
 	switch r.kind {

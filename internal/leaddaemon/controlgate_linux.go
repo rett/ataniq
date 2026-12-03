@@ -467,13 +467,13 @@ func (s *ControlCards) held(p deskcontrol.Principal) int {
 }
 
 // windowBlock builds the window block of a request.
-func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.State, now time.Time) (*controlcard.Window, error) {
+func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.State) (*controlcard.Window, error) {
 	if info.IdleLimit%time.Second != 0 || info.AbsoluteLimit%time.Second != 0 {
 		return nil, ErrCardInvalid
 	}
 	w := &controlcard.Window{
 		IdleSeconds: int(info.IdleLimit / time.Second), AbsoluteSeconds: int(info.AbsoluteLimit / time.Second),
-		ClosesBy: record.FormatTime(now.Add(info.AbsoluteLimit)), Held: s.held(info.Principal),
+		ClosesBy: record.FormatTime(info.AbsoluteDeadline), Held: s.held(info.Principal),
 	}
 	for _, t := range info.Targets {
 		lead, ok1 := s.cfg.Leads.Lead(t.Target)
@@ -549,7 +549,7 @@ func (s *ControlCards) prepareRequest(info deskcontrol.RequestInfo) (*heldCard, 
 		return nil, err
 	}
 	card.Desk.Conn = &controlcard.Conn{Hash: info.ConnHash, Nonce: info.Nonce, Opened: record.FormatTime(info.ConnOpened), Count: 1}
-	if card.Window, err = s.windowBlock(info, st, now); err != nil {
+	if card.Window, err = s.windowBlock(info, st); err != nil {
 		return nil, err
 	}
 	h := &heldCard{principal: info.Principal, request: info.ID, asked: now, expires: info.ExpiresAt}

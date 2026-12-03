@@ -345,12 +345,46 @@ func targetOK(s string) bool {
 		}
 		raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 		s := string(raw)
-		return err == nil && strings.HasPrefix(s, "lead2/") && utf8.ValidString(s) &&
+		return err == nil && framedDirectoryTarget(s) &&
 			!boundedID(s, maxDirectoryTarget) && !strings.ContainsFunc(s, func(r rune) bool {
 			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 		}) && base64.RawURLEncoding.EncodeToString(raw) == encoded
 	}
-	return idOK(s) || (strings.HasPrefix(s, "lead2/") && boundedID(s, maxDirectoryTarget))
+	if idOK(s) {
+		return true
+	}
+	if !boundedID(s, maxDirectoryTarget) {
+		return false
+	}
+	return framedDirectoryTarget(s)
+}
+
+// framedDirectoryTarget checks the complete canonical framing of a directory
+// ID. Replay validates these bytes independently of the desk writer.
+func framedDirectoryTarget(id string) bool {
+	rest, ok := strings.CutPrefix(id, "lead2/")
+	if !ok {
+		return false
+	}
+	for i := range 5 {
+		n, after, found := strings.Cut(rest, ":")
+		size, err := strconv.Atoi(n)
+		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
+			return false
+		}
+		field := after[:size]
+		if !utf8.ValidString(field) {
+			return false
+		}
+		if i == 3 {
+			generation, err := strconv.ParseUint(field, 10, 64)
+			if err != nil || strconv.FormatUint(generation, 10) != field {
+				return false
+			}
+		}
+		rest = after[size:]
+	}
+	return rest == ""
 }
 
 func boundedID(s string, limit int) bool {

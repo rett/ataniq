@@ -119,6 +119,19 @@ func (t *deskTransport) Close() error {
 	return nil
 }
 
+// Call retains the local reconciliation ID on a malformed response to a
+// submitted lead command. The broker propagates this error after terminal
+// restoration, when the pending-command display is already gone.
+func (d *DeskClient) Call(ctx context.Context, target, op string, params, result any) error {
+	err := d.ManagedClient.Call(ctx, target, op, params, result)
+	if errors.Is(err, ErrBadResponse) {
+		if cmd, ok := params.(LeadCommand); ok && (op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop) {
+			return unknownDeskOutcome(cmd.CommandID, err)
+		}
+	}
+	return err
+}
+
 // Hello reads the explicit v2 capabilities for this connection. These
 // control which operations the broker offers, so ambiguous keys fail closed.
 func (d *DeskClient) Hello(ctx context.Context) (ManagedHelloResult, error) {
