@@ -128,29 +128,13 @@ type StartGrant struct {
 // admission at the desk). A failure is a [leadlifecycle.RecheckFailure] with
 // the reason of the abandoned outcome.
 type StartRechecks struct {
-	before  func(context.Context) error
-	after   func(context.Context) error
-	recheck func(ctx context.Context, adm *deskcontrol.Admission) error
+	recheck func(ctx context.Context, adm *deskcontrol.Admission, beforeBind bool) error
 }
 
 // For returns recheck (a) and recheck (b) of the admission.
 func (r StartRechecks) For(adm *deskcontrol.Admission) (beforeBind, afterBind func(context.Context) error) {
-	check := func(ctx context.Context) error { return r.recheck(ctx, adm) }
-	return func(ctx context.Context) error {
-			if r.before != nil {
-				if err := r.before(ctx); err != nil {
-					return err
-				}
-			}
-			return check(ctx)
-		}, func(ctx context.Context) error {
-			if r.after != nil {
-				if err := r.after(ctx); err != nil {
-					return err
-				}
-			}
-			return check(ctx)
-		}
+	return func(ctx context.Context) error { return r.recheck(ctx, adm, true) },
+		func(ctx context.Context) error { return r.recheck(ctx, adm, false) }
 }
 
 // starterDesk is what the starter needs of the desk: the principal's state for
@@ -297,7 +281,7 @@ func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 // window-closed, launch-changed), launch-changed for the registry's, and none
 // for the dev request's.
 func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
-	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission) error {
+	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission, _ bool) error {
 		if s.startRefusal() != "" {
 			return leadlifecycle.RecheckFailure{}
 		}

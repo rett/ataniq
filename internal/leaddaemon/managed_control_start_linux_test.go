@@ -420,6 +420,44 @@ func init() {
 			t.Fatal("second start card was raised")
 		}
 	})
+	cgCase("StartDeadlineDuringFinalPlan", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		reading, resume := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		defer func() { release(); f.m.startWorkers.Wait() }()
+		reads := 0
+		f.beforePlan = func() {
+			reads++
+			if reads == 2 {
+				close(reading)
+				<-resume
+			}
+		}
+		reply := make(chan clientapi.Response, 1)
+		go func() { reply <- f.start(card, "deadline-in-plan") }()
+		select {
+		case <-reading:
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not enter the final plan read")
+		}
+		f.clock.Advance(startReceiptDeadline)
+		select {
+		case r := <-reply:
+			if !r.OK || !strings.Contains(string(r.Result), `"result":"uncertain"`) {
+				t.Fatalf("deadline receipt: %s", r.Result)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no receipt at deadline")
+		}
+		release()
+		f.m.startWorkers.Wait()
+		cmd, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "deadline-in-plan")
+		if !ok || cmd.State != controljournal.StateNotDone || len(f.home.calls) != 0 {
+			t.Fatalf("deadline passed during the final plan read: %d binds, journal %s", len(f.home.calls), cmd.State)
+		}
+	})
 	cgCase("StartReceiptDeadline", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()
