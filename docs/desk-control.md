@@ -170,8 +170,9 @@ a nonempty authority, project, role and binding with a positive generation.
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. An open seat-approved window carries `window_epoch`, its
-opening `window_request_id` and `expires_at`, the earlier of its idle and
-absolute deadlines. Approval and use must fall within both the elapsed
+opening `window_request_id` and `expires_at`. The daemon projects the
+remaining idle and absolute times onto the current wall clock and reports
+the earliest of those two times and the signed close. Approval and use must fall within both the elapsed
 absolute limit and the closing time signed on the card. The daemon checks
 the window again before recording a fresh admission and checks the old
 window before committing a renewal. A clock step in

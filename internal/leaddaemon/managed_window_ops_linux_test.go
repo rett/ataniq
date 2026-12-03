@@ -101,6 +101,28 @@ func (f *windowFixture) status() (clientapi.DeskWindowStatus, map[string]json.Ra
 	return s, fields
 }
 
+func TestDeskWindowExpiryAfterClockStep(t *testing.T) {
+	open := time.Now()
+	w := &deskcontrol.Window{AbsoluteDeadline: open.Add(8 * time.Hour)}
+	for _, tc := range []struct {
+		name                              string
+		elapsed, wall, idleLeft, wantLeft time.Duration
+	}{
+		{"forward to signed close", 5 * time.Minute, 8*time.Hour - time.Minute, 30 * time.Minute, time.Minute},
+		{"backward near elapsed limit", 8*time.Hour - time.Minute, 2 * time.Hour, 30 * time.Minute, time.Minute},
+		{"backward near idle limit", 10 * time.Minute, -time.Hour, 20 * time.Minute, 20 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			elapsedNow := open.Add(tc.elapsed)
+			wallNow := open.Round(0).Add(tc.wall)
+			w.IdleDeadline = elapsedNow.Add(tc.idleLeft)
+			if got := windowStatusExpiry(w, elapsedNow, wallNow); !got.Equal(wallNow.Add(tc.wantLeft)) {
+				t.Fatalf("expires_at %v, want %v", got, wallNow.Add(tc.wantLeft))
+			}
+		})
+	}
+}
+
 func init() {
 	cgCase("WindowExpiresDuringDirectoryRead", func(t *testing.T) {
 		for _, op := range []string{"stop", "renew"} {
