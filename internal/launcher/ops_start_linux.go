@@ -212,10 +212,22 @@ func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.
 	return spec, nil
 }
 
-// refusalOfStart makes the refusal of a manager that refused a start before it
-// ran anything.
+var errDispatchExpired = errors.New(string(activation.ReasonWaiverExpired))
+
+// submit rechecks the waiver after the durable send intent, at the last
+// point the launcher controls before submitting the unit to the manager.
+func (rc *reqCtx) submit(act *activation.Verified, spec leadunit.Spec) (leadunit.State, error) {
+	if rc.s.uses.deadlinePassed(act) {
+		return leadunit.State{}, errDispatchExpired
+	}
+	return rc.cfg.Units.Start(rc.ctx, spec)
+}
+
+// refusalOfStart makes the refusal of a start known not to have run.
 func refusalOfStart(err error) *Refusal {
 	switch {
+	case err == errDispatchExpired:
+		return refuse(brokerwire.CodeActivationInvalid, "%s", err)
 	case errors.Is(err, leadunit.ErrUnitExists):
 		return refuse(brokerwire.CodeNameUsed, "the manager has a unit of that name")
 	}
@@ -390,7 +402,7 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 		return nil, rc.abortStart(v, folders, master, slave, true, "the consumed record cannot be written"), nil
 	}
 	spec.Stdio = &leadunit.Stdio{Input: holderEnd}
-	state, startErr := s.cfg.Units.Start(rc.ctx, spec)
+	state, startErr := rc.submit(act, spec)
 	holderEnd.Close()
 	master.Close()
 
@@ -458,12 +470,14 @@ func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, maste
 func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
 	s := rc.s
 	outcome := outcomeOK
+	var cleanupErr error
 	switch {
 	case startErr == nil:
 	case errors.Is(startErr, leadunit.ErrReplyLost):
 		outcome = outcomeLost
 	default:
 		outcome = outcomeRefused
+		cleanupErr = s.cfg.GoFiles.Remove(name)
 	}
 	if err := s.store.appendRec(&resultRec{Name: name, Outcome: outcome}, true); err != nil {
 		if outcome == outcomeRefused {
@@ -475,7 +489,9 @@ func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.Sta
 	case outcomeLost:
 		return nil, refuse(brokerwire.CodeStartLost, "the reply of the start was lost")
 	case outcomeRefused:
-		s.cfg.GoFiles.Remove(name)
+		if cleanupErr != nil {
+			return nil, refuse(brokerwire.CodeUnavailable, "the go-file cannot be removed")
+		}
 		return nil, refusalOfStart(startErr)
 	}
 	if !state.Loaded {

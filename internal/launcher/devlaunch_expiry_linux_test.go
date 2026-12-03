@@ -54,6 +54,38 @@ func waitExpiryTick(t *testing.T, clock *leadunit.FakeClock) {
 }
 
 func TestDevExpiry(t *testing.T) {
+	t.Run("DeadlineAtDispatch", func(t *testing.T) {
+		for _, purpose := range []string{"holder", "workload"} {
+			t.Run(purpose, func(t *testing.T) {
+				clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
+				rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+				line, rec := testRecord(t, recOpts{})
+				name, start := rec.Unit.Name, rg.startHolder
+				if purpose == "workload" {
+					lead := rg.startLead(1, 'a')
+					name, start = lead.workload, rg.startWorkload
+				}
+				before := rg.starts()
+				// Policy reads the ptrace floor after accepting the activation.
+				rg.ptrace = func() ([]byte, error) {
+					clk.Advance(time.Second)
+					return []byte("2\n"), nil
+				}
+				ok, ref := start(line)
+				rg.refusedAt(ok, ref, brokerwire.CodeActivationInvalid, "waiver-expired")
+				if rg.starts() != before {
+					t.Fatal("manager received a start at the deadline")
+				}
+				n := rg.srv.store.st.names[name]
+				if n == nil || !n.sent || n.closed != stageRefused {
+					t.Fatalf("missing consumed refusal for %s: %+v", name, n)
+				}
+				if present, err := rg.srv.cfg.GoFiles.Present(name); err != nil || present {
+					t.Fatalf("go-file after refusal: present %v, error %v", present, err)
+				}
+			})
+		}
+	})
 	t.Run("LauncherStopsWhenDaemonDown", func(t *testing.T) {
 		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
 		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })

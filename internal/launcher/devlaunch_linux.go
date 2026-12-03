@@ -813,11 +813,15 @@ func (u *usesStore) check(rc *reqCtx, act *activation.Verified) *Refusal {
 	if u.nowSecond().Before(u.st.maxAt) {
 		return refuse(brokerwire.CodeActivationInvalid, "clock-back: the clock is before the last waiver-uses line")
 	}
-	end, err := parseUsesTime(act.Record.Waiver.NotAfter)
-	if err != nil || !u.now().Before(end) || u.st.expired[act.Digest] {
+	if u.deadlinePassed(act) {
 		return refuse(brokerwire.CodeActivationInvalid, "%s", activation.ReasonWaiverExpired)
 	}
 	return nil
+}
+
+func (u *usesStore) deadlinePassed(act *activation.Verified) bool {
+	end, err := parseUsesTime(act.Record.Waiver.NotAfter)
+	return err != nil || !u.now().Before(end) || u.st.expired[act.Digest]
 }
 
 // beforeStart is the record-before-start of start-holder: after step 6, so
