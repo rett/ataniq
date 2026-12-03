@@ -141,7 +141,8 @@ target, so a row awaiting its first launch cannot request one. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
-carries `request_id`, `short_code` and `expires_at`. Compare that code
+carries `request_id`, `short_code` and `expires_at`. The daemon projects
+the card's remaining lifetime onto the wall clock when it replies. Compare that code
 with the seat card before approving. Only a verified decision can open the
 requested window, and a start still needs its own card.
 
@@ -183,7 +184,8 @@ the window again before recording a fresh admission and checks the old
 window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
-row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
+row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
+the remaining lifetime of a pending window or start card in the same way. The ID is
 empty after the decision. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
 Root's break-glass window can allow a stop for at most 30 minutes. It

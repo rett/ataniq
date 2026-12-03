@@ -1,0 +1,1 @@
+- Window request replies and pending window or start card status report the remaining card lifetime against the current wall clock.

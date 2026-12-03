@@ -101,6 +101,19 @@ func (f *windowFixture) status() (clientapi.DeskWindowStatus, map[string]json.Ra
 	return s, fields
 }
 
+func TestPendingExpiryAfterClockStep(t *testing.T) {
+	asked := time.Now()
+	deadline := asked.Add(5 * time.Minute)
+	elapsedNow := asked.Add(2 * time.Minute)
+	for _, step := range []time.Duration{-time.Hour, time.Hour} {
+		wallNow := elapsedNow.Round(0).Add(step)
+		got := pendingExpiry(deadline, elapsedNow, wallNow)
+		if want := wallNow.Add(3 * time.Minute); !got.Equal(want) {
+			t.Errorf("wall step %v: pending expiry %v, want %v", step, got, want)
+		}
+	}
+}
+
 func TestDeskWindowExpiryAfterClockStep(t *testing.T) {
 	open := time.Now()
 	w := &deskcontrol.Window{AbsoluteDeadline: open.Add(8 * time.Hour)}
