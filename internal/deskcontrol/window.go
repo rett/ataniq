@@ -229,8 +229,8 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // process restarted since), the request expired, its connection is not the
 // live control connection, the principal is
 // locked, a target is gone or at another launch, or (for a renewal) the
-// window it was bound to is not the current one or holds a kept target at
-// another launch than the renewal names. Otherwise a denial drops the
+// window it was bound to is not the current one or no longer holds every
+// requested target at its named launch. Otherwise a denial drops the
 // request, and an approval opens the window, or replaces the open one with a
 // new window epoch and fresh deadlines, on the same connection; at a renewal
 // the sends queued under the old epoch become held (window-renewed).
@@ -313,7 +313,7 @@ func (d *Desk) decide(id RequestID, approve bool, evidence DecisionEvidence) (Ou
 		// A target the window holds stays at the launch the window holds it
 		// at; the directory alone is not enough.
 		for _, t := range r.targets {
-			if held := old.holds(t.Target); held != nil && held.Launch != t.Launch {
+			if held := old.holds(t.Target); held == nil || held.Launch != t.Launch {
 				return fail(VoidTarget)
 			}
 		}

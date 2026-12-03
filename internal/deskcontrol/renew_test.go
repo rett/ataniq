@@ -137,6 +137,28 @@ func init() {
 		}
 	})
 
+	n4("RenewCannotRestoreDroppedTarget", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"), ref("b", "L1"))
+		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The row is visible again at its old launch when the seat decides.
+		r.d.OwnershipChanged("a")
+		_, err = r.d.Decide(req.ID, true)
+		var v *VoidError
+		if !errors.As(err, &v) || v.Reason != VoidTarget {
+			t.Fatalf("decision on dropped target = %v", err)
+		}
+		st := r.d.State(deskP)
+		if st.Pending != nil || st.Window == nil || st.Window.Epoch != w.Epoch ||
+			len(st.Window.Targets) != 1 || st.Window.Targets[0] != ref("b", "L1") {
+			t.Fatalf("window after void renewal = %+v", st)
+		}
+	})
+
 	n4("RenewTargetRules", func(t *testing.T) {
 		r := newRig(t)
 		r.rows.set(deskP, "c", "L1")
