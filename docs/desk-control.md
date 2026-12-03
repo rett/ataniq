@@ -33,7 +33,11 @@ the desk selects that lead again and reads its window status, and while it
 holds a request it cannot read, `c` stays offered even after the card
 expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
-request until a status read shows the request ended.
+request until a status read shows the request ended. With a readable row and
+an unresolved request, the header says `request pending or unknown` after the
+card expires. This read can be on any
+launch of the requested target. If the opening is still present on a new
+launch of that target, the desk remembers the new launch.
 
 The desk derives what it shows and offers from its whole state in one place:
 the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
@@ -48,7 +52,8 @@ that its window has not opened (also after the card ran out, and on whichever
 lead is selected; once the window opened, a status the desk cannot read no
 longer pins it), or while the status shows a card pending, so a second
 request cannot withdraw the one the seat has not decided; `c` ends the request
-and frees the selection. While the daemon shows a start card pending, also
+and frees the selection. The footer shows `j/k select` when the keys can move
+the selection. While the daemon shows a start card pending, also
 after the desk's own card for it ran out, `s` offers no second start request.
 A start card that waits for the seat survives the absence of its row, unseen:
 when the row returns with the same window and launch, the desk checks the card
@@ -159,8 +164,16 @@ do not depend on the pane.
 
 Press `w` to request stop and start for the selected target at its current launch,
 including a fresh row awaiting its first launch. Compare the code in the fixed row with the code on the phone before
-approving there. Each request has its own code. When the daemon reports
-that this connection's request opened a window, the header shows its epoch.
+approving there. After raising either kind of card, the desk reads status again.
+It shows the code only when the selected target and launch report the same
+pending card ID and code within the card's lifetime.
+
+The daemon can report the connection's opening ID on every row. The desk shows
+the open header and offers window controls only on the requested target and
+launch, while the opening has a future deadline. When the deadline arrives,
+`s` and `x` cease to act, even between status reads. A lock also withholds
+`w`, both uses of `s`, and `x`. The view-tier brake keeps its own rules.
+An approved start card pins selection until it is used or forgotten.
 
 | Key | Action |
 | --- | --- |
@@ -285,7 +298,9 @@ in the directory row. An unknown count leaves both confirmations unavailable.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
 
 Send `window.close` or `desk.lock` with empty parameters on a row or on
-the directory target. Close withdraws a pending request and returns the
+the directory target. The broker checks the directory offer and sends both
+operations there. When you confirm a close, it reads again and cancels if the
+request or window has ended. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
 `journal` as `available` or `unavailable`, including when there was no

@@ -1,165 +1,278 @@
 package main
 
 import (
-	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/viewwire"
 )
 
-// offeredSets are the sets of operations the daemon can offer that matter to
-// the rules: all of them, none, each one alone and each one missing. Rules
-// that differ per operation then meet every operation both offered and not.
-func offeredSets() []deskOps {
-	all := deskOps{true, true, true, true, true, true, true, true}
-	sets := []deskOps{all, {}}
-	for i := range 8 {
-		for _, on := range []bool{true, false} {
-			set := deskOps{}
-			if !on {
-				set = all
-			}
-			f := []*bool{&set.View, &set.Request, &set.StartRequest, &set.Start, &set.Stop, &set.Brake, &set.Close, &set.Lock}
-			*f[i] = on
-			sets = append(sets, set)
-		}
-	}
-	return sets
-}
+// Each row describes the operator's keys from the desk guide, with all
+// capabilities offered. Upper-case S is the second use of s (approved start).
+// Cross each row with independent hello offers, lock, clock-independent
+// directory sizes and counts. Expectations do not call the fact mapper.
+func TestDeskViewTuples(t *testing.T) {
+	now := time.Unix(123456, 0)
+	later := now.Add(time.Minute)
+	a := clientapi.WindowTarget{Target: "a", Launch: "one"}
+	b := clientapi.WindowTarget{Target: "b", Launch: "two"}
+	rebound := clientapi.WindowTarget{Target: "a", Launch: "two"}
+	ops := []string{viewwire.OpViewOpen, clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStart, clientapi.OpLeadStop, clientapi.OpBrakeStop, clientapi.OpWindowClose, clientapi.OpDeskLock}
+	const letters = "vwsSxbcL"
+	status := clientapi.DeskWindowStatus{Target: a.Target, Launch: a.Launch}
+	empty := viewInput{Selected: a, Read: statusRead{status, readOK}, Now: now}
+	held := empty
+	held.RequestID, held.RequestRow = "window", a
+	pending := held
+	pending.Read.PendingID, pending.Read.ShortCode = "window", "K7Q-4MZ"
+	pending.Card = clientapi.DeskCard{ID: "window", Code: "K7Q-4MZ", Expires: later}
+	opened := held
+	opened.Opened = true
+	opened.Read.Epoch, opened.Read.OpenedRequest, opened.Read.ExpiresAt = 7, "window", &later
+	approved := opened
+	approved.StartID, approved.StartRow, approved.StartEpoch = "start", a, 7
+	start := approved
+	start.Card = clientapi.DeskCard{ID: "start", Code: "R2D-9XK", Expires: later}
+	start.Read.PendingID, start.Read.ShortCode = start.Card.ID, start.Card.Code
 
-// forEachView calls fn with every combination of the facts deriveView reads,
-// among them values it does not know, and returns how many it made.
-func forEachView(fn func(viewInput)) int {
-	var n int
-	bools := []bool{false, true}
-	for _, waiting := range bools {
-		for _, locked := range bools {
-			for rows := range 3 {
-				for _, present := range bools {
-					for _, launch := range bools {
-						for _, staleFirst := range bools {
-							for _, status := range []statusFact{statusUnreadable, statusNone, statusPending, statusOpen, statusOpenPending, statusForeign, statusDenied, 7, 200} {
-								for _, request := range []requestFact{requestHeldAway, requestHeldHere, requestNone, 9} {
-									for _, opened := range bools {
-										for _, card := range []cardFact{cardExpired, cardLive, cardNone, 9} {
-											for _, start := range bools {
-												for _, epoch := range []uint64{0, 7} {
-													for _, count := range []int{-1, 0, 2} {
-														for _, offered := range offeredSets() {
-															n++
-															fn(viewInput{waiting, locked, rows, present, launch, staleFirst, status, request, opened, card, start, epoch, count, offered})
-														}
-													}
-												}
-											}
+	type example struct {
+		name           string
+		in             viewInput
+		keys           string
+		header         headerKind
+		code, navigate bool
+	}
+	cases := []example{
+		{"empty", empty, "vwbL", headerNone, false, true},
+		{"waiting for read", held, "vbcL", headerUnresolved, false, false},
+		{"seat deciding", pending, "vbcL", headerPending, true, false},
+		{"window open", opened, "vsxbcL", headerOpen, false, true},
+		{"start approved", approved, "vSxbcL", headerOpen, false, false},
+		{"start pending", start, "vxbcL", headerOpen, true, false},
+	}
+	add := func(name string, in viewInput, keys string, h headerKind, code, nav bool) {
+		cases = append(cases, example{name, in, keys, h, code, nav})
+	}
+	expired := pending
+	expired.Now = later
+	add("expired pending card", expired, "vbcL", headerUnresolved, false, false)
+	away := expired
+	away.Selected = b
+	away.Read = statusRead{clientapi.DeskWindowStatus{Target: b.Target, Launch: b.Launch}, readOK}
+	add("expired card on A while B reports empty", away, "vbcL", headerUnresolved, false, false)
+	away.Now = now
+	away.Read.PendingID = "different"
+	away.Read.ShortCode = pending.Card.Code
+	add("live card on A while B has a different pending ID", away, "vbcL", headerUnresolved, false, false)
+	away.Read.PendingID = "window"
+	add("matching card ID on another row", away, "vbcL", headerUnresolved, false, false)
+	mismatch := pending
+	mismatch.Read.PendingID = "different"
+	add("wrong pending ID", mismatch, "vbcL", headerUnresolved, false, false)
+	mismatch = pending
+	mismatch.Read.ShortCode = "R2D-9XK"
+	add("wrong comparison code", mismatch, "vbcL", headerUnresolved, false, false)
+	mismatch = pending
+	mismatch.Read.PendingExpiresAt = &now
+	add("pending deadline", mismatch, "vbcL", headerUnresolved, false, false)
+	for _, row := range []clientapi.WindowTarget{b, rebound} {
+		foreign := opened
+		foreign.Selected = row
+		foreign.Read.Target, foreign.Read.Launch = row.Target, row.Launch
+		add("opening outside request "+row.Target+row.Launch, foreign, "vbcL", headerForeign, false, true)
+		stale := opened
+		stale.Selected = row
+		add("read for another row "+row.Target+row.Launch, stale, "vcL", headerUnavailable, false, true)
+		wrong := approved
+		wrong.StartRow = row
+		add("start card on another row "+row.Target+row.Launch, wrong, "vxbcL", headerOpen, false, false)
+	}
+	wrong := approved
+	wrong.StartEpoch++
+	add("start card from superseded epoch", wrong, "vxbcL", headerOpen, false, false)
+	wrong = approved
+	wrong.Read.PendingID = "other"
+	add("second card pending", wrong, "vxbcL", headerOpen, false, false)
+	foreign := opened
+	foreign.Read.OpenedRequest = "other"
+	add("foreign opening", foreign, "vbcL", headerForeign, false, true)
+	for _, deadline := range []*time.Time{nil, &now} {
+		expired := opened
+		expired.Read.ExpiresAt = deadline
+		add("no live deadline", expired, "vbcL", headerForeign, false, true)
+	}
+	stale := empty
+	stale.Selected.Launch = ""
+	stale.Read.Launch = ""
+	add("first launch", stale, "wL", headerNone, false, true)
+	stale.StaleFirst = true
+	add("stale first launch", stale, "L", headerNone, false, true)
+	for _, outcome := range []readOutcome{notRead, readRefused, 99} {
+		unread := pending
+		unread.Read.Outcome = outcome
+		add("no authoritative status", unread, "vcL", headerUnavailable, false, false)
+	}
+	gone := held
+	gone.Selected = clientapi.WindowTarget{}
+	add("vanished request target", gone, "cL", headerUnavailable, false, false)
+	broken := opened
+	broken.Read.Outcome = notOffered
+	add("break-glass", broken, "vbcL", headerUnavailable, false, true)
+
+	// All, none, each operation alone, and each omitted on the row.
+	masks := []int{255, 0}
+	for i := range ops {
+		masks = append(masks, 1<<i, 255^(1<<i))
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			check := func(in viewInput, count int) {
+				t.Helper()
+				got := deriveView(in)
+				header, code := c.header, c.code
+				if in.Waiting {
+					header = headerWaiting
+				}
+				if in.Locked {
+					header, code = headerLocked, false
+				}
+				if got.Header != header || got.Code != code || got.Select != (in.Rows >= 2 && c.navigate) || (got.Epoch != 0) != (header == headerOpen) || (header == headerOpen && got.Epoch != 7) {
+					t.Fatalf("presentation %+v for %+v", got, in)
+				}
+				for i, op := range ops {
+					key := letters[i]
+					offer := slices.Contains(in.RowOps, op)
+					if key == 'c' || key == 'L' {
+						offer = slices.Contains(in.DirectoryOps, op)
+					}
+					want := offer && strings.IndexByte(c.keys, key) >= 0
+					if in.Locked && strings.IndexByte("wsSxL", key) >= 0 {
+						want = false
+					}
+					if count < 0 && (key == 'x' || key == 'b') {
+						want = false
+					}
+					if got.Ops.has(op) != want {
+						t.Fatalf("%s offered = %t, want %t for %+v", op, got.Ops.has(op), want, in)
+					}
+				}
+			}
+			for _, locked := range []bool{false, true} {
+				for _, waiting := range []bool{false, true} {
+					for _, rows := range []int{0, 1, 2, 3} {
+						for _, count := range []int{-1, 0, 1, 2, 16} {
+							for _, mask := range masks {
+								for dir := range 4 {
+									in := c.in
+									in.Locked, in.Waiting, in.Rows = locked, waiting, rows
+									if count >= 0 {
+										in.DirectoryCount, in.Read.Coordinators = &count, &count
+									}
+									if in.Read.Outcome != notOffered {
+										in.RowOps = []string{clientapi.OpWindowStatus}
+									}
+									if dir&1 != 0 {
+										in.DirectoryOps = append(in.DirectoryOps, clientapi.OpWindowClose)
+									}
+									if dir&2 != 0 {
+										in.DirectoryOps = append(in.DirectoryOps, clientapi.OpDeskLock)
+									}
+									for i, op := range ops {
+										if mask&(1<<i) != 0 {
+											in.RowOps = append(in.RowOps, op)
 										}
 									}
+
+									check(in, count)
 								}
 							}
 						}
 					}
 				}
 			}
-		}
+		})
 	}
-	return n
+	if got := deriveView(viewInput{}); got != (deskView{}) {
+		t.Fatalf("empty view = %+v", got)
+	}
 }
 
-// TestDeskViewTuples enumerates the whole state of the desk screen and checks
-// what the one function that derives its view lets through. Every rule the
-// screen, the keys and the selection follow is one of the invariants below;
-// a state found wrong later is a missing invariant, not another predicate.
-func TestDeskViewTuples(t *testing.T) {
-	failures := map[string]int{}
-	example := map[string]string{}
-	violate := func(rule string, in viewInput, v deskView) {
-		if failures[rule]++; failures[rule] == 1 {
-			example[rule] = fmt.Sprintf("%+v -> %+v", in, v)
-		}
-	}
-	ran := forEachView(func(in viewInput) {
+// Cross the ownership evidence independently as well: granting an operation
+// or painting a code implies the corresponding evidence, even for tuples a
+// well-behaved peer and worker would never produce together.
+func TestDeskViewEvidenceTuples(t *testing.T) {
+	now := time.Unix(123456, 0)
+	later := now.Add(time.Minute)
+	a := clientapi.WindowTarget{Target: "a", Launch: "1"}
+	rows := []clientapi.WindowTarget{a, {Target: "a", Launch: "2"}, {Target: "b", Launch: "1"}, {}}
+	ops := []string{clientapi.OpWindowStatus, clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStart, clientapi.OpLeadStop, clientapi.OpBrakeStop}
+	count := 1
+	check := func(in viewInput) {
+		t.Helper()
 		v := deriveView(in)
-		known := in.Status <= statusDenied
-		readable := known && in.Status != statusUnreadable && in.RowPresent
-		pending := readable && (in.Status == statusPending || in.Status == statusOpenPending)
-		ours := readable && in.Epoch != 0 && (in.Status == statusOpen || in.Status == statusOpenPending)
-		held := in.Request != requestNone
-		check := func(rule string, ok bool) {
-			if !ok {
-				violate(rule, in, v)
+		if v.Code || v.Ops.Start || v.Ops.Stop || v.Ops.StartRequest || v.Ops.Request {
+			if in.Locked || in.Selected.Target == "" || in.Read.Target != in.Selected.Target || in.Read.Launch != in.Selected.Launch || in.Read.Outcome != readOK || !slices.Contains(in.RowOps, clientapi.OpWindowStatus) {
+				t.Fatalf("trusted unrelated, unreadable or locked status: %+v -> %+v", in, v)
 			}
 		}
-		o, off := v.Ops, in.Offered
-
-		// The daemon's offer bounds the keys.
-		check("an operation is offered that the daemon does not offer",
-			(!o.View || off.View) && (!o.Request || off.Request) && (!o.StartRequest || off.StartRequest) && (!o.Start || off.Start) &&
-				(!o.Stop || off.Stop) && (!o.Brake || off.Brake) && (!o.Close || off.Close) && (!o.Lock || off.Lock))
-
-		// No comparison code unless a live card is pending in a status that
-		// could be read: never from a denied, unreadable or unknown one.
-		check("a comparison code is shown outside a readable pending status with a live card",
-			!v.Code || (pending && in.Card == cardLive && !in.Locked))
-		check("a comparison code is shown from a denied, unreadable or unknown status",
-			!v.Code || (in.Status != statusDenied && readable))
-		check("a pending status with a live card in an unlocked desk shows no code",
-			!(pending && in.Card == cardLive && !in.Locked) || v.Code)
-
-		// w: never while a request is held or pending, or the status is
-		// unknown; exactly when nothing is held, pending or open.
-		check("w is offered while a request is held, pending or open, or its status is unknown",
-			!o.Request || (in.Status == statusNone && readable && !held && in.Card == cardNone && in.Epoch == 0))
-		check("w is withheld although nothing is held, pending or open",
-			o.Request == (off.Request && in.Status == statusNone && readable && !held && in.Card == cardNone && in.Epoch == 0 && !in.StaleFirst && !in.Locked))
-
-		// c: exactly when a request or a window may exist.
-		check("c does not follow whether a request or window may exist",
-			o.Close == (off.Close && (held || in.Epoch != 0)))
-
-		// j and k never lose what the desk holds.
-		check("the selection moves while the desk holds a card or a start card",
-			!v.Select || (in.Card == cardNone && !in.StartCard))
-		check("the selection moves while a request is held that no open window answers",
-			!v.Select || !held || ours || in.Opened)
-		check("the selection moves while a card is pending",
-			!v.Select || !pending)
-		check("the selection moves with fewer than two rows",
-			!v.Select || in.Rows >= 2)
-		check("the selection is pinned although nothing is held",
-			v.Select == (in.Rows >= 2 && in.Card == cardNone && !in.StartCard && (!held || ours || in.Opened) && !pending))
-
-		// A status the desk cannot read offers nothing that opens or starts.
-		if !readable {
-			check("an unreadable status offers a window or lead command that opens or starts",
-				!o.Request && !o.StartRequest && !o.Start && !o.Stop && !v.Code)
-			check("an unreadable status shows a window state",
-				v.Header == headerLocked && in.Locked || v.Header == headerWaiting && in.Waiting && !in.Locked || v.Header == headerUnavailable && !in.Locked && !in.Waiting)
+		if v.Code && (in.Selected != a || in.Card.ID == "" || in.Card.ID != in.Read.PendingID || !in.Card.Expires.After(now) || (in.Card.ID != in.RequestID && in.Card.ID != in.StartID)) {
+			t.Fatalf("displayed an unconfirmed card: %+v", in)
 		}
-		check("a start request, a start or a stop is offered outside the desk's open window",
-			(!o.StartRequest && !o.Start && !o.Stop) || ours)
-		check("a start request is offered with a card or start card held, or a card pending",
-			!o.StartRequest || (in.Card == cardNone && !in.StartCard && !pending))
-		check("a start is offered without an approved start card or with a card pending",
-			!o.Start || (in.StartCard && in.Card == cardNone))
-		check("a stop, a brake-stop or a view is offered without what names a launch or a count",
-			(!o.Stop || (in.Count >= 0 && in.HasLaunch)) && (!o.Brake || (in.Count >= 0 && in.HasLaunch)) && (!o.View || in.HasLaunch))
-		check("a locked desk offers its lock",
-			!(o.Lock && in.Locked))
-
-		// The header.
-		check("the header is not the lock's while locked", !in.Locked || v.Header == headerLocked)
-		check("the header is not the waiting one while waiting", in.Locked || !in.Waiting || v.Header == headerWaiting)
-		check("an open header without the desk's own open window", v.Header != headerOpen || (ours && v.Epoch == in.Epoch))
-		check("a pending header without a pending status and a live card", v.Header != headerPending || (pending && in.Card == cardLive))
-		check("an epoch shown outside the open header", v.Header == headerOpen || v.Epoch == 0)
-	})
-	if ran != 5971968 {
-		t.Fatalf("enumerated %d states, want 5971968", ran)
+		if v.Ops.Start || v.Ops.Stop || v.Ops.StartRequest {
+			if in.Selected != a || in.RequestID == "" || in.RequestID != in.Read.OpenedRequest || in.Read.Epoch == 0 || !in.Read.ExpiresAt.After(now) {
+				t.Fatalf("window command outside the grant: %+v", in)
+			}
+		}
+		if v.Ops.Start && (in.Read.PendingID != "" || in.Card.ID != "" || in.StartID == "") {
+			t.Fatalf("start without a settled card: %+v", in)
+		}
+		if v.Ops.Request && (in.RequestID != "" || in.Card.ID != "" || in.Read.PendingID != "" || in.Read.Epoch != 0 || in.Read.OpenedRequest != "") {
+			t.Fatalf("second request offered: %+v", in)
+		}
 	}
-	for rule, n := range failures {
-		t.Errorf("%s: %d states, e.g. %s", rule, n, example[rule])
-	}
-
-	// Fail closed: nothing known offers nothing.
-	if v := deriveView(viewInput{}); v != (deskView{}) {
-		t.Errorf("the zero state derived %+v", v)
+	for _, selected := range rows {
+		for _, readRow := range rows {
+			for _, outcome := range []readOutcome{notRead, readRefused, notOffered, readOK, 255} {
+				for _, opening := range []string{"", "window", "foreign"} {
+					for _, pending := range []string{"", "window", "start", "foreign"} {
+						for _, card := range []string{"", "window", "start", "foreign"} {
+							for bits := range 256 {
+								st := clientapi.DeskWindowStatus{
+									Target: readRow.Target, Launch: readRow.Launch, OpenedRequest: opening,
+									PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
+								}
+								in := viewInput{
+									Selected: selected, RequestRow: a, StartRow: a, StartEpoch: 7, Rows: 2, RowOps: ops,
+									Read: statusRead{st, outcome}, Now: now, Locked: bits&1 != 0, Opened: bits&2 != 0,
+								}
+								if bits&4 != 0 {
+									in.RequestID = "window"
+								}
+								if bits&8 != 0 {
+									in.StartID = "start"
+								}
+								if bits&16 != 0 {
+									in.Read.Epoch = 7
+								}
+								if bits&32 != 0 {
+									in.Read.ExpiresAt = &now
+								}
+								in.Card = clientapi.DeskCard{ID: card, Code: "K7Q-4MZ", Expires: now}
+								if bits&64 != 0 {
+									in.Card.Expires = later
+								}
+								if bits&128 != 0 {
+									in.RowOps = ops[1:]
+								}
+								check(in)
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 }

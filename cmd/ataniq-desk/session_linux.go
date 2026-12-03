@@ -169,6 +169,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   control window unavailable"
 	case headerPending:
 		header += "   seat decision pending"
+	case headerUnresolved:
+		header += "   request pending or unknown"
 	case headerNone:
 		header += "   no active control window"
 	default:
@@ -215,7 +217,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	out = deskgrid.Text(out, rows-2, 1, cols, info)
 	line := s.confirm.Line()
-	help := "j/k select   q quit"
+	help := "q quit"
+	if v.Select {
+		help = "j/k select   " + help
+	}
 	if line != "" {
 		if s.fits(rows, cols) {
 			help = "y confirm   any other key cancels"

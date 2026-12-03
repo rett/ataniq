@@ -46,6 +46,7 @@ type controlFixture struct {
 	refuseLists      int
 	refuseOp         string
 	directoryVersion int
+	directoryOps     []string // overrides the directory offer when set
 	requests         []clientapi.Request
 	epoch            uint64
 	pending          string
@@ -69,16 +70,18 @@ type controlFixture struct {
 	badStatus bool
 	// lateExpiry makes window.status report the pending card as already
 	// expired, as when the daemon has not yet swept it.
-	lateExpiry bool
+	lateExpiry     bool
+	windowLifetime time.Duration
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
-	// othersOffer makes hello offer every other row the operations of the
-	// first (it offers them nothing otherwise).
-	othersOffer bool
+	// Extra leads have independent offers and status. By default a row
+	// reports the connection opening just as the daemon does.
+	otherOps    []string
+	otherClosed bool
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
-	f := &controlFixture{t: t, count: 2}
+	f := &controlFixture{t: t, count: 2, windowLifetime: time.Minute}
 	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
 	f.row.Target = f.row.DirectoryTarget.ID()
 	return f
@@ -226,11 +229,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
 		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
+		if f.directoryOps != nil {
+			caps[dir] = f.directoryOps
+		}
 		for _, o := range f.others {
-			caps[o.Target] = []string{} // listed, nothing offered
-			if f.othersOffer {
-				caps[o.Target] = slices.Clone(ops)
-			}
+			caps[o.Target] = append([]string{}, f.otherOps...)
 		}
 		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: caps}
 	case "directory.list":
@@ -264,11 +267,18 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if row.Launch != nil {
 			launch = row.Launch.ID()
 		}
+		epoch := f.epoch
 		pending := f.pending
 		if row.Target != f.row.Target {
 			pending = ""
+			if f.otherClosed {
+				epoch, opened = 0, ""
+			}
 		}
-		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
+		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
+		if epoch != 0 {
+			status["expires_at"] = time.Now().Add(f.windowLifetime)
+		}
 		if pending != "" {
 			code := "K7Q-4MZ"
 			if f.pending == startID {
@@ -829,7 +839,7 @@ func TestDeskRefreshPendingExpiry(t *testing.T) {
 	for _, tc := range []struct{ id, code string }{
 		{windowID, "K7Q-4MZ"}, {startID, "K7Q-4MZ"}, {windowID, "R2D-9XK"},
 	} {
-		s := deskState{rows: []clientapi.DirectoryRow{f.row}, card: clientapi.DeskCard{
+		s := deskState{rows: []clientapi.DirectoryRow{f.row}, requestID: windowID, requestTarget: f.row.Target, requestLaunch: f.row.Launch.ID(), card: clientapi.DeskCard{
 			ID: tc.id, Code: tc.code, Expires: time.Now().Add(-time.Minute),
 		}}
 		if err := s.refresh(t.Context(), c); err != nil {
