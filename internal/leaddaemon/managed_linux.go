@@ -51,10 +51,9 @@ import (
 //
 // What it serves. The daemon socket in the runtime folder answers hello and
 // status and nothing else: no extension, no owner and no control operation.
-// The desk socket (inherited, never made) serves the directory and view.open,
-// with the view relay; no control operation, which managed-control-ops adds.
-// The root admin socket (inherited, never made) serves the admin service, and
-// in a dev build its dev request. The seat gate serves the gate's pairing and
+// The inherited desk socket serves the directory, view relay and lead controls.
+// The root admin socket (inherited, never made) serves the admin service.
+// The seat gate serves the gate's pairing and
 // login and the control cards. A listener that cannot be taken is off, logged,
 // and the daemon serves without it.
 //
@@ -183,6 +182,8 @@ type ManagedConfig struct {
 	// at recheck (a) and (b): the dev build's, nil in the release path, where
 	// the root desk's recheck fails.
 	RootRecheck func(ctx context.Context, g StartGrant) error
+	// DeskRecheck verifies the current dev host, waiver, phase and scope.
+	DeskRecheck func(context.Context, StartGrant) error
 
 	// The test seams: a trace of the composition's steps, the composed
 	// daemon and the shutdown's steps.
@@ -261,14 +262,15 @@ type managedDaemon struct {
 	// banner is the daemon's own copy of the dev launch banner.
 	banner *clientapi.DevLaunch
 
-	reg     *leadregistry.Registry
-	home    *homeclient.Client
-	launch  *client.Client
-	ctl     *leadlifecycle.Controller
-	judge   *restartJudge
-	notices *managedNotices
-	starter *ManagedStarter
-	late    *lateConsumed
+	reg          *leadregistry.Registry
+	home         *homeclient.Client
+	launch       *client.Client
+	ctl          *leadlifecycle.Controller
+	judge        *restartJudge
+	notices      *managedNotices
+	starter      *ManagedStarter
+	startWorkers sync.WaitGroup
+	late         *lateConsumed
 	// drive is the managed start's drive, nil without an InstanceRun.
 	drive *managedDrive
 
@@ -357,6 +359,8 @@ func (m *managedDaemon) checkConfig() error {
 		return fail(StepConfig, "a managed daemon builds no systemd user manager (N6 S6): NewManager must be nil")
 	case m.ServeHook != nil:
 		return fail(StepConfig, "a managed daemon takes no serve hook: its socket answers hello and status only")
+	case len(m.Server.Extra) != 0:
+		return fail(StepConfig, "the managed daemon socket accepts no extensions")
 	case c.Instance.Authority == "" || c.Instance.Incarnation == "":
 		return fail(StepConfig, "no instance")
 	case len(c.Pins.Key) == 0 || c.Pins.LedgerID == "" || c.Pins.LaunchLogID == "":
@@ -786,19 +790,18 @@ func (m *managedDaemon) reconcile(ctx context.Context) (bool, error) {
 
 // stopLaunch is the controller's managed stop of an exact launch, the record
 // taken from the home client's verified view: no home call, no live read and
-// no admission (N1 2.4). No desk operation calls it in this build;
-// managed-control-ops does.
-func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, error) {
+// no admission (N1 2.4).
+func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, bool, error) {
 	v, err := m.home.StopRecord(key, role.String(), id)
 	if err != nil {
-		return leadregistry.Entry{}, err
+		return leadregistry.Entry{}, false, err
 	}
-	e, err := m.ctl.StopLaunch(ctx, role, id)
+	e, changed, err := m.ctl.StopLaunchEffect(ctx, role, id)
 	if m.drive != nil && m.launchClosed(role, id) {
 		// A stopped launch keeps no secret (N7 5.1).
 		m.drive.secrets.forget(v.HolderUnit)
 	}
-	return e, err
+	return e, changed, err
 }
 
 // launchClosed says whether both dispatch entries of the launch are closed.
@@ -893,7 +896,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 				return clientapi.ListenDesk(h, mo, o)
 			}
 		}
-		srv, err := take(ViewOpen{Tokens: desk}.Wrap(m.dir),
+		srv, err := take(&deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner)},
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
@@ -1373,6 +1376,7 @@ func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel conte
 
 // closeStores closes the seat's key list and the control journal.
 func (m *managedDaemon) closeStores() {
+	m.startWorkers.Wait()
 	if m.keys != nil {
 		m.keys.Close()
 	}

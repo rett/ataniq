@@ -1,5 +1,3 @@
-//go:build linux && !ataniq_devlaunch
-
 package leaddaemon
 
 import (

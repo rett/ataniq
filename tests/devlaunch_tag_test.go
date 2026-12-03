@@ -115,7 +115,6 @@ var devLaunchTaggedFiles = []string{
 	"internal/activation/profile_devlaunch.go",
 	"internal/launcher/devlaunch_linux.go",
 	"internal/leadholder/sandboxstart/devlaunch_linux.go",
-	"internal/leaddaemon/devlaunch_request_linux.go",
 	"internal/leaddaemon/devlaunch_expiry_linux.go",
 	"internal/leaddaemon/devlaunch_pk4_linux.go",
 	"cmd/ataniqd/devlaunch_linux.go",

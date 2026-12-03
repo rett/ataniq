@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -614,15 +615,16 @@ func (c *mrSleeper) next(t *testing.T) time.Duration {
 // session, a snapshot whose launch log head is the registry's own, the
 // activation it is given, no record to look up, and no bind.
 type mrHomeGate struct {
-	t    *testing.T
-	r    *mrRig
-	srv  *homegate.Server
-	ctx  context.Context
-	mu   sync.Mutex
-	down bool
-	act  homegate.Activation
-	dial chan struct{}
-	n    int
+	snapshots atomic.Int64
+	t         *testing.T
+	r         *mrRig
+	srv       *homegate.Server
+	ctx       context.Context
+	mu        sync.Mutex
+	down      bool
+	act       homegate.Activation
+	dial      chan struct{}
+	n         int
 	// rows are the ledger rows of the snapshot.
 	rows []homegate.SnapshotRow
 	// lines are the records lookup-launch serves, from sequence 1.
@@ -714,6 +716,7 @@ func (h *mrHomeGate) Ready(context.Context, homegate.Session) (homegate.ReadyBod
 }
 
 func (h *mrHomeGate) Snapshot(_ context.Context, _ homegate.Session, req homegate.SnapshotRequest) (homegate.SnapshotBody, error) {
+	h.snapshots.Add(1)
 	h.mu.Lock()
 	act, rows := h.act, h.rows
 	h.mu.Unlock()

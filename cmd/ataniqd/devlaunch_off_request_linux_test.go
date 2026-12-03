@@ -1,5 +1,3 @@
-//go:build linux && !ataniq_devlaunch
-
 package main
 
 import (
@@ -37,7 +35,7 @@ func TestDevRequestCmdOff(t *testing.T) {
 				w := admSetup(t)
 				w.euid = euid
 				code, out, errText := run(t, w, args...)
-				if code != 2 || out != "" || errText != "ataniqd devlaunch: a command of the dev launch build only\n" {
+				if code != 2 || out != "" || !strings.HasPrefix(errText, "usage: ataniqd run") {
 					t.Errorf("%q as %d: exit %d, stdout %q, stderr %q", args, euid, code, out, errText)
 				}
 			}
@@ -47,9 +45,7 @@ func TestDevRequestCmdOff(t *testing.T) {
 		if code, _, errText := run(t, w, "devlaunches"); code != 2 || !strings.HasPrefix(errText, "usage: ataniqd run") {
 			t.Fatalf("another word: exit %d, %q", code, errText)
 		}
-		if got := devAdminExplain("waiver-expired"); got != "" {
-			t.Fatalf("an explanation in a build without the tag: %q", got)
-		}
+
 	})
 
 	t.Run("ReadsNothing", func(t *testing.T) {

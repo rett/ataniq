@@ -25,13 +25,11 @@ import (
 var (
 	// managedDaemonSocketOps: hello and status, nothing else.
 	managedDaemonSocketOps = []string{"hello", "status"}
-	// managedDeskOps: the directory and view.open; no control operation.
-	managedDeskOps = []string{clientapi.OpDirectoryList, viewwire.OpViewOpen}
+	// The view-tier operations on an unlocked control connection.
+	managedDeskOps = []string{clientapi.OpDirectoryList, viewwire.OpViewOpen, clientapi.OpBrakeStop}
 	// managedAdminOps: the admin service of the release build.
 	managedAdminOps = []string{"break-glass.list", "break-glass.open", "pair.code", "pair.status", "pair.confirm",
 		"pair.reject", "desk.unlock", "desk.brake-off"}
-	// managedAdminDevOps: what a dev launch build adds to the admin socket.
-	managedAdminDevOps = []string{"devlaunch.request-start"}
 	// managedGateOps: the gate's pairing and login, and the control cards.
 	managedGateOps = []string{ownerwire.OpSeatPair, ownerwire.OpSeatLoginChallenge, ownerwire.OpSeatLogin, ownerwire.OpSeatControl}
 )
@@ -43,16 +41,6 @@ var managedForbiddenOps = []string{ownerwire.OpList, ownerwire.OpShow, ownerwire
 	ownerwire.OpPairStart, ownerwire.OpPairStatus, ownerwire.OpPairConfirm, ownerwire.OpPairReject, ownerwire.OpKeys,
 	ownerwire.OpKeyRevoke, ownerwire.OpKeysOff, ownerwire.OpSeatChallenge, ownerwire.OpSeatDecide, ownerwire.OpSeatWait,
 	ownerwire.OpSeatGenesis, ownerwire.OpSeatChat}
-
-// adminOpsOfBuild is the written admin list of this build: the release's, and
-// the dev request in a dev launch build, as the layout's mode says.
-func adminOpsOfBuild() []string {
-	ops := slices.Clone(managedAdminOps)
-	if hostlayout.Mode == "devlaunch" {
-		ops = append(ops, managedAdminDevOps...)
-	}
-	return ops
-}
 
 func sorted(s []string) []string {
 	s = slices.Clone(s)
@@ -145,12 +133,10 @@ func TestOwnerChannelTagManagedListeners(t *testing.T) {
 		for _, op := range AdminOps() {
 			listed = append(listed, string(op))
 		}
-		for _, op := range managedAdminDevOps {
-			if _, ok := AdminOpKind(AdminOp(op)); ok {
-				listed = append(listed, op)
-			}
+		if _, ok := AdminOpKind("devlaunch.request-start"); ok {
+			t.Fatal("the admin socket still accepts a root start request")
 		}
-		if want := adminOpsOfBuild(); !slices.Equal(sorted(listed), sorted(want)) {
+		if want := managedAdminOps; !slices.Equal(sorted(listed), sorted(want)) {
 			t.Fatalf("the admin socket's kinds are %v, want %v (layout %s)", listed, want, hostlayout.Mode)
 		}
 		r := newMRRig(t)
@@ -173,11 +159,7 @@ func TestOwnerChannelTagManagedListeners(t *testing.T) {
 		if w := word(adRaw(t, m.admin, adFrame(0x7e, `{}`))); w != AdminUnknownOp {
 			t.Fatalf("an unlisted kind: %s", w)
 		}
-		if kind, ok := AdminOpKind("devlaunch.request-start"); ok {
-			if w := word(adRaw(t, m.admin, adFrame(kind, `{"project":"alpha","role":"lead"}`))); w != AdminUnknownOp {
-				t.Fatalf("the dev request with nothing attached: %s", w)
-			}
-		}
+
 	})
 
 	t.Run("Gate", func(t *testing.T) {
@@ -216,7 +198,7 @@ func TestOwnerChannelTagManagedListeners(t *testing.T) {
 
 	t.Run("NoOwnerOrQargiOperation", func(t *testing.T) {
 		lists := map[string][]string{"daemon socket": managedDaemonSocketOps, "desk": managedDeskOps,
-			"admin": append(slices.Clone(managedAdminOps), managedAdminDevOps...), "gate": managedGateOps}
+			"admin": managedAdminOps, "gate": managedGateOps}
 		for name, ops := range lists {
 			for _, op := range ops {
 				if strings.HasPrefix(op, "owner.") || slices.Contains(managedForbiddenOps, op) {

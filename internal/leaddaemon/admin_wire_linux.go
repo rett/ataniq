@@ -18,9 +18,7 @@ import (
 // gate's frame codec (package frame) with kinds of its own, the bodies of the
 // eight operations, the closed set of refusal words, and the one client,
 // [AdminCall]. A connection carries the daemon's hello, one request and one
-// reply, and ends. No operation starts a lead. A dev launch build has one more
-// request, whose kind and words devlaunch_request_linux.go gives (see
-// devAdminKind and devAdminWord).
+// reply, and ends. No operation starts a lead.
 
 // AdminProtocol is the protocol word of the daemon's hello.
 const AdminProtocol = "ataniq.admin/1"
@@ -74,15 +72,14 @@ func AdminOps() []AdminOp {
 	return out
 }
 
-// AdminOpKind returns the frame kind of an operation's request: one of the
-// eight, or, in a dev launch build only, the dev request's.
+// AdminOpKind returns the frame kind of one of the eight root operations.
 func AdminOpKind(op AdminOp) (byte, bool) {
 	for _, k := range adminKinds {
 		if k.op == op {
 			return k.kind, true
 		}
 	}
-	return devAdminKind(op)
+	return 0, false
 }
 
 func adminOpOfKind(kind byte) (AdminOp, bool) {
@@ -340,7 +337,7 @@ func AdminCall(ctx context.Context, conn net.Conn, op AdminOp, params, result an
 		return nil
 	case AdminKindRefused:
 		var r adminRefusal
-		if err := frame.Unmarshal(f.Body, &r, adminBodyMax); err != nil || !(slices.Contains(AdminWords(), r.Code) || devAdminWord(op, r.Code)) {
+		if err := frame.Unmarshal(f.Body, &r, adminBodyMax); err != nil || !slices.Contains(AdminWords(), r.Code) {
 			return fmt.Errorf("%w: the refusal is not one of the words", ErrAdminProtocol)
 		}
 		return &AdminRefusedError{Word: r.Code}

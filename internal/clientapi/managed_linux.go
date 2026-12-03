@@ -216,10 +216,21 @@ func (s *server) respondManaged(ctx context.Context, conn net.Conn, req Request)
 		}
 		result = ManagedHelloResult{Protocols: []string{ProtocolV2}, Limits: s.limits(), Capabilities: view}
 	} else {
-		if !slices.Contains(caps[req.Target], req.Op) {
-			return nil, forbidden
+		if slices.Contains(caps[req.Target], req.Op) {
+			result, fail = s.handlerResult(s.managed.HandleManaged(handlerCtx, req.Target, req.Op, req.Params))
+		} else {
+			// A new effect needs the capability. A retry may only read the
+			// journal, including after the window or grant that admitted it ended.
+			reader, ok := s.managed.(ReceiptReader)
+			if !ok {
+				return nil, forbidden
+			}
+			receipt := reader.RecoverReceipt(handlerCtx, req.Target, req.Op, req.Params)
+			if receipt == nil {
+				return nil, forbidden
+			}
+			result = *receipt
 		}
-		result, fail = s.handlerResult(s.managed.HandleManaged(handlerCtx, req.Target, req.Op, req.Params))
 	}
 
 	// A result that holds something for its peer is told when the server

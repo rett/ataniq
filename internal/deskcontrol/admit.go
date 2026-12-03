@@ -362,3 +362,30 @@ func (d *Desk) soon(last map[Target]time.Time, t Target, now time.Time, spacing 
 	_, soon := last[t]
 	return soon
 }
+
+// OpBrakeStop is a view-tier admission. It is never a window operation.
+const OpBrakeStop Op = "brake-stop"
+
+// AdmitBrake checks the exact launch under the brake's mutex and records
+// the command durably before spending either brake limit or issuing a notice.
+func (d *Desk) AdmitBrake(p Principal, conn ConnID, req AdmitRequest) (adm Admission, err error) {
+	if !validPrincipal(p) || !validCommandID(req.CommandID) || !validLaunch(req.Ref.Launch, false) ||
+		req.Op != OpBrakeStop || req.Epoch != 0 || req.ExpectedTurn != nil || !validDigest(req.PayloadDigest) {
+		return Admission{}, ErrBadRequest
+	}
+	_, err = d.brake(p, conn, req.Ref.Target, req.Ref.Launch, func() error {
+		id, err := d.random(16)
+		if err != nil {
+			return err
+		}
+		rec := AdmittedRecord{AdmissionID: id, Seq: d.seq + 1, CommandID: req.CommandID, Principal: p, ConnHash: HashConn(conn),
+			Target: req.Ref.Target, Launch: req.Ref.Launch, Op: OpBrakeStop, PayloadDigest: req.PayloadDigest, At: d.now()}
+		if err := d.admissions.AppendAdmitted(rec); err != nil {
+			return fmt.Errorf("%w: %w", ErrJournal, err)
+		}
+		d.seq++
+		adm = Admission{Record: rec, Authorization: Authorization{Principal: p, Conn: conn, Ref: req.Ref, Op: OpBrakeStop}}
+		return nil
+	})
+	return adm, err
+}

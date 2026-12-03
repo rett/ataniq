@@ -81,8 +81,10 @@ kept to 4 KiB and never drawn.
 ## Locking a desk
 
 A lock closes the window and invalidates its epoch before connection cleanup
-begins. For a desk principal's start, the managed drive currently returns a
-not-done outcome with reason `start-not-built` before requesting a home binding.
+begins. A desk start requires a journaled admission for that connection and
+epoch. Without a matching admission the drive returns `start-not-built`
+before requesting a home binding. With one, the drive rechecks the
+admission before and after binding.
 
 The lifecycle test exercises a lock during binding directly. When the binding
 returns, the recheck sees the locked desk. The lifecycle records the launch as
@@ -113,3 +115,41 @@ sh scripts/go-tool.sh test ./cmd/ataniq-desk/... ./internal/terminalconsole/desk
 
 The tests start only copies of their own test binary and use pseudo-terminals, a
 unix-socket stub and `net.Pipe`; they never connect to a real daemon.
+
+### Managed lead stops
+
+On the managed desk's control connection, call `lead.stop` on the directory
+target with `v: 1`, a stable `command_id`, the full directory `launch` ID
+and the current `window_epoch`. The window must allow stop on that launch.
+`lead.brake-stop` takes the same fields except for the epoch. It works from
+the registry while the home is down and spends the desk's brake budget.
+A stale launch ID cannot redirect either operation to a replacement lead.
+
+An admitted reply carries the command and admission IDs and a receipt with
+`result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the
+same command ID and payload to recover a receipt.
+Reusing an ID with different parameters on an authorized operation returns
+`command-conflict`.
+
+### Managed start requests
+
+On a control connection with a start window, `lead.start-request` takes
+`v: 1`, `window_epoch`, the directory row's `launch` (empty for a first
+launch), and a fresh hexadecimal `nonce`. The reply names the seat card,
+its short code and expiry. One start card may wait per home.
+
+After seat approval, `lead.start` takes the same version, launch and epoch,
+the approved `card_id` and a stable `command_id`. The grant belongs to
+that connection and target, expires after five minutes, and is single use.
+The daemon checks the full card against the current plan before binding.
+A receipt still pending at 40 seconds reports `uncertain`. Repeat the
+identical command to read its receipt and any verified launch ID.
+
+The dev daemon refuses a start request with `policy-unavailable` while its
+planner cannot supply the verified launch-policy judgment for the card.
+At the boot waiver's deadline, a new request or start is refused with
+`waiver-expired`, and a pending card's approval is void. The daemon requests
+stops for running leads. The launcher independently watches the deadline
+while it is running with a trusted waiver-uses record.
+Release daemons continue to refuse `run --managed`.
+The desk operations replace the former dev-only root request command.
