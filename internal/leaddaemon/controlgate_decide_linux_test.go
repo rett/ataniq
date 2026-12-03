@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"testing"
+	"time"
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/deskcontrol"
@@ -17,7 +18,7 @@ func init() {
 	// of it) makes the decision void, and the decider is not called.
 	cgCase("StartCardBindsItsTargets", func(t *testing.T) {
 		calls := 0
-		decider := func(bool, controlcard.Decision) error { calls++; return nil }
+		decider := func(bool, controlcard.Decision, time.Time) error { calls++; return nil }
 		// The drop lands after the commit claimed the card and before it
 		// reads the window: the service hears of it, but the card is
 		// being decided, not waiting.
@@ -99,7 +100,7 @@ func init() {
 			r := newCGRig(t)
 			r.seatUp()
 			conn, epoch := r.openWindow(cgOwner, "tools", "web")
-			decider := func(bool, controlcard.Decision) error {
+			decider := func(bool, controlcard.Decision, time.Time) error {
 				calls++
 				if rechecks {
 					if w := r.desk.State(cgOwner).Window; w == nil || w.Epoch != epoch {

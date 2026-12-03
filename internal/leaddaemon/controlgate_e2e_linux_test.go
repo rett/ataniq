@@ -398,7 +398,7 @@ func init() {
 		r.seatUp()
 		conn, epoch := r.openWindow(cgOwner, "tools")
 		calls := 0
-		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision) error { calls++; return nil })
+		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision, time.Time) error { calls++; return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,7 +488,7 @@ func init() {
 		}
 		var calls []call
 		var fail error
-		decider := func(approve bool, d controlcard.Decision) error {
+		decider := func(approve bool, d controlcard.Decision, _ time.Time) error {
 			calls = append(calls, call{approve, d})
 			return fail
 		}

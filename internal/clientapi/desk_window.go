@@ -108,7 +108,8 @@ func DecodeDeskReceipt(raw json.RawMessage, id string) (LeadReceipt, error) {
 	}
 	raw = fields["receipt"]
 	var r LeadReceipt
-	if !envelopeMembersOnce(raw) || !exactKeys(raw, "result", "reason", "launch") || json.Unmarshal(raw, &r) != nil {
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "result", "reason", "launch") || json.Unmarshal(raw, &r) != nil ||
+		(rawField(raw, "launch") != nil && !validDirectoryLaunch(r.Launch)) {
 		return LeadReceipt{}, unknownDeskOutcome(id, ErrBadResponse)
 	}
 	switch r.Result {

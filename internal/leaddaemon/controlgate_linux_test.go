@@ -784,7 +784,7 @@ func init() {
 		}
 		epoch := r.desk.State(cgOwner).Window.Epoch
 		r.svc.PeerUp(seatgate.Peer{Fingerprint: r.seatID.Fingerprint()}, false)
-		if _, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision) error { return nil }); !errors.Is(err, ErrSeatUnreachable) {
+		if _, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision, time.Time) error { return nil }); !errors.Is(err, ErrSeatUnreachable) {
 			t.Fatalf("a start card with no seat: %v", err)
 		}
 		r.seatUp()
@@ -991,7 +991,7 @@ func init() {
 		r := newCGRig(t)
 		r.seatUp()
 		conn, epoch := r.openWindow(cgOwner, "tools", "web")
-		decide := func(bool, controlcard.Decision) error { return nil }
+		decide := func(bool, controlcard.Decision, time.Time) error { return nil }
 		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), decide)
 		if err != nil {
 			t.Fatal(err)
@@ -1022,7 +1022,7 @@ func init() {
 		r.counts.queued["tools"] = 2
 		r.counts.mu.Unlock()
 		conn, epoch := r.openWindow(cgOwner, "tools", "web")
-		start, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision) error { return nil })
+		start, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, cgStartBlock(), func(bool, controlcard.Decision, time.Time) error { return nil })
 		if err != nil {
 			t.Fatal(err)
 		}

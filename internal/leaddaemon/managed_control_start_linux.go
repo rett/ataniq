@@ -22,11 +22,17 @@ import (
 )
 
 const startReceiptDeadline = 40 * time.Second
+const startGrantLife = 5 * time.Minute
 
 type approvedStart struct {
-	grant   StartGrant
-	card    controlcard.Card
-	expires time.Time
+	grant           StartGrant
+	card            controlcard.Card
+	expires         time.Time // wall deadline from the serialized decision
+	elapsedDeadline time.Time // retains the decision clock's monotonic reading
+}
+
+func (a approvedStart) live(now time.Time) bool {
+	return now.Before(a.expires) && now.Before(a.elapsedDeadline)
 }
 
 type deskStarts struct {
@@ -52,7 +58,7 @@ func (m *managedDaemon) deskStarts(planner managedPlanner) *deskStarts {
 func (s *deskStarts) pruneLocked() {
 	now := s.now()
 	for id, a := range s.grants {
-		if !now.Before(a.expires) {
+		if !a.live(now) {
 			delete(s.grants, id)
 		}
 	}
@@ -143,7 +149,7 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	ready := false
-	ref, err := cards.RaiseStart(p, conn, g.Epoch, cmd.Nonce, g.Start, func(approve bool, dec controlcard.Decision) error {
+	ref, err := cards.RaiseStart(p, conn, g.Epoch, cmd.Nonce, g.Start, func(approve bool, dec controlcard.Decision, decidedAt time.Time) error {
 		s.requests.Lock()
 		defer s.requests.Unlock()
 		if !ready || !windowHolds(h.m.desk.State(p), g) {
@@ -177,7 +183,8 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		if len(s.grants) >= maxDeskStartGrants {
 			return ErrCardsFull
 		}
-		s.grants[dec.CardID] = approvedStart{grant: g, card: card, expires: at.Add(5 * time.Minute)}
+		s.grants[dec.CardID] = approvedStart{grant: g, card: card,
+			expires: at.Add(startGrantLife), elapsedDeadline: decidedAt.Add(startGrantLife)}
 		return nil
 	})
 	if err != nil {
@@ -188,7 +195,9 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	ready = true
-	return clientapi.StartCardRef{ID: ref.ID, ShortCode: ref.Code, ExpiresAt: record.FormatTime(ref.ExpiresAt)}, nil
+	now, wallNow := h.replyTime()
+	expires := pendingExpiry(ref.ExpiresAt, now, wallNow)
+	return clientapi.StartCardRef{ID: ref.ID, ShortCode: ref.Code, ExpiresAt: record.FormatTime(expires)}, nil
 }
 
 const maxDeskStartGrants = 128
@@ -291,7 +300,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 				}
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
 			}
-			if !s.now().Before(a.expires) || adm.Record.BoundSession == "" ||
+			if !a.live(s.now()) || adm.Record.BoundSession == "" ||
 				(managedHomeView{h.m.home}).Current().Session != adm.Record.BoundSession ||
 				h.m.cfg.DeskRecheck == nil || h.m.cfg.DeskRecheck(c, g) != nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
@@ -304,7 +313,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
 			}
 			now := s.now()
-			if !now.Before(a.expires) || (beforeBind && !now.Before(deadline)) {
+			if !a.live(now) || (beforeBind && !now.Before(deadline)) {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 			}
 			return nil

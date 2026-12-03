@@ -86,7 +86,8 @@ type ControlCounts interface {
 
 // StartDecider is called once with the owner's decision on a start card: the
 // approve or deny, and the decision member a launch record of the start rests
-// on ([controlcard.Card.SeatStartDecision]). An error makes the card void.
+// on ([controlcard.Card.SeatStartDecision]), and the original clock reading
+// used for that decision. An error makes the card void.
 //
 // The contract of the decider. It is called without the service's mutex and
 // without the desk's. The service saw the window open at the card's epoch
@@ -99,7 +100,7 @@ type ControlCounts interface {
 // [deskcontrol.Desk.RecheckStart] before the bind-launch (a) and after it (b)
 // (N4 2.6). It binds or starts nothing inside the call. A decider that finds
 // the window moved returns an error, which voids the card.
-type StartDecider func(approve bool, d controlcard.Decision) error
+type StartDecider func(approve bool, d controlcard.Decision, decidedAt time.Time) error
 
 // ControlCardsConfig is what a [ControlCards] is made of. Every field is
 // required but Counts, Log and Sink.

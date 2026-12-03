@@ -1,9 +1,38 @@
 package clientapi
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestDeskReceiptLaunchEvidence(t *testing.T) {
+	const id = "submitted"
+	const launch = "launch/1/0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name, field string
+		valid       bool
+	}{
+		{"absent", "", true},
+		{"full ID", `,"launch":"` + launch + `"`, true},
+		{"malformed ID", `,"launch":"invalid"`, false},
+		{"empty", `,"launch":""`, false},
+		{"null", `,"launch":null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"command_id":%q,"admission":"a","receipt":{"result":"not-done"%s}}`, id, tc.field)
+			r, err := DecodeDeskReceipt([]byte(raw), id)
+			if tc.valid {
+				if err != nil || r.Result != "not-done" || (tc.field != "" && r.Launch != launch) {
+					t.Fatalf("receipt = %+v, %v", r, err)
+				}
+			} else if r != (LeadReceipt{}) || !errors.Is(err, ErrBadResponse) || !strings.Contains(err.Error(), "Outcome unknown for command "+id) {
+				t.Fatalf("expected reconciliation, got %+v, %v", r, err)
+			}
+		})
+	}
+}
 
 func TestDeskWindowFacts(t *testing.T) {
 	const empty = `{"v":1,"target":"selected","launch":"","window_epoch":0,"window_request_id":"","pending_id":"","dialog_waiting":false}`

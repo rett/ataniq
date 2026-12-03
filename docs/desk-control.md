@@ -130,7 +130,10 @@ command, the diagnostic after terminal restoration includes the local command
 ID for reconciliation. A refusal needs an explicit string `request_id`, a
 Boolean `ok` of false and a well-formed error body. An `unsupported-protocol`
 reply must list the responding protocol and exclude the requested protocol.
-Conflicting or misspelled members also require reconciliation.
+The connection-level codes `unauthorized`, `busy` and `too-large` require
+an empty request ID. A connection-level refusal carrying the submitted
+request ID, or a reply with conflicting or misspelled members, requires
+reconciliation.
 A submitted start, stop or brake-stop
 can receive `forbidden` or `internal` after admission. The desk reports its
 outcome as unknown and names the local command ID. The ID lasts only for
@@ -265,8 +268,10 @@ escaping, its target field holds `base64 ` followed by the unpadded URL-base64
 encoding of the complete target. Desk requests always use the directory ID.
 
 An admitted reply carries the command and admission IDs and a receipt with
-`result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the
-same command ID and payload to recover a receipt.
+`result` (`done`, `not-done` or `uncertain`). If the receipt includes
+`launch`, it must be a full directory launch ID. A malformed or null value
+leaves the outcome unknown. Use the same command ID and payload to recover
+a receipt.
 Reusing an ID with different parameters on an authorized operation returns
 `command-conflict`.
 
@@ -277,13 +282,16 @@ launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
 `v: 1`, `window_epoch`, the directory row's full `launch` ID and a
 fresh hexadecimal `nonce`. The reply names the seat card,
-its short code and expiry. One start card may wait per home. If it expires
+its short code and expiry. The expiry reflects the card's remaining lifetime
+on the wall clock at reply time. One start card may wait per home. If it expires
 during the final directory check, the daemon refuses the request and the
 target remains eligible for a fresh request without a spacing delay.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,
 the approved `card_id` and a stable `command_id`. The grant belongs to
-that connection and target, expires after five minutes, and is single use.
+that connection and target and is single use. It expires at the earlier of
+five elapsed minutes after approval and the recorded decision time plus five
+minutes. The daemon rechecks both limits during the start.
 The daemon checks the full card against the current plan before binding.
 A receipt still pending at 40 seconds reports `uncertain`. If the deadline
 passes before the daemon writes the bind to the home, the command settles

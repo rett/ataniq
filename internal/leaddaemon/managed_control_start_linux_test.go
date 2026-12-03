@@ -215,6 +215,68 @@ func (r heldDispatchRead) Dispatches(role leadrole.Role) ([]leadregistry.Dispatc
 }
 
 func init() {
+	cgCase("StartGrantElapsedDeadline", func(t *testing.T) {
+		for _, stage := range []string{"wall deadline", "prune", "before authority read", "during authority read"} {
+			t.Run(stage, func(t *testing.T) {
+				f := newStartFixture(t)
+				id := f.card()
+				// Only the serialized decision rounds down to a whole second.
+				f.seat.clk.advance(500 * time.Millisecond)
+				f.approve(id)
+				s := f.x.desk.h.(*deskOperations).starts
+				// Model a backward wall step: the wall deadline is now two
+				// minutes farther away for the same elapsed clock reading.
+				s.mu.Lock()
+				a := s.grants[id]
+				if stage != "wall deadline" {
+					a.expires = a.expires.Add(2 * time.Minute)
+					s.grants[id] = a
+				}
+				s.mu.Unlock()
+				g := a.grant
+				ref := deskcontrol.TargetRef{Target: g.Target, Launch: g.Launch}
+				if stage == "wall deadline" {
+					f.clock.Advance(5 * time.Minute)
+					if s.approved(g.Principal, g.Conn, g.Epoch, ref) {
+						t.Fatal("grant still available at its recorded wall deadline")
+					}
+					return
+				}
+				f.clock.Advance(5*time.Minute + 500*time.Millisecond - time.Nanosecond)
+				if !s.approved(g.Principal, g.Conn, g.Epoch, ref) {
+					t.Fatal("grant expired before its elapsed deadline")
+				}
+				if stage == "prune" {
+					f.clock.Advance(time.Nanosecond)
+					if s.approved(g.Principal, g.Conn, g.Epoch, ref) {
+						t.Fatal("grant still available at its elapsed deadline")
+					}
+					return
+				}
+				reads := 0
+				f.beforePlan = func() {
+					reads++
+					if stage == "before authority read" && reads == 2 {
+						f.clock.Advance(time.Nanosecond)
+					}
+				}
+				authorityReads := 0
+				f.m.cfg.DeskRecheck = func(context.Context, StartGrant) error {
+					authorityReads++
+					if stage == "during authority read" {
+						f.clock.Advance(time.Nanosecond)
+					}
+					return nil
+				}
+				r := f.start(id, "elapsed-grant")
+				f.m.startWorkers.Wait()
+				if !r.OK || !strings.Contains(string(r.Result), `"reason":"launch-changed"`) || len(f.home.calls) != 0 ||
+					(stage == "before authority read" && authorityReads != 0) || (stage == "during authority read" && authorityReads != 1) {
+					t.Fatalf("expired worker grant: reply %s, authority reads %d, binds %d", r.Result, authorityReads, len(f.home.calls))
+				}
+			})
+		}
+	})
 	cgCase("StartCardExpiresDuringSpacingCheck", func(t *testing.T) {
 		f := newStartFixture(t)
 		advance := sync.OnceFunc(func() {
