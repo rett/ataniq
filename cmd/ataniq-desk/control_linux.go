@@ -19,15 +19,20 @@ import (
 // deskState lives for exactly one parent stream. The seat's opening request
 // must match one made on that stream before the window can be used.
 type deskState struct {
-	rows      []clientapi.DirectoryRow
-	index     int
-	caps      clientapi.TargetCapabilities
-	status    clientapi.DeskWindowStatus
-	requestID string
-	card      clientapi.DeskCard
-	startCard string
-	confirm   desk.Confirmation
-	note      string
+	rows   []clientapi.DirectoryRow
+	index  int
+	caps   clientapi.TargetCapabilities
+	status clientapi.DeskWindowStatus
+	// statusUnavailable is set when the daemon refused the last window.status
+	// read of the selected row (it may have left between the directory read
+	// and the status read). status then holds nothing, whatever it held
+	// before.
+	statusUnavailable bool
+	requestID         string
+	card              clientapi.DeskCard
+	startCard         string
+	confirm           desk.Confirmation
+	note              string
 
 	// requestTarget and requestLaunch name the lead requestID was made on. A
 	// status read of that lead which shows the request neither pending nor
@@ -82,11 +87,11 @@ func (s deskState) can(op string) bool {
 	case clientapi.OpWindowClose:
 		// Without a row the desk cannot read whether the seat approved this
 		// connection's request, so the close stays offered while it is live.
-		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.card.ID == s.requestID))
+		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID))
 	case clientapi.OpDeskLock:
 		return !s.status.Locked
 	case clientapi.OpWindowRequest:
-		return sel.Target != "" && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
+		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
 	case clientapi.OpStartRequest:
 		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
 	case clientapi.OpLeadStart:
@@ -163,36 +168,25 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	} else {
 		s.status = clientapi.DeskWindowStatus{}
 	}
+	s.statusUnavailable = false
 	if s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
-		if err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw); err != nil {
+		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
+		var refusal *clientapi.Error
+		switch {
+		case errors.As(err, &refusal) && refusal.Code == clientapi.CodeForbidden:
+			// The parent is authenticated and answered: this read is refused,
+			// as when the row left after the directory read. Ending the
+			// session would close the parent and withdraw the request the
+			// desk keeps, so keep both, show no window state or comparison
+			// code, and let the next refresh read the status again. A lost
+			// connection or a malformed answer still ends the refresh.
+			s.status, s.statusUnavailable = clientapi.DeskWindowStatus{}, true
+		case err != nil:
 			return err
-		}
-		s.status, err = clientapi.DecodeDeskWindowStatus(raw, sel.Target, sel.Launch)
-		if err != nil {
-			return err
-		}
-		if old.Epoch != 0 && s.selection().Epoch != old.Epoch {
-			s.requestID = ""
-			s.clearCard()
-			s.confirm = desk.Confirmation{}
-		}
-		// A status read of the requested lead that shows the request neither
-		// pending nor open says it ended, as a denial does: the desk holds no
-		// request then, and a vanished row must not bring the close back. An
-		// unreadable status returned above and keeps the request.
-		if s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
-			s.status.PendingID != s.requestID && s.status.OpenedRequest != s.requestID {
-			s.requestID, s.requestTarget, s.requestLaunch = "", "", ""
-		}
-		if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
-			s.card.Expires = *s.status.PendingExpiresAt
-		}
-		if s.card.ID != "" && s.status.PendingID != s.card.ID {
-			if s.startCard != "" && s.offered(clientapi.OpLeadStart) && s.selection().Epoch != 0 {
-				s.card = clientapi.DeskCard{}
-			} else {
-				s.clearCard()
+		default:
+			if err := s.readStatus(raw, sel, old); err != nil {
+				return err
 			}
 		}
 	}
@@ -207,6 +201,40 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			s.confirm = prompt
 		} else {
 			s.confirm = desk.Confirmation{}
+		}
+	}
+	return nil
+}
+
+// readStatus takes a window.status answer for sel, and retires or refreshes
+// what the desk holds by it.
+func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) error {
+	var err error
+	s.status, err = clientapi.DecodeDeskWindowStatus(raw, sel.Target, sel.Launch)
+	if err != nil {
+		return err
+	}
+	if old.Epoch != 0 && s.selection().Epoch != old.Epoch {
+		s.requestID = ""
+		s.clearCard()
+		s.confirm = desk.Confirmation{}
+	}
+	// A status read of the requested lead that shows the request neither
+	// pending nor open says it ended, as a denial does: the desk holds no
+	// request then, and a vanished row must not bring the close back. A
+	// refused status read never gets here and keeps the request.
+	if s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
+		s.status.PendingID != s.requestID && s.status.OpenedRequest != s.requestID {
+		s.requestID, s.requestTarget, s.requestLaunch = "", "", ""
+	}
+	if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
+		s.card.Expires = *s.status.PendingExpiresAt
+	}
+	if s.card.ID != "" && s.status.PendingID != s.card.ID {
+		if s.startCard != "" && s.offered(clientapi.OpLeadStart) && s.selection().Epoch != 0 {
+			s.card = clientapi.DeskCard{}
+		} else {
+			s.clearCard()
 		}
 	}
 	return nil
