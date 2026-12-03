@@ -295,9 +295,9 @@ that connection and target and is single use. It expires at the earlier of
 five elapsed minutes after approval and the recorded decision time plus five
 minutes. The daemon rechecks both limits during the start.
 The daemon checks the full card against the current plan before binding.
-A receipt still pending at 40 seconds reports `uncertain`. If the deadline
-passes before the daemon writes the bind to the home, the command settles
-as `not-done`, including when the final reconnect handshake fails after
+A receipt still pending at 40 seconds reports `uncertain`. If that deadline
+or either grant limit passes before the daemon writes the bind to the home,
+the command settles as `not-done`, including when the final reconnect handshake fails after
 the deadline. If the bind may have reached the home, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.

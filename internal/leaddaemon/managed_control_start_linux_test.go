@@ -301,39 +301,60 @@ func init() {
 		f.card()
 	})
 	cgCase("StartDeadlineDuringBindRegistryRead", func(t *testing.T) {
-		f := newStartFixture(t)
-		card := f.card()
-		f.approve(card)
-		r := f.x.r
-		cfg := f.x.cfg.Home
-		reg := &deadlineRegistry{Registry: newManagedRegistry(f.m.reg, r.id.Binding, r.pins)}
-		gate := r.homeGate(t, cfg)
-		cfg.Dial, cfg.Registry, cfg.Notices = gate.dialHome, reg, f.m.notices
-		client, err := homeclient.New(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		if err := client.ServeCheck(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if err := client.LaunchCheck(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		f.home.transport = client
-		reg.onRead = sync.OnceFunc(func() { f.clock.Advance(startReceiptDeadline) })
-		const id = "deadline-in-bind"
-		reply := f.start(card, id)
-		f.m.startWorkers.Wait()
-		if !reply.OK || !strings.Contains(string(reply.Result), `"reason":"receipt-pending"`) {
-			t.Fatalf("deadline receipt: %+v", reply)
-		}
-		if n := gate.binds.Load(); n != 0 {
-			t.Fatalf("home received %d bind frames after the command deadline", n)
-		}
-		cmd, ok := f.m.journal.Lookup(controljournal.Principal(r.owner()), id)
-		if !ok || cmd.State != controljournal.StateNotDone || f.x.broker.starts() != 0 {
-			t.Fatalf("unsent bind: journal %s, launcher starts %d", cmd.State, f.x.broker.starts())
+		for _, limit := range []string{"receipt", "grant wall", "grant elapsed"} {
+			t.Run(limit, func(t *testing.T) {
+				f := newStartFixture(t)
+				card := f.card()
+				f.seat.clk.advance(500 * time.Millisecond)
+				f.approve(card)
+				delay := startReceiptDeadline
+				if limit != "receipt" {
+					s := f.x.desk.h.(*deskOperations).starts
+					s.mu.Lock()
+					a := s.grants[card]
+					if limit == "grant elapsed" {
+						// Model a backward wall step after approval.
+						a.expires = a.expires.Add(time.Hour)
+						s.grants[card] = a
+					}
+					s.mu.Unlock()
+					now := f.clock.Now()
+					first := min(a.expires.Sub(now), a.elapsedDeadline.Sub(now))
+					delay = time.Second
+					f.clock.Advance(first - delay)
+				}
+				r := f.x.r
+				cfg := f.x.cfg.Home
+				reg := &deadlineRegistry{Registry: newManagedRegistry(f.m.reg, r.id.Binding, r.pins)}
+				gate := r.homeGate(t, cfg)
+				cfg.Dial, cfg.Registry, cfg.Notices = gate.dialHome, reg, f.m.notices
+				client, err := homeclient.New(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				if err := client.ServeCheck(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := client.LaunchCheck(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				f.home.transport = client
+				reg.onRead = sync.OnceFunc(func() { f.clock.Advance(delay) })
+				const id = "deadline-in-bind"
+				reply := f.start(card, id)
+				f.m.startWorkers.Wait()
+				if !reply.OK || (limit == "receipt" && !strings.Contains(string(reply.Result), `"reason":"receipt-pending"`)) {
+					t.Fatalf("deadline receipt: %+v", reply)
+				}
+				if n := gate.binds.Load(); n != 0 {
+					t.Fatalf("home received %d bind frames after the command deadline", n)
+				}
+				cmd, ok := f.m.journal.Lookup(controljournal.Principal(r.owner()), id)
+				if !ok || cmd.State != controljournal.StateNotDone || f.x.broker.starts() != 0 {
+					t.Fatalf("unsent bind: journal %s, launcher starts %d", cmd.State, f.x.broker.starts())
+				}
+			})
 		}
 	})
 	cgCase("StartDisconnectDuringFinalRegistryRead", func(t *testing.T) {

@@ -330,7 +330,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 			}
 			return nil
 		}}
-		worker := homeclient.WithBindDeadline(h.m.starter.ctx, deadline, s.now)
+		worker := homeclient.WithBindDeadlines(h.m.starter.ctx, s.now, deadline, a.expires, a.elapsedDeadline)
 		res := s.drive(worker, g, rechecks, &adm)
 		out := clientapi.LeadReceipt{Result: res.Result, Reason: res.Reason}
 		if res.Launch.Validate() == nil {
