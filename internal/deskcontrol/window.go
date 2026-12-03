@@ -139,7 +139,7 @@ func digestText(s string) string {
 func (d *Desk) raise(ps *principal, r *request, prepare func(RequestInfo) string) {
 	d.withdraw(ps, "replaced")
 	ps.pending = r
-	ps.requests = append(ps.requests, windowCharge{r.id, r.conn, r.requested})
+	ps.requests = append(ps.requests, r.requested)
 	audit := &RequestAudit{
 		Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops), NonceDigest: digestText(r.nonce), ShortCodeDigest: digestText(r.code),
 		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout, RequestTTL: d.lim.RequestTTL,

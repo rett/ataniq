@@ -225,7 +225,12 @@ func init() {
 		if s, _ := f.status(); s.PendingID != "" {
 			t.Fatal("failed raise left request pending")
 		}
-		f.requestWindow() // failed raises spent none of the hourly allowance
+		if r := f.ask("window.request", f.params()); r.OK || r.Error.Code != clientapi.CodeForbidden || len(f.seat.pendingIDs()) != 0 {
+			t.Fatalf("seventh request after failed raises: %+v", r)
+		}
+		f.m.Clock.(*leadunit.FakeClock).Advance(time.Hour)
+		f.seat.clk.advance(time.Hour)
+		f.requestWindow() // the failed requests have left the rolling hour
 		if !f.ask("window.close", "{}").OK {
 			t.Fatal("close refused")
 		}

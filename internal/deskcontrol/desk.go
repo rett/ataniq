@@ -143,8 +143,8 @@ type principal struct {
 	pending *request
 	last    *Closed
 
-	requests  []windowCharge // window requests, for the hourly cap
-	brakes    []time.Time    // brake stops, for the hourly cap
+	requests  []time.Time // accepted window and renewal requests in the rolling hour
+	brakes    []time.Time // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
 
 	// ended says why each of the principal's last windows ended, by epoch, for
