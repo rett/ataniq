@@ -167,6 +167,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// can be shown, whether or not an epoch is remembered. The request ID
 		// stays for the connection-wide close.
 		header += "   window status unavailable"
+	case s.statusUnavailable:
+		// The daemon refused the status read: show no window state.
+		header += "   window status unavailable"
 	case s.selection().Epoch != 0:
 		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", s.selection().Epoch)
 	case s.status.Epoch != 0:
@@ -201,7 +204,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
-	if s.row().Target != "" {
+	if s.row().Target != "" && !s.statusUnavailable {
 		cardLine = desk.CardLine(s.card.Code, s.card.Expires, now)
 		if len(cardLine) > cols {
 			cardLine = "Seat card code: " + s.card.Code

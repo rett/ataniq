@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -385,52 +389,99 @@ func TestDeskDeniedRequestIsRetired(t *testing.T) {
 			}
 		})
 	})
-	t.Run("unreadable status keeps the request", func(t *testing.T) {
+	// A status read the daemon refuses (the row left between the directory
+	// read and the status read, say) is no reason to end the live session:
+	// ending it closes the parent, and the daemon withdraws the request the
+	// desk promises to keep. The worker below is the live path.
+	statusRefused := func(t *testing.T) (*controlFixture, *controlWorker) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('w')
+		f.mu.Lock()
+		f.pending, f.refuseOp = "", clientapi.OpWindowStatus // the denial cannot be read
+		f.mu.Unlock()
+		w.next()
+		return f, w
+	}
+	t.Run("unreadable status keeps the live desk and the request", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			// An unreadable status ends the refresh, so drive the state itself.
-			f := newControlPeer(t)
-			conn, _ := f.dial()
-			c, err := openDesk(t.Context(), conn)
-			if err != nil {
-				t.Fatal(err)
+			f, w := statusRefused(t)
+			if w.screen.requestID != windowID || !w.screen.can(clientapi.OpWindowClose) {
+				t.Fatal("desk lost the request while its status was unavailable")
 			}
-			defer c.Close()
-			var s deskState
-			if err := s.refresh(t.Context(), c); err != nil {
-				t.Fatal(err)
+			page := w.painted()
+			if !strings.Contains(page, "window status unavailable") || strings.Contains(page, "K7Q-4MZ") {
+				t.Fatalf("unreadable status must show no window state and no comparison code: %s", page)
 			}
-			if err := s.request(t.Context(), c, clientapi.OpWindowRequest); err != nil {
-				t.Fatal(err)
-			}
-			f.mu.Lock()
-			f.pending, f.refuseOp = "", clientapi.OpWindowStatus // the denial cannot be read
-			f.mu.Unlock()
-			if err := s.refresh(t.Context(), c); err == nil {
-				t.Fatal("the refused status read succeeded")
-			}
-			if s.requestID == "" {
-				t.Fatal("the request was retired while its status is unreadable")
+			for _, op := range []string{clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStart, clientapi.OpLeadStop, clientapi.OpBrakeStop} {
+				if w.screen.can(op) {
+					t.Fatalf("%s offered from a status the desk could not read", op)
+				}
 			}
 			f.mu.Lock()
 			f.refuseOp = ""
 			f.mu.Unlock()
-			if err := s.refresh(t.Context(), c); err != nil {
-				t.Fatal(err)
+			w.next()
+			if w.screen.requestID != "" || w.screen.can(clientapi.OpWindowClose) {
+				t.Fatal("desk retained the request after reading the denial")
 			}
-			if s.requestID != "" {
-				t.Fatal("the request outlived a readable status that shows it ended")
-			}
-			f.mu.Lock()
-			f.noRows = true
-			f.mu.Unlock()
-			if err := s.refresh(t.Context(), c); err != nil {
-				t.Fatal(err)
-			}
-			if s.can(clientapi.OpWindowClose) {
-				t.Fatal("close offered after a readable status showed the request ended")
+			if page := w.painted(); strings.Contains(page, "window status unavailable") || !strings.Contains(page, "no active control window") {
+				t.Fatalf("a readable status must replace the unavailable notice: %s", page)
 			}
 		})
 	})
+	t.Run("unreadable status still lets the desk close its request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f, w := statusRefused(t)
+			w.press('c')
+			if w.screen.confirm.Op != clientapi.OpWindowClose {
+				t.Fatalf("close confirmation = %q", w.screen.confirm.Op)
+			}
+			w.press('y')
+			checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+			if w.screen.requestID != "" {
+				t.Fatal("desk kept the request it closed")
+			}
+		})
+	})
+	// Only a refusal is read as an unavailable status. A lost connection or
+	// an answer that is not a status still ends the session, as before.
+	t.Run("other status failures still end the refresh", func(t *testing.T) {
+		for name, failure := range map[string]error{
+			"lost connection": io.ErrClosedPipe,
+			"bad response":    fmt.Errorf("%w: not a status", clientapi.ErrBadResponse),
+		} {
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := newControlPeer(t)
+					conn, _ := f.dial()
+					c, err := openDesk(t.Context(), conn)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer c.Close()
+					var s deskState
+					if err := s.refresh(t.Context(), statusFails{c, failure}); !errors.Is(err, failure) {
+						t.Fatalf("refresh = %v, want %v", err, failure)
+					}
+				})
+			})
+		}
+	})
+}
+
+// statusFails makes the window.status read fail with err and passes the rest
+// to the real connection.
+type statusFails struct {
+	deskRPC
+	err error
+}
+
+func (s statusFails) Call(ctx context.Context, target, op string, params, result any) error {
+	if op == clientapi.OpWindowStatus {
+		return s.err
+	}
+	return s.deskRPC.Call(ctx, target, op, params, result)
 }
 
 // Every confirmation must be confirmable on a 60-column terminal for the
