@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,14 +48,20 @@ type controlFixture struct {
 	omitWindowOps bool
 }
 
+func newControlPeer(t *testing.T) *controlFixture {
+	f := &controlFixture{t: t, count: 2}
+	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
+	f.row.Target = f.row.DirectoryTarget.ID()
+	return f
+}
+
 func newControlFixture(t *testing.T) *controlFixture {
 	master, slave := openPty(t)
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
 		t.Fatal(err)
 	}
-	f := &controlFixture{t: t, master: master, screen: newSink(master), count: 2}
-	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
-	f.row.Target = f.row.DirectoryTarget.ID()
+	f := newControlPeer(t)
+	f.master, f.screen = master, newSink(master)
 	d, _, _ := testDeps(t, slave, slave, nil, 0)
 	sigs := make(chan os.Signal, 1)
 	d.signals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
@@ -242,6 +249,95 @@ func (f *controlFixture) effects() []clientapi.Request {
 		return false
 	})
 }
+
+// Drive the worker one published screen at a time, so a timer repaint or
+// two keyboard writes coalescing cannot stand in for handling a key.
+type controlWorker struct {
+	t       *testing.T
+	updates chan *deskScreen
+	keys    chan deskKey
+	screen  *deskScreen
+}
+
+func (f *controlFixture) worker() *controlWorker {
+	t := f.t
+	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	conn, _ := f.dial()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	w.next()
+	return w
+}
+
+func (w *controlWorker) next() {
+	w.t.Helper()
+	select {
+	case w.screen = <-w.updates:
+	case <-time.After(5 * time.Second):
+		w.t.Fatal("worker did not publish a screen")
+	}
+}
+
+func (w *controlWorker) press(key byte) {
+	w.t.Helper()
+	for {
+		select {
+		case w.screen = <-w.updates: // refresh raced the input
+		case w.keys <- deskKey{w.screen, key, testRows, testCols}:
+			w.next()
+			return
+		case <-time.After(5 * time.Second):
+			w.t.Fatal("worker did not read the key")
+		}
+	}
+}
+
+func testPastedStop(t *testing.T) {
+	f := newControlPeer(t)
+	w := f.worker()
+	w.press('w')
+	f.mu.Lock()
+	f.epoch, f.pending = 7, ""
+	f.mu.Unlock()
+	w.next()
+	if !w.screen.can(clientapi.OpLeadStop) {
+		t.Fatal("stop must be available before the paste")
+	}
+	r, keyboard, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer keyboard.Close()
+	keys := readKeys(t.Context(), r)
+	for _, part := range []string{"\x1b[200~", "x", "y", "\x1b[201~"} {
+		if _, err := keyboard.WriteString(part); err != nil {
+			t.Fatal(err)
+		}
+		k := <-keys
+		if k.err != nil {
+			t.Fatal(k.err)
+		}
+		var key byte
+		if len(k.data) == 1 {
+			key = k.data[0]
+		}
+		w.press(key)
+		if line := w.screen.confirm.Line(); line != "" {
+			t.Errorf("paste %q opened confirmation %q", part, line)
+		}
+	}
+	if got := f.effects(); len(got) != 0 {
+		t.Fatalf("paste submitted %v", got)
+	}
+}
 func init() {
 	// A lying renderer fills more rows than its pane. It only paints the
 	// marker after receiving actual lead bytes on its input pipe.
@@ -306,6 +402,7 @@ func init() {
 		}
 	})
 	n4Case("LeadOutputCannotReachComposer", func(t *testing.T) {
+		t.Run("PastedStop", testPastedStop)
 		f := newControlFixture(t)
 		f.ready()
 		f.key("b")
