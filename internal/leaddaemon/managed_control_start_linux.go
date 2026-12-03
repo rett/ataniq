@@ -218,9 +218,12 @@ func (s *ControlCards) withdrawStart(id string) {
 
 // checkPlan recomputes the signed digest with the entire newly read start
 // block. Only the immutable display fields of the original card are reused.
-func (s *deskStarts) checkPlan(a approvedStart) error {
+func (s *deskStarts) checkPlan(a approvedStart, read func(string, string) (StartPlan, error)) error {
+	if read == nil {
+		return ErrCardInvalid
+	}
 	g := a.grant
-	plan, err := s.planner.PlanStart(g.Project, g.Role)
+	plan, err := read(g.Project, g.Role)
 	if err != nil || plan.Project != g.Project || plan.Role != g.Role || plan.Target != g.Target || plan.Launch != g.Launch {
 		return ErrCardInvalid
 	}
@@ -250,7 +253,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 	}
 	s := h.starts
 	a, ok := s.take(cmd.Card, p, conn, req)
-	if !ok || s.checkPlan(a) != nil || s.drive == nil || !windowHolds(h.m.desk.State(p), a.grant) || !h.m.starter.registryHolds(a.grant) {
+	if !ok || s.checkPlan(a, s.planner.PlanStart) != nil || s.drive == nil || !windowHolds(h.m.desk.State(p), a.grant) || !h.m.starter.registryHolds(a.grant) {
 		h.m.desk.NoteRefusal(p, conn)
 		return nil, controlForbidden
 	}
@@ -270,14 +273,19 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 		defer h.m.startWorkers.Done()
 		g := a.grant
 		both := h.m.starter.startRechecks(g)
-		rechecks := StartRechecks{before: func(context.Context) error {
-			if !s.now().Before(deadline) || s.checkPlan(a) != nil {
+		rechecks := StartRechecks{recheck: func(c context.Context, actual *deskcontrol.Admission, beforeBind bool) error {
+			read := s.planner.boundFacts
+			if beforeBind {
+				if !s.now().Before(deadline) {
+					return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
+				}
+				read = s.planner.PlanStart
+			}
+			if s.checkPlan(a, read) != nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 			}
-			return nil
-		}, recheck: func(c context.Context, actual *deskcontrol.Admission) error {
 			if ctx.Err() != nil || c.Err() != nil || actual == nil || actual.Record.AdmissionID != adm.Record.AdmissionID {
-				if err := both.recheck(c, actual); err != nil {
+				if err := both.recheck(c, actual, beforeBind); err != nil {
 					return err
 				}
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
@@ -287,7 +295,14 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 				h.m.cfg.DeskRecheck == nil || h.m.cfg.DeskRecheck(c, g) != nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 			}
-			return both.recheck(c, actual)
+			if err := both.recheck(c, actual, beforeBind); err != nil {
+				return err
+			}
+			// The plan, policy and registry reads can span the command deadline.
+			if beforeBind && !s.now().Before(deadline) {
+				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
+			}
+			return nil
 		}}
 		res := s.drive(h.m.starter.ctx, g, rechecks, &adm)
 		out := clientapi.LeadReceipt{Result: res.Result, Reason: res.Reason}

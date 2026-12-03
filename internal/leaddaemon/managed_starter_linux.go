@@ -128,21 +128,13 @@ type StartGrant struct {
 // admission at the desk). A failure is a [leadlifecycle.RecheckFailure] with
 // the reason of the abandoned outcome.
 type StartRechecks struct {
-	before  func(context.Context) error
-	recheck func(ctx context.Context, adm *deskcontrol.Admission) error
+	recheck func(ctx context.Context, adm *deskcontrol.Admission, beforeBind bool) error
 }
 
 // For returns recheck (a) and recheck (b) of the admission.
 func (r StartRechecks) For(adm *deskcontrol.Admission) (beforeBind, afterBind func(context.Context) error) {
-	check := func(ctx context.Context) error { return r.recheck(ctx, adm) }
-	return func(ctx context.Context) error {
-		if r.before != nil {
-			if err := r.before(ctx); err != nil {
-				return err
-			}
-		}
-		return check(ctx)
-	}, check
+	return func(ctx context.Context) error { return r.recheck(ctx, adm, true) },
+		func(ctx context.Context) error { return r.recheck(ctx, adm, false) }
 }
 
 // starterDesk is what the starter needs of the desk: the principal's state for
@@ -289,7 +281,7 @@ func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 // window-closed, launch-changed), launch-changed for the registry's, and none
 // for the dev request's.
 func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
-	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission) error {
+	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission, _ bool) error {
 		if s.startRefusal() != "" {
 			return leadlifecycle.RecheckFailure{}
 		}
@@ -319,23 +311,7 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 // (clientapi.DirectoryTarget.ID: "lead2/" and five fields, each its decimal
 // byte length, a colon and its bytes).
 func targetLead(t deskcontrol.Target) (project, lead string, ok bool) {
-	rest, ok := strings.CutPrefix(string(t), "lead2/")
-	if !ok {
-		return "", "", false
-	}
-	var fields []string
-	for len(fields) < 5 {
-		n, after, found := strings.Cut(rest, ":")
-		size, err := strconv.Atoi(n)
-		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
-			return "", "", false
-		}
-		fields, rest = append(fields, after[:size]), after[size:]
-	}
-	if rest != "" {
-		return "", "", false
-	}
-	return fields[1], fields[2], true
+	return t.DirectoryLead()
 }
 
 // deskLaunchOf is the desk's form of a full launch ID (an opaque value to the
@@ -361,7 +337,8 @@ func parseDeskLaunch(l deskcontrol.LaunchID) (wire.LaunchID, bool) {
 // managedPlanner is the planner seam: the composition's ManagedConfig.Plan,
 // or ErrStartPlanNotBuilt while none is wired. It reads nothing itself.
 type managedPlanner struct {
-	plan func(project, role string) (StartPlan, error)
+	boundFacts func(project, role string) (StartPlan, error)
+	plan       func(project, role string) (StartPlan, error)
 }
 
 // PlanStart returns the plan of a start of the lead, or ErrStartPlanNotBuilt.

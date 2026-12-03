@@ -54,7 +54,7 @@ func Record(ev deskcontrol.Event) (controljournal.Record, error) {
 		ClientID:    ev.Principal.ClientID,
 		RequestID:   string(ev.Request),
 		WindowEpoch: ev.Epoch,
-		Target:      string(ev.Target),
+		Target:      ev.Target.JournalID(),
 		LaunchID:    string(ev.Launch),
 		Reason:      ev.Reason,
 	}

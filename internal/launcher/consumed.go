@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/unitid"
 )
 
@@ -113,6 +114,16 @@ type observedRec struct {
 	CgroupID     string `json:"cgroup_id"`
 }
 
+// expiryCheckpoint records the position from which the dev launcher inventories
+// a waiver's sent-open names. The prefix remains in the consumed chain even
+// if the independent waiver audit fills before the inventory is sealed.
+type expiryCheckpoint struct {
+	recBase
+	WaiverSHA256 string `json:"waiver_sha256"`
+}
+
+func (*expiryCheckpoint) kind() string { return "expiry-checkpoint" }
+
 type fencedRec struct {
 	recBase
 	Name string `json:"name"`
@@ -176,6 +187,10 @@ func newRecord(kind string) record {
 		return &bootEndedRec{}
 	case kindActivation:
 		return &activationRec{}
+	case "expiry-checkpoint":
+		if hostlayout.Mode == "devlaunch" {
+			return &expiryCheckpoint{}
+		}
 	}
 	return nil
 }
@@ -234,13 +249,14 @@ type obs struct {
 
 // nameInfo is everything the record says of one unit name.
 type nameInfo struct {
-	name     string
-	purpose  unitid.Purpose
-	launch   *launchInfo
-	sent     bool
-	result   string // "", ok, refused or lost
-	observed *obs
-	closed   string // "" while open, else the stage that closed it
+	name               string
+	purpose            unitid.Purpose
+	launch             *launchInfo
+	sentSeq, closedSeq uint64 // consumed chain positions, zero until the event
+	sent               bool
+	result             string // "", ok, refused or lost
+	observed           *obs
+	closed             string // "" while open, else the stage that closed it
 }
 
 // launchInfo is one consumed launch.
@@ -272,9 +288,10 @@ const (
 // consumedState is the replayed record: the head, every launch in the order
 // it was consumed and every name.
 type consumedState struct {
-	launcherID string
-	headSeq    uint64
-	headHash   string
+	checkpoints map[string]uint64 // waiver digest to consumed chain position
+	launcherID  string
+	headSeq     uint64
+	headHash    string
 	// prevHash is the prev_hash of the newest record: the chain hash before the
 	// head, or "" while the file holds only its header.
 	prevHash string
@@ -356,7 +373,7 @@ func (s *consumedState) acceptKind(r record) (func(), error) {
 		if n.sent {
 			return nil, errors.New("the name was sent already")
 		}
-		return func() { n.sent = true }, nil
+		return func() { n.sent, n.sentSeq = true, r.Seq }, nil
 	case *resultRec:
 		n, err := s.open(r.Name)
 		if err != nil {
@@ -369,7 +386,7 @@ func (s *consumedState) acceptKind(r record) (func(), error) {
 		case outcomeOK, outcomeLost:
 			return func() { n.result = r.Outcome }, nil
 		case outcomeRefused:
-			return func() { n.result, n.closed = r.Outcome, stageRefused }, nil
+			return func() { n.result, n.closed, n.closedSeq = r.Outcome, stageRefused, r.Seq }, nil
 		}
 		return nil, errors.New("the outcome is not ok, refused or lost")
 	case *observedRec:
@@ -404,6 +421,16 @@ func (s *consumedState) acceptKind(r record) (func(), error) {
 		return s.close(r.Name, stageBootEnded, func(n *nameInfo) error { return nil })
 	case *activationRec:
 		return s.acceptActivation(r)
+	case *expiryCheckpoint:
+		if hostlayout.Mode != "devlaunch" || !isLowerHex(r.WaiverSHA256, 64) || s.checkpoints[r.WaiverSHA256] != 0 {
+			return nil, errors.New("invalid or duplicate expiry checkpoint")
+		}
+		return func() {
+			if s.checkpoints == nil {
+				s.checkpoints = make(map[string]uint64)
+			}
+			s.checkpoints[r.WaiverSHA256] = r.Seq
+		}, nil
 	}
 	return nil, errors.New("not a record")
 }
@@ -442,7 +469,7 @@ func (s *consumedState) close(name, stage string, check func(*nameInfo) error) (
 	if err := check(n); err != nil {
 		return nil, err
 	}
-	return func() { n.closed = stage }, nil
+	return func() { n.closed, n.closedSeq = stage, s.headSeq+1 }, nil
 }
 
 func (s *consumedState) acceptConsumed(r *consumedRec) (func(), error) {

@@ -1,11 +1,16 @@
 package deskcontrol
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
@@ -45,7 +50,7 @@ const (
 	OpInterrupt Op = controlcard.OpInterrupt
 )
 
-// maxIDLen caps a target and a launch ID.
+// maxIDLen caps legacy identifiers and launch IDs.
 const maxIDLen = 256
 
 func validID(s string, empty bool) bool {
@@ -64,10 +69,56 @@ func validID(s string, empty bool) bool {
 }
 
 // validTarget reports whether t can be named by a request that may reach the
-// control journal: a target of the desk's grammar that the journal can also
-// encode as an identifier (no quote, no backslash).
+// control journal. Only a framed directory ID can use the wider target grammar.
 func validTarget(t Target) bool {
-	return validID(string(t), false) && journalSafe(string(t), maxIDLen)
+	if journalSafe(string(t), maxIDLen) {
+		return true
+	}
+	if len(t) > maxDirectoryTarget || !utf8.ValidString(string(t)) || strings.ContainsFunc(string(t), func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}) {
+		return false
+	}
+	_, _, ok := t.DirectoryLead()
+	return ok
+}
+
+// A full-width generation and the managed binding reference fit with both
+// occurrences of the longest project name and the authority fingerprint.
+const maxDirectoryTarget = 512
+
+// JournalID preserves a printable target verbatim. A directory binding can
+// contain UTF-8, spaces or quotes. Encode that target reversibly under a
+// prefix whose space cannot occur in a legacy journal identifier.
+func (t Target) JournalID() string {
+	if t != "" && !validTarget(t) {
+		return "\x00" // invalid in a journal field and distinct from every receipt key
+	}
+	if t == "" || journalSafe(string(t), maxDirectoryTarget) {
+		return string(t)
+	}
+	return "base64 " + base64.RawURLEncoding.EncodeToString([]byte(t))
+}
+
+// DirectoryLead reads the project and role of a length-framed directory ID.
+func (t Target) DirectoryLead() (project, lead string, ok bool) {
+	rest, ok := strings.CutPrefix(string(t), "lead2/")
+	if !ok {
+		return "", "", false
+	}
+	var fields []string
+	for len(fields) < 5 {
+		n, after, found := strings.Cut(rest, ":")
+		size, err := strconv.Atoi(n)
+		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
+			return "", "", false
+		}
+		fields, rest = append(fields, after[:size]), after[size:]
+	}
+	if rest != "" {
+		return "", "", false
+	}
+	return fields[1], fields[2], true
 }
 
 // validLaunch is validTarget for a launch ID; empty is the one value taken

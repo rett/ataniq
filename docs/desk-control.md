@@ -192,6 +192,10 @@ and the current `window_epoch`. The window must allow stop on that launch.
 `lead.brake-stop` takes the same fields except for the epoch. It works from
 the registry while the home is down and spends the desk's brake budget.
 A stale launch ID cannot redirect either operation to a replacement lead.
+Pass the full directory target, including when it exceeds 256 bytes. The
+control journal stores printable targets directly. For a binding that needs
+escaping, its target field holds `base64 ` followed by the unpadded URL-base64
+encoding of the complete target. Desk requests always use the directory ID.
 
 An admitted reply carries the command and admission IDs and a receipt with
 `result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the

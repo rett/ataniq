@@ -842,7 +842,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
-		planner.plan = newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf).plan
+		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf)
+		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
 		m.starter.drive = func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {

@@ -539,13 +539,14 @@ func readUsesAnchor(rd *os.File) (a anchorFile, present bool, err error) {
 // usesStore is the open record: its file, its replayed state and whether the
 // launcher may trust it. The server's mutex orders every call.
 type usesStore struct {
-	cfg    *Config
-	bootID string
-	sd, rd *os.File // the state and run folders
-	file   *os.File // the record, for appends
-	st     *usesState
-	size   int64
-	max    int64
+	consumed *consumedStore
+	cfg      *Config
+	bootID   string
+	sd, rd   *os.File // the state and run folders
+	file     *os.File // the record, for appends
+	st       *usesState
+	size     int64
+	max      int64
 
 	// now is the store's clock: the wall clock, which only a test of this
 	// package replaces. sync makes a file durable; it is separate from the
@@ -580,9 +581,10 @@ type usesStore struct {
 // store, and are opened again under the trust root's rules. A failure of the
 // folders or of the file is the error; a record whose chain or anchor does not
 // agree is a degraded store, not an error.
-func openUses(cfg *Config) (u *usesStore, err error) {
+func openUses(cfg *Config, consumed *consumedStore) (u *usesStore, err error) {
 	u = &usesStore{
-		cfg: cfg, now: time.Now, sleep: leadunit.SystemClock{}.Sleep, sync: (*os.File).Sync,
+		consumed: consumed,
+		cfg:      cfg, now: time.Now, sleep: leadunit.SystemClock{}.Sleep, sync: (*os.File).Sync,
 		pending: make(map[*launchInfo]*usesStart), max: maxUsesFile,
 		expiryWriteFailed: make(map[string]bool),
 		termSent:          make(map[*obs]bool),
@@ -881,7 +883,7 @@ func (u *usesStore) check(rc *reqCtx, act *activation.Verified) *Refusal {
 
 func (u *usesStore) deadlinePassed(act *activation.Verified) bool {
 	end, err := parseUsesTime(act.Record.Waiver.NotAfter)
-	return err != nil || !u.now().Before(end) || u.st.expired[act.Digest] || u.st.inventory[act.Digest] != nil
+	return err != nil || u.checkpoint(act.Digest) != 0 || !u.now().Before(end) || u.st.expired[act.Digest] || u.st.inventory[act.Digest] != nil
 }
 
 // beforeStart is the record-before-start of start-holder: after step 6, so
@@ -971,6 +973,20 @@ func (u *usesStore) note(rc *reqCtx, kind byte, req brokerwire.Request, ok *brok
 // expiryTermWait is the grace for SIGTERM, measured from the absolute deadline.
 const expiryTermWait = 2 * time.Second
 
+// expiryTerms shares successful TERM delivery between the two expiry paths
+// for the grace period of the verified record's own waiver.
+func (u *usesStore) expiryTerms(kind byte, signal, digest string) map[*obs]bool {
+	if kind != brokerwire.DevExpirySignal || signal != brokerwire.SIGTERM || u.degraded {
+		return nil
+	}
+	end := u.st.seen[digest]
+	now := u.now()
+	if now.Before(end) || !now.Before(end.Add(expiryTermWait)) {
+		return nil
+	}
+	return u.termSent
+}
+
 func operationKind(kind byte) byte {
 	if kind == brokerwire.DevExpirySignal {
 		return brokerwire.KindSignal
@@ -1022,11 +1038,55 @@ func hasSentOpen(l *launchInfo) bool {
 	return false
 }
 
+func (u *usesStore) checkpoint(digest string) uint64 {
+	if c := u.consumed; c != nil && !c.degraded && c.st != nil {
+		return c.st.checkpoints[digest]
+	}
+	return 0
+}
+
+// checkpointDue records membership in the consumed chain, independently of
+// the waiver audit and before a fence or emptiness proof can close a name.
+func (u *usesStore) checkpointDue() {
+	c := u.consumed
+	if u.degraded || c.degraded || c.st == nil || c.failed != nil {
+		return
+	}
+	for digest, deadline := range u.waiting {
+		if u.st.expired[digest] || u.checkpoint(digest) != 0 ||
+			(u.now().Before(deadline) && u.st.inventory[digest] == nil) {
+			continue
+		}
+		for _, l := range c.st.launches {
+			start := u.st.starts[l.holder().name]
+			if !hasSentOpen(l) || (start != nil && start.WaiverSHA256 != digest) {
+				continue
+			}
+			if err := c.appendRec(&expiryCheckpoint{WaiverSHA256: digest}, true); err != nil {
+				u.failed = err
+				fmt.Fprintf(os.Stderr, "ataniq-launcher: cannot checkpoint waiver expiry: %v\n", err)
+			}
+			break
+		}
+	}
+}
+
+func sentOpenAt(l *launchInfo, seq uint64) bool {
+	for _, n := range l.names {
+		if n.sentSeq != 0 && n.sentSeq <= seq && (n.closedSeq == 0 || n.closedSeq > seq) {
+			return true
+		}
+	}
+	return false
+}
+
 // expire snapshots open names before attempting any stop. Keep each launch
 // with the waiver that authorized it, even across a renewal or restart.
 func (u *usesStore) expire(ctx context.Context, s *Server) {
+	u.checkpointDue()
 	for digest, seen := range u.waiting {
-		if u.expiryWriteFailed[digest] || (!u.st.expired[digest] && u.st.inventory[digest] == nil && u.now().Before(seen)) {
+		checkpoint := u.checkpoint(digest)
+		if u.expiryWriteFailed[digest] || (checkpoint == 0 && !u.st.expired[digest] && u.st.inventory[digest] == nil && u.now().Before(seen)) {
 			continue
 		}
 		ex := &usesExpired{WaiverSHA256: digest, NotAfter: seen.Format(usesTimeLayout)}
@@ -1034,7 +1094,9 @@ func (u *usesStore) expire(ctx context.Context, s *Server) {
 		if c := s.store; !c.degraded && c.st != nil {
 			ex.Launches = []usesOpen{}
 			for _, l := range c.st.launches {
-				if !hasSentOpen(l) {
+				open := hasSentOpen(l)
+				member := sentOpenAt(l, checkpoint)
+				if !open && !member {
 					continue
 				}
 				start := u.st.starts[l.holder().name]
@@ -1043,14 +1105,18 @@ func (u *usesStore) expire(ctx context.Context, s *Server) {
 				}
 				outcome := expiryUnstoppable
 				if start != nil {
-					outcome = u.stopExpired(ctx, s, l, start)
+					if open {
+						outcome = u.stopExpired(ctx, s, l, start)
+					} else {
+						outcome = expiryGone
+					}
 				}
-				if !u.st.expired[digest] && !u.st.inventory[digest][l.holder().name] {
+				if (member || checkpoint == 0) && !u.st.expired[digest] && !u.st.inventory[digest][l.holder().name] {
 					inventory = append(inventory, inventoryLaunch{Holder: l.holder().name, usesOpen: usesOpen{
 						Intent: l.launchID.Intent, RoleEpoch: l.launchID.RoleEpoch, Role: l.role,
 						Stopping: outcome == expiryStopping, Unstoppable: outcome == expiryUnstoppable}})
 				}
-				if start != nil && outcome != expiryGone {
+				if open && start != nil && outcome != expiryGone {
 					u.pending[l] = start
 				}
 			}
@@ -1160,11 +1226,8 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 		ControlGroup: o.cgroupPath, ControlGroupID: o.cgroupID}
 	var bad *Refusal
 	if sig != brokerwire.SIGTERM || !u.termSent[o] {
-		_, bad = rc.signal(req)
+		_, bad = rc.signal(req, brokerwire.DevExpirySignal)
 		if bad == nil {
-			if sig == brokerwire.SIGTERM {
-				u.termSent[o] = true
-			}
 			u.recordStop(n.launch.launchID, req, usesAskedByExpiry)
 		} else if bad.Code != brokerwire.CodeNotLoaded && bad.Code != brokerwire.CodeInvocationChanged {
 			return expiryUnstoppable

@@ -409,7 +409,7 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 			ConnHash: conn.ConnHash, WindowEpoch: w.Epoch, RootReason: p.Reason,
 		}
 		for _, t := range w.Targets {
-			rec.Targets = append(rec.Targets, controljournal.TargetLaunch{Target: string(t.Target), LaunchID: string(t.Launch)})
+			rec.Targets = append(rec.Targets, controljournal.TargetLaunch{Target: t.Target.JournalID(), LaunchID: string(t.Launch)})
 		}
 		for _, o := range w.Ops {
 			rec.Ops = append(rec.Ops, controljournal.Op(o))

@@ -48,15 +48,16 @@ func (c *bindCapture) Bind(ctx context.Context, r homeclient.BindRequest) (launc
 }
 
 type startFixture struct {
-	x          *mrRun
-	m          *managedDaemon
-	p          opsPeer
-	clock      *leadunit.FakeClock
-	seat       *cgRig
-	home       *bindCapture
-	changed    atomic.Bool
-	beforePlan func()
-	epoch      uint64
+	x           *mrRun
+	m           *managedDaemon
+	p           opsPeer
+	clock       *leadunit.FakeClock
+	seat        *cgRig
+	home        *bindCapture
+	changed     atomic.Bool
+	beforePlan  func()
+	registryNow func() time.Time
+	epoch       uint64
 }
 
 func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
@@ -69,6 +70,12 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 	x := newMRRun(t, r)
 	f := &startFixture{x: x, seat: newCGRig(t), clock: leadunit.NewFakeClock(cgStart)}
 	x.cfg.Clock = f.clock
+	f.registryNow = f.clock.Now
+	open := x.cfg.OpenRegistry
+	x.cfg.OpenRegistry = func(dir string, opts leadregistry.Options, pins leadregistry.HomePins) (*leadregistry.Registry, error) {
+		opts.Now = func() time.Time { return f.registryNow() }
+		return open(dir, opts, pins)
+	}
 	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
 	for _, project := range extraProjects {
@@ -99,7 +106,7 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
+	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, secrets: newLaunchSecrets(nil), clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
 	// The production composition has no source of a verified policy yet.
 	if h, ok := x.desk.h.(interface{ setStartFixture(*managedDrive) }); ok {
 		h.setStartFixture(d)
@@ -167,7 +174,43 @@ func (f *startFixture) bind() homeclient.BindRequest {
 		return homeclient.BindRequest{}
 	}
 }
+func (f *startFixture) boundReply(bind homeclient.BindRequest) (launchrec.Verified, error) {
+	var decision launchrec.Decision
+	if err := json.Unmarshal(bind.Decision, &decision); err != nil {
+		return launchrec.Verified{}, err
+	}
+	line := f.x.r.record("alpha", func(r *launchrec.Record) { r.Decision, r.RequestID = &decision, bind.RequestID })
+	h := mrBindHome{r: f.x.r, line: line}
+	return h.Bind(context.Background(), bind)
+}
+
 func init() {
+	cgCase("StartPeerClosedDuringBind", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = f.boundReply
+		f.home.hold = make(chan struct{})
+		release := sync.OnceFunc(func() { close(f.home.hold) })
+		defer func() { release(); f.m.startWorkers.Wait() }()
+		_, err := fmt.Fprintf(f.p.c, `{"protocol":"ataniq.client/2","request_id":"r","target":%q,"op":"lead.start","params":%s}`+"\n", f.p.target, startParams("peer-closed", card, f.epoch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-f.home.calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("bind did not reach home")
+		}
+		f.p.c.Close()
+		cgEventually(t, "peer close while bind is held", func() bool { return !f.m.desk.State(f.x.r.owner()).HasConn })
+		release()
+		f.m.startWorkers.Wait()
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || ls[0].Reason != leadregistry.OutcomeReasonWindowClosed || f.x.broker.starts() != 0 {
+			t.Fatalf("peer close during bind: launches %+v, error %v, launcher starts %d", ls, err, f.x.broker.starts())
+		}
+	})
 	cgCase("StartBindLane", func(t *testing.T) {
 		f := newStartFixture(t, "beta")
 		first := f.card()
@@ -252,13 +295,7 @@ func init() {
 		f.approve(card)
 		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
 			f.m.desk.CloseFromSeat(f.x.r.owner())
-			var decision launchrec.Decision
-			if err := json.Unmarshal(bind.Decision, &decision); err != nil {
-				return launchrec.Verified{}, err
-			}
-			line := f.x.r.record("alpha", func(r *launchrec.Record) { r.Decision, r.RequestID = &decision, bind.RequestID })
-			h := mrBindHome{r: f.x.r, line: line}
-			return h.Bind(context.Background(), bind)
+			return f.boundReply(bind)
 		}
 		r := f.start(card, "at-bind")
 		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"window-closed"`) {
@@ -267,6 +304,30 @@ func init() {
 		ls, err := f.m.reg.BoundLaunches()
 		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || ls[0].Reason != leadregistry.OutcomeReasonWindowClosed || f.x.broker.starts() != 0 {
 			t.Fatalf("post-bind abandonment: %+v, %v", ls, err)
+		}
+	})
+	cgCase("StartCloseAfterBindOutcomeWriteFails", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
+			f.m.desk.CloseFromSeat(f.x.r.owner())
+			// Allow the launch-begin append, then refuse to encode the
+			// abandonment. The journal's own clock remains valid.
+			f.registryNow = func() time.Time {
+				f.registryNow = func() time.Time { return f.clock.Now().AddDate(10000, 0, 0) }
+				return f.clock.Now()
+			}
+			return f.boundReply(bind)
+		}
+		r := f.start(card, "outcome-write")
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome == leadregistry.OutcomeAbandoned || f.x.broker.starts() != 0 {
+			t.Fatalf("expected a bound launch without abandonment: %+v, %v", ls, err)
+		}
+		cmd, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "outcome-write")
+		if !r.OK || !ok || cmd.State != controljournal.StateUncertain || cmd.Reason != codeDriveLaunchUncertain {
+			t.Fatalf("unproven abandonment: receipt %s, journal %s %s", r.Result, cmd.State, cmd.Reason)
 		}
 	})
 	cgCase("StartNeedsSeat", func(t *testing.T) {
@@ -317,6 +378,23 @@ func init() {
 			t.Fatal("bound on replacement connection")
 		}
 	})
+	cgCase("StartTupleChangedDuringBind", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
+			f.changed.Store(true)
+			return f.boundReply(bind)
+		}
+		r := f.start(card, "changed-at-bind")
+		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) || !strings.Contains(string(r.Result), `"reason":"launch-changed"`) {
+			t.Fatalf("receipt after budget changed during bind: %s", r.Result)
+		}
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || f.x.broker.starts() != 0 {
+			t.Fatalf("changed card facts: launches %+v, error %v, launcher starts %d", ls, err, f.x.broker.starts())
+		}
+	})
 	cgCase("StartTupleChangedVoid", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()
@@ -340,6 +418,44 @@ func init() {
 		}
 		if len(f.seat.pendingIDs()) != 1 {
 			t.Fatal("second start card was raised")
+		}
+	})
+	cgCase("StartDeadlineDuringFinalPlan", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		reading, resume := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		defer func() { release(); f.m.startWorkers.Wait() }()
+		reads := 0
+		f.beforePlan = func() {
+			reads++
+			if reads == 2 {
+				close(reading)
+				<-resume
+			}
+		}
+		reply := make(chan clientapi.Response, 1)
+		go func() { reply <- f.start(card, "deadline-in-plan") }()
+		select {
+		case <-reading:
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not enter the final plan read")
+		}
+		f.clock.Advance(startReceiptDeadline)
+		select {
+		case r := <-reply:
+			if !r.OK || !strings.Contains(string(r.Result), `"result":"uncertain"`) {
+				t.Fatalf("deadline receipt: %s", r.Result)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no receipt at deadline")
+		}
+		release()
+		f.m.startWorkers.Wait()
+		cmd, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "deadline-in-plan")
+		if !ok || cmd.State != controljournal.StateNotDone || len(f.home.calls) != 0 {
+			t.Fatalf("deadline passed during the final plan read: %d binds, journal %s", len(f.home.calls), cmd.State)
 		}
 	})
 	cgCase("StartReceiptDeadline", func(t *testing.T) {

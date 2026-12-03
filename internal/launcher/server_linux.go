@@ -71,7 +71,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.store = store
-	if s.uses, err = openUses(&s.cfg); err != nil {
+	if s.uses, err = openUses(&s.cfg, store); err != nil {
 		store.Close()
 		return nil, err
 	}
@@ -252,6 +252,9 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 		return nil, nil, true, nil
 	}
 	rc := &reqCtx{s: s, cfg: &s.cfg, ctx: ctx, tr: tr, inst: inst, peer: id.peer}
+	if kind == brokerwire.KindFence || kind == brokerwire.KindEmpty {
+		s.uses.checkpointDue()
+	}
 	switch kind {
 	case brokerwire.KindStartHolder:
 		ok, ref, wait = rc.startHolder(req.(*brokerwire.StartHolderRequest))
@@ -260,7 +263,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	case brokerwire.KindConsumed:
 		ok, ref = rc.consumed(req.(*brokerwire.ConsumedRequest))
 	default:
-		ok, ref = rc.stop(operationKind(kind), req)
+		ok, ref = rc.stop(kind, req)
 	}
 	s.uses.note(rc, kind, req, ok, ref)
 	return ok, ref, false, wait

@@ -47,7 +47,7 @@ func (a admissions) AppendAdmitted(r deskcontrol.AdmittedRecord) error {
 		ClientID:      r.Principal.ClientID,
 		ConnHash:      r.ConnHash,
 		WindowEpoch:   r.Epoch,
-		Target:        string(r.Target),
+		Target:        r.Target.JournalID(),
 		LaunchID:      string(r.Launch),
 		Op:            controljournal.Op(r.Op),
 		PayloadDigest: r.PayloadDigest,

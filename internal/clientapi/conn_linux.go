@@ -356,11 +356,10 @@ func (s *server) serveViewStream(ctx context.Context, conn net.Conn, br *bufio.R
 }
 
 // inbound is one read of a control stream's reader: a request line, a line
-// over the limit, or the error that ended the reading.
+// over the limit.
 type inbound struct {
 	line     []byte
 	tooLarge bool
-	err      error
 }
 
 // controlQueue is how many request lines a control stream's reader holds for
@@ -392,9 +391,6 @@ func (s *server) serveControl(ctx context.Context, conn net.Conn, br *bufio.Read
 			return
 		case msg = <-in:
 		}
-		if msg.err != nil {
-			return
-		}
 		if msg.tooLarge {
 			s.counters.tooLarge.Add(1)
 			conn.SetWriteDeadline(time.Now().Add(s.write))
@@ -421,7 +417,12 @@ func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connStat
 	defer cs.wg.Done()
 	for {
 		line, tooLarge, err := readLine(br, nil, MaxRequestBytes)
-		if err == nil && !tooLarge {
+		if err != nil {
+			// End the authority of a handler that is still processing a request.
+			cs.closeNow(cs.finalReason(ctx))
+			return
+		}
+		if !tooLarge {
 			if f, isFrame, fail := parseFrame(line); isFrame {
 				if fail == nil && f.name == FrameLiveness {
 					cs.echo(f.seq)
@@ -433,18 +434,18 @@ func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connStat
 				}
 				s.counters.invalid.Add(1)
 				if cs.write(encodeError(ProtocolV2, f.requestID, fail)) != nil {
-					cs.closeNow(CloseEnded)
+					cs.closeNow(cs.finalReason(ctx))
 					return
 				}
 				continue
 			}
 		}
 		select {
-		case in <- inbound{line: line, tooLarge: tooLarge, err: err}:
+		case in <- inbound{line: line, tooLarge: tooLarge}:
 		case <-ctx.Done():
 			return
 		}
-		if err != nil || tooLarge {
+		if tooLarge {
 			return
 		}
 	}

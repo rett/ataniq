@@ -130,6 +130,28 @@ func TestDevExpiry(t *testing.T) {
 		}
 		rg.appendUses(seenLine(2))
 	})
+	t.Run("ReplayAfterExpiryFence", func(t *testing.T) {
+		rg := newRig(t)
+		line, rec := testRecord(t, recOpts{})
+		rg.fake.LateNextStart(rec.Unit.Name)
+		ok, ref := rg.startHolder(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodeStartLost)
+		u := rg.srv.uses
+		rg.useClock(fixtureNotAfter)
+		// No final expiry line can commit. The stop must still fence the
+		// only sent name, leaving replay to finish the original inventory.
+		u.max = u.size
+		u.expire(context.Background(), rg.srv)
+		if n := rg.srv.store.st.names[rec.Unit.Name]; n.closed != stageFenced || u.st.expired[rg.act.state.Verified.Digest] {
+			t.Fatalf("expected a fenced name before the final audit write: %+v", n)
+		}
+		u = rg.restartAt(fixtureNotAfter)
+		u.expire(context.Background(), rg.srv)
+		ex, okExpiry := rg.tree.lastUses().(*usesExpired)
+		if !okExpiry || len(ex.Launches) != 1 || ex.Launches[0].Intent != rec.LaunchIntent || ex.Launches[0].Role != rec.Role {
+			t.Fatalf("replayed expiry lost the fenced launch: %+v", ex)
+		}
+	})
 	t.Run("FailedExpiryRemainsPending", func(t *testing.T) {
 		clk := leadunit.NewFakeClock(fixtureNotAfter)
 		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
@@ -338,21 +360,37 @@ func TestDevExpiry(t *testing.T) {
 	t.Run("DaemonExpirySignalIsAttributed", func(t *testing.T) {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
+		if _, ok := rg.fake.AddProcess(l.holder, leadunit.ProcScript{Behavior: leadunit.ExitOnTermAfter, Delay: 100 * time.Millisecond}); !ok {
+			t.Fatal("no holder")
+		}
 		rg.useClock(fixtureNotAfter)
 		req := &brokerwire.SignalRequest{Seq: rg.next(), Line: l.line, Name: l.holder, Signal: brokerwire.SIGTERM,
 			InvocationID: l.state.InvocationID, ControlGroup: l.state.ControlGroup, ControlGroupID: l.state.ControlGroupID}
-		b, err := frame.Marshal(req, frame.MaxFrame)
-		if err != nil {
-			t.Fatal(err)
+		send := func() (*brokerwire.OK, *brokerwire.Refused) {
+			t.Helper()
+			b, err := frame.Marshal(req, frame.MaxFrame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, ref, err := rg.rawCall(brokerwire.DevExpirySignal, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ok, ref
 		}
-		ok, ref, err := rg.rawCall(0x40, b)
-		if err != nil {
-			t.Fatal(err)
-		}
+		ok, ref := send()
 		rg.mustOK(ok, ref)
 		if rg.signals() != 1 || !strings.Contains(strings.Join(rg.tree.usesLines(), "\n"), `"asked_by":"expiry"`) {
-			t.Fatal("missing daemon expiry stop")
+			t.Fatalf("expected one attributed expiry TERM, got %d manager signals", rg.signals())
 		}
+		req.Seq = rg.next()
+		rg.mustOK(send())
+		if rg.signals() != 1 {
+			t.Fatalf("repeat expiry TERM during grace: %d manager signals", rg.signals())
+		}
+		req.Seq, req.InvocationID = rg.next(), strings.Repeat("f", 32)
+		ok, ref = send()
+		rg.mustRefuse(ok, ref, brokerwire.CodeInvocationChanged)
 	})
 	t.Run("DelayedTermExit", func(t *testing.T) {
 		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
