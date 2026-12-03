@@ -59,10 +59,6 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}
 	req := deskcontrol.WindowRequest{Nonce: params.Nonce}
 	for _, ref := range params.Targets {
-		// The current seat window card requires a recorded launch for every target.
-		if ref.Launch == "" {
-			return nil, controlForbidden
-		}
 		req.Targets = append(req.Targets, deskcontrol.TargetRef{Target: deskcontrol.Target(ref.Target), Launch: deskcontrol.LaunchID(strings.TrimPrefix(ref.Launch, "launch/"))})
 	}
 	for _, op := range params.Ops {

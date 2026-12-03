@@ -832,15 +832,3 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 		t.Fatal("used directory count when advertised status omitted its count")
 	}
 }
-
-func TestDeskWindowNeedsRecordedLaunch(t *testing.T) {
-	f := newControlPeer(t)
-	f.row.Launch = nil
-	w := f.worker()
-	if strings.Contains(string(w.screen.paint(testRows, testCols, time.Now())), "w request window") {
-		t.Error("offered a window for a never-launched row")
-	}
-	before := f.requestIndex()
-	w.press('w')
-	f.checkOperations(before)
-}

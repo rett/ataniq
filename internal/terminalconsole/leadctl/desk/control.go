@@ -53,11 +53,10 @@ func (c Confirmation) Line() string {
 		if c.Epoch == 0 || c.CardID == "" {
 			return ""
 		}
-		lead := c.Role
-		if c.Launch != "" {
-			lead += " after " + launchLabel(c.Launch)
+		if c.Launch == "" {
+			return "Start " + c.Role + ", its first launch, using its approved seat card?"
 		}
-		return "Start " + lead + " using its approved seat card?"
+		return "Start " + c.Role + " after " + launchLabel(c.Launch) + " using its approved seat card?"
 	}
 	return ""
 }

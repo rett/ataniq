@@ -1265,10 +1265,12 @@ func rowLaunch(r clientapi.DirectoryRow) deskcontrol.LaunchID {
 // current launch in the principal's directory rows.
 type managedDeskDirectory struct{ m *managedDaemon }
 
+// Launch needs a fresh home row to confirm a lead has never launched. A
+// recorded launch stays addressable for the brake while the home is down.
 func (d managedDeskDirectory) Launch(p deskcontrol.Principal, t deskcontrol.Target) (deskcontrol.LaunchID, bool) {
 	for _, r := range d.m.rowsOf(p) {
 		if r.Target == string(t) {
-			return rowLaunch(r), true
+			return rowLaunch(r), r.Launch != nil || !r.Stale
 		}
 	}
 	return "", false

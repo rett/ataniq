@@ -11,8 +11,9 @@ scratch machine with its dev waiver and inherited sockets. The release daemon
 refuses a valid `run --managed CONFIG` with `managed-not-ready` before reading
 the configuration. The desk binary itself needs no build tag.
 
-On this branch you can browse the directory, request a control window and
-stop a recorded launch. The dev launch build can show read-only output from
+On this branch you can browse the directory and request a control window for a lead
+with a recorded launch or one awaiting its first launch. You can stop a recorded
+launch under that window. The dev launch build can show read-only output from
 a holder this daemon has released. Only that build raises a seat start card.
 Until `dev-lifecycle-preflight` lands, an approved desk start stops at the
 lifecycle preflight before the home bind.
@@ -106,8 +107,8 @@ view ends `no-launch` and the broker reports `View unavailable`. A release
 build reports the same for every view. Directory browsing and stop confirmations
 do not depend on the pane.
 
-Press `w` to request stop and start for the selected target and its recorded
-launch. Compare the code in the fixed row with the code on the phone before
+Press `w` to request stop and start for the selected target at its current launch,
+including a fresh row awaiting its first launch. Compare the code in the fixed row with the code on the phone before
 approving there. Each request has its own code. When the daemon reports
 that this connection's request opened a window, the header shows its epoch.
 
@@ -147,8 +148,11 @@ this SSH login.
 On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
 start or both) and a hexadecimal `nonce`. The selected target must appear in
-the list. The current seat window card needs a recorded launch for every
-target, so a row awaiting its first launch cannot request one. The seat
+the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
+a row confirmed by a fresh home snapshot qualifies. The seat card shows
+“no launch yet”. The window can start that lead once with the start's own
+seat card. That start rebinds the target to the recorded launch so the window
+can stop it. Any other launch drops the target from the window. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
@@ -280,10 +284,8 @@ Reusing an ID with different parameters on an authorized operation returns
 
 ## Managed start requests
 
-The desk can request a start only for a row with a recorded launch. A first
-launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
-`v: 1`, `window_epoch`, the directory row's full `launch` ID and a
+`v: 1`, `window_epoch`, the directory row's full `launch` ID (empty for its first launch) and a
 fresh hexadecimal `nonce`. The reply names the seat card,
 its short code and expiry. Both the desk and the seat show the pending card's
 remaining lifetime on the wall clock at reply time. One start card may wait per
@@ -332,9 +334,10 @@ unavailable step as pending.
 2. Press `w`. On the phone, compare the code with the desk's fixed code
    row, check the launch and operations, and approve. Verify that the
    desk header changes to `control window open` with an epoch.
-3. For a stopped trial lead with a recorded launch, press `s`. Compare the
+3. For a stopped trial lead with a recorded launch, or one awaiting its first launch,
+   press `s`. Compare the
    start card's code on the phone with the desk's code row. Check the lead,
-   the launch it supersedes and the four groups on the card (definition,
+   the launch it supersedes or the first-launch wording, and the four groups on the card (definition,
    provider, sandbox and egress, and budget). On the dev build these are
    root's words. Deny the card and check that a start at the desk is refused.
    Once the request spacing allows, press `s` again, compare the new code

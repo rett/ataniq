@@ -70,7 +70,7 @@ func (s deskState) can(op string) bool {
 	case viewwire.OpViewOpen:
 		return sel.Launch != ""
 	case clientapi.OpWindowRequest:
-		return sel.Launch != "" && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
+		return sel.Target != "" && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
 	case clientapi.OpStartRequest:
 		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
 	case clientapi.OpLeadStart:
