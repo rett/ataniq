@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/record"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
@@ -153,6 +154,15 @@ func TestPendingExpiryInReplies(t *testing.T) {
 		}
 		if s.PendingExpiresAt == nil || !s.PendingExpiresAt.Equal(want) {
 			t.Errorf("pending start expiry = %v, want %v", s.PendingExpiresAt, want)
+		}
+		f.seat.svc.replyTime = f.x.desk.h.(*deskOperations).replyTime
+		pending := f.seat.state().Pending
+		if len(pending) != 1 || pending[0].ID != card.ID || pending[0].ExpiresAt != record.FormatTime(want) {
+			t.Errorf("seat pending = %+v, want card %s expiring at %v", pending, card.ID, want)
+		}
+		shown, code := f.seat.show(card.ID)
+		if code != "" || shown.State != cgPending || shown.ExpiresAt != record.FormatTime(want) {
+			t.Errorf("seat show: state %s, expiry %s, code %s, want pending until %v", shown.State, shown.ExpiresAt, code, want)
 		}
 	})
 }

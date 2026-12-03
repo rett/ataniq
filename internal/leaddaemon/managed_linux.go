@@ -912,7 +912,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			}
 		}
 		ops := &deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner),
-			replyTime: func() (time.Time, time.Time) { now := m.Clock.Now(); return now, now.Round(0) },
+			replyTime: replyClock(m.Clock.Now),
 		}
 		srv, err := take(ops,
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
