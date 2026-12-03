@@ -3,9 +3,12 @@ package homeclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -125,8 +128,32 @@ func bindWallStep(t *testing.T, partial bool) {
 	}
 }
 
+// deadlineRecorder remembers every write deadline set on the socket.
+type deadlineRecorder struct {
+	*testsocket.Conn
+	mu  sync.Mutex
+	set []time.Time
+}
+
+func (c *deadlineRecorder) SetWriteDeadline(d time.Time) error {
+	c.mu.Lock()
+	c.set = append(c.set, d)
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(d)
+}
+
+func (c *deadlineRecorder) last() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.set) == 0 {
+		return time.Time{}
+	}
+	return c.set[len(c.set)-1]
+}
+
 func TestBindWriteDeadline(t *testing.T) {
-	client, _, _ := fullBindSocket(t)
+	socket, _, _ := fullBindSocket(t)
+	client := &deadlineRecorder{Conn: socket}
 	grant := time.Now().Add(25 * time.Millisecond)
 	later := time.Now().Add(time.Minute)
 	w := &bindWrite{bindDeadline: bindDeadline{later, grant.Round(0), later, time.Now}}
@@ -139,8 +166,134 @@ func TestBindWriteDeadline(t *testing.T) {
 	if err == nil || n != 0 || !w.expiredUnsent() {
 		t.Fatalf("blocked write returned %d, %v, wrote %t", n, err, w.wrote)
 	}
+	// The socket's deadline is the grant's, not the gate's: a late return
+	// would otherwise pass for the grant being honoured.
+	if d := client.last(); d.IsZero() || d.After(grant) || d.Equal(gate) {
+		t.Fatalf("deadline installed on the socket %v, grant %v, gate %v", d, grant, gate)
+	}
 	if !time.Now().Before(gate) {
 		t.Fatal("blocked write waited for the gate timeout")
+	}
+}
+
+// A partial frame has possibly reached the home: through Bind the failure is
+// an unreachable home reconciled by looking up the request ID, never the
+// certain "expired before it was sent" that frees the command.
+type partialServer struct {
+	net.Conn
+	armed *atomic.Bool
+	gate  chan struct{}
+	after atomic.Int64
+}
+
+// Read holds back the home's reading once the bind is armed, so the client's
+// send queue fills while its frame is only partly written.
+func (c *partialServer) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if c.armed.Load() {
+		c.after.Add(int64(n))
+		<-c.gate
+	}
+	return n, err
+}
+
+type partialClient struct {
+	net.Conn
+	armed   *atomic.Bool
+	blocked func()
+}
+
+func (c *partialClient) SyscallConn() (syscall.RawConn, error) {
+	raw, err := c.Conn.(syscall.Conn).SyscallConn()
+	return partialRaw{raw, c.armed, c.blocked}, err
+}
+
+type partialRaw struct {
+	syscall.RawConn
+	armed   *atomic.Bool
+	blocked func()
+}
+
+func (r partialRaw) Write(attempt func(uintptr) bool) error {
+	return r.RawConn.Write(func(fd uintptr) bool {
+		done := attempt(fd)
+		if !done && r.armed.Load() {
+			r.blocked()
+		}
+		return done
+	})
+}
+
+func TestBindPartialWriteIsUncertain(t *testing.T) {
+	var armed, stepped atomic.Bool
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() {
+		stepped.Store(true) // the command's deadline passes while the frame waits
+		close(gate)
+	})
+	var servers []*partialServer
+	var mu sync.Mutex
+	_, home, client := readyRigWith(t, func(r *rig) {
+		hr := r.home
+		r.dialFn = func(context.Context) (net.Conn, error) {
+			cs, ss, err := testsocket.Pair()
+			if err != nil {
+				return nil, err
+			}
+			// The smallest send queue, so a frame of a few KB cannot be
+			// queued whole while the home does not read.
+			raw, err := cs.SyscallConn()
+			if err != nil {
+				return nil, err
+			}
+			var sockErr error
+			if err := raw.Control(func(fd uintptr) {
+				sockErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUF, 1)
+			}); err != nil || sockErr != nil {
+				return nil, errors.Join(err, sockErr)
+			}
+			ps := &partialServer{Conn: ss, armed: &armed, gate: gate}
+			mu.Lock()
+			servers = append(servers, ps)
+			mu.Unlock()
+			sc := &countConn{Conn: ps}
+			hr.mu.Lock()
+			hr.conns = append(hr.conns, sc)
+			hr.mu.Unlock()
+			go hr.srv.ServeConn(hr.ctx, sc)
+			return &partialClient{Conn: cs, armed: &armed, blocked: release}, nil
+		}
+	})
+	deadline := time.Now().Add(time.Hour)
+	ctx := WithBindDeadline(t.Context(), deadline, func() time.Time {
+		if stepped.Load() {
+			return deadline
+		}
+		return deadline.Add(-time.Hour)
+	})
+	req := bindReq("alpha", "partial-write")
+	// A card id long enough that the frame cannot fit the queue.
+	dec := tDecision
+	dec.CardID = strings.Repeat("c", 16<<10)
+	req.Decision, _ = json.Marshal(dec)
+	lookups := home.lookups(req.RequestID)
+	armed.Store(true)
+	_, err := client.Bind(ctx, req)
+	mu.Lock()
+	var prefix int64
+	for _, s := range servers {
+		prefix += s.after.Load()
+	}
+	mu.Unlock()
+	switch {
+	case !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrBindDeadline):
+		t.Fatalf("a partly written bind returned %v, want %v and not %v", err, ErrUnreachable, ErrBindDeadline)
+	case home.sends(req.RequestID) != 0:
+		t.Fatalf("the home received %d complete binds", home.sends(req.RequestID))
+	case home.lookups(req.RequestID) <= lookups:
+		t.Fatal("the home was not asked for the request ID after a partial write")
+	case prefix == 0:
+		t.Fatal("no part of the frame reached the home: the write was not partial")
 	}
 }
 
