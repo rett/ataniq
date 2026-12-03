@@ -70,8 +70,9 @@ import (
 // reads, in every build but the dev launch build (managed_plan_linux.go). With
 // the layout's instance run folder the drive of a granted start is composed
 // (managed_start_linux.go), with its secret draw in the launcher seam and the
-// closing set; the lifecycle's preflight still refuses every bound start. No
-// roster replica exists: with the roster anchor present the gate is off.
+// closing set. The dev launch build's lifecycle preflight checks a start
+// (devlaunch_preflight_linux.go). Every other build's refuses every start.
+// No roster replica exists: with the roster anchor present the gate is off.
 // Nothing here starts a unit but the drive, under a seat's approved grant.
 
 // The bounds of the launch check loop (N6 4.3).
@@ -678,7 +679,7 @@ func (m *managedDaemon) buildManager() error {
 		drive = m.newDrive()
 		funcs = drive.launcherFuncs(c)
 	}
-	ctl, err := managedController(m.reg, funcs, m.home, refusePreflight{}, m.Clock)
+	ctl, err := managedController(m.reg, funcs, m.home, m.lifecyclePreflight(drive), m.Clock)
 	if err != nil {
 		return &StartupError{Step: StepManager, Err: fmt.Errorf("build the lifecycle controller: %w", err)}
 	}
@@ -742,8 +743,9 @@ func launcherFuncs(c *client.Client) leadlifecycle.LauncherFuncs {
 }
 
 // managedController is the controller of the managed registry: the launcher
-// seam, the home client, the preflight given (the composition's refuses every
-// start) and no holder command.
+// seam, the home client, the given preflight and no holder command. In the
+// composition the dev launch build's lifecycle preflight checks a start
+// (devlaunch_preflight_linux.go). Every other build's refuses every start.
 func managedController(reg *leadregistry.Registry, launcher leadlifecycle.Launcher, home leadlifecycle.Home, pre leadlifecycle.Preflight, clock leadunit.Clock) (*leadlifecycle.Controller, error) {
 	return leadlifecycle.New(leadlifecycle.Options{
 		Registry: reg, Launcher: launcher, Home: home, Clock: clock,

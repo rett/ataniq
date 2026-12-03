@@ -12,9 +12,9 @@ import (
 	"ataniq/internal/leadunit"
 )
 
-// ErrNotAvailable is what the daemon's Preflight and HolderCommand answer: this
-// build has neither a qualification record nor a holder command line, so
-// nothing can be started. They are never reached, because nothing calls Start.
+// ErrNotAvailable is returned by the refusing preflight and holder command.
+// The managed controller uses this preflight outside the dev launch build.
+// Its bound start does not need a holder command.
 var ErrNotAvailable = errors.New("not available in this build")
 
 type refusePreflight struct{}
