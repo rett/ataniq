@@ -10,6 +10,7 @@ import (
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/viewwire"
 )
@@ -118,6 +119,40 @@ func TestManagedStarter(t *testing.T) {
 		wantRefused(t, s.Begin(r.grant()), startTargetMoved)
 		if called != 0 {
 			t.Fatal("the drive was called")
+		}
+	})
+
+	t.Run("CloseDuringPostBindRead", func(t *testing.T) {
+		r := newMSRig(t, true)
+		g := r.grant()
+		adm, err := r.d.desk.Admit(g.Principal, g.Conn, deskcontrol.AdmitRequest{
+			Ref: deskcontrol.TargetRef{Target: g.Target, Launch: g.Launch}, Epoch: g.Epoch,
+			Op: deskcontrol.OpStart, CommandID: "seat-start", PayloadDigest: strings.Repeat("ab", 32),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := heldDispatchRead{r.reg, make(chan struct{}), make(chan struct{})}
+		result := make(chan error, 1)
+		s := r.starter(nil)
+		s.drive = func(ctx context.Context, _ StartGrant, checks StartRechecks) error {
+			s.reg = read
+			_, after := checks.For(&adm)
+			result <- after(ctx)
+			return nil
+		}
+		if err := s.Begin(g); err != nil {
+			t.Fatal(err)
+		}
+		<-read.entered
+		err = r.d.desk.CloseFromConsole(g.Principal, g.Conn)
+		close(read.resume)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refusal leadlifecycle.RecheckFailure
+		if err := <-result; !errors.As(err, &refusal) || refusal.Reason != leadregistry.OutcomeReasonWindowClosed {
+			t.Fatalf("post-bind recheck after close: %v", err)
 		}
 	})
 
