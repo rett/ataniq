@@ -40,6 +40,11 @@ type deskState struct {
 	// open retires it.
 	requestTarget, requestLaunch string
 
+	// opened is set when a status read showed requestID's window open on
+	// this connection: the request is then answered, not waiting for the
+	// seat. It goes with the request.
+	opened bool
+
 	// startTarget and startLaunch name the lead startCard was raised for. A
 	// card that waits for the seat survives the row's absence only to be
 	// checked against the status of that lead when the row returns.
@@ -101,6 +106,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		Request:    requestNone,
 		Card:       cardNone,
 		StartCard:  s.startCard != "",
+		Opened:     s.opened && s.requestID != "",
 		Epoch:      sel.Epoch,
 		Count:      sel.Count,
 		Offered: deskOps{
@@ -156,6 +162,11 @@ type deskRPC interface {
 	Hello(context.Context) (clientapi.ManagedHelloResult, error)
 	Directory(context.Context, clientapi.TargetCapabilities) (clientapi.DirectoryListResult, error)
 	Call(context.Context, string, string, any, any) error
+}
+
+// dropRequest forgets the window request the desk held.
+func (s *deskState) dropRequest() {
+	s.requestID, s.requestTarget, s.requestLaunch, s.opened = "", "", "", false
 }
 
 func (s *deskState) clearCard() {
@@ -274,7 +285,7 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	}
 	s.statusUnavailable = false
 	if old.Epoch != 0 && s.selection().Epoch != old.Epoch {
-		s.requestID = ""
+		s.dropRequest()
 		s.clearCard()
 		s.confirm = desk.Confirmation{}
 	}
@@ -283,7 +294,10 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	// request then, and a vanished row must not bring the close back. A
 	// refused status read never gets here and keeps the request.
 	if s.statusFact() == statusDenied {
-		s.requestID, s.requestTarget, s.requestLaunch = "", "", ""
+		s.dropRequest()
+	}
+	if s.selection().Epoch != 0 {
+		s.opened = true
 	}
 	if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
@@ -336,6 +350,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	expires := card.Expires
 	s.status.PendingID, s.status.ShortCode, s.status.PendingExpiresAt = card.ID, card.Code, &expires
 	if op == clientapi.OpWindowRequest {
+		s.opened = false
 		s.requestID = card.ID
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {

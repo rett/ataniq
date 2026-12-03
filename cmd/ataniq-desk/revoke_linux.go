@@ -41,7 +41,7 @@ func (s *deskState) revoke(ctx context.Context, c deskRPC, op string, outcome *s
 		}
 		return errDeskDropped
 	}
-	s.requestID = ""
+	s.dropRequest()
 	s.clearCard()
 	s.note = "Window closed."
 	if r.Journal == "unavailable" {

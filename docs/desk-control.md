@@ -45,7 +45,8 @@ No window request, start request, start or stop is offered then, and no code is
 shown. `c` is offered exactly while the desk holds a request or a window. `j`
 and `k` do not move the selection while the desk holds a card, or a request
 that its window has not opened (also after the card ran out, and on whichever
-lead is selected), or while the status shows a card pending, so a second
+lead is selected; once the window opened, a status the desk cannot read no
+longer pins it), or while the status shows a card pending, so a second
 request cannot withdraw the one the seat has not decided; `c` ends the request
 and frees the selection. While the daemon shows a start card pending, also
 after the desk's own card for it ran out, `s` offers no second start request.

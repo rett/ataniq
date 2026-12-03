@@ -302,6 +302,13 @@ func deskCases() map[string][]deskStep {
 		deskStep{world: deskWorld{"pending", "refused"}, hold: true, keys: "j", want: unreadable(false, true)})
 	add("two/open/the window is open, the selection moves", read("open", showsOpen),
 		deskStep{world: deskWorld{"open", "readable"}, hold: true, keys: "j", want: onSecond(showsOpen)})
+	// The window is open and a status the desk cannot read, on this lead or
+	// the one it moves to, does not take the selection back: the request is
+	// answered, so only a request still waiting for the seat pins it.
+	add("two/open/the window is open and a status cannot be read, the selection moves and returns",
+		deskStep{world: deskWorld{"open", "refused"}, keys: "j", want: onSecond(unreadable(false, true))},
+		deskStep{world: deskWorld{"open", "refused"}, hold: true, keys: "k", want: unreadable(false, true)},
+		read("open", showsOpen))
 	// A start card inside the open window: its code shows while it is
 	// pending, and neither a second start request nor a start is offered
 	// while the daemon reports it, also after the card ran out.

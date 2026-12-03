@@ -38,13 +38,15 @@ func forEachView(fn func(viewInput)) int {
 						for _, staleFirst := range bools {
 							for _, status := range []statusFact{statusUnreadable, statusNone, statusPending, statusOpen, statusOpenPending, statusForeign, statusDenied, 7, 200} {
 								for _, request := range []requestFact{requestHeldAway, requestHeldHere, requestNone, 9} {
-									for _, card := range []cardFact{cardExpired, cardLive, cardNone, 9} {
-										for _, start := range bools {
-											for _, epoch := range []uint64{0, 7} {
-												for _, count := range []int{-1, 0, 2} {
-													for _, offered := range offeredSets() {
-														n++
-														fn(viewInput{waiting, locked, rows, present, launch, staleFirst, status, request, card, start, epoch, count, offered})
+									for _, opened := range bools {
+										for _, card := range []cardFact{cardExpired, cardLive, cardNone, 9} {
+											for _, start := range bools {
+												for _, epoch := range []uint64{0, 7} {
+													for _, count := range []int{-1, 0, 2} {
+														for _, offered := range offeredSets() {
+															n++
+															fn(viewInput{waiting, locked, rows, present, launch, staleFirst, status, request, opened, card, start, epoch, count, offered})
+														}
 													}
 												}
 											}
@@ -116,13 +118,13 @@ func TestDeskViewTuples(t *testing.T) {
 		check("the selection moves while the desk holds a card or a start card",
 			!v.Select || (in.Card == cardNone && !in.StartCard))
 		check("the selection moves while a request is held that no open window answers",
-			!v.Select || !held || ours)
+			!v.Select || !held || ours || in.Opened)
 		check("the selection moves while a card is pending",
 			!v.Select || !pending)
 		check("the selection moves with fewer than two rows",
 			!v.Select || in.Rows >= 2)
 		check("the selection is pinned although nothing is held",
-			v.Select == (in.Rows >= 2 && in.Card == cardNone && !in.StartCard && (!held || ours) && !pending))
+			v.Select == (in.Rows >= 2 && in.Card == cardNone && !in.StartCard && (!held || ours || in.Opened) && !pending))
 
 		// A status the desk cannot read offers nothing that opens or starts.
 		if !readable {
@@ -149,8 +151,8 @@ func TestDeskViewTuples(t *testing.T) {
 		check("a pending header without a pending status and a live card", v.Header != headerPending || (pending && in.Card == cardLive))
 		check("an epoch shown outside the open header", v.Header == headerOpen || v.Epoch == 0)
 	})
-	if ran != 2985984 {
-		t.Fatalf("enumerated %d states, want 2985984", ran)
+	if ran != 5971968 {
+		t.Fatalf("enumerated %d states, want 5971968", ran)
 	}
 	for rule, n := range failures {
 		t.Errorf("%s: %d states, e.g. %s", rule, n, example[rule])

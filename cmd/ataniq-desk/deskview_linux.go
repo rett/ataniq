@@ -71,8 +71,11 @@ func deriveView(in viewInput) deskView {
 		Code: readable && pending && cardLive && !in.Locked,
 		// Moving the selection forgets the card and the status. It is refused
 		// while the desk holds a card, a start card, or a request that its
-		// window has not opened, and while the status shows a card pending.
-		Select: in.Rows >= 2 && !cardHeld && !in.StartCard && (!held || ours) && !pending,
+		// window has not opened, and while the status shows a card pending. A
+		// request whose window a status read showed open is answered: it
+		// stays held for the close, but it no longer pins the selection,
+		// also while a status cannot be read.
+		Select: in.Rows >= 2 && !cardHeld && !in.StartCard && (!held || ours || in.Opened) && !pending,
 	}
 	switch {
 	case in.Locked:
@@ -107,6 +110,7 @@ type viewInput struct {
 	Status statusFact
 	// The window request the desk holds, and the cards it holds.
 	Request   requestFact
+	Opened    bool // a status read showed the held request's window open
 	Card      cardFact
 	StartCard bool // it keeps the ID of a start card, pending or approved
 	// Epoch is the epoch of the window this connection opened, as the desk
