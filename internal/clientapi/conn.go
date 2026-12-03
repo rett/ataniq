@@ -157,6 +157,9 @@ type ViewGrant struct {
 	Parent ConnID
 	// Target is the one target the view stream carries.
 	Target string
+	// GracefulEnd asks End to let the view producer send its final line
+	// under the server's write timeout before closing the transport.
+	GracefulEnd bool
 }
 
 // OpenResult is the result of an accepted [FrameOpen].

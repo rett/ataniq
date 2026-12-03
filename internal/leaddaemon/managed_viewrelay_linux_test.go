@@ -30,6 +30,7 @@ func TestN4ViewRelay(t *testing.T) {
 	t.Run("ViewRelayNoInput", testViewRelayNoInput)
 	t.Run("ViewTokenWrongConnRefused", testViewTokenWrongConnRefused)
 	t.Run("ViewClosesOnParentClose", testViewClosesOnParentClose)
+	t.Run("LockFinishesRelay", testLockFinishesRelay)
 	t.Run("FreshSnapshotAfterReconnect", testViewFreshSnapshotAfterReconnect)
 	t.Run("BoundTicketPerStream", testViewBoundTicketPerStream)
 	t.Run("WelcomeChecked", testViewWelcomeChecked)
@@ -360,16 +361,15 @@ type vrRig struct {
 	served   map[string][]clientapi.ConnID // view stream IDs by target, as ServeView got them
 	serves   int
 	returned int
-	peers    map[clientapi.Principal][]net.Conn
 }
 
 func newVRRig(t *testing.T, o vrOpts) *vrRig {
 	t.Helper()
 	r := &vrRig{t: t, rows: &vrRows{m: map[clientapi.Principal]map[deskcontrol.Target]deskcontrol.LaunchID{}},
-		served: map[string][]clientapi.ConnID{}, peers: map[clientapi.Principal][]net.Conn{}}
+		served: map[string][]clientapi.ConnID{}}
 	r.holders = &vrHolders{rows: r.rows, m: map[string]*vrHolder{}}
 	desk, err := deskcontrol.New(deskcontrol.Config{
-		Now: time.Now, Rand: rand.Reader, Directory: r.rows, Home: vrHome{}, Admissions: vrAdmissions{}, EndConn: r.endConn,
+		Now: time.Now, Rand: rand.Reader, Directory: r.rows, Home: vrHome{}, Admissions: vrAdmissions{}, EndConn: func(_ clientapi.Principal, id clientapi.ConnID) { r.srv.End(id) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -423,16 +423,6 @@ func (r *vrRig) onClose(p clientapi.Principal, id clientapi.ConnID, kind string,
 	r.closes = append(r.closes, vrClose{p, id, kind, reason})
 	r.mu.Unlock()
 	r.desk.OnClose(p, id, kind, reason)
-}
-
-// endConn is the desk's EndConn: it ends every desk stream of p.
-func (r *vrRig) endConn(p clientapi.Principal, _ clientapi.ConnID) {
-	r.mu.Lock()
-	peers := append([]net.Conn(nil), r.peers[p]...)
-	r.mu.Unlock()
-	for _, c := range peers {
-		c.Close()
-	}
 }
 
 // serveCounts returns how many view streams ServeView got and how many of
@@ -508,9 +498,6 @@ func (r *vrRig) stream(p clientapi.Principal, first []byte) *vrPeer {
 	r.t.Helper()
 	srv, cli := net.Pipe()
 	pe := &vrPeer{c: cli, br: bufio.NewReader(cli), ended: make(chan struct{})}
-	r.mu.Lock()
-	r.peers[p] = append(r.peers[p], cli)
-	r.mu.Unlock()
 	go func() {
 		defer close(pe.ended)
 		r.srv.ServeConn(context.Background(), vrConn{srv, p})
@@ -760,6 +747,27 @@ func testViewTokenWrongConnRefused(t *testing.T) {
 	<-ctl.ended
 	r.control(vrOwner)
 	refused("after its connection closed", vrOwner, tok)
+}
+
+func testLockFinishesRelay(t *testing.T) {
+	r := newVRRig(t, vrOpts{})
+	target, h := r.holder(vrOwner, "alpha")
+	conn, ctl := r.control(vrOwner)
+	v, hc, _ := r.relaying(vrOwner, conn, target, h)
+	locked := make(chan error, 1)
+	go func() { locked <- r.desk.LockFromSeat(vrOwner) }()
+	v.ended(t, viewwire.EndClosing)
+	if got := hc.rest(t); !bytes.Equal(got, []byte{wire.TypeDetach}) {
+		t.Fatalf("holder got %v, want Detach", got)
+	}
+	if err := <-locked; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctl.ended:
+	case <-time.After(vrPatience):
+		t.Fatal("the locked control stream stayed open")
+	}
 }
 
 func testViewClosesOnParentClose(t *testing.T) {

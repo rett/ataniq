@@ -41,8 +41,8 @@ type ManagedOptions struct {
 	// stream that End ended while the gate decided is refused after it.
 	Gate ControlGate
 	// ServeView receives each view stream that opened, in its own goroutine,
-	// with a context that ends with the stream. It sends the stream's frames
-	// with [ViewStream.Send]; ServeConn returns after it does. A panic in it
+	// with a context that ends with the stream or its graceful end request.
+	// It sends frames with [ViewStream.Send]. ServeConn returns after it does. A panic in it
 	// is recovered and ends nothing but the call. Nil leaves a view stream
 	// that carries no frames. It is used only with a Gate.
 	ServeView func(ctx context.Context, v *ViewStream)
@@ -66,8 +66,8 @@ type ManagedServer struct {
 
 	liveInterval, liveTimeout time.Duration
 
-	mu       sync.Mutex
-	controls map[ConnID]*connState // live control connections
+	mu      sync.Mutex
+	streams map[ConnID]*connState // includes streams while the gate decides
 }
 
 // NewManagedServer takes only the handler for principal-scoped data. The
@@ -89,7 +89,7 @@ func NewManagedServer(h ManagedHandler, opts ManagedOptions) *ManagedServer {
 		timeout = interval / 2
 	}
 	return &ManagedServer{s: s, liveInterval: interval, liveTimeout: timeout, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose,
-		gate: opts.Gate, serveView: opts.ServeView, controls: map[ConnID]*connState{}}
+		gate: opts.Gate, serveView: opts.ServeView, streams: map[ConnID]*connState{}}
 }
 
 // ServeConn takes ownership of an already authenticated connection. It closes
@@ -124,29 +124,35 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 // End ends the live connection with the ID id, a control connection (its view
 // streams then end with [CloseParent]) or a view stream, with
 // [CloseEndedByDaemon], and returns true. It returns false for an ID it does
-// not hold or one already ending, and ends nothing then. It does not wait for
-// the connection's goroutine, so that the connection's own handler or the
-// desk's EndConn may call it; OnClose still runs once, in that goroutine.
+// not hold or one already ending, and ends nothing then. A view whose grant
+// requests GracefulEnd gets up to the write timeout to send its final line
+// and close. The stream producer itself uses ViewStream.Close. Ending a
+// control connection never waits for its handler. OnClose runs once in
+// the connection's goroutine.
 //
 // A control connection is held from the moment its open frame is read, before
 // the gate's decision. One ended then is refused after the gate, and gets its
 // OnClose when the gate had admitted it.
 func (m *ManagedServer) End(id ConnID) bool {
 	m.mu.Lock()
-	cs := m.controls[id]
-	for _, c := range m.controls {
-		for child := range c.children {
-			if cs == nil && child.id == id {
-				cs = child
-			}
-		}
-	}
+	cs := m.streams[id]
 	if cs == nil || cs.ending || id.IsZero() {
 		m.mu.Unlock()
 		return false
 	}
 	cs.ending = true
+	stopView := cs.stopView
 	m.mu.Unlock()
+	if stopView != nil {
+		cs.setReason(CloseEndedByDaemon)
+		stopView(ErrViewClosing)
+		timer := time.NewTimer(m.s.write)
+		defer timer.Stop()
+		select {
+		case <-cs.transportDone:
+		case <-timer.C:
+		}
+	}
 	cs.closeNow(CloseEndedByDaemon)
 	return true
 }
@@ -160,8 +166,8 @@ func (m *ManagedServer) finish(ctx context.Context, cs *connState) {
 	m.mu.Lock()
 	cs.ending = true
 	kind := cs.kind
-	if m.controls[cs.id] == cs {
-		delete(m.controls, cs.id)
+	if m.streams[cs.id] == cs {
+		delete(m.streams, cs.id)
 	}
 	children := cs.children
 	cs.children = nil

@@ -37,10 +37,12 @@ type connState struct {
 	view *ViewStream // set once, before the stream is served, for a view stream
 
 	// Guarded by the server's mutex (ManagedServer.mu).
-	kind     string
-	ending   bool
-	parent   *connState
-	children map[*connState]struct{}
+	kind          string
+	ending        bool
+	stopView      context.CancelCauseFunc
+	transportDone <-chan struct{}
+	parent        *connState
+	children      map[*connState]struct{}
 }
 
 type connStateKey struct{}
@@ -132,6 +134,7 @@ type ViewStream struct {
 	cs     *connState
 	parent ConnID
 	target string
+	ctx    context.Context // producer context, independent of the transport on a graceful end
 }
 
 // ID returns the view stream's own connection ID.
@@ -160,6 +163,11 @@ func (v *ViewStream) Close() { v.cs.closeNow(CloseEnded) }
 // ErrBadFrame is returned by [ViewStream.Send] for a frame that is not one
 // line within the response cap.
 var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within the response limit")
+
+// ErrViewClosing is the cause of the view producer's context when the
+// daemon ends a stream whose grant requested GracefulEnd. The producer can
+// still send its end line before closing the stream.
+var ErrViewClosing = errors.New("clientapi: the daemon is closing the view")
 
 // Send writes one frame to the peer: the bytes of frame followed by an LF.
 // The frame must hold no LF and be within [MaxResponseBytes] with its LF. A
@@ -245,12 +253,12 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 		// releases the gate's record. No view opens under an unbound parent.
 		m.mu.Lock()
 		cs.kind = KindControl
-		m.controls[cs.id] = cs
+		m.streams[cs.id] = cs
 		m.mu.Unlock()
 		if guardGate(func() error { return gate.OpenControl(ctx, p, cs.id) }) != nil {
 			m.mu.Lock()
-			if m.controls[cs.id] == cs {
-				delete(m.controls, cs.id)
+			if m.streams[cs.id] == cs {
+				delete(m.streams, cs.id)
 			}
 			m.mu.Unlock()
 			return forbidden
@@ -263,6 +271,11 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			return forbidden
 		}
 	case KindViewStream:
+		// A lock can reach End as soon as ResolveView admits the token.
+		// Until the stream is bound it has no producer to finish.
+		m.mu.Lock()
+		m.streams[cs.id] = cs
+		m.mu.Unlock()
 		var grant ViewGrant
 		err := guardGate(func() (err error) {
 			grant, err = gate.ResolveView(ctx, p, f.token)
@@ -272,8 +285,8 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			return forbidden
 		}
 		m.mu.Lock()
-		parent := m.controls[grant.Parent]
-		live := parent != nil && !parent.ending
+		parent := m.streams[grant.Parent]
+		live := !cs.ending && parent != nil && parent.kind == KindControl && !parent.ending
 		if live {
 			parent.mu.Lock()
 			live = parent.bound && parent.principal == p
@@ -285,13 +298,17 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			}
 			parent.children[cs] = struct{}{}
 			cs.parent, cs.kind = parent, KindViewStream
+			cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target, ctx: ctx}
+			if grant.GracefulEnd && m.serveView != nil {
+				cs.view.ctx, cs.stopView = context.WithCancelCause(ctx)
+				cs.transportDone = ctx.Done()
+			}
 		}
 		m.mu.Unlock()
 		if !live {
 			return forbidden
 		}
 		cs.bind(p)
-		cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target}
 	}
 	return nil
 }

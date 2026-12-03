@@ -258,6 +258,9 @@ func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.Laun
 		// The phase an answer carried is told after the write returned, from
 		// the response that was written.
 		if s.respond(conn, resp) == nil {
+			if req.Op == wire.OpDrain && resp.OK && resp.Drain != nil {
+				s.commandEvent(req, "ok")
+			}
 			s.statusServed(req, resp)
 		}
 		return

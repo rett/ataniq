@@ -78,6 +78,18 @@ filter before it is drawn.
 A lead's renderer is restarted at most three times in ten minutes. Its log is
 kept to 4 KiB and never drawn.
 
+## Locking a desk
+
+A lock closes the window and invalidates its epoch before connection cleanup
+begins. If a home binding comes back during cleanup, the start recheck sees
+the lock. The lifecycle records the bound launch as abandoned with reason
+`desk-locked` and returns a not-done outcome. Neither unit is requested.
+
+The daemon ends the locked connection's views together. Each live relay sends
+a final `closing` line before EOF. A stream that cannot finish within the
+server's write timeout is disconnected. The control connection closes after
+its views.
+
 ## Host requirements
 
 The account kit sets up the desk account, `/etc/ataniq/desk.conf` and the login

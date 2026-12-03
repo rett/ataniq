@@ -397,6 +397,8 @@ type Config struct {
 	// EndConn ends one desk connection (control or view stream) of a
 	// principal, as a lock does. It is called after the lock is released, and
 	// may be slow; it must not call a method of the [Desk] and wait for it.
+	// A lock calls it concurrently for the view streams, then for their
+	// parent after every view call returns.
 	// The caller later sees the end through OnClose, which finds nothing left
 	// to do. It is required: a lock must always end every connection.
 	EndConn func(p Principal, id ConnID)
