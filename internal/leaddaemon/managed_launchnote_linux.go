@@ -10,8 +10,12 @@ import (
 // holds (deskcontrol.Config.LaunchSupersedes): the desk's form of a launch is
 // "<role epoch>/<intent>", and the role epoch only rises, so a launch replaces
 // a held one of a lower epoch, and the empty launch of a lead that was never
-// launched. A launch of a higher epoch or of the same epoch is never replaced
-// by a notice, and a held launch that does not read is replaced (fail closed).
+// launched. A launch of a higher epoch, or the very same launch, is never
+// replaced by a notice. Two launches of one epoch with other intents are a
+// history the registry never makes (it records each launch above the role's
+// epoch), so such a notice replaces the held launch (fail closed), as does a
+// held launch that does not read. Do not narrow this to the epoch alone: the
+// window would then keep a target whose launch the registry contradicts.
 func launchSupersedes(held, reported deskcontrol.LaunchID) bool {
 	r, ok := parseDeskLaunch(reported)
 	if !ok {

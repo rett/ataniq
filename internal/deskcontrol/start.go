@@ -116,14 +116,19 @@ func (e *RecheckError) Is(target error) bool { return target == ErrRecheck }
 // ([RecheckLocked]; a lock wins over a close, because a lock closes the
 // window), that the window the start was admitted under is still open on its
 // connection at its epoch ([RecheckWindowClosed]) and that the window still
-// holds the target at the launch ID of the admission ([RecheckLaunchChanged]).
-// A failure is a [*RecheckError].
+// holds the target at the launch ID of the admission, with no newer launch
+// reported for it since the start was admitted ([RecheckLaunchChanged]). A
+// failure is a [*RecheckError].
 //
 // It writes nothing, counts nothing and moves nothing. At (a) the caller
 // turns a failure into "not done", with no home call and no launch record; at
 // (b) into the launch record's begin and an outcome of abandoned with the
-// reason. An admission that failed a recheck cannot rebind: [Desk.StartRebind]
-// with it finds no window, or a target the window does not hold.
+// reason. The caller rebinds only a start that completed. The package does not
+// refuse the rebind of an admission whose recheck failed: a window keeps the
+// target of a start that is still running, also after a launch was reported
+// for it, so [Desk.StartRebind] with such an admission finds the target and
+// accepts the reported launch or a newer one. It finds no window, or a target
+// the window does not hold, only after the window closed or dropped the target.
 // Only an admitted start can be rechecked ([ErrBadRequest] otherwise).
 func (d *Desk) RecheckStart(adm Admission) error {
 	if adm.Op != OpStart || adm.Record.Op != OpStart {

@@ -194,8 +194,8 @@ func init() {
 		conn, conn2 := r.connect(deskP), r.connect(otherP)
 		r.window(deskP, conn, ref(tgt("alpha"), "L1"), ref(tgt("beta"), "L1"))
 		r.window(otherP, conn2, ref(tgt("alpha"), "L1"))
-		r.rows.set(deskP, tgt("alpha"), "")
-		r.rows.set(otherP, tgt("alpha"), "")
+		r.rows.del(deskP, tgt("alpha"))
+		r.rows.del(otherP, tgt("alpha"))
 		r.d.LeadLaunchChanged("alpha/lead", "L2")
 		st := r.d.State(deskP).Window
 		if st == nil || len(st.Targets) != 1 || st.Targets[0].Target != tgt("beta") {

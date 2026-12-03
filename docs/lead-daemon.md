@@ -50,6 +50,8 @@ reads the current user mappings from the host's root-owned `/etc/passwd`.
 Any malformed row, or two accounts sharing a name or a UID anywhere in the file,
 refuses the start. So does a file that is not a regular file, is larger than
 4 MiB, is not root-owned or can be written by its group or others, and so does a
+line longer than the 64 KiB buffer of the scanner that reads it (a comment
+included) and a
 path through `/` or `/etc` that holds a symbolic link or has a folder that is not
 root-owned or that group or others can write. It checks the
 host for production markers and requires the dev sunset to be in the future.
