@@ -1,0 +1,1 @@
+- Format 2 control journals reject incomplete directory identities even in short printable targets. Existing format 1 records keep their original replay grammar.

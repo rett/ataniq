@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate"
 	"ataniq/internal/leadregistry"
@@ -20,6 +22,16 @@ import (
 )
 
 type unavailableWindowLead struct{ ControlLeads }
+
+type delayedSnapshot struct {
+	directorySnapshots
+	advance func()
+}
+
+func (s delayedSnapshot) DirectorySnapshot() DirectorySnapshot {
+	s.advance()
+	return s.directorySnapshots.DirectorySnapshot()
+}
 
 func (unavailableWindowLead) Lead(deskcontrol.Target) (controlcard.Lead, bool) {
 	return controlcard.Lead{}, false
@@ -89,7 +101,71 @@ func (f *windowFixture) status() (clientapi.DeskWindowStatus, map[string]json.Ra
 	return s, fields
 }
 
+func TestDeskWindowExpiryAfterClockStep(t *testing.T) {
+	open := time.Now()
+	w := &deskcontrol.Window{AbsoluteDeadline: open.Add(8 * time.Hour)}
+	for _, tc := range []struct {
+		name                              string
+		elapsed, wall, idleLeft, wantLeft time.Duration
+	}{
+		{"forward to signed close", 5 * time.Minute, 8*time.Hour - time.Minute, 30 * time.Minute, time.Minute},
+		{"backward near elapsed limit", 8*time.Hour - time.Minute, 2 * time.Hour, 30 * time.Minute, time.Minute},
+		{"backward near idle limit", 10 * time.Minute, -time.Hour, 20 * time.Minute, 20 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			elapsedNow := open.Add(tc.elapsed)
+			wallNow := open.Round(0).Add(tc.wall)
+			w.IdleDeadline = elapsedNow.Add(tc.idleLeft)
+			if got := windowStatusExpiry(w, elapsedNow, wallNow); !got.Equal(wallNow.Add(tc.wantLeft)) {
+				t.Fatalf("expires_at %v, want %v", got, wallNow.Add(tc.wantLeft))
+			}
+		})
+	}
+}
+
 func init() {
+	cgCase("WindowExpiresDuringDirectoryRead", func(t *testing.T) {
+		for _, op := range []string{"stop", "renew"} {
+			t.Run(op, func(t *testing.T) {
+				f := newWindowFixture(t)
+				_, id := f.requestWindow()
+				f.approveWindow(id)
+				p := f.x.r.owner()
+				st := f.m.desk.State(p)
+				clock := f.m.Clock.(*leadunit.FakeClock)
+				var renewal deskcontrol.RequestInfo
+				delay := st.Window.AbsoluteDeadline.Sub(clock.Now())
+				if op == "renew" {
+					clock.Advance(st.Window.IdleDeadline.Sub(clock.Now()) - time.Second)
+					var err error
+					renewal, err = f.m.desk.RenewRequest(p, st.Conn, deskcontrol.RenewRequest{Nonce: cgNonce})
+					if err != nil {
+						t.Fatal(err)
+					}
+					delay = time.Second
+				}
+				// The capability handler retains its own directory. Delay the
+				// desk's lookup under its mutex, after the initial expiry check.
+				dir := *f.m.dir
+				dir.snapshots = delayedSnapshot{dir.snapshots, func() { clock.Advance(delay) }}
+				f.m.dir = &dir
+				if op == "renew" {
+					out, err := f.m.desk.DecideVerified(renewal.ID, true, fixtureDecision)
+					if !errors.Is(err, deskcontrol.ErrVoid) || out.Approved || f.m.desk.State(p).Window != nil {
+						t.Fatalf("renewal after previous window expired: %+v, %v", out, err)
+					}
+					return
+				}
+				const command = "late-stop"
+				reply := f.ask("lead.stop", f.stopParams(command, st.Window.Epoch))
+				_, admitted := f.m.journal.Lookup(controljournal.Principal(p), command)
+				_, calls := f.x.broker.counts()
+				if reply.OK || admitted || len(calls) != 0 || f.m.desk.State(p).Window != nil {
+					t.Fatalf("late stop: receipt %+v, admitted %t, launcher calls %v", reply, admitted, calls)
+				}
+			})
+		}
+	})
 	cgCase("WindowRequestRaisesCard", func(t *testing.T) {
 		f := newWindowFixture(t)
 		ref, id := f.requestWindow()
@@ -149,6 +225,15 @@ func init() {
 		}
 	})
 	cgCase("RevocationReceiptWithBrokenJournal", func(t *testing.T) {
+		t.Run("close without window", func(t *testing.T) {
+			f := newWindowFixture(t)
+			f.m.journal.Break()
+			r := f.ask("window.close", "{}")
+			var receipt clientapi.RevocationReceipt
+			if !r.OK || json.Unmarshal(r.Result, &receipt) != nil || receipt.Effect != "closed" || receipt.Journal != "unavailable" {
+				t.Fatalf("close without a window: %+v", r)
+			}
+		})
 		for op, effect := range map[string]string{"window.close": "closed", "desk.lock": "locked"} {
 			t.Run(op, func(t *testing.T) {
 				f := newWindowFixture(t)

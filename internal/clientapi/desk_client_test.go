@@ -112,8 +112,16 @@ func TestDeskClientLiveness(t *testing.T) {
 
 func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 	const id = "0157af30dcb84e69b32322f144921c2e"
+	const prefix = `{"protocol":"ataniq.client/2","request_id":"c-1",`
+	const result = `"result":{"command_id":"` + id + `","admission":"a","receipt":{"result":"done"}}`
+	const refusal = `"error":{"code":"forbidden","message":"refused"}`
 	for _, tc := range []struct{ name, response string }{
-		{"duplicate", `{"protocol":"ataniq.client/2","request_id":"c-1","ok":true,"ok":true,"result":{}}`},
+		{"duplicate", prefix + `"ok":true,"ok":true,` + result + `}`},
+		{"contradictory refusal", prefix + `"ok":false,` + result + `,` + refusal + `}`},
+		{"missing ok", prefix + refusal + `}`},
+		{"null ok", prefix + `"ok":null,` + refusal + `}`},
+		{"null error on success", prefix + `"ok":true,"error":null,` + result + `}`},
+		{"incomplete error", prefix + `"ok":false,"error":{"code":"forbidden"}}`},
 		{"invalid liveness", `{"protocol":"ataniq.client/2","frame":"liveness","seq":2}`},
 		{"oversize", strings.Repeat("x", MaxResponseBytes+1)},
 		{"envelope", `{"protocol":"ataniq.client/2","request_id":"wrong","ok":true,"result":{}}`},

@@ -1,0 +1,1 @@
+- After a wall clock adjustment, `window.status` reports the earliest of the remaining idle time, remaining absolute time and the closing time signed by the seat.

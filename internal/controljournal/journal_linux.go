@@ -294,6 +294,13 @@ func (j *Journal) Close() error {
 	return j.s.close()
 }
 
+// Available reports whether the journal is open and has not broken.
+func (j *Journal) Available() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.usable() == nil
+}
+
 func (j *Journal) usable() error {
 	switch {
 	case j.closed:

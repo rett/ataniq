@@ -324,6 +324,12 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 	if err != nil {
 		return Admission{}, err
 	}
+	// Directory, home and randomness reads may outlast the window.
+	now = d.now()
+	d.expireAt(ps, now)
+	if ps.window != w {
+		return Admission{}, ErrNoWindow
+	}
 	rec := AdmittedRecord{
 		AdmissionID: id, Seq: d.seq + 1, CommandID: req.CommandID, Principal: p, ConnHash: HashConn(conn),
 		Epoch: w.epoch, Target: req.Ref.Target, Launch: req.Ref.Launch, Op: req.Op, PayloadDigest: req.PayloadDigest,

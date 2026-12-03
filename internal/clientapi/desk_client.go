@@ -92,7 +92,7 @@ func OpenDesk(conn net.Conn) (*DeskClient, error) {
 				}
 				continue
 			}
-			if !envelopeMembersOnce(line) {
+			if !validDeskReply(line) {
 				transport.protocolFailed.Store(true)
 				return
 			}
@@ -103,6 +103,28 @@ func OpenDesk(conn net.Conn) (*DeskClient, error) {
 		}
 	}()
 	return d, nil
+}
+
+// Check member presence before the typed client maps false to a refusal.
+func validDeskReply(line []byte) bool {
+	var fields map[string]json.RawMessage
+	if !envelopeMembersOnce(line) || json.Unmarshal(line, &fields) != nil {
+		return false
+	}
+	result, failure := fields["result"], fields["error"]
+	switch string(fields["ok"]) {
+	case "true":
+		return result != nil && string(result) != "null" && failure == nil
+	case "false":
+		var body map[string]json.RawMessage
+		if result != nil || !envelopeMembersOnce(failure) || json.Unmarshal(failure, &body) != nil {
+			return false
+		}
+		code, _ := strictString(body["code"])
+		_, messageOK := strictString(body["message"])
+		return code != "" && messageOK
+	}
+	return false
 }
 
 // Done closes when the peer disconnects or violates the parent stream grammar.

@@ -283,9 +283,6 @@ type managedDaemon struct {
 	admin    *Admin
 	adminL   net.Listener
 	gateStop func()
-
-	// A failed desk event prevents raising a window card.
-	journalFailed atomic.Bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -868,7 +865,6 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	}
 	m.journal = journal
 	appendEvent := deskevent.Appender(journal, func(err error) {
-		m.journalFailed.Store(true)
 		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
 	})
 	desk, err := deskcontrol.New(deskcontrol.Config{

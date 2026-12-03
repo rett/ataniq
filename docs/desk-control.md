@@ -127,7 +127,8 @@ input to a lead. The owner can leave the lead waiting or stop it. If a
 reply is lost, the broker retains the command ID across a socket reconnect
 in the same process. If the daemon sends a malformed response to a submitted
 command, the diagnostic after terminal restoration includes the local command
-ID for reconciliation. It does not save the ID across SSH logins.
+ID for reconciliation. This includes a reply that omits the Boolean `ok`
+or carries both a result and an error. It does not save the ID across SSH logins.
 
 ### Window requests and status
 
@@ -163,15 +164,20 @@ of the signed assertion (`assertion_digest`). A failed append refuses the
 opening. Close and lock records identify the actor and reason. New journals
 use format 2. Opening an existing format 1 file preserves its history and
 writes the format change on the next run record. Older daemon versions will
-refuse the upgraded file. Replay requires each extended target to name
-a nonempty authority, project, role and binding with a positive generation.
+refuse the upgraded file. Format 2 requires every `lead2/` directory
+target, including a short printable one, to name a nonempty authority,
+project, role and binding with a positive generation. Format 1 records
+retain their original target grammar during replay.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. An open seat-approved window carries `window_epoch`, its
-opening `window_request_id` and `expires_at`, the earlier of its idle and
-absolute deadlines. Approval and use must fall within both the elapsed
-absolute limit and the closing time signed on the card. A clock step in
+opening `window_request_id` and `expires_at`. The daemon projects the
+remaining idle and absolute times onto the current wall clock and reports
+the earliest of those two times and the signed close. Approval and use must fall within both the elapsed
+absolute limit and the closing time signed on the card. The daemon checks
+the window again before recording a fresh admission and checks the old
+window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
@@ -193,7 +199,8 @@ Send `window.close` or `desk.lock` with empty parameters on a row or on
 the directory target. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
-`journal` as `available` or `unavailable`. An unavailable journal can
+`journal` as `available` or `unavailable`, including when there was no
+window or pending request to close. An unavailable journal can
 leave the effect unrecorded. Lock revokes the parent before writing its
 receipt and ends the stream after that write attempt. These two operations have no broker key bindings.
 Use the phone's **Close window** or **Lock this desk**. Quitting the broker

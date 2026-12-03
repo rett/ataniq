@@ -318,7 +318,10 @@ func (d *Desk) random(n int) (string, error) {
 // call that reads or changes a principal, so a deadline is kept even when no
 // timer ran.
 func (d *Desk) expire(ps *principal) {
-	now := d.now()
+	d.expireAt(ps, d.now())
+}
+
+func (d *Desk) expireAt(ps *principal, now time.Time) {
 	if ps.pending != nil && !now.Before(ps.pending.expires) {
 		d.withdraw(ps, "expired")
 	}

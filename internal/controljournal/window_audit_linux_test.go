@@ -20,8 +20,7 @@ func init() {
 			encoded("lead2/missing fields "),
 			encoded("lead2/1:a1:b1:c1:102: x"),
 		}
-		// Substitute one long field so the printable form uses the extended
-		// grammar. A space in that field exercises the base64 form too.
+		// Exercise the same identities as short, long and encoded targets.
 		for _, tuple := range []string{
 			"0:1:p1:r1:1%s", "1:a0:1:r1:1%s", "1:a1:p0:1:1%s",
 			"1:a1:p1:r1:0%s", "%s1:p1:r1:10:",
@@ -30,9 +29,20 @@ func init() {
 				field := fmt.Sprintf("%d:%s", len(value), value)
 				return "lead2/" + fmt.Sprintf(tuple, field)
 			}
-			targets = append(targets, framed(long), encoded(framed(long+" ")))
+			targets = append(targets, framed("x"), framed(long), encoded(framed(long+" ")))
 		}
 		for _, target := range targets {
+			for _, kind := range []Kind{KindAdmitted, KindRequested, KindBreakGlass} {
+				rec := sample(kind, 3)
+				if kind == KindAdmitted {
+					rec.Target = target
+				} else {
+					rec.Targets[0].Target = target
+				}
+				if _, err := Encode(rec); !errors.Is(err, ErrInvalid) {
+					t.Errorf("%s encoded malformed target %q: %v", kind, target, err)
+				}
+			}
 			dir := newDir(t)
 			j := mustCreate(t, dir, testOpts())
 			mustAdmit(t, j, "stop", 1)
@@ -53,6 +63,20 @@ func init() {
 			if !errors.Is(err, ErrCorrupt) {
 				t.Errorf("reopen accepted malformed target: %v", err)
 			}
+		}
+	})
+	n4("LegacyShortDirectoryPrefixReplays", func(t *testing.T) {
+		old, err := os.ReadFile("testdata/window-v1.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := newDir(t)
+		old = bytes.Replace(old, []byte(`"target":"lead-a"`), []byte(`"target":"lead2/opaque"`), 1)
+		writeFile(t, dir, old)
+		j := mustOpen(t, dir, testOpts())
+		defer j.Close()
+		if commands := j.Uncertain(); len(commands) != 1 || commands[0].Target != "lead2/opaque" {
+			t.Fatalf("legacy target: %+v", commands)
 		}
 	})
 	n4("OldJournalStillReplays", func(t *testing.T) {

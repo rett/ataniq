@@ -225,6 +225,17 @@ func scratchHCUses(tree *ast.File) map[string]bool {
 	walk = func(n ast.Node) {
 		ast.Inspect(n, func(n ast.Node) bool {
 			switch x := n.(type) {
+			case *ast.FuncDecl:
+				if x.Recv != nil {
+					// The method name declares a member. Its receiver,
+					// signature and body can still use package names.
+					walk(x.Recv)
+					walk(x.Type)
+					if x.Body != nil {
+						walk(x.Body)
+					}
+					return false
+				}
 			case *ast.SelectorExpr:
 				walk(x.X)
 				return false
@@ -413,6 +424,12 @@ func TestScratchNeverOpensHomeClient(t *testing.T) {
 			{"a local name is not the managed one", map[string]string{
 				"cmd/ataniqd/managed_run_linux.go": "//go:build linux\n\n" + hdr + imp + "func runManaged() {}\n",
 				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "func other() { runManaged := 1; _ = runManaged; _ = x.runManaged; _ = T{runManaged: 2} }\n"}, ""},
+			{"a method may share a managed name", map[string]string{
+				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "func runManaged() {}\n",
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "type T struct{}\nfunc (T) runManaged() {}\n"}, ""},
+			{"a method may not call a managed function", map[string]string{
+				"cmd/ataniqd/managed_run_linux.go": hdr + imp + "func runManaged() {}\n",
+				"cmd/ataniqd/canary_y_linux.go":    canaryOnly + hdr + "type T struct{}\nfunc (T) runManaged() { runManaged() }\n"}, "uses runManaged (of managed_run_linux.go)"},
 			{"a file for another system is not built", map[string]string{
 				"cmd/ataniqd/canary_z_windows.go": canaryOnly + hdr + imp}, ""},
 		}

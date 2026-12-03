@@ -46,7 +46,7 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	if err != nil {
 		return nil, controlForbidden
 	}
-	if h.m.journalFailed.Load() {
+	if !h.m.journal.Available() {
 		receipt.Journal = "unavailable"
 	}
 	return receipt, nil
@@ -86,7 +86,7 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}
 	// Request returned after its journal sink. An unrecorded request must
 	// never acquire a seat card.
-	if h.m.journalFailed.Load() {
+	if !h.m.journal.Available() {
 		h.m.desk.WithdrawUnraised(p, conn, info.ID)
 		return nil, controlForbidden
 	}
@@ -129,10 +129,9 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 			return nil, controlForbidden
 		}
 		s.Epoch, s.OpenedRequest = w.Epoch, string(w.Request)
-		s.ExpiresAt = &w.IdleDeadline
-		if w.AbsoluteDeadline.Before(w.IdleDeadline) {
-			s.ExpiresAt = &w.AbsoluteDeadline
-		}
+		now := h.m.Clock.Now()
+		expires := windowStatusExpiry(w, now, now.Round(0))
+		s.ExpiresAt = &expires
 	}
 	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: rowLaunch(row)}
 	if req := st.Pending; req != nil && req.Conn == conn && slices.Contains(req.Targets, ref) {
@@ -143,6 +142,13 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 		}
 	}
 	return s, nil
+}
+
+// Project the two elapsed limits onto the current wall clock. The wall
+// reading captured in the absolute deadline is the close signed on the card.
+func windowStatusExpiry(w *deskcontrol.Window, elapsedNow, wallNow time.Time) time.Time {
+	left := min(w.IdleDeadline.Sub(elapsedNow), w.AbsoluteDeadline.Sub(elapsedNow), w.AbsoluteDeadline.Round(0).Sub(wallNow))
+	return wallNow.Add(left)
 }
 
 // pendingStart projects only a still-waiting start card for this desk,
