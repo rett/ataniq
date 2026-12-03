@@ -42,7 +42,7 @@ func init() {
 				f.approveWorkerWindow(w)
 				before := f.requestIndex()
 				w.press('c')
-				if line := w.screen.confirm.Line(); line != "Close control window 7? A new window needs the seat." || !strings.Contains(w.painted(), line) {
+				if line := w.screen.confirm.Line(); line != "Close this desk's current window or withdraw its pending request?" || !strings.Contains(w.painted(), line) {
 					t.Fatalf("close prompt: %q", line)
 				}
 				f.checkOperations(before)
@@ -68,7 +68,7 @@ func init() {
 		w := f.worker()
 		w.press('w')
 		w.press('c')
-		if line := w.screen.confirm.Line(); line != "Withdraw the window request? A new request needs the seat." {
+		if line := w.screen.confirm.Line(); line != "Close this desk's current window or withdraw its pending request?" {
 			t.Fatal(line)
 		}
 		w.press('y')
@@ -199,7 +199,15 @@ func TestDeskRevokeOnDirectory(t *testing.T) {
 			f.noRows = true
 			f.mu.Unlock()
 			if key == 'c' {
-				w.next()
+				for range 2 {
+					w.next()
+					if page := w.painted(); strings.Contains(page, "control window open") || !strings.Contains(page, "window status unavailable") {
+						t.Fatal("missing row still reports a window state")
+					}
+					f.mu.Lock()
+					f.epoch = 0 // the seat closes it while the row is absent
+					f.mu.Unlock()
+				}
 				w.press(key)
 			}
 			w.press('y')

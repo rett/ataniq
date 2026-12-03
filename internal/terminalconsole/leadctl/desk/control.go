@@ -37,10 +37,7 @@ func launchLabel(id string) string {
 func (c Confirmation) Line() string {
 	switch c.Op {
 	case "window.close":
-		if c.Epoch == 0 {
-			return "Withdraw the window request? A new request needs the seat."
-		}
-		return fmt.Sprintf("Close control window %d? A new window needs the seat.", c.Epoch)
+		return "Close this desk's current window or withdraw its pending request?"
 	case "desk.lock":
 		return "Lock this desk? Only the seat or root can unlock it."
 	case "lead.stop", "lead.brake-stop":

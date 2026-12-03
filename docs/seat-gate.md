@@ -69,7 +69,7 @@ phone and open **Desk** to see the desks and pending cards.
 | Card | What to check before approving |
 | --- | --- |
 | Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. A lead awaiting its first launch shows “no launch yet”. Approval opens that window on the requesting connection and lets it request the first start, which needs its own seat card. The seat on the authority host needs a release that reads this form. An older seat cannot display the card, so the window stays closed. |
-| Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Approval grants one start under that window. The dev daemon currently refuses the request before issuing this card because it lacks a verified launch-policy judgment. |
+| Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Under the dev waiver, the card displays root's description of the trial. Approve only a trial you intend to start. Approval grants one start under that window, which the desk can confirm. |
 | Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 

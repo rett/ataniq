@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
 )
 
 func preflightState(authority, incarnation, project string) activation.State {
@@ -393,5 +396,51 @@ func preflightRootStart(t *testing.T, valid bool) {
 	}
 	if e, err := m.reg.Get(role); err != nil || e.Intent != nil {
 		t.Fatalf("intent = %+v, error %v", e.Intent, err)
+	}
+}
+
+func TestDevPasswdMappingChanges(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := managedprovision.Rule{Root: t.TempDir(), Owner: uint32(os.Geteuid())}
+	dir := filepath.Join(rule.Root, "etc")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "passwd")
+	row := func(n uint32) string { return fmt.Sprintf("%s:x:%d:42::/:/bin/false\n", current.Username, n) }
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(row(rule.Owner))
+	if id, err := devPasswdID(rule, current.Username); err != nil || id != rule.Owner {
+		t.Fatalf("initial mapping: %d, %v", id, err)
+	}
+	write(row(rule.Owner + 1))
+	if id, err := devPasswdID(rule, current.Username); err != nil || id != rule.Owner+1 {
+		t.Fatalf("reassigned mapping: got UID %d, want %d", id, rule.Owner+1)
+	}
+	write("")
+	var missing user.UnknownUserError
+	if _, err := devPasswdID(rule, current.Username); !errors.As(err, &missing) {
+		t.Fatal("removed account was not reported missing")
+	}
+	for _, data := range []string{row(1) + row(2), row(1) + "bad row\n", row(1) + "other:x:1:42::/:/bin/false\n"} {
+		write(data)
+		if _, err := devPasswdID(rule, current.Username); err == nil {
+			t.Fatal("accepted an ambiguous or malformed account database")
+		}
+	}
+	write(row(rule.Owner))
+	if err := os.Chmod(path, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := devPasswdID(rule, current.Username); err == nil {
+		t.Fatal("accepted a writable account database")
 	}
 }

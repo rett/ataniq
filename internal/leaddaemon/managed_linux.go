@@ -860,7 +860,11 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	}
 	if d := m.drive; d != nil {
 		m.starter.drive = func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {
-			m.logf("%s", formatResult(g, d.Drive(ctx, g, rechecks)))
+			res := d.Drive(ctx, g, rechecks)
+			if m.desk != nil && res.Launch.Validate() == nil {
+				m.desk.LaunchChanged(g.Target, deskLaunchOf(res.Launch.Epoch, res.Launch.Intent))
+			}
+			m.logf("%s", formatResult(g, res))
 			return nil
 		}
 		planner.plan = m.preflightFirst(planner.plan)

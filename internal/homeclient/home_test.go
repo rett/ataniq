@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/peercred"
+	"ataniq/internal/testsocket"
 )
 
 // fakeHome is the home's side of the gate: a launch log of records sealed with
@@ -430,7 +431,7 @@ func (c *countConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// homeRig is a real homegate.Server over net.Pipe in front of a fakeHome.
+// homeRig is a real homegate.Server over a socket pair in front of a fakeHome.
 type homeRig struct {
 	h       *fakeHome
 	srv     *homegate.Server
@@ -474,7 +475,10 @@ func (r *rig) attachHome() *fakeHome {
 	r.cfg.Gate.RequestDeadline = 3 * time.Second
 	r.cfg.Gate.KeepaliveTimeout = time.Minute
 	r.dialFn = func(context.Context) (net.Conn, error) {
-		cs, ss := net.Pipe()
+		cs, ss, err := testsocket.Pair()
+		if err != nil {
+			return nil, err
+		}
 		sc := &countConn{Conn: ss}
 		hr.mu.Lock()
 		hr.conns = append(hr.conns, sc)

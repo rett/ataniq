@@ -5,6 +5,8 @@ shell and forced command. Its provisional managed view lists the leads visible
 to the authenticated desk and shows which controls the daemon can serve. The fixed header shows the
 connection's tier and control window. The seat comparison code and action
 confirmations have reserved rows outside the lead pane.
+If the selected row disappears, the header shows `window status unavailable`
+and the desk can still close its window through the directory.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon
@@ -15,8 +17,8 @@ On this branch you can browse the directory and request a control window for a l
 with a recorded launch or one awaiting its first launch. You can stop a recorded
 launch under that window. The dev launch build can show read-only output from
 a holder this daemon has released. Only that build raises a seat start card.
-Until `dev-lifecycle-preflight` lands, an approved desk start stops at the
-lifecycle preflight before the home bind.
+After approval and desk confirmation, a passing dev preflight allows the
+home bind. A successful bind can start the holder and the trial lead.
 
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
@@ -156,7 +158,8 @@ the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. The seat card shows
 “no launch yet”. The window can start that lead once with the start's own
 seat card. That start rebinds the target to the recorded launch so the window
-can stop it. Any other launch drops the target from the window. The seat
+can stop it. A verified launch from another desk drops that target from the
+window. If it was the last target, window status shows the window closed. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
@@ -227,7 +230,8 @@ request until the desk is unlocked. The receipt reports `effect` as `closed` or 
 `journal` as `available` or `unavailable`, including when there was no
 window or pending request to close. An unavailable journal can
 leave the effect unrecorded. Lock revokes the parent before writing its
-receipt and ends the stream after that write attempt. Press `c` to close or withdraw and
+receipt and ends the stream after that write attempt. Press `c` to close this
+desk's current window or withdraw its pending request at confirmation time, and
 `L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
 after a lock and shows the lock in the header when the row status reports it.
 The phone also offers **Close window** and **Lock this desk**. Quitting the broker
@@ -307,7 +311,8 @@ The daemon checks the full card against the current plan before binding.
 A receipt still pending at 40 seconds reports `uncertain`. If that deadline
 or either grant limit passes before the daemon writes the bind to the home,
 the command settles as `not-done`, including when the final reconnect handshake fails after
-the deadline. If the bind may have reached the home, the daemon looks up
+the deadline. A blocked writer checks the grant again when the home socket
+becomes writable. Once any part of the bind has been sent, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 
@@ -346,10 +351,12 @@ unavailable step as pending.
    the launch it supersedes or the first-launch wording, and the four groups on the card (definition,
    provider, sandbox and egress, and budget). On the dev build these are
    root's words. Deny the card and check that a start at the desk is refused.
-   Once the request spacing allows, press `s` again, compare the new code
-   and approve that card on the phone. At the desk press `s` and confirm with
-   `y`. Expect a `not-done` receipt with reason `launch-refused` at the
-   lifecycle preflight, before a bind reaches the home. To check ordinary stop
+   Continue only for a trial lead you intend to start. Once the request spacing
+   allows, press `s` again, compare the new code and approve that card on the
+   phone. At the desk press `s` and confirm with `y`. A passing preflight
+   allows the home bind and the holder and lead can start. Read the receipt.
+   If the result is uncertain, reconcile the original command using its command ID
+   and identical payload before deciding whether to try again. To check ordinary stop
    on an available running trial, open a window covering that launch,
    press `x`, check the launch and coordinator count, confirm with `y`
    and read the receipt.

@@ -162,6 +162,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   desk locked; unlock on the seat"
 	case s.waiting != "":
 		header += "   " + s.waiting
+	case s.row().Target == "" && s.status.Epoch != 0:
+		header += "   window status unavailable"
 	case s.selection().Epoch != 0:
 		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", s.selection().Epoch)
 	case s.status.Epoch != 0:
