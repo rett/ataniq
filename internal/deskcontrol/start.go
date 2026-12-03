@@ -127,8 +127,11 @@ func (e *RecheckError) Is(target error) bool { return target == ErrRecheck }
 // refuse the rebind of an admission whose recheck failed: a window keeps the
 // target of a start that is still running, also after a launch was reported
 // for it, so [Desk.StartRebind] with such an admission finds the target and
-// accepts the reported launch or a newer one. It finds no window, or a target
-// the window does not hold, only after the window closed or dropped the target.
+// accepts the reported launch or a newer one, as long as the same window still
+// holds the target at the launch the admission named. It fails with
+// [ErrNoWindow] once that window is gone, and with [ErrTargetNotHeld] when the
+// window dropped the target or holds it at another launch (a rebind that
+// already succeeded leaves the old authorization with that result).
 // Only an admitted start can be rechecked ([ErrBadRequest] otherwise).
 func (d *Desk) RecheckStart(adm Admission) error {
 	if adm.Op != OpStart || adm.Record.Op != OpStart {
