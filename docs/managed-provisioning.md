@@ -2,8 +2,9 @@
 
 This guide describes the files root writes on a host for one managed lead, and
 the package that holds their format and the rule by which they are read,
-`internal/managedprovision`. No build starts a managed lead; only the dev launch
-build's daemon reads them yet, to plan a start card (below), besides the canary
+`internal/managedprovision`. The dev launch build composes `run --managed` on
+the scratch machine only; its daemon reads these files to plan a start card
+(below), besides the canary
 provisioning's folder code. The files are written by an operator (the
 steps below), and the later work that reads them (the holder, the starter and
 the prepare mode of `ataniq-probe`) is separate.
