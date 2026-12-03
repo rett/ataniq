@@ -166,6 +166,10 @@ func (d *Desk) brakeOff(p Principal, by string) error {
 // [Limits].BrakePerHour in the last hour, or the target was braked within
 // [Limits].BrakePerTarget. A grant counts against both limits.
 func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
+	return d.brake(p, conn, t, "", nil)
+}
+
+func (d *Desk) brake(p Principal, conn ConnID, t Target, exact LaunchID, admit func() error) (BrakeGrant, error) {
 	if !validTarget(t) {
 		return BrakeGrant{}, ErrBadRequest
 	}
@@ -179,7 +183,7 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 		return BrakeGrant{}, ErrBrakeOff
 	}
 	launch, ok := d.dir.Launch(p, t)
-	if !ok || !validLaunch(launch, false) {
+	if !ok || !validLaunch(launch, false) || (exact != "" && launch != exact) {
 		return BrakeGrant{}, ErrNoTarget
 	}
 	now := d.now()
@@ -194,6 +198,11 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 	}
 	if _, soon := ps.brakeLast[t]; soon {
 		return BrakeGrant{}, ErrRate
+	}
+	if admit != nil {
+		if err := admit(); err != nil {
+			return BrakeGrant{}, err
+		}
 	}
 	ps.brakes = append(ps.brakes, now)
 	ps.brakeLast[t] = now

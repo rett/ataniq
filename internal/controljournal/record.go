@@ -83,6 +83,7 @@ type Op string
 // The operations.
 const (
 	OpStop      Op = "stop"
+	OpBrakeStop Op = "brake-stop"
 	OpStart     Op = "start"
 	OpSend      Op = "send"
 	OpInterrupt Op = "interrupt"
@@ -368,6 +369,10 @@ func (r *Record) validate() error {
 	if _, err := time.Parse(atLayout, r.At.UTC().Format(atLayout)); err != nil {
 		return invalid("at is out of range")
 	}
+	// A brake spends the view-tier budget and has no window epoch.
+	if r.Kind == KindAdmitted && r.Op == OpBrakeStop {
+		sp.req &^= fWindowEpoch
+	}
 	have := r.present()
 	if extra := have &^ (sp.req | sp.opt); extra != 0 {
 		return invalid("%s: field not allowed: %s", r.Kind, extra.names())
@@ -390,7 +395,7 @@ func (r *Record) validate() error {
 		{fRequestID, idOK(r.RequestID)},
 		{fTarget, idOK(r.Target)},
 		{fLaunchID, idOK(r.LaunchID)},
-		{fOp, knownOp(r.Op)},
+		{fOp, knownOp(r.Op) || (r.Kind == KindAdmitted && r.Op == OpBrakeStop)},
 		{fPayload, hexOK(r.PayloadDigest, 64)},
 		{fExpectedTurn, turnOK(r.ExpectedTurn)},
 		{fBoundSession, idOK(r.BoundSession)},

@@ -381,3 +381,13 @@ func (h deskHandler) HandleManaged(ctx context.Context, target, op string, param
 	}
 	return h.ManagedHandler.HandleManaged(ctx, target, op, params)
 }
+
+func (h deskHandler) RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *Admitted {
+	if strings.HasPrefix(op, "owner.") {
+		return nil
+	}
+	if r, ok := h.ManagedHandler.(ReceiptReader); ok {
+		return r.RecoverReceipt(ctx, target, op, params)
+	}
+	return nil
+}

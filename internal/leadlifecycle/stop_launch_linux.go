@@ -29,20 +29,29 @@ var ErrLaunchMismatch = errors.New("leadlifecycle: the launch is not the role's 
 // admission boundary, and never calls Admit (N1 2.4, J-M4), so a home that is
 // down or a live source that refuses does not keep a role from being stopped.
 func (c *Controller) StopLaunch(ctx context.Context, role leadrole.Role, launch assignment.LaunchID) (leadregistry.Entry, error) {
+	e, _, err := c.StopLaunchEffect(ctx, role, launch)
+	return e, err
+}
+
+// StopLaunchEffect also reports a proved transition to rest, judged while
+// holding the role lock. A repeated stop cannot extend a control window.
+func (c *Controller) StopLaunchEffect(ctx context.Context, role leadrole.Role, launch assignment.LaunchID) (leadregistry.Entry, bool, error) {
 	if !c.managed {
-		return leadregistry.Entry{}, fmt.Errorf("%w: a stop by launch ID is the managed registry's", ErrCrossMode)
+		return leadregistry.Entry{}, false, fmt.Errorf("%w: a stop by launch ID is the managed registry's", ErrCrossMode)
 	}
 	unlock, err := c.lock(ctx, role)
 	if err != nil {
-		return leadregistry.Entry{}, err
+		return leadregistry.Entry{}, false, err
 	}
 	defer unlock()
 	e, err := c.reg.Get(role)
 	if err != nil {
-		return e, fmt.Errorf("%w: %w", ErrLaunchMismatch, err)
+		return e, false, fmt.Errorf("%w: %w", ErrLaunchMismatch, err)
 	}
 	if in := e.Intent; in == nil || launch.Intent == "" || in.Epoch != launch.Epoch || in.ID != launch.Intent {
-		return e, fmt.Errorf("%w: %s, launch %d/%s", ErrLaunchMismatch, role, launch.Epoch, launch.Intent)
+		return e, false, fmt.Errorf("%w: %s, launch %d/%s", ErrLaunchMismatch, role, launch.Epoch, launch.Intent)
 	}
-	return c.stopLocked(ctx, role)
+	before := e.Shown.State
+	e, err = c.stopLocked(ctx, role)
+	return e, err == nil && !restingState(before) && restingState(e.Shown.State), err
 }

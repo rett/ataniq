@@ -113,3 +113,16 @@ sh scripts/go-tool.sh test ./cmd/ataniq-desk/... ./internal/terminalconsole/desk
 
 The tests start only copies of their own test binary and use pseudo-terminals, a
 unix-socket stub and `net.Pipe`; they never connect to a real daemon.
+
+### Managed lead stops
+
+On the managed desk's control connection, call `lead.stop` on the directory
+target with `v: 1`, a stable `command_id`, the full directory `launch` ID
+and the current `window_epoch`. The window must allow stop on that launch.
+`lead.brake-stop` takes the same fields except for the epoch. It works from
+the registry while the home is down and spends the desk's brake budget.
+A stale launch ID cannot redirect either operation to a replacement lead.
+
+An admitted reply carries the command and admission IDs and a receipt with
+`result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the
+same command ID and payload to recover a receipt.

@@ -1362,7 +1362,7 @@ func TestManagedStartDrive(t *testing.T) {
 		if _, err := m.drive.secrets.draw(holder); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.stopLaunch(bg, r.key("alpha"), role, assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}); err != nil {
+		if _, _, err := m.stopLaunch(bg, r.key("alpha"), role, assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}); err != nil {
 			t.Fatalf("stopLaunch: %v", err)
 		}
 		if _, ok := m.drive.secrets.secret(holder); ok {

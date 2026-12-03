@@ -51,8 +51,7 @@ import (
 //
 // What it serves. The daemon socket in the runtime folder answers hello and
 // status and nothing else: no extension, no owner and no control operation.
-// The desk socket (inherited, never made) serves the directory and view.open,
-// with the view relay; no control operation, which managed-control-ops adds.
+// The inherited desk socket serves the directory, view relay and lead controls.
 // The root admin socket (inherited, never made) serves the admin service, and
 // in a dev build its dev request. The seat gate serves the gate's pairing and
 // login and the control cards. A listener that cannot be taken is off, logged,
@@ -786,19 +785,18 @@ func (m *managedDaemon) reconcile(ctx context.Context) (bool, error) {
 
 // stopLaunch is the controller's managed stop of an exact launch, the record
 // taken from the home client's verified view: no home call, no live read and
-// no admission (N1 2.4). No desk operation calls it in this build;
-// managed-control-ops does.
-func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, error) {
+// no admission (N1 2.4).
+func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, bool, error) {
 	v, err := m.home.StopRecord(key, role.String(), id)
 	if err != nil {
-		return leadregistry.Entry{}, err
+		return leadregistry.Entry{}, false, err
 	}
-	e, err := m.ctl.StopLaunch(ctx, role, id)
+	e, changed, err := m.ctl.StopLaunchEffect(ctx, role, id)
 	if m.drive != nil && m.launchClosed(role, id) {
 		// A stopped launch keeps no secret (N7 5.1).
 		m.drive.secrets.forget(v.HolderUnit)
 	}
-	return e, err
+	return e, changed, err
 }
 
 // launchClosed says whether both dispatch entries of the launch are closed.
@@ -893,7 +891,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 				return clientapi.ListenDesk(h, mo, o)
 			}
 		}
-		srv, err := take(ViewOpen{Tokens: desk}.Wrap(m.dir),
+		srv, err := take(&deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m},
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
