@@ -81,9 +81,12 @@ kept to 4 KiB and never drawn.
 ## Locking a desk
 
 A lock closes the window and invalidates its epoch before connection cleanup
-begins. If a home binding comes back during cleanup, the start recheck sees
-the lock. The lifecycle records the bound launch as abandoned with reason
-`desk-locked` and returns a not-done outcome. Neither unit is requested.
+begins. For a desk principal's start, the managed drive currently returns a
+not-done outcome with reason `start-not-built` before requesting a home binding.
+
+The lifecycle test exercises a lock during binding directly. When the binding
+returns, the recheck sees the locked desk. The lifecycle records the launch as
+abandoned with reason `desk-locked` and requests neither unit.
 
 The daemon ends the locked connection's views together. Each live relay sends
 a final `closing` line before EOF. A stream that cannot finish within the
