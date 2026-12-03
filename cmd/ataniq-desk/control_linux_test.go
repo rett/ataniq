@@ -72,6 +72,9 @@ type controlFixture struct {
 	lateExpiry bool
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
+	// othersOffer makes hello offer every other row the operations of the
+	// first (it offers them nothing otherwise).
+	othersOffer bool
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -225,6 +228,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
 		for _, o := range f.others {
 			caps[o.Target] = []string{} // listed, nothing offered
+			if f.othersOffer {
+				caps[o.Target] = slices.Clone(ops)
+			}
 		}
 		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: caps}
 	case "directory.list":
@@ -246,12 +252,24 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if f.badStatus {
 			return map[string]any{"v": 1, "target": "another-target"}
 		}
-		var launch string
-		if f.row.Launch != nil {
-			launch = f.row.Launch.ID()
+		// The window belongs to the connection, so every row reports its epoch;
+		// only the lead a card was raised for reports it pending.
+		row := f.row
+		for _, o := range f.others {
+			if o.Target == r.Target {
+				row = o
+			}
 		}
-		status := map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
-		if f.pending != "" {
+		var launch string
+		if row.Launch != nil {
+			launch = row.Launch.ID()
+		}
+		pending := f.pending
+		if row.Target != f.row.Target {
+			pending = ""
+		}
+		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
+		if pending != "" {
 			code := "K7Q-4MZ"
 			if f.pending == startID {
 				code = "R2D-9XK"
@@ -397,6 +415,10 @@ type controlWorker struct {
 	keys    chan deskKey
 	screen  *deskScreen
 	cancel  context.CancelFunc
+	// done is the worker's result. A test that read it (see ends) sets
+	// stopped, so that the cleanup does not wait for a second one.
+	done    <-chan error
+	stopped bool
 }
 
 func (f *controlFixture) worker() *controlWorker {
@@ -404,6 +426,9 @@ func (f *controlFixture) worker() *controlWorker {
 	w, done := f.startWorker()
 	t.Cleanup(func() {
 		w.cancel()
+		if w.stopped {
+			return
+		}
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
@@ -424,6 +449,7 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 	w.cancel = cancel
 	done := make(chan error, 1)
 	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	w.done = done
 	return w, done
 }
 
@@ -447,6 +473,23 @@ func (w *controlWorker) press(key byte) {
 		case <-time.After(5 * time.Second):
 			w.t.Fatal("worker did not read the key")
 		}
+	}
+}
+
+// ends sends key, which the worker must answer by ending the session with
+// the daemon's refusal code, not by publishing another screen.
+func (w *controlWorker) ends(code clientapi.ErrorCode, key byte) {
+	w.t.Helper()
+	w.keys <- deskKey{w.screen, key, testRows, testCols}
+	select {
+	case err := <-w.done:
+		w.stopped = true
+		var refusal *clientapi.Error
+		if !errors.As(err, &refusal) || refusal.Code != code {
+			w.t.Fatalf("the session ended with %v, want the refusal %q", err, code)
+		}
+	case s := <-w.updates:
+		w.t.Fatalf("the desk published another screen instead of ending: %s", s.paint(testRows, testCols, time.Now()))
 	}
 }
 
@@ -893,6 +936,32 @@ func TestDeskBrakeWithDirectoryCount(t *testing.T) {
 	if !strings.Contains(w.screen.confirm.Line(), "), 0 coordinators?") {
 		t.Fatal("explicit zero was not shown")
 	}
+	w.press('y')
+	f.checkOperations(before, clientapi.OpBrakeStop)
+}
+
+// A root break-glass window removes window.status from the lead's offer. Only
+// the commands that cannot open or start anything stay: the view-tier brake
+// still works from the directory's count (see the changelog).
+func TestDeskBrakeStaysWithoutStatusOffer(t *testing.T) {
+	f := newControlPeer(t)
+	f.omitStatusOp = true
+	count := 2
+	f.row.Coordinators = &count
+	w := f.worker()
+	if !strings.Contains(w.painted(), "window status unavailable") {
+		t.Fatalf("status not offered, but not shown unavailable: %s", w.painted())
+	}
+	for op, want := range map[string]bool{
+		clientapi.OpBrakeStop: true, clientapi.OpDeskLock: true, viewwire.OpViewOpen: true,
+		clientapi.OpWindowRequest: false, clientapi.OpStartRequest: false, clientapi.OpLeadStart: false, clientapi.OpLeadStop: false,
+	} {
+		if got := w.screen.can(op); got != want {
+			t.Errorf("%s offered = %v, want %v", op, got, want)
+		}
+	}
+	before := f.requestIndex()
+	w.press('b')
 	w.press('y')
 	f.checkOperations(before, clientapi.OpBrakeStop)
 }

@@ -40,6 +40,16 @@ type deskState struct {
 	// open retires it.
 	requestTarget, requestLaunch string
 
+	// opened is set when a status read showed requestID's window open on
+	// this connection: the request is then answered, not waiting for the
+	// seat. It goes with the request.
+	opened bool
+
+	// startTarget and startLaunch name the lead startCard was raised for. A
+	// card that waits for the seat survives the row's absence only to be
+	// checked against the status of that lead when the row returns.
+	startTarget, startLaunch string
+
 	// lastTarget and lastLaunch name the lead last selected. While this
 	// connection's window request is live they stand in for a selection that
 	// a vanished row emptied, so the row finds its lead again when it returns.
@@ -77,34 +87,75 @@ func (s deskState) selection() desk.Selection {
 func (s deskState) offered(op string) bool {
 	return slices.Contains(s.caps[s.operationTarget(op)], op)
 }
-func (s deskState) can(op string) bool {
-	if !s.offered(op) {
-		return false
+
+// can reports whether the desk offers op now. deriveView decides.
+func (s deskState) can(op string) bool { return s.viewAt(time.Now()).Ops.has(op) }
+
+func (s deskState) viewAt(now time.Time) deskView { return deriveView(s.viewInput(now)) }
+
+// viewInput reduces the state to the facts deriveView reads.
+func (s deskState) viewInput(now time.Time) viewInput {
+	row, sel := s.row(), s.selection()
+	in := viewInput{
+		Locked:     s.status.Locked,
+		Rows:       len(s.rows),
+		RowPresent: row.Target != "",
+		HasLaunch:  sel.Launch != "",
+		StaleFirst: row.Launch == nil && row.Stale,
+		Status:     s.statusFact(),
+		Request:    requestNone,
+		Card:       cardNone,
+		StartCard:  s.startCard != "",
+		Opened:     s.opened && s.requestID != "",
+		Epoch:      sel.Epoch,
+		Count:      sel.Count,
+		Offered: deskOps{
+			View:         s.offered(viewwire.OpViewOpen),
+			Request:      s.offered(clientapi.OpWindowRequest),
+			StartRequest: s.offered(clientapi.OpStartRequest),
+			Start:        s.offered(clientapi.OpLeadStart),
+			Stop:         s.offered(clientapi.OpLeadStop),
+			Brake:        s.offered(clientapi.OpBrakeStop),
+			Close:        s.offered(clientapi.OpWindowClose),
+			Lock:         s.offered(clientapi.OpDeskLock),
+		},
 	}
-	sel := s.selection()
-	switch op {
-	case viewwire.OpViewOpen:
-		return sel.Launch != ""
-	case clientapi.OpWindowClose:
-		// Without a row the desk cannot read whether the seat approved this
-		// connection's request, so the close stays offered while it is live.
-		// So it does while the status still reports the request pending, even
-		// when the card ran out first.
-		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID || s.status.PendingID == s.requestID))
-	case clientapi.OpDeskLock:
-		return !s.status.Locked
-	case clientapi.OpWindowRequest:
-		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == "" && s.status.PendingID == ""
-	case clientapi.OpStartRequest:
-		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
-	case clientapi.OpLeadStart:
-		return sel.Epoch != 0 && sel.CardID != "" && s.card.ID == ""
-	case clientapi.OpLeadStop:
-		return sel.Epoch != 0 && sel.Count >= 0 && sel.Launch != ""
-	case clientapi.OpBrakeStop:
-		return sel.Count >= 0 && sel.Launch != ""
+	if s.requestID != "" {
+		in.Request = requestHeldAway
+		if sel.Target == s.requestTarget && sel.Launch == s.requestLaunch {
+			in.Request = requestHeldHere
+		}
 	}
-	return false
+	if s.card.ID != "" {
+		in.Card = cardExpired
+		if now.Before(s.card.Expires) {
+			in.Card = cardLive
+		}
+	}
+	return in
+}
+
+// statusFact is what the last read of the selected lead's window status
+// showed. Anything the desk could not read is unreadable.
+func (s deskState) statusFact() statusFact {
+	if s.row().Target == "" || s.statusUnavailable || !s.offered(clientapi.OpWindowStatus) {
+		return statusUnreadable
+	}
+	sel, st := s.selection(), s.status
+	switch {
+	case s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
+		st.PendingID != s.requestID && st.OpenedRequest != s.requestID:
+		return statusDenied
+	case sel.Epoch != 0 && st.PendingID != "":
+		return statusOpenPending
+	case sel.Epoch != 0:
+		return statusOpen
+	case st.Epoch != 0:
+		return statusForeign
+	case st.PendingID != "":
+		return statusPending
+	}
+	return statusNone
 }
 
 type deskRPC interface {
@@ -113,9 +164,14 @@ type deskRPC interface {
 	Call(context.Context, string, string, any, any) error
 }
 
+// dropRequest forgets the window request the desk held.
+func (s *deskState) dropRequest() {
+	s.requestID, s.requestTarget, s.requestLaunch, s.opened = "", "", "", false
+}
+
 func (s *deskState) clearCard() {
 	s.card = clientapi.DeskCard{}
-	s.startCard = ""
+	s.startCard, s.startTarget, s.startLaunch = "", "", ""
 }
 func (s *deskState) forgetSelection() {
 	s.status = clientapi.DeskWindowStatus{}
@@ -137,6 +193,10 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		old.Target, old.Launch = s.lastTarget, s.lastLaunch
 	}
 	prompt := s.confirm
+	// Until a status read of this pass succeeds the desk does not know the
+	// window status, whatever the last pass read: a pass that fails leaves it
+	// unknown, so no card is shown from it.
+	s.statusUnavailable = true
 	hello, err := c.Hello(ctx)
 	if err != nil {
 		return err
@@ -161,17 +221,23 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if sel.Target != "" && (old.Target != sel.Target || old.Launch != sel.Launch) {
 		s.forgetSelection()
 	}
+	if s.startCard != "" && sel.Target != "" && (sel.Target != s.startTarget || sel.Launch != s.startLaunch) {
+		s.clearCard()
+	}
 	if sel.Target == "" {
 		// The directory offers connection revocation but has no row status. Keep
 		// only the window this parent requested and its last known lock state.
 		s.status = clientapi.DeskWindowStatus{Epoch: old.Epoch, OpenedRequest: s.status.OpenedRequest, Locked: s.status.Locked}
-		if s.card.ID != s.requestID || s.startCard != "" {
+		// Keep the card of the request, and a start card that still waits:
+		// neither is shown without a row, and the status of the lead
+		// confirms or ends them when it returns. An approved start card,
+		// which the status does not show, is forgotten.
+		if s.card.ID == "" || (s.card.ID != s.requestID && s.card.ID != s.startCard) {
 			s.clearCard()
 		}
 	} else {
 		s.status = clientapi.DeskWindowStatus{}
 	}
-	s.statusUnavailable = !s.offered(clientapi.OpWindowStatus)
 	if s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
 		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
@@ -184,7 +250,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			// desk keeps, so keep both, show no window state or comparison
 			// code, and let the next refresh read the status again. A lost
 			// connection or a malformed answer still ends the refresh.
-			s.status, s.statusUnavailable = clientapi.DeskWindowStatus{}, true
+			s.status = clientapi.DeskWindowStatus{}
 		case err != nil:
 			return err
 		default:
@@ -217,8 +283,9 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	if err != nil {
 		return err
 	}
+	s.statusUnavailable = false
 	if old.Epoch != 0 && s.selection().Epoch != old.Epoch {
-		s.requestID = ""
+		s.dropRequest()
 		s.clearCard()
 		s.confirm = desk.Confirmation{}
 	}
@@ -226,9 +293,11 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	// pending nor open says it ended, as a denial does: the desk holds no
 	// request then, and a vanished row must not bring the close back. A
 	// refused status read never gets here and keeps the request.
-	if s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
-		s.status.PendingID != s.requestID && s.status.OpenedRequest != s.requestID {
-		s.requestID, s.requestTarget, s.requestLaunch = "", "", ""
+	if s.statusFact() == statusDenied {
+		s.dropRequest()
+	}
+	if s.selection().Epoch != 0 {
+		s.opened = true
 	}
 	if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
@@ -277,11 +346,15 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 		return errors.New("seat card expired")
 	}
 	s.card = card
+	// The reply says the card is pending, as a status read would.
+	expires := card.Expires
+	s.status.PendingID, s.status.ShortCode, s.status.PendingExpiresAt = card.ID, card.Code, &expires
 	if op == clientapi.OpWindowRequest {
+		s.opened = false
 		s.requestID = card.ID
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
-		s.startCard = card.ID
+		s.startCard, s.startTarget, s.startLaunch = card.ID, sel.Target, sel.Launch
 	}
 	return nil
 }
@@ -299,10 +372,26 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 	}
 }
 
+// errReadFailed marks a failed read that an action made before it acted. Such
+// a read ends the session like any other failed read: the refusal is not the
+// action's, and the screen it would leave still holds what the desk could not
+// confirm.
+var errReadFailed = errors.New("read before the action failed")
+
+// reread is refresh for an action: a failure other than a superseded
+// directory, which the caller retries, is marked as a failed read.
+func (s *deskState) reread(ctx context.Context, c deskRPC) error {
+	err := s.refresh(ctx, c)
+	if err == nil || errors.Is(err, errStaleDirectory) {
+		return err
+	}
+	return errors.Join(errReadFailed, err)
+}
+
 // submit re-reads the facts and capabilities after explicit confirmation.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
 	s.confirm = desk.Confirmation{}
-	if err := s.refresh(ctx, c); err != nil {
+	if err := s.reread(ctx, c); err != nil {
 		return err
 	}
 	if !s.canSubmit(shown) {

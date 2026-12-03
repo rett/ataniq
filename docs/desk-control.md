@@ -23,12 +23,38 @@ and the next refresh reads the status again when the daemon offers it. If the
 connection drops during the read, the desk reconnects as a viewer with the
 request, card and confirmation forgotten, as for any dropped parent (see "What
 the broker does"). An answer that is not a status, or a refusal other than the
-`forbidden` one, ends the session. When the row returns, also as the only row,
+`forbidden` one, ends the session. So does such a failure in the reads the desk
+makes after you confirm an action and before it sends it, the status read
+included: the session ends before the action is sent, and the desk draws no
+further screen, so the card of a request it can no longer confirm is not shown
+again. While a pass of reads has not succeeded the desk treats the window
+status as unreadable. When the row returns, also as the only row,
 the desk selects that lead again and reads its window status, and while it
 holds a request it cannot read, `c` stays offered even after the card
 expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
 request until a status read shows the request ended.
+
+The desk derives what it shows and offers from its whole state in one place:
+the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
+`b`, `c` and `L` are offered, and whether `j` and `k` move the selection. A
+status it cannot read, or does not know, offers only what cannot open or start
+anything, as far as the daemon offers it: `v`, `b` (with a recorded launch and
+a known coordinator count), `c` (for a request or window it holds) and `L`.
+No window request, start request, start or stop is offered then, and no code is
+shown. `c` is offered exactly while the desk holds a request or a window. `j`
+and `k` do not move the selection while the desk holds a card, or a request
+that its window has not opened (also after the card ran out, and on whichever
+lead is selected; once the window opened, a status the desk cannot read no
+longer pins it), or while the status shows a card pending, so a second
+request cannot withdraw the one the seat has not decided; `c` ends the request
+and frees the selection. While the daemon shows a start card pending, also
+after the desk's own card for it ran out, `s` offers no second start request.
+A start card that waits for the seat survives the absence of its row, unseen:
+when the row returns with the same window and launch, the desk checks the card
+against that lead's status, shows its code again and still offers no second
+start request. A window or launch that changed, a card that ran out, or an
+approved card it no longer shows is forgotten.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon

@@ -156,28 +156,26 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
+	v := s.viewAt(now)
 	header := " ataniq-desk   view tier"
-	switch {
-	case s.status.Locked:
+	switch v.Header {
+	case headerLocked:
 		header += "   desk locked; unlock on the seat"
-	case s.waiting != "":
+	case headerWaiting:
 		header += "   " + s.waiting
-	case s.row().Target == "":
-		// Without a row nothing can be queried: no window state and no card
-		// can be shown, whether or not an epoch is remembered. The request ID
-		// stays for the connection-wide close.
-		header += "   window status unavailable"
-	case s.statusUnavailable:
-		// The status was refused or is not offered: show no window state.
-		header += "   window status unavailable"
-	case s.selection().Epoch != 0:
-		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", s.selection().Epoch)
-	case s.status.Epoch != 0:
+	case headerOpen:
+		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", v.Epoch)
+	case headerForeign:
 		header += "   control window unavailable"
-	case s.card.ID != "" && now.Before(s.card.Expires):
+	case headerPending:
 		header += "   seat decision pending"
-	default:
+	case headerNone:
 		header += "   no active control window"
+	default:
+		// Without a row, or with a status the desk could not read, no window
+		// state and no card are shown. The request ID stays for the
+		// connection-wide close.
+		header += "   window status unavailable"
 	}
 	// All lead cells are confined to rows 4..rows-3. Every other row is
 	// broker-owned and is painted after the pane.
@@ -202,7 +200,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
-	if s.row().Target != "" && !s.statusUnavailable {
+	if v.Code {
 		cardLine = desk.CardLine(s.card.Code, s.card.Expires, now)
 		if len(cardLine) > cols {
 			cardLine = "Seat card code: " + s.card.Code
@@ -227,7 +225,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	} else {
 		var hints []string
 		for _, b := range bindings {
-			if s.can(b.op) {
+			if v.Ops.has(b.op) {
 				hints = append(hints, string(b.key)+" "+b.label)
 			}
 		}
@@ -238,6 +236,15 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	out = bar(out, rows-1, cols, line)
 	return bar(out, rows, cols, help)
 }
+
+// viewAt is deskState.viewAt for the screen, which also knows whether the
+// worker is waiting.
+func (s *deskScreen) viewAt(now time.Time) deskView {
+	in := s.deskState.viewInput(now)
+	in.Waiting = s.waiting != ""
+	return deriveView(in)
+}
+
 func (s *deskScreen) fits(rows, cols int) bool {
 	return rows >= 8 && cols >= 24 && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
 }

@@ -135,6 +135,8 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			}
 			s.note = "Directory changed. Action cancelled."
 			return nil
+		case errors.Is(err, errReadFailed):
+			return refreshError(err)
 		case errors.As(err, &refusal):
 			s.note = refusal.Error()
 			s.confirm = desk.Confirmation{}
@@ -183,7 +185,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				continue
 			}
 			if k.key == 'j' || k.key == 'k' {
-				if len(s.rows) < 2 || s.card.ID != "" || s.startCard != "" {
+				if !s.viewAt(time.Now()).Select {
 					continue
 				}
 				endView()
