@@ -931,8 +931,8 @@ func devLaunchCheckMark(fsys fs.FS, mark string) []string {
 }
 
 // devLaunchCommands are the commands built with the tag (design section 1.1,
-// make devlaunch-build builds four of them, and the witness waits for its
-// build): check (9) reads each folder.
+// make devlaunch-build builds all five, the witness's included): check (9)
+// reads each folder.
 var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
 
 // devLaunchPendingEntry is a command whose dev build does not pass check (9)
@@ -1719,6 +1719,7 @@ var devLaunchBuildRecipe = []string{
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-holder-devlaunch ./cmd/ataniq-holder",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness",
 }
 
 // devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
@@ -1734,12 +1735,7 @@ var devLaunchTestRecipe = []string{
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
 // order, each into build/devlaunch/ with the suffix -devlaunch.
-var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home"}
-
-// devLaunchWitnessCommand is named only so that it can be refused: the dev
-// witness waits until the authority host runs a release whose release tool
-// refuses a binary that carries a dev build.
-const devLaunchWitnessCommand = "./cmd/ataniq-witness"
+var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness"}
 
 var devLaunchGoBuild = regexp.MustCompile(`(go-tool\.sh|(^|[^A-Za-z0-9_-])go)\s+build\b`)
 
@@ -1950,8 +1946,8 @@ func devLaunchBuildDirProblems(lines []string) []string {
 
 // devLaunchBuildNameProblems reads the same lines and holds each build to its
 // command and its output name: the output base is the command's name and the
-// suffix -devlaunch, each of the four commands is built once, and the witness
-// is not built.
+// suffix -devlaunch, and each of the five commands (the witness's among them)
+// is built once.
 func devLaunchBuildNameProblems(lines []string) []string {
 	var problems []string
 	built := map[string]int{}
@@ -1962,8 +1958,6 @@ func devLaunchBuildNameProblems(lines []string) []string {
 		}
 		outs, _, pkg := devLaunchBuildFlags(strings.Fields(line))
 		switch {
-		case pkg == devLaunchWitnessCommand:
-			problems = append(problems, fmt.Sprintf("%q builds the dev witness, which waits for an authority host release that refuses dev builds", line))
 		case !slices.Contains(devLaunchBuildCommands, pkg):
 			problems = append(problems, fmt.Sprintf("%q builds %s, which is not one of %v", line, pkg, devLaunchBuildCommands))
 		default:
@@ -2659,7 +2653,9 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			want   string
 		}{
 			{"release_name", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd ./cmd/ataniqd"), "a release name without the suffix -devlaunch"},
-			{"witness_built", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness"), "waits for an authority host release that refuses dev builds"},
+			{"witness_twice", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness"), "./cmd/ataniq-witness is built 2 times"},
+			{"witness_release_name", devLaunchWith(devLaunchBuildRecipe, 5, build+"build/devlaunch/ataniq-witness ./cmd/ataniq-witness"), "a release name without the suffix -devlaunch"},
+			{"witness_missing", devLaunchWith(devLaunchBuildRecipe, 5), "./cmd/ataniq-witness is built 0 times"},
 			{"name_of_another_command", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniq-home-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"suffix_twice", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd-devlaunch-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"command_missing", devLaunchWith(devLaunchBuildRecipe, 4), "./cmd/ataniq-home is built 0 times"},
@@ -2670,8 +2666,8 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		}
 	})
 
-	// Both instruction files say what the two targets do, and neither says
-	// that the witness is built with the tag.
+	// Both instruction files say what the two targets do, and AGENTS.md
+	// names the witness among the executables the build target makes.
 	t.Run("Instructions", func(t *testing.T) {
 		both := []string{
 			"`make devlaunch-build` is the one target that builds binaries with the `ataniq_devlaunch` tag",
@@ -2689,15 +2685,15 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			}
 			wants := both
 			if name == "AGENTS.md" {
-				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`")
+				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`", "`ataniq-witness-devlaunch`", "`cmd/ataniq-witness`")
 			}
 			for _, want := range wants {
 				if !strings.Contains(string(data), want) {
 					t.Errorf("%s does not hold %q", name, want)
 				}
 			}
-			if strings.Contains(string(data), "ataniq-witness-devlaunch") {
-				t.Errorf("%s says the witness is built with the tag", name)
+			if strings.Contains(string(data), "The dev witness is not built") {
+				t.Errorf("%s still says the dev witness is not built", name)
 			}
 			for _, stale := range []string{"no CI job runs it yet", "CI does not run it yet"} {
 				if strings.Contains(string(data), stale) {
