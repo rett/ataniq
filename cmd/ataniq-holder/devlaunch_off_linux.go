@@ -2,7 +2,17 @@
 
 package main
 
-import "io"
+import (
+	"io"
+
+	"ataniq/internal/activation"
+	"ataniq/internal/leadholder/eventlog"
+)
+
+// devLaunchStamp is the two facts a dev launch build puts on the state file and
+// on every event line. A build without the dev launch tag has none: the zero
+// stamp leaves both members out of both.
+func devLaunchStamp(activation.Verified) eventlog.Stamp { return eventlog.Stamp{} }
 
 // devStart is the start check of a dev launch build. A build without the dev
 // launch tag, the release among them, has none: it returns nil, writes nothing

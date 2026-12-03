@@ -166,7 +166,10 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if bad := checkStateFolder(l.root, l.lay, l.place); bad != nil {
 		return bad.say(out)
 	}
-	log, err := eventlog.Open(stateDir, eventlog.Options{Clock: d.now})
+	// The two facts of the dev launch build go on the state file and on every
+	// line of the log; only that build gives a non-zero stamp (devlaunch_linux.go).
+	stamp := devLaunchStamp(l.act)
+	log, err := eventlog.Open(stateDir, eventlog.Options{Clock: d.now, Stamp: stamp})
 	if err != nil {
 		return setup("the event log cannot be opened in the state folder")
 	}
@@ -177,6 +180,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Pid: os.Getpid(), PidStartTicks: ticks,
 		Started: d.now().UTC(), Cols: managedCols, Rows: managedRows, Build: build,
 		Managed: true, Launch: &stateLaunch{RoleEpoch: rec.RoleEpoch, Intent: rec.LaunchIntent},
+		DevLaunch: stamp.DevLaunch, WaiverDigest: stamp.WaiverDigest,
 	}); err != nil {
 		return setup("the state file cannot be written in the state folder")
 	}
