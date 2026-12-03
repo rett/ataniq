@@ -180,7 +180,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Pid: os.Getpid(), PidStartTicks: ticks,
 		Started: d.now().UTC(), Cols: managedCols, Rows: managedRows, Build: build,
 		Managed: true, Launch: &stateLaunch{RoleEpoch: rec.RoleEpoch, Intent: rec.LaunchIntent},
-		DevLaunch: stamp.DevLaunch, WaiverDigest: stamp.WaiverDigest,
+		DevLaunchMode: stamp.DevLaunchMode, WaiverSHA256: stamp.WaiverSHA256,
 	}); err != nil {
 		return setup("the state file cannot be written in the state folder")
 	}

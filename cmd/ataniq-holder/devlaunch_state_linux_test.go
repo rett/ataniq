@@ -61,8 +61,8 @@ func TestDevHolderState(t *testing.T) {
 		names := map[eventlog.EventName]bool{}
 		for _, e := range evs {
 			names[e.Event] = true
-			if !e.DevLaunch || e.WaiverDigest != f.digest {
-				t.Errorf("event %d (%s) has dev_launch %v and waiver_digest %q, want true and %q", e.Seq, e.Event, e.DevLaunch, e.WaiverDigest, f.digest)
+			if !e.DevLaunchMode || e.WaiverSHA256 != f.digest {
+				t.Errorf("event %d (%s) has dev_launch %v and waiver_digest %q, want true and %q", e.Seq, e.Event, e.DevLaunchMode, e.WaiverSHA256, f.digest)
 			}
 		}
 		if !names[eventlog.EventStart] {
