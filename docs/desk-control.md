@@ -15,8 +15,8 @@ On this branch you can browse the directory and request a control window for a l
 with a recorded launch or one awaiting its first launch. You can stop a recorded
 launch under that window. The dev launch build can show read-only output from
 a holder this daemon has released. Only that build raises a seat start card.
-Until `dev-lifecycle-preflight` lands, an approved desk start stops at the
-lifecycle preflight before the home bind.
+After approval and desk confirmation, a passing dev preflight allows the
+home bind. A successful bind can start the holder and the trial lead.
 
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
@@ -348,10 +348,12 @@ unavailable step as pending.
    the launch it supersedes or the first-launch wording, and the four groups on the card (definition,
    provider, sandbox and egress, and budget). On the dev build these are
    root's words. Deny the card and check that a start at the desk is refused.
-   Once the request spacing allows, press `s` again, compare the new code
-   and approve that card on the phone. At the desk press `s` and confirm with
-   `y`. Expect a `not-done` receipt with reason `launch-refused` at the
-   lifecycle preflight, before a bind reaches the home. To check ordinary stop
+   Continue only for a trial lead you intend to start. Once the request spacing
+   allows, press `s` again, compare the new code and approve that card on the
+   phone. At the desk press `s` and confirm with `y`. A passing preflight
+   allows the home bind and the holder and lead can start. Read the receipt.
+   If the result is uncertain, reconcile the original command using its command ID
+   and identical payload before deciding whether to try again. To check ordinary stop
    on an available running trial, open a window covering that launch,
    press `x`, check the launch and coordinator count, confirm with `y`
    and read the receipt.

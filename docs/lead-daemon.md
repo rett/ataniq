@@ -36,9 +36,8 @@ released. Each start needs its
 own seat decision, with the dev daemon raising the card from root's words
 in the managed inputs file while its waiver lists `pk4-client` and other
 builds refusing an eligible request with `policy-unavailable`.
-Until `dev-lifecycle-preflight` lands, an approved dev desk start stops at
-the lifecycle preflight before the home bind and returns `not-done` with
-reason `launch-refused`.
+An approved and confirmed dev desk start that passes preflight reaches the
+home bind and can start the holder and the lead.
 See the [managed desk guide](desk-control.md).
 
 In the dev launch build, after the seat approves a start and before the home
