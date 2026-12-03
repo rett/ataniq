@@ -5,7 +5,8 @@ shell and forced command. Its provisional managed view lists the leads visible
 to the authenticated desk and shows which controls the daemon can serve. The fixed header shows the
 connection's tier and control window. The seat comparison code and action
 confirmations have reserved rows outside the lead pane.
-If the selected row disappears, the header shows `window status unavailable`
+If the selected row disappears, also while a window request waits for the seat,
+the header shows `window status unavailable`, the comparison code is not shown,
 and the desk can still close its window through the directory.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the

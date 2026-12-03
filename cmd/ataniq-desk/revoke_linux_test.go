@@ -220,3 +220,34 @@ func TestDeskRevokeOnDirectory(t *testing.T) {
 		})
 	}
 }
+
+// The row can vanish after the window request and before the seat's decision:
+// no epoch is remembered yet. The header must not claim a pending decision and
+// the comparison code must not stay up while the row cannot be queried, but
+// the request still permits the connection-wide close.
+func TestDeskRowVanishesBeforeApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('w')
+		if page := w.painted(); !strings.Contains(page, "seat decision pending") || !strings.Contains(page, "K7Q-4MZ") {
+			t.Fatalf("before the row vanishes: %s", page)
+		}
+		f.mu.Lock()
+		f.noRows = true
+		f.mu.Unlock()
+		w.next()
+		page := w.painted()
+		for _, shown := range []string{"seat decision pending", "K7Q-4MZ", "control window open"} {
+			if strings.Contains(page, shown) {
+				t.Fatalf("a missing row still shows %q: %s", shown, page)
+			}
+		}
+		if !strings.Contains(page, "window status unavailable") {
+			t.Fatalf("a missing row does not say its status is unavailable: %s", page)
+		}
+		w.press('c')
+		w.press('y')
+		checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
+	})
+}
