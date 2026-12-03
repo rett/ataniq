@@ -170,7 +170,9 @@ launch check recorded it, and also when the directory no longer shows the
 lead's row. The comparison is by role epoch, under the desk's lock that a
 window opens under, so a late notice of an older launch never drops a target
 that a window holds at a newer one, and a notice of a launch the window
-already holds changes nothing. A window with a start admitted for the target
+already holds changes nothing. A notice of the same epoch with another intent
+(a history the registry never makes) or a held launch that cannot be read
+replaces the held launch, so the target is dropped. A window with a start admitted for the target
 that has not ended keeps the target until it ends, so another start's notice,
 including one from a start that bound nothing, cannot close the window of the
 start that did bind; if that start does not rebind, the target is dropped
