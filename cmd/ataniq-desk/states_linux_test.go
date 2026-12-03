@@ -420,3 +420,16 @@ func init() {
 		}
 	})
 }
+
+func TestDeskSelectionHint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "pending", true)
+		if strings.Contains(w.painted(), "j/k select") {
+			t.Fatal("advertised selection while pinned")
+		}
+		f.approveWorkerWindow(w)
+		if !strings.Contains(w.painted(), "j/k select") {
+			t.Fatal("hid selection after approval")
+		}
+	})
+}

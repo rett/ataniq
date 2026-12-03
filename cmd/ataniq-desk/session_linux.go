@@ -215,7 +215,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	out = deskgrid.Text(out, rows-2, 1, cols, info)
 	line := s.confirm.Line()
-	help := "j/k select   q quit"
+	help := "q quit"
+	if v.Select {
+		help = "j/k select   " + help
+	}
 	if line != "" {
 		if s.fits(rows, cols) {
 			help = "y confirm   any other key cancels"
