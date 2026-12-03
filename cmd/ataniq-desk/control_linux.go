@@ -143,7 +143,7 @@ func (s deskState) statusFact() statusFact {
 	}
 	sel, st := s.selection(), s.status
 	switch {
-	case s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
+	case s.requestID != "" && sel.Target == s.requestTarget &&
 		st.PendingID != s.requestID && st.OpenedRequest != s.requestID:
 		return statusDenied
 	case sel.Epoch != 0 && st.PendingID != "":
@@ -285,7 +285,6 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	}
 	s.statusUnavailable = false
 	if old.Epoch != 0 && s.selection().Epoch != old.Epoch {
-		s.dropRequest()
 		s.clearCard()
 		s.confirm = desk.Confirmation{}
 	}
@@ -296,7 +295,8 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	if s.statusFact() == statusDenied {
 		s.dropRequest()
 	}
-	if s.selection().Epoch != 0 {
+	if sel.Target == s.requestTarget && s.selection().Epoch != 0 {
+		s.requestLaunch = sel.Launch
 		s.opened = true
 	}
 	if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {

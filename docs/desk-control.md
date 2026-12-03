@@ -33,7 +33,9 @@ the desk selects that lead again and reads its window status, and while it
 holds a request it cannot read, `c` stays offered even after the card
 expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
-request until a status read shows the request ended.
+request until a status read shows the request ended. This read can be on any
+launch of the requested target. If the opening is still present on a new
+launch of that target, the desk remembers the new launch.
 
 The desk derives what it shows and offers from its whole state in one place:
 the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
