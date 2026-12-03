@@ -115,6 +115,7 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 	const prefix = `{"protocol":"ataniq.client/2","request_id":"c-1",`
 	const result = `"result":{"command_id":"` + id + `","admission":"a","receipt":{"result":"done"}}`
 	const refusal = `"error":{"code":"forbidden","message":"refused"}`
+	const busy = `"ok":false,"error":{"code":"busy","message":"busy"}}`
 	for _, tc := range []struct{ name, response string }{
 		{"duplicate", prefix + `"ok":true,"ok":true,` + result + `}`},
 		{"contradictory refusal", prefix + `"ok":false,` + result + `,` + refusal + `}`},
@@ -122,6 +123,16 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 		{"null ok", prefix + `"ok":null,` + refusal + `}`},
 		{"null error on success", prefix + `"ok":true,"error":null,` + result + `}`},
 		{"incomplete error", prefix + `"ok":false,"error":{"code":"forbidden"}}`},
+		{"missing id", `{"protocol":"ataniq.client/2",` + busy},
+		{"null id", `{"protocol":"ataniq.client/2","request_id":null,` + busy},
+		{"aliased result", prefix + `"RESULT":{},` + busy},
+		{"aliased ok", prefix + `"ok":true,"o\u212a":false,` + result + `}`},
+		{"aliased message", prefix + `"ok":false,"error":{"code":"busy","message":"busy","me\u017f\u017fage":null}}`},
+		{"extra error member", prefix + `"ok":false,"error":{"code":"busy","message":"busy","result":{}}}`},
+		{"extra envelope member", prefix + `"other":true,` + busy},
+		{"unexpected protocols", prefix + `"ok":false,"error":{"code":"busy","message":"busy","supported_protocols":["p"]}}`},
+		{"missing protocols", prefix + `"ok":false,"error":{"code":"unsupported-protocol","message":"m"}}`},
+		{"null protocol entry", prefix + `"ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":[null]}}`},
 		{"invalid liveness", `{"protocol":"ataniq.client/2","frame":"liveness","seq":2}`},
 		{"oversize", strings.Repeat("x", MaxResponseBytes+1)},
 		{"envelope", `{"protocol":"ataniq.client/2","request_id":"wrong","ok":true,"result":{}}`},
@@ -156,6 +167,17 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 				t.Fatalf("diagnostic for a submitted command: %v", err)
 			}
 		})
+	}
+}
+
+func TestDeskReplyRefusalShape(t *testing.T) {
+	for _, raw := range []string{
+		`{"protocol":"ataniq.client/2","request_id":"","ok":false,"error":{"code":"busy","message":"busy"}}`,
+		`{"protocol":"ataniq.client/1","request_id":"c-1","ok":false,"error":{"message":"m","supported_protocols":["ataniq.client/1"],"code":"unsupported-protocol"}}`,
+	} {
+		if !validDeskReply([]byte(raw)) {
+			t.Fatalf("refused valid envelope %s", raw)
+		}
 	}
 }
 

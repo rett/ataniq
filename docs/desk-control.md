@@ -127,8 +127,9 @@ input to a lead. The owner can leave the lead waiting or stop it. If a
 reply is lost, the broker retains the command ID across a socket reconnect
 in the same process. If the daemon sends a malformed response to a submitted
 command, the diagnostic after terminal restoration includes the local command
-ID for reconciliation. This includes a reply that omits the Boolean `ok`
-or carries both a result and an error. It does not save the ID across SSH logins.
+ID for reconciliation. A refusal needs an explicit string `request_id`, a
+Boolean `ok` of false and a well-formed error body. Conflicting or misspelled
+members also require reconciliation. The ID lasts only for this SSH login.
 
 ### Window requests and status
 

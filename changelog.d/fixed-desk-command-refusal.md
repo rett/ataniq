@@ -1,0 +1,1 @@
+- The desk reports an unknown command outcome when the response lacks an explicit request ID or has a malformed envelope or error body.

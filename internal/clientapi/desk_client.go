@@ -105,26 +105,47 @@ func OpenDesk(conn net.Conn) (*DeskClient, error) {
 	return d, nil
 }
 
-// Check member presence before the typed client maps false to a refusal.
+// Check exact member sets before the typed client maps false to a refusal.
+// The client checks the protocol and correlates the explicit request ID.
 func validDeskReply(line []byte) bool {
-	var fields map[string]json.RawMessage
-	if !envelopeMembersOnce(line) || json.Unmarshal(line, &fields) != nil {
-		return false
-	}
-	result, failure := fields["result"], fields["error"]
-	switch string(fields["ok"]) {
-	case "true":
-		return result != nil && string(result) != "null" && failure == nil
-	case "false":
-		var body map[string]json.RawMessage
-		if result != nil || !envelopeMembersOnce(failure) || json.Unmarshal(failure, &body) != nil {
+	fields, success := strictObject(line, "protocol", "request_id", "ok", "result")
+	if !success {
+		var ok bool
+		fields, ok = strictObject(line, "protocol", "request_id", "ok", "error")
+		if !ok {
 			return false
 		}
-		code, _ := strictString(body["code"])
-		_, messageOK := strictString(body["message"])
-		return code != "" && messageOK
 	}
-	return false
+	_, protocolOK := strictString(fields["protocol"])
+	_, idOK := strictString(fields["request_id"])
+	if !protocolOK || !idOK {
+		return false
+	}
+	if success {
+		return string(fields["ok"]) == "true"
+	}
+	if string(fields["ok"]) != "false" {
+		return false
+	}
+	body, ok := strictObject(fields["error"], "code", "message")
+	if !ok {
+		body, ok = strictObject(fields["error"], "code", "message", "supported_protocols")
+		if !ok {
+			return false
+		}
+	}
+	code, _ := strictString(body["code"])
+	msg, ok := strictString(body["message"])
+	if !ok || !validExtensionMessage(msg) {
+		return false
+	}
+	protocols := body["supported_protocols"]
+	if ErrorCode(code) == CodeUnsupportedProtocol {
+		var names []string
+		return json.Unmarshal(protocols, &names) == nil && len(names) > 0 && !slices.Contains(names, "")
+	}
+	return protocols == nil && (validExtensionCode(ErrorCode(code)) ||
+		ErrorCode(code) == CodeBusy || ErrorCode(code) == CodeUnauthorized || ErrorCode(code) == CodeTooLarge)
 }
 
 // Done closes when the peer disconnects or violates the parent stream grammar.
