@@ -146,5 +146,8 @@ func (d *Desk) RecheckStart(adm Admission) error {
 	if held := w.holds(adm.Ref.Target); held == nil || held.Launch != adm.Record.Launch {
 		return &RecheckError{Reason: RecheckLaunchChanged}
 	}
+	if _, moved := w.moved[adm.Ref.Target]; moved {
+		return &RecheckError{Reason: RecheckLaunchChanged}
+	}
 	return nil
 }

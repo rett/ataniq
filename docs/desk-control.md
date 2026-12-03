@@ -160,9 +160,17 @@ a row confirmed by a fresh home snapshot qualifies. The seat card shows
 “no launch yet”. The window can start that lead once with the start's own
 seat card. That start rebinds the target to the recorded launch so the window
 can stop it. A launch the registry records for that target drops it from every
-other window, whether another desk's start bound it (also when that start could
-not prove its outcome) or the home's launch check recorded it. A late notice of
-an older launch never drops a target that a window holds at a newer one. If it
+other window that holds it at an older launch, whether another desk's start
+bound it (also when that start could not prove its outcome) or the home's
+launch check recorded it, and also when the directory no longer shows the
+lead's row. The comparison is by role epoch, under the desk's lock that a
+window opens under, so a late notice of an older launch never drops a target
+that a window holds at a newer one, and a notice of a launch the window
+already holds changes nothing. A window with a start admitted for the target
+that has not ended keeps the target until it ends, so another start's notice,
+including one from a start that bound nothing, cannot close the window of the
+start that did bind; if that start does not rebind, the target is dropped
+when it ends. If it
 was the last target, window status shows the window closed. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but

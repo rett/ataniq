@@ -282,8 +282,6 @@ type managedDaemon struct {
 	admin    *Admin
 	adminL   net.Listener
 	gateStop func()
-	// launchNotes orders the desk's launch notices (launchChanged).
-	launchNotes sync.Mutex
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -886,7 +884,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
 	})
 	desk, err := deskcontrol.New(deskcontrol.Config{
-		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home},
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
 		Admissions: deskevent.Admissions(journal), EndConn: m.endConn,
 		AppendEvent: appendEvent,
 		Sink: func(e deskcontrol.Event) {

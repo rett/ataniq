@@ -1,6 +1,11 @@
 package leaddaemon
 
-import "ataniq/internal/approval/controlcard"
+import (
+	"context"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/deskcontrol"
+)
 
 // The wire tests can run unchanged on a daemon without the desk operations.
 // Only this test build can supply the fake policy judgment and lifecycle.
@@ -21,4 +26,14 @@ func (f *startFixture) pendingStartCard(id string) (controlcard.Card, string) {
 		f.p.t.Fatalf("pending start card = %+v, code %s, error %v", shown, code, err)
 	}
 	return card, shown.ExpiresAt
+}
+
+// driveWith replaces the drive of the desk's start commands.
+func (f *startFixture) driveWith(drive func(context.Context, StartGrant, StartRechecks, *deskcontrol.Admission) DriveResult) {
+	f.p.t.Helper()
+	h, ok := f.x.desk.h.(*deskOperations)
+	if !ok {
+		f.p.t.Fatalf("the desk's handler is %T", f.x.desk.h)
+	}
+	h.starts.drive = drive
 }

@@ -113,6 +113,7 @@ type Desk struct {
 	ops         []Op
 	lim         Limits
 	coder       *controlcard.Coder
+	supersedes  func(held, reported LaunchID) bool
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
@@ -183,6 +184,12 @@ type window struct {
 	// dropped says why each target that left the window left it, for the
 	// dispatch gate.
 	dropped map[Target]HoldReason
+	// starts are the starts admitted under this window that have not ended,
+	// by admission ID, with their targets (see [Desk.EndStart]).
+	starts map[string]Target
+	// moved are the launches reported for a target while a start admitted
+	// under this window for it had not ended (see [Desk.LaunchChanged]).
+	moved map[Target]LaunchID
 	// breakGlass marks a window root opened with [Desk.BreakGlass]: it is
 	// never renewed.
 	breakGlass bool
@@ -232,6 +239,7 @@ func New(cfg Config) (*Desk, error) {
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink, appendEvent: cfg.AppendEvent,
 		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
+		supersedes: cfg.LaunchSupersedes,
 	}, nil
 }
 
