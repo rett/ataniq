@@ -4,7 +4,9 @@ package clientapi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -108,6 +110,21 @@ func (t *deskTransport) Close() error {
 	return nil
 }
 
+// Hello reads the explicit v2 capabilities for this connection. These
+// control which operations the broker offers, so ambiguous keys fail closed.
+func (d *DeskClient) Hello(ctx context.Context) (ManagedHelloResult, error) {
+	var raw json.RawMessage
+	if err := d.c.call(ctx, "", OpHello, nil, &raw); err != nil {
+		return ManagedHelloResult{}, err
+	}
+	fields, ok := strictObject(raw, "protocols", "limits", "capabilities")
+	var result ManagedHelloResult
+	if !ok || repeatsKey(fields["capabilities"]) || json.Unmarshal(raw, &result) != nil || !slices.Contains(result.Protocols, ProtocolV2) {
+		return ManagedHelloResult{}, ErrBadResponse
+	}
+	return result, nil
+}
+
 // Directory reads the one directory named in the current capabilities.
 func (d *DeskClient) Directory(ctx context.Context, caps TargetCapabilities) (DirectoryListResult, error) {
 	var directory string
@@ -123,15 +140,44 @@ func (d *DeskClient) Directory(ctx context.Context, caps TargetCapabilities) (Di
 	if directory == "" {
 		return list, nil
 	}
-	err := d.Call(ctx, directory, OpDirectoryList, nil, &list)
-	if err == nil {
-		seen := map[string]bool{}
-		for _, row := range list.Rows {
-			if row.Target != row.DirectoryTarget.ID() || seen[row.Target] || (row.Launch != nil && !row.Launch.Valid()) {
-				return DirectoryListResult{}, ErrBadResponse
-			}
-			seen[row.Target] = true
+	var raw json.RawMessage
+	if err := d.Call(ctx, directory, OpDirectoryList, nil, &raw); err != nil {
+		return list, err
+	}
+	fields, ok := strictObject(raw, "rows")
+	var rows []json.RawMessage
+	if !ok || json.Unmarshal(fields["rows"], &rows) != nil {
+		return list, ErrBadResponse
+	}
+	seen := map[string]bool{}
+	for _, rawRow := range rows {
+		row, ok := deskDirectoryRow(rawRow)
+		if _, listed := caps[row.Target]; !ok || !listed || seen[row.Target] {
+			return DirectoryListResult{}, ErrBadResponse
+		}
+		list.Rows = append(list.Rows, row)
+		seen[row.Target] = true
+	}
+	return list, nil
+}
+
+// The directory allows a null launch for a never-launched lead. A missing
+// launch is an incomplete row, and must never turn into a first-start request.
+func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
+	var row DirectoryRow
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available") ||
+		json.Unmarshal(raw, &row) != nil || row.Authority == "" || row.ProjectID == "" || row.LeadRole == "" || row.Generation == 0 || row.BindingID == "" || row.Target != row.DirectoryTarget.ID() {
+		return DirectoryRow{}, false
+	}
+	launch := rawField(raw, "launch")
+	if len(launch) == 0 {
+		return DirectoryRow{}, false
+	}
+	if !bytes.Equal(bytes.TrimSpace(launch), []byte("null")) {
+		_, ok := strictObject(launch, "epoch", "intent")
+		if !ok || row.Launch == nil || !row.Launch.Valid() {
+			return DirectoryRow{}, false
 		}
 	}
-	return list, err
+	return row, true
 }

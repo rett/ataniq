@@ -44,7 +44,7 @@ func TestDeskClientLiveness(t *testing.T) {
 				close(first)
 			}
 		}
-		_, err = fmt.Fprintf(daemon, `{"protocol":"%s","request_id":"c-1","ok":true,"result":{"capabilities":{}}}`+"\n", ProtocolV2)
+		_, err = fmt.Fprintf(daemon, `{"protocol":"%s","request_id":"c-1","ok":true,"result":{"protocols":["ataniq.client/2"],"limits":{},"capabilities":{}}}`+"\n", ProtocolV2)
 		done <- err
 	}()
 	c, err := OpenDesk(client)
@@ -74,5 +74,17 @@ func TestDeskClientLiveness(t *testing.T) {
 	case <-c.Done():
 	case <-ctx.Done():
 		t.Fatal("missed disconnect")
+	}
+}
+
+func TestDeskDirectoryRequiresExplicitLaunch(t *testing.T) {
+	const row = `{"authority":"home","project_id":"tools","lead_role":"tools/lead","generation":1,"binding_id":"binding","target":"lead2/4:home5:tools10:tools/lead1:17:binding","launch":null}`
+	if _, ok := deskDirectoryRow([]byte(row)); !ok {
+		t.Fatal("refused the unlaunched row")
+	}
+	for _, bad := range []string{strings.Replace(row, `,"launch":null`, "", 1), strings.Replace(row, `"launch"`, `"LAUNCH"`, 1), strings.Replace(row, `"launch":null`, `"launch":{},"launch":null`, 1)} {
+		if _, ok := deskDirectoryRow([]byte(bad)); ok {
+			t.Fatalf("accepted %s", bad)
+		}
 	}
 }
