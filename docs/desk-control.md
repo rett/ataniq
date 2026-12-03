@@ -237,9 +237,11 @@ Reusing an ID with different parameters on an authorized operation returns
 
 ## Managed start requests
 
+The desk can request a start only for a row with a recorded launch. A first
+launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
-`v: 1`, `window_epoch`, the directory row's `launch` (empty for a first
-launch), and a fresh hexadecimal `nonce`. The reply names the seat card,
+`v: 1`, `window_epoch`, the directory row's full `launch` ID and a
+fresh hexadecimal `nonce`. The reply names the seat card,
 its short code and expiry. One start card may wait per home.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,

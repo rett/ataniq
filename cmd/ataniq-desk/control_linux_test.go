@@ -157,7 +157,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":
-		return map[string]any{"v": 1, "target": f.row.Target, "launch": f.row.Launch.ID(), "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		var launch string
+		if f.row.Launch != nil {
+			launch = f.row.Launch.ID()
+		}
+		return map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
 	case "window.request":
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
@@ -619,4 +623,16 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 	if state.can(clientapi.OpBrakeStop) {
 		t.Fatal("used directory count when advertised status omitted its count")
 	}
+}
+
+func TestDeskWindowNeedsRecordedLaunch(t *testing.T) {
+	f := newControlPeer(t)
+	f.row.Launch = nil
+	w := f.worker()
+	if strings.Contains(string(w.screen.paint(testRows, testCols, time.Now())), "w request window") {
+		t.Error("offered a window for a never-launched row")
+	}
+	before := f.requestIndex()
+	w.press('w')
+	f.checkOperations(before)
 }
