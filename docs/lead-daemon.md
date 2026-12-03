@@ -31,10 +31,14 @@ nothing was read`. The dev launch build serves managed mode on the scratch
 machine only, subject to its [configuration and activation checks](#the-managed-configuration-and-the-activation-record).
 Its inherited desk socket serves the directory, window operations and stops.
 The configured managed seat gate handles phone login and control decisions.
-Live output still lacks a connection to the holder. Each start needs its
+The dev build relays live, read-only output from a holder this daemon has
+released. Each start needs its
 own seat decision, with the dev daemon raising the card from root's words
 in the managed inputs file while its waiver lists `pk4-client` and other
 builds refusing an eligible request with `policy-unavailable`.
+Until `dev-lifecycle-preflight` lands, an approved dev desk start stops at
+the lifecycle preflight before the home bind and returns `not-done` with
+reason `launch-refused`.
 See the [managed desk guide](desk-control.md).
 The owner's `ataniqd activation draft` and `ataniqd activation check`
 commands only read and print.
