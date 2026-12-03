@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
@@ -57,15 +59,21 @@ type startFixture struct {
 	epoch      uint64
 }
 
-func newStartFixture(t *testing.T) *startFixture {
+func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 	t.Helper()
 	r := newMRRig(t)
 	r.define("alpha")
+	for _, project := range extraProjects {
+		r.define(project)
+	}
 	x := newMRRun(t, r)
 	f := &startFixture{x: x, seat: newCGRig(t), clock: leadunit.NewFakeClock(cgStart)}
 	x.cfg.Clock = f.clock
 	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	for _, project := range extraProjects {
+		x.home.rows = append(x.home.rows, mrRow(t, r, project))
+	}
 	w := &mrWitness{}
 	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
 	x.cfg.Home.Witness = w
@@ -160,6 +168,53 @@ func (f *startFixture) bind() homeclient.BindRequest {
 	}
 }
 func init() {
+	cgCase("StartBindLane", func(t *testing.T) {
+		f := newStartFixture(t, "beta")
+		first := f.card()
+		f.approve(first)
+		alpha := f.p
+		f.p.target = string(f.x.r.target("beta"))
+		second := f.card()
+		f.approve(second)
+		wait := make(chan struct{})
+		f.home.hold = wait
+		release := sync.OnceFunc(func() { close(wait) })
+		defer release()
+		received := make(chan clientapi.Response, 1)
+		go func() { received <- alpha.ask("lead.start", startParams("first-bind", first, f.epoch)) }()
+		select {
+		case <-f.home.calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first start did not bind")
+		}
+		uncertain := func() {
+			t.Helper()
+			f.clock.Advance(40 * time.Second)
+			select {
+			case r := <-received:
+				if !r.OK || !strings.Contains(string(r.Result), `"result":"uncertain"`) {
+					t.Fatalf("expected a pending receipt: %+v", r)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("deadline did not release the control connection")
+			}
+		}
+		uncertain()
+		go func() { received <- f.start(second, "second-bind") }()
+		cgEventually(t, "second role admitted", func() bool {
+			_, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "second-bind")
+			return ok
+		})
+		uncertain()
+		release()
+		cgEventually(t, "expired second start settled", func() bool {
+			c, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "second-bind")
+			return ok && c.State == controljournal.StateNotDone
+		})
+		if len(f.home.calls) != 0 {
+			t.Fatal("the second role bound while the first was pending or after its own deadline")
+		}
+	})
 	cgCase("UnverifiedStartPolicyRefused", func(t *testing.T) {
 		f := newStartFixture(t)
 		if h, ok := f.x.desk.h.(interface{ clearStartPolicy() }); ok {
@@ -276,9 +331,10 @@ func init() {
 		}
 	})
 	cgCase("StartCardOnePerHome", func(t *testing.T) {
-		f := newStartFixture(t)
+		f := newStartFixture(t, "beta")
 		f.card()
-		// The outstanding-card check precedes the target spacing.
+		// Another target has its own spacing budget but shares the home.
+		f.p.target = string(f.x.r.target("beta"))
 		if r := f.request(); r.OK || r.Error == nil || r.Error.Code != "start-pending" {
 			t.Fatalf("second start request: %+v", r.Error)
 		}
