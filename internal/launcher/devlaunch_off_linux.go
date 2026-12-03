@@ -31,6 +31,8 @@ func (*usesStore) note(*reqCtx, byte, brokerwire.Request, *brokerwire.OK, *Refus
 // clock rule of its own.
 func (*usesStore) check(*reqCtx, *activation.Verified) *Refusal { return nil }
 
+func (*usesStore) deadlinePassed(*activation.Verified) bool { return false }
+
 // beforeStart records nothing and refuses nothing.
 func (*usesStore) beforeStart(*reqCtx, launchrec.Verified, *activation.Verified) *Refusal {
 	return nil

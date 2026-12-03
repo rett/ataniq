@@ -108,7 +108,7 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 		s.cfg.GoFiles.Remove(v.WorkloadUnit)
 		return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
 	}
-	state, startErr := s.cfg.Units.Start(rc.ctx, spec)
+	state, startErr := rc.submit(act, spec)
 	hand.Close()
 	slave.Close()
 	delete(s.slaves, v.HolderUnit)

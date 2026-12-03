@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -54,6 +55,126 @@ func waitExpiryTick(t *testing.T, clock *leadunit.FakeClock) {
 }
 
 func TestDevExpiry(t *testing.T) {
+	t.Run("FullScopeInventory", func(t *testing.T) {
+		rg := newRig(t)
+		seen := seenLine(1)
+		rg.appendUses(seen)
+		end, err := parseUsesTime(seen.NotAfter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rg.useClock(end)
+		// The consumed ledger has a sent, open holder for every project.
+		// Without a matching start in the waiver ledger each stays unstoppable.
+		var roles []string
+		for i := range 64 {
+			role := fmt.Sprintf("p%02d/lead", i)
+			roles = append(roles, role)
+			c := consumedFor(t, role, 1, fmt.Sprintf("%032x", i+1), nil, bootA)
+			for _, rec := range []record{c, &sendRec{Name: c.Names[0]}} {
+				if err := rg.srv.store.appendRec(rec, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := rg.srv.store.writeAnchor(); err != nil {
+			t.Fatal(err)
+		}
+		u := rg.srv.uses
+		// Permit one batch, then simulate a full ledger. On restart the
+		// durable prefix must survive and the final record must still be due.
+		u.sync = func(f *os.File) error {
+			if f == u.file {
+				st, err := f.Stat()
+				if err != nil {
+					return err
+				}
+				u.max = st.Size()
+			}
+			return f.Sync()
+		}
+		u.expire(context.Background(), rg.srv)
+		if _, pending := u.waiting[seen.WaiverSHA256]; !pending || u.st.expired[seen.WaiverSHA256] || rg.tree.lastUses().kind() != "expiry-inventory" {
+			t.Fatalf("partial inventory lost its deadline or durable batch: %v", u.failed)
+		}
+		u = rg.restartAt(end)
+		u.expire(context.Background(), rg.srv)
+		lines := rg.tree.usesLines()
+		last := lines[len(lines)-1]
+		if !strings.Contains(last, `"kind":"expired"`) || u.failed != nil {
+			t.Fatalf("expiry incomplete: kind %s, error %v", rg.tree.lastUses().kind(), u.failed)
+		}
+		for i, l := range lines {
+			if len(l) > maxUsesLine {
+				t.Fatalf("line %d has %d bytes", i+1, len(l))
+			}
+		}
+		file := strings.Join(lines, "\n") + "\n"
+		if strings.Count(file, `"unstoppable":true`) != len(roles) {
+			t.Fatal("the inventory lost an unproven stop")
+		}
+		for _, role := range roles {
+			if strings.Count(file, `"role":"`+role+`"`) != 1 {
+				t.Fatalf("missing or repeated inventory for %s", role)
+			}
+		}
+		for _, complete := range []bool{false, true} {
+			prefix := file
+			if !complete {
+				prefix = strings.TrimSuffix(file, last+"\n")
+			}
+			st, _, err := replayUses([]byte(prefix))
+			if err != nil || st.expired[seen.WaiverSHA256] != complete {
+				t.Fatalf("replay complete=%v: %v", complete, err)
+			}
+		}
+		rg.appendUses(seenLine(2))
+	})
+	t.Run("FailedExpiryRemainsPending", func(t *testing.T) {
+		clk := leadunit.NewFakeClock(fixtureNotAfter)
+		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+		seen := seenLine(1)
+		seen.NotAfter = fixtureNotAfter.Format(usesTimeLayout)
+		rg.appendUses(seen)
+		u := rg.srv.uses
+		u.max = u.size
+		serveExpiry(t, rg, clk)
+		if _, pending := u.waiting[seen.WaiverSHA256]; !pending || u.st.expired[seen.WaiverSHA256] {
+			t.Fatal("deadline retired without a durable expired line")
+		}
+	})
+	t.Run("DeadlineAtDispatch", func(t *testing.T) {
+		for _, purpose := range []string{"holder", "workload"} {
+			t.Run(purpose, func(t *testing.T) {
+				clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
+				rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+				line, rec := testRecord(t, recOpts{})
+				name, start := rec.Unit.Name, rg.startHolder
+				if purpose == "workload" {
+					lead := rg.startLead(1, 'a')
+					name, start = lead.workload, rg.startWorkload
+				}
+				before := rg.starts()
+				// Policy reads the ptrace floor after accepting the activation.
+				rg.ptrace = func() ([]byte, error) {
+					clk.Advance(time.Second)
+					return []byte("2\n"), nil
+				}
+				ok, ref := start(line)
+				rg.refusedAt(ok, ref, brokerwire.CodeActivationInvalid, "waiver-expired")
+				if rg.starts() != before {
+					t.Fatal("manager received a start at the deadline")
+				}
+				n := rg.srv.store.st.names[name]
+				if n == nil || !n.sent || n.closed != stageRefused {
+					t.Fatalf("missing consumed refusal for %s: %+v", name, n)
+				}
+				if present, err := rg.srv.cfg.GoFiles.Present(name); err != nil || present {
+					t.Fatalf("go-file after refusal: present %v, error %v", present, err)
+				}
+			})
+		}
+	})
 	t.Run("LauncherStopsWhenDaemonDown", func(t *testing.T) {
 		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
 		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
@@ -119,6 +240,59 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("expiry did not refuse the changed invocation")
 		}
 	})
+	t.Run("LoadedAfterExit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			active      leadunit.ActiveState
+			alreadyOver bool
+			replaced    bool
+		}{
+			{"inactive after signal", leadunit.ActiveInactive, false, false},
+			{"failed before signal", leadunit.ActiveFailed, true, false},
+			{"replacement with empty old group", leadunit.ActiveInactive, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				original, err := rg.fake.Inspect(context.Background(), l.holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.alreadyOver {
+					if err := rg.fake.Signal(context.Background(), original, syscall.SIGTERM); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The fake collects an empty group. Have inspection retain
+				// systemd's loaded unit while Empty sees the real group state.
+				rg.units.tweak = func(st *leadunit.State) {
+					if st.Unit == l.holder && !st.Loaded {
+						*st = original
+						st.Active, st.MainPID = tc.active, 0
+						st.ControlGroup, st.ControlGroupID = "", ""
+						if tc.replaced {
+							st.InvocationID = strings.Repeat("f", 32)
+						}
+					}
+				}
+				signals := rg.signals()
+				rg.useClock(fixtureNotAfter)
+				rg.mustOK(rg.inspect(l.line, l.holder))
+				ex := rg.tree.lastUses().(*usesExpired)
+				if len(ex.Launches) != 1 || ex.Launches[0].Unstoppable != tc.replaced {
+					t.Fatalf("expiry inventory %+v", ex.Launches)
+				}
+				calls := rg.fake.CallsOf(leadunit.MethodEmpty)
+				if tc.replaced {
+					if len(calls) != 0 || rg.signals() != signals {
+						t.Fatal("expiry acted on the replacement")
+					}
+				} else if len(calls) != 1 || !calls[0].Empty || calls[0].Invocation != original.InvocationID {
+					t.Fatalf("missing emptiness proof for original invocation: %+v", calls)
+				}
+			})
+		}
+	})
 	t.Run("DaemonExpirySignalIsAttributed", func(t *testing.T) {
 		rg := newRig(t)
 		l := rg.startLead(1, 'a')
@@ -148,7 +322,12 @@ func TestDevExpiry(t *testing.T) {
 		serveExpiry(t, rg, clk)
 		clk.Advance(time.Second)
 		waitExpiryTick(t, clk)
-		clk.Advance(2 * time.Second)
+		clk.Advance(time.Second)
+		waitExpiryTick(t, clk)
+		if calls := rg.fake.CallsOf(leadunit.MethodSignal); len(calls) != 1 || calls[0].Signal != syscall.SIGTERM {
+			t.Fatalf("signals during TERM grace: %+v", calls)
+		}
+		clk.Advance(time.Second)
 		waitExpiryTick(t, clk)
 		calls := rg.fake.CallsOf(leadunit.MethodSignal)
 		if len(calls) != 2 || calls[0].Signal != syscall.SIGTERM || calls[1].Signal != syscall.SIGKILL || len(rg.fake.Processes(l.holder)) != 0 {
