@@ -125,13 +125,21 @@ type StartGrant struct {
 // admission at the desk). A failure is a [leadlifecycle.RecheckFailure] with
 // the reason of the abandoned outcome.
 type StartRechecks struct {
+	before  func(context.Context) error
 	recheck func(ctx context.Context, adm *deskcontrol.Admission) error
 }
 
 // For returns recheck (a) and recheck (b) of the admission.
 func (r StartRechecks) For(adm *deskcontrol.Admission) (beforeBind, afterBind func(context.Context) error) {
 	check := func(ctx context.Context) error { return r.recheck(ctx, adm) }
-	return check, check
+	return func(ctx context.Context) error {
+		if r.before != nil {
+			if err := r.before(ctx); err != nil {
+				return err
+			}
+		}
+		return check(ctx)
+	}, check
 }
 
 // starterDesk is what the starter needs of the desk: the principal's state for

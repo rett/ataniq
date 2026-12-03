@@ -182,6 +182,8 @@ type ManagedConfig struct {
 	// at recheck (a) and (b): the dev build's, nil in the release path, where
 	// the root desk's recheck fails.
 	RootRecheck func(ctx context.Context, g StartGrant) error
+	// DeskRecheck verifies the current dev host, waiver, phase and scope.
+	DeskRecheck func(context.Context, StartGrant) error
 
 	// The test seams: a trace of the composition's steps, the composed
 	// daemon and the shutdown's steps.
@@ -260,14 +262,15 @@ type managedDaemon struct {
 	// banner is the daemon's own copy of the dev launch banner.
 	banner *clientapi.DevLaunch
 
-	reg     *leadregistry.Registry
-	home    *homeclient.Client
-	launch  *client.Client
-	ctl     *leadlifecycle.Controller
-	judge   *restartJudge
-	notices *managedNotices
-	starter *ManagedStarter
-	late    *lateConsumed
+	reg          *leadregistry.Registry
+	home         *homeclient.Client
+	launch       *client.Client
+	ctl          *leadlifecycle.Controller
+	judge        *restartJudge
+	notices      *managedNotices
+	starter      *ManagedStarter
+	startWorkers sync.WaitGroup
+	late         *lateConsumed
 	// drive is the managed start's drive, nil without an InstanceRun.
 	drive *managedDrive
 
@@ -891,7 +894,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 				return clientapi.ListenDesk(h, mo, o)
 			}
 		}
-		srv, err := take(&deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m},
+		srv, err := take(&deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner)},
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
@@ -1371,6 +1374,7 @@ func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel conte
 
 // closeStores closes the seat's key list and the control journal.
 func (m *managedDaemon) closeStores() {
+	m.startWorkers.Wait()
 	if m.keys != nil {
 		m.keys.Close()
 	}

@@ -126,3 +126,21 @@ A stale launch ID cannot redirect either operation to a replacement lead.
 An admitted reply carries the command and admission IDs and a receipt with
 `result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the
 same command ID and payload to recover a receipt.
+
+### Managed start requests
+
+On a control connection with a start window, `lead.start-request` takes
+`v: 1`, `window_epoch`, the directory row's `launch` (empty for a first
+launch), and a fresh hexadecimal `nonce`. The reply names the seat card,
+its short code and expiry. One start card may wait per home.
+
+After seat approval, `lead.start` takes the same version, launch and epoch,
+the approved `card_id` and a stable `command_id`. The grant belongs to
+that connection and target, expires after five minutes, and is single use.
+The daemon checks the full card against the current plan before binding.
+A receipt still pending at 40 seconds reports `uncertain`. Repeat the
+identical command to read its receipt and any verified launch ID.
+
+The dev daemon refuses a start request with `policy-unavailable` while its
+planner cannot supply the verified launch-policy judgment for the card.
+Release daemons continue to refuse `run --managed`.

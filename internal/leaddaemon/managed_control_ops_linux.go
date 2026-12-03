@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
@@ -20,7 +21,8 @@ import (
 
 type deskOperations struct {
 	clientapi.ManagedHandler
-	m *managedDaemon
+	m      *managedDaemon
+	starts *deskStarts
 }
 
 func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapabilities, error) {
@@ -46,7 +48,16 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		}
 		if w := st.Window; !st.Locked && w != nil && w.Conn == conn {
 			for _, ref := range w.Targets {
-				if string(ref.Target) == target && ref.Launch != "" && slices.Contains(w.Ops, deskcontrol.OpStop) {
+				if string(ref.Target) != target {
+					continue
+				}
+				if h.starts != nil && slices.Contains(w.Ops, deskcontrol.OpStart) {
+					ops = append(ops, clientapi.OpStartRequest)
+					if h.starts.approved(p, conn, w.Epoch, ref) {
+						ops = append(ops, clientapi.OpLeadStart)
+					}
+				}
+				if ref.Launch != "" && slices.Contains(w.Ops, deskcontrol.OpStop) {
 					ops = append(ops, clientapi.OpLeadStop)
 				}
 			}
@@ -59,7 +70,7 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 var controlForbidden = &clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "the desk operation is not authorized"}
 
 func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
-	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop {
+	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return h.ManagedHandler.HandleManaged(ctx, target, op, raw)
 	}
 	p, pok := clientapi.PrincipalFromContext(ctx)
@@ -72,18 +83,28 @@ func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, r
 		h.m.desk.NoteRefusal(p, conn)
 		return nil, controlForbidden
 	}
+	if op == clientapi.OpStartRequest || op == clientapi.OpLeadStart {
+		if h.starts == nil {
+			return nil, controlForbidden
+		}
+		req := commandAdmission(cmd, target, deskcontrol.OpStart)
+		if op == clientapi.OpStartRequest {
+			return h.requestStart(p, conn, cmd, req)
+		}
+		return h.start(ctx, p, conn, cmd, req)
+	}
 	req := commandAdmission(cmd, target, deskcontrol.OpStop)
 	admit := h.m.desk.Admit
 	if op == clientapi.OpBrakeStop {
 		req.Op = deskcontrol.OpBrakeStop
 		admit = h.m.desk.AdmitBrake
 	}
-	if old, ok := h.previous(p, req); ok {
+	if old, ok := h.previous(p, req, ""); ok {
 		return old.reply()
 	}
 	adm, err := admit(p, conn, req)
 	if err != nil {
-		if old, ok := h.previous(p, req); ok {
+		if old, ok := h.previous(p, req, ""); ok {
 			return old.reply()
 		}
 		return nil, controlForbidden
@@ -128,7 +149,7 @@ func (c previousCommand) reply() (any, *clientapi.ErrorBody) {
 	return *c.receipt, nil
 }
 
-func (h *deskOperations) previous(p clientapi.Principal, req deskcontrol.AdmitRequest) (previousCommand, bool) {
+func (h *deskOperations) previous(p clientapi.Principal, req deskcontrol.AdmitRequest, card string) (previousCommand, bool) {
 	c, ok := h.m.journal.Lookup(controljournal.Principal(p), req.CommandID)
 	if !ok {
 		return previousCommand{}, false
@@ -141,19 +162,62 @@ func (h *deskOperations) previous(p clientapi.Principal, req deskcontrol.AdmitRe
 		out.Result = resultUncertain
 		out.Reason = "in-progress"
 	}
+	if out.Result == resultUncertain && out.Launch == "" && req.Op == deskcontrol.OpStart && card != "" {
+		out.Launch = h.recoveredLaunch(p, req, card)
+	}
 	return previousCommand{&clientapi.Admitted{CommandID: c.CommandID, Admission: c.AdmissionID, Receipt: out}}, true
+}
+
+// Recovery reads the records already reconciled by the home's lookup-launch.
+// A signed binding proves the launch ID. It cannot prove workload release.
+func (h *deskOperations) recoveredLaunch(p clientapi.Principal, req deskcontrol.AdmitRequest, card string) string {
+	ls, err := h.m.reg.BoundLaunches()
+	if err != nil {
+		return ""
+	}
+	want := commandRequestID(p, req.CommandID)
+	var found string
+	for _, l := range ls {
+		r, err := launchrec.Decode(l.Line)
+		if err != nil {
+			return ""
+		}
+		if r.RequestID != want {
+			continue
+		}
+		id := assignment.LaunchID{Epoch: r.RoleEpoch, Intent: r.LaunchIntent}
+		v, err := h.m.home.StopRecord(r.Key, r.Role, id)
+		if found != "" || err != nil || v.RequestID != want || v.Decision == nil || v.Decision.CardID != card {
+			return ""
+		}
+		target := clientapi.DirectoryTarget{Authority: v.Key.Home, ProjectID: v.Key.Project, LeadRole: v.Role, Generation: v.Head.Generation, BindingID: v.Head.BindingID}
+		var prior deskcontrol.LaunchID
+		if v.Supersedes != nil {
+			prior = deskLaunchOf(v.Supersedes.RoleEpoch, v.Supersedes.LaunchIntent)
+		}
+		if target.ID() != string(req.Ref.Target) || prior != req.Ref.Launch {
+			return ""
+		}
+		found = "launch/" + string(deskLaunchOf(id.Epoch, id.Intent))
+	}
+	return found
 }
 
 func (h *deskOperations) finish(adm deskcontrol.Admission, out clientapi.LeadReceipt) clientapi.Admitted {
 	if err := h.m.journal.Outcome(controljournal.Outcome{Issuer: adm.Principal.Issuer, ClientID: adm.Principal.ClientID,
 		CommandID: adm.Record.CommandID, Result: controljournal.Result(out.Result), Reason: out.Reason, LaunchID: out.Launch}); err != nil {
+		if errors.Is(err, controljournal.ErrBadTransition) {
+			if c, ok := h.m.journal.Lookup(controljournal.Principal(adm.Principal), adm.Record.CommandID); ok {
+				return adm.Receipt(clientapi.LeadReceipt{Result: string(c.State), Reason: c.Reason, Launch: c.OutcomeLaunchID})
+			}
+		}
 		out.Result, out.Reason = resultUncertain, "journal-unavailable"
 	}
 	return adm.Receipt(out)
 }
 
 func (h *deskOperations) RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *clientapi.Admitted {
-	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop {
+	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return nil
 	}
 	p, pok := clientapi.PrincipalFromContext(ctx)
@@ -164,10 +228,13 @@ func (h *deskOperations) RecoverReceipt(ctx context.Context, target, op string, 
 	cmd, err := clientapi.DecodeLeadCommand(op, params)
 	if err == nil {
 		kind := deskcontrol.OpStop
+		if op == clientapi.OpLeadStart {
+			kind = deskcontrol.OpStart
+		}
 		if op == clientapi.OpBrakeStop {
 			kind = deskcontrol.OpBrakeStop
 		}
-		old, _ := h.previous(p, commandAdmission(cmd, target, kind))
+		old, _ := h.previous(p, commandAdmission(cmd, target, kind), cmd.Card)
 		if old.receipt != nil {
 			return old.receipt
 		}

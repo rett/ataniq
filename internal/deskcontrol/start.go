@@ -19,6 +19,17 @@ import (
 // package. A refusal spends nothing and counts toward the close of the window
 // by the rule of [Desk.Admit].
 func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
+	return d.checkStartRequest(p, conn, epoch, ref, true)
+}
+
+// CheckStartRequest performs the window and spacing checks without spending
+// the spacing. A caller that raises a card commits with StartRequest before
+// releasing that card to its decider.
+func (d *Desk) CheckStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
+	return d.checkStartRequest(p, conn, epoch, ref, false)
+}
+
+func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, spend bool) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
@@ -51,7 +62,9 @@ func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRe
 	if d.soon(d.startLast, ref.Target, now, d.lim.StartRequestSpacing) {
 		return d.refuse(ps, conn, ErrRate)
 	}
-	d.startLast[ref.Target] = now
+	if spend {
+		d.startLast[ref.Target] = now
+	}
 	return nil
 }
 

@@ -47,7 +47,16 @@ func stopFixture(t *testing.T, down bool) (*mrRun, *managedDaemon, opsPeer) {
 	x := newMRRun(t, r)
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
 	x.home.setDown(down)
-	r.reg.Close()
+	m := composeDeskFixture(t, x)
+	peer := openOpsPeer(t, x, r.owner())
+	peer.launch = fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID)
+	return x, m, peer
+}
+
+func composeDeskFixture(t *testing.T, x *mrRun) *managedDaemon {
+	t.Helper()
+	x.r.reg.Close()
+
 	m := &managedDaemon{cfg: x.cfg, daemon: daemon{Config: x.cfg.Config, log: x.log}}
 	m.cfg.Rand = rand.Reader
 	ctx := context.Background()
@@ -65,11 +74,15 @@ func stopFixture(t *testing.T, down bool) (*mrRun, *managedDaemon, opsPeer) {
 	}
 	m.compose(ctx)
 	t.Cleanup(m.closeStores)
-	c, br, ans := x.openStream(r.owner(), `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
+	return m
+}
+func openOpsPeer(t *testing.T, x *mrRun, p clientapi.Principal) opsPeer {
+	t.Helper()
+	c, br, ans := x.openStream(p, `{"protocol":"ataniq.client/2","request_id":"o","frame":"open","kind":"control"}`)
 	if strings.Contains(ans, "error") {
 		t.Fatal(ans)
 	}
-	return x, m, opsPeer{t, c, br, string(r.target("alpha")), fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID)}
+	return opsPeer{t: t, c: c, br: br, target: string(x.r.target("alpha"))}
 }
 
 func (p opsPeer) stopParams(id string, epoch uint64) string {

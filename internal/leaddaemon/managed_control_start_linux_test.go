@@ -1,0 +1,283 @@
+package leaddaemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homeclient"
+	"ataniq/internal/homegate"
+	"ataniq/internal/leadunit"
+)
+
+// bindCapture is the home's bind endpoint. Capture the exact request built
+// by the real lifecycle, then refuse it before any launcher call is possible.
+type bindCapture struct {
+	*homeclient.Client
+	calls chan homeclient.BindRequest
+	hold  chan struct{}
+}
+
+func (c *bindCapture) Bind(ctx context.Context, r homeclient.BindRequest) (launchrec.Verified, error) {
+	c.calls <- r
+	if c.hold != nil {
+		select {
+		case <-c.hold:
+		case <-ctx.Done():
+		}
+	}
+	return launchrec.Verified{}, errors.New("fixture home refused the bind")
+}
+
+type startFixture struct {
+	x       *mrRun
+	m       *managedDaemon
+	p       opsPeer
+	clock   *leadunit.FakeClock
+	seat    *cgRig
+	home    *bindCapture
+	changed atomic.Bool
+	epoch   uint64
+}
+
+func newStartFixture(t *testing.T) *startFixture {
+	t.Helper()
+	r := newMRRig(t)
+	r.define("alpha")
+	x := newMRRun(t, r)
+	f := &startFixture{x: x, seat: newCGRig(t), clock: leadunit.NewFakeClock(cgStart)}
+	x.cfg.Clock = f.clock
+	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
+	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	w := &mrWitness{}
+	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
+	x.cfg.Home.Witness = w
+	x.cfg.Plan = func(project, role string) (StartPlan, error) {
+		start := cgStartBlock()
+		start.Key = controlcard.Key{Home: r.id.Authority, Project: project, Role: role}
+		start.Role, start.Head.Generation, start.Head.BindingID, start.ProfileDigest = project+"/"+role, "1", "bind-"+project, mrProfile().Digest()
+		if f.changed.Load() {
+			start.Budget = "changed"
+		}
+		return StartPlan{Project: project, Role: role, Target: r.target(project), Start: start}, nil
+	}
+	m := composeDeskFixture(t, x)
+	f.m = m
+	if err := m.home.LaunchCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.home = &bindCapture{Client: m.home, calls: make(chan homeclient.BindRequest, 8)}
+	ctl, err := managedController(m.reg, launcherFuncs(m.launch), f.home, mrAccept{}, f.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
+	// The production composition has no source of a verified policy yet.
+	if h, ok := x.desk.h.(interface{ setStartFixture(*managedDrive) }); ok {
+		h.setStartFixture(d)
+	}
+	// The fixture phone performs its normal challenge and passkey assertion
+	// against the cards of these actual control connections.
+	svc := f.seat.svc
+	svc.cfg.Desk = m.desk
+	svc.cfg.Desks = []ControlDeskName{{Principal: r.owner(), Account: "desk-account"}}
+	m.cards.Store(svc)
+	f.seat.seatUp()
+	f.p = openOpsPeer(t, x, r.owner())
+	f.epoch = f.window(r.owner())
+	return f
+}
+func (f *startFixture) window(p clientapi.Principal) uint64 {
+	t := f.p.t
+	st := f.m.desk.State(p)
+	info, err := f.m.desk.Request(p, st.Conn, deskcontrol.WindowRequest{Ops: []deskcontrol.Op{deskcontrol.OpStart}, Targets: f.m.targetsOf(p), Nonce: cgNonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := f.m.desk.Decide(info.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w.Window.Epoch
+}
+
+func (f *startFixture) request() clientapi.Response {
+	return f.p.ask("lead.start-request", fmt.Sprintf(`{"v":1,"nonce":%q,"window_epoch":%d,"launch":""}`, cgNonce, f.epoch))
+}
+func (f *startFixture) card() string {
+	t := f.p.t
+	t.Helper()
+	r := f.request()
+	var ref struct {
+		ID   string `json:"card_id"`
+		Code string `json:"short_code"`
+	}
+	if !r.OK || json.Unmarshal(r.Result, &ref) != nil || ref.ID == "" || ref.Code == "" {
+		t.Fatalf("start-request = %+v (%+v)", r, r.Error)
+	}
+	return ref.ID
+}
+func (f *startFixture) approve(id string) {
+	f.p.t.Helper()
+	if res, code := f.seat.decideCard(id, "approve"); code != "" || res.State != "approved" {
+		f.p.t.Fatalf("seat decision: %s %+v", code, res)
+	}
+}
+func startParams(id, card string, epoch uint64) string {
+	return fmt.Sprintf(`{"v":1,"launch":"","window_epoch":%d,"command_id":%q,"card_id":%q}`, epoch, id, card)
+}
+func (f *startFixture) start(card, id string) clientapi.Response {
+	return f.p.ask("lead.start", startParams(id, card, f.epoch))
+}
+func (f *startFixture) bind() homeclient.BindRequest {
+	f.p.t.Helper()
+	select {
+	case r := <-f.home.calls:
+		return r
+	default:
+		f.p.t.Fatal("no bind reached the fake home")
+		return homeclient.BindRequest{}
+	}
+}
+func init() {
+	cgCase("StartNeedsSeat", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		if f.start(card, "undecided").OK {
+			t.Fatal("started without approval")
+		}
+		if _, code := f.seat.decideCard(card, "deny"); code != "" {
+			t.Fatal(code)
+		}
+		if f.start(card, "denied").OK || len(f.home.calls) != 0 {
+			t.Fatal("a denied card bound a launch")
+		}
+	})
+	cgCase("StartGrantSingleUse", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		first := f.start(card, "first")
+		if !first.OK {
+			t.Fatalf("admitted start = %+v", first.Error)
+		}
+		f.bind()
+		if f.start(card, "second").OK || len(f.home.calls) != 0 {
+			t.Fatal("spent the grant twice")
+		}
+		if retry := f.start(card, "first"); !retry.OK || string(retry.Result) != string(first.Result) || len(f.home.calls) != 0 {
+			t.Fatalf("retry changed the receipt: %+v", retry)
+		}
+	})
+	cgCase("StartGrantWrongConnRefused", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		// Reconnect under the same mapped principal and open a fresh window.
+		f.p.c.Close()
+		cgEventually(t, "connection close", func() bool { return !f.m.desk.State(f.x.r.owner()).HasConn })
+		f.p = openOpsPeer(t, f.x, f.x.r.owner())
+		old := f.epoch
+		f.epoch = f.window(f.x.r.owner())
+		for _, epoch := range []uint64{old, f.epoch} {
+			if f.p.ask("lead.start", startParams("foreign", card, epoch)).OK {
+				t.Fatal("grant followed its principal to a new connection")
+			}
+		}
+		if len(f.home.calls) != 0 {
+			t.Fatal("bound on replacement connection")
+		}
+	})
+	cgCase("StartTupleChangedVoid", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.changed.Store(true)
+		if f.start(card, "changed").OK {
+			t.Fatal("budget changed without voiding grant")
+		}
+		f.changed.Store(false)
+		if f.start(card, "restored").OK || len(f.home.calls) != 0 {
+			t.Fatal("void grant revived")
+		}
+	})
+	cgCase("StartCardOnePerHome", func(t *testing.T) {
+		f := newStartFixture(t)
+		f.card()
+		// The outstanding-card check precedes the target spacing.
+		if r := f.request(); r.OK || r.Error == nil || r.Error.Code != "start-pending" {
+			t.Fatalf("second start request: %+v", r.Error)
+		}
+		if len(f.seat.pendingIDs()) != 1 {
+			t.Fatal("second start card was raised")
+		}
+	})
+	cgCase("StartReceiptDeadline", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		wait := make(chan struct{})
+		f.home.hold = wait
+		defer close(wait)
+		receipt := make(chan clientapi.Response, 1)
+		go func() { receipt <- f.start(card, "late") }()
+		select {
+		case <-f.home.calls:
+		case <-time.After(5 * time.Second):
+			t.Fatal("start did not reach home")
+		}
+		f.clock.Advance(39 * time.Second)
+		select {
+		case <-receipt:
+			t.Fatal("early receipt")
+		default:
+		}
+		f.clock.Advance(time.Second)
+		select {
+		case r := <-receipt:
+			if !r.OK || !strings.Contains(string(r.Result), `"result":"uncertain"`) {
+				t.Fatalf("late receipt = %+v", r)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the receipt waited past 40 seconds")
+		}
+	})
+	cgCase("BindLaunchCarriesDecision", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		digest := f.seat.digest(card)
+		f.approve(card)
+		if r := f.start(card, "decision"); !r.OK {
+			t.Fatalf("start: %+v", r.Error)
+		}
+		var d controlcard.Decision
+		if err := json.Unmarshal(f.bind().Decision, &d); err != nil || d.CardID != card || d.CardSHA256 != digest || d.Kind != controlcard.DecisionKindSeatStart || d.DecidedAt == "" {
+			t.Fatalf("wrong bind decision: %+v", d)
+		}
+	})
+	cgCase("RequestIDFromCommandID", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		if r := f.start(card, "console-id"); !r.OK {
+			t.Fatalf("start: %+v", r.Error)
+		}
+		id := f.bind().RequestID
+		principal := f.x.r.owner()
+		sum := sha256.Sum256([]byte("ataniq.desk.bind-launch/1\x00" + principal.Issuer + "\x00" + principal.ClientID + "\x00console-id"))
+		if id != hex.EncodeToString(sum[:16]) {
+			t.Fatalf("bind request ID = %s", id)
+		}
+	})
+}
