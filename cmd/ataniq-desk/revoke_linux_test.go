@@ -199,7 +199,15 @@ func TestDeskRevokeOnDirectory(t *testing.T) {
 			f.noRows = true
 			f.mu.Unlock()
 			if key == 'c' {
-				w.next()
+				for range 2 {
+					w.next()
+					if page := w.painted(); strings.Contains(page, "control window open") || !strings.Contains(page, "window status unavailable") {
+						t.Fatal("missing row still reports a window state")
+					}
+					f.mu.Lock()
+					f.epoch = 0 // the seat closes it while the row is absent
+					f.mu.Unlock()
+				}
 				w.press(key)
 			}
 			w.press('y')
