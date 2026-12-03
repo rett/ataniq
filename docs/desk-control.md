@@ -129,7 +129,10 @@ in the same process. If the daemon sends a malformed response to a submitted
 command, the diagnostic after terminal restoration includes the local command
 ID for reconciliation. A refusal needs an explicit string `request_id`, a
 Boolean `ok` of false and a well-formed error body. Conflicting or misspelled
-members also require reconciliation. The ID lasts only for this SSH login.
+members also require reconciliation. A submitted start, stop or brake-stop
+can receive `forbidden` or `internal` after admission. The desk reports its
+outcome as unknown and names the local command ID. The ID lasts only for
+this SSH login.
 
 ### Window requests and status
 

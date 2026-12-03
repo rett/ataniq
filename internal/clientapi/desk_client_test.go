@@ -119,6 +119,8 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 	for _, tc := range []struct{ name, response string }{
 		{"duplicate", prefix + `"ok":true,"ok":true,` + result + `}`},
 		{"contradictory refusal", prefix + `"ok":false,` + result + `,` + refusal + `}`},
+		{"receipt withheld after admission", prefix + `"ok":false,"error":{"code":"forbidden","message":"the managed request is not authorized"}}`},
+		{"handler failed after dispatch", prefix + `"ok":false,"error":{"code":"internal","message":"the request could not be served"}}`},
 		{"missing ok", prefix + refusal + `}`},
 		{"null ok", prefix + `"ok":null,` + refusal + `}`},
 		{"null error on success", prefix + `"ok":true,"error":null,` + result + `}`},

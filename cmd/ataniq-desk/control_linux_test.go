@@ -709,14 +709,27 @@ func TestDeskStaleDirectoryLimit(t *testing.T) {
 func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	f := newControlPeer(t)
 	f.refuseOp = clientapi.OpBrakeStop
-	w := f.worker()
+	conn, _ := f.dial()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	done := make(chan error, 1)
+	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	w.next()
 	w.press('b')
 	before := f.requestIndex()
-	w.press('y')
-	if w.screen.waiting != "" || w.screen.confirm.Op != "" || !strings.Contains(w.screen.note, "forbidden") {
-		t.Fatal("command refusal did not end the confirmation")
+	w.keys <- deskKey{w.screen, 'y', testRows, testCols}
+	select {
+	case screen := <-w.updates:
+		t.Fatalf("expected terminal diagnostic, got screen %q", screen.note)
+	case err := <-done:
+		f.checkOperations(before, clientapi.OpBrakeStop)
+		var cmd clientapi.LeadCommand
+		if json.Unmarshal(f.effects()[0].Params, &cmd) != nil || cmd.CommandID == "" ||
+			err == nil || !strings.Contains(err.Error(), "Outcome unknown for command "+cmd.CommandID) {
+			t.Fatalf("terminal diagnostic for %q: %v", cmd.CommandID, err)
+		}
 	}
-	f.checkOperations(before, clientapi.OpBrakeStop)
 }
 
 // The pinned daemon lists the brake but has no window.status operation.
