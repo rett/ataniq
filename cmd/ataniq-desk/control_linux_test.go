@@ -57,6 +57,8 @@ type controlFixture struct {
 	loseLockReceipt    bool
 	journalUnavailable bool
 	noRows             bool
+	// others are rows of other leads that the directory keeps showing.
+	others []clientapi.DirectoryRow
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -189,7 +191,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	switch r.Op {
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
-		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}}
+		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
+		for _, o := range f.others {
+			caps[o.Target] = []string{} // listed, nothing offered
+		}
+		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: caps}
 	case "directory.list":
 		if f.refuseLists > 0 {
 			f.refuseLists--
@@ -198,10 +204,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if r.Target != fmt.Sprintf("dir-%d", f.directoryVersion) {
 			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "directory changed"}
 		}
-		if f.noRows {
-			return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{}}
+		rows := []clientapi.DirectoryRow{}
+		if !f.noRows {
+			rows = append(rows, f.row)
 		}
-		return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{f.row}}
+		return clientapi.DirectoryListResult{Rows: append(rows, f.others...)}
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":

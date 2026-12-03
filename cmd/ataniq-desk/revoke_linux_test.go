@@ -255,3 +255,42 @@ func TestDeskRowVanishesBeforeApproval(t *testing.T) {
 		checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
 	})
 }
+
+// The selected row vanishes while another lead stays in the directory. Two
+// refreshes later the desk must still hold the connection-wide close of the
+// request or window this parent made: the second refresh does not move the
+// selection to the other lead and forget the card and the epoch.
+func TestDeskRowVanishesWhileAnotherStays(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		name := "pending"
+		if approved {
+			name = "open"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				other := f.row
+				other.ProjectID, other.LeadRole, other.BindingID = "other", "other/lead", "binding-other"
+				other.Target = other.DirectoryTarget.ID()
+				f.others = []clientapi.DirectoryRow{other}
+				w := f.worker()
+				w.press('w')
+				if approved {
+					f.approveWorkerWindow(w)
+				}
+				f.mu.Lock()
+				f.noRows = true
+				f.mu.Unlock()
+				for range 2 {
+					w.next()
+					if page := w.painted(); strings.Contains(page, "control window open") || !strings.Contains(page, "window status unavailable") {
+						t.Fatalf("after a refresh without the selected row: %s", page)
+					}
+				}
+				w.press('c')
+				w.press('y')
+				checkRevocation(t, f, clientapi.OpWindowClose, "dir-0")
+			})
+		})
+	}
+}

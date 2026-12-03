@@ -126,7 +126,10 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	}
 	s.rows, s.caps = list.Rows, hello.Capabilities
 	s.index = slices.IndexFunc(list.Rows, func(r clientapi.DirectoryRow) bool { return r.Target == old.Target })
-	if s.index < 0 && old.Target == "" && len(s.rows) > 0 {
+	// Pick the first row only when the desk holds no request or window of its
+	// own: moving to another row would forget the card and the epoch the
+	// connection-wide close needs while the row they belong to is gone.
+	if s.index < 0 && old.Target == "" && len(s.rows) > 0 && s.requestID == "" && s.card.ID == "" {
 		s.index = 0
 	}
 	sel := s.selection()
