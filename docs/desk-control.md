@@ -6,6 +6,17 @@ to the authenticated desk and shows which controls the daemon can serve. The fix
 connection's tier and control window. The seat comparison code and action
 confirmations have reserved rows outside the lead pane.
 
+Only the daemon from `make devlaunch-build` serves the managed desk, on the
+scratch machine with its dev waiver and inherited sockets. The release daemon
+refuses a valid `run --managed CONFIG` with `managed-not-ready` before reading
+the configuration. The desk binary itself needs no build tag.
+
+On this branch you can browse the directory, request a control window and
+stop a recorded launch. Two parts of the live workflow are still missing.
+The daemon cannot connect the output relay to the selected holder, and it
+lacks the policy check needed to raise a start card. Nothing starts without
+the seat's decision on that particular start.
+
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
 the binary among what it checks. The renderer's seccomp program is for the
@@ -27,8 +38,7 @@ lead, and accepts only a grid back.
 2. Clears its environment and keeps a `TERM` from a short list (any other value
    becomes `xterm-256color`). Its arguments and `SSH_ORIGINAL_COMMAND` are never
    read.
-3. Refuses to run unless stdin and stdout are terminals, so `su`, a subsystem
-   request or a request with no pty runs nothing.
+3. Requires terminals on both stdin and stdout.
 4. Reads `/etc/ataniq/desk.conf`: lines `socket=ABSOLUTE_PATH` and `uid=NUMBER`,
    each once, `#` comments allowed. The file must be a regular file, opened
    without following a link, owned by root and writable by no one else.
@@ -84,10 +94,11 @@ kept to 4 KiB and never drawn.
 ## Using the managed view
 
 Select a directory row with `j` or `k`. The footer lists actions for that
-row. Press `v` to open or close its live output. The pane starts at the
-position of the holder's snapshot and shows subsequent terminal output.
-A new snapshot clears the pane. The broker never gives the renderer the
-keyboard, a card code or the desk socket.
+row. Press `v` to request live output for a recorded launch. The broker
+can draw output after the holder's snapshot position and clears the pane
+on each new snapshot. Today the managed daemon returns no holder to the
+relay, so the broker reports `View unavailable`. Directory browsing and
+stop confirmations do not depend on the pane.
 
 Press `w` to request stop and start for the selected target and its recorded
 launch. Compare the code in the fixed row with the code on the phone before
@@ -104,9 +115,11 @@ that this connection's request opened a window, the header shows its epoch.
 
 A confirmation must fit completely. The desk re-reads the selection, count,
 epoch and capabilities before submitting. A changed selection cancels it.
-A provider waiting on a dialog stays waiting. Phase 1 offers no keyboard
-input to a lead and no interrupt. If a reply is lost, the broker shows
-the command ID for the unresolved outcome across a reconnect.
+A provider waiting on a dialog stays waiting. Phase 1 has no managed send
+or interrupt, held-send queue or release, permission card, or raw keyboard
+input to a lead. The owner can leave the lead waiting or stop it. If a
+reply is lost, the broker retains the command ID across a socket reconnect
+in the same process. It does not save the ID across SSH logins.
 
 ### Window requests and status
 
@@ -133,6 +146,8 @@ request ID. A locked desk reports `locked: true`. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
 empty after the decision. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
+Root's break-glass window can allow a stop for at most 30 minutes. It
+cannot grant a start.
 
 The directory row and its status report `coordinator_count` when the
 registry can identify the managed coordinators its stop would visit.
@@ -144,7 +159,10 @@ Send `window.close` or `desk.lock` with empty parameters on a row or on
 the directory target. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The control stream can reach EOF as
-the lock takes effect.
+the lock takes effect. These two operations have no broker key bindings.
+Use the phone's **Close window** or **Lock this desk**. Quitting the broker
+also closes its window. There is no managed desk operation to request a
+renewal.
 
 ## Locking a desk
 
@@ -165,33 +183,28 @@ its views.
 
 ## Host requirements
 
-The account kit sets up the desk account, `/etc/ataniq/desk.conf` and the login
-shell. The renderer needs a kernel with Landlock enabled; the broker needs
+The owner sets up the desk account, `/etc/ataniq/desk.conf` and the login
+shell by hand. The [desk account kit](../deploy/ai-host/desk/README.md)
+checks the setup. The renderer needs a kernel with Landlock enabled. The broker needs
 Linux 6.5 or newer to read the socket's credentials (`SO_PEERPIDFD`). The desk
 socket must be made by the system manager (root) and served by the daemon's
 user. The daemon sends the greeting only to a desk it admits; a peer it does
 not admit gets one version 2 `unauthorized`
 line and the connection closes, with no greeting.
 
-## Checks
-
-After `make doctor`:
-
-```sh
-sh scripts/go-tool.sh test ./cmd/ataniq-desk/... ./internal/terminalconsole/deskgrid/ ./tests/ -run 'TestN4|DeskImport|DeskBuild'
-```
-
-The tests start only copies of their own test binary and use pseudo-terminals, a
-unix-socket stub and `net.Pipe`; they never connect to a real daemon.
-
-### Managed lead stops
+## Managed lead stops
 
 On the managed desk's control connection, call `lead.stop` on the directory
 target with `v: 1`, a stable `command_id`, the full directory `launch` ID
 and the current `window_epoch`. The window must allow stop on that launch.
 `lead.brake-stop` takes the same fields except for the epoch. It works from
-the registry while the home is down and spends the desk's brake budget.
-A stale launch ID cannot redirect either operation to a replacement lead.
+the registry while the home is down and spends the desk's brake budget. The
+default brake budget is six admissions per desk per hour, at least one
+minute apart on the same target. Locking a desk leaves its brake available
+on a fresh connection unless the seat or root switches it off. Both stop
+operations need the exact recorded launch: if the registry has no record
+of a running unit, the desk cannot stop it, and a stale launch ID cannot
+redirect either operation to a replacement lead.
 Pass the full directory target, including when it exceeds 256 bytes. The
 control journal stores printable targets directly. For a binding that needs
 escaping, its target field holds `base64 ` followed by the unpadded URL-base64
@@ -203,7 +216,7 @@ same command ID and payload to recover a receipt.
 Reusing an ID with different parameters on an authorized operation returns
 `command-conflict`.
 
-### Managed start requests
+## Managed start requests
 
 On a control connection with a start window, `lead.start-request` takes
 `v: 1`, `window_epoch`, the directory row's `launch` (empty for a first
@@ -217,11 +230,60 @@ The daemon checks the full card against the current plan before binding.
 A receipt still pending at 40 seconds reports `uncertain`. Repeat the
 identical command to read its receipt and any verified launch ID.
 
-The dev daemon refuses a start request with `policy-unavailable` while its
-planner cannot supply the verified launch-policy judgment for the card.
+The start handler and broker implement this exchange. The current dev
+daemon can read root's descriptions of the launch, but has no verifier
+for the launch policy. An otherwise eligible request therefore returns
+`policy-unavailable` before a card is raised. Approving the window gives
+no start grant.
 At the boot waiver's deadline, a new request or start is refused with
 `waiver-expired`, and a pending card's approval is void. The daemon requests
 stops for running leads. The launcher independently watches the deadline
 while it is running with a trusted waiver-uses record.
-Release daemons continue to refuse `run --managed`.
 The desk operations replace the former dev-only root request command.
+
+## S8 owner checklist
+
+S8 is the owner's attended check, performed by hand. It needs the desk
+account and hardware keys, a paired phone with a working seat journal,
+and recorded trial launches that the owner intends to stop. The release
+daemon cannot host this sitting. On the scratch dev build, record any
+unavailable step as pending.
+
+1. Log in with an enrolled hardware key from a fresh SSH connection.
+   Check the `view tier` header and the selected directory row. Try `v`
+   on a recorded launch. The live-pane check remains pending until the
+   daemon can supply a holder.
+2. Press `w`. On the phone, compare the code with the desk's fixed code
+   row, check the launch and operations, and approve. Verify that the
+   desk header changes to `control window open` with an epoch.
+3. For a stopped trial lead with a recorded launch, request its start with
+   `s`. Record the current refusal. The positive start check needs a
+   separate start card with its own matching code, a seat approval and a
+   confirmed `s` start at the desk. It is pending. To check ordinary stop
+   on an available running trial, open a window covering that launch,
+   press `x`, check the launch and coordinator count, confirm with `y`
+   and read the receipt.
+4. With the seat unreachable, brake-stop a recorded running trial from
+   the view tier using `b` and `y`. Repeat with the home down for a
+   recorded running trial. Check the launch, coordinator count and
+   receipt each time. An uncertain receipt leaves the outcome unresolved.
+5. With the seat back and a window open, choose **Lock this desk** on
+   the phone. Verify the old desk connection ends and a new one cannot
+   request a window. Approve the unlock card before the next window test.
+6. Drop SSH with a window open. Log in again and verify you return as a
+   viewer. Open another window and try a second, independent login for
+   the same desk. The daemon must refuse the second control connection
+   and close the first connection's window. The first connection can
+   still view the directory.
+7. Verify that the third hardware key is refused on the owner's desk
+   account and that sshd refuses a plain SSH key even with a key line
+   for it. Recheck the effective settings and authorized keys with the
+   desk account kit. See [The managed desk login](outward-keys.md#the-managed-desk-login).
+
+## Checks
+
+After `make doctor`, run the broker and build checks:
+
+```sh
+sh scripts/go-tool.sh test ./cmd/ataniq-desk/... ./internal/terminalconsole/deskgrid/ ./tests/ -run 'TestN4|DeskImport|DeskBuild'
+```

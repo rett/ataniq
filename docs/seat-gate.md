@@ -6,18 +6,19 @@ work. It states what the code does today. The contract the code follows, with
 every limit and every failure case, is [the seat gate design](design/seat-gate.md);
 this guide does not repeat it.
 
-**Scratch only.** Everything here is provisional and none of it is qualified.
-A decision from the phone goes to the daemon's STAND-IN door on scratch state
-and approves nothing real; see [Scratch only](#scratch-only). Use placeholders
-as in the examples (`seat.example`, `192.0.2.x`, `203.0.113.x`): no real name,
-address or key belongs in a file of this repository.
+The seat can serve two provisional paths. The scratch owner channel uses
+a STAND-IN approval door. The managed gate on the scratch machine serves
+the desk's control cards and pairs the phone through root's admin socket.
+The owner-channel setup and phone trial below use scratch state. For a
+managed desk, use [Managed desk control](#managed-desk-control).
 
 ## What runs where
 
 | Where | What | Build |
 | --- | --- | --- |
-| Lead host (the host of the daemon) | `ataniqd run --owner-channel --seat-gate ADDR`: the daemon with the owner channel and the gate, a TCP listener on one address of this host. | Tag `ataniq_ownerchannel`: `make ownerchannel-build` builds `build/owner/ataniqd`, the one build with that tag alone. For real scratch leads behind the gate, `make scratch-seat-build` builds `build/scratch-seat/ataniqd`, the one build with both tags, `ataniq_ownerchannel` and `ataniq_canary` (see [Builds with a tag](#builds-with-a-tag)). A build without the tag has no gate and no `seat-gate` command. |
-| Lead host | `ataniq-console --daemon DIR`: the desk. It starts a pairing and confirms it; it holds the decider's place. | Untagged. |
+| Lead host (scratch owner channel) | `ataniqd run --owner-channel --seat-gate ADDR` serves the gate on one TCP address. | `make ownerchannel-build` for the phone trial, or `make scratch-seat-build` for scratch leads. See [Builds with a tag](#builds-with-a-tag). |
+| Lead host (scratch owner channel) | `ataniq-console --daemon DIR` starts and confirms pairing and holds the decider's place. | Untagged console. |
+| Scratch machine (managed desk) | The managed daemon serves the desk, root admin socket and configured seat gate. | Daemon from `make devlaunch-build`, desk from `make desk-build`. |
 | Authority host (the seat host) | `ataniq-seat`: the seat web app, which links to the gate. It listens on a Unix socket or a loopback address only. | Untagged, and static for a release: see [Deploying the seat app](../deploy/authority-host/DEPLOY.md#deploying-the-seat-app) (`CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o build/authority-host/ataniq-seat ./cmd/ataniq-seat`). No Makefile target builds it. |
 | Authority host | `ataniq-seat-notify`, the notifier (optional): the one unit that sends the phone a push notice that cards wait. The seat tells it how many cards wait over a Unix socket. | Untagged, static, built with the seat's release: see [the README](../deploy/authority-host/README.md#the-notifier) and [Notices](#notices). |
 | Authority host | Caddy on port 80, in front of the seat's socket: it keeps the Host, names the client's address and forwards. | Shipped in `deploy/authority-host/seat/` (see [the README](../deploy/authority-host/README.md#the-seat-app)); the owner writes its site file. |
@@ -43,8 +44,48 @@ the order of the owner's steps is
 started by hand on another host needs `--decision-guard` (see
 [Starting](#starting)).
 
-Not yet: a production mode of the daemon (the gate is for the scratch
-`--owner-channel` build only).
+## Managed desk control
+
+Only the dev launch daemon can serve a managed gate. The release daemon
+refuses `run --managed CONFIG` with `managed-not-ready`. The desk login
+uses a hardware SSH credential. The phone uses a separately paired passkey
+for decisions.
+
+**Pair the first phone as root.** With the managed gate configured and
+connected to the seat, run `ataniqd-devlaunch admin pair` in your root
+terminal on the scratch machine. Scan its QR code on the phone and make
+the passkey. Compare all eight words in order. Type `yes` at the root
+terminal only if they match, or `no` to reject. The managed desk has no
+pairing command. If a usable credential is already paired, root receives
+`seat-confirm-needed`. The card for authorizing another credential is
+still missing. The console's `P` ceremony below belongs to the scratch
+owner channel.
+
+**Decide a control card.** On the seat, configure `--seat-journal DIR`
+with an absolute folder for the journal. The seat must record the displayed
+card and decision before it can relay a control decision. Log in on the
+phone and open **Desk** to see the desks and pending cards.
+
+| Card | What to check before approving |
+| --- | --- |
+| Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. Approval opens that window on the requesting connection. |
+| Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Approval grants one start under that window. The dev daemon currently refuses the request before issuing this card because it lacks a verified launch-policy judgment. |
+| Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
+| Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
+
+For a desk request, approve only when both the code and the scope match
+what you requested. The short code lets you compare the two screens.
+Approving or denying requires a fresh passkey assertion bound to the card
+digest and the decision. The phone withholds Approve if a field cannot be
+shown in full. Counts and times come from the AI host.
+
+The seat also offers **Close window**, **Lock this desk** and **Brake off
+for this desk** after login. Close returns the desk to viewing. Lock ends
+its current connections and blocks new windows. Brake off disables its
+emergency stop. These actions need no decision card. A window approval,
+an unlock or a root break-glass window cannot start a lead. Every managed
+desk start requires its own seat decision. See the
+[desk guide](desk-control.md#managed-start-requests).
 
 ## Order of a first setup
 
@@ -364,7 +405,8 @@ that issued the code.
 
 ## Pairing
 
-Pairing adds the phone's passkey to the daemon's key list. It needs the desk.
+For the scratch owner channel, pairing adds the phone's passkey to the
+daemon's key list from the console.
 
 1. In the console (`ataniq-console --daemon DIR`, DIR the folder that holds the daemon's socket)
    press `P`, then Enter. The console draws a QR code holding
@@ -392,13 +434,13 @@ minutes from all sources together.
 ## Login and decisions
 
 **Login.** Open `https://seat.example/login/` and tap "Log in with your
-passkey". Only a passkey paired at the desk is offered. The phone asks for user
+passkey". Only a paired passkey is offered. The phone asks for user
 verification each time. A login decides nothing; it starts a session in the
 `__Host-seat` cookie (Secure, HttpOnly, SameSite=Strict) that ends after 30
 minutes idle, 12 hours at most, at logout, or when the seat restarts.
 
 **Cards.** After the login the phone shows the waiting cards (`/cards/`) and each
-card's page. Each page carries the STAND-IN banner. The card list and the Card page update
+card's page. The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
 by themselves, see [Live refresh](#live-refresh).
 
 **Moving between pages.** Every page behind the login has a short row of links
@@ -975,16 +1017,15 @@ passkeys are not touched: they are bound to the seat origin, not to the gate key
 paired again. Change the origin file on both hosts and restart the daemon, the
 console and the seat.
 
-**A passkey.** Pair the new credential at the desk. Revoking the old one is an
+**A scratch owner-channel passkey.** Pair the new credential at the desk. Revoking the old one is an
 operation of the owner connection (`owner.key-revoke`; `owner.keys-off` revokes
 every credential); no console view or command of this tree calls it yet. To cut
 a seat's reads at once, remove its pin and restart the daemon.
 
 ## Builds with a tag
 
-Three Makefile targets build with a tag, each the one target for its tags, and
-none is used by a release or a CI job; each runs `make doctor` first and starts
-nothing:
+The following targets build the scratch owner-channel and canary binaries.
+Each runs `make doctor` first and starts nothing.
 
 - `make ownerchannel-build` builds the daemon with `ataniq_ownerchannel` alone
   into `build/owner/`: the owner channel and the gate, with the phone trial.
@@ -1001,7 +1042,7 @@ unqualified, and [Scratch only](#scratch-only) holds for the two with the gate.
 
 ## Scratch only
 
-The phone path is for scratch state. The phone shows the STAND-IN banner on the
+The owner-channel phone path is for scratch state. The phone shows the STAND-IN banner on the
 card list, a card and its path pages: "Scratch only: the desk runs a stand-in door
 on scratch state. Nothing here is a real approval." The daemon prints its own
 STAND-IN banner at start. It means:

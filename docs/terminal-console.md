@@ -436,12 +436,31 @@ daemon answers it request-invalid and the lead must ask again.
 
 ## Managed desk
 
-The managed login shell, `ataniq-desk`, has its own keyboard and frame.
-It shows the window tier, the comparison code for a seat card and
-confirmations for the selected launch outside the live output pane.
-A disconnect returns the desk to the view tier. The provisional controls
-and the daemon operations they require are described in the
-[desk guide](desk-control.md#using-the-managed-view).
+The managed desk is a separate SSH login that opens `ataniq-desk` directly.
+Use a plain terminal for it, without a terminal multiplexer such as tmux.
+The broker owns the keyboard. A lead's renderer can draw only inside its
+output pane. Read the window indicator at the top, compare the short code
+above the pane with the one on the phone, and read the confirmation below
+the pane before pressing `y`. If the confirmation is too wide, enlarge
+the terminal.
+
+| Tier | What you can do on the selected row |
+| --- | --- |
+| View | Browse with `j` and `k`, toggle live output with `v`, request a window with `w`, or use the brake-stop with `b` when offered. |
+| Control | After the seat approves this connection's window request, the header shows `control window open` and its epoch (window number). The footer offers the actions allowed for that launch, including stop (`x`) or request start (`s`). |
+| Start-approved | A separate seat decision grants one start. With a usable grant, `s` opens the start confirmation. The current dev launch daemon lacks the policy check needed to issue the start card. |
+
+A window expires after 30 minutes without an admitted operation that changed
+a lead, or after eight hours in total. Watching output does not extend it.
+If the parent socket drops while the terminal is still open, the broker
+closes the pane and reconnects as a viewer. An SSH hangup ends the broker.
+Log in again as a viewer and request a fresh window for control. Losing the
+connection does not stop a running lead or replay a command. If the broker
+stays up, it can still show the command ID for a reply that was lost.
+
+Only the scratch machine's dev launch daemon serves this desk. The release
+daemon refuses `run --managed` with `managed-not-ready`.
+See the [desk guide](desk-control.md#using-the-managed-view).
 
 ## Lead control (scratch daemon only)
 

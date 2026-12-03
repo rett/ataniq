@@ -40,6 +40,46 @@ the laptop, and `OLD-KEY` an exposed one; `PRINCIPAL` is the switch policy's
 development host with the git host's key, checked against the fingerprint the
 git host publishes.
 
+## The managed desk login
+
+Give the desk its own non-resident SSH credential on each of the owner's
+two hardware keys. Keep each handle on the laptop's encrypted disk. Reserve
+key 3 for its own account. Use distinct credentials for shell access, git
+and signing. For an Ed25519-capable key, run this on the laptop once per
+owner key, choosing a different handle file for each:
+
+```sh
+ssh-keygen -t ed25519-sk -O verify-required -O application=ssh:ataniq-desk -f DESK-HANDLE
+```
+
+Use a dedicated SSH alias with a fresh connection for every desk login.
+Replace the host, account and handle paths below with the values you
+verified for the desk. Verify the host key before the first login.
+
+```sshconfig
+Host managed-desk
+    HostName AI-HOST
+    User DESK-ACCOUNT
+    IdentityFile /PATH/TO/DESK-HANDLE-1
+    IdentityFile /PATH/TO/DESK-HANDLE-2
+    IdentitiesOnly yes
+    IdentityAgent none
+    ControlMaster no
+    ControlPath none
+    ForwardAgent no
+    ForwardX11 no
+    ClearAllForwardings yes
+    StrictHostKeyChecking yes
+    RequestTTY yes
+```
+
+Type the hardware-key PIN only at the local SSH prompt for a desk login
+you just started. Refuse any unexpected prompt, including one drawn in a
+lead pane. The host enforces user verification and touch, accepts only the
+configured security-key algorithm and forces the desk program. The desk
+account's authorized keys and effective sshd settings are checked by the
+owner. See the [desk account kit](../deploy/ai-host/desk/README.md).
+
 ## Forwarding the agent
 
 The push and signing keys are used on the development host through the
