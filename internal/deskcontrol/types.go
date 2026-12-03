@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -13,7 +14,6 @@ import (
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
-	"ataniq/internal/clientapi/directoryid"
 )
 
 // Principal and ConnID are the desk principal and the connection ID of
@@ -102,7 +102,23 @@ func (t Target) JournalID() string {
 
 // DirectoryLead reads the project and role of a length-framed directory ID.
 func (t Target) DirectoryLead() (project, lead string, ok bool) {
-	return directoryid.Lead(string(t))
+	rest, ok := strings.CutPrefix(string(t), "lead2/")
+	if !ok {
+		return "", "", false
+	}
+	var fields []string
+	for len(fields) < 5 {
+		n, after, found := strings.Cut(rest, ":")
+		size, err := strconv.Atoi(n)
+		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
+			return "", "", false
+		}
+		fields, rest = append(fields, after[:size]), after[size:]
+	}
+	if rest != "" {
+		return "", "", false
+	}
+	return fields[1], fields[2], true
 }
 
 // validLaunch is validTarget for a launch ID; empty is the one value taken
