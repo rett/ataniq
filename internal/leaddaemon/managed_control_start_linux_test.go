@@ -129,7 +129,7 @@ func (f *startFixture) window(p clientapi.Principal) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := f.m.desk.Decide(info.ID, true)
+	w, err := f.m.desk.DecideVerified(info.ID, true, fixtureDecision)
 	if err != nil {
 		t.Fatal(err)
 	}

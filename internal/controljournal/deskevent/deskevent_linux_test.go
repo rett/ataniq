@@ -210,9 +210,11 @@ func (r *rig) request(id deskcontrol.ConnID, nonce string, ops []deskcontrol.Op,
 	return info
 }
 
+var testDecision = deskcontrol.DecisionEvidence{DecisionDigest: digest, AssertionDigest: digest, SeatKeyID: digest[:16]}
+
 func (r *rig) approve(id deskcontrol.RequestID) {
 	r.t.Helper()
-	if out, err := r.d.Decide(id, true); err != nil || !out.Approved {
+	if out, err := r.d.DecideVerified(id, true, testDecision); err != nil || !out.Approved {
 		r.t.Fatalf("Decide: %+v %v", out, err)
 	}
 }
@@ -266,7 +268,7 @@ func init() {
 		first := r.request(c1, nonce1, stopStart, ref("lead-a", "L1"), ref("lead-b", "L1"))
 		_ = first
 		second := r.request(c1, nonce1, stopStart, ref("lead-a", "L1"), ref("lead-b", "L1")) // withdraws the first
-		if _, err := r.d.Decide(second.ID, false); err != nil {
+		if _, err := r.d.DecideVerified(second.ID, false, testDecision); err != nil {
 			t.Fatal(err)
 		}
 		third := r.request(c1, nonce2, stopStart, ref("lead-a", "L1"), ref("lead-b", "L1"))
@@ -384,7 +386,7 @@ func init() {
 		if g := byKind["second-connection"][0]; g.ConnHash != deskcontrol.HashConn(c2) || g.Reason != "refused" {
 			t.Fatalf("second-connection: %+v", g)
 		}
-		if g := byKind["locked"][0]; g.Reason != "console" || g.ConnHash != "" {
+		if g := byKind["locked"][0]; g.Reason != "lock" || g.Actor != "console" || g.ConnHash != deskcontrol.HashConn(c1) {
 			t.Fatalf("locked: %+v", g)
 		}
 		if g := byKind["brake"][0]; g.Target != "lead-a" || g.LaunchID != "L2" || g.ConnHash != deskcontrol.HashConn(c3) {
@@ -406,7 +408,22 @@ func init() {
 			t.Fatal("the desk has 14 event words")
 		}
 		for _, k := range all {
-			rec, err := Record(deskcontrol.Event{Seq: 3, Kind: k, Principal: deskP, Reason: "x"})
+			ev := deskcontrol.Event{Seq: 3, Kind: k, Principal: deskP}
+			switch k {
+			case deskcontrol.EventRequested:
+				ev.Conn, ev.Request, ev.Reason = connID(1), deskcontrol.RequestID(digest[:32]), "window"
+				ev.WindowRequest = &deskcontrol.RequestAudit{Targets: []deskcontrol.TargetRef{ref("lead-a", "L1")}, Ops: stopStart, NonceDigest: digest, ShortCodeDigest: digest, IdleLimit: time.Minute, AbsoluteLimit: time.Hour, RequestTTL: time.Minute}
+			case deskcontrol.EventOpened, deskcontrol.EventDenied, deskcontrol.EventRenewed:
+				ev.Conn, ev.Request, ev.Epoch, ev.Decision = connID(1), deskcontrol.RequestID(digest[:32]), 2, testDecision
+				if k == deskcontrol.EventRenewed {
+					ev.Reason = "1"
+				}
+			case deskcontrol.EventClosed:
+				ev.Conn, ev.Epoch, ev.Actor, ev.Reason = connID(1), 2, "daemon", "idle"
+			case deskcontrol.EventLocked:
+				ev.Actor, ev.Reason = "seat", "lock"
+			}
+			rec, err := Record(ev)
 			if err != nil {
 				t.Fatalf("%s: %v", k, err)
 			}

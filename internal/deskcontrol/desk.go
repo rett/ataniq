@@ -54,9 +54,10 @@ type RequestInfo struct {
 	Targets []TargetRef
 	Ops     []Op
 	// Epoch is the window epoch a renewal is bound to; zero for a window.
-	Epoch     uint64
-	Requested time.Time
-	ExpiresAt time.Time
+	Epoch                    uint64
+	Requested                time.Time
+	ExpiresAt                time.Time
+	IdleLimit, AbsoluteLimit time.Duration
 }
 
 // Closed says when the last window of a principal closed, and why.
@@ -99,17 +100,18 @@ type State struct {
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now        func() time.Time
-	rand       io.Reader
-	dir        Directory
-	sends      Sends
-	sink       func(Event)
-	endConn    func(Principal, ConnID)
-	home       Home
-	admissions AdmissionLog
-	ops        []Op
-	lim        Limits
-	coder      *controlcard.Coder
+	now         func() time.Time
+	rand        io.Reader
+	dir         Directory
+	sends       Sends
+	sink        func(Event)
+	appendEvent func(Event) error
+	endConn     func(Principal, ConnID)
+	home        Home
+	admissions  AdmissionLog
+	ops         []Op
+	lim         Limits
+	coder       *controlcard.Coder
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
@@ -223,7 +225,7 @@ func New(cfg Config) (*Desk, error) {
 		ops = []Op{OpStop, OpStart}
 	}
 	return &Desk{
-		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
+		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink, appendEvent: cfg.AppendEvent,
 		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
 	}, nil
@@ -248,14 +250,36 @@ func (d *Desk) post(f func()) { d.after = append(d.after, f) }
 
 // emit queues an event.
 func (d *Desk) emit(ev Event) {
+	ev = d.number(ev)
+	d.post(func() {
+		if d.appendEvent != nil {
+			_ = d.appendEvent(ev)
+		}
+		if d.sink != nil {
+			d.sink(ev)
+		}
+	})
+}
+
+func (d *Desk) number(ev Event) Event {
 	d.seq++
-	ev.Seq = d.seq
-	if d.sink == nil {
-		return
+	ev.Seq, ev.At = d.seq, d.now()
+	return ev
+}
+
+// commitDecision syncs the decision before another goroutine can observe a
+// new epoch. Observers still hear the event after the state change.
+func (d *Desk) commitDecision(ev Event) error {
+	ev = d.number(ev)
+	if d.appendEvent != nil {
+		if err := d.appendEvent(ev); err != nil {
+			return err
+		}
 	}
-	ev.At = d.now()
-	sink := d.sink
-	d.post(func() { sink(ev) })
+	if d.sink != nil {
+		d.post(func() { d.sink(ev) })
+	}
+	return nil
 }
 
 // hold queues a hold of the sends of one epoch.
@@ -310,6 +334,14 @@ func (d *Desk) expire(ps *principal) {
 // held, for connection-ended with that reason and for window-closed
 // otherwise.
 func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
+	actor := "daemon"
+	if why == CloseConsole || why == CloseSeat {
+		actor = string(why)
+	}
+	return d.closeWindowBy(ps, why, actor)
+}
+
+func (d *Desk) closeWindowBy(ps *principal, why CloseReason, actor string) bool {
 	w := ps.window
 	if w == nil {
 		return false
@@ -326,7 +358,7 @@ func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
 	}
 	ps.ended.put(w.epoch, held)
 	d.hold(ps.p, w.epoch, "", held)
-	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
+	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Request: w.request, Epoch: w.epoch, Actor: actor, Reason: string(why)})
 	return true
 }
 
@@ -366,6 +398,7 @@ func (d *Desk) info(ps *principal, r *request) *RequestInfo {
 		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
 		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
 		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires,
+		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout,
 	}
 }
 

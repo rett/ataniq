@@ -49,7 +49,14 @@ func (d *Desk) LockFromSeat(p Principal) error {
 // finds nothing to do.
 func (d *Desk) lockDesk(ps *principal, by string) {
 	d.expire(ps)
-	d.closeWindow(ps, CloseLock)
+	ev := Event{Kind: EventLocked, Principal: ps.p, Actor: by, Reason: string(CloseLock)}
+	if ps.window != nil {
+		ev.Epoch, ev.Request = ps.window.epoch, ps.window.request
+	}
+	if ps.conn != nil {
+		ev.Conn = ps.conn.id
+	}
+	d.closeWindowBy(ps, CloseLock, by)
 	d.withdraw(ps, string(CloseLock))
 	c := ps.conn
 	ps.conn = nil
@@ -78,7 +85,7 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 			d.endConn(ps.p, c.id)
 		})
 	}
-	d.emit(Event{Kind: EventLocked, Principal: ps.p, Reason: by})
+	d.emit(ev)
 }
 
 // Unlock lifts a lock and brings the brake back. It is the effect of root's

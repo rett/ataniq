@@ -53,6 +53,8 @@ func stopFixture(t *testing.T, down bool) (*mrRun, *managedDaemon, opsPeer) {
 	return x, m, peer
 }
 
+var fixtureDecision = deskcontrol.DecisionEvidence{DecisionDigest: strings.Repeat("a", 64), AssertionDigest: strings.Repeat("b", 64), SeatKeyID: strings.Repeat("c", 16)}
+
 func composeDeskFixture(t *testing.T, x *mrRun) *managedDaemon {
 	t.Helper()
 	x.r.reg.Close()
@@ -121,7 +123,7 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		win, err := m.desk.Decide(info.ID, true)
+		win, err := m.desk.DecideVerified(info.ID, true, fixtureDecision)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"bytes"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -167,12 +168,13 @@ func (s *ControlCards) decide(src ownerwire.Source, g ownerwire.Gate, p ownerwir
 		return ownerwire.SeatControlDecided{}, fmt.Errorf("%w: %w", seatauth.ErrAssertionInvalid, err)
 	}
 	s.cfg.Auth.Verified(k, res, src.Session)
-	return s.commit(src, p, e.Credential)
+	return s.commit(src, p, deskcontrol.DecisionEvidence{DecisionDigest: hex.EncodeToString(e.Challenge), AssertionDigest: a.Digest(), SeatKeyID: e.Credential})
 }
 
 // commit claims the card, rechecks the key, and hands the decision to the
 // desk, or to the start's decider, without the service's mutex.
-func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParams, credential string) (ownerwire.SeatControlDecided, error) {
+func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParams, evidence deskcontrol.DecisionEvidence) (ownerwire.SeatControlDecided, error) {
+	credential := evidence.SeatKeyID
 	approve := p.Decision == record.DecisionApprove
 	s.mu.Lock()
 	evs := s.sweepLocked()
@@ -206,7 +208,7 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 		s.emit(ended)
 		return ownerwire.SeatControlDecided{}, err
 	}
-	line, err := s.apply(h, approve)
+	line, err := s.apply(h, approve, evidence)
 	state := cgDenied
 	if approve {
 		state = cgApproved
@@ -228,10 +230,10 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 // apply hands the decision to the desk, or to the start's decider, and
 // returns the line for the owner. An error is a void decision: nothing took
 // effect.
-func (s *ControlCards) apply(h *heldCard, approve bool) (string, error) {
+func (s *ControlCards) apply(h *heldCard, approve bool, evidence deskcontrol.DecisionEvidence) (string, error) {
 	switch h.card.Kind {
 	case controlcard.KindWindow, controlcard.KindRenew:
-		out, err := s.cfg.Desk.Decide(h.request, approve)
+		out, err := s.cfg.Desk.DecideVerified(h.request, approve, evidence)
 		if err != nil {
 			return "", err
 		}

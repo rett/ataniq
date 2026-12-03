@@ -29,7 +29,7 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		win, err := m.desk.Decide(req.ID, true)
+		win, err := m.desk.DecideVerified(req.ID, true, fixtureDecision)
 		if err != nil {
 			t.Fatal(err)
 		}

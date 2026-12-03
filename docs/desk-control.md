@@ -137,6 +137,22 @@ allows six requests per principal in a rolling hour. An unreachable seat
 returns `seat-unreachable`. Closing the parent ends its window and
 withdraws its pending request.
 
+The daemon syncs the request to `control.v1.jsonl` before publishing its seat
+card. The record names the principal, connection hash, request ID, target and
+launch pairs, operations, and the configured idle, absolute and request time
+limits in nanoseconds. It stores SHA-256 digests of the nonce, short code and
+canonical card bytes. If card preparation fails, the card digest is absent.
+An opening request acquires its epoch on approval. A renewal names the epoch
+it would replace.
+
+The opening record binds that request and its new epoch to the seat key's
+display ID, the verified control challenge (`decision_digest`) and the digest
+of the signed assertion (`assertion_digest`). A failed append refuses the
+opening. Close and lock records identify the actor and reason. New journals
+use format 2. Opening an existing format 1 file preserves its history and
+writes the format change on the next run record. Older daemon versions will
+refuse the upgraded file.
+
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. An open seat-approved window carries `window_epoch`, its

@@ -90,7 +90,7 @@ type cgVoidDesk struct {
 	calls int
 }
 
-func (d *cgVoidDesk) Decide(deskcontrol.RequestID, bool) (deskcontrol.Outcome, error) {
+func (d *cgVoidDesk) DecideVerified(deskcontrol.RequestID, bool, deskcontrol.DecisionEvidence) (deskcontrol.Outcome, error) {
 	d.mu.Lock()
 	d.calls++
 	d.mu.Unlock()
