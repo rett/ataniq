@@ -39,7 +39,7 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	if op == clientapi.OpDeskLock {
 		closeDesk = h.m.desk.LockFromConsole
 	}
-	if err := closeDesk(p, conn); err != nil {
+	if err := closeDesk(p, conn); err != nil || h.m.journalFailed.Load() {
 		return nil, controlForbidden
 	}
 	return struct{}{}, nil
@@ -65,7 +65,15 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	if cards == nil || !cards.Reachable() {
 		return startFailure("seat-unreachable", "decisions need the seat")
 	}
-	info, err := h.m.desk.Request(p, conn, req)
+	var prepared *heldCard
+	var prepareErr error
+	info, err := h.m.desk.RequestWithCard(p, conn, req, func(info deskcontrol.RequestInfo) string {
+		prepared, prepareErr = cards.prepareRequest(info)
+		if prepareErr != nil {
+			return ""
+		}
+		return prepared.digest
+	})
 	if err != nil {
 		return nil, controlForbidden
 	}
@@ -75,7 +83,11 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 		h.m.desk.WithdrawUnraised(p, conn, info.ID)
 		return nil, controlForbidden
 	}
-	card, err := cards.RaiseRequest(info)
+	var card CardRef
+	err = prepareErr
+	if err == nil {
+		card, err = cards.publishRequest(prepared)
+	}
 	if err != nil {
 		h.m.desk.WithdrawUnraised(p, conn, info.ID)
 		if errors.Is(err, ErrSeatUnreachable) {

@@ -150,7 +150,11 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 	j.runID = run
 	at := opts.Now().UTC()
 	j.mu.Lock()
-	err = j.appendLocked(Record{Kind: KindRun, At: at, RunID: run})
+	marker := Record{Kind: KindRun, At: at, RunID: run}
+	if p.legacy {
+		marker.Format = Format
+	}
+	err = j.appendLocked(marker)
 	j.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -162,6 +166,7 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 // replayer checks the lines of a journal in order and keeps what the next
 // line is checked against.
 type replayer struct {
+	legacy    bool
 	journalID string
 	n         uint64
 	runs      int
@@ -179,7 +184,14 @@ func (p *replayer) accept(r Record) error {
 		return errors.New("a second header")
 	case r.Kind == KindHeader:
 		p.journalID = r.JournalID
+		p.legacy = r.Format == legacyFormat
 	case r.Kind == KindRun:
+		if r.Format != "" {
+			if !p.legacy {
+				return errors.New("unexpected format change")
+			}
+			p.legacy = false
+		}
 		p.runs++
 		p.cmds.run = r.RunID
 	case p.runs == 0:
@@ -214,7 +226,7 @@ func replay(r io.Reader, maxLine int, p *replayer) (valid int64, err error) {
 			if len(line) > maxLine {
 				return 0, fmt.Errorf("%w: line %d is over the bound of %d bytes", ErrCorrupt, p.n+1, maxLine)
 			}
-			rec, e := Decode(line)
+			rec, e := decode(line, p.legacy)
 			if e == nil {
 				e = p.accept(rec)
 			}

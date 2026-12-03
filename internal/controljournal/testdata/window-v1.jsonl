@@ -1,0 +1,5 @@
+{"n":1,"kind":"header","at":"2026-11-30T01:02:03.000000000Z","format":"ataniq.control-journal/1","journal_id":"0123456789abcdef0123456789abcdef"}
+{"n":2,"kind":"run","at":"2026-11-30T01:02:03.000000000Z","run_id":"abcdef0123456789abcdef0123456789"}
+{"n":3,"kind":"requested","at":"2026-11-30T01:02:03.000000000Z","desk_seq":1,"issuer":"example","client_id":"desk:owner","conn_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","request_id":"one","reason":"window"}
+{"n":4,"kind":"opened","at":"2026-11-30T01:02:04.000000000Z","desk_seq":2,"issuer":"example","client_id":"desk:owner","conn_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","request_id":"one","window_epoch":1}
+{"n":5,"kind":"admitted","at":"2026-11-30T01:02:05.000000000Z","desk_seq":3,"command_id":"cmd-1","admission_id":"0123456789abcdef0123456789abcdef","issuer":"example","client_id":"desk:owner","conn_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","window_epoch":1,"target":"lead-a","launch_id":"L1","op":"stop","payload_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}

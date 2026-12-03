@@ -61,6 +61,6 @@ func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (Request
 	if err != nil {
 		return RequestInfo{}, err
 	}
-	d.raise(ps, r)
+	d.raise(ps, r, nil)
 	return *d.info(ps, r), nil
 }

@@ -867,15 +867,15 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		return
 	}
 	m.journal = journal
-	sink := deskevent.Sink(journal, func(err error) {
+	appendEvent := deskevent.Appender(journal, func(err error) {
 		m.journalFailed.Store(true)
 		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
 	})
 	desk, err := deskcontrol.New(deskcontrol.Config{
 		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home},
 		Admissions: deskevent.Admissions(journal), EndConn: m.endConn,
+		AppendEvent: appendEvent,
 		Sink: func(e deskcontrol.Event) {
-			sink(e)
 			if c := m.cards.Load(); c != nil {
 				c.Observe(e)
 			}

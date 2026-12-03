@@ -302,8 +302,23 @@ const (
 	EventBrake         EventKind = "brake"
 )
 
-// Event is one thing that happened. It carries no code, no nonce and no text.
+// RequestAudit records the scope, limits and digests of a window request.
+type RequestAudit struct {
+	Targets                                  []TargetRef
+	Ops                                      []Op
+	NonceDigest, ShortCodeDigest, CardDigest string
+	IdleLimit, AbsoluteLimit, RequestTTL     time.Duration
+}
+
+// DecisionEvidence identifies the verified control challenge, passkey assertion
+// and seat credential. It contains no assertion or credential bytes.
+type DecisionEvidence struct{ DecisionDigest, AssertionDigest, SeatKeyID string }
+
+// Event is one desk transition with its bounded audit evidence.
 type Event struct {
+	WindowRequest *RequestAudit
+	Decision      DecisionEvidence
+	Actor         string
 	// Seq numbers the events of a [Desk] from 1, in the order they happened.
 	// It is assigned under the Desk's mutex, while the sink is called after
 	// the mutex is released, so two events of two calls may reach the sink
@@ -316,8 +331,7 @@ type Event struct {
 	Epoch     uint64
 	Target    Target
 	Launch    LaunchID
-	// Reason is the close reason, the void reason, the word that says what
-	// locked a desk, or what withdrew a request.
+	// Reason identifies the transition, for example why a window closed.
 	Reason string
 	At     time.Time
 }
@@ -445,6 +459,9 @@ type Config struct {
 	Sends Sends
 	// Sink hears of every [Event], after the lock is released. Nil drops them.
 	Sink func(Event)
+	// AppendEvent syncs audit evidence. At decision commit it runs with the
+	// desk mutex held, before granting control. It must not call the desk.
+	AppendEvent func(Event) error
 	// EndConn ends one desk connection (control or view stream) of a
 	// principal, as a lock does. It is called after the lock is released, and
 	// may be slow; it must not call a method of the [Desk] and wait for it.

@@ -32,7 +32,12 @@
 //     counter; readers order desk events by run and desk_seq, because the desk
 //     reports an event after it released its lock) and, when they apply,
 //     issuer, client_id, conn_hash, request_id, window_epoch, target,
-//     launch_id and reason.
+//     launch_id and reason. In v2 a request names its targets and operations,
+//     idle and absolute limits and request TTL in nanoseconds, the SHA-256
+//     digests of nonce and short code, and the canonical card digest when a
+//     card could be prepared. The opening, renewal and denial carry the
+//     verified control challenge digest, assertion digest and seat key ID.
+//     Close and lock carry the actor and reason.
 //   - break-glass: issuer, client_id, conn_hash, window_epoch, targets and
 //     ops, and optionally root_reason, root's own words for opening it: 1 to
 //     256 bytes of printable ASCII, spaces inside included, without a quote,
@@ -84,6 +89,9 @@
 // lock on the file itself admits one journal at a time ([ErrOwned]); the
 // directory is not locked because the daemon's other stores live in it.
 //
+// New files begin with a v2 header. Opening a v1 file validates its prefix
+// under the old rules, then appends one v2 format marker on the new run.
+// Subsequent runs inherit v2. A second marker or a downgrade is corrupt.
 // Open replays the whole file before it appends its run record. Anything that
 // does not replay is [ErrCorrupt] and the file is left untouched: a missing
 // record is never proof of absence. The one recovery is a final fragment

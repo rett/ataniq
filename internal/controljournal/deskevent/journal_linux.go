@@ -15,7 +15,13 @@ import (
 // and a broken journal refuses every later admission, which is the
 // fail-closed end. The caller of Sink must stop control on onErr as well.
 func Sink(j *controljournal.Journal, onErr func(error)) func(deskcontrol.Event) {
-	return func(ev deskcontrol.Event) {
+	appendEvent := Appender(j, onErr)
+	return func(ev deskcontrol.Event) { _ = appendEvent(ev) }
+}
+
+// Appender returns the error of the durable append to the desk at commit.
+func Appender(j *controljournal.Journal, onErr func(error)) func(deskcontrol.Event) error {
+	return func(ev deskcontrol.Event) error {
 		r, err := Record(ev)
 		if err == nil {
 			err = j.Event(r)
@@ -26,6 +32,7 @@ func Sink(j *controljournal.Journal, onErr func(error)) func(deskcontrol.Event) 
 				onErr(err)
 			}
 		}
+		return err
 	}
 }
 

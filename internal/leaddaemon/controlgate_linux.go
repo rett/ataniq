@@ -52,7 +52,7 @@ import (
 // methods of a *deskcontrol.Desk it calls, and no other.
 type ControlDesk interface {
 	State(p deskcontrol.Principal) deskcontrol.State
-	Decide(id deskcontrol.RequestID, approve bool) (deskcontrol.Outcome, error)
+	DecideVerified(id deskcontrol.RequestID, approve bool, evidence deskcontrol.DecisionEvidence) (deskcontrol.Outcome, error)
 	CloseFromSeatAt(p deskcontrol.Principal, epoch uint64) error
 	LockFromSeat(p deskcontrol.Principal) error
 	BrakeOffFromSeat(p deskcontrol.Principal) error
@@ -468,9 +468,12 @@ func (s *ControlCards) held(p deskcontrol.Principal) int {
 
 // windowBlock builds the window block of a request.
 func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.State, now time.Time) (*controlcard.Window, error) {
+	if info.IdleLimit%time.Second != 0 || info.AbsoluteLimit%time.Second != 0 {
+		return nil, ErrCardInvalid
+	}
 	w := &controlcard.Window{
-		IdleSeconds: int(deskcontrol.DefaultIdleTimeout / time.Second), AbsoluteSeconds: int(deskcontrol.DefaultAbsoluteTimeout / time.Second),
-		ClosesBy: record.FormatTime(now.Add(deskcontrol.DefaultAbsoluteTimeout)), Held: s.held(info.Principal),
+		IdleSeconds: int(info.IdleLimit / time.Second), AbsoluteSeconds: int(info.AbsoluteLimit / time.Second),
+		ClosesBy: record.FormatTime(now.Add(info.AbsoluteLimit)), Held: s.held(info.Principal),
 	}
 	for _, t := range info.Targets {
 		lead, ok1 := s.cfg.Leads.Lead(t.Target)
@@ -507,19 +510,29 @@ func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.
 // longer (or the service saw it end), a target or a launch cannot be named,
 // the card does not encode, or 16 cards are waiting.
 func (s *ControlCards) RaiseRequest(info deskcontrol.RequestInfo) (CardRef, error) {
+	h, err := s.prepareRequest(info)
+	if err != nil {
+		return CardRef{}, err
+	}
+	return s.publishRequest(h)
+}
+
+// prepareRequest constructs the exact card that will be published. Until the
+// request record is synced, only the requesting goroutine holds these bytes.
+func (s *ControlCards) prepareRequest(info deskcontrol.RequestInfo) (*heldCard, error) {
 	if !s.Reachable() {
-		return CardRef{}, ErrSeatUnreachable
+		return nil, ErrSeatUnreachable
 	}
 	d, ok := s.deskOf(info.Principal)
 	if !ok {
-		return CardRef{}, ErrUnknownDesk
+		return nil, ErrUnknownDesk
 	}
 	if s.isTombed(info.ID) {
-		return CardRef{}, ErrRequestNotPending
+		return nil, ErrRequestNotPending
 	}
 	st := s.cfg.Desk.State(info.Principal)
 	if st.Pending == nil || st.Pending.ID != info.ID || !st.HasConn || st.Conn != info.Conn {
-		return CardRef{}, ErrRequestNotPending
+		return nil, ErrRequestNotPending
 	}
 	// The card is built from the desk's own copy of the request, the one its
 	// decision installs by ID, never from the caller's: a copy with other
@@ -529,21 +542,21 @@ func (s *ControlCards) RaiseRequest(info deskcontrol.RequestInfo) (CardRef, erro
 	now := s.cfg.Now()
 	id, err := s.cardID()
 	if err != nil {
-		return CardRef{}, err
+		return nil, err
 	}
 	card, err := s.common(string(info.Kind), id, info.Code, d, now)
 	if err != nil {
-		return CardRef{}, err
+		return nil, err
 	}
 	card.Desk.Conn = &controlcard.Conn{Hash: info.ConnHash, Nonce: info.Nonce, Opened: record.FormatTime(info.ConnOpened), Count: 1}
 	if card.Window, err = s.windowBlock(info, st, now); err != nil {
-		return CardRef{}, err
+		return nil, err
 	}
 	h := &heldCard{principal: info.Principal, request: info.ID, asked: now, expires: info.ExpiresAt}
 	if info.Kind == deskcontrol.KindRenew {
 		w := st.Window
 		if w == nil || w.Epoch != info.Epoch {
-			return CardRef{}, ErrRequestNotPending
+			return nil, ErrRequestNotPending
 		}
 		r := &controlcard.Renew{Epoch: int(info.Epoch), Opened: record.FormatTime(w.OpenedAt), Operations: w.Effects, Queued: []controlcard.Queued{}}
 		for _, t := range w.Targets {
@@ -556,18 +569,32 @@ func (s *ControlCards) RaiseRequest(info deskcontrol.RequestInfo) (CardRef, erro
 			}
 			lead, ok := s.cfg.Leads.Lead(t.Target)
 			if !ok {
-				return CardRef{}, ErrNoLead
+				return nil, ErrNoLead
 			}
 			r.Queued = append(r.Queued, controlcard.Queued{Lead: lead, Count: n})
 		}
 		card.Renew, h.epoch = r, info.Epoch
 	}
-	return s.store(h, card, func() error {
-		if s.tombs[info.ID] {
+	if err := encodeHeldCard(h, card); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (s *ControlCards) publishRequest(h *heldCard) (CardRef, error) {
+	if !s.Reachable() {
+		return CardRef{}, ErrSeatUnreachable
+	}
+	st := s.cfg.Desk.State(h.principal)
+	if st.Pending == nil || st.Pending.ID != h.request || !st.HasConn || st.Pending.Conn != st.Conn {
+		return CardRef{}, ErrRequestNotPending
+	}
+	return s.publish(h, func() error {
+		if s.tombs[h.request] {
 			return ErrRequestNotPending
 		}
 		for _, o := range s.cards {
-			if o.request == info.ID {
+			if o.request == h.request {
 				return ErrRequestNotPending
 			}
 		}
@@ -684,11 +711,23 @@ func (s *ControlCards) raiseUnlock(d ControlDeskName) (CardRef, error) {
 // cap of the waiting cards, and keeps it. The card is raised only when every
 // check passed; nothing is kept otherwise.
 func (s *ControlCards) store(h *heldCard, card controlcard.Card, check func() error) (CardRef, error) {
+	if err := encodeHeldCard(h, card); err != nil {
+		return CardRef{}, err
+	}
+	return s.publish(h, check)
+}
+
+func encodeHeldCard(h *heldCard, card controlcard.Card) error {
 	raw, err := controlcard.Encode(card)
 	if err != nil {
-		return CardRef{}, ErrCardInvalid
+		return ErrCardInvalid
 	}
 	h.card, h.raw, h.digest, h.state = card, raw, record.Digest(raw), cgPending
+	return nil
+}
+
+func (s *ControlCards) publish(h *heldCard, check func() error) (CardRef, error) {
+	card := h.card
 	s.mu.Lock()
 	evs := s.sweepLocked()
 	if err := check(); err != nil {
@@ -841,7 +880,7 @@ func (s *ControlCards) Observe(ev deskcontrol.Event) {
 	case deskcontrol.EventLocked:
 		// A lock of a locked desk keeps its instance, and its unlock card.
 		end(func(h *heldCard) bool { return stale(h) || (same(h) && h.card.Kind != controlcard.KindUnlock) }, cgWithdrawn)
-		if ev.Reason == controlcard.LockedByConsole {
+		if ev.Actor == controlcard.LockedByConsole {
 			s.queueLocked(Notice{Kind: NoticeLockedFromDesk, Principal: ev.Principal, At: ev.At})
 		}
 	case deskcontrol.EventUnlocked:

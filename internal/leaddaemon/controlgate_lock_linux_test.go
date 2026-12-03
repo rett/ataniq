@@ -325,7 +325,7 @@ func init() {
 		}
 		r.clk.advance(deskcontrol.DefaultIdleTimeout + time.Second)
 		within("a lock event", func() {
-			r.svc.Observe(deskcontrol.Event{Kind: deskcontrol.EventLocked, Principal: cgOwner, Reason: controlcard.LockedBySeat})
+			r.svc.Observe(deskcontrol.Event{Kind: deskcontrol.EventLocked, Principal: cgOwner, Actor: controlcard.LockedBySeat, Reason: "lock"})
 		})
 		if w := r.desk.State(cgOwner).Window; w != nil {
 			t.Fatalf("the window is open: %+v", w)

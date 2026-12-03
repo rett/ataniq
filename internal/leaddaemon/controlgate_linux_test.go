@@ -1092,7 +1092,7 @@ func init() {
 		// The lock first: it withdraws the desk's waiting cards.
 		p := desks[0].Principal
 		r.desk.LockFromSeat(p)
-		svc.Observe(deskcontrol.Event{Kind: deskcontrol.EventLocked, Principal: p, Reason: "seat", At: cgStart})
+		svc.Observe(deskcontrol.Event{Kind: deskcontrol.EventLocked, Principal: p, Actor: "seat", Reason: "lock", At: cgStart})
 		for i := range 16 {
 			svc.mu.Lock()
 			svc.cards["cc-"+strconv.Itoa(1000+i)] = &heldCard{card: controlcard.Card{ID: "cc-" + strconv.Itoa(1000+i), Kind: "window"},
