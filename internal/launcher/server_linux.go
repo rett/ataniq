@@ -263,7 +263,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	case brokerwire.KindConsumed:
 		ok, ref = rc.consumed(req.(*brokerwire.ConsumedRequest))
 	default:
-		ok, ref = rc.stop(operationKind(kind), req)
+		ok, ref = rc.stop(kind, req)
 	}
 	s.uses.note(rc, kind, req, ok, ref)
 	return ok, ref, false, wait

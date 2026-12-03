@@ -42,4 +42,6 @@ func (*usesStore) beforeStart(*reqCtx, launchrec.Verified, *activation.Verified)
 
 func (*Server) watchDevExpiry(context.Context) func() { return func() {} }
 
+func (*usesStore) expiryTerms(byte, string, string) map[*obs]bool { return nil }
+
 func operationKind(kind byte) byte { return kind }

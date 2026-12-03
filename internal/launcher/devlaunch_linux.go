@@ -973,6 +973,20 @@ func (u *usesStore) note(rc *reqCtx, kind byte, req brokerwire.Request, ok *brok
 // expiryTermWait is the grace for SIGTERM, measured from the absolute deadline.
 const expiryTermWait = 2 * time.Second
 
+// expiryTerms shares successful TERM delivery between the two expiry paths
+// for the grace period of the verified record's own waiver.
+func (u *usesStore) expiryTerms(kind byte, signal, digest string) map[*obs]bool {
+	if kind != brokerwire.DevExpirySignal || signal != brokerwire.SIGTERM || u.degraded {
+		return nil
+	}
+	end := u.st.seen[digest]
+	now := u.now()
+	if now.Before(end) || !now.Before(end.Add(expiryTermWait)) {
+		return nil
+	}
+	return u.termSent
+}
+
 func operationKind(kind byte) byte {
 	if kind == brokerwire.DevExpirySignal {
 		return brokerwire.KindSignal
@@ -1212,11 +1226,8 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 		ControlGroup: o.cgroupPath, ControlGroupID: o.cgroupID}
 	var bad *Refusal
 	if sig != brokerwire.SIGTERM || !u.termSent[o] {
-		_, bad = rc.signal(req)
+		_, bad = rc.signal(req, brokerwire.DevExpirySignal)
 		if bad == nil {
-			if sig == brokerwire.SIGTERM {
-				u.termSent[o] = true
-			}
 			u.recordStop(n.launch.launchID, req, usesAskedByExpiry)
 		} else if bad.Code != brokerwire.CodeNotLoaded && bad.Code != brokerwire.CodeInvocationChanged {
 			return expiryUnstoppable
