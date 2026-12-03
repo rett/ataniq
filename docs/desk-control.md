@@ -125,7 +125,9 @@ A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
 input to a lead. The owner can leave the lead waiting or stop it. If a
 reply is lost, the broker retains the command ID across a socket reconnect
-in the same process. It does not save the ID across SSH logins.
+in the same process. If the daemon sends a malformed response to a submitted
+command, the diagnostic after terminal restoration includes the local command
+ID for reconciliation. It does not save the ID across SSH logins.
 
 ### Window requests and status
 
