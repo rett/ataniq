@@ -457,9 +457,11 @@ func TestDevPasswdMappingChanges(t *testing.T) {
 	}
 }
 
-// A line longer than the scanner's 64 KiB buffer refuses the start, a comment
-// too: the scan fails before the parser can skip it. A long line under the
-// buffer is read.
+// A line of 64 KiB (65,536 bytes) or more before its newline, or before the
+// end of the file, refuses the start, a comment too: the scanner's buffer holds
+// 65,536 bytes and the scan fails before the parser can skip the line. A line
+// of 65,535 bytes is read, with its newline or at the end of the file, and a
+// line of exactly 65,536 bytes is refused with either.
 func TestDevPasswdLineLimit(t *testing.T) {
 	current, err := user.Current()
 	if err != nil {
@@ -471,12 +473,22 @@ func TestDevPasswdLineLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := fmt.Sprintf("%s:x:%d:42::/:/bin/false\n", current.Username, rule.Owner)
+	const buffer = 64 << 10
 	for _, c := range []struct {
 		name    string
-		comment int
+		comment int // bytes after the "#"
+		last    string
 		refused bool
-	}{{"short comment", 100, false}, {"comment under the buffer", 60 << 10, false}, {"comment over the buffer", 70 << 10, true}} {
-		data := row + "#" + strings.Repeat("x", c.comment) + "\n"
+	}{
+		{"short comment", 100, "\n", false},
+		{"comment under the buffer", 60 << 10, "\n", false},
+		{"comment over the buffer", 70 << 10, "\n", true},
+		{"line one byte under the buffer", buffer - 2, "\n", false},
+		{"line of the buffer's size", buffer - 1, "\n", true},
+		{"last line one byte under the buffer", buffer - 2, "", false},
+		{"last line of the buffer's size", buffer - 1, "", true},
+	} {
+		data := row + "#" + strings.Repeat("x", c.comment) + c.last
 		if err := os.WriteFile(filepath.Join(dir, "passwd"), []byte(data), 0644); err != nil {
 			t.Fatal(err)
 		}
