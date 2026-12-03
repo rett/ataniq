@@ -483,6 +483,85 @@ func TestManagedDial(t *testing.T) {
 		}
 	})
 
+	t.Run("AttachSocketNameIsTheHolders", func(t *testing.T) {
+		if managedAttachSocket != serve.AttachSocket {
+			t.Fatalf("the daemon dials %q, the holder serves %q", managedAttachSocket, serve.AttachSocket)
+		}
+	})
+
+	t.Run("AttachDialThroughTheFolderDescriptor", func(t *testing.T) {
+		x := newDTTree(t, "r")
+		attach := x.listen(managedAttachSocket)
+		h, err := openHolderSocket(bg, x.cfg, dtHolder, dtCgroup, managedAttachSocket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		connect := func() {
+			t.Helper()
+			c, err := h.Dial(bg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attach.accepted(t)
+			c.Close()
+		}
+		connect()
+		control := x.listen(managedControlSocket)
+		if err := os.Rename(x.ctl, x.ctl+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		connect()
+		select {
+		case <-control.conns:
+			t.Fatal("the attach dial reached the control socket")
+		default:
+		}
+		// Even an invalid holder name must not reach the walk for an unknown socket.
+		_, err = openHolderSocket(bg, x.cfg, "", "", "../other")
+		wantDialCode(t, err, codeDriveHolderUnreachable)
+	})
+
+	t.Run("AttachPeerCheckedBeforeAnyByte", func(t *testing.T) {
+		x := newDTTree(t, "r")
+		attach := x.listen(managedAttachSocket)
+		open := func() (*holderDial, error) {
+			return openHolderSocket(bg, x.cfg, dtHolder, dtCgroup, managedAttachSocket)
+		}
+		h, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		for _, cred := range []peercred.Cred{
+			{UID: dtOwner, Cgroup: "/other.slice"},
+			{UID: x.cfg.RootUID, Cgroup: dtCgroup},
+			{UID: dtDaemon, Cgroup: dtCgroup},
+		} {
+			x.peers.Cred = cred
+			_, err := h.Dial(bg)
+			wantDialCode(t, err, codeHolderPeer)
+			wantNoBytes(t, attach.accepted(t))
+		}
+		path := filepath.Join(x.ctl, managedAttachSocket)
+		if err := os.Rename(path, path+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(managedAttachSocket+"-moved", path); err != nil {
+			t.Fatal(err)
+		}
+		_, err = open()
+		wantDialCode(t, err, codeHolderPeer)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err = open()
+		wantDialCode(t, err, codeHolderPeer)
+	})
+
 	t.Run("StemIsTheLaunchers", func(t *testing.T) {
 		// The launcher's folderStem (internal/launcher/spec.go): the stem is
 		// what it trims, and holder/ is its holderFolderName.

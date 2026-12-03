@@ -34,6 +34,49 @@ func markerForms() []string {
 }
 
 func TestManagedSecret(t *testing.T) {
+	t.Run("ReleasedMarkGoesWithTheSecret", func(t *testing.T) {
+		tab := newLaunchSecrets(bytes.NewReader(bytes.Repeat(secretMarker, 2)))
+		unreleased := func() {
+			t.Helper()
+			if b, ok := tab.releasedSecret(secretHolderA); ok || b != nil {
+				t.Fatal("the table returned a secret before release")
+			}
+		}
+		if tab.markReleased(secretHolderA) {
+			t.Fatal("marked an absent launch")
+		}
+		unreleased()
+		draw := func() {
+			t.Helper()
+			if _, err := tab.draw(secretHolderA); err != nil {
+				t.Fatal(err)
+			}
+		}
+		draw()
+		unreleased()
+		format := func() string { return fmt.Sprintf("%#v %v", tab, tab.entries[secretHolderA]) }
+		before := format()
+		if !tab.markReleased(secretHolderA) || format() != before {
+			t.Fatal("missing release mark or mark visible in formatted output")
+		}
+		for _, form := range markerForms() {
+			if strings.Contains(before, form) {
+				t.Fatal("formatted output holds the secret")
+			}
+		}
+		for i := 0; i < 2; i++ {
+			b, ok := tab.releasedSecret(secretHolderA)
+			if !ok || !bytes.Equal(b, secretMarker) {
+				t.Fatal("did not get a fresh copy of the released secret")
+			}
+			clear(b)
+		}
+		tab.forget(secretHolderA)
+		unreleased()
+		draw()
+		unreleased()
+	})
+
 	t.Run("HeldInMemoryOnly", func(t *testing.T) {
 		other := bytes.Repeat([]byte{0x3c}, wire.LaunchAuthSecretSize)
 		tab := newLaunchSecrets(bytes.NewReader(append(append([]byte(nil), secretMarker...), other...)))

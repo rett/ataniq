@@ -32,7 +32,8 @@ type launchSecrets struct {
 
 // heldSecret is one launch's secret, in a fixed array that forget zeroes.
 type heldSecret struct {
-	b [wire.LaunchAuthSecretSize]byte
+	b        [wire.LaunchAuthSecretSize]byte
+	released bool
 }
 
 // Format prints that a secret is held, never a byte of it.
@@ -95,6 +96,29 @@ func (s *launchSecrets) secret(holder string) ([]byte, bool) {
 	defer s.mu.Unlock()
 	h := s.entries[holder]
 	if h == nil {
+		return nil, false
+	}
+	return append([]byte(nil), h.b[:]...), true
+}
+
+// markReleased records the drive's release while the launch is still held.
+func (s *launchSecrets) markReleased(holder string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.entries[holder]
+	if h == nil {
+		return false
+	}
+	h.released = true
+	return true
+}
+
+// releasedSecret gives the view source a copy only after the drive's release.
+func (s *launchSecrets) releasedSecret(holder string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.entries[holder]
+	if h == nil || !h.released {
 		return nil, false
 	}
 	return append([]byte(nil), h.b[:]...), true

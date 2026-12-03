@@ -47,7 +47,10 @@ import (
 // when it is not there), the daemon's own launch ID and numbers it counted.
 //
 // Until released, the drive is the only caller of the launch's holder: nothing
-// else of the daemon is given its dial or its secret.
+// else of the daemon is given its dial or its secret. After release the view
+// source (managed_viewholders_linux.go) also reaches the holder with the launch
+// secret for bound viewer tickets and the attach socket only. It never sends
+// a launch spec, a status request, a stop or an inject.
 
 // The drive's reason codes (N7 section 7, the ten of its new codes; the
 // launcher's codes it passes on; the reason of a released start).
@@ -132,6 +135,8 @@ var _ driveLifecycle = (*leadlifecycle.Controller)(nil)
 type driveSecrets interface {
 	draw(holder string) ([]byte, error)
 	secret(holder string) ([]byte, bool)
+	markReleased(holder string) bool
+	releasedSecret(holder string) ([]byte, bool)
 	forget(holder string)
 }
 
@@ -942,7 +947,11 @@ func (r *driveRun) steps(ctx context.Context) bool {
 	}
 	r.logf("workload-observed")
 	// D5 and D6.
-	return r.poll(ctx, h, deadline)
+	if !r.poll(ctx, h, deadline) {
+		return false
+	}
+	d.secrets.markReleased(ent.Name)
+	return true
 }
 
 // prove is D2: the client of the launch, the proof and, with a producer, the

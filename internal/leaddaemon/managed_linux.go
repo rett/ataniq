@@ -31,7 +31,6 @@ import (
 	"ataniq/internal/homegate"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/launcher/client"
-	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
@@ -160,13 +159,10 @@ type ManagedConfig struct {
 	// planner over the registry, the home client, the directory and root's
 	// files in this folder (managed_plan_linux.go); empty, a test wants none.
 	SandboxInputs string
-	// Drive, Plan and Secret are the seams of managed_starter_linux.go. Drive
-	// replaces the composed drive (a test's); Secret is nil in this build; Plan
-	// is nil in production, which makes the planner from SandboxInputs, and a
-	// test's replaces it.
-	Drive  func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
-	Plan   func(project, role string) (StartPlan, error)
-	Secret func(launch wire.LaunchID) ([]byte, bool)
+	// Drive and Plan replace the composed drive and the SandboxInputs planner
+	// in tests. Only the composed drive provides launch secrets for views.
+	Drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
+	Plan  func(project, role string) (StartPlan, error)
 	// InstanceRun is the layout's run folder of the instances and DaemonGID
 	// the daemon's group, which the dial of a holder's control socket needs.
 	// The drive, its secret draw and the restart pass are composed only with
@@ -272,7 +268,9 @@ type managedDaemon struct {
 	startWorkers sync.WaitGroup
 	late         *lateConsumed
 	// drive is the managed start's drive, nil without an InstanceRun.
-	drive *managedDrive
+	drive         *managedDrive
+	holderSockets dialConfig
+	viewRelay     *ViewRelay
 
 	dir      *DirectoryHandler
 	desk     *deskcontrol.Desk
@@ -676,6 +674,7 @@ func (m *managedDaemon) buildManager() error {
 	funcs := launcherFuncs(c)
 	var drive *managedDrive
 	if m.cfg.InstanceRun != "" && m.cfg.Drive == nil {
+		m.holderSockets = m.holderDialConfig()
 		drive = m.newDrive()
 		funcs = drive.launcherFuncs(c)
 	}
@@ -695,22 +694,27 @@ func (m *managedDaemon) buildManager() error {
 	return nil
 }
 
-// newDrive is the drive of the managed start before its controller: the
-// secrets' table, the home client's snapshot for the holder binding, and the
-// dial of the layout's instance run folder with the daemon's own user and
-// group, peercred and the clock.
-func (m *managedDaemon) newDrive() *managedDrive {
+// holderDialConfig supplies the same folder and peer checks for both holder sockets.
+func (m *managedDaemon) holderDialConfig() dialConfig {
 	dcfg := dialConfig{Root: "/", InstanceRun: m.cfg.InstanceRun, RootUID: 0, DaemonUID: uint32(m.EUID()),
 		DaemonGID: uint32(m.cfg.DaemonGID), Peers: peercred.New(), Fstat: unix.Fstat, Clock: m.Clock,
 		DialTimeout: managedDialTimeout, Retry: managedDialRetry}
 	if a := m.cfg.Instance.Authority; len(a) >= 16 {
 		dcfg.Inst16 = a[:16]
 	}
+	return dcfg
+}
+
+// newDrive is the drive of the managed start before its controller: the
+// secrets' table, the home client's snapshot for the holder binding, and the
+// dial of the layout's instance run folder with the daemon's own user and
+// group, peercred and the clock.
+func (m *managedDaemon) newDrive() *managedDrive {
 	return &managedDrive{
 		reg: m.reg, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot },
 		secrets: newLaunchSecrets(nil), clock: m.Clock, logf: m.logf,
 		openDial: func(ctx context.Context, holder, cgroup string) (holderDialer, error) {
-			h, err := openHolderDial(ctx, dcfg, holder, cgroup)
+			h, err := openHolderDial(ctx, m.holderSockets, holder, cgroup)
 			if err != nil {
 				return nil, err
 			}
@@ -831,7 +835,17 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	dir := managedDeskDirectory{m}
 	// The relay's MaxRelays is its default, one limit shared by every
 	// principal: there is one desk on the scratch machine.
-	relay, err := NewViewRelay(ViewRelayConfig{Holders: managedViewHolders{launches: dir, secret: m.cfg.Secret}})
+	holders := managedViewHolders{launches: dir}
+	if m.drive != nil {
+		holders = managedViewHolders{
+			launches: dir, reg: m.reg, secrets: m.drive.secrets, timeout: managedControlTimeout,
+			dial: func(ctx context.Context, holder, cgroup, socket string) (holderDialer, error) {
+				return openHolderSocket(ctx, m.holderSockets, holder, cgroup, socket)
+			},
+		}
+	}
+	relay, err := NewViewRelay(ViewRelayConfig{Holders: holders})
+	m.viewRelay = relay
 	if err != nil {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
