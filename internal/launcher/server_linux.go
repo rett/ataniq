@@ -103,6 +103,7 @@ func (s *Server) Degraded() (bool, string) {
 // the connections. The listener is the inherited broker socket: this package
 // binds nothing.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	defer s.watchDevExpiry(ctx)()
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
 	var wg sync.WaitGroup
@@ -153,11 +154,12 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 			}
 			return
 		}
-		if !brokerwire.KnownKind(f.Kind) {
+		kind := operationKind(f.Kind)
+		if !brokerwire.KnownKind(kind) {
 			s.reply(conn, 0, nil, refuse(brokerwire.CodeMalformed, "unknown request kind"))
 			return
 		}
-		req, err := brokerwire.DecodeRequest(f.Kind, f.Body)
+		req, err := brokerwire.DecodeRequest(kind, f.Body)
 		if f.Kind == brokerwire.KindStartHolder {
 			// The body held the launch's secret: no byte of it lingers in the
 			// read buffer (best effort; the decoder's copies are garbage).
@@ -258,7 +260,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	case brokerwire.KindConsumed:
 		ok, ref = rc.consumed(req.(*brokerwire.ConsumedRequest))
 	default:
-		ok, ref = rc.stop(kind, req)
+		ok, ref = rc.stop(operationKind(kind), req)
 	}
 	s.uses.note(rc, kind, req, ok, ref)
 	return ok, ref, false, wait
