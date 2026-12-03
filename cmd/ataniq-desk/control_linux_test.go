@@ -35,24 +35,28 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
-	t                  *testing.T
-	master             *os.File
-	screen             *sink
-	row                clientapi.DirectoryRow
-	mu                 sync.Mutex
-	parent             net.Conn
-	client             net.Conn
-	refuseOpens        int
-	refuseLists        int
-	refuseOp           string
-	directoryVersion   int
-	requests           []clientapi.Request
-	epoch              uint64
-	pending            string
-	approved           bool
-	dialog             bool
-	count              int
-	omitWindowOps      bool
+	t                *testing.T
+	master           *os.File
+	screen           *sink
+	row              clientapi.DirectoryRow
+	mu               sync.Mutex
+	parent           net.Conn
+	client           net.Conn
+	refuseOpens      int
+	refuseLists      int
+	refuseOp         string
+	directoryVersion int
+	requests         []clientapi.Request
+	epoch            uint64
+	pending          string
+	approved         bool
+	dialog           bool
+	count            int
+	omitWindowOps    bool
+	// omitStatusOp stands for a root break-glass window: the daemon then
+	// offers neither window.status nor window.request on the row, and still
+	// offers the connection's close and lock.
+	omitStatusOp       bool
 	locked             bool
 	loseLockReceipt    bool
 	journalUnavailable bool
@@ -179,6 +183,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	}
 	if f.omitWindowOps {
 		ops = []string{"view.open", "lead.brake-stop"}
+	}
+	if f.omitStatusOp {
+		ops = slices.DeleteFunc(ops, func(op string) bool { return op == "window.status" || op == "window.request" })
 	}
 	opened := ""
 	if f.epoch != 0 {

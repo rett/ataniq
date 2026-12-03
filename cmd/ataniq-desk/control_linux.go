@@ -23,10 +23,11 @@ type deskState struct {
 	index  int
 	caps   clientapi.TargetCapabilities
 	status clientapi.DeskWindowStatus
-	// statusUnavailable is set when the daemon refused the last window.status
-	// read of the selected row (it may have left between the directory read
-	// and the status read). status then holds nothing, whatever it held
-	// before.
+	// statusUnavailable is set when the desk cannot read the window status of
+	// the selected row: the daemon refused the last window.status read (the
+	// row may have left between the directory read and the status read) or
+	// hello no longer offers it (a root break-glass window). status then
+	// holds nothing, whatever it held before, and no card is shown.
 	statusUnavailable bool
 	requestID         string
 	card              clientapi.DeskCard
@@ -168,7 +169,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	} else {
 		s.status = clientapi.DeskWindowStatus{}
 	}
-	s.statusUnavailable = false
+	s.statusUnavailable = !s.offered(clientapi.OpWindowStatus)
 	if s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
 		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)

@@ -168,7 +168,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// stays for the connection-wide close.
 		header += "   window status unavailable"
 	case s.statusUnavailable:
-		// The daemon refused the status read: show no window state.
+		// The status was refused or is not offered: show no window state.
 		header += "   window status unavailable"
 	case s.selection().Epoch != 0:
 		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", s.selection().Epoch)
@@ -176,8 +176,6 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   control window unavailable"
 	case s.card.ID != "" && now.Before(s.card.Expires):
 		header += "   seat decision pending"
-	case !s.offered(clientapi.OpWindowStatus):
-		header += "   window status unavailable"
 	default:
 		header += "   no active control window"
 	}

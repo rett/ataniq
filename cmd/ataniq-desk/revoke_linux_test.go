@@ -447,6 +447,36 @@ func TestDeskDeniedRequestIsRetired(t *testing.T) {
 			}
 		})
 	})
+	// The next refresh after a refused read finds the row listed but hello no
+	// longer offers window.status (the seat denied the request and root opened
+	// a break-glass window before the desk read the denial). The desk has no
+	// status reply to support a pending decision, so the comparison code must
+	// stay hidden, and the request it holds stays closable.
+	t.Run("unoffered status after a refused read hides the card", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f, w := statusRefused(t)
+			f.mu.Lock()
+			f.omitStatusOp = true
+			f.mu.Unlock()
+			w.next()
+			checkStatusUnreadable(t, w)
+		})
+	})
+	t.Run("status no longer offered while the decision is pending", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			w := f.worker()
+			w.press('w')
+			if page := w.painted(); !strings.Contains(page, "seat decision pending") || !strings.Contains(page, "K7Q-4MZ") {
+				t.Fatalf("before the status is withdrawn: %s", page)
+			}
+			f.mu.Lock()
+			f.omitStatusOp = true
+			f.mu.Unlock()
+			w.next()
+			checkStatusUnreadable(t, w)
+		})
+	})
 	// Only a refusal is read as an unavailable status. A lost connection or
 	// an answer that is not a status still ends the session, as before.
 	t.Run("other status failures still end the refresh", func(t *testing.T) {
@@ -471,6 +501,25 @@ func TestDeskDeniedRequestIsRetired(t *testing.T) {
 			})
 		}
 	})
+}
+
+// checkStatusUnreadable checks a screen whose window status cannot be read
+// while the desk holds a request: no window state, no pending claim and no
+// comparison code, no command but the close of the request.
+func checkStatusUnreadable(t *testing.T, w *controlWorker) {
+	t.Helper()
+	page := w.painted()
+	if !strings.Contains(page, "window status unavailable") || strings.Contains(page, "K7Q-4MZ") || strings.Contains(page, "seat decision pending") {
+		t.Fatalf("unreadable status must show no window state, no pending claim and no comparison code: %s", page)
+	}
+	if w.screen.requestID != windowID || !w.screen.can(clientapi.OpWindowClose) {
+		t.Fatal("desk lost the request it cannot read")
+	}
+	for _, op := range []string{clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStart, clientapi.OpLeadStop} {
+		if w.screen.can(op) {
+			t.Fatalf("%s offered from a status the desk could not read", op)
+		}
+	}
 }
 
 // statusFails makes the window.status read fail with err and passes the rest
