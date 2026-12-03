@@ -99,6 +99,10 @@ func (s *deskState) forgetSelection() {
 	s.clearCard()
 }
 
+// Only a forbidden directory.list signals that hello may have named a
+// superseded list target. Other refusals keep their operation's meaning.
+var errStaleDirectory = errors.New("directory target superseded")
+
 // refresh pins by target and launch, never by the position of the row or
 // display label. A change discards the card and any half-entered action.
 func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
@@ -109,6 +113,10 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	}
 	list, err := c.Directory(ctx, hello.Capabilities)
 	if err != nil {
+		var refusal *clientapi.Error
+		if errors.As(err, &refusal) && refusal.Code == clientapi.CodeForbidden {
+			return errors.Join(errStaleDirectory, err)
+		}
 		return err
 	}
 	s.rows, s.caps = list.Rows, hello.Capabilities

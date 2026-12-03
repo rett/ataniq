@@ -118,6 +118,9 @@ that this connection's request opened a window, the header shows its epoch.
 
 A confirmation must fit completely. The desk re-reads the selection, count,
 epoch and capabilities before submitting. A changed selection cancels it.
+If the daemon refuses a directory list because its target changed, the
+desk clears the confirmation and refreshes on the same connection. It
+tries up to two fresh listings before ending the login on another refusal.
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
 input to a lead. The owner can leave the lead waiting or stop it. If a

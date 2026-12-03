@@ -100,11 +100,24 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		s.view = nil
 	}
 	defer endView()
-	refresh := func() error {
+	// A confirmation's pre-submit read can supply the first refusal too.
+	// Retry only the reads, starting with hello on this authenticated parent.
+	refresh := func(err error) error {
 		old := s.selection()
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		err := s.refresh(read, c)
+		if err == nil {
+			err = s.refresh(read, c)
+		}
+		const maxRetries = 2
+		for retries := 0; errors.Is(err, errStaleDirectory) && retries < maxRetries; retries++ {
+			s.confirm = desk.Confirmation{}
+			endView()
+			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note}, waiting: "refreshing directory"}) {
+				return read.Err()
+			}
+			err = s.refresh(read, c)
+		}
 		now := s.selection()
 		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
 			endView()
@@ -116,6 +129,12 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		switch {
 		case err == nil:
 			return nil
+		case errors.Is(err, errStaleDirectory):
+			if err := refresh(err); err != nil {
+				return refreshError(err)
+			}
+			s.note = "Directory changed. Action cancelled."
+			return nil
 		case errors.As(err, &refusal):
 			s.note = refusal.Error()
 			s.confirm = desk.Confirmation{}
@@ -126,7 +145,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			return errDeskDropped
 		}
 	}
-	if err := refresh(); err != nil {
+	if err := refresh(nil); err != nil {
 		return refreshError(err)
 	}
 	tick := time.NewTicker(2 * time.Second)
@@ -142,7 +161,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		case <-c.Done():
 			return errDeskDropped
 		case <-tick.C:
-			if err := refresh(); err != nil {
+			if err := refresh(nil); err != nil {
 				return refreshError(err)
 			}
 		case k := <-keys:
@@ -175,7 +194,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					s.index = (s.index - 1 + len(s.rows)) % len(s.rows)
 				}
 				s.note = ""
-				if err := refresh(); err != nil {
+				if err := refresh(nil); err != nil {
 					return refreshError(err)
 				}
 				continue
@@ -216,7 +235,10 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 
 func refreshError(err error) error {
 	var refusal *clientapi.Error
-	if errors.As(err, &refusal) || errors.Is(err, clientapi.ErrBadResponse) {
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	if errors.Is(err, clientapi.ErrBadResponse) {
 		return err
 	}
 	return errDeskDropped
