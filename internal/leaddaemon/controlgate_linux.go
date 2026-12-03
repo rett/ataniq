@@ -279,7 +279,7 @@ type heldCard struct {
 	// lock is an unlock card's lock instance ([deskcontrol.State].LockGen):
 	// its approval lifts that lock and no later one.
 	lock uint64
-	// asked and expires are the clock's readings; their wall parts are shown.
+	// asked and expires retain the clock's readings from card creation.
 	asked, expires time.Time
 	state          string
 	decider        StartDecider
@@ -289,8 +289,9 @@ type heldCard struct {
 // ControlCards is the gate-side control-card service. Make one with
 // [NewControlCards]. It is safe for concurrent use.
 type ControlCards struct {
-	cfg   ControlCardsConfig
-	coder *controlcard.Coder
+	cfg       ControlCardsConfig
+	coder     *controlcard.Coder
+	replyTime func() (elapsed, wall time.Time)
 
 	mu      sync.Mutex
 	cards   map[string]*heldCard
@@ -331,7 +332,7 @@ func NewControlCards(cfg ControlCardsConfig) (*ControlCards, error) {
 	// once; the source is read by one of them at a time.
 	cfg.Rand = &lockedReader{r: cfg.Rand}
 	return &ControlCards{
-		cfg: cfg, coder: controlcard.NewCoder(cfg.Rand),
+		cfg: cfg, coder: controlcard.NewCoder(cfg.Rand), replyTime: replyClock(cfg.Now),
 		cards: map[string]*heldCard{}, tombs: map[deskcontrol.RequestID]bool{}, peers: map[string]int{},
 	}, nil
 }
@@ -1009,9 +1010,10 @@ func (s *ControlCards) state() (ownerwire.SeatControlState, error) {
 		}
 	}
 	sort.Slice(waiting, func(i, j int) bool { return waiting[i].order < waiting[j].order })
+	elapsed, wallNow := s.replyTime()
 	for _, h := range waiting[:min(len(waiting), ownerwire.MaxControlPending)] {
 		out.Pending = append(out.Pending, ownerwire.ControlPending{ID: h.card.ID, Kind: h.card.Kind, Principal: h.principal.ClientID,
-			Asked: record.FormatTime(h.asked), ExpiresAt: record.FormatTime(h.expires)})
+			Asked: record.FormatTime(h.asked), ExpiresAt: h.replyExpiry(elapsed, wallNow)})
 	}
 	s.mu.Unlock()
 	s.emit(evs)
@@ -1027,7 +1029,7 @@ func (s *ControlCards) show(id string) (ownerwire.SeatControlShown, error) {
 	h, ok := s.cards[id]
 	var out ownerwire.SeatControlShown
 	if ok {
-		out = ownerwire.SeatControlShown{Card: slices.Clone(h.raw), SHA256: h.digest, ExpiresAt: record.FormatTime(h.expires), State: h.state}
+		out = ownerwire.SeatControlShown{Card: slices.Clone(h.raw), SHA256: h.digest, ExpiresAt: h.replyExpiry(s.replyTime()), State: h.state}
 	}
 	s.mu.Unlock()
 	s.emit(evs)
@@ -1035,6 +1037,13 @@ func (s *ControlCards) show(id string) (ownerwire.SeatControlShown, error) {
 		return ownerwire.SeatControlShown{}, cgRefusal(record.CodeApprovalVoid, "no control card has this id")
 	}
 	return out, nil
+}
+
+func (h *heldCard) replyExpiry(elapsed, wall time.Time) string {
+	if h.state == cgPending && h.card.Kind == controlcard.KindStart {
+		return record.FormatTime(pendingExpiry(h.expires, elapsed, wall))
+	}
+	return record.FormatTime(h.expires)
 }
 
 // readNotices is the verb notices: the notices after the one named, and how

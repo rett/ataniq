@@ -11,18 +11,30 @@ import (
 type bindDeadlineKey struct{}
 
 type bindDeadline struct {
-	at  time.Time
-	now func() time.Time
+	receipt, grantWall, grantElapsed time.Time
+	now                              func() time.Time
 }
 
 // WithBindDeadline bounds the writing of a bind frame on the command clock.
 // Reading a reply and looking up a possibly delivered bind use the parent
 // context. A nil clock uses time.Now.
 func WithBindDeadline(ctx context.Context, at time.Time, now func() time.Time) context.Context {
+	return WithBindDeadlines(ctx, now, at, at, at)
+}
+
+// WithBindDeadlines limits an unsent bind by the receipt deadline and both
+// grant deadlines. The serialized grant deadline uses wall time. The other
+// deadlines retain their elapsed readings. All three use one clock sample.
+func WithBindDeadlines(ctx context.Context, now func() time.Time, receipt, grantWall, grantElapsed time.Time) context.Context {
 	if now == nil {
 		now = time.Now
 	}
-	return context.WithValue(ctx, bindDeadlineKey{}, bindDeadline{at, now})
+	return context.WithValue(ctx, bindDeadlineKey{}, bindDeadline{receipt, grantWall, grantElapsed, now})
+}
+
+func (d bindDeadline) remaining() time.Duration {
+	now := d.now()
+	return min(d.receipt.Sub(now), d.grantWall.Sub(now), d.grantElapsed.Sub(now))
 }
 
 // One Bind owns this state across all its connections and retry waits.
@@ -32,7 +44,7 @@ type bindWrite struct {
 }
 
 func (w *bindWrite) expiredUnsent() bool {
-	return w != nil && !w.wrote && !w.now().Before(w.at)
+	return w != nil && !w.wrote && w.remaining() <= 0
 }
 
 type homeConn struct {
@@ -75,7 +87,7 @@ func (c *bindTransport) Write(frame []byte) (int, error) {
 	// Sample the socket clock first so converting the remaining command
 	// time to a socket deadline can only shorten the write window.
 	start := time.Now()
-	left := c.limit.at.Sub(c.limit.now())
+	left := c.limit.remaining()
 	if left <= 0 {
 		return 0, ErrBindDeadline
 	}

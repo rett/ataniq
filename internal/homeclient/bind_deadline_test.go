@@ -21,16 +21,18 @@ func TestBindWriteDeadline(t *testing.T) {
 		client, peer := net.Pipe()
 		defer client.Close()
 		defer peer.Close()
-		w := &bindWrite{bindDeadline: bindDeadline{time.Now().Add(25 * time.Millisecond), time.Now}}
+		grant := time.Now().Add(25 * time.Millisecond)
+		later := time.Now().Add(time.Minute)
+		w := &bindWrite{bindDeadline: bindDeadline{later, grant.Round(0), later, time.Now}}
 		c := bindTransport{Conn: client, limit: w}
 		if err := c.SetWriteDeadline(time.Now().Add(3 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		n, err := c.Write([]byte("frame"))
-		if err == nil || n != 0 || !w.expiredUnsent() || time.Now().Before(w.at) {
+		if err == nil || n != 0 || !w.expiredUnsent() || time.Now().Before(grant) {
 			t.Fatalf("blocked write returned %d, %v, wrote %t", n, err, w.wrote)
 		}
-		if !time.Now().Equal(w.at) {
+		if !time.Now().Equal(grant) {
 			t.Fatal("blocked write waited for the gate timeout")
 		}
 	})
@@ -56,12 +58,12 @@ func TestBindDeadlineReconciliation(t *testing.T) {
 			} else {
 				h.before = loseReply
 			}
-			ctx := WithBindDeadline(t.Context(), deadline, func() time.Time {
+			ctx := WithBindDeadlines(t.Context(), func() time.Time {
 				if expired.Load() {
 					return deadline
 				}
 				return deadline.Add(-time.Hour)
-			})
+			}, deadline.Add(time.Hour), deadline.Add(time.Hour), deadline)
 			req := bindReq("alpha", "deadline")
 			lookups := h.count("lookup")
 			v, err := c.Bind(ctx, req)

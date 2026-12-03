@@ -12,9 +12,10 @@ refuses a valid `run --managed CONFIG` with `managed-not-ready` before reading
 the configuration. The desk binary itself needs no build tag.
 
 On this branch you can browse the directory, request a control window and
-stop a recorded launch. The daemon cannot yet connect the output relay to
-the selected holder. Only the dev launch build raises a start card. Nothing
-starts without the seat's decision on that particular start.
+stop a recorded launch. The dev launch build can show read-only output from
+a holder this daemon has released. Only that build raises a seat start card.
+Until `dev-lifecycle-preflight` lands, an approved desk start stops at the
+lifecycle preflight before the home bind.
 
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
@@ -284,9 +285,9 @@ launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
 `v: 1`, `window_epoch`, the directory row's full `launch` ID and a
 fresh hexadecimal `nonce`. The reply names the seat card,
-its short code and expiry. The expiry reflects the card's remaining lifetime
-on the wall clock at reply time. One start card may wait per home. If it expires
-during the final directory check, the daemon refuses the request and the
+its short code and expiry. Both the desk and the seat show the pending card's
+remaining lifetime on the wall clock at reply time. One start card may wait per
+home. If it expires during the final directory check, the daemon refuses the request and the
 target remains eligible for a fresh request without a spacing delay.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,
@@ -295,9 +296,9 @@ that connection and target and is single use. It expires at the earlier of
 five elapsed minutes after approval and the recorded decision time plus five
 minutes. The daemon rechecks both limits during the start.
 The daemon checks the full card against the current plan before binding.
-A receipt still pending at 40 seconds reports `uncertain`. If the deadline
-passes before the daemon writes the bind to the home, the command settles
-as `not-done`, including when the final reconnect handshake fails after
+A receipt still pending at 40 seconds reports `uncertain`. If that deadline
+or either grant limit passes before the daemon writes the bind to the home,
+the command settles as `not-done`, including when the final reconnect handshake fails after
 the deadline. If the bind may have reached the home, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
@@ -326,8 +327,8 @@ unavailable step as pending.
 
 1. Log in with an enrolled hardware key from a fresh SSH connection.
    Check the `view tier` header and the selected directory row. Try `v`
-   on a recorded launch. The live-pane check remains pending until the
-   daemon can supply a holder.
+   on a recorded launch. Check the live pane if this daemon has released
+   the holder. Otherwise expect `View unavailable`.
 2. Press `w`. On the phone, compare the code with the desk's fixed code
    row, check the launch and operations, and approve. Verify that the
    desk header changes to `control window open` with an epoch.
@@ -338,7 +339,8 @@ unavailable step as pending.
    root's words. Deny the card and check that a start at the desk is refused.
    Once the request spacing allows, press `s` again, compare the new code
    and approve that card on the phone. At the desk press `s` and confirm with
-   `y`. Read the receipt. Live output stays pending as in item 1. To check ordinary stop
+   `y`. Expect a `not-done` receipt with reason `launch-refused` at the
+   lifecycle preflight, before a bind reaches the home. To check ordinary stop
    on an available running trial, open a window covering that launch,
    press `x`, check the launch and coordinator count, confirm with `y`
    and read the receipt.

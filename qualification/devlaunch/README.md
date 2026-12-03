@@ -289,8 +289,8 @@ prints, a number the accounts get, a key the witness has. From the line
 `ataniqd identity export` prints and the lines `ataniq-home pins` prints (each
 saved to a file) and an inputs file the lead writes, `prepare.sh` renders them
 into a new folder, and prints the bring-up steps in order, each with who types
-it and each command on its own line, up to the dev witness, where it stops
-until one exists. It takes every path, account and unit name from
+it and each command on its own line, up to the owner's witness enrollment.
+It takes every path, account and unit name from
 `deploy/ai-host/names/dev.names` of its own checkout, and its few other paths
 from `internal/hostlayout`'s dev table and the desk's `confPath`.
 
@@ -440,13 +440,12 @@ the root shell the owner gives it there (step 3 of the owner's one-time steps),
 each logged to the drafts, among them the phases of `install.sh` with the dev
 names file, as the install kit's own instruction line says.
 
-The steps stop at the dev witness's keys: `make devlaunch-build` builds the
-witness and the deploy kit installs it, but its keys, its slot and its
-certificate are the owner's, and every step after it needs them or the
-enrollment they give. So the kit prints the eleven steps below, then a `stop:` line (the steps stop at `witness` until a dev witness
-exists; the steps after it are listed in [After the dev
-witness](#after-the-dev-witness)), then the closing note. No step prints a word
-that starts a unit or a managed lead.
+`make devlaunch-build` builds the dev witness and the deploy kit installs it.
+The owner controls its keys, slot and certificate. The kit prints the eleven
+steps below through `witness`, then a `stop:` line and a closing note. The
+printed commands start no unit or managed lead. The remaining steps need the
+owner's enrollment and are listed in
+[After the dev witness](#after-the-dev-witness).
 
 | Step | Who | Text names |
 |---|---|---|
@@ -507,10 +506,9 @@ that reads them on the host.
 
 ### After the dev witness
 
-The steps below come after the dev witness, in this order, each with who types
-it and what it needs. The row `devlaunch-witness-build` prints them once a dev
-witness exists; none of them is printed today. They are prose here, not
-commands: that row writes the commands, with the same quoting.
+The steps below follow the owner's witness enrollment. They are listed in
+order with who types each step and what it needs. The kit ends its output
+at `witness`.
 
 1. `write-witness` (lead): the owner gives the lead the dev witness's public
    key and TLS pin; they go into the inputs file with the slot and its epoch,

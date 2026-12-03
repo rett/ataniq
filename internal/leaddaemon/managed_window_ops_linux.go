@@ -147,6 +147,13 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 	return s, nil
 }
 
+func replyClock(now func() time.Time) func() (elapsed, wall time.Time) {
+	return func() (time.Time, time.Time) {
+		t := now()
+		return t, t.Round(0)
+	}
+}
+
 func pendingExpiry(deadline, elapsedNow, wallNow time.Time) time.Time {
 	return wallNow.Add(deadline.Sub(elapsedNow))
 }

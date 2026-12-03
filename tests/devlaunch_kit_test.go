@@ -1929,8 +1929,8 @@ func devLaunchKitStopsAtTheDevWitness(t *testing.T) {
 				t.Errorf("%s: a line after the note: %s", what, l)
 			}
 		}
-		if !strings.Contains(lines[at+1], "witness") || !strings.Contains(lines[at+1], "After the dev witness") || !strings.Contains(lines[at+1], "devlaunch-witness-build") {
-			t.Errorf("%s: the stop line does not name the witness, the README section and the row: %s", what, lines[at+1])
+		if !strings.Contains(lines[at+1], "owner") || !strings.Contains(lines[at+1], "After the dev witness") || !strings.Contains(lines[at+1], "enrollment") {
+			t.Errorf("%s: the stop line does not name the owner's enrollment and the README section: %s", what, lines[at+1])
 		}
 		ot := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "step one-time (") })
 		if ot < 0 {
@@ -1942,7 +1942,7 @@ func devLaunchKitStopsAtTheDevWitness(t *testing.T) {
 				t.Errorf("%s: the one-time line does not say %q", what, w)
 			}
 		}
-		for _, w := range []string{"the dev witness's keys are the owner's", "No dev witness exists yet", "devlaunch-witness-build"} {
+		for _, w := range []string{"make devlaunch-build builds the dev witness", "the deploy kit installs it", "keys and slot are the owner's"} {
 			if !strings.Contains(lines[at], w) {
 				t.Errorf("%s: the witness line does not say %q", what, w)
 			}
@@ -2037,13 +2037,13 @@ func devLaunchKitReadmeLaterSteps(t *testing.T) {
 			t.Errorf("item %d, `%s`, does not say who types it: want (%s…", n+1, s[0], s[1])
 		}
 	}
-	for _, want := range []string{"sha256sum", "devlaunch-witness-build", "starts no lead", "the receipt", "the waiver", "owner",
+	for _, want := range []string{"sha256sum", "the owner's witness enrollment", "starts no lead", "the receipt", "the waiver", "owner",
 		"`activation check`", "`activation show`", "no deploy between", "slot-reclaim-ack", "prepared_sha256", "receipt_digest"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the later steps do not say: %s", want)
 		}
 	}
-	if !strings.Contains(flat, "none of them is printed today") {
+	if !strings.Contains(flat, "The kit ends its output at `witness`") {
 		t.Error("the later steps do not say that none is printed today")
 	}
 	// "Who runs what" and step 3 of the one-time steps give the lead its root shell.
