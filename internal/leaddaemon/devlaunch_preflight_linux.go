@@ -145,9 +145,14 @@ func (p *devPreflight) checkAccounts() preflightCode {
 	return ""
 }
 
+// devPasswdRule is the trust rule of the passwd file the daemon's and the
+// home's accounts are read from: the real host's, unless a test gives a
+// temporary root.
+var devPasswdRule = managedprovision.RootRule
+
 var devAccountID = func(group bool, name string) (uint32, error) {
 	if !group {
-		return devPasswdID(managedprovision.RootRule(), name)
+		return devPasswdID(devPasswdRule(), name)
 	}
 	g, err := user.LookupGroup(name)
 	if err != nil {

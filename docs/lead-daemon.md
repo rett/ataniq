@@ -47,7 +47,9 @@ instance and project, allow a phase 1 start and list the checks this build
 lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
 accounts must exist and the daemon must run as its own user. Each preflight
 reads the current user mappings from the host's root-owned `/etc/passwd`.
-An ambiguous, malformed or untrusted mapping refuses the start. It checks the
+Any malformed row, or two accounts sharing a name or a UID anywhere in the file,
+refuses the start, as does a file that is not root-owned or that group or others
+can write. It checks the
 host for production markers and requires the dev sunset to be in the future.
 The preflight starts nothing. A refusal ends the start `not-done` with
 `launch-refused` and a log line naming the check. Every other build's

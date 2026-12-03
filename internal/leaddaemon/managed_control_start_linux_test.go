@@ -20,6 +20,7 @@ import (
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
@@ -520,6 +521,14 @@ func init() {
 	})
 	cgCase("StartCloseAfterBindOutcomeWriteFails", func(t *testing.T) {
 		f := newStartFixture(t)
+		// A second desk holds the same target at its first-launch window.
+		other := f.x.r.owner()
+		other.ClientID = "desk:second"
+		openOpsPeer(t, f.x, other)
+		f.window(other)
+		if f.m.desk.State(other).Window == nil {
+			t.Fatal("second desk has no window before the start")
+		}
 		card := f.card()
 		f.approve(card)
 		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
@@ -540,6 +549,66 @@ func init() {
 		cmd, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "outcome-write")
 		if !r.OK || !ok || cmd.State != controljournal.StateUncertain || cmd.Reason != codeDriveLaunchUncertain {
 			t.Fatalf("unproven abandonment: receipt %s, journal %s %s", r.Result, cmd.State, cmd.Reason)
+		}
+		// The registry holds the signed launch even though its abandonment is
+		// unproven: the other desk's window held the target at the old launch.
+		f.m.startWorkers.Wait()
+		if st := f.m.desk.State(other); st.Window != nil {
+			t.Fatalf("second desk keeps window epoch %d after the registry bound a launch", st.Window.Epoch)
+		}
+	})
+	cgCase("LaunchCheckCatchUpClosesForeignWindow", func(t *testing.T) {
+		f := newStartFixture(t)
+		other := f.x.r.owner()
+		other.ClientID = "desk:second"
+		openOpsPeer(t, f.x, other)
+		f.window(other)
+		// The home signed a bind, and the reply and every immediate lookup were
+		// lost: the registry has no launch, so a later launch check records it.
+		f.x.r.reg = f.m.reg
+		line := f.x.r.record("alpha")
+		f.x.home.mu.Lock()
+		f.x.home.lines = append(f.x.home.lines, line)
+		f.x.home.mu.Unlock()
+		for _, p := range []clientapi.Principal{f.x.r.owner(), other} {
+			if f.m.desk.State(p).Window == nil {
+				t.Fatalf("%s has no window before the launch check", p.ClientID)
+			}
+		}
+		if err := f.m.home.LaunchCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 {
+			t.Fatalf("the launch check did not record the home's launch: %+v, %v", ls, err)
+		}
+		for _, p := range []clientapi.Principal{f.x.r.owner(), other} {
+			st := f.m.desk.State(p)
+			if st.Window != nil || st.LastClosed == nil || st.LastClosed.Reason != deskcontrol.CloseNoTargets {
+				t.Fatalf("%s: window %+v, closed %+v after the registry took a new launch", p.ClientID, st.Window, st.LastClosed)
+			}
+		}
+	})
+	cgCase("LateLaunchNoticeKeepsNewerWindow", func(t *testing.T) {
+		f := newStartFixture(t)
+		f.x.r.reg = f.m.reg
+		_, first := f.x.r.launch("alpha")
+		f.x.r.outcome("alpha", first, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonWindowClosed)
+		_, second := f.x.r.launch("alpha")
+		role := mrRole(t, "alpha")
+		// A window opened now holds the role's newest launch.
+		other := f.x.r.owner()
+		other.ClientID = "desk:second"
+		openOpsPeer(t, f.x, other)
+		f.window(other)
+		if st := f.m.desk.State(other); st.Window == nil || len(st.Window.Targets) != 1 ||
+			st.Window.Targets[0].Launch != deskLaunchOf(second.Epoch, second.ID) {
+			t.Fatalf("second desk's window: %+v", st.Window)
+		}
+		// The completion of the older start reports its own launch late.
+		f.m.launchChanged(role, wire.LaunchID{Epoch: first.Epoch, Intent: first.ID})
+		if f.m.desk.State(other).Window == nil {
+			t.Fatal("a late notice of an older launch revoked a window that holds the newer one")
 		}
 	})
 	cgCase("StartNeedsSeat", func(t *testing.T) {

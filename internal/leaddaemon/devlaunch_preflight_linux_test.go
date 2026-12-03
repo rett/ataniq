@@ -444,3 +444,52 @@ func TestDevPasswdMappingChanges(t *testing.T) {
 		t.Fatal("accepted a writable account database")
 	}
 }
+
+// The preflight reads the account database through devPasswdRule, not through
+// the process's cached user lookup: the real devAccountID runs here over a
+// temporary root whose passwd maps the daemon's account to another uid than
+// the daemon's. Only the group lookups, which the host's own database would
+// answer, are stubbed.
+func TestDevPreflightAccountsReadThePasswdRule(t *testing.T) {
+	rule := managedprovision.Rule{Root: t.TempDir(), Owner: uint32(os.Geteuid())}
+	dir := filepath.Join(rule.Root, "etc")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	layout := hostlayout.Current()
+	euid := uint32(os.Geteuid())
+	write := func(rows ...string) {
+		t.Helper()
+		var data string
+		for _, r := range rows {
+			data += r + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "passwd"), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(name string, uid uint32) string { return fmt.Sprintf("%s:x:%d:42::/:/bin/false", name, uid) }
+	oldRule := devPasswdRule
+	devPasswdRule = func() managedprovision.Rule { return rule }
+	t.Cleanup(func() { devPasswdRule = oldRule })
+	real := devAccountID
+	setPreflightLookup(t, func(group bool, name string) (uint32, error) {
+		if group {
+			return euid, nil
+		}
+		return real(group, name)
+	})
+	p := &devPreflight{euid: os.Geteuid}
+	write(row(layout.DaemonUser, euid+1), row(layout.HomeUser, euid+2))
+	if got := p.checkAccounts(); got != preflightDaemon {
+		t.Fatalf("a daemon account mapped to another uid: %q, want %q", got, preflightDaemon)
+	}
+	write(row(layout.DaemonUser, euid), row(layout.HomeUser, euid+2))
+	if got := p.checkAccounts(); got != "" {
+		t.Fatalf("a consistent passwd file: %q", got)
+	}
+	write(row(layout.HomeUser, euid+2))
+	if got := p.checkAccounts(); got != preflightMissing {
+		t.Fatalf("a passwd file without the daemon account: %q, want %q", got, preflightMissing)
+	}
+}

@@ -69,6 +69,8 @@ type fakeHome struct {
 	nonces     []string
 	binds      []homegate.BindLaunchBody
 	bindCalls  map[string]int
+	// idLookups counts the lookups by request id.
+	idLookups map[string]int
 }
 
 func newFakeHome(t *testing.T, clock *fakeClock) *fakeHome {
@@ -89,7 +91,7 @@ func newFakeHome(t *testing.T, clock *fakeClock) *fakeHome {
 		t.Fatal(err)
 	}
 	return &fakeHome{t: t, clock: clock, at: at, log: log, sess: 1, bootID: tBoot,
-		activation: homegate.Activation{Present: true, Digest: hex64("44556677")}, bindCalls: map[string]int{}}
+		activation: homegate.Activation{Present: true, Digest: hex64("44556677")}, bindCalls: map[string]int{}, idLookups: map[string]int{}}
 }
 
 func (h *fakeHome) currentSession() WitnessSession {
@@ -133,6 +135,13 @@ func (h *fakeHome) bodies() []homegate.BindLaunchBody {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]homegate.BindLaunchBody(nil), h.binds...)
+}
+
+// lookups is how many times the home was asked for the request id.
+func (h *fakeHome) lookups(requestID string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.idLookups[requestID]
 }
 
 // sends is how many times the home received the request id.
@@ -298,6 +307,9 @@ func (h *fakeHome) LookupLaunch(ctx context.Context, s homegate.Session, req hom
 	h.note("lookup")
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if req.RequestID != "" {
+		h.idLookups[req.RequestID]++
+	}
 	if h.failLookup != nil {
 		return homegate.LookupLaunchBody{}, h.failLookup
 	}

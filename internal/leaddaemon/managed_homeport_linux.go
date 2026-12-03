@@ -27,6 +27,10 @@ import (
 type managedRegistry struct {
 	reg *leadregistry.Registry
 	hdr homeclient.RegistryHeader
+	// launched, when set, is told the role of every launch-begin this port
+	// wrote: the home client's catch-up and its expired bind record launches
+	// that no start of this daemon reports.
+	launched func(leadrole.Role)
 }
 
 var _ homeclient.Registry = (*managedRegistry)(nil)
@@ -80,8 +84,13 @@ func (m *managedRegistry) BeginLaunchBound(line []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = m.reg.BeginLaunchBound(role, line)
-	return err
+	if _, err = m.reg.BeginLaunchBound(role, line); err != nil {
+		return err
+	}
+	if m.launched != nil {
+		m.launched(role)
+	}
+	return nil
 }
 
 // RecordOutcome writes the outcome of a launch with its reason; one taken

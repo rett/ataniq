@@ -162,7 +162,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   desk locked; unlock on the seat"
 	case s.waiting != "":
 		header += "   " + s.waiting
-	case s.row().Target == "" && s.status.Epoch != 0:
+	case s.row().Target == "":
+		// Without a row nothing can be queried: no window state and no card
+		// can be shown, whether or not an epoch is remembered. The request ID
+		// stays for the connection-wide close.
 		header += "   window status unavailable"
 	case s.selection().Epoch != 0:
 		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", s.selection().Epoch)
@@ -197,9 +200,12 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: rows - 6, Cols: cols}, grid)
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
-	cardLine := desk.CardLine(s.card.Code, s.card.Expires, now)
-	if len(cardLine) > cols {
-		cardLine = "Seat card code: " + s.card.Code
+	cardLine := ""
+	if s.row().Target != "" {
+		cardLine = desk.CardLine(s.card.Code, s.card.Expires, now)
+		if len(cardLine) > cols {
+			cardLine = "Seat card code: " + s.card.Code
+		}
 	}
 	out = bar(out, 3, cols, cardLine)
 	if info == "" && s.offered(clientapi.OpBrakeStop) && s.selection().Count < 0 {

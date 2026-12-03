@@ -282,6 +282,8 @@ type managedDaemon struct {
 	admin    *Admin
 	adminL   net.Listener
 	gateStop func()
+	// launchNotes orders the desk's launch notices (launchChanged).
+	launchNotes sync.Mutex
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -602,7 +604,10 @@ func (m *managedDaemon) openRegistry(ctx context.Context, boot string) error {
 	m.reg = reg
 	m.notices = &managedNotices{logf: m.logf, now: m.Clock.Now}
 	hc := m.cfg.Home
-	hc.Registry = newManagedRegistry(reg, m.cfg.Instance.Binding, pins)
+	port := newManagedRegistry(reg, m.cfg.Instance.Binding, pins)
+	// A launch the home client records at a launch check reaches the desks too.
+	port.launched = m.registryLaunched
+	hc.Registry = port
 	hc.Notices = m.notices
 	hc.BootID = boot
 	m.late = &lateConsumed{}
@@ -859,14 +864,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
-		m.starter.drive = func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {
-			res := d.Drive(ctx, g, rechecks)
-			if m.desk != nil && res.Launch.Validate() == nil {
-				m.desk.LaunchChanged(g.Target, deskLaunchOf(res.Launch.Epoch, res.Launch.Intent))
-			}
-			m.logf("%s", formatResult(g, res))
-			return nil
-		}
+		m.starter.drive = m.starterDrive(d.Drive)
 		planner.plan = m.preflightFirst(planner.plan)
 	}
 	defer func() {
@@ -1263,6 +1261,19 @@ func rowLaunch(r clientapi.DirectoryRow) deskcontrol.LaunchID {
 		return ""
 	}
 	return deskLaunchOf(r.Launch.Epoch, r.Launch.Intent)
+}
+
+// starterDrive is the starter's drive over the managed drive's: the drive,
+// then the notice of the launch the registry bound to every desk's window, so
+// a root or seat start closes the windows that held the target at the launch
+// before it.
+func (m *managedDaemon) starterDrive(drive func(context.Context, StartGrant, StartRechecks) DriveResult) func(context.Context, StartGrant, StartRechecks) error {
+	return func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {
+		res := drive(ctx, g, rechecks)
+		m.grantLaunchChanged(g, res.Launch)
+		m.logf("%s", formatResult(g, res))
+		return nil
+	}
 }
 
 // managedDeskDirectory is the desk's [deskcontrol.Directory]: the target's

@@ -5,7 +5,8 @@ shell and forced command. Its provisional managed view lists the leads visible
 to the authenticated desk and shows which controls the daemon can serve. The fixed header shows the
 connection's tier and control window. The seat comparison code and action
 confirmations have reserved rows outside the lead pane.
-If the selected row disappears, the header shows `window status unavailable`
+If the selected row disappears, also while a window request waits for the seat,
+the header shows `window status unavailable`, the comparison code is not shown,
 and the desk can still close its window through the directory.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
@@ -158,8 +159,11 @@ the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. The seat card shows
 “no launch yet”. The window can start that lead once with the start's own
 seat card. That start rebinds the target to the recorded launch so the window
-can stop it. A verified launch from another desk drops that target from the
-window. If it was the last target, window status shows the window closed. The seat
+can stop it. A launch the registry records for that target drops it from every
+other window, whether another desk's start bound it (also when that start could
+not prove its outcome) or the home's launch check recorded it. A late notice of
+an older launch never drops a target that a window holds at a newer one. If it
+was the last target, window status shows the window closed. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
