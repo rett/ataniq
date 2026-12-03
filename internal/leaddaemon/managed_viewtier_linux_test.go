@@ -58,7 +58,14 @@ func testViewTierSnapshotFields(t *testing.T) {
 	if err := json.Unmarshal(b, &zero); err != nil || !slices.Equal(sortedKeys(zero), want) {
 		t.Fatalf("clientapi.DirectoryRow has the members %v; the view tier's set is pinned at %v", sortedKeys(zero), want)
 	}
+	// These launched rows have no managed coordinators. The registry
+	// proves zero and supplies no provider dialog evidence.
+	want = append(want, "coordinator_count")
+	sort.Strings(want)
 	for _, r := range result.Rows {
+		if string(r["coordinator_count"]) != "0" {
+			t.Fatalf("coordinator count = %s", r["coordinator_count"])
+		}
 		if got := sortedKeys(r); !slices.Equal(got, want) {
 			t.Fatalf("a row has the members %v, want %v", got, want)
 		}

@@ -447,10 +447,13 @@ func TestManagedStartup(t *testing.T) {
 			t.Fatal("the desk offers nothing")
 		}
 		for target, ops := range caps {
-			for _, op := range ops {
-				if op != clientapi.OpDirectoryList && op != viewwire.OpViewOpen && op != clientapi.OpBrakeStop {
-					t.Fatalf("the desk offers %s on %s", op, target)
-				}
+			want := []string{clientapi.OpDirectoryList, clientapi.OpWindowClose, clientapi.OpDeskLock}
+			if strings.HasPrefix(target, viewOpenTargetPrefix) {
+				want = []string{viewwire.OpViewOpen, clientapi.OpWindowClose, clientapi.OpDeskLock,
+					clientapi.OpWindowStatus, clientapi.OpWindowRequest, clientapi.OpBrakeStop}
+			}
+			if !slices.Equal(ops, want) {
+				t.Fatalf("operations on %s = %v, want %v", target, ops, want)
 			}
 		}
 		if m.admin == nil || x.admin == nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -294,7 +295,7 @@ func TestCF02(t *testing.T) {
 		slices.Reverse(f.entries)
 		slices.Reverse(f.snap.Rows)
 		after := s.list(t)
-		if len(before) != 2 || !slices.EqualFunc(before, after, dv2SameRow) {
+		if len(before) != 2 || !reflect.DeepEqual(before, after) {
 			t.Fatalf("reorder: %+v => %+v", before, after)
 		}
 	})
@@ -443,13 +444,4 @@ func TestCF02(t *testing.T) {
 			t.Fatalf("fresh directory.list = %+v", rows)
 		}
 	})
-}
-
-// dv2SameRow compares two rows, the launch by value.
-func dv2SameRow(a, b clientapi.DirectoryRow) bool {
-	if (a.Launch == nil) != (b.Launch == nil) || (a.Launch != nil && *a.Launch != *b.Launch) {
-		return false
-	}
-	a.Launch, b.Launch = nil, nil
-	return a == b
 }

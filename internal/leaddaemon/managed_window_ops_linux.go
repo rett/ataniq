@@ -1,0 +1,156 @@
+package leaddaemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
+)
+
+// Only the authenticated parent stream receives these capabilities. The
+// mutating desk methods check the connection again under the control mutex.
+func (h *deskOperations) windowOperation(ctx context.Context, target, op string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
+	p, pok := clientapi.PrincipalFromContext(ctx)
+	conn, cok := clientapi.ConnFromContext(ctx)
+	if !pok || !cok {
+		return nil, controlForbidden
+	}
+	switch op {
+	case clientapi.OpWindowRequest:
+		return h.requestWindow(p, conn, target, raw)
+	case clientapi.OpWindowStatus:
+		launch, ok := clientapi.DecodeWindowStatusParams(raw)
+		if !ok {
+			return nil, controlForbidden
+		}
+		return h.windowStatus(p, conn, target, launch)
+	}
+	if !clientapi.EmptyWindowParams(raw) {
+		return nil, controlForbidden
+	}
+	closeDesk := h.m.desk.CloseFromConsole
+	if op == clientapi.OpDeskLock {
+		closeDesk = h.m.desk.LockFromConsole
+	}
+	if err := closeDesk(p, conn); err != nil {
+		return nil, controlForbidden
+	}
+	return struct{}{}, nil
+}
+
+func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.ConnID, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
+	params, ok := clientapi.DecodeWindowRequest(raw)
+	if !ok || !slices.ContainsFunc(params.Targets, func(ref clientapi.WindowTarget) bool { return ref.Target == target }) {
+		return nil, controlForbidden
+	}
+	req := deskcontrol.WindowRequest{Nonce: params.Nonce}
+	for _, ref := range params.Targets {
+		// The current seat window card requires a recorded launch for every target.
+		if ref.Launch == "" {
+			return nil, controlForbidden
+		}
+		req.Targets = append(req.Targets, deskcontrol.TargetRef{Target: deskcontrol.Target(ref.Target), Launch: deskcontrol.LaunchID(strings.TrimPrefix(ref.Launch, "launch/"))})
+	}
+	for _, op := range params.Ops {
+		req.Ops = append(req.Ops, deskcontrol.Op(op))
+	}
+	cards := h.m.cards.Load()
+	if cards == nil || !cards.Reachable() {
+		return startFailure("seat-unreachable", "decisions need the seat")
+	}
+	info, err := h.m.desk.Request(p, conn, req)
+	if err != nil {
+		return nil, controlForbidden
+	}
+	// Request returned after its journal sink. An unrecorded request must
+	// never acquire a seat card.
+	if h.m.journalFailed.Load() {
+		h.m.desk.WithdrawUnraised(p, conn, info.ID)
+		return nil, controlForbidden
+	}
+	card, err := cards.RaiseRequest(info)
+	if err != nil {
+		h.m.desk.WithdrawUnraised(p, conn, info.ID)
+		if errors.Is(err, ErrSeatUnreachable) {
+			return startFailure("seat-unreachable", "decisions need the seat")
+		}
+		return nil, controlForbidden
+	}
+	return struct {
+		RequestID deskcontrol.RequestID `json:"request_id"`
+		Code      string                `json:"short_code"`
+		Expires   time.Time             `json:"expires_at"`
+	}{info.ID, card.Code, card.ExpiresAt}, nil
+}
+
+func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.ConnID, target, launch string) (any, *clientapi.ErrorBody) {
+	rows := h.m.rowsOf(p)
+	i := slices.IndexFunc(rows, func(r clientapi.DirectoryRow) bool { return r.Target == target })
+	if i < 0 {
+		return nil, controlForbidden
+	}
+	row := rows[i]
+	if (row.Launch == nil && launch != "") || (row.Launch != nil && row.Launch.ID() != launch) {
+		return nil, controlForbidden
+	}
+	st := h.m.desk.State(p)
+	if !st.HasConn || st.Conn != conn {
+		return nil, controlForbidden
+	}
+	s := clientapi.DeskWindowStatus{Version: 1, Target: target, Launch: launch, Locked: st.Locked, Coordinators: row.Coordinators, DialogWaiting: row.DialogWaiting}
+	if w := st.Window; w != nil {
+		if w.Conn != conn || w.Request == "" {
+			return nil, controlForbidden
+		}
+		s.Epoch, s.OpenedRequest = w.Epoch, string(w.Request)
+		s.ExpiresAt = &w.IdleDeadline
+		if w.AbsoluteDeadline.Before(w.IdleDeadline) {
+			s.ExpiresAt = &w.AbsoluteDeadline
+		}
+	}
+	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: rowLaunch(row)}
+	if req := st.Pending; req != nil && req.Conn == conn && slices.Contains(req.Targets, ref) {
+		s.PendingID, s.ShortCode, s.PendingExpiresAt = string(req.ID), req.Code, &req.ExpiresAt
+	} else if cards := h.m.cards.Load(); cards != nil && s.Epoch != 0 {
+		if c, ok := cards.pendingStart(p, conn, s.Epoch, row); ok {
+			s.PendingID, s.ShortCode, s.PendingExpiresAt = c.ID, c.Code, &c.ExpiresAt
+		}
+	}
+	return s, nil
+}
+
+// pendingStart projects only a still-waiting start card for this desk,
+// connection, window and exact directory row.
+func (s *ControlCards) pendingStart(p clientapi.Principal, conn clientapi.ConnID, epoch uint64, row clientapi.DirectoryRow) (CardRef, bool) {
+	hash := deskcontrol.HashConn(conn)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range s.cards {
+		c := h.card
+		if c.Kind != controlcard.KindStart || h.principal != p || h.epoch != epoch || c.Desk.Conn == nil || c.Desk.Conn.Hash != hash ||
+			h.state != cgPending || !s.cfg.Now().Before(h.expires) {
+			continue
+		}
+		a := c.Start
+		if a.Key.Home != row.Authority || a.Key.Project != row.ProjectID || a.Role != row.LeadRole ||
+			a.Head.Generation != strconv.FormatUint(row.Generation, 10) || a.Head.BindingID != row.BindingID {
+			continue
+		}
+		if prior := a.Supersedes; prior != nil {
+			if row.Launch == nil || prior.RoleEpoch != strconv.FormatUint(row.Launch.Epoch, 10) || prior.Intent != row.Launch.Intent {
+				continue
+			}
+		} else if row.Launch != nil {
+			continue
+		}
+		return CardRef{ID: c.ID, Code: c.Code, ExpiresAt: h.expires}, true
+	}
+	return CardRef{}, false
+}

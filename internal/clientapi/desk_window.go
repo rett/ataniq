@@ -16,13 +16,18 @@ const (
 // can never default to zero. Neither directory labels nor terminal output
 // supply any of these fields.
 type DeskWindowStatus struct {
-	Target        string
-	Launch        string
-	Epoch         uint64
-	OpenedRequest string
-	PendingID     string
-	Coordinators  *int
-	DialogWaiting bool
+	Version          int        `json:"v"`
+	Target           string     `json:"target"`
+	Launch           string     `json:"launch"`
+	Epoch            uint64     `json:"window_epoch"`
+	OpenedRequest    string     `json:"window_request_id"`
+	PendingID        string     `json:"pending_id"`
+	ShortCode        string     `json:"short_code,omitempty"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	PendingExpiresAt *time.Time `json:"pending_expires_at,omitempty"`
+	Locked           bool       `json:"locked,omitempty"`
+	Coordinators     *int       `json:"coordinator_count,omitempty"`
+	DialogWaiting    *bool      `json:"dialog_waiting,omitempty"`
 }
 
 // DecodeDeskWindowStatus requires the identity the caller actually selected.
@@ -32,28 +37,28 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 	if json.Unmarshal(raw, &fields) != nil {
 		return DeskWindowStatus{}, ErrBadResponse
 	}
-	names := []string{"v", "target", "launch", "window_epoch", "window_request_id", "pending_id", "dialog_waiting"}
-	if _, ok := fields["coordinator_count"]; ok {
-		names = append(names, "coordinator_count")
+	names := []string{"v", "target", "launch", "window_epoch", "window_request_id", "pending_id"}
+	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "locked"} {
+		if _, ok := fields[name]; ok {
+			names = append(names, name)
+		}
 	}
 	fields, ok := strictObject(raw, names...)
 	var s DeskWindowStatus
-	if !ok || !strictVersion(fields["v"]) || json.Unmarshal(fields["target"], &s.Target) != nil || s.Target != target ||
-		json.Unmarshal(fields["launch"], &s.Launch) != nil || s.Launch != launch ||
-		json.Unmarshal(fields["window_epoch"], &s.Epoch) != nil ||
-		json.Unmarshal(fields["window_request_id"], &s.OpenedRequest) != nil ||
-		json.Unmarshal(fields["pending_id"], &s.PendingID) != nil || json.Unmarshal(fields["dialog_waiting"], &s.DialogWaiting) != nil ||
-		(s.Epoch == 0) != (s.OpenedRequest == "") || (s.OpenedRequest != "" && !controlHex(s.OpenedRequest, 32, 32)) {
+	if !ok || !strictVersion(fields["v"]) || json.Unmarshal(raw, &s) != nil || s.Target != target || s.Launch != launch ||
+		(s.Epoch == 0) != (s.OpenedRequest == "") || (s.OpenedRequest != "" && !controlHex(s.OpenedRequest, 32, 32)) ||
+		(s.ExpiresAt != nil && (s.Epoch == 0 || s.ExpiresAt.IsZero())) ||
+		(s.PendingID != "" && !controlHex(strings.TrimPrefix(s.PendingID, "cc-"), 32, 32)) ||
+		(s.ShortCode != "" && (s.PendingID == "" || !validDeskCode(s.ShortCode))) ||
+		(s.PendingExpiresAt != nil && (s.PendingID == "" || s.PendingExpiresAt.IsZero())) ||
+		(s.Locked && (s.Epoch != 0 || s.PendingID != "")) || (s.Coordinators != nil && *s.Coordinators < 0) {
 		return DeskWindowStatus{}, ErrBadResponse
 	}
-	if count, present := fields["coordinator_count"]; present {
-		var n int
-		if json.Unmarshal(count, &n) != nil || n < 0 {
-			return DeskWindowStatus{}, ErrBadResponse
-		}
-		s.Coordinators = &n
-	}
 	return s, nil
+}
+
+func validDeskCode(s string) bool {
+	return len(s) == 7 && s[3] == '-' && strings.Trim(s[:3]+s[4:], "0123456789ABCDEFGHJKMNPQRSTVWXYZ") == ""
 }
 
 // DeskCard is the comparison code for one request on this connection.
@@ -72,13 +77,12 @@ func DecodeDeskCard(op string, raw json.RawMessage) (DeskCard, error) {
 	fields, ok := strictObject(raw, name, "short_code", "expires_at")
 	id, _ := strictString(fields[name])
 	code, _ := strictString(fields["short_code"])
-	digits := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	idOK := controlHex(id, 32, 32)
 	if op == OpStartRequest {
 		idOK = strings.HasPrefix(id, "cc-") && controlHex(strings.TrimPrefix(id, "cc-"), 32, 32)
 	}
 	var expires time.Time
-	if !ok || !idOK || len(code) != 7 || code[3] != '-' || strings.Trim(code[:3]+code[4:], digits) != "" ||
+	if !ok || !idOK || !validDeskCode(code) ||
 		json.Unmarshal(fields["expires_at"], &expires) != nil || expires.IsZero() {
 		return DeskCard{}, ErrBadResponse
 	}

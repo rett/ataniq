@@ -83,6 +83,8 @@ type DirectoryRow struct {
 	Stale                 bool             `json:"stale"`
 	StaleReason           string           `json:"stale_reason"`
 	DisplayName           string           `json:"display_name"`
+	Coordinators          *int             `json:"coordinator_count,omitempty"`
+	DialogWaiting         *bool            `json:"dialog_waiting,omitempty"`
 	ConversationID        string           `json:"conversation_id"`
 	ConversationAvailable bool             `json:"conversation_available"`
 }

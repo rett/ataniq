@@ -26,7 +26,8 @@ var (
 	// managedDaemonSocketOps: hello and status, nothing else.
 	managedDaemonSocketOps = []string{"hello", "status"}
 	// The view-tier operations on an unlocked control connection.
-	managedDeskOps = []string{clientapi.OpDirectoryList, viewwire.OpViewOpen, clientapi.OpBrakeStop}
+	managedDeskOps = []string{clientapi.OpDirectoryList, viewwire.OpViewOpen, clientapi.OpBrakeStop,
+		clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowClose, clientapi.OpDeskLock}
 	// managedAdminOps: the admin service of the release build.
 	managedAdminOps = []string{"break-glass.list", "break-glass.open", "pair.code", "pair.status", "pair.confirm",
 		"pair.reject", "desk.unlock", "desk.brake-off"}
