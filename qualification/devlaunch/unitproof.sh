@@ -1687,6 +1687,12 @@ st() {
 }
 
 selftest_judgments() {
+  # Results ancestors, as reported by stat without following links.
+  st results-parent-ok 0 "$(trusted_results_dir '0 drwxr-xr-x'; echo $?)"
+  st results-parent-other-owner-refused 1 "$(trusted_results_dir '991 drwxr-xr-x'; echo $?)"
+  st results-parent-group-write-refused 1 "$(trusted_results_dir '0 drwxrwxr-x'; echo $?)"
+  st results-parent-other-write-refused 1 "$(trusted_results_dir '0 drwxr-xrwx'; echo $?)"
+  st results-parent-link-refused 1 "$(trusted_results_dir '0 lrwxr-xr-x'; echo $?)"
   # The tally.
   _p='aa bb cc'
   st tally-all-pass 'unitproof: ok, 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass cc:pass')"
@@ -2036,6 +2042,26 @@ check_units() {
   esac
 }
 
+# trusted_results_dir "UID MODE": a directory owned by root, with neither
+# the group nor the other write bit. %A includes the file type.
+trusted_results_dir() {
+  case $1 in '0 d'????-??-?) return 0 ;; *) return 1 ;; esac
+}
+
+# Check from / down to the parent of the clean absolute results path. Only
+# preflight allows missing components, which mkdir -p will create.
+results_parents_safe() {
+  _dir=/ _rest=${1#/}
+  while :; do
+    if [ "$2" = preflight ] && [ ! -e "$_dir" ] && [ ! -L "$_dir" ]; then return 0; fi
+    _meta=$(stat -c '%u %A' -- "$_dir") && trusted_results_dir "$_meta" || return 1
+    case $_rest in
+      */*) _dir=${_dir%/}/${_rest%%/*}; _rest=${_rest#*/} ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
 # preflight_plan: what --run refuses, in its order, for --dry.
 preflight_plan() {
   say "step preflight: refuse, before any unit or file is made, unless:" \
@@ -2046,7 +2072,7 @@ preflight_plan() {
     "    no production marker is found (the list of CheckHost) and $L_CONFIG exists" \
     "    the two accounts are judged: they exist, are not root or the invoking user, differ by name, uid and primary group, and the holder is not in the workload's group" \
     "    $(cmdline systemctl list-units --all --plain --no-legend "$K_PREFIX-*") and $(cmdline systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*") answer and list no unit (else refused: manager, when either call fails; refused: busy; refused: managed-units-loaded)" \
-    "    the results folder does not exist yet"
+    "    the results folder does not exist yet and every existing ancestor is a directory owned by root with no group or other write bit (links are refused)"
 }
 
 # prepare_run: the run folder and the results folder.
@@ -2059,7 +2085,7 @@ prepare_run() {
       "    write: RUN/units (empty): the names this run starts, one per line" \
       "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
       "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
-      "    run: mkdir -p -- PARENT-OF-RESULTS; mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
+      "    run: mkdir -p -- PARENT-OF-RESULTS, recheck every ancestor, then mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
     return 0
   fi
   RUN=$(mktemp -d /run/ataniq-unitproof.XXXXXX) || refuse run-folder "cannot make the run folder"
@@ -2073,7 +2099,9 @@ prepare_run() {
   # a failure or a signal before that point, writes nothing into a folder this
   # run did not make (one another account made after the preflight looked).
   _rp=${RESULTS_WANT%/*}
-  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS_WANT" && [ ! -L "$RESULTS_WANT" ] || failed "cannot make a new results folder"
+  [ -z "$_rp" ] || mkdir -p -- "$_rp" || failed "cannot make the results parent"
+  results_parents_safe "$RESULTS_WANT" created || failed "unsafe results parent: ${_rp:-/}"
+  mkdir -m 0700 -- "$RESULTS_WANT" && [ ! -L "$RESULTS_WANT" ] || failed "cannot make a new results folder"
   RESULTS=$RESULTS_WANT
   LOG=$RESULTS/commands.log
 }
@@ -2181,6 +2209,7 @@ do_run() {
   check_host
   check_accounts
   check_units
+  results_parents_safe "$RESULTS_WANT" preflight || refuse results-parent "$RESULTS_WANT"
   [ ! -e "$RESULTS_WANT" ] && [ ! -L "$RESULTS_WANT" ] || refuse results-exists "$RESULTS_WANT"
   NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   prepare_run

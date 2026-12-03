@@ -1,5 +1,4 @@
-- The dev launch build of `ataniq-holder` (scratch machine only, never a
-  release build) now writes `"dev_launch":true` and `"waiver_digest"`, the
-  digest of the dev waiver its launch runs under, into its state file
-  `holder.json` and into every line of its event log `events.jsonl`. Every
-  other build writes neither member, and its file and lines are unchanged.
+- Only the managed holder in the dev launch build of `ataniq-holder`
+  (scratch machine only) now writes `"dev_launch":true` and `"waiver_digest"`
+  to `holder.json` and every line of `events.jsonl`. The digest identifies
+  the dev waiver for that launch.
