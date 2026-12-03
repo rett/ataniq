@@ -280,7 +280,6 @@ type managedDaemon struct {
 	admin    *Admin
 	adminL   net.Listener
 	gateStop func()
-	relay    *ViewRelay
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -831,7 +830,6 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	if err != nil {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
-	m.relay = relay
 	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
@@ -1026,15 +1024,9 @@ func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
 }
 
 // endConn is the desk's EndConn: a lock ends every connection of the
-// principal, its control connection and its view streams (N4 2.3). A view
-// stream's relay is ended; any other connection is ended through the desk
-// listener, which ends a control connection's view streams with it. The
-// desk's OnClose then finds nothing to do: the lock already took the
-// connection off the principal's record.
+// principal (N4 2.3). The listener lets each view relay send its end line
+// before the desk ends the control connection.
 func (m *managedDaemon) endConn(p deskcontrol.Principal, id deskcontrol.ConnID) {
-	if m.relay != nil && m.relay.End(id) {
-		return
-	}
 	if m.deskSrv == nil {
 		return
 	}

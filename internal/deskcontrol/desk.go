@@ -264,14 +264,6 @@ func (d *Desk) hold(p Principal, epoch uint64, t Target, why HoldReason) {
 	d.post(func() { s.Hold(p, epoch, t, why) })
 }
 
-// endConns queues the end of connections.
-func (d *Desk) endConns(p Principal, ids []ConnID) {
-	end := d.endConn
-	for _, id := range ids {
-		d.post(func() { end(p, id) })
-	}
-}
-
 // state returns the record of p, made when absent.
 func (d *Desk) state(p Principal) *principal {
 	ps := d.pr[p]

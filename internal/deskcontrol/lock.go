@@ -1,6 +1,7 @@
 package deskcontrol
 
 import (
+	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
@@ -50,14 +51,8 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 	d.expire(ps)
 	d.closeWindow(ps, CloseLock)
 	d.withdraw(ps, string(CloseLock))
-	var ids []ConnID
-	if c := ps.conn; c != nil {
-		ids = append(ids, c.id)
-		for v := range c.views {
-			ids = append(ids, v)
-		}
-		ps.conn = nil
-	}
+	c := ps.conn
+	ps.conn = nil
 	if !ps.locked {
 		// The first lock says what locked the desk; a later lock, from the
 		// desk itself on a new connection or from the seat again, does not
@@ -70,7 +65,19 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 		ps.lockedAt = d.now()
 	}
 	ps.locked = true
-	d.endConns(ps.p, ids)
+	if c != nil {
+		// OnClose can no longer mutate this connection's views. End all
+		// producers together so a slow reader cannot keep another view
+		// alive. Closing the parent first would cut off their final lines.
+		d.post(func() {
+			var views sync.WaitGroup
+			for v := range c.views {
+				views.Go(func() { d.endConn(ps.p, v) })
+			}
+			views.Wait()
+			d.endConn(ps.p, c.id)
+		})
+	}
 	d.emit(Event{Kind: EventLocked, Principal: ps.p, Reason: by})
 }
 

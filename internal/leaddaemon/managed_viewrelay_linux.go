@@ -130,9 +130,6 @@ type ViewRelay struct {
 func (r *ViewRelay) String() string   { return "leaddaemon.ViewRelay{redacted}" }
 func (r *ViewRelay) GoString() string { return r.String() }
 
-// errViewClosing is the cause of a relay that the daemon closes ([ViewRelay.End]).
-var errViewClosing = errors.New("leaddaemon: the daemon closes the view")
-
 // NewViewRelay checks the config and returns the relay.
 func NewViewRelay(cfg ViewRelayConfig) (*ViewRelay, error) {
 	if cfg.Holders == nil {
@@ -170,7 +167,7 @@ func (r *ViewRelay) End(id clientapi.ConnID) bool {
 	cancel := r.open[id]
 	r.mu.Unlock()
 	if cancel != nil {
-		cancel(errViewClosing)
+		cancel(clientapi.ErrViewClosing)
 	}
 	return cancel != nil
 }
@@ -207,7 +204,7 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 	defer cancel(nil)
 	var enc viewwire.Encoder
 	end := func(reason string) {
-		if context.Cause(ctx) == errViewClosing {
+		if context.Cause(ctx) == clientapi.ErrViewClosing {
 			// End interrupted a step: the daemon closes the view, whatever
 			// the step made of it (a cancelled ticket call or dial).
 			reason = viewwire.EndClosing
@@ -223,6 +220,10 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 	}
 	defer r.release(v.ID())
 
+	if context.Cause(ctx) == clientapi.ErrViewClosing {
+		end(viewwire.EndClosing)
+		return
+	}
 	h, err := r.cfg.Holders.ViewHolder(ctx, v.Principal(), v.Target())
 	if err != nil || h.Launch.Validate() != nil || h.Lead == "" || h.Ticket == nil || h.Dial == nil {
 		end(viewwire.EndNoLaunch)
@@ -262,7 +263,7 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 		// with it; or the daemon closes the view (End), which leaves the
 		// stream open, so it gets the end line and is closed here.
 		nc.Close()
-		if context.Cause(ctx) == errViewClosing {
+		if context.Cause(ctx) == clientapi.ErrViewClosing {
 			end(viewwire.EndClosing)
 		}
 		return
@@ -276,7 +277,7 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 	// daemon's shutdown, a failed Send) or the daemon closes the view: the
 	// holder's viewer place is let go before Serve returns.
 	hc.detach(r.cfg.DetachWait)
-	if context.Cause(ctx) == errViewClosing {
+	if context.Cause(ctx) == clientapi.ErrViewClosing {
 		end(viewwire.EndClosing)
 	}
 }
@@ -309,7 +310,7 @@ func (r *ViewRelay) register(ctx context.Context, h ViewHolder, ticket string, b
 }
 
 // viewHolderConn is the relay's connection to a holder. The end of the
-// stream's context interrupts a read, except once the relay detaches.
+// stream's context interrupts the handshake or a read, except once the relay detaches.
 type viewHolderConn struct {
 	conn      net.Conn
 	ctx       context.Context
@@ -317,24 +318,24 @@ type viewHolderConn struct {
 	detaching bool
 }
 
-// interrupt makes a blocked read return when the stream's context ends.
+// interrupt wakes a blocked Hello write or frame read when the stream ends.
 func (hc *viewHolderConn) interrupt() {
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
 	if !hc.detaching {
-		_ = hc.conn.SetReadDeadline(time.Unix(1, 0))
+		_ = hc.conn.SetDeadline(time.Unix(1, 0))
 	}
 }
 
-// setReadDeadline sets a read deadline, or keeps the past one when the
+// setDeadline sets the handshake and frame deadline, or keeps the past one when the
 // stream's context has ended, so that the interrupt is never undone.
-func (hc *viewHolderConn) setReadDeadline(d time.Time) {
+func (hc *viewHolderConn) setDeadline(d time.Time) {
 	hc.mu.Lock()
 	defer hc.mu.Unlock()
 	if hc.ctx.Err() != nil {
 		d = time.Unix(1, 0)
 	}
-	_ = hc.conn.SetReadDeadline(d)
+	_ = hc.conn.SetDeadline(d)
 }
 
 // detach writes one Detach (best effort), reads and drops what the holder
@@ -363,15 +364,13 @@ func (r *ViewRelay) attach(hc *viewHolderConn, h ViewHolder, ticket string, bind
 		return nil, viewwire.EndHolderRefused
 	}
 	deadline := time.Now().Add(r.cfg.HandshakeTimeout)
-	_ = hc.conn.SetWriteDeadline(deadline)
+	hc.setDeadline(deadline)
 	if err := wire.Write(hc.conn, wire.ToHolder, wire.TypeHello, hello); err != nil {
 		if hc.ctx.Err() != nil {
 			return nil, ""
 		}
 		return nil, viewwire.EndHolderUnreachable
 	}
-	_ = hc.conn.SetWriteDeadline(time.Time{})
-	hc.setReadDeadline(deadline)
 	rd := wire.NewReader(hc.conn, wire.ToClient)
 	f, err := rd.Next()
 	switch {
@@ -398,7 +397,7 @@ func (r *ViewRelay) attach(hc *viewHolderConn, h ViewHolder, ticket string, bind
 		w.Lead != h.Lead || w.Epoch != h.Launch.Epoch {
 		return nil, viewwire.EndHolderRefused
 	}
-	hc.setReadDeadline(time.Time{})
+	hc.setDeadline(time.Time{})
 	return &welcomed{rd: rd, welcome: f}, ""
 }
 
@@ -420,6 +419,9 @@ func (r *ViewRelay) relay(ctx context.Context, hc *viewHolderConn, w *welcomed, 
 	f := w.welcome
 	w.welcome = wire.Frame{}
 	for {
+		if ctx.Err() != nil {
+			return ""
+		}
 		if err := enc.EachLine(f.Type, f.Payload, v.Send); err != nil {
 			if errors.Is(err, viewwire.ErrLine) || errors.Is(err, viewwire.ErrTooLarge) {
 				return viewwire.EndHolderProtocol
