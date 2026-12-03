@@ -867,7 +867,7 @@ swapl() { printf '%s\n' "$1" | awk -v p="$2" -v l="$3" 'index($0, p) == 1 { if (
 # yes when the octal flags have O_NONBLOCK.
 fdinfo_flags() { printf '%s\n' "$1" | awk '$1 == "flags:" { print $2; exit }'; }
 nonblock_of() {
-  case $1 in *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only, never arithmetic on other bytes
+  case $1 in '' | *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only (an empty word was never read), never arithmetic on other bytes
   if [ $((0$1 & 04000)) -ne 0 ]; then say yes; else say no; fi
 }
 # fd_mode_holder, fd_mode_workload: the modes of the descriptors, from HF, WF.
@@ -1935,6 +1935,7 @@ selftest_missing() {
   st listen-no-colon no "$(listen_ok 12 && echo ok || echo no)"
   st safe-cat-separator-name 1 "$(PYTHON3=/bin/true safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1; echo $?)"
   st nonblock-not-octal unknown "$(nonblock_of '+PPID[0]')"
+  st nonblock-empty unknown "$(nonblock_of '')"
   AF='' HF=''
   st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
   sample_rehearsal

@@ -300,6 +300,7 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"MissingEvidenceFails", devLaunchUnitProofMissingEvidence},
 		{"LabelsAreTheirOwn", devLaunchUnitProofLabels},
 		{"ResultsFolderOnlyIfThisRunMadeIt", devLaunchUnitProofResultsFolderOwn},
+		{"NonblockOfMissingFlagsIsUnknown", devLaunchUnitProofNonblockUnknown},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -2227,5 +2228,29 @@ do_run
 				}
 			}
 		})
+	}
+}
+
+// nonblock_of is an observation of a flags word the holder wrote: yes or no
+// only for octal digits that were read. An empty or missing word (a facts file
+// that has the key and no value, or no flags line at all) was never read, so
+// it is unknown, as any other non-octal word is: missing evidence never passes.
+func devLaunchUnitProofNonblockUnknown(t *testing.T) {
+	out := devLaunchUnitProofShell(t, t.TempDir(), []string{"say", "nonblock_of", "fdinfo_flags", "fv", "tok", "fd_mode_holder"}, `for w in '' 0104002 0100002 0 8 +1; do printf '[%s]=%s\n' "$w" "$(nonblock_of "$w")"; done
+printf '[no flags line]=%s\n' "$(nonblock_of "$(fdinfo_flags 'pos: 0')")"
+HF='stdin-flags
+handoff ready flags='
+fd_mode_holder
+HF='handoff ready'
+fd_mode_holder
+HF='stdin-flags 0104002
+handoff ready flags=0100002'
+fd_mode_holder`)
+	want := "[]=unknown\n[0104002]=yes\n[0100002]=no\n[0]=no\n[8]=unknown\n[+1]=unknown\n[no flags line]=unknown\n" +
+		"holder-stdin= nonblock=unknown master= nonblock=unknown\n" +
+		"holder-stdin= nonblock=unknown master= nonblock=unknown\n" +
+		"holder-stdin=0104002 nonblock=yes master=0100002 nonblock=no\n"
+	if out != want {
+		t.Errorf("nonblock_of and fd_mode_holder:\n%s\nwant:\n%s", out, want)
 	}
 }
