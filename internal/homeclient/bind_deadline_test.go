@@ -78,3 +78,45 @@ func TestBindDeadlineReconciliation(t *testing.T) {
 		})
 	}
 }
+
+type deadlineHookConn struct {
+	net.Conn
+	onDeadline func()
+}
+
+func (c deadlineHookConn) SetWriteDeadline(d time.Time) error {
+	c.onDeadline()
+	return c.Conn.SetWriteDeadline(d)
+}
+
+func TestBindInstallsWriteLimit(t *testing.T) {
+	var armed, expired atomic.Bool
+	_, home, client := readyRigWith(t, func(r *rig) {
+		r.cfg.Dial = func(ctx context.Context) (net.Conn, error) {
+			conn, err := r.dial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return &deadlineHookConn{conn, func() {
+				if armed.Load() {
+					expired.Store(true)
+				}
+			}}, nil
+		}
+	})
+	deadline := time.Now().Add(time.Hour)
+	ctx := WithBindDeadline(t.Context(), deadline, func() time.Time {
+		if expired.Load() {
+			return deadline
+		}
+		return deadline.Add(-time.Hour)
+	})
+	// The gate sets its socket deadline after the pre-send registry and
+	// clock checks, just before writing the frame.
+	armed.Store(true)
+	req := bindReq("alpha", "wire-limit")
+	_, err := client.Bind(ctx, req)
+	if !errors.Is(err, ErrBindDeadline) || home.sends(req.RequestID) != 0 {
+		t.Fatalf("Bind returned %v, home received %d frames", err, home.sends(req.RequestID))
+	}
+}
