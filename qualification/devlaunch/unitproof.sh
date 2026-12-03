@@ -152,7 +152,7 @@ valid_abs() {
   case $1 in / | *//* | */ | */./* | */../* | */. | */.. | *[!A-Za-z0-9_./-]*) return 1 ;; esac
 }
 
-MODE='' HU='' WU='' RESULTS='' TREE=''
+MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE=''
 S_RUN='' S_RUNID='' S_HU='' S_WU='' S_NONCE=''
 if [ "${1:-}" = --rehearse-step ]; then
   # The internal step: five positional words and no option.
@@ -867,7 +867,7 @@ swapl() { printf '%s\n' "$1" | awk -v p="$2" -v l="$3" 'index($0, p) == 1 { if (
 # yes when the octal flags have O_NONBLOCK.
 fdinfo_flags() { printf '%s\n' "$1" | awk '$1 == "flags:" { print $2; exit }'; }
 nonblock_of() {
-  case $1 in *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only, never arithmetic on other bytes
+  case $1 in '' | *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only (an empty word was never read), never arithmetic on other bytes
   if [ $((0$1 & 04000)) -ne 0 ]; then say yes; else say no; fi
 }
 # fd_mode_holder, fd_mode_workload: the modes of the descriptors, from HF, WF.
@@ -1935,6 +1935,7 @@ selftest_missing() {
   st listen-no-colon no "$(listen_ok 12 && echo ok || echo no)"
   st safe-cat-separator-name 1 "$(PYTHON3=/bin/true safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1; echo $?)"
   st nonblock-not-octal unknown "$(nonblock_of '+PPID[0]')"
+  st nonblock-empty unknown "$(nonblock_of '')"
   AF='' HF=''
   st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
   sample_rehearsal
@@ -2068,8 +2069,12 @@ prepare_run() {
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
-  _rp=${RESULTS%/*}
-  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS" && [ ! -L "$RESULTS" ] || { RESULTS=''; failed "cannot make a new results folder"; }
+  # RESULTS stays empty until the mkdir below has made the folder: cleanup, on
+  # a failure or a signal before that point, writes nothing into a folder this
+  # run did not make (one another account made after the preflight looked).
+  _rp=${RESULTS_WANT%/*}
+  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS_WANT" && [ ! -L "$RESULTS_WANT" ] || failed "cannot make a new results folder"
+  RESULTS=$RESULTS_WANT
   LOG=$RESULTS/commands.log
 }
 failed() { say "failed: $*"; exit 1; }
@@ -2168,7 +2173,7 @@ do_run() {
   export PATH
   [ "$(id -u)" = 0 ] || refuse not-root "--run is the lead's to run, as root, on the scratch machine only; any other agent runs only --dry or --self-test"
   RUNID=$(date -u +%Y%m%d%H%M%S) DRY=0
-  RESULTS=${RESULTS:-/root/devlaunch-unitproof/$RUNID}
+  RESULTS_WANT=${RESULTS:-/root/devlaunch-unitproof/$RUNID} RESULTS='' # prepare_run sets RESULTS once it has made the folder
   for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || refuse missing "$_t"; done
   check_python
   check_probe
@@ -2176,7 +2181,7 @@ do_run() {
   check_host
   check_accounts
   check_units
-  [ ! -e "$RESULTS" ] && [ ! -L "$RESULTS" ] || refuse results-exists "$RESULTS"
+  [ ! -e "$RESULTS_WANT" ] && [ ! -L "$RESULTS_WANT" ] || refuse results-exists "$RESULTS_WANT"
   NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   prepare_run
   rep "unitproof: run $RUNID"
