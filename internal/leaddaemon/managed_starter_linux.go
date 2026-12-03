@@ -152,7 +152,7 @@ var _ starterDesk = (*deskcontrol.Desk)(nil)
 type ManagedStarter struct {
 	devExpiryConfig
 	desk  starterDesk
-	reg   *leadregistry.Registry
+	reg   planRegistry
 	drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
 	// home is the instance authority, which a grant's start block must name;
 	// empty refuses every grant.
@@ -274,8 +274,8 @@ func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 }
 
 // startRechecks builds recheck (a) and recheck (b) of a grant: for a desk
-// principal the desk's RecheckStart of the drive's admission, then for every
-// principal the registry's check of the target, then for the root desk the
+// principal the registry's check of the target followed by the desk's
+// RecheckStart of the drive's admission, and for the root desk the
 // dev request's own recheck (rootRecheck; none fails, so no start of the root
 // desk runs without it). A failure names its reason: the desk's (desk-locked,
 // window-closed, launch-changed), launch-changed for the registry's, and none
@@ -285,6 +285,8 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 		if s.startRefusal() != "" {
 			return leadlifecycle.RecheckFailure{}
 		}
+		// The registry read can block. Sample the live window after it returns.
+		current := s.registryHolds(g)
 		if !g.Root {
 			if adm == nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
@@ -297,7 +299,7 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
 			}
 		}
-		if !s.registryHolds(g) {
+		if !current {
 			return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 		}
 		if g.Root && (s.rootRecheck == nil || s.rootRecheck(ctx, g) != nil) {

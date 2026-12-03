@@ -21,6 +21,7 @@ import (
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
 	"ataniq/internal/leadregistry"
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
 
@@ -184,7 +185,52 @@ func (f *startFixture) boundReply(bind homeclient.BindRequest) (launchrec.Verifi
 	return h.Bind(context.Background(), bind)
 }
 
+type heldDispatchRead struct {
+	*leadregistry.Registry
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (r heldDispatchRead) Dispatches(role leadrole.Role) ([]leadregistry.DispatchEntry, error) {
+	entries, err := r.Registry.Dispatches(role)
+	close(r.entered)
+	<-r.resume
+	return entries, err
+}
+
 func init() {
+	cgCase("StartDisconnectDuringFinalRegistryRead", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		read := heldDispatchRead{f.m.reg, make(chan struct{}), make(chan struct{})}
+		release := sync.OnceFunc(func() { close(read.resume) })
+		defer func() { release(); f.m.startWorkers.Wait() }()
+		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
+			f.m.starter.reg = read
+			return f.boundReply(bind)
+		}
+		_, err := fmt.Fprintf(f.p.c, `{"protocol":"ataniq.client/2","request_id":"r","target":%q,"op":"lead.start","params":%s}`+"\n", f.p.target, startParams("last-read", card, f.epoch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-read.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("post-bind read did not begin")
+		}
+		f.p.c.Close()
+		cgEventually(t, "disconnect during registry read", func() bool { return !f.m.desk.State(f.x.r.owner()).HasConn })
+		release()
+		f.m.startWorkers.Wait()
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 {
+			t.Fatalf("bound launches: count %d, error %v", len(ls), err)
+		}
+		if ls[0].Outcome != leadregistry.OutcomeAbandoned || ls[0].Reason != leadregistry.OutcomeReasonWindowClosed || f.x.broker.starts() != 0 {
+			t.Fatalf("after disconnect: outcome %s, reason %s, starts %d", ls[0].Outcome, ls[0].Reason, f.x.broker.starts())
+		}
+	})
 	cgCase("StartPeerClosedDuringBind", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()

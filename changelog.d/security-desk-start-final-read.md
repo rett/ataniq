@@ -1,0 +1,1 @@
+- The daemon rechecks the desk connection, window and seat grant after its last registry read. A disconnect during that read abandons an already bound launch.

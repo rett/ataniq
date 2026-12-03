@@ -298,8 +298,12 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 			if err := both.recheck(c, actual, beforeBind); err != nil {
 				return err
 			}
-			// The plan, policy and registry reads can span the command deadline.
-			if beforeBind && !s.now().Before(deadline) {
+			// The authority reads can span a disconnect or either deadline.
+			if ctx.Err() != nil || c.Err() != nil {
+				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
+			}
+			now := s.now()
+			if !now.Before(a.expires) || (beforeBind && !now.Before(deadline)) {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 			}
 			return nil
