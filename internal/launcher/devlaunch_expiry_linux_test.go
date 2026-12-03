@@ -143,6 +143,29 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("deadline retired without a durable expired line")
 		}
 	})
+	t.Run("DeadlineAtStart", func(t *testing.T) {
+		rg := newRig(t) // the activation reader still returns Valid
+		rg.useClock(fixtureNotAfter)
+		line, rec := testRecord(t, recOpts{})
+		rg.refusedHolder(line, rec, brokerwire.CodeActivationInvalid, "waiver-expired")
+	})
+	t.Run("RecordedExpiryAfterClockRollback", func(t *testing.T) {
+		rg := newRig(t)
+		before := fixtureNotAfter.Add(-time.Second)
+		rg.useClock(before)
+		act := rg.act.state.Verified
+		// The clock can roll back between observing the deadline and
+		// stamping the expired line. After replay the file's highest time
+		// then permits this start, but the recorded expiry still forbids it.
+		rg.appendUses(
+			&usesSeen{WaiverSHA256: act.Digest, Epoch: frame.Counter(act.Record.ActivationEpoch),
+				NotAfter: act.Record.Waiver.NotAfter, AbsentChecks: act.Record.Waiver.AbsentChecks},
+			&usesExpired{WaiverSHA256: act.Digest, NotAfter: act.Record.Waiver.NotAfter, Launches: []usesOpen{}},
+		)
+		rg.restartAt(before)
+		line, rec := testRecord(t, recOpts{})
+		rg.refusedHolder(line, rec, brokerwire.CodeActivationInvalid, "waiver-expired")
+	})
 	t.Run("DeadlineAtDispatch", func(t *testing.T) {
 		for _, purpose := range []string{"holder", "workload"} {
 			t.Run(purpose, func(t *testing.T) {
