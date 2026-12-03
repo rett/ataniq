@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
@@ -21,8 +22,9 @@ import (
 
 type deskOperations struct {
 	clientapi.ManagedHandler
-	m      *managedDaemon
-	starts *deskStarts
+	m         *managedDaemon
+	starts    *deskStarts
+	replyTime func() (elapsed, wall time.Time)
 }
 
 func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapabilities, error) {

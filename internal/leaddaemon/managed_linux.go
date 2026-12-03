@@ -897,7 +897,10 @@ func (m *managedDaemon) compose(ctx context.Context) {
 				return clientapi.ListenDesk(h, mo, o)
 			}
 		}
-		srv, err := take(&deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner)},
+		ops := &deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner),
+			replyTime: func() (time.Time, time.Time) { now := m.Clock.Now(); return now, now.Round(0) },
+		}
+		srv, err := take(ops,
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
