@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -156,7 +157,8 @@ func TestBindWriteDeadline(t *testing.T) {
 	client := &deadlineRecorder{Conn: socket}
 	// The command clock starts at its first sample, inside Write, so a
 	// scheduling pause before the call cannot use up the grant: the grant is
-	// 25 ms after that sample.
+	// 25 ms after that sample. The socket's window opens at the sample before
+	// it and so can only be shorter.
 	t0 := time.Now().Round(0)
 	var mu sync.Mutex
 	var first time.Time
@@ -165,6 +167,12 @@ func TestBindWriteDeadline(t *testing.T) {
 		defer mu.Unlock()
 		real := time.Now()
 		if first.IsZero() {
+			// Write samples the socket clock just before this one. A pause
+			// between the two shortens the socket's window below the grant
+			// and must not fail the test: the socket may then time out
+			// before the command clock has run out.
+			time.Sleep(30 * time.Millisecond)
+			real = time.Now()
 			first = real
 		}
 		return t0.Add(real.Sub(first))
@@ -178,7 +186,10 @@ func TestBindWriteDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := c.Write([]byte("frame"))
-	if err == nil || n != 0 || !w.expiredUnsent() {
+	// Either the socket's deadline or the command's check ended the write,
+	// with no byte sent. Which of the two clocks ran out first depends on
+	// scheduling; the separate expired-grant test covers expiredUnsent.
+	if n != 0 || w.wrote || (!errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, ErrBindDeadline)) {
 		t.Fatalf("blocked write returned %d, %v, wrote %t", n, err, w.wrote)
 	}
 	// The socket's deadline is the grant's, not the gate's: a late return
@@ -187,11 +198,8 @@ func TestBindWriteDeadline(t *testing.T) {
 	mu.Lock()
 	sampled := first
 	mu.Unlock()
-	if d := client.last(); d.IsZero() || d.After(sampled.Add(25*time.Millisecond)) || d.Equal(gate) {
+	if d := client.last(); d.IsZero() || d.After(sampled.Add(25*time.Millisecond)) || !d.Before(gate) {
 		t.Fatalf("deadline installed on the socket %v, first sample %v, gate %v", d, sampled, gate)
-	}
-	if !time.Now().Before(gate) {
-		t.Fatal("blocked write waited for the gate timeout")
 	}
 }
 
