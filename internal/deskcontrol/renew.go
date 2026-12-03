@@ -1,7 +1,5 @@
 package deskcontrol
 
-import "time"
-
 // RenewRequest is what the console asks for with "window.renew-request".
 type RenewRequest struct {
 	// Targets is the list the renewed window would hold; empty keeps the
@@ -53,9 +51,7 @@ func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (Request
 			}
 		}
 	}
-	now := d.now()
-	ps.requests = pruneBefore(ps.requests, now.Add(-time.Hour))
-	if len(ps.requests) >= d.lim.RequestsPerHour {
+	if d.windowRateLimited(ps) {
 		return RequestInfo{}, ErrRate
 	}
 	if !d.current(p, refs) {
@@ -65,7 +61,6 @@ func (d *Desk) RenewRequest(p Principal, conn ConnID, req RenewRequest) (Request
 	if err != nil {
 		return RequestInfo{}, err
 	}
-	ps.requests = append(ps.requests, now)
 	d.raise(ps, r)
 	return *d.info(ps, r), nil
 }

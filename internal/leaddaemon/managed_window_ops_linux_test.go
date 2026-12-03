@@ -1,0 +1,281 @@
+package leaddaemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homegate"
+	"ataniq/internal/leadregistry"
+	"ataniq/internal/leadrole"
+	"ataniq/internal/leadunit"
+	"ataniq/internal/seatgate"
+)
+
+type unavailableWindowLead struct{ ControlLeads }
+
+func (unavailableWindowLead) Lead(deskcontrol.Target) (controlcard.Lead, bool) {
+	return controlcard.Lead{}, false
+}
+
+type windowFixture struct {
+	opsPeer
+	x    *mrRun
+	m    *managedDaemon
+	seat *cgRig
+}
+
+func newWindowFixture(t *testing.T) *windowFixture {
+	t.Helper()
+	r := newMRRig(t)
+	r.define("alpha")
+	_, in := r.requested("alpha")
+	x := newMRRun(t, r)
+	x.cfg.Clock = leadunit.NewFakeClock(cgStart)
+	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	m := composeDeskFixture(t, x)
+	seat := newCGRig(t)
+	seat.svc.cfg.Desk = m.desk
+	seat.svc.cfg.Leads = managedLeads{m}
+	seat.svc.cfg.Desks = []ControlDeskName{{Principal: r.owner(), Account: "desk-account"}}
+	m.cards.Store(seat.svc)
+	seat.seatUp()
+	p := openOpsPeer(t, x, r.owner())
+	p.launch = fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID)
+	return &windowFixture{p, x, m, seat}
+}
+
+func (f *windowFixture) params() string {
+	return fmt.Sprintf(`{"targets":[{"target":%q,"launch_id":%q}],"ops":["stop","start"],"nonce":%q}`, f.target, f.launch, cgNonce)
+}
+
+func (f *windowFixture) requestWindow() (clientapi.DeskCard, string) {
+	f.t.Helper()
+	r := f.ask("window.request", f.params())
+	ref, err := clientapi.DecodeDeskCard("window.request", r.Result)
+	if !r.OK || err != nil {
+		f.t.Fatalf("window.request = %+v, %v", r, err)
+	}
+	ids := f.seat.pendingIDs()
+	if len(ids) != 1 {
+		f.t.Fatalf("pending seat cards = %v", ids)
+	}
+	return ref, ids[0]
+}
+
+func (f *windowFixture) approveWindow(id string) {
+	f.t.Helper()
+	result, code := f.seat.decideCard(id, "approve")
+	if code != "" || result.State != "approved" {
+		f.t.Fatalf("seat decision = %+v, %s", result, code)
+	}
+}
+
+func (f *windowFixture) status() (clientapi.DeskWindowStatus, map[string]json.RawMessage) {
+	f.t.Helper()
+	r := f.ask("window.status", fmt.Sprintf(`{"v":1,"launch":%q}`, f.launch))
+	s, err := clientapi.DecodeDeskWindowStatus(r.Result, f.target, f.launch)
+	var fields map[string]json.RawMessage
+	if !r.OK || err != nil || json.Unmarshal(r.Result, &fields) != nil {
+		f.t.Fatalf("window.status = %+v, %v", r, err)
+	}
+	return s, fields
+}
+
+func init() {
+	cgCase("WindowRequestRaisesCard", func(t *testing.T) {
+		f := newWindowFixture(t)
+		ref, id := f.requestWindow()
+		shown, refusal := f.seat.show(id)
+		card, err := controlcard.Decode(shown.Card)
+		if refusal != "" || err != nil || card.Kind != "window" || card.Code != ref.Code || card.ID == ref.ID ||
+			card.Desk.Conn.Nonce != cgNonce || len(card.Window.Targets) != 1 || card.Window.Targets[0].Lead.Project != "alpha" ||
+			!slices.Equal(card.Window.Ops, []string{"stop", "start"}) {
+			t.Fatalf("seat card = %+v, %v", card, err)
+		}
+		st := f.m.desk.State(f.x.r.owner())
+		if st.Window != nil || st.Pending.ID != deskcontrol.RequestID(ref.ID) || !st.Pending.ExpiresAt.Equal(ref.Expires) {
+			t.Fatalf("request opened or changed: %+v", st)
+		}
+	})
+	cgCase("WindowStatusShowsState", func(t *testing.T) {
+		f := newWindowFixture(t)
+		s, fields := f.status()
+		if s.Epoch != 0 || s.PendingID != "" || s.Coordinators == nil || *s.Coordinators != 0 || fields["dialog_waiting"] != nil {
+			t.Fatalf("initial status = %s", fields)
+		}
+		if f.ask("window.status", `{"v":1,"launch":""}`).OK {
+			t.Fatal("stale row accepted")
+		}
+		ref, id := f.requestWindow()
+		s, fields = f.status()
+		if s.Epoch != 0 || s.PendingID != ref.ID || string(fields["short_code"]) != fmt.Sprintf("%q", ref.Code) {
+			t.Fatalf("pending status = %s", fields)
+		}
+		f.approveWindow(id)
+		s, fields = f.status()
+		var expires time.Time
+		if s.Epoch == 0 || s.OpenedRequest != ref.ID || s.PendingID != "" || fields["short_code"] != nil ||
+			json.Unmarshal(fields["expires_at"], &expires) != nil || !expires.Equal(cgStart.Add(30*time.Minute)) {
+			t.Fatalf("open status = %s", fields)
+		}
+	})
+	cgCase("WindowCloseEndsControl", func(t *testing.T) {
+		f := newWindowFixture(t)
+		_, id := f.requestWindow()
+		f.approveWindow(id)
+		s, _ := f.status()
+		if !f.ask("window.close", "{}").OK {
+			t.Fatal("console close refused")
+		}
+		st := f.m.desk.State(f.x.r.owner())
+		if st.Window != nil || !st.HasConn || st.Locked || st.LastClosed.Reason != deskcontrol.CloseConsole ||
+			f.ask("lead.stop", f.stopParams("after-close", s.Epoch)).OK {
+			t.Fatalf("after close = %+v", st)
+		}
+	})
+	cgCase("DeskLockClosesWindow", func(t *testing.T) {
+		f := newWindowFixture(t)
+		_, id := f.requestWindow()
+		f.approveWindow(id)
+		_, err := fmt.Fprintf(f.c, `{"protocol":"ataniq.client/2","request_id":"lock","target":%q,"op":"desk.lock","params":{}}`+"\n", f.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if line, err := f.br.ReadString('\n'); err != io.EOF || line != "" {
+			t.Fatalf("lock left stream open: %q, %v", line, err)
+		}
+		st := f.m.desk.State(f.x.r.owner())
+		if st.HasConn || st.Window != nil || !st.Locked || st.BrakeOff || st.LastClosed.Reason != deskcontrol.CloseLock {
+			t.Fatalf("after lock = %+v", st)
+		}
+		p := openOpsPeer(t, f.x, f.x.r.owner())
+		if p.ask("window.request", f.params()).OK {
+			t.Fatal("reconnect bypassed lock")
+		}
+	})
+	cgCase("OneOutstandingWindowRequest", func(t *testing.T) {
+		f := newWindowFixture(t)
+		first, old := f.requestWindow()
+		second, next := f.requestWindow()
+		if first.ID == second.ID || old == next || f.seat.showState(old) != "withdrawn" {
+			t.Fatal("old request survived replacement")
+		}
+		if _, code := f.seat.decideCard(old, "approve"); code == "" {
+			t.Fatal("replaced card decided")
+		}
+		for i := 2; i < 6; i++ {
+			second, next = f.requestWindow()
+		}
+		if f.ask("window.request", f.params()).OK {
+			t.Fatal("seventh request raised a card")
+		}
+		if s, _ := f.status(); s.PendingID != second.ID || f.seat.showState(next) != "pending" {
+			t.Fatal("rate refusal changed pending card")
+		}
+		if !f.ask("window.close", "{}").OK || f.seat.showState(next) != "withdrawn" {
+			t.Fatal("close kept pending request")
+		}
+	})
+	cgCase("WindowRequestFailureLeavesNoCard", func(t *testing.T) {
+		f := newWindowFixture(t)
+		f.seat.svc.PeerUp(seatgate.Peer{Fingerprint: f.seat.seatID.Fingerprint()}, false)
+		if r := f.ask("window.request", f.params()); r.OK || r.Error.Code != "seat-unreachable" {
+			t.Fatalf("seat down = %+v", r)
+		}
+		f.seat.seatUp()
+		// A store failure after the desk takes the request must withdraw
+		// exactly that request. The normal seat directory cannot raise it later.
+		leads := f.seat.svc.cfg.Leads
+		f.seat.svc.cfg.Leads = unavailableWindowLead{leads}
+		for range deskcontrol.DefaultRequestsPerHour {
+			if f.ask("window.request", f.params()).OK {
+				t.Fatal("raised an unnameable card")
+			}
+		}
+		f.seat.svc.cfg.Leads = leads
+		if s, _ := f.status(); s.PendingID != "" {
+			t.Fatal("failed raise left request pending")
+		}
+		f.requestWindow() // failed raises spent none of the hourly allowance
+		if !f.ask("window.close", "{}").OK {
+			t.Fatal("close refused")
+		}
+		f.m.journal.Break()
+		if f.ask("window.request", f.params()).OK || len(f.seat.pendingIDs()) != 0 || f.m.desk.State(f.x.r.owner()).Pending != nil {
+			t.Fatal("request survived a failed journal append")
+		}
+	})
+	cgCase("WindowStatusTracksStartCard", func(t *testing.T) {
+		f := newStartFixture(t)
+		id := f.card()
+		status := func() clientapi.DeskWindowStatus {
+			res := f.p.ask("window.status", `{"v":1,"launch":""}`)
+			s, err := clientapi.DecodeDeskWindowStatus(res.Result, f.p.target, "")
+			if !res.OK || err != nil {
+				t.Fatalf("status = %+v, %v", res, err)
+			}
+			return s
+		}
+		s := status()
+		if s.PendingID != id || s.ShortCode == "" || s.PendingExpiresAt == nil {
+			t.Fatalf("pending start = %+v", s)
+		}
+		f.approve(id)
+		if s := status(); s.PendingID != "" || s.ShortCode != "" || s.Epoch != f.epoch {
+			t.Fatalf("approved start = %+v", s)
+		}
+	})
+	cgCase("DirectoryStopCountNamesLaunch", func(t *testing.T) {
+		h, fixture := newDirectoryFixture(t)
+		parent := fixture.entry(t, "alpha")
+		co, err := leadrole.Coordinator("alpha", "build")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := leadregistry.Entry{Role: co, Manager: leadregistry.ManagerAtaniq, Epoch: 1, Intent: &leadregistry.Intent{ParentEpoch: parent.Intent.Epoch, ParentIntent: parent.Intent.ID}}
+		fixture.entries = append(fixture.entries, entry)
+		stream := openDirectoryStream(t, h)
+		rows := stream.list(t)
+		if rows[0].ProjectID != "alpha" || rows[0].Coordinators == nil || *rows[0].Coordinators != 1 {
+			t.Fatalf("count = %+v", rows)
+		}
+		entry.Intent.ParentEpoch++
+		fixture.revision++
+		rows = openDirectoryStream(t, h).list(t)
+		if rows[0].Coordinators != nil {
+			t.Fatalf("misattributed a coordinator to the current launch: %+v", rows[0])
+		}
+	})
+	cgCase("ViewTierCannotControl", func(t *testing.T) {
+		f := newWindowFixture(t)
+		for _, bad := range []string{
+			strings.Replace(f.params(), `"stop"`, `"send"`, 1),
+			strings.Replace(f.params(), `"launch_id"`, `"Launch_ID"`, 1),
+			strings.Replace(f.params(), f.launch, "", 1),
+			strings.Replace(f.params(), `"ops":`, `"ops":[], "ops":`, 1),
+		} {
+			if f.ask("window.request", bad).OK {
+				t.Fatalf("accepted %s", bad)
+			}
+		}
+		_, id := f.requestWindow()
+		if f.ask("lead.stop", f.stopParams("premature", 1)).OK || f.ask("lead.start-request", fmt.Sprintf(`{"v":1,"launch":%q,"window_epoch":1,"nonce":%q}`, f.launch, cgNonce)).OK {
+			t.Fatal("pending card gave control")
+		}
+		res, code := f.seat.decideCard(id, "deny")
+		if code != "" || res.State != "denied" {
+			t.Fatalf("deny = %+v, %s", res, code)
+		}
+		if s, _ := f.status(); s.Epoch != 0 || s.PendingID != "" {
+			t.Fatal("denial gave control or kept card")
+		}
+	})
+}

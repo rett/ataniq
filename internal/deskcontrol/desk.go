@@ -14,6 +14,8 @@ import (
 // Window is a control window as the package holds it. The slices of a
 // Window returned by a method are copies.
 type Window struct {
+	// Request is the seat-approved request that opened this epoch.
+	Request   RequestID
 	Principal Principal
 	// Conn is the control connection the window belongs to.
 	Conn ConnID
@@ -138,8 +140,8 @@ type principal struct {
 	pending *request
 	last    *Closed
 
-	requests  []time.Time // window requests, for the hourly cap
-	brakes    []time.Time // brake stops, for the hourly cap
+	requests  []windowCharge // window requests, for the hourly cap
+	brakes    []time.Time    // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
 
 	// ended says why each of the principal's last windows ended, by epoch, for
@@ -161,6 +163,7 @@ type controlConn struct {
 }
 
 type window struct {
+	request  RequestID
 	conn     ConnID
 	epoch    uint64
 	targets  []TargetRef
@@ -348,7 +351,7 @@ func (d *Desk) snapshot(ps *principal) *Window {
 // copyWindow copies w, a window of p.
 func copyWindow(p Principal, w *window) *Window {
 	return &Window{
-		Principal: p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		Principal: p, Conn: w.conn, Epoch: w.epoch, Request: w.request, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
 		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects, BreakGlass: w.breakGlass,
 	}
 }

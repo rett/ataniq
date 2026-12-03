@@ -40,8 +40,18 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		return caps, nil
 	}
 	for target, ops := range caps {
+		// Close and lock are connection operations. The directory target
+		// remains addressable even when this desk has no lead rows.
+		ops = append(ops, clientapi.OpWindowClose, clientapi.OpDeskLock)
+		caps[target] = ops
 		if !strings.HasPrefix(target, viewOpenTargetPrefix) {
 			continue
+		}
+		if st.Window == nil || !st.Window.BreakGlass {
+			ops = append(ops, clientapi.OpWindowStatus)
+		}
+		if !st.Locked && st.Window == nil && !h.m.journalFailed.Load() {
+			ops = append(ops, clientapi.OpWindowRequest)
 		}
 		if !st.BrakeOff {
 			ops = append(ops, clientapi.OpBrakeStop)
@@ -70,6 +80,10 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 var controlForbidden = &clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "the desk operation is not authorized"}
 
 func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
+	switch op {
+	case clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowClose, clientapi.OpDeskLock:
+		return h.windowOperation(ctx, target, op, raw)
+	}
 	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return h.ManagedHandler.HandleManaged(ctx, target, op, raw)
 	}

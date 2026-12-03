@@ -208,6 +208,7 @@ func (h *DirectoryHandler) readRows(scope DirectoryScope, snap directoryView) ([
 			Stale: snap.stale, StaleReason: directoryReason(snap), DisplayName: name,
 		})
 	}
+	h.fillCoordinatorCounts(rows, entries)
 	slices.SortFunc(rows, func(a, b clientapi.DirectoryRow) int { return strings.Compare(a.ProjectID, b.ProjectID) })
 	return rows, nil
 }

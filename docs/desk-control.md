@@ -108,22 +108,43 @@ A provider waiting on a dialog stays waiting. Phase 1 offers no keyboard
 input to a lead and no interrupt. If a reply is lost, the broker shows
 the command ID for the unresolved outcome across a reconnect.
 
-### Availability on the current daemon
+### Window requests and status
 
-The four lead operations are implemented in the daemon. Its desk socket
-has no handler for `window.request` or `window.status` yet. On this build
-the broker reports that window status is unavailable. A missing coordinator
-count also leaves the brake unavailable in the UI.
+On the authenticated parent stream, `window.request` takes `targets`
+(each with the directory's `target` and full `launch_id`), `ops` (stop,
+start or both) and a hexadecimal `nonce`. The selected target must appear in
+the list. The current seat window card needs a recorded launch for every
+target, so a row awaiting its first launch cannot request one. The reply
+carries `request_id`, `short_code` and `expires_at`. Compare that code
+with the seat card before approving. Only a verified decision can open the
+requested window, and a start still needs its own card.
 
-The client-side status contract reads `window.status` on the selected
-target with `v: 1` and the full `launch` (empty for a first launch).
-Its version 1 reply binds `target` and `launch` to the directory and
-carries `window_epoch`, `window_request_id`, `pending_id`, and
-`dialog_waiting`. A closed window has epoch zero and an empty opening
-request ID. The pending ID is empty after a decision. The optional
-nonnegative `coordinator_count` distinguishes a reported zero from an
-unknown count. These facts must come from the authenticated daemon.
-The broker exercises this contract against a protocol fixture.
+A new request on the same connection withdraws its predecessor. The desk
+allows six requests per principal in a rolling hour. An unreachable seat
+returns `seat-unreachable`. Closing the parent ends its window and
+withdraws its pending request.
+
+Read `window.status` on the selected target with `v: 1` and the full
+`launch` (empty for a first launch). Its version 1 reply echoes both row
+identifiers. An open seat-approved window carries `window_epoch`, its
+opening `window_request_id` and `expires_at`, the earlier of its idle and
+absolute deadlines. A closed window has epoch zero and an empty opening
+request ID. A locked desk reports `locked: true`. A pending card for the
+row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
+empty after the decision. A root break-glass window has no seat request
+ID, so this broker's status operation is unavailable for that window.
+
+The directory row and its status report `coordinator_count` when the
+registry can identify the managed coordinators its stop would visit.
+The count excludes never-launched coordinators and proven stops with no
+open dispatch. An omitted count leaves both stop confirmations unavailable.
+The daemon omits `dialog_waiting` while it has no provider dialog evidence.
+
+Send `window.close` or `desk.lock` with empty parameters on a row or on
+the directory target. Close withdraws a pending request and returns the
+connection to viewing. Lock ends the streams and prevents another window
+request until the desk is unlocked. The control stream can reach EOF as
+the lock takes effect.
 
 ## Locking a desk
 

@@ -131,6 +131,7 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 func (d *Desk) raise(ps *principal, r *request) {
 	d.withdraw(ps, "replaced")
 	ps.pending = r
+	ps.requests = append(ps.requests, windowCharge{r.id, r.conn, r.requested})
 	d.emit(Event{Kind: EventRequested, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Reason: string(r.kind)})
 }
 
@@ -162,9 +163,7 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	case ps.window != nil:
 		return RequestInfo{}, ErrWindowOpen
 	}
-	now := d.now()
-	ps.requests = pruneBefore(ps.requests, now.Add(-time.Hour))
-	if len(ps.requests) >= d.lim.RequestsPerHour {
+	if d.windowRateLimited(ps) {
 		return RequestInfo{}, ErrRate
 	}
 	if !d.current(p, req.Targets) {
@@ -174,7 +173,6 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	if err != nil {
 		return RequestInfo{}, err
 	}
-	ps.requests = append(ps.requests, now)
 	d.raise(ps, r)
 	return *d.info(ps, r), nil
 }
@@ -251,7 +249,7 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	}
 	now := d.now()
 	w := &window{
-		conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
+		request: r.id, conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
 		idle: now.Add(d.lim.IdleTimeout), absolute: now.Add(d.lim.AbsoluteTimeout),
 	}
 	switch r.kind {

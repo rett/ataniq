@@ -201,7 +201,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if info == "" && s.offered(clientapi.OpBrakeStop) && s.status.Coordinators == nil {
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
-	if s.status.DialogWaiting {
+	if s.status.DialogWaiting != nil && *s.status.DialogWaiting {
 		info = "Waiting on a dialog nobody can answer here."
 	}
 	out = deskgrid.Text(out, rows-2, 1, cols, info)

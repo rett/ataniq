@@ -165,8 +165,14 @@ func (d *DeskClient) Directory(ctx context.Context, caps TargetCapabilities) (Di
 // launch is an incomplete row, and must never turn into a first-start request.
 func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
 	var row DirectoryRow
-	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available") ||
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available", "coordinator_count", "dialog_waiting") ||
 		json.Unmarshal(raw, &row) != nil || row.Authority == "" || row.ProjectID == "" || row.LeadRole == "" || row.Generation == 0 || row.BindingID == "" || row.Target != row.DirectoryTarget.ID() {
+		return DirectoryRow{}, false
+	}
+	if count := rawField(raw, "coordinator_count"); count != nil && (row.Coordinators == nil || *row.Coordinators < 0) {
+		return DirectoryRow{}, false
+	}
+	if rawField(raw, "dialog_waiting") != nil && row.DialogWaiting == nil {
 		return DirectoryRow{}, false
 	}
 	launch := rawField(raw, "launch")
