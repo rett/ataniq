@@ -1134,8 +1134,3 @@ func formatResult(g StartGrant, res DriveResult) string {
 		SafeText(g.Project), SafeText(g.Role), SafeText(g.Decision.CardID), res.Result, res.Reason,
 		res.Launch.Epoch, res.Launch.Intent, res.LastPhase)
 }
-
-// bindDeadlineContext bounds the first bind write for a desk command.
-func bindDeadlineContext(ctx context.Context, at time.Time, now func() time.Time) context.Context {
-	return homeclient.WithBindDeadline(ctx, at, now)
-}
