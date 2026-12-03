@@ -101,7 +101,8 @@
 //
 // # Bounds
 //
-// A line is at most [Options].MaxLine bytes, newline included (default 4096).
+// An explicit [Options].MaxLine bounds every line, newline included. The
+// default is 20 KiB for a v2 requested record and 4096 bytes otherwise.
 // The file is at most [Options].MaxSize bytes (default 256 MiB); the append
 // that would pass it is refused with [ErrFull] and writes nothing, which stops
 // control admission, the fail-closed end. There is no rotation yet. [Open]

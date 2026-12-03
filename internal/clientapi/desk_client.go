@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -68,14 +69,19 @@ func OpenDesk(conn net.Conn) (*DeskClient, error) {
 		for {
 			line, err := readResponseLine(br)
 			if err != nil {
+				if errors.Is(err, ErrResponseTooLarge) {
+					transport.protocolFailed.Store(true)
+				}
 				return
 			}
 			f, frame, fail := parseFrame(line)
 			if frame {
 				if fail != nil || f.name != FrameLiveness || f.seq != seq+1 {
+					transport.protocolFailed.Store(true)
 					return
 				}
 				if _, valid := strictObject(line, "protocol", "frame", "seq"); !valid {
+					transport.protocolFailed.Store(true)
 					return
 				}
 				seq = f.seq
@@ -87,6 +93,7 @@ func OpenDesk(conn net.Conn) (*DeskClient, error) {
 				continue
 			}
 			if !envelopeMembersOnce(line) {
+				transport.protocolFailed.Store(true)
 				return
 			}
 			writer.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -103,11 +110,18 @@ func (d *DeskClient) Done() <-chan struct{} { return d.done }
 
 type deskTransport struct {
 	net.Conn
-	reader net.Conn
-	once   sync.Once
+	reader         net.Conn
+	once           sync.Once
+	protocolFailed atomic.Bool
 }
 
-func (t *deskTransport) Read(p []byte) (int, error) { return t.reader.Read(p) }
+func (t *deskTransport) Read(p []byte) (int, error) {
+	n, err := t.reader.Read(p)
+	if err != nil && t.protocolFailed.Load() {
+		return n, ErrBadResponse
+	}
+	return n, err
+}
 func (t *deskTransport) SetDeadline(d time.Time) error {
 	if err := t.reader.SetReadDeadline(d); err != nil {
 		return err

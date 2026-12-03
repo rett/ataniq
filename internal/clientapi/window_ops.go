@@ -7,6 +7,14 @@ const (
 	OpDeskLock    = "desk.lock"
 )
 
+// RevocationReceipt reports a completed close or lock and journal health.
+type RevocationReceipt struct {
+	Effect  string `json:"effect"`
+	Journal string `json:"journal"`
+}
+
+func (RevocationReceipt) settled() {}
+
 // WindowTarget names the full directory identity the desk selected.
 type WindowTarget struct {
 	Target string

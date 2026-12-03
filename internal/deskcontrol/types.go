@@ -447,7 +447,8 @@ func (l Limits) withDefaults() (Limits, error) {
 // Config configures a [Desk].
 type Config struct {
 	// Now is the clock. It must carry a monotonic reading (time.Now does), so
-	// that a step of the wall clock moves no deadline. A test passes a fake.
+	// elapsed limits survive clock steps. Signed window closing times also
+	// constrain the wall clock. A test passes a fake.
 	Now func() time.Time
 	// Rand draws request IDs, view tokens and short codes; crypto/rand's
 	// reader in the daemon.

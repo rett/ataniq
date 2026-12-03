@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -13,12 +14,25 @@ func init() {
 	n4("MalformedExtendedTargetRefused", func(t *testing.T) {
 		long := strings.Repeat("x", 260)
 		encoded := func(s string) string { return "base64 " + base64.RawURLEncoding.EncodeToString([]byte(s)) }
-		for _, target := range []string{
+		targets := []string{
 			"lead2/" + long,
 			"lead2/1:a1:b1:c1:1259:" + long,
 			encoded("lead2/missing fields "),
 			encoded("lead2/1:a1:b1:c1:102: x"),
+		}
+		// Substitute one long field so the printable form uses the extended
+		// grammar. A space in that field exercises the base64 form too.
+		for _, tuple := range []string{
+			"0:1:p1:r1:1%s", "1:a0:1:r1:1%s", "1:a1:p0:1:1%s",
+			"1:a1:p1:r1:0%s", "%s1:p1:r1:10:",
 		} {
+			framed := func(value string) string {
+				field := fmt.Sprintf("%d:%s", len(value), value)
+				return "lead2/" + fmt.Sprintf(tuple, field)
+			}
+			targets = append(targets, framed(long), encoded(framed(long+" ")))
+		}
+		for _, target := range targets {
 			dir := newDir(t)
 			j := mustCreate(t, dir, testOpts())
 			mustAdmit(t, j, "stop", 1)
@@ -74,4 +88,35 @@ func init() {
 			t.Fatalf("v1 event after transition: %v", err)
 		}
 	})
+}
+
+func TestLargeLineAllowanceIsOnlyForV2Requests(t *testing.T) {
+	dir := newDir(t)
+	j := mustCreate(t, dir, testOpts())
+	rec := event(KindBreakGlass, 1)
+	rec.Targets = nil
+	for i := range 16 {
+		rec.Targets = append(rec.Targets, TargetLaunch{Target: strings.Repeat(string(rune('a'+i)), 256), LaunchID: "L1"})
+	}
+	if err := j.Event(rec); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("overlong break-glass append: %v", err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec.N, rec.At = 3, testAt
+	line, err := Encode(rec)
+	if err != nil || len(line) <= DefaultMaxLine {
+		t.Fatalf("fixture length %d: %v", len(line), err)
+	}
+	file := fileBytes(t, dir)
+	for _, tail := range [][]byte{line, line[:len(line)-1]} {
+		writeFile(t, dir, append(file, tail...))
+		if j, err := Open(dir, testOpts()); !errors.Is(err, ErrCorrupt) {
+			if j != nil {
+				j.Close()
+			}
+			t.Fatalf("overlong break-glass replay: %v", err)
+		}
+	}
 }

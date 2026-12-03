@@ -17,13 +17,20 @@ type BrakeGrant struct {
 
 // LockFromConsole is "desk.lock" from the live control connection conn.
 func (d *Desk) LockFromConsole(p Principal, conn ConnID) error {
+	return d.LockFromConsoleWithReply(p, conn, nil)
+}
+
+// LockFromConsoleWithReply revokes the parent and ends its views immediately.
+// A live request loop may take responsibility for ending its own transport
+// after its final, bounded receipt write. Otherwise the desk ends it here.
+func (d *Desk) LockFromConsoleWithReply(p Principal, conn ConnID, endAfterReply func() bool) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return ErrNoConnection
 	}
-	d.lockDesk(ps, controlcard.LockedByConsole)
+	d.lockDesk(ps, controlcard.LockedByConsole, endAfterReply)
 	return nil
 }
 
@@ -37,7 +44,7 @@ func (d *Desk) LockFromSeat(p Principal) error {
 	}
 	d.lock()
 	defer d.unlock()
-	d.lockDesk(d.state(p), controlcard.LockedBySeat)
+	d.lockDesk(d.state(p), controlcard.LockedBySeat, nil)
 	return nil
 }
 
@@ -47,7 +54,7 @@ func (d *Desk) LockFromSeat(p Principal) error {
 // lock's name. The connections are ended after the lock is
 // released; the principal's record no longer holds them, so their OnClose
 // finds nothing to do.
-func (d *Desk) lockDesk(ps *principal, by string) {
+func (d *Desk) lockDesk(ps *principal, by string, endAfterReply func() bool) {
 	d.expire(ps)
 	ev := Event{Kind: EventLocked, Principal: ps.p, Actor: by, Reason: string(CloseLock)}
 	if ps.window != nil {
@@ -82,7 +89,9 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 				views.Go(func() { d.endConn(ps.p, v) })
 			}
 			views.Wait()
-			d.endConn(ps.p, c.id)
+			if endAfterReply == nil || !endAfterReply() {
+				d.endConn(ps.p, c.id)
+			}
 		})
 	}
 	d.emit(ev)

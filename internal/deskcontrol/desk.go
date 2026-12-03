@@ -174,6 +174,7 @@ type window struct {
 	opened   time.Time
 	idle     time.Time
 	absolute time.Time
+	closesBy time.Time // signed wall time; zero for break-glass
 	effects  int
 	// refusals are the times of the principal's counted refusals under this
 	// window, within the refusal span. A renewal carries them to the window
@@ -199,6 +200,7 @@ type request struct {
 	requested time.Time
 	expires   time.Time
 	absolute  time.Time
+	closesBy  time.Time // signed wall time
 }
 
 // New makes a Desk. It fails when a required field of cfg is missing or a
@@ -322,7 +324,7 @@ func (d *Desk) expire(ps *principal) {
 	}
 	if w := ps.window; w != nil {
 		switch {
-		case !now.Before(w.absolute):
+		case !now.Before(w.absolute) || (!w.closesBy.IsZero() && !now.Before(w.closesBy)):
 			d.closeWindow(ps, CloseAbsolute)
 		case !now.Before(w.idle):
 			d.closeWindow(ps, CloseIdle)
@@ -399,7 +401,7 @@ func (d *Desk) info(ps *principal, r *request) *RequestInfo {
 	return &RequestInfo{
 		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
 		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
-		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires, AbsoluteDeadline: r.absolute,
+		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires, AbsoluteDeadline: r.closesBy,
 		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout,
 	}
 }
@@ -457,6 +459,10 @@ func (d *Desk) NextWake() (time.Time, bool) {
 		if w := ps.window; w != nil {
 			note(w.idle)
 			note(w.absolute)
+			if !w.closesBy.IsZero() {
+				now := d.now()
+				note(now.Add(w.closesBy.Sub(now)))
+			}
 		}
 		if ps.pending != nil {
 			note(ps.pending.expires)

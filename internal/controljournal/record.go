@@ -369,7 +369,7 @@ func framedDirectoryTarget(id string) bool {
 	for i := range 5 {
 		n, after, found := strings.Cut(rest, ":")
 		size, err := strconv.Atoi(n)
-		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
+		if !found || err != nil || size <= 0 || size > len(after) || strconv.Itoa(size) != n {
 			return false
 		}
 		field := after[:size]
@@ -378,7 +378,7 @@ func framedDirectoryTarget(id string) bool {
 		}
 		if i == 3 {
 			generation, err := strconv.ParseUint(field, 10, 64)
-			if err != nil || strconv.FormatUint(generation, 10) != field {
+			if err != nil || generation == 0 || strconv.FormatUint(generation, 10) != field {
 				return false
 			}
 		}

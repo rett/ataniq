@@ -2,6 +2,7 @@ package controljournal
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -18,7 +19,8 @@ type Options struct {
 	// Rand draws the journal ID and the run IDs; crypto/rand's reader in the
 	// daemon.
 	Rand io.Reader
-	// MaxLine bounds one line, newline included. Default [DefaultMaxLine].
+	// MaxLine, when set, bounds every line including its newline. Zero uses
+	// the format defaults for ordinary records and v2 window requests.
 	MaxLine int
 	// MaxSize bounds the file. The append that would pass it is refused with
 	// [ErrFull]. Default [DefaultMaxSize].
@@ -26,6 +28,18 @@ type Options struct {
 }
 
 const minMaxLine = 128
+
+// Sixteen targets can each carry a base64 directory ID of up to 689
+// bytes and a 256-byte launch ID, plus the request's framing and evidence.
+func (o Options) lineLimit(kind Kind) int {
+	if o.MaxLine != 0 {
+		return o.MaxLine
+	}
+	if kind == KindRequested {
+		return 20 << 10
+	}
+	return DefaultMaxLine
+}
 
 func (o Options) normalized() (Options, error) {
 	switch {
@@ -37,9 +51,6 @@ func (o Options) normalized() (Options, error) {
 		return o, invalid("Options.MaxLine is out of range")
 	case o.MaxSize < 0:
 		return o, invalid("Options.MaxSize is negative")
-	}
-	if o.MaxLine == 0 {
-		o.MaxLine = DefaultMaxLine
 	}
 	if o.MaxSize == 0 {
 		o.MaxSize = DefaultMaxSize
@@ -131,7 +142,7 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 		return nil, fmt.Errorf("%w: the file of %d bytes is over the bound of %d", ErrCorrupt, s.size, opts.MaxSize)
 	}
 	p := &replayer{cmds: newCmdTable()}
-	valid, err := replay(s.reader(), opts.MaxLine, p)
+	valid, err := replay(s.reader(), opts, p)
 	if err != nil {
 		return nil, err
 	}
@@ -217,10 +228,18 @@ func (p *replayer) accept(r Record) error {
 // replays. A final fragment without its newline is a torn append: it is not
 // part of that size, and the caller truncates it. Anything else that does not
 // replay is [ErrCorrupt].
-func replay(r io.Reader, maxLine int, p *replayer) (valid int64, err error) {
-	br := bufio.NewReaderSize(r, maxLine+1)
+func replay(r io.Reader, opts Options, p *replayer) (valid int64, err error) {
+	ordinary, requested := opts.lineLimit(""), opts.lineLimit(KindRequested)
+	br := bufio.NewReaderSize(r, requested+1)
 	for {
 		line, err := br.ReadSlice('\n')
+		maxLine := ordinary
+		// The canonical prefix also identifies a torn v2 request. Other
+		// overlong tails remain corruption, even without their newline.
+		if len(line) >= ordinary && requested > ordinary && !p.legacy && p.runs > 0 &&
+			bytes.HasPrefix(line, fmt.Appendf(nil, `{"n":%d,"kind":"requested",`, p.n+1)) {
+			maxLine = requested
+		}
 		switch {
 		case err == nil:
 			if len(line) > maxLine {
@@ -326,8 +345,8 @@ func (j *Journal) appendLocked(r Record) error {
 	if err != nil {
 		return err
 	}
-	if len(line) > j.opts.MaxLine {
-		return invalid("%s: the line of %d bytes is over the bound of %d", r.Kind, len(line), j.opts.MaxLine)
+	if limit := j.opts.lineLimit(r.Kind); len(line) > limit {
+		return invalid("%s: the line of %d bytes is over the bound of %d", r.Kind, len(line), limit)
 	}
 	if j.s.size+int64(len(line)) > j.opts.MaxSize {
 		return fmt.Errorf("%w: the file of %d bytes takes no further %d", ErrFull, j.s.size, len(line))

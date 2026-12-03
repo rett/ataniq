@@ -113,6 +113,9 @@ func TestDeskClientLiveness(t *testing.T) {
 func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 	const id = "0157af30dcb84e69b32322f144921c2e"
 	for _, tc := range []struct{ name, response string }{
+		{"duplicate", `{"protocol":"ataniq.client/2","request_id":"c-1","ok":true,"ok":true,"result":{}}`},
+		{"invalid liveness", `{"protocol":"ataniq.client/2","frame":"liveness","seq":2}`},
+		{"oversize", strings.Repeat("x", MaxResponseBytes+1)},
 		{"envelope", `{"protocol":"ataniq.client/2","request_id":"wrong","ok":true,"result":{}}`},
 		{"receipt", `{"protocol":"ataniq.client/2","request_id":"c-1","ok":true,"result":{"command_id":"wrong","admission":"a","receipt":{"result":"done"}}}`},
 	} {

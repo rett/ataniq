@@ -122,11 +122,14 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 		return nil, err
 	}
 	now := d.now()
+	absolute := now.Add(d.lim.AbsoluteTimeout)
+	// Add keeps the monotonic reading while rounding down to the card's second.
+	absolute = absolute.Add(-time.Duration(absolute.Nanosecond()))
 	return &request{
 		id: RequestID(id), kind: kind, conn: conn, nonce: nonce, code: code,
 		targets: slices.Clone(refs), ops: slices.Clone(ops), epoch: epoch,
 		requested: now, expires: now.Add(d.lim.RequestTTL),
-		absolute: now.Add(d.lim.AbsoluteTimeout).Truncate(time.Second),
+		absolute: absolute, closesBy: absolute.Round(0),
 	}, nil
 }
 
@@ -286,12 +289,12 @@ func (d *Desk) decide(id RequestID, approve bool, evidence DecisionEvidence) (Ou
 		return fail(VoidTarget)
 	}
 	now := d.now()
-	if !now.Before(r.absolute) || !now.Before(r.expires) {
+	if !now.Before(r.absolute) || !now.Before(r.closesBy) || !now.Before(r.expires) {
 		return fail(VoidExpired)
 	}
 	w := &window{
 		request: r.id, conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
-		idle: now.Add(d.lim.IdleTimeout), absolute: r.absolute,
+		idle: now.Add(d.lim.IdleTimeout), absolute: r.absolute, closesBy: r.closesBy,
 	}
 	ev := Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: ps.epoch + 1, Decision: evidence}
 	switch r.kind {

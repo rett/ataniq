@@ -125,7 +125,9 @@ A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
 input to a lead. The owner can leave the lead waiting or stop it. If a
 reply is lost, the broker retains the command ID across a socket reconnect
-in the same process. It does not save the ID across SSH logins.
+in the same process. If the daemon sends a malformed response to a submitted
+command, the diagnostic after terminal restoration includes the local command
+ID for reconciliation. It does not save the ID across SSH logins.
 
 ### Window requests and status
 
@@ -147,7 +149,8 @@ returns `seat-unreachable`. Closing the parent ends its window and
 withdraws its pending request.
 
 The daemon syncs the request to `control.v1.jsonl` before publishing its seat
-card. The record names the principal, connection hash, request ID, target and
+card. The default journal line limit is 20 KiB for a format 2 request,
+enough for all 16 targets, and 4096 bytes for other records. The record names the principal, connection hash, request ID, target and
 launch pairs, operations, and the configured idle, absolute and request time
 limits in nanoseconds. It stores SHA-256 digests of the nonce, short code and
 canonical card bytes. If card preparation fails, the card digest is absent.
@@ -160,13 +163,16 @@ of the signed assertion (`assertion_digest`). A failed append refuses the
 opening. Close and lock records identify the actor and reason. New journals
 use format 2. Opening an existing format 1 file preserves its history and
 writes the format change on the next run record. Older daemon versions will
-refuse the upgraded file.
+refuse the upgraded file. Replay requires each extended target to name
+a nonempty authority, project, role and binding with a positive generation.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. An open seat-approved window carries `window_epoch`, its
 opening `window_request_id` and `expires_at`, the earlier of its idle and
-absolute deadlines. A closed window has epoch zero and an empty opening
+absolute deadlines. Approval and use must fall within both the elapsed
+absolute limit and the closing time signed on the card. A clock step in
+either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. The ID is
 empty after the decision. A root break-glass window has no seat request
@@ -186,8 +192,10 @@ The daemon omits `dialog_waiting` while it has no provider dialog evidence.
 Send `window.close` or `desk.lock` with empty parameters on a row or on
 the directory target. Close withdraws a pending request and returns the
 connection to viewing. Lock ends the streams and prevents another window
-request until the desk is unlocked. The control stream can reach EOF as
-the lock takes effect. These two operations have no broker key bindings.
+request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
+`journal` as `available` or `unavailable`. An unavailable journal can
+leave the effect unrecorded. Lock revokes the parent before writing its
+receipt and ends the stream after that write attempt. These two operations have no broker key bindings.
 Use the phone's **Close window** or **Lock this desk**. Quitting the broker
 also closes its window. There is no managed desk operation to request a
 renewal.
@@ -259,7 +267,8 @@ that connection and target, expires after five minutes, and is single use.
 The daemon checks the full card against the current plan before binding.
 A receipt still pending at 40 seconds reports `uncertain`. If the deadline
 passes before the daemon writes the bind to the home, the command settles
-as `not-done`. If the bind may have reached the home, the daemon looks up
+as `not-done`, including when the final reconnect handshake fails after
+the deadline. If the bind may have reached the home, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 

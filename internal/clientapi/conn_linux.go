@@ -367,6 +367,18 @@ type inbound struct {
 // on the stream, and its echoes wait with them.
 const controlQueue = 16
 
+type finalControlReplyKey struct{}
+
+// EndControlAfterReply asks the synchronous control request loop to end after
+// this write attempt, before serving another queued request.
+func EndControlAfterReply(ctx context.Context) bool {
+	final, ok := ctx.Value(finalControlReplyKey{}).(*bool)
+	if ok {
+		*final = true
+	}
+	return ok
+}
+
 // serveControl runs a control stream after its open: a reader goroutine takes
 // every line off the stream at once, answers the liveness frames itself and
 // queues the request lines for this loop, which answers them one at a time.
@@ -404,7 +416,12 @@ func (s *server) serveControl(ctx context.Context, conn net.Conn, br *bufio.Read
 			default:
 			}
 		}
-		if cs.write(s.respond(ctx, conn, msg.line)) != nil {
+		var final bool
+		call := context.WithValue(ctx, finalControlReplyKey{}, &final)
+		if cs.write(s.respond(call, conn, msg.line)) != nil || final {
+			if final {
+				cs.setReason(CloseEndedByDaemon)
+			}
 			return
 		}
 		idle.Reset(s.idle)

@@ -35,14 +35,21 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	if !clientapi.EmptyWindowParams(raw) {
 		return nil, controlForbidden
 	}
-	closeDesk := h.m.desk.CloseFromConsole
+	receipt := clientapi.RevocationReceipt{Effect: "closed", Journal: "available"}
+	var err error
 	if op == clientapi.OpDeskLock {
-		closeDesk = h.m.desk.LockFromConsole
+		err = h.m.desk.LockFromConsoleWithReply(p, conn, func() bool { return clientapi.EndControlAfterReply(ctx) })
+		receipt.Effect = "locked"
+	} else {
+		err = h.m.desk.CloseFromConsole(p, conn)
 	}
-	if err := closeDesk(p, conn); err != nil || h.m.journalFailed.Load() {
+	if err != nil {
 		return nil, controlForbidden
 	}
-	return struct{}{}, nil
+	if h.m.journalFailed.Load() {
+		receipt.Journal = "unavailable"
+	}
+	return receipt, nil
 }
 
 func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.ConnID, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {

@@ -9,6 +9,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"ataniq/internal/homegate"
+	"ataniq/internal/homegate/frame"
 )
 
 func TestBindWriteDeadline(t *testing.T) {
@@ -76,5 +79,101 @@ func TestBindDeadlineReconciliation(t *testing.T) {
 				t.Fatalf("did not recover the stored binding: %v", err)
 			}
 		})
+	}
+}
+
+type deadlineHookConn struct {
+	net.Conn
+	onDeadline func()
+}
+
+func (c deadlineHookConn) SetWriteDeadline(d time.Time) error {
+	c.onDeadline()
+	return c.Conn.SetWriteDeadline(d)
+}
+
+func TestBindInstallsWriteLimit(t *testing.T) {
+	var armed, expired atomic.Bool
+	_, home, client := readyRigWith(t, func(r *rig) {
+		r.cfg.Dial = func(ctx context.Context) (net.Conn, error) {
+			conn, err := r.dial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return &deadlineHookConn{conn, func() {
+				if armed.Load() {
+					expired.Store(true)
+				}
+			}}, nil
+		}
+	})
+	deadline := time.Now().Add(time.Hour)
+	ctx := WithBindDeadline(t.Context(), deadline, func() time.Time {
+		if expired.Load() {
+			return deadline
+		}
+		return deadline.Add(-time.Hour)
+	})
+	// The gate sets its socket deadline after the pre-send registry and
+	// clock checks, just before writing the frame.
+	armed.Store(true)
+	req := bindReq("alpha", "wire-limit")
+	_, err := client.Bind(ctx, req)
+	if !errors.Is(err, ErrBindDeadline) || home.sends(req.RequestID) != 0 {
+		t.Fatalf("Bind returned %v, home received %d frames", err, home.sends(req.RequestID))
+	}
+}
+
+type failBindWriteConn struct {
+	net.Conn
+	fail *atomic.Bool
+}
+
+func (c *failBindWriteConn) Write(p []byte) (int, error) {
+	if c.fail.Load() {
+		return 0, errors.New("fixture failed before write")
+	}
+	return c.Conn.Write(p)
+}
+
+func TestUnsentBindExpiresDuringFinalHandshake(t *testing.T) {
+	var armed, expired atomic.Bool
+	_, h, c := readyRigWith(t, func(r *rig) {
+		r.cfg.RetryWaits = []time.Duration{0}
+		r.cfg.Dial = func(ctx context.Context) (net.Conn, error) {
+			if !armed.Load() {
+				conn, err := r.dial(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return &failBindWriteConn{conn, &armed}, nil
+			}
+			client, peer := net.Pipe()
+			go func() {
+				defer peer.Close()
+				if _, err := frame.ReadConn(peer, frame.MaxFrame, time.Second, time.Second); err == nil {
+					expired.Store(true)
+					// A complete frame of the wrong kind fails the handshake.
+					_ = frame.Write(peer, homegate.KindReady, []byte("{}"), frame.MaxFrame)
+				}
+			}()
+			return client, nil
+		}
+	})
+	armed.Store(true)
+	deadline := time.Now().Add(time.Hour)
+	ctx := WithBindDeadline(t.Context(), deadline, func() time.Time {
+		if expired.Load() {
+			return deadline
+		}
+		return deadline.Add(-time.Hour)
+	})
+	req := bindReq("alpha", "final-handshake")
+	_, err := c.Bind(ctx, req)
+	if !errors.Is(err, ErrBindDeadline) || !expired.Load() || h.sends(req.RequestID) != 0 {
+		t.Fatalf("unsent bind returned %v, handshake expired %t, frames %d", err, expired.Load(), h.sends(req.RequestID))
+	}
+	if err := c.StartAllowed(req.Key); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("failed connection still eligible: %v", err)
 	}
 }
