@@ -12,10 +12,9 @@ refuses a valid `run --managed CONFIG` with `managed-not-ready` before reading
 the configuration. The desk binary itself needs no build tag.
 
 On this branch you can browse the directory, request a control window and
-stop a recorded launch. Two parts of the live workflow are still missing.
-The daemon cannot connect the output relay to the selected holder, and it
-lacks the policy check needed to raise a start card. Nothing starts without
-the seat's decision on that particular start.
+stop a recorded launch. The daemon cannot yet connect the output relay to
+the selected holder. Only the dev launch build raises a start card. Nothing
+starts without the seat's decision on that particular start.
 
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
@@ -300,11 +299,14 @@ the deadline. If the bind may have reached the home, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 
-The start handler and broker implement this exchange. The current dev
-daemon can read root's descriptions of the launch, but has no verifier
-for the launch policy. An otherwise eligible request therefore returns
-`policy-unavailable` before a card is raised. Approving the window gives
-no start grant.
+While its waiver lists `pk4-client`, the dev daemon raises the seat's
+start card from root's words in the managed inputs file. The file's digest
+binds those words to the card. They are root's statement about the launch
+and have not been verified against launch policy. Before raising the card
+and again at the bind, the daemon checks the waiver it booted with, the
+host, the phase and the project's scope. Any other build answers an eligible
+request with `policy-unavailable` and raises no card. Approving the window
+gives no start grant.
 At the boot waiver's deadline, a new request or start is refused with
 `waiver-expired`, and a pending card's approval is void. The daemon requests
 stops for running leads. The launcher independently watches the deadline
@@ -326,10 +328,14 @@ unavailable step as pending.
 2. Press `w`. On the phone, compare the code with the desk's fixed code
    row, check the launch and operations, and approve. Verify that the
    desk header changes to `control window open` with an epoch.
-3. For a stopped trial lead with a recorded launch, request its start with
-   `s`. Record the current refusal. The positive start check needs a
-   separate start card with its own matching code, a seat approval and a
-   confirmed `s` start at the desk. It is pending. To check ordinary stop
+3. For a stopped trial lead with a recorded launch, press `s`. Compare the
+   start card's code on the phone with the desk's code row. Check the lead,
+   the launch it supersedes and the four groups on the card (definition,
+   provider, sandbox and egress, and budget). On the dev build these are
+   root's words. Deny the card and check that a start at the desk is refused.
+   Once the request spacing allows, press `s` again, compare the new code
+   and approve that card on the phone. At the desk press `s` and confirm with
+   `y`. Read the receipt. Live output stays pending as in item 1. To check ordinary stop
    on an available running trial, open a window covering that launch,
    press `x`, check the launch and coordinator count, confirm with `y`
    and read the receipt.

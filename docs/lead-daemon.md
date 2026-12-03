@@ -32,8 +32,9 @@ machine only, subject to its [configuration and activation checks](#the-managed-
 Its inherited desk socket serves the directory, window operations and stops.
 The configured managed seat gate handles phone login and control decisions.
 Live output still lacks a connection to the holder. Each start needs its
-own seat decision, and the current daemon refuses an otherwise eligible
-request with `policy-unavailable` before it can raise a start card.
+own seat decision, with the dev daemon raising the card from root's words
+in the managed inputs file while its waiver lists `pk4-client` and other
+builds refusing an eligible request with `policy-unavailable`.
 See the [managed desk guide](desk-control.md).
 The owner's `ataniqd activation draft` and `ataniqd activation check`
 commands only read and print.
