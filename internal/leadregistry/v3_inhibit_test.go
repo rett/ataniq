@@ -234,7 +234,7 @@ func TestRegistryV3Inhibit(t *testing.T) {
 			n := len(journalLines(g.journal()))
 			err := g.tryOpen(g.journalPlus(g.craft(kindInhibit, leadrole.Role{}, c.body)))
 			wantCorrupt(t, err, n+1, c.name)
-			if text := err.Error(); strings.Contains(text, "beta") || strings.Contains(text, intentB) {
+			if text := err.Error(); strings.Contains(text, "beta") || strings.Contains(text, intentB) || strings.Contains(text, "registry-behind") {
 				t.Fatalf("%s: the text holds the second value: %v", c.name, err)
 			}
 		}
