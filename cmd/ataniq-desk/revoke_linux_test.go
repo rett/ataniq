@@ -311,10 +311,16 @@ func TestDeskRowReturnsAfterApproval(t *testing.T) {
 		if page := w.painted(); !strings.Contains(page, "window status unavailable") {
 			t.Fatalf("without the row: %s", page)
 		}
+		for range 40 { // the 1 minute card runs out with the row still absent
+			w.next()
+		}
+		if w.screen.card.ID != "" || !w.screen.can(clientapi.OpWindowClose) {
+			t.Fatal("close unavailable after the card expired with its row absent")
+		}
 		f.mu.Lock()
 		f.noRows = false
 		f.mu.Unlock()
-		for range 40 { // the 1 minute card runs out
+		for range 40 {
 			w.next()
 		}
 		if page := w.painted(); !strings.Contains(page, "control window open") || !w.screen.can(clientapi.OpWindowClose) {
@@ -323,6 +329,107 @@ func TestDeskRowReturnsAfterApproval(t *testing.T) {
 		w.press('c')
 		w.press('y')
 		checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)
+	})
+}
+
+// The seat denies the request while the row is listed. The status read then
+// shows neither a pending request nor an open window, so the desk holds no
+// request any more: a row that vanishes afterwards must not bring back the
+// connection-wide close, and a row that stays must not be kept from the
+// automatic selection of the sole row.
+func TestDeskDeniedRequestIsRetired(t *testing.T) {
+	t.Run("close not offered", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			w := f.worker()
+			w.press('w')
+			f.mu.Lock()
+			f.pending = "" // denied on the seat
+			f.mu.Unlock()
+			w.next()
+			f.mu.Lock()
+			f.noRows = true
+			f.mu.Unlock()
+			for range 3 {
+				w.next()
+				if w.screen.can(clientapi.OpWindowClose) {
+					t.Fatal("close offered for a request the seat denied")
+				}
+			}
+			w.press('c')
+			if got := f.effects(); len(got) != 0 {
+				t.Fatalf("a denied request's close sent %+v", got)
+			}
+		})
+	})
+	t.Run("sole row is selected", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			other := f.row
+			other.ProjectID, other.LeadRole, other.BindingID = "other", "other/lead", "binding-other"
+			other.Target = other.DirectoryTarget.ID()
+			w := f.worker()
+			w.press('w')
+			f.mu.Lock()
+			f.pending = "" // denied on the seat
+			f.mu.Unlock()
+			w.next()
+			f.mu.Lock()
+			f.noRows, f.others = true, []clientapi.DirectoryRow{other}
+			f.mu.Unlock()
+			for range 3 {
+				w.next()
+			}
+			if got := w.screen.row().Target; got != other.Target {
+				t.Fatalf("selected %q after the denied request's row vanished, want %q", got, other.Target)
+			}
+		})
+	})
+	t.Run("unreadable status keeps the request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// An unreadable status ends the refresh, so drive the state itself.
+			f := newControlPeer(t)
+			conn, _ := f.dial()
+			c, err := openDesk(t.Context(), conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			var s deskState
+			if err := s.refresh(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.request(t.Context(), c, clientapi.OpWindowRequest); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.pending, f.refuseOp = "", clientapi.OpWindowStatus // the denial cannot be read
+			f.mu.Unlock()
+			if err := s.refresh(t.Context(), c); err == nil {
+				t.Fatal("the refused status read succeeded")
+			}
+			if s.requestID == "" {
+				t.Fatal("the request was retired while its status is unreadable")
+			}
+			f.mu.Lock()
+			f.refuseOp = ""
+			f.mu.Unlock()
+			if err := s.refresh(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			if s.requestID != "" {
+				t.Fatal("the request outlived a readable status that shows it ended")
+			}
+			f.mu.Lock()
+			f.noRows = true
+			f.mu.Unlock()
+			if err := s.refresh(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			if s.can(clientapi.OpWindowClose) {
+				t.Fatal("close offered after a readable status showed the request ended")
+			}
+		})
 	})
 }
 

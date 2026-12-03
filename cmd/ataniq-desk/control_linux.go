@@ -29,6 +29,11 @@ type deskState struct {
 	confirm   desk.Confirmation
 	note      string
 
+	// requestTarget and requestLaunch name the lead requestID was made on. A
+	// status read of that lead which shows the request neither pending nor
+	// open retires it.
+	requestTarget, requestLaunch string
+
 	// lastTarget and lastLaunch name the lead last selected. While this
 	// connection's window request is live they stand in for a selection that
 	// a vanished row emptied, so the row finds its lead again when it returns.
@@ -172,6 +177,14 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			s.clearCard()
 			s.confirm = desk.Confirmation{}
 		}
+		// A status read of the requested lead that shows the request neither
+		// pending nor open says it ended, as a denial does: the desk holds no
+		// request then, and a vanished row must not bring the close back. An
+		// unreadable status returned above and keeps the request.
+		if s.requestID != "" && sel.Target == s.requestTarget && sel.Launch == s.requestLaunch &&
+			s.status.PendingID != s.requestID && s.status.OpenedRequest != s.requestID {
+			s.requestID, s.requestTarget, s.requestLaunch = "", "", ""
+		}
 		if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 			s.card.Expires = *s.status.PendingExpiresAt
 		}
@@ -235,6 +248,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	s.card = card
 	if op == clientapi.OpWindowRequest {
 		s.requestID = card.ID
+		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
 		s.startCard = card.ID
 	}
