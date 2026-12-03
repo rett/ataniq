@@ -19,10 +19,12 @@ import (
 type usesStore struct{}
 
 // openUses opens nothing: a release launcher keeps no waiver-uses record.
-func openUses(*Config) (*usesStore, error) { return nil, nil }
+func openUses(*Config, *consumedStore) (*usesStore, error) { return nil, nil }
 
 // Close releases nothing.
 func (*usesStore) Close() {}
+
+func (*usesStore) checkpointDue() {}
 
 // note records nothing.
 func (*usesStore) note(*reqCtx, byte, brokerwire.Request, *brokerwire.OK, *Refusal) {}

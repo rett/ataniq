@@ -130,6 +130,28 @@ func TestDevExpiry(t *testing.T) {
 		}
 		rg.appendUses(seenLine(2))
 	})
+	t.Run("ReplayAfterExpiryFence", func(t *testing.T) {
+		rg := newRig(t)
+		line, rec := testRecord(t, recOpts{})
+		rg.fake.LateNextStart(rec.Unit.Name)
+		ok, ref := rg.startHolder(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodeStartLost)
+		u := rg.srv.uses
+		rg.useClock(fixtureNotAfter)
+		// No final expiry line can commit. The stop must still fence the
+		// only sent name, leaving replay to finish the original inventory.
+		u.max = u.size
+		u.expire(context.Background(), rg.srv)
+		if n := rg.srv.store.st.names[rec.Unit.Name]; n.closed != stageFenced || u.st.expired[rg.act.state.Verified.Digest] {
+			t.Fatalf("expected a fenced name before the final audit write: %+v", n)
+		}
+		u = rg.restartAt(fixtureNotAfter)
+		u.expire(context.Background(), rg.srv)
+		ex, okExpiry := rg.tree.lastUses().(*usesExpired)
+		if !okExpiry || len(ex.Launches) != 1 || ex.Launches[0].Intent != rec.LaunchIntent || ex.Launches[0].Role != rec.Role {
+			t.Fatalf("replayed expiry lost the fenced launch: %+v", ex)
+		}
+	})
 	t.Run("FailedExpiryRemainsPending", func(t *testing.T) {
 		clk := leadunit.NewFakeClock(fixtureNotAfter)
 		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
