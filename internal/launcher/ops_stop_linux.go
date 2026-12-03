@@ -243,6 +243,7 @@ func (rc *reqCtx) empty(req *brokerwire.EmptyRequest) (*brokerwire.OK, *Refusal)
 	}
 	if empty && !rc.s.store.degraded {
 		if n := rc.s.store.st.names[req.Name]; n != nil && n.closed == "" {
+			rc.s.uses.checkpointDue()
 			if err := rc.s.store.appendRec(&goneRec{Name: req.Name, InvocationID: req.InvocationID}, true); err != nil {
 				return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
 			}
@@ -280,6 +281,7 @@ func (rc *reqCtx) fence(line, name string) (*brokerwire.OK, *Refusal) {
 		return nil, refuse(brokerwire.CodeUnavailable, "the unit cannot be inspected")
 	}
 	if !st.Loaded {
+		s.uses.checkpointDue()
 		if err := s.store.appendRec(&fencedRec{Name: name}, true); err != nil {
 			return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
 		}

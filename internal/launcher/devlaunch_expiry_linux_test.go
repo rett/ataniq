@@ -78,7 +78,37 @@ func (rg *rig) checkDaemonExpiryClose(t *testing.T, op string, l started) {
 	}
 }
 
+// closingUnits advances the waiver clock while the manager is answering.
+type closingUnits struct {
+	Units
+	atReply func()
+}
+
+func (u closingUnits) Inspect(ctx context.Context, name string) (leadunit.State, error) {
+	st, err := u.Units.Inspect(ctx, name)
+	u.atReply()
+	return st, err
+}
+
+func (u closingUnits) Empty(ctx context.Context, st leadunit.State) (bool, error) {
+	empty, err := u.Units.Empty(ctx, st)
+	u.atReply()
+	return empty, err
+}
+
 func TestDevExpiry(t *testing.T) {
+	t.Run("DaemonCloseSpansExpiry", func(t *testing.T) {
+		for _, op := range []string{"fence", "empty"} {
+			t.Run(op, func(t *testing.T) {
+				rg := newRig(t)
+				l := rg.startLead(1, 'a')
+				rg.mustOK(rg.signal(l.line, l.holder, "SIGTERM", l.state))
+				rg.useClock(fixtureNotAfter.Add(-time.Second))
+				rg.srv.cfg.Units = closingUnits{rg.units, func() { rg.useClock(fixtureNotAfter) }}
+				rg.checkDaemonExpiryClose(t, op, l)
+			})
+		}
+	})
 	t.Run("FullScopeInventory", func(t *testing.T) {
 		rg := newRig(t)
 		seen := seenLine(1)
