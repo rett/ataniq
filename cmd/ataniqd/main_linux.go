@@ -42,11 +42,12 @@ const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ` + activationUsage + `
        ` + adminUsage + `
 
-This build is read-only. The daemon answers hello and status; it starts,
+The ordinary run mode is read-only. The daemon answers hello and status; it starts,
 stops and manages no unit and defines no lead, and no flag changes that.
-run --managed CONFIG is refused before it reads anything: with the line
-managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
-2 in a tagged build or with any other flag of run.
+The release build refuses run --managed CONFIG with managed-not-ready (exit
+10); builds with trial tags refuse it at exit 2. The dev launch build
+composes it on the scratch machine only. Other run flags or an invalid CONFIG
+are refused at exit 2.
 
   init     initialize the state root and bind its registry to this instance
            --label TEXT       optional display label on first initialization

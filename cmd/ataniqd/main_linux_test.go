@@ -159,7 +159,7 @@ func TestUsage(t *testing.T) {
 		}
 	}
 	ta := newTestApp(t, nil)
-	if code := ta.run([]string{"--help"}); code != 0 || !strings.Contains(ta.out.String(), "This build is read-only") {
+	if code := ta.run([]string{"--help"}); code != 0 || !strings.Contains(ta.out.String(), "The ordinary run mode is read-only") {
 		t.Fatalf("--help: %d %q", code, ta.out.String())
 	}
 	ta = newTestApp(t, nil)

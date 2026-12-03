@@ -29,17 +29,16 @@ the owner's phone (see [the seat gate](#the-seat-gate) and
 [the seat gate operator guide](seat-gate.md)). Without that flag nothing listens
 on the network.
 
-**`ataniqd run --managed CONFIG` is the entry of managed mode, and no build runs
-it yet.** Every build refuses it before it reads any file, the config included,
-and before it makes any folder: a build with the `ataniq_canary` or the
+**`ataniqd run --managed CONFIG` is the entry of managed mode.** The release,
+canary and owner-channel builds refuse it before reading any file, the config
+included, and before making any folder: a build with the `ataniq_canary` or the
 `ataniq_ownerchannel` tag at exit 2, with a line that names the tag, since a
-tagged build never runs managed; any other build at exit 2 when another flag of
+tagged build never runs managed; the release build at exit 2 when another flag of
 `run` is given with it (the roots and the mode are the config's) or when CONFIG
 is not a clean absolute path, and otherwise at exit 10 with the line
 `ataniqd run: managed-not-ready: this build does not run managed leads yet;
-nothing was read`. So the daemon stays read-only in every build: managed mode
-will make it manage leads only once a later change composes it and the owner
-has signed the activation record (see [the managed configuration and the
+nothing was read`. The dev launch build composes managed mode on the scratch
+machine only, subject to its checks (see [the managed configuration and the
 activation record](#the-managed-configuration-and-the-activation-record)). The
 owner's two commands of that record, `ataniqd activation draft` and `ataniqd
 activation check`, only read and print.
@@ -81,7 +80,7 @@ imports the injection library's message rules.
 
 | Package or command | What it is | What the daemon does with it today |
 | --- | --- | --- |
-| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, which every build refuses), `status`, `version`, `activation draft` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
+| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, composed only by the dev launch build for the scratch machine), `status`, `version`, `activation draft` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
 | [`internal/leaddaemon`](../internal/leaddaemon/doc.go) | Start-up order, shutdown, exit codes, the status handler and the status client. | All of it. |
 | [`internal/clientapi`](../internal/clientapi/doc.go) | The client protocol `ataniq.client/1`: socket, server, client. | Serves `hello` and `status`. |
 | [`internal/leadregistry`](../internal/leadregistry/doc.go) | The durable journal of lead roles. | Opens it and reads it. The reconcile at start writes what it finds about a role; nothing defines a role or launches one. |
