@@ -26,15 +26,12 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 // trying the configured socket again. Every dial repeats the greeting check.
 func manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey) error {
 	defer views.Close()
+	c, err := openDesk(ctx, conn)
+	if err != nil {
+		return err
+	}
 	var outcome string
 	for {
-		current := conn
-		stop := context.AfterFunc(ctx, func() { current.Close() })
-		c, err := clientapi.OpenDesk(conn)
-		stop()
-		if err != nil {
-			return err
-		}
 		err = connectedDesk(ctx, c, dial, views, updates, keys, &outcome)
 		c.Close()
 		if ctx.Err() != nil {
@@ -46,25 +43,46 @@ func manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error
 		if !publish(ctx, updates, &deskScreen{deskState: deskState{note: outcome}, waiting: "disconnected; reconnecting as viewer"}) {
 			return nil
 		}
-		conn, err = reconnectDesk(ctx, dial)
+		c, err = reconnectDesk(ctx, dial)
 		if err != nil {
 			return err
 		}
 	}
 }
 
-// During a daemon restart its socket can be briefly absent or have no
-// listener. Other dial errors, including a failed peer check, end the run.
-func reconnectDesk(ctx context.Context, dial func() (net.Conn, error)) (net.Conn, error) {
+func openDesk(ctx context.Context, conn net.Conn) (*clientapi.DeskClient, error) {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	return clientapi.OpenDesk(conn)
+}
+
+// A daemon restart can leave the socket absent or without a listener.
+// A live daemon may still be closing our last parent. Give that gate a
+// bounded number of attempts. Every attempt authenticates the new socket.
+func reconnectDesk(ctx context.Context, dial func() (net.Conn, error)) (*clientapi.DeskClient, error) {
+	const maxRefusals = 4
+	refusals := 0
 	for delay := 250 * time.Millisecond; ; delay = min(delay*2, 2*time.Second) {
-		conn, err := dial()
-		if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED) {
-			return conn, err
-		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(delay):
+		}
+		conn, err := dial()
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c, err := openDesk(ctx, conn)
+		var refusal *clientapi.Error
+		if !errors.As(err, &refusal) || refusal.Code != clientapi.CodeForbidden {
+			return c, err
+		}
+		refusals++
+		if refusals == maxRefusals {
+			return nil, err
 		}
 	}
 }

@@ -1,2 +1,3 @@
-- The desk can brake or hold a window on full-length directory targets.
-  Receipts retain the exact identity, including bindings that need escaping.
+- Brake admissions and receipts support full-length directory targets,
+  including bindings that need escaping. A seat window also requires a
+  binding ID of 1 to 128 printable ASCII bytes without spaces.

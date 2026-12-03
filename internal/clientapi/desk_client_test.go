@@ -3,12 +3,44 @@ package clientapi
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDeskParentOpenRefusal(t *testing.T) {
+	const refusal = `{"protocol":"ataniq.client/2","request_id":"desk","ok":false,"error":{"code":"forbidden","message":"the managed request is not authorized"}}`
+	for _, wire := range []string{
+		refusal,
+		strings.Replace(refusal, `"desk"`, `"other"`, 1),
+		strings.Replace(refusal, ProtocolV2, Protocol, 1),
+		strings.Replace(refusal, `"ok":false`, `"ok":true,"ok":false`, 1),
+		strings.Replace(refusal, `"forbidden"`, `"busy"`, 1),
+		strings.Replace(refusal, `"message"`, `"extra":1,"message"`, 1),
+		strings.Replace(refusal, `"the managed request is not authorized"`, `{}`, 1),
+	} {
+		c, peer := net.Pipe()
+		go func() {
+			defer peer.Close()
+			if _, err := bufio.NewReader(peer).ReadBytes('\n'); err == nil {
+				fmt.Fprintln(peer, wire)
+			}
+		}()
+		d, err := OpenDesk(c)
+		if d != nil {
+			d.Close()
+			t.Fatalf("admitted parent: %s", wire)
+		}
+		var refused *Error
+		retryable := errors.As(err, &refused) && refused.Code == CodeForbidden
+		if err == nil || retryable != (wire == refusal) {
+			t.Fatalf("open error = %v for %s", err, wire)
+		}
+	}
+}
 
 // The parent socket can receive liveness frames both between calls and in
 // the middle of one. A read of a stale deadline must not lose the stream.

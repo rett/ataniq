@@ -43,6 +43,15 @@ func OpenDesk(conn net.Conn) (*DeskClient, error) {
 	if !ok || !good || string(fields["ok"]) != "true" || string(fields["request_id"]) != `"desk"` ||
 		string(fields["protocol"]) != `"`+ProtocolV2+`"` || string(result["kind"]) != `"control"` || !controlHex(id, 8, 8) {
 		conn.Close()
+		// The gate uses forbidden for a second control connection. Only a
+		// complete, correlated refusal is eligible for a reconnect retry.
+		fields, ok := strictObject(raw, "protocol", "request_id", "ok", "error")
+		body, valid := strictObject(fields["error"], "code", "message")
+		message, isString := strictString(body["message"])
+		if ok && valid && isString && string(fields["protocol"]) == `"`+ProtocolV2+`"` &&
+			string(fields["request_id"]) == `"desk"` && string(fields["ok"]) == "false" && string(body["code"]) == `"forbidden"` {
+			return nil, &Error{Code: CodeForbidden, Message: message}
+		}
 		return nil, errors.New("desk parent stream refused or invalid")
 	}
 	conn.SetDeadline(time.Time{})

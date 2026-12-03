@@ -198,7 +198,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		cardLine = "Seat card code: " + s.card.Code
 	}
 	out = bar(out, 3, cols, cardLine)
-	if info == "" && s.offered(clientapi.OpBrakeStop) && s.status.Coordinators == nil {
+	if info == "" && s.offered(clientapi.OpBrakeStop) && s.selection().Count < 0 {
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
 	if s.status.DialogWaiting != nil && *s.status.DialogWaiting {

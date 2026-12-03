@@ -55,6 +55,9 @@ lead, and accepts only a grid back.
    or it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D). If an open
    parent stream drops, the broker closes the pane and reconnects to the
    configured socket as a viewer. Every dial repeats both credential checks.
+   If the daemon still holds the old parent, the broker retries the refused
+   open with increasing delays of up to two seconds. A fourth refused open
+   ends the session. A failed credential check ends it immediately.
    A new parent starts with an empty selection of controls, cards and
    confirmations. No command is replayed.
 
@@ -127,7 +130,10 @@ On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
 start or both) and a hexadecimal `nonce`. The selected target must appear in
 the list. The current seat window card needs a recorded launch for every
-target, so a row awaiting its first launch cannot request one. The reply
+target, so a row awaiting its first launch cannot request one. The seat
+card also requires a binding ID of 1 to 128 printable ASCII bytes without
+spaces. A binding outside that format can identify a brake target, but
+the seat card cannot be issued for it. The reply
 carries `request_id`, `short_code` and `expires_at`. Compare that code
 with the seat card before approving. Only a verified decision can open the
 requested window, and a start still needs its own card.
@@ -168,7 +174,10 @@ cannot grant a start.
 The directory row and its status report `coordinator_count` when the
 registry can identify the managed coordinators its stop would visit.
 The count excludes never-launched coordinators and proven stops with no
-open dispatch. An omitted count leaves both stop confirmations unavailable.
+open dispatch. While a root break-glass window is open, the broker can
+still offer the view-tier brake using the selected directory row's count.
+When status is offered, its count must be present and agree with any count
+in the directory row. An unknown count leaves both confirmations unavailable.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
 
 Send `window.close` or `desk.lock` with empty parameters on a row or on
@@ -234,9 +243,11 @@ Reusing an ID with different parameters on an authorized operation returns
 
 ## Managed start requests
 
+The desk can request a start only for a row with a recorded launch. A first
+launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
-`v: 1`, `window_epoch`, the directory row's `launch` (empty for a first
-launch), and a fresh hexadecimal `nonce`. The reply names the seat card,
+`v: 1`, `window_epoch`, the directory row's full `launch` ID and a
+fresh hexadecimal `nonce`. The reply names the seat card,
 its short code and expiry. One start card may wait per home.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -38,6 +40,8 @@ type controlFixture struct {
 	row           clientapi.DirectoryRow
 	mu            sync.Mutex
 	parent        net.Conn
+	client        net.Conn
+	refuseOpens   int
 	requests      []clientapi.Request
 	epoch         uint64
 	pending       string
@@ -47,14 +51,20 @@ type controlFixture struct {
 	omitWindowOps bool
 }
 
+func newControlPeer(t *testing.T) *controlFixture {
+	f := &controlFixture{t: t, count: 2}
+	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
+	f.row.Target = f.row.DirectoryTarget.ID()
+	return f
+}
+
 func newControlFixture(t *testing.T) *controlFixture {
 	master, slave := openPty(t)
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
 		t.Fatal(err)
 	}
-	f := &controlFixture{t: t, master: master, screen: newSink(master), count: 2}
-	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
-	f.row.Target = f.row.DirectoryTarget.ID()
+	f := newControlPeer(t)
+	f.master, f.screen = master, newSink(master)
 	d, _, _ := testDeps(t, slave, slave, nil, 0)
 	sigs := make(chan os.Signal, 1)
 	d.signals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
@@ -62,6 +72,7 @@ func newControlFixture(t *testing.T) *controlFixture {
 	views.exe = os.Args[0]
 	views.args = []string{"hostile-grid"}
 	client, _ := f.dial()
+	f.client = client
 	done := make(chan error, 1)
 	go func() { done <- session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
@@ -93,6 +104,16 @@ func (f *controlFixture) dial() (net.Conn, error) {
 			return
 		}
 		if open.Kind != "control" && (open.Kind != "view-stream" || open.Token != strings.Repeat("c", 32)) {
+			return
+		}
+		f.mu.Lock()
+		refuse := open.Kind == "control" && f.refuseOpens > 0
+		if refuse {
+			f.refuseOpens--
+		}
+		f.mu.Unlock()
+		if refuse {
+			fmt.Fprintf(peer, `{"protocol":"%s","request_id":"%s","ok":false,"error":{"code":"forbidden","message":"the managed request is not authorized"}}`+"\n", clientapi.ProtocolV2, open.RequestID)
 			return
 		}
 		answer := func(id string, result any) error {
@@ -150,7 +171,11 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":
-		return map[string]any{"v": 1, "target": f.row.Target, "launch": f.row.Launch.ID(), "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		var launch string
+		if f.row.Launch != nil {
+			launch = f.row.Launch.ID()
+		}
+		return map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
 	case "window.request":
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
@@ -242,6 +267,118 @@ func (f *controlFixture) effects() []clientapi.Request {
 		return false
 	})
 }
+
+func (f *controlFixture) requestIndex() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.requests)
+}
+
+// Every operation except a periodic state read must be accounted for.
+func (f *controlFixture) checkOperations(from int, want ...string) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var got []string
+	for _, req := range f.requests[from:] {
+		switch req.Op {
+		case clientapi.OpHello, clientapi.OpDirectoryList, clientapi.OpWindowStatus:
+			continue
+		}
+		got = append(got, req.Op)
+	}
+	if !slices.Equal(got, want) {
+		f.t.Fatalf("desk operations = %q, want %q", got, want)
+	}
+}
+
+// Drive the worker one published screen at a time, so a timer repaint or
+// two keyboard writes coalescing cannot stand in for handling a key.
+type controlWorker struct {
+	t       *testing.T
+	updates chan *deskScreen
+	keys    chan deskKey
+	screen  *deskScreen
+}
+
+func (f *controlFixture) worker() *controlWorker {
+	t := f.t
+	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	conn, _ := f.dial()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	w.next()
+	return w
+}
+
+func (w *controlWorker) next() {
+	w.t.Helper()
+	select {
+	case w.screen = <-w.updates:
+	case <-time.After(5 * time.Second):
+		w.t.Fatal("worker did not publish a screen")
+	}
+}
+
+func (w *controlWorker) press(key byte) {
+	w.t.Helper()
+	for {
+		select {
+		case w.screen = <-w.updates: // refresh raced the input
+		case w.keys <- deskKey{w.screen, key, testRows, testCols}:
+			w.next()
+			return
+		case <-time.After(5 * time.Second):
+			w.t.Fatal("worker did not read the key")
+		}
+	}
+}
+
+func testPastedStop(t *testing.T) {
+	f := newControlPeer(t)
+	w := f.worker()
+	w.press('w')
+	f.mu.Lock()
+	f.epoch, f.pending = 7, ""
+	f.mu.Unlock()
+	w.next()
+	if !w.screen.can(clientapi.OpLeadStop) {
+		t.Fatal("stop must be available before the paste")
+	}
+	r, keyboard, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer keyboard.Close()
+	keys := readKeys(t.Context(), r)
+	before := f.requestIndex()
+	for _, part := range []string{"\x1b[200~", "x", "y", "\x1b[201~"} {
+		if _, err := keyboard.WriteString(part); err != nil {
+			t.Fatal(err)
+		}
+		k := <-keys
+		if k.err != nil {
+			t.Fatal(k.err)
+		}
+		var key byte
+		if len(k.data) == 1 {
+			key = k.data[0]
+		}
+		w.press(key)
+		if line := w.screen.confirm.Line(); line != "" {
+			t.Errorf("paste %q opened confirmation %q", part, line)
+		}
+	}
+	f.checkOperations(before)
+}
 func init() {
 	// A lying renderer fills more rows than its pane. It only paints the
 	// marker after receiving actual lead bytes on its input pipe.
@@ -306,8 +443,10 @@ func init() {
 		}
 	})
 	n4Case("LeadOutputCannotReachComposer", func(t *testing.T) {
+		t.Run("PastedStop", testPastedStop)
 		f := newControlFixture(t)
 		f.ready()
+		before := f.requestIndex()
 		f.key("b")
 		f.sees(testRows-1, "Brake-stop")
 		f.key("n")
@@ -321,16 +460,15 @@ func init() {
 				t.Fatalf("lead reached frame row %d", r)
 			}
 		}
-		if strings.Contains(f.screen.String(), "\x1b]52;") || len(f.effects()) != 0 {
-			t.Fatal("lead escaped its pane or submitted a command")
+		if strings.Contains(f.screen.String(), "\x1b]52;") {
+			t.Fatal("lead escaped its pane")
 		}
+		f.checkOperations(before, viewwire.OpViewOpen)
 		f.key("\x1b[200~")
 		f.key("y")
 		f.key("\x1b[201~")
 		f.sees(testRows, "brake-stop")
-		if len(f.effects()) != 0 {
-			t.Fatal("paste confirmed a command")
-		}
+		f.checkOperations(before, viewwire.OpViewOpen)
 	})
 	n4Case("ConfirmationOutsidePanes", func(t *testing.T) {
 		f := newControlFixture(t)
@@ -400,16 +538,17 @@ func init() {
 		f.sees(testRows-1, "Stop tools/lead")
 		f.mu.Lock()
 		old := f.parent
+		f.refuseOpens = 1 // the daemon has yet to release the old parent
 		f.mu.Unlock()
-		old.Close()
+		f.client.Close()
 		// Even if an erroneous peer repeats the old epoch and caps, reconnect
 		// cannot inherit the local request ID or half-confirmed stop.
 		f.sees(1, "view tier   control window unavailable")
 		f.key("y")
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if old == f.parent {
-			t.Fatal("no new parent")
+		if old == f.parent || f.refuseOpens != 0 {
+			t.Fatal("did not open a fresh parent after the refusal")
 		}
 		n := 0
 		for _, r := range f.requests {
@@ -437,21 +576,102 @@ func init() {
 	})
 }
 
+func TestDeskReconnectRefusalLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.refuseOpens = 5
+		var attempts []time.Time
+		c, err := reconnectDesk(t.Context(), func() (net.Conn, error) {
+			attempts = append(attempts, time.Now())
+			return f.dial()
+		})
+		if c != nil {
+			c.Close()
+		}
+		if err == nil || len(attempts) != 4 {
+			t.Fatalf("permanent refusal: %d dials, error %v", len(attempts), err)
+		}
+		for i := 1; i < len(attempts); i++ {
+			delay := attempts[i].Sub(attempts[i-1])
+			if delay != (250*time.Millisecond)<<i {
+				t.Fatalf("delay before dial %d = %v", i+1, delay)
+			}
+		}
+	})
+}
+
 // The pinned daemon lists the brake but has no window.status operation.
 // An absent count cannot be used as a confirmation for zero coordinators.
 func TestDeskWithoutWindowStatus(t *testing.T) {
-	f := newControlFixture(t)
-	f.mu.Lock()
+	f := newControlPeer(t)
 	f.omitWindowOps = true
+	w := f.worker()
+	paint := string(w.screen.paint(testRows, testCols, time.Now()))
+	if !strings.Contains(paint, "window status unavailable") || !strings.Contains(paint, "coordinator count unknown") {
+		t.Fatal("missing status or unknown count was not shown")
+	}
+	before := f.requestIndex()
+	for _, key := range []byte("bywsx") {
+		w.press(key)
+		if w.screen.confirm.Op != "" {
+			t.Fatalf("key %q opened a confirmation without authoritative facts", key)
+		}
+		f.checkOperations(before)
+	}
+}
+
+func TestDeskBrakeWithDirectoryCount(t *testing.T) {
+	f := newControlPeer(t)
+	f.omitWindowOps = true // root break-glass offers the brake without seat window status
+	count := 2
+	f.row.Coordinators = &count
+	w := f.worker()
+	before := f.requestIndex()
+	paint := string(w.screen.paint(testRows, testCols, time.Now()))
+	if !strings.Contains(paint, "b brake-stop") || strings.Contains(paint, "coordinator count unknown") {
+		t.Error("brake availability did not reflect the directory count")
+	}
+	w.press('b')
+	if !strings.Contains(w.screen.confirm.Line(), "and its 2 coordinators?") {
+		t.Fatal("brake confirmation did not show the selected launch's count")
+	}
+	f.mu.Lock()
+	zero := 0
+	f.row.Coordinators = &zero
 	f.mu.Unlock()
-	f.sees(1, "window status unavailable")
-	f.sees(testRows-2, "coordinator count unknown")
-	for _, key := range []string{"b", "y", "w", "s", "x"} {
-		prior := len(f.screen.String())
-		f.key(key)
-		waitFor(t, "keyboard redraw", func() bool { return len(f.screen.String()) > prior })
+	w.press('y')
+	f.checkOperations(before)
+	w.press('b')
+	if !strings.Contains(w.screen.confirm.Line(), "and its 0 coordinators?") {
+		t.Fatal("explicit zero was not shown")
 	}
-	if strings.Contains(f.line(testRows-1), "coordinators?") || len(f.effects()) != 0 {
-		t.Fatal("acted without authoritative facts")
+	w.press('y')
+	f.checkOperations(before, clientapi.OpBrakeStop)
+}
+
+func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
+	f := newControlPeer(t)
+	count := 3
+	f.row.Coordinators = &count // status reports two
+	w := f.worker()
+	if w.screen.can(clientapi.OpBrakeStop) {
+		t.Fatal("offered brake with conflicting counts")
 	}
+	state := w.screen.deskState
+	state.status.Coordinators = nil
+	if state.can(clientapi.OpBrakeStop) {
+		t.Fatal("used directory count when advertised status omitted its count")
+	}
+}
+
+func TestDeskWindowNeedsRecordedLaunch(t *testing.T) {
+	f := newControlPeer(t)
+	f.row.Launch = nil
+	w := f.worker()
+	if strings.Contains(string(w.screen.paint(testRows, testCols, time.Now())), "w request window") {
+		t.Error("offered a window for a never-launched row")
+	}
+	before := f.requestIndex()
+	w.press('w')
+	f.checkOperations(before)
 }
