@@ -243,8 +243,16 @@ func (c *Client) send(ctx context.Context, body homegate.BindLaunchBody) (homega
 		}
 		if conn == nil {
 			var e *Error
-			if conn, e = c.redial(ctx); e != nil && e.Reason == ReasonUnauthenticated {
-				return nil, e
+			if conn, e = c.redial(ctx); e != nil {
+				if write.expiredUnsent() {
+					// Keep the failed home check independently of this
+					// command's known-unsent delivery outcome.
+					c.setFailed(e)
+					return nil, fail(ReasonBindDeadline, "the command expired before the bind was sent")
+				}
+				if e.Reason == ReasonUnauthenticated {
+					return nil, e
+				}
 			}
 		}
 		if conn != nil {
