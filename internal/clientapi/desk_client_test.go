@@ -114,9 +114,10 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 	const id = "0157af30dcb84e69b32322f144921c2e"
 	const prefix = `{"protocol":"ataniq.client/2","request_id":"c-1",`
 	const result = `"result":{"command_id":"` + id + `","admission":"a","receipt":{"result":"done"}}`
-	const refusal = `"error":{"code":"forbidden","message":"refused"}`
+	const refusal = `"error":{"code":"command-conflict","message":"refused"}`
 	const busy = `"ok":false,"error":{"code":"busy","message":"busy"}}`
 	for _, tc := range []struct{ name, response string }{
+		{"well-formed request refusal", prefix + `"ok":false,` + refusal + `}`},
 		{"busy with command request id", prefix + busy},
 		{"unauthorized with command request id", prefix + `"ok":false,"error":{"code":"unauthorized","message":"refused"}}`},
 		{"too-large with command request id", prefix + `"ok":false,"error":{"code":"too-large","message":"refused"}}`},
@@ -127,15 +128,15 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 		{"missing ok", prefix + refusal + `}`},
 		{"null ok", prefix + `"ok":null,` + refusal + `}`},
 		{"null error on success", prefix + `"ok":true,"error":null,` + result + `}`},
-		{"incomplete error", prefix + `"ok":false,"error":{"code":"forbidden"}}`},
+		{"incomplete error", prefix + `"ok":false,"error":{"code":"command-conflict"}}`},
 		{"missing id", `{"protocol":"ataniq.client/2",` + busy},
 		{"null id", `{"protocol":"ataniq.client/2","request_id":null,` + busy},
-		{"aliased result", prefix + `"RESULT":{},` + busy},
+		{"aliased result", prefix + `"RESULT":{},"ok":false,` + refusal + `}`},
 		{"aliased ok", prefix + `"ok":true,"o\u212a":false,` + result + `}`},
-		{"aliased message", prefix + `"ok":false,"error":{"code":"busy","message":"busy","me\u017f\u017fage":null}}`},
-		{"extra error member", prefix + `"ok":false,"error":{"code":"busy","message":"busy","result":{}}}`},
-		{"extra envelope member", prefix + `"other":true,` + busy},
-		{"unexpected protocols", prefix + `"ok":false,"error":{"code":"busy","message":"busy","supported_protocols":["p"]}}`},
+		{"aliased message", prefix + `"ok":false,"error":{"code":"command-conflict","message":"refused","me\u017f\u017fage":null}}`},
+		{"extra error member", prefix + `"ok":false,"error":{"code":"command-conflict","message":"refused","result":{}}}`},
+		{"extra envelope member", prefix + `"other":true,"ok":false,` + refusal + `}`},
+		{"unexpected protocols", prefix + `"ok":false,"error":{"code":"command-conflict","message":"refused","supported_protocols":["p"]}}`},
 		{"missing protocols", prefix + `"ok":false,"error":{"code":"unsupported-protocol","message":"m"}}`},
 		{"null protocol entry", prefix + `"ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":[null]}}`},
 		{"requested protocol listed", `{"protocol":"ataniq.client/1","request_id":"c-1","ok":false,"error":{"code":"unsupported-protocol","message":"m","supported_protocols":["ataniq.client/1","ataniq.client/2"]}}`},
@@ -167,6 +168,13 @@ func TestDeskUnknownOutcomeNamesLocalCommand(t *testing.T) {
 			defer cancel()
 			var raw json.RawMessage
 			err = desk.Call(ctx, "row", OpBrakeStop, LeadCommand{CommandID: id}, &raw)
+			if tc.name == "well-formed request refusal" {
+				var refused *Error
+				if !errors.As(err, &refused) || refused.Code != "command-conflict" {
+					t.Fatalf("expected a definite command refusal, got %v", err)
+				}
+				return
+			}
 			if err == nil {
 				_, err = DecodeDeskReceipt(raw, id)
 			}
