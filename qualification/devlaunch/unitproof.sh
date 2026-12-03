@@ -152,7 +152,7 @@ valid_abs() {
   case $1 in / | *//* | */ | */./* | */../* | */. | */.. | *[!A-Za-z0-9_./-]*) return 1 ;; esac
 }
 
-MODE='' HU='' WU='' RESULTS='' TREE=''
+MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE=''
 S_RUN='' S_RUNID='' S_HU='' S_WU='' S_NONCE=''
 if [ "${1:-}" = --rehearse-step ]; then
   # The internal step: five positional words and no option.
@@ -2068,8 +2068,12 @@ prepare_run() {
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
-  _rp=${RESULTS%/*}
-  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS" && [ ! -L "$RESULTS" ] || { RESULTS=''; failed "cannot make a new results folder"; }
+  # RESULTS stays empty until the mkdir below has made the folder: cleanup, on
+  # a failure or a signal before that point, writes nothing into a folder this
+  # run did not make (one another account made after the preflight looked).
+  _rp=${RESULTS_WANT%/*}
+  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS_WANT" && [ ! -L "$RESULTS_WANT" ] || failed "cannot make a new results folder"
+  RESULTS=$RESULTS_WANT
   LOG=$RESULTS/commands.log
 }
 failed() { say "failed: $*"; exit 1; }
@@ -2168,7 +2172,7 @@ do_run() {
   export PATH
   [ "$(id -u)" = 0 ] || refuse not-root "--run is the lead's to run, as root, on the scratch machine only; any other agent runs only --dry or --self-test"
   RUNID=$(date -u +%Y%m%d%H%M%S) DRY=0
-  RESULTS=${RESULTS:-/root/devlaunch-unitproof/$RUNID}
+  RESULTS_WANT=${RESULTS:-/root/devlaunch-unitproof/$RUNID} RESULTS='' # prepare_run sets RESULTS once it has made the folder
   for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || refuse missing "$_t"; done
   check_python
   check_probe
@@ -2176,7 +2180,7 @@ do_run() {
   check_host
   check_accounts
   check_units
-  [ ! -e "$RESULTS" ] && [ ! -L "$RESULTS" ] || refuse results-exists "$RESULTS"
+  [ ! -e "$RESULTS_WANT" ] && [ ! -L "$RESULTS_WANT" ] || refuse results-exists "$RESULTS_WANT"
   NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   prepare_run
   rep "unitproof: run $RUNID"
