@@ -42,7 +42,7 @@ func init() {
 				f.approveWorkerWindow(w)
 				before := f.requestIndex()
 				w.press('c')
-				if line := w.screen.confirm.Line(); line != "Close this desk's current window or withdraw its pending request?" || !strings.Contains(w.painted(), line) {
+				if line := w.screen.confirm.Line(); line != "Close this desk's window or withdraw its request?" || !strings.Contains(w.painted(), line) {
 					t.Fatalf("close prompt: %q", line)
 				}
 				f.checkOperations(before)
@@ -68,8 +68,12 @@ func init() {
 		w := f.worker()
 		w.press('w')
 		w.press('c')
-		if line := w.screen.confirm.Line(); line != "Close this desk's current window or withdraw its pending request?" {
+		if line := w.screen.confirm.Line(); line != "Close this desk's window or withdraw its request?" {
 			t.Fatal(line)
+		}
+		// The prompt must be confirmable on a 60-column terminal.
+		if page := string(w.screen.paint(testRows, 60, time.Now())); !w.screen.fits(testRows, 60) || !strings.Contains(page, "y confirm") || strings.Contains(page, "Enlarge terminal") {
+			t.Fatalf("close prompt on 60 columns: %s", page)
 		}
 		w.press('y')
 		checkRevocation(t, f, clientapi.OpWindowClose, f.row.Target)

@@ -37,7 +37,7 @@ func launchLabel(id string) string {
 func (c Confirmation) Line() string {
 	switch c.Op {
 	case "window.close":
-		return "Close this desk's current window or withdraw its pending request?"
+		return "Close this desk's window or withdraw its request?"
 	case "desk.lock":
 		return "Lock this desk? Only the seat or root can unlock it."
 	case "lead.stop", "lead.brake-stop":
