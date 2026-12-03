@@ -277,7 +277,9 @@ launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
 `v: 1`, `window_epoch`, the directory row's full `launch` ID and a
 fresh hexadecimal `nonce`. The reply names the seat card,
-its short code and expiry. One start card may wait per home.
+its short code and expiry. One start card may wait per home. If it expires
+during the final directory check, the daemon refuses the request and the
+target remains eligible for a fresh request without a spacing delay.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,
 the approved `card_id` and a stable `command_id`. The grant belongs to
