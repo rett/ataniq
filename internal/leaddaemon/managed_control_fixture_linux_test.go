@@ -1,5 +1,7 @@
 package leaddaemon
 
+import "ataniq/internal/approval/controlcard"
+
 // The wire tests can run unchanged on a daemon without the desk operations.
 // Only this test build can supply the fake policy judgment and lifecycle.
 func (h *deskOperations) setStartFixture(d *managedDrive) {
@@ -10,3 +12,13 @@ func (h *deskOperations) setStartFixture(d *managedDrive) {
 }
 
 func (h *deskOperations) clearStartPolicy() { h.starts.judge = nil }
+
+func (f *startFixture) pendingStartCard(id string) (controlcard.Card, string) {
+	f.p.t.Helper()
+	shown, code := f.seat.show(id)
+	card, err := controlcard.Decode(shown.Card)
+	if code != "" || err != nil || shown.State != "pending" || card.Kind != controlcard.KindStart || card.Start == nil {
+		f.p.t.Fatalf("pending start card = %+v, code %s, error %v", shown, code, err)
+	}
+	return card, shown.ExpiresAt
+}
