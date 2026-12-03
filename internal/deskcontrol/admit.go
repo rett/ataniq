@@ -254,7 +254,9 @@ func (c *commands) put(id string, e commandEntry, limit int) {
 //  9. the rate: at most [Limits].StopsPerMinute stops per principal in any
 //     minute, and one interrupt per target (across the desk) in each
 //     [Limits].InterruptSpacing ([ErrRate]);
-//  10. the [AdmissionLog] appends the record ([ErrJournal], wrapping the log's
+//  10. after the directory, home and random ID reads, the same window is
+//     still live at the record's timestamp (an uncounted [ErrNoWindow]);
+//  11. the [AdmissionLog] appends the record ([ErrJournal], wrapping the log's
 //     error).
 //
 // On a pass the admission gets a random ID and the next sequence number of

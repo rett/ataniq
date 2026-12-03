@@ -230,8 +230,9 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // live control connection, the principal is
 // locked, a target is gone or at another launch, or (for a renewal) the
 // window it was bound to is not the current one or no longer holds every
-// requested target at its named launch. Otherwise a denial drops the
-// request, and an approval opens the window, or replaces the open one with a
+// requested target at its named launch. Before approving a renewal, Decide
+// rechecks the predecessor's deadlines after the directory read, at commit.
+// A denial drops the request. An approval opens the window or replaces it with a
 // new window epoch and fresh deadlines, on the same connection; at a renewal
 // the sends queued under the old epoch become held (window-renewed).
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {

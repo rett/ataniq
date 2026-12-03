@@ -58,6 +58,18 @@ func (r *rig) admitOK(p Principal, conn ConnID, q AdmitRequest) Admission {
 }
 
 func init() {
+	n4("AdmissionExpiresDuringRead", func(t *testing.T) {
+		r := newRig(t)
+		target := ref("a", "L1")
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, target)
+		r.d.dir = delayedDirectory{r.rows, func() { r.clk.advance(DefaultAbsoluteTimeout) }}
+		_, err := r.d.Admit(deskP, conn, areq("late", w.Epoch, target, OpStop))
+		if !errors.Is(err, ErrNoWindow) || len(r.log.records()) != 0 || r.d.State(deskP).Window != nil {
+			t.Fatalf("late stop = %v, admissions = %+v", err, r.log.records())
+		}
+	})
+
 	// The record and the admission hold the full launch ID the console named,
 	// whole: no short form, no re-read.
 	n4("AdmittedCarriesLaunchID", func(t *testing.T) {

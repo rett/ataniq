@@ -7,6 +7,24 @@ import (
 )
 
 func init() {
+	n4("RenewalExpiresDuringRead", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		r.window(deskP, conn, ref("a", "L1"))
+		r.clk.advance(DefaultIdleTimeout - time.Second)
+		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.d.dir = delayedDirectory{r.rows, func() { r.clk.advance(time.Second) }}
+		evidence := DecisionEvidence{DecisionDigest: digest, AssertionDigest: digest, SeatKeyID: digest[:16]}
+		out, err := r.d.DecideVerified(req.ID, true, evidence)
+		var void *VoidError
+		if !errors.As(err, &void) || void.Reason != VoidWindow || out.Approved || r.d.State(deskP).Window != nil {
+			t.Fatalf("late renewal = %+v, %v", out, err)
+		}
+	})
+
 	n4("RenewVoidAfterClose", func(t *testing.T) {
 		for name, closeIt := range map[string]func(*rig, ConnID){
 			"console": func(r *rig, c ConnID) { wantErr(t, r.d.CloseFromConsole(deskP, c), nil) },
