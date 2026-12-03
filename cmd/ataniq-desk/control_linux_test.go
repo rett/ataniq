@@ -576,3 +576,47 @@ func TestDeskWithoutWindowStatus(t *testing.T) {
 		f.checkOperations(before)
 	}
 }
+
+func TestDeskBrakeWithDirectoryCount(t *testing.T) {
+	f := newControlPeer(t)
+	f.omitWindowOps = true // root break-glass offers the brake without seat window status
+	count := 2
+	f.row.Coordinators = &count
+	w := f.worker()
+	before := f.requestIndex()
+	paint := string(w.screen.paint(testRows, testCols, time.Now()))
+	if !strings.Contains(paint, "b brake-stop") || strings.Contains(paint, "coordinator count unknown") {
+		t.Error("brake availability did not reflect the directory count")
+	}
+	w.press('b')
+	if !strings.Contains(w.screen.confirm.Line(), "and its 2 coordinators?") {
+		t.Fatal("brake confirmation did not show the selected launch's count")
+	}
+	f.mu.Lock()
+	zero := 0
+	f.row.Coordinators = &zero
+	f.mu.Unlock()
+	w.press('y')
+	f.checkOperations(before)
+	w.press('b')
+	if !strings.Contains(w.screen.confirm.Line(), "and its 0 coordinators?") {
+		t.Fatal("explicit zero was not shown")
+	}
+	w.press('y')
+	f.checkOperations(before, clientapi.OpBrakeStop)
+}
+
+func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
+	f := newControlPeer(t)
+	count := 3
+	f.row.Coordinators = &count // status reports two
+	w := f.worker()
+	if w.screen.can(clientapi.OpBrakeStop) {
+		t.Fatal("offered brake with conflicting counts")
+	}
+	state := w.screen.deskState
+	state.status.Coordinators = nil
+	if state.can(clientapi.OpBrakeStop) {
+		t.Fatal("used directory count when advertised status omitted its count")
+	}
+}

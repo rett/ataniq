@@ -42,8 +42,15 @@ func (s deskState) selection() desk.Selection {
 	if row.Launch != nil {
 		sel.Launch = row.Launch.ID()
 	}
-	if s.status.Coordinators != nil {
-		sel.Count = *s.status.Coordinators
+	count := s.status.Coordinators
+	if !s.offered(clientapi.OpWindowStatus) {
+		count = row.Coordinators
+	} else if count != nil && row.Coordinators != nil && *count != *row.Coordinators {
+		// Directory and status are separate reads. Confirm only a stable count.
+		count = nil
+	}
+	if count != nil {
+		sel.Count = *count
 	}
 	if s.requestID != "" && s.requestID == s.status.OpenedRequest {
 		sel.Epoch = s.status.Epoch

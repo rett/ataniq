@@ -168,7 +168,10 @@ cannot grant a start.
 The directory row and its status report `coordinator_count` when the
 registry can identify the managed coordinators its stop would visit.
 The count excludes never-launched coordinators and proven stops with no
-open dispatch. An omitted count leaves both stop confirmations unavailable.
+open dispatch. While a root break-glass window is open, the broker can
+still offer the view-tier brake using the selected directory row's count.
+When status is offered, its count must be present and agree with any count
+in the directory row. An unknown count leaves both confirmations unavailable.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
 
 Send `window.close` or `desk.lock` with empty parameters on a row or on
