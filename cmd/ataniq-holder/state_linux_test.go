@@ -62,6 +62,15 @@ func TestStateFileManagedMembers(t *testing.T) {
 	}
 }
 
+// managedStateKeys are the members of a managed holder's state file in every
+// build but the dev launch build's, which adds two (devlaunch_state_linux_test.go).
+var managedStateKeys = map[string]bool{
+	"version": true, "role": true, "epoch": true, "launch_intent": true, "runtime": true,
+	"runtime_version": true, "profile_digest": true, "tree": true, "pid": true, "pid_start_ticks": true,
+	"started": true, "cols": true, "rows": true, "agent": true, "build": true, "scratch": true,
+	"managed": true, "launch": true,
+}
+
 // holder.json is 0600 whatever the umask, replaces an older file whole, and a
 // leftover temporary name is no obstacle.
 func TestWriteStateFile(t *testing.T) {
