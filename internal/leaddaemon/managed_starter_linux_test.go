@@ -9,7 +9,6 @@ import (
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/deskcontrol"
-	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/viewwire"
@@ -272,26 +271,26 @@ func TestManagedStarter(t *testing.T) {
 		intent := strings.Repeat("7e", 16)
 		dir.set("lead2/known", deskLaunchOf(7, intent))
 		dir.set("lead2/never", "")
-		p := deskcontrol.Principal{Issuer: "i", ClientID: "desk:owner"}
-		secretAsked := 0
+		p := vrOwner
+		x := vhObserved(t)
+		view := newVHView(t, x)
+		empty := view.source
+		empty.secrets = newLaunchSecrets(nil)
 		for name, c := range map[string]struct {
 			h      managedViewHolders
 			target string
 			want   error
 		}{
-			"no secret seam":    {managedViewHolders{launches: dir}, "lead2/known", errViewNoSecret},
-			"no secret held":    {managedViewHolders{launches: dir, secret: func(wire.LaunchID) ([]byte, bool) { secretAsked++; return nil, false }}, "lead2/known", errViewNoSecret},
-			"not a row":         {managedViewHolders{launches: dir}, "lead2/other", errViewNotARow},
-			"never launched":    {managedViewHolders{launches: dir}, "lead2/never", errViewNeverLaunched},
-			"a secret, no view": {managedViewHolders{launches: dir, secret: func(wire.LaunchID) ([]byte, bool) { return []byte("s"), true }}, "lead2/known", errViewNotBuilt},
+			"no secret seam":     {managedViewHolders{launches: dir}, "lead2/known", errViewNoSecret},
+			"no secret held":     {empty, view.target, errViewNotReleased},
+			"not a row":          {managedViewHolders{launches: dir}, "lead2/other", errViewNotARow},
+			"never launched":     {managedViewHolders{launches: dir}, "lead2/never", errViewNeverLaunched},
+			"held, not released": {view.source, view.target, errViewNotReleased},
 		} {
 			h, err := c.h.ViewHolder(context.Background(), p, c.target)
 			if !errors.Is(err, c.want) || h.Ticket != nil || h.Dial != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-		}
-		if secretAsked != 1 {
-			t.Fatalf("the secret was asked %d times", secretAsked)
 		}
 		// Through the relay, the view ends no-launch with no ticket and no
 		// dial.

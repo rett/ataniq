@@ -98,9 +98,12 @@ kept to 4 KiB and never drawn.
 Select a directory row with `j` or `k`. The footer lists actions for that
 row. Press `v` to request live output for a recorded launch. The broker
 can draw output after the holder's snapshot position and clears the pane
-on each new snapshot. Today the managed daemon returns no holder to the
-relay, so the broker reports `View unavailable`. Directory browsing and
-stop confirmations do not depend on the pane.
+on each new snapshot. Once the daemon in the dev launch build has released the
+lead's start, it relays a read-only view of the holder's screen. Before release,
+after a stop, or after a daemon restart (which stops every managed lead), the
+view ends `no-launch` and the broker reports `View unavailable`. A release
+build reports the same for every view. Directory browsing and stop confirmations
+do not depend on the pane.
 
 Press `w` to request stop and start for the selected target and its recorded
 launch. Compare the code in the fixed row with the code on the phone before

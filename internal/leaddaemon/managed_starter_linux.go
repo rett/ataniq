@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"ataniq/internal/approval/controlcard"
-	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
@@ -20,7 +19,7 @@ import (
 // (the dev request's DevStarter through the dev build's adapter now,
 // managed-control-ops' lead.start later), the "target still held" recheck at
 // that call (the gx-controlgate residual: a drop between the card service's
-// read of the window and the decider's call is seen here), and three seams,
+// read of the window and the decider's call is seen here), and two seams,
 // each of which refuses while it is empty:
 //
 //   - the drive: what binds and starts a granted start, the composition's
@@ -32,10 +31,7 @@ import (
 //     pk4-launch-spec's and managed-provision's (the card's definition,
 //     sandbox, workspace and budget have no source yet). Nil: every plan is
 //     ErrStartPlanNotBuilt, which the dev request answers plan-invalid, so no
-//     start card is raised;
-//   - the per-launch secret (ManagedConfig.Secret): launch-secret-handoff's and
-//     managed-start-drive's table. Nil: no view has a holder, and every view
-//     ends no-launch.
+//     start card is raised.
 //
 // Nothing here binds, starts or calls the launcher: the starter checks and
 // hands on. A grant is spent under the desk's control mutex only by the drive
@@ -349,46 +345,4 @@ func (p managedPlanner) PlanStart(project, role string) (StartPlan, error) {
 		return StartPlan{}, fmt.Errorf("%w: %s/%s", ErrStartPlanNotBuilt, SafeText(project), SafeText(role))
 	}
 	return p.plan(project, role)
-}
-
-// The refusals of the view holder source; the relay ends each view no-launch.
-var (
-	errViewNotARow       = errors.New("leaddaemon: the target is not a current row of the principal's directory")
-	errViewNeverLaunched = errors.New("leaddaemon: the target has no launch")
-	errViewNoSecret      = errors.New("leaddaemon: no per-launch secret is held for the target's launch")
-	errViewNotBuilt      = errors.New("leaddaemon: the holder's view is not built in this daemon")
-)
-
-// managedViewHolders is the view relay's [ViewHolders]: the target's current
-// launch from the desk's directory, then the launch's secret from the secret
-// seam. With no secret there is no holder, and the relay ends the view
-// no-launch with no ticket and no dial; it never makes a holder without one.
-// It answers at once (it reads the directory and memory only), so the relay's
-// HandshakeTimeout is the one bound a view needs, and the source sets none.
-type managedViewHolders struct {
-	launches deskcontrol.Directory
-	secret   func(launch wire.LaunchID) ([]byte, bool)
-}
-
-var _ ViewHolders = managedViewHolders{}
-
-// ViewHolder refuses every view of this row: a holder of a launch needs its
-// secret and the holder's sockets, which managed-start-drive gives the
-// composition.
-func (h managedViewHolders) ViewHolder(_ context.Context, p clientapi.Principal, target string) (ViewHolder, error) {
-	l, ok := h.launches.Launch(p, deskcontrol.Target(target))
-	if !ok {
-		return ViewHolder{}, errViewNotARow
-	}
-	launch, ok := parseDeskLaunch(l)
-	if !ok {
-		return ViewHolder{}, errViewNeverLaunched
-	}
-	if h.secret == nil {
-		return ViewHolder{}, errViewNoSecret
-	}
-	if _, ok := h.secret(launch); !ok {
-		return ViewHolder{}, errViewNoSecret
-	}
-	return ViewHolder{}, errViewNotBuilt
 }
