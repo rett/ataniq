@@ -196,7 +196,15 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		if f.row.Launch != nil {
 			launch = f.row.Launch.ID()
 		}
-		return map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		status := map[string]any{"v": 1, "target": f.row.Target, "launch": launch, "window_epoch": f.epoch, "window_request_id": opened, "pending_id": f.pending, "dialog_waiting": f.dialog, "coordinator_count": f.count}
+		if f.pending != "" {
+			code := "K7Q-4MZ"
+			if f.pending == startID {
+				code = "R2D-9XK"
+			}
+			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
+		}
+		return status
 	case "window.request":
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
@@ -687,6 +695,35 @@ func TestDeskStaleDirectory(t *testing.T) {
 	}
 }
 
+func TestDeskRefreshPendingExpiry(t *testing.T) {
+	f := newControlPeer(t)
+	f.pending = windowID
+	conn, _ := f.dial()
+	c, err := clientapi.OpenDesk(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, tc := range []struct{ id, code string }{
+		{windowID, "K7Q-4MZ"}, {startID, "K7Q-4MZ"}, {windowID, "R2D-9XK"},
+	} {
+		s := deskState{rows: []clientapi.DirectoryRow{f.row}, card: clientapi.DeskCard{
+			ID: tc.id, Code: tc.code, Expires: time.Now().Add(-time.Minute),
+		}}
+		if err := s.refresh(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if tc.id == windowID && tc.code == "K7Q-4MZ" {
+			if s.card.ID != tc.id || s.card.Code != tc.code || s.status.PendingExpiresAt == nil ||
+				!s.card.Expires.Equal(*s.status.PendingExpiresAt) {
+				t.Fatalf("refreshed card = %+v, status = %+v", s.card, s.status)
+			}
+		} else if s.card.ID != "" {
+			t.Fatalf("extended mismatched card %+v", s.card)
+		}
+	}
+}
+
 func TestDeskStaleDirectoryLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newControlPeer(t)
@@ -709,14 +746,27 @@ func TestDeskStaleDirectoryLimit(t *testing.T) {
 func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	f := newControlPeer(t)
 	f.refuseOp = clientapi.OpBrakeStop
-	w := f.worker()
+	conn, _ := f.dial()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
+	done := make(chan error, 1)
+	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	w.next()
 	w.press('b')
 	before := f.requestIndex()
-	w.press('y')
-	if w.screen.waiting != "" || w.screen.confirm.Op != "" || !strings.Contains(w.screen.note, "forbidden") {
-		t.Fatal("command refusal did not end the confirmation")
+	w.keys <- deskKey{w.screen, 'y', testRows, testCols}
+	select {
+	case screen := <-w.updates:
+		t.Fatalf("expected terminal diagnostic, got screen %q", screen.note)
+	case err := <-done:
+		f.checkOperations(before, clientapi.OpBrakeStop)
+		var cmd clientapi.LeadCommand
+		if json.Unmarshal(f.effects()[0].Params, &cmd) != nil || cmd.CommandID == "" ||
+			err == nil || !strings.Contains(err.Error(), "Outcome unknown for command "+cmd.CommandID) {
+			t.Fatalf("terminal diagnostic for %q: %v", cmd.CommandID, err)
+		}
 	}
-	f.checkOperations(before, clientapi.OpBrakeStop)
 }
 
 // The pinned daemon lists the brake but has no window.status operation.

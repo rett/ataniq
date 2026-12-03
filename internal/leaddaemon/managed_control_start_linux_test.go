@@ -215,6 +215,27 @@ func (r heldDispatchRead) Dispatches(role leadrole.Role) ([]leadregistry.Dispatc
 }
 
 func init() {
+	cgCase("StartCardExpiresDuringSpacingCheck", func(t *testing.T) {
+		f := newStartFixture(t)
+		advance := sync.OnceFunc(func() {
+			f.clock.Advance(cgStartLife)
+			f.seat.clk.advance(cgStartLife)
+		})
+		dir := *f.m.dir
+		dir.snapshots = delayedSnapshot{dir.snapshots, func() {
+			for _, e := range f.seat.cardEvents() {
+				if e.Kind == CardRaised && e.CardKind == controlcard.KindStart {
+					advance()
+				}
+			}
+		}}
+		f.m.dir = &dir
+		if r := f.request(); r.OK || r.Error == nil || r.Error.Code != clientapi.CodeForbidden {
+			t.Errorf("request at card expiry = %+v", r)
+		}
+		// A fresh card can be raised immediately in the same window.
+		f.card()
+	})
 	cgCase("StartDeadlineDuringBindRegistryRead", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()

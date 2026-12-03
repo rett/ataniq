@@ -128,8 +128,13 @@ reply is lost, the broker retains the command ID across a socket reconnect
 in the same process. If the daemon sends a malformed response to a submitted
 command, the diagnostic after terminal restoration includes the local command
 ID for reconciliation. A refusal needs an explicit string `request_id`, a
-Boolean `ok` of false and a well-formed error body. Conflicting or misspelled
-members also require reconciliation. The ID lasts only for this SSH login.
+Boolean `ok` of false and a well-formed error body. An `unsupported-protocol`
+reply must list the responding protocol and exclude the requested protocol.
+Conflicting or misspelled members also require reconciliation.
+A submitted start, stop or brake-stop
+can receive `forbidden` or `internal` after admission. The desk reports its
+outcome as unknown and names the local command ID. The ID lasts only for
+this SSH login.
 
 ### Window requests and status
 
@@ -185,8 +190,9 @@ window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
 request ID. A locked desk reports `locked: true`. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
-the remaining lifetime of a pending window or start card in the same way. The ID is
-empty after the decision. A root break-glass window has no seat request
+the remaining lifetime of a pending window or start card in the same way.
+The desk refreshes the displayed card’s deadline when the pending ID and code
+match. The ID is empty after the decision. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
 Root's break-glass window can allow a stop for at most 30 minutes. It
 cannot grant a start.
@@ -271,7 +277,9 @@ launch is unavailable because the seat window card requires that launch ID.
 On a control connection with a start window, `lead.start-request` takes
 `v: 1`, `window_epoch`, the directory row's full `launch` ID and a
 fresh hexadecimal `nonce`. The reply names the seat card,
-its short code and expiry. One start card may wait per home.
+its short code and expiry. One start card may wait per home. If it expires
+during the final directory check, the daemon refuses the request and the
+target remains eligible for a fresh request without a spacing delay.
 
 After seat approval, `lead.start` takes the same version, launch and epoch,
 the approved `card_id` and a stable `command_id`. The grant belongs to

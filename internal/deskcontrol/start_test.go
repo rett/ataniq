@@ -33,6 +33,10 @@ func (s *startSteps) recheckA(adm Admission) string {
 
 func (s *startSteps) bind() { s.binds++ }
 
+func (r *rig) startRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
+	return r.d.StartRequest(p, conn, epoch, ref, r.clk.now().Add(DefaultRequestTTL))
+}
+
 func init() {
 	n4("StartRequestExpirySpendsNothing", func(t *testing.T) {
 		r := newRig(t)
@@ -43,7 +47,7 @@ func init() {
 			t.Fatal(err)
 		}
 		r.d.dir = delayedDirectory{r.rows, func() { r.clk.advance(DefaultIdleTimeout) }}
-		err := r.d.StartRequest(deskP, conn, w.Epoch, target)
+		err := r.startRequest(deskP, conn, w.Epoch, target)
 		if !errors.Is(err, ErrNoWindow) || len(r.d.startLast) != 0 || r.d.State(deskP).Window != nil {
 			t.Fatalf("start request at expiry = %v, spacing = %v", err, r.d.startLast)
 		}

@@ -226,13 +226,13 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // the seat's assertion and credential; this is the daemon's recheck at
 // commit. A decision is void, with no effect at all, when this process does
 // not know the request (it never did, it was withdrawn or replaced, or the
-// process restarted since), the request expired, its connection is not the
-// live control connection, the principal is
-// locked, a target is gone or at another launch, or (for a renewal) the
-// window it was bound to is not the current one or no longer holds every
-// requested target at its named launch. Before approving a renewal, Decide
-// rechecks the predecessor's deadlines after the directory read, at commit.
-// A denial drops the request. An approval opens the window or replaces it with a
+// process restarted since) or the request expired. A denial records the
+// decision and drops the pending request. Approval requires a live control
+// connection, an unlocked principal and current target launches. Before
+// approving a renewal, Decide also checks that the predecessor is still
+// current, remains within its deadlines after the directory read and holds
+// every requested target at its named launch.
+// An approval opens the window or replaces it with a
 // new window epoch and fresh deadlines, on the same connection; at a renewal
 // the sends queued under the old epoch become held (window-renewed).
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {

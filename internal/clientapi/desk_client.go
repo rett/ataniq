@@ -116,7 +116,7 @@ func validDeskReply(line []byte) bool {
 			return false
 		}
 	}
-	_, protocolOK := strictString(fields["protocol"])
+	protocol, protocolOK := strictString(fields["protocol"])
 	_, idOK := strictString(fields["request_id"])
 	if !protocolOK || !idOK {
 		return false
@@ -142,7 +142,8 @@ func validDeskReply(line []byte) bool {
 	protocols := body["supported_protocols"]
 	if ErrorCode(code) == CodeUnsupportedProtocol {
 		var names []string
-		return json.Unmarshal(protocols, &names) == nil && len(names) > 0 && !slices.Contains(names, "")
+		return json.Unmarshal(protocols, &names) == nil && slices.Contains(names, protocol) &&
+			!slices.Contains(names, ProtocolV2) && !slices.Contains(names, "")
 	}
 	return protocols == nil && (validExtensionCode(ErrorCode(code)) ||
 		ErrorCode(code) == CodeBusy || ErrorCode(code) == CodeUnauthorized || ErrorCode(code) == CodeTooLarge)
@@ -176,13 +177,19 @@ func (t *deskTransport) Close() error {
 	return nil
 }
 
-// Call retains the local reconciliation ID on a malformed response to a
+// Call retains the local reconciliation ID on an ambiguous response to a
 // submitted lead command. The broker propagates this error after terminal
 // restoration, when the pending-command display is already gone.
 func (d *DeskClient) Call(ctx context.Context, target, op string, params, result any) error {
 	err := d.ManagedClient.Call(ctx, target, op, params, result)
-	if errors.Is(err, ErrBadResponse) {
-		if cmd, ok := params.(LeadCommand); ok && (op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop) {
+	if cmd, ok := params.(LeadCommand); ok && (op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop) {
+		// The server can withhold an admitted receipt on a principal recheck
+		// or fail while producing the reply after dispatch.
+		var reply *Error
+		if errors.As(err, &reply) && (reply.Code == CodeForbidden || reply.Code == CodeInternal) {
+			err = fmt.Errorf("%w: %s after submission", ErrBadResponse, reply.Code)
+		}
+		if errors.Is(err, ErrBadResponse) {
 			return unknownDeskOutcome(cmd.CommandID, err)
 		}
 	}

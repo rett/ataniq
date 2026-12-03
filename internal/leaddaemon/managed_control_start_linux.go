@@ -183,7 +183,7 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 	if err != nil {
 		return startFailure("card-unavailable", "the start card could not be raised")
 	}
-	if err := h.m.desk.StartRequest(p, conn, req.Epoch, req.Ref); err != nil {
+	if err := h.m.desk.StartRequest(p, conn, req.Epoch, req.Ref, ref.ExpiresAt); err != nil {
 		cards.withdrawStart(ref.ID)
 		return nil, controlForbidden
 	}

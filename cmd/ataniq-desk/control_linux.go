@@ -143,6 +143,9 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			s.clearCard()
 			s.confirm = desk.Confirmation{}
 		}
+		if s.card.ID != "" && s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
+			s.card.Expires = *s.status.PendingExpiresAt
+		}
 		if s.card.ID != "" && s.status.PendingID != s.card.ID {
 			if s.startCard != "" && s.offered(clientapi.OpLeadStart) && s.selection().Epoch != 0 {
 				s.card = clientapi.DeskCard{}

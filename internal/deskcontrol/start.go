@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // StartRequest is the part of "lead.start-request" that this package decides
@@ -17,19 +18,21 @@ import (
 // deadline, writes no record and reports no event. One outstanding start card
 // per home and the start grant belong to the card lifecycle, not to this
 // package. A refusal spends nothing and counts toward the close of the window
-// by the rule of [Desk.Admit].
-func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
-	return d.checkStartRequest(p, conn, epoch, ref, true)
+// by the rule of [Desk.Admit]. If the window expires during the directory
+// read, the final check returns an uncounted [ErrNoWindow]. If the prepared
+// card has reached cardDeadline, that refusal is also uncounted.
+func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, cardDeadline time.Time) error {
+	return d.checkStartRequest(p, conn, epoch, ref, &cardDeadline)
 }
 
 // CheckStartRequest performs the window and spacing checks without spending
 // the spacing. A caller that raises a card commits with StartRequest before
 // releasing that card to its decider.
 func (d *Desk) CheckStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
-	return d.checkStartRequest(p, conn, epoch, ref, false)
+	return d.checkStartRequest(p, conn, epoch, ref, nil)
 }
 
-func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, spend bool) error {
+func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, cardDeadline *time.Time) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
@@ -63,10 +66,13 @@ func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref Tar
 	if ps.window != w {
 		return ErrNoWindow
 	}
+	if cardDeadline != nil && !now.Before(*cardDeadline) {
+		return errors.New("deskcontrol: start card expired")
+	}
 	if d.soon(d.startLast, ref.Target, now, d.lim.StartRequestSpacing) {
 		return d.refuse(ps, conn, ErrRate)
 	}
-	if spend {
+	if cardDeadline != nil {
 		d.startLast[ref.Target] = now
 	}
 	return nil

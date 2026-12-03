@@ -255,7 +255,7 @@ func init() {
 				if _, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStart); !errors.Is(err, ErrOpNotAllowed) {
 					t.Fatalf("Authorize(start): %v", err)
 				}
-				if err := r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")); !errors.Is(err, ErrOpNotAllowed) {
+				if err := r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")); !errors.Is(err, ErrOpNotAllowed) {
 					t.Fatalf("StartRequest: %v", err)
 				}
 			})

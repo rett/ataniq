@@ -103,7 +103,7 @@ func init() {
 				w := r.window(deskP, conn, ref("a", "L1"))
 				ev, h := r.mark()
 				for _, rf := range []TargetRef{ref(tgt, "L1"), ref("a", launch)} {
-					wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, rf), ErrBadRequest)
+					wantErr(t, r.startRequest(deskP, conn, w.Epoch, rf), ErrBadRequest)
 				}
 				r.noneSince(ev, h)
 			})

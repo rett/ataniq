@@ -114,6 +114,44 @@ func TestPendingExpiryAfterClockStep(t *testing.T) {
 	}
 }
 
+func TestPendingExpiryInReplies(t *testing.T) {
+	// Move only the wall reading used to serialize each reply. The desk and
+	// the seat continue to measure the card's lifetime on the fixture clock.
+	stepWall := func(x *mrRun, step time.Duration) {
+		x.desk.h.(*deskOperations).replyTime = func() (time.Time, time.Time) {
+			now := x.cfg.Clock.Now()
+			return now, now.Add(step)
+		}
+	}
+	t.Run("window", func(t *testing.T) {
+		f := newWindowFixture(t)
+		stepWall(f.x, time.Hour)
+		ref, _ := f.requestWindow()
+		deadline := f.m.desk.State(f.x.r.owner()).Pending.ExpiresAt
+		if want := deadline.Add(time.Hour); !ref.Expires.Equal(want) {
+			t.Errorf("request expiry = %v, want %v", ref.Expires, want)
+		}
+		stepWall(f.x, -time.Hour)
+		s, _ := f.status()
+		if want := deadline.Add(-time.Hour); s.PendingExpiresAt == nil || !s.PendingExpiresAt.Equal(want) {
+			t.Errorf("pending window expiry = %v, want %v", s.PendingExpiresAt, want)
+		}
+	})
+	t.Run("start", func(t *testing.T) {
+		f := newStartFixture(t)
+		f.card()
+		stepWall(f.x, time.Hour)
+		res := f.p.ask("window.status", `{"v":1,"launch":""}`)
+		s, err := clientapi.DecodeDeskWindowStatus(res.Result, f.p.target, "")
+		if !res.OK || err != nil {
+			t.Fatalf("status = %+v, %v", res, err)
+		}
+		if want := cgStart.Add(cgStartLife + time.Hour); s.PendingExpiresAt == nil || !s.PendingExpiresAt.Equal(want) {
+			t.Errorf("pending start expiry = %v, want %v", s.PendingExpiresAt, want)
+		}
+	})
+}
+
 func TestDeskWindowExpiryAfterClockStep(t *testing.T) {
 	open := time.Now()
 	w := &deskcontrol.Window{AbsoluteDeadline: open.Add(8 * time.Hour)}

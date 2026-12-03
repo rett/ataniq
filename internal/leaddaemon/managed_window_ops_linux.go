@@ -102,12 +102,12 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 		}
 		return nil, controlForbidden
 	}
-	now := h.m.Clock.Now()
+	now, wallNow := h.replyTime()
 	return struct {
 		RequestID deskcontrol.RequestID `json:"request_id"`
 		Code      string                `json:"short_code"`
 		Expires   time.Time             `json:"expires_at"`
-	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, now.Round(0))}, nil
+	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, wallNow)}, nil
 }
 
 func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.ConnID, target, launch string) (any, *clientapi.ErrorBody) {
@@ -125,8 +125,7 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	s := clientapi.DeskWindowStatus{Version: 1, Target: target, Launch: launch, Locked: st.Locked, Coordinators: row.Coordinators, DialogWaiting: row.DialogWaiting}
-	now := h.m.Clock.Now()
-	wallNow := now.Round(0)
+	now, wallNow := h.replyTime()
 	if w := st.Window; w != nil {
 		if w.Conn != conn || w.Request == "" {
 			return nil, controlForbidden
