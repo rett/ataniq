@@ -205,8 +205,9 @@
 // each accepted waiver's deadline independently of broker traffic. It takes
 // the names from both records, reads the signed launch.record through trusted
 // directories, compares its digest with the consumed record, and applies the
-// ordinary stop checks before signalling. The expired line marks a launch
-// unstoppable if the launcher cannot prove it stopped at the snapshot. An
+// ordinary stop checks before signalling. At the expiry snapshot, stopping
+// means each outstanding group received SIGTERM and still belongs to the
+// recorded invocation. Any other unproven stop marks the launch unstoppable. An
 // untrusted consumed record gives launches null and unstoppable true. Open
 // groups are checked again, with SIGKILL after the two-second SIGTERM grace.
 //

@@ -177,7 +177,12 @@ type usesOpen struct {
 	Intent      string        `json:"intent"`
 	RoleEpoch   frame.Counter `json:"role_epoch"`
 	Role        string        `json:"role"`
+	Stopping    bool          `json:"stopping,omitempty"`
 	Unstoppable bool          `json:"unstoppable,omitempty"`
+}
+
+func (o usesOpen) valid() bool {
+	return isLowerHex(o.Intent, 32) && o.RoleEpoch > 0 && o.Role != "" && !(o.Stopping && o.Unstoppable)
 }
 
 // Eight entries fit even with a holder name, the longest coordinator role,
@@ -442,7 +447,7 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 		for _, l := range r.Launches {
 			_, purpose, err := unitid.ParseName(l.Holder)
 			if err != nil || purpose != unitid.Holder || batch[l.Holder] || s.inventory[d][l.Holder] ||
-				!isLowerHex(l.Intent, 32) || l.RoleEpoch < 1 || l.Role == "" {
+				!l.usesOpen.valid() {
 				return nil, errors.New("invalid or duplicate expiry inventory launch")
 			}
 			batch[l.Holder] = true
@@ -464,7 +469,7 @@ func (s *usesState) acceptKind(r usesRecord) (func(), error) {
 			return nil, errors.New("the waiver expired already")
 		}
 		for _, o := range r.Launches {
-			if !isLowerHex(o.Intent, 32) || o.RoleEpoch < 1 || o.Role == "" {
+			if !o.valid() {
 				return nil, errors.New("an expired line names an open launch that is not one")
 			}
 		}
@@ -987,7 +992,7 @@ func (s *Server) watchDevExpiry(ctx context.Context) func() {
 			if !u.degraded {
 				op, end := context.WithTimeout(ctx, opTimeout)
 				for launch, start := range u.pending {
-					if !hasSentOpen(launch) || u.stopExpired(op, s, launch, start) {
+					if !hasSentOpen(launch) || u.stopExpired(op, s, launch, start) == expiryGone {
 						delete(u.pending, launch)
 					}
 				}
@@ -1036,12 +1041,16 @@ func (u *usesStore) expire(ctx context.Context, s *Server) {
 				if start != nil && start.WaiverSHA256 != digest {
 					continue
 				}
-				ok := start != nil && u.stopExpired(ctx, s, l, start)
+				outcome := expiryUnstoppable
+				if start != nil {
+					outcome = u.stopExpired(ctx, s, l, start)
+				}
 				if !u.st.expired[digest] && !u.st.inventory[digest][l.holder().name] {
 					inventory = append(inventory, inventoryLaunch{Holder: l.holder().name, usesOpen: usesOpen{
-						Intent: l.launchID.Intent, RoleEpoch: l.launchID.RoleEpoch, Role: l.role, Unstoppable: !ok}})
+						Intent: l.launchID.Intent, RoleEpoch: l.launchID.RoleEpoch, Role: l.role,
+						Stopping: outcome == expiryStopping, Unstoppable: outcome == expiryUnstoppable}})
 				}
-				if start != nil && !ok {
+				if start != nil && outcome != expiryGone {
 					u.pending[l] = start
 				}
 			}
@@ -1075,40 +1084,49 @@ func (u *usesStore) appendExpiry(ex *usesExpired, inventory []inventoryLaunch) e
 	return u.append(ex)
 }
 
+// A launch takes the least certain outcome of its open names.
+type expiryOutcome uint8
+
+const (
+	expiryGone        expiryOutcome = iota
+	expiryStopping                  // TERM delivered, recorded group not yet proven empty
+	expiryUnstoppable               // no safe signal or no reliable observation
+)
+
 // stopExpired uses the signed copy that the launcher wrote before sending the
 // holder. The two ledgers identify it; a missing copy, changed trust root or
 // different invocation never authorizes a signal.
-func (u *usesStore) stopExpired(ctx context.Context, s *Server, l *launchInfo, start *usesStart) bool {
+func (u *usesStore) stopExpired(ctx context.Context, s *Server, l *launchInfo, start *usesStart) expiryOutcome {
 	if s.store.degraded || s.store.failed != nil || start.Launch != l.launchID || start.Role != l.role ||
 		start.Units[1] != l.workload().name || start.BootID != l.bootID {
-		return false
+		return expiryUnstoppable
 	}
 	tr, err := loadTrust(s.cfg.Root, s.cfg.Layout)
 	if err != nil || tr.instances[l.inst16] == nil {
-		return false
+		return expiryUnstoppable
 	}
 	rc := &reqCtx{ctx: ctx, s: s, cfg: &s.cfg, tr: tr, inst: tr.instances[l.inst16]}
 	stem, err := folderStem(l.holder().name)
 	if err != nil {
-		return false
+		return expiryUnstoppable
 	}
 	run, err := relOf(s.cfg.Layout.InstanceRun)
 	if err != nil {
-		return false
+		return expiryUnstoppable
 	}
 	file, err := readTrusted(s.cfg.Root, path.Join(run, l.inst16, holderFolderName, stem, recordFileName))
 	if err != nil || !bytes.HasSuffix(file, []byte{'\n'}) {
-		return false
+		return expiryUnstoppable
 	}
 	line := strings.TrimSuffix(string(file), "\n")
 	sum := sha256.Sum256([]byte(line))
 	if hex.EncodeToString(sum[:]) != l.recordDigest {
-		return false
+		return expiryUnstoppable
 	}
 	v, bad := rc.launch(line)
 	if bad != nil || v.ActivationDigest != start.WaiverSHA256 || v.TupleDigest != l.tupleDigest ||
 		v.HolderUnit != l.holder().name || v.WorkloadUnit != l.workload().name || v.Key.Project != start.Project {
-		return false
+		return expiryUnstoppable
 	}
 	// Allow the recorded group the same two seconds as the lifecycle after
 	// expiry. An overdue launcher need not grant another grace on restart.
@@ -1117,24 +1135,24 @@ func (u *usesStore) stopExpired(ctx context.Context, s *Server, l *launchInfo, s
 	if now.Before(deadline) || !now.Before(deadline.Add(expiryTermWait)) {
 		sig = brokerwire.SIGKILL
 	}
-	ok := true
+	outcome := expiryGone
 	for _, n := range []*nameInfo{l.workload(), l.holder()} {
-		if n.sent && n.closed == "" && !u.stopExpiredName(rc, line, n, sig) {
-			ok = false
+		if n.sent && n.closed == "" {
+			outcome = max(outcome, u.stopExpiredName(rc, line, n, sig))
 		}
 	}
-	return ok
+	return outcome
 }
 
-func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig string) bool {
+func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig string) expiryOutcome {
 	// A send without a first observation may still be queued. The normal
 	// fence removes its go-file before inspecting and recording or closing it.
 	if n.observed == nil {
 		if _, bad := rc.fence(line, n.name); bad != nil {
-			return false
+			return expiryUnstoppable
 		}
 		if n.closed != "" {
-			return true
+			return expiryGone
 		}
 	}
 	o := n.observed
@@ -1149,7 +1167,7 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 			}
 			u.recordStop(n.launch.launchID, req, usesAskedByExpiry)
 		} else if bad.Code != brokerwire.CodeNotLoaded && bad.Code != brokerwire.CodeInvocationChanged {
-			return false
+			return expiryUnstoppable
 		}
 	}
 	// Signal delivery is not proof of exit. Leave the consumed observation
@@ -1157,26 +1175,35 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 	// can still reconstruct the snapshot and check the original group.
 	st, err := rc.cfg.Units.Inspect(rc.ctx, n.name)
 	if err != nil || (st.Loaded && st.InvocationID != o.invocationID) {
-		return false
+		return expiryUnstoppable
 	}
 	if bad != nil && bad.Code == brokerwire.CodeInvocationChanged {
 		// systemd can clear the group after exit. The signal's identity
 		// check then refuses even though the same ended invocation is loaded.
 		if !st.Loaded || st.MainPID != 0 || st.ControlGroup != "" ||
 			(st.Active != leadunit.ActiveInactive && st.Active != leadunit.ActiveFailed) {
-			return false
+			return expiryUnstoppable
 		}
 	}
 	recorded := leadunit.State{Unit: n.name, InvocationID: o.invocationID,
 		ControlGroup: o.cgroupPath, ControlGroupID: o.cgroupID}
 	empty, err := rc.cfg.Units.Empty(rc.ctx, recorded)
-	if err != nil || !empty {
-		return false
+	if err != nil {
+		return expiryUnstoppable
 	}
 	// Empty may prove an old group gone even if a replacement appeared
 	// during the proof. Such a unit still needs operator attention.
 	st, err = rc.cfg.Units.Inspect(rc.ctx, n.name)
-	return err == nil && (!st.Loaded || st.InvocationID == o.invocationID)
+	if err != nil || (st.Loaded && st.InvocationID != o.invocationID) {
+		return expiryUnstoppable
+	}
+	if empty {
+		return expiryGone
+	}
+	if sig == brokerwire.SIGTERM && bad == nil && st.Loaded && st.ControlGroup == o.cgroupPath && st.ControlGroupID == o.cgroupID {
+		return expiryStopping
+	}
+	return expiryUnstoppable
 }
 
 // refused appends the refused line of a refusal, once per (op, launch, code).

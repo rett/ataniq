@@ -312,6 +312,28 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal("missing daemon expiry stop")
 		}
 	})
+	t.Run("DelayedTermExit", func(t *testing.T) {
+		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
+		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
+		l := rg.startLead(1, 'a')
+		if _, ok := rg.fake.AddProcess(l.holder, leadunit.ProcScript{Behavior: leadunit.ExitOnTermAfter, Delay: 100 * time.Millisecond}); !ok {
+			t.Fatal("no holder")
+		}
+		clk.Advance(time.Second)
+		rg.srv.uses.expire(context.Background(), rg.srv)
+		lines := rg.tree.usesLines()
+		last := lines[len(lines)-1]
+		if !strings.Contains(last, `"kind":"expired"`) || !strings.Contains(last, `"stopping":true`) || strings.Contains(last, `"unstoppable"`) {
+			t.Fatalf("expiry snapshot while TERM takes effect: %s", last)
+		}
+		rg.fclk.Advance(100 * time.Millisecond)
+		clk.Advance(time.Second)
+		serveExpiry(t, rg, clk)
+		calls := rg.fake.CallsOf(leadunit.MethodEmpty)
+		if len(calls) != 2 || calls[0].Empty || !calls[1].Empty || calls[1].Invocation != l.state.InvocationID || rg.signals() != 1 {
+			t.Fatalf("expected one signal and a later proof of exit: %+v", calls)
+		}
+	})
 	t.Run("TermSurvivorGetsKill", func(t *testing.T) {
 		clk := leadunit.NewFakeClock(fixtureNotAfter.Add(-time.Second))
 		rg := newRig(t, func(r *rig) { r.cfg.Clock = expiryClock{r.clock, clk} })
