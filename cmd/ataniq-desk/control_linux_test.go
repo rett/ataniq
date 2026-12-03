@@ -569,7 +569,7 @@ func init() {
 		f := newControlFixture(t)
 		f.open()
 		f.key("x")
-		f.sees(testRows-1, "and its 2 coordinators?")
+		f.sees(testRows-1, "), 2 coordinators?")
 		f.mu.Lock()
 		f.count = 3
 		f.mu.Unlock()
@@ -579,7 +579,7 @@ func init() {
 			t.Fatal("changed count confirmed")
 		}
 		f.key("b")
-		f.sees(testRows-1, "and its 3 coordinators?")
+		f.sees(testRows-1, "), 3 coordinators?")
 	})
 	n4Case("WindowIndicator", func(t *testing.T) {
 		f := newControlFixture(t)
@@ -832,7 +832,7 @@ func TestDeskBrakeWithDirectoryCount(t *testing.T) {
 		t.Error("brake availability did not reflect the directory count")
 	}
 	w.press('b')
-	if !strings.Contains(w.screen.confirm.Line(), "and its 2 coordinators?") {
+	if !strings.Contains(w.screen.confirm.Line(), "), 2 coordinators?") {
 		t.Fatal("brake confirmation did not show the selected launch's count")
 	}
 	f.mu.Lock()
@@ -842,7 +842,7 @@ func TestDeskBrakeWithDirectoryCount(t *testing.T) {
 	w.press('y')
 	f.checkOperations(before)
 	w.press('b')
-	if !strings.Contains(w.screen.confirm.Line(), "and its 0 coordinators?") {
+	if !strings.Contains(w.screen.confirm.Line(), "), 0 coordinators?") {
 		t.Fatal("explicit zero was not shown")
 	}
 	w.press('y')

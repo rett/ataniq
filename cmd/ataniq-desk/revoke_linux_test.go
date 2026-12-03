@@ -294,3 +294,47 @@ func TestDeskRowVanishesWhileAnotherStays(t *testing.T) {
 		})
 	}
 }
+
+// Every confirmation must be confirmable on a 60-column terminal for the
+// fixture's lead, as the close prompt is: a prompt that does not fit makes
+// the desk say "Enlarge terminal to confirm" and the action cannot be taken.
+func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
+	fits := func(t *testing.T, w *controlWorker, what string) {
+		t.Helper()
+		line := w.screen.confirm.Line()
+		if page := string(w.screen.paint(testRows, 60, time.Now())); line == "" || !w.screen.fits(testRows, 60) || !strings.Contains(page, "y confirm") || strings.Contains(page, "Enlarge terminal") {
+			t.Fatalf("%s prompt %q (%d bytes) on 60 columns: %s", what, line, len(line), page)
+		}
+		w.press('n')
+	}
+	for _, first := range []bool{false, true} {
+		name := "recorded launch"
+		if first {
+			name = "first launch"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				if first {
+					f.row.Launch = nil
+				}
+				w := f.worker()
+				w.press('w')
+				f.approveWorkerWindow(w)
+				if !first {
+					w.press('x')
+					fits(t, w, "stop")
+					w.press('b')
+					fits(t, w, "brake-stop")
+				}
+				w.press('s')
+				f.mu.Lock()
+				f.pending, f.approved = "", true
+				f.mu.Unlock()
+				w.next()
+				w.press('s')
+				fits(t, w, "start")
+			})
+		})
+	}
+}

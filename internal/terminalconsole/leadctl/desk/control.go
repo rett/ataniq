@@ -52,15 +52,15 @@ func (c Confirmation) Line() string {
 		if c.Count == 1 {
 			unit = "coordinator"
 		}
-		return fmt.Sprintf("%s %s (%s) and its %d %s?", verb, c.Role, launchLabel(c.Launch), c.Count, unit)
+		return fmt.Sprintf("%s %s (%s), %d %s?", verb, c.Role, launchLabel(c.Launch), c.Count, unit)
 	case "lead.start":
 		if c.Epoch == 0 || c.CardID == "" {
 			return ""
 		}
 		if c.Launch == "" {
-			return "Start " + c.Role + ", its first launch, using its approved seat card?"
+			return "Start " + c.Role + " (first launch) with its seat card?"
 		}
-		return "Start " + c.Role + " after " + launchLabel(c.Launch) + " using its approved seat card?"
+		return "Start " + c.Role + " after " + launchLabel(c.Launch) + " with its seat card?"
 	}
 	return ""
 }
