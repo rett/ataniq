@@ -3,17 +3,23 @@
 package leaddaemon
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os/user"
 	"slices"
 	"strconv"
+	"strings"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
+
+	"golang.org/x/sys/unix"
 )
 
 // This lifecycle preflight is a logic difference of the dev launch build (R11).
@@ -140,21 +146,69 @@ func (p *devPreflight) checkAccounts() preflightCode {
 }
 
 var devAccountID = func(group bool, name string) (uint32, error) {
-	var id string
-	if group {
-		g, err := user.LookupGroup(name)
-		if err != nil {
-			return 0, err
-		}
-		id = g.Gid
-	} else {
-		u, err := user.Lookup(name)
-		if err != nil {
-			return 0, err
-		}
-		id = u.Uid
+	if !group {
+		return devPasswdID(managedprovision.RootRule(), name)
 	}
-	return devNumericAccountID(id)
+	g, err := user.LookupGroup(name)
+	if err != nil {
+		return 0, err
+	}
+	return devNumericAccountID(g.Gid)
+}
+
+// user.Lookup can return a cached Current for the daemon itself. Open the
+// local account database anew and judge the descriptor on each check.
+func devPasswdID(rule managedprovision.Rule, name string) (uint32, error) {
+	f, err := managedprovision.OpenTrusted(rule, "/etc/passwd")
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return 0, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != rule.Owner || st.Mode&0022 != 0 {
+		return 0, errors.New("untrusted passwd file")
+	}
+	const maxBytes = 4 << 20
+	input := &io.LimitedReader{R: f, N: maxBytes + 1}
+	scan := bufio.NewScanner(input)
+	ids := make(map[string]uint32)
+	used := make(map[uint32]bool)
+	for scan.Scan() {
+		line := scan.Text()
+		if strings.Trim(line, " \t") == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		row := strings.Split(line, ":")
+		if len(row) != 7 || row[0] == "" || strings.ContainsAny(line, "\x00\r") ||
+			strings.IndexFunc(row[0]+row[6], func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+			return 0, errors.New("invalid passwd row")
+		}
+		uid, err := devNumericAccountID(row[2])
+		if err != nil {
+			return 0, err
+		}
+		if _, err := devNumericAccountID(row[3]); err != nil {
+			return 0, err
+		}
+		if _, exists := ids[row[0]]; exists || used[uid] {
+			return 0, errors.New("ambiguous passwd mapping")
+		}
+		ids[row[0]], used[uid] = uid, true
+	}
+	if err := scan.Err(); err != nil {
+		return 0, err
+	}
+	if input.N == 0 {
+		return 0, errors.New("passwd file too large")
+	}
+	id, ok := ids[name]
+	if !ok {
+		return 0, user.UnknownUserError(name)
+	}
+	return id, nil
 }
 
 func devNumericAccountID(id string) (uint32, error) {

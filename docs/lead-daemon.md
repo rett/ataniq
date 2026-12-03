@@ -46,7 +46,9 @@ binds it, the daemon's start preflight checks that the role is a lead and its
 registry entry belongs to this daemon. The waiver must be valid for this
 instance and project, allow a phase 1 start and list the checks this build
 lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
-accounts must exist and the daemon must run as its own user. It checks the
+accounts must exist and the daemon must run as its own user. Each preflight
+reads the current user mappings from the host's root-owned `/etc/passwd`.
+An ambiguous, malformed or untrusted mapping refuses the start. It checks the
 host for production markers and requires the dev sunset to be in the future.
 The preflight starts nothing. A refusal ends the start `not-done` with
 `launch-refused` and a log line naming the check. Every other build's
