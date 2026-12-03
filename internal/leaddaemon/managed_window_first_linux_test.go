@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ataniq/internal/approval/controlcard"
@@ -141,6 +142,54 @@ func init() {
 		}
 		if st, _ := foreign.status(); st.Epoch != 0 || f.m.desk.State(other).LastClosed.Reason != deskcontrol.CloseNoTargets {
 			t.Fatalf("foreign window still open or closed for another reason: %+v", st)
+		}
+	})
+	// The root and the seat starter run through the composition's starterDrive,
+	// not the desk command's worker: its notice must close foreign windows too.
+	cgCase("StarterDriveClosesForeignWindow", func(t *testing.T) {
+		for _, root := range []bool{true, false} {
+			name := "seat"
+			if root {
+				name = "root"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newStartFixture(t)
+				other := f.x.r.owner()
+				other.ClientID = "desk:second"
+				openOpsPeer(t, f.x, other)
+				f.window(other)
+				if f.m.desk.State(other).Window == nil {
+					t.Fatal("second desk has no first-launch window")
+				}
+				// The fake drive records the verified launch without dispatching units.
+				f.x.r.reg = f.m.reg
+				var drove atomic.Bool
+				f.m.starter.drive = f.m.starterDrive(func(context.Context, StartGrant, StartRechecks) DriveResult {
+					_, in := f.x.r.launch("alpha")
+					drove.Store(true)
+					return DriveResult{Result: resultDone, Reason: codeDevLocalRelease, Launch: wire.LaunchID{Epoch: in.Epoch, Intent: in.ID}}
+				})
+				plan, err := f.m.cfg.Plan("alpha", planRoleWord)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g := StartGrant{Principal: f.x.r.owner(), Root: root, Target: plan.Target, Launch: plan.Launch,
+					Project: "alpha", Role: planRoleWord, Start: plan.Start, Approve: true,
+					Decision: controlcard.Decision{Kind: controlcard.DecisionKindSeatStart, CardID: "starter-card", CardSHA256: strings.Repeat("ab", 32)}}
+				if !root {
+					g.Conn, g.Epoch = f.m.desk.State(g.Principal).Conn, f.epoch
+				}
+				if err := f.m.starter.Begin(g); err != nil {
+					t.Fatalf("Begin: %v", err)
+				}
+				cgEventually(t, "the drive and its notice", func() bool {
+					st := f.m.desk.State(other)
+					return drove.Load() && st.Window == nil
+				})
+				if st := f.m.desk.State(other); st.LastClosed == nil || st.LastClosed.Reason != deskcontrol.CloseNoTargets {
+					t.Fatalf("second desk closed for %+v, want %q", st.LastClosed, deskcontrol.CloseNoTargets)
+				}
+			})
 		}
 	})
 	cgCase("FirstLaunchWindowStopNotOffered", func(t *testing.T) {
