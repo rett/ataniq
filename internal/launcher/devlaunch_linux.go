@@ -554,7 +554,10 @@ type usesStore struct {
 	// deadline in waiting, but leave stop retries to pending in the meantime.
 	expiryWriteFailed map[string]bool
 	pending           map[*launchInfo]*usesStart
-	sync              func(*os.File) error
+	// First observations are immutable. Remember successful TERM delivery
+	// to that exact invocation even if its audit append fails.
+	termSent map[*obs]bool
+	sync     func(*os.File) error
 
 	// degraded is set when the chain or the anchor does not agree, or the file
 	// cannot be read within its size: nothing is written, starts are refused
@@ -577,6 +580,7 @@ func openUses(cfg *Config) (u *usesStore, err error) {
 		cfg: cfg, now: time.Now, sleep: leadunit.SystemClock{}.Sleep, sync: (*os.File).Sync,
 		pending: make(map[*launchInfo]*usesStart), max: maxUsesFile,
 		expiryWriteFailed: make(map[string]bool),
+		termSent:          make(map[*obs]bool),
 	}
 	if clock, ok := cfg.Clock.(leadunit.Clock); ok {
 		u.now, u.sleep = clock.Now, clock.Sleep
@@ -1136,11 +1140,17 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 	o := n.observed
 	req := &brokerwire.SignalRequest{Line: line, Name: n.name, Signal: sig, InvocationID: o.invocationID,
 		ControlGroup: o.cgroupPath, ControlGroupID: o.cgroupID}
-	_, bad := rc.signal(req)
-	if bad == nil {
-		u.recordStop(n.launch.launchID, req, usesAskedByExpiry)
-	} else if bad.Code != brokerwire.CodeNotLoaded && bad.Code != brokerwire.CodeInvocationChanged {
-		return false
+	var bad *Refusal
+	if sig != brokerwire.SIGTERM || !u.termSent[o] {
+		_, bad = rc.signal(req)
+		if bad == nil {
+			if sig == brokerwire.SIGTERM {
+				u.termSent[o] = true
+			}
+			u.recordStop(n.launch.launchID, req, usesAskedByExpiry)
+		} else if bad.Code != brokerwire.CodeNotLoaded && bad.Code != brokerwire.CodeInvocationChanged {
+			return false
+		}
 	}
 	// Signal delivery is not proof of exit. Leave the consumed observation
 	// for the lifecycle to close. A restart before the expired line commits

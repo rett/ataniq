@@ -322,7 +322,12 @@ func TestDevExpiry(t *testing.T) {
 		serveExpiry(t, rg, clk)
 		clk.Advance(time.Second)
 		waitExpiryTick(t, clk)
-		clk.Advance(2 * time.Second)
+		clk.Advance(time.Second)
+		waitExpiryTick(t, clk)
+		if calls := rg.fake.CallsOf(leadunit.MethodSignal); len(calls) != 1 || calls[0].Signal != syscall.SIGTERM {
+			t.Fatalf("signals during TERM grace: %+v", calls)
+		}
+		clk.Advance(time.Second)
 		waitExpiryTick(t, clk)
 		calls := rg.fake.CallsOf(leadunit.MethodSignal)
 		if len(calls) != 2 || calls[0].Signal != syscall.SIGTERM || calls[1].Signal != syscall.SIGKILL || len(rg.fake.Processes(l.holder)) != 0 {

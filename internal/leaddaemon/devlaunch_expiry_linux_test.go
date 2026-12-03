@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/assignment"
@@ -106,22 +107,28 @@ func TestDevExpiry(t *testing.T) {
 		x.cfg.DevLaunch = bannerValue()
 		clock := leadunit.NewFakeClock(x.cfg.DevLaunch.NotAfter.Add(-time.Second))
 		x.cfg.Clock = clock
-		ran := make(chan struct{}, 1)
-		x.cfg.Drive = func(context.Context, StartGrant, StartRechecks) error { ran <- struct{}{}; return nil }
+		var calls atomic.Int32
+		x.cfg.Drive = func(context.Context, StartGrant, StartRechecks) error {
+			calls.Add(1)
+			return nil
+		}
 		m := serveExpiryDaemon(t, x)
 		g := r.rootGrant("alpha")
-		if err := m.starter.Begin(g); err != nil {
-			t.Fatalf("before expiry: %v", err)
-		}
-		select {
-		case <-ran:
-		case <-time.After(time.Second):
-			t.Fatal("grant did not reach the drive")
-		}
-		clock.Advance(time.Second)
-		if code := StartRefusalCode(m.starter.Begin(g)); code != AdminDevWaiverExpired || x.broker.starts() != 0 {
-			t.Fatalf("at expiry: %s, %d starts", code, x.broker.starts())
-		}
+		synctest.Test(t, func(t *testing.T) {
+			if err := m.starter.Begin(g); err != nil {
+				t.Fatalf("before expiry: %v", err)
+			}
+			synctest.Wait()
+			if n := calls.Load(); n != 1 {
+				t.Fatalf("before expiry: %d drive calls", n)
+			}
+			clock.Advance(time.Second)
+			code := StartRefusalCode(m.starter.Begin(g))
+			synctest.Wait()
+			if n := calls.Load(); code != AdminDevWaiverExpired || n != 1 {
+				t.Fatalf("at expiry: %s, %d drive calls", code, n)
+			}
+		})
 	})
 	t.Run("RunningLeadsStopped", func(t *testing.T) {
 		r := newMRRig(t)
