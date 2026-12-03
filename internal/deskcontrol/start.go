@@ -18,9 +18,9 @@ import (
 // deadline, writes no record and reports no event. One outstanding start card
 // per home and the start grant belong to the card lifecycle, not to this
 // package. A refusal spends nothing and counts toward the close of the window
-// by the rule of [Desk.Admit]. If the prepared card has reached cardDeadline
-// after the directory read, the request ends without spending spacing or
-// counting a refusal.
+// by the rule of [Desk.Admit]. If the window expires during the directory
+// read, the final check returns an uncounted [ErrNoWindow]. If the prepared
+// card has reached cardDeadline, that refusal is also uncounted.
 func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, cardDeadline time.Time) error {
 	return d.checkStartRequest(p, conn, epoch, ref, &cardDeadline)
 }
