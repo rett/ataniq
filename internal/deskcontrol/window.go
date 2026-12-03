@@ -374,12 +374,12 @@ func (d *Desk) Authorize(p Principal, conn ConnID, ref TargetRef, op Op) (Author
 }
 
 // live returns the window an authorization still stands under, or nil.
-func (d *Desk) live(a Authorization) (*principal, *window) {
+func (d *Desk) live(a Authorization, now time.Time) (*principal, *window) {
 	ps := d.pr[a.Principal]
 	if ps == nil {
 		return nil, nil
 	}
-	d.expire(ps)
+	d.expireAt(ps, now)
 	if w := ps.window; w != nil && w.epoch == a.Epoch && w.conn == a.Conn {
 		return ps, w
 	}
@@ -396,11 +396,12 @@ func (d *Desk) live(a Authorization) (*principal, *window) {
 func (d *Desk) Effected(a Authorization) error {
 	d.lock()
 	defer d.unlock()
-	_, w := d.live(a)
+	now := d.now()
+	_, w := d.live(a, now)
 	if w == nil {
 		return ErrNoWindow
 	}
-	w.idle = d.now().Add(d.lim.IdleTimeout)
+	w.idle = now.Add(d.lim.IdleTimeout)
 	w.effects++
 	return nil
 }
