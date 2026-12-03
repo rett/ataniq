@@ -98,10 +98,12 @@ func (c *bindTransport) Write(frame []byte) (int, error) {
 	if err := c.Conn.SetWriteDeadline(d); err != nil {
 		return 0, err
 	}
-	if c.limit.expiredUnsent() {
-		return 0, ErrBindDeadline
-	}
-	n, err := c.Conn.Write(frame)
+	n, err := homegate.WriteChecked(c.Conn, frame, func() error {
+		if c.limit.remaining() <= 0 {
+			return ErrBindDeadline
+		}
+		return nil
+	})
 	c.limit.wrote = n > 0
 	return n, err
 }

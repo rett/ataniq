@@ -264,7 +264,7 @@ func (c *Client) send(ctx context.Context, body homegate.BindLaunchBody) (homega
 			if errors.As(err, &ref) {
 				return nil, refusedBy(ref)
 			}
-			if errors.Is(err, ErrBindDeadline) || write.expiredUnsent() {
+			if write != nil && !write.wrote && (errors.Is(err, ErrBindDeadline) || write.expiredUnsent()) {
 				c.dropConn(conn)
 				return nil, fail(ReasonBindDeadline, "the command expired before the bind was sent")
 			}

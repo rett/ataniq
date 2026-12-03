@@ -36,6 +36,7 @@ import (
 	"ataniq/internal/leadrole"
 	"ataniq/internal/peercred"
 	"ataniq/internal/seatgate"
+	"ataniq/internal/testsocket"
 )
 
 // The rig of the managed composition's tests: a state root with an instance,
@@ -689,7 +690,10 @@ func (h *mrHomeGate) dialHome(context.Context) (net.Conn, error) {
 	if down {
 		return nil, errMRHomeDown
 	}
-	c, s := net.Pipe()
+	c, s, err := testsocket.Pair()
+	if err != nil {
+		return nil, err
+	}
 	go h.srv.ServeConn(h.ctx, s)
 	return c, nil
 }
