@@ -26,7 +26,9 @@ the broker does"). An answer that is not a status, or a refusal other than the
 `forbidden` one, ends the session. When the row returns, also as the only row,
 the desk selects that lead again and reads its window status, and while it
 holds a request it cannot read, `c` stays offered even after the card
-expires.
+expires. So it does while the daemon still reports the request pending after
+the card ran out: the desk keeps the request, offers `c` and no second window
+request until a status read shows the request ended.
 
 Only the daemon from `make devlaunch-build` serves the managed desk, on the
 scratch machine with its dev waiver and inherited sockets. The release daemon

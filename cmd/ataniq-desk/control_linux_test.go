@@ -67,6 +67,9 @@ type controlFixture struct {
 	refuseCode clientapi.ErrorCode
 	// badStatus answers window.status with a reply that is not a status.
 	badStatus bool
+	// lateExpiry makes window.status report the pending card as already
+	// expired, as when the daemon has not yet swept it.
+	lateExpiry bool
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
 }
@@ -254,6 +257,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 				code = "R2D-9XK"
 			}
 			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
+			if f.lateExpiry {
+				status["pending_expires_at"] = time.Now().UTC().Add(-time.Second)
+			}
 		}
 		return status
 	case "window.close", "desk.lock":

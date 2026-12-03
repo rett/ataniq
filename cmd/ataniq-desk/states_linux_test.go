@@ -114,18 +114,22 @@ func deskStart(t *testing.T, start string) (*controlFixture, *controlWorker) {
 // deskStep is one change of the world, and what the screen then shows.
 type deskStep struct {
 	world  deskWorld
+	late   bool // the daemon still reports the request pending, past its expiry
 	drop   bool // the daemon closes the parent connection
 	expire bool // time passes until the card has run out
 	want   deskObs
 }
 
 func (s deskStep) String() string {
-	return fmt.Sprintf("%v drop=%v expire=%v", s.world, s.drop, s.expire)
+	return fmt.Sprintf("%v late=%v drop=%v expire=%v", s.world, s.late, s.drop, s.expire)
 }
 
 func (s deskStep) run(t *testing.T, f *controlFixture, w *controlWorker) {
 	t.Helper()
 	f.setWorld(s.world)
+	f.mu.Lock()
+	f.lateExpiry = s.late
+	f.mu.Unlock()
 	switch {
 	case s.drop:
 		f.mu.Lock()
@@ -160,6 +164,17 @@ func deskCases() map[string][]deskStep {
 	add("open/reconnect", deskStep{world: deskWorld{"ended", "readable"}, drop: true, want: showsEnded})
 	add("open/still open", read("open", showsOpen))
 	add("open/closed", read("ended", showsEnded))
+	// The seat's decision is read as pending after the card ran out, as when
+	// the daemon has not yet swept the request: the desk cannot tell it
+	// ended, so it keeps the request, its close and no second request.
+	lateObs := deskObs{header: "no active control window", held: true, closeOK: true}
+	late := deskStep{world: deskWorld{"pending", "readable"}, late: true, want: lateObs}
+	add("pending/still pending after the card ran out", late)
+	add("pending/still pending after the card ran out, then denied", late, read("ended", showsEnded))
+	add("pending/still pending after the card ran out, then approved", late, read("open", showsOpen))
+	for _, view := range unread {
+		add("pending/still pending after the card ran out, then "+view, late, seen("pending", view, false, true))
+	}
 	for _, view := range unread {
 		// Reading goes wrong while the request waits.
 		add("pending/"+view, seen("pending", view, true, true))

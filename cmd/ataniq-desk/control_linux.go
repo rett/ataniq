@@ -88,11 +88,13 @@ func (s deskState) can(op string) bool {
 	case clientapi.OpWindowClose:
 		// Without a row the desk cannot read whether the seat approved this
 		// connection's request, so the close stays offered while it is live.
-		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID))
+		// So it does while the status still reports the request pending, even
+		// when the card ran out first.
+		return sel.Epoch != 0 || (s.requestID != "" && (sel.Target == "" || s.statusUnavailable || s.card.ID == s.requestID || s.status.PendingID == s.requestID))
 	case clientapi.OpDeskLock:
 		return !s.status.Locked
 	case clientapi.OpWindowRequest:
-		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == ""
+		return sel.Target != "" && !s.statusUnavailable && (s.row().Launch != nil || !s.row().Stale) && sel.Epoch == 0 && s.status.Epoch == 0 && s.card.ID == "" && s.status.PendingID == ""
 	case clientapi.OpStartRequest:
 		return sel.Epoch != 0 && s.card.ID == "" && s.startCard == ""
 	case clientapi.OpLeadStart:
