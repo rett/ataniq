@@ -247,6 +247,18 @@ func wantReported(t *testing.T, what, page, count string) {
 // TestN4 holds the seat's side of the desk's control cards: the cards, the
 // banner, the seat's acts and the credential list.
 func TestN4(t *testing.T) {
+	t.Run("WindowCardShowsFirstLaunch", func(t *testing.T) {
+		r, f, s := controlRig(t, openWindowState())
+		c := windowCard()
+		c.Window.Leads[1].Launch = ""
+		f.cards[c.ID] = c
+		page := r.body(t, "/cards/"+c.ID, s)
+		wantAll(t, "mixed window", page, `tools / lead @ 9e8d7c… · launch <span class="mono">12·a3f09c</span>`, "web / lead @ 9e8d7c… · no launch yet", `id="approve"`)
+		c.Window.Leads[0].Role = strings.Repeat("x", maxControl+1)
+		if strings.Contains(r.body(t, "/cards/"+c.ID, s), `id="approve"`) {
+			t.Fatal("offered approval of a truncated card")
+		}
+	})
 	t.Run("WindowCardShowsAllFields", func(t *testing.T) {
 		r, _, s := controlRig(t, openWindowState())
 		w := r.getWith("/cards/"+ctlWindowID, s)

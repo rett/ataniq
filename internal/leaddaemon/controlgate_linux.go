@@ -483,7 +483,7 @@ func (s *ControlCards) windowBlock(info deskcontrol.RequestInfo, st deskcontrol.
 		if !ok1 || !ok2 {
 			return nil, ErrNoLead
 		}
-		w.Targets = append(w.Targets, controlcard.Target{Lead: lead, Launch: launch})
+		w.Targets = append(w.Targets, controlcard.Target{Lead: lead, Launch: &launch})
 	}
 	for _, o := range info.Ops {
 		w.Ops = append(w.Ops, string(o))
