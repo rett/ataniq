@@ -831,7 +831,7 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskco
 				rec.RequestID == id && rec.Decision != nil && rec.Decision.CardSHA256 == g.Decision.CardSHA256 {
 				r.res.Launch = wire.LaunchID{Epoch: in.Epoch, Intent: in.ID}
 			} else {
-				r.end(resultUncertain, codeDriveLaunchUncertain)
+				r.res.Result, r.res.Reason = resultUncertain, codeDriveLaunchUncertain
 			}
 			return false
 		}

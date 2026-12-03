@@ -48,15 +48,16 @@ func (c *bindCapture) Bind(ctx context.Context, r homeclient.BindRequest) (launc
 }
 
 type startFixture struct {
-	x          *mrRun
-	m          *managedDaemon
-	p          opsPeer
-	clock      *leadunit.FakeClock
-	seat       *cgRig
-	home       *bindCapture
-	changed    atomic.Bool
-	beforePlan func()
-	epoch      uint64
+	x           *mrRun
+	m           *managedDaemon
+	p           opsPeer
+	clock       *leadunit.FakeClock
+	seat        *cgRig
+	home        *bindCapture
+	changed     atomic.Bool
+	beforePlan  func()
+	registryNow func() time.Time
+	epoch       uint64
 }
 
 func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
@@ -69,6 +70,12 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 	x := newMRRun(t, r)
 	f := &startFixture{x: x, seat: newCGRig(t), clock: leadunit.NewFakeClock(cgStart)}
 	x.cfg.Clock = f.clock
+	f.registryNow = f.clock.Now
+	open := x.cfg.OpenRegistry
+	x.cfg.OpenRegistry = func(dir string, opts leadregistry.Options, pins leadregistry.HomePins) (*leadregistry.Registry, error) {
+		opts.Now = func() time.Time { return f.registryNow() }
+		return open(dir, opts, pins)
+	}
 	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
 	for _, project := range extraProjects {
@@ -297,6 +304,30 @@ func init() {
 		ls, err := f.m.reg.BoundLaunches()
 		if err != nil || len(ls) != 1 || ls[0].Outcome != leadregistry.OutcomeAbandoned || ls[0].Reason != leadregistry.OutcomeReasonWindowClosed || f.x.broker.starts() != 0 {
 			t.Fatalf("post-bind abandonment: %+v, %v", ls, err)
+		}
+	})
+	cgCase("StartCloseAfterBindOutcomeWriteFails", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		f.home.reply = func(bind homeclient.BindRequest) (launchrec.Verified, error) {
+			f.m.desk.CloseFromSeat(f.x.r.owner())
+			// Allow the launch-begin append, then refuse to encode the
+			// abandonment. The journal's own clock remains valid.
+			f.registryNow = func() time.Time {
+				f.registryNow = func() time.Time { return f.clock.Now().AddDate(10000, 0, 0) }
+				return f.clock.Now()
+			}
+			return f.boundReply(bind)
+		}
+		r := f.start(card, "outcome-write")
+		ls, err := f.m.reg.BoundLaunches()
+		if err != nil || len(ls) != 1 || ls[0].Outcome == leadregistry.OutcomeAbandoned || f.x.broker.starts() != 0 {
+			t.Fatalf("expected a bound launch without abandonment: %+v, %v", ls, err)
+		}
+		cmd, ok := f.m.journal.Lookup(controljournal.Principal(f.x.r.owner()), "outcome-write")
+		if !r.OK || !ok || cmd.State != controljournal.StateUncertain || cmd.Reason != codeDriveLaunchUncertain {
+			t.Fatalf("unproven abandonment: receipt %s, journal %s %s", r.Result, cmd.State, cmd.Reason)
 		}
 	})
 	cgCase("StartNeedsSeat", func(t *testing.T) {
