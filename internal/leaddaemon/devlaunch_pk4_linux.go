@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"ataniq/internal/activation"
-	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/leadholder/wire"
 )
 
@@ -61,8 +60,8 @@ func devRootWordsJudge(read func() activation.State, recheck func(context.Contex
 	if read == nil || recheck == nil || home == "" {
 		return judgeNotComposed
 	}
-	key := controlcard.Key{Home: home, Project: plan.Project, Role: plan.Role}
-	if plan.Role != planRoleWord || plan.Start.Key != key {
+	key := plan.Start.Key
+	if plan.Role != planRoleWord || key.Home != home || key.Project != plan.Project || key.Role != plan.Role {
 		return judgePlanKey
 	}
 	p := plan.Start.Provider

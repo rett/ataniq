@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"ataniq/internal/activation"
-	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/homeclient"
@@ -102,11 +101,9 @@ func TestDevDeskStartCard(t *testing.T) {
 		if !slices.Equal(ids, []string{ref.ID}) {
 			t.Fatalf("pending cards = %v", ids)
 		}
-		shown, code := f.seat.show(ref.ID)
-		card, err := controlcard.Decode(shown.Card)
-		if code != "" || err != nil || shown.State != "pending" || shown.ExpiresAt != ref.ExpiresAt ||
-			card.ID != ref.ID || card.Code != ref.ShortCode || card.Kind != controlcard.KindStart || card.Start == nil {
-			t.Fatalf("seat card = %+v, code %s, error %v", shown, code, err)
+		card, expiry := f.pendingStartCard(ref.ID)
+		if expiry != ref.ExpiresAt || card.ID != ref.ID || card.Code != ref.ShortCode {
+			t.Fatalf("desk card reference %+v differs from seat card %+v, expiry %s", ref, card, expiry)
 		}
 		if s := card.Start; s.Key != want.Start.Key || s.ProfileDigest != want.Start.ProfileDigest || s.Definition != want.Start.Definition ||
 			s.Provider != want.Start.Provider || s.Sandbox != want.Start.Sandbox || s.Workspace != want.Start.Workspace || s.Budget != want.Start.Budget {
@@ -145,9 +142,9 @@ func TestDevDeskStartCard(t *testing.T) {
 		if !r.OK || !strings.Contains(string(r.Result), `"result":"not-done"`) {
 			t.Fatalf("refused bind receipt = %+v", r)
 		}
-		var d controlcard.Decision
+		var d launchrec.Decision
 		if err := json.Unmarshal(f.bind().Decision, &d); err != nil || d.CardID != id || d.CardSHA256 != digest ||
-			d.Kind != controlcard.DecisionKindSeatStart || len(f.home.calls) != 0 {
+			d.Kind != launchrec.DecisionKindSeatStart || len(f.home.calls) != 0 {
 			t.Fatalf("bind decision = %+v, error %v, additional binds %d", d, err, len(f.home.calls))
 		}
 		f.dsjNoLaunch()
