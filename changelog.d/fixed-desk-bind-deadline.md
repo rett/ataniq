@@ -1,2 +1,3 @@
-- A managed start whose command deadline passes during the final checks
-  settles without sending its first bind to the home.
+- A managed start enforces its 40-second command deadline when writing the
+  first bind to the home. The daemon can still recover a lost reply by
+  looking up the original bind.

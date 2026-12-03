@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -34,21 +35,24 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
-	t             *testing.T
-	master        *os.File
-	screen        *sink
-	row           clientapi.DirectoryRow
-	mu            sync.Mutex
-	parent        net.Conn
-	client        net.Conn
-	refuseOpens   int
-	requests      []clientapi.Request
-	epoch         uint64
-	pending       string
-	approved      bool
-	dialog        bool
-	count         int
-	omitWindowOps bool
+	t                *testing.T
+	master           *os.File
+	screen           *sink
+	row              clientapi.DirectoryRow
+	mu               sync.Mutex
+	parent           net.Conn
+	client           net.Conn
+	refuseOpens      int
+	refuseLists      int
+	refuseOp         string
+	directoryVersion int
+	requests         []clientapi.Request
+	epoch            uint64
+	pending          string
+	approved         bool
+	dialog           bool
+	count            int
+	omitWindowOps    bool
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -139,6 +143,12 @@ func (f *controlFixture) dial() (net.Conn, error) {
 				return
 			}
 			result := f.result(r)
+			if refusal, ok := result.(clientapi.ErrorBody); ok {
+				if err := json.NewEncoder(peer).Encode(clientapi.Response{Protocol: clientapi.ProtocolV2, RequestID: r.RequestID, Error: &refusal}); err != nil {
+					return
+				}
+				continue
+			}
 			if err := answer(r.RequestID, result); err != nil {
 				return
 			}
@@ -151,6 +161,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, r)
+	if r.Op == f.refuseOp {
+		return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "operation refused"}
+	}
 	ops := []string{"view.open", "window.request", "window.status", "lead.brake-stop"}
 	if f.omitWindowOps {
 		ops = []string{"view.open", "lead.brake-stop"}
@@ -165,8 +178,16 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	}
 	switch r.Op {
 	case "hello":
-		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{"dir": {"directory.list"}, f.row.Target: ops}}
+		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
+		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: clientapi.TargetCapabilities{dir: {"directory.list"}, f.row.Target: ops}}
 	case "directory.list":
+		if f.refuseLists > 0 {
+			f.refuseLists--
+			f.directoryVersion++
+		}
+		if r.Target != fmt.Sprintf("dir-%d", f.directoryVersion) {
+			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "directory changed"}
+		}
 		return clientapi.DirectoryListResult{Rows: []clientapi.DirectoryRow{f.row}}
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
@@ -598,6 +619,90 @@ func TestDeskReconnectRefusalLimit(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDeskStaleDirectory(t *testing.T) {
+	for _, when := range []string{"periodic", "confirm", "replacement"} {
+		t.Run(when, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				w := f.worker()
+				w.press('b')
+				if w.screen.confirm.Op != clientapi.OpBrakeStop {
+					t.Fatal("missing brake confirmation before refresh")
+				}
+				before := f.requestIndex()
+				f.mu.Lock()
+				parent := f.parent
+				f.refuseLists = 1
+				if when == "replacement" {
+					f.row.Generation++
+					f.row.Target = f.row.DirectoryTarget.ID()
+				}
+				f.mu.Unlock()
+				if when == "confirm" {
+					w.press('y')
+				} else {
+					w.next()
+				}
+				if w.screen.waiting == "" || w.screen.confirm.Op != "" || w.screen.can(clientapi.OpBrakeStop) {
+					t.Fatal("stale controls remained on screen during re-list")
+				}
+				w.next()
+				if w.screen.waiting != "" || w.screen.confirm.Op != "" {
+					t.Fatal("refresh did not return to browsing with confirmation cleared")
+				}
+				w.press('y')
+				f.checkOperations(before)
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if parent != f.parent {
+					t.Fatal("reconnected after directory churn")
+				}
+				var reads []string
+				for _, r := range f.requests[before:] {
+					if r.Op == "hello" || r.Op == "directory.list" {
+						reads = append(reads, r.Op+" "+r.Target)
+					}
+				}
+				if !slices.Equal(reads, []string{"hello ", "directory.list dir-0", "hello ", "directory.list dir-1"}) {
+					t.Fatalf("directory reads: %q", reads)
+				}
+			})
+		})
+	}
+}
+
+func TestDeskStaleDirectoryLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.refuseLists = 10
+		conn, _ := f.dial()
+		updates := make(chan *deskScreen, 10)
+		err := manageDesk(t.Context(), conn, f.dial, NewViews(), updates, nil)
+		var refusal *clientapi.Error
+		if !errors.As(err, &refusal) || refusal.Code != clientapi.CodeForbidden {
+			t.Fatalf("permanent directory refusal: %v", err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.directoryVersion != 3 {
+			t.Fatalf("permanent directory refusal took %d list attempts", f.directoryVersion)
+		}
+	})
+}
+
+func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
+	f := newControlPeer(t)
+	f.refuseOp = clientapi.OpBrakeStop
+	w := f.worker()
+	w.press('b')
+	before := f.requestIndex()
+	w.press('y')
+	if w.screen.waiting != "" || w.screen.confirm.Op != "" || !strings.Contains(w.screen.note, "forbidden") {
+		t.Fatal("command refusal did not end the confirmation")
+	}
+	f.checkOperations(before, clientapi.OpBrakeStop)
 }
 
 // The pinned daemon lists the brake but has no window.status operation.

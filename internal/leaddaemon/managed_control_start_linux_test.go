@@ -29,13 +29,17 @@ import (
 // by the real lifecycle, then refuse it before any launcher call is possible.
 type bindCapture struct {
 	*homeclient.Client
-	calls chan homeclient.BindRequest
-	hold  chan struct{}
-	reply func(homeclient.BindRequest) (launchrec.Verified, error)
+	calls     chan homeclient.BindRequest
+	hold      chan struct{}
+	reply     func(homeclient.BindRequest) (launchrec.Verified, error)
+	transport *homeclient.Client
 }
 
 func (c *bindCapture) Bind(ctx context.Context, r homeclient.BindRequest) (launchrec.Verified, error) {
 	c.calls <- r
+	if c.transport != nil {
+		return c.transport.Bind(ctx, r)
+	}
 	if c.hold != nil {
 		select {
 		case <-c.hold:
@@ -191,6 +195,18 @@ type heldDispatchRead struct {
 	resume  chan struct{}
 }
 
+type deadlineRegistry struct {
+	homeclient.Registry
+	onRead func()
+}
+
+func (r *deadlineRegistry) Launches() ([]homeclient.RecordedLaunch, error) {
+	if r.onRead != nil {
+		r.onRead()
+	}
+	return r.Registry.Launches()
+}
+
 func (r heldDispatchRead) Dispatches(role leadrole.Role) ([]leadregistry.DispatchEntry, error) {
 	entries, err := r.Registry.Dispatches(role)
 	close(r.entered)
@@ -199,6 +215,42 @@ func (r heldDispatchRead) Dispatches(role leadrole.Role) ([]leadregistry.Dispatc
 }
 
 func init() {
+	cgCase("StartDeadlineDuringBindRegistryRead", func(t *testing.T) {
+		f := newStartFixture(t)
+		card := f.card()
+		f.approve(card)
+		r := f.x.r
+		cfg := f.x.cfg.Home
+		reg := &deadlineRegistry{Registry: newManagedRegistry(f.m.reg, r.id.Binding, r.pins)}
+		gate := r.homeGate(t, cfg)
+		cfg.Dial, cfg.Registry, cfg.Notices = gate.dialHome, reg, f.m.notices
+		client, err := homeclient.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		if err := client.ServeCheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.LaunchCheck(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.home.transport = client
+		reg.onRead = sync.OnceFunc(func() { f.clock.Advance(startReceiptDeadline) })
+		const id = "deadline-in-bind"
+		reply := f.start(card, id)
+		f.m.startWorkers.Wait()
+		if !reply.OK || !strings.Contains(string(reply.Result), `"reason":"receipt-pending"`) {
+			t.Fatalf("deadline receipt: %+v", reply)
+		}
+		if n := gate.binds.Load(); n != 0 {
+			t.Fatalf("home received %d bind frames after the command deadline", n)
+		}
+		cmd, ok := f.m.journal.Lookup(controljournal.Principal(r.owner()), id)
+		if !ok || cmd.State != controljournal.StateNotDone || f.x.broker.starts() != 0 {
+			t.Fatalf("unsent bind: journal %s, launcher starts %d", cmd.State, f.x.broker.starts())
+		}
+	})
 	cgCase("StartDisconnectDuringFinalRegistryRead", func(t *testing.T) {
 		f := newStartFixture(t)
 		card := f.card()

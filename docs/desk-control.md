@@ -118,6 +118,9 @@ that this connection's request opened a window, the header shows its epoch.
 
 A confirmation must fit completely. The desk re-reads the selection, count,
 epoch and capabilities before submitting. A changed selection cancels it.
+If the daemon refuses a directory list because its target changed, the
+desk clears the confirmation and refreshes on the same connection. It
+tries up to two fresh listings before ending the login on another refusal.
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
 input to a lead. The owner can leave the lead waiting or stop it. If a
@@ -254,7 +257,10 @@ After seat approval, `lead.start` takes the same version, launch and epoch,
 the approved `card_id` and a stable `command_id`. The grant belongs to
 that connection and target, expires after five minutes, and is single use.
 The daemon checks the full card against the current plan before binding.
-A receipt still pending at 40 seconds reports `uncertain`. Repeat the
+A receipt still pending at 40 seconds reports `uncertain`. If the deadline
+passes before the daemon writes the bind to the home, the command settles
+as `not-done`. If the bind may have reached the home, the daemon looks up
+the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 
 The start handler and broker implement this exchange. The current dev

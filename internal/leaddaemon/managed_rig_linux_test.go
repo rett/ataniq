@@ -616,6 +616,7 @@ func (c *mrSleeper) next(t *testing.T) time.Duration {
 // activation it is given, no record to look up, and no bind.
 type mrHomeGate struct {
 	snapshots atomic.Int64
+	binds     atomic.Int64
 	t         *testing.T
 	r         *mrRig
 	srv       *homegate.Server
@@ -741,6 +742,7 @@ func (h *mrHomeGate) Watch(context.Context, homegate.Session, homegate.WatchRequ
 }
 
 func (h *mrHomeGate) BindLaunch(context.Context, homegate.Session, homegate.BindLaunchBody) (homegate.Raw, error) {
+	h.binds.Add(1)
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 
