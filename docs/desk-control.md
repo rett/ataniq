@@ -268,8 +268,10 @@ escaping, its target field holds `base64 ` followed by the unpadded URL-base64
 encoding of the complete target. Desk requests always use the directory ID.
 
 An admitted reply carries the command and admission IDs and a receipt with
-`result` (`done`, `not-done` or `uncertain`) and the launch ID. Use the
-same command ID and payload to recover a receipt.
+`result` (`done`, `not-done` or `uncertain`). If the receipt includes
+`launch`, it must be a full directory launch ID. A malformed or null value
+leaves the outcome unknown. Use the same command ID and payload to recover
+a receipt.
 Reusing an ID with different parameters on an authorized operation returns
 `command-conflict`.
 
