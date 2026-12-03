@@ -337,9 +337,9 @@ no obstacle: the lock is the `flock`, not the file.
 
 ## The managed configuration and the activation record
 
-No build runs managed mode yet: `run --managed CONFIG` is refused before it
-reads anything (see [what this is and is not](#what-this-is-and-is-not)). This
-section describes the file the managed daemon will read.
+Only the dev launch build runs `run --managed CONFIG`, on the scratch
+machine. Every other build refuses the command before reading the
+configuration. See [what this is and is not](#what-this-is-and-is-not).
 
 ### The managed configuration
 
