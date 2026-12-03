@@ -32,7 +32,7 @@
 # link, not the expected owner's or writable by group or others.
 #
 # install runs check again, then takes the stage (the lead's
-# HOME/STAGE folder: the manifest and exactly the eight executables), copies
+# HOME/STAGE folder: the manifest and exactly the nine executables), copies
 # each executable into a temporary file in the dev executable folder, checks
 # its hash against the manifest and its build information (a dev executable
 # carries exactly the dev tag, a shared one no tag; the release seat is judged
@@ -41,7 +41,7 @@
 # for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0, -trimpath and no tag), and
 # prepares, still before any rename, the
 # two pins of the owner's rulings of 2026-12-01: the launcher's digests file
-# (the manifest's eight lines, the seat's among them) and, when the owner
+# (the manifest's nine lines, the seat's among them) and, when the owner
 # installed a dev waiver, the waiver with only the six hashes of its builds
 # member replaced and its activation_epoch raised by exactly one. The waiver goes through the
 # freshly copied daemon's set-builds command, run as the lead's own user
@@ -49,7 +49,9 @@
 # used. The seat is not a party of the waiver: its hash is never an argument of
 # set-builds and never in the waiver. Then it renames everything into place,
 # restarts the dev service units that were already running, the dev seat's
-# among them (try-restart only: a stopped unit stays stopped), and looks for
+# among them (try-restart only: a stopped unit stays stopped; the dev witness
+# is installed like the others but has no unit, so none is queried, restarted,
+# enabled or started for it), and looks for
 # the launcher's start line in its journal. It never installs a first waiver,
 # never changes another member of the waiver, never names the production pins
 # file, configures nothing of the seat (no unit file, account, origin, gate
@@ -70,7 +72,7 @@
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
 #   check: ok
-#   installed NAME HEX          eight lines, in order
+#   installed NAME HEX          nine lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
 #   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat; BEFORE and
@@ -108,6 +110,7 @@ L_HOME_EXE=ataniq-home-devlaunch # hostlayout dev HomeExe
 L_PROBE_EXE=ataniq-probe # hostlayout dev ProbeExe
 L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
+L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
@@ -133,10 +136,11 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The eight executables, in the order of every list and output line: the four
-# dev ones, the three every build shares, then the release seat.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $K_SEAT_EXE"
-DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE"
+# The nine executables, in the order of every list and output line: the four
+# dev ones, the three every build shares, the dev witness (a dev build too),
+# then the release seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $K_SEAT_EXE"
+DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE"
 # The units, in the order of the restarts.
 UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
 # The keys of the waiver's builds member, in their canonical order. The two
@@ -537,7 +541,7 @@ do_install() {
   fi
   _want=$(printf '%s\n' MANIFEST $EXES | sort)
   _got=$(ls -A -q . | sort)
-  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the eight executables"
+  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the nine executables"
   for _n in MANIFEST $EXES; do
     _cap=$STAGE_MAX
     [ "$_n" != MANIFEST ] || _cap=$MANIFEST_MAX
@@ -555,14 +559,14 @@ do_install() {
       if (NR > n || length($0) != 66 + length(want[NR]) || h ~ /[^0-9a-f]/ || substr($0, 65, 2) != "  " || substr($0, 67) != want[NR]) bad = 1
       out = out (NR > 1 ? " " : "") h }
     END { if (NR != n || bad) print "bad"; else print out }')
-  [ "$HASHES" != bad ] || refuse manifest "not the eight lines HEX  NAME of the executables, in order"
+  [ "$HASHES" != bad ] || refuse manifest "not the nine lines HEX  NAME of the executables, in order"
   _rebuilt='' _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
     _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
     _rebuilt="$_rebuilt$_h  $_n$NL"
   done
-  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the eight lines"
+  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the nine lines"
 
   # The executables, each into a temporary file of the dev folder.
   _i=0
@@ -752,7 +756,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 
 # st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
 # (with noconf, the executable folder alone), and a stage NAME/stage with the
-# eight executables and their manifest. The daemon is a script that prints
+# nine executables and their manifest. The daemon is a script that prints
 # NAME/out; its tags line comes after its exit. The seat is a minimal ELF file
 # with the Go build information of the seat (st_elf), made at run time.
 st_tree() {
@@ -951,11 +955,15 @@ self_test_all() {
   { [ "$RC" = 0 ] && st_has 'pin digests written' && st_has 'pin waiver written' && st_has 'install: ok' &&
     [ "$(sha256sum < "$STDIR/ok/root$L_WAIVER")" = "$(sha256sum < "$STDIR/ok/out")" ] &&
     [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ] &&
-    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 8 ] &&
+    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 9 ] &&
+    [ "$(grep -c -- "  $L_WITNESS_EXE$" "$STDIR/ok/root$L_DIGESTS")" -eq 1 ] &&
+    [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$L_WITNESS_EXE")" = 755 ] &&
+    st_has "installed $L_WITNESS_EXE $(st_hash ok "$L_WITNESS_EXE")" &&
+    [ "$(printf '%s\n' "$OUT" | grep -c '^unit ')" -eq 4 ] && ! printf '%s\n' "$OUT" | grep -q -- "^unit .*witness" &&
     [ "$(tail -n 1 -- "$STDIR/ok/root$L_DIGESTS")" = "$_sh  $K_SEAT_EXE" ] &&
     ! grep -q -- "$_sh" "$STDIR/ok/root$L_WAIVER" &&
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
-  st_ok 'an install passes and pins the digests (eight lines, the seat last) and the waiver (no seat)'
+  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (nine lines, the seat last) and the waiver (no seat)'
 
   st_tree nowaiver
   st_run nowaiver install
@@ -1010,6 +1018,15 @@ self_test_all() {
   { [ "$RC" = 2 ] && st_has "refused: build-info $L_HOLDER_EXE" && st_untouched untagged; } || st_fail "an untagged dev file: $OUT"
   st_ok 'an untagged dev file refuses'
 
+  st_tree untaggedw
+  printf 'sample\n' > "$STDIR/untaggedw/stage/$L_WITNESS_EXE"
+  st_manifest untaggedw
+  st_old 3 > "$STDIR/untaggedw/root$L_WAIVER"
+  st_old 3 > "$STDIR/untaggedw/old"
+  st_run untaggedw install
+  { [ "$RC" = 2 ] && st_has "refused: build-info $L_WITNESS_EXE" && st_untouched untaggedw; } || st_fail "an untagged dev witness: $OUT"
+  st_ok 'an untagged dev witness refuses, nothing renamed'
+
   st_seatcase dynseat 'a dynamic seat refuses, nothing renamed' "$(st_text | sed 's/CGO_ENABLED=0/CGO_ENABLED=1/')"
   st_seatcase tagseat 'a tagged seat refuses, nothing renamed' "$(st_text; printf 'build\t-tags=%s' "$K_DEV_TAG")"
   st_seatcase notrimseat 'a seat built without -trimpath refuses, nothing renamed' "$(st_text | sed '/-trimpath=true/d')"
@@ -1035,8 +1052,22 @@ self_test_all() {
   st_old 3 > "$STDIR/noseat/root$L_WAIVER"
   st_old 3 > "$STDIR/noseat/old"
   st_run noseat install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eight executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
-  st_ok 'a stage of the seven executables without the seat refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the nine executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
+  st_ok 'a stage of the eight executables without the seat refuses, nothing renamed'
+
+  st_tree nowitness
+  rm -f -- "$STDIR/nowitness/stage/$L_WITNESS_EXE"
+  : > "$STDIR/nowitness/stage/MANIFEST"
+  for _n in $EXES; do
+    [ "$_n" != "$L_WITNESS_EXE" ] || continue
+    _h=$(sha256sum < "$STDIR/nowitness/stage/$_n")
+    printf '%s  %s\n' "${_h%% *}" "$_n" >> "$STDIR/nowitness/stage/MANIFEST"
+  done
+  st_old 3 > "$STDIR/nowitness/root$L_WAIVER"
+  st_old 3 > "$STDIR/nowitness/old"
+  st_run nowitness install
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the nine executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
+  st_ok 'a stage of the eight executables without the dev witness refuses, nothing renamed'
 
   st_tree link
   mv -- "$STDIR/link/stage/$L_HOOK_EXE" "$STDIR/link/hook"
@@ -1089,9 +1120,9 @@ self_test_all() {
   st_new lateq 4 > "$STDIR/lateq/out"
   st_units lateq "$K_SEAT_UNIT" query-failed-after
   st_run lateq install "$STDIR/units-lateq"
-  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 8 ] && ! st_has 'install: ok' &&
+  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 9 ] && ! st_has 'install: ok' &&
     [ "${OUT##*"$NL"}" = "failed: unit-state $K_SEAT_UNIT the state query failed after the restarts" ]; } || st_fail "a state query that fails after the restarts: $OUT"
-  st_ok 'a state query that fails after the restarts is a failure after the eight installs'
+  st_ok 'a state query that fails after the restarts is a failure after the nine installs'
 
   say "self-test: ok, $ST_N cases"
 }

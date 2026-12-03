@@ -14,16 +14,22 @@ them up to date. It has two files:
 The kit also installs the release `ataniq-seat`, built from the deployed
 commit by the static recipe of `deploy/authority-host/DEPLOY.md`
 (`CGO_ENABLED=0`, `-trimpath`, no tag), into the dev executable folder
-beside the other seven, so that the dev seat runs from the deployed commit
+beside the other eight, so that the dev seat runs from the deployed commit
 and a deploy never leaves it on an older build than the daemon whose gate it
 talks to. The seat is pinned in the launcher's digests with the others and
 is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
 `ataniq-dev-seat.service`, only when that unit is already running.
 
-What the kit does not do: it deploys no witness (the dev witness waits for
-its own row) and no console. It configures nothing of the seat: no unit
-file, account, origin, gate entry, pin, decision-guard folder or TLS front;
-that is the dev seat's own setup. It runs no executable it installs. It
+The dev witness, built with the dev launch tag by `make devlaunch-build` as
+`ataniq-witness-devlaunch`, is one of the nine executables the kit installs,
+with the same mode and owner as the others, and its hash is in the launcher's
+digests and the summary. It has no unit yet, so the kit queries, restarts,
+enables and starts none for it, and it is not one of the six hashes of the
+waiver's `builds`. Its keys, its slot and its certificate are the owner's.
+
+What the kit does not do: it deploys no console, and it starts no witness. It
+configures nothing of the seat: no unit file, account, origin, gate entry,
+pin, decision-guard folder or TLS front; that is the dev seat's own setup. It runs no executable it installs. It
 creates, enables or starts no unit: a stopped unit stays stopped. It never
 installs a first waiver, never changes a member of the waiver but the six
 hashes of `builds` and its epoch, and never touches the production pins file.
@@ -104,8 +110,8 @@ the same run, after it installs the binaries and before any restart, the
 helper rewrites:
 
 - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the
-  eight installed hashes (the lines `sha256sum` prints, in the kit's order,
-  the seat's last);
+  nine installed hashes (the lines `sha256sum` prints, in the kit's order,
+  the dev witness's among them and the seat's last);
 - only the six hashes of `builds` of the dev waiver (the seat is not one),
   `/etc/ataniq-devlaunch/waiver.json`, and its `activation_epoch`, raised by
   exactly one, so that the launcher's rollback rule (the same epoch with a new
@@ -154,12 +160,12 @@ scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. It judges each executable's build
-information (the four dev ones carry exactly the dev launch tag, the three
-shared ones no tag, and the seat is judged as below), copies
-the eight executables and their manifest into the lead's stage folder
+information (the five dev ones, the witness among them, carry exactly the dev
+launch tag, the three shared ones no tag, and the seat is judged as below),
+copies the nine executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the eight hashes and what is now pinned. The smoke check holds that
+`HOST`, the nine hashes and what is now pinned. The smoke check holds that
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
@@ -209,7 +215,7 @@ One item per line, exactly:
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
 - `check: ok`;
-- `installed NAME HEX`: eight lines, in order;
+- `installed NAME HEX`: nine lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
 - `unit UNIT BEFORE AFTER ACTION`: four lines, the home, the launcher, the
@@ -238,8 +244,9 @@ The helper's refusal codes:
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
 - `stage`: the stage or a staged file is not as it must be;
-- `manifest`: the manifest is not the eight lines `HEX  NAME` (a stage and
-  manifest of an older kit's seven are refused too, `stage` or `manifest`);
+- `manifest`: the manifest is not the nine lines `HEX  NAME` (a stage and
+  manifest of an older kit's seven or eight, without the witness, are refused
+  too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
@@ -433,11 +440,10 @@ the root shell the owner gives it there (step 3 of the owner's one-time steps),
 each logged to the drafts, among them the phases of `install.sh` with the dev
 names file, as the install kit's own instruction line says.
 
-The steps stop at the dev witness, which does not exist yet:
-`make devlaunch-build` builds none and the deploy kit installs none (the row
-`devlaunch-witness-build` adds it), and every step after it needs its keys, its
-certificate or the enrollment it gives. So the kit prints the eleven steps
-below, then a `stop:` line (the steps stop at `witness` until a dev witness
+The steps stop at the dev witness's keys: `make devlaunch-build` builds the
+witness and the deploy kit installs it, but its keys, its slot and its
+certificate are the owner's, and every step after it needs them or the
+enrollment they give. So the kit prints the eleven steps below, then a `stop:` line (the steps stop at `witness` until a dev witness
 exists; the steps after it are listed in [After the dev
 witness](#after-the-dev-witness)), then the closing note. No step prints a word
 that starts a unit or a managed lead.

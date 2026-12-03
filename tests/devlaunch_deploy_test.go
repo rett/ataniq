@@ -63,7 +63,7 @@ func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
 	t.Helper()
 	d := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	for _, f := range []string{"LibDir", "ConfigDir", "RecordPath", "LauncherDigests", "ProductionPinsPath", "ManagedConfig", "LauncherInstances",
-		"DaemonExe", "HolderExe", "LauncherExe", "HomeExe", "ProbeExe", "HookExe", "DeskExe", "DaemonUnit", "HomeUnit", "LauncherUnit"} {
+		"DaemonExe", "HolderExe", "LauncherExe", "HomeExe", "ProbeExe", "HookExe", "DeskExe", "WitnessExe", "DaemonUnit", "HomeUnit", "LauncherUnit"} {
 		if d[f] == "" {
 			t.Fatalf("hostlayout's dev column has no value for %s", f)
 		}
@@ -71,17 +71,19 @@ func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
 	return devLaunchDeployNames{
 		lib: d["LibDir"], config: d["ConfigDir"], waiver: d["RecordPath"], digests: d["LauncherDigests"],
 		pins: d["ProductionPinsPath"], managed: d["ManagedConfig"], instances: d["LauncherInstances"],
-		exes:     []string{d["DaemonExe"], d["HolderExe"], d["LauncherExe"], d["HomeExe"], d["ProbeExe"], d["HookExe"], d["DeskExe"], devLaunchDeploySeatExe},
+		exes:     []string{d["DaemonExe"], d["HolderExe"], d["LauncherExe"], d["HomeExe"], d["ProbeExe"], d["HookExe"], d["DeskExe"], d["WitnessExe"], devLaunchDeploySeatExe},
 		homeUnit: d["HomeUnit"], launcherUnit: d["LauncherUnit"], daemonUnit: d["DaemonUnit"],
 		startWords: devLaunchDeployStartWords(t),
 		fields:     d,
 	}
 }
 
-// devLaunchDeployIsDev reports whether the executable is one of the four dev
-// ones (the first four of the order); the eighth is the release seat.
+// devLaunchDeployIsDev reports whether the executable is one of the five dev
+// ones (the first four of the order and the dev witness, the eighth); the ninth
+// is the release seat.
 func devLaunchDeployIsDev(n devLaunchDeployNames, name string) bool {
-	return slices.Index(n.exes, name) >= 0 && slices.Index(n.exes, name) < 4
+	i := slices.Index(n.exes, name)
+	return i >= 0 && (i < 4 || i == 7)
 }
 
 // devLaunchDeployStartWords is the first string literal of the dev StartLine,
@@ -238,11 +240,11 @@ mkdir -p "$d/build/devlaunch" "$d/build/desk" || exit 1
 	for i, name := range f.n.exes {
 		var dst string
 		switch {
-		case i < 4:
+		case i < 4 || i == 7:
 			dst = "build/devlaunch/" + name
 		case i == 4:
 			dst = "build/" + name
-		case i == 5 || i == 7:
+		case i == 5 || i == 8:
 			continue // the hook and the seat are go-tool.sh's
 		default:
 			dst = "build/desk/" + name
@@ -311,7 +313,7 @@ func devLaunchDeployCtlFile(f *devLaunchDeployFix, name, content string) {
 	devLaunchDeployWrite(f.t, filepath.Join(f.ctl, name), []byte(content), 0o644)
 }
 
-// hashes are the sha256 of the eight executables, in order.
+// hashes are the sha256 of the nine executables, in order.
 func devLaunchDeployHashes(f *devLaunchDeployFix) []string {
 	var out []string
 	for _, name := range f.n.exes {
@@ -455,7 +457,7 @@ func devLaunchDeployInRoot(f *devLaunchDeployFix, p string) string {
 	return filepath.Join(f.rootDir, p)
 }
 
-// tree makes the sample tree: the dev folders, a stage with the eight
+// tree makes the sample tree: the dev folders, a stage with the nine
 // executables (the daemon the recording script) and their manifest, the units
 // and journal files, and CTL/out and CTL/rc for the daemon.
 func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
@@ -643,6 +645,7 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"AgentRule", devLaunchDeployAgentRule},
 		{"NoPrivateNames", devLaunchDeployNoPrivateNames},
 		{"ShellSyntax", devLaunchDeployShellSyntax},
+		{"WitnessInstalledNoUnit", devLaunchDeployWitnessInstalledNoUnit},
 		{"SeatNamesAreKits", devLaunchDeploySeatNamesAreKits},
 		{"SeatBuiltAsRelease", devLaunchDeploySeatBuiltAsRelease},
 		{"SeatBuildInfoRefused", devLaunchDeploySeatBuildInfoRefused},
@@ -692,13 +695,13 @@ func devLaunchDeployDryLines(t *testing.T, n devLaunchDeployNames, host string) 
 	var files []string
 	for i, name := range n.exes {
 		switch {
-		case i < 4:
+		case i < 4 || i == 7:
 			files = append(files, "TMPTREE/build/devlaunch/"+name)
 		case i == 4:
 			files = append(files, "TMPTREE/build/"+name)
 		case i == 5:
 			files = append(files, "TMPTREE/build/hook/"+name)
-		case i == 7:
+		case i == 8:
 			files = append(files, "TMPTREE/build/seat/"+name)
 		default:
 			files = append(files, "TMPTREE/build/desk/"+name)
@@ -966,6 +969,7 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		row("L_PROBE_EXE", "ProbeExe"),
 		row("L_HOOK_EXE", "HookExe"),
 		row("L_DESK_EXE", "DeskExe"),
+		row("L_WITNESS_EXE", "WitnessExe"),
 		row("L_DAEMON_UNIT", "DaemonUnit"),
 		row("L_HOME_UNIT", "HomeUnit"),
 		row("L_LAUNCHER_UNIT", "LauncherUnit"),
@@ -1368,14 +1372,21 @@ func devLaunchDeployUntaggedDevNameRefused(t *testing.T) {
 		devLaunchDeployBadBuild(t, n.exes[1], tags)
 	}
 	devLaunchDeployBadBuild(t, n.exes[0], "build\t-trimpath=true\n")
+	// The dev witness is a dev build: untagged, or paired with another tag,
+	// it is refused by both scripts like the holder.
+	for _, tags := range []string{"build\t-trimpath=true\n", "build\t-tags=" + devLaunchTag + ",ataniq_canary\n", "build\t-tags=ataniq_canary\n"} {
+		devLaunchDeployBadBuild(t, n.exes[7], tags)
+	}
 }
 
 func devLaunchDeploySharedExeTaggedRefused(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	n := devLaunchDeployLayout(t)
-	for _, name := range n.exes[4:] {
+	for _, name := range n.exes[4:7] {
 		devLaunchDeployBadBuild(t, name, "build\t-tags="+devLaunchTag+"\n")
 	}
+	// The seat is a release build: the dev tag refuses it too.
+	devLaunchDeployBadBuild(t, n.exes[8], "build\t-tags="+devLaunchTag+"\n")
 	devLaunchDeployBadBuild(t, n.exes[4], "build\t-tags=ataniq_canary\n")
 }
 
@@ -2030,14 +2041,14 @@ func devLaunchDeploySmokeChecks(t *testing.T) {
 			}
 		}
 		// The stage's clean-up ran, last, and the stage got exactly the
-		// eight executables and the manifest.
+		// nine executables and the manifest.
 		cnt := strings.TrimSpace(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.n"))))
 		argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.argv."+cnt))), "\n"), "\n")
 		if argv[len(argv)-1] != cleanCmd {
 			t.Errorf("%s: the last ssh was %q, want the clean-up", line, argv)
 		}
 		entries, err := os.ReadDir(filepath.Join(f.ctl, "staged"))
-		if err != nil || len(entries) != 9 {
+		if err != nil || len(entries) != 10 {
 			t.Errorf("%s: the stage got %v %v", line, entries, err)
 		}
 		if got := devLaunchDeployRead(t, filepath.Join(f.ctl, "staged", "MANIFEST")); !strings.HasPrefix(string(got), devLaunchDeployHashes(f)[0]+"  "+f.n.exes[0]+"\n") {
@@ -2053,7 +2064,7 @@ func devLaunchDeploySmokeChecks(t *testing.T) {
 		}
 		wantTool := []string{
 			"go-tool build -trimpath -o build/hook/" + f.n.exes[5] + " ./cmd/" + f.n.exes[5],
-			"go-tool build -trimpath -o build/seat/" + f.n.exes[7] + " ./cmd/" + f.n.exes[7],
+			"go-tool build -trimpath -o build/seat/" + f.n.exes[8] + " ./cmd/" + f.n.exes[8],
 		}
 		if !slices.Equal(goTool, wantTool) {
 			t.Errorf("%s: go-tool was called with %q, want %q", line, goTool, wantTool)
@@ -2129,7 +2140,7 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 		"epoch-max",
 		devLaunchDeploySeatUnit,
 		"the release `" + devLaunchDeploySeatExe + "`",
-		"eight",
+		"nine",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("the README does not say: %s", want)
@@ -2301,10 +2312,95 @@ func devLaunchDeployFuncText(t *testing.T, script, name string) string {
 	return ""
 }
 
+// devLaunchDeployWitnessInstalledNoUnit holds the dev witness to the install
+// rules of the other dev executables (its dev name, the mode 0755, the hash of
+// the manifest, a line of the digests, a line of the install reply) and to the
+// one rule of its own: it has no unit yet, so no unit line names it and no
+// unit is queried, restarted or started for it, even when the host has one.
+func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	f := devLaunchDeployNewFix(t)
+	witness := f.n.exes[7]
+	if witness != f.n.fields["WitnessExe"] || !devLaunchDeployIsDev(f.n, witness) {
+		t.Fatalf("the kit's eighth executable is %q, want the dev witness %q", witness, f.n.fields["WitnessExe"])
+	}
+	devLaunchDeployMakeTree(f)
+	// A host that has a dev witness unit, running: the install must not
+	// touch it, and must not say a word about it.
+	unit := f.n.fields["WitnessUnit"]
+	if unit == "" {
+		t.Fatal("hostlayout's dev column has no WitnessUnit")
+	}
+	devLaunchDeployCtlFile(f, "units", f.n.homeUnit+" loaded active\n"+f.n.launcherUnit+" loaded active\n"+f.n.daemonUnit+" loaded active\n"+
+		devLaunchDeploySeatUnit+" loaded active\n"+unit+" loaded active\n")
+	// The staged copy has the wrong mode: the installed one is 0755 anyway.
+	if err := os.Chmod(filepath.Join(f.stageDir, witness), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	out, rc := devLaunchDeployHelperRun(f, "install")
+	if rc != 0 || !devLaunchDeployHas(out, "install: ok") {
+		t.Fatalf("install: exit %d\n%s", rc, out)
+	}
+	p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, witness))
+	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+		t.Errorf("the witness: %v %v, want a regular file of mode 0755", info, err)
+	}
+	hash := devLaunchDeployHashes(f)[7]
+	if got := devLaunchDeploySha(devLaunchDeployRead(t, p)); got != hash {
+		t.Errorf("the witness has the hash %s, want %s", got, hash)
+	}
+	if !devLaunchDeployHas(out, "installed "+witness+" "+hash) {
+		t.Errorf("no line installed %s\n%s", witness, out)
+	}
+	if !bytes.Contains(devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.digests)), []byte(hash+"  "+witness+"\n")) {
+		t.Error("the digests have no line of the witness")
+	}
+	if bytes.Contains(devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver)), []byte(hash)) {
+		t.Error("the witness's hash is in the waiver")
+	}
+	units := 0
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "unit ") {
+			units++
+		}
+		if strings.Contains(l, unit) || (strings.HasPrefix(l, "unit ") && strings.Contains(l, "witness")) {
+			t.Errorf("a line names the witness's unit: %s", l)
+		}
+	}
+	if units != 4 {
+		t.Errorf("%d unit lines, want the four of the home, the launcher, the daemon and the seat\n%s", units, out)
+	}
+	// Neither script names the witness's unit.
+	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
+		if strings.Contains(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), unit) {
+			t.Errorf("%s names the witness's unit %s", s, unit)
+		}
+	}
+
+	// A stage without the witness, or with it where it does not belong,
+	// installs nothing.
+	g := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(g)
+	if err := os.Remove(filepath.Join(g.stageDir, witness)); err != nil {
+		t.Fatal(err)
+	}
+	before := devLaunchDeploySnapshot(t, g.rootDir)
+	out, rc = devLaunchDeployHelperRun(g, "install")
+	if rc != 2 || !devLaunchDeployHas(out, "refused: stage the stage holds other entries than the manifest and the nine executables") {
+		t.Errorf("a stage without the witness: exit %d\n%s", rc, out)
+	}
+	if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, g.rootDir)); len(d) != 0 {
+		t.Errorf("a stage without the witness: the tree changed: %v", d)
+	}
+}
+
 func devLaunchDeploySeatNamesAreKits(t *testing.T) {
 	n := devLaunchDeployLayout(t)
-	if len(n.exes) != 8 || n.exes[7] != devLaunchDeploySeatExe {
-		t.Fatalf("the kit's executables are %q, want the seven and then %s", n.exes, devLaunchDeploySeatExe)
+	if len(n.exes) != 9 || n.exes[8] != devLaunchDeploySeatExe {
+		t.Fatalf("the kit's executables are %q, want the eight and then %s", n.exes, devLaunchDeploySeatExe)
 	}
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
 		block, _, other := devLaunchDeploySplit(t, s)
@@ -2378,8 +2474,8 @@ func devLaunchDeploySeatBuiltAsRelease(t *testing.T) {
 		t.Errorf("--dry's folder line does not name both folders\n%s", out)
 	}
 	files := strings.Fields(lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "  scp ") })])
-	if len(files) < 10 || files[len(files)-3] != "TMPTREE/build/seat/"+devLaunchDeploySeatExe || files[len(files)-2] != "TMPTREE/MANIFEST" {
-		t.Errorf("the scp line does not name the seat eighth and the manifest: %q", files)
+	if len(files) < 11 || files[len(files)-3] != "TMPTREE/build/seat/"+devLaunchDeploySeatExe || files[len(files)-2] != "TMPTREE/MANIFEST" {
+		t.Errorf("the scp line does not name the seat last and the manifest: %q", files)
 	}
 	devLaunchDeployNothingRan(f, "--dry")
 
@@ -2450,7 +2546,7 @@ func devLaunchDeploySeatInstalledAndPinned(t *testing.T) {
 		t.Fatalf("install: exit %d\n%s", rc, out)
 	}
 	hashes := devLaunchDeployHashes(f)
-	seat := hashes[7]
+	seat := hashes[8]
 	p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe))
 	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
 		t.Errorf("the seat: %v %v, want a regular file of mode 0755", info, err)
@@ -2464,17 +2560,17 @@ func devLaunchDeploySeatInstalledAndPinned(t *testing.T) {
 			installed = append(installed, l)
 		}
 	}
-	if len(installed) != 8 || installed[7] != "installed "+devLaunchDeploySeatExe+" "+seat {
-		t.Errorf("the installed lines are %q, want eight with the seat's last", installed)
+	if len(installed) != 9 || installed[8] != "installed "+devLaunchDeploySeatExe+" "+seat {
+		t.Errorf("the installed lines are %q, want nine with the seat's last", installed)
 	}
-	// The digests are the eight-line manifest, the seat's line last.
+	// The digests are the nine-line manifest, the seat's line last.
 	digests := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.digests))
 	if !bytes.Equal(digests, devLaunchDeployRead(t, filepath.Join(f.stageDir, "MANIFEST"))) {
 		t.Errorf("the digests are not the manifest:\n%s", digests)
 	}
 	dl := strings.Split(strings.TrimRight(string(digests), "\n"), "\n")
-	if len(dl) != 8 || dl[7] != seat+"  "+devLaunchDeploySeatExe {
-		t.Errorf("the digests are %q, want eight lines with the seat's last", dl)
+	if len(dl) != 9 || dl[8] != seat+"  "+devLaunchDeploySeatExe {
+		t.Errorf("the digests are %q, want nine lines with the seat's last", dl)
 	}
 	// The waiver is the old one with the epoch and the six hashes, no seat.
 	waiver := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver))
@@ -2567,12 +2663,23 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 		want  string
 	}{
 		{"seven executables and a seven-line manifest", func(f *devLaunchDeployFix) {
-			if err := os.Remove(filepath.Join(f.stageDir, devLaunchDeploySeatExe)); err != nil {
-				t.Fatal(err)
+			for _, name := range []string{f.n.exes[7], devLaunchDeploySeatExe} {
+				if err := os.Remove(filepath.Join(f.stageDir, name)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			manifest(f, f.n.exes[:7])
 		}, "refused: stage"},
-		{"eight executables and a seven-line manifest", func(f *devLaunchDeployFix) {
+		{"eight executables without the witness and an eight-line manifest", func(f *devLaunchDeployFix) {
+			if err := os.Remove(filepath.Join(f.stageDir, f.n.exes[7])); err != nil {
+				t.Fatal(err)
+			}
+			manifest(f, slices.Concat(f.n.exes[:7], f.n.exes[8:]))
+		}, "refused: stage"},
+		{"nine executables and an eight-line manifest without the witness", func(f *devLaunchDeployFix) {
+			manifest(f, slices.Concat(f.n.exes[:7], f.n.exes[8:]))
+		}, "refused: manifest"},
+		{"nine executables and a seven-line manifest", func(f *devLaunchDeployFix) {
 			manifest(f, f.n.exes[:7])
 		}, "refused: manifest"},
 	} {
@@ -2615,10 +2722,13 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 		remove func(f *devLaunchDeployFix) []string
 	}{
 		{"seven installed lines and three unit lines", func(f *devLaunchDeployFix) []string {
-			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[7] + "\n", "unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
+			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[8] + "\n", "unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
 		}},
 		{"seven installed lines", func(f *devLaunchDeployFix) []string {
-			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[7] + "\n"}
+			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[8] + "\n"}
+		}},
+		{"eight installed lines, the witness's missing", func(f *devLaunchDeployFix) []string {
+			return []string{"installed " + f.n.exes[7] + " " + devLaunchDeployHashes(f)[7] + "\n"}
 		}},
 		{"no unit line of the seat", func(f *devLaunchDeployFix) []string {
 			return []string{"unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
@@ -2666,7 +2776,7 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 			t.Errorf("the seat was executed (a mark in %s)", dir)
 		}
 	}
-	if p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe)); devLaunchDeploySha(devLaunchDeployRead(t, p)) != devLaunchDeployHashes(f)[7] {
+	if p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe)); devLaunchDeploySha(devLaunchDeployRead(t, p)) != devLaunchDeployHashes(f)[8] {
 		t.Error("the installed seat is not the staged sample")
 	}
 
@@ -2895,8 +3005,8 @@ func devLaunchDeployUnitStateAfterRenameFailed(t *testing.T) {
 			installed++
 		}
 	}
-	if installed != 8 {
-		t.Errorf("%d installed lines, want 8\n%s", installed, r.out)
+	if installed != 9 {
+		t.Errorf("%d installed lines, want 9\n%s", installed, r.out)
 	}
 	for i, name := range f.n.exes {
 		got := devLaunchDeployRead(t, devLaunchDeployInRoot(f, filepath.Join(f.n.lib, name)))
