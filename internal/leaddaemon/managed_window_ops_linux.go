@@ -121,7 +121,6 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	s := clientapi.DeskWindowStatus{Version: 1, Target: target, Launch: launch, Locked: st.Locked, Coordinators: row.Coordinators, DialogWaiting: row.DialogWaiting}
-	now, wallNow := h.replyTime()
 	if w := st.Window; w != nil {
 		if w.Conn != conn || w.Request == "" {
 			return nil, controlForbidden
@@ -137,31 +136,30 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 			s.WindowLaunch = &heldLaunch
 			if heldLaunch == launch {
 				s.Epoch, s.OpenedRequest = w.Epoch, string(w.Request)
-				expires := windowStatusExpiry(w, now, wallNow)
-				s.ExpiresAt = &expires
 			}
 			break
 		}
 	}
 	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: rowLaunch(row)}
+	var pending CardRef
 	if req := st.Pending; req != nil && req.Conn == conn && slices.Contains(req.Targets, ref) {
-		expires := pendingExpiry(req.ExpiresAt, now, wallNow)
-		s.PendingID, s.ShortCode, s.PendingExpiresAt = string(req.ID), req.Code, &expires
+		pending = CardRef{ID: string(req.ID), Code: req.Code, ExpiresAt: req.ExpiresAt}
 	} else if cards := h.m.cards.Load(); cards != nil && s.Epoch != 0 {
-		c, deciding := cards.pendingStart(p, conn, s.Epoch, row)
+		var deciding bool
+		pending, deciding = cards.pendingStart(p, conn, s.Epoch, row)
 		if deciding {
 			return nil, controlForbidden
 		}
-		if c.ID != "" {
-			expires := pendingExpiry(c.ExpiresAt, now, wallNow)
-			s.PendingID, s.ShortCode, s.PendingExpiresAt = c.ID, c.Code, &expires
-		}
 	}
-	h.projectStartGrant(&s, p, conn, ref, now, wallNow)
-	return s, nil
-}
-
-func (h *deskOperations) projectStartGrant(s *clientapi.DeskWindowStatus, p clientapi.Principal, conn clientapi.ConnID, ref deskcontrol.TargetRef, now, wallNow time.Time) {
+	now, wallNow := h.replyTime()
+	if s.Epoch != 0 {
+		expires := windowStatusExpiry(st.Window, now, wallNow)
+		s.ExpiresAt = &expires
+	}
+	if pending.ID != "" {
+		expires := pendingExpiry(pending.ExpiresAt, now, wallNow)
+		s.PendingID, s.ShortCode, s.PendingExpiresAt = pending.ID, pending.Code, &expires
+	}
 	if h.starts != nil && s.Epoch != 0 {
 		if id, a := h.starts.latestApproval(p, conn, s.Epoch, ref); id != "" {
 			expires := wallNow.Add(min(a.expires.Sub(wallNow), a.elapsedDeadline.Sub(now)))
@@ -171,6 +169,7 @@ func (h *deskOperations) projectStartGrant(s *clientapi.DeskWindowStatus, p clie
 			}
 		}
 	}
+	return s, nil
 }
 
 func replyClock(now func() time.Time) func() (elapsed, wall time.Time) {
