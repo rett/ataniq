@@ -2253,6 +2253,10 @@ func devLaunchDeployNoPrivateNames(t *testing.T) {
 				}
 			}
 			for _, m := range ipv4.FindAllString(s, -1) {
+				// The dev seat connects to its daemon on this exact loopback address.
+				if m == "127.0.0.1" && (rel == devSeatScript || strings.HasPrefix(rel, devSeatFixtures+"/")) {
+					continue
+				}
 				ip := net.ParseIP(m)
 				if ip == nil {
 					continue
