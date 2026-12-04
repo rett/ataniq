@@ -141,7 +141,8 @@ func TestDeskViewTuples(t *testing.T) {
 				if in.Waiting {
 					header = headerWaiting
 				}
-				if in.Locked {
+				locked := in.Read.Locked && c.header != headerUnavailable
+				if locked {
 					header, code = headerLocked, false
 				}
 				if got.Header != header || got.Code != code || got.Select != (in.Rows >= 2 && c.navigate) || (got.Epoch != 0) != (header == headerOpen) || (header == headerOpen && got.Epoch != 7) {
@@ -154,7 +155,7 @@ func TestDeskViewTuples(t *testing.T) {
 						offer = slices.Contains(in.DirectoryOps, op)
 					}
 					want := offer && strings.IndexByte(c.keys, key) >= 0
-					if in.Locked && strings.IndexByte("wsSxL", key) >= 0 {
+					if locked && strings.IndexByte("wsSxL", key) >= 0 {
 						want = false
 					}
 					if count < 0 && (key == 'x' || key == 'b') {
@@ -172,7 +173,7 @@ func TestDeskViewTuples(t *testing.T) {
 							for _, mask := range masks {
 								for dir := range 4 {
 									in := c.in
-									in.Locked, in.Waiting, in.Rows = locked, waiting, rows
+									in.Read.Locked, in.Waiting, in.Rows = locked, waiting, rows
 									if count >= 0 {
 										in.DirectoryCount, in.Read.Coordinators = &count, &count
 									}
@@ -219,7 +220,7 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 		t.Helper()
 		v := deriveView(in)
 		if v.Code || v.Ops.Start || v.Ops.Stop || v.Ops.StartRequest || v.Ops.Request {
-			if in.Locked || in.Selected.Target == "" || in.Read.Target != in.Selected.Target || in.Read.Launch != in.Selected.Launch || in.Read.Outcome != readOK || !slices.Contains(in.RowOps, clientapi.OpWindowStatus) {
+			if in.Read.Locked || in.Selected.Target == "" || in.Read.Target != in.Selected.Target || in.Read.Launch != in.Selected.Launch || in.Read.Outcome != readOK || !slices.Contains(in.RowOps, clientapi.OpWindowStatus) {
 				t.Fatalf("trusted unrelated, unreadable or locked status: %+v -> %+v", in, v)
 			}
 		}
@@ -247,11 +248,11 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 							for bits := range 256 {
 								st := clientapi.DeskWindowStatus{
 									Target: readRow.Target, Launch: readRow.Launch, ApprovedCardID: "start", GrantExpiresAt: &later, WindowLaunch: &a.Launch, OpenedRequest: opening,
-									PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
+									Locked: bits&1 != 0, PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
 								}
 								in := viewInput{
 									Selected: selected, RequestRow: a, StartRow: a, StartEpoch: 7, Rows: 2, RowOps: ops,
-									Read: statusRead{st, outcome}, Now: now, Locked: bits&1 != 0, Opened: bits&2 != 0,
+									Read: statusRead{st, outcome}, Now: now, Opened: bits&2 != 0,
 								}
 								if bits&4 != 0 {
 									in.RequestID = "window"

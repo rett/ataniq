@@ -292,7 +292,8 @@ absolute limit and the closing time signed on the card. The daemon checks
 the window again before recording a fresh admission and checks the old
 window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
-request ID. A locked desk reports `locked: true`. A pending card for the
+request ID. A locked desk reports `locked: true`. Only a readable status for the current
+row shows the locked header or suppresses the directory’s `L` action. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
 the remaining lifetime of a pending window or start card in the same way.
 The desk refreshes the displayed card’s deadline when the pending ID and code

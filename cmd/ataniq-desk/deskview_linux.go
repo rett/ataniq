@@ -38,7 +38,7 @@ type viewInput struct {
 	RowOps, DirectoryOps           []string
 	Rows                           int
 	DirectoryCount                 *int
-	Waiting, Locked, StaleFirst    bool
+	Waiting, StaleFirst            bool
 	Now                            time.Time
 }
 
@@ -102,7 +102,7 @@ func deriveView(in viewInput) deskView {
 	readable := in.readable()
 	held := in.RequestID != ""
 	epoch := in.ownEpoch()
-	locked := in.Locked || (readable && st.Locked)
+	locked := readable && st.Locked
 	usable := epoch != 0 && !in.Now.IsZero() && !locked && st.ExpiresAt != nil && in.Now.Before(*st.ExpiresAt)
 	pending := readable && st.PendingID != ""
 	cardHeld := in.Card.ID != ""

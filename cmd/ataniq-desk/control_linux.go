@@ -23,7 +23,6 @@ type deskState struct {
 	index      int
 	caps       clientapi.TargetCapabilities
 	status     statusRead
-	locked     bool // last lock state reported on this connection
 	requestID  string
 	card       clientapi.DeskCard
 	startCard  string
@@ -98,7 +97,6 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		DirectoryOps:   s.caps[s.directoryTarget()],
 		DirectoryCount: row.Coordinators,
 		Read:           s.status,
-		Locked:         s.locked,
 		Now:            now,
 		RequestRow:     clientapi.WindowTarget{Target: s.requestTarget, Launch: s.requestLaunch},
 		RequestID:      s.requestID,
@@ -236,7 +234,6 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 		return err
 	}
 	s.status = statusRead{DeskWindowStatus: st, Outcome: readOK}
-	s.locked = st.Locked
 	// An unrelated read carries no decision about the held request. The
 	// held launch can lag the directory while a start is being rebound.
 	if s.requestID != "" && sel.Target == s.requestTarget {

@@ -95,11 +95,11 @@ func TestDeskStatusEvidence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, w := deskStart(t, "open", true)
 		s := w.screen.deskState
-		s.locked = true // decoder refuses this inconsistent combination
+		s.status.Locked = true // decoder refuses this inconsistent combination
 		if v := s.viewAt(time.Now()); v.Ops.StartRequest || v.Ops.Stop {
 			t.Error("locked view offered a window control")
 		}
-		s.locked = false
+		s.status.Locked = false
 		s.index = 1 // selection changed while status and card still refer to A
 		if v := s.viewAt(time.Now()); v.Ops.StartRequest || v.Ops.Stop {
 			t.Error("accepted a status read for another selection")
@@ -191,7 +191,7 @@ func TestDeskViewInputFromSession(t *testing.T) {
 		row := clientapi.WindowTarget{Target: f.row.Target, Launch: f.row.Launch.ID()}
 		now := time.Now()
 		in := w.screen.viewInput(now)
-		if in.Now != now || in.Locked || in.Rows != 2 || in.Selected != row {
+		if in.Now != now || in.Read.Locked || in.Rows != 2 || in.Selected != row {
 			t.Fatalf("selection and clock: %+v", in)
 		}
 		if in.RequestRow != row || in.RequestID != windowID || !in.Opened || in.StartRow != row || in.StartID != startID || in.StartEpoch != 7 || in.Card.ID != startID {
