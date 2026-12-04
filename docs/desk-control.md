@@ -172,7 +172,10 @@ pending card ID and code within the card's lifetime.
 
 The daemon reports the opening ID and epoch only on the exact launch the window holds.
 The directory can advance before the window rebinds. During that interval
-the desk keeps the close action and withholds window controls. The desk shows
+the desk keeps the close action and withholds window controls. If the desk
+has yet to observe the opening and the row now shows a different launch, it
+releases the selection when the original request or card deadline passes.
+An observed opening follows its own window deadline. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
 `s` and `x` cease to act, even between status reads. A lock also withholds
@@ -197,7 +200,10 @@ The desk offers start, stop and brake-stop confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
 Any other key cancels that prompt immediately, even during a directory read.
-A `y` typed for an older screen cannot submit a later confirmation. The desk re-reads the selection, count,
+When permission expires, the next paint dismisses the prompt. The first key
+from the ordinary footer acts on the operation it shows.
+The keyboard reader binds each key, including quit, to the screen the terminal had
+finished writing. A queued key cannot confirm or cancel a later prompt. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -231,7 +237,8 @@ On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
 start or both) and a hexadecimal `nonce`. The selected target must appear in
 the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
-a row confirmed by a fresh home snapshot qualifies. The seat card shows
+a row confirmed by a fresh home snapshot qualifies. If that first-launch row
+becomes stale, hello and the desk withhold both start controls until it is fresh again. The seat card shows
 “no launch yet”. The window can start that lead once with the start's own
 seat card. That start rebinds the target to the recorded launch so the window
 can stop it. A launch the registry records for that target drops it from every
@@ -288,7 +295,13 @@ Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. For a target in the window, `window_launch` names the launch the
 window actually holds (empty for a first launch). A matching launch carries `window_epoch`, its
-opening `window_request_id` and `expires_at`. The daemon projects the
+opening `window_request_id` and `expires_at`. A grant requires both its ID and
+deadline, an open window with an expiry, and a different ID from any pending
+card. A locked reply must omit `window_launch`. Upgrade the desk and daemon
+together. Both status formats use version 1, so an older daemon's open epoch
+without a held launch is indistinguishable from an incomplete reply. The desk
+ends the connection on either. Closed replies can omit the held launch.
+The daemon projects the
 remaining idle and absolute times onto the current wall clock and reports
 the earliest of those two times and the signed close. Approval and use must fall within both the elapsed
 absolute limit and the closing time signed on the card. The daemon checks
@@ -300,7 +313,11 @@ row shows the locked header or suppresses the directory’s `L` action. A pendin
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
 the remaining lifetime of a pending window or start card in the same way.
 The desk refreshes the displayed card’s deadline when the pending ID and code
-match. The ID is empty after the decision. A root break-glass window has no seat request
+match. While the seat commits a start decision, status can temporarily return
+`forbidden`. The desk hides the code and retains the card ID for the next
+read, even if the card expires during that decision. Once approval is visible,
+the approved ID replaces the pending evidence for that card. A different,
+newer pending card can coexist with an older live grant. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
 Root's break-glass window can allow a stop for at most 30 minutes. It
 cannot grant a start.

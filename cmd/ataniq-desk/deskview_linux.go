@@ -129,8 +129,8 @@ func deriveView(in viewInput) deskView {
 			Lock:  !locked && slices.Contains(in.DirectoryOps, clientapi.OpDeskLock),
 			Request: readable && !locked && st.Epoch == 0 && st.OpenedRequest == "" && !pending &&
 				!held && !cardHeld && !startHeld && !in.StaleFirst && offered(clientapi.OpWindowRequest),
-			StartRequest: usable && !pending && !cardHeld && !startHeld && offered(clientapi.OpStartRequest),
-			Start:        in.Confirmable && startHere && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
+			StartRequest: usable && !in.StaleFirst && !pending && !cardHeld && !startHeld && offered(clientapi.OpStartRequest),
+			Start:        in.Confirmable && startHere && !in.StaleFirst && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
 			Stop:         in.Confirmable && usable && launch && countKnown && offered(clientapi.OpLeadStop),
 		},
 	}

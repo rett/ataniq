@@ -34,6 +34,9 @@ type deskState struct {
 	// observed rebind. Until the opening is observed, only the requested
 	// launch can establish that the request ended.
 	requestTarget, requestLaunch string
+	// Earliest observed request or card deadline, retained after the code
+	// is cleared so a replacement launch cannot pin selection indefinitely.
+	requestExpires time.Time
 
 	// opened is set when a status read showed requestID's window open on
 	// this connection: the request is then answered, not waiting for the
@@ -118,6 +121,7 @@ type deskRPC interface {
 // dropRequest forgets the window request the desk held.
 func (s *deskState) dropRequest() {
 	s.requestID, s.requestTarget, s.requestLaunch, s.opened = "", "", "", false
+	s.requestExpires = time.Time{}
 }
 
 func (s *deskState) clearCard() {
@@ -227,7 +231,15 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			}
 		}
 	}
-	if !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
+	if !s.opened && s.requestID != "" && sel.Target == s.requestTarget && sel.Launch != s.requestLaunch &&
+		!s.requestExpires.IsZero() && !time.Now().Before(s.requestExpires) {
+		s.dropRequest()
+		s.clearCard()
+	}
+	// A refused status can cover a decision claimed before card expiry.
+	// Keep its identity for reconciliation; unread status shows no code.
+	deferredStart := s.status.Outcome == readRefused && s.startCard != "" && s.card.ID == s.startCard
+	if !deferredStart && !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
 		s.clearCard()
 	}
 	if s.startCard != "" && s.card.ID == "" && !s.status.approves(s.startCard, time.Now()) {
@@ -280,6 +292,9 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	}
 	if s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
+		if s.card.ID == s.requestID && s.card.Expires.Before(s.requestExpires) {
+			s.requestExpires = s.card.Expires
+		}
 	}
 	if s.status.PendingID != s.card.ID {
 		if s.startCard != "" && s.status.approves(s.startCard, time.Now()) && epoch != 0 {
@@ -327,7 +342,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	s.card = card
 	if op == clientapi.OpWindowRequest {
 		s.opened = false
-		s.requestID = card.ID
+		s.requestID, s.requestExpires = card.ID, card.Expires
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch

@@ -107,6 +107,12 @@ func TestDeskViewTuples(t *testing.T) {
 	foreign := opened
 	foreign.Read.OpenedRequest = "other"
 	add("foreign opening", foreign, "vbcL", headerForeign, false, true)
+	noClock := approved
+	noClock.Now = time.Time{}
+	add("zero clock with approved start", noClock, "vbcL", headerForeign, false, false)
+	noClock = pending
+	noClock.Now = time.Time{}
+	add("zero clock with pending card", noClock, "vbcL", headerUnresolved, false, false)
 	for _, deadline := range []*time.Time{nil, &now} {
 		expired := opened
 		expired.Read.ExpiresAt = deadline

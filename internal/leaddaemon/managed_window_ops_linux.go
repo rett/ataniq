@@ -121,7 +121,6 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	s := clientapi.DeskWindowStatus{Version: 1, Target: target, Launch: launch, Locked: st.Locked, Coordinators: row.Coordinators, DialogWaiting: row.DialogWaiting}
-	now, wallNow := h.replyTime()
 	if w := st.Window; w != nil {
 		if w.Conn != conn || w.Request == "" {
 			return nil, controlForbidden
@@ -137,26 +136,37 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 			s.WindowLaunch = &heldLaunch
 			if heldLaunch == launch {
 				s.Epoch, s.OpenedRequest = w.Epoch, string(w.Request)
-				expires := windowStatusExpiry(w, now, wallNow)
-				s.ExpiresAt = &expires
 			}
 			break
 		}
 	}
 	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: rowLaunch(row)}
+	var pending CardRef
 	if req := st.Pending; req != nil && req.Conn == conn && slices.Contains(req.Targets, ref) {
-		expires := pendingExpiry(req.ExpiresAt, now, wallNow)
-		s.PendingID, s.ShortCode, s.PendingExpiresAt = string(req.ID), req.Code, &expires
+		pending = CardRef{ID: string(req.ID), Code: req.Code, ExpiresAt: req.ExpiresAt}
 	} else if cards := h.m.cards.Load(); cards != nil && s.Epoch != 0 {
-		if c, ok := cards.pendingStart(p, conn, s.Epoch, row); ok {
-			expires := pendingExpiry(c.ExpiresAt, now, wallNow)
-			s.PendingID, s.ShortCode, s.PendingExpiresAt = c.ID, c.Code, &expires
+		var deciding bool
+		pending, deciding = cards.pendingStart(p, conn, s.Epoch, row)
+		if deciding {
+			return nil, controlForbidden
 		}
+	}
+	now, wallNow := h.replyTime()
+	if s.Epoch != 0 {
+		expires := windowStatusExpiry(st.Window, now, wallNow)
+		s.ExpiresAt = &expires
+	}
+	if pending.ID != "" {
+		expires := pendingExpiry(pending.ExpiresAt, now, wallNow)
+		s.PendingID, s.ShortCode, s.PendingExpiresAt = pending.ID, pending.Code, &expires
 	}
 	if h.starts != nil && s.Epoch != 0 {
 		if id, a := h.starts.latestApproval(p, conn, s.Epoch, ref); id != "" {
 			expires := wallNow.Add(min(a.expires.Sub(wallNow), a.elapsedDeadline.Sub(now)))
 			s.ApprovedCardID, s.GrantExpiresAt = id, &expires
+			if s.PendingID == id {
+				s.PendingID, s.ShortCode, s.PendingExpiresAt = "", "", nil
+			}
 		}
 	}
 	return s, nil
@@ -180,16 +190,16 @@ func windowStatusExpiry(w *deskcontrol.Window, elapsedNow, wallNow time.Time) ti
 	return wallNow.Add(left)
 }
 
-// pendingStart projects only a still-waiting start card for this desk,
-// connection, window and exact directory row.
-func (s *ControlCards) pendingStart(p clientapi.Principal, conn clientapi.ConnID, epoch uint64, row clientapi.DirectoryRow) (CardRef, bool) {
+// A deciding card has been claimed, but its grant may not yet be stored.
+// Refuse this read until both sides of the decision can be reconciled.
+func (s *ControlCards) pendingStart(p clientapi.Principal, conn clientapi.ConnID, epoch uint64, row clientapi.DirectoryRow) (pending CardRef, deciding bool) {
 	hash := deskcontrol.HashConn(conn)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, h := range s.cards {
 		c := h.card
 		if c.Kind != controlcard.KindStart || h.principal != p || h.epoch != epoch || c.Desk.Conn == nil || c.Desk.Conn.Hash != hash ||
-			h.state != cgPending || !s.cfg.Now().Before(h.expires) {
+			(h.state != cgDeciding && (h.state != cgPending || !s.cfg.Now().Before(h.expires))) {
 			continue
 		}
 		a := c.Start
@@ -204,7 +214,10 @@ func (s *ControlCards) pendingStart(p clientapi.Principal, conn clientapi.ConnID
 		} else if row.Launch != nil {
 			continue
 		}
-		return CardRef{ID: c.ID, Code: c.Code, ExpiresAt: h.expires}, true
+		if h.state == cgDeciding {
+			return CardRef{}, true
+		}
+		return CardRef{ID: c.ID, Code: c.Code, ExpiresAt: h.expires}, false
 	}
 	return CardRef{}, false
 }

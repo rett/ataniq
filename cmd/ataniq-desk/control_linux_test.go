@@ -62,6 +62,7 @@ type controlFixture struct {
 	dialog           bool
 	count            int
 	omitWindowOps    bool
+	omitView         bool
 	// omitStatusOp stands for a root break-glass window: the daemon then
 	// offers neither window.status nor window.request on the row, and still
 	// offers the connection's close and lock.
@@ -235,6 +236,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	}
 	if f.omitWindowOps {
 		ops = []string{"view.open", "lead.brake-stop"}
+	}
+	if f.omitView {
+		ops = slices.DeleteFunc(ops, func(op string) bool { return op == viewwire.OpViewOpen })
 	}
 	if f.omitStatusOp {
 		ops = slices.DeleteFunc(ops, func(op string) bool { return op == "window.status" || op == "window.request" })
@@ -567,7 +571,7 @@ func testPastedStop(t *testing.T) {
 	}
 	defer r.Close()
 	defer keyboard.Close()
-	keys := readKeys(t.Context(), r)
+	keys := new(deskTerminal).readKeys(t.Context(), r)
 	before := f.requestIndex()
 	for _, part := range []string{"\x1b[200~", "x", "y", "\x1b[201~"} {
 		if _, err := keyboard.WriteString(part); err != nil {
@@ -1067,8 +1071,45 @@ func TestDeskPublishesBeforeReceipt(t *testing.T) {
 		t.Fatal("missing brake command")
 	}
 	waitFor(t, "denial and consumed prompt before receipt", func() bool {
-		return !strings.Contains(f.line(3), "K7Q-4MZ") && !strings.Contains(f.line(testRows), "y confirm") && !strings.Contains(f.line(testRows-1), "Brake-stop")
+		return !strings.Contains(f.line(3), "K7Q-4MZ") && f.line(testRows) == "q quit" && !strings.Contains(f.line(testRows-1), "Brake-stop")
 	})
+}
+
+func TestDeskCancelDuringConfirmedReread(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("b")
+	f.sees(testRows, "y confirm")
+	paused, resume := f.pauseReply(clientapi.OpWindowStatus)
+	defer resume()
+	before := f.requestIndex()
+	f.key("y")
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pre-submit read did not reach status")
+	}
+	f.key("n")
+	f.sees(testRows, "b brake-stop")
+	resume()
+	f.sees(testRows-2, "Action cancelled")
+	f.checkOperations(before)
+}
+
+func TestDeskPostRequestViewPermissionRemoved(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("v")
+	f.sees(4, paneText)
+	f.mu.Lock()
+	f.afterRequest = func() { f.omitView = true }
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(3, "K7Q-4MZ")
+	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") {
+		t.Fatal("post-request read kept the pane after view permission was removed")
+	}
+	f.sees(testRows, "b brake-stop")
 }
 
 func TestDeskPostRequestDetachesPane(t *testing.T) {
@@ -1137,4 +1178,125 @@ func TestDeskPromptAtWindowDeadline(t *testing.T) {
 		w.press('y')
 		f.checkOperations(before)
 	})
+}
+
+// The window expires between two worker reads. Drive the terminal's clock
+// repaint and send the first key from its ordinary footer through dispatch.
+func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "pending", false)
+		f.mu.Lock()
+		f.windowLifetime = time.Second
+		f.mu.Unlock()
+		f.approveWorkerWindow(w)
+		w.press('x')
+		if !strings.Contains(w.painted(), "y confirm") {
+			t.Fatal("missing stop prompt")
+		}
+		out, err := os.CreateTemp(t.TempDir(), "screen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Close()
+		var terminal deskTerminal
+		keys := make(chan keyMsg)
+		updates := make(chan *deskScreen)
+		sigs := make(chan os.Signal)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(out, sigs, keys, updates, w.keys, nil) }()
+		defer func() { sigs <- syscall.SIGTERM; <-done }()
+		updates <- w.screen
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		page, err := os.ReadFile(out.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		footer := string(page[strings.LastIndex(string(page), "\x1b[24;1H"):])
+		if !strings.Contains(styleSequence.ReplaceAllString(footer, ""), "L lock desk") {
+			t.Fatal("lock missing from painted footer")
+		}
+		keys <- keyMsg{data: []byte("L"), generation: terminal.painted.Load()}
+		w.next()
+		if w.screen.confirm.Op != clientapi.OpDeskLock {
+			t.Fatal("hidden stop prompt consumed the advertised lock key")
+		}
+	})
+}
+
+func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
+	master, out := openPty(t)
+	newSink(master)
+	input, keyboard, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer keyboard.Close()
+	var terminal deskTerminal
+	read := terminal.readKeys(t.Context(), input)
+	keys := make(chan keyMsg)
+	updates := make(chan *deskScreen)
+	actions := make(chan deskKey, 1)
+	sigs := make(chan os.Signal)
+	end := make(chan error)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := terminal.loop(out, sigs, keys, updates, actions, end); err != nil {
+			t.Error(err)
+		}
+	}()
+	defer func() { close(end); <-done }()
+	readKey := func(key string) keyMsg {
+		if _, err := keyboard.WriteString(key); err != nil {
+			t.Fatal(err)
+		}
+		k := <-read
+		if string(k.data) != key || k.err != nil {
+			t.Fatalf("keyboard read = %+v", k)
+		}
+		return k
+	}
+	for _, key := range []string{"y", "n", "q"} {
+		updates <- &deskScreen{}
+		sigs <- syscall.SIGWINCH // the ordinary screen has been written
+		earlier := readKey(key)
+		prompt := &deskScreen{}
+		prompt.caps = clientapi.TargetCapabilities{"directory": {clientapi.OpDirectoryList, clientapi.OpDeskLock}}
+		prompt.confirm.Op = clientapi.OpDeskLock
+		prompt.generation = new(confirmationGeneration)
+		updates <- prompt
+		keys <- earlier // dispatch after the new prompt's write
+		select {
+		case sigs <- syscall.SIGWINCH:
+		case <-done:
+			t.Fatalf("earlier %q ended the session at the new prompt", key)
+		}
+		select {
+		case action := <-actions:
+			t.Errorf("earlier %q reached the new prompt as %q", key, action.key)
+		default:
+		}
+		if !prompt.promptLive() {
+			t.Errorf("earlier %q cancelled the new prompt", key)
+		}
+		keys <- readKey("y")
+		sigs <- syscall.SIGWINCH
+		select {
+		case action := <-actions:
+			if action.key != 'y' || action.screen != prompt {
+				t.Errorf("fresh confirmation = %+v", action)
+			}
+		default:
+			t.Error("missing fresh confirmation")
+		}
+	}
+	keys <- readKey("q")
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("fresh quit key did not end the session")
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
@@ -245,8 +246,12 @@ func TestDeskWindowBeforeRebind(t *testing.T) {
 	}
 	f.x.r.outcome("alpha", *first.Intent, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonWindowClosed)
 	_, next := f.x.r.launch("alpha")
+	heldLaunch := f.launch
 	f.launch = "launch/" + string(deskLaunchOf(next.Epoch, next.ID))
 	st, _ := f.status()
+	if st.WindowLaunch == nil || *st.WindowLaunch != heldLaunch {
+		t.Errorf("status lost held launch %q: %+v", heldLaunch, st)
+	}
 	if st.Epoch != 0 || st.OpenedRequest != "" || st.ExpiresAt != nil {
 		t.Errorf("replacement inherited opening: %+v", st)
 	}
@@ -262,4 +267,76 @@ func TestDeskWindowBeforeRebind(t *testing.T) {
 			t.Errorf("replacement offered %s", op)
 		}
 	}
+}
+
+func TestDeskStatusAcrossStartDecision(t *testing.T) {
+	f := newStartFixture(t)
+	w := &windowFixture{f.p, f.x, f.m, f.seat}
+	first := f.card()
+
+	// Read over the desk connection while the verified seat decision has
+	// claimed the card but its normal decider has yet to store the grant.
+	cards := f.seat.svc
+	cards.mu.Lock()
+	card := cards.cards[first]
+	decide := card.decider
+	card.decider = func(approve bool, d controlcard.Decision, at time.Time) error {
+		reply := w.ask("window.status", `{"v":1,"launch":""}`)
+		if reply.OK || reply.Error == nil || reply.Error.Code != clientapi.CodeForbidden {
+			t.Errorf("deciding status did not defer: %s (%+v)", reply.Result, reply.Error)
+		}
+		return decide(approve, d, at)
+	}
+	cards.mu.Unlock()
+	f.approve(first)
+	f.clock.Advance(deskcontrol.DefaultStartRequestSpacing)
+	f.seat.clk.advance(deskcontrol.DefaultStartRequestSpacing)
+	second := f.card()
+	pending, _ := w.status()
+	if pending.WindowLaunch == nil || *pending.WindowLaunch != w.launch || pending.PendingID != second || pending.ApprovedCardID != first {
+		t.Fatalf("owned launch with older grant and newer card: %+v", pending)
+	}
+
+	// Settle the second decision on the wire read's clock boundary. Status
+	// has sampled its pending ID and has yet to look up the latest grant.
+	h := f.x.desk.h.(*deskOperations)
+	clock := h.replyTime
+	h.replyTime = func() (time.Time, time.Time) {
+		f.approve(second)
+		return clock()
+	}
+	latest, _ := w.status()
+	if latest.ApprovedCardID != second || latest.GrantExpiresAt == nil ||
+		latest.PendingID != "" || latest.ShortCode != "" || latest.PendingExpiresAt != nil {
+		t.Errorf("crossed status did not report only the latest grant: %+v", latest)
+	}
+}
+
+func TestDeskHelloAfterFirstLaunchRowGoesStale(t *testing.T) {
+	f := newStartFixture(t)
+	f.approve(f.card())
+	peer := f.p
+	peer.target = ""
+	check := func(fresh bool) {
+		t.Helper()
+		r := peer.ask("hello", "{}")
+		var hello clientapi.ManagedHelloResult
+		if !r.OK || json.Unmarshal(r.Result, &hello) != nil {
+			t.Fatal(r)
+		}
+		ops := hello.Capabilities[f.p.target]
+		if !slices.Contains(ops, clientapi.OpWindowStatus) {
+			t.Fatalf("missing target: %v", ops)
+		}
+		for _, op := range []string{clientapi.OpStartRequest, clientapi.OpLeadStart} {
+			if slices.Contains(ops, op) != fresh {
+				t.Errorf("fresh %t: hello offered %v", fresh, ops)
+			}
+		}
+	}
+	check(true)
+	dir := *f.m.dir
+	dir.snapshots = dv2Fixed{Stale: true, Reason: "home-unreachable"}
+	f.m.dir = &dir
+	check(false)
 }

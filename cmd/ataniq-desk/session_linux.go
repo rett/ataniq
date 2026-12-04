@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,13 +61,16 @@ func termSize(f *os.File) (rows, cols int) {
 
 // keyMsg is one read of the keyboard, or the error that ended it.
 type keyMsg struct {
-	data []byte
-	err  error
+	generation uint64
+	data       []byte
+	err        error
 }
+
+type deskTerminal struct{ painted atomic.Uint64 }
 
 // readKeys reads the keyboard until it fails. The reader goroutine ends with
 // the process; a read error (the terminal hung up) is the last message.
-func readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
+func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
 		p := ansi.NewParser()
@@ -87,8 +91,19 @@ func readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 			}
 		}})
 		buf := make([]byte, 256)
+		// Wait for input before sampling the screen. Sampling after Read
+		// could assign a newer paint if the reader was descheduled.
+		fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
 		for {
-			n, err := f.Read(buf)
+			_, err := unix.Poll(fds, -1)
+			if err == unix.EINTR {
+				continue
+			}
+			gen := t.painted.Load()
+			var n int
+			if err == nil {
+				n, err = f.Read(buf)
+			}
 			if n > 0 {
 				single := n == 1 && !pasting && mouseBytes == 0 && p.State() == parser.GroundState
 				for _, b := range buf[:n] {
@@ -103,7 +118,7 @@ func readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 					key = []byte{buf[0]}
 				}
 				select {
-				case ch <- keyMsg{data: key}:
+				case ch <- keyMsg{data: key, generation: gen}:
 				case <-ctx.Done():
 					return
 				}
@@ -282,27 +297,43 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 	sigs, stop := d.signals()
 	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
-	keys := readKeys(ctx, d.stdin)
+	var terminal deskTerminal
+	keys := terminal.readKeys(ctx, d.stdin)
 	updates := make(chan *deskScreen)
 	actions := make(chan deskKey)
 	ended := make(chan error, 1)
 	finished := make(chan struct{})
 	go func() { defer close(finished); ended <- manageDesk(ctx, conn, dial, views, updates, actions) }()
 	defer func() { cancel(); <-finished }()
-	if _, err := io.WriteString(d.stdout, screenOn); err != nil {
+	return terminal.loop(d.stdout, sigs, keys, updates, actions, ended)
+}
+
+func (t *deskTerminal) loop(out *os.File, sigs <-chan os.Signal, keys <-chan keyMsg, updates <-chan *deskScreen, actions chan<- deskKey, ended <-chan error) error {
+	if _, err := io.WriteString(out, screenOn); err != nil {
 		return err
 	}
-	defer io.WriteString(d.stdout, screenOff)
+	defer io.WriteString(out, screenOff)
 	s := &deskScreen{waiting: "connecting"}
+	var painted *deskScreen
+	var paintedPrompt bool
 	var changed <-chan struct{}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		rows, cols := termSize(d.stdout)
+		rows, cols := termSize(out)
 		now := time.Now()
-		displayedPrompt := s.promptLive() && s.viewAt(now).Ops.has(s.confirm.Op) && s.fits(rows, cols)
-		if _, err := d.stdout.Write(s.paint(rows, cols, now)); err != nil {
+		if s.promptLive() && !s.viewAt(now).Ops.has(s.confirm.Op) {
+			// The ordinary footer replaces the prompt in this paint. Release
+			// its generation so the worker accepts the first advertised key.
+			s.generation.cancelled.Store(true)
+		}
+		displayedPrompt := s.promptLive() && s.fits(rows, cols)
+		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
+		}
+		if painted != s || paintedPrompt != displayedPrompt {
+			painted, paintedPrompt = s, displayedPrompt
+			t.painted.Add(1)
 		}
 		select {
 		case sig := <-sigs:
@@ -310,14 +341,20 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 				return nil
 			}
 		case k := <-keys:
-			if k.err != nil || isQuit(k.data) {
+			if k.err != nil {
+				return nil
+			}
+			if k.generation != t.painted.Load() {
+				continue
+			}
+			if isQuit(k.data) {
 				return nil
 			}
 			key := byte(0)
 			if len(k.data) == 1 {
 				key = k.data[0]
 			}
-			rows, cols = termSize(d.stdout)
+			rows, cols = termSize(out)
 			if key == 'y' && (!displayedPrompt || !s.fits(rows, cols)) {
 				key = 0
 			}

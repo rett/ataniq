@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"ataniq/internal/clientapi"
 )
@@ -90,15 +92,21 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 func TestDeskRebindNeedsHeldLaunch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, w := deskStart(t, "open", true)
-		held := w.screen.requestLaunch
+		before := f.requestIndex()
 		f.mu.Lock()
 		f.omitHeldLaunch = true // older peer reports the connection-wide ID
 		f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)}
 		f.mu.Unlock()
-		w.next()
-		if w.screen.requestLaunch != held || w.screen.can(clientapi.OpLeadStop) || !w.screen.can(clientapi.OpWindowClose) {
-			t.Fatal("opening ID alone rebound the desk")
+		select {
+		case screen := <-w.updates:
+			t.Fatalf("published ambiguous opening with epoch %d", screen.status.Epoch)
+		case err := <-w.done:
+			w.stopped = true
+			if !errors.Is(err, clientapi.ErrBadResponse) {
+				t.Fatalf("ambiguous opening: %v", err)
+			}
 		}
+		f.checkOperations(before)
 	})
 }
 
@@ -147,4 +155,64 @@ func TestDeskReplacementOpeningRetiresRequest(t *testing.T) {
 			t.Fatal("retained a request superseded by a different opening on the same row")
 		}
 	})
+}
+
+func TestDeskDeferredDecisionAtCardDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", false)
+		w.press('s')
+		f.setWorld(deskWorld{"start", "refused"})
+		time.Sleep(time.Until(w.screen.card.Expires))
+		w.next()
+		w.next() // read the refusal after the original deadline
+		if w.screen.startCard != startID || w.observe().startCode || w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("deferred decision lost the pending identity or enabled the start")
+		}
+		f.setWorld(deskWorld{"open", "readable"})
+		f.mu.Lock()
+		f.approved = true
+		f.mu.Unlock()
+		w.next()
+		if !w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("could not reconcile the settled grant")
+		}
+	})
+}
+
+func TestDeskUnopenedRequestExpiresOnReplacementLaunch(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "original request deadline"
+		if expired {
+			name = "card already expired on original row"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, w := deskStart(t, "pending", true)
+				deadline := w.screen.card.Expires
+				f.mu.Lock()
+				f.lateExpiry = expired
+				f.mu.Unlock()
+				w.next() // refresh the projection or discard the expired card
+				if expired && w.screen.card.ID != "" {
+					t.Fatal("expected expired card")
+				}
+				f.mu.Lock()
+				f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
+				f.pending = ""
+				f.mu.Unlock()
+				w.next()
+				if !expired {
+					if w.screen.requestID != windowID {
+						t.Fatal("fresh request dropped on launch change")
+					}
+					time.Sleep(time.Until(deadline))
+					w.next()
+					w.next() // the worker has observed the request deadline
+				}
+				if w.screen.requestID != "" || w.screen.card.ID != "" || w.screen.can(clientapi.OpWindowClose) || !w.screen.can(clientapi.OpWindowRequest) || !w.screen.viewAt(time.Now()).Select {
+					t.Fatal("expired request still pins the replacement launch")
+				}
+			})
+		})
+	}
 }
