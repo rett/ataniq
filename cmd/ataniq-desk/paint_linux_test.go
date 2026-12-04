@@ -439,3 +439,38 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	default:
 	}
 }
+
+func TestDeskRefittedConfirmationDwell(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	var terminal deskTerminal
+	advance := fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	prompt := inputPrompt{new(confirmationGeneration), false}
+	if err := terminal.publishPaint(prompt); err != nil {
+		t.Fatal(err)
+	}
+	advanceAndArm(t, &terminal, advance)(promptDwell)
+	prompt.fits = true // the complete line becomes visible on this write
+	if err := terminal.publishPaint(prompt); err != nil {
+		t.Fatal(err)
+	}
+	read := func(key string) ([]byte, error) {
+		t.Helper()
+		if _, err := master.WriteString(key); err != nil {
+			t.Fatal(err)
+		}
+		return terminal.readKey(terminal.painted.Load(), make([]byte, 256))
+	}
+	advance(599 * time.Millisecond)
+	if key, err := read("y"); key != nil || err != unix.EAGAIN {
+		t.Fatalf("newly fitting confirmation accepted early key %q, %v", key, err)
+	}
+	if _, err := read("n"); err != nil || !prompt.generation.cancelled.Load() {
+		t.Fatalf("cancellation of the same generation after refit: %v, cancelled %v", err, prompt.generation.cancelled.Load())
+	}
+}

@@ -81,17 +81,18 @@ type keyMsg struct {
 }
 
 type deskTerminal struct {
-	painted    atomic.Uint64
-	mu         sync.Mutex // serialize reads of the tty and parser with a paint's input flush
-	input      *os.File
-	fd         int32
-	queued     func() (int, error)
-	now        func() time.Time
-	parser     *ansi.Parser
-	pasting    bool
-	mouseBytes int
-	prompt     inputPrompt
-	dwellUntil time.Time // nonzero until the arming flush completes
+	painted     atomic.Uint64
+	mu          sync.Mutex // serialize reads of the tty and parser with a paint's input flush
+	input       *os.File
+	fd          int32
+	queued      func() (int, error)
+	now         func() time.Time
+	parser      *ansi.Parser
+	pasting     bool
+	mouseBytes  int
+	prompt      inputPrompt
+	dwellUntil  time.Time // nonzero until the arming flush completes
+	cancellable bool      // stays true across refits after the initial dwell
 }
 
 type inputPrompt struct {
@@ -154,7 +155,7 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 	key, err := t.promptKey(buf[:n])
 	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
 		// The reader got the lock before the dwell timer. This read and
-		// everything still queued belong to the unarmed prompt.
+		// everything still queued precede arming for confirmation.
 		if err := t.finishDwell(); err != nil {
 			return nil, err
 		}
@@ -166,10 +167,11 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 // delivery may wait until after the worker has finished its reread.
 func (t *deskTerminal) promptKey(buf []byte) ([]byte, error) {
 	key := t.decode(buf)
-	if !t.dwellUntil.IsZero() {
-		return nil, unix.EAGAIN // poll again without delivering even a cancellation
+	yes := len(key) == 1 && key[0] == 'y'
+	if !t.dwellUntil.IsZero() && (!t.cancellable || yes) {
+		return nil, unix.EAGAIN
 	}
-	if len(buf) > 0 && t.prompt.generation != nil && !(len(key) == 1 && key[0] == 'y' && t.prompt.fits) {
+	if len(buf) > 0 && t.prompt.generation != nil && !(yes && t.prompt.fits) {
 		t.prompt.generation.cancelled.Store(true)
 		if !isQuit(key) {
 			return nil, nil // a cancelling key cannot also open another action
@@ -222,6 +224,7 @@ func (t *deskTerminal) finishDwell() error {
 		return err
 	}
 	t.dwellUntil = time.Time{}
+	t.cancellable = true
 	t.painted.Add(1)
 	return nil
 }
@@ -245,9 +248,13 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	if err := t.drainInput(); err != nil {
 		return err
 	}
+	newGeneration := prompt.generation != t.prompt.generation
+	if newGeneration {
+		t.cancellable = false
+	}
 	if prompt.generation == nil {
 		t.dwellUntil = time.Time{}
-	} else if prompt.generation != t.prompt.generation {
+	} else if newGeneration || (prompt.fits && !t.prompt.fits) {
 		t.dwellUntil = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt
