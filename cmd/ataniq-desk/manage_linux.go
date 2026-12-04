@@ -217,17 +217,10 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				continue
 			}
 			if k.key == 'j' || k.key == 'k' {
-				if !s.viewAt(time.Now()).Select {
+				if !s.moveSelection(k.key) {
 					continue
 				}
 				endView()
-				s.forgetSelection()
-				if k.key == 'j' {
-					s.index = (s.index + 1) % len(s.rows)
-				} else {
-					s.index = (s.index - 1 + len(s.rows)) % len(s.rows)
-				}
-				s.note = ""
 				if err := refresh(nil); err != nil {
 					return refreshError(err)
 				}

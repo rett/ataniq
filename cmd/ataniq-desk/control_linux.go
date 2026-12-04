@@ -131,6 +131,22 @@ func (s *deskState) forgetSelection() {
 	}
 }
 
+// moveSelection handles j/k as one state transition, discarding the previous
+// row's facts before the worker reads the new row.
+func (s *deskState) moveSelection(key byte) bool {
+	if !s.viewAt(time.Now()).Select {
+		return false
+	}
+	s.forgetSelection()
+	if key == 'j' {
+		s.index = (s.index + 1) % len(s.rows)
+	} else {
+		s.index = (s.index - 1 + len(s.rows)) % len(s.rows)
+	}
+	s.note = ""
+	return true
+}
+
 // Only a forbidden directory.list signals that hello may have named a
 // superseded list target. Other refusals keep their operation's meaning.
 var errStaleDirectory = errors.New("directory target superseded")

@@ -61,6 +61,9 @@ func TestDeskViewTuples(t *testing.T) {
 	add := func(name string, in viewInput, keys string, h headerKind, code, nav bool) {
 		cases = append(cases, example{name, in, keys, h, code, nav})
 	}
+	pendingOnly := opened
+	pendingOnly.Read.PendingID = "start"
+	add("status pending after local start card expiry", pendingOnly, "vxbcL", headerOpen, false, false)
 	expired := pending
 	expired.Now = later
 	add("expired pending card", expired, "vbcL", headerUnresolved, false, false)
@@ -193,6 +196,11 @@ func TestDeskViewTuples(t *testing.T) {
 									}
 
 									check(in, count)
+									if count >= 0 && in.Read.Outcome == readOK {
+										different := count + 1
+										in.DirectoryCount = &different
+										check(in, -1)
+									}
 								}
 							}
 						}
@@ -219,6 +227,10 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 	check := func(in viewInput) {
 		t.Helper()
 		v := deriveView(in)
+		read := in.Selected.Target != "" && in.Read.Target == in.Selected.Target && in.Read.Launch == in.Selected.Launch && in.Read.Outcome == readOK && slices.Contains(in.RowOps, clientapi.OpWindowStatus)
+		if read && in.Read.PendingID != "" && v.Select {
+			t.Fatal("selection moved while status still reports a pending card")
+		}
 		if v.Code || v.Ops.Start || v.Ops.Stop || v.Ops.StartRequest || v.Ops.Request {
 			if in.Read.Locked || in.Selected.Target == "" || in.Read.Target != in.Selected.Target || in.Read.Launch != in.Selected.Launch || in.Read.Outcome != readOK || !slices.Contains(in.RowOps, clientapi.OpWindowStatus) {
 				t.Fatalf("trusted unrelated, unreadable or locked status: %+v -> %+v", in, v)

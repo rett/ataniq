@@ -321,10 +321,10 @@ func deskCases() map[string][]deskStep {
 	add("open/start card pending",
 		deskStep{world: deskWorld{"open", "readable"}, keys: "s", want: showsStartPending},
 		read("start", showsStartPending))
-	add("open/start card pending after the card ran out",
+	add("two/open/start card pending after the card ran out",
 		deskStep{world: deskWorld{"open", "readable"}, keys: "s", want: showsStartPending},
 		deskStep{world: deskWorld{"start", "readable"}, late: true, want: showsStartLate},
-		deskStep{world: deskWorld{"start", "readable"}, late: true, hold: true, keys: "s", want: showsStartLate})
+		deskStep{world: deskWorld{"start", "readable"}, late: true, hold: true, keys: "sj", want: showsStartLate})
 	// The row leaves the directory while a start card waits, and returns. The
 	// desk keeps the card it raised and, once the row is back with the same
 	// window and launch, shows its code and offers no second start request

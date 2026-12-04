@@ -261,3 +261,48 @@ func TestDeskBreakGlassOnRequestedRow(t *testing.T) {
 		f.checkOperations(before, clientapi.OpBrakeStop)
 	})
 }
+
+func TestDeskConfirmedStopRechecksPermission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", false)
+		w.press('x')
+		before := f.requestIndex()
+		f.mu.Lock()
+		f.windowLifetime = 0 // the reread keeps the same selection, count, card and epoch
+		f.mu.Unlock()
+		w.press('y')
+		f.checkOperations(before)
+		if !strings.Contains(w.screen.note, "cancelled") {
+			t.Fatal("expired permission did not cancel stop")
+		}
+	})
+}
+
+func TestDeskSupersededPromptKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		w.press('x')
+		old := w.screen
+		w.press('n')
+		w.press('x')
+		before := f.requestIndex()
+		w.keys <- deskKey{old, 'y', testRows, testCols}
+		w.next()
+		if w.screen.confirm.Op != clientapi.OpLeadStop {
+			t.Fatal("stale key consumed the new confirmation")
+		}
+		f.checkOperations(before)
+	})
+}
+
+func TestDeskMoveForgetsPreviousRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		for _, key := range []byte("jk") {
+			state := w.screen.deskState
+			if !state.moveSelection(key) || state.status.Outcome != notRead || state.row().Target != f.others[0].Target || state.requestID != windowID {
+				t.Fatalf("%c retained previous row evidence or lost the window", key)
+			}
+		}
+	})
+}
