@@ -249,10 +249,8 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 						err = readOnce(call)
 					}
 				default:
-					if revocation(b.op) || confirmable(s.selection()) {
-						s.generation = new(confirmationGeneration)
-						s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
-					}
+					s.generation = new(confirmationGeneration)
+					s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
 				}
 				cancel()
 				if e := recoverCall(err); e != nil {

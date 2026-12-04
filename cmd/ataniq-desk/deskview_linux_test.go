@@ -23,7 +23,7 @@ func TestDeskViewTuples(t *testing.T) {
 	ops := []string{viewwire.OpViewOpen, clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStart, clientapi.OpLeadStop, clientapi.OpBrakeStop, clientapi.OpWindowClose, clientapi.OpDeskLock}
 	const letters = "vwsSxbcL"
 	status := clientapi.DeskWindowStatus{Target: a.Target, Launch: a.Launch}
-	empty := viewInput{Selected: a, Read: statusRead{status, readOK}, Now: now}
+	empty := viewInput{Confirmable: true, Selected: a, Read: statusRead{status, readOK}, Now: now}
 	held := empty
 	held.RequestID, held.RequestRow = "window", a
 	pending := held
@@ -263,7 +263,7 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 									Locked: bits&1 != 0, PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
 								}
 								in := viewInput{
-									Selected: selected, RequestRow: a, StartRow: a, StartEpoch: 7, Rows: 2, RowOps: ops,
+									Confirmable: true, Selected: selected, RequestRow: a, StartRow: a, StartEpoch: 7, Rows: 2, RowOps: ops,
 									Read: statusRead{st, outcome}, Now: now, Opened: bits&2 != 0,
 								}
 								if bits&4 != 0 {

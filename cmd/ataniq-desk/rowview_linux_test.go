@@ -306,3 +306,28 @@ func TestDeskMoveForgetsPreviousRead(t *testing.T) {
 		}
 	})
 }
+
+func TestDeskOffersOnlyConfirmableLeadCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.row.LeadRole = "tools/lead extra"
+		f.row.Target = f.row.DirectoryTarget.ID()
+		w := f.worker()
+		w.press('w')
+		f.approveWorkerWindow(w)
+		w.press('s') // request a card; this step does not interpolate a role
+		f.mu.Lock()
+		f.approved, f.pending = true, ""
+		f.mu.Unlock()
+		w.next()
+		for _, hint := range []string{"b brake-stop", "x stop", "s start"} {
+			if strings.Contains(w.painted(), hint) {
+				t.Errorf("footer offered %s for unconfirmable role", hint)
+			}
+			w.press(hint[0])
+			if w.screen.confirm.Op != "" {
+				t.Fatal("opened unrenderable confirmation")
+			}
+		}
+	})
+}

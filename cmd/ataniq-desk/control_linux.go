@@ -91,6 +91,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 	}
 	return viewInput{
 		Selected:       selected,
+		Confirmable:    confirmable(row.LeadRole),
 		Rows:           len(s.rows),
 		StaleFirst:     row.Stale && row.Launch == nil,
 		RowOps:         s.caps[row.Target],
@@ -386,6 +387,6 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 }
 
 // Only directory identity words may be interpolated in a confirmation.
-func confirmable(s desk.Selection) bool {
-	return s.Role != "" && len(s.Role) <= 128 && strings.Trim(s.Role, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./_-") == ""
+func confirmable(role string) bool {
+	return role != "" && len(role) <= 128 && strings.Trim(role, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./_-") == ""
 }

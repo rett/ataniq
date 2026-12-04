@@ -31,6 +31,7 @@ func (st statusRead) approves(id string, now time.Time) bool {
 type viewInput struct {
 	Selected, RequestRow, StartRow clientapi.WindowTarget
 	RequestID, StartID             string
+	Confirmable                    bool // the selected role can appear in a lead command confirmation
 	StartEpoch                     uint64
 	Opened                         bool // this parent saw the held request open
 	Card                           clientapi.DeskCard
@@ -117,18 +118,20 @@ func deriveView(in viewInput) deskView {
 	countKnown := in.count() >= 0
 	offered := func(op string) bool { return slices.Contains(in.RowOps, op) }
 	v := deskView{
-		Code:   code,
-		Select: in.Rows >= 2 && !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending,
+		Code:              code,
+		NoteCountUnknown:  offered(clientapi.OpBrakeStop) && !countKnown,
+		NoteDialogWaiting: readable && st.DialogWaiting != nil && *st.DialogWaiting,
+		Select:            in.Rows >= 2 && !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending,
 		Ops: deskOps{
 			View:  launch && offered(viewwire.OpViewOpen),
-			Brake: launch && countKnown && offered(clientapi.OpBrakeStop),
+			Brake: in.Confirmable && launch && countKnown && offered(clientapi.OpBrakeStop),
 			Close: held && slices.Contains(in.DirectoryOps, clientapi.OpWindowClose),
 			Lock:  !locked && slices.Contains(in.DirectoryOps, clientapi.OpDeskLock),
 			Request: readable && !locked && st.Epoch == 0 && st.OpenedRequest == "" && !pending &&
 				!held && !cardHeld && !startHeld && !in.StaleFirst && offered(clientapi.OpWindowRequest),
 			StartRequest: usable && !pending && !cardHeld && !startHeld && offered(clientapi.OpStartRequest),
-			Start:        startHere && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
-			Stop:         usable && launch && countKnown && offered(clientapi.OpLeadStop),
+			Start:        in.Confirmable && startHere && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
+			Stop:         in.Confirmable && usable && launch && countKnown && offered(clientapi.OpLeadStop),
 		},
 	}
 	switch {
@@ -194,9 +197,10 @@ const (
 
 // deskView is deriveView's answer.
 type deskView struct {
-	Header headerKind
-	Epoch  uint64 // of headerOpen
-	Code   bool   // the comparison code line is shown
-	Ops    deskOps
-	Select bool // j and k move the selection
+	NoteCountUnknown, NoteDialogWaiting bool
+	Header                              headerKind
+	Epoch                               uint64 // of headerOpen
+	Code                                bool   // the comparison code line is shown
+	Ops                                 deskOps
+	Select                              bool // j and k move the selection
 }
