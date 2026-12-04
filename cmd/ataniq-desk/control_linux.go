@@ -295,8 +295,12 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	}
 	if s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
-		if s.card.ID == s.requestID && s.card.Expires.Before(s.requestExpires) {
-			s.requestExpires = s.card.Expires
+		if s.card.ID == s.requestID {
+			now := time.Now()
+			deadline := now.Add(s.card.Expires.Sub(now))
+			if deadline.Before(s.requestExpires) {
+				s.requestExpires = deadline
+			}
 		}
 	}
 	if s.status.PendingID != s.card.ID {
@@ -339,13 +343,15 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	if err != nil {
 		return err
 	}
-	if !time.Now().Before(card.Expires) {
+	now := time.Now()
+	if !now.Before(card.Expires) {
 		return errors.New("seat card expired")
 	}
 	s.card = card
 	if op == clientapi.OpWindowRequest {
 		s.opened = false
-		s.requestID, s.requestExpires = card.ID, card.Expires
+		// Anchor the wire's remaining lifetime to our monotonic clock.
+		s.requestID, s.requestExpires = card.ID, now.Add(card.Expires.Sub(now))
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch

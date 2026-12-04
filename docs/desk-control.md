@@ -30,14 +30,16 @@ further screen, so the card of a request it can no longer confirm is not shown
 again. While a pass of reads has not succeeded the desk treats the window
 status as unreadable. When the row returns, also as the only row,
 the desk selects that lead again and reads its window status, and while it
-holds a request it cannot read, `c` stays offered even after the card
+holds a request it cannot read and the directory shows no replacement launch
+for that target, `c` stays offered even after the card
 expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
 request until a status read shows the request ended. With a readable row and
 an unresolved request, the header says `request pending or unknown` after the
-card expires. Before the desk has observed the window open, only a read on the requested
-launch can settle its absence. A replacement launch keeps the request pinned
-and withdrawable. Its code returns if the original row again confirms it. If
+card expires. Before the desk has observed the window open, a read on the
+requested launch can settle its absence. On a replacement launch the unopened
+request stays pinned and withdrawable until its elapsed deadline. Before then,
+its code returns if the original row again confirms it. If
 the window rebinds, the desk remembers the new launch. A different opening
 on the same row retires the superseded request.
 
@@ -174,7 +176,8 @@ The daemon reports the opening ID and epoch only on the exact launch the window 
 The directory can advance before the window rebinds. During that interval
 the desk keeps the close action and withholds window controls. If the desk
 has yet to observe the opening and the row now shows a different launch, it
-releases the selection when the original request or card deadline passes.
+releases the selection when the original request or shorter confirmed card
+lifetime has elapsed. A wall-clock step leaves that elapsed deadline in place.
 An observed opening follows its own window deadline. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
