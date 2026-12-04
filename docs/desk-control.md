@@ -197,6 +197,8 @@ The desk offers start, stop and brake-stop confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
 Any other key cancels that prompt immediately, even during a directory read.
+When permission expires, the next paint dismisses the prompt. The first key
+from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each action key to the screen the terminal had
 finished writing. A queued key cannot confirm or cancel a later prompt. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those

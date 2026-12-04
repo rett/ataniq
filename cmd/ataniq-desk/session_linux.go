@@ -322,7 +322,12 @@ func (t *deskTerminal) loop(out *os.File, sigs <-chan os.Signal, keys <-chan key
 	for {
 		rows, cols := termSize(out)
 		now := time.Now()
-		displayedPrompt := s.promptLive() && s.viewAt(now).Ops.has(s.confirm.Op) && s.fits(rows, cols)
+		if s.promptLive() && !s.viewAt(now).Ops.has(s.confirm.Op) {
+			// The ordinary footer replaces the prompt in this paint. Release
+			// its generation so the worker accepts the first advertised key.
+			s.generation.cancelled.Store(true)
+		}
+		displayedPrompt := s.promptLive() && s.fits(rows, cols)
 		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
 		}

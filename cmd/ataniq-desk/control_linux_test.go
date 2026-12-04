@@ -1139,6 +1139,51 @@ func TestDeskPromptAtWindowDeadline(t *testing.T) {
 	})
 }
 
+// The window expires between two worker reads. Drive the terminal's clock
+// repaint and send the first key from its ordinary footer through dispatch.
+func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "pending", false)
+		f.mu.Lock()
+		f.windowLifetime = time.Second
+		f.mu.Unlock()
+		f.approveWorkerWindow(w)
+		w.press('x')
+		if !strings.Contains(w.painted(), "y confirm") {
+			t.Fatal("missing stop prompt")
+		}
+		out, err := os.CreateTemp(t.TempDir(), "screen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Close()
+		var terminal deskTerminal
+		keys := make(chan keyMsg)
+		updates := make(chan *deskScreen)
+		sigs := make(chan os.Signal)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(out, sigs, keys, updates, w.keys, nil) }()
+		defer func() { sigs <- syscall.SIGTERM; <-done }()
+		updates <- w.screen
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		page, err := os.ReadFile(out.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		footer := string(page[strings.LastIndex(string(page), "\x1b[24;1H"):])
+		if !strings.Contains(styleSequence.ReplaceAllString(footer, ""), "L lock desk") {
+			t.Fatal("lock missing from painted footer")
+		}
+		keys <- keyMsg{data: []byte("L"), generation: terminal.painted.Load()}
+		w.next()
+		if w.screen.confirm.Op != clientapi.OpDeskLock {
+			t.Fatal("hidden stop prompt consumed the advertised lock key")
+		}
+	})
+}
+
 func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 	master, out := openPty(t)
 	newSink(master)
