@@ -208,18 +208,20 @@ underscores or hyphens). A confirmation must fit completely and its operation mu
 Wait at least 600 ms after the prompt appears before typing. The broker starts
 that interval on its monotonic clock after it finishes writing the prompt and
 flushing input. During the interval it silently drops keys, including `y` and
-quit. Afterward, `y` confirms and any other key cancels, even during a
+quit. Before arming the prompt it also discards input still queued at the terminal. Afterward, `y` confirms and any other key cancels, even during a
 directory read. Over SSH the broker cannot observe when the client draws a frame.
 After `y`, a cancellation read while the desk rechecks permission still
-cancels the command. Once the refreshed footer shows only `q quit`, the desk
+cancels the command, including after a resize clips the prompt. If the line
+fits again, confirmation waits another 600 ms while cancellation stays live. Once the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.
-When permission expires or the terminal shrinks below eight rows or 24 columns,
+When permission expires, either terminal dimension is unknown, or the terminal shrinks below eight rows or 24 columns,
 the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each key, including quit, to the screen the terminal had
 finished writing. When a new screen or prompt is painted, the desk discards
 queued input, checking for an empty queue twice in succession. A cancellation
-in the flush still belongs to the preceding prompt. Type the key after its
+in the flush still belongs to the preceding prompt. If continuous input prevents
+the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
 prompt appears. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
@@ -276,7 +278,7 @@ was the last target, window status shows the window closed. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
-carries `request_id`, `short_code` and `expires_at`. The daemon projects
+carries `request_id`, `short_code`, `expires_at` and `remaining_ns`. The daemon projects
 the card's remaining lifetime onto the wall clock when it replies. Compare that code
 with the seat card before approving. Only a verified decision can open the
 requested window, and a start still needs its own card.
@@ -332,7 +334,8 @@ the remaining lifetime of a pending window or start card in the same way.
 For window requests, `window.request` includes `remaining_ns`, and status
 includes `pending_remaining_ns` alongside the pending expiry. Both are
 nonnegative integer nanoseconds. The desk requires this elapsed evidence to
-track an unanswered request across a launch change. The comparison code
+track an unanswered request across a launch change. A matching status on the
+requested launch can shorten that lifetime even after the comparison code disappears. The comparison code
 still uses the wall expiry and requires a matching status.
 The desk refreshes the displayed card’s deadline when the pending ID and code
 match. While the seat commits a start decision, status can temporarily return

@@ -1,0 +1,1 @@
+- Continuous terminal input dismisses an unverified confirmation and leaves the desk responsive to shutdown.

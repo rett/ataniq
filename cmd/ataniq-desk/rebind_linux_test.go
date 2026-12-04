@@ -246,16 +246,20 @@ func TestDeskWallStepDuringPendingReply(t *testing.T) {
 			if op == clientapi.OpWindowStatus {
 				f.request()
 			}
-			paused, resume := f.pauseReply(op)
+			paused, resume := f.pauseReplyWithWallOffset(op, -2*time.Minute)
 			defer resume()
-			f.mu.Lock()
-			f.replyWallOffset = -2 * time.Minute
-			f.mu.Unlock()
+			expiry, remaining := "expires_at", "remaining_ns"
 			if op == clientapi.OpWindowRequest {
 				f.key("w")
+			} else {
+				expiry, remaining = "pending_expires_at", "pending_remaining_ns"
 			}
 			select {
-			case <-paused: // reply formed with a minute of elapsed life remaining
+			case result := <-paused:
+				reply := result.(map[string]any)
+				if !reply[expiry].(time.Time).Before(time.Now()) || reply[remaining] != time.Minute {
+					t.Fatalf("expected past projection and one minute remaining, got %v and %v", reply[expiry], reply[remaining])
+				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("peer did not form the pending reply")
 			}
@@ -321,5 +325,36 @@ func TestDeskRequestRetirementClock(t *testing.T) {
 	refresh()
 	if s.requestID != "" || s.can(clientapi.OpWindowClose) {
 		t.Fatal("kept the expired request on launch B")
+	}
+}
+
+func TestDeskShorterDeadlineAfterCodeHidden(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.mu.Lock()
+	f.replyWallOffset = -2 * time.Minute
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(1, "request pending or unknown")
+	if code := f.line(3); code != "" {
+		t.Fatalf("wall-expired comparison code still visible: %q", code)
+	}
+
+	// A subsequent status on the original launch corrects the remaining
+	// lifetime to zero. Mark that reply in the frame before changing rows.
+	f.mu.Lock()
+	f.lateExpiry, f.dialog = true, true
+	f.mu.Unlock()
+	f.sees(testRows-2, "Waiting on a dialog")
+	f.mu.Lock()
+	f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
+	f.pending, f.dialog = "", false
+	f.mu.Unlock()
+	waitFor(t, "replacement launch status", func() bool {
+		return !strings.Contains(f.line(testRows-2), "Waiting on a dialog")
+	})
+	footer := f.line(testRows)
+	if strings.Contains(footer, "c close window") || !strings.Contains(footer, "w request window") {
+		t.Fatalf("launch B after corrected deadline: %q", footer)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,7 @@ const (
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
 	pauseOp       string
-	paused        chan struct{}
+	paused        chan any
 	resume        chan struct{}
 	afterRequest  func()
 	viewPeerEOF   chan struct{}
@@ -122,7 +123,7 @@ func newControlFixture(t *testing.T) *controlFixture {
 	f.client = client
 	done := make(chan error, 1)
 	var terminal deskTerminal
-	f.advancePrompt = fakePromptClock(&terminal)
+	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 	go func() { done <- terminal.session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
 		close(f.signals)
@@ -187,12 +188,12 @@ func (f *controlFixture) dial() (net.Conn, error) {
 			if json.Unmarshal(line, &r) != nil {
 				return
 			}
-			result := f.result(r)
 			f.mu.Lock()
+			result := f.resultLocked(r)
 			var resume chan struct{}
 			if r.Op == f.pauseOp {
 				resume = f.resume
-				close(f.paused)
+				f.paused <- result
 				f.pauseOp = ""
 			}
 			f.mu.Unlock()
@@ -223,9 +224,7 @@ func (f *controlFixture) dial() (net.Conn, error) {
 // instead of answering.
 type dropConn struct{}
 
-func (f *controlFixture) result(r clientapi.Request) any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *controlFixture) resultLocked(r clientapi.Request) any {
 	f.requests = append(f.requests, r)
 	if r.Op == f.dropOp {
 		f.dropOp = ""
@@ -1082,11 +1081,17 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 }
 
 // Pause one reply after the peer has received its request.
-func (f *controlFixture) pauseReply(op string) (<-chan struct{}, func()) {
+func (f *controlFixture) pauseReply(op string) (<-chan any, func()) {
+	return f.pauseReplyWithWallOffset(op, 0)
+}
+
+func (f *controlFixture) pauseReplyWithWallOffset(op string, offset time.Duration) (<-chan any, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pauseOp, f.paused, f.resume = op, make(chan struct{}), make(chan struct{})
-	return f.paused, sync.OnceFunc(func() { close(f.resume) })
+	resume := make(chan struct{})
+	f.replyWallOffset = offset
+	f.pauseOp, f.paused, f.resume = op, make(chan any, 1), resume
+	return f.paused, sync.OnceFunc(func() { close(resume) })
 }
 
 func TestDeskPublishesBeforeReceipt(t *testing.T) {
@@ -1132,7 +1137,7 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
-	for _, at := range []string{"during reread", "during submit handoff", "queued at verified paint"} {
+	for _, at := range []string{"during reread", "during submit handoff", "queued at verified paint", "queued after resize"} {
 		t.Run(at, func(t *testing.T) { testDeskCancellationBeforeDelivery(t, at) })
 	}
 }
@@ -1151,7 +1156,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	f.master, f.screen = master, newSink(master)
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
-	f.advancePrompt = fakePromptClock(&terminal)
+	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 	terminal.keyboard(tty)
 	var holdRead atomic.Bool
 	readWaiting, readRelease := make(chan struct{}), make(chan struct{})
@@ -1211,6 +1216,15 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	case <-time.After(time.Second):
 		t.Fatal("missing pre-submit reread")
 	}
+	if at == "queued after resize" {
+		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: 40}); err != nil {
+			t.Fatal(err)
+		}
+		f.signals <- syscall.SIGWINCH
+		f.signals <- syscall.SIGWINCH // finish publishing the clipped prompt at the same elapsed time
+		waitFor(t, "clipped confirmation", func() bool { return strings.Contains(f.line(testRows), "Enlarge terminal") })
+	}
+	queuedCancel := at == "queued at verified paint" || at == "queued after resize"
 	if at != "during reread" {
 		handoff.Store(true)
 		resume()
@@ -1221,7 +1235,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		}
 	}
 	var held keyMsg
-	if at == "queued at verified paint" {
+	if queuedCancel {
 		holdRead.Store(true)
 		f.key("n")
 		select {
@@ -1237,10 +1251,16 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	resumePaint()
 	resume()
 	waitFor(t, "settled reread", func() bool {
-		return strings.Contains(f.line(testRows-2), "Action cancelled") || len(f.effects()) != 0
+		return strings.Contains(f.line(testRows-2), "Selection or permission changed") || len(f.effects()) != 0
 	})
 	f.checkOperations(before)
-	if at != "queued at verified paint" {
+	if at == "queued after resize" {
+		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
+			t.Fatal(err)
+		}
+		f.signals <- syscall.SIGWINCH
+	}
+	if !queuedCancel {
 		keys <- held
 	}
 	f.sees(testRows-2, "Action cancelled")
@@ -1339,6 +1359,15 @@ func TestDeskPromptAtWindowDeadline(t *testing.T) {
 	})
 }
 
+// Capture paints synchronously inside the synctest bubble. The size comes
+// from the terminal that supplies the input.
+type recordedScreen struct {
+	bytes.Buffer
+	tty *os.File
+}
+
+func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
+
 // The window expires between two worker reads. Drive the terminal's clock
 // repaint and send the first key from its ordinary footer through dispatch.
 func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
@@ -1352,13 +1381,12 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 		if !strings.Contains(w.painted(), "y confirm") {
 			t.Fatal("missing stop prompt")
 		}
-		out, err := os.CreateTemp(t.TempDir(), "screen")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
 		var terminal deskTerminal
 		_, input := openPty(t)
+		if err := unix.IoctlSetWinsize(int(input.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80}); err != nil {
+			t.Fatal(err)
+		}
+		out := &recordedScreen{tty: input}
 		terminal.keyboard(input)
 		keys := make(chan keyMsg)
 		updates := make(chan *deskScreen)
@@ -1368,17 +1396,21 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 		defer func() { sigs <- syscall.SIGTERM; <-done }()
 		updates <- w.screen
 		synctest.Wait()
-		promptGeneration := terminal.painted.Load()
+		installed := func() *confirmationGeneration {
+			terminal.mu.Lock()
+			defer terminal.mu.Unlock()
+			return terminal.prompt.generation
+		}
+		if installed() != w.screen.generation {
+			t.Fatal("terminal did not install the drawn stop prompt")
+		}
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if terminal.painted.Load() == promptGeneration {
+		if installed() != nil {
 			t.Fatal("ordinary footer kept the expired prompt generation")
 		}
-		page, err := os.ReadFile(out.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		footer := string(page[strings.LastIndex(string(page), "\x1b[24;1H"):])
+		page := out.String()
+		footer := page[strings.LastIndex(page, "\x1b[24;1H"):]
 		if !strings.Contains(styleSequence.ReplaceAllString(footer, ""), "L lock desk") {
 			t.Fatal("lock missing from painted footer")
 		}
@@ -1409,6 +1441,9 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 	for _, stale := range []string{"y", "n", "q"} {
 		t.Run(stale, func(t *testing.T) {
 			master, tty := openPty(t)
+			if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
+				t.Fatal(err)
+			}
 			restore, err := makeRaw(tty)
 			if err != nil {
 				t.Fatal(err)
@@ -1425,7 +1460,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 				return strings.Contains(string(p), "y confirm")
 			}}
 			var terminal deskTerminal
-			advance := fakePromptClock(&terminal)
+			advance := advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once

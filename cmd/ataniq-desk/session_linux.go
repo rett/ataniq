@@ -5,6 +5,7 @@ import (
 	"ataniq/internal/terminalconsole/leadctl/desk"
 	"ataniq/internal/viewwire"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -54,13 +55,22 @@ func makeRaw(f *os.File) (func(), error) {
 	return func() { unix.IoctlSetTermios(fd, unix.TCSETS, old) }, nil
 }
 
-// termSize is the terminal's size, or 24 by 80 when it reports none.
-func termSize(f interface{ Fd() uintptr }) (rows, cols int) {
+// Use layout defaults for missing dimensions. A confirmation needs both
+// dimensions from the terminal at paint and dispatch.
+func termSize(f interface{ Fd() uintptr }) (rows, cols int, known bool) {
 	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
-	if err != nil || ws.Row == 0 || ws.Col == 0 {
-		return 24, 80
+	if err != nil {
+		return 24, 80, false
 	}
-	return int(ws.Row), int(ws.Col)
+	rows, cols = int(ws.Row), int(ws.Col)
+	known = rows > 0 && cols > 0
+	if rows == 0 {
+		rows = 24
+	}
+	if cols == 0 {
+		cols = 80
+	}
+	return rows, cols, known
 }
 
 // keyMsg is one read of the keyboard, or the error that ended it.
@@ -71,17 +81,18 @@ type keyMsg struct {
 }
 
 type deskTerminal struct {
-	painted    atomic.Uint64
-	mu         sync.Mutex // serialize reads of the tty and parser with a paint's input flush
-	input      *os.File
-	fd         int32
-	queued     func() (int, error)
-	now        func() time.Time
-	parser     *ansi.Parser
-	pasting    bool
-	mouseBytes int
-	prompt     inputPrompt
-	armedAt    time.Time
+	painted     atomic.Uint64
+	mu          sync.Mutex // serialize reads of the tty and parser with a paint's input flush
+	input       *os.File
+	fd          int32
+	queued      func() (int, error)
+	now         func() time.Time
+	parser      *ansi.Parser
+	pasting     bool
+	mouseBytes  int
+	prompt      inputPrompt
+	dwellUntil  time.Time // nonzero until the arming flush completes
+	cancellable bool      // stays true across refits after the initial dwell
 }
 
 type inputPrompt struct {
@@ -141,17 +152,26 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return t.promptKey(buf[:n], readAt)
+	key, err := t.promptKey(buf[:n])
+	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
+		// The reader got the lock before the dwell timer. This read and
+		// everything still queued precede arming for confirmation.
+		if err := t.finishDwell(); err != nil {
+			return nil, err
+		}
+	}
+	return key, err
 }
 
 // Register a cancellation against the prompt that owned the bytes. Channel
 // delivery may wait until after the worker has finished its reread.
-func (t *deskTerminal) promptKey(buf []byte, readAt time.Time) ([]byte, error) {
+func (t *deskTerminal) promptKey(buf []byte) ([]byte, error) {
 	key := t.decode(buf)
-	if t.prompt.generation != nil && readAt.Before(t.armedAt) {
-		return nil, unix.EAGAIN // poll again without delivering even a cancellation
+	yes := len(key) == 1 && key[0] == 'y'
+	if !t.dwellUntil.IsZero() && (!t.cancellable || yes) {
+		return nil, unix.EAGAIN
 	}
-	if len(buf) > 0 && t.prompt.generation != nil && !(len(key) == 1 && key[0] == 'y' && t.prompt.fits) {
+	if len(buf) > 0 && t.prompt.generation != nil && !(yes && t.prompt.fits) {
 		t.prompt.generation.cancelled.Store(true)
 		if !isQuit(key) {
 			return nil, nil // a cancelling key cannot also open another action
@@ -160,14 +180,14 @@ func (t *deskTerminal) promptKey(buf []byte, readAt time.Time) ([]byte, error) {
 	return key, nil
 }
 
+var errInputBusy = errors.New("terminal input queue still busy")
+
 // A tty write can exceed the first readable count. Drain through the old
 // prompt and parser until two consecutive checks find the input queue empty.
 // Only this terminal reads the raw tty, and readKey holds the same lock.
-func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+func (t *deskTerminal) drainInput() error {
 	var buf [256]byte
-	for empty := 0; empty < 2; {
+	for empty, batches := 0, 0; empty < 2; {
 		queued, err := t.queued()
 		if err != nil {
 			return err
@@ -176,19 +196,66 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 			empty++
 			continue
 		}
-		empty = 0
-		for queued > 0 {
-			readAt := t.now()
-			n, err := t.input.Read(buf[:min(queued, len(buf))])
-			if err != nil {
-				return err
+		if batches == 64 {
+			// Leave the observed bytes readable for any poll waiting on mu.
+			// Submission cannot use a prompt whose flush did not finish.
+			if t.prompt.generation != nil {
+				t.prompt.generation.cancelled.Store(true)
 			}
-			t.promptKey(buf[:n], readAt)
-			queued -= n
+			t.dwellUntil = time.Time{}
+			return errInputBusy
 		}
+		empty = 0
+		n, err := t.input.Read(buf[:min(queued, len(buf))])
+		if err != nil {
+			return err
+		}
+		t.promptKey(buf[:n])
+		batches++
 	}
-	if prompt.generation != nil && prompt != t.prompt {
-		t.armedAt = t.now().Add(promptDwell)
+	return nil
+}
+
+// With mu held, retire any poll that might have observed a drained key.
+func (t *deskTerminal) finishDwell() error {
+	if err := t.drainInput(); err == errInputBusy {
+		return nil // the flush dismissed the prompt
+	} else if err != nil {
+		return err
+	}
+	t.dwellUntil = time.Time{}
+	t.cancellable = true
+	t.painted.Add(1)
+	return nil
+}
+
+// Arm an idle prompt at its deadline even when no key wakes the reader.
+func (t *deskTerminal) checkDwell() (time.Duration, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.dwellUntil.IsZero() {
+		return 0, nil
+	}
+	if remaining := t.dwellUntil.Sub(t.now()); remaining > 0 {
+		return remaining, nil
+	}
+	return 0, t.finishDwell()
+}
+
+func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.drainInput(); err != nil {
+		return err
+	}
+	newGeneration := prompt.generation != t.prompt.generation
+	if newGeneration {
+		t.cancellable = false
+	}
+	if prompt.generation == nil {
+		t.dwellUntil = time.Time{}
+	} else if newGeneration || (prompt.fits && !t.prompt.fits) {
+		t.dwellUntil = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt
 	t.painted.Add(1)
@@ -422,9 +489,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		rows, cols := termSize(out)
+		rows, cols, known := termSize(out)
 		now := time.Now()
-		if s.promptLive() && (!deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
+		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
 			// This frame cannot show the prompt. Dismiss it at paint time.
 			s.generation.cancelled.Store(true)
 		}
@@ -436,15 +503,32 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			return nil
 		}
 		if painted != s || paintedPrompt != prompt {
-			if err := t.publishPaint(prompt); err != nil {
+			switch err := t.publishPaint(prompt); err {
+			case nil:
+				if painted != s && s.submitting != nil {
+					close(s.submitting)
+				}
+				painted, paintedPrompt = s, prompt
+			case errInputBusy:
+				if s.generation != nil {
+					s.generation.cancelled.Store(true)
+				}
+				painted = nil // retry the flush before dispatching or acknowledging
+			default:
 				return err
 			}
-			if painted != s && s.submitting != nil {
-				close(s.submitting)
-			}
-			painted, paintedPrompt = s, prompt
+		}
+		var dwell <-chan time.Time
+		if remaining, err := t.checkDwell(); err != nil {
+			return err
+		} else if remaining > 0 {
+			dwell = time.After(remaining)
 		}
 		select {
+		case <-dwell:
+			if _, err := t.checkDwell(); err != nil {
+				return err
+			}
 		case sig := <-sigs:
 			if sig != syscall.SIGWINCH {
 				return nil
@@ -453,7 +537,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
-			if k.generation != t.painted.Load() {
+			if painted == nil || k.generation != t.painted.Load() {
 				continue
 			}
 			if isQuit(k.data) {
@@ -463,8 +547,8 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if len(k.data) == 1 {
 				key = k.data[0]
 			}
-			rows, cols = termSize(out)
-			if key == 'y' && (!prompt.fits || !s.fits(rows, cols)) {
+			rows, cols, known = termSize(out)
+			if key == 'y' && (!known || !prompt.fits || !s.fits(rows, cols)) {
 				key = 0
 			}
 			if s.promptLive() && key != 'y' {
