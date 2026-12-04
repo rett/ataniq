@@ -1421,7 +1421,7 @@ type recordedScreen struct {
 func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
 
 func TestDeskResizeAtVerifiedPaint(t *testing.T) {
-	for _, event := range []string{"size before paint", "size during write", "notice during flush", "size across flush read"} {
+	for _, event := range []string{"size before paint", "size during write", "unknown size after write", "notice during flush", "size across flush read"} {
 		t.Run(event, func(t *testing.T) { testDeskResizeAtVerifiedPaint(t, event) })
 	}
 }
@@ -1473,6 +1473,18 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			resizeDeskPTY(t, tty, rows, testCols+1)
 		case "size during write":
 			hold = true
+		case "unknown size after write":
+			size := terminal.size
+			calls := 0
+			terminal.size = func(fd uintptr) (int, int, bool) {
+				calls++
+				rows, cols, known := size(fd)
+				if calls == 2 {
+					terminal.size = size
+					return rows, cols, false
+				}
+				return rows, cols, known
+			}
 		case "notice during flush":
 			queued := terminal.queued
 			terminal.queued = func() (int, error) {
