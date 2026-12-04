@@ -137,8 +137,15 @@ func TestPendingExpiryInReplies(t *testing.T) {
 		if want := deadline.Add(time.Hour); !ref.Expires.Equal(want) {
 			t.Errorf("request expiry = %v, want %v", ref.Expires, want)
 		}
+		remaining := deadline.Sub(f.x.cfg.Clock.Now())
+		if ref.Remaining != remaining || remaining <= 0 {
+			t.Errorf("request remaining = %v, want %v", ref.Remaining, remaining)
+		}
 		stepWall(f.x, -time.Hour)
 		s, _ := f.status()
+		if s.PendingRemaining == nil || *s.PendingRemaining != remaining {
+			t.Errorf("status remaining = %v, want %v", s.PendingRemaining, remaining)
+		}
 		if want := deadline.Add(-time.Hour); s.PendingExpiresAt == nil || !s.PendingExpiresAt.Equal(want) {
 			t.Errorf("pending window expiry = %v, want %v", s.PendingExpiresAt, want)
 		}

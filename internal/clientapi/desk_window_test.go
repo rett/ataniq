@@ -69,6 +69,15 @@ func TestDeskRejectsMalformedCard(t *testing.T) {
 	}
 }
 
+func TestDeskWindowRequestDuration(t *testing.T) {
+	const fields = `"request_id":"11111111111111111111111111111111","short_code":"K7Q-4MZ","expires_at":"2026-11-01T12:00:00Z"`
+	for _, field := range []string{"", `,"remaining_ns":-1`, `,"remaining_ns":null`, `,"remaining_ns":1.5`, `,"remaining_ns":9223372036854775808`} {
+		if _, err := DecodeDeskCard(OpWindowRequest, []byte("{"+fields+field+"}")); err == nil {
+			t.Errorf("accepted window.request duration field %q", field)
+		}
+	}
+}
+
 func TestDeskWindowGrantEvidence(t *testing.T) {
 	const launch = "launch/1/0123456789abcdef0123456789abcdef"
 	const other = "launch/2/0123456789abcdef0123456789abcdef"
@@ -91,6 +100,10 @@ func TestDeskWindowGrantEvidence(t *testing.T) {
 		{"separate pending and approved", grant, map[string]any{"pending_id": pending, "short_code": "R2D-9XK", "pending_expires_at": expires}, true},
 		{"window awaits rebind", closed, map[string]any{"window_launch": other}, true},
 		{"closed legacy", closed, nil, true},
+		{"duration without pending request", closed, map[string]any{"pending_remaining_ns": 1}, false},
+		{"missing window duration", closed, map[string]any{"pending_id": opening, "pending_expires_at": expires}, false},
+		{"negative window duration", closed, map[string]any{"pending_id": opening, "pending_expires_at": expires, "pending_remaining_ns": -1}, false},
+		{"elapsed window duration", closed, map[string]any{"pending_id": opening, "pending_expires_at": expires, "pending_remaining_ns": 0}, true},
 		{"legacy epoch lacks launch", open, map[string]any{"window_launch": nil}, false},
 		{"grant lacks launch", grant, map[string]any{"window_launch": nil}, false},
 		{"grant lacks window expiry", grant, map[string]any{"expires_at": nil}, false},

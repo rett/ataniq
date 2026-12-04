@@ -83,8 +83,9 @@ type controlFixture struct {
 	badStatus bool
 	// lateExpiry makes window.status report the pending card as already
 	// expired, as when the daemon has not yet swept it.
-	lateExpiry     bool
-	windowLifetime time.Duration
+	lateExpiry      bool
+	replyWallOffset time.Duration // simulated wall offset when the peer forms a pending reply
+	windowLifetime  time.Duration
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
 	// Extra leads have independent offers and status. By default a row
@@ -336,9 +337,16 @@ func (f *controlFixture) result(r clientapi.Request) any {
 			if strings.HasPrefix(f.pending, "cc-") {
 				code = "R2D-9XK"
 			}
-			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
+			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(f.replyWallOffset+time.Minute)
 			if f.lateExpiry {
 				status["pending_expires_at"] = time.Now().UTC().Add(-time.Second)
+			}
+			if pending == windowID {
+				remaining := time.Minute
+				if f.lateExpiry {
+					remaining = 0
+				}
+				status["pending_remaining_ns"] = remaining
 			}
 		}
 		return status
@@ -358,7 +366,7 @@ func (f *controlFixture) result(r clientapi.Request) any {
 			f.afterRequest()
 		}
 		f.pending = windowID
-		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
+		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(f.replyWallOffset + time.Minute), "remaining_ns": time.Minute}
 	case "lead.start-request":
 		f.pending = f.nextStartID
 		return map[string]any{"card_id": f.pending, "short_code": "R2D-9XK", "expires_at": time.Now().UTC().Add(time.Minute)}

@@ -17,21 +17,22 @@ const (
 // can never default to zero. Neither directory labels nor terminal output
 // supply any of these fields.
 type DeskWindowStatus struct {
-	Version          int        `json:"v"`
-	Target           string     `json:"target"`
-	Launch           string     `json:"launch"`
-	Epoch            uint64     `json:"window_epoch"`
-	WindowLaunch     *string    `json:"window_launch,omitempty"`
-	OpenedRequest    string     `json:"window_request_id"`
-	PendingID        string     `json:"pending_id"`
-	ApprovedCardID   string     `json:"approved_card_id,omitempty"`
-	GrantExpiresAt   *time.Time `json:"grant_expires_at,omitempty"`
-	ShortCode        string     `json:"short_code,omitempty"`
-	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
-	PendingExpiresAt *time.Time `json:"pending_expires_at,omitempty"`
-	Locked           bool       `json:"locked,omitempty"`
-	Coordinators     *int       `json:"coordinator_count,omitempty"`
-	DialogWaiting    *bool      `json:"dialog_waiting,omitempty"`
+	Version          int            `json:"v"`
+	Target           string         `json:"target"`
+	Launch           string         `json:"launch"`
+	Epoch            uint64         `json:"window_epoch"`
+	WindowLaunch     *string        `json:"window_launch,omitempty"`
+	OpenedRequest    string         `json:"window_request_id"`
+	PendingID        string         `json:"pending_id"`
+	ApprovedCardID   string         `json:"approved_card_id,omitempty"`
+	GrantExpiresAt   *time.Time     `json:"grant_expires_at,omitempty"`
+	ShortCode        string         `json:"short_code,omitempty"`
+	ExpiresAt        *time.Time     `json:"expires_at,omitempty"`
+	PendingExpiresAt *time.Time     `json:"pending_expires_at,omitempty"`
+	PendingRemaining *time.Duration `json:"pending_remaining_ns,omitempty"`
+	Locked           bool           `json:"locked,omitempty"`
+	Coordinators     *int           `json:"coordinator_count,omitempty"`
+	DialogWaiting    *bool          `json:"dialog_waiting,omitempty"`
 }
 
 // DecodeDeskWindowStatus requires the identity the caller actually selected.
@@ -42,7 +43,7 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 		return DeskWindowStatus{}, ErrBadResponse
 	}
 	names := []string{"v", "target", "launch", "window_epoch", "window_request_id", "pending_id"}
-	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "locked", "window_launch", "approved_card_id", "grant_expires_at"} {
+	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "pending_remaining_ns", "locked", "window_launch", "approved_card_id", "grant_expires_at"} {
 		if _, ok := fields[name]; ok {
 			names = append(names, name)
 		}
@@ -58,6 +59,8 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 		(s.PendingID != "" && !controlHex(strings.TrimPrefix(s.PendingID, "cc-"), 32, 32)) ||
 		(s.ShortCode != "" && (s.PendingID == "" || !validDeskCode(s.ShortCode))) ||
 		(s.PendingExpiresAt != nil && (s.PendingID == "" || s.PendingExpiresAt.IsZero())) ||
+		(s.PendingRemaining != nil) != (s.PendingExpiresAt != nil && !strings.HasPrefix(s.PendingID, "cc-")) ||
+		(s.PendingRemaining != nil && *s.PendingRemaining < 0) ||
 		(s.Locked && (s.Epoch != 0 || s.PendingID != "")) || (s.Coordinators != nil && *s.Coordinators < 0) {
 		return DeskWindowStatus{}, ErrBadResponse
 	}
@@ -78,8 +81,9 @@ func validDeskCode(s string) bool {
 
 // DeskCard is the comparison code for one request on this connection.
 type DeskCard struct {
-	ID, Code string
-	Expires  time.Time
+	ID, Code  string
+	Expires   time.Time
+	Remaining time.Duration // window.request only, measured by the daemon at reply time
 }
 
 func DecodeDeskCard(op string, raw json.RawMessage) (DeskCard, error) {
@@ -89,7 +93,11 @@ func DecodeDeskCard(op string, raw json.RawMessage) (DeskCard, error) {
 	} else if op != OpWindowRequest {
 		return DeskCard{}, ErrBadResponse
 	}
-	fields, ok := strictObject(raw, name, "short_code", "expires_at")
+	names := []string{name, "short_code", "expires_at"}
+	if op == OpWindowRequest {
+		names = append(names, "remaining_ns")
+	}
+	fields, ok := strictObject(raw, names...)
 	id, _ := strictString(fields[name])
 	code, _ := strictString(fields["short_code"])
 	idOK := controlHex(id, 32, 32)
@@ -101,7 +109,11 @@ func DecodeDeskCard(op string, raw json.RawMessage) (DeskCard, error) {
 		json.Unmarshal(fields["expires_at"], &expires) != nil || expires.IsZero() {
 		return DeskCard{}, ErrBadResponse
 	}
-	return DeskCard{id, code, expires}, nil
+	card := DeskCard{ID: id, Code: code, Expires: expires}
+	if op == OpWindowRequest && (json.Unmarshal(fields["remaining_ns"], &card.Remaining) != nil || card.Remaining < 0) {
+		return DeskCard{}, ErrBadResponse
+	}
+	return card, nil
 }
 
 func unknownDeskOutcome(localID string, err error) error {

@@ -103,7 +103,8 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 		RequestID deskcontrol.RequestID `json:"request_id"`
 		Code      string                `json:"short_code"`
 		Expires   time.Time             `json:"expires_at"`
-	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, wallNow)}, nil
+		Remaining time.Duration         `json:"remaining_ns"`
+	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, wallNow), max(0, card.ExpiresAt.Sub(now))}, nil
 }
 
 func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.ConnID, target, launch string) (any, *clientapi.ErrorBody) {
@@ -142,7 +143,9 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 	}
 	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: rowLaunch(row)}
 	var pending CardRef
-	if req := st.Pending; req != nil && req.Conn == conn && slices.Contains(req.Targets, ref) {
+	req := st.Pending
+	windowPending := req != nil && req.Conn == conn && slices.Contains(req.Targets, ref)
+	if windowPending {
 		pending = CardRef{ID: string(req.ID), Code: req.Code, ExpiresAt: req.ExpiresAt}
 	} else if cards := h.m.cards.Load(); cards != nil && s.Epoch != 0 {
 		var deciding bool
@@ -159,6 +162,10 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 	if pending.ID != "" {
 		expires := pendingExpiry(pending.ExpiresAt, now, wallNow)
 		s.PendingID, s.ShortCode, s.PendingExpiresAt = pending.ID, pending.Code, &expires
+		if windowPending {
+			remaining := max(0, pending.ExpiresAt.Sub(now))
+			s.PendingRemaining = &remaining
+		}
 	}
 	if h.starts != nil && s.Epoch != 0 {
 		if id, a := h.starts.latestApproval(p, conn, s.Epoch, ref); id != "" {

@@ -213,6 +213,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if sel.Target != "" && s.offered(clientapi.OpWindowStatus) {
 		var raw json.RawMessage
 		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
+		received := time.Now()
 		var refusal *clientapi.Error
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == clientapi.CodeForbidden:
@@ -226,7 +227,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		case err != nil:
 			return err
 		default:
-			if err := s.readStatus(raw, sel, old); err != nil {
+			if err := s.readStatus(raw, sel, old, received); err != nil {
 				return err
 			}
 		}
@@ -260,7 +261,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 
 // readStatus takes a window.status answer for sel, and retires or refreshes
 // what the desk holds by it.
-func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) error {
+func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection, received time.Time) error {
 	st, err := clientapi.DecodeDeskWindowStatus(raw, sel.Target, sel.Launch)
 	if err != nil {
 		return err
@@ -295,9 +296,8 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	}
 	if s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
-		if s.card.ID == s.requestID {
-			now := time.Now()
-			deadline := now.Add(s.card.Expires.Sub(now))
+		if s.card.ID == s.requestID && st.PendingRemaining != nil {
+			deadline := received.Add(*st.PendingRemaining)
 			if deadline.Before(s.requestExpires) {
 				s.requestExpires = deadline
 			}
@@ -339,19 +339,20 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	if err := c.Call(ctx, sel.Target, op, params, &raw); err != nil {
 		return err
 	}
+	received := time.Now()
 	card, err := clientapi.DecodeDeskCard(op, raw)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	if !now.Before(card.Expires) {
+	if (op == clientapi.OpWindowRequest && card.Remaining == 0) || (op == clientapi.OpStartRequest && !received.Before(card.Expires)) {
 		return errors.New("seat card expired")
 	}
 	s.card = card
 	if op == clientapi.OpWindowRequest {
 		s.opened = false
-		// Anchor the wire's remaining lifetime to our monotonic clock.
-		s.requestID, s.requestExpires = card.ID, now.Add(card.Expires.Sub(now))
+		// The projection controls code display. Only elapsed time retires a
+		// request on a replacement launch, even if the wall stepped in transit.
+		s.requestID, s.requestExpires = card.ID, received.Add(card.Remaining)
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch
