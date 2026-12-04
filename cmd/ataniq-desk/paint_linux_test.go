@@ -20,6 +20,18 @@ func fakePromptClock(terminal *deskTerminal) func(time.Duration) {
 	return func(d time.Duration) { elapsed.Add(int64(d)) }
 }
 
+// Advance to the timer event and wait for its locked arming transition.
+func advanceAndArm(t *testing.T, terminal *deskTerminal, advance func(time.Duration)) func(time.Duration) {
+	t.Helper()
+	return func(d time.Duration) {
+		t.Helper()
+		advance(d)
+		if _, err := terminal.checkDwell(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func lockScreen() *deskScreen {
 	s := new(deskScreen)
 	s.caps = clientapi.TargetCapabilities{"directory": {clientapi.OpDirectoryList, clientapi.OpDeskLock}}
@@ -70,7 +82,16 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 			t.Fatalf("input %q at 599ms: key %q, error %v, prompt live %v", input, key, err, prompt.promptLive())
 		}
 	}
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "queued dwell input", func() bool { n, _ := queued(); return n == 1 })
 	advance(time.Millisecond)
+	sigs <- syscall.SIGWINCH
+	sigs <- syscall.SIGWINCH // the loop has processed the deadline with the reader idle
+	if n, err := queued(); err != nil || n != 0 || !prompt.promptLive() {
+		t.Fatalf("arming flush: %d bytes remain, %v, prompt live %v", n, err, prompt.promptLive())
+	}
 	if key, _ := read("y"); key != nil || prompt.promptLive() {
 		t.Fatal("paste spanning the dwell acted as a confirmation or failed to cancel")
 	}
@@ -79,7 +100,7 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 	if _, err := read("\x1b[201~"); err != unix.EAGAIN {
 		t.Fatal("paste terminator acted during dwell")
 	}
-	advance(600 * time.Millisecond)
+	advanceAndArm(t, &terminal, advance)(600 * time.Millisecond)
 	if key, err := read("y"); string(key) != "y" || err != nil {
 		t.Fatalf("fresh confirmation = %q, %v", key, err)
 	}
@@ -257,10 +278,88 @@ func TestDeskPaintDrainsPastSnapshot(t *testing.T) {
 	if err != nil || n != 0 || len(checks) < 4 || checks[len(checks)-2] != 0 || checks[len(checks)-1] != 0 {
 		t.Fatalf("4096 bytes accepted, queue checks %v, residual %d (%v)", checks, n, err)
 	}
-	advance(promptDwell)
+	advanceAndArm(t, &terminal, advance)(promptDwell)
 	write("y")
 	key, err := terminal.readKey(terminal.painted.Load(), make([]byte, 256))
 	if err != nil || string(key) != "y" {
 		t.Fatalf("fresh confirmation = %q, %v", key, err)
+	}
+}
+
+// The tty can become readable before the reader gets the paint lock.
+func TestDeskDwellQueuedBeforeReader(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	var terminal deskTerminal
+	advance := fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	prompt := inputPrompt{new(confirmationGeneration), true}
+	if err := terminal.publishPaint(prompt); err != nil {
+		t.Fatal(err)
+	}
+	advance(599 * time.Millisecond)
+	terminal.mu.Lock()
+	if _, err := master.WriteString("y"); err != nil {
+		terminal.mu.Unlock()
+		t.Fatal(err)
+	}
+	fds := []unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}
+	n, err := unix.Poll(fds, 1000)
+	advance(2 * time.Millisecond)
+	terminal.mu.Unlock()
+	if n != 1 || err != nil {
+		t.Fatalf("early key not readable: %d, %v", n, err)
+	}
+	buf := make([]byte, 256)
+	key, err := terminal.readKey(terminal.painted.Load(), buf)
+	if key != nil || err != unix.EAGAIN || prompt.generation.cancelled.Load() {
+		t.Fatalf("key queued at 599ms, read at 601ms: %q, %v", key, err)
+	}
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatal(err)
+	}
+	key, err = terminal.readKey(terminal.painted.Load(), buf)
+	if string(key) != "y" || err != nil {
+		t.Fatalf("fresh key: %q, %v", key, err)
+	}
+}
+
+func TestDeskKeyClockSamplePrecedesRead(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	var terminal deskTerminal
+	fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	if err := terminal.publishPaint(inputPrompt{new(confirmationGeneration), true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "queued y", func() bool { n, _ := terminal.queued(); return n == 1 })
+	// Model descheduling across Read: the clock crosses the boundary as
+	// soon as the kernel has handed the single byte to the reader.
+	var samples int
+	start := terminal.now()
+	terminal.now = func() time.Time {
+		samples++
+		n, err := terminal.queued()
+		if err != nil || n != 1 {
+			t.Errorf("key clock sampled with %d bytes still readable: %v", n, err)
+			return start.Add(601 * time.Millisecond)
+		}
+		return start.Add(599 * time.Millisecond)
+	}
+	key, err := terminal.readKey(terminal.painted.Load(), make([]byte, 256))
+	if samples != 1 || key != nil || err != unix.EAGAIN {
+		t.Fatalf("clock samples %d, boundary key %q, %v", samples, key, err)
 	}
 }

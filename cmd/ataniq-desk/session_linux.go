@@ -81,7 +81,7 @@ type deskTerminal struct {
 	pasting    bool
 	mouseBytes int
 	prompt     inputPrompt
-	armedAt    time.Time
+	dwellUntil time.Time // nonzero until the arming flush completes
 }
 
 type inputPrompt struct {
@@ -141,14 +141,22 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return t.promptKey(buf[:n], readAt)
+	key, err := t.promptKey(buf[:n])
+	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
+		// The reader got the lock before the dwell timer. This read and
+		// everything still queued belong to the unarmed prompt.
+		if err := t.finishDwell(); err != nil {
+			return nil, err
+		}
+	}
+	return key, err
 }
 
 // Register a cancellation against the prompt that owned the bytes. Channel
 // delivery may wait until after the worker has finished its reread.
-func (t *deskTerminal) promptKey(buf []byte, readAt time.Time) ([]byte, error) {
+func (t *deskTerminal) promptKey(buf []byte) ([]byte, error) {
 	key := t.decode(buf)
-	if t.prompt.generation != nil && readAt.Before(t.armedAt) {
+	if !t.dwellUntil.IsZero() {
 		return nil, unix.EAGAIN // poll again without delivering even a cancellation
 	}
 	if len(buf) > 0 && t.prompt.generation != nil && !(len(key) == 1 && key[0] == 'y' && t.prompt.fits) {
@@ -163,9 +171,7 @@ func (t *deskTerminal) promptKey(buf []byte, readAt time.Time) ([]byte, error) {
 // A tty write can exceed the first readable count. Drain through the old
 // prompt and parser until two consecutive checks find the input queue empty.
 // Only this terminal reads the raw tty, and readKey holds the same lock.
-func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+func (t *deskTerminal) drainInput() error {
 	var buf [256]byte
 	for empty := 0; empty < 2; {
 		queued, err := t.queued()
@@ -178,17 +184,50 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 		}
 		empty = 0
 		for queued > 0 {
-			readAt := t.now()
 			n, err := t.input.Read(buf[:min(queued, len(buf))])
 			if err != nil {
 				return err
 			}
-			t.promptKey(buf[:n], readAt)
+			t.promptKey(buf[:n])
 			queued -= n
 		}
 	}
-	if prompt.generation != nil && prompt != t.prompt {
-		t.armedAt = t.now().Add(promptDwell)
+	return nil
+}
+
+// With mu held, retire any poll that might have observed a drained key.
+func (t *deskTerminal) finishDwell() error {
+	if err := t.drainInput(); err != nil {
+		return err
+	}
+	t.dwellUntil = time.Time{}
+	t.painted.Add(1)
+	return nil
+}
+
+// Arm an idle prompt at its deadline even when no key wakes the reader.
+func (t *deskTerminal) checkDwell() (time.Duration, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.dwellUntil.IsZero() {
+		return 0, nil
+	}
+	if remaining := t.dwellUntil.Sub(t.now()); remaining > 0 {
+		return remaining, nil
+	}
+	return 0, t.finishDwell()
+}
+
+func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.drainInput(); err != nil {
+		return err
+	}
+	if prompt.generation == nil {
+		t.dwellUntil = time.Time{}
+	} else if prompt != t.prompt {
+		t.dwellUntil = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt
 	t.painted.Add(1)
@@ -444,7 +483,17 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			}
 			painted, paintedPrompt = s, prompt
 		}
+		var dwell <-chan time.Time
+		if remaining, err := t.checkDwell(); err != nil {
+			return err
+		} else if remaining > 0 {
+			dwell = time.After(remaining)
+		}
 		select {
+		case <-dwell:
+			if _, err := t.checkDwell(); err != nil {
+				return err
+			}
 		case sig := <-sigs:
 			if sig != syscall.SIGWINCH {
 				return nil

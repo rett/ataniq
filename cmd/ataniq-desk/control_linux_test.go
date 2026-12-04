@@ -122,7 +122,7 @@ func newControlFixture(t *testing.T) *controlFixture {
 	f.client = client
 	done := make(chan error, 1)
 	var terminal deskTerminal
-	f.advancePrompt = fakePromptClock(&terminal)
+	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 	go func() { done <- terminal.session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
 		close(f.signals)
@@ -1151,7 +1151,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	f.master, f.screen = master, newSink(master)
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
-	f.advancePrompt = fakePromptClock(&terminal)
+	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 	terminal.keyboard(tty)
 	var holdRead atomic.Bool
 	readWaiting, readRelease := make(chan struct{}), make(chan struct{})
@@ -1425,7 +1425,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 				return strings.Contains(string(p), "y confirm")
 			}}
 			var terminal deskTerminal
-			advance := fakePromptClock(&terminal)
+			advance := advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once

@@ -208,7 +208,7 @@ underscores or hyphens). A confirmation must fit completely and its operation mu
 Wait at least 600 ms after the prompt appears before typing. The broker starts
 that interval on its monotonic clock after it finishes writing the prompt and
 flushing input. During the interval it silently drops keys, including `y` and
-quit. Afterward, `y` confirms and any other key cancels, even during a
+quit. Before arming the prompt it also discards input still queued at the terminal. Afterward, `y` confirms and any other key cancels, even during a
 directory read. Over SSH the broker cannot observe when the client draws a frame.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command. Once the refreshed footer shows only `q quit`, the desk
