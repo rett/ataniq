@@ -211,7 +211,7 @@ flushing input. During the interval it silently drops keys, including `y` and
 quit. Before arming the prompt it also discards input still queued at the terminal. Afterward, `y` confirms and any other key cancels, even during a
 directory read. Over SSH the broker cannot observe when the client draws a frame.
 After `y`, a cancellation read while the desk rechecks permission still
-cancels the command. Once the refreshed footer shows only `q quit`, the desk
+cancels the command, including after a resize clips the prompt. Once the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.
 When permission expires or the terminal shrinks below eight rows or 24 columns,
 the next paint dismisses the prompt. The first key

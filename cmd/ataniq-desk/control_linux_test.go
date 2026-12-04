@@ -1132,7 +1132,7 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
-	for _, at := range []string{"during reread", "during submit handoff", "queued at verified paint"} {
+	for _, at := range []string{"during reread", "during submit handoff", "queued at verified paint", "queued after resize"} {
 		t.Run(at, func(t *testing.T) { testDeskCancellationBeforeDelivery(t, at) })
 	}
 }
@@ -1211,6 +1211,15 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	case <-time.After(time.Second):
 		t.Fatal("missing pre-submit reread")
 	}
+	if at == "queued after resize" {
+		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: 40}); err != nil {
+			t.Fatal(err)
+		}
+		f.signals <- syscall.SIGWINCH
+		f.signals <- syscall.SIGWINCH // finish publishing the clipped prompt at the same elapsed time
+		waitFor(t, "clipped confirmation", func() bool { return strings.Contains(f.line(testRows), "Enlarge terminal") })
+	}
+	queuedCancel := at == "queued at verified paint" || at == "queued after resize"
 	if at != "during reread" {
 		handoff.Store(true)
 		resume()
@@ -1221,7 +1230,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		}
 	}
 	var held keyMsg
-	if at == "queued at verified paint" {
+	if queuedCancel {
 		holdRead.Store(true)
 		f.key("n")
 		select {
@@ -1237,10 +1246,16 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	resumePaint()
 	resume()
 	waitFor(t, "settled reread", func() bool {
-		return strings.Contains(f.line(testRows-2), "Action cancelled") || len(f.effects()) != 0
+		return strings.Contains(f.line(testRows-2), "Selection or permission changed") || len(f.effects()) != 0
 	})
 	f.checkOperations(before)
-	if at != "queued at verified paint" {
+	if at == "queued after resize" {
+		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
+			t.Fatal(err)
+		}
+		f.signals <- syscall.SIGWINCH
+	}
+	if !queuedCancel {
 		keys <- held
 	}
 	f.sees(testRows-2, "Action cancelled")

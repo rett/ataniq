@@ -226,7 +226,7 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	}
 	if prompt.generation == nil {
 		t.dwellUntil = time.Time{}
-	} else if prompt != t.prompt {
+	} else if prompt.generation != t.prompt.generation {
 		t.dwellUntil = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt

@@ -1,0 +1,1 @@
+- A cancellation after `y` still stops submission when a resize clips the confirmation during the permission check.
