@@ -275,7 +275,7 @@ step() { printf 'step %s (%s): %s\n' "$1" "$2" "$3"; }
 cmd() { printf '    $ %s\n' "$1"; }
 
 steps() {
-  step account 'root, lead' 'On the scratch machine, create the seat group and account once. Log each root step.'
+  step account 'root, lead' 'On the scratch machine, create the seat group and account once. Log each root step except pairing.'
   cmd "groupadd --system $K_SEAT_USER"
   cmd "useradd --system --gid $K_SEAT_USER --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin $K_SEAT_USER"
   step folders 'root, lead' 'Make the configuration and state folders and an empty root-owned decision guard. A decisions.inhibit entry pauses decisions.'
@@ -306,7 +306,7 @@ steps() {
   cmd "journalctl -b -u $K_SEAT_UNIT -u $L_DAEMON_UNIT"
   cmd "curl --fail --unix-socket $K_SOCKET 'http://127.0.0.1/healthz'"
   step front-check owner "Open 'https://NAME' on the phone. From another host outside the proxy, confirm that the scratch machine's port $FRONT does not answer."
-  step pair 'root, owner-or-lead as the owner rules' "root: the lead runs admin pair; the owner makes the passkey on the phone. Compare all eight words in order. The yes is typed once exactly one credential is shown and it is the one the owner's phone just made."
+  step pair 'root, lead' "Use an unrecorded terminal. The lead runs admin pair as root. The owner scans the QR and makes the passkey on the phone. Compare all eight words in order. Type yes only when the single credential shown is the one the owner's phone just made. Log only the outcome. Keep the code and QR out of every log."
   cmd "$L_LIB/$L_DAEMON_EXE admin pair --config $L_MANAGED"
 }
 

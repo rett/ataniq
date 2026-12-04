@@ -56,8 +56,8 @@ lead; its section is [The agent kit](#the-agent-kit).
   `deploy-root.sh` only with `--self-test`.
 - The lead types the configuration kit's `root, lead` steps (the next kit
   below) in the root shell the owner gives it on the scratch machine (step 3
-  below), on that machine only, each logged; the helper's sudo rule is for the
-  deploy alone.
+  below), on that machine only. The lead logs each step and records only the
+  outcome of pairing. The helper's sudo rule is for the deploy alone.
 - The owner does the one-time setup below, installs and renews the dev
   waiver, and takes no step per deploy.
 
@@ -285,8 +285,8 @@ In addition to the dev launch mode's own teardown, the owner removes:
 
 `seat-kit.sh` renders the scratch machine's seat service and its HTTP front.
 The lead runs the kit unprivileged after a deploy of the release seat. Each
-root step in its output is a command for a person to type on the scratch
-machine and log. Rendering the files starts no unit.
+root command in its output is for the lead to type on the scratch machine.
+Log the root steps except pairing. Rendering the files starts no unit.
 
 ```text
 seat-kit.sh --dry
@@ -348,8 +348,10 @@ only on the machine, including where the examples quote NAME or HEX.
    Check the local `/healthz` response and the journal messages in `STEPS`.
    The owner opens the origin on the phone and checks from another host
    outside the proxy that the front port does not answer.
-5. **Pair.** The lead runs `admin pair` as root. The owner scans its QR code
-   and makes the passkey on the phone. Compare all eight words in order.
+5. **Pair.** The lead runs `admin pair` as root in an unrecorded terminal.
+   The owner scans its QR and makes the passkey on the phone. Log only the
+   outcome. Keep the one-time code and QR out of every log. Compare all
+   eight words in order.
    The yes is typed once exactly one credential is shown and it is the one
    the owner's phone just made. The first live lead then requires the separate
    desk setup, an approved desk window and a start card.
@@ -650,9 +652,9 @@ at `witness`.
 17. `daemon-units` (root, lead): the lead starts the daemon's unit and its
     desk and admin sockets. The dev build's `run --managed` serves them and
     the seat gate and starts no lead.
-18. `pair` (root, owner-or-lead as the owner rules): the lead runs
-    `admin pair` through the root admin socket. The owner makes the passkey
-    on the phone. [The seat kit](#the-seat-kit).
+18. `pair` (root, lead): the lead runs `admin pair` through the root admin
+    socket in an unrecorded terminal. The owner makes the passkey on the
+    phone. Log only the outcome. [The seat kit](#the-seat-kit).
 
 Every start still needs the seat decision.
 
