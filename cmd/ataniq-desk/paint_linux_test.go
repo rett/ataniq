@@ -215,8 +215,14 @@ func TestDeskResizeReadDuringInitialDwell(t *testing.T) {
 				if msg.err != nil || len(msg.data) != 0 || !d.prompt.promptLive() {
 					t.Fatalf("initial dwell: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
 				}
+				// The old paint reaches its deadline before the loop handles the read.
+				advanceAndArm(t, &d.terminal, d.advance)(time.Millisecond)
 				d.keys <- msg
 				synctest.Wait()
+				d.queue(t, "q")
+				if quit := d.read(); quit.err != unix.EAGAIN || len(quit.data) != 0 {
+					t.Fatalf("quit during refitted initial wait: key %q, error %v", quit.data, quit.err)
+				}
 				p := d.terminal.prompt
 				remaining, _, err := d.terminal.checkDwell()
 				if p.generation != d.prompt.generation || p.cols != 100 || p.resize == 0 ||
