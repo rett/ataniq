@@ -43,6 +43,7 @@ type controlFixture struct {
 	afterRequest  func()
 	viewPeerEOF   chan struct{}
 	signals       chan os.Signal
+	ticks         chan time.Time
 	advancePrompt func(time.Duration)
 
 	t                *testing.T
@@ -123,6 +124,8 @@ func newControlFixture(t *testing.T) *controlFixture {
 	f.client = client
 	done := make(chan error, 1)
 	var terminal deskTerminal
+	f.ticks = make(chan time.Time)
+	terminal.ticks = f.ticks
 	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 	go func() { done <- terminal.session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
@@ -431,10 +434,10 @@ func (f *controlFixture) sees(row int, words string) {
 	f.t.Helper()
 	waitFor(f.t, fmt.Sprintf("%q on row %d", words, row), func() bool { return strings.Contains(f.line(row), words) })
 	// The master can expose the row before the write and input flush end.
-	// A signal rendezvous waits until the terminal is dispatching again.
-	if f.signals != nil {
+	// A repaint tick waits until the terminal is dispatching again.
+	if f.ticks != nil {
 		select {
-		case f.signals <- syscall.SIGWINCH:
+		case f.ticks <- time.Now():
 			if f.advancePrompt != nil {
 				f.advancePrompt(promptDwell)
 			}
@@ -1156,6 +1159,8 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	f.master, f.screen = master, newSink(master)
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
+	f.ticks = make(chan time.Time)
+	terminal.ticks = f.ticks
 	f.advancePrompt = advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 	terminal.keyboard(tty)
 	var holdRead atomic.Bool
@@ -1459,7 +1464,8 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 				}
 				return strings.Contains(string(p), "y confirm")
 			}}
-			var terminal deskTerminal
+			ticks := make(chan time.Time)
+			terminal := deskTerminal{ticks: ticks}
 			advance := advanceAndArm(t, &terminal, fakePromptClock(&terminal))
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
@@ -1485,7 +1491,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			resumeWrite := sync.OnceFunc(func() { close(out.resume) })
 			resumeRead := sync.OnceFunc(func() { close(release) })
 			defer func() { resumeWrite(); resumeRead(); close(end); <-done }()
-			sigs <- syscall.SIGWINCH
+			ticks <- time.Now()
 			earlier := terminal.painted.Load()
 			writeKey := func(key string) {
 				t.Helper()
@@ -1520,14 +1526,14 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			}
 			waitFor(t, "queued confirmation", func() bool { return queued() == 1 })
 			resumeWrite()
-			sigs <- syscall.SIGWINCH
+			ticks <- time.Now()
 			if queued() != 0 {
 				t.Fatal("pre-paint confirmation remained in the tty queue")
 			}
 			resumeRead()
 			keys <- <-read
 			select {
-			case sigs <- syscall.SIGWINCH:
+			case ticks <- time.Now():
 			case <-done:
 				t.Fatalf("earlier %q ended the session at the new prompt", stale)
 			}
@@ -1542,8 +1548,8 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			advance(promptDwell)
 			writeKey("y")
 			keys <- <-read
-			// Wait for the repaint caused by y to select its prompt. An
-			// extra resize here would race the subsequent quit with a redraw.
+			// Wait for the repaint caused by y to select its prompt. A
+			// second tick here would race the subsequent quit with a redraw.
 			select {
 			case <-afterAction:
 			case <-time.After(time.Second):

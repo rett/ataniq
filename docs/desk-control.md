@@ -213,6 +213,9 @@ directory read. Over SSH the broker cannot observe when the client draws a frame
 The broker checks the output terminal's dimensions when it reads a key. If
 they differ from the painted prompt, it cancels that confirmation even if
 the terminal returns to its previous size before processing the key.
+A resize notice also flushes queued input and restarts the 600 ms wait
+for a fitting prompt, even if the terminal has already returned to the
+painted dimensions. A pending resize takes precedence over `y`.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command, including after a resize clips the prompt. If the line
 is painted at a new size where it fits, confirmation waits another 600 ms

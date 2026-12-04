@@ -33,7 +33,7 @@ func advanceAndArm(t *testing.T, terminal *deskTerminal, advance func(time.Durat
 	return func(d time.Duration) {
 		t.Helper()
 		advance(d)
-		if _, err := terminal.checkDwell(); err != nil {
+		if _, _, err := terminal.checkDwell(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -61,55 +61,200 @@ func testInputPrompt(t *testing.T, tty *os.File, cols uint16) inputPrompt {
 	return inputPrompt{generation: s.generation, fits: s.fits(8, int(cols)), outputFD: tty.Fd(), rows: 8, cols: int(cols)}
 }
 
+// A reader on one PTY and a lock prompt painted on another. Tests run inside
+// synctest and choose when the loop receives a real read or a resize notice.
+type armedDeskPTY struct {
+	terminal       deskTerminal
+	master, output *os.File
+	prompt         *deskScreen
+	keys           chan keyMsg
+	sigs           chan os.Signal
+	actions        chan deskKey
+	advance        func(time.Duration)
+}
+
+func newArmedDeskPTY(t *testing.T) *armedDeskPTY {
+	t.Helper()
+	master, input := openPty(t)
+	_, output := openPty(t)
+	restore, err := makeRaw(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	resizeDeskPTY(t, input, 8, 80)
+	resizeDeskPTY(t, output, 8, 80)
+	d := &armedDeskPTY{master: master, output: output, prompt: lockScreen(),
+		keys: make(chan keyMsg), sigs: make(chan os.Signal, 1), actions: make(chan deskKey, 1)}
+	d.advance = fakePromptClock(&d.terminal)
+	d.terminal.keyboard(input)
+	updates := make(chan *deskScreen)
+	end := make(chan error)
+	done := make(chan error, 1)
+	go func() { done <- d.terminal.loop(output, d.sigs, d.keys, updates, d.actions, end) }()
+	t.Cleanup(func() {
+		close(end)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	updates <- d.prompt
+	synctest.Wait()
+	advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
+	return d
+}
+
+func (d *armedDeskPTY) queue(t *testing.T, key string) {
+	t.Helper()
+	if _, err := d.master.WriteString(key); err != nil {
+		t.Fatal(err)
+	}
+	fds := []unix.PollFd{{Fd: d.terminal.fd, Events: unix.POLLIN}}
+	if n, err := unix.Poll(fds, 1000); n != 1 || err != nil {
+		t.Fatalf("queue %q: poll returned %d, %v", key, n, err)
+	}
+}
+
+func (d *armedDeskPTY) read() keyMsg {
+	return d.terminal.readKey(d.terminal.painted.Load(), make([]byte, 1))
+}
+
+func (d *armedDeskPTY) checkNoAction(t *testing.T) {
+	t.Helper()
+	select {
+	case k := <-d.actions:
+		if k.key != 0 {
+			t.Errorf("dispatched stale key %q", k.key)
+		}
+	default:
+	}
+}
+
 func TestDeskPromptGeometryAtRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		master, input := openPty(t)
-		_, output := openPty(t)
-		restore, err := makeRaw(input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer restore()
-		resizeDeskPTY(t, input, 8, 80)
-		resizeDeskPTY(t, output, 8, 80)
-		var terminal deskTerminal
-		advance := fakePromptClock(&terminal)
-		terminal.keyboard(input)
-		keys := make(chan keyMsg)
-		updates := make(chan *deskScreen)
-		actions := make(chan deskKey, 1)
-		end := make(chan error)
-		done := make(chan error, 1)
-		go func() { done <- terminal.loop(output, nil, keys, updates, actions, end) }()
-		defer func() { close(end); <-done }()
-		prompt := lockScreen()
-		updates <- prompt
-		synctest.Wait()
-		advanceAndArm(t, &terminal, advance)(promptDwell)
-
-		resizeDeskPTY(t, output, 8, 30)
-		if _, err := master.WriteString("y"); err != nil {
-			t.Fatal(err)
-		}
-		gen := terminal.painted.Load()
-		msg := terminal.readKey(gen, make([]byte, 1))
+		d := newArmedDeskPTY(t)
+		resizeDeskPTY(t, d.output, 8, 30)
+		d.queue(t, "y")
+		msg := d.read()
 		if msg.err != nil {
 			t.Fatal(msg.err)
 		}
-		resizeDeskPTY(t, output, 8, 80)
-		keys <- msg
+		resizeDeskPTY(t, d.output, 8, 80)
+		d.keys <- msg
 		synctest.Wait()
-		if string(msg.data) == "y" || prompt.promptLive() {
-			t.Errorf("clipped read returned %q, prompt live %v", msg.data, prompt.promptLive())
+		if string(msg.data) == "y" || d.prompt.promptLive() {
+			t.Errorf("clipped read returned %q, prompt live %v", msg.data, d.prompt.promptLive())
 		}
-		select {
-		case action := <-actions:
-			if action.key != 0 {
-				t.Errorf("dispatched %q after refit", action.key)
-			}
-		default:
-		}
+		d.checkNoAction(t)
 	})
+}
+
+func TestDeskPromptGeometryAcrossRead(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after uint16
+		key           string
+	}{
+		{"fit to clipped", 80, 30, "y"},
+		{"clipped to fit", 30, 80, "y"},
+		{"quit across resize", 80, 30, "q"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				resizeDeskPTY(t, d.output, 8, tc.before)
+				d.queue(t, tc.key)
+				read := d.terminal.read
+				d.terminal.read = func(buf []byte) (int, error) {
+					n, err := read(buf)
+					resizeDeskPTY(t, d.output, 8, tc.after)
+					return n, err
+				}
+				msg := d.read()
+				if msg.err != nil || len(msg.data) != 0 || d.prompt.promptLive() {
+					t.Fatalf("read across resize returned %q, %v, prompt live %v", msg.data, msg.err, d.prompt.promptLive())
+				}
+			})
+		})
+	}
+}
+
+func TestDeskPromptGeometryAtDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		rows, cols uint16
+	}{
+		{"rows", 9, 80},
+		{"columns", 8, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				d.queue(t, "y")
+				msg := d.read()
+				if msg.err != nil || string(msg.data) != "y" {
+					t.Fatalf("armed read: %q, %v", msg.data, msg.err)
+				}
+				// Both sizes fit. Withhold SIGWINCH so only the dispatch
+				// sample can detect the change after the read.
+				resizeDeskPTY(t, d.output, tc.rows, tc.cols)
+				d.keys <- msg
+				synctest.Wait()
+				d.checkNoAction(t)
+				if d.prompt.promptLive() {
+					t.Error("dispatch kept the confirmation after a size mismatch")
+				}
+			})
+		})
+	}
+}
+
+func TestDeskPromptResizeRoundTrip(t *testing.T) {
+	for _, atDispatch := range []bool{false, true} {
+		name := "reader held"
+		if atDispatch {
+			name = "resize pending at dispatch"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				resizeDeskPTY(t, d.output, 8, 30)
+				d.queue(t, "y")
+				resizeDeskPTY(t, d.output, 8, 80)
+				if atDispatch {
+					msg := d.read()
+					if msg.err != nil || string(msg.data) != "y" {
+						t.Fatalf("read before resize delivery: %q, %v", msg.data, msg.err)
+					}
+					// The key won the loop's select. Make the resize pending
+					// while dispatch samples the output, before it sends y.
+					d.terminal.size = func(fd uintptr) (int, int, bool) {
+						d.sigs <- syscall.SIGWINCH
+						d.terminal.size = termSize
+						return termSize(fd)
+					}
+					d.keys <- msg
+				} else {
+					d.sigs <- syscall.SIGWINCH
+				}
+				synctest.Wait()
+				d.checkNoAction(t)
+				if n, err := d.terminal.queued(); n != 0 || err != nil {
+					t.Fatalf("after resize back to the painted width: %d queued bytes, %v", n, err)
+				}
+				d.advance(promptDwell - time.Millisecond)
+				d.queue(t, "y")
+				if msg := d.read(); msg.err != unix.EAGAIN || len(msg.data) != 0 {
+					t.Fatalf("resize back to the painted width left the old prompt armed: %q, %v", msg.data, msg.err)
+				}
+				advanceAndArm(t, &d.terminal, d.advance)(time.Millisecond)
+				d.queue(t, "y")
+				if msg := d.read(); msg.err != nil || string(msg.data) != "y" || !d.prompt.promptLive() {
+					t.Fatalf("fresh confirmation after dwell: %q, %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+				}
+			})
+		})
+	}
 }
 
 func TestDeskUnreadPromptDwell(t *testing.T) {
@@ -122,7 +267,8 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 8, Col: 80}); err != nil {
 		t.Fatal(err)
 	}
-	var terminal deskTerminal
+	ticks := make(chan time.Time)
+	terminal := deskTerminal{ticks: ticks}
 	advance := fakePromptClock(&terminal)
 	terminal.keyboard(tty)
 	queued := terminal.queued
@@ -138,7 +284,7 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 	defer func() { close(end); <-done }()
 	prompt := lockScreen()
 	updates <- prompt
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	// No reader at the master: the write has returned, but the operator
 	// has not received even the first frame.
 	read := func(s string) ([]byte, error) {
@@ -159,8 +305,8 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 	}
 	waitFor(t, "queued dwell input", func() bool { n, _ := queued(); return n == 1 })
 	advance(time.Millisecond)
-	sigs <- syscall.SIGWINCH
-	sigs <- syscall.SIGWINCH // the loop has processed the deadline with the reader idle
+	ticks <- time.Now()
+	ticks <- time.Now() // the loop has processed the deadline with the reader idle
 	if n, err := queued(); err != nil || n != 0 || !prompt.promptLive() {
 		t.Fatalf("arming flush: %d bytes remain, %v, prompt live %v", n, err, prompt.promptLive())
 	}
@@ -168,7 +314,7 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 		t.Fatal("paste spanning the dwell acted as a confirmation or failed to cancel")
 	}
 	updates <- lockScreen()
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	if _, err := read("\x1b[201~"); err != unix.EAGAIN {
 		t.Fatal("paste terminator acted during dwell")
 	}
@@ -457,7 +603,8 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 8, Col: 80}); err != nil {
 		t.Fatal(err)
 	}
-	var terminal deskTerminal
+	ticks := make(chan time.Time)
+	terminal := deskTerminal{ticks: ticks}
 	advance := fakePromptClock(&terminal)
 	terminal.keyboard(tty)
 	queued := terminal.queued
@@ -492,7 +639,7 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	defer func() { producing.Store(false); close(end); <-done }()
 	prompt := lockScreen()
 	updates <- prompt
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	advanceAndArm(t, &terminal, advance)(promptDwell)
 	gen := terminal.painted.Load()
 	producing.Store(true)
@@ -505,7 +652,7 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 		t.Fatalf("key before publication: %q, %v, generation %d (want %d)", msg.data, msg.err, msg.generation, terminal.painted.Load())
 	}
 	keys <- msg
-	sigs <- syscall.SIGWINCH // dispatch has finished
+	ticks <- time.Now() // dispatch has finished
 	select {
 	case k := <-actions:
 		t.Errorf("unfinished paint dispatched key %q", k.key)
@@ -532,6 +679,11 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 }
 
 func TestDeskRefittedConfirmationDwell(t *testing.T) {
+	t.Run("clipped to fit", func(t *testing.T) { testRefittedConfirmationDwell(t, 30) })
+	t.Run("fit to fit", func(t *testing.T) { testRefittedConfirmationDwell(t, 80) })
+}
+
+func testRefittedConfirmationDwell(t *testing.T, initialCols uint16) {
 	master, tty := openPty(t)
 	restore, err := makeRaw(tty)
 	if err != nil {
@@ -541,13 +693,13 @@ func TestDeskRefittedConfirmationDwell(t *testing.T) {
 	var terminal deskTerminal
 	advance := fakePromptClock(&terminal)
 	terminal.keyboard(tty)
-	prompt := testInputPrompt(t, tty, 30)
+	prompt := testInputPrompt(t, tty, initialCols)
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
 	advanceAndArm(t, &terminal, advance)(promptDwell)
-	resizeDeskPTY(t, tty, 8, 80)
-	prompt.cols, prompt.fits = 80, true // the complete line becomes visible on this write
+	resizeDeskPTY(t, tty, 8, 100)
+	prompt.cols, prompt.fits = 100, true
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
@@ -568,11 +720,12 @@ func TestDeskRefittedConfirmationDwell(t *testing.T) {
 }
 
 func TestDeskQuitAtRefitDeadline(t *testing.T) {
-	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false) })
-	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true) })
+	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false, false) })
+	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true, false) })
+	t.Run("timer first", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true) })
 }
 
-func testQuitAtRefitDeadline(t *testing.T, replacement bool) {
+func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst bool) {
 	synctest.Test(t, func(t *testing.T) {
 		master, tty := openPty(t)
 		restore, err := makeRaw(tty)
@@ -603,12 +756,29 @@ func testQuitAtRefitDeadline(t *testing.T, replacement bool) {
 		resizeDeskPTY(t, tty, 8, 80)
 		sigs <- syscall.SIGWINCH
 		synctest.Wait()
-		// The reader wins the lock at the refit's deadline.
 		advance(promptDwell)
 		gen := terminal.painted.Load()
 		if _, err := master.WriteString("q"); err != nil {
 			t.Fatal(err)
 		}
+		if timerFirst {
+			fds := []unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}
+			if n, err := unix.Poll(fds, 1000); err != nil || n != 1 {
+				t.Fatalf("queued quit: poll returned %d, %v", n, err)
+			}
+			time.Sleep(promptDwell) // fire the loop timer inside synctest
+			synctest.Wait()
+			if prompt.promptLive() {
+				t.Error("the arming drain did not cancel the prompt")
+			}
+			select {
+			case <-done:
+			default:
+				t.Fatal("the arming drain consumed q but left the desk running")
+			}
+			return
+		}
+		// The reader wins the lock at the refit's deadline.
 		msg := terminal.readKey(gen, make([]byte, 1))
 		if msg.err != nil || string(msg.data) != "q" || prompt.promptLive() {
 			t.Fatalf("refit quit: key %q, error %v, prompt live %v", msg.data, msg.err, prompt.promptLive())
