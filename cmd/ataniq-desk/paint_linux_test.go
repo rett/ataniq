@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -38,6 +39,71 @@ func lockScreen() *deskScreen {
 	s.confirm.Op = clientapi.OpDeskLock
 	s.generation = new(confirmationGeneration)
 	return s
+}
+
+func resizeDeskPTY(t *testing.T, tty *os.File, rows, cols uint16) {
+	t.Helper()
+	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: rows, Col: cols}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testInputPrompt(t *testing.T, tty *os.File, cols uint16) inputPrompt {
+	t.Helper()
+	resizeDeskPTY(t, tty, 8, cols)
+	s := lockScreen()
+	return inputPrompt{generation: s.generation, fits: s.fits(8, int(cols)), outputFD: tty.Fd(), rows: 8, cols: int(cols)}
+}
+
+func TestDeskPromptGeometryAtRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		master, input := openPty(t)
+		_, output := openPty(t)
+		restore, err := makeRaw(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restore()
+		resizeDeskPTY(t, input, 8, 80)
+		resizeDeskPTY(t, output, 8, 80)
+		var terminal deskTerminal
+		advance := fakePromptClock(&terminal)
+		terminal.keyboard(input)
+		keys := make(chan keyMsg)
+		updates := make(chan *deskScreen)
+		actions := make(chan deskKey, 1)
+		end := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(output, nil, keys, updates, actions, end) }()
+		defer func() { close(end); <-done }()
+		prompt := lockScreen()
+		updates <- prompt
+		synctest.Wait()
+		advanceAndArm(t, &terminal, advance)(promptDwell)
+
+		resizeDeskPTY(t, output, 8, 30)
+		if _, err := master.WriteString("y"); err != nil {
+			t.Fatal(err)
+		}
+		gen := terminal.painted.Load()
+		key, err := terminal.readKey(gen, make([]byte, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resizeDeskPTY(t, output, 8, 80)
+		keys <- keyMsg{data: key, generation: gen}
+		synctest.Wait()
+		if string(key) == "y" || prompt.promptLive() {
+			t.Errorf("clipped read returned %q, prompt live %v", key, prompt.promptLive())
+		}
+		select {
+		case action := <-actions:
+			if action.key != 0 {
+				t.Errorf("dispatched %q after refit", action.key)
+			}
+		default:
+		}
+	})
 }
 
 func TestDeskUnreadPromptDwell(t *testing.T) {
@@ -207,7 +273,7 @@ func TestDeskUndrawnPrompt(t *testing.T) {
 		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &size); err != nil {
 			t.Fatal(err)
 		}
-		rows, cols, _ := termSize(tty)
+		rows, cols, _ := termSize(tty.Fd())
 		wantRows, wantCols := int(size.Row), int(size.Col)
 		if wantRows == 0 {
 			wantRows = 24
@@ -282,7 +348,7 @@ func TestDeskPaintDrainsPastSnapshot(t *testing.T) {
 		}
 		return n, err
 	}
-	if err := terminal.publishPaint(inputPrompt{new(confirmationGeneration), true}); err != nil {
+	if err := terminal.publishPaint(testInputPrompt(t, tty, 80)); err != nil {
 		t.Fatal(err)
 	}
 	n, err := queued()
@@ -308,7 +374,7 @@ func TestDeskDwellQueuedBeforeReader(t *testing.T) {
 	var terminal deskTerminal
 	advance := fakePromptClock(&terminal)
 	terminal.keyboard(tty)
-	prompt := inputPrompt{new(confirmationGeneration), true}
+	prompt := testInputPrompt(t, tty, 80)
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +414,7 @@ func TestDeskKeyClockSamplePrecedesRead(t *testing.T) {
 	var terminal deskTerminal
 	fakePromptClock(&terminal)
 	terminal.keyboard(tty)
-	if err := terminal.publishPaint(inputPrompt{new(confirmationGeneration), true}); err != nil {
+	if err := terminal.publishPaint(testInputPrompt(t, tty, 80)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := master.WriteString("y"); err != nil {
@@ -469,12 +535,13 @@ func TestDeskRefittedConfirmationDwell(t *testing.T) {
 	var terminal deskTerminal
 	advance := fakePromptClock(&terminal)
 	terminal.keyboard(tty)
-	prompt := inputPrompt{new(confirmationGeneration), false}
+	prompt := testInputPrompt(t, tty, 30)
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
 	advanceAndArm(t, &terminal, advance)(promptDwell)
-	prompt.fits = true // the complete line becomes visible on this write
+	resizeDeskPTY(t, tty, 8, 80)
+	prompt.cols, prompt.fits = 80, true // the complete line becomes visible on this write
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
