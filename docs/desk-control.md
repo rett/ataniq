@@ -210,9 +210,15 @@ that interval on its monotonic clock after it finishes writing the prompt and
 flushing input. During the interval it silently drops keys, including `y` and
 quit. Before arming the prompt it also discards input still queued at the terminal. Afterward, `y` confirms and any other key cancels, even during a
 directory read. Over SSH the broker cannot observe when the client draws a frame.
+The broker checks the output terminal's dimensions when it reads a key. If
+they differ from the painted prompt, it cancels that confirmation even if
+the terminal returns to its previous size before processing the key.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command, including after a resize clips the prompt. If the line
-fits again, confirmation waits another 600 ms while cancellation stays live. Once the refreshed footer shows only `q quit`, the desk
+is painted at a new size where it fits, confirmation waits another 600 ms
+while cancellation stays live after the initial dwell. A single `q` at the
+end of that refit interval cancels the prompt and leaves the desk. Once
+the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.
 When permission expires, either terminal dimension is unknown, or the terminal shrinks below eight rows or 24 columns,
 the next paint dismisses the prompt. The first key

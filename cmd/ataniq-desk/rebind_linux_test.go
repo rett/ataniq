@@ -350,11 +350,12 @@ func TestDeskShorterDeadlineAfterCodeHidden(t *testing.T) {
 	f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
 	f.pending, f.dialog = "", false
 	f.mu.Unlock()
-	waitFor(t, "replacement launch status", func() bool {
-		return !strings.Contains(f.line(testRows-2), "Waiting on a dialog")
+	var footer string
+	waitFor(t, "retired request on replacement launch", func() bool {
+		footer = f.line(testRows)
+		return strings.Contains(footer, "w request window") && strings.Contains(footer, "L lock desk")
 	})
-	footer := f.line(testRows)
-	if strings.Contains(footer, "c close window") || !strings.Contains(footer, "w request window") {
+	if strings.Contains(footer, "c close window") {
 		t.Fatalf("launch B after corrected deadline: %q", footer)
 	}
 }

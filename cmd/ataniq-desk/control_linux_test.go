@@ -1162,7 +1162,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	readWaiting, readRelease := make(chan struct{}), make(chan struct{})
 	resumeRead := sync.OnceFunc(func() { close(readRelease) })
 	defer resumeRead()
-	read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) ([]byte, error) {
+	read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) keyMsg {
 		if holdRead.Swap(false) {
 			close(readWaiting)
 			<-readRelease
@@ -1464,12 +1464,12 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) ([]byte, error) {
-				key, err := terminal.readKey(gen, buf)
-				if err == nil {
+			read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) keyMsg {
+				msg := terminal.readKey(gen, buf)
+				if msg.err == nil {
 					once.Do(func() { close(consumed); <-release })
 				}
-				return key, err
+				return msg
 			})
 			keys := make(chan keyMsg)
 			updates := make(chan *deskScreen)

@@ -56,9 +56,9 @@ func makeRaw(f *os.File) (func(), error) {
 }
 
 // Use layout defaults for missing dimensions. A confirmation needs both
-// dimensions from the terminal at paint and dispatch.
-func termSize(f interface{ Fd() uintptr }) (rows, cols int, known bool) {
-	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
+// dimensions from the output terminal at paint, read and dispatch.
+func termSize(fd uintptr) (rows, cols int, known bool) {
+	ws, err := unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ)
 	if err != nil {
 		return 24, 80, false
 	}
@@ -78,6 +78,7 @@ type keyMsg struct {
 	generation uint64
 	data       []byte
 	err        error
+	quitPrompt *confirmationGeneration // prompt cancelled by this quit read
 }
 
 type deskTerminal struct {
@@ -98,6 +99,27 @@ type deskTerminal struct {
 type inputPrompt struct {
 	generation *confirmationGeneration
 	fits       bool
+	outputFD   uintptr
+	rows, cols int
+}
+
+func (p inputPrompt) matchesOutput() bool {
+	rows, cols, known := termSize(p.outputFD)
+	return known && rows == p.rows && cols == p.cols
+}
+
+// Under mu, check the output geometry on both sides of the input read.
+// A later resize cannot make a key from an undrawn layout affirmative.
+func (t *deskTerminal) readInput(buf []byte) (int, error) {
+	p := &t.prompt
+	hasPrompt := p.generation != nil
+	matched := !hasPrompt || p.matchesOutput()
+	n, err := t.input.Read(buf)
+	if n > 0 && hasPrompt && (!matched || !p.matchesOutput()) {
+		p.generation.cancelled.Store(true)
+		p.fits = false
+	}
+	return n, err
 }
 
 func (t *deskTerminal) keyboard(f *os.File) {
@@ -138,29 +160,33 @@ func (t *deskTerminal) decode(buf []byte) []byte {
 	return nil
 }
 
-func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
+func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if gen != t.painted.Load() {
 		// The paint flushed the previous queue. Poll again before reading
 		// so the first fresh key belongs to the new generation.
-		return nil, unix.EAGAIN
+		return keyMsg{err: unix.EAGAIN}
 	}
 	// Sample before consuming the byte: descheduling after Read must not arm it.
 	readAt := t.now()
-	n, err := t.input.Read(buf)
+	n, err := t.readInput(buf)
 	if err != nil {
-		return nil, err
+		return keyMsg{err: err}
 	}
 	key, err := t.promptKey(buf[:n])
+	msg := keyMsg{generation: gen, data: key, err: err}
+	if isQuit(key) {
+		msg.quitPrompt = t.prompt.generation
+	}
 	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
 		// The reader got the lock before the dwell timer. This read and
 		// everything still queued precede arming for confirmation.
 		if err := t.finishDwell(); err != nil {
-			return nil, err
+			return keyMsg{err: err}
 		}
 	}
-	return key, err
+	return msg
 }
 
 // Register a cancellation against the prompt that owned the bytes. Channel
@@ -206,7 +232,7 @@ func (t *deskTerminal) drainInput() error {
 			return errInputBusy
 		}
 		empty = 0
-		n, err := t.input.Read(buf[:min(queued, len(buf))])
+		n, err := t.readInput(buf[:min(queued, len(buf))])
 		if err != nil {
 			return err
 		}
@@ -254,7 +280,7 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	}
 	if prompt.generation == nil {
 		t.dwellUntil = time.Time{}
-	} else if newGeneration || (prompt.fits && !t.prompt.fits) {
+	} else if newGeneration || (prompt.fits && prompt != t.prompt) {
 		t.dwellUntil = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt
@@ -267,7 +293,7 @@ func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	return t.pollKeys(ctx, unix.Poll, t.readKey)
 }
 
-func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
+func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) keyMsg) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
 		fds := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
@@ -278,19 +304,19 @@ func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, in
 			if err == unix.EINTR {
 				continue
 			}
-			var key []byte
+			msg := keyMsg{err: err}
 			if err == nil {
-				key, err = read(gen, buf)
-				if err == unix.EAGAIN {
+				msg = read(gen, buf)
+				if msg.err == unix.EAGAIN {
 					continue
 				}
 			}
 			select {
-			case ch <- keyMsg{generation: gen, data: key, err: err}:
+			case ch <- msg:
 			case <-ctx.Done():
 				return
 			}
-			if err != nil {
+			if msg.err != nil {
 				return
 			}
 		}
@@ -488,8 +514,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var changed <-chan struct{}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	outputFD := out.Fd()
 	for {
-		rows, cols, known := termSize(out)
+		rows, cols, known := termSize(outputFD)
 		now := time.Now()
 		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
 			// This frame cannot show the prompt. Dismiss it at paint time.
@@ -497,7 +524,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		var prompt inputPrompt
 		if s.promptLive() {
-			prompt = inputPrompt{s.generation, s.fits(rows, cols)}
+			prompt = inputPrompt{generation: s.generation, fits: s.fits(rows, cols), outputFD: outputFD, rows: rows, cols: cols}
 		}
 		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
@@ -537,18 +564,22 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
-			if painted == nil || k.generation != t.painted.Load() {
+			if painted == nil {
 				continue
 			}
-			if isQuit(k.data) {
+			samePaint := k.generation == t.painted.Load()
+			if isQuit(k.data) && (samePaint || (k.quitPrompt != nil && k.quitPrompt == s.generation)) {
 				return nil
+			}
+			if !samePaint {
+				continue
 			}
 			key := byte(0)
 			if len(k.data) == 1 {
 				key = k.data[0]
 			}
-			rows, cols, known = termSize(out)
-			if key == 'y' && (!known || !prompt.fits || !s.fits(rows, cols)) {
+			rows, cols, known = termSize(outputFD)
+			if key == 'y' && (!known || !prompt.fits || rows != prompt.rows || cols != prompt.cols) {
 				key = 0
 			}
 			if s.promptLive() && key != 'y' {
