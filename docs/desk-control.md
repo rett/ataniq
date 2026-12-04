@@ -30,14 +30,16 @@ further screen, so the card of a request it can no longer confirm is not shown
 again. While a pass of reads has not succeeded the desk treats the window
 status as unreadable. When the row returns, also as the only row,
 the desk selects that lead again and reads its window status, and while it
-holds a request it cannot read, `c` stays offered even after the card
+holds a request it cannot read and the directory shows no replacement launch
+for that target, `c` stays offered even after the card
 expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
 request until a status read shows the request ended. With a readable row and
 an unresolved request, the header says `request pending or unknown` after the
-card expires. Before the desk has observed the window open, only a read on the requested
-launch can settle its absence. A replacement launch keeps the request pinned
-and withdrawable. Its code returns if the original row again confirms it. If
+card expires. Before the desk has observed the window open, a read on the
+requested launch can settle its absence. On a replacement launch the unopened
+request stays pinned and withdrawable until its elapsed deadline. Before then,
+its code returns if the original row again confirms it. If
 the window rebinds, the desk remembers the new launch. A different opening
 on the same row retires the superseded request.
 
@@ -174,7 +176,8 @@ The daemon reports the opening ID and epoch only on the exact launch the window 
 The directory can advance before the window rebinds. During that interval
 the desk keeps the close action and withholds window controls. If the desk
 has yet to observe the opening and the row now shows a different launch, it
-releases the selection when the original request or card deadline passes.
+releases the selection when the original request or shorter confirmed card
+lifetime has elapsed. A wall-clock step leaves that elapsed deadline in place.
 An observed opening follows its own window deadline. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
@@ -200,10 +203,14 @@ The desk offers start, stop and brake-stop confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
 Any other key cancels that prompt immediately, even during a directory read.
+After `y`, a cancellation read while the desk rechecks permission still
+cancels the command. Once the refreshed footer shows only `q quit`, the desk
+can send the command and wait for its receipt.
 When permission expires, the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each key, including quit, to the screen the terminal had
-finished writing. A queued key cannot confirm or cancel a later prompt. The desk re-reads the selection, count,
+finished writing. When a new screen or prompt is painted, the desk discards
+queued input. Type the key after its prompt appears. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -315,7 +322,9 @@ the remaining lifetime of a pending window or start card in the same way.
 The desk refreshes the displayed card’s deadline when the pending ID and code
 match. While the seat commits a start decision, status can temporarily return
 `forbidden`. The desk hides the code and retains the card ID for the next
-read, even if the card expires during that decision. Once approval is visible,
+read, even if the card expires during that decision. A pending reply for the
+same start card that arrives after expiry also preserves its ID for the next
+read. The expired code stays hidden. Once approval is visible,
 the approved ID replaces the pending evidence for that card. A different,
 newer pending card can coexist with an older live grant. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.

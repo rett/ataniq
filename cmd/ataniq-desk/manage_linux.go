@@ -191,14 +191,18 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					if err == nil {
 						if !shown.generation.cancelled.Load() && s.canSubmit(prompt) {
 							verified := s
-							verified.submitting = true
+							verified.submitting = make(chan struct{})
 							if !publish(call, updates, &verified) {
 								cancel()
 								return call.Err()
 							}
-							if shown.generation.cancelled.Load() {
+							// The completed paint synchronizes with every input
+							// read for the old prompt, including queued cancellations.
+							select {
+							case <-verified.submitting:
+							case <-call.Done():
 								cancel()
-								continue
+								return call.Err()
 							}
 							err = s.submit(call, c, prompt, outcome)
 							if err == nil && prompt.Op == clientapi.OpWindowClose {

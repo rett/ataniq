@@ -240,9 +240,12 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	// Keep its identity for reconciliation; unread status shows no code.
 	deferredStart := s.status.Outcome == readRefused && s.startCard != "" && s.card.ID == s.startCard
 	if !deferredStart && !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
-		s.clearCard()
+		s.card = clientapi.DeskCard{}
 	}
-	if s.startCard != "" && s.card.ID == "" && !s.status.approves(s.startCard, time.Now()) {
+	// A successful pending reply can cross the deadline while the seat
+	// commits approval. Discard the expired code but reconcile the ID.
+	if s.startCard != "" && s.card.ID == "" && s.status.Outcome != readRefused &&
+		s.status.PendingID != s.startCard && !s.status.approves(s.startCard, time.Now()) {
 		s.clearCard()
 	}
 	if prompt.Op != "" {
@@ -292,8 +295,12 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	}
 	if s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
-		if s.card.ID == s.requestID && s.card.Expires.Before(s.requestExpires) {
-			s.requestExpires = s.card.Expires
+		if s.card.ID == s.requestID {
+			now := time.Now()
+			deadline := now.Add(s.card.Expires.Sub(now))
+			if deadline.Before(s.requestExpires) {
+				s.requestExpires = deadline
+			}
 		}
 	}
 	if s.status.PendingID != s.card.ID {
@@ -336,13 +343,15 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	if err != nil {
 		return err
 	}
-	if !time.Now().Before(card.Expires) {
+	now := time.Now()
+	if !now.Before(card.Expires) {
 		return errors.New("seat card expired")
 	}
 	s.card = card
 	if op == clientapi.OpWindowRequest {
 		s.opened = false
-		s.requestID, s.requestExpires = card.ID, card.Expires
+		// Anchor the wire's remaining lifetime to our monotonic clock.
+		s.requestID, s.requestExpires = card.ID, now.Add(card.Expires.Sub(now))
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch
@@ -370,7 +379,7 @@ var errReadFailed = errors.New("read before the action failed")
 // submit uses the worker's refreshed facts and checks time-sensitive permissions
 // again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
-	if !s.canSubmit(shown) {
+	if s.generation.cancelled.Load() || !s.canSubmit(shown) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil
 	}

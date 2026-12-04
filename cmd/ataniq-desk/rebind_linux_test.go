@@ -179,6 +179,27 @@ func TestDeskDeferredDecisionAtCardDeadline(t *testing.T) {
 	})
 }
 
+func TestDeskLatePendingStartDecision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", false)
+		w.press('s')
+		f.mu.Lock()
+		f.lateExpiry = true
+		f.mu.Unlock()
+		w.next()
+		if w.screen.startCard != startID || w.observe().startCode || w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("late pending status lost the card identity or exposed an expired offer")
+		}
+		f.mu.Lock()
+		f.pending, f.approved = "", true
+		f.mu.Unlock()
+		w.next()
+		if !w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("matching live grant could not settle the pending card")
+		}
+	})
+}
+
 func TestDeskUnopenedRequestExpiresOnReplacementLaunch(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		name := "original request deadline"
@@ -214,5 +235,51 @@ func TestDeskUnopenedRequestExpiresOnReplacementLaunch(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// The wire loses the monotonic reading. Check both sources of the deadline
+// on a real clock (synctest's clock has no monotonic component).
+func TestDeskRequestRetirementClock(t *testing.T) {
+	f := newControlPeer(t)
+	conn, _ := f.dial()
+	c, err := clientapi.OpenDesk(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var s deskState
+	refresh := func() {
+		t.Helper()
+		if err := s.refresh(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkClock := func(source string) {
+		t.Helper()
+		if s.requestExpires == s.requestExpires.Round(0) {
+			t.Errorf("%s left a wall-only retirement deadline", source)
+		}
+	}
+	refresh()
+	if err := s.request(t.Context(), c, clientapi.OpWindowRequest); err != nil {
+		t.Fatal(err)
+	}
+	checkClock("window.request")
+	f.mu.Lock()
+	f.lateExpiry = true
+	f.mu.Unlock()
+	refresh()
+	checkClock("window.status")
+	if s.requestExpires.After(time.Now()) {
+		t.Fatal("ignored shortened pending deadline")
+	}
+	f.mu.Lock()
+	f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
+	f.pending = ""
+	f.mu.Unlock()
+	refresh()
+	if s.requestID != "" || s.can(clientapi.OpWindowClose) {
+		t.Fatal("kept the expired request on launch B")
 	}
 }

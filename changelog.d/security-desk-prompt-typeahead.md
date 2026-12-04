@@ -1,0 +1,1 @@
+- The desk discards terminal typeahead when it finishes painting a new screen or prompt, including keys waiting behind an earlier read.
