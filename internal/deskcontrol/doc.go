@@ -53,7 +53,11 @@
 // home's record names ([Desk.StartRebind]); a launch ID that changes by any
 // other cause, or an ownership commit that changes the target, drops that one
 // target ([Desk.LaunchChanged], [Desk.OwnershipChanged]) and holds its queued
-// sends, and the window closes when no target is left. A renewal
+// sends, and the window closes when no target is left. Nothing outside this
+// package calls [Desk.LaunchChanged] yet: the daemon wires it in a later
+// release. Until then a changed launch is caught by [Desk.Admit], which
+// refuses a target the window holds at another launch ID, and by the start's
+// recheck. A renewal
 // ([Desk.RenewRequest]) replaces the window with a new epoch on the same
 // connection, and every send queued under the old epoch is held. A renewal
 // counts against the hourly cap of requests like any request, and it can only

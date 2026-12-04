@@ -1,1 +1,0 @@
-- A cancellation read after confirmation still cancels the desk command while the desk rechecks permission, even if dispatch has yet to receive the key.

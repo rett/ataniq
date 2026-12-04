@@ -1,1 +1,0 @@
-- A start-card request whose window expires during the directory lookup leaves the target's shared request spacing available.

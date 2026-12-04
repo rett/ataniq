@@ -1,1 +1,0 @@
-- A dev launcher keeps the launch in its waiver-expiry inventory when a fence or emptiness check spans the deadline, including after restart.

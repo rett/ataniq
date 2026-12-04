@@ -1,1 +1,0 @@
-- Closing an idle desk reports the current journal health, including a failure during command admission. A broken journal also removes the window request capability.

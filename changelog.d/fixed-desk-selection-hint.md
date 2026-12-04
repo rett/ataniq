@@ -1,1 +1,0 @@
-- The desk shows the `j/k select` hint only when the selection can move.

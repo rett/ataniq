@@ -1,1 +1,0 @@
-- The desk keeps the start card ID when a matching pending status arrives after expiry, so the next read can recognize the seat's approval.

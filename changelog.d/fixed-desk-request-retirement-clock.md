@@ -1,1 +1,0 @@
-- On a replacement launch, the desk keeps an unopened request withdrawable until its elapsed deadline, including after a wall-clock step.
